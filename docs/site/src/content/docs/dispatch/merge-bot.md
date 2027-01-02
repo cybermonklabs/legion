@@ -959,27 +959,29 @@ each unit not merged yet it:
    for a new evaluation. It posts no success in that step.
    In a repository that `DISPATCH_MERGE_BOT_MIGRATIONS` names, the bot then asks the conflict
    worker to merge the unit's tested heads onto that commit, with no push, and to compare the
-   numbers of the files each layer adds directly in the repository's migration directory with the
-   numbers of the other files there: those that the commit and the layers below hold, and the
-   other files that the layer adds. For this comparison the name of a file is its base name without
-   its extension and without a last `.up` or `.down`, so a migration's up and down files are one
-   migration. A layer that adds a number that a file of another name holds leaves the landing as
+   number of each file a layer adds directly in the repository's migration directory with the
+   numbers of the other files there: those that the commit and the layers below hold, also one
+   that the layer deletes, since a database that applied a number skips a new file of it, and the
+   other files that the layer adds. A file's number is the first match of the pattern in its whole
+   base name, where that match is not empty. Two files of one number are one migration only where
+   they are the `.up` and `.down` files of one name and extension, such as `x.up.sql` and
+   `x.down.sql`. A layer that adds a number that another migration holds leaves the landing as
    `conflict`, with the layers above it as `layer_below_left`. Its departure names both files and
    says to take a new number, later groups leave its head out until the head changes, and the bot
    merges the others. Git merges two files of one number cleanly, because their paths differ, so
    only a test that compares migration numbers sees such a clash, and only among the commits it
    tested. The comparison also sees a member that merged earlier in the same landing and what the
-   default branch holds at the merge. The bot asks only with at least 45 seconds of the
-   merge-window lease left, and waits up to 15 seconds for the answer. A worker error, no answer in
-   time, an answer without the comparison and an answer that compared fewer layers than the unit
-   holds make the landing wait; a unit that git cannot merge stops the landing. Where the default
-   branch moved while the worker compared, the bot records no departure and waits. After the
-   comparison, before each success post and before the merge request, the bot reads the default
-   branch's head again; where it is no longer the compared commit, the bot posts no further
-   success, resets the successes it posted, and waits. GitHub's merge request pins only the head,
-   so a commit that reaches the default branch after that last read and before GitHub's squash is
-   not compared; the bot then finds the squash on another commit than the one it read and stops
-   the landing (step 6).
+   default branch holds at the merge. The bot waits up to 15 seconds for the answer, and never
+   into the last 30 seconds of the merge-window lease, which step 4 keeps for the merge. A worker
+   error, no answer in time, an answer without the comparison and an answer that compared fewer
+   layers than the unit holds make the landing wait; a unit that git cannot merge stops the
+   landing. Where the default branch moved while the worker compared, the bot records no
+   departure and waits. After the comparison, before each success post and before the merge
+   request, the bot reads the default branch's head again, and then the facts of step 2; where the
+   head is no longer the compared commit, the bot posts no further success, resets the successes
+   it posted, and waits. GitHub's merge request pins only the head, so a commit that reaches the
+   default branch after that last read and before GitHub's squash is not compared; the bot then
+   finds the squash on another commit than the one it read and stops the landing (step 6).
 4. Starts the unit only with at least 30 seconds of the merge-window lease left; the lease ends the
    step a minute after it starts, and a unit the bot does not start waits for the next step. A
    unit it starts runs from here to its merge, or to the reset of its `merge-bot` success, on a
@@ -1046,8 +1048,10 @@ each unit not merged yet it:
 The merges carry that grant's placeholder, and the check posts carry the grant of
 `GITHUB_DISPATCH_CHECKS`, each through the airlock proxy as App 5341240. After the last unit
 merged, the default branch's head must still be the commit of that merge, and its root tree must
-equal the tree the staging tested; the staging then ends as landed. Any other head or tree stops
-the landing, and a different tree also logs an error.
+equal the tree the staging tested; the staging then ends as landed. Any other head stops the
+landing. Where a member left the landing alone, as for a migration number, the landed tree differs
+from the tested one, and the full run on the default branch tests it; any other different tree
+stops the landing and logs an error.
 On a failed landing, the bot posts failure on unmerged heads, including units it never attempted.
 The main failure record can use a squash GitHub made outside the landing when the journal
 shows every tested head merged and the final squash has the tested tree. The record uses that

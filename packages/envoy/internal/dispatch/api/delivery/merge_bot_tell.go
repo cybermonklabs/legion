@@ -133,7 +133,7 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	case mergebot.LeftConflict:
 		reason = "it conflicts with main and the pull requests before it in the staging"
 		if ran {
-			reason = "it conflicts with main or a layer below it, as git found just before its merge"
+			reason = "it adds a migration whose number another migration already has, as git found just before its merge"
 		}
 	case mergebot.LeftUnknown:
 		reason = "this unit failed when tested alone on main. The cause is unknown"
@@ -157,11 +157,10 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	switch left.Reason {
 	case mergebot.LeftConflict:
 		if ran {
-			body += mergeBotTellRunLine(left)
+			body += mergeBotTellRunLine(left) + "Clash:\n"
 		} else {
-			body += "Run: none (no commit was built)\n"
+			body += "Run: none (no commit was built)\nFiles:\n"
 		}
-		body += "Files:\n"
 	case mergebot.LeftUnknown, mergebot.LeftStalled:
 		body += mergeBotTellRunLine(left)
 		if left.Reason == mergebot.LeftUnknown && left.UnknownCount >= 3 {
@@ -212,7 +211,11 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 		logLine = "\nLog line:\n" + mergeBotTellEvidence([]string{left.Log}, room/2)
 		room -= text.Units16(logLine)
 	}
-	return body + mergeBotTellEvidence(strings.Split(evidence, ", "), room) + logLine + suffix, nil
+	items := strings.Split(evidence, ", ")
+	if left.Reason == mergebot.LeftConflict && ran {
+		items = []string{evidence}
+	}
+	return body + mergeBotTellEvidence(items, room) + logLine + suffix, nil
 }
 
 func mergeBotTellRunLine(left mergebot.StagingLeft) string {

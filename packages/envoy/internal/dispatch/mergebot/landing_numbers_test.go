@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -19,12 +20,13 @@ var landingMigrationFiles = mergebot.MigrationFiles{Dir: landingMigrations, Numb
 
 type numbersWorker struct {
 	*stagingBuilder
-	mu      sync.Mutex
-	asked   []conflicts.StageRequest
-	clashes map[[2]string]conflicts.NumberClash
-	old     bool
-	short   bool
-	err     error
+	mu        sync.Mutex
+	asked     []conflicts.StageRequest
+	clashes   map[[2]string]conflicts.NumberClash
+	old       bool
+	short     bool
+	err       error
+	deadlines []time.Duration
 }
 
 func (w *numbersWorker) Stage(ctx context.Context, req conflicts.StageRequest) (conflicts.StageAnswer, error) {
@@ -34,6 +36,9 @@ func (w *numbersWorker) Stage(ctx context.Context, req conflicts.StageRequest) (
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.asked = append(w.asked, req)
+	if deadline, bounded := ctx.Deadline(); bounded {
+		w.deadlines = append(w.deadlines, time.Until(deadline))
+	}
 	switch {
 	case w.err != nil:
 		return conflicts.StageAnswer{}, w.err
@@ -49,7 +54,7 @@ func (w *numbersWorker) Stage(ctx context.Context, req conflicts.StageRequest) (
 		}
 		answer.Numbers.Compared++
 	}
-	if w.short {
+	if w.short && len(req.Members) > 1 {
 		answer.Numbers.Compared--
 	}
 	answer.SHA, answer.Tree = "numbers-sha", "numbers-tree"
@@ -113,9 +118,6 @@ func TestALandingRefusesAMigrationNumberMainGainedAfterTheGroupsTest(t *testing.
 			t.Errorf("#2's departure %q does not name %q", left[0].Test, part)
 		}
 	}
-	if strings.Contains(left[0].Test, ", ") {
-		t.Errorf("#2's departure %q holds \", \", which the issue's comment splits into lines", left[0].Test)
-	}
 	excluded, err := r.s.ExcludedHeads(t.Context(), stagingRepo, []mergebot.Member{{Number: 2, Head: "head-2"}})
 	if err != nil || !slices.Equal(excluded[2], []string{"head-2"}) {
 		t.Fatalf("later groups' excluded heads of #2 = %v, %v; want head-2 held out until it changes", excluded, err)
@@ -170,6 +172,9 @@ func TestALandingMergesNothingWithoutAComparisonOfItsMigrationNumbers(t *testing
 		if failure := landingFailure(t, r); failure != "" {
 			t.Fatalf("the landing failed: %q; want it to wait for a worker that compares", failure)
 		}
+		if posts := g.posts(); slices.ContainsFunc(posts, func(p string) bool { return strings.HasSuffix(p, " success") }) {
+			t.Fatalf("posts = %v while the landing waits for a comparison; want no success", posts)
+		}
 		w.mu.Lock()
 		w.old = false
 		w.mu.Unlock()
@@ -186,6 +191,9 @@ func TestALandingMergesNothingWithoutAComparisonOfItsMigrationNumbers(t *testing
 		if got := g.merges(); len(got) != 0 || landingFailure(t, r) != "" || len(w.requests()) == 0 {
 			t.Fatalf("merges = %v failure = %q after %d comparisons; want none and a landing that waits", got, landingFailure(t, r), len(w.requests()))
 		}
+		if posts := g.posts(); slices.ContainsFunc(posts, func(p string) bool { return strings.HasSuffix(p, " success") }) {
+			t.Fatalf("posts = %v while the landing waits for a comparison; want no success", posts)
+		}
 		w.mu.Lock()
 		w.err = nil
 		w.mu.Unlock()
@@ -194,19 +202,25 @@ func TestALandingMergesNothingWithoutAComparisonOfItsMigrationNumbers(t *testing
 			t.Fatalf("after the worker answered, merges = %v landed=%t logs=%s", got, landed(t, r), r.logs.String())
 		}
 	})
-	t.Run("a worker that compares fewer layers than the unit holds", func(t *testing.T) {
-		r, g := newLandingRig(t)
+	t.Run("a worker that compares fewer layers than the stack unit holds", func(t *testing.T) {
+		r, g := newLandingRig(t, 2, 3)
 		w := compareNumbers(r)
 		w.short = true
-		r.landSteps(t, g, 2)
-		if got := g.merges(); len(got) != 0 || landingFailure(t, r) != "" || len(w.requests()) == 0 {
-			t.Fatalf("merges = %v failure = %q after %d comparisons; want none and a landing that waits", got, landingFailure(t, r), len(w.requests()))
+		r.landSteps(t, g, 4)
+		stack := slices.ContainsFunc(w.requests(), func(req conflicts.StageRequest) bool { return len(req.Members) == 2 })
+		if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) || landingFailure(t, r) != "" || !stack {
+			t.Fatalf("merges = %v failure = %q stack compared=%t; want #1 alone merged and the stack waiting", got, landingFailure(t, r), stack)
+		}
+		if posts := g.posts(); slices.ContainsFunc(posts, func(p string) bool {
+			return strings.HasSuffix(p, "head-2 success") || strings.HasSuffix(p, "head-3 success")
+		}) {
+			t.Fatalf("posts = %v while the stack waits for a whole comparison; want no success on its heads", posts)
 		}
 		w.mu.Lock()
 		w.short = false
 		w.mu.Unlock()
 		r.landSteps(t, g, 6)
-		if got := g.merges(); len(got) != 4 || !landed(t, r) {
+		if got := g.merges(); !slices.Contains(got, "merge #4 head-4") || !landed(t, r) {
 			t.Fatalf("after the worker compared each layer, merges = %v landed=%t logs=%s", got, landed(t, r), r.logs.String())
 		}
 	})
@@ -377,5 +391,78 @@ func TestALandingWhoseLastMemberAddsTwoMigrationsOfOneNumberLandsTheOthers(t *te
 	intents, err := r.s.MainBuildIntents(t.Context(), stagingRepo, r.first(t).ID)
 	if err != nil || len(intents) != 1 || intents[0].MainCommit != "squash-1-of-1" {
 		t.Fatalf("main build intents = %+v, %v; want one, for #1's squash", intents, err)
+	}
+}
+
+type mainMovesBeforePost struct {
+	*landingGitHub
+	move func()
+}
+
+func (w mainMovesBeforePost) PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost, beforeSend func(context.Context) error) (int64, error) {
+	if post.Conclusion == "success" {
+		w.move()
+	}
+	return w.landingGitHub.PostCheck(ctx, repo, post, beforeSend)
+}
+
+// TestALandingPostsNoSuccessOnAMainItDidNotCompare: main moves after the comparison, just before the
+// success post of #1, whose pull request GitHub merges as soon as the check passes. The check just
+// before the post finds main moved, so #1 gets no success and stays open.
+func TestALandingPostsNoSuccessOnAMainItDidNotCompare(t *testing.T) {
+	r, g := newLandingRig(t)
+	w := compareNumbers(r)
+	g.autoMerge[1] = true
+	r.b.Writes = mainMovesBeforePost{g, sync.OnceFunc(g.pushMain)}
+	r.landSteps(t, g, 2)
+	g.mu.Lock()
+	merged := g.pulls[1].merged
+	g.mu.Unlock()
+	if len(w.requests()) == 0 || merged || slices.Contains(g.posts(), "post #1 head-1 success") || len(g.merges()) != 0 {
+		t.Fatalf("comparisons=%d merged=%t posts=%v merges=%v; want #1 compared, then no success and no merge on the moved main",
+			len(w.requests()), merged, g.posts(), g.merges())
+	}
+}
+
+// TestALandingComparesOnlyBeforeTheLeaseTimeAMergeNeeds: the comparison never takes the last 30
+// seconds of the merge window's lease, which a unit's merge needs. With 40 seconds left the worker
+// is asked with at most 10 seconds to answer; with 25 seconds left it is not asked and nothing
+// merges, and a whole lease then lands the group.
+func TestALandingComparesOnlyBeforeTheLeaseTimeAMergeNeeds(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		left  time.Duration
+		asked bool
+	}{
+		{"40 seconds left", 40 * time.Second, true},
+		{"25 seconds left", 25 * time.Second, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r, g := newLandingRig(t)
+			w := compareNumbers(r)
+			lease := r.b.WindowLease
+			r.b.WindowLease = func(ctx context.Context, fn func(context.Context) error) (bool, error) {
+				return lease(ctx, func(ctx context.Context) error {
+					ctx, cancel := context.WithTimeout(ctx, row.left)
+					defer cancel()
+					return fn(ctx)
+				})
+			}
+			r.step(t)
+			w.mu.Lock()
+			deadlines := slices.Clone(w.deadlines)
+			w.mu.Unlock()
+			if row.asked && (len(deadlines) == 0 || deadlines[0] <= 0 || deadlines[0] > 10*time.Second) {
+				t.Fatalf("with %s the worker's deadlines = %v; want one of at most 10 s", row.left, deadlines)
+			}
+			if !row.asked && (len(w.requests()) != 0 || len(g.merges()) != 0) {
+				t.Fatalf("with %s the worker was asked %d times and merges = %v; want neither", row.left, len(w.requests()), g.merges())
+			}
+			r.b.WindowLease = lease
+			r.landSteps(t, g, 6)
+			if !landed(t, r) || len(g.merges()) != 4 {
+				t.Fatalf("with the whole lease: merges=%v staging=%+v logs=%s", g.merges(), r.first(t), r.logs.String())
+			}
+		})
 	}
 }

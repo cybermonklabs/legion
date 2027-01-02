@@ -33,9 +33,9 @@ func TestNumberedFilesTakeACleanRelativeDirectoryAndAPatternThatNumbersANonEmpty
 	for raw, want := range map[string]string{
 		"":        "is empty: want a Go regular expression",
 		`(\d+`:    "is not a Go regular expression: error parsing regexp: missing closing ): `(\\d+`",
-		`\d*`:     "matches an empty name, so every file would share one number",
-		"^":       "matches an empty name, so every file would share one number",
-		`^\d*_?$`: "matches an empty name, so every file would share one number",
+		`\d*`:     "matches an empty name: want a pattern that matches only a file's number",
+		"^":       "matches an empty name: want a pattern that matches only a file's number",
+		`^\d*_?$`: "matches an empty name: want a pattern that matches only a file's number",
 	} {
 		if _, err := CompileNumberPattern(raw); err == nil || err.Error() != want {
 			t.Errorf("CompileNumberPattern(%q) = %v, want the refusal %q", raw, err, want)

@@ -215,7 +215,8 @@ func dispatchMergeBotProfiles(profiles map[string]string) string {
 
 // DispatchMergeBotMigrationArgs is where a repository's numbered database migrations are
 // (mergeBotMigrations): Dir, the directory of their files relative to the repository root, and
-// Number, a Go regular expression whose first match in a file's name is that migration's number.
+// Number, a Go regular expression whose first match in a file's whole base name, where it is not
+// empty, is that migration's number.
 type DispatchMergeBotMigrationArgs struct {
 	Dir    string `pulumi:"dir"`
 	Number string `pulumi:"number"`
@@ -226,7 +227,7 @@ type DispatchMergeBotMigrationArgs struct {
 func (m *DispatchMergeBotMigrationArgs) Annotate(a infer.Annotator) {
 	a.SetToken("gcp", "DispatchMergeBotMigration")
 	a.Describe(&m.Dir, "The directory of the repository's migration files, a clean path relative to the repository root, such as packages/envoy/internal/dispatch/store/migrations.")
-	a.Describe(&m.Number, "A Go regular expression whose first match in a migration file's name is its number, such as ^\\d{14}_. It must not match an empty name.")
+	a.Describe(&m.Number, "A Go regular expression whose first match in a migration file's whole base name, extension included, is its number where the match is not empty, such as ^\\d{14}_. It must not match an empty name.")
 }
 
 func refuseDispatchMergeBotMigrations(migrations map[string]DispatchMergeBotMigrationArgs, repos []string) error {

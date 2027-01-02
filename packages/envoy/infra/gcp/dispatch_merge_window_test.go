@@ -510,7 +510,7 @@ func TestMergeBotMigrationsRender(t *testing.T) {
 	numberRule := func(pattern, why string) string {
 		return fmt.Sprintf(`mergeBotMigrations["owner-a/repo-a"].number %q %s`, pattern, why)
 	}
-	const matchesEmpty = "matches an empty name, so every file would share one number"
+	const matchesEmpty = "matches an empty name: want a pattern that matches only a file's number"
 	for _, row := range []struct {
 		name       string
 		repos      []string

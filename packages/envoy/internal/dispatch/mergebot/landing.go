@@ -669,9 +669,6 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	if _, set := l.b.Migrations[l.s.Repo]; set {
 		readinessGuard := guard
 		guard = func(ctx context.Context) error {
-			if err := readinessGuard(ctx); err != nil {
-				return err
-			}
 			current, err := l.migrationBaseCurrent(ctx, mainAt, seen.snapshot.DefaultBranch)
 			if err != nil {
 				return err
@@ -679,7 +676,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 			if !current {
 				return errLandingWaits
 			}
-			return nil
+			return readinessGuard(ctx)
 		}
 	}
 	if !leaseLeft(ctx, landUnitBudget) {

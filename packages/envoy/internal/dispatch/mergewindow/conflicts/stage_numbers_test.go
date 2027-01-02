@@ -3,6 +3,7 @@ package conflicts_test
 import (
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
@@ -88,8 +89,8 @@ func TestStageNumbersComparesEachMemberWithTheMembersBeforeIt(t *testing.T) {
 }
 
 // TestStageNumbersTakesOnlyANumberedFileOfTheDirectoryUnderAnotherName holds the comparison to
-// files directly under the directory that the pattern numbers, and to a trunk file of another name
-// that the merge keeps.
+// files directly under the directory that the pattern numbers. A trunk file of the number counts
+// also where the member deletes it: a database that applied that number skips the new file.
 func TestStageNumbersTakesOnlyANumberedFileOfTheDirectoryUnderAnotherName(t *testing.T) {
 	t.Parallel()
 	o, work, client := numbersWorker(t)
@@ -122,8 +123,9 @@ func TestStageNumbersTakesOnlyANumberedFileOfTheDirectoryUnderAnotherName(t *tes
 	t.Run("a new name for the trunk's number, in place of the trunk's file", func(t *testing.T) {
 		head := renamedOnTrunk(t, o, work, trunk, numbersDir+"/20270102020000_trunk.up.sql", numbersDir+"/20270102020000_renamed.up.sql")
 		got := stageNumbers(t, client, trunk, migrationNumbers, head)
-		if got.Conflict != nil || got.SHA == "" || got.Numbers == nil || got.Numbers.Clash != nil || got.Numbers.Compared != 1 {
-			t.Fatalf("a rename of the trunk's migration = %+v (numbers %+v); want no clash, since the merge keeps no file of the old name", got, got.Numbers)
+		want := conflicts.NumberClash{Number: 1, Added: numbersDir + "/20270102020000_renamed.up.sql", Held: numbersDir + "/20270102020000_trunk.up.sql", Value: "20270102020000_"}
+		if got.Conflict != nil || got.SHA != "" || got.Numbers == nil || got.Numbers.Clash == nil || *got.Numbers.Clash != want {
+			t.Fatalf("a rename of the trunk's migration = %+v (numbers %+v); want the clash %+v, since a database that applied the number skips the new name", got, got.Numbers, want)
 		}
 	})
 }
@@ -146,6 +148,9 @@ func TestStageNumbersRefusesADirectoryOrPatternItCannotRead(t *testing.T) {
 	o, work, client := numbersWorker(t)
 	main := o.SHA("main")
 	head := o.Commit(t, work, main, "a member", map[string]string{numbersDir + "/20270102020000_member.up.sql": "member\n"})
+	if valid := stageNumbers(t, client, main, migrationNumbers, head); valid.Numbers == nil || valid.Numbers.Compared != 1 {
+		t.Fatalf("with a valid rule the member = %+v (numbers %+v); want it compared", valid, valid.Numbers)
+	}
 	for _, numbers := range []conflicts.StageNumbers{
 		{Dir: "", Pattern: numbersPattern},
 		{Dir: ".", Pattern: numbersPattern},
@@ -159,8 +164,9 @@ func TestStageNumbersRefusesADirectoryOrPatternItCannotRead(t *testing.T) {
 		{Dir: numbersDir, Pattern: `\d*`},
 	} {
 		req := conflicts.StageRequest{Repo: "o/r", Base: main, Members: []conflicts.StageMember{{Number: 1, Head: head}}, Numbers: &numbers}
-		if got, err := client.Stage(t.Context(), req); err == nil {
-			t.Errorf("numbers %+v answered %+v; want a refusal", numbers, got)
+		got, err := client.Stage(t.Context(), req)
+		if err == nil || !strings.Contains(err.Error(), "400") || !strings.Contains(err.Error(), "the directory") && !strings.Contains(err.Error(), "the number pattern") {
+			t.Errorf("numbers %+v answered %+v, %v; want a 400 refusal that names the directory or the pattern", numbers, got, err)
 		}
 	}
 }
@@ -205,10 +211,10 @@ func TestStageNumbersChecksAMigrationThatReplacesASubmodule(t *testing.T) {
 	}
 }
 
-// TestStageNumbersTellsOneMigrationFromAnother takes a migration's name as its base name without
-// the extension and without a last ".up" or ".down". Two dotted names that differ before those
-// parts are two migrations, and one member that adds two migrations of one number clashes with
-// itself, however the trunk stands.
+// TestStageNumbersTellsOneMigrationFromAnother: two files of one number are one migration only
+// where they are the ".up" and ".down" files of one name and extension. Two dotted names that
+// differ before those parts, a second forward file and an up file of another extension are other
+// migrations, and one member that adds two migrations of one number clashes with itself.
 func TestStageNumbersTellsOneMigrationFromAnother(t *testing.T) {
 	t.Parallel()
 	o, work, client := numbersWorker(t)
@@ -222,7 +228,10 @@ func TestStageNumbersTellsOneMigrationFromAnother(t *testing.T) {
 		files map[string]string
 		want  *conflicts.NumberClash
 	}{
-		{"a plain file of the trunk's dotted migration", map[string]string{numbersDir + "/20270102020000_task.v1.sql": "v1\n"}, nil},
+		{"a second forward file of the trunk's dotted migration", map[string]string{numbersDir + "/20270102020000_task.v1.sql": "v1\n"},
+			&conflicts.NumberClash{Number: 1, Added: numbersDir + "/20270102020000_task.v1.sql", Held: numbersDir + "/20270102020000_task.v1.down.sql", Value: "20270102020000_"}},
+		{"an up file of another extension", map[string]string{numbersDir + "/20270102020000_task.v1.up.go": "package v1\n"},
+			&conflicts.NumberClash{Number: 1, Added: numbersDir + "/20270102020000_task.v1.up.go", Held: numbersDir + "/20270102020000_task.v1.down.sql", Value: "20270102020000_"}},
 		{"a second dotted name of the trunk's number", map[string]string{numbersDir + "/20270102020000_task.v2.up.sql": "v2\n"},
 			&conflicts.NumberClash{Number: 1, Added: numbersDir + "/20270102020000_task.v2.up.sql", Held: numbersDir + "/20270102020000_task.v1.down.sql", Value: "20270102020000_"}},
 		{"two migrations of one new number", map[string]string{
@@ -251,7 +260,7 @@ func TestStageNumbersTellsOneMigrationFromAnother(t *testing.T) {
 
 // TestStageNumbersTakesTheCallersDirectoryAndPattern: the worker names no directory or pattern of
 // its own. With another repository's values, a Flyway-style V7__ under schema/changes, it compares
-// those files and leaves the files under db/migrations alone.
+// those files and leaves the files under db/migrations alone, a V8__ clash there included.
 func TestStageNumbersTakesTheCallersDirectoryAndPattern(t *testing.T) {
 	t.Parallel()
 	o, work, client := numbersWorker(t)
@@ -259,10 +268,12 @@ func TestStageNumbersTakesTheCallersDirectoryAndPattern(t *testing.T) {
 	trunk := o.Commit(t, work, main, "the trunk's schema change", map[string]string{
 		"schema/changes/V7__users.sql":         "users\n",
 		numbersDir + "/20270102020000_one.sql": "one\n",
+		numbersDir + "/V8__users.sql":          "users\n",
 	})
 	head := o.Commit(t, work, main, "the member's schema change", map[string]string{
 		"schema/changes/V7__orders.sql":        "orders\n",
 		numbersDir + "/20270102020000_two.sql": "two\n",
+		numbersDir + "/V8__orders.sql":         "orders\n",
 	})
 	flyway := &conflicts.StageNumbers{Dir: "schema/changes", Pattern: `^V\d+__`}
 	got := stageNumbers(t, client, trunk, flyway, head)
@@ -270,7 +281,7 @@ func TestStageNumbersTakesTheCallersDirectoryAndPattern(t *testing.T) {
 	if got.Numbers == nil || got.Numbers.Clash == nil || *got.Numbers.Clash != want || got.SHA != "" {
 		t.Fatalf("with schema/changes and ^V\\d+__, the member = %+v (numbers %+v); want the clash %+v", got, got.Numbers, want)
 	}
-	other := stageNumbers(t, client, trunk, &conflicts.StageNumbers{Dir: "schema/changes", Pattern: `^V\d+_users`}, head)
+	other := stageNumbers(t, client, trunk, &conflicts.StageNumbers{Dir: "schema/changes", Pattern: `^V\d+__users`}, head)
 	if other.Numbers == nil || other.Numbers.Clash != nil || other.Numbers.Compared != 1 || other.SHA == "" {
 		t.Fatalf("with a pattern that numbers no file the member adds, the member = %+v (numbers %+v); want it compared, with no clash", other, other.Numbers)
 	}
@@ -291,5 +302,34 @@ func TestStageNumbersRefusesARenameOntoANumberTheTrunkHolds(t *testing.T) {
 	want := conflicts.NumberClash{Number: 1, Added: numbersDir + "/20270102020000_two.up.sql", Held: numbersDir + "/20270102020000_one.up.sql", Value: "20270102020000_"}
 	if got.Numbers == nil || got.Numbers.Clash == nil || *got.Numbers.Clash != want || got.SHA != "" {
 		t.Fatalf("a rename onto the trunk's number = %+v (numbers %+v); want the clash %+v", got, got.Numbers, want)
+	}
+}
+
+// TestStageNumbersComparesAStackLayerOnTheLayerBelowIt: the upper layer of a stack is built on the
+// lower one, and both change one line. Git merges the upper layer onto the trunk and the lower
+// layer's squash only from the lower layer's head (Below); from the trunk it conflicts. So the
+// comparison takes Below, and finds the upper layer's number in the file the lower layer added.
+func TestStageNumbersComparesAStackLayerOnTheLayerBelowIt(t *testing.T) {
+	t.Parallel()
+	o, work, client := numbersWorker(t)
+	trunk := o.Commit(t, work, o.SHA("main"), "the shared line", map[string]string{"shared.txt": "A\n"})
+	lower := o.Commit(t, work, trunk, "the lower layer", map[string]string{"shared.txt": "B\n", numbersDir + "/20270102020000_one.up.sql": "one\n"})
+	upper := o.Commit(t, work, lower, "the upper layer", map[string]string{"shared.txt": "C\n", numbersDir + "/20270102020000_two.up.sql": "two\n"})
+	stage := func(below string) conflicts.StageAnswer {
+		t.Helper()
+		answer, err := client.Stage(t.Context(), conflicts.StageRequest{Repo: "o/r", Base: trunk, Numbers: migrationNumbers,
+			Members: []conflicts.StageMember{{Number: 1, Head: lower}, {Number: 2, Head: upper, Below: below}}})
+		if err != nil {
+			t.Fatalf("stage the stack with below %q: %v", below, err)
+		}
+		return answer
+	}
+	if got := stage(""); got.Conflict == nil || got.Conflict.Number != 2 {
+		t.Fatalf("the stack without Below = %+v; want git's conflict on #2, which the comparison must not hide", got)
+	}
+	got := stage(lower)
+	want := conflicts.NumberClash{Number: 2, Added: numbersDir + "/20270102020000_two.up.sql", Held: numbersDir + "/20270102020000_one.up.sql", HeldBy: 1, Value: "20270102020000_"}
+	if got.Conflict != nil || got.Numbers == nil || got.Numbers.Clash == nil || *got.Numbers.Clash != want || got.Numbers.Compared != 1 || got.SHA != "" {
+		t.Fatalf("the stack on its layer below = %+v (numbers %+v); want #1 compared and the clash %+v", got, got.Numbers, want)
 	}
 }

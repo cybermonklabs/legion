@@ -21,9 +21,10 @@ import (
 type Migrations map[string]MigrationFiles
 
 // MigrationFiles is a repository's migration directory, Dir, relative to its root, and Number, a
-// regular expression in Go's RE2 syntax whose match in a file's base name is that migration's
-// number, such as ^\d{14}_ for a 14-digit number and an underscore. A migration's up and down
-// files share a name after removing their extension and the trailing ".up" or ".down".
+// regular expression in Go's RE2 syntax whose first match in a file's whole base name, where it is
+// not empty, is that migration's number, such as ^\d{14}_ for a 14-digit number and an underscore.
+// Two files of one number are one migration only where they are the ".up" and ".down" files of one
+// name and extension.
 type MigrationFiles struct {
 	Dir    string `json:"dir"`
 	Number string `json:"number"`

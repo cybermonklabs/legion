@@ -33,12 +33,12 @@ func (n StageNumbers) Check() error {
 
 // StageNumbersAnswer is what the worker found for StageRequest.Numbers. Compared counts the
 // members whose added files it compared, in order. Clash is the first member that adds a numbered
-// file directly under Dir whose number another file holds under another name: a file of the tip it
-// merged onto that the merge keeps (the base, the trunk, and the members before it in the request),
-// or another file that the member adds. The name of a file is its base name without its extension
-// and without a last ".up" or ".down", so a migration's up and down files share one name. The
-// worker stops at a clash, as it stops at a conflict, and builds no commit for that member or any
-// after it.
+// file directly under Dir whose number another migration holds: a file of the tip it merged onto
+// (the base, the trunk, and the members before it in the request), also one that the member
+// deletes, since a database that applied that number skips a new file of it; or another file that
+// the member adds. Two files of one number are one migration only where they are the ".up" and
+// ".down" files of one name and extension, such as x.up.sql and x.down.sql. The worker stops at a
+// clash, as it stops at a conflict, and builds no commit for that member or any after it.
 type StageNumbersAnswer struct {
 	Compared int          `json:"compared"`
 	Clash    *NumberClash `json:"clash,omitempty"`
@@ -105,19 +105,17 @@ func (g *gitRunner) numberClash(ctx context.Context, rule *numberRule, tip, merg
 	if len(added) == 0 {
 		return nil, nil, nil
 	}
-	files, err := g.filesIn(ctx, merged, rule.dir)
+	held, err := g.filesIn(ctx, tip, rule.dir)
 	if err != nil {
 		return nil, nil, err
 	}
-	kept := slices.DeleteFunc(files, func(file string) bool { return added[file] })
 	paths := slices.Sorted(maps.Keys(added))
 	for i, file := range paths {
 		base := path.Base(file)
 		value, _ := rule.number(base)
-		for _, held := range slices.Concat(kept, paths[:i]) {
-			other := path.Base(held)
-			if number, numbered := rule.number(other); numbered && number == value && numberedName(other) != numberedName(base) {
-				return &NumberClash{Added: file, Held: held, Value: value}, paths, nil
+		for _, other := range slices.Concat(held, paths[:i]) {
+			if number, numbered := rule.number(path.Base(other)); numbered && number == value && !oneMigration(base, path.Base(other)) {
+				return &NumberClash{Added: file, Held: other, Value: value}, paths, nil
 			}
 		}
 	}
@@ -147,12 +145,18 @@ func (g *gitRunner) filesIn(ctx context.Context, treeish, dir string) ([]string,
 	return files, nil
 }
 
-func numberedName(base string) string {
-	name := strings.TrimSuffix(base, path.Ext(base))
-	for _, direction := range []string{".up", ".down"} {
-		if stem, cut := strings.CutSuffix(name, direction); cut {
-			return stem
+func oneMigration(a, b string) bool {
+	ext := path.Ext(a)
+	if path.Ext(b) != ext {
+		return false
+	}
+	a, b = strings.TrimSuffix(a, ext), strings.TrimSuffix(b, ext)
+	for _, pair := range [][2]string{{".up", ".down"}, {".down", ".up"}} {
+		stem, first := strings.CutSuffix(a, pair[0])
+		other, second := strings.CutSuffix(b, pair[1])
+		if first && second && stem == other {
+			return true
 		}
 	}
-	return name
+	return false
 }

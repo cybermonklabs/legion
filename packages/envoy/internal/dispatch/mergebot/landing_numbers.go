@@ -9,9 +9,9 @@ import (
 )
 
 // LandingNumbersLimit bounds the git worker's comparison of a unit's migration numbers with main,
-// well under the minute of the merge window's lease. A pass starts the comparison only while the
-// lease holds this limit and a unit's merge budget, so a comparison never takes the time its merge
-// needs, and a worker that does not answer leaves the pass time to say so.
+// well under the minute of the merge window's lease. The comparison also ends before the last 30
+// seconds of the lease, which a unit's merge needs, so a worker that does not answer leaves the
+// pass time to say so.
 const LandingNumbersLimit = 15 * time.Second
 
 func (l *landing) landingNumbers(ctx context.Context, unit []Member, mainAt, branch string, workflows bool) (stop bool, err error) {
@@ -19,11 +19,15 @@ func (l *landing) landingNumbers(ctx context.Context, unit []Member, mainAt, bra
 	if !set {
 		return false, nil
 	}
-	if !leaseLeft(ctx, LandingNumbersLimit+landUnitBudget) {
+	limit := LandingNumbersLimit
+	if deadline, bounded := ctx.Deadline(); bounded {
+		limit = min(limit, time.Until(deadline)-landUnitBudget)
+	}
+	if limit <= 0 || ctx.Err() != nil {
 		return true, nil
 	}
 	top := unit[len(unit)-1]
-	ask, cancel := context.WithTimeout(ctx, LandingNumbersLimit)
+	ask, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	access, err := l.b.Tokens.StagingAccess(ask, l.s.Repo, workflows)
 	if err != nil {
@@ -57,7 +61,7 @@ func (l *landing) landingNumbers(ctx context.Context, unit []Member, mainAt, bra
 	case answer.Numbers == nil:
 		return false, fmt.Errorf("the git worker compared no migration numbers of #%d with main: it answered without the comparison, as a worker older than it does", top.Number)
 	case answer.Numbers.Clash != nil:
-		return true, l.leaveForNumber(ctx, unit, *answer.Numbers.Clash)
+		return true, l.leaveForNumber(ctx, unit, *answer.Numbers.Clash, branch)
 	case answer.Numbers.Compared != len(unit):
 		return false, fmt.Errorf("the git worker compared the migration numbers of %d of the %d layers of #%d with main", answer.Numbers.Compared, len(unit), top.Number)
 	}
@@ -69,12 +73,12 @@ func (l *landing) migrationBaseCurrent(ctx context.Context, mainAt, branch strin
 	return head == mainAt, err
 }
 
-func (l *landing) leaveForNumber(ctx context.Context, unit []Member, clash conflicts.NumberClash) error {
+func (l *landing) leaveForNumber(ctx context.Context, unit []Member, clash conflicts.NumberClash, branch string) error {
 	m, found := memberNumber(unit, clash.Number)
 	if !found {
 		return fmt.Errorf("git names a migration number clash of #%d, which is not in the unit of #%d", clash.Number, unit[len(unit)-1].Number)
 	}
-	where := "on main"
+	where := "on " + branch
 	switch clash.HeldBy {
 	case 0:
 	case clash.Number:
@@ -93,7 +97,7 @@ func (l *landing) leaveForNumber(ctx context.Context, unit []Member, clash confl
 	if err := l.store.RecordLandingDeparture(ctx, left...); err != nil {
 		return err
 	}
-	l.b.log().Warn("dispatch: merge bot: a member leaves its landing: it adds a migration whose number main or a layer below it already has under another name",
+	l.b.log().Warn("dispatch: merge bot: a member leaves its landing: it adds a migration whose number another migration already has",
 		"repo", l.s.Repo, "staging", l.s.ID, "number", m.Number, "head", m.Head, "added", clash.Added, "held", clash.Held, "migration_number", clash.Value, "reason", test)
 	return nil
 }
