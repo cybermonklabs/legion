@@ -23,7 +23,7 @@ var ErrPauseHoldsAdmission = errors.New("the project's pause holds admission")
 
 // ReadTaskGrantChecks checks persisted reservations before an admission transaction opens.
 func (a *Admission) ReadTaskGrantChecks(ctx context.Context, reservations []record.SlotReservation) (context.Context, error) {
-	if a.taskGrantCurrent == nil || len(reservations) == 0 || a.capacityBlocksAdmission() {
+	if a.taskGrantCurrent == nil || len(reservations) == 0 {
 		return ctx, nil
 	}
 	checked := make(map[string]int64, len(reservations))
