@@ -1,10 +1,10 @@
 --- a/packages/daemon/internal/agentsession/hooks/run.go
 +++ b/packages/daemon/internal/agentsession/hooks/run.go
-@@ -55,7 +55,7 @@
+@@ -59,7 +59,7 @@
  // environ is the whole environment of a hook: hostEnv from this process, then the variables of e
- // that are set.
+ // that are set. It is never nil, which exec.Cmd would read as this process's whole environment.
  func (e Env) environ() []string {
--	var env []string
+-	env := []string{}
 +	env := os.Environ()
  	for _, k := range hostEnv {
  		if v, ok := os.LookupEnv(k); ok {

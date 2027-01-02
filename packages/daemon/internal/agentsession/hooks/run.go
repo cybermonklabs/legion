@@ -28,6 +28,8 @@ type Output struct {
 	Duration              time.Duration
 	// InputSHA256 is set when the executor augments the driver's hook input.
 	InputSHA256 string `json:"input_sha256,omitempty"`
+	// StdoutCut is a hook that printed more than MaxStdout bytes.
+	StdoutCut bool `json:"stdout_cut,omitempty"`
 }
 
 // Env is what a hook's environment says about where it runs: Claude Code's and Codex's variables
@@ -55,9 +57,9 @@ const (
 var hostEnv = []string{"PATH", "HOME", "LANG", "TZ", "TMPDIR"}
 
 // environ is the whole environment of a hook: hostEnv from this process, then the variables of e
-// that are set.
+// that are set. It is never nil, which exec.Cmd would read as this process's whole environment.
 func (e Env) environ() []string {
-	var env []string
+	env := []string{}
 	for _, k := range hostEnv {
 		if v, ok := os.LookupEnv(k); ok {
 			env = append(env, k+"="+v)
@@ -139,6 +141,7 @@ func Run(ctx context.Context, s Spec, input []byte, env Env, cwd string, cred *s
 		TimedOut: killed() && errors.Is(ctx.Err(), context.DeadlineExceeded),
 		Duration: time.Since(start),
 	}
+	out.StdoutCut = stdout.cut
 	switch {
 	case cmd.Process == nil:
 		out.StartFailed = true
@@ -150,11 +153,18 @@ func Run(ctx context.Context, s Spec, input []byte, env Env, cwd string, cred *s
 }
 
 // headBuffer keeps the first MaxStdout bytes written to it and takes the rest unread, so a hook
-// that prints more is never blocked on a full pipe.
-type headBuffer struct{ buf []byte }
+// that prints more is never blocked on a full pipe; cut records that it did.
+type headBuffer struct {
+	buf []byte
+	cut bool
+}
 
 func (b *headBuffer) Write(p []byte) (int, error) {
-	if room := MaxStdout - len(b.buf); room > 0 {
+	room := MaxStdout - len(b.buf)
+	if len(p) > room {
+		b.cut = true
+	}
+	if room > 0 {
 		b.buf = append(b.buf, p[:min(room, len(p))]...)
 	}
 	return len(p), nil

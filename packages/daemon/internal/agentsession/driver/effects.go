@@ -187,11 +187,17 @@ func (s *session) runTool(call core.CallID) error {
 		return s.refuseTool(plan, reason)
 	}
 	if s.d.hooks.beforeTool != nil {
+		workspace, resolution := s.workspace, s.extensionGen
 		if handled, err := s.d.hooks.beforeTool(s, plan); handled || err != nil {
 			return err
 		}
 		if s.callStatus(call) != core.Planned || s.state.Cancel != core.CancelNone {
 			return nil
+		}
+		// Catching up after the hook facts can attach another workspace or resolve other hooks,
+		// and the guard ran for the ones before.
+		if s.workspace != workspace || s.extensionGen != resolution {
+			return s.refuseTool(plan, "The workspace or the hooks changed while this call's PreToolUse hooks ran, so it did not run.")
 		}
 	}
 	if s.d.mcp.run != nil {

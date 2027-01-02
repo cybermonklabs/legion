@@ -1,7 +1,7 @@
 --- a/packages/daemon/internal/agentsession/driver/mcp.go
 +++ b/packages/daemon/internal/agentsession/driver/mcp.go
 @@ -75,7 +75,7 @@
- 		if s.head.Spec.Parent != nil && !mcpServerSelected(s.bound, spec.Name) {
+ 		if s.head.Spec.Parent != nil && !mcpServerSelected(s.bound, spec.Name, s.extensionServers) {
  			continue
  		}
 -		if s.serverPlacement(spec) == event.PlacementExecutor {

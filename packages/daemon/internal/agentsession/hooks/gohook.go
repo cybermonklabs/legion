@@ -78,8 +78,9 @@ func runGo(ctx context.Context, s Spec, input []byte) Output {
 		var stderr tailBuffer
 		_, _ = stdout.Write(out.Stdout)
 		_, _ = stderr.Write(out.Stderr)
-		out.Stdout, out.Stderr = stdout.buf, stderr.bytes()
-		out.TimedOut = r.err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded)
+		out.Stdout, out.Stderr, out.StdoutCut = stdout.buf, stderr.bytes(), stdout.cut
+		// A result that arrives after the deadline is a timeout too, as a command hook's would be.
+		out.TimedOut = out.TimedOut || errors.Is(ctx.Err(), context.DeadlineExceeded)
 		out.Duration = time.Since(start)
 		return out
 	case <-ctx.Done():

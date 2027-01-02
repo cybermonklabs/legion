@@ -342,6 +342,30 @@ func TestDuplicateHookKeysRefused(t *testing.T) {
 	}
 }
 
+// A hooks file or directory that links to a missing revision advertises hooks the bundle cannot
+// load, so the bundle is refused rather than loaded without them.
+func TestDanglingHookLinkRefused(t *testing.T) {
+	for _, tc := range []struct{ name, link string }{
+		{"file", "hooks/hooks.json"},
+		{"directory", "hooks"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			write(t, dir, ".claude-plugin/plugin.json", `{"name":"guard"}`)
+			link := filepath.Join(dir, filepath.FromSlash(tc.link))
+			if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("missing-revision", link); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := LoadBundle(dir, t.TempDir()); err == nil || !strings.Contains(err.Error(), "hooks/hooks.json") {
+				t.Fatalf("a bundle whose %s is a dangling link loaded: %v", tc.link, err)
+			}
+		})
+	}
+}
+
 func TestResolveRefusesWorkspaceSources(t *testing.T) {
 	base := t.TempDir()
 	workspace := filepath.Join(base, "work")

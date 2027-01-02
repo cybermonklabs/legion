@@ -57,6 +57,7 @@ type session struct {
 	clientServers    []mcpclient.ServerSpec
 	inheritedHooks   []hooks.Spec
 	extensionErr     error
+	extensionGen     int // counts resolutions, so a call sees its hooks change while they run
 	bundleSkills     []agentdef.Skill
 	bundleAgents     []agentdef.Definition
 	probeMCP         bool // Only set on an isolated replacement-window candidate.

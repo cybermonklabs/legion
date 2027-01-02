@@ -71,7 +71,7 @@ func (s *session) listMCP() []mcpclient.ServerTools {
 	out := make([]mcpclient.ServerTools, 0, len(s.extensionServers))
 	for _, spec := range s.extensionServers {
 		// A narrowed child may not even connect to a server it cannot call.
-		if s.head.Spec.Parent != nil && !mcpServerSelected(s.bound, spec.Name) {
+		if s.head.Spec.Parent != nil && !mcpServerSelected(s.bound, spec.Name, s.extensionServers) {
 			continue
 		}
 		if s.serverPlacement(spec) == event.PlacementExecutor {
@@ -109,12 +109,28 @@ func (s *session) listMCP() []mcpclient.ServerTools {
 	return out
 }
 
-func mcpServerSelected(selectors []string, server string) bool {
+// mcpServerSelected reports whether a narrowed child's selectors grant a tool of server. A name
+// belongs to the configured server with the longest model-name prefix of it, so a grant of a__b's
+// tools does not start a.
+func mcpServerSelected(selectors []string, server string, servers []mcpclient.ServerSpec) bool {
 	if selectors == nil {
 		return true
 	}
-	prefix := mcpclient.ModelName(server, "")
-	return slices.ContainsFunc(selectors, func(n string) bool { return strings.HasPrefix(n, prefix) })
+	return slices.ContainsFunc(selectors, func(n string) bool {
+		owner, ok := mcpOwner(n, servers)
+		return ok && owner == server
+	})
+}
+
+// mcpOwner is the server of servers whose model-name prefix is the longest prefix of name.
+func mcpOwner(name string, servers []mcpclient.ServerSpec) (string, bool) {
+	owner, longest := "", 0
+	for _, spec := range servers {
+		if prefix := mcpclient.ModelName(spec.Name, ""); len(prefix) > longest && strings.HasPrefix(name, prefix) {
+			owner, longest = spec.Name, len(prefix)
+		}
+	}
+	return owner, longest > 0
 }
 
 func withMCPHead(s *session, head event.WindowHead, defined []string) event.WindowHead {
@@ -242,24 +258,20 @@ func (s *session) checkChildMCPServers(def agentdef.Definition, names []string, 
 	}
 	servers := append(resolved.MCPServers, s.clientServers...)
 	for _, name := range names {
+		// The parent's window names the server of each of its MCP tools.
 		tool := s.mcpTool(name)
 		if tool == nil {
 			continue
 		}
-		found := false
-		for _, child := range servers {
-			if !strings.HasPrefix(name, mcpclient.ModelName(child.Name, "")) {
-				continue
+		i := slices.IndexFunc(servers, func(child mcpclient.ServerSpec) bool { return child.Name == tool.Server })
+		if i < 0 {
+			if namedTools {
+				return fmt.Errorf("the child definition has no MCP server %q for tool %q", tool.Server, name)
 			}
-			if parent := s.mcpServer(child.Name); parent == nil || !mcpclient.SameServer(*parent, child) {
-				return fmt.Errorf("the child definition would give %q a different MCP server (%q)", name, child.Name)
-			}
-			if child.Name == tool.Server {
-				found = true
-			}
+			continue
 		}
-		if namedTools && !found {
-			return fmt.Errorf("the child definition has no MCP server %q for tool %q", tool.Server, name)
+		if parent := s.mcpServer(tool.Server); parent == nil || !mcpclient.SameServer(*parent, servers[i]) {
+			return fmt.Errorf("the child definition would give %q a different MCP server (%q)", name, tool.Server)
 		}
 	}
 	return nil

@@ -208,11 +208,10 @@ func readManifest(files fs.FS, problem *LoadError) (manifest, map[string]json.Ra
 
 func readPart(files fs.FS, path string, optional bool, problem *LoadError) []byte {
 	info, err := fs.Stat(files, path)
-	if optional && errors.Is(err, fs.ErrNotExist) {
-		// A missing default is fine; a dangling link advertises a part that cannot be loaded.
-		if _, linkErr := fs.Lstat(files, path); errors.Is(linkErr, fs.ErrNotExist) {
-			return nil
-		}
+	// A missing default is fine; a dangling link at the file or at a directory above it advertises
+	// a part that cannot be loaded.
+	if optional && errors.Is(err, fs.ErrNotExist) && !danglingLink(files, path) {
+		return nil
 	}
 	if err != nil {
 		problem.add(path, err.Error())
@@ -228,6 +227,22 @@ func readPart(files fs.FS, path string, optional bool, problem *LoadError) []byt
 		return nil
 	}
 	return body
+}
+
+// danglingLink reports whether name, or the nearest directory above it that exists as an entry,
+// is a link whose target is missing.
+func danglingLink(files fs.FS, name string) bool {
+	for {
+		if _, err := fs.Lstat(files, name); err == nil {
+			_, err := fs.Stat(files, name)
+			return errors.Is(err, fs.ErrNotExist)
+		}
+		i := strings.LastIndexByte(name, '/')
+		if i < 0 {
+			return false
+		}
+		name = name[:i]
+	}
 }
 
 func readObjectPart(files fs.FS, path, field string, optional bool, problem *LoadError) json.RawMessage {

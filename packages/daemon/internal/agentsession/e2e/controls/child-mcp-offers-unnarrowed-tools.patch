@@ -5,7 +5,7 @@
  	out := make([]mcpclient.ServerTools, 0, len(s.extensionServers))
  	for _, spec := range s.extensionServers {
 -		// A narrowed child may not even connect to a server it cannot call.
--		if s.head.Spec.Parent != nil && !mcpServerSelected(s.bound, spec.Name) {
+-		if s.head.Spec.Parent != nil && !mcpServerSelected(s.bound, spec.Name, s.extensionServers) {
 -			continue
 -		}
  		if s.serverPlacement(spec) == event.PlacementExecutor {

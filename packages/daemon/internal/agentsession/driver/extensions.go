@@ -124,6 +124,7 @@ func (s *session) childHooks() (json.RawMessage, error) {
 }
 
 func (s *session) resolveExtensions() error {
+	s.extensionGen++
 	workspace := ""
 	if s.workspace != nil {
 		workspace = s.workspace.Dir

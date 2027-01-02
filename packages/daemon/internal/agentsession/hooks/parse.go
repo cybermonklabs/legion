@@ -81,10 +81,13 @@ func present(raw json.RawMessage) bool {
 // parse failure, the error, and on PreToolUse so is any stdout that starts with { and is not one
 // JSON object. JSON whose fields have the wrong type or name another event is a parse failure too,
 // as a failed schema check is.
-func readStdout(ev Event, stdout []byte) (*hookOutput, error) {
+func readStdout(ev Event, stdout []byte, cut bool) (*hookOutput, error) {
 	trimmed := bytes.TrimSpace(stdout)
 	if !bytes.HasPrefix(trimmed, []byte("{")) {
 		return nil, nil
+	}
+	if cut {
+		return nil, fmt.Errorf("its stdout starts with { and is longer than %d bytes", MaxStdout)
 	}
 	if !bytes.HasSuffix(trimmed, []byte("}")) {
 		if ev == PreToolUse {
@@ -164,7 +167,7 @@ func Parse(ev Event, s Spec, out Output) Decision {
 	// block reason, and on Stop a continue false still ends the turn
 	// (https://code.claude.com/docs/en/hooks.md#exit-code-2). So only another exit makes stdout
 	// that does not parse a failure.
-	o, err := readStdout(ev, out.Stdout)
+	o, err := readStdout(ev, out.Stdout, out.StdoutCut)
 	if err != nil && out.Exit != 2 {
 		return fail(StatusFailed, err.Error())
 	}
@@ -252,7 +255,7 @@ func parsePreToolUse(s Spec, out Output, d Decision) Decision {
 	case out.TimedOut:
 		return fail(StatusTimeout, "it timed out after "+s.deadline().String())
 	}
-	o, err := readStdout(PreToolUse, out.Stdout)
+	o, err := readStdout(PreToolUse, out.Stdout, out.StdoutCut)
 	sp := o.specific()
 	if out.Exit == 2 {
 		reason := stderr

@@ -114,13 +114,22 @@ func (s *session) rememberHook(seq int64, h event.HookRan) {
 	}
 }
 
+// mcpHookCall names an MCP tool's server as its configuration does: the model name has lost the
+// characters outside [A-Za-z0-9_-].
+func (s *session) mcpHookCall(c *hooks.Call) *hooks.Call {
+	if t := s.mcpTool(c.Name); t != nil {
+		c.Server = t.Server
+	}
+	return c
+}
+
 func (s *session) beforeToolHooks(plan event.ToolPlanned) (bool, error) {
 	matched := hooks.Match(s.extensionHooks, hooks.PreToolUse, plan.Name)
 	if len(matched) == 0 {
 		return false, nil
 	}
 	p := hookPoint{kind: hooks.PreToolUse, turn: plan.Turn, subject: plan.Name,
-		call: &hooks.Call{Name: plan.Name, Args: plan.Args, ID: plan.CallID}}
+		call: s.mcpHookCall(&hooks.Call{Name: plan.Name, Args: plan.Args, ID: plan.CallID})}
 	facts, decisions, err := s.runHooks(p, matched)
 	if err != nil {
 		return false, err
@@ -163,7 +172,7 @@ func (s *session) feedHookPoint(ev event.Event) (hookPoint, []hooks.Spec, error)
 		}
 		result, err := event.Encode(r.Result)
 		return hookPoint{kind: hooks.PostToolUse, turn: plan.Turn, subject: plan.Name,
-			call: &hooks.Call{Name: plan.Name, Args: plan.Args, ID: r.CallID, Result: result}}, matched, err
+			call: s.mcpHookCall(&hooks.Call{Name: plan.Name, Args: plan.Args, ID: r.CallID, Result: result})}, matched, err
 	case event.KindModelReply:
 		matched := hooks.Match(s.extensionHooks, hooks.Stop, "")
 		if len(matched) == 0 || s.state.Cancel != core.CancelNone || !s.state.Calling {
