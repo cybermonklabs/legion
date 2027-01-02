@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  When the model refuses the content of a request, the launcher now tries again, with a growing wait and up to its limit, as it does after an overloaded model. Before, the first refusal was the last try: a worker ended at once, and an architect waited for its next message.
+  After the last of these tries a worker still ends as exhausted, and its architect hears it.
+  This needs a launcher of this release.
+time: 2027-01-02T12:30:00Z
+custom:
+    Issue: INFRA-8609

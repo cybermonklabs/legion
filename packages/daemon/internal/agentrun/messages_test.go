@@ -442,6 +442,69 @@ func TestAStopDropsAMessageThatTheModelDidNotRead(t *testing.T) {
 	})
 }
 
+// Claude Code needs a moment between the start of a turn and its first request to the model, and a client sends the message
+// that a stop holds again as soon as a turn starts. The test program answers /usage itself, and here does not name it as a
+// command, so that turn ends without a request.
+func TestADroppedMessageWaitsForTheNextTurnToAskTheModel(t *testing.T) {
+	for name, tc := range map[string]struct {
+		next, answer string
+		sees         []string
+	}{
+		"and goes into it": {
+			"Go on.", `{"outcome":"injected"}`,
+			[]string{"m-2: Go on., by ", "m-81: Use main., by " + ana, "m-81 is saved", "m-2 is saved"},
+		},
+		"and is held when it asks nothing": {
+			"/usage", `{"outcome":"promptRequired","reason":"stopped"}`,
+			[]string{"m-2: /usage, by ", "m-2 is saved", "m-81 is dropped"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.agent.Steering, r.agent.Unshown, r.agent.Local = true, true, []string{"usage"}
+				r.agent.Before = func(prompt string) {
+					if prompt == "Go on." {
+						time.Sleep(time.Second)
+					}
+				}
+				r.launch()
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if turn.Text() == "Go on." {
+						turn.ShowSteered(<-turn.Steers())
+					}
+					return turn.Hold()
+				}
+				v := r.viewAs(ana, "write")
+				turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
+				pass(time.Second)
+				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+				v.stop(turn)
+				pass(10 * time.Second)
+				seen := []string{"m-1: Do it., by ", "m-1 is saved", "m-81: Use main., by " + ana, "m-81 is dropped"}
+				v.saw(seen...)
+				next := r.turn("m-2", tc.next)
+				pass(100 * time.Millisecond)
+				running := r.running()
+				if running == "" {
+					t.Fatal("the next turn does not run")
+				}
+				again := v.asks("m-81", "Use main.")
+				pass(100 * time.Millisecond)
+				v.ended(again, "")
+				pass(10 * time.Second)
+				v.ended(again, tc.answer)
+				v.saw(append(seen, tc.sees...)...)
+				if started, ok := next.next().(launcherwire.TurnStarted); !ok || started.Turn != running {
+					t.Errorf("the daemon heard %+v of the next message, want that it started with the turn %s", started, running)
+				}
+				wantPrompts(t, r, "Do it.", tc.next)
+			})
+		})
+	}
+}
+
 func TestADroppedMessageIsHeldUntilATurnEndsWell(t *testing.T) {
 	stopped := func(r *rig, v *viewer) {
 		turn := r.turn("m-2", "Wait.").next().(launcherwire.TurnStarted).Turn
@@ -1290,7 +1353,7 @@ func TestNothingIsSaidOfAKeptMessageWhileTheConversationCannotBeRead(t *testing.
 	})
 }
 
-func TestNoTurnStartsByItselfAfterAFullContextOrARefusal(t *testing.T) {
+func TestNoTurnStartsByItselfAfterAFullContext(t *testing.T) {
 	overflow := agentruntest.Overloaded()
 	overflow.Status, overflow.Terminal = 400, "prompt_too_long"
 	for name, tc := range map[string]struct {
@@ -1299,7 +1362,7 @@ func TestNoTurnStartsByItselfAfterAFullContextOrARefusal(t *testing.T) {
 		starts  bool
 	}{
 		"a full context": {overflow, "_failed", false},
-		"a refusal":      {agentruntest.Outcome{Stop: acp.StopReasonRefusal}, "refusal", false},
+		"a refusal":      {agentruntest.Outcome{Stop: acp.StopReasonRefusal}, "refusal", true},
 		"another error":  {agentruntest.Overloaded(), "_failed", true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1415,7 +1478,7 @@ func TestAStopHoldsAMessageUntilATurnEndsWell(t *testing.T) {
 	}
 }
 
-func TestNoNewTryStartsAfterTheModelRefusedATurnOfTheProgram(t *testing.T) {
+func TestTheNewTryStartsAlsoAfterTheModelRefusedATurnOfTheProgram(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := steered(t)
 		r.agent.Refuse = refusesOnce()
@@ -1425,8 +1488,8 @@ func TestNoNewTryStartsAfterTheModelRefusedATurnOfTheProgram(t *testing.T) {
 			return agentruntest.Outcome{Stop: acp.StopReasonRefusal}
 		})
 		pass(time.Hour)
-		v.steer("m-81", "Do it.", held)
-		wantPrompts(t, r, "Do it.")
+		wantPrompts(t, r, "Do it.", "Do it.")
+		v.steer("m-81", "Do it.", legionacp.OutcomeInjected)
 	})
 }
 

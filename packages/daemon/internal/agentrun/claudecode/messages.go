@@ -305,7 +305,7 @@ func (c *Claude) Ending(response acp.PromptResponse, failure error) journal.Endi
 		ending.Reason = launcherwire.EndReasonStopped
 	case ended.result != nil && ended.result.Stop == string(acp.StopReasonRefusal):
 		ending.Reason = launcherwire.EndReasonFailed
-		ending.Error = journal.TurnError{Code: journal.CodeModelRefused, Message: ended.result.said(), Retryable: new(false)}
+		ending.Error = journal.TurnError{Code: journal.CodeModelRefused, Message: ended.result.said(), Retryable: new(true)}
 	case ended.result == nil && response.StopReason != "":
 		ending.Reason = launcherwire.EndReasonInterrupted
 	case ended.result != nil && strings.HasPrefix(ended.result.End, "aborted_"):

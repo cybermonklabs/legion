@@ -965,7 +965,7 @@ func TestAMessageAfterAReportGetsOneTurnWhenItsTurnEndsBadly(t *testing.T) {
 		"the request to the model fails for good": {ends: agentruntest.Overloaded(), later: []string{reads}},
 		"the program dies":                        {by: func(r *rig, _ *viewer) { r.dies() }, later: []string{reads}},
 		"the conversation is too long":            {ends: overflow},
-		"the model refuses":                       {ends: agentruntest.Outcome{Stop: acp.StopReasonRefusal}},
+		"the model refuses":                       {ends: agentruntest.Outcome{Stop: acp.StopReasonRefusal}, later: []string{reads}},
 		"a person stops the turn":                 {ends: agentruntest.Outcome{Stop: acp.StopReasonCancelled}, by: func(r *rig, v *viewer) { v.stop(r.running()) }},
 		"a person stops it, and the program dies": {by: func(r *rig, v *viewer) {
 			v.stop(r.running())

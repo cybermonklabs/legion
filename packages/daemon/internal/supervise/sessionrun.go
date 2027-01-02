@@ -41,6 +41,8 @@ type SessionRun struct {
 	TurnFinished   bool       `json:"turnFinished,omitempty"`
 	TurnFinishedAt time.Time  `json:"turnFinishedAt,omitzero"`
 	Began          time.Time  `json:"began,omitzero"`
+	// TooLong says that the session's conversation was longer than the model takes when the claim failed.
+	TooLong bool `json:"tooLong,omitempty"`
 
 	CodexFreshGeneration uint64 `json:"codexFreshGeneration,omitempty"`
 	CodexHomeGeneration  uint64 `json:"codexHomeGeneration,omitempty"`
@@ -144,7 +146,7 @@ func (m *Machine) sessionLeft() {
 	m.leaving = nil
 	m.forget(leaving.abandoned)
 	if task := leaving.task; task != nil {
-		m.claim.Role, m.claim.AnsweredModel = task.role, ""
+		m.claim.takeRole(task.role)
 		m.lostCause = SessionLossTaskModelChanged
 		if m.deps.SessionLost != nil {
 			m.awaitRecord(afterRecord{lost: &lostSession{claim: m.current(), cause: m.lostCause, detail: task.detail}})

@@ -85,7 +85,7 @@ func pastMiss[T any](ctx context.Context, kv KeyValue, keys string, read func() 
 func (kv KeyValue) lists(ctx context.Context, keys string) (bool, error) {
 	ctx, cancel := kv.boundedRead(ctx)
 	defer cancel()
-	page, err := kv.subjectsPageAt(ctx, keys, math.MaxInt32)
+	page, err := kv.subjectsPageAt(ctx, keys, math.MaxInt32, anyPage)
 	if err == nil {
 		err = current(page, 0)
 	}
@@ -106,7 +106,9 @@ func (kv KeyValue) boundedRead(ctx context.Context) (context.Context, context.Ca
 // stream's leader. It answers nats.ErrKeyNotFound where the bucket holds none from there on, and also
 // where the leader cannot open the first block from there on that could hold one.
 func (kv KeyValue) NextFromLeader(ctx context.Context, keys string, revision uint64) (nats.KeyValueEntry, error) {
-	entry, err := kv.nextFromLeader(ctx, keys, revision)
+	ctx, cancel := kv.boundedRead(ctx)
+	defer cancel()
+	entry, err := AskTwice(func() (nats.KeyValueEntry, error) { return kv.nextFromLeader(ctx, keys, revision) })
 	if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
 		return nil, fmt.Errorf("read the first message under %s of KV bucket %s from revision %d on from its stream's leader: %w", keys, kv.Bucket(), revision, err)
 	}
@@ -114,8 +116,6 @@ func (kv KeyValue) NextFromLeader(ctx context.Context, keys string, revision uin
 }
 
 func (kv KeyValue) nextFromLeader(ctx context.Context, keys string, revision uint64) (nats.KeyValueEntry, error) {
-	ctx, cancel := kv.boundedRead(ctx)
-	defer cancel()
 	prefix := subjectsPrefix(kv.Bucket())
 	request, err := json.Marshal(struct {
 		Seq     uint64 `json:"seq"`
