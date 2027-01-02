@@ -423,8 +423,9 @@ The six share one module, which pins their dependency versions, and one image; t
   - `internal/rolestore` and `internal/rolemailbox/jsstore` are those stores on NATS.
     Of the engine's packages they alone import the NATS client.
 
-  - `internal/roleservice/server` is the program: the endpoints, the two connections, and what it passes on to a listener.
-    While `bus.HubGate` refuses the server of one of its connections, it is not ready, answers `unavailable` once it has started, and runs no pass.
+  - `internal/roleservice/server` is the program: the endpoints, the two connections to each set of NATS servers, and what it passes on to a listener.
+    While `bus.HubGate` refuses a server of `NATS_URLS`, it is not ready, answers `unavailable` once it has started, and runs no pass.
+    While the gate refuses a server of `NATIVE_NATS_URLS`, it is not ready either, and once it has started it goes on without those servers.
 
   A caller is one that the NATS auth callout proved, and it has one address for a role, whichever side serves it: the interface `server.Sender` decides that for each send.
   A request comes in on `envoy.roles.v1.send.<kind>.<identity>[.<context>]`, which the callout lets only that caller publish.
@@ -439,6 +440,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Of such a send the service records nothing, because the stream already drops a repeat of the same id: where no answer comes, the caller repeats the send under that id, and a second record could only disagree with the stream.
   Any number of its processes serve side by side: they share nothing but the stores, where each write names the revision that it was decided on.
   It is ready once it has opened its stores and NATS has its subscriptions, with or without a listener, since the two can start in any order.
+  Of the stores on the servers of `NATIVE_NATS_URLS` it waits only for one that is missing or unfit, and not for servers that are away.
   `cmd/role-service/README.md` holds its settings, the order of a move to it and back, its answers, metrics, logs and stop.
 
 - `internal/fanout` holds the parts of fan-out, which copies each message of the notification log into the mailboxes of the sessions that it is for.
@@ -4621,7 +4623,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   One that starts while one of the two stores of the groups' records is silent cannot know of another record under the same number there.
   For two minutes after a claim, a holder that looks silent and was not seen since is unknown too, because a session claims before its first heartbeat has landed.
   The read service writes the presences of the native sessions, so while it is away, and until it has been back for 300 seconds, an old or missing presence of such a session is unknown as well.
-  Which side serves a role is such a thing too: a service without its stores hands no send to a listener, and a new process takes no request before it has opened them.
+  Which side serves a role is such a thing too: a service that cannot read the groups' records hands no send to a listener, and a new process takes no request before it has opened the stores that stand on the servers of `NATS_URLS`.
 
 - Each act of the role service writes its records in an order that a crash can cut anywhere: the link to a replaced session before the lease, the copy of a message before its outcome, and the outcome of an end before its notice, its gap and the delete.
   The next try of the caller, a repeat of the send, the first pass of a process and each pass in the last hour before a copy's 72 hours are over finish what is missing, so a role message can come twice and never ends in silence.
@@ -4664,6 +4666,16 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An operator calls `ChangeGroup` with `envoy-role-service change-group`, which waits after the note of a loss, so that a store made after the command is made late enough.
   It gives no group another side and moves no role between the two groups: only a move carries the unread mail and holds back a late write of the former side.
 
+- The stores of the role service can stand on two sets of NATS servers that have no link, and `topology.ServersOf` alone says on which set a store stands.
+  The leases, the links, the outcomes and the role mail stand on the servers of `NATIVE_NATS_URLS`, where the agents read them.
+  The servers of `NATS_URLS` hold the log, the presences, the list of private projects and both stores of the groups' records.
+  No act needs one write on both sets: each act writes its records one after the other, and each of these writes can already fail alone, so a crash between the sets leaves what a repeat or the minute pass finishes.
+  Both stores of the groups' records stay on one set, because with one on each a crash could bring an older record back on one of them, and two sides would then serve one role.
+  Without the servers of `NATS_URLS` the service serves nobody, since nothing else says which side serves a role.
+  Without those of `NATIVE_NATS_URLS` it passes on what a listener serves, looks after the groups' records and answers `unavailable` to the rest, so an outage there stops no role that a listener serves.
+  Where `NATIVE_NATS_URLS` is empty, all stores stand on one set.
+  Nothing copies a store from one set to the other, so a stack gets its second set before the service serves a group.
+
 - Role mail lies in four streams, and all mail of one role in one of them, by a number that `topology.RoleMailStreamOf` makes from the project and the role.
   Each stands and fails alone: while one has no leader, its own roles hear `unavailable`, and a pass does the work of the others and is not whole.
   The number stays inside `internal/rolemailbox/jsstore`: a mailbox, a copy's id and what a client sees do not have it.
@@ -4684,9 +4696,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   That JetStream itself has no leader, a server says only half a second after it was asked.
   Each try of `internal/rolestore` has room for both, and the mailbox counts that second outside its tries, so such a read ends within about a second and a half with that server's answer, and does not wait as if nobody had answered.
 
-- An engine has its stores on one NATS connection that never connects again by itself, and every answer and every push leaves on another one.
+- An engine has its stores on one NATS connection to each set of servers, and every answer and every push leaves on another one.
+  None of these connections connects again by itself.
   A bucket that was deleted and made again starts its revisions anew, so a write decided on the old one could land in the new one; and an answer that was judged before a project turned private may not go out on a later connection.
   So a new connection gets a new engine, which reads everything again, and it takes the requests before the hub ends the old one.
+  After the loss of a connection to the servers of `NATIVE_NATS_URLS` alone, an engine on the stores of `NATS_URLS` serves until the others answer again.
 
 - A hand-over of Dispatch does not overtake an older message that is kept for the same role without a keep time of its own.
   A Legion daemon that says that it answers for its stopped agents, which none does today (`legionProjectAnswers`), takes a comment or a message for one at once, so on its stack that one can come before an older event.

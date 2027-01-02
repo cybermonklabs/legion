@@ -158,6 +158,9 @@ Go back in the other order:
 
 ## Connections and stores
 
+This section describes a service whose stores stand on one set of NATS servers.
+"On two sets of NATS servers" below says what differs where `NATIVE_NATS_URLS` names a second set.
+
 The service connects to NATS with its token as the password: as the CONNECT user `role-service` where the requests come, and as `role-storage` to its stores.
 The push that tells a running holder of its mail leaves on the first of the two.
 A push that NATS refuses or loses costs no mail: the message stays in the role's mailbox, and the next minute pass pushes again.
@@ -194,7 +197,6 @@ Who makes a store by hand gives it these settings, and as many copies (`num_repl
 
 A process that has started and then cannot reach a store answers each call and each send `unavailable`.
 It hands no send to a listener then: only the stores say which side serves a role, and a message that a listener stores for a role of this service reaches nobody.
-While the servers of `NATS_URLS` are away, a call on those of `NATIVE_NATS_URLS` can find nobody who takes it, and its caller repeats it until a replica answers.
 
 Role mail lies in four streams, `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3`, and all mail of one role in one of them (`topology.RoleMailStreamOf`).
 Stream `<n>` takes `notifications.envoy.mailbox.role.<n>.>` and no other subject, and its metadata says which one it is and that they are four (`topology.RoleMailStream`).
@@ -203,6 +205,39 @@ A claim and the question who holds the role need no mail, and every other role i
 A minute pass does its work for the others and is not whole.
 Until all waiting mail can be listed again, the ages of the unread messages rise and never fall, so an alert can go on for a message that has ended.
 When one stream is lost or has to be restored, follow "When one store is lost": every holder then hears of a gap, also one whose mail lies in another stream.
+
+### On two sets of NATS servers
+
+Each of the nine stores stands on one of the two sets, and the service looks for it there alone:
+
+| Servers | Stores of the service |
+| --- | --- |
+| `NATS_URLS` | `KV_envoy_role_groups` and `KV_envoy_role_groups_copy`, beside the log, the presences and the list of private projects |
+| `NATIVE_NATS_URLS` | `KV_envoy_role_leases`, `KV_envoy_role_succession`, `KV_envoy_role_outcomes` and the four streams of role mail |
+
+The service has two connections to each set.
+It takes each request on both sets, and its answer goes out on the set from which the request came.
+The push to a running holder leaves on the servers of `NATIVE_NATS_URLS`.
+
+**While the servers of `NATIVE_NATS_URLS` are away,** each process goes on without them, also one that starts then.
+It passes on what a listener serves and looks after the groups' records, and every other call and send hears `unavailable`.
+`/readyz` stays at 200, and the process looks for the servers again every 2 seconds.
+
+**While the servers of `NATS_URLS` are away,** the service serves no role, since only the groups' records say which side serves one.
+`/readyz` answers 503.
+A call on the servers of `NATIVE_NATS_URLS` can find nobody who takes it, and its caller repeats it until a replica answers.
+
+**A store on the servers of `NATIVE_NATS_URLS` that is missing or unfit** keeps a new process from taking requests, and `/readyz` names the store.
+A process that has started goes on without those servers and stays ready.
+Its log and the metric `envoy_role_service_servers_connected` tell it.
+
+**While the hub's rule refuses the build of a server of `NATIVE_NATS_URLS`,** `/readyz` answers 503.
+A new process takes no request then, and one that has started goes on without those servers.
+A build there that cannot be read counts as a server that is away.
+
+Nothing copies a store from one set to the other.
+So give a stack its second set before the service serves a group.
+Delete the seven stores of the second row on the servers of `NATS_URLS` first: a replica without `NATIVE_NATS_URLS` then finds them missing and takes no request.
 
 ## Which side serves a role
 
@@ -621,6 +656,7 @@ Such a caller is served as when it calls itself, but for these points:
 - `GET /readyz`: 200 while the service is connected to NATS and NATS has taken its subscriptions, else 503 with the reason in `error`, and 503 once it stops.
   A new process subscribes once it has opened its stores, and until then names the store that it waits for.
   A process that has started stays ready when it loses its stores, but not while the hub's rule refuses the build of a NATS server that it is connected to.
+  "On two sets of NATS servers" says which of this holds for the servers of `NATIVE_NATS_URLS`.
   It looks for no listener.
   `the hub's nats-server build does not carry the fix` and `the hub's nats-server build cannot be read` say that the rule refuses the server of one of the two connections (`packages/envoy/README.md`, "The hub's nats-server build").
   Meanwhile a new process takes no request, and one that has started answers each call and each send `unavailable` and changes nothing in its stores.

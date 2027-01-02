@@ -46,9 +46,23 @@ row, and answers as in `released`.
 The phase counts when the login signs in.
 An open connection keeps its rights until it ends, ten minutes at most, also when a hold starts or the row can no longer be read.
 
-Use this when one of the nine is lost, but not when it is only `envoy_role_groups` or only `envoy_role_groups_copy`.
+**On two sets of servers** ([Two sets of servers](#two-sets-of-servers)) `KV_envoy_role_groups` and `KV_envoy_role_groups_copy` stand on today's servers, and the other seven on the new ones.
+The steps below are for one set.
+
+Use this when one of the nine is lost, but not when the lost ones are `envoy_role_groups`, `envoy_role_groups_copy` or both.
 These two hold the same keys, so a lost one comes back alone while the other stands: a reviewed change sets `ENVOY_COPIED_BUCKET_REPAIR` to `create:<name>`, and the deploy makes that store again.
 Delete nothing then.
+
+**When both are lost and the other seven stand,** delete nothing either, because the seven hold good leases and unread mail.
+On two sets of servers that is the loss of both on today's servers while the new ones stand:
+
+1. Make the two again with a login of your deployment that may, in the form that [Connections and stores](../../cmd/role-service/README.md#connections-and-stores) lists.
+
+2. Write the record of each group with the side that served it last, as [The two buckets of the groups' records](../../cmd/role-service/README.md#the-two-buckets-of-the-groups-records) says.
+   Until then each call for a role hears `unavailable`.
+
+3. If the listeners' bucket `envoy_roles` was lost too, go on as after a loss of the leases ([When one store is lost](../../cmd/role-service/README.md#when-one-store-is-lost)).
+   A claim that a listener took without the records can have a higher epoch than the lease, and each agent then claims anew above both.
 
 The deploy job is the provisioning Job that runs `envoy-infra topology apply`.
 Both ways need a release whose deploy job makes the nine stores and reads `ENVOY_COPIED_BUCKET_REPAIR`.
@@ -1035,6 +1049,8 @@ each, with the same seed files and entries. A request belongs to the set over wh
    `broker: the login that cuts NATS connections signed in` once for each of them. Until then a connection
    there stays until its login ends, also when its right has ended.
 6. Give the programs the second address.
+   The role service takes it as `NATIVE_NATS_URLS`, and then looks for seven of its nine stores on the new servers alone.
+   Make those seven there first, and delete them on today's servers ([On two sets of NATS servers](../../cmd/role-service/README.md#on-two-sets-of-nats-servers)).
 
 **To go back**, first take the second address off the programs. Empty both settings 16 minutes later, or
 run the older release then. If they go first, today's servers finish an end whose connection may still stand
