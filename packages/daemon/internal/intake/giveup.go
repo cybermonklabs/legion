@@ -311,6 +311,17 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 		}
 		if unowned && outcome.dropUnowned {
 			dropping = true
+			// E control c-routed-actions unowned-notice: a notice for the unowned event is injected.
+			if key, _, ok := subjectforms.IssueEventKey(intakeSubject(r.spec.Project, failing.Subject)); ok {
+				row, err := record.NewOutboxRow(key, record.Notice{Kind: record.EventGivenUpNotice, Role: claim.RoleArchitect,
+					Reason: "Legion could not process event " + failing.EventID}, now)
+				if err != nil {
+					return err
+				}
+				if err := record.NewStore().Enqueue(ctx, tx, row); err != nil {
+					return err
+				}
+			}
 			return r.dropFailedEvent(ctx, tx, message, metadata, failing, lastError)
 		}
 		failure, noted, err := note(ctx, tx)
