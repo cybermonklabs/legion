@@ -537,11 +537,11 @@ if [ -n "$needs_omp" ] || [ -n "$needs_claude" ]; then
     fail "bun install failed; see $evidence/logs/bun-install.log"
 fi
 if [ -n "$needs_omp" ]; then
-  tarball=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" pi-envoy "$work/pack" 2>"$evidence/logs/pack-pi-envoy.log") ||
-    fail "pi-envoy did not pack; see $evidence/logs/pack-pi-envoy.log"
-  mkdir -p "$work/pi-envoy"
-  tar xzf "$tarball" -C "$work/pi-envoy" --strip-components=1
-  note "pi-envoy $(jq -r .version "$work/pi-envoy/package.json") from this checkout"
+  for packed in pi-envoy pi-dispatch; do
+    tarball=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" "$packed" "$work/pack/$packed" 2>"$evidence/logs/pack-$packed.log") || fail "$packed did not pack; see $evidence/logs/pack-$packed.log"
+    mkdir -p "$work/$packed" && tar xzf "$tarball" -C "$work/$packed" --strip-components=1
+    note "$packed $(jq -r .version "$work/$packed/package.json") from this checkout"
+  done
 fi
 if [ -n "$needs_claude" ]; then
   mkdir -p "$work/claude-code" "$work/npm-cache" "$work/claude-config"
@@ -689,7 +689,7 @@ dispatch_cli() {
     XDG_DATA_HOME="$work/cli-home/data" XDG_CACHE_HOME="$work/cli-home/cache" \
     DISPATCH_STATE_DIR="$work/cli-state/dispatch" DISPATCH_URL="$dispatch_url" \
     DISPATCH_TOKEN="$(cat "$work/dispatch-token")" DISPATCH_SESSION_ID="$session" \
-    DISPATCH_HOST=omp -- "$work/pi-envoy/bin/dispatch" "$@")
+    DISPATCH_HOST=omp -- "$work/pi-dispatch/bin/dispatch" "$@")
 }
 
 make_issue() {

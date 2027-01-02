@@ -360,6 +360,19 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 			want:     runtime.NotRecordedProcess, detail: []string{"runs generation 2, not the recorded 1"},
 		},
 		{
+			row:      "8 the role exit includes the Dispatch installation check for status 78",
+			objects:  withPod(modeRunning, nil, recorded, sandboxUID, running),
+			launcher: &shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 1, Code: 78}},
+			want:     runtime.Gone, detail: []string{"reports generation 1 exited (code 78", "bin/dispatch", "dist/dispatch.js"},
+			absent: []string{"fake logs"},
+		},
+		{
+			row:      "8 an ordinary role exit does not identify a plugin problem",
+			objects:  withPod(modeRunning, nil, recorded, sandboxUID, running),
+			launcher: &shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 1, Code: 1}},
+			want:     runtime.Gone, detail: []string{"reports generation 1 exited (code 1,"}, absent: []string{"bin/dispatch", "dist/dispatch.js", "fake logs"},
+		},
+		{
 			row:      "8 the launcher reports the recorded generation exited",
 			objects:  withPod(modeRunning, nil, recorded, sandboxUID, running),
 			launcher: &shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 1, Code: 143, Signal: "terminated"}},

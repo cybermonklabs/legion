@@ -365,13 +365,14 @@ ARG LEGION_REVISION
 ARG LEGION_CONTRACT_ORDER
 ARG PI_LEGION_VERSION
 ARG PI_ENVOY_VERSION
+ARG PI_DISPATCH_VERSION
 ARG LEGION_GO_TAGS=
 RUN test -n "$LEGION_REVISION" \
     && test -n "$LEGION_CONTRACT_ORDER" \
     && ldflags="-X main.revision=${LEGION_REVISION} -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=${LEGION_CONTRACT_ORDER}" \
-    && if [ -n "$PI_LEGION_VERSION" ] && [ -n "$PI_ENVOY_VERSION" ]; then ldflags="$ldflags -X main.piLegionVersion=${PI_LEGION_VERSION} -X main.piEnvoyVersion=${PI_ENVOY_VERSION}"; fi \
+    && if [ -n "$PI_LEGION_VERSION" ] && [ -n "$PI_ENVOY_VERSION" ]; then ldflags="$ldflags -X main.piLegionVersion=${PI_LEGION_VERSION} -X main.piEnvoyVersion=${PI_ENVOY_VERSION}"; if [ -n "$PI_DISPATCH_VERSION" ]; then ldflags="$ldflags -X main.piDispatchVersion=${PI_DISPATCH_VERSION}"; fi; fi \
     && daemon_flags="-X github.com/sjawhar/legion/daemon/internal/app.revision=${LEGION_REVISION} -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=${LEGION_CONTRACT_ORDER}" \
-    && if [ -n "$PI_LEGION_VERSION" ] && [ -n "$PI_ENVOY_VERSION" ]; then daemon_flags="$daemon_flags -X github.com/sjawhar/legion/daemon/internal/app.piLegionVersion=${PI_LEGION_VERSION} -X github.com/sjawhar/legion/daemon/internal/app.piEnvoyVersion=${PI_ENVOY_VERSION}"; fi \
+    && if [ -n "$PI_LEGION_VERSION" ] && [ -n "$PI_ENVOY_VERSION" ]; then daemon_flags="$daemon_flags -X github.com/sjawhar/legion/daemon/internal/app.piLegionVersion=${PI_LEGION_VERSION} -X github.com/sjawhar/legion/daemon/internal/app.piEnvoyVersion=${PI_ENVOY_VERSION}"; if [ -n "$PI_DISPATCH_VERSION" ]; then daemon_flags="$daemon_flags -X github.com/sjawhar/legion/daemon/internal/app.piDispatchVersion=${PI_DISPATCH_VERSION}"; fi; fi \
     && CGO_ENABLED=0 go build -tags "$LEGION_GO_TAGS" -ldflags "$ldflags" -o /out/legion ./cmd/legion \
     && CGO_ENABLED=0 go build -tags "$LEGION_GO_TAGS" -ldflags "$daemon_flags" -o /out/legiond ./cmd/legiond \
     && CGO_ENABLED=0 go build -ldflags "-X main.revision=${LEGION_REVISION}" -o /out/legion-harness ./cmd/legion-harness \
@@ -1357,6 +1358,7 @@ ARG ROLE_RULES=2
 LABEL org.cybermonklabs.envoy.role-rules=${ROLE_RULES}
 ARG PI_LEGION_VERSION
 ARG PI_ENVOY_VERSION
+ARG PI_DISPATCH_VERSION
 USER root
 RUN for dir in /opt/legion/pi-envoy/dist /opt/legion/claude-envoy/dist; do \
       printf '%s\n' "$LEGION_REVISION" > "$dir/build-commit" && chmod 0444 "$dir/build-commit"; \
@@ -1365,10 +1367,11 @@ USER 1000:1000
 ARG JJ_TOOL
 RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/pi-envoy.json \
     --mount=type=bind,source=packages/pi-legion/package.json,target=/tmp/source/pi-legion.json \
+    --mount=type=bind,source=plugins/pi-dispatch/package.json,target=/tmp/source/pi-dispatch.json \
     --mount=type=bind,source=packages/contracts/fixtures/daemon-api/released-contracts.json,target=/tmp/source/released-contracts.json \
     set -eu; \
-    for plugin in pi-envoy pi-legion; do \
-      case "$plugin" in pi-envoy) want="${PI_ENVOY_VERSION:-}" ;; *) want="${PI_LEGION_VERSION:-}" ;; esac; \
+    for plugin in pi-envoy pi-legion pi-dispatch; do \
+      case "$plugin" in pi-envoy) want="${PI_ENVOY_VERSION:-}" ;; pi-dispatch) want="${PI_DISPATCH_VERSION:-}" ;; *) want="${PI_LEGION_VERSION:-}" ;; esac; \
       if [ -n "$want" ]; then source="the release's"; else \
         source="this commit's"; want="$(jq -er '.version | strings' "/tmp/source/$plugin.json")"; \
       fi; \
@@ -1455,6 +1458,7 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     expected="legion (devel) commit ${LEGION_REVISION}"; \
     if [ -n "${PI_LEGION_VERSION:-}" ] && [ -n "${PI_ENVOY_VERSION:-}" ]; then \
       expected="$(printf '%s\nplugins @sjawhar/pi-legion %s @sjawhar/pi-envoy %s' "$expected" "$PI_LEGION_VERSION" "$PI_ENVOY_VERSION")"; \
+      if [ -n "${PI_DISPATCH_VERSION:-}" ]; then expected="$expected @sjawhar/pi-dispatch $PI_DISPATCH_VERSION"; fi; \
     fi; \
     test "$version" = "$expected"; \
     daemon_version="$(legiond version)"; echo "$daemon_version"; \

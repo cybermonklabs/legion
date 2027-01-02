@@ -1,22 +1,25 @@
 # lib/install-plugin-profile.sh
 
-Installs `@sjawhar/pi-envoy` or `@sjawhar/pi-legion` into a named OMP profile, packed the way the release packs it, so a stage proof runs the branch-built plugins and the user's own profiles are never touched.
-A Legion pane needs both — the daemon's boot gate refuses `pi-legion` without `pi-envoy` — so every stage calls it twice, with a `--dest` of its own each time.
+The installer packs one Oh My Pi plugin from the checkout and installs it in a named test profile.
+Install Pi Dispatch first so `dispatch` remains available when Pi Envoy starts forwarding commands to it.
+Use a separate destination for each plugin.
 
 ```sh
 bun install --frozen-lockfile     # once, at the workspace root: it writes each package's node_modules and the root's node_modules/.bun store they link into
 . scripts/e2e/lib/omp-home.sh && make_omp_home "$work/omp-home"
+dispatch_manifest=$(scripts/e2e/lib/install-plugin-profile.sh --package pi-dispatch --profile legion-e2e-$$ --home "$work/omp-home" --dest "$work/pi-dispatch")
 envoy_manifest=$(scripts/e2e/lib/install-plugin-profile.sh --package pi-envoy --profile legion-e2e-$$ --home "$work/omp-home" --dest "$work/pi-envoy")
 manifest=$(scripts/e2e/lib/install-plugin-profile.sh --package pi-legion --profile legion-e2e-$$ --home "$work/omp-home" --dest "$work/pi-legion")
+# → $work/omp-home/.omp/profiles/legion-e2e-<pid>/plugins/node_modules/@sjawhar/pi-dispatch/package.json
 # → $work/omp-home/.omp/profiles/legion-e2e-<pid>/plugins/node_modules/@sjawhar/pi-envoy/package.json
 # → $work/omp-home/.omp/profiles/legion-e2e-<pid>/plugins/node_modules/@sjawhar/pi-legion/package.json
 ```
 
 Each item below names a flag, then what it means.
 
-- `--package <pi-envoy|pi-legion>`
+- `--package <pi-envoy|pi-legion|pi-dispatch>`
 
-  the plugin to install, by its directory under `packages/`; any other value is refused.
+  Choose `pi-dispatch` from `plugins/` or `pi-envoy` or `pi-legion` from `packages/`.
   The listing below is checked by that package's npm name.
 
 - `--profile <name>`
@@ -51,7 +54,7 @@ Each item below names a flag, then what it means.
 
   optional: a tarball made by [`lib/pack-plugin.sh`](./pack-plugin.md#libpack-pluginsh), installed without packing again.
   The skill-scenario rig passes the current checkout's `rig_plugins` archives through `SKILL_SCENARIOS_PREBUILT_PLUGINS` only with a matching source-tree key.
-  An empty value, a missing file or a manifest naming another package than `packages/<package>/package.json` is refused.
+  The installer refuses an empty path, a missing file or a package name that differs from the selected plugin’s manifest.
 
 The first four flags are required; each refusal names its flag and exits 2.
 Stdout is exactly one line, the installed manifest's path as `HOME=<home> OMP_PROFILE=<name> omp plugin list --json` reports the plugin;

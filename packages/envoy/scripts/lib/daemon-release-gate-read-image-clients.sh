@@ -138,7 +138,7 @@ project_clients() {
     unknown=$((unknown + 1))
     return
   fi
-  if ! [[ $second =~ ^plugins\ @sjawhar/pi-legion\ [^\ ]+\ @sjawhar/pi-envoy\ ([0-9A-Za-z.+-]+)$ ]]; then
+  if ! [[ $second =~ ^plugins\ @sjawhar/pi-legion\ [^\ ]+\ @sjawhar/pi-envoy\ ([0-9A-Za-z.+-]+)(\ @sjawhar/pi-dispatch\ [0-9A-Za-z.+-]+)?$ ]]; then
     printf "UNKNOWN: %s: %s's /opt/legion/bin/legion version prints \"%s\" as its second line, which names no @sjawhar/pi-envoy version\n" "$label" "$ref" "$(printable "$second")"
     unknown=$((unknown + 1))
     return

@@ -2503,3 +2503,16 @@ func TestTestPostgresSettlesFromTheFile(t *testing.T) {
 		t.Error("test_postgres: true settled false")
 	}
 }
+
+func TestPluginsBlockReadsAnOptionalPiDispatch(t *testing.T) {
+	path := writeConfigFile(t, kubernetesFile+"    plugins:\n      pi_legion: 9.7.0\n      pi_envoy: 9.6.1\n      pi_dispatch: 9.5.0\n")
+	cfg, err := LoadForValidation(path, noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := cfg.Runtime.Kubernetes.Plugins
+	want := &PluginsConfig{PiLegion: "9.7.0", PiEnvoy: "9.6.1", PiDispatch: "9.5.0"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("plugins = %+v, want %+v", got, want)
+	}
+}

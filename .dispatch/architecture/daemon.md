@@ -24,6 +24,7 @@ depends_on:
   envoy-client: build
   envoy-listener: build
   envoy-role-service: runtime
+  pi-dispatch: build
   pi-envoy: build
   pi-legion: build
   pi-shared: build

@@ -4,7 +4,7 @@ set -euo pipefail
 me=install-plugin-profile
 refuse() {
   echo "$me: $*" >&2
-  echo "usage: $0 --package <pi-envoy|pi-legion> --profile <name> --home <dir> --dest <dir> [--tarball <file>]" >&2
+  echo "usage: $0 --package <pi-envoy|pi-legion|pi-dispatch> --profile <name> --home <dir> --dest <dir> [--tarball <file>]" >&2
   exit 2
 }
 
@@ -22,7 +22,7 @@ tarball=
 while [ $# -gt 0 ]; do
   case "$1" in
   --package)
-    [ $# -ge 2 ] || refuse "--package needs a value: pi-envoy or pi-legion, the plugin to install"
+    [ $# -ge 2 ] || refuse "--package needs a value. Choose pi-envoy, pi-legion or pi-dispatch."
     package=$2 have_package=1
     shift 2
     ;;
@@ -59,10 +59,10 @@ while [ $# -gt 0 ]; do
   *) refuse "unknown argument: $1" ;;
   esac
 done
-[ -n "$have_package" ] || refuse "--package is required: pi-envoy or pi-legion, the plugin to install"
+[ -n "$have_package" ] || refuse "--package is required: pi-envoy, pi-legion or pi-dispatch, the plugin to install"
 case "$package" in
-pi-envoy | pi-legion) ;;
-*) refuse "--package '$package' is not a plugin this checkout packs; it is pi-envoy or pi-legion" ;;
+pi-envoy | pi-legion | pi-dispatch) ;;
+*) refuse "--package '$package' is not a plugin this checkout packs; it is pi-envoy, pi-legion or pi-dispatch" ;;
 esac
 [ -n "$have_profile" ] || refuse "--profile is required: the OMP profile to install into"
 [ -n "$have_home" ] || refuse "--home is required: the HOME Oh My Pi runs under for the profile"
@@ -123,8 +123,12 @@ trap 'exit 143' TERM
 packed=$(tar xzOf "$tarball" package/package.json)
 name=$(jq -r .name <<<"$packed")
 version=$(jq -r .version <<<"$packed")
-wanted=$(jq -r .name "$root/packages/$package/package.json")
-[ "$name" = "$wanted" ] || refuse "--tarball $tarball holds $name, not $wanted, the npm name of packages/$package"
+case "$package" in
+pi-dispatch) package_parent=plugins ;;
+*) package_parent=packages ;;
+esac
+wanted=$(jq -r .name "$root/$package_parent/$package/package.json")
+[ "$name" = "$wanted" ] || refuse "--tarball $tarball holds $name, not $wanted, the npm name of $package_parent/$package"
 
 mkdir -p "$dest"
 tar xzf "$tarball" -C "$dest" --strip-components=1

@@ -734,6 +734,7 @@ type rig struct {
 	agentPrograms         []string
 	envoyProgram          bool
 	envoyCommand          bool
+	piDispatch            bool
 	givesReports          bool
 	lacksTaskStart        bool
 	refuseTaskCheckout    bool
@@ -1869,6 +1870,7 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 		TaskWorktrees: g.taskWorktrees, AgentPrograms: g.agentPrograms, SendsReports: !g.givesReports,
 		EnvoyProgram:      g.envoyProgram,
 		EnvoyCommand:      g.envoyCommand,
+		PiDispatch:        g.piDispatch,
 		DispatchTaskStart: !g.lacksTaskStart,
 		CredentialWait:    !g.legacyCredentialHello,
 	})

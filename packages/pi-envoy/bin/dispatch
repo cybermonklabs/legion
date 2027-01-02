@@ -1,5 +1,49 @@
 #!/bin/sh
-here=$(CDPATH='' cd "$(dirname "$0")" && pwd)
-cli="$here/../dist/dispatch.js"
-[ -f "$cli" ] || { echo "dispatch: $cli is missing; build the plugin (bun run build)" >&2; exit 2; }
-exec bun "$cli" "$@"
+self=$0
+private_paths() {
+  shared=$(find -L "$@" -prune -perm -0002 -print) || return 1
+  [ -z "$shared" ]
+}
+try_dispatch() {
+  parent=$1
+  shift
+  package="$parent/pi-dispatch"
+  cli="$package/bin/dispatch"
+  [ -f "$cli" ] && [ -x "$cli" ] && [ ! "$cli" -ef "$self" ] || return
+  [ -f "$package/dist/dispatch.js" ] || return
+  private_paths "$parent" "$package" "$package/bin" "$cli" "$package/dist" "$package/dist/dispatch.js" || return
+  exec "$cli" "$@"
+}
+while [ -L "$self" ]; do
+  case $self in
+    */pi-envoy/bin/dispatch|pi-envoy/bin/dispatch)
+      installed=$(CDPATH='' cd -L -- "$(dirname -- "$self")/.." && pwd -L)
+      try_dispatch "${installed%/*}" "$@" ;;
+  esac
+  link=$(readlink -- "$self")
+  case $link in
+  /*) self=$link ;;
+  *) self=$(dirname -- "$self")/$link ;;
+  esac
+done
+plugin=$(CDPATH='' cd -P -- "$(dirname -- "$self")/.." && pwd -P)
+installed=$(CDPATH='' cd -L -- "$(dirname -- "$self")/.." && pwd -L)
+try_dispatch "${installed%/*}" "$@"
+[ "$installed" = "$plugin" ] || try_dispatch "${plugin%/*}" "$@"
+case $plugin in
+  */packages/pi-envoy)
+    root=${plugin%/packages/pi-envoy}
+    if ! private_paths "${root:-/}"; then
+      echo "dispatch: refusing pi-dispatch under a world-writable checkout" >&2
+      exit 127
+    fi
+    parent=$root/plugins
+    try_dispatch "$parent" "$@"
+    if [ -f "$parent/pi-dispatch/bin/dispatch" ] && [ ! -f "$parent/pi-dispatch/dist/dispatch.js" ]; then
+      echo "dispatch: build $parent/pi-dispatch with bun run build" >&2
+      exit 2
+    fi
+    ;;
+esac
+echo "dispatch: install @sjawhar/pi-dispatch beside @sjawhar/pi-envoy with omp plugin install @sjawhar/pi-dispatch" >&2
+exit 127

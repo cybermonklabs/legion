@@ -101,7 +101,7 @@ func newProbeImageCommand(stdout, stderr io.Writer, vwsdPath, agentPreload strin
 	flags.StringVar(&f.contract, "daemon-api-version", strconv.Itoa(api.DaemonAPIVersion()),
 		"the daemon API contract the image's pi-legion must declare (the daemon's probe Sandbox passes its own)")
 	flags.StringVar(&f.pluginRoot, "plugin-root", "", "the Legion plugin directory a pod loads as an explicit extension, which the load probe loads the same way (required)")
-	flags.StringVar(&f.envoyPluginRoot, "envoy-plugin-root", "", "the Envoy plugin directory a pod loads as its other explicit extension, which the load probe loads the same way (required)")
+	flags.StringVar(&f.envoyPluginRoot, "envoy-plugin-root", "", "the Envoy plugin directory a pod loads as its other explicit extension, which the load probe loads the same way, with the pi-dispatch directory beside it when that holds a package.json (required)")
 	flags.StringVar(&f.claudeRoot, "claude-root", imageClaudeRoot, "the claude-envoy package root a worker on the `claude` backend loads, which the image build's Claude lane and the `claude-code` row check")
 	flags.StringVar(&f.claudeCodePin, "claude-code-pin", imageClaudeCodePin, "the directory of the package.json and package-lock.json a pod installs Claude Code from at launch, which the image build's Claude lane and the `claude-code` row check")
 	flags.BoolVar(&f.podSafety, "pod-safety", false, "run the probes on a pod's baseline (internal/podsafety), as a pod's shim starts Oh My Pi")
@@ -351,6 +351,11 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 	}
 	if natsUser != "" {
 		fmt.Fprintln(stdout, bootprobe.NATSUserLine(natsUser))
+	}
+	if root, err := filepath.Abs(f.envoyPluginRoot); err == nil {
+		if dispatch := daemon.DispatchPluginBeside(root); dispatch != "" {
+			fmt.Fprintln(stdout, "probe-image: pi-dispatch-plugin="+dispatch)
+		}
 	}
 	var marks []string
 	if f.virtualWorkspace {

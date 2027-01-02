@@ -109,7 +109,7 @@ var defaultVolumeTrim = VolumeTrimConfig{Enabled: true, HighPercent: 85, LowPerc
 func DefaultVolumeTrim() VolumeTrimConfig { return defaultVolumeTrim }
 
 type PluginsConfig struct {
-	PiLegion, PiEnvoy string
+	PiLegion, PiEnvoy, PiDispatch string
 }
 
 type Scheduling struct {
@@ -371,6 +371,11 @@ func readPlugins(value *yaml.Node) (*PluginsConfig, error) {
 	}
 	if block.PiEnvoy, err = readPluginSource(fields["pi_envoy"], pluginsKey+".pi_envoy"); err != nil {
 		return nil, err
+	}
+	if fields["pi_dispatch"] != nil {
+		if block.PiDispatch, err = readPluginSource(fields["pi_dispatch"], pluginsKey+".pi_dispatch"); err != nil {
+			return nil, err
+		}
 	}
 	return block, nil
 }

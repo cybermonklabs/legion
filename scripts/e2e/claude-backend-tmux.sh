@@ -788,6 +788,7 @@ dispatch_human PATCH "/api/v2/projects/$project" "$(jq -cn --arg repo "$repo" '{
 plugin_omp=()
 [ -z "${LEGION_OMP_PATH:-}" ] || plugin_omp=(--omp-path "$LEGION_OMP_PATH")
 envoy_manifest=$(bash "$root/scripts/e2e/lib/install-plugin-profile.sh" --package pi-envoy --profile "$profile" --home "$omp_home" --dest "$work/pi-envoy" "${plugin_omp[@]}")
+bash "$root/scripts/e2e/lib/install-plugin-profile.sh" --package pi-dispatch --profile "$profile" --home "$omp_home" --dest "$work/pi-dispatch" "${plugin_omp[@]}" >"$work/pi-dispatch.manifest"
 manifest=$(bash "$root/scripts/e2e/lib/install-plugin-profile.sh" --package pi-legion --profile "$profile" --home "$omp_home" --dest "$work/pi-legion" "${plugin_omp[@]}")
 pin=$(<"$root/.omp-pin")
 resolve_omp
@@ -820,7 +821,9 @@ EOF
 
 
 start_daemon LEGION_CLAUDE_PATH="$claude_bin" LEGION_CLAUDE_PLUGIN_DIR="$work/claude-envoy"
-note "project $project, profile $profile, plugins $(jq -r '.name + "@" + .version' "$envoy_manifest") and $(jq -r '.name + "@" + .version' "$manifest"), NATS/Dispatch/daemon ports $port_nats/$port_dispatch/$port_daemon"
+plugin_manifests=("$envoy_manifest" "$(<"$work/pi-dispatch.manifest")" "$manifest")
+plugin_versions=$(jq -sr 'map(.name + "@" + .version) | join(", ")' "${plugin_manifests[@]}")
+note "project $project, profile $profile, plugins $plugin_versions, NATS/Dispatch/daemon ports $port_nats/$port_dispatch/$port_daemon"
 
 
 

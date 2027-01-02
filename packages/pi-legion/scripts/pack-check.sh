@@ -23,7 +23,7 @@ for shipped in package/dist/legion.js package/dist/THIRD_PARTY_NOTICES package/d
 done
 for envoy in package/dist/envoy.js package/dist/skills/dispatch-first/ package/dist/skills/using-dispatch/ package/dist/skills/asking-well/; do
   if grep -qF "$envoy" "$scratch/listing"; then
-    echo "::error::the pi-legion tarball ships $envoy, which is the Envoy plugin's" >&2
+    echo "::error::the pi-legion tarball ships $envoy, which another plugin ships" >&2
     exit 1
   fi
 done

@@ -90,7 +90,7 @@ func ResolvedPlugins(cfg config.Config) (*runtime.PluginInstall, string) {
 	if k.PluginsFromBinary {
 		source = PluginsFromBinary
 	}
-	return &runtime.PluginInstall{PiLegion: k.Plugins.PiLegion, PiEnvoy: k.Plugins.PiEnvoy, Contract: api.DaemonAPIVersion()}, source
+	return &runtime.PluginInstall{PiLegion: k.Plugins.PiLegion, PiEnvoy: k.Plugins.PiEnvoy, PiDispatch: k.Plugins.PiDispatch, Contract: api.DaemonAPIVersion()}, source
 }
 
 const probeBudgetMargin = 60 * time.Second
@@ -127,7 +127,8 @@ func logPlugins(log *slog.Logger, plugins *runtime.PluginInstall, source string)
 		log.Warn("daemon: this daemon knows no plugin versions to relaunch a stale process onto; set runtime.kubernetes.plugins or run a release build")
 		return
 	}
-	log.Info("daemon: stale-plugin relaunches install", "piLegion", api.PluginSourceOf(plugins.PiLegion), "piEnvoy", api.PluginSourceOf(plugins.PiEnvoy), "source", source)
+	log.Info("daemon: stale-plugin relaunches install", "piLegion", api.PluginSourceOf(plugins.PiLegion), "piEnvoy", api.PluginSourceOf(plugins.PiEnvoy),
+		"piDispatch", api.PluginSourceOf(plugins.PiDispatch), "source", source)
 }
 
 func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan) error {

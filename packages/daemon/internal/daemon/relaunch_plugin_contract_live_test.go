@@ -138,19 +138,21 @@ func newContractProofLive(t *testing.T) *contractProofLive {
 	contractProofNote("legion %s and the launch adapter %s, both built from %s", legion, l.adapterTool, root)
 	envoyTarball := packContractProofPlugin(t, root, work, "pi-envoy", "")
 	legionTarball := packContractProofPlugin(t, root, work, "pi-legion", "")
+	dispatchTarball := packContractProofPlugin(t, root, work, "pi-dispatch", "")
 	olderTarball := packContractProofPlugin(t, root, work, "pi-legion", strconv.Itoa(l.older))
-	l.configured = l.image(t, work, "configured", idleRigImage, envoyTarball, legionTarball, contract)
-	l.other = l.image(t, work, "other", contractProofOtherImage, envoyTarball, legionTarball, contract)
-	l.olderImage = l.image(t, work, "older", moveOlderImage, envoyTarball, olderTarball, l.older)
+	l.configured = l.image(t, work, "configured", idleRigImage, envoyTarball, legionTarball, dispatchTarball, contract)
+	l.other = l.image(t, work, "other", contractProofOtherImage, envoyTarball, legionTarball, dispatchTarball, contract)
+	l.olderImage = l.image(t, work, "older", moveOlderImage, envoyTarball, olderTarball, dispatchTarball, l.older)
 	l.images = map[string]contractProofImage{idleRigImage: l.configured, contractProofOtherImage: l.other, moveOlderImage: l.olderImage}
-	l.pinned = legionruntime.PluginInstall{PiLegion: legionTarball, PiEnvoy: envoyTarball, Contract: contract}
+	l.pinned = legionruntime.PluginInstall{PiLegion: legionTarball, PiEnvoy: envoyTarball, PiDispatch: dispatchTarball, Contract: contract}
 	l.configuredPair = legionruntime.PluginInstall{
-		PiLegion: copyContractProofFile(t, legionTarball, filepath.Join(work, "configured-pair")),
-		PiEnvoy:  copyContractProofFile(t, envoyTarball, filepath.Join(work, "configured-pair")),
-		Contract: contract,
+		PiLegion:   copyContractProofFile(t, legionTarball, filepath.Join(work, "configured-pair")),
+		PiEnvoy:    copyContractProofFile(t, envoyTarball, filepath.Join(work, "configured-pair")),
+		PiDispatch: copyContractProofFile(t, dispatchTarball, filepath.Join(work, "configured-pair")),
+		Contract:   contract,
 	}
-	contractProofNote("the pinned pair %s and %s; the configured pair, the same builds, %s and %s",
-		l.pinned.PiLegion, l.pinned.PiEnvoy, l.configuredPair.PiLegion, l.configuredPair.PiEnvoy)
+	contractProofNote("the pinned plugins %s, %s and %s; the configured plugins, the same builds, %s, %s and %s",
+		l.pinned.PiLegion, l.pinned.PiEnvoy, l.pinned.PiDispatch, l.configuredPair.PiLegion, l.configuredPair.PiEnvoy, l.configuredPair.PiDispatch)
 	if err := os.MkdirAll(l.links, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +163,7 @@ func newContractProofLive(t *testing.T) *contractProofLive {
 	l.adapter = newLaunchAdapterRig(t, legion, filepath.Join(l.evidence, "launch-adapter"), bun)
 
 	t.Cleanup(l.keepEvidence)
-	configuredPair, pinned := config.PluginsConfig{PiLegion: l.configuredPair.PiLegion, PiEnvoy: l.configuredPair.PiEnvoy}, l.pinned
+	configuredPair, pinned := config.PluginsConfig{PiLegion: l.configuredPair.PiLegion, PiEnvoy: l.configuredPair.PiEnvoy, PiDispatch: l.configuredPair.PiDispatch}, l.pinned
 	newIdleWakeRigWith(t, idleRigOptions{
 		configure: func(cfg *config.Config) {
 			cfg.Runtime.Kubernetes.Plugins = &configuredPair
@@ -309,10 +311,10 @@ func packContractProofPlugin(t *testing.T, root, work, pkg, contract string) str
 	return strings.TrimSpace(string(tarball))
 }
 
-func (l *contractProofLive) image(t *testing.T, work, name, ref, envoy, legion string, contract int) contractProofImage {
+func (l *contractProofLive) image(t *testing.T, work, name, ref, envoy, legion, dispatch string, contract int) contractProofImage {
 	t.Helper()
 	dir := filepath.Join(work, "images", name)
-	for pkg, tarball := range map[string]string{"pi-envoy": envoy, "pi-legion": legion} {
+	for pkg, tarball := range map[string]string{"pi-envoy": envoy, "pi-legion": legion, "pi-dispatch": dispatch} {
 		dest := filepath.Join(dir, pkg)
 		if err := os.MkdirAll(dest, 0o755); err != nil {
 			t.Fatal(err)
@@ -1072,7 +1074,7 @@ func (r *contractProofRow) observe(before contractProofBefore, ask contractProof
 			if readErr != nil || !slices.Equal(names, []string{generationDir}) {
 				miss("install", "%s holds %v (%v), want %s alone:\n%s", plugins, names, readErr, generationDir, listing)
 			}
-			for _, pkg := range []string{"pi-envoy", "pi-legion"} {
+			for _, pkg := range []string{"pi-envoy", "pi-legion", "pi-dispatch"} {
 				if _, statErr := os.Stat(filepath.Join(installed, pkg, "package.json")); statErr != nil {
 					miss("install", "the install of generation %d holds no %s package.json: %v\n%s", ask.generation, pkg, statErr, listing)
 				}
@@ -1099,7 +1101,7 @@ func (r *contractProofRow) observe(before contractProofBefore, ask contractProof
 		rules := filepath.Join(root, sandbox.LauncherPrivateDir, generationDir, omprules.Dir)
 		wantRoots := []string{filepath.Join(root, "opt", "legion", "pi-envoy"), filepath.Join(root, "opt", "legion", "pi-legion"), rules}
 		if want.installs != nil {
-			wantRoots = []string{filepath.Join(installed, "pi-envoy"), filepath.Join(installed, "pi-legion"), rules}
+			wantRoots = []string{filepath.Join(installed, "pi-envoy"), filepath.Join(installed, "pi-legion"), rules, filepath.Join(installed, "pi-dispatch")}
 		}
 		if !slices.Equal(roots, wantRoots) {
 			miss("load", "generation %d's Oh My Pi loads %v, want %v", ask.generation, roots, wantRoots)
@@ -1116,6 +1118,13 @@ func (r *contractProofRow) observe(before contractProofBefore, ask contractProof
 				miss("load", "the pi-legion %s loads declares contract %d, want this daemon's %d", roots[i], manifest.Legion.DaemonAPIVersion, r.contract)
 			}
 			contractProofNote("loaded %s %s from %s, declaring contract %d", manifest.Name, manifest.Version, roots[i], manifest.Legion.DaemonAPIVersion)
+		}
+		if want.installs != nil && len(roots) >= 4 {
+			manifest, readErr := readContractProofManifest(roots[3])
+			if readErr != nil || manifest.Name != "@sjawhar/pi-dispatch" {
+				miss("load", "the --extension root %s holds the package %q (%v), want @sjawhar/pi-dispatch", roots[3], manifest.Name, readErr)
+			}
+			contractProofNote("loaded %s %s from %s", manifest.Name, manifest.Version, roots[3])
 		}
 		if slices.Contains(roots, rules) {
 			held := map[string]string{}
@@ -1237,8 +1246,12 @@ func startWrapperOf(argv []string) (string, bool) {
 	return argv[at+3], true
 }
 
-func installLine(pair legionruntime.PluginInstall) string {
-	return "/usr/local/bin/bun add --backend=copyfile --exact " + shellprefix.Literal(pair.PiLegion) + " " + shellprefix.Literal(pair.PiEnvoy)
+func installLine(plugins legionruntime.PluginInstall) string {
+	line := "/usr/local/bin/bun add --backend=copyfile --exact " + shellprefix.Literal(plugins.PiLegion) + " " + shellprefix.Literal(plugins.PiEnvoy)
+	if plugins.PiDispatch != "" {
+		line += " " + shellprefix.Literal(plugins.PiDispatch)
+	}
+	return line
 }
 
 func installLineOf(script string) string {
@@ -1269,9 +1282,12 @@ func samePair(got, want *legionruntime.PluginInstall) bool {
 
 func describePair(pair *legionruntime.PluginInstall) string {
 	if pair == nil {
-		return "no plugin pair"
+		return "no plugins"
 	}
-	return fmt.Sprintf("the pair %s and %s (contract %d)", pair.PiLegion, pair.PiEnvoy, pair.Contract)
+	if pair.PiDispatch != "" {
+		return fmt.Sprintf("plugins %s, %s and %s (contract %d)", pair.PiLegion, pair.PiEnvoy, pair.PiDispatch, pair.Contract)
+	}
+	return fmt.Sprintf("plugins %s and %s (contract %d)", pair.PiLegion, pair.PiEnvoy, pair.Contract)
 }
 
 func describeInPlace(inPlace bool) string {
@@ -1312,7 +1328,7 @@ func (r *contractProofRow) staleAsk(before contractProofBefore) contractProofAsk
 		return ask.claim == r.token
 	})
 	if first.op != "Resume" || first.plugins != nil {
-		r.fails("stale", "the relaunch after the retirement was a %s carrying %s, want a Resume carrying no pair", first.op, describePair(first.plugins))
+		r.fails("stale", "the relaunch after the retirement was a %s carrying %s, want a Resume carrying no plugins", first.op, describePair(first.plugins))
 	}
 	return first
 }
@@ -1327,9 +1343,9 @@ func (r *contractProofRow) staleRefusal(before contractProofBefore, first contra
 		r.fails("stale", "%v", err)
 	}
 	if script, wrapped := startWrapperOf(diff.Original.Argv); wrapped {
-		r.fails("stale", "the start command of generation %d, a Resume carrying no pair, carries a start wrapper, want none:\n%s", first.generation, script)
+		r.fails("stale", "the start command of generation %d, a Resume carrying no plugins, carries a start wrapper, want none:\n%s", first.generation, script)
 	}
-	contractProofNote("the Resume of generation %d carried no pair and its start command no start wrapper, so it installed nothing; the daemon refused a registration of %s on contract %d after it: the claim is stale",
+	contractProofNote("the Resume of generation %d carried no plugins and its start command no start wrapper, so it installed nothing; the daemon refused a registration of %s on contract %d after it: the claim is stale",
 		first.generation, r.token, r.older)
 }
 
@@ -1354,7 +1370,7 @@ func (r *contractProofRow) refusedResume(before contractProofBefore) contractPro
 	})
 	switch {
 	case resume.op != "Resume" || resume.plugins != nil:
-		r.fails("spec", "the relaunch after the retirement was a %s carrying %s, want a Resume carrying no pair", resume.op, describePair(resume.plugins))
+		r.fails("spec", "the relaunch after the retirement was a %s carrying %s, want a Resume carrying no plugins", resume.op, describePair(resume.plugins))
 	case resume.resumeFile != before.claim.SessionFile && resume.resumeSession != before.claim.Session:
 		r.fails("session", "the Resume continues %q (file %q), want the claim's session %s (file %s)",
 			resume.resumeSession, resume.resumeFile, before.claim.Session, before.claim.SessionFile)
@@ -1428,7 +1444,7 @@ func (r *contractProofRow) staleClaim() {
 	marker := r.silent()
 	r.staleBy(before)
 	r.retired(before, marker)
-	ask := r.awaitAsk("spec", "a relaunch of "+string(r.token)+" whose spec carries a pair", before.asks, func(ask contractProofAsk) bool {
+	ask := r.awaitAsk("spec", "a relaunch of "+string(r.token)+" whose spec carries plugins", before.asks, func(ask contractProofAsk) bool {
 		return ask.claim == r.token && ask.plugins != nil
 	})
 	r.observe(before, ask, contractProofWant{op: "Resume", token: r.token, role: r.issue.role, spec: &r.configuredPair,
@@ -1446,14 +1462,14 @@ func (r *contractProofRow) replacedPod() {
 	select {
 	case <-hold.reached:
 	case <-time.After(contractProofWithin):
-		r.fails("spec", "no Resume of %s carrying a pair reached the runtime within %s", r.token, contractProofWithin)
+		r.fails("spec", "no Resume of %s carrying plugins reached the runtime within %s", r.token, contractProofWithin)
 	}
 	r.rig.kube.endPod(r.t, r.issue.pod)
 	r.within("pod", "the runtime to read "+r.issue.key+"'s pod as not live", func() bool {
 		_, live := rt.IssuePodContract(r.issue.key)
 		return !live
 	})
-	contractProofNote("held the Resume of %s carrying a pair, and the stand-in reported its pod %s ended", r.token, before.uid)
+	contractProofNote("held the Resume of %s carrying plugins, and the stand-in reported its pod %s ended", r.token, before.uid)
 	hold.let()
 	r.staleRefusal(before, first)
 	r.retired(before, marker)

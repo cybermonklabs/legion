@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -387,8 +388,12 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 		return observe(runtime.Gone, "pod %s (uid %s) role %s reports generation %d failed to prepare the role before its agent started; last lines of %s:\n%s",
 			name, pod.UID, role, state.LastExit.Generation, role, r.roleLog(ctx, name, container, role, builtRoles(pod.Spec)))
 	case exited:
-		return observe(runtime.Gone, "pod %s (uid %s) role %s reports generation %d exited (code %d, signal %s)",
+		ended := observe(runtime.Gone, "pod %s (uid %s) role %s reports generation %d exited (code %d, signal %s)",
 			name, pod.UID, role, state.LastExit.Generation, state.LastExit.Code, state.LastExit.Signal)
+		if state.LastExit.Code == rolestart.DispatchInstallExit && state.LastExit.Signal == "" {
+			ended.Detail += ". The plugin installer returns this code if it cannot find an executable bin/dispatch and its dist/dispatch.js bundle. Check the role log."
+		}
+		return ended
 	case state.LastExit != nil:
 		return observe(runtime.NotRecordedProcess, "pod %s (uid %s) role %s last exited generation %d, not the recorded %d",
 			name, pod.UID, role, state.LastExit.Generation, loc.Sandbox.Generation)

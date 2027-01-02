@@ -129,6 +129,21 @@ func (i image) install(t *testing.T, name, script string) {
 	}
 }
 
+func writeTestDispatchCommand(t *testing.T, root string) {
+	t.Helper()
+	for _, subdir := range []string{"bin", "dist"} {
+		if err := os.MkdirAll(filepath.Join(root, subdir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := execfile.Write(filepath.Join(root, "bin", "dispatch"), []byte("#!/bin/sh\n[ \"$#\" = 1 ] && [ \"$1\" = --help ] && [ -f \"${0%/bin/dispatch}/dist/dispatch.js\" ]\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "dist", "dispatch.js"), []byte("process.exit(1)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func inImage(t *testing.T, contract, omp string) image {
 	t.Helper()
 	home := t.TempDir()
@@ -148,6 +163,7 @@ func inImage(t *testing.T, contract, omp string) image {
 			t.Fatal(err)
 		}
 	}
+	writeTestDispatchCommand(t, roots.envoy)
 	capabilitiestest.WriteLock(t, home, capabilitiestest.CodeGraphLock)
 	capabilitiestest.InstallBinaries(t, roots.bin)
 	for _, name := range []string{"sh", "sleep"} {

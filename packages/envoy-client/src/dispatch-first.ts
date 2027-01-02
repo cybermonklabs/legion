@@ -8,6 +8,17 @@ export function dispatchFirstSkillFile(skillsDirectory: string): string {
   return join(skillsDirectory, "dispatch-first", "SKILL.md");
 }
 
+export function dispatchFirstContext(skill: string): string {
+  const body = skill.replace(/^---\n[\s\S]*?\n---\n/, "").trim();
+  return [
+    DISPATCH_FIRST_MARKER,
+    "This session has Dispatch, so the dispatch-first skill is loaded for it. Follow it.",
+    "",
+    body,
+    "</dispatch-first-skill>",
+  ].join("\n");
+}
+
 export function readDispatchFirstContext(skillFile: string): string {
   let skill: string;
   try {
@@ -17,12 +28,5 @@ export function readDispatchFirstContext(skillFile: string): string {
       `the dispatch-first skill ${skillFile} could not be read: ${messageFor(error)}`
     );
   }
-  const body = skill.replace(/^---\n[\s\S]*?\n---\n/, "").trim();
-  return [
-    DISPATCH_FIRST_MARKER,
-    "This session has Dispatch, so the dispatch-first skill is loaded for it. Follow it.",
-    "",
-    body,
-    "</dispatch-first-skill>",
-  ].join("\n");
+  return dispatchFirstContext(skill);
 }

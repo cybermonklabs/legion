@@ -90,10 +90,6 @@ import {
 } from "@legion/envoy-client/dispatch-config";
 import { defaultExec } from "@legion/envoy-client/dispatch-cwd";
 import {
-  dispatchFirstSkillFile,
-  readDispatchFirstContext,
-} from "@legion/envoy-client/dispatch-first";
-import {
   type DispatchClientOptions,
   DispatchServiceError,
   DispatchWriteLandedError,
@@ -498,7 +494,7 @@ import {
   readLateCommandReceipt,
   startedReceipt,
 } from "../src/dispatch-command-receipts";
-import { withDispatchFirst } from "../src/dispatch-first";
+import { DISPATCH_FIRST_CONTEXT, withDispatchFirst } from "../src/dispatch-first";
 import { sessionDispatchClient } from "../src/dispatch-session";
 import {
   childRefusalOf,
@@ -1024,8 +1020,6 @@ function envoySkillsDirectory(): string {
   checkoutEnvoySkills = directory;
   return directory;
 }
-
-const DISPATCH_FIRST_CONTEXT = readDispatchFirstContext(dispatchFirstSkillFile(SKILLS_DIRECTORY));
 
 const NATIVE_ASK_OFF =
   "Dispatch is set up in this session, so Oh My Pi's ask tool is off: ask a person with `dispatch ask`. If that cannot post the question, ask the person in your reply.";

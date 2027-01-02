@@ -22,14 +22,14 @@ var promptKinds = [len(promptrefs.Kinds)]promptKind{
 		noun:          "task agent",
 		namedBy:       "dispatched by",
 		consequence:   "a worker that calls one gets a tool result listing the agents it has, and carries on without it",
-		remedy:        "the " + pluginPackage + " and " + envoyPackage + " releases built from this daemon's commit ship every agent Legion's prompts dispatch; install both",
+		remedy:        "the " + pluginPackage + ", " + envoyPackage + " and " + dispatchPackage + " releases built from this daemon's commit ship every agent Legion's prompts dispatch; install all three",
 		discoveryName: "agent discovery",
 	},
 	promptrefs.Skills: {
 		noun:        "skill",
 		namedBy:     "loaded by",
 		consequence: "a worker told to load one reads `Unknown skill` and carries on without it",
-		remedy: "the " + pluginPackage + " and " + envoyPackage + " releases built from this daemon's commit ship every skill Legion's prompts load; install both, " +
+		remedy: "the " + pluginPackage + ", " + envoyPackage + " and " + dispatchPackage + " releases built from this daemon's commit ship every skill Legion's prompts load; install all three, " +
 			"and check that the settings this Oh My Pi reads (`disabledExtensions`, `skills`) neither disable nor filter it",
 		discoveryName: "skill discovery",
 	},

@@ -55,10 +55,17 @@ def same_pane(left, right):
 
 def packages_from(packages, build, backend):
     required = ("claude-envoy",) if backend == "claude" else ("pi-envoy", "pi-legion")
+    if backend != "claude":
+        bundled = ((packages.get("pi-envoy") or {}).get("digests") or {}).get("dist/dispatch.js")
+        if not bundled or "pi-dispatch" in packages:
+            required += ("pi-dispatch",)
+            files = (packages.get("pi-dispatch") or {}).get("digests") or {}
+            if not files.get("dist/dispatch.js") or not files.get("dist/extension.js"):
+                return False
     return all(
         (package := packages.get(name) or {}).get("sourceCommit") == build.get("commit")
         and bool(package.get("digests"))
-        and (name == "pi-envoy" or str(package.get("legion.daemonApiVersion")) == str(build.get("contract")))
+        and (name in ("pi-envoy", "pi-dispatch") or str(package.get("legion.daemonApiVersion")) == str(build.get("contract")))
         for name in required
     )
 

@@ -25,7 +25,7 @@ func applyLinkedPlugins(cfg *config.Config) {
 	if k == nil || k.Plugins != nil || piLegionVersion == "" || piEnvoyVersion == "" {
 		return
 	}
-	k.Plugins = &config.PluginsConfig{PiLegion: piLegionVersion, PiEnvoy: piEnvoyVersion}
+	k.Plugins = &config.PluginsConfig{PiLegion: piLegionVersion, PiEnvoy: piEnvoyVersion, PiDispatch: piDispatchVersion}
 	k.PluginsFromBinary = true
 }
 
@@ -39,8 +39,11 @@ func pluginsSourceWords(source string) string {
 func pluginsLine(cfg config.Config) string {
 	line := "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract"
 	if pair, source := daemon.ResolvedPlugins(cfg); pair != nil {
-		line = fmt.Sprintf("plugins: @sjawhar/pi-legion %s @sjawhar/pi-envoy %s (from %s)",
-			api.PluginSourceOf(pair.PiLegion), api.PluginSourceOf(pair.PiEnvoy), pluginsSourceWords(source))
+		line = fmt.Sprintf("plugins: @sjawhar/pi-legion %s @sjawhar/pi-envoy %s", api.PluginSourceOf(pair.PiLegion), api.PluginSourceOf(pair.PiEnvoy))
+		if pair.PiDispatch != "" {
+			line += " @sjawhar/pi-dispatch " + api.PluginSourceOf(pair.PiDispatch)
+		}
+		line += fmt.Sprintf(" (from %s)", pluginsSourceWords(source))
 	}
 	var claude []string
 	for _, role := range legionclaim.Roles {

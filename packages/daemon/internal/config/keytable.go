@@ -764,7 +764,7 @@ var nestedKeys = []memberGroup{
 		{Name: "agent_secrets", Default: "no pod is enrolled with a secrets broker", RequiredBy: "no",
 			Description: "The secrets broker every pod is enrolled with, and the daemon's own login to it."},
 		{Name: "plugins", Default: "a relaunch installs the pair the release workflow linked into this binary", RequiredBy: "no",
-			Description: "The exact pi-legion and pi-envoy pair a stale-plugin relaunch installs into a kept pod, in place of the image's own copies."},
+			Description: "The exact pi-legion and pi-envoy pair a stale-plugin relaunch installs into a kept pod, in place of the image's own copies, and the pi-dispatch beside them when one is named."},
 		{Name: "repository_cache", Default: "every cache runs on the daemon's own sizes and intervals", RequiredBy: "no",
 			Description: "The cache pod of each repository a live record names, which workspace-init uses to fill an issue pod's clone before GitHub supplies its delta."},
 		{Name: "setup", Default: "a role starts its Oh My Pi with nothing run first", RequiredBy: "no",
@@ -989,6 +989,8 @@ var nestedKeys = []memberGroup{
 			Description: "The exact `@sjawhar/pi-legion` a stale-plugin relaunch installs into a kept pod, as an exact version, an absolute tarball path or an http(s) URL the pod can read, never a dist-tag or a range."},
 		{Name: "pi_envoy", Default: "the pair the release workflow linked into this binary, which `legion version`'s second line names", RequiredBy: "when `pi_legion` is set: a relaunch installs the pair together or not at all",
 			Description: "The exact `@sjawhar/pi-envoy` that relaunch installs beside it, in the same three forms."},
+		{Name: "pi_dispatch", Default: "the version shown by `legion version` when the entire `plugins` block is absent. If the block is present, omitting this key installs only the pair", RequiredBy: "no",
+			Description: "The exact `@sjawhar/pi-dispatch` that relaunch installs beside the pair, in the same three forms; the pod loads it, and pi-envoy's `dispatch` forwards to it. Without it the relaunch installs the pair alone, as a pi-envoy that still ships the `dispatch` command and the Dispatch skills needs."},
 	}},
 	{Path: kubernetesKey + ".volume_trim", Members: []member{
 		{Name: "enabled", Default: "`true`", RequiredBy: "no",

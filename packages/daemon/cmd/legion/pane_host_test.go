@@ -1190,6 +1190,19 @@ ln -s -- "$1.old" "$1"`, marker)
 		if err := os.WriteFile(loaded, nil, 0o644); err != nil {
 			t.Fatal(err)
 		}
+		if err := gate(); err == nil || !strings.Contains(err.Error(), "install @sjawhar/pi-dispatch beside @sjawhar/pi-envoy") {
+			t.Fatalf("the gate as the pane user without a Dispatch command = %v, want installation advice", err)
+		}
+		dispatch := filepath.Join(profile, "plugins", "node_modules", "@sjawhar", "pi-dispatch")
+		writePluginManifest(t, filepath.Join(dispatch, "package.json"), `{"name":"@sjawhar/pi-dispatch","version":"1.0.0"}`)
+		writeTestDispatchCommand(t, dispatch)
+		bin := filepath.Join(filepath.Dir(dispatch), "pi-envoy", "bin")
+		if err := os.MkdirAll(bin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := execfile.Write(filepath.Join(bin, "dispatch"), []byte("#!/bin/sh\nexec \"${0%/pi-envoy/bin/dispatch}/pi-dispatch/bin/dispatch\" \"$@\"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
 		if err := gate(); err != nil {
 			t.Fatalf("the gate as the pane user refused a loaded plugin of its contract: %v", err)
 		}

@@ -1,6 +1,6 @@
 # Pi Envoy architecture
 
-`@sjawhar/pi-envoy` is the Oh My Pi plugin every session loads: the Envoy tools, delivery of the session's messages from the Envoy listener, the `dispatch` command, and the Dispatch context it adds to model requests.
+`@sjawhar/pi-envoy` is the Oh My Pi plugin every session loads: the Envoy tools, delivery of the session's messages from the Envoy listener, a `dispatch` command that forwards to `@sjawhar/pi-dispatch`'s, and the Dispatch context it adds to model requests.
 A Legion pane also loads `@sjawhar/pi-legion`, which reaches this plugin only through the interface `packages/pi-shared/ARCHITECTURE.md` describes, with the rules both plugins follow.
 claude-envoy is the same design for Claude Code.
 `AGENTS.md` has the rules for working here.
@@ -10,7 +10,8 @@ claude-envoy is the same design for Claude Code.
 - The extension: the session's registration and role state at the listener, inbound delivery, a person's turns from Dispatch, and the model-request context.
   It publishes the plugin interface from its factory.
 
-- The `dispatch` command: a second bundle of `@legion/envoy-client`'s CLI, on the session's `PATH`.
+- `bin/dispatch`, on the session's `PATH`: a forwarder that runs the `bin/dispatch` of the `@sjawhar/pi-dispatch` beside this plugin, until a later release removes it.
+  The Dispatch skills ship in `@sjawhar/pi-dispatch`; the `dispatch-first` text the extension injects is built into `dist/envoy.js`.
   The extension registers no Dispatch tool, so every host reaches Dispatch through one executor.
   While that command's settings, read in the agent's shell, set Dispatch up, the extension refuses each call to Oh My Pi's own `ask` tool, from the main agent or a subagent, before a question shows, so an agent asks a person through `dispatch ask` alone.
   It reads those settings at each `ask` call.
@@ -578,11 +579,16 @@ claude-envoy is the same design for Claude Code.
 
 ## Build and deploy
 
-`scripts/pi-plugin-prepack.sh` packs the Oh My Pi plugins: for this one, the entry, the form reader and the `dispatch` CLI bundled into `dist/` with every dependency but Oh My Pi's host packages, and the skills of `skills/` it ships (root `ARCHITECTURE.md`, "Skills, in `skills/`").
+`scripts/pi-plugin-prepack.sh` bundles the Envoy entry point and form reader in `dist/` with their dependencies except the Oh My Pi host packages.
+It stages the skills that list `pi-envoy` in their metadata.
+`bin/dispatch` forwards to the command in `@sjawhar/pi-dispatch`.
+That package ships the Dispatch bundle and skills.
 The form reader, `dist/ask-form-question.js`, holds the HTML parser that reads an `ask` form's question; `src/omp-tool-kinds.ts` loads it with `require` of a path built at run time at the first `ask` call it shows, so a start does not load the parser and Oh My Pi's extension loader, which parses every file the entry names by a literal specifier, does not parse it.
 `src/omp-tool-kinds.ts` declares the reader's type itself rather than import it, since in a checkout the loader also parses a file that a type-only import names.
 The release workflow (`.github/workflows/release.yaml`) points the manifest at the bundle in a tree it discards, packs, publishes to npm and tags `pi-envoy-v<version>`; nothing commits a version.
-A session installs it with `omp plugin install @sjawhar/pi-envoy`, the worker image carries it, and this checkout's root `package.json` loads the source entry (`README.md`, "Published package").
+For sessions that use `dispatch`, install `@sjawhar/pi-dispatch` before `omp plugin install @sjawhar/pi-envoy` so the command remains available during an upgrade.
+The worker image carries both plugins.
+This checkout's root `package.json` loads the source entry (`README.md`, “Published package”).
 
 ## Where to start
 

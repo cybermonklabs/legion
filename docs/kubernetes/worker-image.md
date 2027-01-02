@@ -27,12 +27,14 @@ It carries:
   It carries a branch's edits across structural moves, as `tools/moves/README.md` describes.
   A runtime-stage build check carries edits across a file split and a rename with that binary, and fails the build on a wrong exit status, merge parent or carried tree.
 
-- `@sjawhar/pi-envoy` and `@sjawhar/pi-legion` packed from that commit's `packages/pi-envoy` and `packages/pi-legion` (the exact `bun pm pack` steps `release.yaml`'s `pi_envoy_build` and `pi_legion_build` jobs run), unpacked at `/opt/legion/pi-envoy` and `/opt/legion/pi-legion`, the two roots a pod names as Oh My Pi's explicit extensions
-  — a role relaunched onto a newer plugin contract in a kept pod loads the generation directory's copies instead, installed from npm at `$XDG_STATE_HOME/legion-plugins/g<generation>/node_modules/@sjawhar/{pi-envoy,pi-legion}`
-  — the Envoy plugin first, with extension discovery on.
+- `@sjawhar/pi-envoy` and `@sjawhar/pi-legion` in `/opt/legion/pi-envoy` and `/opt/legion/pi-legion`.
+  The build packs both from the selected commit.
+  Oh My Pi loads Envoy first, then Legion.
+  When the daemon installs new plugins in a retained pod, the role loads them from `$XDG_STATE_HOME/legion-plugins/g<generation>/node_modules/@sjawhar/`.
+  Set `plugins.pi_dispatch` with `pi_envoy` and `pi_legion` for a release that ships Dispatch separately.
   In a start over the Agent Client Protocol, the launcher leaves out each extension, plugin directory and tool server whose file under `/opt/legion` the image does not hold, and its log names them (`withoutMissingPlugins`, `packages/daemon/internal/launcher/agentrun.go`).
-  Neither is linked into the OMP profile: a plugin both installed and named by `--extension` loads twice, and the image probe refuses an image whose Envoy plugin does.
-  A human debugging inside a pod with a bare `omp` has the CodeGraph tool and the repository's extensions but no Legion or Envoy tools unless it passes `--extension /opt/legion/pi-envoy --extension /opt/legion/pi-legion`;
+  None of the three is linked into the OMP profile: a plugin both installed and named by `--extension` loads twice, and the image probe refuses an image whose Envoy plugin does.
+  A human debugging inside a pod with a bare `omp` has the CodeGraph tool and the repository's extensions but no Legion or Envoy tools unless it passes `--extension /opt/legion/pi-envoy --extension /opt/legion/pi-legion --extension /opt/legion/pi-dispatch`;
 
 - `not-dumpable.ts` at `/opt/legion/bin`, the module that the launcher of a microVM pod preloads into the agent (`AgentPreloadModule`, `packages/daemon/internal/launcher/sessionpeer.go`).
   Its source is in `packages/pi-legion/preload`, and it needs no plugin.
@@ -49,11 +51,23 @@ It carries:
 - `@sjawhar/pi-dispatch` in `/opt/legion/pi-dispatch`, including the `dispatch` command and the Dispatch skills.
   The build packs `plugins/pi-dispatch` from the selected commit.
   On a push it uses the version from the release plan.
+  For a split release, the plan passes `PI_DISPATCH_VERSION` alongside `PI_ENVOY_VERSION` and `PI_LEGION_VERSION` to `.github/scripts/release-build-legion.sh` and `.github/scripts/release-smoke-legion.sh`.
+  The smoke test checks that `legion version` and `legiond version` report all three versions.
+  Leave `PI_DISPATCH_VERSION` unset for an older release that bundles Dispatch with Envoy.
   On a manual run it uses the version from `release-resolve-version.sh --resolved`.
   Without a version override the package keeps its source version.
-  No pod names it as an extension.
-  `/opt/legion/bin/dispatch`, on every agent's `PATH`, runs its command, so an agent has `dispatch` with no plugin loaded.
-  The image check runs `dispatch --help` from `PATH` and from `/opt/legion/pi-envoy/bin`;
+  Every agent can run `/opt/legion/bin/dispatch` from `PATH` even with no plugins loaded.
+  That script runs `/opt/legion/pi-dispatch/bin/dispatch`.
+  Before publication, the image check runs `dispatch --help` from `PATH` and through `/opt/legion/pi-envoy/bin/dispatch`.
+  For Oh My Pi, the daemon adds the Dispatch extension after Envoy, Legion and any `omp-rules` extension.
+  Each launcher reports whether its own pod has the Dispatch manifest and extension.
+  An older pod can continue to use the command bundled with Envoy.
+  A separate installation for a role takes precedence.
+  The daemon adds Dispatch there only when the selected versions include it.
+  The worker image in the daemon settings must match the daemon's API contract.
+  Update the daemon and that image together.
+  A retained pod can still run its earlier image.
+  Its launcher can omit the new field.
 
 - the pin of Claude Code (`@anthropic-ai/claude-code`) and nothing else of it:
   the committed `package.json` and `package-lock.json` of `packages/daemon/docker/claude-code`, which pin one exact version and carry the npm `sha512` integrity of every tarball, at `/opt/legion/claude-code`.
@@ -403,10 +417,9 @@ Like every variable the image's `ENV` sets, `runtime.kubernetes.pod.env` may not
 Mount writable volumes below the profile directory, never at `/home/legion` itself:
 everything the image-time probe proved lives under `HOME` — the CodeGraph plugin's link and the lock at `~/.omp/profiles/legion/plugins`, the natives at `~/.omp/natives`, the warm Go module cache at `~/go/pkg/mod/cache/download` — and a volume at `HOME` (an `emptyDir`, or a `HOME` volume under `readOnlyRootFilesystem`) shadows all of it silently.
 It is `linux/amd64` only: the OMP fork release has no linux/arm64 build.
-One commit ⇒ one image, with one exception:
-a fresh pod still loads the image's own copies of `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`, from the commit, never from an npm release, but a role relaunched onto a newer plugin contract in a kept pod loads the release's published pair, installed from npm under the generation directory
-— what the image does take from npm is pinned:
-the CodeGraph CLI, the CodeGraph plugin, TypeScript and the two npm language servers all by the committed lockfiles under `packages/daemon/docker/` (`codegraph`, `omp-plugins`, `language-servers`), and `agent-browser`'s skill files by the sha512 the registry gives its package (`ARG AGENT_BROWSER_PACKAGE_SHA512`).
+A fresh pod loads Pi Envoy, Pi Legion and Pi Dispatch from the image built at that commit.
+A role that needs a newer plugin contract in a retained pod uses the separate installation described above.
+The image build pins the CodeGraph CLI, the CodeGraph plugin, TypeScript and the two npm language servers with the committed lockfiles under `packages/daemon/docker/` (`codegraph`, `omp-plugins`, `language-servers`), and `agent-browser`'s skill files by the sha512 the registry gives its package (`ARG AGENT_BROWSER_PACKAGE_SHA512`).
 
 ## Distribution image
 
@@ -484,7 +497,7 @@ legion probe-image \
 
 ## Moving the pin to a new upstream base
 
-Oh My Pi can change what an agent without a terminal gets, while the suites of both plugins stay green.
+Oh My Pi can change what an agent without a terminal gets, even when all three plugin test suites pass.
 Before you move `.omp-pin` to a release on a new upstream base:
 
 1. Search the new source for `isInteractiveHost`, `hasUI` and `isRpcMode`, and list each setting that the new release adds, whatever its default.

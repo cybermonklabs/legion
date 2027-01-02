@@ -43,7 +43,7 @@ Unset, it is this checkout.
 The run builds `legion` and, if the release has `cmd/legiond`, builds `legiond` beside it.
 An older release starts its daemon in `legion` itself.
 The run also builds the listener, Dispatch (with `-tags testhooks`) and `fixturebuckets` from that tree.
-It packs both Oh My Pi plugins with that tree's own `lib/install-plugin-profile.sh` and runs the Oh My Pi build its `.omp-pin` names.
+It packs the release's Oh My Pi plugins with that tree's own `lib/install-plugin-profile.sh` and runs the Oh My Pi build its `.omp-pin` names.
 The evidence keeps the release commit, its tags and the verified build stamps of `legion`, `legiond` when built, the listener and Dispatch in `release.txt` ([`lib/built-from.sh`](./lib/built-from.md#libbuilt-fromsh)).
 This checkout's script and libraries drive it, so one harness judges every release by the same checks:
 main, the release before the one that carries a feature, and that release.

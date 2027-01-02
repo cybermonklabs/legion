@@ -734,6 +734,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 	}
 	l.ompRules, l.envoyProgram, l.envoyCommand = session.NestedFiles, session.EnvoyProgram, session.EnvoyCommand
+	l.piDispatch = session.PiDispatch
 	command := launcherCommand(l, r)
 	if task := spec.TaskWorktree; task != nil && command.Agent != nil {
 		dir, err := workspace.TaskDir(l.workspace, task.Name)

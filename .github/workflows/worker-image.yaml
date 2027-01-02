@@ -80,8 +80,9 @@ jobs:
               (if .state == "superseded" then .resolved_version == ""
                else (.resolved_version | semver) end)) and
             ($plan.legion_embed_ready ==
-              ([$plan.pi_envoy, $plan.pi_legion, $plan.pi_dispatch, $plan.claude_envoy] |
-                all((.state == "reserved" or .state == "skipped") and (.resolved_version | semver)))) and
+              ($plan.pi_dispatch.resolved_version != "0.0.0" and
+               ([$plan.pi_envoy, $plan.pi_legion, $plan.pi_dispatch, $plan.claude_envoy] |
+                 all((.state == "reserved" or .state == "skipped") and (.resolved_version | semver))))) and
             all(["plan_and_reserve", "legion_build", "pi_envoy_build", "pi_legion_build",
                  "pi_dispatch_build", "claude_envoy_build", "codex_envoy_build",
                  "pi_cipher_build", "claude_code_cipher_build", "codex_cipher_build",
@@ -290,8 +291,8 @@ jobs:
         run: |
           exists=$("$GITHUB_WORKSPACE/.github/scripts/release-npm-package-exists.sh" @sjawhar/pi-dispatch)
           if [ "$exists" != true ]; then
-            echo "::notice::@sjawhar/pi-dispatch is not on npm: its first version is published by hand, so this release publishes nothing (it planned $PI_DISPATCH)"
-            exit 0
+            echo "::error::@sjawhar/pi-dispatch $PI_DISPATCH is not on npm: the package must exist before the worker can publish a version"
+            exit 1
           fi
           mkdir -p "$RUNNER_TEMP/notes/pi-dispatch-notes"
           notes="$RUNNER_TEMP/notes/pi-dispatch-notes/release-notes.md"

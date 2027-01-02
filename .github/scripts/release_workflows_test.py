@@ -2726,7 +2726,15 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
             run.assert_published()
             self.assertEqual(run.job_results["publish/publish"]["result"], "failure")
 
-    def test_pi_dispatch_first_version_publishes_nothing_until_npm_has_the_package(self):
+    def test_a_failed_pi_dispatch_publication_blocks_the_worker_image(self):
+        world = self.world("dispatch-publish-failed")
+        run = WorkflowRun("dispatch-publish-failed", world, failures=["publish/publish:pi_dispatch"])
+        run.assert_published(*[g for g in PLUGIN_GROUPS if g != "pi_dispatch"],
+                             *ENVOY_GROUPS, "infra", "nats", "postgres")
+        self.assertEqual(run.results["pi_dispatch_build"]["result"], "success")
+        self.assertEqual(run.job_results["publish/publish_worker"]["result"], "skipped")
+
+    def test_pi_dispatch_publication_requires_the_package_on_npm(self):
         [step] = [step for step in load_workflow("worker-image.yaml")["jobs"]["publish"]["steps"]
                   if step.get("name") == "Publish Pi Dispatch"]
         workspace = self.work / "workspace"
@@ -2763,9 +2771,10 @@ esac
                                         capture_output=True, text=True)
                 written = calls.read_text().splitlines()
                 if state == "missing":
-                    self.assertEqual((result.returncode, written), (0, [view]), result)
-                    self.assertIn("::notice::", result.stdout)
-                    self.assertIn("published by hand", result.stdout)
+                    self.assertNotEqual(result.returncode, 0, result)
+                    self.assertEqual(written, [view])
+                    self.assertIn("::error::", result.stdout)
+                    self.assertIn("@sjawhar/pi-dispatch", result.stdout)
                     self.assertIn("1.2.3", result.stdout)
                 elif state == "published":
                     self.assertEqual(result.returncode, 0, result)

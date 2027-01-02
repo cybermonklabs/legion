@@ -78,9 +78,9 @@ The agent host entries describe calls from the TypeScript plugins.
 
 - `packages/cipher-client/ARCHITECTURE.md`: the TypeScript client of the secrets broker's token exchange.
 
-- `packages/pi-envoy/ARCHITECTURE.md`: the Oh My Pi plugin every session loads, with the Envoy tools and the `dispatch` command.
+- `packages/pi-envoy/ARCHITECTURE.md` describes the Envoy messaging tools for Oh My Pi and the temporary `dispatch` forwarder.
 
-- `plugins/pi-dispatch/ARCHITECTURE.md`: Dispatch for Oh My Pi, the `dispatch` command on `PATH` and the Dispatch skills; it is not on npm, no installer installs it, and no pod loads the copy the worker image carries.
+- `plugins/pi-dispatch/ARCHITECTURE.md`: Dispatch for Oh My Pi, the `dispatch` command on `PATH` and the Dispatch skills; a pod loads the copy the worker image carries, and pi-envoy's `dispatch` forwards to it.
 
 - `packages/pi-legion/ARCHITECTURE.md`: the Oh My Pi plugin a Legion pane loads beside pi-envoy, with the `legion` tool and the task agents workers run.
 
@@ -96,7 +96,8 @@ The agent host entries describe calls from the TypeScript plugins.
 
 - Skills, in `skills/`: the skills Legion's agents load, one directory each.
   A skill's front matter names the plugins that ship it in `metadata.plugins` (`pi-envoy`, `pi-cipher`, `pi-dispatch`, `pi-legion`, `claude-envoy`, `claude-code-dispatch`, `claude-code-cipher`, `codex-envoy`, `codex-dispatch` or `codex-cipher`), and `scripts/plugin-skills.ts` reads it for each plugin's pack and build; the links in `packages/claude-envoy/skills/` hold the other skills.
-  A skill can ship in more than one plugin, as the Dispatch skills ship in both `@sjawhar/pi-envoy` and `@sjawhar/pi-dispatch`; a Legion pane installs `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`, and any other session has the skills of `@sjawhar/pi-envoy`.
+  In Oh My Pi, `@sjawhar/pi-dispatch` ships the Dispatch skills.
+  A Legion pane loads that plugin alongside `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`.
   A skill links into another as `skill://<name>/<path>`, never by a relative path: each plugin's skills install on their own, so a relative link out of one dangles.
   An agent that a Legion prompt names ships in `packages/pi-legion/agents/`, unless Oh My Pi bundles it.
   A skill it names ships in `skills/`, in Oh My Pi or in a community package that `packages/pi-shared/src/role-skills.json` names and pi-legion bundles.
@@ -131,7 +132,7 @@ The agent host entries describe calls from the TypeScript plugins.
   CI runs the tests through Bazel; `README.md`, "Development", has the commands.
 
 - Deploys come only from `main`: a merge releases what it changed, and no long-lived deployment branch exists.
-  `.github/workflows/release.yaml` releases the `legion` binary, which embeds the role prompts, the Oh My Pi and Claude Code plugins on npm, and the worker image with the pair of Oh My Pi plugins that `legion` links.
+  `.github/workflows/release.yaml` releases the `legion` binary with its role prompts, publishes the Oh My Pi and Claude Code plugins on npm and builds a worker image with the three Oh My Pi plugins the binary lists.
   `.github/workflows/worker-image.yaml` publishes the Legion worker payload as a separate distribution image so another image can copy it onto its own base.
   `.github/workflows/release-envoy-listener.yaml` releases the Envoy image, which holds the listener, the role service `envoy-role-service`, the read service `envoy-catchup`, fan-out `envoy-fanout`, the Dispatch server with the web app's build, the broker and `agent-secrets`.
   `.github/workflows/release-envoy-infra.yaml` releases the Pulumi plugin of `packages/envoy/infra` and publishes the PostgreSQL fixture for Kubernetes load tests.

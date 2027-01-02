@@ -168,30 +168,32 @@ unpack_client() {
   tar -xzf "$2" -C "$work/clients/$1" || fail "could not unpack the $1 client"
   [ -x "$work/clients/$1/package/bin/dispatch" ] || fail "the $1 client holds no executable bin/dispatch"
 }
-packed=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" pi-envoy "$work/pack") ||
-  fail "scripts/e2e/lib/pack-plugin.sh pi-envoy did not pack this checkout"
+packed=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" pi-dispatch "$work/pack") ||
+  fail "scripts/e2e/lib/pack-plugin.sh pi-dispatch did not pack this checkout"
 unpack_client head "$packed"
 clients=$(jq -n \
   --arg dir "$work/clients/head/package" \
   --arg version "$(jq -r .version "$work/clients/head/package/package.json")" \
   --arg integrity "sha512-$(openssl dgst -sha512 -binary "$packed" | base64 -w0)" \
-  '{head: {dir: $dir, version: $version, integrity: $integrity, source: "this checkout, packed by scripts/e2e/lib/pack-plugin.sh pi-envoy"}}')
+  '{head: {dir: $dir, version: $version, integrity: $integrity, source: "this checkout, packed by scripts/e2e/lib/pack-plugin.sh pi-dispatch"}}')
 note "client head: this checkout packed, version $(jq -r .head.version <<<"$clients")"
 for label in "${released[@]}"; do
-  curl -fsS --max-time 60 "$registry/@sjawhar%2fpi-envoy/$label" -o "$work/downloads/$label.json" ||
-    fail "the registry did not answer for @sjawhar/pi-envoy $label"
+  package=pi-envoy
+  if [ "$label" = latest ]; then package=pi-dispatch; fi
+  curl -fsS --max-time 60 "$registry/@sjawhar%2f$package/$label" -o "$work/downloads/$label.json" ||
+    fail "the registry did not answer for @sjawhar/$package $label"
   version=$(jq -r .version "$work/downloads/$label.json")
   tarball=$(jq -r .dist.tarball "$work/downloads/$label.json")
   integrity=$(jq -r .dist.integrity "$work/downloads/$label.json")
   curl -fsS --max-time 120 "$tarball" -o "$work/downloads/$label.tgz" ||
-    fail "could not download @sjawhar/pi-envoy $version"
+    fail "could not download @sjawhar/$package $version"
   got="sha512-$(openssl dgst -sha512 -binary "$work/downloads/$label.tgz" | base64 -w0)"
-  [ "$got" = "$integrity" ] || fail "@sjawhar/pi-envoy $version's tarball is $got, its dist.integrity $integrity"
+  [ "$got" = "$integrity" ] || fail "@sjawhar/$package $version's tarball is $got, its dist.integrity $integrity"
   unpack_client "$label" "$work/downloads/$label.tgz"
   clients=$(jq --arg label "$label" --arg dir "$work/clients/$label/package" --arg version "$version" \
     --arg integrity "$integrity" --arg source "$tarball" \
     '. + {($label): {dir: $dir, version: $version, integrity: $integrity, source: $source}}' <<<"$clients")
-  note "client $label: @sjawhar/pi-envoy $version, integrity $integrity checked"
+  note "client $label: @sjawhar/$package $version, integrity $integrity checked"
 done
 jq -n --argjson clients "$clients" --argjson cpus "$(nproc)" \
   --arg head "$head_commit" --arg head_sha "$head_sha256" \

@@ -55,8 +55,19 @@ func writeManifest(t *testing.T, path, legion string) {
 	writeManifestFile(t, path, body+"}\n")
 }
 
+func writeBundledCommand(t *testing.T, root string) {
+	t.Helper()
+	writeManifestFile(t, filepath.Join(root, "dist", "dispatch.js"), "")
+	bin := filepath.Join(root, "bin", "dispatch")
+	writeManifestFile(t, bin, "#!/bin/sh\nexit 0\n")
+	if err := os.Chmod(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func writeEnvoyManifest(t *testing.T, path string) {
 	t.Helper()
+	writeBundledCommand(t, filepath.Dir(path))
 	writeManifestFile(t, path, `{"name":"@sjawhar/pi-envoy","version":"1.57.0"}`+"\n")
 }
 
@@ -497,6 +508,29 @@ func TestTheGateRefusesAManifestItCannotRead(t *testing.T) {
 	}
 	if n := f.attempts(t); n != 0 {
 		t.Errorf("Oh My Pi ran %d times with no manifest to hold it to", n)
+	}
+}
+
+func TestBootGateRunsDispatchThroughTheProfileLink(t *testing.T) {
+	t.Parallel()
+	gate, _ := gateUnder(t, newFakeOmp(t, "yes"), contractCurrent)
+	profile := filepath.Join(gate.env["HOME"], ".omp", "profiles", "gate")
+	envoy := filepath.Dir(envoyManifestAt(profile))
+	command := filepath.Join(envoy, "bin", "dispatch")
+	forward := `#!/bin/sh
+[ "$#" = 1 ] && [ "$1" = --help ] || exit 3
+exec "${0%/pi-envoy/bin/dispatch}/pi-dispatch/bin/dispatch" "$@"
+`
+	if err := os.WriteFile(command, []byte(forward), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := gate.verify(context.Background()); err == nil || !strings.Contains(err.Error(), "pi-dispatch") {
+		t.Fatalf("an obsolete Envoy bundle masked an unusable command: %v", err)
+	}
+	dispatch := filepath.Join(filepath.Dir(envoy), "pi-dispatch")
+	writeBundledCommand(t, dispatch)
+	if err := gate.verify(context.Background()); err != nil {
+		t.Fatalf("the command beside the profile link works: %v", err)
 	}
 }
 
@@ -1417,4 +1451,31 @@ func TestTheBootGateRunsOhMyPiThroughTheSwitch(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestThePodLaneLoadsPiDispatchBesideTheEnvoyRootOnlyWhenItHoldsAManifest(t *testing.T) {
+	dir := t.TempDir()
+	envoy := filepath.Join(dir, "pi-envoy")
+	dispatch := filepath.Join(dir, "pi-dispatch")
+	if err := os.MkdirAll(envoy, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := DispatchPluginBeside(envoy); got != "" {
+		t.Fatalf("with no pi-dispatch directory, DispatchPluginBeside = %q, want none", got)
+	}
+	if err := os.MkdirAll(filepath.Join(dispatch, "package.json"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := DispatchPluginBeside(envoy); got != "" {
+		t.Fatalf("with a directory named package.json, DispatchPluginBeside = %q, want none", got)
+	}
+	if err := os.Remove(filepath.Join(dispatch, "package.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dispatch, "package.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := DispatchPluginBeside(envoy); got != dispatch {
+		t.Fatalf("DispatchPluginBeside = %q, want %q", got, dispatch)
+	}
 }

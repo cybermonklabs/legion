@@ -877,6 +877,29 @@ func TestTheLauncherHelloSaysThatItTakesAStartThroughACP(t *testing.T) {
 	}
 }
 
+func TestTheLauncherReportsOnlyAnInstalledDispatchExtension(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if hasPiDispatch(dir) {
+		t.Fatal("a missing installation advertised Pi Dispatch")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if hasPiDispatch(dir) {
+		t.Fatal("a manifest alone advertised Pi Dispatch")
+	}
+	if err := os.Mkdir(filepath.Join(dir, "dist"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "dist", "extension.js"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !hasPiDispatch(dir) {
+		t.Fatal("the launcher omitted the installed Dispatch extension")
+	}
+}
+
 func TestTheLauncherSaysInItsHelloWhatOfEnvoyItsImageCanRun(t *testing.T) {
 	t.Parallel()
 	all := map[string]os.FileMode{"envoy-agent": 0o755, "envoy": 0o755, "dispatch": 0o755}

@@ -222,3 +222,102 @@ type startRun struct {
 }
 
 func shellQuote(value string) string { return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'" }
+
+func TestOhMyPiOverACPStartsWithTheDispatchPluginFromTheImage(t *testing.T) {
+	t.Parallel()
+	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := launchOf(t, r, ohMyPiAgentSpec(t))
+	l.piDispatch = true
+	start := launcherCommand(l, r)
+	if err := start.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	want := append(slices.Clone(r.agent), "acp", "--extension", envoyPlugin, "--extension", legionPlugin,
+		"--extension", "/opt/legion/pi-dispatch")
+	if len(start.Argv) < len(want) || !slices.Equal(start.Argv[len(start.Argv)-len(want):], want) {
+		t.Fatalf("want Oh My Pi over ACP with Dispatch last, got %q", start.Argv)
+	}
+}
+
+func TestAPodLoadsPiDispatchOnlyWhereItsLaunchCarriesOne(t *testing.T) {
+	t.Parallel()
+	withDispatch := testPlugins()
+	withDispatch.PiDispatch = "9.5.0"
+	for _, tc := range []struct {
+		name         string
+		plugins      *runtime.PluginInstall
+		imageCarries bool
+		installed    bool
+	}{
+		{name: "a launcher that reports no pi-dispatch"},
+		{name: "a launcher that reports pi-dispatch", imageCarries: true},
+		{name: "an installed pair that names no pi-dispatch", plugins: testPlugins(), imageCarries: true},
+		{name: "an install that names pi-dispatch", plugins: withDispatch, installed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, err := configure(goldenOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			spec := workerSpec(t)
+			spec.Plugins = tc.plugins
+			l, err := r.prepare(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			l.piDispatch = tc.imageCarries
+			argv := launcherCommand(l, r).Argv
+			var extensions, dispatch []string
+			for i := 0; i+1 < len(argv); i++ {
+				if argv[i] == "--extension" {
+					extensions = append(extensions, argv[i+1])
+					if strings.HasSuffix(argv[i+1], "/pi-dispatch") {
+						dispatch = append(dispatch, argv[i+1])
+					}
+				}
+			}
+			want := []string(nil)
+			switch {
+			case tc.installed:
+				want = []string{"/legion/scratch/state/tester/legion-plugins/g1/node_modules/@sjawhar/pi-dispatch"}
+			case tc.plugins == nil && tc.imageCarries:
+				want = []string{"/opt/legion/pi-dispatch"}
+			}
+			if !slices.Equal(dispatch, want) {
+				t.Fatalf("pi-dispatch extensions %q, want %q (every extension: %q)", dispatch, want, extensions)
+			}
+			if want != nil && extensions[len(extensions)-1] != want[0] {
+				t.Fatalf("extensions %q, want pi-dispatch after pi-envoy and pi-legion", extensions)
+			}
+			dispatchSpec := "@sjawhar/pi-dispatch@9.5.0"
+			if got := strings.Contains(strings.Join(argv, " "), dispatchSpec); got != tc.installed {
+				t.Fatalf("the start names %s: %v, want %v", dispatchSpec, got, tc.installed)
+			}
+		})
+	}
+}
+
+func TestARetainedPodUsesTheDispatchPluginItsLauncherAdvertises(t *testing.T) {
+	t.Parallel()
+	for _, installed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("installed-%t", installed), func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil)
+			g.piDispatch = installed
+			loc := g.spawn(workerSpec(t))
+			r := restartedOver(t, g, loc, func(*Options) {})
+			kept := resumeTester(t, g, r, loc)
+			if kept.Sandbox.PodUID != loc.Sandbox.PodUID {
+				t.Fatal("the restart replaced the original pod")
+			}
+			start := startSent(t, g, 2)
+			if got := slices.Contains(start.Argv, "/opt/legion/pi-dispatch"); got != installed {
+				t.Fatalf("the retained pod's second start included Dispatch = %t, want %t", got, installed)
+			}
+		})
+	}
+}

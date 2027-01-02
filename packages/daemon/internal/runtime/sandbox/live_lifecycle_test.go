@@ -542,11 +542,11 @@ func (r *liveRig) checkResume() error {
 }
 
 func stalePluginBlocked(r *liveRig) string {
-	if r.env.piLegionTarball != "" && r.env.piEnvoyTarball != "" && r.env.piLegionVersion != "" &&
+	if r.env.piLegionTarball != "" && r.env.piEnvoyTarball != "" && r.env.piDispatchTarball != "" && r.env.piLegionVersion != "" &&
 		r.env.piEnvoyVersion != "" {
 		return ""
 	}
-	return "LEGION_E2E_PI_LEGION_TARBALL/PI_ENVOY_TARBALL/PI_LEGION_VERSION/PI_ENVOY_VERSION are unset"
+	return "LEGION_E2E_PI_LEGION_TARBALL/PI_ENVOY_TARBALL/PI_DISPATCH_TARBALL/PI_LEGION_VERSION/PI_ENVOY_VERSION are unset"
 }
 
 func (r *liveRig) pluginPackageInfo(c *liveClaim, path string) (version, contract string, err error) {
@@ -594,21 +594,22 @@ func (r *liveRig) checkStalePluginInstall() error {
 	if _, err := r.execPod(worker, "mkdir", "-p", dir); err != nil {
 		return err
 	}
-	legionTar, envoyTar := dir+"/pi-legion.tgz", dir+"/pi-envoy.tgz"
+	legionTar, envoyTar, dispatchTar := dir+"/pi-legion.tgz", dir+"/pi-envoy.tgz", dir+"/pi-dispatch.tgz"
 	for _, cp := range []struct{ local, remote string }{
 		{r.env.piLegionTarball, legionTar},
 		{r.env.piEnvoyTarball, envoyTar},
+		{r.env.piDispatchTarball, dispatchTar},
 	} {
 		if _, err := r.kubectl("cp", cp.local, r.env.namespace+"/"+name+":"+cp.remote, "-c", runtime.IssuePodContainer); err != nil {
 			return fmt.Errorf("kubectl cp %s %s: %w", cp.local, cp.remote, err)
 		}
 	}
-	note("operator", "kubectl cp the checkout's packed pi-legion@%s and pi-envoy@%s into %s:%s (-c %s)",
+	note("operator", "kubectl cp the checkout's packed pi-legion@%s, pi-envoy@%s and pi-dispatch into %s:%s (-c %s)",
 		r.env.piLegionVersion, r.env.piEnvoyVersion, name, dir, runtime.IssuePodContainer)
 
 	old := *worker.last
 	since := time.Now()
-	loc, err := r.resumeWithPlugins(worker, worker.session, &runtime.PluginInstall{PiLegion: legionTar, PiEnvoy: envoyTar, Contract: api.DaemonAPIVersion()})
+	loc, err := r.resumeWithPlugins(worker, worker.session, &runtime.PluginInstall{PiLegion: legionTar, PiEnvoy: envoyTar, PiDispatch: dispatchTar, Contract: api.DaemonAPIVersion()})
 	if err != nil {
 		return err
 	}
@@ -670,7 +671,11 @@ func (r *liveRig) checkStalePluginInstall() error {
 	if !containsConsecutive(cmdline, want) {
 		return fmt.Errorf("the shim's (pid %s) own cmdline is %q, want it to carry %v: the agent's own argv is lost once it execs through the install script into the stub and then into sleep infinity, but the shim never execs again after the launcher forked it with this generation's start command", shim, cmdline, want)
 	}
-	note("operator", "/proc/%s/cmdline (the shim, never replaced by the agent's own execs): carries %v", shim, want)
+	dispatch := []string{"--extension", genDir + "/node_modules/@sjawhar/pi-dispatch"}
+	if !containsConsecutive(cmdline, dispatch) {
+		return fmt.Errorf("the shim (pid %s) did not load the installed Dispatch extension %s", shim, dispatch[1])
+	}
+	note("operator", "/proc/%s/cmdline (the shim, never replaced by the agent's own execs): carries %v and %v", shim, want, dispatch)
 
 	mark := r.obs.mark()
 	negLoc, err := r.resumeWithPlugins(worker, worker.session, &runtime.PluginInstall{PiLegion: "9.6.1", PiEnvoy: envoyTar, Contract: api.DaemonAPIVersion()})

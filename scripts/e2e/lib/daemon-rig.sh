@@ -26,6 +26,7 @@ exit 1
 EOF
   chmod 0755 "$omp"
   plugins="$home_dir/.omp/plugins/node_modules/@sjawhar"
+  stub_dispatch_plugin "$plugins"
   mkdir -p "$plugins/pi-legion" "$plugins/pi-envoy"
   jq --argjson contract "$contract" '{name, version, legion: {daemonApiVersion: $contract}}' \
     "$root/packages/pi-legion/package.json" >"$plugins/pi-legion/package.json"

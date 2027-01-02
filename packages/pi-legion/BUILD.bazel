@@ -129,6 +129,7 @@ _PLUGIN_TOOLS = [
 
 _RIG_DATA = _PLUGIN_DATA + _SCENARIO_DATA + [
     "//:.omp-pin",
+    "//plugins/pi-dispatch:tree",
     "//packages/dispatch:pi_legion_rig_inputs",
     "//packages/daemon:docker/worker.Dockerfile",
     "//packages/envoy:.gitignore",
@@ -189,6 +190,7 @@ _CONTROLLER_P0_SCORED_RUN_DATA = _CONTROLLER_P0_DATA + [
     "//packages/daemon/internal/api:rig_plan_test.go",
     "//packages/daemon/internal/daemon:reads_pi_legion",
     "//packages/pi-envoy:package.json",
+    "//plugins/pi-dispatch:package.json",
     "//packages/pi-shared:srcs",
 ]
 

@@ -1,8 +1,9 @@
 # Pi Dispatch architecture
 
 `@sjawhar/pi-dispatch` is Dispatch for Oh My Pi: the `dispatch` command on `PATH` and the Dispatch skills.
-It is not on npm, no installer installs it, and no pod loads the copy the worker image carries at `/opt/legion/pi-dispatch`.
-`@sjawhar/pi-envoy` ships its own `dispatch` and the same skills.
+A pod loads the copy the worker image carries at `/opt/legion/pi-dispatch`, and a daemon-installed plugin generation installs it beside pi-envoy and pi-legion; `@sjawhar/pi-envoy`'s `bin/dispatch` forwards to its `bin/dispatch`.
+`@sjawhar/pi-envoy` ships its own `bin/dispatch` forwarder and its own skills.
+The two plugins share `asd-ste100` and `plain-words`.
 `README.md` says what it ships and has the commands.
 
 ## Parts

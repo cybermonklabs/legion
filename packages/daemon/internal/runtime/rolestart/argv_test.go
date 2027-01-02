@@ -26,6 +26,12 @@ func testPlugins() *runtime.PluginInstall {
 	return &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: 24}
 }
 
+const bunInstallFixture = `mkdir -p node_modules/@sjawhar/pi-envoy/dist node_modules/@sjawhar/pi-envoy/bin
+: >node_modules/@sjawhar/pi-envoy/dist/dispatch.js
+printf '#!/bin/sh\nexit 0\n' >node_modules/@sjawhar/pi-envoy/bin/dispatch
+chmod +x node_modules/@sjawhar/pi-envoy/bin/dispatch
+`
+
 func TestInstallScriptQuotesShellUnsafeSources(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("sh"); err != nil {
@@ -106,6 +112,17 @@ func TestAnUppercaseSchemeReachesBunVerbatim(t *testing.T) {
 	args := bunInstallArgs(t, &runtime.PluginInstall{PiLegion: legion, PiEnvoy: "9.6.1", Contract: 24})
 	if !slices.Contains(args, legion) {
 		t.Fatalf("bun add was asked for %q, want %q verbatim", args, legion)
+	}
+}
+
+func TestADispatchVersionSourceIsInstalledAsThePackageAtThatVersion(t *testing.T) {
+	t.Parallel()
+	args := bunInstallArgs(t, &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", PiDispatch: "9.5.0", Contract: 24})
+	if !slices.Contains(args, "@sjawhar/pi-dispatch@9.5.0") {
+		t.Fatalf("bun add was asked for %q, want @sjawhar/pi-dispatch@9.5.0", args)
+	}
+	if !slices.Contains(args, "@sjawhar/pi-legion@9.7.0") || !slices.Contains(args, "@sjawhar/pi-envoy@9.6.1") {
+		t.Fatalf("bun add was asked for %q, want the pair too", args)
 	}
 }
 
@@ -432,6 +449,7 @@ func installLockProbe(t *testing.T, unlock bool) []string {
 		"printf 'start %s\\n' \"$LEGION_TEST_ID\" >> \"$LEGION_TEST_LOG\"\n" +
 		"sleep 0.3\n" +
 		"printf 'end %s\\n' \"$LEGION_TEST_ID\" >> \"$LEGION_TEST_LOG\"\n" +
+		bunInstallFixture +
 		"exit 0\n"
 	if err := execfile.Write(stub, []byte(body), 0o700); err != nil {
 		t.Fatal(err)
@@ -713,9 +731,11 @@ func TestAnInstallRunsBeforeTheSetupCommandAndLeavesTheStartDirectory(t *testing
 		t.Fatal(err)
 	}
 	order := filepath.Join(dir, "order")
-	stub := "#!/bin/sh\necho \"$(basename \"$0\") $(pwd)\" >>" + shellQuote(order) + "\n"
-	for _, name := range []string{"bun", "node"} {
-		if err := execfile.Write(filepath.Join(dir, name), []byte(stub), 0o700); err != nil {
+	logLine := "echo \"$(basename \"$0\") $(pwd)\" >>" + shellQuote(order) + "\n"
+	bunStub := "#!/bin/sh\n" + logLine + bunInstallFixture
+	nodeStub := "#!/bin/sh\n" + logLine
+	for name, body := range map[string]string{"bun": bunStub, "node": nodeStub} {
+		if err := execfile.Write(filepath.Join(dir, name), []byte(body), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -743,15 +763,14 @@ func TestAnInstallRunsBeforeTheSetupCommandAndLeavesTheStartDirectory(t *testing
 func TestAFailingInstallNeverRunsTheSetupCommandOrTheAgent(t *testing.T) {
 	t.Parallel()
 	plugins := testPlugins()
-	failMsg := fmt.Sprintf("legion plugins: installing %s and %s failed",
-		bunSpec("@sjawhar/pi-legion", plugins.PiLegion), bunSpec("@sjawhar/pi-envoy", plugins.PiEnvoy))
+	const failMsg = "legion plugins: installing @sjawhar/pi-legion and @sjawhar/pi-envoy failed"
 	for name, tc := range map[string]struct {
 		bun  string
 		exit int
 		ran  bool
 	}{
 		"an install that fails":    {"#!/bin/sh\necho 'bun: boom' >&2\nexit 1\n", 1, false},
-		"an install that succeeds": {"#!/bin/sh\nexit 0\n", 0, true},
+		"an install that succeeds": {"#!/bin/sh\n" + bunInstallFixture + "exit 0\n", 0, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -827,7 +846,12 @@ func TestAnInstallRemakesAPoisonedCacheAndSparesARealOne(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			for _, file := range []string{"bun", "node"} {
-				if err := execfile.Write(filepath.Join(dir, file), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+				body := "#!/bin/sh\n"
+				if file == "bun" {
+					body += bunInstallFixture
+				}
+				body += "exit 0\n"
+				if err := execfile.Write(filepath.Join(dir, file), []byte(body), 0o700); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -921,7 +945,7 @@ func TestTheKeptPodPluginCheckRefusesAManifestOfAnotherContract(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			manifest := fmt.Sprintf(`{"name":"@sjawhar/pi-legion","version":%q,"legion":{"daemonApiVersion":%d}}`, plugins.PiLegion, tc.declared)
-			bun := "#!/bin/sh\nmkdir -p node_modules/@sjawhar/pi-legion\nprintf '%s\\n' " + shellQuote(manifest) + " >node_modules/@sjawhar/pi-legion/package.json\n"
+			bun := "#!/bin/sh\nmkdir -p node_modules/@sjawhar/pi-legion\nprintf '%s\\n' " + shellQuote(manifest) + " >node_modules/@sjawhar/pi-legion/package.json\n" + bunInstallFixture
 			if err := execfile.Write(filepath.Join(dir, "bun"), []byte(bun), 0o700); err != nil {
 				t.Fatal(err)
 			}
@@ -952,6 +976,90 @@ func TestTheKeptPodPluginCheckRefusesAManifestOfAnotherContract(t *testing.T) {
 				t.Errorf("the wrapper wrote %q to stdout, the shim's frame stream", got.stdout)
 			}
 		})
+	}
+}
+
+func TestTheDispatchGuardRefusesANonExecutableForwarderOrAMissingBundle(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("no node in this environment: the install's contract check runs on it")
+	}
+	plugins := testPlugins()
+	plugins.PiDispatch = "9.5.0"
+	manifest := fmt.Sprintf(`{"name":"@sjawhar/pi-legion","version":%q,"legion":{"daemonApiVersion":%d}}`, plugins.PiLegion, plugins.Contract)
+	const command = "mkdir -p node_modules/@sjawhar/pi-envoy node_modules/@sjawhar/pi-dispatch/bin node_modules/@sjawhar/pi-dispatch/dist\nprintf '#!/bin/sh\\n' >node_modules/@sjawhar/pi-dispatch/bin/dispatch\nchmod +x node_modules/@sjawhar/pi-dispatch/bin/dispatch\nprintf 'module.exports={}\\n' >node_modules/@sjawhar/pi-dispatch/dist/dispatch.js\n"
+	const extensionManifest = `printf '%s\n' '{"name":"@sjawhar/pi-dispatch"}' >node_modules/@sjawhar/pi-dispatch/package.json
+`
+	for name, tc := range map[string]struct {
+		extra   string
+		refused bool
+	}{
+		"historical pair with pi-envoy/dist/dispatch.js": {
+			extra:   bunInstallFixture,
+			refused: true,
+		},
+		"valid trio with executable forwarder and its bundle": {
+			extra: command + extensionManifest,
+		},
+		"command and bundle without an extension manifest": {
+			extra:   command,
+			refused: true,
+		},
+		"non-executable forwarder without pi-envoy bundle": {
+			extra:   "mkdir -p node_modules/@sjawhar/pi-envoy node_modules/@sjawhar/pi-dispatch/bin node_modules/@sjawhar/pi-dispatch/dist\nprintf '#!/bin/sh\\n' >node_modules/@sjawhar/pi-dispatch/bin/dispatch\nprintf 'module.exports={}\\n' >node_modules/@sjawhar/pi-dispatch/dist/dispatch.js\n" + extensionManifest,
+			refused: true,
+		},
+		"executable forwarder without its bundle": {
+			extra:   "mkdir -p node_modules/@sjawhar/pi-envoy node_modules/@sjawhar/pi-dispatch/bin\nprintf '#!/bin/sh\\n' >node_modules/@sjawhar/pi-dispatch/bin/dispatch\nchmod +x node_modules/@sjawhar/pi-dispatch/bin/dispatch\n" + extensionManifest,
+			refused: true,
+		},
+		"directory at bin/dispatch instead of a file": {
+			extra:   "mkdir -p node_modules/@sjawhar/pi-envoy node_modules/@sjawhar/pi-dispatch/bin/dispatch node_modules/@sjawhar/pi-dispatch/dist\nprintf 'module.exports={}\\n' >node_modules/@sjawhar/pi-dispatch/dist/dispatch.js\n" + extensionManifest,
+			refused: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			bun := "#!/bin/sh\nmkdir -p node_modules/@sjawhar/pi-legion\nprintf '%s\\n' " + shellQuote(manifest) + " >node_modules/@sjawhar/pi-legion/package.json\n" + tc.extra
+			if err := execfile.Write(filepath.Join(dir, "bun"), []byte(bun), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			agentLog := filepath.Join(dir, "agent.log")
+			got := runStart(t, dir, dir, filepath.Join(dir, "bun"), "", plugins, nil, recorder(agentLog, "agent-stdout"))
+			_, err := os.Stat(agentLog)
+			agentRan := err == nil
+			if !tc.refused {
+				if got.exit != 0 || !agentRan {
+					t.Fatalf("over a valid dispatch layout the wrapper exited %d and the agent ran: %v, want 0 and the agent started:\n%s",
+						got.exit, agentRan, got.stderr)
+				}
+				return
+			}
+			if got.exit != 78 || agentRan {
+				t.Fatalf("invalid Dispatch layout (exit %d, agent ran %v), want exit 78 before the agent starts:\n%s",
+					got.exit, agentRan, got.stderr)
+			}
+		})
+	}
+}
+
+func TestTheUnconfiguredGuardAcceptsTheOldDispatchBundle(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("no node in this environment: the install's contract check runs on it")
+	}
+	plugins := testPlugins()
+	manifest := fmt.Sprintf(`{"name":"@sjawhar/pi-legion","version":%q,"legion":{"daemonApiVersion":%d}}`, plugins.PiLegion, plugins.Contract)
+	dir := t.TempDir()
+	bun := "#!/bin/sh\nmkdir -p node_modules/@sjawhar/pi-legion\nprintf '%s\\n' " + shellQuote(manifest) + " >node_modules/@sjawhar/pi-legion/package.json\n" + bunInstallFixture
+	if err := execfile.Write(filepath.Join(dir, "bun"), []byte(bun), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	agentLog := filepath.Join(dir, "agent.log")
+	got := runStart(t, dir, dir, filepath.Join(dir, "bun"), "", plugins, nil, recorder(agentLog, "agent-stdout"))
+	if _, err := os.Stat(agentLog); got.exit != 0 || err != nil {
+		t.Fatalf("over an unconfigured pair with the old pi-envoy/dist/dispatch.js the wrapper exited %d (agent ran %v), want 0 and the agent started:\n%s",
+			got.exit, err == nil, got.stderr)
 	}
 }
 
@@ -987,7 +1095,7 @@ func TestEachInstallOfTheStartScriptWritesItsOutputToTheErrorOutput(t *testing.T
 		t.Parallel()
 		dir := t.TempDir()
 		for name, body := range map[string]string{
-			"bun":  "#!/bin/sh\necho bun speaks\n",
+			"bun":  "#!/bin/sh\necho bun speaks\n" + bunInstallFixture,
 			"node": "#!/bin/sh\necho node speaks\n",
 		} {
 			if err := execfile.Write(filepath.Join(dir, name), []byte(body), 0o700); err != nil {
@@ -1021,4 +1129,55 @@ func TestEachInstallOfTheStartScriptWritesItsOutputToTheErrorOutput(t *testing.T
 			t.Errorf("the install's %q is not on stderr: %q", "npm speaks", run.stderr)
 		}
 	})
+}
+
+func TestAnUnconfiguredInstallRequiresAnExecutableDispatch(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("the manifest check runs on node")
+	}
+	plugins := testPlugins()
+	manifest := fmt.Sprintf(`{"name":"@sjawhar/pi-legion","version":%q,"legion":{"daemonApiVersion":%d}}`, plugins.PiLegion, plugins.Contract)
+	for _, tc := range []struct{ name, files string }{
+		{"forwarder without its sibling", ""},
+		{"old bundle without a command", "mkdir -p node_modules/@sjawhar/pi-envoy/dist\n: >node_modules/@sjawhar/pi-envoy/dist/dispatch.js\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			bun := "#!/bin/sh\nmkdir -p node_modules/@sjawhar/pi-legion\nprintf '%s\\n' " + shellQuote(manifest) + " >node_modules/@sjawhar/pi-legion/package.json\n" + tc.files
+			if err := execfile.Write(filepath.Join(dir, "bun"), []byte(bun), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			log := filepath.Join(dir, "agent.log")
+			got := runStart(t, dir, dir, filepath.Join(dir, "bun"), "", plugins, nil, recorder(log, "agent-stdout"))
+			if _, err := os.Stat(log); got.exit != 78 || !os.IsNotExist(err) || !strings.Contains(got.stderr, "dispatch") {
+				t.Fatalf("unusable Dispatch installation: exit %d, agent log error %v, want exit 78 before launch", got.exit, err)
+			}
+		})
+	}
+}
+
+func TestAFailedPluginInstallOmitsSourceAddresses(t *testing.T) {
+	t.Parallel()
+	for _, split := range []bool{false, true} {
+		dir := t.TempDir()
+		plugins := testPlugins()
+		if split {
+			plugins.PiDispatch = "https://packages.example.test/private-source/pi-dispatch.tgz"
+		} else {
+			plugins.PiEnvoy = "https://packages.example.test/private-source/pi-envoy.tgz"
+		}
+		bun := filepath.Join(dir, "bun")
+		if err := execfile.Write(bun, []byte("#!/bin/sh\necho \"$@\" >&2\nexit 1\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		got := runStart(t, dir, dir, bun, "", plugins, nil, []string{"true"})
+		if got.exit != 1 || !strings.Contains(got.stderr, "@sjawhar/pi-envoy") || strings.Contains(got.stderr, "@sjawhar/pi-dispatch") != split {
+			t.Errorf("failed installation did not name the packages (split %t)", split)
+		}
+		if strings.Contains(got.stderr+got.stdout, "private-source") {
+			t.Errorf("a failed installation printed a package source (split %t)", split)
+		}
+	}
 }

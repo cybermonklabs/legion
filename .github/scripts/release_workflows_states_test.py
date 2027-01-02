@@ -1,4 +1,5 @@
 import json
+from unittest.mock import patch
 
 from release_workflows_test import (
     CLAUDE_GROUPS,
@@ -52,6 +53,19 @@ class ReleaseWorkflowDeferredStatesTest(_StatesMixin, ReleaseWorkflowTestCase):
 
 
 class ReleaseWorkflowSkippedStatesTest(_StatesMixin, ReleaseWorkflowTestCase):
+    def test_unpublished_pi_dispatch_withholds_the_daemon_and_worker(self):
+        name = "pi-dispatch-unpublished"
+        with patch.dict(FAMILIES, pi_dispatch=("pi-dispatch-v", "1.0.0", "0.0.0", True, True)):
+            run = WorkflowRun(name, self.world(name), skipped=["pi_dispatch"])
+        plan = json.loads(run.results["plan_and_reserve"]["outputs"]["plan"])
+        self.assertEqual(plan["pi_dispatch"]["state"], "skipped")
+        self.assertEqual(plan["pi_dispatch"]["resolved_version"], "0.0.0")
+        self.assertEqual(plan["legion"]["state"], "reserved")
+        self.assertFalse(plan["legion_embed_ready"])
+        self.assertEqual(run.job_results["legion_build"]["result"], "skipped")
+        self.assertEqual(run.job_results["worker_image"]["result"], "skipped")
+        self.assertEqual(run.ledger("worker-input"), [])
+
     def test_skipped_states_preserve_independent_publications(self):
         cases = (
             ("pi-envoy-skipped", dict(skipped=["pi_envoy"], unnoted=["envoy_infra"]), ("pi_legion", "pi_dispatch", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CLAUDE_GROUPS, *CODEX_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS, "infra", "nats")),

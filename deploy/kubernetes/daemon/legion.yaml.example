@@ -500,15 +500,12 @@ runtime:
       url: https://secrets.example.com # needs exchange_audience, the audience of the projected token
       token_file: /var/run/legion/agent-secrets-token/token # each role trades for its own Dispatch token
       exchange_audience: legion-broker-exchange
-    # plugins:                         # the exact pi-legion/pi-envoy pair a stale-plugin relaunch installs
-    #   pi_legion: 9.7.0               # into a kept pod from npm (bun add --exact), in place of the pod's
-    #   pi_envoy: 9.6.1                # image's own copies. Each value is an exact version (never a dist-tag
-    #                                  # or a range such as latest, ^9, 9.x), an absolute tarball path, or an
-    #                                  # http(s) URL the pod can read; both keys are required together. Leave
-    #                                  # this unset for a release build: the daemon then uses the pair the
-    #                                  # release workflow linked into its own binary (`legion version`'s
-    #                                  # second line). Set it for a daemon built from an unreleased commit
-    #                                  # or to pin a different published pair than this binary links.
+    # plugins:                         # Override the plugin versions for a relaunch in a retained pod.
+    #   pi_legion: 9.7.0               # Set pi_legion and pi_envoy together. Use exact versions,
+    #   pi_envoy: 9.6.1                # absolute tarball paths or HTTP(S) URLs the pod can read.
+    #   pi_dispatch: 9.5.0             # Include pi_dispatch when Envoy forwards the command to it.
+    #                                  # Omit it when Envoy still bundles Dispatch. Omit the entire
+    #                                  # block to use the versions shown by `legion version`.
     # setup:                           # a command every role runs before each start of its
     #                                  # Oh My Pi, in its working directory with the role's environment
     #                                  # (its git answers github.com with the role's App token); Oh My Pi

@@ -168,6 +168,7 @@ jobs:
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).legion.version }}
           PI_LEGION_VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_legion.resolved_version }}
           PI_ENVOY_VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_envoy.resolved_version }}
+          PI_DISPATCH_VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_dispatch.resolved_version }}
           LEGION_CONTRACT_ORDER: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).contract_order }}
           TARGET: ${{ matrix.target }}
         run: .github/scripts/release-build-legion.sh build "$TARGET"
@@ -178,6 +179,7 @@ jobs:
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).legion.version }}
           PI_LEGION_VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_legion.resolved_version }}
           PI_ENVOY_VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_envoy.resolved_version }}
+          PI_DISPATCH_VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_dispatch.resolved_version }}
           LEGION_CONTRACT_ORDER: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).contract_order }}
         run: .github/scripts/release-smoke-legion.sh
       - uses: &upload_archive_action actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -602,6 +604,7 @@ jobs:
           pi_envoy=$("$resolve" --resolved pi_envoy pi-envoy-v packages/pi-envoy) || exit 1
           pi_legion=$("$resolve" --resolved pi_legion pi-legion-v packages/pi-legion) || exit 1
           pi_dispatch=$("$resolve" --resolved pi_dispatch pi-dispatch-v plugins/pi-dispatch) || exit 1
+          [ "$pi_dispatch" != 0.0.0 ] || pi_dispatch=
           printf 'pi_envoy=%s\npi_legion=%s\npi_dispatch=%s\n' "$pi_envoy" "$pi_legion" "$pi_dispatch" >> "$GITHUB_OUTPUT"
       - name: Read the worker image versions
         id: image

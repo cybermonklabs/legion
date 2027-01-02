@@ -99,8 +99,9 @@ function basename(word: string): string {
 function dispatchBundle(word = ""): boolean {
   if (!word.endsWith("dispatch.js")) return false;
   const file = path.posix.normalize(word);
-  const bundle = "pi-envoy/dist/dispatch.js";
-  return file === bundle || file.endsWith(`/${bundle}`);
+  return ["pi-envoy/dist/dispatch.js", "pi-dispatch/dist/dispatch.js"].some(
+    (bundle) => file === bundle || file.endsWith(`/${bundle}`)
+  );
 }
 
 function directDispatch(words: readonly ShellWord[], first: number): number | undefined {

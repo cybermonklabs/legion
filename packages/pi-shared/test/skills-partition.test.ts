@@ -35,7 +35,7 @@ beforeAll(() => {
 }, 210_000);
 
 test("the packages ship their own skills, not the personal sdd skill", () => {
-  expect(envoySkills).toContain("using-dispatch");
+  expect(envoySkills).toContain("envoy");
   expect(dispatchSkills).toContain("using-dispatch");
   expect(legionSkills).toContain("legion-fast-feedback");
   expect([...envoySkills, ...dispatchSkills, ...legionSkills]).not.toContain("sdd");

@@ -459,6 +459,16 @@ func (m *manager) logf(format string, args ...any) {
 	fmt.Fprintf(m.stderr, format+"\n", args...)
 }
 
+func hasPiDispatch(root string) bool {
+	for _, file := range []string{"package.json", "dist/extension.js"} {
+		info, err := os.Stat(filepath.Join(root, file))
+		if err != nil || !info.Mode().IsRegular() {
+			return false
+		}
+	}
+	return true
+}
+
 func (m *manager) serve(ctx context.Context, address string, dial transport.Dial) (acknowledged bool, err error) {
 	token, err := m.helloToken(ctx)
 	if err != nil {
@@ -476,6 +486,7 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 		Token: token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
 		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true, NestedFiles: true, AgentPrograms: agentPrograms, Orders: controllerOrders,
 		TaskWorktrees: m.namespaced, SendsReports: true, DispatchTaskStart: true, EnvoyProgram: m.runsEnvoyProgram(), EnvoyCommand: m.hasEnvoyCommand(),
+		PiDispatch: hasPiDispatch("/opt/legion/pi-dispatch"),
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {

@@ -855,7 +855,7 @@ bun_output(
 )
 
 bun_output(
-    name = "release_one_pi_envoy_plugin",
+    name = "release_one_pi_plugins",
     srcs = [
         ":dispatch_cli",
         ":srcs",
@@ -863,17 +863,25 @@ bun_output(
         "//packages/contracts:files_all",
         "//packages/pi-envoy:tree",
         "//packages/pi-shared:tree",
+        "//plugins/pi-dispatch:tree",
         "//scripts:bundled-dependencies.ts",
         "//scripts:pi-plugin-prepack.sh",
         "//scripts:plugin-skills.ts",
         "//scripts:third-party-notices.ts",
+        "//scripts/e2e/lib:pack-plugin.sh",
         "//skills:tree",
     ],
     command = [
         "bash",
-        "-c",
-        "cd packages/pi-envoy && jq '.omp.extensions = [\"dist/envoy.js\"]' package.json > \"$TMPDIR/package.json\" && mv \"$TMPDIR/package.json\" package.json && bun pm pack --destination \"$TMPDIR/pack\" && tar -xzf \"$TMPDIR\"/pack/*.tgz -C \"$1\"",
-        "release-one-pi-envoy-plugin",
+        "-ec",
+        """
+for package in pi-dispatch pi-envoy; do
+    tarball=$(bash scripts/e2e/lib/pack-plugin.sh "$package" "$TMPDIR/$package")
+    mkdir -p "$1/$package"
+    tar -xzf "$tarball" --strip-components=1 -C "$1/$package"
+done
+""",
+        "release-one-pi-plugins",
     ],
     tools = ["//bazel/tools:jq"],
 )
@@ -884,7 +892,7 @@ _RELEASE_ONE_STACK_DATA = _STALL_DATA + _TEST_SUPPORT + [
     _RELEASE_ONE_BASE,
     "//packages/dispatch:web_dist",
     "//packages/envoy/scripts:dispatch-build-pins.txt",
-    ":release_one_pi_envoy_plugin",
+    ":release_one_pi_plugins",
     "//packages/pi-envoy:wss_test_support",
     "//packages/pi-shared:test_support",
     "//skills:tree",
@@ -892,7 +900,7 @@ _RELEASE_ONE_STACK_DATA = _STALL_DATA + _TEST_SUPPORT + [
 
 _RELEASE_ONE_STACK_ENV = _STALL_ENV | {
     "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_BASE": "$(rlocationpath %s)" % _RELEASE_ONE_BASE,
-    "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_PI_ENVOY_PLUGIN": "$(rlocationpath :release_one_pi_envoy_plugin)",
+    "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_PI_PLUGINS": "$(rlocationpath :release_one_pi_plugins)",
     "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_WEB_DIST": "$(rlocationpath //packages/dispatch:web_dist)",
 }
 

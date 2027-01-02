@@ -404,6 +404,7 @@ const failClosedBashCases = [
   ],
   ["x /opt/legion/pi-envoy/dist/dispatch.js login", false, "dispatch login"],
   ["/opt/legion/pi-envoy/dist/dispatch.js login --help", false, "dispatch login --help"],
+  ["/opt/legion/pi-dispatch/dist/dispatch.js login --help", false, "dispatch login --help"],
   ["command agent-secrets request X", false, "agent-secrets request [redacted]"],
   ["sudo -u daemon grep '/usr/local/bin/dispatch login' notes.txt", false, "dispatch login"],
   ["env printf '%s' 'sudo agent-secrets'", false, "agent-secrets"],
@@ -425,6 +426,7 @@ const failClosedBashCases = [
     ["whoami"],
   ],
   ["bun /opt/legion/pi-envoy/dist/dispatch.js login --help", true, "dispatch login --help"],
+  ["bun /opt/legion/pi-dispatch/dist/dispatch.js login --help", true, "dispatch login --help"],
   ["command -v agent-secrets", true, "no other credential"],
   ["command -V agent-secrets; type agent-secrets", true, "no other credential"],
 ] as const;

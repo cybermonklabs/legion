@@ -1,5 +1,9 @@
-import { DISPATCH_FIRST_MARKER } from "@legion/envoy-client/dispatch-first";
+/// <reference path="./markdown.d.ts" />
+import { DISPATCH_FIRST_MARKER, dispatchFirstContext } from "@legion/envoy-client/dispatch-first";
 import { leadingText, userTextMessage } from "@legion/pi-shared/context-request";
+import dispatchFirstSkill from "../../../skills/dispatch-first/SKILL.md" with { type: "text" };
+
+export const DISPATCH_FIRST_CONTEXT = dispatchFirstContext(dispatchFirstSkill);
 
 export function withDispatchFirst(
   messages: readonly unknown[],

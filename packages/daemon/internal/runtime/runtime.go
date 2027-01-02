@@ -952,15 +952,16 @@ func RoleOverlayValues(role claim.Role, own []string, variants []Variant) []Role
 }
 
 type PluginInstall struct {
-	PiLegion, PiEnvoy string
-	Contract          int
+	PiLegion, PiEnvoy, PiDispatch string
+	Contract                      int
 }
 
 const PluginScope = "@sjawhar"
 
 const (
-	PiLegionPackage = PluginScope + "/pi-legion"
-	PiEnvoyPackage  = PluginScope + "/pi-envoy"
+	PiLegionPackage   = PluginScope + "/pi-legion"
+	PiEnvoyPackage    = PluginScope + "/pi-envoy"
+	PiDispatchPackage = PluginScope + "/pi-dispatch"
 )
 
 type PromptParts struct {

@@ -88,7 +88,11 @@ func (h *twoTreeHarness) prepareProfile(build twoTreeBuild) twoTreeProfile {
 	if err := json.Unmarshal(out, &listing); err != nil {
 		h.t.Fatalf("pane-identities: decode installed profile %s: %v", name, err)
 	}
-	for _, pkg := range []string{"pi-envoy", "pi-legion"} {
+	expected := []string{"pi-envoy", "pi-legion"}
+	if !bundledDispatch(work) {
+		expected = append(expected, "pi-dispatch")
+	}
+	for _, pkg := range expected {
 		dir, err := filepath.EvalSymlinks(filepath.Join(work, pkg))
 		if err != nil {
 			h.t.Fatal(err)
@@ -295,6 +299,8 @@ func (h *twoTreeHarness) observePaneProfile(pane *twoTreePane) {
 	packages := []string{"pi-envoy", "pi-legion"}
 	if pane.BridgePID != 0 {
 		packages = []string{"claude-envoy"}
+	} else if _, installed := selected.packages["pi-dispatch"]; installed {
+		packages = append(packages, "pi-dispatch")
 	}
 	for _, pkg := range packages {
 		p := selected.packages[pkg]

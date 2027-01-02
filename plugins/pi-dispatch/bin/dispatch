@@ -1,5 +1,15 @@
 #!/bin/sh
-here=$(CDPATH='' cd "$(dirname "$0")" && pwd)
+set -eu
+
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink -- "$self") || break
+  case $link in
+    /*) self=$link ;;
+    *)  self="$(dirname -- "$self")/$link" ;;
+  esac
+done
+here=$(CDPATH='' cd -- "$(dirname -- "$self")" && pwd)
 cli="$here/../dist/dispatch.js"
 [ -f "$cli" ] || { echo "dispatch: $cli is missing; build the plugin (bun run build)" >&2; exit 2; }
 exec bun "$cli" "$@"

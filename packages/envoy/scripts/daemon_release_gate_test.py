@@ -673,6 +673,36 @@ cat "$HOME/$answer.json"
                     self.calls.read_text(encoding="utf-8"),
                 )
 
+    def test_clients_read_the_pi_envoy_version_from_a_line_that_includes_pi_dispatch(self):
+        self.configure_dotfiles()
+        self.stand_in("docker", f"""\
+printf '%s\\n' "$*" >>"$GATE_TEST_CALLS"
+case "$*" in
+    'buildx imagetools inspect {IMAGE} --format {{{{json .Manifest.MediaType}}}}')
+        printf '%s\\n' '"application/vnd.oci.image.manifest.v1+json"'
+        ;;
+    'buildx imagetools inspect {IMAGE} --format {{{{json .Image.Config.Labels}}}}')
+        printf '{{"org.opencontainers.image.source":"%s","org.opencontainers.image.revision":"%s"}}\\n' \\
+            "${{GATE_TEST_SOURCE:-https://github.com/cybermonklabs/legion}}" '{REVISION}'
+        ;;
+    'run --rm --quiet --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint /opt/legion/bin/legion {IMAGE} version')
+        printf '%s\\n' 'legion 10.0.0 commit {REVISION}' 'plugins @sjawhar/pi-legion 2.0.0 @sjawhar/pi-envoy 2.0.0 @sjawhar/pi-dispatch 3.0.0'
+        ;;
+    'run --rm --quiet --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint cat {IMAGE} /opt/legion/pi-envoy/package.json')
+        printf '%s\\n' '{{"name":"@sjawhar/pi-envoy"}}'
+        ;;
+    'run --rm --quiet --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint cat {IMAGE} /opt/legion/claude-envoy/package.json')
+        printf '%s\\n' '{{"name":"@sjawhar/claude-envoy"}}'
+        ;;
+    *) printf 'unexpected docker call: %s\\n' "$*" >&2; return 76 ;;
+esac
+""")
+        self.projects({"key": "EXAMPLE", "image": IMAGE,
+                       "daemonConfig": f"runtime:\n  kubernetes:\n    image: {IMAGE}\n"})
+        result = self.run_gate("--clients")
+        self.verdict(result, 0, "GATE OPEN")
+        self.assertIn("PASS: EXAMPLE image (the pi-envoy its daemon installs) runs pi-envoy 2.0.0 from", result.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

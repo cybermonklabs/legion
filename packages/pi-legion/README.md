@@ -3,25 +3,26 @@
 `@sjawhar/pi-legion` is the Oh My Pi plugin a Legion pane loads beside `@sjawhar/pi-envoy`
 (`packages/pi-envoy`).
 
-## Installing both into the daemon's profile
+## Installing all three into the daemon's profile
 
 The Legion daemon's boot gate (`packages/daemon/internal/daemon/bootgate.go`) refuses to start
 unless the Oh My Pi a pane will run loads this plugin at the daemon's contract (the
 `legion.daemonApiVersion` its pack wrote into the installed `package.json`, which must be the
 number on the first line of the daemon's `legion version --contracts`) and loads
-`@sjawhar/pi-envoy` with it, so both go into the Oh My Pi profile the daemon's panes use:
+`@sjawhar/pi-envoy` with it and `@sjawhar/pi-dispatch` for the Dispatch skills, so all three go into the Oh My Pi profile the daemon's panes use:
 
 ```sh
-omp plugin install @sjawhar/pi-envoy && omp plugin install @sjawhar/pi-legion
+omp plugin install @sjawhar/pi-dispatch && omp plugin install @sjawhar/pi-envoy && omp plugin install @sjawhar/pi-legion
 ```
 
-The two plugins have separate version lines, and the gate refuses a pair whose interface versions
+Install Pi Dispatch first so `dispatch` stays available when Pi Envoy starts forwarding commands to it.
+The three plugins have separate version lines, and the gate refuses a set whose interface versions
 differ, so upgrade them together. A daemon on the Kubernetes runtime needs no install on the daemon
-host for its pods: the worker image carries both, packed from the same checkout as the `legion`
-binary, at `/opt/legion/pi-envoy` and `/opt/legion/pi-legion`, and a pod loads each by path as an
+host for its pods: the worker image carries all three, packed from the same checkout as the `legion`
+binary, at `/opt/legion/pi-envoy`, `/opt/legion/pi-legion` and `/opt/legion/pi-dispatch`, and a pod loads each by path as an
 explicit extension, linked into no profile (`packages/daemon/docker/worker.Dockerfile`). The
 operator's own machine, where `legion controller start` runs the
-controller, installs both the same way as the daemon's profile.
+controller, installs all three the same way as the daemon's profile.
 
 ## Published package
 

@@ -749,11 +749,18 @@ proof_rig() {
   manifest=$(
     bash "$release/scripts/e2e/lib/install-plugin-profile.sh" --package pi-legion --profile "$profile" --home "$omp_home" --dest "$work/pi-legion" "${plugin_omp[@]}"
   )
+  local -a plugin_manifests=("$envoy_manifest" "$manifest")
+  if [ ! -f "$work/pi-envoy/dist/dispatch.js" ]; then
+    bash "$release/scripts/e2e/lib/install-plugin-profile.sh" --package pi-dispatch --profile "$profile" --home "$omp_home" --dest "$work/pi-dispatch" "${plugin_omp[@]}" >"$work/pi-dispatch.manifest"
+    plugin_manifests+=("$(<"$work/pi-dispatch.manifest")")
+  fi
   omp_exe=$(omp_program "$pin") || fail "the Oh My Pi the daemon would run for $pin is not one the kernel runs: $omp_exe"
   write_instructions
   # shellcheck disable=SC2119 # a proof on this rig gives its daemon no setting of its own
   start_daemon
-  note "project $project, profile $profile, plugins $(jq -r '.name + "@" + .version' "$envoy_manifest") and $(jq -r '.name + "@" + .version' "$manifest"), NATS/Dispatch/daemon ports $port_nats/$port_dispatch/$port_daemon"
+  local plugin_versions
+  plugin_versions=$(jq -sr 'map(.name + "@" + .version) | join(", ")' "${plugin_manifests[@]}")
+  note "project $project, profile $profile, plugins $plugin_versions, NATS/Dispatch/daemon ports $port_nats/$port_dispatch/$port_daemon"
   set -m
   pane_watcher </dev/null &
   watcher_pid=$!

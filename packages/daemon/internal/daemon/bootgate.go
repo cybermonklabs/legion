@@ -56,6 +56,7 @@ const (
 	noAgentsMarker           = "LEGION_OMP_AGENTS=missing"
 	pluginPackage            = runtime.PiLegionPackage
 	envoyPackage             = runtime.PiEnvoyPackage
+	dispatchPackage          = runtime.PiDispatchPackage
 	legacyPackage            = runtime.PluginScope + "/pi-legion-envoy"
 	maxProbeStderr           = 2048
 	sessionStorageVariable   = "OMP_SESSION_STORAGE"
@@ -152,6 +153,9 @@ func (g pluginGate) verify(ctx context.Context) error {
 		return err
 	}
 	if err := lane.verifyLoadedFrom(from.legion, g.contract); err != nil {
+		return err
+	}
+	if err := g.checkDispatch(ctx, from.envoy); err != nil {
 		return err
 	}
 	g.log.Info("boot gate: pi-legion speaks this daemon's contract and loads with pi-envoy",
@@ -251,20 +255,24 @@ func (g pluginGate) lane() (pluginLane, error) {
 		if err != nil {
 			return pluginLane{}, fmt.Errorf("%s: resolve the Envoy plugin root %s: %w", g.label(), g.envoyPluginRoot, err)
 		}
+		roots, plugins := []string{envoyRoot, root}, envoyRoot+" and "+root
+		if dispatch := DispatchPluginBeside(envoyRoot); dispatch != "" {
+			roots, plugins = append(roots, dispatch), envoyRoot+", "+root+" and "+dispatch
+		}
 		return pluginLane{
 			manifest:    filepath.Join(root, "package.json"),
 			installInto: "the plugin root " + root + ", which a pod loads as an explicit extension beside the Envoy plugin root " + envoyRoot,
-			described:   "loading the plugins from " + envoyRoot + " and " + root + " with discovery on, as a pod does",
-			flags:       `--extension "$1" --extension "$2" --extension "$3"`,
-			roots:       []string{envoyRoot, root},
-			exports:     []string{`LEGION_PROMPT_ROOTS="$1:$2"`},
+			described:   "loading the plugins from " + plugins + " with discovery on, as a pod does",
+			flags:       positionalExtensions(len(roots) + 1),
+			roots:       roots,
+			exports:     []string{`LEGION_PROMPT_ROOTS="` + positionalList(len(roots), ":") + `"`},
 			envoyRoot:   envoyRoot,
 			notLoaded: func(version string) error {
-				return fmt.Errorf("pi-legion %s at %s did not load with %s as one of Oh My Pi's two explicit extensions, discovery on, as a pod loads it: the plugin root holds no plugin Oh My Pi can load; build the worker image from this daemon's commit",
+				return fmt.Errorf("pi-legion %s at %s did not load with %s as one of Oh My Pi's explicit extensions, discovery on, as a pod loads it: the plugin root holds no plugin Oh My Pi can load; build the worker image from this daemon's commit",
 					version, root, root)
 			},
 			elsewhere: func(owner, read string, contract int) error {
-				return fmt.Errorf("pi-legion loads from %s, but the probe passed %s as one of Oh My Pi's two explicit extensions, discovery on, and held its manifest %s to daemon API contract %d: the OMP invocation, or its launch prefix, loads another copy of the plugin",
+				return fmt.Errorf("pi-legion loads from %s, but the probe passed %s as one of Oh My Pi's explicit extensions, discovery on, and held its manifest %s to daemon API contract %d: the OMP invocation, or its launch prefix, loads another copy of the plugin",
 					owner, root, read, contract)
 			},
 			envoyAbsent: func(legionVersion string) error {
@@ -317,6 +325,66 @@ func (g pluginGate) lane() (pluginLane, error) {
 				profileWords(profile), legacyPackage, from, omp, legacyPackage)
 		},
 	}, nil
+}
+
+// DispatchPluginBeside returns the pi-dispatch directory beside the Envoy plugin root when it holds
+// a package.json, which a pod then loads as a third explicit extension, and "" otherwise.
+func DispatchPluginBeside(envoyRoot string) string {
+	dispatch := filepath.Join(filepath.Dir(envoyRoot), "pi-dispatch")
+	if !regularFile(filepath.Join(dispatch, "package.json")) {
+		return ""
+	}
+	return dispatch
+}
+
+func (g pluginGate) checkDispatch(ctx context.Context, location string) error {
+	manifest, err := loadedManifest(location, envoyPackage)
+	if err != nil {
+		return err
+	}
+	installed := g.envoyPluginRoot
+	if installed == "" {
+		if legion, _, err := pluginManifestPath(g.env, g.workDir); err == nil {
+			installed = filepath.Join(filepath.Dir(filepath.Dir(legion)), "pi-envoy")
+		}
+	}
+	root := filepath.Dir(manifest)
+	if installed != "" {
+		if abs, err := filepath.Abs(installed); err == nil {
+			if real, err := filepath.EvalSymlinks(filepath.Join(abs, "package.json")); err == nil && real == manifest {
+				root = abs
+			}
+		}
+	}
+	result, err := g.run(ctx, `exec "$1" --help`, filepath.Join(root, "bin", "dispatch"))
+	if err != nil {
+		return fmt.Errorf("%s: check dispatch --help: %w", g.label(), err)
+	}
+	if result.timedOut || result.exit != 0 {
+		return fmt.Errorf("%s: dispatch --help failed. To use the split plugins, install %s beside %s and check dispatch --help in the pane environment", g.label(), dispatchPackage, envoyPackage)
+	}
+	return nil
+}
+
+func regularFile(name string) bool {
+	info, err := os.Stat(name)
+	return err == nil && info.Mode().IsRegular()
+}
+
+func positionalList(n int, separator string) string {
+	words := make([]string, n)
+	for i := range words {
+		words[i] = "$" + strconv.Itoa(i+1)
+	}
+	return strings.Join(words, separator)
+}
+
+func positionalExtensions(n int) string {
+	flags := make([]string, n)
+	for i := range flags {
+		flags[i] = `--extension "$` + strconv.Itoa(i+1) + `"`
+	}
+	return strings.Join(flags, " ")
 }
 
 func pluginManifestPath(env map[string]string, workDir string) (string, string, error) {
@@ -446,7 +514,7 @@ func (l pluginLane) verifyEnvoyLoadedFrom(location string) error {
 	if owner == read {
 		return nil
 	}
-	return fmt.Errorf("pi-envoy loads from %s, but the probe passed %s as one of Oh My Pi's two explicit extensions, discovery on: the OMP invocation, its launch prefix, or what discovery finds loads another copy of the plugin in the root's place",
+	return fmt.Errorf("pi-envoy loads from %s, but the probe passed %s as one of Oh My Pi's explicit extensions, discovery on: the OMP invocation, its launch prefix, or what discovery finds loads another copy of the plugin in the root's place",
 		owner, l.envoyRoot)
 }
 
@@ -851,6 +919,8 @@ func ProbeController(ctx context.Context, p ControllerProbe) error {
 	if err != nil {
 		return err
 	}
-	_, err = readPluginManifest(manifest, "the Oh My Pi installation it loaded from", p.Contract)
-	return err
+	if _, err = readPluginManifest(manifest, "the Oh My Pi installation it loaded from", p.Contract); err != nil {
+		return err
+	}
+	return g.checkDispatch(ctx, from.envoy)
 }

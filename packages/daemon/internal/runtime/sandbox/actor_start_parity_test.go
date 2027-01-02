@@ -118,6 +118,7 @@ func TestAnActorsStartIsAPodsStartButForTheNamedDifferences(t *testing.T) {
 		t.Run(shape.name, func(t *testing.T) {
 			spec := shape.spec(t)
 			l := launchOf(t, shape.r, spec)
+			l.piDispatch = l.runsOMP()
 			pod := launcherCommand(l, shape.r)
 			actor, err := actorstart.Frame(actorInputOf(shape.r, l, spec))
 			if err != nil {
@@ -146,7 +147,7 @@ func actorInputOf(r *Runtime, l launch, spec runtime.SpawnSpec) actorstart.Input
 		BootTimeout: r.bootTimeout, RegistrationIntervals: r.registrationIntervals,
 		DaemonURL: r.daemonURL, EnvoyURL: r.envoyURL, NATSURLs: r.natsURLs, NativeNATSURLs: r.nativeNATSURLs, DispatchURL: r.dispatchURL,
 		GitHubOwner: l.gitHubDefault, LeakCheck: r.leakCheck, SessionDSNFile: r.sessionDSNFile(l),
-		RoleConfigFiles: r.roleConfigFiles, OMPRules: l.ompRules,
+		RoleConfigFiles: r.roleConfigFiles, OMPRules: l.ompRules, ImageDispatchPlugin: l.piDispatch,
 		ModelToken: actorstart.ModelToken{Route: actorParityRoute},
 	}
 	for _, entry := range r.operatorEnv() {

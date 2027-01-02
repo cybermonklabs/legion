@@ -8,13 +8,14 @@ Every script that installs a branch-built plugin packs through it:
 The worker image packs on its own, as the release does:
 `packages/daemon/docker/worker.Dockerfile`'s plugin `RUN`s each rewrite `omp.extensions` with `jq` and run `bun pm pack`, and the prepack (`scripts/pi-plugin-prepack.sh`) refuses to pack any other `omp.extensions`, which holds all of them to the same manifest.
 
-`scripts/e2e/lib/plugin_pack.bzl` declares the Bazel action that packs both plugins for the skill-scenario rig.
+`scripts/e2e/lib/plugin_pack.bzl` declares the Bazel action that packs the three Oh My Pi plugins for the skill-scenario rig.
 The rig's `rig_plugins` (`packages/pi-legion/BUILD.bazel`) and the daemon's `daemon_plugin_releases` (`packages/daemon/internal/daemon/test_parts.bzl`) are each a `plugin_pack(name)`, so both pack the same sources with the same command.
-Each output holds `pi-envoy.tgz` and `pi-legion.tgz`; Bazel packs the rig's archives before each controller test's 60-second deadline starts.
+Bazel packs `pi-dispatch.tgz`, `pi-envoy.tgz` and `pi-legion.tgz` before each controller test's 60-second deadline starts.
 [`packages/pi-legion/scripts/skill-scenarios/README.md`](../../../../packages/pi-legion/scripts/skill-scenarios/README.md#controller-process-checks) says when the rig installs those archives and when the controller process test takes prebuilt programs.
 
 ```sh
 bun install --frozen-lockfile     # once, at the workspace root: it writes each package's node_modules and the root's node_modules/.bun store they link into
+dispatch=$(scripts/e2e/lib/pack-plugin.sh pi-dispatch "$work/pack/pi-dispatch")
 envoy=$(scripts/e2e/lib/pack-plugin.sh pi-envoy "$work/pack/pi-envoy")
 legion=$(scripts/e2e/lib/pack-plugin.sh pi-legion "$work/pack/pi-legion")
 older=$(scripts/e2e/lib/pack-plugin.sh pi-legion "$work/pack/pi-legion-older" --daemon-contract "$(($(bash scripts/daemon-contract.sh) - 1))")

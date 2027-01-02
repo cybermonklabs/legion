@@ -1,16 +1,22 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { rmSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import * as path from "node:path";
+import {
+  dispatchFirstSkillFile,
+  readDispatchFirstContext,
+} from "@legion/envoy-client/dispatch-first";
 import {
   brokenSkillLinks,
   bundledAgents,
   misnamedSkills,
   oversizedFiles,
+  REPO_ROOT,
   shippedAgents,
   skillLinks,
   stageSkills,
   unresolvedAgentDispatches,
 } from "@legion/pi-shared/test/skills-guard";
+import { DISPATCH_FIRST_CONTEXT } from "./dispatch-first";
 
 const packageRoot = path.resolve(import.meta.dir, "..");
 const omp = process.env.LEGION_TEST_OMP;
@@ -33,6 +39,15 @@ test("every staged file is under Oh My Pi's spill threshold, so a skill:// read 
 // If this test fails because it is brittle, delete it.
 test("every skill's frontmatter name is its directory's name", () => {
   expect(misnamedSkills(staged)).toEqual([]);
+});
+
+// If this test fails because it is brittle, delete it.
+test("the injected dispatch-first context is the repository's skill, which fits its budget on every host", () => {
+  const file = dispatchFirstSkillFile(path.join(REPO_ROOT, "skills"));
+  const skill = readFileSync(file, "utf8");
+  expect(skill.split("\n").length).toBeLessThan(60);
+  expect(DISPATCH_FIRST_CONTEXT).toBe(readDispatchFirstContext(file));
+  expect(DISPATCH_FIRST_CONTEXT.length).toBeLessThan(6_000);
 });
 
 // If this test fails because it is brittle, delete it.

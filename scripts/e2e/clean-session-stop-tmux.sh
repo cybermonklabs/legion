@@ -505,6 +505,7 @@ install_plugin() {
   note "$name@$version from this checkout, in OMP profile $profile"
 }
 install_plugin pi-envoy
+install_plugin pi-dispatch
 install_plugin pi-legion
 
 mkdir -p "$omp_home/.omp/profiles/$profile/agent"

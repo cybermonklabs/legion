@@ -277,7 +277,7 @@ func closeIssueCreateProbe(t *testing.T, r *rig, key string) string {
 	t.Helper()
 	cli, err := exec.LookPath("dispatch")
 	if err != nil {
-		cli = "/opt/legion/pi-envoy/bin/dispatch"
+		cli = "/opt/legion/pi-dispatch/bin/dispatch"
 	}
 	home := t.TempDir()
 	cmd := exec.CommandContext(testwait.Context(t), cli, "issue-update", "--issue", key, "--status", "done", "--reason", issueCreateCloseReason)

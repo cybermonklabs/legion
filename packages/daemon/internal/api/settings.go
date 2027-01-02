@@ -213,8 +213,9 @@ type AgentSecretsSettings struct {
 }
 
 type PluginsSettings struct {
-	PiLegion string `json:"pi_legion"`
-	PiEnvoy  string `json:"pi_envoy"`
+	PiLegion   string `json:"pi_legion"`
+	PiEnvoy    string `json:"pi_envoy"`
+	PiDispatch string `json:"pi_dispatch,omitempty"`
 }
 
 type ProjectSettings struct {
@@ -497,7 +498,7 @@ func kubernetesSettingsOf(block *config.Kubernetes) *KubernetesSettings {
 		settings.AgentSecrets = &AgentSecretsSettings{URL: broker.URL, Audience: broker.Audience, TokenExpirySeconds: broker.TokenExpirySeconds, ExchangeAudience: broker.ExchangeAudience}
 	}
 	if plugins := block.Plugins; plugins != nil {
-		settings.Plugins = &PluginsSettings{PiLegion: PluginSourceOf(plugins.PiLegion), PiEnvoy: PluginSourceOf(plugins.PiEnvoy)}
+		settings.Plugins = &PluginsSettings{PiLegion: PluginSourceOf(plugins.PiLegion), PiEnvoy: PluginSourceOf(plugins.PiEnvoy), PiDispatch: PluginSourceOf(plugins.PiDispatch)}
 	}
 	if microVM := block.Sandbox.MicroVM; microVM != nil {
 		settings.Sandbox.MicroVM = &MicroVMSettings{

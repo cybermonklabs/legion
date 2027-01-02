@@ -1289,7 +1289,8 @@ if [ "$scenario" != relay-control ]; then
   [ -d "$source_root/node_modules" ] || (cd "$source_root" && bun install --frozen-lockfile --ignore-scripts >/dev/null)
   pin=$(<"$source_root/.omp-pin")
   mise where "$pin" >/dev/null 2>&1 || mise install "$pin" >&2
-  for package in pi-envoy pi-legion; do
+  for package in pi-envoy pi-legion pi-dispatch; do
+    if [ "$package" = pi-dispatch ] && [ -f "$work/pi-envoy/dist/dispatch.js" ]; then continue; fi
     (
       cd "$source_root" &&
         bash "$source_root/scripts/e2e/lib/install-plugin-profile.sh" --package "$package" --profile "$profile" --home "$omp_home" \

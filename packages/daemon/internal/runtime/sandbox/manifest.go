@@ -220,6 +220,7 @@ type launch struct {
 	envoyProgram     bool
 	envoyCommand     bool
 	envoyBeside      bool
+	piDispatch       bool
 	kept             *keptPod
 	gatewayMark      gatewayMark
 	pool             bool
@@ -629,6 +630,7 @@ func (l launch) agentArgv(agent []string) []string {
 	if l.ompRules {
 		extensions = append(extensions, "--extension", generationDir(l.spec.Generation)+"/"+omprules.Dir)
 	}
+	extensions = rolestart.WithDispatch(extensions, envoy, l.spec.Plugins, l.piDispatch)
 	if !l.runsOMPBridge() {
 		return slices.Concat(agent, []string{"acp"}, extensions)
 	}

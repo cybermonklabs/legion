@@ -5,6 +5,7 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -42,6 +43,7 @@ func TestTheAgentModelCheckOnTheRealOhMyPi(t *testing.T) {
 	const dispatched = "(dispatched by dist/skills/legion-worker/SKILL.md)"
 	packedRelease(t, "pi-legion")
 	packedRelease(t, "pi-envoy")
+	packedRelease(t, "pi-dispatch")
 	for _, testCase := range []struct {
 		name         string
 		roles        string
@@ -99,6 +101,11 @@ func TestTheAgentModelCheckOnTheRealOhMyPi(t *testing.T) {
 			references, contract := promptrefs.New(), 3
 			if testCase.shipped {
 				root, envoyRoot = packedPlugin(t, "pi-legion"), packedPlugin(t, "pi-envoy")
+				dispatchRoot := filepath.Join(filepath.Dir(envoyRoot), "pi-dispatch")
+				mkdir(t, dispatchRoot)
+				if output, err := exec.Command("tar", "xzf", packedRelease(t, "pi-dispatch"), "-C", dispatchRoot, "--strip-components=1").CombinedOutput(); err != nil {
+					t.Fatalf("unpack pi-dispatch beside pi-envoy: %v\n%s", err, output)
+				}
 				references, contract = prompts.RoleReferences(), api.DaemonAPIVersion()
 				if testCase.missingSkill != "" {
 					skill := filepath.Join(root, testCase.missingSkill)

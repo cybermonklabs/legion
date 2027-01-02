@@ -18,7 +18,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var revision, release, piLegionVersion, piEnvoyVersion string
+var revision, release, piLegionVersion, piEnvoyVersion, piDispatchVersion string
 
 // Main runs the daemon command with the given arguments and streams.
 func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -54,7 +54,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		if *contracts {
 			versioninfo.Contracts(stdout)
 		} else {
-			versioninfo.Version(stdout, "legiond", release, revision, piLegionVersion, piEnvoyVersion)
+			versioninfo.Version(stdout, "legiond", release, revision, piLegionVersion, piEnvoyVersion, piDispatchVersion)
 		}
 	}
 	root.AddCommand(startCmd, configCmd, versionCmd)

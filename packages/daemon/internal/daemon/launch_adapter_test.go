@@ -149,7 +149,7 @@ func TestTheLaunchAdapterRewritesOnlyThePodPathPrefixes(t *testing.T) {
 			movedScript: []string{"/legion/scratch/state/tester/legion-plugins", "/legion/scratch/state/tester/legion-plugins/g1", "/usr/local/bin/bun"},
 			keptScript: []string{"/tmp/legion-e2e-pack/pi-legion/sjawhar-pi-legion-18.14.1.tgz", "/tmp/legion-e2e-pack/pi-envoy/sjawhar-pi-envoy-18.14.1.tgz",
 				"/usr/bin/flock", "/node_modules/@sjawhar/pi-legion/package.json"},
-			scriptMoves: 5,
+			scriptMoves: 6,
 		},
 		{
 			shape: "version-install",
@@ -160,7 +160,7 @@ func TestTheLaunchAdapterRewritesOnlyThePodPathPrefixes(t *testing.T) {
 			keptEnv:     []string{"LEGION_DAEMON_URL"},
 			movedScript: []string{"/legion/scratch/state/tester/legion-plugins/g1", "/usr/local/bin/bun"},
 			keptScript:  []string{"@sjawhar/pi-legion@9.7.0", "@sjawhar/pi-envoy@9.6.1", "/usr/bin/flock"},
-			scriptMoves: 5,
+			scriptMoves: 6,
 		},
 		{
 			shape: "resume",

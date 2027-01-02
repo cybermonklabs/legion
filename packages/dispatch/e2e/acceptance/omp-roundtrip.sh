@@ -61,6 +61,8 @@ readonly script_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
 readonly repo_root="$(cd -- "$script_dir/../../../.." && pwd)"
 readonly pi_envoy_dir="$repo_root/packages/pi-envoy"
 readonly extension="$pi_envoy_dir/dist/envoy.js"
+readonly pi_dispatch_dir="$repo_root/plugins/pi-dispatch"
+readonly dispatch_extension="$pi_dispatch_dir/dist/extension.js"
 readonly session_dir="$(mktemp -d "/tmp/dispatch-omp-${mode,,}-sessions.XXXXXX")"
 readonly work_dir="$(mktemp -d "/tmp/dispatch-omp-${mode,,}-work.XXXXXX")"
 readonly tmux_session="dispatch-i1-${mode,,}-$$"
@@ -166,7 +168,15 @@ await_role_claim() {
 (
   cd "$pi_envoy_dir"
   bun run build
+  cd "$pi_dispatch_dir"
+  bun run build
 )
+export PATH="$pi_dispatch_dir/bin:$PATH"
+if [[ ! -r "$dispatch_extension" || ! -r "$pi_dispatch_dir/dist/dispatch.js" || ! -x "$pi_dispatch_dir/bin/dispatch" ]] ||
+  ! "$pi_dispatch_dir/bin/dispatch" --help >/dev/null; then
+  printf 'the built Pi Dispatch extension or command is unavailable in %s\n' "$pi_dispatch_dir" >&2
+  exit 1
+fi
 [[ -r "$extension" ]] || {
   printf 'expected built Pi Envoy extension is missing: %s\n' "$extension" >&2
   exit 1
@@ -195,12 +205,13 @@ readonly -a omp_args=(
   --max-time=90
   --model anthropic/claude-fable-5-1
   --session-dir "$session_dir"
+  --extension "$dispatch_extension"
   --extension "$extension"
   "$prompt"
 )
 printf -v tmux_command '%q ' "${omp_args[@]}"
 printf 'tmux session %s; watch it with: tmux -S %s attach -t %s\n' "$tmux_session" "$tmux_socket" "$tmux_session"
-tmux new-session -d -s "$tmux_session" -c "$work_dir" "$tmux_command"
+tmux new-session -d -e "PATH=$PATH" -s "$tmux_session" -c "$work_dir" "$tmux_command"
 
 readonly transcript="$(await_session_file)"
 if [[ "$mode" == E4 ]]; then

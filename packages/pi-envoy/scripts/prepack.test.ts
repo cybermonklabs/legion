@@ -179,64 +179,65 @@ fi
       noInstallPath = `${bin}:${process.env.PATH ?? ""}`;
     });
 
-    test("a bin/dispatch whose bundle lacks a package fails under that PATH", () => {
-      const plugin = path.join(work, "lacking");
-      mkdirSync(path.join(plugin, "bin"), { recursive: true });
-      mkdirSync(path.join(plugin, "dist"), { recursive: true });
-      writeFileSync(
-        path.join(plugin, "bin/dispatch"),
-        readFileSync(path.join(unpacked, "bin/dispatch"))
-      );
-      chmodSync(path.join(plugin, "bin/dispatch"), 0o755);
-      writeFileSync(
-        path.join(plugin, "dist/dispatch.js"),
-        'import isNumber from "is-number";\nconsole.log(isNumber(1));\n'
-      );
-      const run = Bun.spawnSync([path.join(plugin, "bin/dispatch")], {
-        env: { PATH: noInstallPath, HOME: work },
-      });
-      expect(run.exitCode).not.toBe(0);
-      expect(run.stderr.toString()).toContain("is-number");
-    });
-
-    test("carries an executable bin/dispatch that runs the bundled CLI", async () => {
+    test("ships bin/dispatch as an executable forwarder, and no Dispatch CLI or Dispatch skill", async () => {
       const listing = Bun.spawnSync(["tar", "tvzf", tarball]).stdout.toString().split("\n");
       const entry = (name: string) => listing.find((line) => line.endsWith(` package/${name}`));
       expect(entry("bin/dispatch")).toStartWith("-rwxr-xr-x ");
-      expect(entry("dist/dispatch.js")).toStartWith("-rw-r--r-- ");
+      expect(entry("dist/dispatch.js")).toBeUndefined();
       expect(entry("package.json")).toStartWith("-rw-r--r-- ");
       const writable = listing.filter((line) => /^.{5}w|^.{8}w/.test(line));
       expect(writable).toEqual([]);
 
       expect(await readdir(path.join(unpacked, "bin"))).toEqual(["dispatch"]);
-      const help = Bun.spawnSync([path.join(unpacked, "bin/dispatch"), "--help"], {
-        env: {
-          ...bunCacheOff,
-          PATH: noInstallPath,
-          HOME: work,
-          DISPATCH_HOST: "omp",
-          DISPATCH_SESSION_ID: "pack-check",
-        },
+      expect((await readdir(path.join(unpacked, "dist/skills"))).sort()).toEqual([
+        "agent-secrets",
+        "asd-ste100",
+        "envoy",
+        "plain-words",
+        "thermonuclear-code-quality",
+        "thermonuclear-deep-review",
+      ]);
+    });
+
+    test("bin/dispatch with no pi-dispatch beside it fails with one line naming @sjawhar/pi-dispatch", () => {
+      const run = Bun.spawnSync([path.join(unpacked, "bin/dispatch"), "--help"], {
+        env: { PATH: noInstallPath, HOME: work },
       });
-      expect(help.exitCode).toBe(0);
-      expect(help.stdout.toString()).toStartWith("Usage: dispatch ");
+      const stderr = run.stderr.toString();
+      expect({
+        exitCode: run.exitCode,
+        stdout: run.stdout.toString(),
+        lines: stderr.trimEnd().split("\n").length,
+      }).toEqual({
+        exitCode: 127,
+        stdout: "",
+        lines: 1,
+      });
+      expect(stderr).toContain("omp plugin install @sjawhar/pi-dispatch");
     });
 
     test("bin/dispatch started by a relative path from the plugin's directory runs under an exported CDPATH", () => {
-      const help = Bun.spawnSync(["sh", "-c", 'cd "$1" && bin/dispatch --help', "sh", unpacked], {
-        env: {
-          PATH: `${path.dirname(process.execPath)}:${process.env.PATH ?? ""}`,
-          HOME: work,
-          CDPATH: ".",
-          DISPATCH_HOST: "omp",
-          DISPATCH_SESSION_ID: "pack-check",
-        },
-      });
+      const layout = path.join(work, "cdpath");
+      mkdirSync(path.join(layout, "pi-dispatch", "bin"), { recursive: true });
+      mkdirSync(path.join(layout, "pi-dispatch", "dist"));
+      writeFileSync(path.join(layout, "pi-dispatch", "dist", "dispatch.js"), "");
+      cpSync(unpacked, path.join(layout, "pi-envoy"), { recursive: true });
+      writeFileSync(
+        path.join(layout, "pi-dispatch", "bin", "dispatch"),
+        '#!/bin/sh\necho "Usage: dispatch $*"\n'
+      );
+      chmodSync(path.join(layout, "pi-dispatch", "bin", "dispatch"), 0o755);
+      const help = Bun.spawnSync(
+        ["sh", "-c", 'cd "$1" && bin/dispatch --help', "sh", path.join(layout, "pi-envoy")],
+        {
+          env: { PATH: process.env.PATH ?? "", HOME: work, CDPATH: "." },
+        }
+      );
       expect({
         exitCode: help.exitCode,
         stderr: help.stderr.toString(),
-        usage: help.stdout.toString().startsWith("Usage: dispatch "),
-      }).toEqual({ exitCode: 0, stderr: "", usage: true });
+        stdout: help.stdout.toString(),
+      }).toEqual({ exitCode: 0, stderr: "", stdout: "Usage: dispatch --help\n" });
     });
 
     test("the packed manifest points the host at its bundle and at every skill of the plugin's partition", () => {
@@ -254,7 +255,8 @@ fi
       try {
         const partition = readdirSync(staged).sort();
         expect(partition.length).toBeGreaterThan(0);
-        expect(partition).toContain("dispatch-decision-support");
+        expect(partition).toContain("envoy");
+        expect(partition).not.toContain("using-dispatch");
         for (const directory of packed.omp.skills) {
           const shipped = path.join(unpacked, directory);
           expect(readdirSync(shipped).sort()).toEqual(partition);
@@ -283,7 +285,7 @@ fi
           return name === undefined ? [] : [name];
         })
       );
-      for (const bundle of ["envoy", "ask-form-question", "dispatch"]) {
+      for (const bundle of ["envoy", "ask-form-question"]) {
         const metadata: { inputs: Record<string, unknown> } = JSON.parse(
           readFileSync(path.join(built, `${bundle}.json`), "utf8")
         );

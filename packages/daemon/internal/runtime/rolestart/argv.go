@@ -2,6 +2,7 @@ package rolestart
 
 import (
 	"fmt"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -21,8 +22,24 @@ func PluginGenDir(stateHome string, generation uint64) string {
 	return pluginsRoot(stateHome) + "/" + shimwire.GenerationDir(generation)
 }
 
+// WithDispatch adds the extension from the same installation as Envoy. A pinned generation
+// replaces the image plugins even when that generation still bundles Dispatch in Envoy.
+func WithDispatch(argv []string, envoy string, plugins *runtime.PluginInstall, inImage bool) []string {
+	if plugins != nil {
+		inImage = plugins.PiDispatch != ""
+	}
+	if !inImage {
+		return argv
+	}
+	return append(argv, "--extension", path.Dir(envoy)+"/pi-dispatch")
+}
+
+func pluginLocation(source string) bool {
+	return strings.HasPrefix(source, "/") || hasSchemeFold(source, "http://") || hasSchemeFold(source, "https://")
+}
+
 func bunSpec(pkg, source string) string {
-	if strings.HasPrefix(source, "/") || hasSchemeFold(source, "http://") || hasSchemeFold(source, "https://") {
+	if pluginLocation(source) {
 		return source
 	}
 	return pkg + "@" + source
@@ -66,7 +83,20 @@ func installBlock(stateHome string, generation uint64, plugins *runtime.PluginIn
 	root, genDir := pluginsRoot(stateHome), PluginGenDir(stateHome, generation)
 	legionSpec := bunSpec(runtime.PiLegionPackage, plugins.PiLegion)
 	envoySpec := bunSpec(runtime.PiEnvoyPackage, plugins.PiEnvoy)
-	failMsg := fmt.Sprintf("legion plugins: installing %s and %s failed", legionSpec, envoySpec)
+	specs := shellprefix.Literal(legionSpec) + " " + shellprefix.Literal(envoySpec)
+	failMsg := "legion plugins: installing @sjawhar/pi-legion and @sjawhar/pi-envoy failed"
+	if plugins.PiDispatch != "" {
+		dispatchSpec := bunSpec(runtime.PiDispatchPackage, plugins.PiDispatch)
+		specs += " " + shellprefix.Literal(dispatchSpec)
+		failMsg = "legion plugins: installing @sjawhar/pi-legion, @sjawhar/pi-envoy and @sjawhar/pi-dispatch failed"
+	}
+	if pluginLocation(plugins.PiLegion) || pluginLocation(plugins.PiEnvoy) || pluginLocation(plugins.PiDispatch) {
+		specs += " >/dev/null 2>&1"
+	}
+	guard := installGuardUnconfigured()
+	if plugins.PiDispatch != "" {
+		guard = installGuardConfigured()
+	}
 	return fmt.Sprintf(`(
   rm -rf -- %s/g*
   mkdir -p -- %s && cd -- %s
@@ -74,22 +104,49 @@ func installBlock(stateHome string, generation uint64, plugins *runtime.PluginIn
   legion_install() {
     [ -d "$cache" ] || rm -f -- "$cache"
     mkdir -p -- "$cache"
-    /usr/bin/flock -w %d -- "$cache" /usr/local/bin/bun add --backend=copyfile --exact %s %s
+    /usr/bin/flock -w %d -- "$cache" /usr/local/bin/bun add --backend=copyfile --exact %s
   }
   legion_install || legion_install \
     || { echo %s; exit 1; }
-  node -e %s %s/node_modules/@sjawhar/pi-legion/package.json %d
+  node -e %s %s/node_modules/@sjawhar/pi-legion/package.json %d || exit $?
+  envoy=%s/node_modules/@sjawhar/pi-envoy
+  dispatch="$envoy/../pi-dispatch"
+%s
 ) 1>&2
 `,
 		shellprefix.Literal(root),
 		shellprefix.Literal(genDir), shellprefix.Literal(genDir),
 		lockWait,
-		shellprefix.Literal(legionSpec), shellprefix.Literal(envoySpec),
+		specs,
 		shellprefix.Literal(failMsg),
 		shellprefix.Literal(pluginCheckScript),
 		shellprefix.Literal(genDir),
 		plugins.Contract,
+		shellprefix.Literal(genDir),
+		guard,
 	)
+}
+
+// DispatchInstallExit is EX_CONFIG. An agent can also return this code, so
+// the daemon describes the check without claiming the installer ran.
+const DispatchInstallExit = 78
+
+func installGuardConfigured() string {
+	return `  if ! [ -f "$dispatch/package.json" ] || ! [ -f "$dispatch/bin/dispatch" ] || ! [ -x "$dispatch/bin/dispatch" ] || ! [ -f "$dispatch/dist/dispatch.js" ]; then
+    echo "legion plugins: the configured @sjawhar/pi-dispatch needs package.json, an executable bin/dispatch and dist/dispatch.js" 1>&2
+    exit ` + strconv.Itoa(DispatchInstallExit) + `
+  fi`
+}
+
+func installGuardUnconfigured() string {
+	return `  if [ -f "$envoy/bin/dispatch" ] && [ -x "$envoy/bin/dispatch" ] && [ -f "$envoy/dist/dispatch.js" ]; then
+    :
+  elif [ -f "$dispatch/bin/dispatch" ] && [ -x "$dispatch/bin/dispatch" ] && [ -f "$dispatch/dist/dispatch.js" ]; then
+    :
+  else
+    echo "legion plugins: neither pi-envoy nor pi-dispatch has an executable bin/dispatch and a dist/dispatch.js bundle. Install @sjawhar/pi-dispatch beside pi-envoy" 1>&2
+    exit ` + strconv.Itoa(DispatchInstallExit) + `
+  fi`
 }
 
 const setupBlock = `n=$1

@@ -30,7 +30,7 @@ import {
 } from "../../../test/envoy-stack";
 import {
   bringsAsOwnTurn,
-  builtPiEnvoy,
+  builtPiExtension,
   type ClaudeSession,
   captureFrames,
   DISPATCH_MODEL_LABEL,
@@ -248,7 +248,7 @@ export function createStackHarness(lane: Lane) {
   let frames: FrameCapture | undefined;
   let sessionStack: SessionStack | undefined;
   let plugin = "";
-  let piEnvoy = "";
+  let piExtensions: string[] = [];
   let issue = "";
   let role = "";
   const heldSends = new Map<string, Gate<void>>();
@@ -806,7 +806,7 @@ export function createStackHarness(lane: Lane) {
     token,
     model: stand(),
     bin: dispatchCommandBin(scratch),
-    extension: piEnvoy,
+    extensions: piExtensions,
   });
 
   async function phase<T>(name: string, start: () => T | Promise<T>): Promise<T> {
@@ -854,28 +854,31 @@ export function createStackHarness(lane: Lane) {
       if (!LEGION_TEST_OMP) {
         throw new Error("LEGION_TEST_OMP names no Oh My Pi binary; the stack's sessions need one");
       }
-      const scratchPlugin = path.join(scratch, "pi-envoy-plugin");
-      const runfile = path.join(
-        running(process.env["TEST_SRCDIR"], "TEST_SRCDIR"),
-        setup.olderPlugins
-          ? path.dirname(
-              running(
-                process.env["BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_OLDER_PI_ENVOY_MANIFEST"],
-                "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_OLDER_PI_ENVOY_MANIFEST"
-              )
-            )
-          : path.join(
-              running(
-                process.env["BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_PI_ENVOY_PLUGIN"],
-                "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_PI_ENVOY_PLUGIN"
-              ),
-              "package"
-            )
-      );
+      const runfiles = running(process.env["TEST_SRCDIR"], "TEST_SRCDIR");
       copies.push(async () => {
-        piEnvoy = await phase("pi-envoy plugin copy", async () =>
-          builtPiEnvoy(await ownPluginCopy(runfile, scratchPlugin))
-        );
+        piExtensions = await phase("Oh My Pi plugin copy", async () => {
+          if (setup.olderPlugins) {
+            const manifest = running(
+              process.env["BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_OLDER_PI_ENVOY_MANIFEST"],
+              "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_OLDER_PI_ENVOY_MANIFEST"
+            );
+            const source = path.join(runfiles, path.dirname(manifest));
+            return [
+              await builtPiExtension(await ownPluginCopy(source, path.join(scratch, "pi-envoy"))),
+            ];
+          }
+          const packages = running(
+            process.env["BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_PI_PLUGINS"],
+            "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_PI_PLUGINS"
+          );
+          const root = await ownPluginCopy(
+            path.join(runfiles, packages),
+            path.join(scratch, "plugins")
+          );
+          return Promise.all(
+            ["pi-dispatch", "pi-envoy"].map((name) => builtPiExtension(path.join(root, name)))
+          );
+        });
       });
     }
     if (claudeLabels.length > 0 || setup.claudeRows) {

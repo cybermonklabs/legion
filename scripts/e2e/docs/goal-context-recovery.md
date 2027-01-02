@@ -2,7 +2,7 @@
 
 The proof reads what a real Oh My Pi architect sends to its model.
 It starts the Legion daemon, Dispatch, the Envoy listener, and a private NATS broker.
-The architect runs under `legion worker-shim` with both plugins packed from the checkout.
+The architect runs under `legion worker-shim` with all three Oh My Pi plugins packed from the checkout.
 A local Anthropic Messages stand-in saves the request bodies and answers turns and handoff summaries.
 No model key or external model is needed.
 

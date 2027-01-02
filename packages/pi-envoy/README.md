@@ -1,6 +1,6 @@
 # Pi Envoy Extension
 
-`@sjawhar/pi-envoy` is the Oh My Pi extension for Envoy messaging and the `dispatch` command,
+`@sjawhar/pi-envoy` is the Oh My Pi extension for Envoy messaging,
 the plugin every session loads.
 
 ## Development install
@@ -70,10 +70,11 @@ so its rows have Bun's 5 s.
 
 ## Published package
 
-Released installs come from npm as `@sjawhar/pi-envoy`:
+Install Pi Dispatch first if you use `dispatch`. This keeps the command available when Pi Envoy
+starts forwarding calls to it. For messaging alone, install only Pi Envoy.
 
 ```sh
-omp plugin install @sjawhar/pi-envoy
+omp plugin install @sjawhar/pi-dispatch && omp plugin install @sjawhar/pi-envoy
 ```
 
 A Legion deployment installs
@@ -82,11 +83,25 @@ pane that still loads the pre-split package beside the new ones.
 
 The tarball is self-contained: it ships `dist/envoy.js` — bundling every dependency except the OMP
 host packages (`@legion/pi-shared`, `@legion/contracts` and `@legion/envoy-client` are inlined) —
-`dist/ask-form-question.js`, `dist/THIRD_PARTY_NOTICES`, and twelve skills staged from the
+`dist/ask-form-question.js`, `dist/THIRD_PARTY_NOTICES`, and six skills staged from the
 repository's `skills/` at `dist/skills`. `dist/ask-form-question.js` reads an `ask` form's question
 with the HTML parser parse5; the plugin loads it, by a path it builds at run time, at the first
 `ask` call it shows in the agent stream, so a start neither loads the parser nor has Oh My Pi parse
 that file. Without it, an `ask` call goes out without its question.
+`envoy`, `agent-secrets`, `asd-ste100` and `plain-words` cover messaging, credentials and writing.
+The reviewer's pair, `thermonuclear-code-quality` and `thermonuclear-deep-review`, ships here so
+one copy of each rubric reaches both harnesses.
+The Dispatch skills (`asking-well`, `dispatch-decision-support`, `dispatch-first`,
+`dispatch-writing-specs`, `spec-statement-review` and `using-dispatch`) ship in `@sjawhar/pi-dispatch`.
+The manifest declares `omp.skills: ["dist/skills"]` alongside `omp.extensions`:
+OMP's own plugin discovery only reads `skill://`-resolvable skills from `<plugin root>/skills` or
+from directories a manifest's `omp.skills` array names, and this package ships skills at
+`dist/skills` (not the plugin root itself), so the field is required for every session to see them
+at all. `extensions/envoy.ts` builds the repository's `skills/dispatch-first/SKILL.md` into its
+bundle for the `dispatch-first` context it injects, so it reads no skill file at load.
+The Legion skills and the task-agent definitions that Legion's prompts reference ship in
+`@sjawhar/pi-legion`.
+Links between plugins use names such as `skill://using-dispatch`, which resolve once both are installed.
 
 `scripts/pi-plugin-prepack.sh` at the repository root is the Oh My Pi plugins' `prepack`. This
 package ships the skills its list there names and each skill whose front matter names `pi-envoy`
@@ -124,7 +139,41 @@ binary they came from.
 The prepack and `bun run build` build `extensions/envoy.ts` and `src/ask-form-question.ts` with the
 same flags, their whitespace minified (`--minify-whitespace`) and no source map: every identifier,
 function name and literal stays, so a stack trace from the plugin still names each function, but
-its line and column point into the minified `dist/envoy.js` or `dist/ask-form-question.js`. The Dispatch CLI's `dist/dispatch.js` is built unminified.
+its line and column point into the minified `dist/envoy.js` or `dist/ask-form-question.js`.
+
+## The `dispatch` command
+
+The extension registers no Dispatch tool. Agents reach Dispatch through the `dispatch` command in
+their shell: `dispatch --help` lists its commands, `dispatch <command> --help` each one's flags and
+an example, and the `using-dispatch` skill teaches when to use each. The command ships in
+`@sjawhar/pi-dispatch`. Pi Envoy's `bin/dispatch` passes the arguments, streams and exit status through.
+It looks for Pi Dispatch beside the installed link first, then beside the physical Pi Envoy directory.
+If that directory ends in `packages/pi-envoy`, it also checks `plugins/pi-dispatch` in the checkout.
+It skips a command whose files or directories are writable by everyone. This includes the checkout
+root and the targets of symbolic links. Group write access is allowed.
+An unbuilt checkout with a command script exits with status 2. If no usable installation is found,
+the command exits with status 127. To build Pi Dispatch in a checkout, run the following command.
+
+```sh
+cd plugins/pi-dispatch && bun run build
+```
+
+This writes `dist/dispatch.js`, which `plugins/pi-dispatch/bin/dispatch` runs. A later release removes
+the forwarder. The manifest's `omp.bin` names that `bin/`, so an Oh My Pi that
+supports the field puts it on `PATH` under the plugin's installed path, which keeps working when a
+symlinked plugins root is re-pointed and its old target removed; under an older Oh My Pi the
+extension puts `bin/` first on `PATH` itself at load. The extension also sets `DISPATCH_HOST=omp`
+and hands the session's envoy.json on as `ENVOY_CONFIG_FILE`; each session start, switch and
+branch sets `DISPATCH_SESSION_ID` to the session's id, so a command acts as the session whose shell
+ran it and reads the file that session reads. It also sets `DISPATCH_STATE_DIR` when it is not
+set, so a command that changes `HOME` or `XDG_STATE_HOME` still finds the session's state
+directory. On Linux it sets `OMP_SERVICE_REQUESTER` at load to name its own process
+(`<boot id>:<pid>:<start ticks>`), over any value the process inherited, so the `bash` services
+Oh My Pi's service broker runs for the session name this process, and agent-secrets-helper signs
+them as this session, within the limits `packages/envoy/cmd/cipher/README.md` lists under
+`register` (a project `.env` that declares the variable, a service started with its own value, a
+requester that exits); where `/proc` cannot name the process the value is empty, which the helper
+refuses, and the extension logs why.
 
 ## Turn admission socket
 

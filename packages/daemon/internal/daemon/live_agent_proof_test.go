@@ -404,6 +404,10 @@ func packProofPlugins(t *testing.T, root, work, home, profile, omp string) {
 	packProofPluginsFrom(t, root, proofPluginsDir(), work, home, profile, omp)
 }
 
+func bundledDispatch(work string) bool {
+	return regularFile(filepath.Join(work, "pi-envoy", "dist", "dispatch.js"))
+}
+
 func makeProofHome(t *testing.T, home, omp string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Join(home, ".omp"), 0o700); err != nil {
@@ -415,7 +419,12 @@ func makeProofHome(t *testing.T, home, omp string) {
 func packProofPluginsFrom(t *testing.T, root, plugins, work, home, profile, omp string) {
 	t.Helper()
 	makeProofHome(t, home, omp)
-	for _, pkg := range []string{"pi-envoy", "pi-legion"} {
+	var required []string
+	for _, pkg := range []string{"pi-envoy", "pi-legion", "pi-dispatch"} {
+		if pkg == "pi-dispatch" && bundledDispatch(work) {
+			continue
+		}
+		required = append(required, pkg)
 		tarball := filepath.Join(plugins, pkg+".tgz")
 		if plugins == "" {
 			packed := filepath.Join(work, "pack-"+pkg)
@@ -461,14 +470,22 @@ func packProofPluginsFrom(t *testing.T, root, plugins, work, home, profile, omp 
 	if err := json.Unmarshal(out, &listing); err != nil {
 		t.Fatalf("decode the plugin listing %s: %v", out, err)
 	}
+	enabled := map[string]string{}
 	var installed []string
 	for _, plugin := range listing.NPM {
 		if plugin.Enabled {
 			installed = append(installed, plugin.Name+"@"+plugin.Version)
+			enabled[plugin.Name] = plugin.Version
 		}
 	}
-	if len(installed) != 2 {
-		t.Fatalf("the profile %s has %v enabled, want this checkout's pi-envoy and pi-legion", profile, installed)
+	for _, pkg := range required {
+		name := "@sjawhar/" + pkg
+		if _, ok := enabled[name]; !ok {
+			t.Fatalf("the profile %s is missing required plugin %s; enabled: %v", profile, name, installed)
+		}
+	}
+	if len(installed) != len(required) {
+		t.Fatalf("the profile %s has %v enabled, want exactly %v", profile, installed, required)
 	}
 	fmt.Printf("   plugins %s in Oh My Pi profile %s under %s\n", strings.Join(installed, " and "), profile, home)
 }

@@ -1,7 +1,7 @@
 # Pi Envoy
 
 `@sjawhar/pi-envoy` is the Oh My Pi plugin every session loads:
-the Envoy tools, delivery of the session's messages from the Envoy listener, the `dispatch` command, and the context it adds to model requests.
+the Envoy tools, delivery of the session's messages from the Envoy listener, a `dispatch` command that forwards to `@sjawhar/pi-dispatch`'s, and the context it adds to model requests.
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the plugin's design, including its session, registration and delivery invariants.
 `README.md` has the commands and the development install.
 
