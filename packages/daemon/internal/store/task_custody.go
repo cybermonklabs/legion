@@ -763,7 +763,7 @@ func (c MovingIssueClaim) Live() bool {
 // takes its issue rows first, then the lifecycle, then calls this function. Taking a claim before
 // its lifecycle would deadlock with an architect grant, which takes the lifecycle before the claim.
 func LockMovingIssueClaims(ctx context.Context, tx pgx.Tx, recordProject, claimProject string, issues []string) ([]MovingIssueClaim, error) {
-	if _, err := tx.Exec(ctx, `select key from issues where project = $1 and key = any($2) order by key for update`,
+	if _, err := tx.Exec(ctx, `select key from issues where project = $1 and key = any($2) order by key for share`,
 		recordProject, issues); err != nil {
 		return nil, err
 	}
