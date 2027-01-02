@@ -58,6 +58,21 @@ func (s *server) withKeyedHooks(route core.ApiRoute) core.ApiRoute {
 	if decision := route.Hooks.BeforeClaim; decision != nil {
 		route.Recovery.Keyed.ReplayBeforeClaim = s.replayDecision(route.Shape.Status, decision)
 	}
+	if withholds := route.Hooks.WithholdsStoredSuccess; withholds != nil {
+		route.WithholdsStoredSuccess = func(r *http.Request, stored []byte) (bool, error) {
+			return withholds(r.Context(), s.requestValue(r), stored)
+		}
+	}
+	if selects := route.Hooks.KeyedFor; selects != nil {
+		route.KeyedFor = func(r *http.Request) (core.KeyedRoute, bool) {
+			rule, selected := selects(r.Context(), s.requestValue(r))
+			keyed := core.KeyedRoute{Unkeyed: rule.Unkeyed, NeverKeyed: !rule.KeyedInInvocation}
+			if rule.BeforeClaim != nil {
+				keyed.ReplayBeforeClaim = s.replayDecision(route.Shape.Status, rule.BeforeClaim)
+			}
+			return keyed, selected
+		}
+	}
 	return route
 }
 
@@ -71,13 +86,15 @@ func (s *server) replayDecision(
 		var kept bool
 		allowed := humaserve.Authorize(s.Server, w, r, func(ctx context.Context, request *routing.Request) (err error) {
 			answer, kept, err = decision(ctx, request, owner, key, digest)
-			if !kept {
-				return err
+			if !kept && err == nil {
+				return nil
 			}
 			if sent, present, unreadable := core.RequestKeyHeader(r); present && unreadable == nil {
 				sent.Echo(w)
 			}
-			w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+			if kept {
+				w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+			}
 			return err
 		}, s.answersBrokerLookup)
 		if allowed && kept {

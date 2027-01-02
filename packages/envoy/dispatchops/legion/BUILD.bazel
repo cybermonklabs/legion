@@ -9,6 +9,7 @@ go_library(
         "role_failures.go",
         "role_holders.go",
         "task_take.go",
+        "waits.go",
     ],
     importpath = "github.com/sjawhar/envoy/dispatchops/legion",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -21,6 +22,7 @@ go_library(
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/routing",
+        "//packages/envoy/internal/dispatch/workflowstore",
         "@com_github_danielgtaylor_huma_v2//:huma",
     ],
 )

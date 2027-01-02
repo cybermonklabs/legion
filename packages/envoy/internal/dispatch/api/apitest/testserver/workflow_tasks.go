@@ -79,7 +79,38 @@ func (rig TaskWorkflowRig) ServeRepositoryRead(repo string) {
 
 func (rig TaskWorkflowRig) RequestFor(t *testing.T, method, path string, caller TourCaller, body any) *http.Request {
 	t.Helper()
-	request := rig.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: method, Pattern: "/api/v2/issues/" + rig.Issue.Key + path}}), TourRequest{As: caller, Body: body}, "")
+	return rig.RequestAt(t, method, "/api/v2/issues/"+rig.Issue.Key+path, caller, body)
+}
+
+// DeclaresWait is a worker's request to declare wait under id, at the public address of the write or at the one
+// for Legion's programs.
+func (rig TaskWorkflowRig) DeclaresWait(t *testing.T, internal bool, id string, caller TourCaller, wait report.TaskWaitDeclaration) *http.Request {
+	t.Helper()
+	path := "/api/v2/issues/" + rig.Issue.Key + "/workflow/waits/" + id
+	if internal {
+		path = "/api/internal/issues/" + rig.Issue.Key + "/waits/" + id
+	}
+	request := rig.RequestAt(t, http.MethodPut, path, caller, map[string]any{"task_wait": wait})
+	request.Header.Set(contracts.IdempotencyKeyHeader, id)
+	return request
+}
+
+// AtBothAddressesOfAWait runs check for the public address of a wait's declaration, and for the one for Legion's
+// programs.
+func AtBothAddressesOfAWait(t *testing.T, check func(t *testing.T, internal bool)) {
+	t.Helper()
+	for name, internal := range map[string]bool{"at the public address": false, "at the programs' address": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			check(t, internal)
+		})
+	}
+}
+
+// RequestAt is a request of caller to path as a daemon or a worker of this release sends it.
+func (rig TaskWorkflowRig) RequestAt(t *testing.T, method, path string, caller TourCaller, body any) *http.Request {
+	t.Helper()
+	request := rig.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: method, Pattern: path}}), TourRequest{As: caller, Body: body}, "")
 	request.Header.Set(report.TaskReturnModeHeader, report.GroupedTaskReturnMode)
 	return request
 }

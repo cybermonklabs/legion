@@ -19,6 +19,10 @@ import (
 
 func TestWaitWorkerKeyIsCheckedBeforeGoingRunKeyLookup(t *testing.T) {
 	t.Parallel()
+	testserver.AtBothAddressesOfAWait(t, checkWaitWorkerKeyBeforeGoingRunKeyLookup)
+}
+
+func checkWaitWorkerKeyBeforeGoingRunKeyLookup(t *testing.T, internal bool) {
 	rig := newTaskWorkerGoingKeys(t)
 	kept := uuid.NewString()
 	declaration := report.TaskWaitDeclaration{
@@ -29,9 +33,7 @@ func TestWaitWorkerKeyIsCheckedBeforeGoingRunKeyLookup(t *testing.T) {
 	}
 	requestWait := func(t *testing.T, caller testserver.TourCaller, key string, declaration report.TaskWaitDeclaration) *http.Request {
 		t.Helper()
-		r := rig.RequestFor(t, http.MethodPut, "/workflow/waits/"+key, caller, map[string]any{"task_wait": declaration})
-		r.Header.Set(contracts.IdempotencyKeyHeader, key)
-		return r
+		return rig.DeclaresWait(t, internal, key, caller, declaration)
 	}
 	request := func(t *testing.T, caller testserver.TourCaller, key string) *http.Request {
 		return requestWait(t, caller, key, declaration)
@@ -81,6 +83,10 @@ func TestWaitWorkerKeyIsCheckedBeforeGoingRunKeyLookup(t *testing.T) {
 
 func TestAWorkersOriginalWaitReplyOutlivesItsGoingRun(t *testing.T) {
 	t.Parallel()
+	testserver.AtBothAddressesOfAWait(t, checkWaitReplyOutlivesItsGoingRun)
+}
+
+func checkWaitReplyOutlivesItsGoingRun(t *testing.T, internal bool) {
 	rig := newTaskWorkerGoingKeys(t)
 	declaration := report.TaskWaitDeclaration{
 		TaskWaitProof: report.TaskWaitProof{Task: rig.task, Attempt: rig.attempt, Launch: 1, Session: rig.worker.Token, TeamRun: rig.team, BindingID: rig.binding},
@@ -89,9 +95,7 @@ func TestAWorkersOriginalWaitReplyOutlivesItsGoingRun(t *testing.T) {
 	}
 	send := func(caller testserver.TourCaller, id string, declaration report.TaskWaitDeclaration) *httptest.ResponseRecorder {
 		t.Helper()
-		r := rig.RequestFor(t, http.MethodPut, "/workflow/waits/"+id, caller, map[string]any{"task_wait": declaration})
-		r.Header.Set(contracts.IdempotencyKeyHeader, id)
-		answer, _ := rig.tracked(t, r, rig.liveRun)
+		answer, _ := rig.tracked(t, rig.DeclaresWait(t, internal, id, caller, declaration), rig.liveRun)
 		return answer
 	}
 	type waitRows struct {
@@ -126,8 +130,8 @@ func TestAWorkersOriginalWaitReplyOutlivesItsGoingRun(t *testing.T) {
 	}
 	changed := declaration
 	changed.WaitingOn = "another build"
-	if answer := send(rig.worker, id, changed); answer.Code != http.StatusConflict || apitest.Replayed(answer) {
-		t.Errorf("a changed wait under its id was answered %d %s, want 409", answer.Code, answer.Body)
+	if answer := send(rig.worker, id, changed); answer.Code != http.StatusConflict || apitest.Replayed(answer) || answer.Header().Get(contracts.IdempotencyKeyHeader) != id {
+		t.Errorf("a changed wait under its id was answered %d %s with the headers %v, want 409 with its key", answer.Code, answer.Body, answer.Header())
 	}
 	apitest.RequireRefused(t, send(rig.worker, uuid.NewString(), declaration), http.StatusNotFound, "GOING_REQUEST_NOT_FOUND")
 	if after := rows(); after != before {

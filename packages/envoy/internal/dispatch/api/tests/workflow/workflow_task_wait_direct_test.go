@@ -29,6 +29,10 @@ import (
 
 func TestWorkerTaskWaitKeepsItsBoundReplyAfterALostResponse(t *testing.T) {
 	t.Parallel()
+	testserver.AtBothAddressesOfAWait(t, checkWorkerWaitReplyAfterALostResponse)
+}
+
+func checkWorkerWaitReplyAfterALostResponse(t *testing.T, internal bool) {
 	clock := clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
 	tour := testserver.NewRouteTourServing(t, func(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest {
 		deps.Clock = clock
@@ -68,9 +72,7 @@ func TestWorkerTaskWaitKeepsItsBoundReplyAfterALostResponse(t *testing.T) {
 	}
 	request := func(id string, caller testserver.TourCaller, wait report.TaskWaitDeclaration) *http.Request {
 		t.Helper()
-		r := rig.RequestFor(t, http.MethodPut, "/workflow/waits/"+id, caller, map[string]any{"task_wait": wait})
-		r.Header.Set(contracts.IdempotencyKeyHeader, id)
-		return r
+		return rig.DeclaresWait(t, internal, id, caller, wait)
 	}
 	forbidden := func(got *httptest.ResponseRecorder) {
 		t.Helper()

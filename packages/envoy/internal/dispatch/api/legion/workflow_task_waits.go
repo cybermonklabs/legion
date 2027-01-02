@@ -2,6 +2,8 @@ package legion
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -53,10 +55,28 @@ func (s *Server) waitTargetOf(r *http.Request) waitTarget {
 	}
 }
 
-func (s *Server) answerWait(w http.ResponseWriter, r *http.Request, answer waitAnswer, err error) {
+func (answer waitAnswer) echoKey(w http.ResponseWriter) {
 	if answer.key != nil {
 		answer.key.Echo(w)
 	}
+	if answer.replayed {
+		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+	}
+}
+
+func (answer waitAnswer) body() (workflowstore.WorkflowWait, error) {
+	if answer.reply == nil {
+		return answer.wait, nil
+	}
+	var wait workflowstore.WorkflowWait
+	if err := json.Unmarshal(answer.reply, &wait); err != nil {
+		return wait, fmt.Errorf("read a worker wait's original reply: %w", err)
+	}
+	return wait, nil
+}
+
+func (s *Server) answerWait(w http.ResponseWriter, r *http.Request, answer waitAnswer, err error) {
+	answer.echoKey(w)
 	if err != nil {
 		s.WriteAuthenticationError(w, r, err)
 		return
@@ -64,9 +84,6 @@ func (s *Server) answerWait(w http.ResponseWriter, r *http.Request, answer waitA
 	if answer.reply == nil {
 		routing.WriteJSON(w, http.StatusOK, answer.wait)
 		return
-	}
-	if answer.replayed {
-		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)

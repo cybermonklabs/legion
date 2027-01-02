@@ -11,11 +11,49 @@ import (
 func unstatedKeptAnswers(routes []core.ApiRoute) []string {
 	var refused []string
 	for _, route := range routes {
-		if usecases.KeyedMethod(route) && !requestkit.SightReadsPathRow(route.Sight) && usecases.KeptAnswerOf(route) == routing.KeptUnstated {
+		unjudged := !requestkit.SightReadsPathRow(route.Sight) && usecases.KeptAnswerOf(route) == routing.KeptUnstated
+		if usecases.KeyedMethod(route) && (unjudged || usecases.LeavesOutRowsKeptAnswer(route)) {
 			refused = append(refused, route.Method+" "+route.Pattern)
 		}
 	}
 	return refused
+}
+
+func (s *server) rowRulesNotStated() (statingWhatNoneCan, leavingOut []string) {
+	if len(s.operations) == 0 {
+		return nil, nil
+	}
+	for _, row := range s.tableRoutes() {
+		name := row.Method + " " + row.Pattern
+		operation, replaced := s.operations[name]
+		if !replaced {
+			continue
+		}
+		if row.WithholdsStoredSuccess != nil && operation.Hooks.WithholdsStoredSuccess == nil {
+			leavingOut = append(leavingOut, name+" (WithholdsStoredSuccess)")
+		}
+		if row.KeyedFor != nil && operation.Hooks.KeyedFor == nil {
+			leavingOut = append(leavingOut, name+" (KeyedFor)")
+		}
+		if row.Keyed().Resumes && !operation.Resumes {
+			leavingOut = append(leavingOut, name+" (Resumes)")
+		}
+		for _, rule := range []struct {
+			field  string
+			stated bool
+		}{
+			{"Recovery", row.Recovery.Handler != nil},
+			{"BeforeClaim", row.Recovery.Keyed.ReplayBeforeClaim != nil},
+			{"Reread", row.Reread != nil},
+			{"AuthorizeBeforeRun", row.AuthorizeBeforeRun != nil},
+			{"KeepsDecision", row.KeepsDecision != nil},
+		} {
+			if rule.stated {
+				statingWhatNoneCan = append(statingWhatNoneCan, name+" ("+rule.field+")")
+			}
+		}
+	}
+	return statingWhatNoneCan, leavingOut
 }
 
 // A lost answer of a write that names an issue or a project passes the rule, since it has no words. A write that answers

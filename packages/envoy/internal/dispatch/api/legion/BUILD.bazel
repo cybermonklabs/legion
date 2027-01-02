@@ -66,6 +66,7 @@ go_library(
         "task_take_operations.go",
         "v2_projects.go",
         "v2_threads.go",
+        "wait_operations.go",
         "workflow_changes.go",
         "workflow_people.go",
         "workflow_people_asks.go",

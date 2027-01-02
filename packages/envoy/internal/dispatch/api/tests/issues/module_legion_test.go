@@ -46,6 +46,7 @@ var _ = apitest.AddRows(issueKeyPathAnswers, "issueKeyPathAnswers", map[string]i
 	issueKeyImportRoute + "/continuation":                          {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
 	"PUT /api/v2/issues/{key}/workflow/waits/{id}":                 {http.StatusNotFound, "ISSUE_NOT_FOUND"},
 	"PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement": {http.StatusNotFound, "ISSUE_NOT_FOUND"},
+	"PUT /api/internal/issues/{key}/waits/{id}":                    {http.StatusNotFound, "ISSUE_NOT_FOUND"},
 })
 
 var _ = issueKeyBodyRowsByModule.Add("issueKeyBodyRowsByModule", map[string][]issueKeyRow{
@@ -97,6 +98,7 @@ var _ = issueKeyPathRowsByModule.Add("issueKeyPathRowsByModule", map[string][]is
 		issueKeyPathRowOnBase("POST /api/v2/issues/{key}/tasks/{task}/release/close", http.StatusNotFound, "ISSUE_NOT_FOUND", byAFullMember(nil)),
 		issueKeyPathRowOnBase("POST /api/v2/issues/{key}/tasks/{task}/release/open", http.StatusNotFound, "ISSUE_NOT_FOUND", byAFullMember(map[string]any{"verified_team_stop": true})),
 		issueKeyPathRowOnBase("PUT /api/v2/issues/{key}/workflow/waits/{id}", http.StatusForbidden, "PROJECT_SCOPE", waitBase),
+		issueKeyPathRowOnBase("PUT /api/internal/issues/{key}/waits/{id}", http.StatusForbidden, "PROJECT_SCOPE", waitBase),
 		issueKeyPathRowOnBase("PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement", http.StatusForbidden, "PROJECT_SCOPE", waitAcknowledgementBase),
 	},
 })

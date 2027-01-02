@@ -168,10 +168,22 @@ func NewCallers(optional func() (any, bool, error), from func(supplied any) (any
 // BeforeClaim gives that decision, before the server stores the key for the write and wherever the server holds
 // no answer of its own. Where kept is false the write goes on. Where it is true the handler does not run, and the
 // caller gets the answer, or the refusal that err is, marked as a replay. An err with no kept decision refuses the
-// request. digest is the server's digest of the request, and "" where the server read no body.
+// request and is no replay. Each of the three names the request's key in its headers. digest is the server's digest
+// of the request, and "" where the server read no body.
 //
 // Recovery answers the repeat of a write that was committed and whose answer was lost. A binding without
 // one has such a repeat refused, since the server knows only that the write stands.
+//
+// WithholdsStoredSuccess gets the same body before that, and says whether it names something that the caller
+// cannot read now. Where it does, the server answers that the write stands and gives no part of that body, and the
+// write does not run again. An error refuses the request. The server keeps no 4xx answer of an operation with this
+// hook under the key, since a refusal can name the same thing, so a repeat of a refused write runs again.
+//
+// KeyedFor selects the rule for a repeat by what one request asks. It runs for each request, with a key or
+// without, after AuthorizeRequestKey and before the key is looked up. Where selected is false, the other hooks are
+// the rule. At an address that the server's decoder reads (ReadByDecoder), the hook finds the body in request.Body
+// and request.Members. At one that Huma reads (ReadByHuma), only request.Raw is there, for ReadJSON. A body that it
+// cannot read there selects nothing, since Huma refuses the request next.
 type Hooks struct {
 	Project                func(ctx context.Context, path PathValues) (project string, private bool, err error)
 	DocumentOwner          func(ctx context.Context, path PathValues) (project string, private bool, err error)
@@ -181,7 +193,23 @@ type Hooks struct {
 	AuthorizeStoredSuccess func(ctx context.Context, request *Request, stored []byte) (answer []byte, err error)
 	BeforeClaim            func(ctx context.Context, request *Request, owner, key, digest string) (answer Recovered, kept bool, err error)
 	KeepsDecision          func(ctx context.Context, request *Request, owner, key string) (kept bool, err error)
+	KeyedFor               func(ctx context.Context, request *Request) (rule KeyedRule, selected bool)
 	Recovery               *Recovery
+	WithholdsStoredSuccess func(ctx context.Context, request *Request, stored []byte) (withheld bool, err error)
+}
+
+// KeyedRule is the rule for a repeat that KeyedFor selects for one request, in the place of the binding's own hooks.
+//
+// Unkeyed is a request that takes no Idempotency-Key: one that it brings is not looked up and keeps nothing, so the
+// write runs each time it is sent. That holds for a step of an invocation too, unless KeyedInInvocation is set: such
+// a step takes its key, and the binding's own hooks are its rule.
+//
+// BeforeClaim is Hooks.BeforeClaim for an unkeyed request. It is asked only where the command bar's run that the
+// request names is over, or is another person's, since the handler then does not run.
+type KeyedRule struct {
+	Unkeyed           bool
+	KeyedInInvocation bool
+	BeforeClaim       func(ctx context.Context, request *Request, owner, key, digest string) (answer Recovered, kept bool, err error)
 }
 
 // PathValues is the values of a route pattern's wildcards, as an *http.Request holds them.

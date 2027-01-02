@@ -214,15 +214,16 @@ func workflowWaitTourSteps() []TourStep {
 		session := "session-" + uuid.NewString()
 		return PeopleReviewFixtureFor(t, tour, issue, session, PeopleSession(t, tour, issue, session))
 	}
+	declares := func(t *testing.T, tour *RouteTour) TourRequest {
+		f := reviewFixture(t, tour)
+		ask := f.Open(t)
+		opened := PeopleAskEvent(t, tour, f.Issue.Key, ask.ID, "ask.opened")
+		return TourRequest{Path: map[string]string{"key": f.Issue.Key, "id": uuid.NewString()}, As: f.Architect,
+			Body: map[string]any{"ask_id": ask.ID, "ask_revision": opened.Seq}}
+	}
 	return []TourStep{
-		{Method: http.MethodPut, Pattern: wait, Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				f := reviewFixture(t, tour)
-				ask := f.Open(t)
-				opened := PeopleAskEvent(t, tour, f.Issue.Key, ask.ID, "ask.opened")
-				return TourRequest{Path: map[string]string{"key": f.Issue.Key, "id": uuid.NewString()}, As: f.Architect,
-					Body: map[string]any{"ask_id": ask.ID, "ask_revision": opened.Seq}}
-			}},
+		{Method: http.MethodPut, Pattern: wait, Status: http.StatusOK, Setup: declares},
+		{Method: http.MethodPut, Pattern: "/issues/{key}/waits/{id}", Internal: true, Status: http.StatusOK, Setup: declares},
 		{Method: http.MethodPut, Pattern: wait + "/acknowledgement", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				f := reviewFixture(t, tour)
