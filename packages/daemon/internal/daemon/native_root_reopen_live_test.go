@@ -78,9 +78,14 @@ func exerciseBoardReopen(t *testing.T, endRetro, viaBacklog bool, exit string) {
 		if exit == "architect-died" {
 			r.cfg.LaunchFailureLimit = 2
 		}
+		// No controller tick comes while the test runs, so no periodic roster pass can start the reopened
+		// architect or apply the person's stop for an event the daemon dropped.
+		r.tune = func(o *overrides) { o.controllerFirstWake = time.Hour }
 		if checkQuiet {
 			issueKey := r.key
+			holdTick := r.tune
 			r.tune = func(o *overrides) {
+				holdTick(o)
 				var queue *taskIssueQueue
 				o.taskQueue = func(q *taskIssueQueue) { queue = q }
 				supervising := o.supervising
@@ -149,11 +154,13 @@ Review the change.
 	merged := finishReopenMerge(r, listener, client, merger, branch, head, pull)
 	var closed dispatch.CloseState
 	var oldGeneration uint64
+	var closeReadFailed pollFailure
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the verified close to reach the daemon", func() bool {
 		var err error
 		closed, err = client.ReadCloseState(t.Context(), issue)
 		if err != nil {
-			t.Fatal(err)
+			closeReadFailed.note(t, "read the close state of %s: %v; the poll reads it again", issue, err)
+			return false
 		}
 		local := recordOf(t, r.st.Pool(), r.records, issue)
 		oldGeneration = local.Generation
@@ -214,6 +221,7 @@ Review the change.
 		since = moved.LastSeq
 	}
 	t.Logf("the person wrote bare todo at sequence %d", moved.LastSeq)
+	todoAt := time.Now()
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the retrospective process from the first change to end", func() bool {
 		assertNoClose()
 		held, found, err := r.st.ReadClaim(t.Context(), retro.worker.token)
@@ -226,7 +234,11 @@ Review the change.
 	r.ended[retro.worker.token] = true
 	var prompt shimwire.Prompt
 	var reopened *stepClaimant
-	testwait.WithinPolling(t, 12*time.Second, testwait.Poll, "the reopened architect's turn", func() bool {
+	// The reopened architect starts only after the issue worker reads the person's todo, admission gives
+	// the root its slot again and the daemon launches the architect. Each step waits on Dispatch and
+	// Postgres, which answer slowly under load, so this waits as long as the rig's other daemon steps. No
+	// controller tick comes in the test (controllerFirstWake above), so only the todo's events can start it.
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the reopened architect's turn", func() bool {
 		assertNoClose()
 		r.attach()
 		local := recordOf(t, r.st.Pool(), r.records, issue)
@@ -255,10 +267,11 @@ Review the change.
 	} else {
 		reopened.startTurn(prompt)
 	}
-	t.Logf("the reopened architect %s reached its next-change turn", reopened.session)
+	t.Logf("the reopened architect %s reached its next-change turn %s after the person moved the root to todo",
+		reopened.session, time.Since(todoAt).Round(time.Millisecond))
 	var touched scratchIssue
 	r.person(http.MethodPatch, "/api/v2/issues/"+issue, map[string]string{"title": "Next change to the widget"}, http.StatusOK, &touched)
-	testwait.WithinPolling(t, 8*time.Second, testwait.Poll, "the issue worker to hold close while the architect works", func() bool {
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the issue worker to hold close while the architect works", func() bool {
 		assertNoClose()
 		for line := range strings.Lines(r.logs.String()) {
 			if !strings.Contains(line, "issue worker: reopened root waits for its architect before automatic close") {
@@ -289,24 +302,31 @@ Review the change.
 		if stopped.Status != exit || stopped.LastSeq <= touched.LastSeq {
 			t.Fatalf("the person did not move the reopened root to %s: %+v", exit, stopped)
 		}
-		testwait.WithinPolling(t, 8*time.Second, testwait.Poll, "the person's stop to end the reopened architect's process", func() bool {
+		// The stop must come from the person's event: no controller tick comes in the test, and the daemon's
+		// other timed read of an issue again (retainedRelist) waits five minutes after a dropped listing. The
+		// bound is as long as the rig's other daemon steps, since the stop waits on Dispatch and Postgres too.
+		stopAsked := time.Now()
+		testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the person's stop to end the reopened architect's process", func() bool {
 			assertNoClose()
 			local := recordOf(t, r.st.Pool(), r.records, issue)
 			return local.Status == exit && local.LastDispatchSeq >= stopped.LastSeq && r.d.claim(reopened.token).Locator == nil
 		})
 		assertNoClose()
-		t.Logf("the person moved the issue to %s at revision %d and its architect stopped", exit, stopped.LastSeq)
+		t.Logf("the person moved the issue to %s at revision %d and its architect stopped %s later", exit, stopped.LastSeq,
+			time.Since(stopAsked).Round(time.Millisecond))
 		return
 	}
 	if endRetro {
 		beforeTurnEnd := workflowReads.Load()
 		reopened.endTurn()
 		var after dispatch.CloseState
-		testwait.WithinPolling(t, 8*time.Second, testwait.Poll, "Dispatch to verify the close after the reopened architect ends its turn", func() bool {
+		var closeReadFailed pollFailure
+		testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to verify the close after the reopened architect ends its turn", func() bool {
 			var err error
 			after, err = client.ReadCloseState(t.Context(), issue)
 			if err != nil {
-				t.Fatal(err)
+				closeReadFailed.note(t, "read the close state of %s: %v; the poll reads it again", issue, err)
+				return false
 			}
 			return after.State == "closed" && after.Disposition == "verified" &&
 				after.Request != nil && after.Request.ExpectedRevision >= touched.LastSeq
@@ -467,8 +487,18 @@ func finishReopenMerge(r *tasksRig, listener *idleRigListener, client *dispatch.
 		body, _ := io.ReadAll(response.Body)
 		t.Fatalf("publish the merged pull request = %d %s", response.StatusCode, body)
 	}
+	var eventsReadFailed pollFailure
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to record the protected finalization", func() bool {
-		for _, event := range scratchEventsOf(t, r.dispatch.base, r.key) {
+		status, answer := dispatchAnswerAs(t, r.dispatch.base, http.MethodGet, issueEventsPath(r.key), nil, asSession)
+		if status != http.StatusOK {
+			eventsReadFailed.note(t, "read the events of %s = %d %s; the poll reads them again", r.key, status, answer)
+			return false
+		}
+		var events wholeList[scratchEvent]
+		if err := json.Unmarshal(answer, &events); err != nil {
+			t.Fatalf("decode the events of %s from %s: %v", r.key, answer, err)
+		}
+		for _, event := range events {
 			if event.Type == "pull_request.finalized" && strings.Contains(string(event.Payload), merged) &&
 				strings.Contains(string(event.Payload), `"protected":true`) {
 				return true
@@ -508,5 +538,17 @@ func TestTheRigDefersARefusedBootTokenOnlyForALaunchThatEndedBeforeItAsked(t *te
 				t.Errorf("deferred=%t, want %t", got, tc.want)
 			}
 		})
+	}
+}
+
+// pollFailure logs a failed read inside a poll only when its text differs from the last one it logged,
+// so a poll that reads again does not repeat the same line on each try.
+type pollFailure struct{ last string }
+
+func (p *pollFailure) note(t *testing.T, format string, args ...any) {
+	t.Helper()
+	if text := fmt.Sprintf(format, args...); text != p.last {
+		p.last = text
+		t.Log(text)
 	}
 }
