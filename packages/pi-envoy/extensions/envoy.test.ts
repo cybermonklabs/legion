@@ -26873,6 +26873,67 @@ describe("envoy OMP extension", () => {
     }
   );
 
+  test("envoy_subscribe shows no listener warning of a topic that the call did not name: a task subagent's address, or a pull request an earlier call followed", async () => {
+    const fixture = transcriptFixture();
+    const standIn = rowFetch();
+    const alias = "subagent~c2VzX3BhcmVudA~ses_child";
+    const directTopic = `notifications.agent.${alias}`;
+    const pull = "notifications.github.acme.widgets.pr.7";
+    const team = "notifications.team.deploys";
+    const oldForm = `${directTopic} is the old form of notifications.agent.*.${alias}; register notifications.agent.*.${alias}`;
+    const lifecycle = `${pull} carries only the pull request's own events (opened, synchronize, closed and its other actions): subscribe to ${pull}.> for its reviews, comments, mentions and checks as well`;
+    const registered: string[][] = [];
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const result = await standIn(input, init);
+      if (new URL(input.toString()).pathname !== "/v1/interests/subscribe") return result;
+      const { topics } = JSON.parse(init?.body?.toString() ?? "{}") as {
+        readonly topics: readonly string[];
+      };
+      registered.push([...topics]);
+      return response({
+        ...(await result.json()),
+        subagent_direct: true,
+        warnings: [
+          ...(topics.includes(directTopic) ? [oldForm] : []),
+          ...(topics.includes(pull) ? [lifecycle] : []),
+        ],
+      });
+    });
+    try {
+      const host = await subagentProcess(
+        "subscribe-warnings-of-the-call",
+        "ses_parent",
+        fixture.transcript
+      );
+      const child = await host.boot(
+        "ses_child",
+        fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
+      );
+      try {
+        const whoami = child.tools.find((tool) => tool.name === "envoy_whoami");
+        const identity = await whoami?.execute("whoami", {}, undefined, undefined, child.context);
+        expect(identity?.details.sessionID).toBe(alias);
+        const subscribe = host.parent.tools.find((tool) => tool.name === "envoy_subscribe");
+        if (subscribe === undefined) throw new Error("envoy_subscribe was not registered");
+        const follow = (topic: string) =>
+          subscribe.execute("", { topics: [topic] }, undefined, undefined, host.parent.context);
+
+        const first = await follow(pull);
+        const later = await follow(team);
+
+        expect(first.details).toMatchObject({ added: [pull], warnings: [lifecycle] });
+        expect(later.details).toMatchObject({ added: [team], warnings: [] });
+        expect(later.content[0]?.text).not.toContain("Warnings:");
+        expect(registered.at(-1)).toEqual(expect.arrayContaining([directTopic, pull, team]));
+      } finally {
+        await child.handlers.get("session_shutdown")?.({}, child.context);
+        await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+      }
+    } finally {
+      fixture.remove();
+    }
+  });
+
   test("a subagent reply copy cannot acknowledge an outstanding child write", async () => {
     const fixture = transcriptFixture();
     const standIn = rowFetch();
@@ -28182,6 +28243,68 @@ describe("envoy OMP extension", () => {
     expect([...intervals, ...plainIntervals()]).toHaveLength(0);
     expect(fixture.tools.map((tool) => tool.name)).toContain("envoy_send");
     expect(fixture.commands.map((command) => command.name)).toContain("whoami");
+  });
+
+  test("envoy_subscribe beside Envoy's program leaves out warnings for earlier subscriptions", async () => {
+    const session = "ses_beside_warnings";
+    const earlier = "notifications.team.earlier";
+    const current = "notifications.team.deploys";
+    const directory = mkdtempSync(join(tmpdir(), "envoy-beside-"));
+    const socket = join(directory, "program.sock");
+    const followed = new Set<string>();
+    const server = Bun.serve({
+      unix: socket,
+      async fetch(request) {
+        if (request.method !== "POST" || new URL(request.url).pathname !== "/subscribe") {
+          return Response.json({ error: "unexpected request" }, { status: 404 });
+        }
+        const { topics } = (await request.json()) as { topics: string[] };
+        for (const topic of topics) followed.add(topic);
+        return response({
+          added: topics,
+          already: [],
+          refused: [],
+          warnings: [...followed].map((topic) => uncapturedTopicWarning(topic, session)),
+        });
+      },
+    });
+    rowShutdown(async () => {
+      await server.stop(true);
+      rmSync(directory, { recursive: true, force: true });
+    });
+    const restore = captureEnvironment(["ENVOY_INBOUND", "ENVOY_AGENT_SOCKET"]);
+    process.env.ENVOY_INBOUND = "off";
+    process.env.ENVOY_AGENT_SOCKET = socket;
+    const standIn = rowFetch();
+    globalThis.fetch = standInFetch((input, init) =>
+      init?.unix === undefined ? standIn(input, init) : originalFetch(input, init)
+    );
+    try {
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?beside-warnings");
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      const context = sessionContext(session);
+      rowSessionShutdown(fixture, context);
+      await fixture.handlers.get("session_start")?.({}, context);
+      const subscribe = fixture.tools.find((tool) => tool.name === "envoy_subscribe");
+      if (subscribe === undefined) throw new Error("envoy_subscribe was not registered");
+      const follow = (topic: string) =>
+        subscribe.execute("", { topics: [topic] }, undefined, undefined, context);
+
+      const first = await follow(earlier);
+      expect(first.details).toMatchObject({
+        added: [earlier],
+        warnings: [uncapturedTopicWarning(earlier, session)],
+      });
+      const second = await follow(current);
+      expect(second.details).toMatchObject({
+        added: [current],
+        warnings: [uncapturedTopicWarning(current, session)],
+      });
+      expect(second.content[0]?.text).not.toContain(earlier);
+    } finally {
+      restore();
+    }
   });
 
   for (const { slug, name, configure, why } of [

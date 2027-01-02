@@ -2983,10 +2983,9 @@ func unwiredRepositoryWarning(ctx context.Context, d *listenerDeps, topic string
 // nil m refuses (consumerFor), and a nil m.stream judges the subjects this build compiles.
 //
 // The sentence is written once, as uncapturedTopicWarning in packages/contracts, which
-// scripts/gen-go.ts emits as listenerwire.UncapturedTopicWarning. The plugins read it whole: a
-// plugin hides the warning of a topic its caller did not name only when the warning is this exact
-// text for that topic and the answer's session_id (warningsForNamedTopics in
-// @legion/envoy-client), so the warning is built with body.SessionID, the id the answer carries.
+// scripts/gen-go.ts emits as listenerwire.UncapturedTopicWarning. It begins with the topic, since a
+// plugin shows a warning that begins with a topic only where its caller named that topic
+// (warningsForNamedTopics in @legion/envoy-client).
 func (m *sessionDelivery) uncapturedTopics(ctx context.Context, requested []string) map[string]struct{} {
 	ask := m.stream.AskDeployedSubjects()
 	uncaptured := make(map[string]struct{})

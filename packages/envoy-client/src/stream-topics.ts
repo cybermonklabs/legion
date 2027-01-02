@@ -1,12 +1,14 @@
 import {
   AGENT_TOPIC_PREFIX,
+  GITHUB_KINDS_NAMED_ONLY,
+  GITHUB_TOPIC_PREFIX,
   LEGION_NOTICE_TOPIC_PREFIX,
   legacyTwin,
   normalizeSubscriptionTopic,
   ROLE_TOPIC_PREFIX,
-  uncapturedTopicWarning,
+  topicForms,
 } from "@legion/contracts";
-import type { Interest } from "./transport";
+import { isTaskSubagentAddress } from "./task-subagent-address";
 
 export const EXCEPTION_TOPIC_PREFIX = "notifications.envoy.exceptions.";
 
@@ -149,16 +151,91 @@ export function refusingEmptyTopics(topics: readonly string[]): {
   return { named, refusals };
 }
 
+const NO_GITHUB_EVENT = /^no GitHub event for (\S+) in /;
+const UNVERIFIED_GITHUB_WIRING = /^could not verify GitHub wiring for (\S+): /;
+const GITHUB_COLON_WARNING =
+  /^((?:notifications\.)?github\.\S+): "(?:[^"\\]|\\.)*" (?:is a kind only as a topic's last token|after )/;
+
+const LISTENER_GITHUB_KINDS = new Set([
+  ...GITHUB_KINDS_NAMED_ONLY,
+  "comment",
+  "default_branch",
+  "github_app_authorization",
+  "installation",
+  "installation_repositories",
+  "issue",
+  "job",
+  "mention",
+  "merge_group",
+  "pr",
+  "push",
+  "repository",
+  "review",
+  "sub_issue",
+  "workflow",
+]);
+
+function githubRepositoryKey(topic: string): string | undefined {
+  if (!topic.startsWith(GITHUB_TOPIC_PREFIX)) return undefined;
+  const parts = topic.slice(GITHUB_TOPIC_PREFIX.length).split(".");
+  const owner = parts[0];
+  if (!owner || parts.length < 3 || /[*>]/.test(owner)) return undefined;
+
+  let end = 2;
+  while (true) {
+    const part = parts[end];
+    if (part === undefined || part === "*" || part === ">") break;
+    const isKind =
+      part === "body" || part === "readiness"
+        ? end === parts.length - 1
+        : LISTENER_GITHUB_KINDS.has(part);
+    if (isKind) break;
+    end += 1;
+  }
+  const repo = parts.slice(1, end).join("_");
+  return repo === "" || /[*>]/.test(repo) ? undefined : `${owner}/${repo}`;
+}
+
+function warnedTopic(warning: string): string | undefined {
+  const [word = ""] = warning.split(" ", 1);
+  if (!word.includes(".")) return undefined;
+  return word.endsWith(":") ? (GITHUB_COLON_WARNING.exec(warning)?.[1] ?? word) : word;
+}
+
+export function isSubagentAddressOldFormNotice(warning: string): boolean {
+  const raw = /^(\S+) is the old form of /.exec(warning)?.[1];
+  if (raw === undefined) return false;
+  const topic = normalizeSubscriptionTopic(raw);
+  return (
+    topic.startsWith(AGENT_TOPIC_PREFIX) &&
+    isTaskSubagentAddress(topic.slice(AGENT_TOPIC_PREFIX.length))
+  );
+}
+
 export function warningsForNamedTopics(
-  answer: Pick<Interest, "session_id" | "warnings">,
+  answer: {
+    readonly session_id?: string | undefined;
+    readonly warnings?: readonly string[] | undefined;
+  },
   named: readonly string[]
 ): string[] {
-  const canonical = new Set(named.map(normalizeSubscriptionTopic));
-  return (answer.warnings ?? []).filter((warning) => {
-    const space = warning.indexOf(" ");
-    if (space <= 0) return true;
-    const topic = warning.slice(0, space);
-    return canonical.has(topic) || warning !== uncapturedTopicWarning(topic, answer.session_id);
+  if (answer.warnings === undefined || answer.warnings.length === 0) return [];
+  const asked = new Set<string>();
+  const repositories = new Set<string>();
+  for (const name of named) {
+    const topic = normalizeSubscriptionTopic(name);
+    for (const form of topicForms(topic)) asked.add(form);
+    const base = topic.endsWith(".>") ? githubRepositoryKey(topic.slice(0, -2)) : undefined;
+    const repository = base ?? githubRepositoryKey(topic);
+    if (repository !== undefined) repositories.add(repository);
+  }
+  return answer.warnings.filter((warning) => {
+    if (isSubagentAddressOldFormNotice(warning)) return false;
+    const repository =
+      NO_GITHUB_EVENT.exec(warning)?.[1] ?? UNVERIFIED_GITHUB_WIRING.exec(warning)?.[1];
+    if (repository !== undefined) return repositories.has(repository);
+    const topic = warnedTopic(warning);
+    return topic === undefined || asked.has(normalizeSubscriptionTopic(topic));
   });
 }
 

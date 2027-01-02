@@ -40,9 +40,7 @@ test("wildcard-first and unknown namespaces are not normalized", () => {
 test("the caller sees an uncaptured warning for the short topic it named", () => {
   const topic = "notifications.github.acme.widgets.new_kind";
   const warning = uncapturedTopicWarning(topic, "ses_a");
-  expect(
-    warningsForNamedTopics({ session_id: "ses_a", warnings: [warning] }, [
-      "github.acme.widgets.new_kind",
-    ])
-  ).toEqual([warning]);
+  expect(warningsForNamedTopics({ warnings: [warning] }, ["github.acme.widgets.new_kind"])).toEqual(
+    [warning]
+  );
 });
