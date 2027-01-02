@@ -2226,7 +2226,7 @@ test("the bar's Project list says its projects are loading, then that they could
   }
 });
 
-test("after Shift+Tab out of the Project list's text box, each Escape closes one layer: the list, the panel, then the bar", async () => {
+test("after Shift+Tab out of the Project list, Escape closes the panel, and the next Escape the bar", async () => {
   const user = userOnFakeClock();
   const listProjects = spyOn(api, "listProjects").mockResolvedValue([
     {
@@ -2251,9 +2251,8 @@ test("after Shift+Tab out of the Project list's text box, each Escape closes one
     const box = await screen.findByRole("combobox", { name: "Search projects" });
     act(() => box.focus());
     await user.tab({ shift: true });
-    expect(fieldRow("project")).toHaveFocus();
-    await user.keyboard("{Escape}");
     expect(screen.queryByRole("listbox", { name: "Project options" })).toBeNull();
+    expect(fieldRow("project")).toHaveAttribute("aria-expanded", "false");
     expect(fieldRow("project")).toHaveFocus();
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog", { name: "Filter" })).toBeNull();

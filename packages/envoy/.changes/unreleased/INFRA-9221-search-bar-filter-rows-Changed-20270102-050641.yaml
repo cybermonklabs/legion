@@ -7,7 +7,9 @@ body: |-
   what is set. Project can now hold several projects, and the search narrows to any of them; the
   answer card narrows to a project only while one is picked. Author still takes a typed name that
   is not in the people list. Status and Author each hold one value, picked again or cleared from
-  the foot of their list. Updated since opens a date box in its row.
+  the foot of their list. Updated since opens a date box in its row. In every Filter panel,
+  Shift+Tab from the first control of an open list or date box closes it onto its row, so the
+  next Escape closes the panel.
 time: 2027-01-02T05:06:41Z
 custom:
     Issue: INFRA-9221

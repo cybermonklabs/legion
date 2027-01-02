@@ -2343,7 +2343,7 @@ for (const [group, singlePickCount, multiPick] of PICK_LIST_GROUPS) {
         const tabbed = await open(list, at);
         if (tabbed === undefined) continue;
         await page.keyboard.press(tab);
-        if (list.inPanel === true) {
+        if (list.inPanel === true && tab === "Tab") {
           await expect(
             list.trigger,
             `${at}: ${tab} closed the list it left, which stays open under its row`

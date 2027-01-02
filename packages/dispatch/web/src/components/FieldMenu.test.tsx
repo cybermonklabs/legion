@@ -74,3 +74,15 @@ test("Enter and Escape in the date box close it and give the focus back to its r
     expect(row).toHaveFocus();
   }
 });
+
+test("Shift+Tab from the date box closes it and gives the focus back to its row", async () => {
+  const user = userEvent.setup();
+  render(<Since />);
+  const row = screen.getByRole("button", { name: "Filter by updated since" });
+  await user.click(row);
+  expect(screen.getByLabelText("Updated since")).toHaveFocus();
+  await user.tab({ shift: true });
+  expect(screen.queryByLabelText("Updated since")).toBeNull();
+  expect(row).toHaveAttribute("aria-expanded", "false");
+  expect(row).toHaveFocus();
+});

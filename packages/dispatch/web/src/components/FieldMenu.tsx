@@ -294,6 +294,17 @@ export function FieldMenu({ children, groups }: FieldMenuProps): ReactNode {
   const walk = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.defaultPrevented || inputMethodKey(event)) return;
     const { target } = event;
+    if (event.key === "Tab" && event.shiftKey) {
+      const was = openNow.current;
+      const row = was === undefined ? undefined : rowRefs.current.get(was);
+      const from = row?.parentElement;
+      if (row === undefined || !(target instanceof Node) || row.contains(target)) return;
+      if (from?.contains(target) !== true) return;
+      const back = () => closeNow.current();
+      row.addEventListener("focus", back, { once: true });
+      setTimeout(() => row.removeEventListener("focus", back));
+      return;
+    }
     if (!(target instanceof HTMLElement) || !target.hasAttribute(FIELD_ROW)) return;
     const rows = rowsIn(root.current);
     const at = rows.indexOf(target);

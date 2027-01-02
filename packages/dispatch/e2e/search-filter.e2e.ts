@@ -1,6 +1,6 @@
 /** @stack real the server narrows the search bar's hits by the project, status, author and day
  *  the reader picks in the shared Filter panel */
-import type { Locator, Page } from "@playwright/test";
+import type { Locator, Page, TestInfo } from "@playwright/test";
 import { CONTROL } from "../web/src/components/control-names";
 import { createIssue, createProject, patchIssue } from "./api";
 import { control, controlRow } from "./filters";
@@ -37,32 +37,40 @@ function hits(bar: Locator): () => Promise<string[]> {
       .evaluateAll((heads) => heads.map((head) => head.getAttribute("aria-label") ?? "").sort());
 }
 
-async function tomorrowTyped(page: Page): Promise<string> {
+async function tomorrow(page: Page): Promise<{ readonly iso: string; readonly typed: string }> {
   return page.evaluate(() => {
     const day = new Date();
     day.setDate(day.getDate() + 1);
     const pad = (value: number) => String(value).padStart(2, "0");
-    return `${pad(day.getMonth() + 1)}${pad(day.getDate())}${day.getFullYear()}`;
+    const [year, month, date] = [
+      String(day.getFullYear()),
+      pad(day.getMonth() + 1),
+      pad(day.getDate()),
+    ];
+    return { iso: `${year}-${month}-${date}`, typed: `${month}${date}${year}` };
   });
+}
+
+async function openSearchFilter(page: Page, testInfo: TestInfo) {
+  if (!isPhoneProject(testInfo)) await page.setViewportSize({ height: 900, width: 1440 });
+  await page.goto("/");
+  await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
+  await page.locator("body").focus();
+  await page.keyboard.press(`${await modKey(page)}+k`);
+  const bar = page.getByRole("dialog", { name: "Search" });
+  await expect(bar.getByRole("combobox", { name: "Search" })).toBeFocused();
+  return { bar, trigger: control(controlRow(bar), CONTROL.panelTrigger) };
 }
 
 // SLOW(>=2s): two projects and four issues made searchable, and every row of the panel picked.
 test("the keyboard alone opens the search bar's Filter, picks in each row, clears and leaves with the focus on Filter, at 1440 and 390 @phone", async ({
   page,
 }, testInfo) => {
-  if (!isPhoneProject(testInfo)) await page.setViewportSize({ height: 900, width: 1440 });
   await seedHarbour();
-  await page.goto("/");
-  await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
-  await page.locator("body").focus();
-  await page.keyboard.press(`${await modKey(page)}+k`);
-  const bar = page.getByRole("dialog", { name: "Search" });
-  const box = bar.getByRole("combobox", { name: "Search" });
-  await expect(box).toBeFocused();
+  const { bar, trigger } = await openSearchFilter(page, testInfo);
   await page.keyboard.type("harbour");
   await expect.poll(hits(bar), { message: "the words' hits" }).toEqual(ALL);
 
-  const trigger = control(controlRow(bar), CONTROL.panelTrigger);
   await page.keyboard.press("Tab");
   await expect(trigger, "Tab from the search box").toBeFocused();
   await page.keyboard.press("Enter");
@@ -121,8 +129,11 @@ test("the keyboard alone opens the search bar's Filter, picks in each row, clear
   await page.keyboard.press("ArrowDown");
   await expect(row("updated since")).toBeFocused();
   await page.keyboard.press("Enter");
-  await expect(panel.getByLabel("Updated since", { exact: true })).toBeFocused();
-  await page.keyboard.type(await tomorrowTyped(page));
+  const date = panel.getByLabel("Updated since", { exact: true });
+  await expect(date).toBeFocused();
+  const day = await tomorrow(page);
+  await page.keyboard.type(day.typed);
+  await expect(date, "the typed date in the date box").toHaveValue(day.iso);
   await page.keyboard.press("Enter");
   await expect(row("updated since"), "Enter in the date box").toBeFocused();
   await expect(row("updated since")).not.toContainText("Any");
@@ -138,6 +149,31 @@ test("the keyboard alone opens the search bar's Filter, picks in each row, clear
   await expect.poll(hits(bar), { message: "the filters cleared" }).toEqual(ALL);
   await page.keyboard.press("Escape");
   await expect(panel).toHaveCount(0);
+  await expect(trigger, "Escape out of the Filter panel").toBeFocused();
+  await expect(bar).toBeVisible();
+});
+
+test("Shift+Tab out of the Project list's search box closes the list onto its row, and Escape then closes Filter onto its button, at 1440 and 390 @phone", async ({
+  page,
+}, testInfo) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const { bar, trigger } = await openSearchFilter(page, testInfo);
+  await page.keyboard.press("Tab");
+  await expect(trigger, "Tab from the search box").toBeFocused();
+  await page.keyboard.press("Enter");
+  const panel = page.getByRole("dialog", { name: "Filter" });
+  const project = panel.getByRole("button", { exact: true, name: "Filter by project" });
+  await expect(project, "the panel opened off its first row").toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(panel.getByRole("combobox", { name: "Search projects" })).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(project, "Shift+Tab out of the Project list").toBeFocused();
+  await expect(project, "Shift+Tab left the Project list open").toHaveAttribute(
+    "aria-expanded",
+    "false"
+  );
+  await page.keyboard.press("Escape");
+  await expect(panel, "Escape after Shift+Tab").toHaveCount(0);
   await expect(trigger, "Escape out of the Filter panel").toBeFocused();
   await expect(bar).toBeVisible();
 });
