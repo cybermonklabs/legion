@@ -5942,7 +5942,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It does so too where the hub refuses the session's token only because its entry leaves the hub out: nobody but the listener serves that session.
   A listener says so with each registration, each heartbeat and each relay socket that it opens, and with no other request.
   Only an answer to a question that said so lets it serve such a request: one that it keeps from another request can say that no path is stored, and the hub can let the session in on the new path meanwhile.
-  It says so with the one question that it asks for the request in any case, and so before it has checked the request's proof and topics.
+  It says so only once it has checked the request's proof, so a copied token without its key stores no path.
+  The proof is checked against the key that the broker names for the token, which the token keeps for good.
+  The listener therefore remembers that key, and only the first use of a token costs a second question: a renewal checks the proof against the key from before, asks once, and refuses an answer that names another key.
+  It says so before it has checked the request's topics.
   A registration that it then refuses can have stored the old path, which loses no mail, since the session's next token names that path.
   A listener whose account may not say so serves by the stored path alone, which a session without one does not have.
   A session's login ends at most ten minutes after the hub's own time of its request, and the hub asks before the path is read, so a change can say from when on no login judged by the path before it is left.

@@ -1113,10 +1113,10 @@ the session (below).
 A host whose mail comes over a listener's relay never signs in at the hub. So a listener says it when it
 is about to serve a session on the old path: `POST /v1/oauth/introspect` with the session's token,
 `envoy_path=stored` and `envoy_serves=legacy`. It says so with each registration, each heartbeat and each
-relay socket that it opens. An auth service from before that word passes over it. Where the listener's
-account lacks the right, the listener asks without the word and serves as before. It logs that once and
-counts it on `envoy_listener_serves_untold_total`, which has to stay 0: until then a session without a
-path can be on both sides.
+relay socket that it opens, once it has checked the request's proof. An auth service from before that word
+passes over it. Where the listener's account lacks the right, the listener asks without the word and
+serves as before. It logs that once and counts it on `envoy_listener_serves_untold_total`, which has to
+stay 0: until then a session without a path can be on both sides.
 
 | The session | What is stored | What the listener is told |
 | --- | --- | --- |

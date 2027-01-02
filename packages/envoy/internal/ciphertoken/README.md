@@ -39,13 +39,19 @@ Deploy both before enabling private-project switching.
 
 A holder that serves sessions on the old mail path names the requests that make it serve (`Options.ServesSession`).
 The question about such a request says `envoy_serves=legacy` beside `envoy_path=stored`, so the broker can store the path before the session is served.
+It goes out only once the request's proof is checked: the broker stores the path on that word, and a copied token without its key must store none.
+
+The proof is checked against the key that the broker names for the token.
+At a token's first use the verifier therefore asks once without the word, checks the proof, and asks again with it.
+It then remembers the key, which the token keeps for good, so a later request whose answer ran out checks its proof first and asks once.
+An answer that names another key than the proof held is refused.
 
 The verifier keeps one answer for each token and notes whether its question said so.
 An answer with the word decides every request; one without it decides no request that serves, and such a request then asks anew.
 A question without the word that is still on its way does not answer it either.
 
 A `403` with the code `ACCOUNT_LACKS_POWER` means that the holder's account may not say the word.
-The verifier then asks once more without it, within the same five seconds, and calls `Options.ServesUntold`.
+The verifier then asks once more without it, within the same five seconds as the question with the word, and calls `Options.ServesUntold`.
 A broker from before the word passes over it.
 
 ## The revocation model

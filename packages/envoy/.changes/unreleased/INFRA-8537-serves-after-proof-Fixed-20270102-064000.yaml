@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The listener tells the auth service that it is about to serve a session only once it has checked the
+  request's proof. Before, a request with a copied session token and without its key was refused with 401,
+  but the auth service had already stored the old mail path for that session or kept it from lapsing. The
+  first use of an access token now costs the auth service one question more; each later one costs one, as
+  before.
+time: 2027-01-02T06:40:00Z
+custom:
+    Issue: INFRA-8537
