@@ -5742,6 +5742,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The shared consumer then wakes the session at once: a wait would send back each message for each session on the native path for as long as the service is away.
   A host's listener may not read presences, since its user is that of the host's sessions, so it always answers by these rules for a presence that cannot be read.
 
+- That last list entry also says which projects the holder of a role of the role service has, where the listener has no registration of that holder.
+  The answers that can name the holder are the lookup of the role, and the answers to a send and to a claim; all of them ask one function (`holderEntry`), so that they judge a holder by the same registration or list.
+  Before it asks for the list, it reads the registration from the leader of its bucket and then the record of the session's move, since the listener can remember an older state of both while the session has come back through another listener.
+  Where one of these reads fails, no caller from whom a project can be hidden is told the holder.
+  A list that a move back has ended counts as none, since it repeats the projects that the session had before it came back, and so does a list that cannot be read.
+
 - The role service's stores sit in `JETSTREAM` at the first hold and in `ROLELEASES`, `ROLESUCCESSION`, `MAILBOXES` and `STORE` at the containment cut, where `CLIENTS` imports of their requests only those that a listener's entry allows (`natsgrant.RoleListener`): the info of each, and the stored-message get of the two copies of the records that say who serves a role.
   The declaration makes these imports from that grant and keeps no list of its own, because a right without an import gets no answer, and a listener that cannot read who serves a role answers each call for one with "try again".
   The info of each store crosses on a hub with no role service too, so that JetStream answers that there is no such stream.
