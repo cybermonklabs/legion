@@ -156,13 +156,27 @@ func run(c clock.Clock, flushed func(error), args []string, getenv func(string) 
 }
 
 // ask sends one request and prints its reply. A publish or subscribe the hub refuses ends it as a
-// refusal; no reply within wait ends it as a failure. A reply that is a JetStream API error, such as
-// 404 for a message that is not stored, ends it with exitErrorReply, so a runbook that reads the exit
-// code does not take the error for the message.
+// refusal, and a refused inbox ends it before the request goes out; no reply within wait ends it as
+// a failure. A reply that is a JetStream API error, such as 404 for a message that is not stored,
+// ends it with exitErrorReply, so a runbook that reads the exit code does not take the error for the
+// message.
 func ask(c clock.Clock, nc *nats.Conn, subject string, data []byte, wait time.Duration, refusals <-chan error, stdout, stderr io.Writer) int {
 	inbox := nc.NewInbox()
 	sub, err := nc.SubscribeSync(inbox)
 	if err == nil {
+		// The hub refuses an inbox that the login may not hear after SubscribeSync returns. The NATS
+		// read loop records that refusal before the PONG that ends Flush, so the request goes out only
+		// when the inbox stands: otherwise the hub would carry it out and answer on an inbox that
+		// another login of the account may hear.
+		err = nc.Flush()
+	}
+	if err == nil {
+		if last := nc.LastError(); last != nil {
+			if reason := serverText(last); strings.HasPrefix(reason, "Permissions Violation for Subscription to ") {
+				say(stdout, "refused: %s\n", reason)
+				return exitRefused
+			}
+		}
 		err = nc.PublishRequest(subject, inbox, data)
 	}
 	if err == nil {
