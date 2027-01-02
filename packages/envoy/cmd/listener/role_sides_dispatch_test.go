@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -98,6 +99,45 @@ func TestADispatchAtItsListenerHearsTryAgainForEachRoleThatTheListenerDoesNotSer
 				t.Errorf("the metrics count six calls of Dispatch under their own cause: %t\n%s", counted, registryBody(t, rig.met))
 			}
 		})
+	}
+}
+
+func TestACallerThatTheRoleFrontGivesTheRoleOfDispatchHearsTryAgainForARoleThatTheListenerDoesNotServe(t *testing.T) {
+	t.Parallel()
+	rig := newSidesRig(t, onListener(sidesSmall), onService())
+	other := rig.register(t, sidesOther, "epoch-1", "INFRA")
+	rig.takes(t, other, sidesOther, sidesPublic)
+	enforced := enforcedListenerFront(t)
+	rig.deps.roleFront = enforced
+	fronted := apiAuth(listenerAPIAuth{verifier: rig.issuer.verifier, brokers: rig.brokers, roleFront: enforced, logger: rig.harness.config.logger}, rig.mux)
+	call := func(subject, role, method, path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := httptest.NewRequest(method, path, strings.NewReader(body))
+		request.Host = "127.0.0.1:9020"
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Authorization", "Bearer "+rig.issuer.token(t, subject))
+		recorder := httptest.NewRecorder()
+		fronted.ServeHTTP(recorder, withRoles(request, role))
+		return recorder
+	}
+	publish := fmt.Sprintf(`{"topic":%q,"source_session":"ses_sides_front_sender","message":"from a session, not under source dispatch"}`, contracts.RoleTopicPrefix+sidesPublic)
+	const why = "Dispatch asks the listener for it"
+	calls := rig.watchCalls(t)
+
+	requireTryAgain(t, call(listenerUnlistedSubject, listenerDispatchRole, http.MethodGet, "/v1/roles/"+sidesPublic, ""),
+		"the lookup of "+sidesPublic+" by a caller the front gives the role of Dispatch", listenerwire.CodeBusUnanswered, "", why)
+	requireTryAgain(t, call(listenerUnlistedSubject, listenerDispatchRole, http.MethodPost, "/v1/messages/publish", publish),
+		"a publish to "+sidesPublic+" not under source dispatch, by a caller the front gives the role of Dispatch", listenerwire.CodeNotSent, notSentPrefix, why)
+	rig.heardNothing(t, "a call by a caller the front gives the role of Dispatch", calls)
+
+	for what, answer := range map[string]*httptest.ResponseRecorder{
+		"lookup":  call(listenerListedSubject, listenerAlertsRole, http.MethodGet, "/v1/roles/"+sidesPublic, ""),
+		"publish": call(listenerListedSubject, listenerAlertsRole, http.MethodPost, "/v1/messages/publish", publish),
+	} {
+		if answer.Code == http.StatusForbidden || strings.Contains(answer.Body.String(), why) {
+			t.Errorf("the %s of %s by the named principal with another role answered %d %s, want it passed to the role service as a caller that is not Dispatch",
+				what, sidesPublic, answer.Code, answer.Body.String())
+		}
 	}
 }
 

@@ -781,7 +781,7 @@ func main() {
 	if err != nil {
 		fatalListener(err)
 	}
-	dispatchPrincipal, err := resolveListenerDispatchPrincipal(os.Getenv, oidcIssuer, oidcAccounts, googleAccounts)
+	dispatchPrincipal, err := resolveListenerDispatchPrincipal(os.Getenv, roleFront, oidcIssuer, oidcAccounts, googleAccounts)
 	if err != nil {
 		fatalListener(err)
 	}
@@ -1169,7 +1169,7 @@ func main() {
 	var lists *roleLists
 	if sides != nil {
 		registry.GuardRoles(sides.serves, sides.namesHolder)
-		lists = &roleLists{registry: registry, sides: sides, dispatch: dispatchIdentity{principal: dispatchPrincipal, front: roleFront}}
+		lists = newRoleLists(registry, sides)
 	}
 	mergeStateSubs.set(registry)
 

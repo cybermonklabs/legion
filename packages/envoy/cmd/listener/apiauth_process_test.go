@@ -137,6 +137,81 @@ func TestTheListenerBinaryHoldsProjectedTokensToItsListAndCountsThem(t *testing.
 	}
 }
 
+func TestTheListenerBinaryTakesItsRolesFromTheRoleFrontUnderEnforce(t *testing.T) {
+	t.Parallel()
+	issuer := oidctest.New(t)
+	key := issuer.PublishKey(t, "listener-role-front-key")
+	subject := issuer.Mint(t, key, issuer.Claims(listenerUnlistedSubject, listenerTestAudience))
+	binary := cmdtest.Build(t, "envoy-listener")
+	uri := testnats.URL(t)
+	listener := startListenerProcess(t, binary, uri, "role-front-enforce",
+		"ENVOY_OIDC_ISSUER="+issuer.URL(), "ENVOY_OIDC_AUDIENCE="+listenerTestAudience,
+		"ENVOY_ROLE_FRONT=enforce", "ENVOY_ROLE_GROUP=access-listener-{role}@example.com")
+	listener.waitHealthy(t)
+	listener.WaitForOutput(t, "ENVOY_ROLE_FRONT=enforce")
+	base := "http://127.0.0.1:" + strconv.Itoa(listener.port)
+	call := func(path, bearer string, roles ...string) int {
+		t.Helper()
+		request := mustRequest(t, http.MethodGet, base+path).WithContext(testwait.Context(t))
+		request.Header.Set("Authorization", "Bearer "+bearer)
+		for _, role := range roles {
+			request.Header.Add("X-Theorem-Roles", role)
+		}
+		status, _ := do(t, request)
+		return status
+	}
+
+	if status := call("/v1/sessions", subject, "access-listener-alerts@example.com"); status != http.StatusOK {
+		t.Fatalf("a subject no list names, beside a header with a role of the listener: status %d, want 200\n%s", status, listener.Output.String())
+	}
+	if status := call("/v1/sessions", subject); status != http.StatusForbidden {
+		t.Fatalf("the same subject without the header: status %d, want 403\n%s", status, listener.Output.String())
+	}
+	if status := call("/v1/sessions", listenerTestToken); status != http.StatusOK {
+		t.Fatalf("the shared token without the header: status %d, want 200", status)
+	}
+	const unknown = "/v1/registry/unknown?view=live-move-registration"
+	if status := call(unknown, subject, "access-listener-dispatch@example.com"); status != http.StatusNotFound {
+		t.Fatalf("the live move registration of an unknown session, read by a caller the front gives the role of Dispatch: status %d, want 404\n%s", status, listener.Output.String())
+	}
+	if status := call(unknown, subject, "access-listener-alerts@example.com"); status != http.StatusForbidden {
+		t.Fatalf("the same read by a caller with another role: status %d, want 403\n%s", status, listener.Output.String())
+	}
+}
+
+func TestTheListenerBinaryChecksItsAccountSettingsByTheModeOfItsRoleFront(t *testing.T) {
+	t.Parallel()
+	binary := cmdtest.Build(t, "envoy-listener")
+	uri := testnats.URL(t)
+	google := startGoogleIssuerStandIn(t)
+	audience := "ENVOY_OIDC_GOOGLE_AUDIENCE=" + listenerGoogleAudience
+	for _, tc := range []struct {
+		name, machineID, want string
+		env                   []string
+	}{
+		{name: "off, a Google audience with no account list", machineID: "role-front-off-audience", want: "ENVOY_OIDC_GOOGLE_ACCOUNTS",
+			env: []string{audience}},
+		{name: "enforce with no group form", machineID: "role-front-no-group", want: "ENVOY_ROLE_GROUP",
+			env: []string{"ENVOY_ROLE_FRONT=enforce"}},
+		{name: "a mode that is neither off nor enforce", machineID: "role-front-on", want: "ENVOY_ROLE_FRONT",
+			env: []string{"ENVOY_ROLE_FRONT=on", "ENVOY_ROLE_GROUP=access-listener-{role}@example.com"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.CommandContext(testwait.Context(t), binary)
+			cmd.Env = append(append([]string{"PORT=0", "ENVOY_LISTEN_HOST=127.0.0.1", "ENVOY_MACHINE_ID=" + tc.machineID, "NATS_URLS=" + uri}, google.env()...), tc.env...)
+			output, err := cmd.CombinedOutput()
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(output), tc.want) {
+				t.Fatalf("%v: the start ended with %v, want exit 1 naming %s:\n%s", tc.env, err, tc.want, output)
+			}
+		})
+	}
+	listener := startListenerProcess(t, binary, uri, "role-front-enforce-audience",
+		append(google.env(), audience, "ENVOY_ROLE_FRONT=enforce", "ENVOY_ROLE_GROUP=access-listener-{role}@example.com",
+			"ENVOY_DISPATCH_PRINCIPAL="+listenerGoogleOtherEmail)...)
+	listener.waitHealthy(t)
+}
+
 // A listener that takes Google identities whose issuer does not answer discovery at start comes up
 // ready and serves while it tries again, as one whose cluster issuer does not
 // (TestAListenerWhoseOIDCIssuerFailsAtStartServesOnceItAnswers). It logs a failed discovery that
