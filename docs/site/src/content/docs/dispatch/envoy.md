@@ -637,6 +637,8 @@ A replay of an answer saved by an earlier build can have same-issue wait IDs and
 Read the issue with `?include=milestones` for current target details.
 The live feed sends the target issue's existing milestone frame to readers who can see that issue.
 The issue page rereads its milestones when that frame names a visible wait.
+An opened milestone in the timeline names its visible open waits and counts hidden waits.
+A wait on another issue includes a link to that issue.
 
 A check-in reminder, `check_in.reminded`, is also a record of the issue and no event of the issue: its `issue_key` is null and `payload.issue` names the issue, so it moves no unread mark.
 Dispatch publishes it on no subject, so no session gets it; a reader of the issue's project sees it in the global event logs and the live and resumed WebSocket feeds.
