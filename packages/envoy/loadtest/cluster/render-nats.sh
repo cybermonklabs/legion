@@ -12,8 +12,9 @@
 # the helm version HELM names below and nats-values.yaml, with each image pinned to the digest a
 # registry manifest read gives its tag, and refuses a render that holds a kind the load-test Role
 # cannot write or an image not pinned by digest. The output keeps the placeholders __NAMESPACE__,
-# __STORAGE_CLASS__, __RUN_ID__, __NATS_CLAIM__ and __OMP_SESSION__, which cluster.sh fills, and
-# __P__, the run's name prefix, ahead of every name the chart derives from the release.
+# __STORAGE_CLASS__, __RUN_ID__, __NATS_CLAIM__, __DISPATCH_COMPUTE_CLASS__ and __OMP_SESSION__,
+# which cluster.sh fills, and __P__, the run's name prefix, ahead of every name the chart derives
+# from the release.
 #
 # It needs sha256sum, and one of two helms. Where the helm on PATH answers that version to
 # `helm version --template '{{.Version}}'`, it runs that helm. Otherwise, after the chart check,

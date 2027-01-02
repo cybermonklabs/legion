@@ -272,7 +272,7 @@ Give a run with `--webhook-rates` a listener for its rate, with at least 1Gi for
 `REPORT.md` names each listener's mean CPU, its CPU limit and its share of that limit; a full listener is reported without a new void rule.
 Postgres defaults to production's tier (`up --pg-cpu`, `--pg-memory`, `--pg-compute-class`), and Dispatch to one server of 16 CPUs and 32Gi (`--dispatch-replicas`, `--dispatch-cpu`, `--dispatch-memory`).
 The runner takes 8 CPU and 16 Gi, or `up --runner-cpu`, `--runner-memory` and `--runner-compute-class`: a neighbour load at ten times receives some 80 GB a minute, more than a shared node gives one pod with room to spare.
-Dispatch's servers take the class of the namespace, or `up --dispatch-compute-class`: on a class whose machines share their processors with other customers, Google can keep a server waiting for one, and its requests slow down with nothing wrong in it.
+Dispatch's servers, the listener and the NATS hub take the class of the namespace, or `up --dispatch-compute-class`: on a class whose machines share their processors with other customers, Google can keep a pod waiting for one, and it slows down with nothing wrong in it.
 `--pg-volume`, or `--source-size-gib` × `--claim-multiple`, sizes the Postgres claim with 30% free.
 `--nats-image` sets the hub's NATS image, and `--nats-volume` each hub claim; a persistent disk's speed grows with its size (`cluster.sh -h`, "The hub's data volumes").
 With `up --database cloudsql`, the run's database is one outside the pod, named by `--db-host`, `--db-port`, `--db-instance` and the login Secret `--db-login-secret`; the target guard refuses production's address and any instance outside `--instance-prefix`.

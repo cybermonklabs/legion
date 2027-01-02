@@ -45,6 +45,8 @@ spec:
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
+      nodeSelector:
+        cloud.google.com/compute-class: __DISPATCH_COMPUTE_CLASS__
       initContainers:
         - name: loadgen
           image: __LOADGEN_IMAGE__

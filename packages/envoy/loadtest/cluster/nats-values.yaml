@@ -74,6 +74,8 @@ podTemplate:
         cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
     spec:
       automountServiceAccountToken: false
+      nodeSelector:
+        cloud.google.com/compute-class: __DISPATCH_COMPUTE_CLASS__
 
 podDisruptionBudget:
   enabled: false
