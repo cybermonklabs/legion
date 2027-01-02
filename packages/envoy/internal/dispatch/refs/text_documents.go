@@ -25,6 +25,9 @@ var textTables = []struct {
 // is its own document, and is not read here. Of the other kinds, found has no text that caller may not see,
 // and none that belongs to no document. A document that found names can be one that is not there, or that
 // caller may not see. Each statement works out what caller may see, and it is kept (access.KeepReader).
+//
+// The ids stand in a select of their own, which hides from PostgreSQL how many there are. Where it sees one
+// or two, it plans the statement anew on each call of that connection, and planning takes longer than the read.
 func QueueTextDocuments(ctx context.Context, b *pgx.Batch, caller model.Actor, texts []TextSource, found map[TextSource]string) error {
 	credential, err := access.CredentialArgument(caller)
 	if err != nil {
@@ -49,7 +52,7 @@ func QueueTextDocuments(ctx context.Context, b *pgx.Batch, caller model.Actor, t
 			from sight left join lateral (
 				select t.id::text, `+ScopeColumn(of.kind, `t.id`, args.reader(&who))+`
 				from `+of.table+` t
-				where t.id = any(`+args.param(ids[of.kind])+`::uuid[]) and `+of.sees("t", "sight.arg")+`
+				where t.id = any((select `+args.param(ids[of.kind])+`::uuid[])::uuid[]) and `+of.sees("t", "sight.arg")+`
 			) texts (id, document) on true`, args.values...).Query(func(rows pgx.Rows) error {
 			var sight, reading []byte
 			var id, document *string
