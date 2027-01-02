@@ -1976,12 +1976,7 @@ function stubEveryPanel(): () => void {
   const spies = [
     spyOn(api, "listSteps").mockResolvedValue({ issue: "CORE-1", tasks: [] }),
     spyOn(api, "getIssueDecisions").mockResolvedValue(NO_DECISIONS),
-    spyOn(api, "getIssueCollaborators").mockResolvedValue({
-      agents: [],
-      issue_key: "CORE-1",
-      legion_registry: "ok",
-      people: [],
-    }),
+    spyOn(api, "getIssueCollaborators").mockResolvedValue({ legion_registry: "ok", rows: [] }),
   ];
   return () => {
     for (const spy of spies) spy.mockRestore();
@@ -2357,10 +2352,8 @@ test("IssuePage opens the Collaborators tab with the t o chord", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
   const collaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue({
-    agents: [],
-    issue_key: "CORE-1",
     legion_registry: "ok",
-    people: [],
+    rows: [],
   });
   const view = renderIssuePage("/issues/CORE-1/spec");
 
@@ -2805,7 +2798,7 @@ type CoverageAnswer = IssueCoverage | 500 | Promise<IssueCoverage | 500>;
 function answerCoverageReads(...answers: readonly CoverageAnswer[]): () => number {
   let sent = 0;
   answerRequests(
-    http.get("/api/v1/issues/:key/coverage", async () => {
+    http.get("/api/v2/issues/:key/coverage", async () => {
       const answer = answers[Math.min(sent, answers.length - 1)];
       sent += 1;
       const settled = await answer;

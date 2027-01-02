@@ -32,7 +32,7 @@ var IssueChildrenStatementForTest = issueChildrenStatement
 
 var SeenIssueChildrenStatementForTest = seenIssueChildrenStatement
 
-type IssueCollaboratorsForTest = issueCollaborators
+type CollaboratorForTest = collaboratorV2
 
 const IssueCommentCountStatementForTest = issueCommentCountStatement
 

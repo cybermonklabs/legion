@@ -1439,7 +1439,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     specArtifact,
     `${specArtifact}/text`,
     `${specDocument}?include=blocks`,
-    `${issue}/coverage`,
+    `/api/v2/issues/${data.key}/coverage`,
     `${api}/me/documents/${data.specArtifactId}/read`,
   ]);
   const askReads = new Set(

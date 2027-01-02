@@ -4,10 +4,10 @@ import type {
   Agent,
   CommentWithTrees,
   IssueAskRow,
-  IssueCollaboratorAgent,
   IssueDetails,
   MessageRead,
 } from "@legion/contracts";
+import type { CollaboratorV2 } from "@legion/contracts/dispatch-api-v2";
 import { turn as realTurn } from "@legion/test-fixtures/fake-clock";
 import { QueryClient } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a pasted file has no form in user-event
@@ -1330,7 +1330,7 @@ test("the box's picker names the image of a session nobody titled by the page's 
   const user = userEvent.setup();
   (
     api.getIssueCollaborators as unknown as Mock<typeof api.getIssueCollaborators>
-  ).mockResolvedValue(issueCollaborators({ agents: [UNTITLED_TESTER] }));
+  ).mockResolvedValue(issueCollaborators([UNTITLED_TESTER]));
   const { client } = renderPage();
   act(() => client.setQueryData(["agents"], [plannerAgent()]));
   await user.click(writeField());
@@ -1365,7 +1365,7 @@ async function boxStoppedReviewerDetail(aim: BoxAim): Promise<string> {
   const user = userEvent.setup();
   (
     api.getIssueCollaborators as unknown as Mock<typeof api.getIssueCollaborators>
-  ).mockResolvedValue(issueCollaborators({ agents: [STOPPED_REVIEWER] }));
+  ).mockResolvedValue(issueCollaborators([STOPPED_REVIEWER]));
   const page = renderPage({}, messageOutline());
   act(() => page.client.setQueryData(["agents"], [plannerAgent()]));
   await aim(page, user);
@@ -2179,7 +2179,7 @@ const STOPPED_ROLE = {
   title: "Old reviewer",
   token: "legion-p-core-1-reviewer",
 } as const;
-const STOPPED_REVIEWER: IssueCollaboratorAgent = {
+const STOPPED_REVIEWER: CollaboratorV2 = {
   kind: "session",
   last_at: null,
   legion: {
@@ -2199,7 +2199,7 @@ const UNTITLED_ROLE = {
   short: "session:untitled…",
   token: "legion-p-core-1-tester",
 } as const;
-const UNTITLED_TESTER: IssueCollaboratorAgent = {
+const UNTITLED_TESTER: CollaboratorV2 = {
   kind: "session",
   last_at: null,
   legion: {
@@ -2211,7 +2211,6 @@ const UNTITLED_TESTER: IssueCollaboratorAgent = {
   },
   reasons: [],
   session_id: "untitled-tester",
-  title: null,
 };
 
 function plannerThread(): MessageRead {

@@ -343,7 +343,6 @@ agent	PUT /api/v2/issues/{key}/claim	(kept from before) claim.actor.id
 agent	PUT /api/v2/issues/{key}/claim	claim.actor.id
 agent	PUT /api/v2/issues/{key}/claim	detail
 agent	PUT /api/v2/issues/{key}/claim	error
-collaborator	GET /api/v1/issues/{key}/collaborators	agents[].session_id
 collaborator	GET /api/v2/issues/{key}/collaborators	items[].session_id
 counted	POST /api/v1/issues/{key}/status-change	(status 409 PARENT_STATUS_CONFLICT)
 item	GET /api/v1/issues/{key}/events	[].payload.result_id

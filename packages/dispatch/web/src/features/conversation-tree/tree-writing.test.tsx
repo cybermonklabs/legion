@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { answerRequests } from "../../__tests__/network";
+import { issueCollaboratorsPage } from "../../__tests__/search-fixture";
 import { ApiError, api } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -139,7 +140,9 @@ async function withTree(
         ? Response.json({ code: "NOT_FOUND" }, { status: 404 })
         : Response.json({ comment, replaced_session: null, replies: [] });
     }),
-    http.get("/api/v1/issues/:key/collaborators", () => Response.json([])),
+    http.get("/api/v2/issues/:key/collaborators", ({ params }) =>
+      Response.json(issueCollaboratorsPage(String(params.key)))
+    ),
     http.get("/api/v2/users", () => Response.json({ items: [], limit: 200, offset: 0, total: 0 })),
     http.get("/api/v2/projects/:project/architecture", () =>
       Response.json({ components: [], edges: [] })

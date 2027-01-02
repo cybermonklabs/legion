@@ -555,25 +555,15 @@ func (s *Server) listIssueCollaboratorsV2(w http.ResponseWriter, r *http.Request
 	if !s.RequireIssueV2(w, r, key) {
 		return
 	}
-	collaborators, err := s.issueCollaboratorsOf(r.Context(), key)
+	rows, err := s.issueCollaboratorsOf(r.Context(), key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	rows := make([]collaboratorV2, 0, len(collaborators.People)+len(collaborators.Agents))
-	for _, person := range collaborators.People {
-		rows = append(rows, collaboratorV2{Kind: person.Kind, Login: person.Login, Reasons: person.Reasons, LastAt: person.LastAt})
-	}
-	for _, agent := range collaborators.Agents {
-		rows = append(rows, collaboratorV2{
-			Kind: agent.Kind, SessionID: agent.SessionID, Title: agent.Title, Reasons: agent.Reasons, LastAt: agent.LastAt,
-			Legion: agent.Legion,
-		})
-	}
 	routing.WriteJSON(w, http.StatusOK, issueCollaboratorsV2{
 		Page:           core.PageOf(rows, core.V2Query[issueCollaboratorsV2Query](r).PageQuery),
 		IssueKey:       key,
-		LegionRegistry: collaborators.LegionRegistry,
+		LegionRegistry: legionRegistryOK,
 	})
 }
 

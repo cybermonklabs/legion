@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -15,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
@@ -52,13 +50,6 @@ var collaboratorEventReasons = map[string]collaboratorReason{
 var collaboratorEventTypes = slices.Sorted(maps.Keys(collaboratorEventReasons))
 
 const legionRegistryOK = "ok"
-
-type issueCollaborators struct {
-	IssueKey       string               `json:"issue_key"`
-	People         []CollaboratorPerson `json:"people"`
-	Agents         []CollaboratorAgent  `json:"agents"`
-	LegionRegistry string               `json:"legion_registry" enum:"ok,unavailable"`
-}
 
 type collaboratorLegionAgent struct {
 	sessionID string
@@ -97,24 +88,15 @@ func tallyOf(tallies map[string]*collaboratorTally, id string) *collaboratorTall
 	return tally
 }
 
-func (s *Server) getIssueCollaborators(w http.ResponseWriter, r *http.Request) {
-	collaborators, err := s.issueCollaboratorsOf(r.Context(), r.PathValue("key"))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	routing.WriteJSON(w, http.StatusOK, collaborators)
-}
-
-func (s *Server) issueCollaboratorsOf(ctx context.Context, key string) (issueCollaborators, error) {
+func (s *Server) issueCollaboratorsOf(ctx context.Context, key string) ([]collaboratorV2, error) {
 	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
-		return issueCollaborators{}, err
+		return nil, err
 	}
 	defer tx.Rollback(ctx)
 	var assignee *string
 	if err := tx.QueryRow(ctx, assigneeQuery, key).Scan(&assignee); err != nil {
-		return issueCollaborators{}, err
+		return nil, err
 	}
 	people := map[string]*collaboratorTally{}
 	sessions := map[string]*collaboratorTally{}
@@ -125,29 +107,24 @@ func (s *Server) issueCollaboratorsOf(ctx context.Context, key string) (issueCol
 		}
 	}
 	if err := tallyCollaboratorEvents(ctx, tx, key, people, sessions, held); err != nil {
-		return issueCollaborators{}, err
+		return nil, err
 	}
 	stored, _, err := legionkit.ReadIssueRoleHolderSet(ctx, tx, key)
 	if err != nil {
-		return issueCollaborators{}, fmt.Errorf("read issue role holders by session: %w", err)
+		return nil, fmt.Errorf("read issue role holders by session: %w", err)
 	}
 	held.addStored(stored.Holders...)
 	if err := tx.Commit(ctx); err != nil {
-		return issueCollaborators{}, err
+		return nil, err
 	}
 	if err := s.leaveOutHiddenHolders(ctx, held); err != nil {
-		return issueCollaborators{}, err
+		return nil, err
 	}
 	agents, err := s.collaboratorAgents(ctx, sessions, roleHolderAgentsOf(key, held))
 	if err != nil {
-		return issueCollaborators{}, err
+		return nil, err
 	}
-	return issueCollaborators{
-		IssueKey:       key,
-		People:         collaboratorPeople(people),
-		Agents:         agents,
-		LegionRegistry: legionRegistryOK,
-	}, nil
+	return append(collaboratorPeople(people), agents...), nil
 }
 
 func tallyCollaboratorEvents(
@@ -301,7 +278,7 @@ func roleHolderAgentsOf(key string, held collaboratorRoleHolders) []collaborator
 
 func (s *Server) collaboratorAgents(
 	ctx context.Context, sessions map[string]*collaboratorTally, roleHolderAgents []collaboratorLegionAgent,
-) ([]CollaboratorAgent, error) {
+) ([]collaboratorV2, error) {
 	chosen := make(map[string]int, len(roleHolderAgents))
 	for index, entry := range roleHolderAgents {
 		prev, seen := chosen[entry.sessionID]
@@ -314,7 +291,7 @@ func (s *Server) collaboratorAgents(
 			chosen[entry.sessionID] = index
 		}
 	}
-	agents := make([]CollaboratorAgent, 0, len(sessions)+len(chosen))
+	agents := make([]collaboratorV2, 0, len(sessions)+len(chosen))
 	for index, entry := range roleHolderAgents {
 		if chosen[entry.sessionID] != index {
 			continue
@@ -351,11 +328,11 @@ func (s *Server) collaboratorAgents(
 	return agents, nil
 }
 
-func newCollaboratorAgent(id string, tally *collaboratorTally) CollaboratorAgent {
+func newCollaboratorAgent(id string, tally *collaboratorTally) collaboratorV2 {
 	if tally == nil {
 		tally = &collaboratorTally{}
 	}
-	return CollaboratorAgent{
+	return collaboratorV2{
 		Kind:      "session",
 		SessionID: id,
 		Reasons:   tally.reasonNames(),
@@ -363,7 +340,7 @@ func newCollaboratorAgent(id string, tally *collaboratorTally) CollaboratorAgent
 	}
 }
 
-func collaboratorPeople(people map[string]*collaboratorTally) []CollaboratorPerson {
+func collaboratorPeople(people map[string]*collaboratorTally) []collaboratorV2 {
 	logins := slices.SortedFunc(maps.Keys(people), func(left, right string) int {
 		leftAt, rightAt := people[left].lastAt, people[right].lastAt
 		switch {
@@ -378,9 +355,9 @@ func collaboratorPeople(people map[string]*collaboratorTally) []CollaboratorPers
 		}
 		return strings.Compare(left, right)
 	})
-	rows := make([]CollaboratorPerson, 0, len(logins))
+	rows := make([]collaboratorV2, 0, len(logins))
 	for _, login := range logins {
-		rows = append(rows, CollaboratorPerson{
+		rows = append(rows, collaboratorV2{
 			Kind:    "user",
 			Login:   login,
 			Reasons: people[login].reasonNames(),
@@ -388,22 +365,6 @@ func collaboratorPeople(people map[string]*collaboratorTally) []CollaboratorPers
 		})
 	}
 	return rows
-}
-
-type CollaboratorPerson struct {
-	Kind    string   `json:"kind" enum:"user"`
-	Login   string   `json:"login"`
-	Reasons []string `json:"reasons" enum:"assignee,claimed,posted,answered"`
-	LastAt  *string  `json:"last_at"`
-}
-
-type CollaboratorAgent struct {
-	Kind      string              `json:"kind" enum:"session"`
-	SessionID string              `json:"session_id"`
-	Title     *string             `json:"title"`
-	Reasons   []string            `json:"reasons" enum:"assignee,claimed,posted,answered"`
-	LastAt    *string             `json:"last_at"`
-	Legion    *CollaboratorLegion `json:"legion"`
 }
 
 type CollaboratorLegion struct {

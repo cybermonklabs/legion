@@ -1,7 +1,9 @@
+import type { CollaboratorV2, IssueCollaboratorsV2 } from "@legion/contracts/dispatch-api-v2";
+
 import type {
   Agent,
   ArchitectureTree,
-  IssueCollaborators,
+  CollaboratorList,
   SearchOwner,
   SearchResult,
   SearchResultsV2,
@@ -50,15 +52,21 @@ export function architectureTree(overrides: Partial<ArchitectureTree> = {}): Arc
   };
 }
 
-export function issueCollaborators(
-  overrides: Partial<IssueCollaborators> = {}
-): IssueCollaborators {
+export function issueCollaborators(rows: readonly CollaboratorV2[] = []): CollaboratorList {
+  return { legion_registry: "ok", rows };
+}
+
+export function issueCollaboratorsPage(
+  key: string,
+  rows: readonly CollaboratorV2[] = []
+): IssueCollaboratorsV2 {
   return {
-    agents: [],
-    issue_key: "CORE-1",
+    issue_key: key,
+    items: [...rows],
     legion_registry: "ok",
-    people: [],
-    ...overrides,
+    limit: 200,
+    offset: 0,
+    total: rows.length,
   };
 }
 

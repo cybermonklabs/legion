@@ -70,7 +70,7 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 	"GET /api/v1/issues/{key}/summary":    {Target: "/api/v1/issues/$issue/summary", Statement: apitest.StatementOf(`\bselect\s+key,\s*project_key,\s*title,\s*status\s+from\s+issues\b`)},
 	"GET /api/v1/issues/{key}/events":     {Target: "/api/v1/issues/$issue/events", Statement: apitest.StatementOf(`\bselect\s+i\.last_seq,\s*i\.created_at,.*\bfrom\s+issues\s+i\s+where\s+i\.key\s*=\s*\$1\b`)},
 	"GET /api/v1/issues/{key}/references": {Target: "/api/v1/issues/$issue/references", Statement: apitest.StatementOf(regexp.QuoteMeta(refs.ClosureTag))},
-	"GET /api/v1/issues/{key}/collaborators": {Target: "/api/v1/issues/$issue/collaborators",
+	"GET /api/v2/issues/{key}/collaborators": {Target: "/api/v2/issues/$issue/collaborators",
 		Statement: apitest.StatementOf(`\bselect\s+assignee\s+from\s+issues\s+where\s+key\b`)},
 	"GET /api/v1/references":           {Target: "/api/v1/references?to=$issueRef&since=0", Statement: apitest.StatementOf(`\bfrom\s+graph_edges\s+g\b`)},
 	"GET /api/v1/references/questions": {Target: "/api/v1/references/questions?kind=artifact&id=$spec", Statement: apitest.StatementOf(`\bfrom\s+\(values\s+\(\$1::uuid\)\)\s+d\s+\(id\)`)},

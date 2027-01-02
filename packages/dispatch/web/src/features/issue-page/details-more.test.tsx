@@ -1095,10 +1095,8 @@ test("the subscribers' Retry taken away by a read the reader did not press for l
 test("each following of the collaborators' address opens their list, though the reader closed it", async () => {
   const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const getIssueCollaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue({
-    agents: [],
-    issue_key: KEY,
     legion_registry: "ok",
-    people: [],
+    rows: [],
   });
   const address = buildIssuePath({ key: KEY, kind: "collaborators" });
   let navigate: NavigateFunction | undefined;
@@ -3417,12 +3415,7 @@ function drawPeopleInDrawer(path: string, drawn: DetailsDrawn = {}) {
   };
   const reads = [
     spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
-    spyOn(api, "getIssueCollaborators").mockResolvedValue({
-      agents: [],
-      issue_key: KEY,
-      legion_registry: "ok",
-      people: [],
-    }),
+    spyOn(api, "getIssueCollaborators").mockResolvedValue({ legion_registry: "ok", rows: [] }),
     spyOn(api, "getIssueEvents").mockImplementation(async (_key, query) => {
       if (query?.before !== undefined && drawn.older !== undefined) return drawn.older();
       const events = await log;
@@ -4605,12 +4598,7 @@ function drawPhoneDetails(path: string) {
   const reads = [
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
     spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
-    spyOn(api, "getIssueCollaborators").mockResolvedValue({
-      agents: [],
-      issue_key: KEY,
-      legion_registry: "ok",
-      people: [],
-    }),
+    spyOn(api, "getIssueCollaborators").mockResolvedValue({ legion_registry: "ok", rows: [] }),
   ];
   const hold: {
     closeAutomatically?: () => void;

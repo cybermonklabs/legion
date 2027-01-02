@@ -61,10 +61,8 @@ beforeEach(() => {
   listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
   getArchitecture = spyOn(api, "getArchitecture").mockResolvedValue(architectureTree());
   getIssueCollaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue({
-    agents: [],
-    issue_key: "CORE-1",
     legion_registry: "ok",
-    people: [],
+    rows: [],
   });
   getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   listUsers = spyOn(api, "listUsers").mockResolvedValue([]);

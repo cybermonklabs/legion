@@ -1,0 +1,9 @@
+kind: Removed
+body: |-
+  A read of Dispatch ends at `/api/v1`, and its address answers `410 API_V1_ENDED`.
+  - `GET /api/v1/issues/{key}/collaborators`: use `GET /api/v2/issues/{key}/collaborators`. It answers pages, with `limit` and `offset`, at most 200 rows a page, where the old read answered everyone at once. One list, `items`, holds the people and then the sessions: a person's row has `login`, and a session's row has `session_id`. A row leaves out `title` and `legion` where the old read gave null.
+
+  Dispatch's web page reads this, and what each requirement of an issue lacks, at `/api/v2`. A page that was open before the update cannot load an issue's collaborators until it is reloaded. `GET /api/v1/issues/{key}/coverage` still answers, because the `dispatch` command calls it.
+time: 2027-01-02T04:45:00Z
+custom:
+  Issue: INFRA-10573

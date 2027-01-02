@@ -118,8 +118,6 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(displaymodel.SessionAnswerAskWithTree{}): "SessionAnswerAsk",
 	reflect.TypeOf(displaymodel.TextAskWithTrees{}):         "TextAsk",
 
-	reflect.TypeOf(apiissues.CollaboratorPerson{}): "IssueCollaboratorPerson",
-	reflect.TypeOf(apiissues.CollaboratorAgent{}):  "IssueCollaboratorAgent",
 	reflect.TypeOf(apiissues.CollaboratorLegion{}): "IssueCollaboratorLegion",
 
 	reflect.TypeOf(model.Mention{}):        "CommentMention",

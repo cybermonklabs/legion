@@ -113,7 +113,7 @@ import {
 } from "./paths";
 import { reachable, routeOf, unreachable } from "./reachability";
 import { type ReadContext, readContext, sameRead, waitForStart } from "./read-purpose";
-import type { DispatchUser, ProjectDefaultAssignee } from "./read-shapes";
+import type { CollaboratorList, DispatchUser, ProjectDefaultAssignee } from "./read-shapes";
 import { webRequestHeaders } from "./request-context";
 
 type IssueReferenceRoute = "/api/v1/issues/{key}/references";
@@ -1894,7 +1894,7 @@ export class DispatchApiClient {
   }
 
   getIssueCoverage(key: string, trees = true) {
-    return this.get("/api/v1/issues/{key}/coverage", { key }, undefined, { trees });
+    return this.get("/api/v2/issues/{key}/coverage", { key }, undefined, { trees });
   }
 
   listPriorities(query: Query<"/api/v2/priorities", "get">) {
@@ -2608,8 +2608,17 @@ export class DispatchApiClient {
     );
   }
 
-  getIssueCollaborators(key: string) {
-    return this.read("/api/v1/issues/{key}/collaborators", { key });
+  async getIssueCollaborators(key: string): Promise<CollaboratorList> {
+    let legion_registry: CollaboratorList["legion_registry"] = "ok";
+    const rows = await everyListRow(
+      async (page) => {
+        const answer = await this.read("/api/v2/issues/{key}/collaborators", { key }, page);
+        legion_registry = answer.legion_registry;
+        return answer;
+      },
+      ({ kind, login, session_id }) => `${kind}:${login ?? session_id}`
+    );
+    return { legion_registry, rows };
   }
 
   getReferenceTargets(refs: readonly string[]) {

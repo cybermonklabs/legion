@@ -3298,24 +3298,22 @@ test("the ask's @ picker says an answer and Ask back wait for a Not running role
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([]);
   const architecture = spyOn(api, "getArchitecture").mockResolvedValue(architectureTree());
   const collaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue(
-    issueCollaborators({
-      agents: [
-        {
-          kind: "session",
-          last_at: null,
-          legion: {
-            replaced_at: null,
-            replaced_by: null,
-            role: "reviewer",
-            role_token: "legion-p-core-1-reviewer",
-            started_at: "2026-10-26T02:00:00Z",
-          },
-          reasons: [],
-          session_id: "new-reviewer",
-          title: "New reviewer",
+    issueCollaborators([
+      {
+        kind: "session",
+        last_at: null,
+        legion: {
+          replaced_at: null,
+          replaced_by: null,
+          role: "reviewer",
+          role_token: "legion-p-core-1-reviewer",
+          started_at: "2026-10-26T02:00:00Z",
         },
-      ],
-    })
+        reasons: [],
+        session_id: "new-reviewer",
+        title: "New reviewer",
+      },
+    ])
   );
   const input = ask();
   const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);

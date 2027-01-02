@@ -62,9 +62,8 @@ var _ = apitest.AppendRows(&AsOfEqualityRows, "AsOfEqualityRows", asOfRoute, []A
 })
 
 var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
-	"GET /api/v2/issues/{key}/collaborators": {From: "GET /api/v1/issues/{key}/collaborators"},
-	"GET /api/v2/issues/{key}/subscribers":   {From: "GET /api/v1/issues/{key}/subscribers"},
-	"GET /api/v2/settings/new-issue":         {From: "GET /api/v1/settings/new-issue"},
+	"GET /api/v2/issues/{key}/subscribers": {From: "GET /api/v1/issues/{key}/subscribers"},
+	"GET /api/v2/settings/new-issue":       {From: "GET /api/v1/settings/new-issue"},
 	"GET /api/v2/issues/{key}": {
 		From: "GET /api/v1/issues/{key}", Target: "/api/v2/issues/$issue?include=design_gates,reach,legion,timeline,milestones",
 		Change: issueReadWithTimelineAndMilestones,

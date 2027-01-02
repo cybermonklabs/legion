@@ -95,29 +95,26 @@ func TestAnIssuesRoleHoldersLeaveOutAnAgentThatTheReaderDoesNotSee(t *testing.T)
 						t.Errorf("%s answers the holders %v, want %v", path, got.Holders, want[login])
 					}
 				}
-				for path, list := range map[string]string{"/api/v1/issues/%/collaborators": "agents", "/api/v2/issues/%/collaborators?limit=200": "items"} {
-					var answer map[string]json.RawMessage
-					read(t, login, path, &answer)
-					var agents []agent
-					if err := json.Unmarshal(answer[list], &agents); err != nil {
-						t.Fatalf("read %s of %s: %v", list, path, err)
+				const path = "/api/v2/issues/%/collaborators?limit=200"
+				var answer struct {
+					Items []agent `json:"items"`
+				}
+				read(t, login, path, &answer)
+				got := []string{}
+				for _, agent := range answer.Items {
+					if agent.Legion == nil {
+						continue
 					}
-					got := []string{}
-					for _, agent := range agents {
-						if agent.Legion == nil {
-							continue
-						}
-						held := agent.SessionID + " " + agent.Legion.Role
-						if agent.Legion.ReplacedBy != "" {
-							held += ", then " + agent.Legion.ReplacedBy
-						}
-						got = append(got, held)
+					held := agent.SessionID + " " + agent.Legion.Role
+					if agent.Legion.ReplacedBy != "" {
+						held += ", then " + agent.Legion.ReplacedBy
 					}
-					slices.Sort(got)
-					want := slices.Sorted(slices.Values(published.heldAndReplaced[login]))
-					if !slices.Equal(got, want) {
-						t.Errorf("%s lists the role holders %q, want %q", path, got, want)
-					}
+					got = append(got, held)
+				}
+				slices.Sort(got)
+				want := slices.Sorted(slices.Values(published.heldAndReplaced[login]))
+				if !slices.Equal(got, want) {
+					t.Errorf("%s lists the role holders %q, want %q", path, got, want)
 				}
 			})
 		}

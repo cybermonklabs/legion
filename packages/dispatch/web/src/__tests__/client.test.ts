@@ -1899,6 +1899,63 @@ test.each(SUBSCRIBER_READS)(
   }
 );
 
+test("API client lists every collaborator of an issue, page by page, with the registry state of the last page", async () => {
+  const collaborators = Array.from({ length: 201 }, (_, index) => ({
+    kind: index === 0 ? "user" : "session",
+    last_at: null,
+    reasons: ["posted"],
+    ...(index === 0 ? { login: "alice" } : { session_id: `session-${index}` }),
+  }));
+  const stub = stubFetch(({ path }) => {
+    const query = new URL(path, "http://dispatch.test").searchParams;
+    const offset = Number(query.get("offset"));
+    const limit = Number(query.get("limit"));
+    return Response.json({
+      issue_key: "CORE-1",
+      items: collaborators.slice(offset, offset + limit),
+      legion_registry: offset === 0 ? "ok" : "unavailable",
+      limit,
+      offset,
+      total: collaborators.length,
+    });
+  });
+
+  const listed = await createApiClient(stub.fetch).getIssueCollaborators("CORE-1");
+
+  expect(listed).toEqual({ legion_registry: "unavailable", rows: collaborators } as typeof listed);
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v2/issues/CORE-1/collaborators?limit=200&offset=0",
+    "/api/v2/issues/CORE-1/collaborators?limit=200&offset=199",
+  ]);
+});
+
+test("API client answers no collaborators of an issue when the second page is an error", async () => {
+  const people = Array.from({ length: 200 }, (_, index) => ({
+    kind: "user",
+    last_at: null,
+    login: `person-${index}`,
+    reasons: ["posted"],
+  }));
+  const stub = stubFetch(({ path }) => {
+    const offset = Number(new URL(path, "http://dispatch.test").searchParams.get("offset"));
+    if (offset > 0)
+      return Response.json({ code: "INTERNAL", error: "internal error" }, { status: 500 });
+    return Response.json({
+      issue_key: "CORE-1",
+      items: people,
+      legion_registry: "ok",
+      limit: 200,
+      offset,
+      total: 201,
+    });
+  });
+
+  await expect(createApiClient(stub.fetch).getIssueCollaborators("CORE-1")).rejects.toMatchObject({
+    code: "INTERNAL",
+    status: 500,
+  });
+});
+
 test("API client reads what the secrets broker serves from its v2 settings", async () => {
   const broker = { dispatch_sign_in: true, machine_code_page: false };
   const stub = stubFetch(() => Response.json(broker));
