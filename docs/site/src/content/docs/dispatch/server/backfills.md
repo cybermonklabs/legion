@@ -320,8 +320,8 @@ Dispatch keeps the priorities, and the steps, plans, milestones and attestations
 In older releases they had tables of their own: `priority_nodes`, `priority_tuples`, `workflow_nodes` and `workflow_tuples`.
 The release before this one copied them, and in this release the four names are views of the graph.
 So a database whose four tables hold rows has to run that release first, until its copy is proved.
-Without the proof, the migration of the first of these tables that holds rows stops with `… holds rows that the graph is not proved to hold`, and the tables stay as they are.
-An empty database needs no copy.
+Without the proof, the first of the migrations that make the views stops with `… holds rows that the graph is not proved to hold`, and all four tables stay as they are.
+Where all four tables are empty, it records the proof itself.
 
 From `legion-envoy-v103.0.0` until this release, triggers named `graph_store_copy` copy each new write in its own transaction, whichever build makes it.
 The job `graph copy` (`graphstore.CopyStores`) of each process with the `worker` role copies the rows from before the triggers.

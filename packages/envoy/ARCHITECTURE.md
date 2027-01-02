@@ -1265,6 +1265,7 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - `priority_nodes`, `priority_tuples`, `workflow_nodes` and `workflow_tuples` are views of these rows for the servers of the release before, which read and write through them.
   No code of this build uses them, except the copy job and the triggers that the release before needed (`graphstore.CopyStores`): the job ends at once where such a name is a view.
+  The views take no project, so a trigger of `graph_nodes` gives a node that such a server writes the project of its issue (`graph_node_issue_project`).
 
 - The reads of the reference graph rest on rules that Dispatch's writes hold.
   A comment or an ask names a document, an ask and a comment of its own issue or project document alone, and a lens or a risk stands on a node of its own issue.

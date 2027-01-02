@@ -21,7 +21,7 @@ end $$;
 insert into public.key_fills (table_name, done_at) values ('priority_tuples', now())
 on conflict (table_name) do update set done_at = coalesce(key_fills.done_at, excluded.done_at);
 
--- legion-envoy-v103.0.0 reads and writes priority_tuples, and the view of this name keeps both.
+-- legion-envoy-v106.0.0 reads and writes priority_tuples, and the view of this name keeps both.
 -- squawk-ignore ban-drop-table
 drop table public.priority_tuples;
 create view priority_tuples with (security_invoker = true) as
@@ -474,6 +474,6 @@ begin
 end;
 $function$;
 
--- legion-envoy-v103.0.0 names these functions in the triggers of the dropped table alone.
+-- legion-envoy-v106.0.0 names these functions in the triggers of the dropped table alone.
 -- squawk-ignore ban-drop-function
 drop function public.priority_tuples_priority_members_recompute();
