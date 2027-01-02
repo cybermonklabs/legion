@@ -902,6 +902,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The new texts hold the form of each difference that was found before, and documents that a page can make and no Markdown gives: both sides write such a document, and both texts must make the same document again.
   The headless engine writes for the editor, and the page's own editor writes each text beside it, so a change to the page alone does not pass unseen.
   The judge (`gen/judge.ts`) imports code of neither side: a rule that it took from one of them would excuse that side's own mistake.
+  A write may change the spacing of a list, and leave out an empty paragraph beside another block or the line breaks at the end of a paragraph or a heading, only where both writers do the same: Markdown has no text for some of these.
   A change fails when it brings a difference that its comparison base does not have, or when it refuses a text that the base stores.
   A difference that the base has too passes, and CI shows it as a warning on the pull request.
   Where the base misread a text and the change reads it right, the base's writers held another document, so what they wrote right there does not count against the change.

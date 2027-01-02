@@ -39,6 +39,19 @@ const callout = (blockId: string): DocumentNode => ({
   content: [paragraph(text("a"))],
 });
 
+const lineBreak: DocumentNode = { type: "hardbreak", attrs: { isInline: false } };
+const heading = (...content: DocumentNode[]): DocumentNode => ({
+  type: "heading",
+  attrs: { id: "", level: 1 },
+  content,
+});
+const item = (checked: boolean | null, spread: boolean, ...content: DocumentNode[]) =>
+  doc({
+    type: "bullet_list",
+    attrs: { spread },
+    content: [{ type: "list_item", attrs: { checked, spread }, content }],
+  });
+
 const read = doc(paragraph(text("a")));
 const other = doc(paragraph(text("b")));
 
@@ -85,6 +98,124 @@ const refused: Partial<Side> = {
   textEditor: null,
 };
 
+const bothWrite = (from: DocumentNode, back: DocumentNode): Side =>
+  side(from, { textStored: back, textEditor: { pm: back }, written: wrote(back) });
+
+const ofPage = (sent: DocumentNode, server: DocumentNode, editor: DocumentNode): Side =>
+  side(sent, {
+    md: "",
+    doc: sent,
+    shown: null,
+    parsed: null,
+    display: null,
+    version: null,
+    textStored: server,
+    textEditor: { pm: server },
+    written: wrote(editor),
+  });
+
+const between = doc(paragraph(text("a")), paragraph(), paragraph(text("b")));
+const beside = doc(paragraph(text("a")), paragraph(text("b")));
+const both = ["server's text", "editor's text"];
+
+const losses: { loss: string; from: DocumentNode; back: DocumentNode; kinds: string[] }[] = [
+  { loss: "an empty paragraph between two others", from: between, back: beside, kinds: [] },
+  {
+    loss: "one of two empty paragraphs that stand together",
+    from: doc(paragraph(text("a")), paragraph(), paragraph()),
+    back: doc(paragraph(text("a")), paragraph()),
+    kinds: [],
+  },
+  {
+    loss: "the line breaks at the end of a paragraph and of a heading",
+    from: doc(heading(text("a"), lineBreak), paragraph(text("b"), lineBreak, lineBreak)),
+    back: doc(heading(text("a")), paragraph(text("b"))),
+    kinds: [],
+  },
+  {
+    loss: "one of the line breaks at the end of a paragraph",
+    from: doc(paragraph(text("a"), lineBreak, lineBreak)),
+    back: doc(paragraph(text("a"), lineBreak)),
+    kinds: [],
+  },
+  {
+    loss: "a paragraph of line breaks between two lists",
+    from: doc(list(false), paragraph(lineBreak), list(false, "b")),
+    back: doc(list(false), list(false, "b")),
+    kinds: [],
+  },
+  {
+    loss: "the empty first paragraph of an item, and with it the item's spacing",
+    from: item(null, true, paragraph(), paragraph(text("b"))),
+    back: item(null, false, paragraph(text("b"))),
+    kinds: [],
+  },
+  {
+    loss: "the empty second paragraph of an item with a checkbox",
+    from: item(true, true, paragraph(), paragraph(), paragraph(text("b"))),
+    back: item(true, true, paragraph(), paragraph(text("b"))),
+    kinds: [],
+  },
+  {
+    loss: "the spacing of a list",
+    from: doc(list(true)),
+    back: doc(list(false)),
+    kinds: [],
+  },
+  {
+    loss: "the empty first paragraph of an item with a checkbox",
+    from: item(false, true, paragraph(), paragraph(text("b"))),
+    back: item(false, true, paragraph(text("b"))),
+    kinds: both,
+  },
+  {
+    loss: "the end of a list before an empty paragraph, so that two lists become one",
+    from: doc(list(false), paragraph(), list(false, "b")),
+    back: doc({
+      ...list(false),
+      content: [...(list(false).content ?? []), ...(list(false, "b").content ?? [])],
+    }),
+    kinds: both,
+  },
+  {
+    loss: "a paragraph that holds a picture alone",
+    from: doc(paragraph(text("a")), paragraph(picture(null))),
+    back: read,
+    kinds: both,
+  },
+  {
+    loss: "an empty heading",
+    from: doc(paragraph(text("a")), heading()),
+    back: read,
+    kinds: both,
+  },
+  {
+    loss: "an empty paragraph that stands alone in its quote",
+    from: doc({ type: "blockquote", content: [paragraph()] }),
+    back: doc({ type: "blockquote", content: [] }),
+    kinds: both,
+  },
+  {
+    loss: "a line break between two words",
+    from: doc(paragraph(text("a"), lineBreak, text("b"))),
+    back: doc(paragraph(text("a"), text("b"))),
+    kinds: both,
+  },
+  {
+    loss: "a word beside an empty paragraph",
+    from: between,
+    back: read,
+    kinds: both,
+  },
+  { loss: "nothing, and a paragraph comes in", from: beside, back: between, kinds: both },
+  {
+    loss: "nothing, and a line break comes in",
+    from: read,
+    back: doc(paragraph(text("a"), lineBreak)),
+    kinds: both,
+  },
+];
+
 const faults: { fault: string; of: Side; kinds: string[] }[] = [
   { fault: "none", of: side(), kinds: [] },
   { fault: "another document", of: side(read, { stored: other }), kinds: ["reading"] },
@@ -124,6 +255,44 @@ const faults: { fault: string; of: Side; kinds: string[] }[] = [
     kinds: ["server's spacing"],
   },
   {
+    fault: "an empty paragraph that the server alone loses",
+    of: side(between, { textStored: beside, textEditor: { pm: beside } }),
+    kinds: ["server's text"],
+  },
+  {
+    fault: "an empty paragraph that the editor alone loses",
+    of: side(between, { written: wrote(beside) }),
+    kinds: ["editor's text"],
+  },
+  {
+    fault: "an empty paragraph that both lose where the editor loses a word too",
+    of: side(between, { textStored: beside, textEditor: { pm: beside }, written: wrote(read) }),
+    kinds: ["editor's text"],
+  },
+  {
+    fault: "an empty paragraph that the server loses where the editor writes no text",
+    of: side(between, {
+      textStored: beside,
+      textEditor: { pm: beside },
+      written: { text: null, refusal: "no", stored: null, editor: null },
+    }),
+    kinds: ["no text from the editor"],
+  },
+  {
+    fault: "two empty paragraphs of which each writer loses another number",
+    of: side(doc(paragraph(text("a")), paragraph(), paragraph()), {
+      textStored: read,
+      textEditor: { pm: read },
+      written: wrote(doc(paragraph(text("a")), paragraph())),
+    }),
+    kinds: both,
+  },
+  {
+    fault: "an empty paragraph of the server's text that the editor alone does not read back",
+    of: side(between, { textEditor: { pm: beside } }),
+    kinds: ["server's text"],
+  },
+  {
     fault: "a text of the editor's that the server reads as another document",
     of: side(read, { written: wrote(read, { stored: other }) }),
     kinds: ["editor's text"],
@@ -160,18 +329,56 @@ const faults: { fault: string; of: Side; kinds: string[] }[] = [
     ],
   },
   {
-    fault: "a document of the page alone, which the editor writes as another one",
-    of: side(other, {
-      doc: other,
-      shown: null,
-      parsed: null,
-      display: null,
-      version: null,
-      textStored: read,
-      textEditor: { pm: read },
-      written: wrote(other),
-    }),
+    fault: "a document of the page alone, of which the editor loses a word",
+    of: ofPage(other, other, read),
     kinds: ["editor's text"],
+  },
+  {
+    fault: "a document of the page alone, of which the server loses a word",
+    of: ofPage(other, read, other),
+    kinds: ["server's text"],
+  },
+  {
+    fault: "a document of the page alone, of which both lose the same word",
+    of: ofPage(other, read, read),
+    kinds: both,
+  },
+  {
+    fault: "two lists of a document of the page alone, which both write as one",
+    of: ofPage(
+      doc(list(false), paragraph(), list(false, "b")),
+      doc(list(false, "a"), paragraph(text("b"))),
+      doc(list(false, "a"), paragraph(text("b")))
+    ),
+    kinds: both,
+  },
+  {
+    fault: "none where both write a document of the page alone with its space outside the mark",
+    of: ofPage(
+      doc(paragraph(text("a ", "strong"), text("b"))),
+      doc(paragraph(text("a", "strong"), text(" b"))),
+      doc(paragraph(text("a", "strong"), text(" b")))
+    ),
+    kinds: [],
+  },
+  {
+    fault: "none where both write a reference to a footnote that the page's document lacks",
+    of: ofPage(
+      doc(paragraph({ type: "footnote_reference", attrs: { label: "1" } })),
+      doc(paragraph(text("[^1]"))),
+      doc(paragraph(text("[^1]")))
+    ),
+    kinds: [],
+  },
+  {
+    fault: "an empty paragraph of a document of the page alone, which the server alone loses",
+    of: ofPage(between, beside, between),
+    kinds: ["server's text"],
+  },
+  {
+    fault: "none where both leave out an empty paragraph of a document of the page alone",
+    of: ofPage(between, beside, beside),
+    kinds: [],
   },
   {
     fault: "an id of a page's document that the editor's text brings back as another",
@@ -365,6 +572,10 @@ const faults: { fault: string; of: Side; kinds: string[] }[] = [
 describe("the faults of one side", () => {
   test.each(faults)("$fault", ({ of, kinds }) => {
     expect(judge(of)).toEqual(kinds);
+  });
+
+  test.each(losses)("both writers lose $loss", ({ from, back, kinds }) => {
+    expect(judge(bothWrite(from, back))).toEqual(kinds);
   });
 });
 
@@ -739,8 +950,14 @@ describe("the summary", () => {
       failOnFound: false,
     });
     expect(failed).toBe(false);
-    expect(lines).toContain("REPORTED the server writes otherwise than the base: 1 text");
-    expect(lines).toContain("REPORTED the server no longer writes the text as it was sent: 1 text");
+    const shortest = 'the shortest "a\\n" (one)';
+    expect(lines).toContain(
+      `REPORTED the server writes otherwise than the base: 1 text, ${shortest}`
+    );
+    expect(lines).toContain(
+      `REPORTED the server no longer writes the text as it was sent: 1 text, ${shortest}`
+    );
+    expect(lines).toContain("REPORTED the server reads otherwise than the base: 0 texts");
   });
 
   test("fails where it judged no text, and where one reader gives a document for none", () => {

@@ -94,6 +94,34 @@ function same(a: DocumentNode, b: DocumentNode, source: string, spacing = true):
   return one === other;
 }
 
+const breaksAtEnd = ({ content = [] }: DocumentNode): number =>
+  content.length - 1 - content.findLastIndex(({ type }) => type !== "hardbreak");
+
+function mayBeMissing(parent: DocumentNode, index: number): boolean {
+  const { content = [], attrs } = parent;
+  const block = content[index];
+  const empty = block.type === "paragraph" && breaksAtEnd(block) === (block.content ?? []).length;
+  const holdsCheckbox = index === 0 && typeof attrs?.checked === "boolean";
+  return empty && content.length > 1 && !holdsCheckbox;
+}
+
+function keepsAllButEmptyEnds(sent: DocumentNode, back: DocumentNode, source: string): boolean {
+  if (same(sent, back, source, false)) return true;
+  const { content = [], ...own } = sent;
+  const { content: kept = [], ...ownBack } = back;
+  if (!same(own, ownBack, source, false)) return false;
+  if (sent.type === "paragraph" || sent.type === "heading") {
+    const lost = breaksAtEnd(sent) - breaksAtEnd(back);
+    return lost > 0 && same({ ...sent, content: content.slice(0, -lost) }, back, source);
+  }
+  let at = 0;
+  for (const [index, block] of content.entries()) {
+    if (at < kept.length && keepsAllButEmptyEnds(block, kept[at], source)) at++;
+    else if (!mayBeMissing(sent, index)) return false;
+  }
+  return at === kept.length;
+}
+
 const delimiterRow = /^\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?$/;
 
 function cellsOf(row: string): number {
@@ -199,7 +227,36 @@ function sourceOf(side: Side): string {
 }
 
 function documentToWrite(side: Side): DocumentNode | null {
-  return (side.doc && side.textStored) ?? readingOf(side.editor, sourceOf(side)) ?? side.stored;
+  const source = sourceOf(side);
+  const sent = readingOf(side.editor, source) ?? side.stored;
+  return side.doc && sent ? closestResult(side, sent, source) : sent;
+}
+
+function closestResult(side: Side, sent: DocumentNode, source: string): DocumentNode {
+  const keeps: ((back: DocumentNode) => boolean)[] = [
+    (back) => same(sent, back, source),
+    (back) => keepsAllButEmptyEnds(sent, back, source),
+    (back) => wordsAndLists(sent) === wordsAndLists(back),
+  ];
+  const results = [side.textStored, side.written?.stored].filter((back) => back != null);
+  for (const kept of keeps) {
+    const closest = results.find(kept);
+    if (closest) return closest;
+  }
+  return sent;
+}
+
+function wordsAndLists(document: DocumentNode): string {
+  const words: string[] = [];
+  let lists = 0;
+  const walk = ({ type, attrs, text, content }: DocumentNode) => {
+    const shown = type === "footnote_reference" ? `[^${attrs?.label}]` : text;
+    if (shown !== undefined) words.push(shown.replaceAll(/\s/g, ""));
+    if (type === "bullet_list" || type === "ordered_list") lists++;
+    content?.forEach(walk);
+  };
+  walk(document);
+  return `${lists} ${words.join("")}`;
 }
 
 export function judge(side: Side): string[] {
@@ -239,37 +296,62 @@ function judgeReadings(side: Side, read: DocumentNode | undefined): string[] {
   return kinds;
 }
 
+interface Result {
+  writer: "server" | "editor";
+  sent: DocumentNode;
+  back: (DocumentNode | null | undefined)[];
+}
+
 function judgeTexts(side: Side, stored: DocumentNode, source: string): string[] {
   const kinds: string[] = [];
+  const results: Result[] = [];
   const held = documentToWrite(side) ?? stored;
   if (!side.textStored && !side.textRefusal) kinds.push(missing.writer);
   if (side.text === null) kinds.push("no text from the server");
   else {
     if (!answered(side.textEditor)) kinds.push(missing.editorOnText);
-    const back = [side.textStored, readingOf(side.textEditor, side.text)];
-    kinds.push(...readBack(side.editorRefused ? stored : held, "server", back, source));
+    results.push({
+      writer: "server",
+      sent: withoutComments(side.editorRefused ? stored : held),
+      back: [side.textStored, readingOf(side.textEditor, side.text)],
+    });
   }
-  if (!side.written) return kinds;
+  if (!side.written) return [...kinds, ...judgeResults(results, 1, source)];
   const { text, page, refusal, stored: writtenStored, editor } = side.written;
   if (page !== undefined && page !== text) kinds.push("page's own text");
   if (!writtenStored && !refusal) kinds.push(missing.serverOnEditorText);
-  if (text === null) return [...kinds, "no text from the editor"];
-  if (!answered(editor)) kinds.push(missing.editorOnOwnText);
-  if (!writtenStored) return [...kinds, "refused for the editor's text"];
-  return [...kinds, ...readBack(held, "editor", [writtenStored, readingOf(editor, text)], source)];
+  if (text !== null && !answered(editor)) kinds.push(missing.editorOnOwnText);
+  if (text === null) kinds.push("no text from the editor");
+  else if (!writtenStored) kinds.push("refused for the editor's text");
+  else {
+    results.push({
+      writer: "editor",
+      sent: withoutComments(held),
+      back: [writtenStored, readingOf(editor, text)],
+    });
+  }
+  return [...kinds, ...judgeResults(results, 2, source)];
 }
 
-function readBack(
-  held: DocumentNode,
-  writer: "server" | "editor",
-  back: (DocumentNode | null | undefined)[],
-  source: string
-): string[] {
-  const sent = withoutComments(held);
-  const alike = (spacing: boolean) =>
-    back.every((document) => document && same(sent, document, source, spacing));
-  if (!alike(false)) return [`${writer}'s text`];
-  return alike(true) ? [] : [`${writer}'s spacing`];
+function judgeResults(results: Result[], writers: number, source: string): string[] {
+  const allowed = results.filter(({ sent, back }) =>
+    back.every((document) => document && keepsAllButEmptyEnds(sent, document, source))
+  );
+  const [first] = allowed.flatMap(({ back }) => back);
+  const alike =
+    allowed.length === 2 &&
+    allowed.every(({ back }) =>
+      back.every((document) => first && document && same(first, document, source))
+    );
+  return results.flatMap((result) => {
+    const { writer, sent, back } = result;
+    const keeps = (spacing: boolean) =>
+      back.every((document) => document && same(sent, document, source, spacing));
+    if (keeps(true)) return [];
+    if (!allowed.includes(result)) return [`${writer}'s text`];
+    if (alike || allowed.length < writers) return [];
+    return [keeps(false) ? `${writer}'s spacing` : `${writer}'s text`];
+  });
 }
 
 function serverAnswered(side: Side): boolean {
@@ -360,12 +442,40 @@ function shorter(a: Side, b: Side): boolean {
   return one.length === other.length ? one < other : one.length < other.length;
 }
 
+interface Group {
+  kind: string;
+  count: number;
+  shortest: Side;
+}
+
+function addText(groups: Map<string, Group>, name: string, kind: string, text: Side): void {
+  const group = groups.get(name);
+  if (!group) {
+    groups.set(name, { kind, count: 1, shortest: text });
+    return;
+  }
+  group.count++;
+  if (shorter(text, group.shortest)) group.shortest = text;
+}
+
+function groupLine(name: string, group?: Group): string {
+  if (!group) return `${name}: ${counted(0)}`;
+  const { count, shortest } = group;
+  return `${name}: ${counted(count)}, the shortest ${printed(shortest)} (${shortest.id})`;
+}
+
+const reported = {
+  reads: "REPORTED the server reads otherwise than the base",
+  writes: "REPORTED the server writes otherwise than the base",
+  rewrites: "REPORTED the server no longer writes the text as it was sent",
+};
+
 export function summarize(
   pairs: Iterable<Pair>,
   options: { failOnFound: boolean; found?: (verdict: Verdict, pair: Pair) => void }
 ) {
-  const groups = new Map<string, { kind: string; count: number; shortest: Side }>();
-  const changes = { reads: 0, writes: 0, rewrites: 0 };
+  const groups = new Map<string, Group>();
+  const changes = new Map<string, Group>();
   let texts = 0;
   let storedTexts = 0;
   let readTexts = 0;
@@ -381,34 +491,24 @@ export function summarize(
       if (state === "NEW" || missingAnswers.has(kind)) failed = true;
       if (state === "FOUND" && (base || options.failOnFound)) failed = true;
       const name = `${state} ${kind}${before ? `, which was: ${before}` : ""}`;
-      const group = groups.get(name);
-      if (!group) {
-        groups.set(name, { kind, count: 1, shortest: head });
-        continue;
-      }
-      group.count++;
-      if (shorter(head, group.shortest)) group.shortest = head;
+      addText(groups, name, kind, head);
     }
     if (!base?.stored || judge(base.editor ? base : head).length > 0) continue;
-    if (!head.stored || !same(base.stored, head.stored, head.md)) changes.reads++;
+    const changed = (name: string) => addText(changes, name, name, head);
+    if (!head.stored || !same(base.stored, head.stored, head.md)) changed(reported.reads);
     if (base.text !== head.text) {
-      changes.writes++;
-      if (base.text === base.md) changes.rewrites++;
+      changed(reported.writes);
+      if (base.text === base.md) changed(reported.rewrites);
     }
   }
   const report = [`judged ${counted(texts)}, of which the server stores ${storedTexts}`];
   if (readTexts === 0) report.push("FAILED: no text has a document from each reader");
   for (const [name, group] of [...groups].sort(([a], [b]) => (a < b ? -1 : 1))) {
-    const { kind, count, shortest } = group;
-    report.push(`${name}: ${counted(count)}, the shortest ${printed(shortest)} (${shortest.id})`);
-    const reason = reasons[kind]?.(shortest);
+    report.push(groupLine(name, group));
+    const reason = reasons[group.kind]?.(group.shortest);
     if (reason) report.push(`  because: ${reason}`);
   }
-  report.push(
-    `REPORTED the server reads otherwise than the base: ${counted(changes.reads)}`,
-    `REPORTED the server writes otherwise than the base: ${counted(changes.writes)}`,
-    `REPORTED the server no longer writes the text as it was sent: ${counted(changes.rewrites)}`
-  );
+  report.push(...Object.values(reported).map((name) => groupLine(name, changes.get(name))));
   return { lines: report, failed: failed || readTexts === 0 };
 }
 
