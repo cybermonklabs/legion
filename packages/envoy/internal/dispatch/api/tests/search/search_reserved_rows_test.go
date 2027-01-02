@@ -124,35 +124,33 @@ func TestNoReadOfASearchShowsARowReservedForAnotherAuthor(t *testing.T) {
 	}
 	byWords, byMeaning := url.Values{"q": {"marlinspike"}, "keywords_only": {"true"}}, url.Values{"q": {searchAtCutQuery}, "project": {project}}
 	for _, read := range []struct {
-		name          string
-		query         url.Values
-		oneList, arms bool
-		unread        []string
+		name    string
+		query   url.Values
+		oneList bool
 	}{
-		{"by words, a list for each kind", byWords, false, true, nil},
-		{"by words, one list", byWords, true, true, nil},
-		{"by meaning, through the graphs", byMeaning, false, true, nil},
-		{"by meaning, through the graphs of every project", url.Values{"q": {searchAtCutQuery}}, true, true, nil},
-		{"by meaning, before the graphs", byMeaning, false, false, []string{"document", "comment"}},
+		{"by words, a list for each kind", byWords, false},
+		{"by words, one list", byWords, true},
+		{"by meaning", byMeaning, false},
+		{"by meaning, in every project", url.Values{"q": {searchAtCutQuery}}, true},
 	} {
 		t.Run(read.name, func(t *testing.T) {
-			w.served.Deps.SearchOneKeywordList, w.served.Deps.MeaningVectorArms = read.oneList, read.arms
+			w.served.Deps.SearchOneKeywordList = read.oneList
 			for _, login := range []string{"alice", "bob"} {
 				answer := search(t, login, read.query)
 				for _, row := range shared {
-					if answer.hit(row.kind, row.id) == nil && !slices.Contains(read.unread, row.kind) {
+					if answer.hit(row.kind, row.id) == nil {
 						t.Errorf("control: %s is not shown the %s that everybody may read", login, row.kind)
 					}
 				}
 				for _, row := range reserved {
-					if shown := answer.hit(row.kind, row.id) != nil; shown != (login == "alice") && !slices.Contains(read.unread, row.kind) {
+					if shown := answer.hit(row.kind, row.id) != nil; shown != (login == "alice") {
 						t.Errorf("%s is shown the %s that alice reserved: %t", login, row.kind, shown)
 					}
 				}
 			}
 		})
 	}
-	w.served.Deps.SearchOneKeywordList, w.served.Deps.MeaningVectorArms = false, true
+	w.served.Deps.SearchOneKeywordList = false
 
 	t.Run("by its key", func(t *testing.T) {
 		key, absent := issuesAlone(reserved[0].id), issuesAlone(project+"-999")
@@ -181,33 +179,30 @@ func TestNoReadOfASearchShowsARowReservedForAnotherAuthor(t *testing.T) {
 		}
 	})
 	t.Run("the check for related items", func(t *testing.T) {
-		for _, arms := range []bool{true, false} {
-			w.served.Deps.MeaningVectorArms = arms
-			for _, check := range []struct {
-				project string
-				body    map[string]any
-			}{
-				{project, map[string]any{"title": searchAtCutQuery}},
-				{project, map[string]any{"title": "marlinspike", "keywords_only": true}},
-				{other, map[string]any{"title": searchAtCutQuery}},
-			} {
-				response := apitest.DispatchRequest(t, w.handler, http.MethodPost, "/api/v1/projects/"+check.project+"/related", check.body, "alice")
-				if response.Code != http.StatusOK {
-					t.Fatalf("the check of %s for %v: status=%d body=%s", check.project, check.body, response.Code, response.Body.String())
-				}
-				answer := apitest.DecodeBody[displaymodel.Suggestions](t, response)
-				offered := answer.Related
-				if check.project == other {
-					offered = answer.OtherProjects
-				}
-				holds := func(rows []reservableRow) bool {
-					return slices.ContainsFunc(rows, func(row reservableRow) bool {
-						return slices.ContainsFunc(offered, func(item displaymodel.WriteSuggestion) bool { return item.ID == row.id })
-					})
-				}
-				if !holds(shared) || holds(reserved) {
-					t.Errorf("the check of %s for %v, through the graphs %t, offers %+v, want a row that everybody may read and none that alice reserved", check.project, check.body, arms, offered)
-				}
+		for _, check := range []struct {
+			project string
+			body    map[string]any
+		}{
+			{project, map[string]any{"title": searchAtCutQuery}},
+			{project, map[string]any{"title": "marlinspike", "keywords_only": true}},
+			{other, map[string]any{"title": searchAtCutQuery}},
+		} {
+			response := apitest.DispatchRequest(t, w.handler, http.MethodPost, "/api/v1/projects/"+check.project+"/related", check.body, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("the check of %s for %v: status=%d body=%s", check.project, check.body, response.Code, response.Body.String())
+			}
+			answer := apitest.DecodeBody[displaymodel.Suggestions](t, response)
+			offered := answer.Related
+			if check.project == other {
+				offered = answer.OtherProjects
+			}
+			holds := func(rows []reservableRow) bool {
+				return slices.ContainsFunc(rows, func(row reservableRow) bool {
+					return slices.ContainsFunc(offered, func(item displaymodel.WriteSuggestion) bool { return item.ID == row.id })
+				})
+			}
+			if !holds(shared) || holds(reserved) {
+				t.Errorf("the check of %s for %v offers %+v, want a row that everybody may read and none that alice reserved", check.project, check.body, offered)
 			}
 		}
 	})

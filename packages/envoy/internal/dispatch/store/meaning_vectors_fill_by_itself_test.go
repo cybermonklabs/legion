@@ -34,7 +34,7 @@ func TestEachUnfinishedMeaningVectorsFillGoesOnByItself(t *testing.T) {
 			db := openMigratedTestStore(t, meaningVectorsFillByItselfVersion-1)
 			facts.LoadHandWrittenRows(t, db.Pool)
 			seedLabelProject(t, db)
-			seedAVectorOfEachKind(t, ctx, db)
+			seedAVectorOfEachKind(t, ctx, db, "embeddings")
 			execFixture(t, ctx, db, "take every copy away", `truncate meaning_vectors`)
 			execFixture(t, ctx, db, "set the fill", `update meaning_vectors_fill set `+test.fill)
 			row := func() (at string, progress time.Time) {

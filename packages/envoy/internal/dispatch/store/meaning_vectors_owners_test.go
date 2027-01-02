@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
-func seedAVectorOfEachKind(t *testing.T, ctx context.Context, db *Store) map[string]string {
+func seedAVectorOfEachKind(t *testing.T, ctx context.Context, db *Store, embeddings string) map[string]string {
 	t.Helper()
 	const artifact = "11111111-1111-4111-8111-111111111111"
 	const comment = "22222222-2222-4222-8222-222222222222"
@@ -25,7 +25,7 @@ func seedAVectorOfEachKind(t *testing.T, ctx context.Context, db *Store) map[str
 		{"message_block", "message/" + message + "#b1"},
 		{"ask_part", "ask/" + ask + "#b1"},
 	} {
-		execFixture(t, ctx, db, "embed the "+row.kind, `insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+		execFixture(t, ctx, db, "embed the "+row.kind, `insert into `+embeddings+` (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
 			values ($1, $2, 'test', 'hash', 'hash', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'first', now())`, row.kind, row.id)
 	}
 	return map[string]string{"issue": "LABL-1", "document_block": artifact, "comment_block": comment, "message_block": message, "ask_part": ask}
@@ -53,7 +53,7 @@ func TestMeaningVectorOwnersAndChanges(t *testing.T) {
 	exec(`insert into projects (key, name, default_assignee) values ('MVTO', 'Destination', 'alice@d.example')`)
 	exec(`insert into artifacts (id, project_key, slug, name, kind, created_by)
 		values ($1::uuid, 'MVTO', 'dest', 'Destination', 'doc', '{"kind":"user","id":"alice"}')`, destinationArtifact)
-	owners := seedAVectorOfEachKind(t, ctx, db)
+	owners := seedAVectorOfEachKind(t, ctx, db, "embeddings_given")
 	artifact, comment, message, ask := owners["document_block"], owners["comment_block"], owners["message_block"], owners["ask_part"]
 	if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
 		t.Fatal(err)
