@@ -450,7 +450,7 @@ func TestSignInWaves(t *testing.T) {
 	wavesEmit(t, map[string]any{
 		"kind": "configuration", "plan": plan, "sides": names, "sessions": count, "rounds": rounds, "hangs_ms": wavesMilliseconds(hangs), "ended_rows": endedRows,
 		"processes": size.copies, "processors": size.processors, "pod_processors": server.podProcessors(), "again": again, "pool_connections": size.pool, "projects": size.projects,
-		"client_waits_ms": wavesRedials.all(), "token_waits_ms": wavesTrades.all(), "path_wait_ms": wavesPathAskEvery.Milliseconds(),
+		"client_waits_ms": wavesRedials.all(), "token_waits_ms": wavesTrades.all(), "path_waits_ms": wavesPathAsks.all(), "path_token_waits_ms": wavesPathTrades.all(),
 		"commit_us": server.disk.productionUs(), "service_every_ms": wavesServiceEvery.Milliseconds(),
 	})
 	defer func() {

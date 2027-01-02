@@ -34,14 +34,14 @@ const (
 type wavesWaits struct{ first, most time.Duration }
 
 // The client dials the hub again after wavesRedials (brokerRedialWaitBounds), and asks for a token again after
-// wavesTrades (RETRY_FIRST_WAIT_MS). While it holds a live token that names no path, it asks wavesPathAskEvery
-// after each answer (PATH_ASK_EVERY_MS).
+// wavesTrades (RETRY_FIRST_WAIT_MS). While it holds a live token that names no path, it asks wavesPathAsks after
+// each answer (pathWait), and wavesPathTrades after each request that failed: no wait is longer than pathWait's then.
 var (
-	wavesRedials = wavesWaits{4 * time.Second, 20 * time.Second}
-	wavesTrades  = wavesWaits{15 * time.Second, 60 * time.Second}
+	wavesRedials    = wavesWaits{4 * time.Second, 20 * time.Second}
+	wavesTrades     = wavesWaits{15 * time.Second, 60 * time.Second}
+	wavesPathAsks   = wavesWaits{40 * time.Second, 40 * time.Second}
+	wavesPathTrades = wavesWaits{wavesTrades.first, wavesPathAsks.most}
 )
-
-const wavesPathAskEvery = 30 * time.Second
 
 // wavesDropsAt is the "Authorization Violation" at which the client drops its token and asks for another
 // (REFUSALS_BEFORE_DROP), once until it is in.
@@ -123,7 +123,7 @@ func (a wavesAnswer) told(err error) string {
 
 // freshToken gets session another token, one that names the side's path. live says whether it still holds one.
 func (s *wavesSide) freshToken(ctx context.Context, session wavesSession, live bool, tally *wavesTally) (token string) {
-	for tries := 1; ctx.Err() == nil; tries++ {
+	for failed := 1; ctx.Err() == nil; failed++ {
 		answer, err := s.ask(ctx, session)
 		if err == nil && answer.token != "" && answer.path == s.path {
 			tally.with(func() { tally.lastToken = max(tally.lastToken, time.Since(tally.began)) })
@@ -133,9 +133,15 @@ func (s *wavesSide) freshToken(ctx context.Context, session wavesSession, live b
 			break
 		}
 		tally.with(func() { tally.tokens[answer.told(err)]++ })
-		wait := wavesPathAskEvery
-		if live = live || err == nil && answer.token != ""; !live {
-			wait = wavesTrades.one(tries)
+		var wait time.Duration
+		switch {
+		case err == nil && answer.token != "":
+			live, failed = true, 0
+			wait = wavesPathAsks.one(1)
+		case live:
+			wait = wavesPathTrades.one(failed)
+		default:
+			wait = wavesTrades.one(failed)
 		}
 		testwait.Within(ctx.Done(), max(wait, answer.after))
 	}

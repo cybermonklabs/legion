@@ -165,8 +165,9 @@ A wave `again` shows how long a real return takes, where the others compare two 
 - At the second "Authorization Violation" a session drops its token, gets another one from the auth service, and dials again at once.
   It does that once.
 
-- A token request that brings no usable token is repeated after 30 seconds while the session holds a token that still stands.
-  Without one it is repeated after 7.5 to 15 seconds, then twice as long each time, and after 30 to 60 at most.
+- A token request that fails is repeated after 7.5 to 15 seconds, then twice as long each time, and after 30 to 60 at most.
+  While the session holds a token that still stands, the longest wait is 20 to 40 seconds.
+  After an answer that brings a token without a path, the next request comes 20 to 40 seconds later.
   It waits longer where the auth service asks for that.
 
 - Every token stands for an hour, so no session needs another one because its own is about to end.
