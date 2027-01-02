@@ -26,7 +26,7 @@ func scanTaskWait(row pgx.Row) (report.TaskWait, error) {
 
 func (w *TaskWorkflow) taskWaitCurrent(wait report.TaskWait) bool {
 	attempt := w.Attempt(wait.Attempt)
-	if wait.EndedAt != nil || attempt == nil || attempt.TaskKey != wait.Task || !w.LaunchAllowed(attempt) {
+	if attempt == nil || attempt.TaskKey != wait.Task || !w.LaunchAllowed(attempt) {
 		return false
 	}
 	launch := attempt.LatestLaunch()
