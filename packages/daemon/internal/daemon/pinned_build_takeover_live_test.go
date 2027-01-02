@@ -61,16 +61,21 @@ func TestTheCandidateKeepsTheWorkerThePinnedBuildStartedLive(t *testing.T) {
 		} `json:"artifact"`
 	}
 	dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues/"+key+"/artifacts",
-		map[string]string{"name": "plan.md", "content": planOf("implementer")}, &document)
+		map[string]string{"name": "plan.md", "content": ":::plan_task{#work role=\"implementer\" merges=\"false\" workspace=\"worktree\"}\nImplement the change.\n:::\n"}, &document)
 	status, body := earlier.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
 		GrantID: earlier.grant(architect, key), Issue: key, ArtifactID: document.Artifact.ID, Version: 1}, false)
 	if status != http.StatusOK {
 		t.Fatalf("the pinned build refused the plan of %s: %d %s", key, status, body)
 	}
-	worker, err := claim.NewToken(project, key, claim.RoleImplementer)
-	if err != nil {
-		t.Fatal(err)
-	}
+	var worker claim.Token
+	testwait.Eventually(t, "the pinned build to start the implementer of "+key, func() bool {
+		for _, held := range earlier.claims() {
+			if held.Issue == key && held.Token != architect && held.Role == claim.RoleImplementer {
+				worker = held.Token
+			}
+		}
+		return worker != ""
+	})
 	session := earlier.registerWorker(worker)
 	var before api.OperatorClaim
 	testwait.Eventually(t, "the pinned build to hold the registered implementer of "+key, func() bool {
