@@ -335,7 +335,7 @@ func (w *Writer) repairOne(ctx context.Context, project envoybus.UnexplainedProj
 	var patience *time.Timer
 	var restored access.Restored
 	err := w.DB.InBackground(waiting, store.BackgroundStep{
-		Name: "private-projects", Subject: project.Project, GiveWay: -1, OutsidePlaces: true,
+		Name: "private-projects", Subject: project.Project, GiveWay: -1,
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
 			if wait == 0 {
 				held, err := store.TryLockOwners(ctx, tx, owner)

@@ -208,6 +208,7 @@ func (i *Importer) SyncProject(ctx context.Context, project string) ([]SyncResul
 		return nil, fmt.Errorf("%w for %s", ErrNoSource, project)
 	}
 	results := make([]SyncResult, 0, len(repos))
+	ctx = store.WithBackgroundPass(ctx)
 	for _, repo := range repos {
 		source, err := i.Sync(ctx, project, repo)
 		if errors.Is(err, ErrNoSource) {
@@ -615,8 +616,10 @@ func (i *Importer) project(
 			if err := heldElsewhere(ctx, tx, source.ArchitectureSource, repos, parsed); err != nil {
 				return err
 			}
-			changed = locked.lastCommit == nil || *locked.lastCommit != commit || locked.lastError != nil
-			return nil
+			if changed = locked.lastCommit == nil || *locked.lastCommit != commit || locked.lastError != nil; !changed {
+				return nil
+			}
+			return events.LockProjectRows(ctx, tx, source.Project)
 		},
 		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
 			if moved {
@@ -866,8 +869,10 @@ func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failu
 			if locked.fenced {
 				return errFenced
 			}
-			changed = locked.lastError == nil || *locked.lastError != message
-			return nil
+			if changed = locked.lastError == nil || *locked.lastError != message; !changed {
+				return nil
+			}
+			return events.LockProjectRows(ctx, tx, source.Project)
 		},
 		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
 			if moved {

@@ -33,6 +33,7 @@ type Rebuild struct {
 }
 
 func RebuildAll(ctx context.Context, pool *store.Pool, origins text.Origins) (Rebuild, error) {
+	ctx = store.WithBackgroundPass(ctx)
 	var report Rebuild
 	var started time.Time
 	if err := pool.QueryRow(ctx, `select now()`).Scan(&started); err != nil {

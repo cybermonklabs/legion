@@ -21,7 +21,6 @@ func (e *Evaluator) Pass(ctx context.Context) time.Time {
 var (
 	FingerprintOf = fingerprintOf
 	AdmissionLog  = admissionLog
-	FinishPass    = (*Evaluator).finishPass
 )
 
 func StackLendingOf(s Snapshot) []deliveryrank.StackLending {

@@ -42,6 +42,7 @@ func Backfill(ctx context.Context, database *store.Store, out io.Writer) (Backfi
 }
 
 func backfillAt(ctx context.Context, database *store.Store, out io.Writer, rule int) (BackfillReport, error) {
+	ctx = store.WithBackgroundPass(ctx)
 	report := BackfillReport{}
 	if err := requireBackfillIndexes(ctx, database); err != nil {
 		return report, err

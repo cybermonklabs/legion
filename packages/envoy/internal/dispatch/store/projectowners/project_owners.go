@@ -23,6 +23,7 @@ func EnsureProjectOwners(ctx context.Context, pool *store.Pool, fallback string,
 			if err != nil {
 				return err
 			}
+			ctx := store.WithBackgroundPass(ctx)
 			for _, key := range ownerless {
 				var committed func()
 				if err := pool.InBackground(ctx, store.BackgroundStep{

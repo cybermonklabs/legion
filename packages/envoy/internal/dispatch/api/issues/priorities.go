@@ -445,6 +445,9 @@ func (s *Server) beginPriorityWrite(ctx context.Context, id string, isMoved bool
 				return err
 			}
 		}
+		if err := core.LockOwnersServing(ctx, tx, id); err != nil {
+			return err
+		}
 		if _, err := store.LockRows(ctx, tx, `select 1 from priority_nodes where kind = $1 and id = $2 for update`,
 			prioritystore.KindPriority, id); err != nil {
 			return err
