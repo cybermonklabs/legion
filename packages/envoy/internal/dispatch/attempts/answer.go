@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -123,4 +124,39 @@ func FailUndeliverable(ctx context.Context, tx pgx.Tx, attempt Key, cause, undel
 		update comment_deliveries d set state = 'failed', error = $4, claimed_at = now()
 		where `+thisAttempt+` and state = 'pending' and `+model.DeliveryClaimFreeSQL+` and (`+undeliverable+`)
 		returning `+Columns, cause)
+}
+
+// QueueFailDeleted ends with failure each attempt of a deleted post that is still pending, behind the locks of them all.
+// pending are those attempts as the deletion read them. b ends with changed where that is no longer so: there is one
+// more or one less, or one has another delivery, session or resolve error.
+func QueueFailDeleted(b *store.WriteBatch, postID string, pending []model.CommentDelivery, failure string, changed error) {
+	targets, numbers := make([]string, len(pending)), make([]int, len(pending))
+	modes := make([]string, len(pending))
+	sessions, resolveErrors := make([]*string, len(pending)), make([]*string, len(pending))
+	for i, attempt := range pending {
+		targets[i], numbers[i], modes[i] = attempt.Target, attempt.Attempt, attempt.Delivery
+		sessions[i], resolveErrors[i] = attempt.SessionID, attempt.ResolveError
+	}
+	b.QueueLockWait("lock the pending attempts of the deleted post", `
+		select 1 from comment_deliveries where comment_id = $1 and state = 'pending'
+		order by target, attempt for update`, postID)
+	b.Queue("", `
+		update comment_deliveries d set state = 'failed', error = $2, claimed_at = now()
+		where d.comment_id = $1 and d.state = 'pending'
+		returning exists (
+			select from unnest($3::text[], $4::int[], $5::text[], $6::text[], $7::text[])
+				as seen(target, attempt, delivery, session_id, resolve_error)
+			where (seen.target, seen.attempt, seen.delivery, seen.session_id, seen.resolve_error)
+				is not distinct from (d.target, d.attempt, d.delivery, d.session_id, d.resolve_error)
+		)`, postID, failure, targets, numbers, modes, sessions, resolveErrors,
+	).Query(func(rows pgx.Rows) error {
+		asRead, err := pgx.CollectRows(rows, pgx.RowTo[bool])
+		if err != nil {
+			return err
+		}
+		if len(asRead) != len(pending) || slices.Contains(asRead, false) {
+			return changed
+		}
+		return nil
+	})
 }
