@@ -17,14 +17,14 @@ incremental-engine run --watch --accept plug-in --store "$STORE" --root "$PROJEC
   bun /path/to/bun-test-plugin.ts --in packages/app --memory "$MEMORY" -- --timeout 60000 --preload ./setup.ts src
 ```
 
-- `STORE` holds the results and `MEMORY` what makes the next run faster. Both are outside the project. An empty one costs time and changes no result.
+- `STORE` holds the results and `MEMORY` what makes the next run faster. Both are outside the project. An empty one costs time and changes no result. What Bun made of large modules takes up to 512 MiB of `MEMORY`; beyond that, those that were not used for the longest time are removed.
 - `--in` is the directory in which `bun test` runs, below `PROJECT`. Behind the last `--` stand the arguments of `bun test`: flags, files and directories.
 - Of your environment variables, a test file sees only `PATH` and those that `--give NAME` names. This tool adds `PWD`, `BUN_RUNTIME_TRANSPILER_CACHE_PATH` and some that begin with `INCREMENTAL_`, and Bun adds its own.
 - It prints one line for each test file: `ran` with the reason, `kept`, or `failed`. A failed file runs again next time.
 - It ends with 0 if every test file passed.
 - With a flag of `bun test` that is not on the list `FLAGS` in `test-set.ts`, nothing is kept. `--coverage`, `--define` and `--update-snapshots` are such flags. The same holds for a setting below `[test]` in `bunfig.toml` that is not on the list `SETTINGS_OF_TESTS`, for every other section but `[install]`, and where `BUN_OPTIONS` is set.
 - `--bail`, `--changed`, `--shard` and `--path-ignore-patterns` are refused, since they leave out test files. Name the files instead.
-- A program that a test started and left behind does not hold up the run. What it prints later than one second after the end of `bun test` is lost.
+- A program that a test started and left behind does not hold up the run. Where several test files run, Bun ends such a program itself. Where one runs alone, the program goes on, and what it prints later than one second after the end of `bun test` is lost.
 
 ### Several sets in one run
 

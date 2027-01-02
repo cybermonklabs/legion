@@ -13,6 +13,8 @@ import {
   rmdirSync,
   rmSync,
   symlinkSync,
+  truncateSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -200,9 +202,9 @@ class Project {
       .slice("test/".length, -".test.ts".length);
   }
 
-  /** How many modules Bun made and keeps for the next process. */
-  transpiled(): number {
-    return readdirSync(join(this.#above, "memory/transpiled")).length;
+  /** Where the modules are that Bun made and keeps for the next process. */
+  get transpiled(): string {
+    return join(this.#above, "memory/transpiled");
   }
 
   /** Ends the program whose number stands in this file of the scratch directory. */
@@ -1209,7 +1211,8 @@ test("a module so large that Bun keeps what it made of it counts as any other", 
   };
   try {
     expect(project.run()).toMatchObject({ ran: ["large"], failed: [] });
-    expect(project.transpiled()).toBeGreaterThanOrEqual(2);
+    const made = readdirSync(project.transpiled);
+    expect(made.length).toBeGreaterThanOrEqual(2);
     expect({
       nothing: edit("app/src/large.ts", "", ""),
       unused: edit("app/src/large.ts", "x + 7;", "x + 8;"),
@@ -1223,7 +1226,23 @@ test("a module so large that Bun keeps what it made of it counts as any other", 
       back: ["kept large"],
       package: ["failed large"],
     });
+    // Two files without content that count as too much together: the one that was used longest ago goes.
+    for (const [name, used] of [
+      ["old", 1],
+      ["new", Date.now() / 1000],
+    ] as const) {
+      const at = join(project.transpiled, name);
+      writeFileSync(at, "");
+      truncateSync(at, 300 * 2 ** 20);
+      utimesSync(at, used, used);
+    }
+    project.write("app/test/large.test.ts", `${imports}test("large", () => {});\n`);
+    expect(project.run()).toMatchObject({ ran: ["large"], failed: [] });
+    const left = readdirSync(project.transpiled);
+    expect(left).toContain("new");
+    expect(left).not.toContain("old");
+    expect(left).toEqual(expect.arrayContaining(made));
   } finally {
     project.remove();
   }
-}, 60_000);
+}, 120_000);

@@ -12,7 +12,15 @@
 // `bun test` gets two preloads of this directory. They say to the recorder where each test file begins and ends, give Bun the modules of the
 // project with a mark in each function, and say at the end which functions ran. A kept file rests on what those functions are and mention
 // (`what-counts.ts`), on the content of every other file that it used, and on where imports lead.
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+} from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { deflateRawSync, inflateRawSync } from "node:zlib";
@@ -43,6 +51,8 @@ const ROOT = process.cwd();
 const HERE = import.meta.dir;
 /** How long after the end of `bun test` its output is still read. What it wrote itself is there by then. */
 const LEFT_MS = 1_000;
+/** How many bytes of large modules Bun may keep for the next run. */
+const MOST_KEPT = 2 ** 29;
 
 const args = process.argv.slice(2);
 function take(name: string): string | null {
@@ -108,6 +118,7 @@ for (const set of sets) {
   if (flag)
     stop(`${flag} leaves out test files, and nothing could tell which. Name the files instead.`);
 }
+const madeIn = (dir: string) => resolve(dir, "transpiled");
 /** The set of this name, or of the unit of this name. */
 const setOf = (name: string) => sets.find((set) => set.name === (SETS ? name.split(":")[0] : ""));
 
@@ -340,7 +351,7 @@ async function run(id: number, set: TestSet, paths: string[]) {
   const marked = project.writeMarked(paths, join(scratch, "marked"));
   // Bun keeps here what it makes of a large module, by a digest of the text that it got: it reads a package's file all the same, and asks for
   // ours with their marks.
-  const made = resolve(MEMORY ?? scratch, "transpiled");
+  const made = madeIn(MEMORY ?? scratch);
   // A file that saw no directory here would run again once there is one.
   mkdirSync(made, { recursive: true });
   const umask = process.umask();
@@ -519,6 +530,21 @@ async function runAll(id: number, units: string[]) {
   await Promise.all(going);
 }
 
+/** Removes what was not used for the longest time, until no more than `most` bytes are left in this directory. */
+function shrink(dir: string, most: number) {
+  const files = readdirSync(dir).flatMap((name) => {
+    const at = join(dir, name);
+    const is = lstatSync(at, { throwIfNoEntry: false });
+    return is ? [{ at, size: is.size, used: is.atimeMs }] : [];
+  });
+  let size = files.reduce((sum, file) => sum + file.size, 0);
+  for (const file of files.sort((a, b) => a.used - b.used)) {
+    if (size <= most) return;
+    rmSync(file.at, { force: true });
+    size -= file.size;
+  }
+}
+
 /** Runs all units of these requests at once. */
 async function runRequests(requests: Request[]) {
   if (!requests.length) return;
@@ -526,6 +552,7 @@ async function runRequests(requests: Request[]) {
     requests[0]!.id,
     requests.flatMap(({ units }) => units.map(({ unit }) => unit))
   );
+  if (MEMORY) shrink(madeIn(MEMORY), MOST_KEPT);
   for (const { id } of requests) send({ done: id });
 }
 
