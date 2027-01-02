@@ -27,7 +27,8 @@ It answers `404 NOT_FOUND` only where no stored decision of this pull request ha
 `live=true` (`--live`) answers a decision made for the read, with `revision` 0, whatever the writer stored.
 A `revision` below 1, or `revision` beside `live=true`, answers `400 INVALID_QUERY`, and the command refuses both before it sends a request.
 Each read of a decision made for the read is its own statement, so one answer can join records read at two moments, such as a pass read before it was retracted and an acceptance read after it arrived; the route stores nothing of it, so its next read decides again.
-The writer stores a decision only as the merge gate's rule for a write (`lockMergeEvidence`) holds it: it takes the locks of the owners of the decision's evidence, reads the workflow again under them, and writes only where the evidence still stands (`TaskWorkflow.MergeEvidenceStands`).
+The writer takes no lock on the evidence of a decision: it decides each pull request at a head twice, in two separate reads, and where the two decisions differ it stores and posts nothing at that head.
+It keeps the marks of the head's issues and tries again later, after a wait that doubles with each failed try, up to five minutes.
 A request with no `number`, or a number below 1 or above 2147483647, answers `400 INVALID_QUERY` before the setting below is read.
 The setting `DISPATCH_VERIFICATION` turns the route on: `on` serves it, and while the setting is unset, empty or `off` the route answers `404 FEATURE_OFF` and reads no pull request, check or workflow record, and no writer runs.
 Any other value refuses startup.

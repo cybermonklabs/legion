@@ -35,7 +35,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"missing lists each item the decision found missing, with its kind and a detail that names it. pass is true when missing is empty. " +
 			"A record at another commit than the head counts nothing. " +
 			"Each read of a decision made for the read is its own statement, so one answer can join records read at two moments, and the route stores nothing of it. " +
-			"The verification writer stores a decision only as the merge gate's rule for a write holds it: it takes the locks of the owners of its evidence, reads again under them, and writes only where the evidence still stands. " +
+			"The verification writer takes no lock on the evidence: it decides each pull request at a head twice, in two separate reads, and where the two decisions differ it stores and posts nothing at that head and keeps its marks to try again later. " +
 			"To a caller who cannot see the project of the decision's issue (a stored decision's own issue), issue is null, and each counted or missing item gives its kind alone, and a counted item its commit; " +
 			"a decision that fails to read answers that caller 500 INTERNAL and no detail. " +
 			"A repo that is not owner/name returns 400 INVALID_REPOSITORY, and a missing number, or one below 1 or above 2147483647, a revision below 1, or revision beside live=true returns 400 INVALID_QUERY. " +
