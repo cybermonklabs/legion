@@ -339,12 +339,14 @@ func fetchMissingBlobs(ids []string) error {
 	if len(missing) == 0 {
 		return nil
 	}
+	var failures bytes.Buffer
 	for _, remote := range remotes {
 		fetch := exec.Command("git", "-c", "fetch.negotiationAlgorithm=noop", "fetch", remote, "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", "--no-auto-maintenance", "--filter=blob:none", "--stdin")
-		fetch.Stdin, fetch.Stderr = strings.NewReader(strings.Join(missing, "\n")+"\n"), os.Stderr
+		fetch.Stdin, fetch.Stderr = strings.NewReader(strings.Join(missing, "\n")+"\n"), &failures
 		if fetch.Run() == nil {
-			break
+			return nil
 		}
 	}
+	_, _ = os.Stderr.Write(failures.Bytes())
 	return nil
 }
