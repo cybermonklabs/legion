@@ -20,16 +20,28 @@ import (
 func TestTheWindowKeepsTheRunThatTheReleaseBeforePosted(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
-	t.Run("the configuration names the App", func(t *testing.T) { requireTheRunOfTheReleaseBeforeKept(t, 1) })
-	t.Run("the configuration has the client id alone", func(t *testing.T) { requireTheRunOfTheReleaseBeforeKept(t, 0) })
+	t.Run("the configuration names the App", func(t *testing.T) { requireTheRunOfTheReleaseBeforeKept(t, false) })
+	t.Run("the configuration has the client id alone", func(t *testing.T) { requireTheRunOfTheReleaseBeforeKept(t, true) })
 }
 
-func requireTheRunOfTheReleaseBeforeKept(t *testing.T, configured int64) {
+func signWithTheClientIDAlone(h *mergewindowtest.Harness) {
+	h.Evaluator.GitHub = h.GitHubClientWithID(0)
+	load := h.Evaluator.Load
+	h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+		snapshot, err := load(ctx, repo, now)
+		snapshot.Producer.DispatchApp = 1
+		return snapshot, err
+	}
+}
+
+func requireTheRunOfTheReleaseBeforeKept(t *testing.T, clientIDAlone bool) {
 	t.Helper()
 	t.Parallel()
 	x := newPair(t)
 	h, w := x.h, x.w
-	h.Evaluator.GitHub = h.GitHubClientWithID(configured)
+	if clientIDAlone {
+		signWithTheClientIDAlone(h)
+	}
 	h.Pass()
 	first := w.require(t, "initial run", create(x.p, "success", freeTitle(1)))[0]
 	publicationSQL(t, h, `create temp table posted on commit drop as
@@ -67,40 +79,45 @@ func requireTheRunOfTheReleaseBeforeKept(t *testing.T, configured int64) {
 	}
 }
 
-func TestARunKeepsItsAppWhereTheWriterCannotNameOne(t *testing.T) {
+func requireWindowRunOfApp(t *testing.T, x *pair, step string, run, app int64) {
+	t.Helper()
+	var gotRun, gotApp int64
+	if err := x.h.Store.Pool.QueryRow(t.Context(), `select check_run_id, app_id from check_run_verdicts where repo = $1 and head_sha = $2 and check_name = 'merge-window'`,
+		mergewindowtest.Repo, x.p).Scan(&gotRun, &gotApp); err != nil || gotRun != run || gotApp != app {
+		t.Fatalf("%s: the window holds run %d of App %d (%v), want run %d of App %d", step, gotRun, gotApp, err, run, app)
+	}
+}
+
+func TestARunHasTheAppThatTheSnapshotNames(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	x := newPair(t)
+	signWithTheClientIDAlone(x.h)
+	x.h.GitHub.RefuseAppRead(http.StatusBadGateway)
+	x.h.Pass()
+	posted := x.w.require(t, "a pass in which GitHub does not name the App", create(x.p, "success", freeTitle(1)))[0]
+	requireWindowRunOfApp(t, x, "after the post", posted.ID, 1)
+}
+
+func TestAConfirmedRunOfTheReleaseBeforeGetsItsApp(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	x := newPair(t)
 	h, w := x.h, x.w
-	h.Evaluator.GitHub = h.GitHubClientWithID(0)
-	h.GitHub.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{Head: x.p, Conclusion: "success", LoseResponse: true})
 	h.Pass()
-	w.require(t, "the first run, whose answer is lost", create(x.p, "success", freeTitle(1)))
-	lost := requireLatestPublication(t, h, x.p, "success", freeTitle(1))
-	stored := func(step string) {
-		t.Helper()
-		var run, app int64
-		if err := h.Store.Pool.QueryRow(t.Context(), `select check_run_id, app_id from check_run_verdicts where repo = $1 and head_sha = $2 and check_name = 'merge-window'`,
-			mergewindowtest.Repo, x.p).Scan(&run, &app); err != nil || run != lost.ID || app != 1 {
-			t.Fatalf("%s: the window holds run %d of App %d (%v), want run %d of App 1", step, run, app, err, lost.ID)
-		}
-	}
-	h.Clock.Advance(time.Minute)
-	h.Pass()
-	w.require(t, "the lost run is found")
-	stored("after the recovery")
-	if asked := h.GitHub.PublicationRequests() - h.GitHub.PublicationReads(); asked != 1 {
-		t.Errorf("the window asked GitHub %d times for the App that it is, want once for both passes", asked)
-	}
-
+	first := w.require(t, "initial run", create(x.p, "success", freeTitle(1)))[0]
+	h.Exec(`update check_run_verdicts set app_id = 0`)
+	h.Exec(`insert into check_run_post_attempts (installation, attempted_at, repo, head_sha, check_name, unresolved, creates_run)
+		values ('installation:1', $1, $2, $3, 'merge-window', true, false)`, h.Clock.Now().Add(-10*time.Minute), mergewindowtest.Repo, x.p)
+	requireWindowRunOfApp(t, x, "before the pass", first.ID, 0)
+	reads := h.GitHub.PublicationReads()
 	h.Evaluator = replica(h.Evaluator)
-	h.GitHub.RefuseAppRead(http.StatusBadGateway)
-	h.Issue("ACME-1", "ACME", 3, "M")
 	h.Pass()
-	if changed := w.since(); len(changed) != 1 || changed[0].Method != http.MethodPatch || changed[0].ID != lost.ID {
-		t.Fatalf("changed facts wrote %+v, want one change of run %d", changed, lost.ID)
+	w.require(t, "GitHub shows the run that the journal holds")
+	if h.GitHub.PublicationReads() == reads {
+		t.Fatal("the pass did not read P's run from GitHub")
 	}
-	stored("after a change by a process that GitHub does not name")
+	requireWindowRunOfApp(t, x, "after GitHub showed the run", first.ID, 1)
 }
 
 type stallAfter struct {

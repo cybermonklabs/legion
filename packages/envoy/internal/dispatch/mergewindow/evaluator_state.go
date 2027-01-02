@@ -441,7 +441,16 @@ func (j publicationJournal) observePublications(e *Evaluator, ctx context.Contex
 	readCtx, cancel := e.clock().WithTimeout(ctx, max(0, now.Add(askTimeout).Sub(e.clock().Now())))
 	defer cancel()
 	appBefore := reads.remaining
-	appID, appErr := e.readAppID(readCtx, reads)
+	appID, appErr := reads.appID, error(nil)
+	if appID == 0 {
+		appErr = reads.take()
+		if appErr == nil {
+			appID, _, appErr = e.GitHub.AppIdentity(readCtx)
+			if appErr == nil {
+				reads.appID = appID
+			}
+		}
+	}
 	appAttempted := reads.remaining < appBefore
 	all := true
 	for k, o := range pending {
@@ -489,8 +498,9 @@ func (j publicationJournal) observePublications(e *Evaluator, ctx context.Contex
 					row.title = latest.title
 				}
 			}
-			if _, err := lease.Exec(ctx, `update check_run_verdicts set confirmed=$3,summary_sha256=$4,title=$5 where repo=$1 and head_sha=$2 and check_name=$6`,
-				repo, head, row.confirmed, row.summary, row.title, j.checkName); err != nil {
+			if _, err := lease.Exec(ctx, `update check_run_verdicts set confirmed=$3,summary_sha256=$4,title=$5,
+				app_id=case when app_id=0 and check_run_id=$7 then $8 else app_id end where repo=$1 and head_sha=$2 and check_name=$6`,
+				repo, head, row.confirmed, row.summary, row.title, j.checkName, latest.id, appID); err != nil {
 				e.log().Error(j.logPrefix+" invalidate an observed publication", "head", head, "error", err)
 				unread[head], all = true, false
 				continue
