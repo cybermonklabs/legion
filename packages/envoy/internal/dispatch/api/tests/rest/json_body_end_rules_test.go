@@ -158,6 +158,31 @@ func TestADelegatedRequestWithNoBodyIsRefusedWhereItsStateIsAskedFor(t *testing.
 	}
 }
 
+// TestADelegatedBodyIsReadAsHumaReadsIt: the gate of a delegated write reads the body before Huma does, of a
+// route that Huma reads, and refuses what Huma could not read with Huma's own code.
+func TestADelegatedBodyIsReadAsHumaReadsIt(t *testing.T) {
+	t.Parallel()
+	route := core.ApiRouteForTest{
+		Method: http.MethodPost, Pattern: "/walked", HumaReads: true, Delegation: core.DelegationResolveForTest,
+		Body: core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: struct {
+			Actor string `json:"actor"`
+		}{}},
+	}
+	for body, want := range map[string]string{
+		`{"actor":"alice"}`:                "",
+		`{"actor":"alice","colour":"red"}`: apitest.DelegationOnlyCode,
+		`{"actor":"alice","actor":"bob"}`:  "INVALID_INPUT",
+		`{"actor":7}`:                      "INVALID_INPUT",
+		`{"actor"`:                         "INVALID_INPUT",
+		"":                                 "INVALID_INPUT",
+	} {
+		err := readBodyAs(route, apitest.RawJSONRequest(http.MethodPost, "/walked", body), true)
+		if got := refusalCodeOf(err); got != want {
+			t.Errorf("the body %s: refusal %q (%v), want %q", body, got, err, want)
+		}
+	}
+}
+
 func TestADelegatedListBodyIsNoStateRequest(t *testing.T) {
 	t.Parallel()
 	delegatesAState := func(route core.ApiRouteForTest) bool {

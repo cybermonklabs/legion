@@ -27,6 +27,9 @@ func CountLockWaits(ctx context.Context, database *store.Store, like string) (in
 	return waiting, nil
 }
 
+// OwnerLockWaiters counts the sessions that wait for an owner lock, and those of them that hold a transaction id. It leaves
+// out the settlement of a document, which starts by itself beside the request that a test waits for and is named only where
+// the test hooks are on (docs.SettlementApplicationName).
 func OwnerLockWaiters(t testing.TB, database *store.Store) (waiting, holdingXid int) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -34,6 +37,7 @@ func OwnerLockWaiters(t testing.TB, database *store.Store) (waiting, holdingXid 
 		from pg_stat_activity
 		where datname = current_database() and `+lockwaittest.WaitingOn("advisory")+`
 		  and query like '%owner_lock%' and pid <> pg_backend_pid()
+		  and not starts_with(application_name, 'dispatch-settlement')
 	`).Scan(&waiting, &holdingXid); err != nil {
 		t.Fatalf("read pg_stat_activity and pg_locks: %v", err)
 	}

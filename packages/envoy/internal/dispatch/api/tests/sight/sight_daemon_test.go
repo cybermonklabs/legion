@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
@@ -200,7 +201,7 @@ func sightRefusedByItsRule(route core.ApiRouteForTest, call apitest.SightCall, r
 		apitest.AnswersCode(code, apicode.ActorSessionMismatch) && sightNamesAnotherSession(route, call))
 }
 
-func sightDirectRows(t *testing.T, f *testserver.SightFixture) map[string]bool {
+func sightDirectRows(t *testing.T, f *routedrives.SightFixture) map[string]bool {
 	t.Helper()
 	rows, err := f.Rig.Database.Pool.Query(t.Context(), `select id::text from messages where issue_key is null union all select id::text from broadcasts`)
 	if err != nil {

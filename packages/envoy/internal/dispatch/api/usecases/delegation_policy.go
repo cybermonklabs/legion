@@ -33,6 +33,12 @@ func (s *Server) delegatedWriteRefusal(ctx context.Context, q core.Queryer, cove
 }
 
 func decodeDelegatedBody(route *core.ApiRoute, path core.PathValues, data []byte) (decoded *core.V2Request, decodeErr, refusal error) {
+	if route.HumaReads {
+		if decoded, decodeErr = MustV2Decoder(*route).decodeBody(path, data); decodeErr != nil {
+			return nil, decodeErr, nil
+		}
+		return decoded, nil, delegationBodyRefusal(*route, decoded.Members, data)
+	}
 	judged := data
 	if route.Body.Optional && len(data) == 0 {
 		judged = []byte("{}")

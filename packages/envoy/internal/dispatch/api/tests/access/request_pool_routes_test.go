@@ -70,6 +70,8 @@ func TestARouteOnTheRequestPoolAsksAsItsCaller(t *testing.T) {
 		})
 		route := api.ServerRoutesForTest(rig.Served)[at]
 		route.OnRequestPool = onRequests
+		// Only a route that writes has this rule by its method, and the handler below keeps a write's key.
+		route.OwnerRules = append(slices.Clone(route.OwnerRules), store.OwnerMaintainsRequestKeys)
 		route.Handler = func(w http.ResponseWriter, r *http.Request) {
 			var asked askedOfStore
 			if err := rig.Served.StoreOf(r.Context()).Pool.QueryRow(r.Context(), `select current_user::text,

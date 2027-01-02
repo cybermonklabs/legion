@@ -17,6 +17,7 @@ import {
 } from "react";
 
 import { api, isAgentHistoryNoAnswer } from "../../api/client";
+import { pageFailure } from "../../api/continued-read";
 import { type LiveSocketConnection, liveSocketFor } from "../../api/live-socket";
 import {
   backgroundRead,
@@ -80,6 +81,7 @@ export type GapControl =
       disabled: boolean;
       error: boolean;
       load: () => Promise<void>;
+      refused?: boolean;
     };
 
 export interface AgentHistoryView {
@@ -532,7 +534,8 @@ export function useAgentStream(sessionID: string): AgentStreamState {
         if (pageNeedsReplay(begun, read, earlier)) current.restart(true);
       } catch (error) {
         if (current.request !== request) return;
-        const failure = rejectHistoryPage(history, read, isAgentHistoryNoAnswer(error), replays);
+        const noAnswer = isAgentHistoryNoAnswer(error);
+        const failure = rejectHistoryPage(history, read, noAnswer, replays, pageFailure(error));
         update((previous) => ({
           ...previous,
           history: anchorPendingGap(failure.history, previous.conversation),
@@ -607,9 +610,10 @@ export function useAgentStream(sessionID: string): AgentStreamState {
           : {
               beforeMessageId,
               disabled,
-              error: gap.error,
+              error: gap.error !== false,
               kind: "gap",
               load: () => loadGap(gap, "line"),
+              refused: gap.error === "refused",
             }
       );
     }

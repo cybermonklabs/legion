@@ -194,7 +194,7 @@ issues.PatchIssueV2Input include_children none
 issues.PatchIssueV2Input include_parent none
 issues.PatchIssueV2Input labels[] none
 issues.PatchIssueV2Input labels_add[] none
-issues.PatchIssueV2Input milestones none decoded as an object keyed by lowercase milestone slugs. Each value is null to remove a milestone or an object with name (plain text), order (integer), tasks (task keys in the path issue's current plan), done (boolean), and due_date (a YYYY-MM-DD day or null). The server assigns the event ID. The body holds no issue key here.
+issues.PatchIssueV2Input milestones issue decoded as an object keyed by lowercase milestone slugs. Each value is null to remove a milestone, or an object whose issues and waits_for.issues lists contain issue keys. A missing or caller-unseen issue key is refused.
 issues.PatchIssueV2Input needs issue decoded as an issue-key array when non-null and not equal to blocked_by; a missing, self or caller-unseen key is refused
 issues.PatchIssueV2Input needs_add[] issue
 issues.PatchIssueV2Input needs_remove[] issue

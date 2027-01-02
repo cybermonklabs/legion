@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A write that ends while it waits for a lock through the store's lock-wait helpers or a take of the
+  advisory-lock registry no longer holds the locks it had already taken until the busy one is free.
+  Before, where its cancel did not reach Postgres, the wait, which no statement timeout bounds, went
+  on after its connection had closed. It now checks each second that its client is still connected,
+  where the session has no check of its own, and ends once the connection has closed. The
+  statements after the wait keep the check they had before it.

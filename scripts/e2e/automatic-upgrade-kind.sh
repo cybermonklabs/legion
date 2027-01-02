@@ -101,7 +101,7 @@ trap cleanup EXIT
 
 begin prerequisites
 [ "$(uname -m)" = x86_64 ] || fail "the proof runs on amd64 (x86_64) only, since the gVisor release it installs and the binaries it builds are amd64; this host is $(uname -m)"
-for tool in docker go git bun openssl jq kubectl curl zstd tar awk sha256sum sha512sum python3; do
+for tool in docker go git openssl jq kubectl curl zstd tar awk sha256sum sha512sum python3; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
 if [ -n "${LEGION_E2E_KIND:-}" ]; then

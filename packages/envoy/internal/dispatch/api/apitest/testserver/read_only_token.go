@@ -16,11 +16,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func ReadOnlyProbePath(pattern string) string {
 	path := apitest.RouteProbePath(pattern)
-	for _, name := range core.PatternWildcards(pattern) {
+	for _, name := range routing.PatternWildcards(pattern) {
 		path = strings.ReplaceAll(path, "{"+name+"}", "x")
 		path = strings.ReplaceAll(path, "{"+name+"...}", "x")
 	}
@@ -40,7 +41,7 @@ func (token ReadOnlyWalkToken) Probe(t *testing.T, caller *BrokerCaller, table [
 	t.Helper()
 	asked := AtPublicAddress(t, table, route, ReadOnlyProbePath(route.Pattern), RouteProbePayload(route))
 	request := token.Presenting(t, caller, asked.Method, asked.Target, asked.Body)
-	if slices.Contains(core.PatternWildcards(route.Pattern), "session_id") {
+	if slices.Contains(routing.PatternWildcards(route.Pattern), "session_id") {
 		request.SetPathValue("session_id", apitest.RouteProbePath("{session_id}"))
 	}
 	request.Header.Set(contracts.IdempotencyKeyHeader, apitest.ReadOnlyProbeKey)

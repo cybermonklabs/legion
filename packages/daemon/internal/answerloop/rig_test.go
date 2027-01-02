@@ -334,13 +334,9 @@ func newRig(t *testing.T) *rig {
 				r.noRoute[req.Path]--
 			}
 			r.mu.Unlock()
-			code := "NOT_FOUND"
-			if strings.HasPrefix(req.Path, "/api/v2/") {
-				code = "NO_ROUTE"
-			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"code":"` + code + `","error":"no route for POST ` + req.Path + `"}`))
+			_, _ = w.Write([]byte(`{"code":"NO_ROUTE","error":"no route for POST ` + req.Path + `"}`))
 			return
 		case req.Method == http.MethodGet && r.unreadable[req.Path]:
 			r.mu.Unlock()

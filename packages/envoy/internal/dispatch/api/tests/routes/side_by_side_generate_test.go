@@ -20,7 +20,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/cipheroauth"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -640,7 +640,7 @@ func TestTheGeneratorReadsEachRoutesDeclaration(t *testing.T) {
 	}
 }
 
-// Here and in the three tests after it, the recorder sends a route a request of every kind its
+// Here and in the tests after it, the recorder sends a route a request of every kind its
 // declaration gives, and each gets the answer its kind is for: a repeated key the first answer
 // again, a key with another body a refusal, a key a refused body named the valid request's own
 // answer, a deleted document 410, and a target in another state that a refusal answers that refusal.
@@ -660,12 +660,12 @@ func TestTheRecorderSendsEachKindOfRequestADocumentEditDeclares(t *testing.T) {
 }
 
 // An edit takes long to prepare, so the kinds after the optional keys are a test of their own, with the
-// valid request as one caller alone.
+// valid request as one caller alone, and the odd values of its members are another.
 func TestTheRecorderSendsTheLaterKindsOfRequestADocumentEditDeclares(t *testing.T) {
 	t.Parallel()
 	const edits = "POST /api/v2/artifacts/{id}/edits"
 	world := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
-	requireRecordedAnswers(t, recordLaterKinds(t, world, edits), map[string]int{
+	requireRecordedAnswers(t, recordLaterKinds(t, world, edits, sidebyside.KindOddValue), map[string]int{
 		edits + ": " + string(sidebyside.KindTwoRefusals) + ": a refused body with an Idempotency-Key":            http.StatusBadRequest,
 		edits + ": " + string(sidebyside.KindTwoRefusals) + ": the valid body under the key a refused body named": http.StatusOK,
 		edits + ": " + string(sidebyside.KindRefusal) + ": " + sidebyside.StateDeletedDocument:                    http.StatusGone,
@@ -678,23 +678,63 @@ func TestTheRecorderSendsTheLaterKindsOfRequestADocumentEditDeclares(t *testing.
 	})
 }
 
+// The odd values of an edit's members are a test of their own, with the valid request as one caller alone. So
+// are those of an ask's members and of a comment's edit.
+func TestTheRecorderSendsTheOddValuesADocumentEditDeclares(t *testing.T) {
+	t.Parallel()
+	const edits = "POST /api/v2/artifacts/{id}/edits"
+	world := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
+	recordOneKind(t, world, edits, sidebyside.KindOddValue)
+}
+
+// An ask, a comment's edit and a delete each send many requests, so for each of them the kinds from
+// the sort on, with the refusals and guards, are a test of their own, with the valid request as one
+// caller alone. The odd values of an ask and of a comment's edit are a third test, and so are a delete's refusals.
 func TestTheRecorderSendsEachKindOfRequestAnAskDeclares(t *testing.T) {
 	t.Parallel()
 	const asks = "POST /api/v1/issues/{key}/asks"
 	world := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
-	requireRecordedAnswers(t, recordEachKind(t, world, asks), map[string]int{
+	requireRecordedAnswers(t, recordEarlierKinds(t, world, asks), map[string]int{
 		asks + ": " + string(sidebyside.KindMissingRecord) + ": {key}": http.StatusNotFound,
 	})
+}
+
+func TestTheRecorderSendsTheLaterKindsOfRequestAnAskDeclares(t *testing.T) {
+	t.Parallel()
+	const asks = "POST /api/v1/issues/{key}/asks"
+	world := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
+	recordLaterKinds(t, world, asks, sidebyside.KindOddValue)
+}
+
+func TestTheRecorderSendsTheOddValuesAnAskDeclares(t *testing.T) {
+	t.Parallel()
+	const asks = "POST /api/v1/issues/{key}/asks"
+	world := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
+	recordOneKind(t, world, asks, sidebyside.KindOddValue)
 }
 
 func TestTheRecorderSendsEachKindOfRequestACommentEditDeclares(t *testing.T) {
 	t.Parallel()
 	const comment = "PATCH /api/v2/comments/{id}"
 	world := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
-	requireRecordedAnswers(t, recordEachKind(t, world, comment), map[string]int{
+	recordEarlierKinds(t, world, comment)
+}
+
+func TestTheRecorderSendsTheLaterKindsOfRequestACommentEditDeclares(t *testing.T) {
+	t.Parallel()
+	const comment = "PATCH /api/v2/comments/{id}"
+	world := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
+	requireRecordedAnswers(t, recordLaterKinds(t, world, comment, sidebyside.KindOddValue), map[string]int{
 		comment + ": " + string(sidebyside.KindRefusal) + ": " + sidebyside.StateSharedPrefix: http.StatusConflict,
 		comment + ": " + string(sidebyside.KindRefusal) + ": " + sidebyside.StateDeletedPost:  http.StatusConflict,
 	})
+}
+
+func TestTheRecorderSendsTheOddValuesACommentEditDeclares(t *testing.T) {
+	t.Parallel()
+	const comment = "PATCH /api/v2/comments/{id}"
+	world := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
+	recordOneKind(t, world, comment, sidebyside.KindOddValue)
 }
 
 // A person who releases a task says that its processes have stopped, and is refused without it; a daemon's
@@ -743,9 +783,17 @@ func TestTheRecorderSendsTheLaterKindsOfRequestADeleteDeclares(t *testing.T) {
 	t.Parallel()
 	const deletes = "DELETE /api/v2/artifacts/{id}"
 	world := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
-	requireRecordedAnswers(t, recordLaterKinds(t, world, deletes), map[string]int{
+	requireRecordedAnswers(t, recordLaterKinds(t, world, deletes, sidebyside.KindRefusal), map[string]int{
 		deletes + ": " + string(sidebyside.KindHeader) + ": Accept-Encoding: gzip": http.StatusNoContent,
 	})
+}
+
+// A delete's refusals each need a document in another state, so they are a third test of the delete.
+func TestTheRecorderSendsTheRefusalsADeleteDeclares(t *testing.T) {
+	t.Parallel()
+	const deletes = "DELETE /api/v2/artifacts/{id}"
+	world := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
+	recordOneKind(t, world, deletes, sidebyside.KindRefusal)
 }
 
 func TestTheRecorderSendsEachKindOfRequestARunDeclares(t *testing.T) {
@@ -781,16 +829,40 @@ func recordEachKind(t *testing.T, w *callerfixture.CallerWorld, mounts ...string
 	return recordKindsExcept(t, w, callerfixture.CapturedCallers(), nil, mounts...)
 }
 
+// recordEarlierKinds sends mount the declared kinds before the sort, as each caller. recordLaterKinds sends it
+// the kinds from the sort on, with the refusals and guards, as one caller alone, but for the kinds it leaves
+// to a test of their own, and recordOneKind sends it such a kind alone, as that one caller.
 func recordEarlierKinds(t *testing.T, w *callerfixture.CallerWorld, mount string) []sidebyside.Request {
 	t.Helper()
 	later := sidebyside.DeclaredKinds[slices.Index(sidebyside.DeclaredKinds, sidebyside.KindSort):]
 	return recordKindsExcept(t, w, callerfixture.CapturedCallers(), append(slices.Clone(later), sidebyside.KindRefusal, sidebyside.KindGuard), mount)
 }
 
-func recordLaterKinds(t *testing.T, w *callerfixture.CallerWorld, mount string) []sidebyside.Request {
+func recordLaterKinds(t *testing.T, w *callerfixture.CallerWorld, mount string, leaves ...sidebyside.Kind) []sidebyside.Request {
 	t.Helper()
 	earlier := sidebyside.DeclaredKinds[:slices.Index(sidebyside.DeclaredKinds, sidebyside.KindSort)]
-	return recordKindsExcept(t, w, []callerfixture.CapturedCaller{sideBySideCaller(t, admittedFirst[0])}, append(slices.Clone(earlier), sidebyside.KindCredential), mount)
+	return recordAsOneCaller(t, w, mount, slices.Concat(earlier, []sidebyside.Kind{sidebyside.KindCredential}, leaves))
+}
+
+func recordOneKind(t *testing.T, w *callerfixture.CallerWorld, mount string, kind sidebyside.Kind) []sidebyside.Request {
+	t.Helper()
+	others := slices.DeleteFunc(append(slices.Clone(sidebyside.DeclaredKinds), sidebyside.KindCredential, sidebyside.KindRefusal, sidebyside.KindGuard),
+		func(other sidebyside.Kind) bool { return other == kind })
+	return recordAsOneCaller(t, w, mount, others)
+}
+
+// recordAsOneCaller sends mount every kind but leaves, as the first caller of admittedFirst alone. With every
+// caller, the recorder sends the kinds as the first that the route answers 2xx; with this one alone, a route
+// that refused it would answer each kind with that refusal, so the test requires its 2xx.
+func recordAsOneCaller(t *testing.T, w *callerfixture.CallerWorld, mount string, leaves []sidebyside.Kind) []sidebyside.Request {
+	t.Helper()
+	lines := recordKindsExcept(t, w, []callerfixture.CapturedCaller{sideBySideCaller(t, admittedFirst[0])}, leaves, mount)
+	if !slices.ContainsFunc(lines, func(line sidebyside.Request) bool {
+		return line.Mount == mount && line.Kind == sidebyside.KindCaller && line.Setup == 0 && line.Sent() && line.Answer.Status/100 == 2
+	}) {
+		t.Errorf("%s: its valid request as %s is answered no 2xx, so the kinds of this test would go as a caller it refuses", mount, admittedFirst[0])
+	}
+	return lines
 }
 
 // recordKindsExcept sends each route every kind of request but those that it leaves to another test of the route.
