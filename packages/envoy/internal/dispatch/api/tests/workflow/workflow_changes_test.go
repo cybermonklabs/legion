@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -59,7 +60,7 @@ func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 	issue := testserver.CreateTestIssue(t, handler, "WF", "A planned issue")
 	hidden := testserver.CreateTestIssue(t, handler, "PRIV", "A private planned issue")
 
-	plan, privatePlan := uuid.NewString(), uuid.NewString()
+	plan, privatePlan := "00000000-0000-4000-8000-000000000001", uuid.NewString()
 	for _, write := range []struct{ issue, project, id string }{{issue, "WF", plan}, {hidden, "PRIV", privatePlan}} {
 		apitest.PutPlanRecordOK(t, handler, write.issue, write.id, map[string]any{
 			"actor": apitest.DaemonSessionOf(write.project), "generation": 1, "source": "default",
@@ -78,10 +79,10 @@ func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 		`update workflow_nodes set made_by = '{"kind": "session", "id": "legion-daemon:PRIV"}' where kind = 'step' and id = $1`, privateAcceptance)
 
 	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
-	retimeWrites(t, database, "plan", plan, day.Add(9*time.Hour))
+	retimeWrites(t, database, "plan", plan, day.Add(10*time.Hour))
 	retimeWrites(t, database, "step", implementer, day.Add(9*time.Hour+30*time.Minute))
 	retimeWrites(t, database, "step", acceptance, day.Add(10*time.Hour), day.Add(24*time.Hour))
-	retimeWrites(t, database, "step", privateAcceptance, day.Add(11*time.Hour))
+	retimeWrites(t, database, "step", privateAcceptance, day.Add(10*time.Hour))
 	retimeWrites(t, database, "plan", privatePlan, day.Add(24*time.Hour-time.Microsecond))
 
 	read := func(login, query string) ([]workflowChangeRead, []byte) {
@@ -103,17 +104,19 @@ func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 			return a.Node == b.Node && a.Kind == b.Kind && a.Issue == b.Issue && a.ChangedAt.Equal(b.ChangedAt)
 		})
 	}
-	planWrite := workflowChangeRead{Node: plan, Kind: "plan", Issue: issue, ChangedAt: day.Add(9 * time.Hour)}
+	planWrite := workflowChangeRead{Node: plan, Kind: "plan", Issue: issue, ChangedAt: day.Add(10 * time.Hour)}
 	acceptanceStart := workflowChangeRead{Node: acceptance, Kind: "acceptance", Issue: issue, ChangedAt: day.Add(10 * time.Hour)}
-	privateRun := workflowChangeRead{Node: privateAcceptance, Kind: "acceptance", Issue: issue, ChangedAt: day.Add(11 * time.Hour)}
+	privateRun := workflowChangeRead{Node: privateAcceptance, Kind: "acceptance", Issue: issue, ChangedAt: day.Add(10 * time.Hour)}
 	privateWrite := workflowChangeRead{Node: privatePlan, Kind: "plan", Issue: hidden, ChangedAt: day.Add(24*time.Hour - time.Microsecond)}
 	acceptanceEnd := workflowChangeRead{Node: acceptance, Kind: "acceptance", Issue: issue, ChangedAt: day.Add(24 * time.Hour)}
 
-	if got, _ := read("alice", "day=2026-12-07"); !same(got, []workflowChangeRead{planWrite, acceptanceStart, privateRun, privateWrite}) {
-		t.Fatalf("alice's changes of 2026-12-07 = %+v, want the plan, the acceptance run's start, the private daemon's run and the private plan, in time order",
+	runs := []workflowChangeRead{acceptanceStart, privateRun}
+	slices.SortFunc(runs, func(a, b workflowChangeRead) int { return strings.Compare(a.Node, b.Node) })
+	if got, _ := read("alice", "day=2026-12-07"); !same(got, []workflowChangeRead{runs[0], runs[1], planWrite, privateWrite}) {
+		t.Fatalf("alice's changes of 2026-12-07 = %+v, want the two acceptance runs in the order of their ids, the plan of the same instant and the private plan",
 			got)
 	}
-	if got, _ := read("bob", "day=2026-12-07"); !same(got, []workflowChangeRead{planWrite, acceptanceStart}) {
+	if got, _ := read("bob", "day=2026-12-07"); !same(got, []workflowChangeRead{acceptanceStart, planWrite}) {
 		t.Fatalf("bob's changes of 2026-12-07 = %+v, want none of PRIV's and none that its daemon made, since he does not see that project", got)
 	}
 	if got, _ := read("alice", "day=2026-12-08"); !same(got, []workflowChangeRead{acceptanceEnd}) {

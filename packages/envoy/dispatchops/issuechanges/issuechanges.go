@@ -19,6 +19,12 @@ import (
 // Operations is the module's set.
 var Operations = routing.NewSet("issue-changes", routing.Policy{Versions: routing.OnlyInternal, Kind: routing.KindCollection})
 
+// DesignGateChanges says what the changes of design-gate records are, at each address that answers them.
+const DesignGateChanges = "The changes of issues' design-gate records in a UTC day, oldest first by changed_at and then id: " +
+	"each change's id, its issue and when it changed. An issue's record is its design gates and its publication's " +
+	"open; a write that leaves the record as it was, a republish, is no change. The changes of an issue whose " +
+	"project the caller does not see are left out."
+
 // DesignGatePaging pages a day's changes of design-gate records.
 var DesignGatePaging = resource.PagedBy(keyset.Order{Name: "day", Fixed: true, Columns: []keyset.Column{
 	{SQL: "c.changed_at", Type: keyset.Time}, {SQL: "c.id", Type: keyset.Integer},
@@ -26,12 +32,9 @@ var DesignGatePaging = resource.PagedBy(keyset.Order{Name: "day", Fixed: true, C
 
 var DesignGates = routing.Declare(Operations, routing.Operation[DayInput, DesignGatesAnswer]{
 	Huma: huma.Operation{
-		Method: http.MethodGet,
-		Path:   "/design-gate-changes",
-		Description: "The changes of issues' design-gate records in a UTC day, oldest first by changed_at and then id: " +
-			"each change's id, its issue and when it changed. An issue's record is its design gates and its publication's " +
-			"open; a write that leaves the record as it was, a republish, is no change. The changes of an issue whose " +
-			"project the caller does not see are left out. " + dayRefused,
+		Method:      http.MethodGet,
+		Path:        "/design-gate-changes",
+		Description: DesignGateChanges + " " + dayRefused,
 	},
 	Policy: changeList("design-gate-changes", DesignGatePaging, apicode.DesignGateChangesDayInvalid),
 })
@@ -40,6 +43,14 @@ type DesignGatesAnswer struct {
 	Body dispatchwire.List[wire.DesignGateChangeV2]
 }
 
+// WorkflowChanges says what the writes of plans and of acceptance runs are, at each address that answers them.
+const WorkflowChanges = "The writes of issues' plans and of runs of their acceptance steps in a UTC day, oldest first by the " +
+	"time of the write, then by kind and node: each write's workflow node (the plan's or the run's id), kind " +
+	"(plan or acceptance), issue, and changed_at, the time Dispatch stamped the write with. A node written twice " +
+	"that day, such as a run's start and its end, answers one row for each write. A run of any other role is " +
+	"left out, and so are the writes of an issue whose project the caller does not see and a run that an agent of " +
+	"such a project recorded. A listed write appends no event of the issue, so this read is where its time is read."
+
 // WorkflowPaging pages a day's writes of plans and of acceptance runs.
 var WorkflowPaging = resource.PagedBy(keyset.Order{Name: "day", Fixed: true, Columns: []keyset.Column{
 	{SQL: "changed_at", Type: keyset.Time}, {SQL: "kind", Type: keyset.Text}, {SQL: "node", Type: keyset.Text},
@@ -47,14 +58,9 @@ var WorkflowPaging = resource.PagedBy(keyset.Order{Name: "day", Fixed: true, Col
 
 var Workflow = routing.Declare(Operations, routing.Operation[DayInput, WorkflowAnswer]{
 	Huma: huma.Operation{
-		Method: http.MethodGet,
-		Path:   "/workflow-changes",
-		Description: "The writes of issues' plans and of runs of their acceptance steps in a UTC day, oldest first by the " +
-			"time of the write, then by kind and node: each write's workflow node (the plan's or the run's id), kind " +
-			"(plan or acceptance), issue, and changed_at, the time Dispatch stamped the write with. A node written twice " +
-			"that day, such as a run's start and its end, answers one row for each write. A run of any other role is " +
-			"left out, and so are the writes of an issue whose project the caller does not see and a run that an agent of " +
-			"such a project recorded. A listed write appends no event of the issue, so this read is where its time is read. " + dayRefused,
+		Method:      http.MethodGet,
+		Path:        "/workflow-changes",
+		Description: WorkflowChanges + " " + dayRefused,
 	},
 	Policy: changeList("workflow-changes", WorkflowPaging, apicode.WorkflowChangesDayInvalid),
 })

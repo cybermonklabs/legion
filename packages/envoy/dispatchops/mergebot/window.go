@@ -67,6 +67,17 @@ type DecisionsAnswer struct {
 	Body wire.MergeWindowDecisionListV2
 }
 
+// LabelWrites says what the writes of the held label are, at each address that answers them.
+const LabelWrites = "The merge window's writes of the merge-window:held label for repo (owner/name, read in lower case) on day (YYYY-MM-DD, UTC): " +
+	"each write written that day, oldest first (by written_at, then as recorded). " +
+	"A write gives the pull request's number, the head the window judged, its action (add or remove), " +
+	"when it was written, and its outcome: written, absent (a remove of a label the pull request did not hold), failed (GitHub refused it, or it was never sent) " +
+	"or unknown (it ended with no answer, a server error or an unreadable answer, so it may have landed). " +
+	"The window writes the label of a repository of DISPATCH_MERGE_WINDOW_CI_GATE after each decision, to match the verdict, " +
+	"sending again at the next pass each label a failed write, or one of unknown outcome, left unmatched, " +
+	"and removes its own adds, those of unknown outcome included, from the open pull requests of a repository that left that setting. " +
+	"A day with no write returns an empty list."
+
 // LabelPaging pages a day's writes of the merge window's held label.
 var LabelPaging = resource.PagedBy(keyset.Order{Name: "day", Fixed: true, Columns: []keyset.Column{
 	{SQL: "written_at", Type: keyset.Time}, {SQL: "id", Type: keyset.Integer},
@@ -76,16 +87,8 @@ var Labels = routing.Declare(Operations, routing.Operation[LabelsInput, LabelsAn
 	Huma: huma.Operation{
 		Method: http.MethodGet,
 		Path:   "/merge-window/labels",
-		Description: "The merge window's writes of the merge-window:held label for repo (owner/name, read in lower case) on day (YYYY-MM-DD, UTC): " +
-			"each write written that day, oldest first (by written_at, then as recorded). " +
-			"A write gives the pull request's number, the head the window judged, its action (add or remove), " +
-			"when it was written, and its outcome: written, absent (a remove of a label the pull request did not hold), failed (GitHub refused it, or it was never sent) " +
-			"or unknown (it ended with no answer, a server error or an unreadable answer, so it may have landed). " +
-			"The window writes the label of a repository of DISPATCH_MERGE_WINDOW_CI_GATE after each decision, to match the verdict, " +
-			"sending again at the next pass each label a failed write, or one of unknown outcome, left unmatched, " +
-			"and removes its own adds, those of unknown outcome included, from the open pull requests of a repository that left that setting. " +
-			"A day with no write returns an empty list. " +
-			"A repo that is not owner/name returns 400 INVALID_REPOSITORY. A day that is not a date returns 400 INVALID_QUERY. " +
+		Description: LabelWrites +
+			" A repo that is not owner/name returns 400 INVALID_REPOSITORY. A day that is not a date returns 400 INVALID_QUERY. " +
 			"A request without one of them, or with one of them twice, returns 400 INVALID_INPUT. " +
 			"This route reads stored writes and makes no GitHub request.",
 	},
