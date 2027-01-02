@@ -2500,8 +2500,10 @@ func catalogOf(entries ...string) []column {
 // EXISTS adds to a table of another schema that already has that column, and leaves out the subtest of
 // a column that ADD COLUMN adds to a table of another schema when only the public table of that name
 // has that column, also beside an ADD COLUMN IF NOT EXISTS of that column to the public table, which
-// adds nothing. It refuses as UNKNOWN when the untouched run read no relation or column of a
-// template. Each expected subtest name comes from go test. It runs no old catalog assertion.
+// adds nothing. It leaves out the subtest of a column that ADD COLUMN adds to a table that lacks it,
+// when another table of the same schema has a column of that name. It refuses as UNKNOWN when the
+// untouched run read no relation or column of a template. Each expected subtest name comes from go
+// test. It runs no old catalog assertion.
 // A new failure in the store package also fails the package on the candidate-migrated schema alone, and
 // the comparison refuses that too. In each case, untouched and migrated are the store package's integer
 // columns on each schema, and refused names each column whose write the candidate-migrated schema
@@ -2593,6 +2595,9 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 		{name: "a column that ADD COLUMN adds to a table of another schema, which only the public table of that name has, beside an ADD COLUMN IF NOT EXISTS of it to the public table",
 			untouched: fields("claims.deaths"), catalog: append(catalogOf("claims.", "claims.deaths", "claims.tree_left"), column{relation: relation{schema: "other", table: "claims"}}),
 			migrated: fields("claims.deaths claims.tree_left"), migration: ifNotExists + "\nalter table other.claims add column tree_left integer;", wantNotRun: []string{"claims.tree_left"}},
+		{name: "a column that ADD COLUMN adds to a table that lacks it, when another table of that schema has a column of that name",
+			untouched: fields("claims.deaths"), catalog: catalogOf("claims.", "claims.deaths", "claims.tree_left", "goal_notes."),
+			migrated: fields("claims.deaths goal_notes.tree_left"), migration: "alter table goal_notes add column tree_left integer;", wantNotRun: []string{"goal_notes.tree_left"}},
 		{name: "a column the candidate adds when the untouched run read no relation or column of a template",
 			untouched: fields("claims.deaths"), catalog: []column{}, migrated: fields("claims.deaths claims.tree_left"),
 			added: []string{"claims.tree_left"}, wantRefused: []string{noCatalog}, wantNotRun: []string{"claims.tree_left"}},
