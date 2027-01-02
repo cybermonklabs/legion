@@ -227,4 +227,14 @@ func TestAnIssueReadLeavesOutWhatRestsOnAnUnseenProject(t *testing.T) {
 			}
 		}
 	}
+
+	observe(legion.AdmissionKey, legion.FieldAdmission, `{}`)
+	from, before := observed.Add(500*time.Millisecond), holds.asked.Load()
+	observe(legion.AdmissionKey, legion.FieldAdmission, strings.ReplaceAll(admission("tree_parked", nil), child, fixture.Hidden.Issue))
+	if got := reported(apitest.SightOutsider, from, observed.Add(500*time.Millisecond)); len(got) != 0 {
+		t.Errorf("a hold of an issue of HIDDEN alone is a change for a reader who does not see it:\n%s", strings.Join(got, "\n"))
+	}
+	if asked := holds.asked.Load() - before; asked != 0 {
+		t.Errorf("%d statements read the issues above an issue of HIDDEN, want none", asked)
+	}
 }

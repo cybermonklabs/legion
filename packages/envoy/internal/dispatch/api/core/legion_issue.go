@@ -134,12 +134,8 @@ func (s *Server) ReadLegionIssue(ctx context.Context, content *store.Pool, key s
 			}
 			hold := current.Admission.HoldOf(key)
 			if misses {
-				told, err := LegionHoldsTold(ctx, tx, []legion.HeldIssue{hold})
-				if err != nil {
+				if err := WithholdLegionHolds(ctx, tx, []*legion.HeldIssue{&hold}); err != nil {
 					return LegionIssueResponse{}, err
-				}
-				if !told(hold) {
-					hold.Reason = ""
 				}
 			}
 			answer.StartWait, answer.StartHoldReason = childStartWait(&answer, current.Admission, len(blockers) != 0, hold.Reason)
@@ -213,9 +209,12 @@ var legionHoldReads = []struct {
 	{holdOnIssuesAbove, `select i.key, ` + refs.IssueAncestorsTerm("i.parent_key") + ` from issues i where i.key = any($1::text[])`},
 }
 
-// LegionHoldsTold reads what holds rest on. The function that it answers says of one of them whether the caller, who misses
-// rows, is told its reason.
-func LegionHoldsTold(ctx context.Context, q store.Queryer, holds []legion.HeldIssue) (func(legion.HeldIssue) bool, error) {
+// WithholdLegionHolds keeps in each of holds what the caller, who misses rows, sees: the names in HeldBy, and the reason
+// where the caller sees what it rests on. A hold that loses its reason loses its names too.
+func WithholdLegionHolds(ctx context.Context, q store.Queryer, holds []*legion.HeldIssue) error {
+	if len(holds) == 0 {
+		return nil
+	}
 	defer AuthTimeOf(ctx).Span()()
 	asked, around := map[legionHoldBasis][]string{}, map[legionHoldBasis]map[string][]string{}
 	var named, gated []string
@@ -226,11 +225,11 @@ func LegionHoldsTold(ctx context.Context, q store.Queryer, holds []legion.HeldIs
 		}
 		named = append(named, hold.HeldBy...)
 	}
-	above := func(hold legion.HeldIssue) []string {
+	above := func(hold *legion.HeldIssue) []string {
 		return slices.Concat(hold.HeldBy, around[holdOnIssuesAbove][hold.Issue])
 	}
-	var hidden, unseenGates map[string]bool
-	err := store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(owner store.Queryer) (err error) {
+	var unseen, unseenGates map[string]bool
+	if err := store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(owner store.Queryer) (err error) {
 		for _, read := range legionHoldReads {
 			if around[read.basis], err = issuesAround(ctx, owner, read.statement, asked[read.basis]); err != nil {
 				return err
@@ -239,7 +238,7 @@ func LegionHoldsTold(ctx context.Context, q store.Queryer, holds []legion.HeldIs
 				named = append(named, keys...)
 			}
 		}
-		if hidden, err = HiddenIssueKeys(ctx, owner, named); err != nil {
+		if unseen, err = HiddenIssueKeys(ctx, owner, named); err != nil {
 			return err
 		}
 		for _, hold := range holds {
@@ -249,11 +248,11 @@ func LegionHoldsTold(ctx context.Context, q store.Queryer, holds []legion.HeldIs
 		}
 		unseenGates, err = issuesOfUnseenGates(ctx, owner, gated)
 		return err
-	})
-	if err != nil {
-		return nil, err
+	}); err != nil {
+		return err
 	}
-	return func(hold legion.HeldIssue) bool {
+	hidden := func(key string) bool { return unseen[key] }
+	told := func(hold *legion.HeldIssue) bool {
 		switch basis := legionHoldBases[hold.Reason]; basis {
 		case holdOnItself:
 			return true
@@ -262,14 +261,21 @@ func LegionHoldsTold(ctx context.Context, q store.Queryer, holds []legion.HeldIs
 			if len(holders) == 0 {
 				holders = around[basis][hold.Issue]
 			}
-			return slices.ContainsFunc(holders, func(key string) bool { return !hidden[key] })
+			return slices.ContainsFunc(holders, func(key string) bool { return !unseen[key] })
 		case holdOnIssuesAbove:
-			return !slices.ContainsFunc(above(hold), func(key string) bool { return hidden[key] }) &&
+			return !slices.ContainsFunc(above(hold), hidden) &&
 				(hold.Reason != legion.HoldDesignGate ||
 					!slices.ContainsFunc(append(above(hold), hold.Issue), func(key string) bool { return unseenGates[key] }))
 		}
 		return false
-	}, nil
+	}
+	for _, hold := range holds {
+		if !told(hold) {
+			hold.Reason, hold.HeldBy = "", nil
+		}
+		hold.HeldBy = without(hold.HeldBy, hidden)
+	}
+	return nil
 }
 
 func issuesAround(ctx context.Context, q store.Queryer, statement string, keys []string) (map[string][]string, error) {
