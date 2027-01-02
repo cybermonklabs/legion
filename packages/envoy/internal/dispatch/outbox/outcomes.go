@@ -144,9 +144,9 @@ type outcome struct {
 	state outcomeState
 	// reached is every destination the batch reached, in the order of the event's destinations,
 	// and refused every one NATS refused for good, with its error (sendState refused).
-	reached []string
-	refused []refusedDestination
-	batched []string
+	reached   []string
+	refused   []refusedDestination
+	whileHeld []string
 	// attempts and failure are the backed-off event's attempt count and why it failed.
 	attempts int
 	failure  string
@@ -213,7 +213,7 @@ func (d destination) owedKey() string {
 }
 
 func (o outcome) marks(holds bool) bool {
-	return o.state == published && (holds || len(o.batched) == 0)
+	return o.state == published && (holds || len(o.whileHeld) == 0)
 }
 
 type refusedDestination struct {
@@ -273,7 +273,7 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) (result
 		case reached:
 			result.reached = append(result.reached, send.dest.subject)
 			if send.batched || send.dest.forward.storedByRoleService() {
-				result.batched = append(result.batched, send.dest.subject)
+				result.whileHeld = append(result.whileHeld, send.dest.subject)
 			}
 		case refused:
 			result.refused = append(result.refused, refusedDestination{subject: send.dest.subject, err: send.err.Error()})
@@ -548,10 +548,10 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 		for _, topic := range result.reached {
 			reachedIDs = append(reachedIDs, result.id)
 			reachedTopics = append(reachedTopics, topic)
-			reachedBatched = append(reachedBatched, slices.Contains(result.batched, topic))
+			reachedBatched = append(reachedBatched, slices.Contains(result.whileHeld, topic))
 		}
 		owedKnown = append(owedKnown, result.owedKnown)
-		batched = append(batched, len(result.batched) != 0)
+		batched = append(batched, len(result.whileHeld) != 0)
 		owedSeqs = append(owedSeqs, int32(result.owedSeq))
 		for _, key := range result.owed {
 			owedIDs = append(owedIDs, result.id)
@@ -570,7 +570,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			recipientReasons = append(recipientReasons, row.Reason)
 			recipientPlaces = append(recipientPlaces, int64(row.Place))
 			recipientFollows = append(recipientFollows, row.Follows)
-			recipientBatched = append(recipientBatched, row.Batched)
+			recipientBatched = append(recipientBatched, row.WhileHeld)
 			recipientTryUnknown = append(recipientTryUnknown, result.earlierTrace)
 			var ago *float64
 			reason := ""

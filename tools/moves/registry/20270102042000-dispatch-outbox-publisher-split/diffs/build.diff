@@ -1,5 +1,5 @@
 diff --git a/packages/envoy/internal/dispatch/outbox/BUILD.bazel b/packages/envoy/internal/dispatch/outbox/BUILD.bazel
-index b67044d22599a580eaaee144f2fdfbcb59d05875..de1e4192bf5e8f49268f9457a999d1569a4906ab 100644
+index 29221c8de2bb3a1bdcd0375f8e6920dcf4bd99fc..c2e1822b5116131cbc59ea2af37972cdbcc7caa7 100644
 --- a/packages/envoy/internal/dispatch/outbox/BUILD.bazel
 +++ b/packages/envoy/internal/dispatch/outbox/BUILD.bazel
 @@ -234,11 +234,13 @@ ROLE_ORDERS = {
@@ -26,8 +26,8 @@ index b67044d22599a580eaaee144f2fdfbcb59d05875..de1e4192bf5e8f49268f9457a999d156
 +        "payloads.go",
          "plan_chains.go",
          "prior_sends.go",
-         "publisher.go",
-@@ -276,6 +280,7 @@ go_library(
+         "private_copies.go",
+@@ -277,6 +281,7 @@ go_library(
          "session_copies.go",
          "stand_in.go",
          "stop_pass.go",
