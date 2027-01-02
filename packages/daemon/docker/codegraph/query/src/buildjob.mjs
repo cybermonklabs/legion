@@ -3,9 +3,10 @@
 //   GET  <url>               -> { repositoryId, commit, name }
 //   GET  <url>/checkout.tar  -> the service's detached checkout of the commit, .git included
 //   PUT  <url>/database      <- the sealed database, zstd-compressed, with X-Raw-Sha256 and X-Raw-Size
-// It runs CodeGraph's own full build (`codegraph init --yes --local-only .`) in the checkout, in the environment of every
-// CodeGraph process of the service (run.mjs codegraphEnv). It prints one JSON line of counts and times, never the
-// CLI's output, a path or the token, and exits 0 once the service has taken the database.
+// It runs CodeGraph's own full build (`codegraph init --yes --local-only .`) in the checkout, into a new empty .codegraph
+// directory in place of anything the commit tracks there, in the environment of every CodeGraph process of the service
+// (run.mjs codegraphEnv). It prints one JSON line of counts and times, never the CLI's output, a path or the token, and
+// exits 0 once the service has taken the database.
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -14,6 +15,7 @@ import { pipeline } from "node:stream/promises";
 import zlib from "node:zlib";
 import { codegraphCli } from "./config.mjs";
 import { json, request } from "./http.mjs";
+import { freshIndexDir } from "./index-dir.mjs";
 import { createLogger } from "./log.mjs";
 import { codegraphEnv } from "./run.mjs";
 import { seal } from "./seal.mjs";
@@ -36,7 +38,7 @@ async function call(url, options, retryDelayMs) {
       const body = typeof options.body === "function" ? options.body() : options.body;
       const res = await request(url, { ...options, body });
       if (res.status < 500 || attempt >= RETRIES) return res;
-    } catch (error) {
+    } catch {
       if (attempt >= RETRIES) throw new Stop("unreachable");
     }
     await sleep(retryDelayMs * attempt);
@@ -127,13 +129,21 @@ export async function buildJob(
     });
     if (head.status !== 0 || head.stdout.trim() !== build.commit) throw new Stop("wrong-commit");
 
+    // The build's own empty index directory: stock init does not rebuild a database the commit tracks there, and
+    // follows a symlink the commit tracks there out of the checkout.
+    let index;
+    try {
+      index = freshIndexDir(tree);
+    } catch {
+      throw new Stop("bad-checkout");
+    }
     const initStarted = Date.now();
     const init = await run(cli, ["init", "--yes", "--local-only", "."], {
       cwd: tree,
       env: codegraphEnv(home, env),
     });
     const initMs = Date.now() - initStarted;
-    const db = path.join(tree, ".codegraph", "codegraph.db");
+    const db = path.join(index, "codegraph.db");
     if (init.code !== 0 || !fs.existsSync(db)) throw new Stop("init-failed");
     const raw = seal(db);
     const packed = path.join(work, "codegraph.db.zst");

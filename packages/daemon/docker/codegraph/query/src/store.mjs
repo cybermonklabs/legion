@@ -9,6 +9,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { freshIndexDir } from "./index-dir.mjs";
 
 const COMMIT = /^[0-9a-f]{40}$/;
 export const LOCAL_ONLY_GITIGNORE = "*\n"; // what `codegraph init --local-only` writes into .codegraph/.gitignore
@@ -128,8 +129,8 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
       fs.rmSync(staging, { recursive: true, force: true });
       return existing;
     }
-    const index = path.join(staging, name, ".codegraph");
-    fs.mkdirSync(index, { recursive: true });
+    // A new directory in place of whatever the commit tracks at .codegraph, so no write leaves the staged checkout.
+    const index = freshIndexDir(path.join(staging, name));
     fs.writeFileSync(path.join(index, ".gitignore"), LOCAL_ONLY_GITIGNORE);
     const db = path.join(index, "codegraph.db");
     fs.renameSync(dbFile, db);
