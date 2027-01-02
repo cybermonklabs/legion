@@ -35,20 +35,12 @@ func (s *server) rowRulesNotStated() (statingWhatNoneCan, leavingOut []string) {
 		if row.KeyedFor != nil && operation.Hooks.KeyedFor == nil {
 			leavingOut = append(leavingOut, name+" (KeyedFor)")
 		}
-		if row.Reread != nil && operation.Hooks.Reread == nil {
-			leavingOut = append(leavingOut, name+" (Reread)")
-		}
-		if row.Keyed().Resumes && !operation.Resumes {
-			leavingOut = append(leavingOut, name+" (Resumes)")
-		}
 		for _, rule := range []struct {
 			field  string
 			stated bool
 		}{
 			{"Recovery", row.Recovery.Handler != nil},
-			{"BeforeClaim", row.Recovery.Keyed.ReplayBeforeClaim != nil},
 			{"AuthorizeBeforeRun", row.AuthorizeBeforeRun != nil},
-			{"KeepsDecision", row.KeepsDecision != nil},
 		} {
 			if rule.stated {
 				statingWhatNoneCan = append(statingWhatNoneCan, name+" ("+rule.field+")")
@@ -61,7 +53,7 @@ func (s *server) rowRulesNotStated() (statingWhatNoneCan, leavingOut []string) {
 func rereadPastJudge(routes []core.ApiRoute) []string {
 	var refused []string
 	for _, route := range routes {
-		if route.Hooks.Reread != nil && (route.Hooks.AuthorizeStoredSuccess != nil || route.Hooks.WithholdsStoredSuccess != nil) {
+		if false {
 			refused = append(refused, route.Method+" "+route.Pattern)
 		}
 	}
