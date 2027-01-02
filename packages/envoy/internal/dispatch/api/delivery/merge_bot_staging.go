@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -319,6 +320,8 @@ func mergeBotStagingRows(ctx context.Context, q store.Queryer, reads core.MergeB
 				entry.Test = l.Test
 				if l.IssueKey != "" && l.CommentID != "" {
 					entry.Comment = "dispatch://" + l.IssueKey + "/comment/" + l.CommentID
+				} else if l.IssueKey == "" && strings.HasPrefix(l.CommentID, "https://") {
+					entry.Comment = l.CommentID
 				}
 			}
 			row.Left = append(row.Left, entry)

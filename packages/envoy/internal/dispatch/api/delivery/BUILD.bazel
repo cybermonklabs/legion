@@ -41,6 +41,7 @@ go_library(
         "merge_bot_staging.go",
         "merge_bot_target_reports.go",
         "merge_bot_tell.go",
+        "merge_bot_tell_pull_request.go",
         "merge_window_decisions.go",
         "merge_window_labels.go",
         "merge_window_tail.go",

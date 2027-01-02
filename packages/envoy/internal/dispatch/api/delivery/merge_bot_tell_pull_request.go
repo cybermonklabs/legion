@@ -1,0 +1,132 @@
+package delivery
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// MergeBotPullRequestComments reads and writes the comments of a pull request on GitHub, for the
+// merge bot's tell of a departure whose pull request has no Dispatch issue. ListPullRequestComments
+// answers every comment of the pull request number in repo (owner/name), and
+// CreatePullRequestComment posts body as a new comment there and answers the comment GitHub stored.
+type MergeBotPullRequestComments interface {
+	ListPullRequestComments(ctx context.Context, repo string, number int) ([]githubapp.IssueComment, error)
+	CreatePullRequestComment(ctx context.Context, repo string, number int, body string) (githubapp.IssueComment, error)
+}
+
+var errNoPullRequestComments = errors.New("the merge bot's teller has no way to comment on a pull request")
+
+// WithPullRequestComments is t telling a departure whose pull request has no Dispatch issue with a
+// comment on the pull request through comments. A teller without it answers such a departure with
+// an error and leaves it untold, so that the bot tells it again once a teller can comment.
+func (t *MergeBotTeller) WithPullRequestComments(comments MergeBotPullRequestComments) *MergeBotTeller {
+	t.comments = comments
+	return t
+}
+
+// MergeBotTellMarker is the hidden line that ends the comment which tells left on its pull request.
+// It names the staging, the pull request and the head, so that a tell which cannot know whether
+// GitHub stored its comment finds the comment before it posts another one.
+func MergeBotTellMarker(left mergebot.StagingLeft) string {
+	return fmt.Sprintf("<!-- merge-bot-tell %s #%d %s -->", left.Staging, left.Number, left.Head)
+}
+
+func (t *MergeBotTeller) tellPullRequest(ctx context.Context, left mergebot.StagingLeft) (bool, error) {
+	pool, err := t.s.ReadyPool()
+	if err != nil {
+		return false, err
+	}
+	subject := fmt.Sprintf("%s#%d", left.Repo, left.Number)
+	var told bool
+	var body string
+	err = pool.InBackground(ctx, store.BackgroundStep{
+		Name: "merge-bot-tell", Subject: subject,
+		Opening: func(context.Context, pgx.Tx, int) error { return nil },
+		Work: func(ctx context.Context, tx pgx.Tx) error {
+			var recorded bool
+			if err := tx.QueryRow(ctx, `select exists(select from merge_bot_tells where repo=$1 and number=$2 and head=$3 and staging=$4)`,
+				left.Repo, left.Number, left.Head, left.Staging).Scan(&recorded); err != nil || recorded {
+				return err
+			}
+			if mergeBotForkNotice(left) {
+				forkTold, err := mergebotstore.ForkToldTx(ctx, tx, left)
+				if err != nil {
+					return err
+				}
+				if forkTold {
+					told, err = mergebotstore.InsertTellTx(ctx, tx, left, "")
+					return err
+				}
+			}
+			var mode string
+			if left.Reason != mergebot.LeftFromFork {
+				var err error
+				if mode, err = mergebotstore.StagingModeTx(ctx, tx, left); err != nil {
+					return err
+				}
+			}
+			text, err := mergeBotTellBody(left, mode)
+			if err != nil {
+				return err
+			}
+			body = text + "\n\n" + MergeBotTellMarker(left)
+			return nil
+		},
+	})
+	if err != nil || body == "" {
+		return told, err
+	}
+	url, err := t.postPullRequestTell(ctx, left, body)
+	if err != nil {
+		return false, fmt.Errorf("tell %s of its departure from merge bot staging %s: %w", subject, left.Staging, err)
+	}
+	err = pool.InBackground(ctx, store.BackgroundStep{
+		Name: "merge-bot-tell", Subject: subject,
+		Opening: func(context.Context, pgx.Tx, int) error { return nil },
+		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			told, err = mergebotstore.InsertTellTx(ctx, tx, left, url)
+			return err
+		},
+	})
+	if err != nil {
+		return false, err
+	}
+	return told, nil
+}
+
+func (t *MergeBotTeller) postPullRequestTell(ctx context.Context, left mergebot.StagingLeft, body string) (string, error) {
+	if t.comments == nil {
+		return "", errNoPullRequestComments
+	}
+	marker := MergeBotTellMarker(left)
+	comments, err := t.comments.ListPullRequestComments(ctx, left.Repo, left.Number)
+	if err != nil {
+		return "", fmt.Errorf("read the comments of the pull request: %w", err)
+	}
+	for _, comment := range comments {
+		if strings.Contains(comment.Body, marker) {
+			return mergeBotTellCommentURL(comment)
+		}
+	}
+	comment, err := t.comments.CreatePullRequestComment(ctx, left.Repo, left.Number, body)
+	if err != nil {
+		return "", fmt.Errorf("comment on the pull request: %w", err)
+	}
+	return mergeBotTellCommentURL(comment)
+}
+
+func mergeBotTellCommentURL(comment githubapp.IssueComment) (string, error) {
+	if !strings.HasPrefix(comment.HTMLURL, "https://") {
+		return "", fmt.Errorf("GitHub answered the comment %d with the address %q, not an https URL", comment.ID, comment.HTMLURL)
+	}
+	return comment.HTMLURL, nil
+}

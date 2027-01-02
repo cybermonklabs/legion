@@ -86,7 +86,9 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   `_WORKFLOWS` profile of the same write, read from the members' changed files. So does one whose
   member's list GitHub cut short or answered for another head: no read decides those. A read of a
   change list that fails holds the write until a later step reads it. A ref delete takes
-  `GITHUB_MERGE_BOT_STAGE`: GitHub needs no workflows permission to delete a ref. Each of these calls and pushes carries the grant's placeholder through the proxy, which swaps in the token, and the conflict worker's pushes and fetches for the bot's staging go through the proxy too; the bot reads the
+  `GITHUB_MERGE_BOT_STAGE`: GitHub needs no workflows permission to delete a ref. The comment that
+  tells a pull request with no Dispatch issue why it left a staging, and the read of that pull
+  request's comments before it, take `GITHUB_MERGE_BOT_LAND`. Each of these calls and pushes carries the grant's placeholder through the proxy, which swaps in the token, and the conflict worker's pushes and fetches for the bot's staging go through the proxy too; the bot reads the
   push runs and `merge-bot` runs of App 5341240 as its own, since GitHub names that App as the
   actor of what a profile wrote. While a repository is in
   stage, drain or land mode, startup asks for each of the broker's profiles and reads each such
@@ -99,8 +101,8 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   with `DISPATCH_MIGRATE_STEP=on`, and without it the server does not listen yet. The broker
   answers 502 `MINT_FAILED` for each failed mint, also when its GitHub App is not installed for the
   repository's owner, so read the logged error of a wait that does not end. Stage
-  needs the two `GITHUB_MERGE_BOT_STAGE` profiles, drain and land those, the two
-  `GITHUB_MERGE_BOT_LAND` profiles and `GITHUB_DISPATCH_CHECKS`. Off and print need no broker.
+  needs the two `GITHUB_MERGE_BOT_STAGE` profiles and `GITHUB_MERGE_BOT_LAND`, drain and land
+  those, `GITHUB_MERGE_BOT_LAND_WORKFLOWS` and `GITHUB_DISPATCH_CHECKS`. Off and print need no broker.
 - `DISPATCH_MERGE_WINDOW_CI_GATE` names repositories of `DISPATCH_MERGE_WINDOW_REPOS`, comma
   separated, trimmed, lowercased and each named once, whose pull requests the merge window labels
   `merge-window:held` while their verdict is held. After each decision there the window adds the
@@ -715,7 +717,7 @@ read as a draft whose state is not read now leaves the same way too, with the fa
 
 For any departure, including an unknown or stalled ending, the bot uses the evaluated issue
 claim only if it is known at the staged head. Otherwise it keeps the claim recorded at staging.
-If that rule selects no issue, the bot records the notice without posting a comment.
+If that rule selects no issue, the bot posts the notice as a comment on the pull request.
 
 ## Cancelled-group and setup recovery
 
@@ -929,7 +931,12 @@ unchanged head stays excluded.
 [MergeBotTeller.Tell](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/delivery/merge_bot_tell.go)
 queues the issue comment and its deduplication marker in one transaction, keyed by repository,
 pull request, head and staging. A failed transaction can be retried; a committed marker prevents
-a duplicate comment. A pull request without an issue has a marker with a null comment ID. An
+a duplicate comment. A pull request without an issue gets the notice as a comment on the pull
+request, which ends with the hidden line `<!-- merge-bot-tell <staging> #<number> <head> -->`.
+The bot first reads the pull request's comments, and posts only when none holds that line. It
+records the departure as told, with the comment's URL, only after GitHub answers with the comment,
+so a failed post is tried again at the next step, and a post whose answer was lost is found by
+its line and not posted twice. An
 `unknown`, `stalled` or cancellation result reports its real reason, without inventing a failing
 test. A `not_ready` departure names the fact that held the member in place of a test.
 
@@ -1343,7 +1350,8 @@ The [HTTP API reference](/legion/dispatch/reference/api/) describes each operati
   terminal updates; with `by=ended` it reads instead the stagings that ended on that day, whatever
   day they started. It returns an empty list when none started (or ended). Departure test details
   and comment links for an issue require access to that issue's project, even if the pull request
-  claimed another issue when staging began. This does not redact retry target or key fields. The operator's
+  claimed another issue when staging began. The comment link of a departure with no issue is the
+  URL of the comment on its pull request. This does not redact retry target or key fields. The operator's
   `dispatch merge-bot-staging --repo acme/widgets --day 2026-12-07 --json` prints the wire answer.
 - `GET /api/v2/merge-bot/journal` reads the merge journal: each row written, posted, confirmed,
   refused or whose failure was posted on that day, or a layer of which landed that day, and each
