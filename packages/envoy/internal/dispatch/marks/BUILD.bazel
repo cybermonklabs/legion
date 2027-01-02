@@ -1,0 +1,23 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "marks",
+    srcs = ["agents.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/marks",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["@com_github_jackc_pgx_v5//:pgx"],
+)
+
+go_test(
+    name = "marks_test",
+    size = "small",
+    timeout = "short",
+    srcs = ["agents_test.go"],
+    deadline = 60,
+    embed = [":marks"],
+    services = ["postgres_dispatch"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
