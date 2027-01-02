@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -189,9 +190,10 @@ type judgedPass struct {
 }
 
 type windowStatements struct {
-	mu     sync.Mutex
-	pass   []explaintest.Statement
-	judged []judgedPass
+	reconcileProfile atomic.Pointer[reconcileSQLProfile]
+	mu               sync.Mutex
+	pass             []explaintest.Statement
+	judged           []judgedPass
 }
 
 func (s *windowStatements) send(ctx context.Context, sql string, args []any) {
@@ -210,23 +212,97 @@ func (s *windowStatements) send(ctx context.Context, sql string, args []any) {
 	}
 }
 
+type reconcileSQLKey struct {
+	kind string
+	sql  string
+}
+
+type reconcileSQLSample struct {
+	Calls  int   `json:"calls"`
+	Errors int   `json:"errors"`
+	Rows   int64 `json:"rows"`
+	NS     int64 `json:"ns"`
+}
+
+type reconcileSQLProfile struct {
+	mu      sync.Mutex
+	samples map[reconcileSQLKey]reconcileSQLSample
+}
+
+func (p *reconcileSQLProfile) record(key reconcileSQLKey, elapsed time.Duration, rows int64, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	sample := p.samples[key]
+	sample.Calls++
+	sample.NS += int64(elapsed)
+	if err != nil {
+		sample.Errors++
+	} else {
+		sample.Rows += rows
+	}
+	p.samples[key] = sample
+}
+
+func (p *reconcileSQLProfile) log(t *testing.T, elapsed time.Duration) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	t.Logf("cold reconcile SQL profile wall_ns=%d groups=%d", elapsed.Nanoseconds(), len(p.samples))
+	for key, sample := range p.samples {
+		encoded, err := json.Marshal(struct {
+			Kind string `json:"kind"`
+			SQL  string `json:"sql"`
+			reconcileSQLSample
+		}{key.kind, strings.Join(strings.Fields(key.sql), " "), sample})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("cold reconcile SQL sample %s", encoded)
+	}
+}
+
+type reconcileSQLContext struct{}
+
+type reconcileSQLSpan struct {
+	profile *reconcileSQLProfile
+	sql     string
+	started time.Time
+}
+
 func (s *windowStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	s.send(ctx, data.SQL, data.Args)
+	if profile := s.reconcileProfile.Load(); profile != nil {
+		return context.WithValue(ctx, reconcileSQLContext{}, reconcileSQLSpan{profile, data.SQL, time.Now()})
+	}
 	return ctx
 }
 
-func (s *windowStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (s *windowStatements) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if span, ok := ctx.Value(reconcileSQLContext{}).(reconcileSQLSpan); ok {
+		span.profile.record(reconcileSQLKey{"query", span.sql}, time.Since(span.started), data.CommandTag.RowsAffected(), data.Err)
+	}
+}
 
 func (s *windowStatements) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	for _, q := range data.Batch.QueuedQueries {
 		s.send(ctx, q.SQL, q.Arguments)
 	}
+	if profile := s.reconcileProfile.Load(); profile != nil && len(data.Batch.QueuedQueries) != 0 {
+		return context.WithValue(ctx, reconcileSQLContext{}, reconcileSQLSpan{profile, data.Batch.QueuedQueries[0].SQL, time.Now()})
+	}
 	return ctx
 }
 
-func (s *windowStatements) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+func (s *windowStatements) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	if span, ok := ctx.Value(reconcileSQLContext{}).(reconcileSQLSpan); ok {
+		span.profile.record(reconcileSQLKey{"batch_result", data.SQL}, 0, data.CommandTag.RowsAffected(), data.Err)
+	}
+}
 
-func (s *windowStatements) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+func (s *windowStatements) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchEndData) {
+	if span, ok := ctx.Value(reconcileSQLContext{}).(reconcileSQLSpan); ok {
+		span.profile.record(reconcileSQLKey{"batch", span.sql}, time.Since(span.started), 0, data.Err)
+	}
+}
 
 func (s *windowStatements) startPass() {
 	s.mu.Lock()
@@ -390,7 +466,17 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 		seed.fill(t, numbers)
 		seed.requireEqual(t, numbers)
 	}
+	var reconcile *reconcileSQLProfile
+	if cold && open == verdictTimePRCount {
+		reconcile = &reconcileSQLProfile{samples: make(map[reconcileSQLKey]reconcileSQLSample)}
+		statements.reconcileProfile.Store(reconcile)
+	}
+	reconcileStart := time.Now()
 	r.h.Reconcile()
+	if reconcile != nil {
+		statements.reconcileProfile.Store(nil)
+		reconcile.log(t, time.Since(reconcileStart))
+	}
 	if seed != nil {
 		seed.requireReconciled(t, numbers)
 	}

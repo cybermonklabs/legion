@@ -2,6 +2,7 @@ package mergewindow_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
@@ -29,11 +30,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
+type verdictLeafPhases struct {
+	reconcile, evaluate time.Duration
+	passes              int
+}
+
 type verdictRig struct {
-	h       *mergewindowtest.Harness
-	store   *mergebotstore.Store
-	results *issueResults
-	base    string
+	leafPhases *verdictLeafPhases
+	h          *mergewindowtest.Harness
+	store      *mergebotstore.Store
+	results    *issueResults
+	base       string
 
 	mu          sync.Mutex
 	evaluations []mergewindow.Evaluation
@@ -90,10 +97,35 @@ func newVerdictRig(t *testing.T) *verdictRig {
 	t.Helper()
 	requireDatabaseInCI(t)
 	var options []mergewindowtest.Option
-	if strings.HasPrefix(t.Name(), "TestMergeWindowVerdictForEveryPullRequest/") {
-		options = append(options, mergewindowtest.WithConflictWorkerOptions(conflicts.PrefetchFixtureBlobs), mergewindowtest.WithFixtureOriginObjects)
+	measure := strings.HasPrefix(t.Name(), "TestMergeWindowVerdictForEveryPullRequest/")
+	if measure {
+		options = append(options, mergewindowtest.WithConflictWorkerOptions(conflicts.PrefetchFixtureBlobs), mergewindowtest.MeasureFixtureWorker(true))
 	}
-	return newVerdictRigOn(t, storetest.Open(t), options...)
+	began := time.Now()
+	database := storetest.Open(t)
+	databaseReady := time.Now()
+	r := newVerdictRigOn(t, database, options...)
+	if measure {
+		harnessReady := time.Now()
+		r.leafPhases = &verdictLeafPhases{}
+		t.Cleanup(func() {
+			ended := time.Now()
+			commands, found := r.h.FixtureWorkerStats()
+			metrics, err := json.Marshal(struct {
+				Found    bool                                 `json:"found"`
+				Commands map[string]conflicts.GitCommandStats `json:"commands"`
+			}{found, commands})
+			if err != nil {
+				t.Errorf("encode fixture worker metrics: %v", err)
+				return
+			}
+			t.Logf("verdict leaf phases: case=%q database_ns=%d harness_ns=%d reconcile_ns=%d evaluate_ns=%d passes=%d",
+				t.Name(), databaseReady.Sub(began).Nanoseconds(), harnessReady.Sub(databaseReady).Nanoseconds(),
+				r.leafPhases.reconcile.Nanoseconds(), r.leafPhases.evaluate.Nanoseconds(), r.leafPhases.passes)
+			t.Logf("fixture alternate worker: case=%q start=%d end=%d metrics=%s", t.Name(), began.UnixNano(), ended.UnixNano(), metrics)
+		})
+	}
+	return r
 }
 
 func newVerdictRigOn(t *testing.T, database *store.Store, options ...mergewindowtest.Option) *verdictRig {
@@ -193,10 +225,23 @@ func (r *verdictRig) openAtHead(pull verdictPull, head string) {
 }
 
 func (r *verdictRig) pass(read bool) {
+	var began time.Time
+	if r.leafPhases != nil {
+		began = time.Now()
+	}
 	if read {
 		r.h.Reconcile()
+		if r.leafPhases != nil {
+			now := time.Now()
+			r.leafPhases.reconcile += now.Sub(began)
+			began = now
+		}
 	}
 	r.h.Pass()
+	if r.leafPhases != nil {
+		r.leafPhases.evaluate += time.Since(began)
+		r.leafPhases.passes++
+	}
 }
 
 func (r *verdictRig) last(t *testing.T) (mergewindow.Evaluation, mergewindow.Snapshot) {
