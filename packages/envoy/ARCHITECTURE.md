@@ -1359,7 +1359,8 @@ The six share one module, which pins their dependency versions, and one image; t
   While its event stands, a second trigger keeps a row that has a `comment_id`, with no error, so a statement that deletes one answers `DELETE 0`, and who must delete one sets `comment_id` to null first.
   A session's row of a person's words that is older than the first trigger can have no `comment_id`, which no reader needs yet.
 
-- `internal/dispatch/attempts` writes each attempt to deliver a post, and no other package does (`TestOnlyAttemptsWritesItsTables`).
+- `internal/dispatch/attempts` writes each attempt to deliver a post (`TestOnlyAttemptsWritesItsTables`).
+  The key fill of `internal/dispatch/store` writes an attempt too, without its lock: its access keys and the author of its error, and no other column (`TestTheKeyFillWritesOnlyTheKeysOfAnAttempt`).
   An attempt is one row of `comment_deliveries`: what its addressee did with the post, its place in the queue that the outbox sends from (the columns that start with `send_`), and the kept copies of it that ended.
   Its callers decide who gets a post, when it goes and in which order, and the package knows what a write has to hold true and which locks it takes first.
   The order of the locks is the issue or document, the post, the attempt, the publisher hold; `internal/dispatch/store/README.md` ("The locks of a delivery attempt") says how a write takes them.

@@ -15,12 +15,37 @@ import (
 var (
 	writesAnAttempt = regexp.MustCompile(`(?i)\b(?:insert\s+into|update|delete\s+from|merge\s+into)\s+(?:only\s+)?(?:public\.)?(?:comment_deliveries|delivery_intents|kept_delivery_expiries)\b`)
 	namesAnOldTable = regexp.MustCompile(`\b(?:delivery_intents|kept_delivery_expiries)`)
+	// buildsItsTable matches a write that takes the name of its table from a variable, where writesAnAttempt finds no name.
+	buildsItsTable = regexp.MustCompile(`(?i)\b(?:insert\s+into|update|delete\s+from|merge\s+into)\s+(?:only\s+)?(?:(?:public\.)?[\x60"]\s*\+\s*[a-z]|public\.%)`)
 
 	// writersOutside are the files outside this package that write an attempt or one of the old tables.
 	writersOutside = []string{
 		"internal/dispatch/store/attempt_sends_copy.go",
 		// The triggers of the old messages name the attempts that they write.
 		"internal/dispatch/store/moved_post_writers.go",
+	}
+
+	// keyFill are the files of the key fill, which writes the access keys of an attempt without its lock.
+	// TestTheKeyFillWritesOnlyTheKeysOfAnAttempt holds it to keyFillColumns.
+	keyFill = []string{
+		"internal/dispatch/store/key_fill.go",
+		"internal/dispatch/store/row_keys.go",
+	}
+
+	// buildersOfOtherTables are the other files of Dispatch that write a table whose name a variable holds.
+	buildersOfOtherTables = []string{
+		// The comparison of two builds repeats the writes of one database in its copy.
+		"cmd/dispatch-side-by-side/replay.go",
+		// These write no attempt.
+		"internal/dispatch/refs/item_blocks.go",
+		"internal/dispatch/refs/rebuild.go",
+		"internal/dispatch/refs/refs.go",
+		"internal/dispatch/store/cmd/baseline/cut.go",
+		"internal/dispatch/store/meaning_vectors_partitions.go",
+		"internal/dispatch/store/meaning_vectors_private.go",
+		"internal/dispatch/store/row_security_issue_names.go",
+		"internal/dispatch/store/row_security_propagation.go",
+		"internal/dispatch/store/store.go",
 	}
 
 	// namersOfTheOldTables are the program's files that still name one of the tables that the attempt's row replaced.
@@ -42,6 +67,15 @@ func TestOnlyAttemptsWritesItsTables(t *testing.T) {
 	matchesExactly(t, "writes an attempt or its old tables outside internal/dispatch/attempts", writersOutside,
 		func(name string, text []byte) bool {
 			return path.Dir(name) != "internal/dispatch/attempts" && writesAnAttempt.Match(text)
+		})
+}
+
+func TestEachWriteOfABuiltTableNameIsKnown(t *testing.T) {
+	t.Parallel()
+	matchesExactly(t, "builds the name of a table that it writes", slices.Concat(keyFill, buildersOfOtherTables),
+		func(name string, text []byte) bool {
+			ofDispatch := strings.HasPrefix(name, "internal/dispatch/") || strings.HasPrefix(name, "cmd/dispatch")
+			return ofDispatch && path.Dir(name) != "internal/dispatch/attempts" && buildsItsTable.Match(text)
 		})
 }
 

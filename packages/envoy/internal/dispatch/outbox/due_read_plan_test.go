@@ -64,7 +64,7 @@ func seedWaitingAmongEnded(t *testing.T, waiting, ended int) *store.Store {
 		_, err := tx.Exec(t.Context(), `
 			insert into comment_deliveries (comment_id, target, attempt, delivery, state, created_at, claimed_at,
 			    send_event_owner, send_key, send_queued_at, send_tries, send_ended_at, send_outcome)
-			select gen_random_uuid(), 'session:s-' || n % 50, 1, 'steer', case when waits then 'pending' else 'sent' end, at, at,
+			select gen_random_uuid(), 'session:s-' || n % 200, 1, 'steer', case when waits then 'pending' else 'sent' end, at, at,
 			       case when queued then 'issue:T-' || n % 20 end, case when queued then 'key-' || n end,
 			       case when queued then at end, case when queued then 0 end,
 			       case when queued and not waits then at end, case when queued and not waits then 'sent' end
