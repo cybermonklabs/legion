@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"mime"
 	"net/http"
 	"strconv"
 	"strings"
@@ -20,6 +21,14 @@ import (
 // response. The caller owns the final response body. A request with a body needs GetBody to
 // be repeated, and the same Doer must use the same credential on all attempts.
 func Retry(ctx context.Context, doer Doer, clock Clock, req *http.Request) (*http.Response, error) {
+	return retry(ctx, doer, clock, req, retryOptions{})
+}
+
+type retryOptions struct {
+	tokenNotChecked bool
+}
+
+func retry(ctx context.Context, doer Doer, clock Clock, req *http.Request, options retryOptions) (*http.Response, error) {
 	if err := contextError(ctx, clock); err != nil {
 		if req.Body != nil {
 			req.Body.Close()
@@ -34,15 +43,30 @@ func Retry(ctx context.Context, doer Doer, clock Clock, req *http.Request) (*htt
 		(req.Body == nil || req.Body == http.NoBody || req.GetBody != nil)
 	request := req.Clone(ctx)
 	pauses := [...]time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second}
-	for attempt := 0; ; attempt++ {
+	attempt := 0
+	for {
 		resp, err := doer.Do(request)
-		if !canReplay || attempt == len(pauses) || contextError(ctx, clock) != nil || !retryable(resp, err) {
+		if !canReplay || contextError(ctx, clock) != nil {
+			return resp, err
+		}
+		tokenRetry := options.tokenNotChecked && err == nil && !isRead(req.Method) && tokenNotCheckedResponse(resp)
+		if !tokenRetry && (attempt == len(pauses) || !retryable(resp, err)) {
 			return resp, err
 		}
 		now := clock.Now()
-		delay := pauses[attempt]
+		var asked time.Duration
 		if resp != nil {
-			delay = max(delay, retryAfter(resp.Header.Get("Retry-After"), now))
+			asked = retryAfter(resp.Header.Get("Retry-After"), now)
+		}
+		var delay time.Duration
+		if tokenRetry {
+			delay = asked
+			if delay <= 0 {
+				delay = time.Second
+			}
+		} else {
+			delay = max(pauses[attempt], asked)
+			attempt++
 		}
 		if !now.Add(delay).Before(deadline) {
 			return resp, err
@@ -101,6 +125,39 @@ func retryable(resp *http.Response, err error) bool {
 		return responseProblemCode(resp) == contracts.IdempotencyKeyInFlight
 	default:
 		return resp.StatusCode >= 500 && resp.StatusCode < 600
+	}
+}
+
+const (
+	proxyCodeHeader      = "Cipher-Proxy-Code"
+	proxyForwardedHeader = "Cipher-Proxy-Forwarded"
+)
+
+func tokenNotCheckedResponse(resp *http.Response) bool {
+	return resp != nil && isTokenCheckProblem(resp.StatusCode, resp.Header) &&
+		tokenNotCheckedCode(resp.StatusCode, responseProblemCode(resp))
+}
+
+func isTokenCheckProblem(status int, header http.Header) bool {
+	if status != http.StatusTooManyRequests && status != http.StatusServiceUnavailable {
+		return false
+	}
+	forwarded := strings.ToLower(strings.TrimSpace(header.Get(proxyForwardedHeader)))
+	if forwarded == "unknown" || forwarded == "false" || (forwarded != "true" && header.Get(proxyCodeHeader) != "") {
+		return false
+	}
+	mediaType, _, _ := mime.ParseMediaType(header.Get("Content-Type"))
+	return mediaType == "application/json" || mediaType == "application/problem+json"
+}
+
+func tokenNotCheckedCode(status int, code string) bool {
+	switch code {
+	case "BROKER_TOKEN_RATE_LIMITED":
+		return status == http.StatusTooManyRequests
+	case "BROKER_UNAVAILABLE", "PROOF_STORE_UNAVAILABLE":
+		return status == http.StatusServiceUnavailable
+	default:
+		return false
 	}
 }
 

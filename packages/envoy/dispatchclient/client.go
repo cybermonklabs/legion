@@ -121,7 +121,7 @@ func (c *client) Send(ctx context.Context, input Request, answer any) (Answer, e
 		req.Header.Set(contracts.DispatchInvocationIDHeader, input.Invocation.ID)
 		req.Header.Set(contracts.DispatchInvocationDigestHeader, input.Invocation.Digest)
 	}
-	result, err := c.exchange(req, c.opts.Doer, true)
+	result, err := c.exchange(req, c.opts.Doer, &retryOptions{tokenNotChecked: input.RetryTokenNotChecked})
 	if err != nil {
 		return result, err
 	}
@@ -155,7 +155,7 @@ func (c *client) Raw(ctx context.Context, method, path string, header http.Heade
 				req.Header.Add(name, value)
 			}
 		}
-		return c.exchange(req, doer, false)
+		return c.exchange(req, doer, nil)
 	}
 	result, err := send(c.opts.Doer)
 	if err != nil {
@@ -188,7 +188,7 @@ func (c *client) Raw(ctx context.Context, method, path string, header http.Heade
 	return result, err
 }
 
-func (c *client) exchange(req *http.Request, doer Doer, repeat bool) (Answer, error) {
+func (c *client) exchange(req *http.Request, doer Doer, options *retryOptions) (Answer, error) {
 	ctx := req.Context()
 	if err := contextError(ctx, c.opts.Clock); err != nil {
 		return readAnswer(nil, err, req.Method, false)
@@ -198,8 +198,8 @@ func (c *client) exchange(req *http.Request, doer Doer, repeat bool) (Answer, er
 	req = req.WithContext(ctx)
 	var resp *http.Response
 	var err error
-	if repeat {
-		resp, err = Retry(ctx, doer, c.opts.Clock, req)
+	if options != nil {
+		resp, err = retry(ctx, doer, c.opts.Clock, req, *options)
 	} else {
 		resp, err = doer.Do(req)
 	}
@@ -287,10 +287,11 @@ func problemOf(answer Answer, method string) *Error {
 	if problem.Error == "" {
 		problem.Error = problem.Detail
 	}
-	return &Error{Problem: problem, Body: answer.Body, Outcome: problemOutcome(problem, answer.Status, method), Sent: true}
+	return &Error{Problem: problem, Body: answer.Body, Outcome: problemOutcome(problem, answer, method), Sent: true}
 }
 
-func problemOutcome(p dispatchwire.Problem, status int, method string) Outcome {
+func problemOutcome(p dispatchwire.Problem, answer Answer, method string) Outcome {
+	status := answer.Status
 	switch {
 	case status == http.StatusUnprocessableEntity && p.Code == contracts.IdempotencyKeyReused:
 		return Conflict
@@ -300,6 +301,8 @@ func problemOutcome(p dispatchwire.Problem, status int, method string) Outcome {
 		return AnswerLost
 	case status == http.StatusAccepted && p.Code == "KEPT":
 		return Applied
+	case isTokenCheckProblem(status, answer.Header) && tokenNotCheckedCode(status, p.Code):
+		return NotApplied
 	}
 	switch outcome := Outcome(p.Applied); outcome {
 	case Applied, AnswerLost, NotApplied, Unknown, Conflict:

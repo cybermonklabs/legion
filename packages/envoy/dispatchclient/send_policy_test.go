@@ -93,9 +93,7 @@ func TestSendRetriesTokenPrecheck(t *testing.T) {
 			defer cancel()
 			req := issueRequest()
 			req.Route.Document = tools.Unlisted
-			if enabled := reflect.ValueOf(&req).Elem().FieldByName("RetryTokenNotChecked"); enabled.IsValid() {
-				enabled.SetBool(true)
-			}
+			req.RetryTokenNotChecked = true
 			answer, err := New(Options{BaseURL: server.URL, Doer: withBearer(server.Client(), "same"), Clock: clock}).Send(ctx, req, nil)
 			if want := []time.Duration{tc.pause, tc.pause, tc.pause, tc.pause, tc.pause, tc.pause}; err != nil || answer.Status != http.StatusNoContent || attempts.Load() != 7 || !slices.Equal(clock.pauses, want) {
 				t.Errorf("precheck retry = %d, %v after %d attempts and waits %v, want 204 after seven attempts and waits %v", answer.Status, err, attempts.Load(), clock.pauses, want)
@@ -125,9 +123,7 @@ func TestSendKeepsTokenRefusal(t *testing.T) {
 			defer cancel()
 			req := issueRequest()
 			req.Route.Document = tools.Unlisted
-			if enabled := reflect.ValueOf(&req).Elem().FieldByName("RetryTokenNotChecked"); enabled.IsValid() {
-				enabled.SetBool(true)
-			}
+			req.RetryTokenNotChecked = true
 			answer, err := New(Options{BaseURL: server.URL, Doer: server.Client(), Clock: clock}).Send(ctx, req, nil)
 			if forwarded == "true" {
 				requireClientError(t, err, "BROKER_UNAVAILABLE", NotApplied, true)

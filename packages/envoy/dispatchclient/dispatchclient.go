@@ -51,14 +51,17 @@ type Invocation struct {
 // the route's {name} parameters and Query holds the query keys. Body takes Multipart, *Multipart,
 // a dispatchwire value encoded as JSON, or nil. Key is the Idempotency-Key of a write and
 // Invocation adds its invocation headers. Keyless writes send neither and get one attempt.
+// RetryTokenNotChecked lets a keyed write repeat a token check refusal at the server's Retry-After
+// or after one second if it supplies no usable wait.
 type Request struct {
-	Route      tools.Route
-	Path       map[string]string
-	Query      url.Values
-	Body       any
-	Key        string
-	Keyless    bool
-	Invocation *Invocation
+	Route                tools.Route
+	Path                 map[string]string
+	Query                url.Values
+	Body                 any
+	Key                  string
+	Keyless              bool
+	Invocation           *Invocation
+	RetryTokenNotChecked bool
 }
 
 // Answer is the server's answer to one request: its status, its headers and its body as sent.
