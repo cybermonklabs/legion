@@ -378,7 +378,7 @@ The owner review is present.
 			}
 			digest := fmt.Sprintf("%x", sha256.Sum256(body))
 			if err := r.s.AppendBuildEvent(t.Context(), mergebot.BuildEvent{
-				Kind: mergebot.BuildResult, Repo: stagingRepo, Staging: other.ID, Push: 1, Result: "passed", Bound: true, TargetReportsDigest: digest,
+				Kind: mergebot.BuildResult, Repo: stagingRepo, Staging: other.ID, Push: 1, Result: "passed", TargetReportsDigest: digest,
 			}); err != nil {
 				t.Fatal(err)
 			}

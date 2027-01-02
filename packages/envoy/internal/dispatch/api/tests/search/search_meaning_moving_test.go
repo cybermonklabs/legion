@@ -334,7 +334,7 @@ func TestASearchThatLosesItsReaderToAMoveSaysSo(t *testing.T) {
 			moved := make(chan error, 1)
 			f.Served.Hooks.MeaningQueueHelpers, f.Served.MeaningArmsAcquire = 1, time.Minute
 			f.Served.Hooks.MeaningFirstHelperOffShared, f.Served.Hooks.MeaningConn0OffShared = !atItsItem, atItsItem
-			f.Served.Hooks.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeenForTest) []string {
+			f.Served.Hooks.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeen) []string {
 				if ended > 0 || (core.MeaningItemSeenRoleForTest(&seen) == searchkit.MeaningFirstHelperForTest) != atItsItem {
 					return nil
 				}

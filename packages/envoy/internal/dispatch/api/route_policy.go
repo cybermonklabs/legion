@@ -10,6 +10,7 @@ import (
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func routeOwnRefusalCodes(p core.Policy, facts RouteFacts) []apicode.Code {
@@ -31,6 +32,9 @@ func routeOwnRefusalCodes(p core.Policy, facts RouteFacts) []apicode.Code {
 
 func handlerOnlyRefusalCodes(p core.Policy, facts RouteFacts) []apicode.Code {
 	var codes []apicode.Code
+	if p.Sight == routing.SightUntilPrivate || p.Sight == routing.SightOpenOnly {
+		codes = append(codes, apicode.RestrictedMember)
+	}
 	if p.ApproveApprovalAsks {
 		codes = append(codes, apicode.ApproveOnlyToken)
 	}
@@ -51,7 +55,7 @@ func fenceRefuses(p core.Policy, facts RouteFacts) bool {
 }
 
 func heldToRefusals(route core.ApiRoute) bool {
-	return route.Version == core.ApiV2 && route.Columns
+	return route.RefusalFormForAPI() == apirefusal.V2Problem
 }
 
 func routeRefusalPolicy(route core.ApiRoute) *apirefusal.RoutePolicy {
@@ -63,15 +67,12 @@ func routeRefusalPolicy(route core.ApiRoute) *apirefusal.RoutePolicy {
 		apicode.OriginRefused, apicode.HostMismatch, apicode.ForwardedForInvalid, apicode.DatabaseUnavailable,
 		apicode.ShuttingDown,
 	}, platform.SlowWriteLayerCodes())
-	if !route.Decoded() {
-		layerCodes = append(layerCodes, apicode.AsOfNotServed)
-	}
 	if route.Ref.Entry {
 		layerCodes = append(layerCodes, apicode.InvalidBody)
 	}
 	return &apirefusal.RoutePolicy{
 		Route:        route.Method + " " + route.Pattern,
-		HandlerCodes: apicode.NewSet(append(handlerCodes, apicode.DatabaseUnavailable, apicode.ShuttingDown)...),
+		HandlerCodes: apicode.NewSet(append(handlerCodes, apicode.DatabaseUnavailable, apicode.ShuttingDown, apicode.DocSchemaInternal)...),
 		LayerCodes:   apicode.NewSet(layerCodes...),
 		CheckLayer:   true,
 		Hooks:        routePolicyHooks(),

@@ -67,7 +67,7 @@ func TestTheSearchForManyPullRequestsReadsTheLinksOnce(t *testing.T) {
 				}
 				defer func() { _ = read.Rollback(ctx) }()
 				recorded := &explaintest.RecordedTx{Tx: read}
-				sights, err := core.PullRequestSights(ctx, recorded, model.Viewer{Person: "outside@d.example", Open: true, AnyPrivate: true}, "Acme/Web", asked)
+				sights, err := core.RepositoryPullRequestSights(ctx, recorded, model.Viewer{Person: "outside@d.example", Open: true, AnyPrivate: true}, "Acme/Web", asked)
 				if err != nil {
 					t.Fatal(err)
 				}
