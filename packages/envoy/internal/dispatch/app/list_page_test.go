@@ -152,7 +152,7 @@ func TestAListOfTheKitRefusesAsItsPolicySays(t *testing.T) {
 		t.Fatalf("a page whose rows render a member answered %d %s, want %d rows and a next page", answer.Code, answer.Body, routing.IncludedPageMax)
 	}
 	addresses := map[apicode.Condition]string{
-		apicode.LimitOutOfBounds:           list + "?include=text&limit=21",
+		apicode.ValueInvalid:               list + "?include=text&limit=21",
 		apicode.PageTokenUnreadable:        list + "?page_token=AA",
 		apicode.ContinuationOfOtherFilters: *first.Next + "&shade=pale",
 	}

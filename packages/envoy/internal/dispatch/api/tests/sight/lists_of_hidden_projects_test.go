@@ -541,7 +541,7 @@ func TestTheseListsReadAsBeforeWhileNoProjectIsPrivate(t *testing.T) {
 		return judged, all
 	}
 	// A person's nodes are always held to the project of a check's result, so only the rule for a node tells their hiding
-	// form. Whether the page is shown is a statement of its own. While a project is private, two more statements find the
+	// form. Whether the page is shown is a statement of its own, and so are the names of the nodes of a list. While a project is private, two more statements find the
 	// person's sessions that the reader sees.
 	const ofAProject, ofANode = "->'sees'", access.Marker + "StoreNodeClause"
 	lists := []struct {
@@ -552,7 +552,7 @@ func TestTheseListsReadAsBeforeWhileNoProjectIsPrivate(t *testing.T) {
 		{"/api/v1/settings/architecture-sources", ofAProject, 1, 0},
 		{"/api/v2/words?reader=" + url.QueryEscape(apitest.SightOutsider), ofAProject, 1, 0},
 		{"/api/v1/people/" + apitest.BrokerTestPerson + "/nodes", ofANode, 2, 2},
-		{"/api/v2/nodes?person=" + apitest.BrokerTestPerson, ofANode, 2, 2},
+		{"/api/v2/nodes?person=" + apitest.BrokerTestPerson, ofANode, 3, 2},
 	}
 	private := map[string]int{}
 	for _, list := range lists {
