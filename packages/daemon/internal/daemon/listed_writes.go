@@ -583,6 +583,15 @@ func (w *workflowRuntime) listingPassesStopOfRoot(ctx context.Context, read even
 			return nil, unread
 		}
 	}
+	if atTodo {
+		reaches, err := w.ownStopReachesBeneath(ctx, recorded, listed, missed)
+		if err != nil {
+			return nil, err
+		}
+		if reaches {
+			return nil, unread
+		}
+	}
 	var events []intake.IssueHint
 	for _, event := range missed {
 		if notice := event.Notice; notice != nil {
@@ -604,6 +613,40 @@ func (w *workflowRuntime) listingPassesStopOfRoot(ctx context.Context, read even
 		return nil, unread
 	}
 	return passed, err
+}
+
+func (w *workflowRuntime) ownStopReachesBeneath(ctx context.Context, root record.Issue, listed intake.DispatchIssue, missed []intake.TaskMissedEvent) (bool, error) {
+	own := false
+	for _, event := range missed {
+		if notice := event.Notice; notice != nil {
+			if notice.Fact.Seq > root.ReadmittedSeq {
+				return false, nil
+			}
+			continue
+		}
+		life := event.Lifecycle
+		if life.Hint.Revision > root.LastDispatchSeq && (life.Change.Parked || life.Change.RemovedLabel) && (!life.Change.SessionResume || listed.TaskBound) {
+			own = true
+		}
+	}
+	if !own {
+		return false, nil
+	}
+	beneath, err := store.ReadOnly(ctx, w.pool, "read the issues recorded beneath a root whose listed todo follows a stop", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
+		return recordedBeneath(ctx, tx, w.dispatchProject, root.Key)
+	})
+	return len(beneath) > 0, err
+}
+
+func (w *workflowRuntime) missedStopReachesBeneath(ctx context.Context, read eventPageRead, root record.Issue, listed intake.DispatchIssue) (bool, error) {
+	if listed.Parent == "" {
+		return false, nil
+	}
+	missed, _, err := intake.ReadTaskMissedStops(ctx, read, root.Key, root.LastDispatchSeq, listed.Seq, intake.IssueHint{})
+	if err != nil {
+		return false, err
+	}
+	return w.ownStopReachesBeneath(ctx, root, listed, missed)
 }
 
 func listingReadmits(recorded record.Issue, listed intake.DispatchIssue) bool {

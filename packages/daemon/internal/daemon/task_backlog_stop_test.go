@@ -1839,7 +1839,7 @@ func TestBacklogStopAHoldWithNoSequenceIsProvenAtTheMoveIntoThePark(t *testing.T
 			if _, err := rig.w.pool.Exec(t.Context(), `update issues set stop_seq = 0 where key = $1`, backlogStopRoot); err != nil {
 				t.Fatal(err)
 			}
-			got, err := rig.w.taskIssues.existingHoldOf(t.Context(), backlogStopRoot)
+			got, err := rig.w.taskIssues.existingHoldOf(t.Context(), backlogStopRoot, 0)
 			if err != nil || got.by != backlogStopRoot || got.seq != tc.want {
 				t.Fatalf("existingHoldOf(%s) after %v = %+v, %v; want its own hold at %d", backlogStopRoot, tc.after, got, err, tc.want)
 			}

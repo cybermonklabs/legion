@@ -746,9 +746,12 @@ type provenHold struct {
 // before its own cursor (LastDispatchSeq, read here before the todo is applied), unless the stop is an
 // own move to a parked status that is not Parked (the daemon's own write) and that the record has not
 // read yet. The hold's sequence is then the later of that cursor and key's newest own move into a
-// parked status by any actor. A zero sequence says none of these shows one: the hold stays, and its
-// notice records the sequence when it is applied.
-func (q *taskIssueQueue) existingHoldOf(ctx context.Context, key string) (provenHold, error) {
+// parked status by any actor. Dispatch writes the notices of a stop together with the stop, on each open
+// issue beneath. So where another issue holds key and the log shows each event through the todo and no
+// such notice, key was no open issue beneath it then, and the sequence is that cursor: any todo not read yet is later.
+// A zero sequence says none of these shows one: the hold stays, and its notice records the sequence
+// when it is applied.
+func (q *taskIssueQueue) existingHoldOf(ctx context.Context, key string, todo int64) (provenHold, error) {
 	current, err := store.ReadOnly(ctx, q.work.pool, "read the hold of "+key, func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
 		return q.work.records.Issue(ctx, tx, key)
 	})
@@ -761,12 +764,13 @@ func (q *taskIssueQueue) existingHoldOf(ctx context.Context, key string) (proven
 	}
 	hold := provenHold{by: current.StoppedBy}
 	ownPark := int64(0)
-	prior := ""
+	prior, whole := "", int64(len(log)) >= todo
 	for i, raw := range log {
 		var head dispatch.Event
 		if err := json.Unmarshal(raw, &head); err != nil {
 			return provenHold{}, &dispatch.EventLogError{Event: i + 1, Err: fmt.Errorf("read event %d of %d of %s: %w", i+1, len(log), key, err)}
 		}
+		whole = whole && head.Seq == int64(i)+1
 		holds := false
 		switch {
 		case hold.by != key:
@@ -800,10 +804,16 @@ func (q *taskIssueQueue) existingHoldOf(ctx context.Context, key string) (proven
 			}
 		}
 	}
-	if hold.by == key && hold.seq == 0 {
+	if hold.seq == 0 && (hold.by == key || whole) {
 		hold.seq = max(current.LastDispatchSeq, ownPark)
 	}
 	return hold, nil
+}
+
+// heldByAnotherThan says whether an issue that is neither key nor named holds key.
+func (q *taskIssueQueue) heldByAnotherThan(ctx context.Context, key, named string) (bool, error) {
+	current, err := q.readTaskIssue(ctx, "read which issue holds an issue at its recovered todo", key)
+	return current != nil && current.StoppedBy != "" && current.StoppedBy != key && current.StoppedBy != named, err
 }
 
 // ownStopAfterTodo folds the own log of a root that its own stop holds from its todo at todo on
@@ -1990,7 +2000,7 @@ func (q *taskIssueQueue) applyTaskChildFold(ctx context.Context, snapshot dispat
 	if local.StoppedBy != "" {
 		heldAt := local.StopSeq
 		if heldAt == 0 {
-			hold, err := q.existingHoldOf(ctx, local.Key)
+			hold, err := q.existingHoldOf(ctx, local.Key, reopen.Issue.Seq)
 			if err != nil {
 				return false, err
 			}
@@ -2772,10 +2782,18 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 		if err != nil {
 			return false, err
 		}
-		if !options.fromSnapshot {
-			if existing, err = q.existingHoldOf(ctx, hint.Issue); err != nil {
+		readsHold := !options.fromSnapshot
+		if options.fromSnapshot {
+			if readsHold, err = q.heldByAnotherThan(ctx, hint.Issue, existing.by); err != nil {
 				return false, err
 			}
+		}
+		if readsHold {
+			if existing, err = q.existingHoldOf(ctx, hint.Issue, fact.Seq); err != nil {
+				return false, err
+			}
+		}
+		if !options.fromSnapshot {
 			if laterStop, err = q.ownStopAfterTodo(ctx, hint.Issue, fact.Seq, snapshot.Revision); err != nil {
 				return false, err
 			}

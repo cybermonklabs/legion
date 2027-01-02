@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -110,6 +111,18 @@ func (r heldChildRig) listing(seq int64) {
 		defer r.queue.mu.Unlock()
 		return len(r.queue.issues) == 0
 	})
+}
+
+func (r heldChildRig) recovered(seq int64) {
+	r.t.Helper()
+	snapshot, under := r.snaps.at("todo", seq), writeRoot
+	todo := &report.TaskLifecycleEvent{ID: 1000 + seq, Seq: seq, By: writeChild, BySeq: seq - 1, ClearsSeq: seq - 1, Status: "todo", Parent: writeRoot,
+		Actor: report.TaskLifecycleActor{Kind: "user", ID: "a-person"}}
+	snapshot.Lifecycle = &report.TaskLifecycle{Resumed: todo}
+	row := dispatch.Issue{Key: writeChild, Project: "CAPTURE", Title: writeChild, Status: "todo", Rank: "B", Parent: &under, LastSeq: seq, ResolvedRepo: "acme/widgets"}
+	if _, err := r.queue.applySnapshotLifecycleEvent(r.t.Context(), snapshot, row, *readIssue(r.t, r.w.pool, writeChild), todo); err != nil {
+		r.t.Fatalf("the todo of %s at %d, as Dispatch's workflow read shows it: %v", writeChild, seq, err)
+	}
 }
 
 func (r heldChildRig) held(when string, by string, stopSeq int64) {
@@ -262,8 +275,10 @@ func TestARedeliveredTodoOlderThanTheAppliedNoticeLeavesTheHold(t *testing.T) {
 // meets it, and the issue worker reads the issue's own log for the event that holds it: the issue's
 // newest issue.stopped notice of the stop that holds it, or its own newest stop event where it holds
 // itself. A notice with no source can be of any stop by an issue of another project. A todo after that
-// event records it and resumes; a todo before it, or a log that shows none, leaves the hold. The
-// listing hands the todo to the issue worker, which proves it the same way.
+// event records it and resumes; a todo before it, or a log that shows none, leaves the hold. Only where
+// that log shows each event through the todo is the missing notice itself the proof that the stop came
+// while the issue was closed, so the todo resumes. The listing hands the todo to the issue worker, which
+// proves it the same way, and so does a todo that Dispatch's workflow read shows with another hold.
 func TestANativeHoldWithNoRecordedEventIsProvenFromTheIssuesOwnLog(t *testing.T) {
 	t.Parallel()
 	person := dispatch.Actor{Kind: "user", ID: "a-person"}
@@ -272,6 +287,16 @@ func TestANativeHoldWithNoRecordedEventIsProvenFromTheIssuesOwnLog(t *testing.T)
 	notice := func(seq int64) json.RawMessage {
 		return issueEvent(writeChild, seq, intake.StopReachedEventType, person, map[string]any{"by": writeRoot, "by_seq": 8, "cause": "backlog"})
 	}
+	edits := func(seqs ...int64) []json.RawMessage {
+		log := make([]json.RawMessage, 0, len(seqs))
+		for _, seq := range seqs {
+			retitle := fields()
+			retitle["changed"] = []string{"title"}
+			log = append(log, nativeStatusMove(writeChild, seq, person, "in_progress", retitle))
+		}
+		return log
+	}
+	park := nativeStatusMove(writeChild, 5, person, "backlog", fields())
 	hidden := func(seq int64) json.RawMessage {
 		return issueEvent(writeChild, seq, intake.StopReachedEventType, person, map[string]any{"cause": "backlog"})
 	}
@@ -293,6 +318,7 @@ func TestANativeHoldWithNoRecordedEventIsProvenFromTheIssuesOwnLog(t *testing.T)
 		log           []json.RawMessage
 		applied, todo int64
 		listing       bool
+		recovered     bool
 		resumes       bool
 	}{
 		{name: "its notice below the todo", by: writeRoot, log: []json.RawMessage{notice(6), todo(7)}, applied: 6, todo: 7, resumes: true},
@@ -312,14 +338,25 @@ func TestANativeHoldWithNoRecordedEventIsProvenFromTheIssuesOwnLog(t *testing.T)
 			log: []json.RawMessage{hidden(6), todo(7)}, applied: 6, todo: 7},
 		{name: "its own backlog below the todo", by: writeChild,
 			log: []json.RawMessage{nativeStatusMove(writeChild, 3, person, "backlog", fields()), todo(4)}, applied: 3, todo: 4, resumes: true},
+		{name: "no notice in a log that shows each event", by: writeRoot, log: append(edits(1, 2, 3, 4), park, todo(6)), applied: 5, todo: 6, resumes: true},
+		{name: "no notice in a log that shows each event, and the listing hands the todo over", by: writeRoot,
+			log: append(edits(1, 2, 3, 4), todo(5)), applied: 4, todo: 5, listing: true, resumes: true},
+		{name: "no notice in a log that shows each event, and the workflow read shows the todo", by: writeRoot,
+			log: append(edits(1, 2, 3, 4), park, todo(6)), applied: 5, todo: 6, recovered: true, resumes: true},
+		{name: "its notice above the todo that the workflow read shows", by: writeRoot,
+			log: append(edits(1, 2, 3, 4), park, todo(6), notice(7)), applied: 5, todo: 6, recovered: true},
+		{name: "no notice in a log that misses an event", by: writeRoot, log: append(edits(1, 2, 4), todo(5), edits(6)[0]), applied: 4, todo: 5},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newHeldChildRig(t, tc.log, tc.applied, heldBy(tc.by))
 			r.held("as the hold stood before stop_seq", tc.by, 0)
-			if tc.listing {
+			switch {
+			case tc.listing:
 				r.listing(tc.todo)
-			} else {
+			case tc.recovered:
+				r.recovered(tc.todo)
+			default:
 				r.event("todo", tc.todo)
 			}
 			if tc.resumes {
@@ -329,4 +366,11 @@ func TestANativeHoldWithNoRecordedEventIsProvenFromTheIssuesOwnLog(t *testing.T)
 			r.held("after its todo, which its log does not prove later than the event that holds it", tc.by, 0)
 		})
 	}
+	t.Run("a log that ends before the todo", func(t *testing.T) {
+		t.Parallel()
+		r := newHeldChildRig(t, edits(1, 2, 3, 4), 4, heldBy(writeRoot))
+		if hold, err := r.queue.existingHoldOf(t.Context(), writeChild, 5); err != nil || hold != (provenHold{by: writeRoot}) {
+			t.Fatalf("the hold of %s by a log that ends at 4, for its todo at 5, is %+v, %v; want %s at no event", writeChild, hold, err, writeRoot)
+		}
+	})
 }
