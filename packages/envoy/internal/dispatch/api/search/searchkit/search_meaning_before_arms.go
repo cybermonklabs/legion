@@ -301,7 +301,6 @@ func searchAsOfMeaningArms(cut string, scope meaningProjectScope, seen int, kind
 }
 
 const (
-	searchCopiedMargin = "0.00137"
 	searchCopiedTexts  = "6000"
 	searchCopiedIssues = "1500"
 )
@@ -314,67 +313,35 @@ func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, visibl
 	if kind == "issue" {
 		first = searchCopiedIssues
 	}
-	texts := `('` + kind + `', $11, ` + cut + `, ` + project + `, $9::vector`
+	texts := `public.search_texts_copied('` + kind + `', $11, ` + cut + `, ` + project + `, $9::vector, `
 	return `(
-      with copies as materialized (
-        select public.meaning_vectors_kind_filled('` + kind + `') and public.vector_norm($9::vector) between 0.1 and 1000 as ready,
-               1 - $10::float8 as floor
-      ),
-      first as materialized (
+      with first as materialized (
         select n.id, n.covers, n.distance, row_number() over () as place
-          from public.search_texts_copied` + texts + `, ` + first + `) n
-         where (select copies.ready from copies)
-      ),
-      rest as materialized (
-        select n.id, n.covers, n.distance, row_number() over () as place
-          from public.search_texts_copied` + texts + `, null) n
-         where (select f.distance from first f where f.place = ` + first + `) <= (select copies.floor + ` + searchCopiedMargin + ` from copies)
-        offset ` + first + `
+          from ` + texts + first + `) n
       ),
       texts as materialized (
         select t.* from (
-          select * from first
+          select f.id, f.covers, f.distance from first f
           union all
-          select * from rest
-          union all
-          select n.id, n.covers, n.distance, row_number() over ()
-            from public.search_texts_nearest` + texts + `) n
-           where not (select copies.ready from copies)
+          (select n.id, n.covers, n.distance from ` + texts + `null) n
+            where (select f.distance from first f where f.place = ` + first + `) <= 1 - $10::float8
+           offset ` + first + `)
         ) t
-         where t.distance <= (select copies.floor + ` + searchCopiedMargin + ` from copies)
+         where t.distance <= 1 - $10::float8
       ),
-      -- One look at each text, in the order of the copies, and no look past the last that is asked for.
-      tested as materialized (
-        select e.id as window_id, e.covers, ` + item + ` as item, e.distance,
-               case when ` + visible + ` then (select ` + kept + check + `
-                 limit 1) end as kept
-          from texts e
-      ),
-      border as materialized (
-        select coalesce((select t.distance from tested t where t.kept is not null offset ` + depth + `::bigint - 1 limit 1), 'infinity') as distance
-      ),
-      -- Every text that stands among the nearest by its exact distance is here: a copy is wrong by less than the margin.
+      -- One look at each text, the nearest first, and no look past the last that is asked for.
       found as materialized (
-        select t.* from (
-          select * from tested
-           limit (select t.place - 1 from texts t where t.distance > (select border.distance + 2 * ` + searchCopiedMargin + ` from border) limit 1)
-        ) t
-         where t.kept is not null
-      ),
-      best as materialized (
-        select case when count(*) = $7 then max(i.distance) else 'infinity' end as distance
-          from (select min(f.distance) as distance from found f group by f.item order by 1 limit $7) i
+        select tested.* from (
+          select e.id as window_id, e.covers, ` + item + ` as item, e.distance,
+                 case when ` + visible + ` then (select ` + kept + check + `
+                   limit 1) end as kept
+            from texts e
+          offset 0
+        ) tested
+         where tested.kept is not null
+         limit ` + depth + `
       )
-      -- The exact distance decides which items are the best and in what order, which texts are the last and which pass
-      -- the floor. Between these the distance by the copy tells as much.
-      select f.window_id, f.covers, f.item, f.kept,
-             case when not copies.ready
-                    or f.distance > best.distance + 2 * ` + searchCopiedMargin + `
-                   and f.distance < least(border.distance - 2 * ` + searchCopiedMargin + `, copies.floor - ` + searchCopiedMargin + `) then f.distance
-                  else (select (x.embedding <=> $9::vector) + 0 from public.embeddings x where x.kind = '` + kind + `' and x.id = f.window_id) end as distance
-        from found f, copies, border, best
-       order by distance, f.window_id
-       limit ` + depth + `
+      select f.* from found f order by f.distance, f.window_id
     ) w`
 }
 

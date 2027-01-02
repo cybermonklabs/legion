@@ -210,6 +210,8 @@ func (s *Server) runSearchPath(ctx context.Context, trace *SearchTrace, paramete
 		run = s.runKeywordsOnly
 	case s.Deps.Embedder == nil:
 		trace.noteNoEmbedder()
+	case parameters.Versions != nil && s.meaningVectorsFillOn(ctx, s.SearchReads(parameters)) == core.FillNotDone:
+		trace.noteNoEmbedder()
 	default:
 		slots := s.MeaningSearchSlots()
 		held := true
@@ -630,6 +632,16 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	s.Hooks.AfterSearchScan(response.SearchResponse)
 	if err := countAfterPage(ctx, tx, parameters, read, &response, outcome); err != nil {
 		return searchPage{}, SearchEndedAt(err, bound)
+	}
+	if meaning && parameters.Versions != nil {
+		var moved bool
+		if err := tx.QueryRow(ctx, store.MeaningVectorsMovedSQL, meaningVectorReadProjects(parameters)).Scan(&moved); err != nil {
+			return searchPage{}, SearchEndedAt(err, bound)
+		}
+		if moved {
+			degraded = contracts.SearchDegradedMeaningPartial
+			SearchTraceOf(ctx).noteDegraded(contracts.SearchDegradedMeaningPartial, SearchCauseGraphMissing)
+		}
 	}
 	if meaning && queue != nil {
 		queue.markMoved(ctx, tx)

@@ -89,7 +89,7 @@ func meaningVectorTextUnchanged(kind, id, hash string) string {
 func meaningVectorSourceRead(kind, model string) string {
 	return `
     join lateral (select e.id, e.covers from embeddings e
-                   where e.kind = '` + kind + `' and e.id = v.id and e.embedding is not null and e.model = ` + model + `
+                   where e.kind = '` + kind + `' and e.id = v.id and e.model = ` + model + `
                      and ` + meaningVectorTestNeutral("e.embedded_hash = e.content_hash") + `
                      and ` + meaningVectorTextUnchanged(kind, "e.id", "e.embedded_hash") + `
                    limit 1) e on true`

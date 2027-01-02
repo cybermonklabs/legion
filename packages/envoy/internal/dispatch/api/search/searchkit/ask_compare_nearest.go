@@ -52,10 +52,10 @@ var errNoEmbedder = errors.New("find the nearest answered questions: the server 
 
 var nearestAsksSQL = `
 with sought as materialized (
-  select literal::vector as vector from unnest($1::text[]) literal
+  select literal::vector::halfvec(1536) as vector from unnest($1::text[]) literal
 ),
 placed as materialized (
-  select k.id
+  select k.id, k.project_key
     from ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.Kind, askrows.ProjectKey) + ` k
     join projects p on p.key = k.project_key
    where (k.project_key = $2 or k.issue_key = $3) and k.kind = 'question'
@@ -64,7 +64,7 @@ placed as materialized (
      and ` + searchPlanNeutral(access.ProjectClause("k.project_key", "$7")) + `
 ),
 answered as materialized (
-  select k.id
+  select k.id, placed.project_key
     from placed
     join ` + askrows.Judged(askrows.ID, askrows.AnsweredAt) + ` k on k.id = placed.id
    where k.answered_at < $4
@@ -72,11 +72,11 @@ answered as materialized (
 )
 select answered.id::text
   from answered
-  join embeddings e on e.kind = 'ask_part' and split_part(e.id, '#', 1) = 'ask/' || answered.id::text
-   and e.embedding is not null and e.model = $5
+  join meaning_vectors v on v.project_key = answered.project_key and v.kind = 'ask_part'
+   and v.owner_id = answered.id::text and v.model = $5
  cross join sought
  group by answered.id
- order by min(e.embedding <=> sought.vector), answered.id
+ order by min(v.embedding <=> sought.vector), answered.id
  limit $8
 `
 
