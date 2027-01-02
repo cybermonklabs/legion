@@ -12,12 +12,12 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 	"GET /api/v1/agents/states": {Target: "/api/v1/agents/states?id=$session", Statement: apitest.StatementOf(`\bleft\s+join\s+route_roster\s+r\s+on\s+true\b`)},
 	"GET /api/v1/agents/{session_id}/stream/history": {
 		Target:     "/api/v1/agents/$historySession/stream/history?before=probe",
-		FromMemory: "it relays the session's own answer without reading Postgres; this fixture has no relay",
+		FromMemory: "this fixture has no relay, so the route answers 503 first; with one it asks Postgres about a reader who doesn't see every row",
 		Status:     http.StatusServiceUnavailable, ReadOnlyRefused: true,
 	},
 	"GET /api/v2/agents/{session_id}/stream/history": {
 		Target:     "/api/v2/agents/" + apitest.PlannerSessionID + "/stream/history?before=probe",
-		FromMemory: "it relays the session's own answer without reading Postgres; this fixture has no relay",
+		FromMemory: "this fixture has no relay, so the route answers 503 first; with one it asks Postgres about a reader who doesn't see every row",
 		Status:     http.StatusServiceUnavailable, ReadOnlyRefused: true,
 	},
 })

@@ -6447,6 +6447,38 @@ test.each(GAP_ROW_SHAPES)(
   }
 );
 
+const TURNS_REFUSED = new ApiError(403, { code: "FORBIDDEN", error: "no" });
+const TURNS_UNAVAILABLE = new ApiError(503, { code: "UNAVAILABLE", error: "down" });
+const TURNS_NOT_ANSWERED = new ApiError(409, { code: "AGENT_HISTORY_NO_ANSWER", error: "busy" });
+
+async function drawMissingTurns() {
+  renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [assistantFrame(1, GAP_AT - 2_000, BEFORE_GAP)],
+  });
+  const thread = within(await screen.findByTestId("agent-thread"));
+  await thread.findByText(BEFORE_GAP);
+  await replayAfterDrop([assistantFrame(4, GAP_AT + 1_000, AFTER_GAP)], GAP_CURSOR);
+  await thread.findByText("Could not load missing turns.");
+  return within(thread.getByTestId("agent-history-gap"));
+}
+
+test.each([
+  ["Dispatch refuses it", TURNS_REFUSED, 0],
+  ["the session did not answer", TURNS_NOT_ANSWERED, 1],
+  ["Dispatch is down", TURNS_UNAVAILABLE, 1],
+] as const)(
+  "a failed read of missing turns offers Retry only where a second try can help: %s",
+  async (_why, failure, buttons) => {
+    spies.push(spyOn(api, "getAgentStreamHistory").mockRejectedValue(failure));
+    const line = await drawMissingTurns();
+    expect(line.queryAllByRole("button", { name: "Retry missing turns" })).toHaveLength(buttons);
+    expect(line.queryAllByRole("button")).toHaveLength(buttons);
+  }
+);
+
 const LATE_CALL = "call_late";
 const LIVE_OUTPUT = "Process exited with code 1";
 const PAGE_OUTPUT = "Exit code 1, read back from the transcript";

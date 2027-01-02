@@ -98,9 +98,10 @@ export function nodeChangedOf(
 ): Partial<Pick<NodeChangedBody, "node" | "current_revision">> | undefined {
   const body = refusalBody(error, NODE_CHANGED);
   if (body === undefined) return undefined;
-  const { current_revision, node } = body;
+  const { current_revision, current_words_revision, node } = body;
+  const current = isString(current_revision) ? current_revision : current_words_revision;
   return {
-    ...(isString(current_revision) ? { current_revision } : {}),
+    ...(isString(current) ? { current_revision: current } : {}),
     ...(isString(node) ? { node } : {}),
   };
 }

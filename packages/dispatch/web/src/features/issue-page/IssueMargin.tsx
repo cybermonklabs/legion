@@ -3,7 +3,7 @@ import { PersonAvatar, Sign } from "@legion/design/forms";
 import { type QueryClient, type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, type RefCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { apiErrorMessage } from "../../api/client";
+import { apiErrorMessage, isAgentListRefilling } from "../../api/client";
 import { type ReferenceTargetsAnswer, referenceTargetsQuery } from "../../api/queries";
 import { PriorityDetails } from "../../components/list/priority";
 import { StatusDetails } from "../../components/list/status";
@@ -562,7 +562,7 @@ export function IssueMarginPanel({
           {}
           {routeFailureShown ? (
             <DetailsErrorLine
-              error={fieldFailure.error}
+              error={isAgentListRefilling(fieldFailure.error) ? fieldFailure.error : undefined}
               failure={fieldFailure.count}
               message={
                 closedStoppedNote(
