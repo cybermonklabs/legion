@@ -357,8 +357,8 @@ type PositionType string
 // ProjectPath is the object of a route's path whose project the project check resolves.
 type ProjectPath int
 
-// RequestBody is what a route reads of its request's body. WritesContent is an upload whose bytes
-// the server writes to a document.
+// RequestBody is what a route reads of its request's body. WritesContent is a body whose text or
+// bytes the server writes to a document.
 type RequestBody struct {
 	Kind          BodyKind
 	Type          any
