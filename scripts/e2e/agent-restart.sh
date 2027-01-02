@@ -806,7 +806,8 @@ self_test_hung() {
 }
 
 # What the readings of AGENT_STAGING say about the call of a run and about its agent. Both programs write a result for a
-# call that was cancelled too, each with a mark of its own, and that one is no answer. Nor is an answer that Claude Code
+# call that was cancelled too, each with a mark of its own, and that one is no answer: Oh My Pi 19.9 begins the result
+# of a bash call that it cancelled with "[cancelled]". Nor is an answer that Claude Code
 # writes by itself, when it loads a conversation or when a request failed. A message with a name comes from Oh My Pi
 # itself. Oh My Pi tells the launcher the title of a call, which holds its command, and the notice can name either.
 # shellcheck disable=SC2016
@@ -815,7 +816,7 @@ talk='
     "subagent-hangs": ["Agent", "eval"], "slow-subagent": ["Agent", "eval"], "own-deadline": ["Bash", "bash"],
     "paused": ["Bash", "bash"], "tool-call": ["Read", "bash"], "no-daemon": ["Bash", "bash"]}[$run];
   def cut_off: . // "" | test("^The user doesn.t want to proceed with this tool use|^\\[Request interrupted by user");
-  def broken: .name as $name | .text // "" | cut_off or
+  def broken: .name as $name | .text // "" | cut_off or startswith("[cancelled]") or
     ({bash: "[Command cancelled]", eval: "KeyboardInterrupt: Execution interrupted"}[$name // ""] as $mark | $mark != null and startswith($mark));
   def said: .kind == "message" and (.name // "") == "" and (.text | cut_off | not);
   def commands: [.[] | select(.kind == "call" and (.name | IN("Bash", "bash")) and (.text | contains("agent-restart-call")))];
@@ -1102,6 +1103,8 @@ self_test_readings() {
     {at: 1124, kind: "message", name: "developer", text: "its own"},
     {at: 1125, kind: "message", name: "", text: "A turn of yours was cancelled, because one call in it did not end: the tool call `$ : agent-restart-call; sleep 3600` (a tool)"},
     {at: 1130, kind: "call", id: "3", name: "bash", text: "for"}]' >"$work/conversation.json"
+  hung_reading daemon-down implementer X-1 "$work" >"$work/run.json" && judge_hung daemon-down "$work/run.json"
+  jq -c '.[1].text = "[cancelled]\n"' "$work/conversation.json" >"$work/omp.json" && mv "$work/omp.json" "$work/conversation.json"
   hung_reading daemon-down implementer X-1 "$work" >"$work/run.json" && judge_hung daemon-down "$work/run.json"
   jq -c 'map((.payload.reason? | strings) |= sub("bash$"; "a tool"))' "$work/published.json" >"$work/unnamed.json" && mv "$work/unnamed.json" "$work/published.json"
   hung_reading daemon-down implementer X-1 "$work" >"$work/run.json"
