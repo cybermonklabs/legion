@@ -275,6 +275,9 @@ func requireFilteredMarksOfRows(t *testing.T, rows []filteredMarksRow) {
 
 func TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead(t *testing.T) {
 	t.Parallel()
+	if compareFilteredBases(t) {
+		return
+	}
 	requireFilteredMarksOfRows(t, []filteredMarksRow{
 		{name: "a private project's", add: func(t *testing.T, w *filteredWorld) { w.addPrivateProject(t) }, login: filteredAuthor},
 		{name: "deleted", add: func(t *testing.T, w *filteredWorld) {
