@@ -205,7 +205,7 @@ func TestThePeopleRefuseAQueryTheyDoNotTake(t *testing.T) {
 	for _, refused := range []struct{ query, code string }{
 		{"limit=-1", "INVALID_INPUT"}, {"limit=201", "INVALID_INPUT"}, {"limit=ten", "INVALID_INPUT"},
 		{"offset=0", "QUERY_KEY_UNKNOWN"}, {"name=alice", "QUERY_KEY_UNKNOWN"},
-		{"page_token=", "PAGE_TOKEN_INVALID"}, {"page_token=alice", "PAGE_TOKEN_INVALID"}, {next + "AAAA", "PAGE_TOKEN_INVALID"},
+		{"page_token=", "INVALID_INPUT"}, {"page_token=alice", "PAGE_TOKEN_INVALID"}, {next + "AAAA", "PAGE_TOKEN_INVALID"},
 		{next + "&session=planner", "PAGE_TOKEN_FILTERS"}, {next + "&offset=0", "QUERY_KEY_UNKNOWN"},
 	} {
 		response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v2/people?"+refused.query, nil, apitest.SightControl)
