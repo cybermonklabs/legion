@@ -5,6 +5,7 @@ import (
 
 	ops "github.com/sjawhar/envoy/dispatchops/nodes"
 	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -70,12 +71,7 @@ func (read reading) listed(ctx context.Context, targets []refs.Target) (ops.Node
 	if err != nil {
 		return ops.NodeList{}, err
 	}
-	rows := make([]row, 0, len(targets))
-	for _, target := range targets {
-		if name, found := names[target]; found && !name.Gone {
-			rows = append(rows, rowOf(target, name))
-		}
-	}
+	rows := rowsOf(targets, names)
 	total := len(rows)
 	rows, next := keyset.Sort(read.page.Page, rows, row.place)
 	items, err := read.items(ctx, rows)
@@ -83,6 +79,16 @@ func (read reading) listed(ctx context.Context, targets []refs.Target) (ops.Node
 		return ops.NodeList{}, err
 	}
 	return pageOf(items, total, next), nil
+}
+
+func rowsOf(targets []refs.Target, names map[refs.Target]refs.TargetName) []row {
+	rows := make([]row, 0, len(targets))
+	for _, target := range targets {
+		if name, found := names[target]; found && !name.Gone {
+			rows = append(rows, rowOf(target, name))
+		}
+	}
+	return rows
 }
 
 func pageOf(items []ops.Node, total int, next *string) ops.NodeList {
@@ -93,7 +99,7 @@ func (read reading) items(ctx context.Context, rows []row) ([]ops.Node, error) {
 	items, pieces := make([]ops.Node, len(rows)), make([]bool, len(rows))
 	var blocks []graphkit.BlockText
 	for index, r := range rows {
-		items[index], pieces[index] = read.item(r)
+		items[index], pieces[index] = read.item(ctx, r)
 		if block := items[index].Block; block != nil && !r.answer.Gone && r.answer.DeletedAt == nil {
 			blocks = append(blocks, graphkit.BlockText{Target: r.target, Text: &block.Text, Tree: &block.TextTree})
 		}
@@ -118,12 +124,15 @@ func (read reading) items(ctx context.Context, rows []row) ([]ops.Node, error) {
 	return items, nil
 }
 
-func (read reading) item(r row) (item ops.Node, piece bool) {
+func (read reading) item(ctx context.Context, r row) (item ops.Node, piece bool) {
 	node, answer := r.name.Node, r.answer
 	title, cut := refs.FirstLineWithin(answer.Name, read.Deps.Origins, refs.BlockExcerptRunes)
 	item = ops.Node{
 		Kind: r.kind(), ID: r.id(), Address: node.Ref, Title: title, State: node.State, Visibility: node.Visibility,
-		IssueKey: node.IssueKey, EditedAt: answer.EditedAt, DeletedAt: answer.DeletedAt, DeletedBy: answer.DeletedBy,
+		IssueKey: node.IssueKey, EditedAt: answer.EditedAt, DeletedAt: answer.DeletedAt,
+	}
+	if answer.DeletedBy != nil {
+		item.DeletedBy = new(core.VisibleActor(ctx, node.Project, *answer.DeletedBy))
 	}
 	if item.Address == "" {
 		item.Address = refs.StoreRef(r.target.Kind, r.target.ID)
@@ -136,12 +145,12 @@ func (read reading) item(r row) (item ops.Node, piece bool) {
 		item.CreatedAt = &made
 	}
 	if len(node.MadeBy) > 0 {
-		item.Author = authorOf(node.MadeBy[0])
+		item.Author = authorOf(core.VisibleActor(ctx, node.Project, node.MadeBy[0]))
 	}
 	switch {
 	case item.Kind == graphstore.KindIssue && answer.Status != "":
 		item.Issue = &ops.Issue{Status: answer.Status}
-	case item.Kind == refs.BlockNodeKind:
+	case item.Kind == refs.BlockNodeKind && read.in.Kind != kindDecision:
 		item.Block = &ops.Block{ChangedVersion: node.ChangedVersion}
 	case r.target.Kind == refs.ItemAsk.BlockKind():
 		item.Block = &ops.Block{ChangedVersion: node.ChangedVersion}

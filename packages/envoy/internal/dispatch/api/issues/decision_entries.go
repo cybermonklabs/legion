@@ -220,6 +220,34 @@ func (s *Server) DecisionEntries(ctx context.Context, who model.Actor, key strin
 }
 
 func (s *Server) decisionEntriesForSpec(ctx context.Context, who model.Actor, key string, reader *texttrees.Reader, specRefKey string) ([]decisionEntry, []displaymodel.Decision, error) {
+	entries, byNode, err := s.readDecisionEntries(ctx, who, key, specRefKey)
+	if err != nil {
+		return nil, nil, err
+	}
+	sort.SliceStable(entries, func(i, j int) bool { return entries[i].before(entries[j]) })
+	// kept for one release: compat-objects
+	decisions := []displaymodel.Decision{}
+	// kept for one release: compat-objects
+	compatNodes := []decisionEntryNode{}
+	// kept for one release: compat-objects
+	for _, entry := range entries {
+		if entry.Kind == "agent" || (entry.Kind == "person" && entry.AnswerState != nil && *entry.AnswerState == asks.StateAnswered) {
+			decisions = append(decisions, compatDecision(entry, byNode[entry.Node]))
+			compatNodes = append(compatNodes, entry.Node)
+		}
+	}
+	called, err := s.shapeDecisionEntries(ctx, key, entries, reader)
+	if err != nil {
+		return nil, nil, err
+	}
+	// kept for one release: compat-objects
+	for index := range decisions {
+		core.RegisterBlockTree(reader, pmdoc.DisplayLatest, &decisions[index].TextTree, decisions[index].Text, called[compatNodes[index]])
+	}
+	return entries, decisions, nil
+}
+
+func (s *Server) readDecisionEntries(ctx context.Context, who model.Actor, key, specRefKey string) ([]decisionEntry, map[decisionEntryNode]displaymodel.Decision, error) {
 	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open the read of the decisions of %s: %w", key, err)
@@ -351,21 +379,13 @@ func (s *Server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 	if specRefKey != "" {
 		entries = slices.DeleteFunc(entries, func(entry decisionEntry) bool { return !entry.shapedSpec(specRefKey) })
 	}
-	sort.SliceStable(entries, func(i, j int) bool { return entries[i].before(entries[j]) })
-	// kept for one release: compat-objects
-	decisions := []displaymodel.Decision{}
-	// kept for one release: compat-objects
-	compatNodes := []decisionEntryNode{}
-	// kept for one release: compat-objects
-	for _, entry := range entries {
-		if entry.Kind == "agent" || (entry.Kind == "person" && entry.AnswerState != nil && *entry.AnswerState == asks.StateAnswered) {
-			decisions = append(decisions, compatDecision(entry, byNode[entry.Node]))
-			compatNodes = append(compatNodes, entry.Node)
-		}
-	}
+	return entries, byNode, nil
+}
+
+func (s *Server) shapeDecisionEntries(ctx context.Context, key string, entries []decisionEntry, reader *texttrees.Reader) (map[decisionEntryNode]core.BlockTreeSource, error) {
 	called, prefixes, err := s.entryBlockSources(ctx, entries, reader)
 	if err != nil {
-		return nil, nil, fmt.Errorf("place the block texts of the decisions of %s: %w", key, err)
+		return nil, fmt.Errorf("place the block texts of the decisions of %s: %w", key, err)
 	}
 	for index := range entries {
 		entry := &entries[index]
@@ -389,11 +409,7 @@ func (s *Server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 			}
 		}
 	})
-	// kept for one release: compat-objects
-	for index := range decisions {
-		core.RegisterBlockTree(reader, pmdoc.DisplayLatest, &decisions[index].TextTree, decisions[index].Text, called[compatNodes[index]])
-	}
-	return entries, decisions, nil
+	return called, nil
 }
 
 func (entry decisionEntry) shapedSpec(refKey string) bool {
@@ -473,7 +489,7 @@ func (s *Server) entryBlockSources(
 	}
 	var budget graphkit.FootnoteDocuments
 	called, placed, err := graphkit.CalledFootnotes(ctx, s.Server, keys, texts, 0, &budget)
-	budget.WarnUnread("GET /api/v1/issues/{key}/decisions or /api/v2/issues/{key}/decisions")
+	budget.WarnUnread("GET /api/v1/issues/{key}/decisions, /api/v2/issues/{key}/decisions or /api/v2/nodes")
 	if err != nil {
 		return nil, nil, err
 	}

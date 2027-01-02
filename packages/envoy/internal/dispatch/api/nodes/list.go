@@ -23,8 +23,6 @@ func Operations(server func() *core.Server) []routing.Binding {
 
 type handlers struct{ server func() *core.Server }
 
-// reading is one request for the list. caller is who the request's credential names, and who the same
-// with what it may see.
 type reading struct {
 	*core.Server
 	in          *ops.ListInput
@@ -52,6 +50,7 @@ func (h handlers) list(ctx context.Context, in *ops.ListInput) (*ops.ListAnswer,
 		return nil, fmt.Errorf("the admitted caller of GET /nodes is a %T", admitted)
 	}
 	server := h.server()
+	ctx = core.WithRequestViewer(refs.WithResultNodes(ctx), caller)
 	who, err := server.GraphReader(ctx, caller)
 	if err != nil {
 		return nil, err
@@ -67,7 +66,6 @@ func (h handlers) list(ctx context.Context, in *ops.ListInput) (*ops.ListAnswer,
 		Server: server, in: in, page: page, caller: caller, who: who.Reader(),
 		wantsTrees: wantsTrees, trees: server.ReadDisplayTrees(ctx, wantsTrees),
 	}
-	ctx = refs.WithResultNodes(ctx)
 	var list ops.NodeList
 	switch way {
 	case byAddress:

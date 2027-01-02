@@ -122,19 +122,27 @@ func (s *Server) readSpecMarkDecisions(w http.ResponseWriter, r *http.Request, w
 }
 
 func (s *Server) SpecMarkDecisions(ctx context.Context, who model.Actor, key string, reader *texttrees.Reader) ([]decisionEntry, []displaymodel.Decision, error) {
+	refKey, err := s.specRefKey(ctx, key)
+	if err != nil {
+		return nil, nil, err
+	}
+	if refKey == "" {
+		return []decisionEntry{}, []displaymodel.Decision{}, nil
+	}
+	return s.decisionEntriesForSpec(ctx, who, key, reader, refKey)
+}
+
+func (s *Server) specRefKey(ctx context.Context, key string) (string, error) {
 	var refKey string
 	err := s.Deps.Store.Pool.QueryRow(ctx, `
 		select a.ref_key from artifacts a
 		where a.issue_key = $1 and a.kind = 'doc' and a.is_primary
 		  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
 	`, key).Scan(&refKey)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return []decisionEntry{}, []displaymodel.Decision{}, nil
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", fmt.Errorf("read the address of the spec of %s: %w", key, err)
 	}
-	if err != nil {
-		return nil, nil, fmt.Errorf("read the address of the spec of %s: %w", key, err)
-	}
-	return s.decisionEntriesForSpec(ctx, who, key, reader, refKey)
+	return refKey, nil
 }
 
 // kept for one release: compat-objects

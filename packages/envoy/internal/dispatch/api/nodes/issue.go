@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// The statements of an issue's nodes take the issue's key, the state of a node that is gone, and the two
-// forms of the reader (refs.VisibilityArg and refs.ViewerArg).
 var (
 	issueConstraints = `
 	select held.id from (
@@ -73,7 +71,7 @@ func (read reading) ofIssue(ctx context.Context) (ops.NodeList, error) {
 	switch read.in.Kind {
 	case "":
 		targets, err = issues.Of(read.Server).ProposedNodes(ctx, read.who, key)
-	case "decision":
+	case kindDecision:
 		return read.decisions(ctx)
 	case ops.KindConstraint:
 		targets, err = read.members(ctx, graphstore.KindConstraint, issueConstraints, key, graphstore.StateGone, visible)
