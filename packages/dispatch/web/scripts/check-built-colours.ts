@@ -74,6 +74,7 @@ const RAIL_PALETTE: Palette = {
   disclosure: "rail-ink-secondary",
   "empty-state": "rail-ink-muted",
   link: "rail-accent",
+  "link-hover": "rail-accent-hover",
   "on-primary": "rail",
   primary: "rail-badge",
   surface: "rail",

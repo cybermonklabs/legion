@@ -266,7 +266,7 @@ for (const heartbeat of [false, true]) {
     rig.event({ kind: "changes", changes: [{ id: "x", topic: "X", kind: "follow" }] }).run();
     const old = rig.last("list");
     const fence = heartbeatFence(rig.state, rig.now);
-    if (!heartbeat) rig.advance(10_000);
+    if (!heartbeat) expect(rig.advance(10_000).last("list").call).toBeGreaterThan(old.call);
     rig.answer("list", {
       status: "stored",
       list: { ...list, list_seq: heartbeat ? 9n : 0n },

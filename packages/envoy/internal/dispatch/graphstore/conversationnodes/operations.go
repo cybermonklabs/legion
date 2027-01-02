@@ -150,8 +150,7 @@ func Apply(ctx context.Context, tx pgx.Tx, writer model.Actor, issue string, ops
 		before: map[nodeKey]string{}, ops: ops, made: make([]nodeKey, len(ops)), posts: posts,
 	}
 	var open bool
-	err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(issue),
-		`select project_key, closed_at is null from issues where key = $1`, []any{issue}, &b.project, &open)
+	err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(issue), store.IssueProjectAndOpenSQL, []any{issue}, &b.project, &open)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, refuse(apicode.IssueNotFound, "no issue %s", issue)
 	}

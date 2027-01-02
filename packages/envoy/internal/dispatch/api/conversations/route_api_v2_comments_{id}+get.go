@@ -20,7 +20,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"from and to UTF-16 code units into its stored body; " +
 			"a comment owed a block index answers indexed false and no blocks, and the read writes nothing. moved_to, where " +
 			"the comment became another item by a change of its kind, is the canonical dispatch:// address of the last item " +
-			"of that chain of changes. An id written " +
+			"of that chain of changes, and is absent where the caller may not see that item. An id written " +
 			"short - 8 characters or more of the hex digits and hyphens an id starts with - names the one comment that " +
 			"carries it (409 ID_AMBIGUOUS where two or more do). 404 COMMENT_NOT_FOUND for an id no comment has.",
 		Handler:  (&Server{Server: s}).getCommentV2,

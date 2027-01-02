@@ -67,7 +67,7 @@ var FactsStatement = `
 		a.kind, a.question, a.state, a.row_open, a.turn, a.moved,
 		case when a.author->>'kind' = 'session' then a.author->>'id' end,
 		` + refs.AskScopeColumn(`a`, `sp`) + `::text, a.document_slug, ` + events.AskOpenedEventExistsSQL + `,
-		coalesce(` + graphstore.ItemMovedToSQL(`'`+graphstore.KindAsk+`'`, `a.id::text`) + `, '')
+		coalesce(` + graphstore.ItemMovedToSQL(`'`+graphstore.KindAsk+`'`, `a.id::text`, func(string, string) string { return `true` }) + `, '')
 	from ` + rows.Judged(rows.ID, rows.IssueKey, rows.ArtifactID, rows.ProjectKey, rows.DocumentSlug, rows.BlockID, rows.BlockArtifactID,
 	rows.Anchor, rows.Kind, rows.Question, rows.State, rows.RowOpen, rows.Turn, rows.Moved, rows.Author) + ` a
 	` + refs.AskScopeJoin(`a`, `sp`) + `

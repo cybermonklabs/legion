@@ -462,6 +462,7 @@ type Deps struct {
 	NoPluginInstall         func(c Claim) bool
 	RefreshHeld             func(ctx context.Context, c Claim, contract int, since time.Time) error
 	ProjectReleaseHolds     func() bool
+	PodRoundYields          func(issue string) bool
 	PaneDataDirs            func(c Claim) []string
 	TaskConfirmed           func(c Claim)
 	RecordStartFailure      func(context.Context, claim.Token, StartObligation, uint64, string) (bool, error)
@@ -1078,16 +1079,17 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 			return err
 		}
 	}
-	if hello, ok := ev.(StreamHello); ok && hello.AgentSecrets != nil && m.claim.Locator != nil && m.deps.Secrets != nil {
+	hello, _ := ev.(StreamHello)
+	if hello.AgentSecrets != nil && m.claim.Locator != nil {
+		m.pinHelloKey(m.claim.Locator.Incarnation, hello.AgentSecrets.Thumbprint)
+	}
+	if hello.AgentSecrets != nil && m.claim.Locator != nil && m.deps.Secrets != nil {
 		identity := *hello.AgentSecrets
 		if e := m.claim.Enrollment; e != nil && e.Incarnation == m.claim.Locator.Incarnation {
 			identity.PodToken = ""
 		}
 		m.identity = &heldIdentity{incarnation: m.claim.Locator.Incarnation, AgentSecretsIdentity: identity}
 		m.enrollmentSent = false
-		if m.registers() {
-			m.pinHelloKey(m.claim.Locator.Incarnation, identity.Thumbprint)
-		}
 	}
 	dropped := m.dropWakeFor(ev)
 	if err := m.runParkedLaunchNow(ctx, ev); err != nil {
@@ -2122,7 +2124,7 @@ func StoredClaim(c Claim) Claim {
 
 func (m *Machine) publish() {
 	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping},
-		awaitsReports: m.awaitsPod != nil && m.awaitsPod.forReports, launchParked: m.launchMet()}
+		awaitsReports: m.awaitsPod != nil && m.awaitsPod.forReports, key: m.helloKey, launchParked: m.launchMet()}
 	if w := m.pacedWake(); w != nil {
 		view.place, view.WakeWaiting = w.place, &WakeWaiting{Kind: w.kind}
 	} else if m.waitsOutLaunchFailures() {
@@ -2150,6 +2152,7 @@ type publishedView struct {
 	watching     bool
 
 	awaitsReports bool
+	key           helloKey
 	launchParked  bool
 }
 
@@ -3471,8 +3474,10 @@ func (m *Machine) start(ctx context.Context, token string, prebuilt *runtime.Spa
 			"sessionBackend", recorded.Backend, "launchBackend", next.Backend,
 			"sessionRole", recorded.Role, "launchRole", next.Role)
 	}
-	if backend == runtime.BackendCodex && m.claim.SessionFile == "" {
-		return runtime.Locator{}, wayFile, spec.Repository, errors.New("the recorded Codex thread needs its native transcript to resume")
+	bridge := backend == runtime.BackendCodex && spec.AgentProgram == ""
+	if bridge && m.claim.SessionFile == "" {
+		return runtime.Locator{}, wayFile, spec.Repository, fmt.Errorf("only the launcher goes on with the Codex conversation %s: put the role %s back into acp_roles, or start a new one with `legion claims retry --claim %s --fresh-session`",
+			m.claim.Session, m.claim.Role, m.claim.Token)
 	}
 	if profile := spec.RoleProfile(); claude && profile != launched {
 		return m.startFresh(ctx, token, SessionLossProfileChanged, nil,
@@ -3483,7 +3488,7 @@ func (m *Machine) start(ctx context.Context, token string, prebuilt *runtime.Spa
 	}
 	spec.ResumeSessionFile, spec.ResumeSessionID = m.claim.SessionFile, m.claim.Session
 	loc, err := m.resumeProcess(ctx, spec)
-	if backend == runtime.BackendCodex {
+	if bridge {
 		return loc, wayFile, spec.Repository, err
 	}
 	switch {
@@ -3715,7 +3720,7 @@ func (m *Machine) spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Lo
 	m.sessionFrom = m.claim.Generation
 	loc, err := m.deps.Runtime.Spawn(ctx, spec)
 	if err == nil {
-		m.claim.SessionRun.RoleType = spec.RoleType
+		m.claim.SessionRun.RoleType, m.claim.SessionRun.ServesAs = spec.RoleType, spec.ServesAs
 	}
 	return loc, err
 }
@@ -3726,7 +3731,7 @@ func (m *Machine) resumeProcess(ctx context.Context, spec runtime.SpawnSpec) (ru
 	}
 	loc, err := m.deps.Runtime.Resume(ctx, m.previous, spec)
 	if err == nil {
-		m.claim.SessionRun.RoleType = spec.RoleType
+		m.claim.SessionRun.RoleType, m.claim.SessionRun.ServesAs = spec.RoleType, spec.ServesAs
 	}
 	return loc, err
 }
@@ -4038,6 +4043,7 @@ func forgetStored(c *Claim, abandoned AbandonedSession) {
 	c.TurnOutcomes = nil
 	c.ProviderErrorRun = 0
 	c.SessionRun = SessionRun{
+		ServesAs:             c.SessionRun.ServesAs,
 		TurnFinishedAt:       c.SessionRun.TurnFinishedAt,
 		CodexFreshGeneration: c.SessionRun.CodexFreshGeneration,
 		CodexHomeGeneration:  c.SessionRun.CodexHomeGeneration,
