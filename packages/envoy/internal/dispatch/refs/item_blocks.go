@@ -1639,7 +1639,7 @@ func itemWindowText(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTa
 	case err != nil:
 		return nil, "", false, false, fmt.Errorf("read the text of %s %s for its windows: %w", kind, itemID, err)
 	}
-	blocks, held := blocksAsStored(body, stored)
+	blocks, held = blocksAsStored(body, stored)
 	return blocks, title, held, true, nil
 }
 
