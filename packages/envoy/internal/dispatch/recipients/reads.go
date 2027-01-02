@@ -111,7 +111,7 @@ const DocumentCreditsSQL = `
 func ThreadFollows(root string) string {
 	return `select distinct on (link.to_id) link.to_id as session_id, link.asserted as follows, link.at as since
 		from graph_tuples link
-		where link.from_kind = 'comment' and link.from_id = ` + root + `
+		where link.from_kind = 'comment' and link.from_id = (select ` + root + `)
 		  and link.kind = 'followed_by' and link.to_kind = 'session'
 		order by link.to_id, link.seq desc offset 0`
 }
@@ -198,7 +198,7 @@ func Recipients(comments string) string {
 	followed as (
 		select r.key, f.session_id, f.since
 		from roots r
-		cross join lateral (` + ThreadFollows("(select r.id::text)") + `) f
+		cross join lateral (` + ThreadFollows("r.id::text") + `) f
 		where f.follows
 	)
 	select coalesce(found.key, followed.key)::text,
@@ -234,7 +234,7 @@ func Leaves(comments string) string {
 	left_thread as (
 		select u.key, u.id as root, f.session_id, f.since
 		from up u
-		cross join lateral (` + ThreadFollows("(select u.id::text)") + `) f
+		cross join lateral (` + ThreadFollows("u.id::text") + `) f
 		where u.reply_to is null and not f.follows
 	),
 	below as (
