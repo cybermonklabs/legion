@@ -191,16 +191,15 @@ func TestAnAnswerFromTheServersMemoryIsDecidedOnce(t *testing.T) {
 	}
 }
 
-// askedPodReader says when a request has looked into the real reader's memory for the bindings, and for the series.
+// askedPodReader says when a request asks the real reader for the bindings, and when it has looked into its memory for the series.
 type askedPodReader struct {
 	*podview.Reader
 	bindings, series chan struct{}
 }
 
-func (reader askedPodReader) StoredBindings() (map[string]podview.Binding, bool) {
-	stored, held := reader.Reader.StoredBindings()
+func (reader askedPodReader) Bindings(ctx context.Context) (map[string]podview.Binding, error) {
 	reader.bindings <- struct{}{}
-	return stored, held
+	return reader.Reader.Bindings(ctx)
 }
 
 func (reader askedPodReader) StoredReadings(sessions []podview.Session) ([]podview.Reading, bool) {
