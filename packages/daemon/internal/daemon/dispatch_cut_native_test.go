@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -63,7 +64,7 @@ func TestAScopedBootKeepsAdmissionHeldAfterARefusedRepositoryCut(t *testing.T) {
 	if err := conn.FlushWithContext(ctx); err != nil {
 		t.Fatal(err)
 	}
-	fixture.start(t)
+	fixture.start(t, ctx)
 
 	testwait.Eventually(t, "the recovery of the boot's owed repository to fail on its refused cut", fixture.log.cutFailed)
 	if calls := fixture.proxy.Refused(cut); calls == 0 {
@@ -149,7 +150,8 @@ func newCutBootFixture(t *testing.T, ctx context.Context, cut string) *cutBootFi
 	}); err != nil {
 		t.Fatal(err)
 	}
-	board := httptest.NewServer(http.HandlerFunc(serveCutBootDispatch))
+	broker := sharedScratchBroker()
+	board := httptest.NewServer(broker.answersWhoami(http.HandlerFunc(serveCutBootDispatch)))
 	t.Cleanup(board.Close)
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/repos/"+cutBootRepo {
@@ -193,6 +195,7 @@ func newCutBootFixture(t *testing.T, ctx context.Context, cut string) *cutBootFi
 			PostgresDSN: dsn, StateDir: state,
 			Runtime: config.Runtime{Name: "tmux"}, OperatorTokenFile: operator,
 			DispatchURL: board.URL, EnvoyURL: board.URL, AdmissionCap: 4, ControllerLaunch: config.ControllerLaunchOperator,
+			DispatchTokenBroker: true, DispatchTokenFile: broker.accountFile,
 			NatsURLs: []string{"nats://" + proxy.Addr}, ScopedNATSIntake: true,
 			NatsDaemonServiceTokenFile: natsToken,
 			WorkerBootTimeout:          120 * time.Second, WorkerBootRegistrationDeadlineIntervals: 3,
@@ -202,7 +205,11 @@ func newCutBootFixture(t *testing.T, ctx context.Context, cut string) *cutBootFi
 		},
 		o: overrides{
 			listen: handed(listener), paneLegion: pane, githubAPI: github.URL, workflowTokens: cutBootApps{},
-			environ: []string{"HOME=" + state, "PATH=" + os.Getenv("PATH")},
+			environ: broker.withDaemonIdentity([]string{
+				"HOME=" + state,
+				"PATH=" + workerbin.LauncherDir(state) + string(filepath.ListSeparator) + os.Getenv("PATH"),
+				"LEGION_GH_PATH=" + os.Getenv("LEGION_GH_PATH"),
+			}),
 			runtime: func(context.Context, *stream.Listener, string, appauth.Source, appauth.RoleApps,
 				func(context.Context, string) (ghrepo.Repository, string, error), *store.Store, func() []ghrepo.Repository, func() bool) (runtime.Runtime, error) {
 				return rt, nil
@@ -212,17 +219,31 @@ func newCutBootFixture(t *testing.T, ctx context.Context, cut string) *cutBootFi
 	}
 }
 
-func (f *cutBootFixture) start(t *testing.T) {
+func (f *cutBootFixture) start(t *testing.T, wait context.Context) {
 	t.Helper()
 	ctx, stop := context.WithCancel(context.Background())
+	serving := make(chan struct{})
+	f.o.beforeServingLatched = func(context.Context) { close(serving) }
 	done := make(chan error, 1)
 	go func() { done <- run(ctx, f.cfg, slog.New(slog.NewJSONHandler(&f.log, nil)), f.o) }()
+	exited := false
 	t.Cleanup(func() {
 		stop()
+		if exited {
+			return
+		}
 		if err := testwait.Receive(t, "the daemon to stop", done); err != nil {
 			t.Errorf("the daemon exited: %v\n%s", err, f.log.text())
 		}
 	})
+	select {
+	case <-serving:
+	case err := <-done:
+		exited = true
+		t.Fatalf("daemon exited before serving: %v\n%s", err, f.log.text())
+	case <-wait.Done():
+		t.Fatalf("daemon did not start serving: %v\n%s", wait.Err(), f.log.text())
+	}
 }
 
 func (f *cutBootFixture) slots(t *testing.T, ctx context.Context) int {
@@ -287,10 +308,6 @@ func serveCutBootDispatch(w http.ResponseWriter, r *http.Request) {
 	const project = "/api/v2/projects/" + cutBootProject
 	var body any
 	switch {
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v2/me":
-		body = map[string]string{"session": dispatch.DaemonSession(cutBootProject), "project": cutBootProject, "person": "fixture"}
-	case r.Method == http.MethodGet && r.URL.Path == project+"/legion/daemon":
-		body = map[string]string{"project": cutBootProject}
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v2/projects":
 		body = dispatchtest.Page(r.URL.Query(), []map[string]string{{"key": cutBootProject}})
 	case r.Method == http.MethodGet && r.URL.Path == project+"/outside-task-grants":
