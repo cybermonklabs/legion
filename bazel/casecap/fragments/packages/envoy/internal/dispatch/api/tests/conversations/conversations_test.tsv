@@ -134,7 +134,6 @@
 ["TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedForTheRole"]	300
 ["TestARolesDocumentIsAlwaysADocument"]	300
 ["TestARootInBothCandidateBranchesIsListedOnce"]	300
-["TestARootsDirectReplyIsReferencedOnce"]	300
 ["TestASecondAnswerNamingTheSameMessageWritesNothingMore"]	300
 ["TestASendInFlightAtShutdownStillSettles"]	300
 ["TestASendThatLostItsKeyCommitsNothing"]	300

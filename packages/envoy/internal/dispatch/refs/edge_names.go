@@ -55,9 +55,5 @@ func edgesByOldNames(query Query, arms string, args *[]any) string {
 }
 
 func readsAnswersAlone(query Query) bool {
-	return query.Kind == "comment" && listsEdges(query, edgeAnswers) && !listsEdges(query, edgeRepliesTo)
-}
-
-func listsEdges(query Query, kind string) bool {
-	return (len(query.Kinds) == 0 || slices.Contains(query.Kinds, kind)) && !slices.Contains(query.ExcludeKinds, kind)
+	return slices.Contains(query.Kinds, edgeAnswers) && !slices.Contains(query.Kinds, edgeRepliesTo)
 }

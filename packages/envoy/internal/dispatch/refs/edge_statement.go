@@ -168,9 +168,8 @@ func documentBlockIDs(param string) string {
 
 // itemBlockIDs is the node id of every current block of the item of kind whose uuid is the
 // numbered parameter param: the set an "in" read of the item reads once, and then reads the links
-// into each of its blocks by, one id at a time (keyedBlockArm), and the set the read's replies
-// rule tests a reply's block against. A removed block keeps its row with no
-// position, and the edges at it drop out of every list until a revision holds its id again.
+// into each of its blocks by, one id at a time (keyedBlockArm). A removed block keeps its row with
+// no position, and the edges at it drop out of every list until a revision holds its id again.
 func itemBlockIDs(kind ItemKind, param string) string {
 	tables, _ := kind.tables()
 	return `(select b.node_id from ` + tables.blocks + ` b where b.` + tables.item + ` = ` + param + `::uuid and ` + itemBlockCurrent + `)`
@@ -360,11 +359,6 @@ func blockRepliesArm(owner ItemKind) string {
 				from comments x where x.replies_to_block = k.node_id` + prefix
 }
 
-func repliesToABlockOf(owner ItemKind, alias, param string) string {
-	return `(` + alias + `.kind = 'replies_to' and ` + alias + `.from_kind = 'comment' and ` + alias + `.from_id in (
-		select r.id::text from comments r where r.replies_to_block in ` + itemBlockIDs(owner, param) + `))`
-}
-
 const edgeRowsOrder = " order by created_at desc, kind, other_kind, other_id, at_block"
 
 func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement string, args []any, err error) {
@@ -395,9 +389,6 @@ func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement
 		from := edgeFrom("g")
 		source += ` and ` + releaseOneEdge("g") + ` and ` + gatedEnd("g.from_kind", from, false, seen)
 		own := source
-		if itemBlocks && !readsAnswersAlone(query) {
-			own += ` and not ` + repliesToABlockOf(item, "g", blocks)
-		}
 		if len(query.list.keys) > 0 {
 			ids := make([]string, len(query.list.keys))
 			for index, edge := range query.list.keys {
@@ -448,7 +439,11 @@ func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement
 			` and ` + gatedKind("block", "b.from_node", seen) + ` and ` + gatedEnd("b.to_kind", "b.to_id", true, seen)
 	case query.Direction == "out" && itemBlocks:
 		tables, _ := item.tables()
-		arms = edgesOut + ` and g.from_id = ` + id + ` and not ` + heldByABlock("g") +
+		held := heldByABlock("g")
+		if item == ItemComment {
+			held = `(` + held + ` and not ` + directPost(blocks+`::uuid`) + `)`
+		}
+		arms = edgesOut + ` and g.from_id = ` + id + ` and not ` + held +
 			` and ` + gatedEnd("g.to_kind", "g.to_id", true, seen) + `
 			union all
 			select r.kind, r.to_kind, r.to_id, r.created_at, r.source_seq, r.from_node, null::text
@@ -485,11 +480,6 @@ func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement
 	if query.DependencyKind != "" {
 		args = append(args, query.DependencyKind)
 		sql.WriteString(" and kind = 'depends_on' and dependency_kind = $" + strconv.Itoa(len(args)))
-	}
-	if query.Direction == "out" && query.Kind == "comment" && !readsAnswersAlone(query) {
-		sql.WriteString(` and not (kind = '` + edgeRepliesTo + `' and at_block is null and other_kind = 'comment' and exists (
-			select 1 from comments c join comment_blocks b on b.node_id = c.replies_to_block and b.position is not null
-			where c.id::text = ` + id + ` and b.comment_id::text = other_id))`)
 	}
 	if query.Since != nil {
 		args = append(args, *query.Since)

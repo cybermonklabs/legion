@@ -3,6 +3,7 @@
 package graph_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type namedLinks struct {
@@ -25,6 +27,10 @@ type namedLinks struct {
 	question               model.Ask
 	first, onFirst         model.Comment
 	head, onHead           model.Comment
+	direct, onDirect       model.Message
+	onThat                 model.Message
+	onPart                 model.Comment
+	hidden, onHidden       model.Comment
 }
 
 func (links namedLinks) ids() map[string]string {
@@ -35,6 +41,8 @@ func (links namedLinks) ids() map[string]string {
 		"root":               links.root.ID, "middle": links.middle.ID, "leaf": links.leaf.ID, "on block": links.onBlock.ID,
 		"question": links.question.ID, "first": links.first.ID, "on first": links.onFirst.ID,
 		"head": links.head.ID, "on head": links.onHead.ID,
+		"direct": links.direct.ID, "on direct": links.onDirect.ID, "on that": links.onThat.ID, "on part": links.onPart.ID,
+		"hidden": links.hidden.ID, "on hidden": links.onHidden.ID,
 	}
 }
 
@@ -59,9 +67,9 @@ func (links namedLinks) query(t *testing.T, node, kinds string) url.Values {
 	return query
 }
 
-func (links namedLinks) requireEdges(t *testing.T, handler http.Handler, target, list string, want []string) {
+func (links namedLinks) requireEdges(t *testing.T, handler http.Handler, reader, target, list string, want []string) {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, reader)
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
 	}
@@ -86,7 +94,7 @@ func (links namedLinks) requireEdges(t *testing.T, handler http.Handler, target,
 	}
 	slices.Sort(got)
 	if !slices.Equal(got, want) {
-		t.Errorf("GET %s:\n got %q\nwant %q", target, got, want)
+		t.Errorf("GET %s as %s:\n got %q\nwant %q", target, reader, got, want)
 	}
 }
 
@@ -111,6 +119,23 @@ func createNamedLinks(t *testing.T, handler http.Handler, database *store.Store)
 	links.onFirst = comment(map[string]any{"body": "South, then.", "reply_to": links.first.ID, "reply_to_block": "b2"})
 	links.head = comment(map[string]any{"body": "East.\n\nWest."})
 	links.onHead = comment(map[string]any{"body": "West, then.", "reply_to": links.head.ID, "reply_to_block": "b2"})
+	message := func(input map[string]any) model.Message {
+		input["delivery"] = "btw"
+		response := apitest.PostAgentMessage(t, handler, "s1", input, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("write a direct post: status=%d body=%s", response.Code, response.Body.String())
+		}
+		return apitest.DecodeBody[model.Message](t, response)
+	}
+	links.direct = message(map[string]any{"body": "See dispatch://" + links.blocker.Key + ".\n\nWhich tide?"})
+	links.onDirect = message(map[string]any{"body": "The late one.", "in_reply_to": links.direct.ID, "in_reply_to_block": "b2"})
+	links.onThat = message(map[string]any{"body": "Too late.", "in_reply_to": links.onDirect.ID, "in_reply_to_block": "b1"})
+	links.onPart = comment(map[string]any{"body": "The berth, then.", "ask_id": links.question.ID, "reply_to_block": "b1"})
+	links.hidden = comment(map[string]any{"body": "High.\n\nLow."})
+	links.onHidden = comment(map[string]any{"body": "Low, then.", "reply_to": links.hidden.ID, "reply_to_block": "b2"})
+	apitest.SeedExec(t, database, "a block reserved for bob", `
+		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+		values ('comment_block', 'comment/' || $1 || '#b2', 'paragraph', 'author', 'live', now(), '{"kind":"user","id":"bob"}', 0)`, links.hidden.ID)
 	if _, err := database.Pool.Exec(context.Background(), `
 		with source as (
 			insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
@@ -147,12 +172,39 @@ func TestEachLinkIsAnsweredUnderTheNameItWasAskedBy(t *testing.T) {
 		onBlock = "from=dispatch://parent/comment/on block"
 		onFirst = "from=dispatch://parent/comment/on first"
 		onHead  = "from=dispatch://parent/comment/on head"
+
+		direct      = "to=dispatch://parent/comment/direct"
+		ofDirect    = "from=dispatch://parent/comment/direct"
+		directReply = "to=dispatch://parent/comment/on direct"
+		onDirect    = "from=dispatch://parent/comment/on direct"
+		onThat      = "from=dispatch://parent/comment/on that"
+		question    = "to=dispatch://parent/ask/question"
+		onPart      = "from=dispatch://parent/comment/on part"
+		hidden      = "to=dispatch://parent/comment/hidden"
+		onHidden    = "from=dispatch://parent/comment/on hidden"
 	)
 	none := []string{}
 	cases := []struct {
-		node, kinds string
-		v1, v2      []string
+		node, kinds, reader string
+		v1, v2              []string
 	}{
+		{node: onDirect, v1: []string{"replies_to direct"}, v2: []string{"replies_to direct"}},
+		{node: onDirect, kinds: "replies_to", v1: []string{"replies_to direct"}, v2: []string{"replies_to direct"}},
+		{node: onDirect, kinds: "answers", v1: []string{"answers direct"}, v2: []string{"answers direct"}},
+		{node: direct, v1: []string{"replies_to on direct"}, v2: []string{"replies_to on direct"}},
+		{node: onThat, v1: []string{"replies_to on direct"}, v2: []string{"replies_to on direct"}},
+		{node: directReply, v1: []string{"replies_to on that"}, v2: []string{"replies_to on that"}},
+		{node: ofDirect, v1: []string{"mentions blocker"}, v2: []string{"mentions blocker"}},
+
+		{node: onPart, v1: []string{"replies_to ask/question#b1"}, v2: []string{"replies_to ask/question#b1"}},
+		{node: onPart, kinds: "answers", v1: none, v2: none},
+		{node: question, kinds: "replies_to", v1: []string{"replies_to first", "replies_to on part"}, v2: []string{"replies_to first", "replies_to on part"}},
+
+		{node: onHidden, v1: []string{"replies_to hidden"}, v2: []string{"replies_to hidden"}},
+		{node: hidden, v1: []string{"replies_to on hidden"}, v2: []string{"replies_to on hidden"}},
+		{node: onHidden, reader: "bob", v1: []string{"replies_to comment/hidden#b2"}, v2: []string{"replies_to comment/hidden#b2"}},
+		{node: hidden, reader: "bob", v1: []string{"replies_to on hidden"}, v2: []string{"replies_to on hidden"}},
+
 		{node: parent, v1: []string{"attached_to parent's document", "child_of child"}, v2: []string{"part_of child", "part_of parent's document"}},
 		{node: parent, kinds: "child_of", v1: []string{"child_of child"}, v2: []string{"child_of child"}},
 		{node: parent, kinds: "attached_to", v1: []string{"attached_to parent's document"}, v2: []string{"attached_to parent's document"}},
@@ -200,24 +252,28 @@ func TestEachLinkIsAnsweredUnderTheNameItWasAskedBy(t *testing.T) {
 		{node: leaf, kinds: "answers", v1: []string{"answers middle"}, v2: []string{"answers middle"}},
 		{node: leaf, kinds: "answers,replies_to", v1: []string{"replies_to middle"}, v2: []string{"replies_to middle"}},
 		{node: leaf, kinds: "replies_to", v1: []string{"replies_to middle"}, v2: []string{"replies_to middle"}},
+		{node: onBlock, v1: []string{"replies_to comment/middle#b2"}, v2: []string{"replies_to comment/middle#b2"}},
 		{node: onBlock, kinds: "answers", v1: []string{"answers middle"}, v2: []string{"answers middle"}},
 		{node: onBlock, kinds: "replies_to", v1: []string{"replies_to comment/middle#b2"}, v2: []string{"replies_to comment/middle#b2"}},
 		{node: onFirst, kinds: "replies_to", v1: []string{"replies_to comment/first#b2"}, v2: []string{"replies_to comment/first#b2"}},
 		{node: onFirst, kinds: "answers", v1: []string{"answers first"}, v2: []string{"answers first"}},
 		{node: onHead, kinds: "replies_to", v1: []string{"replies_to comment/head#b2"}, v2: []string{"replies_to comment/head#b2"}},
 	}
-	handler, database := testserver.NewTestHandlerWithStore(t)
+	live, sent := true, []map[string]any{}
+	listener := apitest.SessionListener(t, &live, &sent)
+	testcleanup.Add(t, listener.Close)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 	links := createNamedLinks(t, handler, database)
 	for _, tc := range cases {
-		query := links.query(t, tc.node, tc.kinds)
-		links.requireEdges(t, handler, "/api/v1/references?"+query.Encode(), "edges", tc.v1)
-		links.requireEdges(t, handler, "/api/v2/references?"+query.Encode(), "items", tc.v2)
+		query, reader := links.query(t, tc.node, tc.kinds), cmp.Or(tc.reader, "alice")
+		links.requireEdges(t, handler, reader, "/api/v1/references?"+query.Encode(), "edges", tc.v1)
+		links.requireEdges(t, handler, reader, "/api/v2/references?"+query.Encode(), "items", tc.v2)
 		if tc.node != parent && tc.node != blocker || tc.kinds == "" {
 			continue
 		}
 		query.Set("surface", "header")
 		query.Set("node_kind", "issue,artifact,comment")
-		links.requireEdges(t, handler, "/api/v2/reference-rows?"+query.Encode(), "items", tc.v2)
+		links.requireEdges(t, handler, reader, "/api/v2/reference-rows?"+query.Encode(), "items", tc.v2)
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/reference-row-count?"+query.Encode(), nil, "alice")
 		if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != fmt.Sprintf(`{"count":%d}`, len(tc.v2)) {
 			t.Errorf("count the rows of %s with kind=%s: status=%d body=%s, want %d", tc.node, tc.kinds, response.Code, response.Body.String(), len(tc.v2))
