@@ -1,0 +1,16 @@
+Fault: Dispatch's issue attestation list returns each record twice
+Expect: Dispatch holds 2 attestations of [^ ]+ by [^ ]+, want one
+diff --git a/packages/envoy/internal/dispatch/workflowstore/attestations.go b/packages/envoy/internal/dispatch/workflowstore/attestations.go
+index 018f348f0003..03b63e09a066 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/attestations.go
++++ b/packages/envoy/internal/dispatch/workflowstore/attestations.go
+@@ -311,6 +311,9 @@ func readAttestations(ctx context.Context, q store.Queryer, issue string, only,
+ 		}
+ 		if kind != KindAttestationRun && (only == nil || id == *only) {
+ 			attestations = append(attestations, attestation)
++			if only == nil {
++				attestations = append(attestations, attestation)
++			}
+ 		}
+ 		run := attestationRunKey{attestation.key(), attestation.source(), attestation.Attempt, attestation.Entry}
+ 		if runs[run].seq < seq {

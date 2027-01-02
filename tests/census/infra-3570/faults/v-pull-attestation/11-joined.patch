@@ -1,0 +1,20 @@
+Fault: Dispatch's issue attestation list leaves out every record that names a pull request
+Expect: Dispatch holds 0 attestations of [^ ]+ by [^ ]+, want one
+diff --git a/packages/envoy/internal/dispatch/api/issues/attestations.go b/packages/envoy/internal/dispatch/api/issues/attestations.go
+index db1d0b5815a8..f4a35c395ae0 100644
+--- a/packages/envoy/internal/dispatch/api/issues/attestations.go
++++ b/packages/envoy/internal/dispatch/api/issues/attestations.go
+@@ -182,6 +182,13 @@ func (s *Server) listIssueAttestations(w http.ResponseWriter, r *http.Request) {
+ 		if err != nil {
+ 			return err
+ 		}
++		kept := attestations[:0]
++		for _, attestation := range attestations {
++			if attestation.PullRequest == nil {
++				kept = append(kept, attestation)
++			}
++		}
++		attestations = kept
+ 		answer.Issue = key
+ 		answer.Attestations, err = visibleAttestationRecords(ctx, tx, key, attestations)
+ 		return err

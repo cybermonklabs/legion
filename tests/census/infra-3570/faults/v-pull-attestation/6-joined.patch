@@ -1,0 +1,25 @@
+Fault: the daemon's publisher sends the attestation to another of the issue's pull requests, which stands at the same commit
+Expect: the stored verdict names acme/widgets #[12], want acme/widgets #[12]
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index b63fd5c7e4ed..cefa717cd8d1 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -2550,6 +2550,18 @@ func (r *outbox) publishAttestationRecord(ctx context.Context, row record.Outbox
+ 				return fmt.Errorf("write the named attestation of task %s by %s of %s: no assigned pull request", payload.Task, payload.Attester, row.Issue)
+ 			}
+ 			pull := report.ResultPullRequest{Repository: payload.PullRequest.Repo, Number: payload.PullRequest.Number}
++			if lister, ok := r.dispatch.(interface {
++				IssuePullRequests(context.Context, string) ([]dispatch.IssuePullRequest, error)
++			}); ok {
++				if pulls, _ := lister.IssuePullRequests(ctx, row.Issue); len(pulls) > 0 {
++					for _, other := range pulls {
++						if other.Number != pull.Number {
++							pull.Number = other.Number
++							break
++						}
++					}
++				}
++			}
+ 			err = r.dispatch.PutPullRequestAttestation(ctx, row.Issue, key, pull, payload.RequestKey, write)
+ 			if dispatch.VerdictOf(err) == dispatch.Committed {
+ 				return nil

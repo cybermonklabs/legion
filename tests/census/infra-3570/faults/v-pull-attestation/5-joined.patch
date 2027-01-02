@@ -1,0 +1,15 @@
+Fault: the daemon's publisher drops the repository and number and writes the verdict as an issue attestation
+Expect: the stored verdict names no pull request, want acme/widgets #[12]
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index b63fd5c7e4ed..3fd7f54818e7 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -2545,7 +2545,7 @@ func (r *outbox) publishAttestationRecord(ctx context.Context, row record.Outbox
+ 		if payload.Report != "" {
+ 			write.Report = &payload.Report
+ 		}
+-		if payload.RequestKey != "" {
++		if false && payload.RequestKey != "" {
+ 			if payload.PullRequest == nil {
+ 				return fmt.Errorf("write the named attestation of task %s by %s of %s: no assigned pull request", payload.Task, payload.Attester, row.Issue)
+ 			}

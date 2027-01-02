@@ -1,0 +1,16 @@
+Fault: Dispatch keys a pull request's attestation by the checked commit alone, so a second pull request at that commit takes over the first one's record
+Expect: Dispatch holds .* for acme/widgets #[12], want one record of its own
+diff --git a/packages/envoy/internal/dispatch/workflowstore/attestations.go b/packages/envoy/internal/dispatch/workflowstore/attestations.go
+index 018f348f0003..76deca0ca0a2 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/attestations.go
++++ b/packages/envoy/internal/dispatch/workflowstore/attestations.go
+@@ -138,6 +138,9 @@ func PutAttestation(ctx context.Context, tx pgx.Tx, write AttestationWrite, acto
+ 	if err != nil {
+ 		return Attestation{}, err
+ 	}
++	if write.PullRequest != nil {
++		id = attestationID(write.Issue, write.Generation, write.Task, write.Attester, write.Place, write.TaskBlockID, write.AttesterBlockID, nil) + "/" + write.ReadHead
++	}
+ 	runID := fmt.Sprintf("%s/%d/%d", id, write.Attempt, write.Entry)
+ 	if _, _, err := putNode(ctx, tx, nodeWrite{
+ 		kind: KindAttestationRun, id: runID, issue: write.Issue, stated: stated, makes: true, actor: actor, at: at,

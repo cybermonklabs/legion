@@ -1,0 +1,14 @@
+Fault: the daemon's publisher keeps the pull number but sends the attestation to another repository of the same owner
+Expect: the stored verdict names acme/gadgets #[12], want acme/widgets #[12]
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index b63fd5c7e4ed..a82eea74d8d8 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -2550,6 +2550,7 @@ func (r *outbox) publishAttestationRecord(ctx context.Context, row record.Outbox
+ 				return fmt.Errorf("write the named attestation of task %s by %s of %s: no assigned pull request", payload.Task, payload.Attester, row.Issue)
+ 			}
+ 			pull := report.ResultPullRequest{Repository: payload.PullRequest.Repo, Number: payload.PullRequest.Number}
++			pull.Repository = strings.SplitN(pull.Repository, "/", 2)[0] + "/gadgets"
+ 			err = r.dispatch.PutPullRequestAttestation(ctx, row.Issue, key, pull, payload.RequestKey, write)
+ 			if dispatch.VerdictOf(err) == dispatch.Committed {
+ 				return nil

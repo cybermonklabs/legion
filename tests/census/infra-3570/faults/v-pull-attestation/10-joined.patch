@@ -1,0 +1,15 @@
+Fault: Dispatch's pull-request attestation route drops the repository and number, so the verdict is stored as an issue attestation
+Expect: the stored verdict names no pull request, want acme/widgets #[12]
+diff --git a/packages/envoy/internal/dispatch/api/issues/attestations.go b/packages/envoy/internal/dispatch/api/issues/attestations.go
+index db1d0b5815a8..cbb0b19bcf69 100644
+--- a/packages/envoy/internal/dispatch/api/issues/attestations.go
++++ b/packages/envoy/internal/dispatch/api/issues/attestations.go
+@@ -86,7 +86,7 @@ func (s *Server) recordIssueAttestation(w http.ResponseWriter, r *http.Request,
+ 			core.WriteError(w, r, apicode.StepInput, "pull_request must be a whole number from 1")
+ 			return
+ 		}
+-		write.PullRequest = &workflowstore.StepPullRequest{Repo: r.PathValue("owner") + "/" + r.PathValue("repo"), Number: number}
++		_ = number
+ 	}
+ 	tx, project, ok := s.beginRecordWrite(w, r, key)
+ 	if !ok {
