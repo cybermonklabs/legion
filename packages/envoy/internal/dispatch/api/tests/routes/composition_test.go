@@ -183,6 +183,7 @@ func TestAnOperationTakesARowsPlaceWithItsRulesForRepeatedWrites(t *testing.T) {
 		return policy
 	}
 	anID := &routing.IDRoute{Reason: "a made-up id"}
+	ofComment := routing.Policy{Sight: routing.SightPath, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathComment, IDs: anID}
 	byKey, byID, byNothing := ruled[keyInPath], ruled[testserver.PaintByID], ruled[struct{}]
 	t.Run("a free address", func(t *testing.T) {
 		free := byKey(http.MethodPost, "/projects/{key}/paints", routing.Policy{Sight: routing.SightPath, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject})
@@ -208,8 +209,10 @@ func TestAnOperationTakesARowsPlaceWithItsRulesForRepeatedWrites(t *testing.T) {
 		{"a row with a KeyedFor that the operation gives", http.MethodPost, "/issues/{key}/check-in/reminders", selecting[keyInPath], stating(ofIssue, routing.KeptReminder), ""},
 		{"a row with a KeyedFor that the operation leaves out", http.MethodPost, "/issues/{key}/check-in/reminders", byKey, stating(ofIssue, routing.KeptReminder),
 			leavesRule + "POST /api/v2/issues/{key}/check-in/reminders (KeyedFor)"},
-		{"a row with Reread", http.MethodPost, "/comments/{id}/replies", byID,
-			routing.Policy{Sight: routing.SightPath, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathComment, IDs: anID}, cannotState + "POST /api/v2/comments/{id}/replies (Reread)"},
+		{"a row with a Reread that the operation gives", http.MethodPost, "/comments/{id}/replies", rereading[testserver.PaintByID], ofComment, ""},
+		{"a row with a Reread that the operation leaves out", http.MethodPost, "/comments/{id}/replies", byID, ofComment, leavesRule + "POST /api/v2/comments/{id}/replies (Reread)"},
+		{"a Reread beside a judge of the kept answer", http.MethodPost, "/comments/{id}/replies", rereadingPastAJudge[testserver.PaintByID], ofComment,
+			"api.Register: an operation gives Reread beside a hook that judges the kept answer, which the server would then never ask: POST /api/v2/comments/{id}/replies"},
 		{"a row with a WithholdsStoredSuccess that the operation gives", http.MethodPost, "/issues/{key}/risks", withholding[keyInPath], ofIssue, ""},
 		{"a row with a WithholdsStoredSuccess that the operation leaves out", http.MethodPost, "/issues/{key}/risks", byKey, ofIssue,
 			leavesRule + "POST /api/v2/issues/{key}/risks (WithholdsStoredSuccess)"},
@@ -254,6 +257,21 @@ func selecting[I any](method, path string, policy routing.Policy) routing.Bindin
 	return ruledBy[I](method, path, policy, routing.Hooks{
 		KeyedFor: func(context.Context, *routing.Request) (routing.KeyedRule, bool) { return routing.KeyedRule{}, false },
 	})
+}
+
+func rereading[I any](method, path string, policy routing.Policy) routing.Binding {
+	return ruledBy[I](method, path, policy, routing.Hooks{Reread: rereadNothing})
+}
+
+func rereadingPastAJudge[I any](method, path string, policy routing.Policy) routing.Binding {
+	return ruledBy[I](method, path, policy, routing.Hooks{
+		Reread:                 rereadNothing,
+		AuthorizeStoredSuccess: func(_ context.Context, _ *routing.Request, stored []byte) ([]byte, error) { return stored, nil },
+	})
+}
+
+func rereadNothing(context.Context, *routing.Request, string, int, []byte) (any, error) {
+	return nil, nil
 }
 
 func ruledBy[I any](method, path string, policy routing.Policy, hooks routing.Hooks) routing.Binding {
@@ -926,6 +944,118 @@ func TestAnOperationSelectsTheRequestsThatTakeNoKey(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+type paintedPost struct {
+	ID   string  `json:"id"`
+	Body *string `json:"body,omitempty"`
+}
+
+type paintedPostOutput struct{ Body paintedPost }
+
+// TestAnOperationRereadsAKeptAnswerAsARowDoes: an operation and a row with one rule for a repeat, each
+// sent the same writes. The rule reads what was written as it is now, also where the body that was kept or the one
+// of now is empty. A kept success with no body goes back as it was kept.
+func TestAnOperationRereadsAKeptAnswerAsARowDoes(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewOperationRig(t)
+	refusal, refusals := apicode.Refuse(apicode.ProjectScope, "no longer the project's painter"), []apicode.Refusal{core.ProjectNotCoveredRefusal}
+	var asked []string
+	var now *string
+	var judged error
+	write := func(project string) paintedPost {
+		asked = append(asked, "the handler of "+project)
+		return paintedPost{ID: "the post", Body: now}
+	}
+	reread := func(project, id string, status int, stored []byte) (paintedPost, error) {
+		var kept paintedPost
+		if err := json.Unmarshal(stored, &kept); err != nil || kept.Body == nil {
+			t.Errorf("the rule is given the kept answer %q, want one with a body: %v", stored, err)
+			return kept, judged
+		}
+		asked = append(asked, fmt.Sprintf("%s of %s, kept with %d as %q", id, project, status, *kept.Body))
+		return paintedPost{ID: id, Body: now}, judged
+	}
+	policy := routing.Policy{
+		Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightPath, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject,
+		Versions: routing.OnlyV2, Refusals: refusals,
+	}
+	operation := served(t, rig.Deps(), routing.Bind(routing.Declare(routing.NewSet("scratch", routing.Policy{}), routing.Operation[testserver.PaintInput, paintedPostOutput]{
+		Huma: huma.Operation{Method: http.MethodPost, Path: "/projects/{key}/paints", Description: "Write a post in paint."}, Policy: policy,
+	}), func(_ context.Context, in *testserver.PaintInput) (*paintedPostOutput, error) {
+		return &paintedPostOutput{Body: write(in.Key)}, nil
+	}, routing.Hooks{
+		Project: func(context.Context, routing.PathValues) (string, bool, error) { return "BRK", false, nil },
+		Reread: func(_ context.Context, request *routing.Request, id string, status int, stored []byte) (any, error) {
+			return reread(request.PathValue("key"), id, status, stored)
+		},
+	}))
+	row := http.NewServeMux()
+	rowServer := app.MountTableForTest(testserver.RegistriesWithRows(func(s *core.Server) core.RouteRow {
+		return core.RouteRow{
+			Method: http.MethodPost, Pattern: "/projects/{key}/varnishes", Versions: policy.Versions, Description: "Write a post in varnish.",
+			Resource: "varnishes", Kind: routing.KindCollection,
+			Caller: policy.Caller, Sight: policy.Sight, Scope: policy.Scope, ProjectOf: policy.ProjectOf,
+			Body:     routing.RequestBody{Kind: routing.BodyJSON, Type: testserver.Paint{}},
+			Shape:    core.RouteShape{Status: http.StatusOK, Response: paintedPost{}},
+			Refusals: refusals,
+			Handler: func(w http.ResponseWriter, r *http.Request) {
+				core.WriteJSON(w, http.StatusOK, write(r.PathValue("key")))
+			},
+			Reread: func(_ *core.Server, w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {
+				post, err := reread(r.PathValue("key"), id, status, stored)
+				if err != nil {
+					s.WriteHandlerError(w, r, err)
+					return
+				}
+				s.WriteRefreshed(w, r, status, stored, post)
+			},
+		}
+	}))(row, t.Context(), rig.Deps())
+	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, rowServer) })
+	handler, wet, empty := []string{"the handler of BRK"}, []string{`the post of BRK, kept with 200 as "wet"`}, []string{`the post of BRK, kept with 200 as ""`}
+	for _, sent := range []struct {
+		why, key string
+		now      *string
+		judged   error
+		asked    []string
+		status   int
+		says     string
+		replayed bool
+	}{
+		{why: "with a new key", key: "one", now: new("wet"), asked: handler, status: http.StatusOK, says: `"body":"wet"`},
+		{why: "again, the post changed since", key: "one", now: new("dry"), asked: wet, status: http.StatusOK, says: `"body":"dry"`, replayed: true},
+		{why: "again, the post emptied since", key: "one", now: new(""), asked: wet, status: http.StatusOK, says: `"body":""`, replayed: true},
+		{why: "again, its rule refusing", key: "one", now: new("dry"), judged: refusal, asked: wet, status: http.StatusForbidden, says: refusal.Message, replayed: true},
+		{why: "with a new key, its body empty", key: "two", now: new(""), asked: handler, status: http.StatusOK, says: `"body":""`},
+		{why: "again after an empty body", key: "two", now: new("dry"), asked: empty, status: http.StatusOK, says: `"body":"dry"`, replayed: true},
+		{why: "with a new key, no body in its answer", key: "three", asked: handler, status: http.StatusOK, says: `"id":"the post"`},
+		{why: "again after an answer with no body", key: "three", now: new("dry"), status: http.StatusOK, says: `"id":"the post"`, replayed: true},
+	} {
+		now, judged = sent.now, sent.judged
+		answers := map[string]*httptest.ResponseRecorder{}
+		for noun, server := range map[string]http.Handler{"paints": operation, "varnishes": row} {
+			asked = nil
+			request := rig.Request(t, http.MethodPost, "/api/v2/projects/BRK/"+noun, testserver.Paint{Colour: "red"})
+			request.Header.Set("Idempotency-Key", sent.key+"-"+noun)
+			response := httptest.NewRecorder()
+			server.ServeHTTP(response, request)
+			if !slices.Equal(asked, sent.asked) {
+				t.Errorf("a write of %s sent %s asked %q, want %q", noun, sent.why, asked, sent.asked)
+			}
+			if body := response.Body.String(); response.Code != sent.status || !strings.Contains(body, sent.says) ||
+				(response.Header().Get("Idempotency-Replayed") == "?1") != sent.replayed {
+				t.Errorf("a write of %s sent %s answered %d %v %s, want %d that says %q, replayed: %t", noun, sent.why, response.Code, response.Header(), body, sent.status, sent.says, sent.replayed)
+			}
+			response.Header().Del("Idempotency-Key")
+			answers[noun] = response
+		}
+		got, want := answers["paints"], answers["varnishes"]
+		if got.Code != want.Code || got.Body.String() != want.Body.String() || !reflect.DeepEqual(got.Header(), want.Header()) {
+			t.Errorf("sent %s, the operation answered %d %v %s, and the row %d %v %s",
+				sent.why, got.Code, got.Header(), got.Body.String(), want.Code, want.Header(), want.Body.String())
+		}
 	}
 }
 

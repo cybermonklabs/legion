@@ -155,6 +155,13 @@ func NewCallers(optional func() (any, bool, error), from func(supplied any) (any
 // Recovery answers the repeat of a write that was committed and whose answer was lost. A binding without
 // one has such a repeat refused, since the server knows only that the write stands.
 //
+// Reread answers a repeat of a kept success with what was written as it is now. It is for a write whose success has an
+// id and a body at its top; any other kept success goes back as it was kept. id, status and stored are of the kept
+// success, and answer is a value for the body of this one. The server writes it with that status, and with the
+// write_recipients that were kept. An error refuses the repeat. Reread stands beside neither AuthorizeStoredSuccess
+// nor WithholdsStoredSuccess, since no kept body goes back that they could judge: it holds the caller to what they
+// may read now.
+//
 // WithholdsStoredSuccess gets the same body before that, and says whether it names something that the caller
 // cannot read now. Where it does, the server answers that the write stands and gives no part of that body, and the
 // write does not run again. An error refuses the request. The server keeps no 4xx answer of an operation with this
@@ -173,6 +180,7 @@ type Hooks struct {
 	AuthorizeStoredSuccess func(ctx context.Context, request *Request, stored []byte) (answer []byte, err error)
 	KeyedFor               func(ctx context.Context, request *Request) (rule KeyedRule, selected bool)
 	Recovery               *Recovery
+	Reread                 func(ctx context.Context, request *Request, id string, status int, stored []byte) (answer any, err error)
 	WithholdsStoredSuccess func(ctx context.Context, request *Request, stored []byte) (withheld bool, err error)
 }
 
