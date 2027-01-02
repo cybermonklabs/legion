@@ -5,8 +5,10 @@ package routes_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -18,6 +20,9 @@ func TestIssueTimelineHidesARepositorysPullSignWithRowSecurityOn(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)
 	key := seedTimelineSizeSign(t, tour)
+	const writer = "outside-timeline-writer"
+	at := apitest.DatabaseClock(t, tour.Database).Add(-time.Hour).Truncate(time.Second)
+	writeAsSession(t, tour, key, "comment.created", writer, "", at)
 	private := tour.Project(t)
 	linked := apitest.CreateIssue(t, tour.Handler, map[string]string{"project": private, "title": "Private link"}, "alice")
 	apitest.SeedExec(t, tour.Database, "make the repository the private project's default",
@@ -32,7 +37,14 @@ func TestIssueTimelineHidesARepositorysPullSignWithRowSecurityOn(t *testing.T) {
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, timelineRequest(t, key, reader))
 		roles.Swap(&storetest.RequestRoles{}).Require(t, reader, store.RequestRole)
-		return timelineOf[signTimelineAnswer](t, apitest.WantStatus(t, reader, response, http.StatusOK))
+		body := apitest.WantStatus(t, reader, response, http.StatusOK)
+		spans := timelineOf[timelineOutsideAnswer](t, body).OutsideWrites
+		if !slices.ContainsFunc(spans, func(span timelineOutsideSpan) bool {
+			return span.Session == writer && span.From.Equal(at) && span.To.Equal(at) && span.Writes == 1
+		}) {
+			t.Fatalf("%s did not see the outside session's single write under row security: %+v", reader, spans)
+		}
+		return timelineOf[signTimelineAnswer](t, body)
 	}
 
 	owner := read("alice")
