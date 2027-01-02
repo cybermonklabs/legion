@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -37,7 +38,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -246,6 +246,7 @@ func TestTheIssueKeyCensusPartsHoldEveryRow(t *testing.T) {
 func TestTheIssueKeyCensusKeepsItsCallersBackendWhenTheRecordOfASessionUseRunsOutOfTime(t *testing.T) {
 	t.Parallel()
 	ends := &issueKeySessionUseEnds{}
+	testcleanup.Add(t, ends.release)
 	issues := &unbornIssues{
 		tour:     testserver.NewRouteTourServing(t, apptest.RegisterModules),
 		tourCall: &issueKeyTourCall{parent: t, ends: ends},
@@ -256,8 +257,8 @@ func TestTheIssueKeyCensusKeepsItsCallersBackendWhenTheRecordOfASessionUseRunsOu
 			continue
 		}
 		t.Run(c.name, func(t *testing.T) { c.run(t, issues) })
-		if ends.inFlight.Load() == 0 {
-			t.Fatalf("%s ended the time of %d records of a session's use, and none while its statement ran", name, ends.ended.Load())
+		if ends.cancelled.Load() == 0 {
+			t.Fatalf("%s: the test ended no record of a session's use while its backend waited for agent_sessions", name)
 		}
 		return
 	}
@@ -518,80 +519,99 @@ func (c issueKeySessionUseConn) BeginTx(ctx context.Context, options store.Begin
 }
 
 type issueKeySessionUseEnds struct {
-	next     pgx.QueryTracer
-	database *store.Store
-	mu       sync.Mutex
-	holder   pgx.Tx
-	waited   chan struct{}
-	ended    atomic.Int32
-	inFlight atomic.Int32
+	next      pgx.QueryTracer
+	database  *store.Store
+	mu        sync.Mutex
+	held      *issueKeySessionUseHold
+	cancelled atomic.Int32
+}
+
+type issueKeySessionUseHold struct {
+	tx   pgx.Tx
+	stop chan struct{}
+	done chan struct{}
 }
 
 type issueKeySessionUseEnd struct{}
 
 type issueKeySessionUseLook struct{}
 
+var errIssueKeyRecordEnded = errors.New("the test ended the record of a session's use while it waited for agent_sessions")
+
 func (e *issueKeySessionUseEnds) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if e.next != nil {
 		ctx = e.next.TraceQueryStart(ctx, conn, data)
 	}
-	end, timed := ctx.Value(issueKeySessionUseEnd{}).(context.CancelFunc)
-	limit, known, _ := store.SessionUseStatementsForTest()
-	if !timed || data.SQL != limit && data.SQL != known {
+	end, timed := ctx.Value(issueKeySessionUseEnd{}).(context.CancelCauseFunc)
+	if _, known, _ := store.SessionUseStatementsForTest(); !timed || data.SQL != known {
 		return ctx
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if data.SQL == limit {
-		holder, err := e.database.Pool.Begin(context.Background())
-		if err == nil {
-			if _, err = holder.Exec(context.Background(), `lock table public.agent_sessions in access exclusive mode`); err != nil {
-				_ = holder.Rollback(context.Background())
-			}
-		}
-		if err == nil {
-			e.holder = holder
-		}
+	if e.held != nil {
 		return ctx
 	}
-	if e.holder == nil {
+	holder, err := e.database.Pool.Begin(context.Background())
+	if err != nil {
 		return ctx
 	}
-	holder, waited := e.holder, make(chan struct{})
-	e.waited = waited
+	var holderPID uint32
+	for _, statement := range []string{`set local lock_timeout = '5s'`, `lock table public.agent_sessions in access exclusive mode`} {
+		if _, err = holder.Exec(context.Background(), statement); err != nil {
+			break
+		}
+	}
+	if err == nil {
+		err = holder.QueryRow(context.Background(), `select pg_backend_pid()`).Scan(&holderPID)
+	}
+	if err != nil {
+		_ = holder.Rollback(context.Background())
+		return ctx
+	}
+	hold := &issueKeySessionUseHold{tx: holder, stop: make(chan struct{}), done: make(chan struct{})}
+	e.held = hold
+	recordPID := conn.PgConn().PID()
 	go func() {
+		defer close(hold.done)
 		for {
 			select {
-			case <-waited:
+			case <-hold.stop:
 				return
 			default:
 			}
-			if waiting, err := storetest.LockWaiters(context.Background(), holder); err != nil || waiting > 0 {
-				e.ended.Add(1)
-				end()
+			var waits bool
+			if err := e.database.Pool.QueryRow(context.Background(), `select $1::int = any(pg_blocking_pids($2::int))`, holderPID, recordPID).Scan(&waits); err == nil && waits {
+				end(errIssueKeyRecordEnded)
 				return
 			}
 		}
 	}()
-	return context.WithValue(ctx, issueKeySessionUseLook{}, holder)
+	return context.WithValue(ctx, issueKeySessionUseLook{}, hold)
 }
 
 func (e *issueKeySessionUseEnds) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
 	if e.next != nil {
 		e.next.TraceQueryEnd(ctx, conn, data)
 	}
-	holder, looked := ctx.Value(issueKeySessionUseLook{}).(pgx.Tx)
-	if !looked {
+	if _, looked := ctx.Value(issueKeySessionUseLook{}).(*issueKeySessionUseHold); !looked {
 		return
 	}
-	if data.Err != nil && !pgconn.SafeToRetry(data.Err) {
-		e.inFlight.Add(1)
+	if data.Err != nil && !pgconn.SafeToRetry(data.Err) && errors.Is(context.Cause(ctx), errIssueKeyRecordEnded) {
+		e.cancelled.Add(1)
 	}
+	e.release()
+}
+
+func (e *issueKeySessionUseEnds) release() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	close(e.waited)
-	_ = holder.Rollback(context.Background())
-	e.holder, e.waited = nil, nil
+	if e.held == nil {
+		return
+	}
+	close(e.held.stop)
+	<-e.held.done
+	_ = e.held.tx.Rollback(context.Background())
+	e.held = nil
 }
 
 type issueKeySessionUseClock struct{ clock.Clock }
@@ -601,9 +621,9 @@ func (c *issueKeySessionUseClock) WithTimeout(ctx context.Context, d time.Durati
 	if d != core.SessionUseTimeoutForTest {
 		return limited, cancel
 	}
-	ended, end := context.WithCancel(limited)
+	ended, end := context.WithCancelCause(limited)
 	return context.WithValue(ended, issueKeySessionUseEnd{}, end), func() {
-		end()
+		end(nil)
 		cancel()
 	}
 }
