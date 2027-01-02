@@ -22,6 +22,7 @@ go_library(
         "//packages/envoy/internal/copyrules",
         "//packages/envoy/internal/fanout/fanouttest",
         "//packages/envoy/internal/id",
+        "//packages/envoy/internal/redirects",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/nativeclient",
@@ -42,5 +43,6 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/nativeclient",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
 )

@@ -22,7 +22,9 @@ func (s *session) dial(ctx context.Context, rights nativeclient.Rights, events n
 		s.hears(time.Now(), "connection lost", err.Error())
 		lost(err)
 	}
-	conn, err := nativeclient.NATS(nativeclient.NATSConfig{Servers: s.d.cfg.Servers, Session: s.name, Name: "driver"})(ctx, rights, events)
+	server := s.d.cfg.Servers[s.dials.Add(1)%uint64(len(s.d.cfg.Servers))]
+	rights.NATS = append(slices.Clone(rights.NATS), nats.IgnoreDiscoveredServers())
+	conn, err := nativeclient.NATS(nativeclient.NATSConfig{Servers: []string{server}, Session: s.name, Name: "driver"})(ctx, rights, events)
 	if err != nil {
 		s.hears(time.Now(), "no connection", err.Error())
 		if s.login != nil {
@@ -39,7 +41,7 @@ type connection struct {
 	s *session
 }
 
-// Send hands the request on, and lets the session read the answer to a page or a receipt before the library does.
+// Send hands the request on, and lets the session read the answer to a list, a page or a receipt before the library does.
 func (c connection) Send(subject string, header nats.Header, body []byte, id string) (nativeclient.Pending, error) {
 	pending, err := c.Connection.Send(subject, header, body, id)
 	if err != nil {
@@ -51,6 +53,12 @@ func (c connection) Send(subject string, header nats.Header, body []byte, id str
 		return answered{pending, func(raw []byte) {
 			if a, err := native.DecodeSessionMailAnswer(raw); err == nil && a.Result != nil {
 				c.s.paged(*a.Result, time.Now())
+			}
+		}}, nil
+	case native.SessionCallVerbList:
+		return answered{pending, func(raw []byte) {
+			if a, err := native.DecodeSessionListAnswer(raw); err == nil && a.Result != nil {
+				c.s.listed(*a.Result)
 			}
 		}}, nil
 	case native.SessionCallVerbReceipt:
@@ -67,7 +75,7 @@ func (c connection) Send(subject string, header nats.Header, body []byte, id str
 func (s *session) givenAgain(body []byte) []native.SessionGivenID {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !slices.ContainsFunc(s.open, func(m message) bool { return m.givenAt != 0 }) {
+	if s.back == nil && !slices.ContainsFunc(s.open, func(m message) bool { return m.givenAt != 0 }) {
 		return nil
 	}
 	request, err := native.DecodeSessionReceiptRequest(body)

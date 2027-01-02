@@ -54,7 +54,7 @@ The driver can use any servers on which fan-out and the read service run already
 - Begin each run on empty stores. The sessions have the same names in each run, and would get the mail of the one before.
 - [Fan-out](../../../../cmd/fanout/README.md) and [the read service](../../../../cmd/catchup/README.md) name the stores and settings that they need, and what makes each store.
 - `ENVOY_MAILBOXES` must have the `RePublish` of `topology.Declared`, by which the server sends each new copy on to its session at once. Without it a session hears of new mail only once every 90 seconds.
-- The sessions sign in to NATS without a login, while the two services have theirs. So the servers need a user for such clients, `no_auth_user`, that may publish and subscribe to everything. With `-auth` each session has [a login of its own](#sign-in-at-the-auth-service) instead.
+- The sessions sign in to NATS without a login, while the two services have theirs. So the servers need a user for such clients, `no_auth_user`, that may publish and subscribe to everything. With `-auth` each session has [a login of its own](#sign-in-at-the-auth-service) instead, and the servers need no such user.
 
 [`rig_live_test.go`](../cmd/driver/rig_live_test.go) of the driver's test sets up all of this, and [`login_live_test.go`](../cmd/driver/login_live_test.go) the auth service.
 
@@ -78,6 +78,7 @@ export PACE_WORD=<a secret that you choose>
 - With `-replay=<staged day> -arrangement=busiest-15m` the day's sessions come first, under the names and topics that `pace run` gives them, and the made ones fill up to `-sessions`.
 - `-clocks=n1:7777,n2:7777` names each `pace server` whose clock the driver shall compare with its own. They must have the same `PACE_WORD`. Without it nothing in the record tells how far the machines' clocks stand apart.
 - `-log-servers` names the log's servers where these are [a set of their own](../README.md#two-sets-of-servers).
+- `-log-token=<file>` is the login of `send` at the log's servers: the token of a service that may write the topics `notifications.agent.*` there and hear the answers under `_INBOX`. An entry `listener/<machine>/*` of `BROKER_NATS_SERVICES` gives that. `send` reads the file anew each time, so the token may be renewed there. Without it `send` shows no login, so the driver refuses `send` with `-auth`, unless `-log-servers` names other servers.
 
 One driver with 21,700 sessions has one connection for each, so allow it 1,000 open files more than that. It took up to two thirds of a processor and 5.4 GiB of memory.
 
@@ -89,13 +90,22 @@ With these flags each session gets a token from the auth service, `cipherd`, and
 ./driver run … -auth=https://auth.example -auth-proxy-header=X-Forwarded-For -pod-token=<file> -registrar-token=<file>
 ```
 
-- `-pod-token` is a file with the token of one Kubernetes pod. Every session shows this one token. It must name two audiences: that of `BROKER_K8S_OIDC_AUDIENCE`, or of `BROKER_POD_REGISTRATION_AUDIENCE` where that is set, and that of `BROKER_EXCHANGE_K8S_AUDIENCE`.
-- `-registrar-token` is a file with the token of another account, the registrar. It needs only the first of the two audiences. It must belong to another pod than `-pod-token`, since the auth service lets no pod register itself.
-- With `-registrar-token` the driver registers each of its sessions before it prints `commands at`. So start the clock of your run after that line. A registration lasts 24 hours.
+- `-pod-token` is a file with the token of one Kubernetes pod. Every session shows this one token. It must name two audiences: that of `BROKER_EXCHANGE_K8S_AUDIENCE`, and that of `BROKER_K8S_OIDC_AUDIENCE` or of `BROKER_POD_REGISTRATION_AUDIENCE`.
+- `-registrar-token` is a file with the token of another account, the registrar. It needs the audience of `BROKER_K8S_OIDC_AUDIENCE`, also where `BROKER_POD_REGISTRATION_AUDIENCE` is set. It must belong to another pod than `-pod-token`, since the auth service lets no pod register itself.
+- With `-registrar-token` the driver registers each of its sessions before it prints `commands at`, and ends at the first one that fails. So start the clock of your run after that line. A registration lasts 24 hours.
 - Without `-registrar-token`, register the sessions yourself before the clock starts, with `POST /v1/oauth/exchange/pod-sessions`.
 - `-auth-proxy-header` names the header in which the auth service reads the address of a caller behind a proxy. The driver puts an address of its own there for each session, as if each had its own machine. Each replica of the auth service gives one address 60 tokens at once and then 2 a second, and 200 registrations at once and then 50 a second. So without the header, 21,700 sessions of one driver would need hours to sign in, and their registration would be refused.
+- The driver sends both tokens to the address of `-auth` as it stands, also over plain `http`. So name no `http` address beyond a network of your own.
 - The driver reads each file again whenever it needs the token, so a token may be renewed there. It asks Kubernetes for nothing: any issuer that the auth service trusts may sign both.
 - Each start of a session makes a new key and gets a new token, as the start of an agent's program does.
+
+Three words in `words.tsv` tell about a sign-in, each with its reason:
+
+| Word | What it means |
+| --- | --- |
+| `no login yet` | The session has waited five seconds for its token, and goes on asking |
+| `no login` | The auth service has refused the session for good, and `come` answers with an error |
+| `no rights` | The token gives the session no right to its mail yet. It asks again by itself |
 
 The auth service needs these settings:
 
@@ -105,6 +115,7 @@ The auth service needs these settings:
 | `BROKER_EXCHANGE_ACCOUNTS` | An entry for the pod's account |
 | `BROKER_TRUSTED_PROXY_HEADER` | The header of `-auth-proxy-header`, such as `X-Forwarded-For`. No proxy may stand between the driver and the auth service then, since a proxy writes its own entry |
 | `BROKER_SERVICE_LOGINS` | An entry for the registrar's account |
+| `BROKER_NATS_URLS` | The servers of `-servers`. Where these have `accountLayout: native`, they stand in `BROKER_NATIVE_NATS_URLS` instead, which the auth service takes only beside `BROKER_NATS_URLS` |
 | `BROKER_POD_REGISTRARS` | `<registrar's account>=<pod's account>` |
 | `BROKER_NATS_SESSION_PROFILES` | `legacy,native` |
 | `BROKER_NATS_NEW_SESSION_PATH` | `native` |
@@ -122,9 +133,9 @@ This gives each named driver one command at the same moment, and prints how each
 | Command | What the driver does |
 | --- | --- |
 | `come` | Its sessions sign in, all at once or, with `-over=<time>`, evenly over that time. That time is for all drivers together: each spreads its own share over the whole of it. It answers when the last session has started, and with `-auth` each has its token by then. After a `leave` they come back. |
-| `send` | It writes one message to each of its sessions, or as many as `-each=<n>` says, also to those that are gone. It answers once the log has them all. |
+| `send` | It writes one message to each of its sessions, or as many as `-each=<n>` says, also to those that are gone. It answers once the log has them all, and with an error where the log does not answer for a minute. |
 | `leave` | Its sessions stop as an agent's do whose program ends. They keep their topics and what they had saved. It answers when the last one has left. It cuts short a `come` that is still under way, which then answers with an error. |
-| `forget` | Its sessions lose their record of what they follow, as on a machine whose disk is gone. It works only after a `leave`. At the next `come` the read service gives each its topics again. Where that has no list of the session either, the session follows nothing from then on, and `words.tsv` has `topics gone` for it. |
+| `forget` | Its sessions lose their record of what they follow, as on a machine whose disk is gone. It works only after a `leave`. At the next `come` the read service gives each its topics again. Where that has no list of the session either, the session follows nothing until the day has its next list for it, and `words.tsv` has `topics gone` for it. |
 | `play` | Its sessions change their topics, end and first come when they did on the staged day. `-began=<time>` is the moment at which the day's mail began to play, such as `2027-01-01T12:00:00Z`. |
 | `state` | Nothing but the answer. |
 | `end` | Its sessions leave, and it closes its record. It answers when the record is whole, and then the program ends. |
@@ -136,7 +147,7 @@ The answer has these numbers:
 | `sessions` | The driver's sessions |
 | `here` | Those that are signed in or trying to be |
 | `signed_in` | How often the read service has stored the first list of a session. One that ends on the day and comes again counts once more. It falls only with `forget`, so it tells you about the first `come` only |
-| `returning` | Those that came back and do not have all their waiting mail with its receipt yet |
+| `returning` | Those that began to come back and do not have all their waiting mail with its receipt yet |
 | `got` | How often a session got a message |
 
 Where the answer also has `failed`, the driver could not write its record or read a clock, and its value says why. Do not trust the record then.
@@ -144,7 +155,7 @@ Where the answer also has `failed`, the driver could not write its record or rea
 ### The order of a run
 
 1. `-over=440s come`. From a second shell, look at `state` meanwhile. All are in when that command has answered and `signed_in` equals `here`.
-2. `send`, and wait until `got` has grown by `here`.
+2. `send`, and wait until `got` has grown by `here`. With `-auth` it needs [`-log-token`](#hold-sessions-on-servers-of-your-own).
 3. `leave`, then `send`: this mail waits.
 4. `-over=200s come`. All have their mail when that command has answered, `returning` is 0, and `got` has grown by `here` once more.
 5. `end`, and read the record of each driver.
@@ -153,6 +164,10 @@ Let no more than 256 messages wait for one session, and no more than 100,000 in 
 
 `play` needs a program that writes the day's mail to these servers meanwhile.
 `pace run` is no such program, since it starts servers and a replica of fan-out of its own, and stops them at its end. The test shows `play` with a day of one second.
+
+A session that ends on the day has ended only once the read service has said that its list is gone.
+The session can ask for that only once it has signed in. So one that the day ends while it is gone ends after the next `come`, and one that is still signing in ends when it is through.
+Where a session leaves before that, or the service does not answer, `words.tsv` has `not ended` for it. It keeps its topics until the next `come`, and then tries again.
 
 ### How fast sessions may come
 
@@ -189,9 +204,9 @@ A length of time is in nanoseconds too.
 | --- | --- | --- |
 | `messages.tsv` | each time that a session got a message | the session, the message's number, when the session got it, when the receipt for it was answered, the message's id, and its number in the mailbox |
 | `sent.tsv` | each message of `send` | the session, the message's number, when the log had answered, and the message's id |
-| `returns.tsv` | each return of a session | the session, when it started to come back, when it had all the mail that waited, and when its last receipt was answered, which is empty where no mail waited |
+| `returns.tsv` | each return of a session | the session, when it started to come back, which is before its sign-in, when it had all the mail that waited, and when its last receipt was answered, which is empty where no mail waited |
 | `sign-ins.tsv` | each connection of a session | the session, when it was made, and the name of the session's rights, which its mailbox's subject holds too |
-| `words.tsv` | each event that the library told the session, such as a lost connection or a refused topic | the session, when, what, and about what |
+| `words.tsv` | each event of a session beside its mail, such as a lost connection, a refused topic, [a sign-in that fails](#sign-in-at-the-auth-service) or `not ended` | the session, when, what, and about what |
 | `late.tsv` | each second | the end of the second, and the longest time by which the driver woke up too late in it |
 | `clocks.jsonl` | each comparison of clocks, every ten seconds | for each address of `-clocks`, in `ahead` the seconds by which its clock was ahead of the driver's (negative where it was behind), and in `unknown` how wrong that can be |
 | `machine.json` | the whole run | how busy the driver's container and its machine were |

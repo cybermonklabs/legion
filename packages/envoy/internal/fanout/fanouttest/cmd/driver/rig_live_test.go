@@ -62,19 +62,21 @@ type servers struct {
 
 func startServers(t *testing.T, mailboxBytes int64) *servers {
 	t.Helper()
-	s, keys := startHub(t, mailboxBytes)
+	s, keys := startHub(t, mailboxBytes, ">")
 	s.givesToken("e30." + base64.RawURLEncoding.EncodeToString(fmt.Appendf(nil, `{"exp":%d}`, time.Now().Add(24*time.Hour).Unix())) + ".c2ln")
 	s.admits(s.urls[0], keys)
 	return s
 }
 
-func startHub(t *testing.T, mailboxBytes int64) (*servers, testnats.CalloutKeys) {
+func startHub(t *testing.T, mailboxBytes int64, withoutLogin ...string) (*servers, testnats.CalloutKeys) {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	seed, admin := testnats.User(t)
-	cluster := testnats.StartClusterConfigWithSeed(t, 3, testnats.CalloutAuthorization(keys, testnats.StaticUser{
-		NKey: admin, Publish: []string{">"}, Subscribe: []string{">"},
-	})+fmt.Sprintf("\nno_auth_user: %s\n", admin), seed)
+	_, nameless := testnats.User(t)
+	cluster := testnats.StartClusterConfigWithSeed(t, 3, testnats.CalloutAuthorization(keys,
+		testnats.StaticUser{NKey: admin, Publish: []string{">"}, Subscribe: []string{">"}},
+		testnats.StaticUser{NKey: nameless, Publish: withoutLogin, Subscribe: []string{">"}},
+	)+fmt.Sprintf("\nno_auth_user: %s\n", nameless), seed)
 	s := &servers{t: t, urls: cluster.URLs(), token: filepath.Join(t.TempDir(), "token")}
 	s.conn = testnats.Connect(t, cluster.URL())
 	t.Cleanup(s.conn.Close)

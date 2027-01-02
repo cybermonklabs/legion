@@ -339,6 +339,8 @@ func follows(project string) func(listentry.Entry) bool {
 	}
 }
 
+func hasEnded(e listentry.Entry) bool { return e.Kind() == listentry.OwnEnd }
+
 func (d *drivers) haveAll() {
 	d.t.Helper()
 	testwait.UntilPolling(d.t, 500*time.Millisecond, "each message and its receipt in the record", func() (string, bool) {
@@ -350,6 +352,32 @@ func (d *drivers) haveAll() {
 		return fmt.Sprintf("%d missing, such as %v, %d without a receipt, such as %v, %d faults, such as %q, words %v", len(missing), some(missing), len(open), some(open), len(wrong), some(wrong), d.words()), len(missing)+len(open)+len(wrong) == 0
 	})
 	d.holds(d.owed)
+}
+
+func TestASessionThatTheDayEndsWhileItIsGoneEndsAtItsReturn(t *testing.T) {
+	s := startServers(t, 64<<20)
+	s.startsFanout()
+	s.startsReadService()
+	d := startDrivers(t, s, 1, 4*sets)
+	d.tell(driver.AskCome)
+	for _, name := range []string{"changes", "ends"} {
+		d.lists("the first list", name, follows("DEMO"))
+	}
+	d.tell(driver.AskLeave)
+	d.tell("-began="+time.Now().Add(-time.Minute).Format(time.RFC3339Nano), driver.AskPlay)
+	testwait.Pause(withoutReading)
+	d.tell(driver.AskCome)
+	d.lists("the own end", "ends", hasEnded)
+	d.lists("the other topic", "changes", follows("OTHER"))
+	d.lists("the first list", "comes", follows("DEMO"))
+	d.waits("the ended sessions to go", func(state driver.State) bool { return state.Here == 3*sets && state.Returning == 0 })
+	if words := d.words(); words["not ended"] != 0 {
+		t.Errorf("the library's words are %v, and each end got through", words)
+	}
+	d.tell(driver.AskEnd)
+	if err := testwait.Receive(t, "the driver to end", d.ended[0]); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestTheRecordHoldsWhatWasSent(t *testing.T) {
@@ -402,7 +430,7 @@ func TestTheRecordHoldsWhatWasSent(t *testing.T) {
 	d.tell("-began="+time.Now().Format(time.RFC3339Nano), driver.AskPlay)
 	d.lists("the other topic", "changes", follows("OTHER"))
 	d.lists("the first list", "comes", follows("DEMO"))
-	d.lists("the own end", "ends", func(e listentry.Entry) bool { return e.Kind() == listentry.OwnEnd })
+	d.lists("the own end", "ends", hasEnded)
 	d.dispatches("DEMO", "stays", "comes")
 	d.dispatches("OTHER", "changes")
 	sends(2)

@@ -26,15 +26,16 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 // Config is what a Driver holds and where it writes. Its sessions are those of Arrangement in the staged day Replay,
 // each under its name in each set, and made ones without a topic up to Sessions in all. Of these it takes each one
 // whose place in that order leaves Share when divided by Shares.
 //
-// The sessions sign in to Servers. Send writes to LogServers, which are the same where there are none. Clocks are the
-// addresses of the members of the run, which hear Word. Without Login no session signs in anywhere, and the servers
-// must let it in as it is.
+// The sessions sign in to Servers. Send writes to LogServers, which are the same where there are none. LogToken is the
+// file with the token of a service that Send shows there, or empty for no login. Clocks are the addresses of the members
+// of the run, which hear Word. Without Login no session signs in anywhere, and the servers must let it in as it is.
 type Config struct {
 	Servers, LogServers []string
 	Clocks              []string
@@ -45,12 +46,20 @@ type Config struct {
 	Sessions            int
 	Share, Shares       int
 	Out                 string
+	LogToken            string
 }
 
 type change struct {
 	after time.Duration
 	list  fanouttest.ReplayList
 }
+
+type stay struct {
+	ctx  context.Context
+	ends context.CancelFunc
+}
+
+var errOver = errors.New("driver: it has ended")
 
 // Driver holds the sessions of its share, here or gone, and writes their record.
 type Driver struct {
@@ -68,9 +77,10 @@ type Driver struct {
 
 	turn     sync.Mutex
 	isPlayed bool
-	coming   atomic.Pointer[context.CancelFunc]
+	stay     atomic.Pointer[stay]
+	slowly   time.Duration
 
-	isHere                         atomic.Bool
+	isOver, isHere                 atomic.Bool
 	here, signedIn, returning, got atomic.Int64
 	failed                         atomic.Pointer[error]
 }
@@ -87,7 +97,7 @@ func New(cfg Config) (*Driver, error) {
 	if cfg.Share < 0 || cfg.Share >= cfg.Shares {
 		return nil, fmt.Errorf("driver: there is no share %d of %d", cfg.Share, cfg.Shares)
 	}
-	d := &Driver{cfg: cfg}
+	d := &Driver{cfg: cfg, slowly: slowSignIn}
 	d.ends = sync.OnceValue(d.closes)
 	if err := d.casts(); err != nil {
 		return nil, fmt.Errorf("driver: %w", err)
@@ -128,6 +138,7 @@ func (d *Driver) casts() error {
 		if err != nil {
 			return nil, err
 		}
+		s.dials.Store(uint64(n))
 		named[name] = s
 		d.sessions = append(d.sessions, s)
 		return s, nil
@@ -155,7 +166,7 @@ func (d *Driver) casts() error {
 					return err
 				case s == nil:
 				case i < len(w.Standing):
-					_ = s.takes(d.ctx, of)
+					_ = s.takes(of)
 				default:
 					s.changes = append(s.changes, change{after: of.Time.Sub(w.Start), list: of})
 				}
@@ -185,15 +196,20 @@ func (d *Driver) casts() error {
 func (d *Driver) Come(over time.Duration) error {
 	d.turn.Lock()
 	defer d.turn.Unlock()
-	coming, stop := context.WithCancel(d.ctx)
-	defer stop()
-	d.coming.Store(&stop)
+	if now := d.stay.Load(); now == nil || now.ctx.Err() != nil {
+		ctx, ends := context.WithCancel(d.ctx)
+		d.stay.Store(&stay{ctx, ends})
+	}
+	if d.isOver.Load() {
+		return errOver
+	}
 	d.isHere.Store(true)
+	coming := d.stay.Load().ctx
 	began := time.Now()
 	err := d.each(func(i int, s *session) error {
 		select {
 		case <-time.After(time.Until(began.Add(over * time.Duration(i) / time.Duration(len(d.sessions))))):
-			return s.comes(coming)
+			return unlessLeft(s.comes())
 		case <-coming.Done():
 			return nil
 		}
@@ -206,14 +222,26 @@ func (d *Driver) Come(over time.Duration) error {
 
 // Leave has every session leave and keep its topics, as an agent's does whose program ends, and returns once all have.
 func (d *Driver) Leave() error {
-	if stop := d.coming.Load(); stop != nil {
-		(*stop)()
-	}
+	d.endsStay()
 	d.turn.Lock()
 	defer d.turn.Unlock()
+	d.endsStay()
 	d.isHere.Store(false)
 	err := d.each(func(_ int, s *session) error { s.leaves(); return nil })
 	return errors.Join(err, d.record.flush())
+}
+
+func unlessLeft(err error) error {
+	if errors.Is(err, context.Canceled) {
+		return nil
+	}
+	return err
+}
+
+func (d *Driver) endsStay() {
+	if now := d.stay.Load(); now != nil {
+		now.ends()
+	}
 }
 
 func (d *Driver) each(do func(i int, s *session) error) error {
@@ -244,6 +272,9 @@ func (d *Driver) Register(ctx context.Context) error { return d.cfg.Login.regist
 func (d *Driver) Play(began time.Time) error {
 	d.turn.Lock()
 	defer d.turn.Unlock()
+	if d.isOver.Load() {
+		return errOver
+	}
 	if d.isPlayed {
 		return errors.New("driver: the day is played already")
 	}
@@ -260,7 +291,18 @@ func (d *Driver) Play(began time.Time) error {
 func (d *Driver) Send(ctx context.Context, each int) error {
 	d.turn.Lock()
 	defer d.turn.Unlock()
-	conn, err := nats.Connect(strings.Join(d.cfg.LogServers, ","), nats.Name("driver"))
+	if d.isOver.Load() {
+		return errOver
+	}
+	options := []nats.Option{nats.Name("driver")}
+	switch {
+	case d.cfg.LogToken != "":
+		login, _ := natscred.Service(natscred.ServiceFile(d.cfg.LogToken, "-log-token"))
+		options = append(options, login)
+	case d.cfg.Login != nil && slices.Equal(d.cfg.LogServers, d.cfg.Servers):
+		return errors.New("driver: the servers of a run with -auth ask for a login, and send has none: name the token of a service that may write there with -log-token, or have another program write the mail")
+	}
+	conn, err := nats.Connect(strings.Join(d.cfg.LogServers, ","), options...)
 	if err != nil {
 		return fmt.Errorf("driver: %w", err)
 	}
@@ -279,9 +321,14 @@ func (d *Driver) Send(ctx context.Context, each int) error {
 	return d.record.flush()
 }
 
-const sentAtOnce = 1000
+const (
+	sentAtOnce = 1000
+	sentWithin = time.Minute
+)
 
 func (d *Driver) sends(ctx context.Context, js jetstream.JetStream, to []*session) error {
+	ctx, stop := context.WithTimeoutCause(ctx, sentWithin, fmt.Errorf("the log has not answered within %s", sentWithin))
+	defer stop()
 	answers, ids := make([]jetstream.PubAckFuture, len(to)), make([]string, len(to))
 	for i, s := range to {
 		name, topic := "driver-"+id.New(), contracts.LegacyAgentSubject(s.name)
@@ -311,7 +358,7 @@ func (d *Driver) sends(ctx context.Context, js jetstream.JetStream, to []*sessio
 			case err := <-answer.Err():
 				errs[i] = fmt.Errorf("send to %s: %w", to[i].name, err)
 			case <-ctx.Done():
-				errs[i] = ctx.Err()
+				errs[i] = fmt.Errorf("send to %s: %w", to[i].name, context.Cause(ctx))
 			}
 		})
 	}
@@ -351,6 +398,7 @@ func (d *Driver) fails(err error) {
 func (d *Driver) End() error { return d.ends() }
 
 func (d *Driver) closes() error {
+	d.isOver.Store(true)
 	left := d.Leave()
 	d.stop()
 	d.work.Wait()

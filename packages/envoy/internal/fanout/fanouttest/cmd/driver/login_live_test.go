@@ -29,6 +29,7 @@ func (s *servers) startsAuth(keys testnats.CalloutKeys) {
 		mailAccount       = "system:serviceaccount:example-ns:example-mail"
 		podAccount        = "system:serviceaccount:example-ns:example-driver"
 		registrarAccount  = "system:serviceaccount:example-ns:example-registrar"
+		writerAccount     = "system:serviceaccount:example-ns:example-writer"
 		signInIssuer      = "https://signin.example"
 		machineLoginPage  = "https://dispatch.example/credentials/machine"
 		workflowsAudience = registerAudience + "/ci"
@@ -84,7 +85,7 @@ func (s *servers) startsAuth(keys testnats.CalloutKeys) {
 		"BROKER_NATS_K8S_AUDIENCE="+hubAudience,
 		"BROKER_NATS_LEGION_PROJECTS=DEMO",
 		"BROKER_NATS_LISTENER_MACHINE_IDS=example-hub",
-		"BROKER_NATS_SERVICES=fanout/-/*="+mailAccount+" fanout-answer/-/*="+mailAccount+" catchup-store/-/*="+mailAccount+" catchup-answer/-/*="+mailAccount,
+		"BROKER_NATS_SERVICES=fanout/-/*="+mailAccount+" fanout-answer/-/*="+mailAccount+" catchup-store/-/*="+mailAccount+" catchup-answer/-/*="+mailAccount+" listener/example-hub/*="+writerAccount,
 		"BROKER_NATS_SESSION_PROFILES=legacy,native",
 		"BROKER_NATS_NEW_SESSION_PATH=native",
 		"BROKER_NATS_NATIVE_INSTALL=example-host 1.2.3",
@@ -112,11 +113,12 @@ func (s *servers) startsAuth(keys testnats.CalloutKeys) {
 	says("broker: the NATS auth service is answering")
 	s.login = []string{"-auth=http://" + address, "-auth-proxy-header=X-Forwarded-For",
 		"-pod-token=" + file("pod", token(podAccount, "0b3c9f0e-5d0a-4a1e-9a55-3f0f4b5f8c11", registerAudience, exchangeAudience)),
-		"-registrar-token=" + file("registrar", token(registrarAccount, "c4d2e7a8-1b6f-4c3d-a7e9-5f8b0a2c6d14", registerAudience))}
+		"-registrar-token=" + file("registrar", token(registrarAccount, "c4d2e7a8-1b6f-4c3d-a7e9-5f8b0a2c6d14", registerAudience)),
+		"-log-token=" + file("writer", token(writerAccount, "e91b7c30-4f2d-4b8a-9c65-7a1d3e5f0b28", hubAudience))}
 }
 
 func TestTheSessionsSignInAtTheAuthService(t *testing.T) {
-	s, keys := startHub(t, 64<<20)
+	s, keys := startHub(t, 64<<20, "$JS.>", "$KV.>", "notifications.dispatch.>")
 	s.startsAuth(keys)
 	s.startsFanout()
 	s.startsReadService()
@@ -134,6 +136,12 @@ func TestTheSessionsSignInAtTheAuthService(t *testing.T) {
 
 	d.tell(driver.AskLeave)
 	d.dispatches("DEMO", here...)
+	d.tell(driver.AskSend)
+	for _, line := range d.table(driver.SentFile) {
+		if !strings.HasPrefix(line[0], "comes-") {
+			d.owed[mail{line[0], d.number(line[1])}] = true
+		}
+	}
 	d.tell(driver.AskCome)
 	d.haveAll()
 
@@ -142,8 +150,13 @@ func TestTheSessionsSignInAtTheAuthService(t *testing.T) {
 	d.dispatches("DEMO", here...)
 	d.tell(driver.AskCome)
 	d.haveAll()
+
+	d.tell("-began="+time.Now().Format(time.RFC3339Nano), driver.AskPlay)
+	d.lists("the other topic alone", "changes", follows("OTHER"))
+	d.lists("the first list", "comes", follows("DEMO"))
+	d.lists("the own end", "ends", hasEnded)
 	d.ends()
-	if words := d.words(); words["topics gone"]+words["no login"]+words["no rights"] != 0 {
+	if words := d.words(); words["not ended"]+words["topics gone"]+words["no login"]+words["no rights"] != 0 {
 		t.Errorf("the record's words are %v, want each session to sign in and to have its topics back", words)
 	}
 }

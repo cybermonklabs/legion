@@ -57,6 +57,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	flags.StringVar(&login.ProxyHeader, "auth-proxy-header", "", "the header in which the auth service reads a caller's address, its BROKER_TRUSTED_PROXY_HEADER: each session then names an address of its own. Without it all share the limit of one address, 60 tokens at once and then 2 a second")
 	flags.StringVar(&login.Registrar, "registrar-token", "", "the file with the token of an account that may register sessions for that pod: the driver then registers each one before it takes commands")
 	flags.StringVar(&logServers, "log-servers", "", "the URLs of the log's servers, where these are others: \"send\" writes there")
+	flags.StringVar(&cfg.LogToken, "log-token", "", "the file with the token of a service that may write the agents' topics at the log's servers: \"send\" signs in with it, and reads it anew each time")
 	flags.StringVar(&clocks, "clocks", "", "the addresses of each \"pace server\" of the run, with a comma between them, whose clocks it reads every ten seconds")
 	flags.StringVar(&replay, "replay", "", "the staged day whose sessions and topics it takes")
 	flags.StringVar(&arrangement, "arrangement", "", "the load of \"pace run\" whose window and sets it takes from the day (required with -replay)")
@@ -147,7 +148,7 @@ func tell(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	var ask driver.Ask
 	flags.StringVar(&at, "at", "", "the addresses of the drivers, with a comma between them, which hear the command at one moment (required)")
 	flags.DurationVar(&ask.Over, "over", 0, "for come: over how long the sessions come, where they do not come at once")
-	flags.StringVar(&began, "began", "", "for play: the time at which the day's play began, as \"pace run\" writes it")
+	flags.StringVar(&began, "began", "", "for play: the time at which the day's mail began to play, such as 2027-01-01T12:00:00Z")
 	flags.IntVar(&ask.Each, "each", 1, "for send: how many messages each session gets")
 	if err := flags.Parse(args); err != nil {
 		return 2

@@ -6,13 +6,16 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/netip"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -20,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/redirects"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
 	"github.com/sjawhar/envoy/natscred"
@@ -67,22 +71,28 @@ func (l *Login) registers(ctx context.Context, sessions []*session) error {
 	if l == nil || l.Registrar == "" {
 		return nil
 	}
-	places, errs := make(chan struct{}, registersAtOnce), make([]error, len(sessions))
+	ctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
 	var all sync.WaitGroup
-	for i, s := range sessions {
-		places <- struct{}{}
+	waiting := make(chan *session)
+	for range registersAtOnce {
 		all.Go(func() {
-			defer func() { <-places }()
-			errs[i] = l.register(ctx, s.name)
+			for s := range waiting {
+				if err := l.register(ctx, s.name); err != nil {
+					stop(fmt.Errorf("register %s at the auth service: %w", s.name, err))
+				}
+			}
 		})
 	}
-	all.Wait()
-	for i, err := range errs {
-		if err != nil {
-			return fmt.Errorf("register %s at the auth service: %w", sessions[i].name, err)
+	for _, s := range sessions {
+		select {
+		case waiting <- s:
+		case <-ctx.Done():
 		}
 	}
-	return nil
+	close(waiting)
+	all.Wait()
+	return context.Cause(ctx)
 }
 
 func (l *Login) register(ctx context.Context, session string) error {
@@ -106,7 +116,7 @@ func (l *Login) register(ctx context.Context, session string) error {
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(registrar)))
-	response, err := l.http(session).Do(request)
+	response, err := redirects.Refused(l.http(session)).Do(request)
 	if err != nil {
 		return err
 	}
@@ -116,6 +126,30 @@ func (l *Login) register(ctx context.Context, session string) error {
 		return fmt.Errorf("%s: %s", response.Status, strings.TrimSpace(string(said)))
 	}
 	return nil
+}
+
+const slowSignIn = 5 * time.Second
+
+type lastSaid struct {
+	slog.Handler
+	said atomic.Pointer[string]
+}
+
+func (l *lastSaid) Enabled(context.Context, slog.Level) bool { return true }
+
+func (l *lastSaid) Handle(ctx context.Context, r slog.Record) error {
+	said := r.Message
+	r.Attrs(func(a slog.Attr) bool {
+		if a.Key == "error" {
+			said = a.Value.String()
+		}
+		return true
+	})
+	l.said.Store(&said)
+	if !l.Handler.Enabled(ctx, r.Level) {
+		return nil
+	}
+	return l.Handler.Handle(ctx, r)
 }
 
 type signIn struct {
@@ -132,9 +166,10 @@ func (s *session) signsIn(ctx context.Context) (*signIn, error) {
 	if err != nil {
 		return nil, err
 	}
+	log := &lastSaid{Handler: s.d.log.Handler()}
 	client, err := cipherclient.New(cipherclient.Config{
 		BrokerURL: cipheraddr.New(s.d.cfg.Login.Auth), Key: key, Subject: cipherclient.NewProjectedToken(s.d.cfg.Login.Pod),
-		Session: s.name, Paths: []string{"legacy", nativePath}, NoLauncherCredential: true, HTTP: s.d.cfg.Login.http(s.name), Log: s.d.log,
+		Session: s.name, Paths: []string{"legacy", nativePath}, NoLauncherCredential: true, HTTP: s.d.cfg.Login.http(s.name), Log: slog.New(log),
 	})
 	if err != nil {
 		return nil, err
@@ -161,15 +196,23 @@ func (s *session) signsIn(ctx context.Context) (*signIn, error) {
 			s.hears(time.Now(), "no login", ended.Error())
 		}
 	}()
-	select {
-	case <-hasRights:
-		return in, nil
-	case <-in.over:
-		stop()
-		return nil, cmp.Or(ended, context.Canceled)
-	case <-ctx.Done():
-		in.ends()
-		return nil, ctx.Err()
+	for slow := time.After(s.d.slowly); ; {
+		select {
+		case <-hasRights:
+			return in, nil
+		case <-slow:
+			about := "the auth service has not answered"
+			if said := log.said.Load(); said != nil {
+				about = *said
+			}
+			s.hears(time.Now(), "no login yet", about)
+		case <-in.over:
+			stop()
+			return nil, cmp.Or(ended, ctx.Err(), errors.New("the login has ended"))
+		case <-ctx.Done():
+			in.ends()
+			return nil, ctx.Err()
+		}
 	}
 }
 
@@ -189,18 +232,6 @@ func (i *signIn) rights(token *cipherclient.Token) (nativeclient.Rights, error) 
 	return rights, err
 }
 
-func (i *signIn) renews(ctx context.Context) (nativeclient.Rights, error) {
-	token, err := i.client.Token(ctx)
-	if err == nil {
-		i.client.Drop(token)
-		token, err = i.client.Token(ctx)
-	}
-	if err != nil {
-		return nativeclient.Rights{}, err
-	}
-	return i.rights(token)
-}
-
 func (i *signIn) ends() {
 	if i != nil {
 		i.stop()
@@ -210,16 +241,13 @@ func (i *signIn) ends() {
 
 func (s *session) givesRights() {
 	s.mu.Lock()
-	rights, login := s.rights, s.login
-	s.mu.Unlock()
-	if login != nil {
-		var err error
-		if rights, err = login.renews(s.d.ctx); err != nil {
-			s.hears(time.Now(), "no login", err.Error())
-			return
-		}
+	defer s.mu.Unlock()
+	switch {
+	case s.login != nil:
+		s.login.client.Wake()
+	case s.client != nil:
+		s.client.SetRights(s.rights)
 	}
-	s.givenRights(rights)
 }
 
 func (s *session) givenRights(rights nativeclient.Rights) {
