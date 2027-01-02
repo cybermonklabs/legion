@@ -1691,7 +1691,7 @@ test("with a mouse at 1024 px a press on the header's assignee counts on what is
         const hit = document.elementFromPoint((left + right) / 2, y);
         const takes = button.contains(hit) ? "assignee" : title.contains(hit) ? "title" : "neither";
         const drawn =
-          y > own.top && y < own.bottom ? "assignee" : y < above.bottom ? "title" : "neither";
+          y >= own.top && y < own.bottom ? "assignee" : y < above.bottom ? "title" : "neither";
         if (takes !== drawn) wrong.push(`${y - own.top} px from the assignee's top: ${takes}`);
       }
       return { shared: right - left, wrong };
