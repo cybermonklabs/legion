@@ -182,7 +182,7 @@ func precedingChecksObservationWrite(ctx context.Context, tx pgx.Tx, number int,
 }
 
 func windowViewOf(record cievents.Head) cievents.WindowChecks {
-	return windowView(record, "")
+	return WindowView(record, "")
 }
 
 func windowChangedRecord() cievents.Head {

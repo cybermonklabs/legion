@@ -4,10 +4,11 @@ body: |-
   `draft` is whether the pull request is a draft: the merge window's facts where they were read
   at its current head, else its newest draft or ready record, else null. `failed_checks` lists
   by name the checks that fail at its current head in Dispatch's CI record, as the merge window
-  judges a name, each with `at`, when the failing run completed or the failing status was set
-  (null where the record gives no time). It is empty where none fails or the record holds
-  nothing of the head. A name a gap of the record touches is left out, and so are the reviewer
-  verdict checks. The page's `revision` is unchanged: it still covers the repository, number
+  judges a name, each with `at`, when the newest failing run that decides the name completed,
+  else when the failing status was set (null where the record gives no time). It is empty where
+  none fails or the record holds nothing of the head. A name a gap of the record touches is left
+  out, and so are the checks the merge window writes itself and `legion-verdict`; a `tester` or
+  `architect` verdict counts only from Dispatch's verdict App. The page's `revision` is unchanged: it still covers the repository, number
   and state of each item.
 time: 2027-01-02T10:29:55Z
 custom:

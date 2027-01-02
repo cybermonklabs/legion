@@ -25,7 +25,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Description: "List the pull requests Dispatch credits to this issue, including closed ones, by repository and number. " +
 			"An external link alone does not credit a pull request. Each item says whether it is a draft (null where the records do not say) " +
 			"and names the checks that fail at its head in Dispatch's CI record, each with when it failed. limit 1 to 200 (default 50) and offset; " +
-			"{items, total, limit, offset, revision}. Revision is an opaque string for the full ordered list; discard pages whose revisions differ. " +
+			"{items, total, limit, offset, revision}. Revision is an opaque string for the ordered list of repositories, numbers and states, " +
+			"and not for draft or failed_checks; discard pages whose revisions differ. " +
 			"404 ISSUE_NOT_FOUND for an issue that does not exist.",
 		Handler:  (&Server{Server: s}).listIssuePullRequestsV2,
 		Resource: "pull-requests", Kind: routing.KindCollection,
@@ -40,12 +41,12 @@ type issuePullRequestV2 struct {
 	Number       int                      `json:"number"`
 	State        string                   `json:"state"`
 	Draft        *bool                    `json:"draft" description:"Whether the pull request is a draft: the merge window's facts where they were read at its current head, else its newest draft or ready record, else null."`
-	FailedChecks []issuePullFailedCheckV2 `json:"failed_checks" nullable:"false" description:"The checks that fail at the pull request's current head in Dispatch's CI record, as the merge window judges a name (the newest run of each App, and the newest status of a context), by name. A name a gap of the record touches is left out, and so are the reviewer verdict checks (tester, architect, legion-verdict). Empty where none fails or the record holds nothing of the head."`
+	FailedChecks []issuePullFailedCheckV2 `json:"failed_checks" nullable:"false" description:"The checks that fail at the pull request's current head in Dispatch's CI record, as the merge window judges a name (the newest run of each App, and the newest status of a context), by name. A name a gap of the record touches is left out, and so are the checks the merge window writes itself (merge-window, Legion merge order, merge-bot) and legion-verdict; a tester or architect verdict counts only from Dispatch's verdict App. Empty where none fails or the record holds nothing of the head."`
 }
 
 type issuePullFailedCheckV2 struct {
 	Name string     `json:"name"`
-	At   *time.Time `json:"at" description:"When the failing run completed, or when the failing status was set; null where the record gives no time."`
+	At   *time.Time `json:"at" description:"When the newest failing run that decides the name completed, else when the failing status was set; null where the record gives no time."`
 }
 
 type issuePullRow struct {
@@ -128,50 +129,51 @@ func (s *Server) withFailedChecks(r *http.Request, rows []issuePullRow) ([]issue
 			asked = append(asked, i)
 		}
 	}
-	heads, err := cievents.ReadHeads(r.Context(), s.Deps.Store.Pool, refs)
+	heads, err := s.Deps.CiEvidence().ReadHeads(r.Context(), refs)
 	if err != nil {
 		return nil, err
 	}
 	for n, head := range heads {
-		pulls[asked[n]].FailedChecks = failedChecks(head)
+		pulls[asked[n]].FailedChecks = failedChecks(head, s.Deps.DispatchChecks.VerdictAppID)
 	}
 	return pulls, nil
 }
 
-func failedChecks(head cievents.Head) []issuePullFailedCheckV2 {
+func failedChecks(head cievents.Head, verdictAppID string) []issuePullFailedCheckV2 {
 	failed := []issuePullFailedCheckV2{}
 	if !head.Known {
 		return failed
 	}
-	view := cievents.WindowView(head, "")
+	view := delivery.WindowView(head, verdictAppID)
 	for _, name := range slices.Sorted(maps.Keys(view.Failed)) {
-		failed = append(failed, issuePullFailedCheckV2{Name: name, At: failedAt(head, name)})
+		failed = append(failed, issuePullFailedCheckV2{Name: name, At: failedAt(head, view, name)})
 	}
 	return failed
 }
 
-func failedAt(head cievents.Head, name string) *time.Time {
-	var at *time.Time
-	var newest int64
-	for _, run := range head.Runs {
+func failedAt(head cievents.Head, view cievents.WindowChecks, name string) *time.Time {
+	deciding := map[int64]bool{}
+	for _, run := range view.AppRuns {
 		switch cievidence.Conclusion(run.Conclusion).Class() {
 		case cievidence.ClassFail, cievidence.ClassCancelled:
-		default:
-			continue
+			deciding[run.ID] = run.Name == name && run.Status == string(cievidence.RunCompleted)
 		}
-		if run.Name == name && run.Status == cievidence.RunCompleted && run.ID > newest && !run.CompletedAt.IsZero() {
+	}
+	var at *time.Time
+	for _, run := range head.Runs {
+		if deciding[run.ID] && !run.CompletedAt.IsZero() && (at == nil || run.CompletedAt.After(*at)) {
 			completed := run.CompletedAt.UTC()
-			at, newest = &completed, run.ID
+			at = &completed
 		}
 	}
 	if at != nil {
 		return at
 	}
-	for _, status := range head.Statuses {
-		if status.Context == name && (status.State == cievidence.StateFailure || status.State == cievidence.StateError) && !status.CreatedAt.IsZero() {
+	for _, status := range view.Statuses {
+		if status.Context == name && (status.State == string(cievidence.StateFailure) || status.State == string(cievidence.StateError)) && !status.CreatedAt.IsZero() {
 			created := status.CreatedAt.UTC()
-			at = &created
+			return &created
 		}
 	}
-	return at
+	return nil
 }
