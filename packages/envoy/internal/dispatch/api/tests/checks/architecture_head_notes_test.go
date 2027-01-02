@@ -26,7 +26,7 @@ import (
 // commit and project exactly the notes' ids. Then each note's depends_on edges, read from its front
 // matter by this test (yaml.v3 into a map, not notes.Parse), must be the edges the readers answer,
 // each with its kind, compared as whole sets: every component's dependencies in GET
-// /api/v1/projects/{key}/architecture, and the edges of GET /api/v1/references and GET
+// /api/v2/projects/{key}/architecture, and the edges of GET /api/v1/references and GET
 // /api/v2/references from each note's node with kind=depends_on. The answers keep what a client of
 // main reads: the tree's depends_on is each component's target ids, sorted, and each graph edge
 // keeps its kind depends_on, its direction and the other end's node.id, with dependency_kind
@@ -41,7 +41,7 @@ func TestTheHeadsNotesImportWithTheirKinds(t *testing.T) {
 	if len(sources) != 1 || sources[0].LastCommit == nil || *sources[0].LastCommit != fake.Repos["legion/arch"].Commit {
 		t.Fatalf("the source is %v, want legion/arch at the fake's commit %s", apitest.SourceStrings(sources), fake.Repos["legion/arch"].Commit)
 	}
-	tree := getJSONObject(t, handler, "/api/v1/projects/CORE/architecture")
+	tree := getJSONObject(t, handler, "/api/v2/projects/CORE/architecture")
 	var projected, treeEdges, wantEdges []string
 	for _, component := range treeComponents(t, tree) {
 		id, _ := component["id"].(string)

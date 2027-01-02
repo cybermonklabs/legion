@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The `envoy-infra:gcp:Dispatch` component has a `signInFrontend` input for a staging deployment's test persons. It renders a second Deployment of the api entry's pod with `DISPATCH_ROLES=api`, an OpenID Connect issuer, client and group of its own in place of Google sign-in, and its own https origin as `DISPATCH_SERVED_ORIGINS`. The frontend's pod renders no `DISPATCH_COMMAND_BAR_MODEL_*` and no `DISPATCH_DECISION_MODEL*` setting, so it runs no change planner, which would confirm other persons' sign-ins with the frontend's issuer. A ghostunnel container in each pod serves that origin with the certificate of a `kubernetes.io/tls` Secret, a ClusterIP Service maps port 443 to it, and a NetworkPolicy admits only the namespaces in `allowNamespaces`. The component refuses the input unless `stagingOnly` is true, beside `iapAudience` or `clusterOnly`, without `roles`, with Google's issuers or the host of an issuer of agent, pod or broker tokens, with an http issuer or origin, and with an origin on the host of another address of Dispatch's. The new outputs `signInFrontendService`, `signInFrontendPort` and `signInFrontendClusterIp` name the Service. The frontend counts in `connectionBudget` under its name.
+time: 2027-01-02T08:33:08Z
+custom:
+  Issue: INFRA-3570

@@ -21,6 +21,7 @@ import {
   artifactBody,
   askBody,
   askReadBody,
+  checksPageBody,
   commentBody,
   coverageBody,
   ISSUE,
@@ -340,6 +341,7 @@ const TABLE: readonly TableRow[] = [
     calledBy: [
       "read: an issue's comment by an id prefix",
       "read: an issue's comments",
+      "read: --history of a message by an id prefix",
       "doc-read: an issue's primary document",
       "doc-read: an issue named owner/repo#n",
       "doc-read: --version",
@@ -509,7 +511,12 @@ const TABLE: readonly TableRow[] = [
   {
     routes: ["GET /api/v1/issues/{key}/results"],
     kind: "answers",
-    calledBy: ["results: an issue named owner/repo#n"],
+    calledAtACutBy: ["results: an issue named owner/repo#n"],
+  },
+  {
+    routes: ["GET /api/v2/issues/{key}/checks"],
+    kind: "no history",
+    calledAtThePresentBy: ["results: an issue named owner/repo#n"],
   },
   {
     routes: ["GET /api/v1/search/results"],
@@ -890,6 +897,8 @@ function answerFor(
       return Response.json([RUNBOOK_BLOCK]);
     case "GET /api/v1/issues/{key}/results":
       return Response.json(issueResultsBody());
+    case "GET /api/v2/issues/{key}/checks":
+      return Response.json(checksPageBody(issueResultsBody()));
     case "GET /api/v1/search/results":
       return Response.json(fakeSearchResponse([]));
     case "GET /api/v2/search-results":

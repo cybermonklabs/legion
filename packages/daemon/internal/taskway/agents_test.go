@@ -22,13 +22,14 @@ func TestTheStateOfALauncherTellsTheIdentityAndTheTurnsOfItsAgent(t *testing.T) 
 	reconnected := with(login, func(s *AgentState) { s.Connection = 4 })
 	next := AgentState{Connection: 5, Generation: 8, Thumbprint: "thumb-2", PodToken: "token-3"}
 	hello := helloOf(7, "thumb", "token-1")
-	started, idle := supervise.StreamTurnStart{Claim: agentToken, Generation: 7}, supervise.StreamTurnStart{Claim: agentToken, Generation: 7, NoWork: true}
+	started := supervise.StreamTurnStart{Claim: agentToken, Generation: 7, Turn: "turn-1"}
+	idle := supervise.StreamTurnStart{Claim: agentToken, Generation: 7, NoWork: true, Turn: "turn-1"}
 	unasked := with(turn(login, "turn-1"), func(s *AgentState) { s.Unasked = true })
 	ended := supervise.StreamTurnEnd{Claim: agentToken, Generation: 7}
 	open := with(login, func(s *AgentState) { s.Session, s.Conversation = "session-1", "conversation-1" })
 	registered := supervise.RequestRegister{Claim: agentToken, Generation: 7, Session: "session-1", Launcher: true}
 	ready := supervise.RequestReady{Claim: agentToken, Generation: 7, Session: "session-1", Launcher: true}
-	again := supervise.StreamTurnStart{Claim: agentToken, Generation: 7, Again: true}
+	again := supervise.StreamTurnStart{Claim: agentToken, Generation: 7, Again: true, Turn: "turn-1"}
 	for _, tc := range []struct {
 		name   string
 		states []AgentState
@@ -50,6 +51,12 @@ func TestTheStateOfALauncherTellsTheIdentityAndTheTurnsOfItsAgent(t *testing.T) 
 			want: [][]supervise.Event{{hello, started}}},
 		{name: "a turn starts without work, and its first request to the model starts it no second time",
 			states: []AgentState{login, unasked, turn(login, "turn-1"), login}, want: [][]supervise.Event{{hello}, {idle}, nil, {ended}}},
+		{name: "a turn that asked the model nothing ends as no work", states: []AgentState{login, unasked, login},
+			want: [][]supervise.Event{{hello}, {idle}, {supervise.StreamTurnEnd{Claim: agentToken, Generation: 7, NoWork: true}}}},
+		{name: "a turn that somebody stopped says so with its start again",
+			states: []AgentState{open, turn(open, "turn-1"), with(turn(open, "turn-1"), func(s *AgentState) { s.Stopped = true })},
+			want: [][]supervise.Event{{hello, registered, ready}, {registered, ready, started},
+				{registered, ready, supervise.StreamTurnStart{Claim: agentToken, Generation: 7, Again: true, Stopped: true, Turn: "turn-1"}}}},
 		{name: "a turn without work is open in the first state", states: []AgentState{unasked}, want: [][]supervise.Event{{hello, idle}}},
 		{name: "a compaction is no work", states: []AgentState{login, with(turn(login, "turn-1"), func(s *AgentState) { s.Compacting = true })},
 			want: [][]supervise.Event{{hello}, {idle}}},
@@ -60,7 +67,7 @@ func TestTheStateOfALauncherTellsTheIdentityAndTheTurnsOfItsAgent(t *testing.T) 
 			states: []AgentState{turn(login, "turn-1"), reconnected},
 			want:   [][]supervise.Event{{hello, started}, {hello, ended}}},
 		{name: "another turn ends the one before it", states: []AgentState{turn(login, "turn-1"), turn(login, "turn-2")},
-			want: [][]supervise.Event{{hello, started}, {ended, started}}},
+			want: [][]supervise.Event{{hello, started}, {ended, supervise.StreamTurnStart{Claim: agentToken, Generation: 7, Turn: "turn-2"}}}},
 		{name: "a later run says hello and ends no turn of the run before it", states: []AgentState{turn(login, "turn-1"), next},
 			want: [][]supervise.Event{{hello, started}, {helloOf(8, "thumb-2", "token-3")}}},
 		{name: "a run of an earlier generation tells nothing", states: []AgentState{next, with(login, func(s *AgentState) { s.Connection = 6 })},

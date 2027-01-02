@@ -227,6 +227,28 @@ describe("the dispatch command surface", () => {
     });
   });
 
+  test("an identifier with a control character is refused, and one with white space at its end is not", () => {
+    for (const [argv, flag, shown, noun] of [
+      [["read", "--issue", "ACME-1\nmore"], "--issue", "ACME-1\\nmore", "issue"],
+      [["results", "--issue", "ACME-1", "--at", "abc\nmore"], "--at", "abc\\nmore", "commit"],
+      [["issues", "--project", "\nmore"], "--project", "\\nmore", "project"],
+      [["resolve-comment", "--comment", "c1\r\nmore"], "--comment", "c1\\r\\nmore", "comment"],
+      [["send-to-agent", "--session", "s\u0007", "--body", "Hi."], "--session", "s\\a", "session"],
+    ] as const) {
+      expect(parseCommand(argv, noFiles), argv.join(" ")).toMatchObject({
+        kind: "refused",
+        problems: [
+          `${flag} is "${shown}", which holds a control character, so the call names no ${noun}`,
+        ],
+      });
+    }
+    const file = { readText: () => "ACME-1\n" };
+    expect(parseCommand(["read", "--issue-file", "issue.txt"], file)).toMatchObject({
+      kind: "call",
+      args: { issue: "ACME-1\n" },
+    });
+  });
+
   test("a value of only white space, or . or .., is refused, naming the flag", () => {
     const blank = (flag: string, noun: string) =>
       `${flag} is only white space, so the call names no ${noun}`;
