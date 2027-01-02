@@ -9,13 +9,7 @@ import (
 // What the tests of rest alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-var ChildEventIssueKeyPatternForTest = childEventIssueKeyPattern
-
-var EventPageForTest = EventPage
-
 var GitHubCommitRefForTest = gitHubCommitRef
-
-var InboxCountRowWaitsOnForTest = InboxCountRow.WaitsOn
 
 var LockDirectPostForTest = LockDirectPost
 
@@ -47,8 +41,6 @@ func OpenApprovalRequestIdForTest(v *OpenApprovalRequest) string { return v.id }
 
 func OpenApprovalRequestWaitingOnForTest(v *OpenApprovalRequest) string { return v.waitingOn }
 
-var ParseEventListOptionsForTest = ParseEventListOptions
-
 var ReadJSONBodyForTest = ReadJSONBody
 
 var RouteRowPolicyForTest = RouteRow.policy
@@ -74,10 +66,6 @@ const TestHookTimeoutForTest = testHookTimeout
 type TestHookWaitForTest = TestHookWait
 
 const TestHooksChannelForTest = TestHooksChannel
-
-var UnreadDirectRepliesCTEForTest = UnreadDirectRepliesCTE("")
-
-var UnreadDirectRepliesCTEOfForTest = UnreadDirectRepliesCTE
 
 // What the tests of rest alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.

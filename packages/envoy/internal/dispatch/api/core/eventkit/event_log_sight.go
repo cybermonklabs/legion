@@ -1,4 +1,4 @@
-package core
+package eventkit
 
 import (
 	"strings"
@@ -11,7 +11,7 @@ import (
 const (
 	resultRecorded   = "result.recorded"
 	resultRetired    = "result.retracted"
-	resultSuperseded = "result.superseded"
+	ResultSuperseded = "result.superseded"
 )
 
 // ConversationPostSQL is the id of the post that the event e of a direct conversation is of, a message or a comment.
@@ -32,7 +32,7 @@ func EventLogSightSQL(viewerParam, conversation string) string {
 	return `(case
 		when e.type = '` + model.PriorityUpdatedEventType + `' then true
 		when e.type = '` + model.UserAgentStateUpdatedEventType + `' then ` + access.SessionClause(`(e.payload->>'session_id')`, viewerParam) + `
-		when e.type in ('` + model.RoleUndeliveredEventType + `', '` + resultSuperseded + `') then ` + access.EveryProjectClause(viewerParam) + `
+		when e.type in ('` + model.RoleUndeliveredEventType + `', '` + ResultSuperseded + `') then ` + access.EveryProjectClause(viewerParam) + `
 		when e.project_key is not null then ` + access.ProjectClause("e.project_key", viewerParam) + `
 		when e.issue_key is not null then ` + access.ProjectClause(access.KeyProjectSQL("e.issue_key"), viewerParam) + `
 		when e.artifact_id is not null then exists (select 1 from artifacts event_document where event_document.id = e.artifact_id

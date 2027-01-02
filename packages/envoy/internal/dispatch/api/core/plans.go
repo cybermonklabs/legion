@@ -106,7 +106,7 @@ func ProjectKeptPlan(ctx context.Context, q store.Queryer, body []byte) ([]byte,
 	if err != nil {
 		return nil, fmt.Errorf("decode a kept plan: %w", err)
 	}
-	tasks := plan.references()
+	tasks := plan.References()
 	owners, err := workflowstore.DependencyEvidenceIssues(ctx, q, tasks)
 	if err != nil {
 		return nil, err
@@ -114,7 +114,7 @@ func ProjectKeptPlan(ctx context.Context, q store.Queryer, body []byte) ([]byte,
 	if changed, err := workflowstore.FilterHiddenReferences(tasks, owners, seenIssuesFor(ctx, q)); err != nil || !changed {
 		return body, err
 	}
-	return plan.projected()
+	return plan.Projected()
 }
 
 func PlanRecord(plan workflowstore.Plan) model.PlanRecord {

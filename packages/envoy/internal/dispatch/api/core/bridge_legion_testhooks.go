@@ -32,8 +32,6 @@ const TelemetryNotConfiguredForTest = telemetryNotConfigured
 
 const ViewMaxWaitForTest = viewMaxWait
 
-var VisibleArtifactAttributionForTest = VisibleArtifactAttribution
-
 const RaiseOutcomeInputForTest = raiseOutcomeInput
 
 const RaiseOutcomeRefusedForTest = raiseOutcomeRefused

@@ -1,27 +1,26 @@
-package core
+package eventkit
 
 import (
 	"context"
-
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/sightkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // ProjectHandoffIdentities uses the same snapshot for the issue, reader and saved identities.
-func ProjectHandoffIdentities(ctx context.Context, q Queryer, issue string, rows []*model.HandoffSummary) error {
-	project, _, err := IssueProject(ctx, q, issue)
+func ProjectHandoffIdentities(ctx context.Context, q wirekit.Queryer, issue string, rows []*model.HandoffSummary) error {
+	project, _, err := sightkit.IssueProject(ctx, q, issue)
 	if err != nil {
 		return err
 	}
-	if project == "" || !ProjectSeen(ctx)(project) {
+	if project == "" || !sightkit.ProjectSeen(ctx)(project) {
 		return pgx.ErrNoRows
 	}
-	if !ViewerHidesRows(ctx) {
+	if !sightkit.ViewerHidesRows(ctx) {
 		return nil
 	}
 	var sessions []string
@@ -37,7 +36,7 @@ func ProjectHandoffIdentities(ctx context.Context, q Queryer, issue string, rows
 	if len(sessions) == 0 {
 		return nil
 	}
-	viewer, _ := ViewerFrom(ctx)
+	viewer, _ := sightkit.ViewerFrom(ctx)
 	visible, err := access.SeenSessions(ctx, q, sessions, viewer)
 	if err != nil {
 		return fmt.Errorf("read handoff session visibility: %w", err)

@@ -71,27 +71,14 @@ const DocumentSocketPatternForTest = DocumentSocketPattern
 
 var EventDisplayTextsForTest = eventDisplayTexts
 
-const EventFromForTest = eventFrom
-
-type EventListOptionsFieldsForTest struct {
-	Descending bool
-	Limit      int
-}
-
 func HeldRequestKeyStatusForTest(v *HeldRequestKey) **int { return &v.Status }
 
 var HeldRequestKeyStoredSuccessForTest = HeldRequestKey.StoredSuccess
 
 var LegionManagedStatusSQLForTest = LegionManagedStatusSQL
 
-const MaxEventIDsForTest = MaxEventIDs
-
 func NewCallerKindFactsForTest(f CallerKindFactsFieldsForTest) *CallerKindFacts {
 	return &CallerKindFacts{Auth: f.Auth, code: f.Code, LateGate: f.LateGate, LateRefuses: f.LateRefuses, LateRefusesUnlisted: f.LateRefusesUnlisted, Message: f.Message, Name: f.Name, OwnSession: f.OwnSession, Refuses: f.Refuses, RefusesUnlisted: f.RefusesUnlisted, Services: f.Services}
-}
-
-func NewEventListOptionsForTest(f EventListOptionsFieldsForTest) *EventListOptions {
-	return &EventListOptions{Descending: f.Descending, Limit: f.Limit}
 }
 
 var PastAnswerServeForTest = (*PastAnswer).Serve

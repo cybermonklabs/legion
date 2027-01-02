@@ -133,7 +133,7 @@ func IssueListingFields(prefix string) []AbsentField {
 }
 
 // EventLogFields are the fields of an event of the three event logs. A deleted post's own
-// events lose their body, as attachPostMarks marks them.
+// events lose their body, as AttachPostMarks marks them.
 func EventLogFields() []AbsentField {
 	return []AbsentField{
 		{Pointer: "/*/payload/referenced_by_count", Reason: ReasonGraph},

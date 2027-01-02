@@ -1,4 +1,4 @@
-package core
+package eventkit
 
 import (
 	"context"
@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
@@ -38,7 +39,7 @@ func (shape *ReadShape) Given(name string, given bool) {
 	}
 }
 
-func (shape *ReadShape) Page(query PageQuery) {
+func (shape *ReadShape) Page(query wirekit.PageQuery) {
 	shape.Members = append(shape.Members, ReadShapeMember{"limit", strconv.Itoa(query.Limit)})
 }
 

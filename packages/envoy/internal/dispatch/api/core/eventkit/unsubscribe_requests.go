@@ -1,13 +1,12 @@
-package core
+package eventkit
 
 import (
 	"context"
-
 	"fmt"
-
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 )
 
 type RecordedUnsubscribeRequest struct {
@@ -18,7 +17,7 @@ type RecordedUnsubscribeRequest struct {
 	Open        bool
 }
 
-func UnsubscribeRequests(ctx context.Context, q Queryer, column string, value any) ([]RecordedUnsubscribeRequest, error) {
+func UnsubscribeRequests(ctx context.Context, q wirekit.Queryer, column string, value any) ([]RecordedUnsubscribeRequest, error) {
 	rows, err := q.Query(ctx, `
 		with subscription as (
 			select id, type, payload, created_at,

@@ -2,32 +2,21 @@ package core
 
 import (
 	"context"
-
 	"encoding/json"
 	"errors"
 	"fmt"
-
-	"math"
-
 	"mime/multipart"
-
 	"slices"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -82,12 +71,6 @@ func (s *Server) DocumentDeleteCounts(ctx context.Context, artifactIDs []string)
 		return nil, fmt.Errorf("read the documents' counts of deletes: %w", err)
 	}
 	return counts, nil
-}
-
-const MaxIntegerColumn = math.MaxInt32
-
-func FitsIntegerColumn[N int | int64](number N) bool {
-	return number <= MaxIntegerColumn
 }
 
 // EditArtifactResponseV2 is the answer to an edit on /api/v2. The document's token lets its reader remove

@@ -1,4 +1,4 @@
-package core
+package eventkit
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"

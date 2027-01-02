@@ -54,8 +54,6 @@ var ApiRouteShapeForTest = ApiRoute.ShapeForAPI
 
 func ApiRouteV2BoundForTest(v ApiRoute) bool { return v.V2Bound() }
 
-const AsOfParameterForTest = AsOfParameter
-
 var CallerKindFactsOfForTest = CallerKindFactsOf
 
 func CallerKindFactsRefusesForTest(v *CallerKindFacts) CallerRefusal { return v.Refuses }
@@ -156,8 +154,6 @@ var DeliveryViewDueAtForTest = (*deliveryView).dueAt
 
 type DeliveryViewForTest = deliveryView
 
-type DeliveryWriteForTest = DeliveryWrite
-
 var DepsCiEvidenceForTest = Deps.CiEvidence
 
 var EncodeDeliveryBodyForTest = encodeDeliveryBody
@@ -167,8 +163,6 @@ var EncodeLiveEventForTest = EncodeLiveEvent
 var ErrReportStaleForTest = ErrReportStale
 
 var EventDisplayTreesForTest = eventDisplayTrees
-
-const EventSelectForTest = EventSelect
 
 var GitHubSnippetFilesInitForTest = (*GitHubSnippetFiles).init
 
@@ -193,8 +187,6 @@ func HubInboxHeardForTest(v *hubInbox) *hubHeard { return &v.heard }
 func HubInboxMuForTest(v *hubInbox) *sync.Mutex { return &v.mu }
 
 type HubTimerForTest = HubTimer
-
-type InboxCountRowForTest = InboxCountRow
 
 type IssueCloseRecordForTest = IssueCloseRecord
 
@@ -256,10 +248,6 @@ func LockIssueTreeForTest(ctx context.Context, tx pgx.Tx, root string) error {
 }
 
 const MaxDocumentMarkdownBytesForTest = MaxDocumentMarkdownBytes
-
-const MaxEventReplayForTest = MaxEventReplay
-
-const MaxIntegerColumnForTest = MaxIntegerColumn
 
 const MaxNewArtifactNameBytesForTest = MaxNewArtifactNameBytes
 
@@ -456,8 +444,6 @@ type ServerFieldsForTest struct {
 	Telemetry              *telemetry.Reader
 }
 
-var SignalForTest = Signal
-
 type StoredEndFieldsForTest struct {
 	Id   string
 	Kind string
@@ -474,8 +460,6 @@ type SuggestionSourceFieldsForTest struct {
 }
 
 const TelemetryConfiguredForTest = telemetryConfigured
-
-var UnreadDirectRepliesArgsForTest = UnreadDirectRepliesArgs
 
 var V1LegacyRegistryForTest = v1LegacyRegistry
 

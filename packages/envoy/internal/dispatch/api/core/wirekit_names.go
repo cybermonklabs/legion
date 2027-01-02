@@ -645,10 +645,6 @@ func missingPreconditionText(missing *docs.ErrPreconditionMissing) string {
 	return wirekit.MissingPreconditionText(missing)
 }
 
-func newReaderSQL(render func(string) string) *wirekit.ReaderSQL {
-	return wirekit.NewReaderSQL(render)
-}
-
 func patternThenMethod(leftPattern string, leftMethod string, rightPattern string, rightMethod string) int {
 	return wirekit.PatternThenMethod(leftPattern, leftMethod, rightPattern, rightMethod)
 }

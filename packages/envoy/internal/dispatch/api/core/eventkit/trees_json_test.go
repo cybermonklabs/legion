@@ -1,4 +1,4 @@
-package core
+package eventkit
 
 import (
 	"bytes"
@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/answerkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -70,19 +72,19 @@ func TestAnAnswerWithTreesHasTheBytesOfJSONsEncoder(t *testing.T) {
 		"no event":                           []model.Event{},
 		"the events":                         events,
 		"scoped events":                      ScopedEvents(events),
-		"a log's page":                       LogPage[model.Event]{Items: events, Limit: 20},
+		"a log's page":                       wirekit.LogPage[model.Event]{Items: events, Limit: 20},
 		"100 events with texts of their own": eventsWithTextsOfTheirOwn(100),
 		"145 events with texts of their own": eventsWithTextsOfTheirOwn(145),
 	} {
 		want := jsonEncoderLine(t, body)
 
 		sent := httptest.NewRecorder()
-		WriteTreesJSON(sent, readForTrees(t), body)
+		answerkit.WriteTreesJSON(sent, readForTrees(t), body)
 		if sent.Code != http.StatusOK || sent.Header().Get("Content-Type") != "application/json" || !bytes.Equal(sent.Body.Bytes(), want) {
 			t.Errorf("%s: the answer is %d with %d bytes, want 200 with the encoder's %d", name, sent.Code, sent.Body.Len(), len(want))
 		}
 
-		plain, gzipped, err := encodeListAnswer(body, false)
+		plain, gzipped, err := wirekit.EncodeListAnswer(body, false)
 		if err != nil || gzipped || !bytes.Equal(plain, want) {
 			t.Errorf("%s: the plain list has %d bytes, compressed %t, error %v, want the encoder's %d", name, len(plain), gzipped, err, len(want))
 		}
@@ -91,8 +93,8 @@ func TestAnAnswerWithTreesHasTheBytesOfJSONsEncoder(t *testing.T) {
 			t.Errorf("%s: the plain list holds room for %d bytes, want little more than its %d", name, cap(plain), len(plain))
 		}
 
-		packed, gzipped, err := encodeListAnswer(body, true)
-		if err != nil || gzipped != (len(want) >= CompressibleMinimum) {
+		packed, gzipped, err := wirekit.EncodeListAnswer(body, true)
+		if err != nil || gzipped != (len(want) >= wirekit.CompressibleMinimum) {
 			t.Fatalf("%s: a list of %d bytes is compressed %t, error %v", name, len(want), gzipped, err)
 		}
 		if roomy(packed) {
@@ -118,10 +120,10 @@ func TestAnAnswerDoesNotHoldATreeForEachRowThatRepeatsIt(t *testing.T) {
 	tree := `{"type":"doc","text":"` + strings.Repeat("x", 1<<20) + `"}`
 	for name, encode := range map[string]func(body any){
 		"written as it is encoded": func(body any) {
-			WriteTreesJSON(&unheldAnswer{header: http.Header{}}, readForTrees(t), body)
+			answerkit.WriteTreesJSON(&unheldAnswer{header: http.Header{}}, readForTrees(t), body)
 		},
 		"kept compressed": func(body any) {
-			if _, _, err := encodeListAnswer(body, true); err != nil {
+			if _, _, err := wirekit.EncodeListAnswer(body, true); err != nil {
 				t.Fatal(err)
 			}
 		},
@@ -179,13 +181,13 @@ func TestAnAnswerWithTreesThatCannotEndCutsTheConnection(t *testing.T) {
 					t.Errorf("%s: the handler stopped with %v, want %v", name, stopped, http.ErrAbortHandler)
 				}
 			}()
-			WriteTreesJSON(answer, readForTrees(t), row.body)
+			answerkit.WriteTreesJSON(answer, readForTrees(t), row.body)
 		}()
 		if answer.writes != row.writes {
 			t.Errorf("%s: %d writes reached the client, want %d", name, answer.writes, row.writes)
 		}
 	}
-	if _, _, err := encodeListAnswer([]any{math.Inf(1)}, true); err == nil {
+	if _, _, err := wirekit.EncodeListAnswer([]any{math.Inf(1)}, true); err == nil {
 		t.Error("a list that JSON cannot say is an answer, want an error before the first byte")
 	}
 }

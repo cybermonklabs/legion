@@ -149,7 +149,6 @@ var (
 	errNotPlanArchitect           = sightkit.ErrNotPlanArchitect
 	inboxRecipientPersonQuery     = sightkit.InboxRecipientPersonQuery
 	inboxRecipientVisibleQuery    = sightkit.InboxRecipientVisibleQuery
-	seenAskStatement              = sightkit.SeenAskStatement
 )
 
 func ActiveTaskTeamRun(ctx context.Context, q store.Queryer, issue string, project string, run string) (string, error) {

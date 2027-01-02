@@ -15,8 +15,6 @@ import (
 // What the tests of conversations alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-type AcceptedDeliveryForTest = AcceptedDelivery
-
 func AgentFrameTimingClosingForTest(v *AgentFrameTiming) int { return v.Closing }
 
 var AgentFrameTimingRelayForTest = AgentFrameTiming.relay
@@ -127,8 +125,6 @@ type LiveStreamFrameForTest = LiveStreamFrame
 
 type LiveSubscriptionStreamForTest = LiveSubscriptionStream
 
-const MaxEventPageForTest = MaxEventPage
-
 func NewCommentListKeyForTest(f CommentListKeyFieldsForTest) *CommentListKey {
 	return &CommentListKey{Filter: f.Filter, Owner: f.Owner, Trees: f.Trees, Schema: pmdoc.ServedSchema()}
 }
@@ -156,5 +152,3 @@ func RosterCacheBuiltForTest(v *RosterCache) *RouteRoster { return &v.built }
 func RouteRosterSessionsForTest(v *RouteRoster) []envoy.Session { return v.Sessions }
 
 var SubscriptionOwnerColumnForTest = SubscriptionOwnerColumn
-
-var UnsubscribeRequestsForTest = UnsubscribeRequests

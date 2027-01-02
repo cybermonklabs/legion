@@ -1,4 +1,4 @@
-package core
+package eventkit
 
 type MyHistoryQuery struct {
 	Limit        int      `query:"limit"`

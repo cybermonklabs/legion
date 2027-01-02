@@ -902,9 +902,6 @@ func (s *Server) WithResolvedCaller(r *http.Request) *http.Request {
 	return r.WithContext(context.WithValue(r.Context(), ResolvedCallerKey{}, ResolvedCaller{Actor: actor, Human: human, Err: err}))
 }
 
-// asOfParameter is the query parameter that asks a read for what existed at a past time.
-const AsOfParameter = "as_of"
-
 func (s *Server) ActingPerson(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
 	actor, ok := s.ActingPersonWithCredential(w, r)
 	actor.Credential = nil // Writers record a person, not the credential used to resolve them.

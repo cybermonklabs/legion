@@ -1,6 +1,7 @@
-package core
+package eventkit
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -16,6 +17,6 @@ type AcceptedDelivery struct {
 }
 
 type ReplyRead struct {
-	ShapedMessage `dispatch:"private"`
-	Duplicate     bool `json:"duplicate,omitempty"`
+	wirekit.ShapedMessage `dispatch:"private"`
+	Duplicate             bool `json:"duplicate,omitempty"`
 }
