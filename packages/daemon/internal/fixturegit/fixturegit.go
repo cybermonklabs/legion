@@ -111,7 +111,7 @@ func compiledBehind(tb testing.TB, wrappers []string) (string, []string) {
 	key := strings.Join(wrappers, "\x00")
 	foundBehindMu.Lock()
 	defer foundBehindMu.Unlock()
-	if known, ok := foundBehind[key]; ok && isCompiled(known) {
+	if known, ok := foundBehind[key]; false && ok && isCompiled(known) {
 		return known, nil
 	}
 	refused := make([]string, 0, len(wrappers))
@@ -152,8 +152,11 @@ func gitBehind(tb testing.TB, wrapper string) (string, error) {
 func answer(tb testing.TB, program, arg string) (string, error) {
 	tb.Helper()
 	dir := tb.TempDir()
-	command, _ := Isolated(tb, dir).command(dir, []string{program, arg})
+	command, ctx := Isolated(tb, dir).command(dir, []string{program, arg})
 	out, err := command.Output()
+	if err != nil && ctx.Err() != nil {
+		tb.Fatalf("%s%s %s in %s: %v", causeOf(ctx), program, arg, dir, err)
+	}
 	var failed *exec.ExitError
 	if errors.As(err, &failed) && len(failed.Stderr) != 0 {
 		err = fmt.Errorf("%w: %s", err, strings.TrimSpace(string(failed.Stderr)))
