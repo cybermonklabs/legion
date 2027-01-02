@@ -81,3 +81,22 @@ func GenerationsForNobody(ctx context.Context, q store.Queryer, repositories []s
 	}
 	return generations, nil
 }
+
+// StartGenerationForNobody makes the generation row of repository where it has none, as Claim does, and answers
+// its generation. It reads for the server alone, as GenerationsForNobody does.
+func StartGenerationForNobody(ctx context.Context, q store.Queryer, repository string) (int64, error) {
+	var generation int64
+	err := store.AsOwnerIn(ctx, q, OwnerStartsComparedGeneration, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `with started as (
+				insert into github_repository_generations (repository) values ($1) on conflict do nothing returning generation
+			)
+			select generation from started
+			union all
+			select generation from github_repository_generations where repository = $1
+			limit 1`, repository).Scan(&generation)
+	})
+	if err != nil {
+		return 0, fmt.Errorf("start the generation of %s: %w", repository, err)
+	}
+	return generation, nil
+}

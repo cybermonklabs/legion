@@ -121,6 +121,7 @@ go_library(
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/github",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/graphstore/conversationnodes",
         "//packages/envoy/internal/dispatch/identity",

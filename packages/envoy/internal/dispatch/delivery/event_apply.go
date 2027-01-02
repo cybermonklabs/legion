@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -160,6 +161,10 @@ func (a eventApply) handPushOff(ctx context.Context, repo, branch string) error 
 			"delivery_guid", deliveryIDOf(ctx), "repo", repo, "branch", branch)
 		return nil
 	}
+	generation, err := bumpBranchPushGeneration(ctx, tx, repo, branch)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errPushNotHandedOver, err)
+	}
 	var start func()
 	if a.pushes != nil {
 		if start, err = a.pushes.Pushed(ctx, tx, repo, branch); err != nil {
@@ -169,6 +174,12 @@ func (a eventApply) handPushOff(ctx context.Context, repo, branch string) error 
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("%w: commit its hand-off: %w", errPushNotHandedOver, err)
 	}
+	logger := a.log
+	if logger == nil {
+		logger = slog.Default()
+	}
+	logger.Info("dispatch delivery: applied a push",
+		"delivery_guid", deliveryIDOf(ctx), "repo", repo, "branch", branch, "generation", generation)
 	if start != nil {
 		start()
 	}

@@ -48,6 +48,7 @@ const tables = [
   "applied_deliveries",
   "delivery_owed_envelopes",
   "branch_commits",
+  "branch_push_generations",
   "workflow_merge_inclusions",
   "ci_check_runs",
   "ci_event_parked",

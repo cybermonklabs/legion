@@ -39,6 +39,7 @@ go_test(
         "authority_deadlines_test.go",
         "authority_events_test.go",
         "authority_test.go",
+        "compared_generation_test.go",
         "connection_refresh_test.go",
         "helpers_test.go",
         "link_flow_test.go",

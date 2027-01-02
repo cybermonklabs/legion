@@ -19,8 +19,16 @@ const OwnerReadsSnippetCache ownerrule.Rule = "read one cached GitHub file"
 const OwnerPublishesSnippetRead ownerrule.Rule = "store one claimed read of GitHub"
 
 // OwnerReadsSnippetGenerations reads the generations of the repositories that a process holds files of, so that it drops each ended copy.
-// No route declares it.
+// A comparison of a commit with a branch reads the generation of its repository too (delivery's stored branch answers), so every route
+// declares it (requestkit's everyRouteOwnerRules). A generation says nothing of who may see its repository.
 const OwnerReadsSnippetGenerations ownerrule.Rule = "find the cached GitHub files that an event ended"
+
+// OwnerStartsComparedGeneration makes the generation row of a repository that has none, as a claim of a read does
+// (OwnerClaimsSnippetRead), and reads its generation. A writer's comparison of a commit with a branch does it just
+// before it asks GitHub, so that an authority event after that moment ends the hold of the stored answer
+// (delivery's stored branch answers). Every route declares it (requestkit's everyRouteOwnerRules): it writes at most
+// one row for each repository, and the row says nothing of who may see the repository.
+const OwnerStartsComparedGeneration ownerrule.Rule = "start the generation of a repository that Dispatch compares a commit in"
 
 // OwnerEndsReaderProofs deletes what one person's GitHub account proved, in the transaction that disconnects it.
 const OwnerEndsReaderProofs ownerrule.Rule = "delete the proofs of a GitHub account that its person disconnects"

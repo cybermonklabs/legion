@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -33,8 +34,12 @@ func ownerRulesOf(route core.ApiRoute) func(context.Context) context.Context {
 	}
 }
 
+// everyRouteOwnerRules holds the rules that any route can need. dispatchgithub.OwnerReadsSnippetGenerations and
+// dispatchgithub.OwnerStartsComparedGeneration are among them because a writer's comparison of a commit with a branch,
+// which many routes make, reads the generation of the repository before it asks GitHub and makes its row where it has
+// none (delivery's stored branch answers), and a reader's comparison reads it.
 var everyRouteOwnerRules = []ownerrule.Rule{
 	store.OwnerReadsAccess, store.OwnerFiltersIssueKeys, store.OwnerRecordsSessionUse, legion.OwnerReadsFence,
 	store.OwnerWritesTextReferences, store.OwnerStatesDerivedGraph, store.OwnerJudgesSpecForm,
-	store.OwnerPublishesRankOrders,
+	store.OwnerPublishesRankOrders, dispatchgithub.OwnerReadsSnippetGenerations, dispatchgithub.OwnerStartsComparedGeneration,
 }

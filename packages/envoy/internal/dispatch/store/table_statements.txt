@@ -64,6 +64,7 @@ block_grammar_owed duty | the comments, questions and messages whose links to si
 block_index_event_cursors duty | how far in the event log each build's upkeep of blocks is
 block_refs link | the links that each block of a document contains, and since when | until one index holds the links of every text, then INFRA-10504 deletes it
 branch_commits observation | whether a branch contains a commit
+branch_push_generations observation | how many pushes of each branch the intake applied, so that a stored answer that a branch lacks a commit can stand until the next one | nearest workflow_task_readiness_base_tips: it holds a tip only for the repositories that it watches, and a push back to an earlier tip leaves it as it was
 broadcasts text | one text that somebody sent to several sessions at once
 browser_principals actor | the account at the sign-in service to which a person's browser sign-in belongs
 check_ins setting | that an agent is asked for its status again and again: which agent, in which comment thread of an issue, with what question and how often, and from when the next time counts | nearest graph_tuples: a row there is one link or one value, and a reminder has to lock the agent, the thread, the interval and the time as one row
