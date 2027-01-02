@@ -95,15 +95,10 @@ func readsIssueKey(ctx context.Context, x dispatchcli.Exec, ref docref.Ref) (str
 	if ref.External == "" {
 		return ref.Issue, nil
 	}
-	var page dispatchwire.Page[issues.IssueAddress]
-	if _, err := x.Step(ctx, "resolve-issue", dispatchcli.StepInput{Query: issues.IssueRefQuery{Ref: ref.External}.Values()}, &page); err != nil {
+	keys, err := issueKeysFor(ctx, x, ref.External)
+	if err != nil {
 		return "", err
 	}
-	var keys []string
-	for _, item := range page.Items {
-		keys = append(keys, item.Key)
-	}
-	slices.Sort(keys)
 	switch {
 	case len(keys) == 0:
 		return "", clikit.Failure(clikit.Problem{Code: "ISSUE_NOT_FOUND", Status: 404, Applied: clikit.AppliedNo,
@@ -113,6 +108,21 @@ func readsIssueKey(ctx context.Context, x dispatchcli.Exec, ref docref.Ref) (str
 			Detail: fmt.Sprintf("The external issue reference %q is linked to several Dispatch issues: %s.", ref.External, strings.Join(keys, ", "))})
 	}
 	return keys[0], nil
+}
+
+func issueKeysFor(ctx context.Context, x dispatchcli.Exec, ref string) ([]string, error) {
+	var page dispatchwire.Page[issues.IssueAddress]
+	if _, err := x.Step(ctx, "resolve-issue", dispatchcli.StepInput{Query: issues.IssueRefQuery{Ref: ref}.Values()}, &page); err != nil {
+		return nil, err
+	}
+	var keys []string
+	for _, item := range page.Items {
+		if item.Key != "" {
+			keys = append(keys, item.Key)
+		}
+	}
+	slices.Sort(keys)
+	return keys, nil
 }
 
 func readsRefusal(err error) (dispatchwire.Problem, bool) {

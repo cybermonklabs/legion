@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/clikit"
 	"github.com/sjawhar/envoy/dispatchclient"
-	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/sjawhar/envoy/internal/dispatchcli/recipients"
@@ -432,17 +431,10 @@ func canonicalNodeRepo(owner, repo string) string {
 }
 
 func resolveNodeIssue(ctx context.Context, x dispatchcli.Exec, ref string) (string, error) {
-	var page dispatchwire.Page[issues.IssueAddress]
-	if _, err := x.Step(ctx, "resolve-issue", dispatchcli.StepInput{Query: issues.IssueRefQuery{Ref: ref}.Values()}, &page); err != nil {
+	keys, err := issueKeysFor(ctx, x, ref)
+	if err != nil {
 		return "", err
 	}
-	var keys []string
-	for _, item := range page.Items {
-		if item.Key != "" {
-			keys = append(keys, item.Key)
-		}
-	}
-	slices.Sort(keys)
 	switch {
 	case len(keys) == 0:
 		return "", clikit.Failure(clikit.Problem{Code: "ISSUE_NOT_FOUND", Status: 404, Title: "No issue is linked to the reference", Applied: clikit.AppliedNo,
