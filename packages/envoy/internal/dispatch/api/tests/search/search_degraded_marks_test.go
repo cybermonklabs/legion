@@ -132,7 +132,7 @@ func TestADegradedAnswerNamesTheFirstCauseOfItsReasonInOrder(t *testing.T) {
 					core.Deref(record.Degraded), core.Deref(record.DegradedCause), row.reason, row.cause)
 			}
 			rise := int64(0)
-			if row.reason != "" && !row.vectorArms {
+			if row.reason != "" && row.vectorArms == core.MeaningVectorArmsOff {
 				rise = 1
 			}
 			requireSearchDegradedCountChange(t, registry, before, row.reason, row.cause, rise)
