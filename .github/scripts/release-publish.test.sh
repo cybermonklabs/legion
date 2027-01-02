@@ -163,13 +163,39 @@ case "$1 $2" in
   'view --json')
     case "$STATE" in
       published) if [ "$5" = name ]; then printf '"%s"\n' "$4"; else printf '"%s"\n' "$INTEGRITY"; fi ;;
-      different) echo '"sha512-different"' ;;
+      processing)
+        views=$(($(cat "$VIEWS") + 1))
+        printf '%s\n' "$views" > "$VIEWS"
+        if [ "$views" -lt "$VISIBLE_AFTER" ]; then echo '{"error":{"code":"E404"}}'; exit 1; fi
+        printf '"%s"\n' "$INTEGRITY" ;;
+      different) printf '"%s"\n' "$DIFFERENT" ;;
+      failing) printf '"%s"\n' "$INTEGRITY"; exit 1 ;;
       missing) echo '{"error":{"code":"E404"}}'; exit 1 ;;
       offline) echo '{"error":{"code":"E503"}}'; exit 1 ;;
       crashed) echo 'npm error a failure with no JSON answer' >&2; exit 1 ;;
     esac ;;
   'publish --ignore-scripts')
     [[ " $* " == *' --access public '* && " $* " == *' --provenance '* ]] || exit 2
+    case ${PUBLISH:-accepted} in
+      staged)
+        printf 'npm error code E409\nnpm error 409 Conflict - PUT https://registry.npmjs.org/example - Cannot publish over previously staged version "1.2.3".\n' >&2
+        exit 1 ;;
+      refused)
+        printf 'npm error code E403\nnpm error 403 Forbidden - PUT https://registry.npmjs.org/example\n' >&2
+        exit 1 ;;
+      conflict)
+        printf 'npm error code E409\nnpm error 409 Conflict - PUT https://registry.npmjs.org/example - Document update conflict.\n' >&2
+        exit 1 ;;
+      mislabeled)
+        printf 'npm notice package/Cannot publish over previously staged version.txt\nnpm error code E403\nnpm error 403 Forbidden - Cannot publish over previously staged version "1.2.3".\n' >&2
+        exit 1 ;;
+      republished)
+        printf 'npm error code E403\nnpm error 403 403 Forbidden - PUT https://registry.npmjs.org/example - You cannot publish over the previously published versions: 1.2.3.\n' >&2
+        exit 1 ;;
+      duplicate)
+        printf 'npm error You cannot publish over the previously published versions: 1.2.3.\n' >&2
+        exit 1 ;;
+    esac
     printf 'npm %s\n' "${!#}" >> "$EFFECTS" ;;
   *) exit 2 ;;
 esac
@@ -179,8 +205,21 @@ cat > "$work/bin/git" <<'SH'
 if [ "${FAIL_ANCESTRY:-false}" = true ] && [ "${1:-}" = rev-list ]; then exit 71; fi
 exec "$REAL_GIT" "$@"
 SH
+sleep() {
+  printf '%s\n' "$1" >> "$SLEPT"
+  printf '%s\n' "$(($(<"$CLOCK") + $1))" > "$CLOCK"
+}
+date() { if [ "$*" = +%s ]; then printf '%s\n' "$(<"$CLOCK")"; else command date "$@"; fi; }
+timeout() {
+  printf '%s\n' "$1" >> "$LIMITS"
+  [[ -d ${npm_config_cache:-} && $npm_config_cache != "$HOME/.npm" ]] || return 99
+  shift
+  "$@"
+}
+export -f sleep date timeout
 chmod +x "$work/bin/"*
 integrity="sha512-$(openssl dgst -sha512 -binary "$work/example.tgz" | openssl base64 -A)"
+different="sha512-$(printf 'other bytes' | openssl dgst -sha512 -binary | openssl base64 -A)"
 
 out='' rc=0
 : > "$work/err"
@@ -195,13 +234,23 @@ attempt() {
   rc=0
   out=$(trap - ERR; cd "$checkout" && env PATH="$work/bin:$PATH" GH_TOKEN="${token-fixture}" GITHUB_REPOSITORY=example/project \
     GITHUB_EVENT_NAME="${event_name-push}" GITHUB_REF="${ref_name-refs/heads/main}" \
-    GITHUB_SHA="$sha" INTEGRITY="$integrity" OTHER="$other" \
+    GITHUB_SHA="$sha" INTEGRITY="$integrity" DIFFERENT="$different" OTHER="$other" \
     ORIGIN="$origin" RELEASES="$work/releases" CALLS="$work/calls" EFFECTS="$work/effects" \
+    CLOCK="$work/clock" SLEPT="$work/slept" VIEWS="$work/views" LIMITS="$work/limits" \
     GITHUB_STEP_SUMMARY="$work/summary" bash "$script_dir/$script" "$@" 2> "$work/err") || rc=$?
 }
 reserve() { attempt release-create.sh --reserve "$1"; }
 publish() { attempt release-create.sh "$@"; }
 publish_npm() { attempt release-publish-npm.sh example 1.2.3 "$work/example.tgz"; }
+await_npm() {
+  printf '%s\n' "${clock:-0}" > "$work/clock"
+  printf '0\n' > "$work/views"
+  : > "$work/slept"
+  : > "$work/limits"
+  attempt release-publish-npm.sh --await example "${1-1.2.3}" "$work/example.tgz"
+}
+slept() { [ "$(paste -sd ' ' "$work/slept")" = "$1" ]; }
+limits() { [ "$(paste -sd ' ' "$work/limits")" = "$1" ]; }
 guard() { attempt release-current-source.sh "$@"; }
 main_at() { git -C "$origin" update-ref refs/heads/main "$1"; }
 number=0
@@ -379,6 +428,83 @@ if [[ $part =~ ^(all|publication)$ ]]; then
     [ "$rc" -ne 0 ]
     effects ''
   done
+  STATE=missing PUBLISH=staged publish_npm
+  succeeded
+  effects ''
+  said 'npm already holds example@1.2.3 from an earlier upload'
+  for refusal in republished duplicate; do
+    printf '0\n' > "$work/views"
+    STATE=processing VISIBLE_AFTER=2 PUBLISH=$refusal publish_npm
+    succeeded
+    effects ''
+    calls 3
+    said 'npm began to serve example@1.2.3 with the bytes of example.tgz during this upload'
+  done
+  for refusal in refused conflict mislabeled republished duplicate; do
+    STATE=missing PUBLISH=$refusal publish_npm
+    [ "$rc" -ne 0 ]
+    effects ''
+  done
+  echo 'PASS: an upload that npm still processes counts as sent, and any other refusal fails'
+
+  STATE=published await_npm
+  succeeded
+  calls 1
+  slept ''
+  limits '60'
+  STATE=processing VISIBLE_AFTER=4 await_npm
+  succeeded
+  [ "$(sort -u "$work/calls")" = 'view --json --prefer-online example@1.2.3 dist.integrity' ]
+  calls 4
+  slept '5 10 20'
+  limits '60 60 60 60'
+  effects ''
+  echo "PASS: an await asks npm again, less often each time, until npm serves the archive's bytes"
+
+  STATE=missing await_npm
+  refused
+  slept "5 10 20$(printf ' 30%.0s' {1..18}) 25"
+  limits "$(printf '60 %.0s' {1..20})55 30 30"
+  said 'npm did not serve example@1.2.3 with the bytes of example.tgz by 1970-01-01T00:10:00Z (last answer: E404)'
+  effects ''
+  for state in missing offline crashed failing; do
+    clock=1000 STATE=$state RELEASE_NPM_AWAIT_UNTIL=1040 await_npm
+    refused
+    slept '5 10 20 5'
+    limits '40 35 30 30 30'
+  done
+  clock=1000 STATE=missing RELEASE_NPM_AWAIT_UNTIL=900 await_npm
+  refused
+  calls 1
+  slept ''
+  limits '30'
+  clock=1000 STATE=published RELEASE_NPM_AWAIT_UNTIL=900 await_npm
+  succeeded
+  calls 1
+  echo 'PASS: an await gives up at RELEASE_NPM_AWAIT_UNTIL, else ten minutes on, and bounds each question to npm by it'
+
+  STATE=different await_npm
+  refused
+  calls 1
+  slept ''
+  said 'different bytes'
+  for deadline in soon 09 0 0999 1234567890123; do
+    STATE=published RELEASE_NPM_AWAIT_UNTIL=$deadline await_npm
+    [ "$rc" -eq 2 ]
+    calls 0
+    said 'RELEASE_NPM_AWAIT_UNTIL must be a time in seconds since 1970'
+  done
+  STATE=published await_npm 1.2.4
+  [ "$rc" -ne 0 ]
+  calls 0
+  for arguments in 'example 1.2.3 ARCHIVE --await' '--await example 1.2.3 ARCHIVE ARCHIVE' 'example 1.2.3'; do
+    read -ra words <<< "${arguments//ARCHIVE/$work/example.tgz}"
+    STATE=missing attempt release-publish-npm.sh "${words[@]}"
+    [ "$rc" -eq 2 ]
+    calls 0
+    effects ''
+  done
+  echo 'PASS: an await fails at once on other bytes on npm, a malformed deadline, an archive of another version or other arguments'
 
   for state in missing published offline crashed; do
     STATE=$state attempt release-npm-package-exists.sh example

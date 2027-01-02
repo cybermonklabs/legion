@@ -23,17 +23,19 @@ The worker image carries it at `/opt/legion/pi-dispatch`, and no pod loads it.
 ## Published package
 
 `release.yaml` publishes it from a push to `main` that changes it, and gives each version a `pi-dispatch-v<version>` tag and GitHub release, but it cannot publish the first version: npm adds a trusted publisher only to a package that exists, and the workflow publishes through one (`.github/scripts/release-npm-package-exists.sh`).
-Until npm holds the package, each release run that plans a Pi Dispatch version reserves its `pi-dispatch-v<version>` tag on the run's commit and builds the tarball, and its "Publish Pi Dispatch" step publishes nothing, so the tag stays bare; the step's notice names the version.
+Until npm holds the package, each release run that plans a Pi Dispatch version reserves its `pi-dispatch-v<version>` tag on the run's commit and builds the tarball, and its "Publish Pi Dispatch to npm" step publishes nothing, so the tag stays bare; the step's notice names the version.
 With no public `pi-dispatch-v*` release to count from, the planner plans a version on every release run of a push to `main`, whether or not the push changes Pi Dispatch, each one patch past the tags before it.
 
 To publish the first version:
 
-1. Download the `pi-dispatch-tarball` and `pi-dispatch-notes` artifacts of the newest release run whose "Publish Pi Dispatch" notice names a version:
+1. Download the `pi-dispatch-tarball` and `pi-dispatch-notes` artifacts of the newest release run whose "Publish Pi Dispatch to npm" notice names a version:
    `gh run download <run id> --repo cybermonklabs/legion --name pi-dispatch-tarball --name pi-dispatch-notes`.
 
 2. Publish that tarball as it is: `npm publish --access public <tarball>`.
 
-3. Create the public GitHub release, with the tarball attached, on the `pi-dispatch-v<version>` tag that run reserved on its commit:
+3. Wait until npm serves that version with the tarball's bytes, because npm can take minutes after it accepts an upload:
+   `.github/scripts/release-publish-npm.sh --await @sjawhar/pi-dispatch <version> <tarball>` asks npm again and again for about ten minutes and exits 0 only when npm serves those bytes.
+   Only after it exits 0, create the public GitHub release, with the tarball attached, on the `pi-dispatch-v<version>` tag that run reserved on its commit:
 
    ```sh
    GITHUB_SHA=<that run's full commit SHA> GITHUB_REPOSITORY=cybermonklabs/legion GH_TOKEN=… \

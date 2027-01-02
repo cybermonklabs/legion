@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -421,7 +422,14 @@ case $program in
     : > "$RELEASES/$1"
     event assets "$1" "${@:3}"
     event release "$1" ;;
-  release-publish-npm.sh) event npm "$1" "$2" "$(tar -xOf "$3" package/package.json)" ;;
+  release-publish-npm.sh)
+    if [ "$1" = --await ]; then
+      event await "$2" "$3" "${RELEASE_NPM_AWAIT_UNTIL:-}" "$(tar -xOf "$4" package/package.json)"
+      if [ -n "${GH_TOKEN+set}" ]; then event exposed "$2" 'GH_TOKEN reached the npm wait'; fi
+      case " ${FIXTURE_NPM_UNSERVED:-} " in *" $2 "*) exit 1 ;; esac
+    else
+      event npm "$1" "$2" "$(tar -xOf "$3" package/package.json)"
+    fi ;;
   release-npm-package-exists.sh) echo true ;;
   release-push.sh)
     case $1 in
@@ -917,7 +925,8 @@ class WorkflowRun:
                  unplanned=(), answers=None, failures=(), event="push", ref="refs/heads/main", cancel_after=None,
                  plant=None, action="", schema="same", recorded=PROVIDER_IDENTITY, real_plan=False,
                  on_before_job=None, on_after_job=None, on_before_step=None, versions=None, source_commit="",
-                 judge_failure="", unnoted=(), pack_decision="changed", workflow_ref="", rollback_refused=False, rollback_target="", images="all"):
+                 judge_failure="", unnoted=(), pack_decision="changed", workflow_ref="", rollback_refused=False, rollback_target="", images="all",
+                 npm_unserved=()):
         self.name, self.world = name, world
         self.sha = sha or world.source_sha
         self.failures = set(failures)
@@ -954,6 +963,7 @@ class WorkflowRun:
             "FIXTURE_ROLLBACK_REFUSED": string(rollback_refused),
             "FIXTURE_JUDGE_FAILURE": judge_failure, "FIXTURE_PACK_DECISION": pack_decision,
             "FIXTURE_REQUIRE_RECEIVER_ARCHIVES": string(self.require_receiver_archives),
+            "FIXTURE_NPM_UNSERVED": " ".join(npm_unserved),
             "GITHUB_SHA": self.sha, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref,
             "GITHUB_REPOSITORY": "example/project", "GITHUB_SERVER_URL": "https://github.example.invalid",
             "GITHUB_WORKFLOW_REF": workflow_ref or f"example/project/.github/workflows/{workflow_name}@{ref}",
@@ -1103,7 +1113,8 @@ class WorkflowRun:
                    "FIXTURE_ACTION": ("aws-provider-decision",), "FIXTURE_SCHEMA": ("build.sh verify",),
                    "FIXTURE_RECORDED": ("build.sh record",), "FIXTURE_PACK_DECISION": ("release-pack-decision",),
                    "FIXTURE_JUDGE_FAILURE": ("TestIntakeImageInventory", "check-loadtest-image"),
-                   "FIXTURE_REQUIRE_RECEIVER_ARCHIVES": ("release-publish-index.sh",)}
+                   "FIXTURE_REQUIRE_RECEIVER_ARCHIVES": ("release-publish-index.sh",),
+                   "FIXTURE_NPM_UNSERVED": ("release-publish-npm.sh",)}
         fixture_values = {key: value for key, value in self.base.items() if key.startswith("FIXTURE_")
                           and (key not in readers or any(reader in job_text for reader in readers[key]))}
         visible = {key: value for key, value in ctx.items() if key not in ("needs", "inputs")}
@@ -1321,12 +1332,12 @@ class WorkflowRun:
             return result
         return True, {}
 
-    def assert_published(self, *groups):
+    def assert_published(self, *groups, without=()):
         if self.ledger("template-error"):
             raise AssertionError(f"{self.name}: template error: {self.ledger('template-error')}")
         if self.ledger("unanswered"):
             raise AssertionError(f"{self.name}: a release asks GitHub for more than tags and releases: {self.ledger('unanswered')}")
-        wanted = Counter(effect for group in groups for effect in expected_effects(self.sha)[group])
+        wanted = Counter(effect for group in groups for effect in expected_effects(self.sha)[group]) - Counter(without)
         seen = Counter(row[:3] if row[0] == "npm" else row for row in self.ledger("npm", "release", "image", "index"))
         if seen != wanted:
             raise AssertionError(f"{self.name}: missing={wanted - seen} unexpected={seen - wanted} failures={self.ledger('failure')}")
@@ -2423,11 +2434,16 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
         })
         placed = {
             "worker-image.yaml": {
-                "Publish Pi Envoy": "publish", "Publish Pi Legion": "publish", "Publish Pi Dispatch": "publish",
+                "Publish Pi Envoy to npm": "publish", "Publish Pi Legion to npm": "publish", "Publish Pi Dispatch to npm": "publish",
                 "Publish Claude Envoy to npm": "publish", "Publish Codex Envoy to npm": "publish",
-                "Publish the Claude Envoy release": "publish", "Publish the Codex Envoy release": "publish",
-                "Publish Pi Cipher": "publish", "Publish Claude Code Cipher": "publish", "Publish Codex Cipher": "publish",
-                "Publish Claude Code Dispatch": "publish", "Publish Codex Dispatch": "publish",
+                "Publish Pi Cipher to npm": "publish", "Publish Claude Code Cipher to npm": "publish", "Publish Codex Cipher to npm": "publish",
+                "Publish Claude Code Dispatch to npm": "publish", "Publish Codex Dispatch to npm": "publish",
+                "Give npm ten minutes to serve the new versions": "publish",
+                "Publish the Pi Envoy release": "publish", "Publish the Pi Legion release": "publish",
+                "Publish the Pi Dispatch release": "publish", "Publish the Claude Envoy release": "publish",
+                "Publish the Codex Envoy release": "publish", "Publish the Pi Cipher release": "publish",
+                "Publish the Claude Code Cipher release": "publish", "Publish the Codex Cipher release": "publish",
+                "Publish the Claude Code Dispatch release": "publish", "Publish the Codex Dispatch release": "publish",
                 "Publish the attested worker commit tag": "publish_worker",
                 "Tag the verified worker image with the Legion version": "publish_worker", "Publish Legion": "publish_worker",
             },
@@ -2726,9 +2742,43 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
             run.assert_published()
             self.assertEqual(run.job_results["publish/publish"]["result"], "failure")
 
+    def test_each_npm_release_waits_for_npm_and_a_version_npm_never_serves_gets_no_release(self):
+        uploads_by = ("pi_envoy", "pi_legion", "pi_dispatch", "claude", "codex", "pi_cipher", "claude_code_cipher",
+                      "codex_cipher", "claude_code_dispatch", "codex_dispatch")
+        order = [step.get("id", "") for step in load_workflow("worker-image.yaml")["jobs"]["publish"]["steps"]]
+        self.assertLess(max(order.index(step) for step in uploads_by), order.index("npm_deadline"))
+        self.assertLess(order.index("npm_deadline"), min(order.index(step + "_release") for step in uploads_by))
+
+        everything = (*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS, "infra", "nats", "postgres")
+        started = int(time.time())
+        run = WorkflowRun("npm-served", self.world("npm-served"))
+        finished = int(time.time())
+        run.assert_published(*everything)
+        rows = run.ledger("npm", "await", "release")
+        uploads = [index for index, row in enumerate(rows) if row[0] == "npm"]
+        waits = [index for index, row in enumerate(rows) if row[0] == "await"]
+        self.assertLess(max(uploads), min(waits), "every upload precedes the first wait, so npm processes all of them at once")
+        self.assertEqual(Counter((row[1], row[2], row[4]) for row in rows if row[0] == "await"),
+                         Counter(row[1:4] for row in rows if row[0] == "npm"), "each upload gets one wait on the same archive")
+        [deadline] = {row[3] for row in rows if row[0] == "await"}
+        self.assertTrue(started + 600 <= int(deadline) <= finished + 600, (started, deadline, finished))
+        for index in waits:
+            _, package, version, *_ = rows[index]
+            self.assertLess(index, rows.index(("release", package.removeprefix("@sjawhar/") + "-v" + version)), package)
+
+        def releases(*groups):
+            return [effect for group in groups for effect in expected_effects(run.sha)[group] if effect[0] == "release"]
+
+        unserved = WorkflowRun("npm-unserved", self.world("npm-unserved"), npm_unserved=("@sjawhar/claude-envoy", "@sjawhar/pi-cipher"))
+        unserved.assert_published(*everything, without=releases("claude_release", "pi_cipher"))
+        embedded = WorkflowRun("npm-unserved-embedded", self.world("npm-unserved-embedded"), npm_unserved=("@sjawhar/pi-envoy",))
+        embedded.assert_published(*PLUGIN_GROUPS, *ENVOY_GROUPS, "infra", "nats", "postgres", without=releases("pi_envoy"))
+
     def test_pi_dispatch_first_version_publishes_nothing_until_npm_has_the_package(self):
-        [step] = [step for step in load_workflow("worker-image.yaml")["jobs"]["publish"]["steps"]
-                  if step.get("name") == "Publish Pi Dispatch"]
+        steps = load_workflow("worker-image.yaml")["jobs"]["publish"]["steps"]
+        [step] = [step for step in steps if step.get("name") == "Publish Pi Dispatch to npm"]
+        [release] = [step for step in steps if step.get("name") == "Publish the Pi Dispatch release"]
+        self.assertIn("steps.pi_dispatch.outputs.published == 'true'", release["if"])
         workspace = self.work / "workspace"
         scripts = workspace / ".github/scripts"
         scripts.mkdir(parents=True)
@@ -2757,23 +2807,32 @@ esac
         for state in ("missing", "published", "offline"):
             with self.subTest(state=state):
                 calls.write_text("")
+                output = self.work / f"output-{state}"
+                output.write_text("")
                 env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", GITHUB_WORKSPACE=str(workspace),
-                           RUNNER_TEMP=str(temp), PI_DISPATCH="1.2.3", STATE=state, CALLS=str(calls))
+                           RUNNER_TEMP=str(temp), PI_DISPATCH="1.2.3", STATE=state, CALLS=str(calls), GITHUB_OUTPUT=str(output))
                 result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], env=env,
                                         capture_output=True, text=True)
                 written = calls.read_text().splitlines()
                 if state == "missing":
-                    self.assertEqual((result.returncode, written), (0, [view]), result)
+                    self.assertEqual((result.returncode, written, output.read_text()), (0, [view], ""), result)
                     self.assertIn("::notice::", result.stdout)
                     self.assertIn("published by hand", result.stdout)
                     self.assertIn("1.2.3", result.stdout)
                 elif state == "published":
                     self.assertEqual(result.returncode, 0, result)
-                    self.assertEqual(written, [view, f"release-publish-npm.sh @sjawhar/pi-dispatch 1.2.3 {tarball}",
-                                               f"release-create.sh pi-dispatch-v1.2.3 {notes} {tarball}"])
+                    self.assertEqual(written, [view, f"release-publish-npm.sh @sjawhar/pi-dispatch 1.2.3 {tarball}"])
+                    self.assertEqual(output.read_text(), "published=true\n")
+                    calls.write_text("")
+                    result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", release["run"]], env=env,
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result)
+                    self.assertEqual(calls.read_text().splitlines(),
+                                     [f"release-publish-npm.sh --await @sjawhar/pi-dispatch 1.2.3 {tarball}",
+                                      f"release-create.sh pi-dispatch-v1.2.3 {notes} {tarball}"])
                 else:
                     self.assertNotEqual(result.returncode, 0, result)
-                    self.assertEqual(written, [view])
+                    self.assertEqual((written, output.read_text()), ([view], ""))
 
     def test_unchanged_pack_decision_skips_release_and_mutation_outside_pack_stays_unchanged(self):
         """An unchanged content decision produces skip=true through production planning.
