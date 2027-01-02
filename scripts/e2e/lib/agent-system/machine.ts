@@ -19,7 +19,7 @@ export function machine(pod: Kube, model: Kube, shared: string[]) {
   const [container] = pod.containers;
   const { env, volumes, volume_mounts } = model.runtime.kubernetes.pod;
   const words = ["legion", ...container.args].join(" ");
-  container.command = ["sh", "-c", `trap 'exit 0' TERM; export PATH=/legion/state/bin:$PATH; ${words} & while :; do wait; sleep 1; done`];
+  container.command = ["sh", "-c", `trap 'exit 0' TERM; export PATH=/legion/state/bin:$PATH LEGION_GH_PATH=/usr/local/bin/gh; ${words} & while :; do wait; sleep 1; done`];
   container.args = [];
   container.readinessProbe.httpGet.host = "127.0.0.1";
   container.env.push(...Object.entries(env).map(([name, value]) => ({ name, value })));
