@@ -208,7 +208,8 @@ func TestEachFilterOfTheListNamesItsOwners(t *testing.T) {
 	var filters []string
 	input := reflect.TypeFor[artifacts.ListInput]()
 	for index := range input.NumField() {
-		if key := input.Field(index).Tag.Get("query"); key != "" && !slices.Contains([]string{"project", "agent", "ids"}, key) {
+		key, _, _ := strings.Cut(input.Field(index).Tag.Get("query"), ",")
+		if key != "" && !slices.Contains([]string{"project", "agent", "ids", "source"}, key) {
 			filters = append(filters, key)
 		}
 	}
