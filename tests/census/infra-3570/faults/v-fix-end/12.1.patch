@@ -1,0 +1,15 @@
+Fault: the merger holds the tester's work only from its report, so the failed build wakes E's tester before the merger records the refusal.
+Expect: TBD
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_merger_return.go b/packages/envoy/internal/dispatch/workflowstore/task_merger_return.go
+index 73f67a5524e4..800d3f0f84bc 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_merger_return.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_merger_return.go
+@@ -109,7 +109,7 @@ func (w *TaskWorkflow) heldByMerger(source *TaskAttempt) bool {
+ // A converted merger can hold the producer's work even after a new plan changes who merges it.
+ func (w *TaskWorkflow) HeldWork(merger *TaskAttempt) *TaskAttempt {
+ 	launch := merger.LatestLaunch()
+-	if launch == nil || launch.Session == "" || launch.Retired {
++	if launch == nil || launch.Session == "" || launch.Retired || merger.Report == nil {
+ 		return nil
+ 	}
+ 	if slot := w.Slot(merger.TaskKey); (launch.EndedAt != nil || launch.ScopeEndedAt != nil) && (merger.Report != nil || slot != nil && slot.Cancelled) {
