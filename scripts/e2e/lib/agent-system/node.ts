@@ -159,9 +159,10 @@ class Container {
   }
 
   private async keep(stream: ReadableStream<Uint8Array>, name: string) {
+    const decoder = new TextDecoder();
     let rest = "";
-    for await (const chunk of stream.pipeThrough(new TextDecoderStream())) {
-      const lines = (rest + chunk).split("\n");
+    for await (const bytes of stream) {
+      const lines = (rest + decoder.decode(bytes, { stream: true })).split("\n");
       rest = lines.pop() ?? "";
       const at = new Date().toISOString();
       if (lines.length > 0)
@@ -222,7 +223,14 @@ class Container {
   }
 
   private async probe(child: Bun.Subprocess) {
-    const { httpGet, tcpSocket, exec, periodSeconds = 10 } = this.spec.readinessProbe;
+    const probe = {
+      periodSeconds: 10,
+      timeoutSeconds: 1,
+      failureThreshold: 3,
+      ...this.spec.readinessProbe,
+    };
+    const { httpGet, tcpSocket, exec, periodSeconds, timeoutSeconds, failureThreshold } = probe;
+    let failures = 0;
     while (child.exitCode === null && !child.signalCode) {
       let good = false;
       try {
@@ -231,7 +239,8 @@ class Container {
         if (httpGet) {
           const host = httpGet.host ?? "127.0.0.1";
           const url = `http://${host}:${named(httpGet.port)}${httpGet.path ?? "/"}`;
-          good = (await fetch(url, { signal: AbortSignal.timeout(2000) })).status < 400;
+          good =
+            (await fetch(url, { signal: AbortSignal.timeout(timeoutSeconds * 1000) })).status < 400;
         } else if (tcpSocket) {
           const socket = await Bun.connect({
             hostname: "127.0.0.1",
@@ -248,11 +257,13 @@ class Container {
           good = (await inside.exited) === 0;
         }
       } catch {}
-      if (good !== this.ready) {
-        this.ready = good && child.exitCode === null;
+      failures = good ? 0 : failures + 1;
+      const ready = good || (this.ready && failures < failureThreshold);
+      if (ready !== this.ready) {
+        this.ready = ready && child.exitCode === null;
         await this.pod.tell();
       }
-      await Bun.sleep(good ? periodSeconds * 1000 : 500);
+      await Bun.sleep(ready ? periodSeconds * 1000 : 500);
     }
   }
 

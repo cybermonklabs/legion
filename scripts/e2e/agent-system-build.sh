@@ -45,11 +45,10 @@ programs() {
   order=$("$root/scripts/daemon-contract-order.sh" --stamp "$commit")
   export CGO_ENABLED=0
   "$root/packages/envoy/scripts/dev-stack.sh" --build-only "$out/bin"
-  local api=github.com/sjawhar/legion/daemon/internal/api.contractOrder
   go -C "$root/packages/daemon" build -o "$out/legion/bin/legion" \
-    -ldflags "-X main.revision=$commit -X $api=$order" ./cmd/legion
+    -ldflags "-X main.revision=$commit -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$order" ./cmd/legion
   go -C "$root/packages/daemon" build -o "$out/legion/bin/legiond" \
-    -ldflags "-X github.com/sjawhar/legion/daemon/internal/app.revision=$commit -X $api=$order" ./cmd/legiond
+    -ldflags "-X github.com/sjawhar/legion/daemon/internal/app.revision=$commit -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$order" ./cmd/legiond
   go -C "$root/packages/daemon" build -o "$out/legion/bin/" ./cmd/legion-toolwrap ./cmd/legion-harness
   local name
   for name in envoy envoy-agent; do

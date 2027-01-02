@@ -79,7 +79,7 @@ const { values, positionals } = parseArgs({
   },
   allowPositionals: true,
 });
-const backend = { omp: "omp", "claude-code": "claude" }[values.program];
+const backend = { omp: "omp", "claude-code": "claude" }[values.program] ?? "";
 if (values.help || !backend || !values.binaries || !existsSync(join(values.binaries, "commit"))) {
   console.error(usage);
   process.exit(values.help ? 0 : 2);
