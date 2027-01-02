@@ -11,6 +11,7 @@ go_library(
         "//packages/envoy/dispatchwire/documents",
         "//packages/envoy/dispatchwire/issues",
         "//packages/envoy/internal/dispatchcli",
+        "@com_github_spf13_pflag//:pflag",
     ],
 )
 

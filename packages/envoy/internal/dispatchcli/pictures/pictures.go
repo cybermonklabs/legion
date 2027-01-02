@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
+	"github.com/spf13/pflag"
 )
 
 // Flag is the name of the repeatable flag that names the pictures of a post.
@@ -61,7 +62,7 @@ func Agent(session string) Owner {
 // bytes, before any request. It skips an empty value, and refuses with exit 2, in one refusal, each
 // file that cannot be read, is over MaxBytes or is not a PNG, JPEG, GIF or WebP picture.
 func Read(x dispatchcli.Exec) ([]Picture, error) {
-	paths, _ := x.Command().Flags().GetStringArray(Flag)
+	paths := flagValues(x)
 	var pictures []Picture
 	var problems []string
 	for _, path := range paths {
@@ -201,4 +202,15 @@ func jsSpace(r rune) bool {
 		return true
 	}
 	return r >= 0x2000 && r <= 0x200a
+}
+
+func flagValues(x dispatchcli.Exec) []string {
+	flag := x.Command().Flags().Lookup(Flag)
+	if flag == nil {
+		return nil
+	}
+	if values, ok := flag.Value.(pflag.SliceValue); ok {
+		return values.GetSlice()
+	}
+	return nil
 }
