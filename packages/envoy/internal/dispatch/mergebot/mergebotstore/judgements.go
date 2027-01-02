@@ -27,8 +27,10 @@ func (s *Store) StagingWindowInput(ctx context.Context, repo string) (string, er
 }
 
 func (s *Store) WindowDecisions(ctx context.Context, repo string, numbers []int) (map[int]mergewindow.JournalDecision, error) {
-	rows, err := s.pool.Query(ctx, `select number, head, verdict, coalesce(mergeable,'') from merge_window_decisions
-		where repo=$1 and number=any($2::int[])`, repo, numbers)
+	rows, err := s.pool.Query(ctx, `select d.number, d.head, d.verdict, coalesce(d.mergeable,''),
+			case when i.admission_decided_at is not distinct from i.decided_at then d.admission else '' end, d.conflict_read_pending
+		from merge_window_decisions d left join merge_window_decision_inputs i on i.repo=d.repo
+		where d.repo=$1 and d.number=any($2::int[])`, repo, numbers)
 	if err != nil {
 		return nil, err
 	}
@@ -37,7 +39,7 @@ func (s *Store) WindowDecisions(ctx context.Context, repo string, numbers []int)
 	for rows.Next() {
 		var number int
 		var d mergewindow.JournalDecision
-		if err := rows.Scan(&number, &d.Head, &d.Verdict, &d.Mergeable); err != nil {
+		if err := rows.Scan(&number, &d.Head, &d.Verdict, &d.Mergeable, &d.Admission, &d.ConflictReadPending); err != nil {
 			return nil, err
 		}
 		out[number] = d
