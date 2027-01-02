@@ -176,6 +176,11 @@ func (s *wavesServer) run(t *testing.T, plan string, sides []*wavesSide, rounds 
 					}
 				}
 			}
+			for _, side := range sides {
+				if side.again {
+					side.measured(t, s, wavesAgain, turn, 0)
+				}
+			}
 		}
 	case "alone":
 		for turn := range rounds {
