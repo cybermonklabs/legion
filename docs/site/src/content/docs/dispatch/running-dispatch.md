@@ -129,16 +129,17 @@ A comment, a direct message or an event that is too large for one message arrive
 An agent that was away can read a message that the role service kept, give the role up and only then reply. Dispatch refuses that reply with 403, since nothing tells it who took the message; the agent can comment on the issue. At `listener` the reply is taken.
 While the role service keeps a mention, an agent that holds both the mentioned role and the issue's role sees the comment twice, once for each role.
 The role service takes no message for a role until its stores hold the record that says who serves that role (`packages/envoy/cmd/role-service/README.md`, "Which side serves a role").
-Meanwhile Dispatch logs a warning, `dispatch outbox: role sends wait`.
+With `DISPATCH_SESSION_DELIVERY=envoy` beside it, Dispatch also asks the role service who holds a role, and an event waits until it says so.
+While a message or such a question waits, Dispatch logs a warning, `dispatch outbox: role sends wait`.
 It logs an error, `dispatch outbox: role sends are not taken`, when somebody has to act. Its `reason` says why:
 
 - `right_refused`: NATS refuses the request or the subscription for its answer. The auth service has no entry for `machine_id`, or its release gives no such right.
 - `forbidden_caller`: the role service does not accept what Dispatch states about itself, so the two run releases that do not match.
 - `topic_not_in_project`: Dispatch's rights do not cover the role's project.
-- `outage`: a message has waited since `since`, at least five minutes, and the role service has taken no message in that time.
+- `outage`: a message, or the question who holds a role, has waited since `since`, at least five minutes. In that time the role service has taken no message and has not said who holds any role.
 
 Dispatch writes each of these lines once a minute at most.
-`count` is how many sends the line stands for: its own, and those since the line before it with the same reason. Sends that no later line follows are not counted anywhere.
+`count` is how many sends and such questions the line stands for: its own, and those since the line before it with the same reason. Those that no later line follows are not counted anywhere.
 To go back, set `listener`: the waiting messages then go out that way.
 
 `DISPATCH_SESSION_DELIVERY` says how Dispatch reads sessions and their follows, and sends each message to one session: `listener`, the default, through the Envoy listener's routes, or `envoy`, through Envoy's public interfaces.

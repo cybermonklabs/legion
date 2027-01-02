@@ -93,6 +93,17 @@ func NewRoleSender(caller RoleCaller, service RoleServiceClient, clk clock.Clock
 	}
 }
 
+// NewRoleClients are a sender and a reader on one connection. They share one count of how long the role service has
+// not answered, so that an outage is told also while only reads meet it.
+func NewRoleClients(caller RoleCaller, service interface {
+	RoleServiceClient
+	RoleReadClient
+}, clk clock.Clock, log *slog.Logger) (*RoleSender, *RoleReader) {
+	sender, reader := NewRoleSender(caller, service, clk, log), NewRoleReader(caller, service, clk, log)
+	reader.waits = sender.waits
+	return sender, reader
+}
+
 // Send makes one try, as rolesend.Sender says. A request that is too large for the service or for the
 // connection, or that the service's contract cannot hold, never leaves and is refused as TooLarge.
 func (s *RoleSender) Send(ctx context.Context, request rolesend.Request) rolesend.Answer {
@@ -188,7 +199,7 @@ func (s *RoleSender) answered(message roleMessage, reply envoybus.RoleServiceAns
 	case answer.LacksRight():
 		s.waits.fault(answer.Reason, words)
 	default:
-		s.waits.taken()
+		s.waits.answered()
 	}
 	return answer
 }

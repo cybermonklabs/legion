@@ -2844,7 +2844,6 @@ The six share one module, which pins their dependency versions, and one image; t
   One type of `internal/bus`, `ReplyPath`, owns that connection, its inbox and the subscription that hears the stream's answers, and gives Dispatch named operations alone, never the connection or a subscription, so the outbox's sends and Dispatch's probes read one record of whether the server takes the inbox.
   The kept-lane, cursor, stream identity, role claim and holder reads that decide the outbox's sends use that connection too, so its loss or silence decides the publisher hold without depending on another connection.
   The controller-claims bucket watch only wakes the outbox and stays on the shared client, as do the API's role reads and the server's other work.
-  Where `DISPATCH_ROLE_DELIVERY` is `service` and `DISPATCH_SESSION_DELIVERY` is `envoy`, the outbox and the API ask the role service who holds a role, on that service's own connection: while it is silent, what goes to a role waits, and the publisher hold does not change.
   It keeps the state of that subscription in each life of the connection, from a connect to the next disconnect (`ReplyPathState`), and, across lives, the last outcome that settled (`ReplyOutcome`) and whether any life was ever confirmed.
   The latest event decides, under the type's lock: a confirmation counts only for the send it answers and only while no refusal, resend or new life has come after that send, and an event of an earlier life or of a replaced connection changes nothing.
   nats.go reports a refusal with no subscription id, on one callback queue for each connection, so the type counts a refusal in the life whose callbacks it falls between.
@@ -2854,6 +2853,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A refusal ends only with a new life: a server that withdraws the grant also drops nats.go's own reply subscriptions, which only a new life sends again.
   So once a probe shows that the grant admits the inbox again, the type ends the connection and connects again.
   It also does so about every 30 seconds while a refusal lasts, because a server that signs clients in through a callout fixes their rights at the sign-in: there a probe stays refused after the grant has the inbox, until the next sign-in.
+  Where `DISPATCH_ROLE_DELIVERY` is `service` and `DISPATCH_SESSION_DELIVERY` is `envoy`, the outbox and the API ask the role service who holds a role, on that service's own connection: while it is silent, what goes to a role waits, and the publisher hold does not change.
 
 - Every send on the outbox's reply path asks its fence, `Connected()`, immediately before its write, and the fence is open only while the subscription is `ReplyConfirmed` in a life still current, so a grant withdrawn during a scan stops that scan's later sends, and after a reconnect nothing goes until the new life is confirmed.
   Of the outbox's readings, the gating probes, `/healthz` and `/readyz`, use `Status()` alone to decide readiness.

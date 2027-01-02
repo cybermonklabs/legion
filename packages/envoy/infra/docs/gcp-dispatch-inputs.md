@@ -264,7 +264,8 @@ any other value.
 then answers what Dispatch asks at `envoy`. It needs `natsAudience`: only the login that `natsAudience`
 gives the listener may read the list of private projects, and the endpoints do not start without that
 list. `clusterOnly` refuses both inputs.
-Turn them on in this order, each in an update of its own:
+Turn them on in this order. While the endpoints do not serve, each message to a session waits, so a stack
+where that matters takes steps 2 and 3 in two updates.
 
 1. Images of this stack's listener and of Dispatch that know both settings, and `legion-envoy` 95.0.0 or
    later on every other listener that serves the hub's sessions, so that each writes presence records.
