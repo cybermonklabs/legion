@@ -8,25 +8,6 @@ export interface ActivityWindow {
   readonly to: string;
 }
 
-export interface ActivityTelemetry {
-  readonly note: string | null;
-  readonly state: "configured" | "not_configured" | "failed";
-}
-
-export interface ActivityCoverage {
-  readonly detail: string | null;
-  readonly source: string;
-  readonly state: "complete" | "partial" | "unknown";
-  readonly through: string | null;
-}
-
-export interface TimelineBucket {
-  readonly bucket: number;
-  readonly compactions: number;
-  readonly sessions: number;
-  readonly subagents: number;
-}
-
 export interface TimelineMark {
   readonly at: string;
   readonly author: string | null;
@@ -39,141 +20,143 @@ export interface TimelineMark {
   readonly truncated: boolean;
 }
 
-export type TimeByState = Readonly<Record<string, number>>;
-
-export interface SessionNow {
-  readonly since: string;
-  readonly state: string;
-  readonly tool: string | null;
+export interface IssueRef {
+  readonly key: string;
+  readonly title: string;
 }
 
-export interface SkillLoad {
-  readonly method: string;
+export interface SessionEnd {
+  readonly at: string;
+  readonly how: "released" | "closed";
+}
+
+export interface SessionStep {
+  readonly at: string;
+  readonly error_type: string;
+  readonly is_error: boolean;
+  readonly kind: "tool" | "model";
   readonly name: string;
-  readonly partial: boolean;
 }
 
-export interface SessionToolCall {
-  readonly call_id: string;
-  readonly class: string;
-  readonly duration_ms: number | null;
-  readonly ended_at: string | null;
-  readonly exit_code: number | null;
-  readonly host_ref: string;
-  readonly is_async: boolean | null;
-  readonly is_error: boolean | null;
-  readonly session_id: string;
-  readonly skill_loads: readonly SkillLoad[];
-  readonly started_at: string | null;
-  readonly tool: string | null;
+export interface ToolTime {
+  readonly calls: number;
+  readonly ms: number;
 }
 
-export interface SessionAgent {
-  readonly activity: readonly TimelineBucket[];
-  readonly activity_unknown: ActivityUnknown | null;
-  readonly compactions: number | null;
-  readonly compactions_unknown: ActivityUnknown | null;
-  readonly ended_at: string | null;
-  readonly host_ref: string;
-  readonly last_event_at: string | null;
-  readonly now: SessionNow | null;
-  readonly now_unknown: ActivityUnknown | null;
-  readonly role: string | null;
-  readonly session_id: string;
-  readonly started_at: string | null;
-  readonly title: string | null;
+export interface SpanTime {
+  readonly active_ms: number;
+  readonly by_tool: Readonly<Record<string, ToolTime>>;
+  readonly model_ms: number;
+  readonly span_ms: number;
+  readonly tool_ms: number;
+  readonly waiting_ms: number;
 }
 
-export interface SessionEvent {
+export interface SpanBucket {
+  readonly at: string;
+  readonly bucket: number;
+  readonly compactions: number;
+  readonly model_calls: number;
+  readonly model_ms: number;
+  readonly tool_ms: number;
+  readonly tool_starts: number;
+  readonly waiting_ms: number;
+}
+
+export interface SessionCompaction {
   readonly at: string;
   readonly id: string;
 }
 
-export interface SessionSkillRead {
-  readonly at: string;
-  readonly host_ref: string;
-  readonly method: string;
-  readonly name: string;
-  readonly partial: boolean;
-  readonly session_id: string;
+export interface SessionToolCall {
+  readonly call_id: string;
+  readonly duration_ms: number;
+  readonly ended_at: string;
+  readonly error_type: string;
+  readonly is_error: boolean;
+  readonly started_at: string;
+  readonly tool: string;
+  readonly wait_kind: string;
 }
 
-export interface CutCoverage {
-  readonly detail: string;
-  readonly state: "approximate" | "held" | "unknown";
+export interface SessionCost {
+  readonly calls: number;
+  readonly unpriced_calls: number;
+  readonly usd_recorded: number;
 }
 
-export interface SessionDetail {
-  readonly active_ms: number | null;
-  readonly active_ms_unknown: ActivityUnknown | null;
-  readonly activity: readonly TimelineBucket[];
-  readonly activity_unknown: ActivityUnknown | null;
-  readonly bucket_ms: number;
-  readonly buckets: number;
-  readonly compactions: readonly SessionEvent[] | null;
-  readonly compactions_unknown: ActivityUnknown | null;
-  readonly coverage: readonly ActivityCoverage[];
-  readonly cut_coverage: CutCoverage | null;
-  readonly ended_at: string | null;
-  readonly events: readonly TimelineMark[];
-  readonly events_unknown: ActivityUnknown | null;
-  readonly host_ref: string;
-  readonly issues: readonly string[];
+interface SessionFigures {
+  readonly activity: readonly SpanBucket[];
+  readonly alive: boolean | null;
+  readonly alive_unknown: ActivityUnknown | null;
+  readonly compactions: readonly SessionCompaction[];
+  readonly cost: SessionCost | null;
+  readonly cost_unknown: ActivityUnknown | null;
+  readonly ended: SessionEnd | null;
+  readonly errors: number | null;
   readonly last_event_at: string | null;
-  readonly last_event_at_unknown: ActivityUnknown | null;
-  readonly longest_tool_calls: readonly SessionToolCall[];
-  readonly longest_tool_calls_unknown: ActivityUnknown | null;
-  readonly now: SessionNow | null;
-  readonly now_unknown: ActivityUnknown | null;
-  readonly observed_at: string;
-  readonly parent_session: string | null;
-  readonly reach: "link" | "visit";
+  readonly last_step: SessionStep | null;
   readonly role: string | null;
   readonly session_id: string;
-  readonly skills: readonly SessionSkillRead[] | null;
-  readonly skills_unknown: ActivityUnknown | null;
   readonly started_at: string | null;
-  readonly subagents: readonly SessionAgent[];
-  readonly subagents_unknown: ActivityUnknown | null;
-  readonly telemetry: ActivityTelemetry;
-  readonly time_by_state: TimeByState | null;
-  readonly time_by_state_unknown: ActivityUnknown | null;
+  readonly time_by_part: SpanTime | null;
   readonly title: string | null;
-  readonly window: ActivityWindow;
-  readonly worker_role: string;
 }
 
-export interface RoleSession {
-  readonly active_ms: number | null;
-  readonly active_ms_unknown: ActivityUnknown | null;
-  readonly activity: readonly TimelineBucket[];
-  readonly activity_unknown: ActivityUnknown | null;
-  readonly cut_coverage: CutCoverage | null;
-  readonly ended_at: string;
-  readonly host_ref: string;
+export interface SessionSubagent {
+  readonly activity: readonly SpanBucket[];
+  readonly agent_name: string;
+  readonly compactions: readonly SessionCompaction[];
+  readonly errors: number | null;
   readonly last_event_at: string | null;
-  readonly last_event_at_unknown: ActivityUnknown | null;
-  readonly now: SessionNow | null;
-  readonly now_unknown: ActivityUnknown | null;
-  readonly role: string;
+  readonly last_step: SessionStep | null;
+  readonly parent_session_id: string;
   readonly session_id: string;
-  readonly started_at: string;
-  readonly time_by_state: TimeByState | null;
-  readonly time_by_state_unknown: ActivityUnknown | null;
-  readonly title: string | null;
+  readonly started_at: string | null;
+  readonly time_by_part: SpanTime | null;
+}
+
+export interface SessionDetail extends SessionFigures {
+  readonly agent_name: string;
+  readonly bucket_ms: number;
+  readonly buckets: number;
+  readonly events: readonly TimelineMark[];
+  readonly issues: readonly IssueRef[];
+  readonly longest_tool_calls: readonly SessionToolCall[];
+  readonly observed_at: string;
+  readonly parent_session_id: string | null;
+  readonly spans_unknown: ActivityUnknown | null;
+  readonly subagents: readonly SessionSubagent[];
+  readonly window: ActivityWindow;
+}
+
+export interface SubagentBucket {
+  readonly active: number;
+  readonly at: string;
+  readonly bucket: number;
+  readonly compactions: number;
+}
+
+export interface SubagentSum {
+  readonly activity: readonly SubagentBucket[];
+  readonly by_name: Readonly<Record<string, number>>;
+  readonly compactions: number;
+  readonly count: number;
+  readonly time_by_part: SpanTime;
+}
+
+export interface IssueAgent extends SessionFigures {
+  readonly subagents: SubagentSum;
 }
 
 export interface IssueSessions {
   readonly bucket_ms: number;
   readonly buckets: number;
-  readonly coverage: readonly ActivityCoverage[];
-  readonly items: readonly RoleSession[];
-  readonly limit: number;
+  readonly issue: IssueRef;
+  readonly items: readonly IssueAgent[];
   readonly observed_at: string;
-  readonly offset: number;
-  readonly telemetry: ActivityTelemetry;
-  readonly total: number | null;
-  readonly total_unknown: ActivityUnknown | null;
+  readonly spans_unknown: ActivityUnknown | null;
+  readonly subagents_parent_unknown: SubagentSum | null;
   readonly window: ActivityWindow;
 }
 
@@ -185,13 +168,7 @@ export interface ActivityReadQuery {
 }
 
 export interface IssueSessionsQuery extends ActivityReadQuery {
-  readonly limit?: number;
-  readonly offset?: number;
   readonly role?: string;
-}
-
-export interface SessionActivityQuery extends ActivityReadQuery {
-  readonly include?: string;
 }
 
 export const ISSUE_SESSIONS_ROUTE = "/api/v2/issues/{key}/activity/sessions";
@@ -208,7 +185,7 @@ declare module "@legion/contracts/dispatch-api-v2" {
     };
     "/api/v2/sessions/{id}/activity": {
       get: {
-        parameters: { path: { id: string }; query?: SessionActivityQuery };
+        parameters: { path: { id: string }; query?: ActivityReadQuery };
         responses: { 200: { content: { "application/json": SessionDetail } } };
       };
     };

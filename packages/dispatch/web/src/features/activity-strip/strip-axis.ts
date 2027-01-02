@@ -1,8 +1,7 @@
 export interface StripBucket {
   readonly bucket: number;
   readonly compactions: number;
-  readonly sessions: number;
-  readonly subagents: number;
+  readonly units: number;
 }
 
 export interface StripAxis {
@@ -57,17 +56,13 @@ function bucketEnd(axis: StripAxis, bucket: number): number {
   return Math.min(axis.end, bucketStart(axis, bucket + 1));
 }
 
-export function stripSpans(
-  axis: StripAxis,
-  buckets: readonly StripBucket[],
-  unitsOf: (bucket: StripBucket) => number
-): StripSpan[] {
+export function stripSpans(axis: StripAxis, buckets: readonly StripBucket[]): StripSpan[] {
   const ordered = buckets
-    .filter((one) => one.sessions > 0 && bucketStart(axis, one.bucket) < axis.end)
+    .filter((one) => one.units > 0 && bucketStart(axis, one.bucket) < axis.end)
     .sort((a, b) => a.bucket - b.bucket);
   const spans: { first: number; last: number; units: number }[] = [];
   for (const one of ordered) {
-    const units = unitsOf(one);
+    const units = one.units;
     const open = spans.at(-1);
     if (open !== undefined && open.last === one.bucket - 1 && open.units === units) {
       open.last = one.bucket;
@@ -96,7 +91,7 @@ export function stripMarks(axis: StripAxis, buckets: readonly StripBucket[]): St
 export function lastActiveAt(axis: StripAxis, buckets: readonly StripBucket[]): number | null {
   let last: number | null = null;
   for (const one of buckets) {
-    if (one.sessions === 0 || bucketStart(axis, one.bucket) >= axis.end) continue;
+    if (one.units <= 0 || bucketStart(axis, one.bucket) >= axis.end) continue;
     const end = bucketEnd(axis, one.bucket);
     if (last === null || end > last) last = end;
   }

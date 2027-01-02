@@ -15,6 +15,7 @@ import {
   FIXTURE_AGENTS,
   FIXTURE_ISSUE,
   FIXTURE_PULL,
+  FIXTURE_SUBAGENTS,
   FIXTURE_TITLE,
   fixtureIssueSessions,
   fixturePulls,
@@ -163,9 +164,11 @@ test("the issue page says what the issue waits for, draws one lane per agent and
 
     const lanes = await within(page).findAllByRole("listitem", {}, { timeout: 5000 });
     const agentLanes = lanes.filter((lane) => lane.hasAttribute("data-lane"));
-    expect(agentLanes.map((lane) => lane.getAttribute("data-lane"))).toEqual(
-      [...FIXTURE_AGENTS].sort((a, b) => a.lastMin - b.lastMin).map((agent) => agent.id)
-    );
+    expect(agentLanes.map((lane) => lane.getAttribute("data-lane"))).toEqual([
+      ...[...FIXTURE_AGENTS].sort((a, b) => a.lastMin - b.lastMin).map((agent) => agent.id),
+      "subagents-parent-unknown",
+    ]);
+    expect(agentLanes.at(-1)).toHaveTextContent("Other 1 subagent");
     const implementer = page.querySelector(`[data-lane="${IMPLEMENTER?.id}"]`);
     expect(implementer?.querySelector("[data-quiet-since]")).toHaveTextContent("idle for 2 h");
     expect(implementer?.querySelectorAll("[data-compaction-at]")).toHaveLength(2);
@@ -212,7 +215,7 @@ test("the issue's events read newest first with the agent's role, and a chip kee
   }
 });
 
-test("the session page shows its subagents, longest tool calls, compactions and skills", async () => {
+test("the session page shows its subagents, longest tool calls and compactions", async () => {
   stubReads();
   const view = renderAt(`/activity/sessions/${IMPLEMENTER?.id}?project=INFRA&${SCOPE}`);
   try {
@@ -224,30 +227,52 @@ test("the session page shows its subagents, longest tool calls, compactions and 
       "href",
       expect.stringContaining(`/activity/issues/${FIXTURE_ISSUE}?`)
     );
-    expect(page.querySelectorAll("[data-lane]")).toHaveLength(4);
-    expect(within(page).getByText("failed, exit 1")).toBeInTheDocument();
+    expect(page.querySelectorAll("[data-lane]")).toHaveLength(3);
+    const tester = FIXTURE_SUBAGENTS.find(
+      (agent) => agent.parent === IMPLEMENTER?.id && agent.role === "tester"
+    );
+    expect(within(page).getByRole("link", { name: "Tester" })).toHaveAttribute(
+      "href",
+      expect.stringContaining(`/activity/sessions/${tester?.id}?`)
+    );
+    expect(within(page).getByText("failed: exit_status")).toBeInTheDocument();
     expect(within(page).getByText(/^2 compactions:/u)).toBeInTheDocument();
-    expect(within(page).getByText("developing-ci, running-heavy-jobs")).toBeInTheDocument();
   } finally {
     view.unmount();
   }
 });
 
-test("a session figure that the traces do not give shows its reason, never a zero", async () => {
+test("a session whose spans could not be read shows the reason for each figure, never a zero", async () => {
   stubReads();
   const detail = fixtureSessionDetail(ARCHITECT?.id ?? "", WINDOW, NOW);
   stubs.push(
     spyOn(api, "get").mockResolvedValue({
       ...detail,
-      time_by_state: null,
-      time_by_state_unknown: { detail: "the span source is down", reason: "source_failed" },
+      activity: [],
+      compactions: [],
+      longest_tool_calls: [],
+      spans_unknown: { detail: "the store refused the read", reason: "store_refused" },
+      subagents: [],
+      time_by_part: null,
     } as never)
   );
   const view = renderAt(`/activity/sessions/${ARCHITECT?.id}?project=INFRA&${SCOPE}`);
   try {
     const page = await screen.findByTestId("activity-session");
-    expect(within(page).getByText(/the span source is down/u)).toBeInTheDocument();
+    expect(
+      within(page).getByText("Time not recorded: the store refused the read")
+    ).toBeInTheDocument();
+    expect(
+      within(page).getByText("Tool calls not recorded: the store refused the read")
+    ).toBeInTheDocument();
+    expect(
+      within(page).getByText("Compactions not recorded: the store refused the read")
+    ).toBeInTheDocument();
+    expect(page.querySelector(`[data-lane="${ARCHITECT?.id}"]`)).toHaveTextContent(
+      "the store refused the read"
+    );
     expect(within(page).queryByText("Model")).toBeNull();
+    expect(within(page).queryByText("None in this window.")).toBeNull();
   } finally {
     view.unmount();
   }

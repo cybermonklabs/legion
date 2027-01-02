@@ -18,46 +18,62 @@ import {
   useDetailScope,
 } from "./detail-address";
 import { sessionActivityQuery } from "./detail-read";
-import { agentNowWords, countWords, roleWords, timeParts } from "./detail-words";
+import {
+  activeBuckets,
+  agentNowWords,
+  atOnceWords,
+  countWords,
+  endedOf,
+  laneBuckets,
+  roleWords,
+  sentenceCase,
+  timeParts,
+} from "./detail-words";
 
-export const TIME_NOT_SPLIT = "Builds, CI, queue and people: not split yet";
+function sessionName(detail: SessionDetail): string {
+  return detail.role === null && detail.agent_name !== ""
+    ? sentenceCase(detail.agent_name)
+    : roleWords(detail.role);
+}
+
+const NO_AGENT_DATA = "No agent data in this window";
 
 function sessionLanes(detail: SessionDetail, scope: DetailScope): StripLane[] {
+  const notKnown = (startedAt: string | null) =>
+    detail.spans_unknown?.detail ?? (startedAt === null ? NO_AGENT_DATA : null);
   const own: StripLane = {
-    buckets: detail.activity,
-    endedAt: detail.ended_at,
+    buckets: laneBuckets(detail.activity, activeBuckets(detail.subagents)),
+    endedAt: endedOf(detail)?.at ?? null,
     id: detail.session_id,
-    label: roleWords(detail.role ?? detail.worker_role),
+    label: sessionName(detail),
     lastEventAt: detail.last_event_at,
-    notKnown: detail.activity_unknown?.detail ?? null,
+    notKnown: notKnown(detail.started_at),
     title: detail.title ?? undefined,
+    unitWords: atOnceWords,
   };
+  const subagentScope = { ...scope, cut: detail.observed_at };
   const subagents = detail.subagents.map(
     (agent): StripLane => ({
-      buckets: agent.activity,
-      endedAt: agent.ended_at,
+      buckets: laneBuckets(agent.activity),
       id: agent.session_id,
-      label: roleWords(agent.role),
+      label: agent.agent_name === "" ? "Subagent" : sentenceCase(agent.agent_name),
       lastEventAt: agent.last_event_at,
-      notKnown: agent.activity_unknown?.detail ?? null,
-      title: agent.title ?? undefined,
-      to: activitySessionAddress(agent.session_id, { ...scope, cut: detail.observed_at }),
+      notKnown: notKnown(agent.started_at),
+      to: activitySessionAddress(agent.session_id, subagentScope),
+      unitWords: atOnceWords,
     })
   );
   return [own, ...subagents];
 }
 
 function callWords(call: SessionToolCall): string {
-  if (call.is_error === true) {
-    return call.exit_code === null ? "failed" : `failed, exit ${call.exit_code}`;
-  }
-  if (call.ended_at === null) return "still running";
-  return "";
+  if (call.is_error) return call.error_type === "" ? "failed" : `failed: ${call.error_type}`;
+  return call.wait_kind === "" ? "" : "waited";
 }
 
 function ToolCalls({ detail }: { readonly detail: SessionDetail }): ReactNode {
-  if (detail.longest_tool_calls_unknown !== null && detail.longest_tool_calls.length === 0) {
-    return <NotKnown unknown={detail.longest_tool_calls_unknown} what="Tool calls" />;
+  if (detail.spans_unknown !== null) {
+    return <NotKnown unknown={detail.spans_unknown} what="Tool calls" />;
   }
   if (detail.longest_tool_calls.length === 0) {
     return <p className={`text-sm ${textMutedOnCanvas}`}>No tool calls in this window.</p>;
@@ -69,22 +85,20 @@ function ToolCalls({ detail }: { readonly detail: SessionDetail }): ReactNode {
           className="grid grid-cols-[minmax(0,1fr)_4rem_3rem] items-baseline gap-x-3 border-t border-line py-1 text-sm sm:grid-cols-[minmax(0,14rem)_4rem_3rem_minmax(0,1fr)]"
           key={call.call_id}
         >
-          <span className="min-w-0 truncate font-medium">{call.tool ?? "Tool not named"}</span>
+          <span className="min-w-0 truncate font-medium">{call.tool}</span>
           <span className="text-right font-semibold tabular-nums">
-            {call.duration_ms === null ? "?" : durationWords(call.duration_ms)}
+            {durationWords(call.duration_ms)}
           </span>
-          {call.started_at === null ? (
-            <span />
-          ) : (
-            <time
-              className={`tabular-nums ${textMutedOnCanvas}`}
-              dateTime={call.started_at}
-              title={exactWords(call.started_at)}
-            >
-              {clockWords(call.started_at)}
-            </time>
-          )}
-          <span className="min-w-0 truncate text-attention max-sm:col-span-3">
+          <time
+            className={`tabular-nums ${textMutedOnCanvas}`}
+            dateTime={call.started_at}
+            title={exactWords(call.started_at)}
+          >
+            {clockWords(call.started_at)}
+          </time>
+          <span
+            className={`min-w-0 truncate max-sm:col-span-3 ${call.is_error ? "text-attention" : textMutedOnCanvas}`}
+          >
             {callWords(call)}
           </span>
         </li>
@@ -94,9 +108,9 @@ function ToolCalls({ detail }: { readonly detail: SessionDetail }): ReactNode {
 }
 
 function Compactions({ detail }: { readonly detail: SessionDetail }): ReactNode {
-  const rows = detail.compactions ?? [];
-  if (detail.compactions === null || (rows.length === 0 && detail.compactions_unknown !== null)) {
-    return <NotKnown unknown={detail.compactions_unknown} what="Compactions" />;
+  const rows = detail.compactions;
+  if (detail.spans_unknown !== null) {
+    return <NotKnown unknown={detail.spans_unknown} what="Compactions" />;
   }
   if (rows.length === 0) {
     return <p className={`text-sm ${textMutedOnCanvas}`}>None in this window.</p>;
@@ -116,16 +130,6 @@ function Compactions({ detail }: { readonly detail: SessionDetail }): ReactNode 
   );
 }
 
-function Skills({ detail }: { readonly detail: SessionDetail }): ReactNode {
-  const names = [...new Set((detail.skills ?? []).map((skill) => skill.name))].sort();
-  if (names.length === 0) return null;
-  return (
-    <DetailSection title="Skills read">
-      <p className="text-sm">{names.join(", ")}</p>
-    </DetailSection>
-  );
-}
-
 function SessionHead({
   detail,
   scope,
@@ -133,11 +137,10 @@ function SessionHead({
   readonly detail: SessionDetail;
   readonly scope: DetailScope;
 }): ReactNode {
-  const role = roleWords(detail.role ?? detail.worker_role);
+  const role = sessionName(detail);
   const now = agentNowWords({
-    endedAt: detail.ended_at,
+    ended: endedOf(detail),
     lastEventAt: detail.last_event_at,
-    now: detail.now,
     observedAt: detail.observed_at,
   });
   return (
@@ -149,9 +152,14 @@ function SessionHead({
         )}
       </h1>
       <p className="mt-1 flex flex-wrap gap-x-2 text-sm" data-session-now={now}>
-        {detail.issues.map((key) => (
-          <Link className={LINK} key={key} to={activityIssueAddress(key, scope)}>
-            {key}
+        {detail.issues.map((issue) => (
+          <Link
+            className={LINK}
+            key={issue.key}
+            title={issue.title}
+            to={activityIssueAddress(issue.key, scope)}
+          >
+            {issue.key}
           </Link>
         ))}
         {detail.started_at === null ? null : (
@@ -182,21 +190,17 @@ function SessionBody({
       >
         <AgentLanes
           axis={axis}
-          heightBy="subagents"
           label="This session and its subagents over time, now on the left"
           lanes={sessionLanes(detail, scope)}
         />
-        {detail.subagents_unknown === null ? null : (
-          <p className={`mt-1 text-xs ${textMutedOnCanvas}`}>
-            Subagents not known: {detail.subagents_unknown.detail}
-          </p>
-        )}
       </DetailSection>
       <DetailSection title="Where the time went">
-        {detail.time_by_state === null ? (
-          <NotKnown unknown={detail.time_by_state_unknown} what="Time" />
+        {detail.spans_unknown !== null ? (
+          <NotKnown unknown={detail.spans_unknown} what="Time" />
+        ) : detail.time_by_part === null ? (
+          <p className={`text-sm ${textMutedOnCanvas}`}>No agent data in this window.</p>
         ) : (
-          <TimeSplit missing={TIME_NOT_SPLIT} parts={timeParts(detail.time_by_state)} />
+          <TimeSplit parts={timeParts(detail.time_by_part)} />
         )}
       </DetailSection>
       <DetailSection title="Longest tool calls">
@@ -206,13 +210,8 @@ function SessionBody({
         <Compactions detail={detail} />
       </DetailSection>
       <DetailSection title="Events">
-        {detail.events.length === 0 && detail.events_unknown !== null ? (
-          <NotKnown unknown={detail.events_unknown} what="Events" />
-        ) : (
-          <EventList empty="No events of this kind." rows={markRows(detail.events)} />
-        )}
+        <EventList empty="No events of this kind." rows={markRows(detail.events)} />
       </DetailSection>
-      <Skills detail={detail} />
     </>
   );
 }

@@ -45,7 +45,7 @@ export function NotKnown({
 }): ReactNode {
   return (
     <p className={`text-sm ${textMutedOnCanvas}`} data-not-known={unknown?.reason ?? "no_reason"}>
-      {what} not known{unknown === null ? "" : `: ${unknown.detail}`}
+      {what} not recorded{unknown === null ? "" : `: ${unknown.detail}`}
     </p>
   );
 }
@@ -67,13 +67,7 @@ function toneClasses(parts: readonly TimePart[]): string[] {
   });
 }
 
-export function TimeSplit({
-  missing,
-  parts,
-}: {
-  readonly missing: string;
-  readonly parts: readonly TimePart[];
-}): ReactNode {
+export function TimeSplit({ parts }: { readonly parts: readonly TimePart[] }): ReactNode {
   const total = parts.reduce((sum, part) => sum + part.ms, 0);
   if (total === 0) return <p className={`text-sm ${textMutedOnCanvas}`}>No recorded time.</p>;
   const shades = toneClasses(parts);
@@ -100,7 +94,6 @@ export function TimeSplit({
           </li>
         ))}
       </ul>
-      <p className={`mt-1 text-xs ${textMutedOnCanvas}`}>{missing}</p>
     </div>
   );
 }

@@ -47,7 +47,7 @@ const issueSessions: Endpoint = {
   },
   method: "GET",
   path: "/api/v2/issues/{key}/activity/sessions",
-  queries: [...READ_QUERIES, "limit", "offset", "role"],
+  queries: [...READ_QUERIES, "role"],
 };
 
 const sessionActivity: Endpoint = {
@@ -61,7 +61,7 @@ const sessionActivity: Endpoint = {
   },
   method: "GET",
   path: "/api/v2/sessions/{id}/activity",
-  queries: [...READ_QUERIES, "include"],
+  queries: READ_QUERIES,
 };
 
 const stuckRows: Endpoint = {

@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Dispatch's web app has an Activity page for each issue, at `/activity/issues/<key>`, and for each agent session, at `/activity/sessions/<id>`.
+  The issue page says what the issue waits for and since when, draws one lane for each agent with its subagents and compactions, now on the left, and lists where the agents' time went, the issue's pull requests and its events by day, with the chips Comments by people, Status changes and Questions.
+  The session page draws the session and its subagents, where its time went, its longest tool calls, its compactions, its events and the skills it read.
+time: 2027-01-02T07:20:57Z
+custom:
+  Issue: INFRA-9398

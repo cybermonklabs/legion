@@ -23,9 +23,8 @@ export interface StripLane {
   readonly notKnown?: string | null;
   readonly title?: string;
   readonly to?: string;
+  readonly unitWords: (span: StripSpan) => string;
 }
-
-export type LaneHeight = "subagents" | "sessions";
 
 export type QuietWord = "idle" | "still";
 
@@ -37,20 +36,8 @@ function barPx(units: number, peak: number): number {
   return peak <= 0 ? BASE_PX : BASE_PX + ((TOP_PX - BASE_PX) * units) / peak;
 }
 
-function unitsOf(heightBy: LaneHeight) {
-  return heightBy === "subagents"
-    ? (bucket: StripBucket) => bucket.subagents
-    : (bucket: StripBucket) => Math.max(0, bucket.sessions - 1);
-}
-
-function spanWords(span: StripSpan, heightBy: LaneHeight): string {
-  const count =
-    heightBy === "subagents"
-      ? span.units === 0
-        ? "no subagents"
-        : `${span.units} ${span.units === 1 ? "subagent" : "subagents"}`
-      : `${span.units + 1} ${span.units === 0 ? "agent" : "agents"}`;
-  return `${clockWords(span.from)} to ${clockWords(span.to)} · ${count}`;
+function spanWords(span: StripSpan, lane: StripLane): string {
+  return `${clockWords(span.from)} to ${clockWords(span.to)} · ${lane.unitWords(span)}`;
 }
 
 function StripRuler({ axis }: { readonly axis: StripAxis }): ReactNode {
@@ -105,25 +92,20 @@ function QuietLabel({
 
 function LaneBars({
   axis,
-  heightBy,
   lane,
-  peak,
   quietWord,
 }: {
   readonly axis: StripAxis;
-  readonly heightBy: LaneHeight;
   readonly lane: StripLane;
-  readonly peak: number;
   readonly quietWord: QuietWord;
 }): ReactNode {
   if (lane.notKnown !== undefined && lane.notKnown !== null) {
     return (
-      <div className={`flex h-8 items-center text-xs ${textMutedOnCanvas}`}>
-        Not known: {lane.notKnown}
-      </div>
+      <div className={`flex h-8 items-center text-xs ${textMutedOnCanvas}`}>{lane.notKnown}</div>
     );
   }
-  const spans = stripSpans(axis, lane.buckets, unitsOf(heightBy));
+  const spans = stripSpans(axis, lane.buckets);
+  const peak = Math.max(0, ...lane.buckets.map((bucket) => bucket.units));
   const marks = stripMarks(axis, lane.buckets);
   return (
     <div className="relative h-8" data-lane-bars={lane.id}>
@@ -138,7 +120,7 @@ function LaneBars({
             left: `${span.left * 100}%`,
             width: `${span.width * 100}%`,
           }}
-          title={spanWords(span, heightBy)}
+          title={spanWords(span, lane)}
         />
       ))}
       {marks.map((mark) => (
@@ -179,19 +161,15 @@ function LaneLabel({ lane }: { readonly lane: StripLane }): ReactNode {
 
 export function AgentLanes({
   axis,
-  heightBy,
   label,
   lanes,
   quietWord = "idle",
 }: {
   readonly axis: StripAxis;
-  readonly heightBy: LaneHeight;
   readonly label: string;
   readonly lanes: readonly StripLane[];
   readonly quietWord?: QuietWord;
 }): ReactNode {
-  const units = unitsOf(heightBy);
-  const peak = Math.max(0, ...lanes.flatMap((lane) => lane.buckets.map(units)));
   return (
     <figure aria-label={label} className="m-0 min-w-0">
       <div className={`grid grid-cols-1 gap-x-3 ${LABEL_COLUMN}`}>
@@ -206,13 +184,7 @@ export function AgentLanes({
             key={lane.id}
           >
             <LaneLabel lane={lane} />
-            <LaneBars
-              axis={axis}
-              heightBy={heightBy}
-              lane={lane}
-              peak={peak}
-              quietWord={quietWord}
-            />
+            <LaneBars axis={axis} lane={lane} quietWord={quietWord} />
           </li>
         ))}
       </ol>

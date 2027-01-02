@@ -4,10 +4,6 @@ import { api } from "../../api/client";
 import { ISSUE_SESSIONS_ROUTE, SESSION_ACTIVITY_ROUTE } from "./activity-contract";
 import type { DetailScope } from "./detail-address";
 
-export const ISSUE_SESSIONS_LIMIT = 200;
-
-export const SESSION_INCLUDE = "tool_calls,compactions";
-
 function readQuery(scope: DetailScope) {
   return {
     from: scope.from,
@@ -24,13 +20,7 @@ function scopeKey(scope: DetailScope) {
 export function sessionActivityQuery(id: string, scope: DetailScope) {
   return queryOptions({
     enabled: scope.project !== "",
-    queryFn: ({ signal }) =>
-      api.get(
-        SESSION_ACTIVITY_ROUTE,
-        { id },
-        { ...readQuery(scope), include: SESSION_INCLUDE },
-        { signal }
-      ),
+    queryFn: ({ signal }) => api.get(SESSION_ACTIVITY_ROUTE, { id }, readQuery(scope), { signal }),
     queryKey: ["activity", "session", id, ...scopeKey(scope)] as const,
   });
 }
@@ -38,13 +28,7 @@ export function sessionActivityQuery(id: string, scope: DetailScope) {
 export function issueSessionsQuery(key: string, scope: DetailScope) {
   return queryOptions({
     enabled: scope.project !== "",
-    queryFn: ({ signal }) =>
-      api.get(
-        ISSUE_SESSIONS_ROUTE,
-        { key },
-        { ...readQuery(scope), limit: ISSUE_SESSIONS_LIMIT },
-        { signal }
-      ),
+    queryFn: ({ signal }) => api.get(ISSUE_SESSIONS_ROUTE, { key }, readQuery(scope), { signal }),
     queryKey: ["activity", "issue-sessions", key, ...scopeKey(scope)] as const,
   });
 }

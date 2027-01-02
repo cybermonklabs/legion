@@ -25,8 +25,7 @@ import {
 } from "../activity-strip/time-words";
 import { AgentName } from "../refs/AgentName";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
-import { TIME_NOT_SPLIT } from "./ActivitySessionPage";
-import type { IssueSessions, RoleSession, TimeByState } from "./activity-contract";
+import type { IssueAgent, IssueSessions, SubagentSum } from "./activity-contract";
 import {
   DetailSection,
   EventList,
@@ -43,7 +42,16 @@ import {
   useDetailScope,
 } from "./detail-address";
 import { issuePullsQuery, issueSessionsQuery, issueStuckQuery } from "./detail-read";
-import { roleWords, timeParts } from "./detail-words";
+import {
+  addTimes,
+  atOnceWords,
+  endedOf,
+  laneBuckets,
+  roleWords,
+  subagentNames,
+  subagentWords,
+  timeParts,
+} from "./detail-words";
 
 export function WaitWords({
   asOf,
@@ -68,10 +76,13 @@ export function WaitWords({
       {wait.since === null || wait.since === undefined ? null : (
         <span title={exactWords(wait.since)}>
           {" "}
-          since {clockWords(wait.since)}, {durationWords(asOf - Date.parse(wait.since))}
+          since {clockWords(wait.since)},{" "}
+          <span className="whitespace-nowrap">{durationWords(asOf - Date.parse(wait.since))}</span>
         </span>
       )}
-      {actor === null || actor === undefined ? null : <span> · {actor}</span>}
+      {actor === null || actor === undefined ? null : (
+        <span className="whitespace-nowrap"> · {actor}</span>
+      )}
     </span>
   );
 }
@@ -124,20 +135,39 @@ function IssueHead({
   );
 }
 
+const NO_AGENT_DATA = "No agent data in this window";
+
+function parentUnknownLane(sum: SubagentSum): StripLane {
+  return {
+    buckets: laneBuckets([], sum.activity),
+    id: "subagents-parent-unknown",
+    label: `Other ${subagentWords(sum.count)}`,
+    title: subagentNames(sum.by_name),
+    unitWords: (span) => subagentWords(span.units),
+  };
+}
+
 function issueLanes(sessions: IssueSessions, scope: DetailScope): StripLane[] {
   const sessionScope = { ...scope, cut: sessions.observed_at };
   const lastOf = (at: string | null) => (at === null ? 0 : Date.parse(at));
-  return [...sessions.items]
+  const lanes = [...sessions.items]
     .sort((a, b) => lastOf(b.last_event_at) - lastOf(a.last_event_at))
-    .map((session) => ({
-      buckets: session.activity,
-      id: session.session_id,
-      label: roleWords(session.role),
-      lastEventAt: session.last_event_at,
-      notKnown: session.activity_unknown?.detail ?? null,
-      title: session.title ?? roleWords(session.role),
-      to: activitySessionAddress(session.session_id, sessionScope),
-    }));
+    .map(
+      (agent): StripLane => ({
+        buckets: laneBuckets(agent.activity, agent.subagents.activity),
+        endedAt: endedOf(agent)?.at ?? null,
+        id: agent.session_id,
+        label: roleWords(agent.role),
+        lastEventAt: agent.last_event_at,
+        notKnown:
+          sessions.spans_unknown?.detail ?? (agent.started_at === null ? NO_AGENT_DATA : null),
+        title: agent.title ?? roleWords(agent.role),
+        to: activitySessionAddress(agent.session_id, sessionScope),
+        unitWords: atOnceWords,
+      })
+    );
+  const other = sessions.subagents_parent_unknown;
+  return other === null || other.count === 0 ? lanes : [...lanes, parentUnknownLane(other)];
 }
 
 function IssueLanes({
@@ -160,35 +190,25 @@ function IssueLanes({
     );
   }
   const sessions = read.data;
-  if (sessions.items.length === 0) {
-    return sessions.total_unknown === null ? (
+  const lanes = issueLanes(sessions, scope);
+  if (lanes.length === 0) {
+    return sessions.spans_unknown === null ? (
       <p className={`text-sm ${textMutedOnCanvas}`}>No agent worked on it in this window.</p>
     ) : (
-      <NotKnown unknown={sessions.total_unknown} what="Agents" />
+      <NotKnown unknown={sessions.spans_unknown} what="Agent data" />
     );
   }
   const axis = stripAxis(sessions.window, sessions.bucket_ms, sessions.observed_at);
   return (
-    <AgentLanes
-      axis={axis}
-      heightBy="subagents"
-      label="Agents on this issue over time, now on the left"
-      lanes={issueLanes(sessions, scope)}
-    />
+    <AgentLanes axis={axis} label="Agents on this issue over time, now on the left" lanes={lanes} />
   );
 }
 
-function sessionsTime(sessions: IssueSessions) {
-  const total: Record<string, number> = {};
-  for (const session of sessions.items) {
-    if (session.time_by_state === null) {
-      return { time: null, unknown: session.time_by_state_unknown } as const;
-    }
-    for (const [state, ms] of Object.entries(session.time_by_state)) {
-      total[state] = (total[state] ?? 0) + ms;
-    }
-  }
-  return { time: total as TimeByState, unknown: null } as const;
+function issueTime(sessions: IssueSessions) {
+  return addTimes([
+    ...sessions.items.flatMap((agent) => [agent.time_by_part, agent.subagents.time_by_part]),
+    sessions.subagents_parent_unknown?.time_by_part ?? null,
+  ]);
 }
 
 function IssueTime({
@@ -210,21 +230,17 @@ function IssueTime({
       />
     );
   }
-  if (read.data.items.length === 0 && read.data.total_unknown !== null) {
-    return <NotKnown unknown={read.data.total_unknown} what="Time" />;
+  if (read.data.spans_unknown !== null) {
+    return <NotKnown unknown={read.data.spans_unknown} what="Time" />;
   }
-  const { time, unknown } = sessionsTime(read.data);
-  if (time === null) return <NotKnown unknown={unknown} what="Time" />;
-  return <TimeSplit missing={TIME_NOT_SPLIT} parts={timeParts(time)} />;
+  const time = issueTime(read.data);
+  if (time === null) return <p className={`text-sm ${textMutedOnCanvas}`}>{NO_AGENT_DATA}.</p>;
+  return <TimeSplit parts={timeParts(time)} />;
 }
 
 function agentHours(sessions: IssueSessions | undefined): string | undefined {
-  if (sessions === undefined) return undefined;
-  let ms = 0;
-  for (const session of sessions.items) {
-    if (session.active_ms === null) return undefined;
-    ms += session.active_ms;
-  }
+  if (sessions === undefined || sessions.spans_unknown !== null) return undefined;
+  const ms = issueTime(sessions)?.active_ms ?? 0;
   return ms === 0 ? undefined : `${hoursWords(ms)} of agent work`;
 }
 
@@ -322,7 +338,7 @@ function EventActor({
   scope,
 }: {
   readonly actor: DispatchEvent["actor"];
-  readonly roles: ReadonlyMap<string, RoleSession>;
+  readonly roles: ReadonlyMap<string, IssueAgent>;
   readonly scope: DetailScope;
 }): ReactNode {
   const session = actor.kind === "session" ? roles.get(actor.id) : undefined;

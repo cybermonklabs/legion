@@ -7,8 +7,8 @@ const FROM = "2027-01-01T00:00:00.000Z";
 const TO = "2027-01-02T00:00:00.000Z";
 const axis = stripAxis({ from: FROM, to: TO }, HOUR, TO);
 
-function bucket(index: number, subagents = 0, compactions = 0) {
-  return { bucket: index, compactions, sessions: 1, subagents };
+function bucket(index: number, units = 1, compactions = 0) {
+  return { bucket: index, compactions, units };
 }
 
 test("the axis ends at the observed instant when it comes before the window's end, and now sits at the left", () => {
@@ -20,11 +20,13 @@ test("the axis ends at the observed instant when it comes before the window's en
 });
 
 test("consecutive buckets with the same count join into one span, and a gap or a new count starts another", () => {
-  const spans = stripSpans(
-    axis,
-    [bucket(3, 2), bucket(0, 1), bucket(1, 1), bucket(2, 2), bucket(5, 2)],
-    (one) => one.subagents
-  );
+  const spans = stripSpans(axis, [
+    bucket(3, 2),
+    bucket(0, 1),
+    bucket(1, 1),
+    bucket(2, 2),
+    bucket(5, 2),
+  ]);
   expect(spans.map(({ from, to, units }) => [from, to, units])).toEqual([
     [Date.parse(FROM), Date.parse(FROM) + 2 * HOUR, 1],
     [Date.parse(FROM) + 2 * HOUR, Date.parse(FROM) + 4 * HOUR, 2],
@@ -35,9 +37,9 @@ test("consecutive buckets with the same count join into one span, and a gap or a
   expect(newest?.width).toBeCloseTo(1 / 24);
 });
 
-test("a bucket with no session draws no span, and a compaction draws a mark in its bucket's middle", () => {
-  const quietBucket = { bucket: 4, compactions: 2, sessions: 0, subagents: 0 };
-  expect(stripSpans(axis, [quietBucket], (one) => one.subagents)).toEqual([]);
+test("a bucket with no work draws no span, and a compaction draws a mark in its bucket's middle", () => {
+  const quietBucket = bucket(4, 0, 2);
+  expect(stripSpans(axis, [quietBucket])).toEqual([]);
   expect(stripMarks(axis, [quietBucket])).toEqual([
     { at: Date.parse(FROM) + 4.5 * HOUR, count: 2, left: 19.5 / 24 },
   ]);

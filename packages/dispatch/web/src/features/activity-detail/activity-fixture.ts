@@ -6,14 +6,18 @@ import type {
 
 import type {
   ActivityWindow,
+  IssueAgent,
   IssueSessions,
-  RoleSession,
-  SessionAgent,
   SessionDetail,
+  SessionStep,
+  SessionSubagent,
   SessionToolCall,
-  TimeByState,
-  TimelineBucket,
+  SpanBucket,
+  SpanTime,
+  SubagentBucket,
+  SubagentSum,
   TimelineMark,
+  ToolTime,
 } from "./activity-contract";
 
 export const FIXTURE_ISSUE = "INFRA-9412";
@@ -33,6 +37,7 @@ interface FixtureCall {
   readonly error?: boolean;
   readonly min: number;
   readonly tool: string;
+  readonly wait?: string;
 }
 
 export interface FixtureAgent {
@@ -44,7 +49,6 @@ export interface FixtureAgent {
   readonly parent: string | null;
   readonly role: string;
   readonly runs: readonly Run[];
-  readonly skills: readonly string[];
   readonly startedMin: number;
   readonly title: string;
 }
@@ -52,14 +56,14 @@ export interface FixtureAgent {
 export const FIXTURE_AGENTS: readonly FixtureAgent[] = [
   {
     calls: [
-      { at: 95, min: 6, tool: "bash: gh pr checks 22688 --watch" },
-      { at: 1210, min: 3, tool: "task: plan the queue move" },
+      { at: 95, min: 6, tool: "bash", wait: "poll" },
+      { at: 1210, min: 3, tool: "task" },
     ],
     compactions: [640],
     endedMin: null,
     id: "01a2f3c4-7b1e-7d2a-9c4f-3e5a8b0d1f01",
-    lastMin: 24,
     parent: null,
+    lastMin: 24,
     role: "architect",
     runs: [
       [1420, 1180],
@@ -68,67 +72,62 @@ export const FIXTURE_AGENTS: readonly FixtureAgent[] = [
       [300, 250],
       [110, 24],
     ],
-    skills: ["landing-a-pr", "legion-plan-review", "using-dispatch"],
     startedMin: 3 * 24 * 60,
     title: "Lead INFRA-9412: grading jobs on Kueue",
   },
   {
     calls: [
-      { at: 540, min: 41, tool: "bash: bazel test //packages/grader/..." },
-      { at: 420, min: 18, tool: "bash: docker build -t grader:kueue ." },
-      { at: 300, error: true, min: 12, tool: "bash: kubectl apply -k deploy/kueue" },
-      { at: 190, min: 7, tool: "bash: bun run test:web" },
+      { at: 540, min: 41, tool: "bash" },
+      { at: 420, min: 18, tool: "bash" },
+      { at: 300, error: true, min: 12, tool: "bash" },
+      { at: 190, min: 7, tool: "bash" },
     ],
     compactions: [760, 455],
     endedMin: null,
     id: "01a2f3c4-7b1e-7d2a-9c4f-3e5a8b0d1f02",
-    lastMin: 128,
     parent: null,
+    lastMin: 128,
     role: "implementer",
     runs: [
       [1150, 700],
       [640, 128],
     ],
-    skills: ["running-heavy-jobs", "developing-ci"],
     startedMin: 1160,
     title: "Move grading Jobs to the cluster queue",
   },
   {
-    calls: [{ at: 470, min: 22, tool: "bash: bun run e2e -- grading" }],
+    calls: [{ at: 470, min: 22, tool: "bash" }],
     compactions: [],
     endedMin: 385,
     id: "01a2f3c4-7b1e-7d2a-9c4f-3e5a8b0d1f03",
-    lastMin: 385,
     parent: null,
+    lastMin: 385,
     role: "tester",
     runs: [[520, 385]],
-    skills: ["verification-before-completion"],
     startedMin: 525,
     title: "Run the grading suite on the new queue",
   },
   {
-    calls: [{ at: 40, min: 9, tool: "bash: gh pr diff 22688" }],
+    calls: [{ at: 40, min: 9, tool: "bash" }],
     compactions: [],
     endedMin: null,
     id: "01a2f3c4-7b1e-7d2a-9c4f-3e5a8b0d1f04",
-    lastMin: 1,
     parent: null,
+    lastMin: 1,
     role: "reviewer",
     runs: [[85, 0]],
-    skills: ["ce-code-review"],
     startedMin: 88,
     title: "Review #22688 Kueue queue for grading",
   },
   {
-    calls: [{ at: 1290, min: 4, tool: "read: packages/grader/queue.go" }],
+    calls: [{ at: 1290, min: 4, tool: "read" }],
     compactions: [],
     endedMin: 1240,
     id: "01a2f3c4-7b1e-7d2a-9c4f-3e5a8b0d1f05",
-    lastMin: 1240,
     parent: null,
+    lastMin: 1240,
     role: "planner",
     runs: [[1380, 1240]],
-    skills: ["writing-plans"],
     startedMin: 1385,
     title: "Plan the grading queue move",
   },
@@ -136,28 +135,26 @@ export const FIXTURE_AGENTS: readonly FixtureAgent[] = [
 
 export const FIXTURE_SUBAGENTS: readonly FixtureAgent[] = [
   {
-    calls: [{ at: 470, min: 14, tool: "bash: go test ./packages/grader/queue/..." }],
+    calls: [{ at: 470, min: 14, tool: "bash" }],
     compactions: [],
     endedMin: 330,
     id: "01a2f3c4-7b1e-7d2a-9c4f-3e5a8b0d1f12",
-    lastMin: 330,
     parent: "01a2f3c4-7b1e-7d2a-9c4f-3e5a8b0d1f02",
-    role: "implementer",
+    lastMin: 330,
+    role: "task",
     runs: [[640, 330]],
-    skills: [],
     startedMin: 640,
     title: "Fix the ClusterQueue name in the manifests",
   },
   {
-    calls: [{ at: 560, min: 9, tool: "bash: bun run e2e -- queue" }],
+    calls: [{ at: 560, min: 9, tool: "bash" }],
     compactions: [],
     endedMin: 480,
     id: "01a2f3c4-7b1e-7d2a-9c4f-3e5a8b0d1f13",
-    lastMin: 480,
     parent: "01a2f3c4-7b1e-7d2a-9c4f-3e5a8b0d1f02",
+    lastMin: 480,
     role: "tester",
     runs: [[620, 480]],
-    skills: [],
     startedMin: 620,
     title: "Write the browser test for the queue page",
   },
@@ -166,11 +163,10 @@ export const FIXTURE_SUBAGENTS: readonly FixtureAgent[] = [
     compactions: [],
     endedMin: 700,
     id: "01a2f3c4-7b1e-7d2a-9c4f-3e5a8b0d1f14",
+    parent: null,
     lastMin: 700,
-    parent: "01a2f3c4-7b1e-7d2a-9c4f-3e5a8b0d1f02",
     role: "explorer",
     runs: [[980, 700]],
-    skills: [],
     startedMin: 980,
     title: "Find every caller of the old queue",
   },
@@ -179,11 +175,10 @@ export const FIXTURE_SUBAGENTS: readonly FixtureAgent[] = [
     compactions: [],
     endedMin: 1200,
     id: "01a2f3c4-7b1e-7d2a-9c4f-3e5a8b0d1f21",
-    lastMin: 1200,
     parent: "01a2f3c4-7b1e-7d2a-9c4f-3e5a8b0d1f01",
+    lastMin: 1200,
     role: "plan-reviewer",
     runs: [[1400, 1200]],
-    skills: [],
     startedMin: 1400,
     title: "Check the plan against the goal",
   },
@@ -192,11 +187,10 @@ export const FIXTURE_SUBAGENTS: readonly FixtureAgent[] = [
     compactions: [],
     endedMin: 905,
     id: "01a2f3c4-7b1e-7d2a-9c4f-3e5a8b0d1f22",
-    lastMin: 905,
     parent: "01a2f3c4-7b1e-7d2a-9c4f-3e5a8b0d1f01",
+    lastMin: 905,
     role: "explorer",
     runs: [[975, 905]],
-    skills: [],
     startedMin: 975,
     title: "Read how grading Jobs are queued today",
   },
@@ -205,11 +199,10 @@ export const FIXTURE_SUBAGENTS: readonly FixtureAgent[] = [
     compactions: [],
     endedMin: 900,
     id: "01a2f3c4-7b1e-7d2a-9c4f-3e5a8b0d1f23",
-    lastMin: 900,
     parent: "01a2f3c4-7b1e-7d2a-9c4f-3e5a8b0d1f01",
+    lastMin: 900,
     role: "explorer",
     runs: [[960, 900]],
-    skills: [],
     startedMin: 960,
     title: "List the teams that grade each day",
   },
@@ -218,11 +211,10 @@ export const FIXTURE_SUBAGENTS: readonly FixtureAgent[] = [
     compactions: [],
     endedMin: 252,
     id: "01a2f3c4-7b1e-7d2a-9c4f-3e5a8b0d1f24",
-    lastMin: 252,
     parent: "01a2f3c4-7b1e-7d2a-9c4f-3e5a8b0d1f01",
+    lastMin: 252,
     role: "goal-checker",
     runs: [[300, 252]],
-    skills: [],
     startedMin: 300,
     title: "Check the goal after the first merge",
   },
@@ -231,11 +223,10 @@ export const FIXTURE_SUBAGENTS: readonly FixtureAgent[] = [
     compactions: [],
     endedMin: 400,
     id: "01a2f3c4-7b1e-7d2a-9c4f-3e5a8b0d1f31",
-    lastMin: 400,
     parent: "01a2f3c4-7b1e-7d2a-9c4f-3e5a8b0d1f03",
+    lastMin: 400,
     role: "tester",
     runs: [[515, 400]],
-    skills: [],
     startedMin: 515,
     title: "Run the suite on eight nodes",
   },
@@ -244,11 +235,10 @@ export const FIXTURE_SUBAGENTS: readonly FixtureAgent[] = [
     compactions: [],
     endedMin: 390,
     id: "01a2f3c4-7b1e-7d2a-9c4f-3e5a8b0d1f32",
-    lastMin: 390,
     parent: "01a2f3c4-7b1e-7d2a-9c4f-3e5a8b0d1f03",
+    lastMin: 390,
     role: "tester",
     runs: [[510, 390]],
-    skills: [],
     startedMin: 510,
     title: "Run the suite on two nodes",
   },
@@ -257,11 +247,10 @@ export const FIXTURE_SUBAGENTS: readonly FixtureAgent[] = [
     compactions: [],
     endedMin: 46,
     id: "01a2f3c4-7b1e-7d2a-9c4f-3e5a8b0d1f41",
-    lastMin: 46,
     parent: "01a2f3c4-7b1e-7d2a-9c4f-3e5a8b0d1f04",
+    lastMin: 46,
     role: "security-reviewer",
     runs: [[84, 46]],
-    skills: [],
     startedMin: 84,
     title: "Check the queue quota for abuse",
   },
@@ -270,11 +259,10 @@ export const FIXTURE_SUBAGENTS: readonly FixtureAgent[] = [
     compactions: [],
     endedMin: null,
     id: "01a2f3c4-7b1e-7d2a-9c4f-3e5a8b0d1f42",
-    lastMin: 1,
     parent: "01a2f3c4-7b1e-7d2a-9c4f-3e5a8b0d1f04",
+    lastMin: 1,
     role: "bug-finder",
     runs: [[82, 0]],
-    skills: [],
     startedMin: 82,
     title: "Look for lost jobs during the switch",
   },
@@ -284,69 +272,82 @@ function at(now: number, minAgo: number): string {
   return new Date(now - minAgo * MINUTE).toISOString();
 }
 
+function clipped(run: Run, from: number, to: number, now: number): number {
+  const [fromAgo, toAgo] = run;
+  return Math.max(0, Math.min(to, now - toAgo * MINUTE) - Math.max(from, now - fromAgo * MINUTE));
+}
+
+function windowEnd(window: ActivityWindow, now: number): number {
+  return Math.min(Date.parse(window.to), now);
+}
+
 function bucketsOf(
   agent: FixtureAgent,
   window: ActivityWindow,
   bucketMs: number,
   now: number
-): TimelineBucket[] {
+): SpanBucket[] {
   const start = Date.parse(window.from);
-  const end = Math.min(Date.parse(window.to), now);
-  const count = Math.ceil((end - start) / bucketMs);
-  const rows: TimelineBucket[] = [];
+  const count = Math.ceil((windowEnd(window, now) - start) / bucketMs);
+  const rows: SpanBucket[] = [];
   for (let bucket = 0; bucket < count; bucket += 1) {
     const from = start + bucket * bucketMs;
-    const to = from + bucketMs;
-    const overlaps = ([fromAgo, toAgo]: Run) =>
-      now - fromAgo * MINUTE < to && now - toAgo * MINUTE > from;
-    const run = agent.runs.find(overlaps);
-    const subagents = FIXTURE_SUBAGENTS.filter(
-      (child) => child.parent === agent.id && child.runs.some(overlaps)
-    ).length;
+    const to = Math.min(from + bucketMs, windowEnd(window, now));
+    const inside = agent.runs.reduce((sum, run) => sum + clipped(run, from, to, now), 0);
     const compactions = agent.compactions.filter((ago) => {
       const when = now - ago * MINUTE;
       return when >= from && when < to;
     }).length;
-    if (run === undefined && compactions === 0) continue;
+    if (inside === 0 && compactions === 0) continue;
+    const busy = inside * (0.35 + 0.15 * ((bucket * 7 + agent.id.length) % 5));
+    const toolMs = Math.round(busy * 0.4);
     rows.push({
+      at: new Date(from).toISOString(),
       bucket,
       compactions,
-      sessions: run === undefined ? 0 : 1,
-      subagents: run === undefined ? 0 : subagents,
+      model_calls: Math.round((busy - toolMs) / (40 * 1000)),
+      model_ms: Math.round(busy - toolMs),
+      tool_ms: toolMs,
+      tool_starts: Math.round(toolMs / (25 * 1000)),
+      waiting_ms: Math.round(toolMs * 0.2),
     });
   }
   return rows;
 }
 
-function activeMs(agent: FixtureAgent, window: ActivityWindow, now: number): number {
+function byTool(agent: FixtureAgent): Record<string, ToolTime> {
+  const tools: Record<string, ToolTime> = {};
+  for (const call of agent.calls) {
+    const held = tools[call.tool] ?? { calls: 0, ms: 0 };
+    tools[call.tool] = { calls: held.calls + 1, ms: held.ms + call.min * MINUTE };
+  }
+  return tools;
+}
+
+function timeOf(
+  agent: FixtureAgent,
+  buckets: readonly SpanBucket[],
+  window: ActivityWindow,
+  now: number
+): SpanTime {
   const start = Date.parse(window.from);
-  const end = Math.min(Date.parse(window.to), now);
-  return agent.runs.reduce((sum, [fromAgo, toAgo]) => {
-    const from = Math.max(start, now - fromAgo * MINUTE);
-    const to = Math.min(end, now - toAgo * MINUTE);
-    return sum + Math.max(0, to - from);
-  }, 0);
+  const end = windowEnd(window, now);
+  const active = agent.runs.filter((run) => clipped(run, start, end, now) > 0);
+  const firstRun = Math.min(...active.map(([fromAgo]) => now - fromAgo * MINUTE));
+  const lastRun = Math.max(...active.map(([, toAgo]) => now - toAgo * MINUTE));
+  const sum = (pick: (bucket: SpanBucket) => number) =>
+    buckets.reduce((total, bucket) => total + pick(bucket), 0);
+  const modelMs = sum((bucket) => bucket.model_ms);
+  const toolMs = sum((bucket) => bucket.tool_ms);
+  return {
+    active_ms: modelMs + toolMs,
+    by_tool: byTool(agent),
+    model_ms: modelMs,
+    span_ms: active.length === 0 ? 0 : Math.min(end, lastRun) - Math.max(start, firstRun),
+    tool_ms: toolMs,
+    waiting_ms: sum((bucket) => bucket.waiting_ms),
+  };
 }
-
-function timeOf(agent: FixtureAgent, window: ActivityWindow, now: number): TimeByState {
-  const ms = activeMs(agent, window, now);
-  const tools = agent.calls.reduce((sum, call) => sum + call.min * MINUTE, 0);
-  const toolWork = Math.min(ms * 0.45, tools * 2.5);
-  const toolWait = ms * 0.12;
-  return { model: ms - toolWork - toolWait, tool_wait: toolWait, tool_work: toolWork };
-}
-
-const SUBAGENTS_UNKNOWN = {
-  detail: "traces do not name a parent yet",
-  reason: "parent_unknown",
-} as const;
-
-const NOW_UNKNOWN = {
-  detail: "traces give steps, not the current state",
-  reason: "now_unknown",
-} as const;
-
-const FIXTURE_TELEMETRY = { note: null, state: "configured" } as const;
 
 function windowOf(window: ActivityWindow, bucketMs: number) {
   return {
@@ -358,32 +359,67 @@ function windowOf(window: ActivityWindow, bucketMs: number) {
 
 export function fixtureBucketMs(window: ActivityWindow): number {
   const span = Date.parse(window.to) - Date.parse(window.from);
-  return Math.max(5 * MINUTE, Math.ceil(span / 96 / MINUTE) * MINUTE);
+  return span <= 2 * 24 * 60 * MINUTE ? 15 * MINUTE : 60 * MINUTE;
 }
 
-function roleSession(
-  agent: FixtureAgent,
-  window: ActivityWindow,
-  bucketMs: number,
-  now: number
-): RoleSession {
+const NO_HOLD = {
+  detail: "a subagent works under its agent's claim",
+  reason: "no_hold_recorded",
+} as const;
+
+const COST_IN_AGENT = {
+  detail: "the gateway records a subagent's calls under its agent",
+  reason: "cost_in_agent",
+} as const;
+
+function lastStep(agent: FixtureAgent, now: number): SessionStep {
   return {
-    active_ms: activeMs(agent, window, now),
-    active_ms_unknown: null,
-    activity: bucketsOf(agent, window, bucketMs, now),
-    activity_unknown: null,
-    cut_coverage: null,
-    ended_at: agent.endedMin === null ? window.to : at(now, agent.endedMin),
-    host_ref: "h1",
-    last_event_at: at(now, agent.lastMin),
-    last_event_at_unknown: null,
-    now: null,
-    now_unknown: NOW_UNKNOWN,
-    role: agent.role,
+    at: at(now, agent.lastMin),
+    error_type: "",
+    is_error: false,
+    kind: "model",
+    name: "claude-opus-5-5",
+  };
+}
+
+function figures(
+  agent: FixtureAgent,
+  subagent: boolean,
+  window: ActivityWindow,
+  now: number
+): Omit<IssueAgent, "subagents"> {
+  const start = Date.parse(window.from);
+  const buckets = bucketsOf(agent, window, fixtureBucketMs(window), now);
+  const spanned = buckets.length > 0;
+  return {
+    activity: buckets,
+    alive: subagent ? null : agent.endedMin === null,
+    alive_unknown: subagent ? NO_HOLD : null,
+    compactions: agent.compactions
+      .filter((minAgo) => now - minAgo * MINUTE >= start)
+      .map((minAgo) => ({ at: at(now, minAgo), id: `${agent.id}-compaction-${minAgo}` })),
+    cost:
+      subagent || !spanned
+        ? null
+        : {
+            calls: 180 + agent.runs.length * 40,
+            unpriced_calls: 0,
+            usd_recorded: 12.4 * agent.runs.length,
+          },
+    cost_unknown: subagent
+      ? COST_IN_AGENT
+      : spanned
+        ? null
+        : { detail: "no spans in the window", reason: "no_spans" },
+    ended:
+      subagent || agent.endedMin === null ? null : { at: at(now, agent.endedMin), how: "released" },
+    errors: spanned ? agent.calls.filter((call) => call.error === true).length : null,
+    last_event_at: spanned ? at(now, agent.lastMin) : null,
+    last_step: spanned ? lastStep(agent, now) : null,
+    role: subagent ? null : agent.role,
     session_id: agent.id,
-    started_at: at(now, agent.startedMin),
-    time_by_state: timeOf(agent, window, now),
-    time_by_state_unknown: null,
+    started_at: spanned ? at(now, Math.min(agent.startedMin, (now - start) / MINUTE)) : null,
+    time_by_part: spanned ? timeOf(agent, buckets, window, now) : null,
     title: agent.title,
   };
 }
@@ -394,6 +430,47 @@ function inWindow(agent: FixtureAgent, window: ActivityWindow, now: number): boo
   return started < Date.parse(window.to) && ended > Date.parse(window.from);
 }
 
+function addTime(into: { -readonly [K in keyof SpanTime]: SpanTime[K] }, time: SpanTime): void {
+  into.active_ms += time.active_ms;
+  into.model_ms += time.model_ms;
+  into.span_ms += time.span_ms;
+  into.tool_ms += time.tool_ms;
+  into.waiting_ms += time.waiting_ms;
+}
+
+function subagentSum(window: ActivityWindow, now: number, parent: string | null): SubagentSum {
+  const bucketMs = fixtureBucketMs(window);
+  const shown = FIXTURE_SUBAGENTS.filter(
+    (agent) => agent.parent === parent && inWindow(agent, window, now)
+  );
+  const byBucket = new Map<number, SubagentBucket>();
+  const time = { active_ms: 0, by_tool: {}, model_ms: 0, span_ms: 0, tool_ms: 0, waiting_ms: 0 };
+  const byName: Record<string, number> = {};
+  let compactions = 0;
+  for (const agent of shown) {
+    byName[agent.role] = (byName[agent.role] ?? 0) + 1;
+    const buckets = bucketsOf(agent, window, bucketMs, now);
+    addTime(time, timeOf(agent, buckets, window, now));
+    for (const bucket of buckets) {
+      compactions += bucket.compactions;
+      const held = byBucket.get(bucket.bucket);
+      byBucket.set(bucket.bucket, {
+        active: (held?.active ?? 0) + (bucket.model_ms + bucket.tool_ms > 0 ? 1 : 0),
+        at: bucket.at,
+        bucket: bucket.bucket,
+        compactions: (held?.compactions ?? 0) + bucket.compactions,
+      });
+    }
+  }
+  return {
+    activity: [...byBucket.values()].sort((a, b) => a.bucket - b.bucket),
+    by_name: byName,
+    compactions,
+    count: shown.length,
+    time_by_part: time,
+  };
+}
+
 export function fixtureIssueSessions(
   window: ActivityWindow,
   now: number,
@@ -402,17 +479,17 @@ export function fixtureIssueSessions(
   const bucketMs = fixtureBucketMs(window);
   const items = FIXTURE_AGENTS.filter(
     (agent) => inWindow(agent, window, now) && (role === undefined || agent.role === role)
-  ).map((agent) => roleSession(agent, window, bucketMs, now));
+  ).map((agent) => ({
+    ...figures(agent, false, window, now),
+    subagents: subagentSum(window, now, agent.id),
+  }));
   return {
     ...windowOf(window, bucketMs),
-    coverage: [],
+    issue: { key: FIXTURE_ISSUE, title: FIXTURE_TITLE },
     items,
-    limit: 200,
     observed_at: new Date(now).toISOString(),
-    offset: 0,
-    telemetry: FIXTURE_TELEMETRY,
-    total: items.length,
-    total_unknown: null,
+    spans_unknown: null,
+    subagents_parent_unknown: subagentSum(window, now, null),
   };
 }
 
@@ -421,17 +498,13 @@ function toolCalls(agent: FixtureAgent, now: number): SessionToolCall[] {
     .sort((a, b) => b.min - a.min)
     .map((call, index) => ({
       call_id: `${agent.id}-call-${index}`,
-      class: "unknown",
       duration_ms: call.min * MINUTE,
       ended_at: at(now, call.at - call.min),
-      exit_code: call.error === true ? 1 : 0,
-      host_ref: "h1",
-      is_async: false,
+      error_type: call.error === true ? "exit_status" : "",
       is_error: call.error === true,
-      session_id: agent.id,
-      skill_loads: [],
       started_at: at(now, call.at),
       tool: call.tool,
+      wait_kind: call.wait ?? "",
     }));
 }
 
@@ -456,20 +529,18 @@ function sessionMarks(agent: FixtureAgent, window: ActivityWindow, now: number):
     truncated: false,
   });
   const marks = [
-    mark(agent.startedMin, "visits", `started on ${FIXTURE_ISSUE}`),
-    ...agent.compactions.map((minAgo) => mark(minAgo, "compaction", "compacted its context")),
+    mark(agent.startedMin, "issue.claimed", `claimed ${FIXTURE_ISSUE}`),
     ...agent.calls
       .filter((call) => call.error === true)
       .map((call) =>
-        mark(call.at - call.min, "comment.created", `reported that ${call.tool} failed`)
+        mark(call.at - call.min, "comment.created", "reported that a kubectl apply failed")
       ),
     mark(agent.lastMin, "comment.created", "posted a progress note"),
   ];
   if (agent.role === "implementer") {
     marks.push(
       mark(700, "pull.opened", `opened #${FIXTURE_PULL.number}`),
-      mark(150, "issue.updated", "moved it to Needs review"),
-      mark(610, "comment.created", "asked to keep the old queue for a day", "alice", "person")
+      mark(150, "issue.updated", "moved it to Needs review")
     );
   }
   if (agent.role === "reviewer") {
@@ -480,84 +551,45 @@ function sessionMarks(agent: FixtureAgent, window: ActivityWindow, now: number):
     .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
 }
 
-function subagentsOf(agent: FixtureAgent, window: ActivityWindow, now: number): SessionAgent[] {
-  const bucketMs = fixtureBucketMs(window);
-  return FIXTURE_SUBAGENTS.filter((other) => other.parent === agent.id).map((child) => ({
-    activity: bucketsOf(child, window, bucketMs, now),
-    activity_unknown: null,
-    compactions: child.compactions.length,
-    compactions_unknown: null,
-    ended_at: child.endedMin === null ? null : at(now, child.endedMin),
-    host_ref: "h1",
-    last_event_at: at(now, child.lastMin),
-    now: null,
-    now_unknown: NOW_UNKNOWN,
-    role: child.role,
-    session_id: child.id,
-    started_at: at(now, child.startedMin),
-    title: child.title,
-  }));
-}
-
 export function fixtureSessionDetail(
   id: string,
   window: ActivityWindow,
   now: number
 ): SessionDetail | undefined {
-  const agent = [...FIXTURE_AGENTS, ...FIXTURE_SUBAGENTS].find((one) => one.id === id);
+  const main = FIXTURE_AGENTS.find((one) => one.id === id);
+  const agent = main ?? FIXTURE_SUBAGENTS.find((one) => one.id === id);
   if (agent === undefined) return undefined;
-  const bucketMs = fixtureBucketMs(window);
-  const start = Date.parse(window.from);
-  const compactions = agent.compactions
-    .filter((minAgo) => now - minAgo * MINUTE >= start)
-    .map((minAgo) => ({ at: at(now, minAgo), id: `${agent.id}-compaction-${minAgo}` }));
-  const subagents = subagentsOf(agent, window, now);
   return {
-    ...windowOf(window, bucketMs),
-    active_ms: activeMs(agent, window, now),
-    active_ms_unknown: null,
-    activity: bucketsOf(agent, window, bucketMs, now),
-    activity_unknown: null,
-    compactions,
-    compactions_unknown: null,
-    coverage: [],
-    cut_coverage: null,
-    ended_at: agent.endedMin === null ? null : at(now, agent.endedMin),
-    events: sessionMarks(agent, window, now),
-    events_unknown: null,
-    host_ref: "h1",
-    issues: [FIXTURE_ISSUE],
-    last_event_at: at(now, agent.lastMin),
-    last_event_at_unknown: null,
+    ...windowOf(window, fixtureBucketMs(window)),
+    ...figures(agent, main === undefined, window, now),
+    agent_name: main === undefined ? agent.role : "",
+    events: main === undefined ? [] : sessionMarks(agent, window, now),
+    issues: [{ key: FIXTURE_ISSUE, title: FIXTURE_TITLE }],
     longest_tool_calls: toolCalls(agent, now),
-    longest_tool_calls_unknown: null,
-    now: null,
-    now_unknown: NOW_UNKNOWN,
     observed_at: new Date(now).toISOString(),
-    parent_session: agent.parent,
-    reach: "link",
-    role: agent.role,
-    session_id: agent.id,
-    skills: agent.skills.map((name, index) => ({
-      at: at(now, agent.startedMin - index * 5),
-      host_ref: "h1",
-      method: "read",
-      name,
-      partial: false,
-      session_id: agent.id,
-    })),
-    skills_unknown: null,
-    started_at: at(now, agent.startedMin),
-    subagents,
-    subagents_unknown: subagents.length === 0 ? SUBAGENTS_UNKNOWN : null,
-    telemetry: FIXTURE_TELEMETRY,
-    time_by_state: timeOf(agent, window, now),
-    time_by_state_unknown: null,
-    title: agent.title,
-    window,
-    worker_role: agent.role,
+    parent_session_id: agent.parent,
+    spans_unknown: null,
+    subagents: FIXTURE_SUBAGENTS.filter(
+      (child) => child.parent === agent.id && inWindow(child, window, now)
+    ).map((child): SessionSubagent => {
+      const shown = figures(child, true, window, now);
+      return {
+        activity: shown.activity,
+        agent_name: child.role,
+        compactions: shown.compactions,
+        errors: shown.errors,
+        last_event_at: shown.last_event_at,
+        last_step: shown.last_step,
+        parent_session_id: agent.id,
+        session_id: child.id,
+        started_at: shown.started_at,
+        time_by_part: shown.time_by_part,
+      };
+    }),
   };
 }
+
+const FIXTURE_TELEMETRY = { note: null, state: "configured" } as const;
 
 function reviewLine(now: number): StuckLine {
   const reviewer = FIXTURE_AGENTS[3];
