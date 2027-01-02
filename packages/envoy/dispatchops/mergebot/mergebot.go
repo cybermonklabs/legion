@@ -59,6 +59,7 @@ var Shadow = routing.Declare(Operations, routing.Operation[DayInput, ShadowAnswe
 			"A completed UTC day stands when it has a recorded group with members, a merge-group run with fully known nonempty membership, no CI run on the bot's staging branches, and no recorded stage or land group (stage_day). " +
 			"Only lands, leaves, splits or runs_again counts as a compared outcome. Unknown facts and a recorded day never imply agreement. " +
 			"A malformed repo or day returns 400 INVALID_REPOSITORY or INVALID_QUERY. " +
+			"A request without one of them, or with one of them twice, returns 400 INVALID_INPUT. " +
 			"Missing merge bot records return 404 FEATURE_OFF. Otherwise a repository outside the configured merge window returns 404 NOT_FOUND. " +
 			"A UTC day wholly before the retention cutoff returns 410 MERGE_BOT_DAY_NOT_KEPT. " +
 			"Missing App configuration returns 503 GITHUB_APP_UNCONFIGURED. A failed or incomplete GitHub listing returns 502 GITHUB_UNREADABLE. " +
@@ -69,7 +70,7 @@ var Shadow = routing.Declare(Operations, routing.Operation[DayInput, ShadowAnswe
 		Internal: routing.InternalAddress{Programs: []routing.Program{routing.DispatchCommand}},
 		Resource: "shadow",
 		Refusals: []apicode.Refusal{
-			keyUndeclared, repositoryInvalid, dayInvalid, unconfigured, dayNotKept,
+			keyUndeclared, valueInvalid, repositoryInvalid, dayInvalid, unconfigured, dayNotKept,
 			{Condition: apicode.GitHubAppKeyMissing, Code: apicode.GitHubAppUnconfigured},
 			{Condition: apicode.GitHubReadFailed, Code: apicode.GitHubUnreadable},
 			{Condition: apicode.MergeBotRepositoryUnserved, Code: apicode.NotFound},
@@ -82,6 +83,7 @@ var Shadow = routing.Declare(Operations, routing.Operation[DayInput, ShadowAnswe
 
 var (
 	keyUndeclared     = apicode.Refusal{Condition: apicode.QueryKeyUndeclared, Code: apicode.QueryKeyUnknown}
+	valueInvalid      = apicode.Refusal{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput}
 	repositoryInvalid = apicode.Refusal{Condition: apicode.RepositoryPathInvalid, Code: apicode.InvalidRepository}
 	dayInvalid        = apicode.Refusal{Condition: apicode.MergeBotDayInvalid, Code: apicode.InvalidQuery}
 	unconfigured      = apicode.Refusal{Condition: apicode.MergeBotUnconfigured, Code: apicode.FeatureOff}

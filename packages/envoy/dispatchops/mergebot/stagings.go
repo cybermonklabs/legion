@@ -33,6 +33,7 @@ var Stagings = routing.Declare(Operations, routing.Operation[StagingsInput, Stag
 			"There a departure's test is empty too, unless its reason is own_failure, conflict or layer_below_left. " +
 			"A viewer who does not see every project reads no test of a not_ready or check_not_proven departure. " +
 			"A malformed repo or day returns 400 INVALID_REPOSITORY or INVALID_QUERY. " +
+			"A request without one of them, or with one of them twice, returns 400 INVALID_INPUT. " +
 			"Missing merge bot records return 404 FEATURE_OFF. " +
 			"The Legion full-suite publisher's credential reads only the stagings of cybermonklabs/legion by start; its read of another repository or by=ended is 403 READ_ONLY_TOKEN. " +
 			"This read writes nothing to GitHub.",
@@ -42,7 +43,7 @@ var Stagings = routing.Declare(Operations, routing.Operation[StagingsInput, Stag
 		Internal:       routing.InternalAddress{Programs: []routing.Program{routing.DispatchCommand, routing.MergeBotCheck}},
 		PublisherReads: true,
 		Refusals: []apicode.Refusal{
-			repositoryInvalid, dayInvalid, unconfigured,
+			valueInvalid, repositoryInvalid, dayInvalid, unconfigured,
 			{Condition: apicode.LegionPublisherReadOutsideItsReceipts, Code: apicode.ReadOnlyToken},
 		},
 	}),
