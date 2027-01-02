@@ -92,7 +92,8 @@ type Config struct {
 	// workflow_dispatch, so a push, a schedule or a pull_request_target run of the same workflow on
 	// the same branch is not the entry's. The token names the service and no person, carries no
 	// project, holds the project scope none and the OAuth scope read alone, and carries the entry's
-	// session whatever the run asks; a run that names projects is refused. Refused at start: an entry
+	// session; a run that names another session or any project is refused. A run of the workflow
+	// whose job is written in a result entry's workflow stays that entry's. Refused at start: an entry
 	// not of that form, a workflow listed twice, and a workflow any other workflow setting lists at
 	// any ref, since one workflow mints one kind of token. Needs BROKER_EXCHANGE_GITHUB_ISSUER and
 	// BROKER_EXCHANGE_GITHUB_AUDIENCE, whose tokens its runs present. Unset, no workflow exchanges for
@@ -204,7 +205,7 @@ func New(c Config) (*Provider, error) {
 	if err := p.addDeploys(c.Deploys, spelledBy, exactly, takenBy); err != nil {
 		return nil, err
 	}
-	if err := p.addReads(c.Reads, spelledBy); err != nil {
+	if err := p.addReads(c.Reads); err != nil {
 		return nil, err
 	}
 	return p, nil

@@ -1,7 +1,7 @@
 kind: Added
 body: |-
   The broker takes `BROKER_EXCHANGE_READ_WORKFLOWS`: whitespace-separated `<repository>=<workflow path>=<ref>=<event>=<service>=<session>` entries, each a GitHub workflow whose runs exchange their token for one that only reads.
-  A run is the entry's only where its `repository`, `ref` and `workflow_ref` name the entry's repository, workflow file and branch, its `job_workflow_ref` is its `workflow_ref` (the job is written in that file), and its `event_name` is the entry's event, each compared exactly. So a run of the same file on another branch, a pull request's run, and a `push` or `pull_request_target` run on the branch are refused.
+  A run is the entry's only where its `repository`, `ref` and `workflow_ref` name the entry's repository, workflow file and branch, its `job_workflow_ref` is its `workflow_ref` (the job is written in that file), and its `event_name` is the entry's event, each compared exactly. So a run of the same file on another branch, a pull request's run, and a run of any other event on the branch (for an entry of `workflow_dispatch`: a `push`, `schedule` or `pull_request_target` run) are refused. A run of the file whose job is written in a result entry's workflow stays that entry's.
   The token names the service and no person, carries no project and the entry's session, holds the project scope `none` and so the OAuth scope `read` alone, and is bound to the key of the trade's DPoP proof. A trade that names projects or another session is refused.
   The broker refuses to start on an entry not of that form, a workflow listed twice, and a workflow that another workflow setting lists at any ref. A broker older than this release does not read the setting and mints those runs nothing.
 time: 2027-01-02T05:35:58Z

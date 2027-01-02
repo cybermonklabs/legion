@@ -84,7 +84,7 @@ func parseReadWorkflows(setting, value string) ([]ReadEntry, error) {
 
 // addReads runs after every other workflow mode has taken its paths: a read entry's workflow is
 // listed by no other setting, at any ref, since one workflow mints one kind of token.
-func (p *Provider) addReads(entries []ReadEntry, spelledBy map[string]string) error {
+func (p *Provider) addReads(entries []ReadEntry) error {
 	occupied := make(map[resultKey]string, len(p.workflows)+len(p.resultRefs)+len(p.deploys))
 	for key, entry := range p.workflows {
 		setting := "BROKER_EXCHANGE_WORKFLOWS"
@@ -112,10 +112,6 @@ func (p *Provider) addReads(entries []ReadEntry, spelledBy map[string]string) er
 			return fmt.Errorf("exchange: %s: %s lists the same workflow, and one workflow mints one kind of token, one that writes or one that only reads", where, setting)
 		}
 		principal := Principal(entry.Repository, entry.Workflow, entry.Ref)
-		if other, spelled := spelledBy[principal]; spelled {
-			return fmt.Errorf("exchange: %s: %s spells the same identity, so the two could not be told apart as holders of a session name", where, other)
-		}
-		spelledBy[principal] = where
 		p.reads[key] = entry
 		p.listings = append(p.listings, exchange.Listing{
 			Where: where, Principal: principal, Service: entry.Service, Session: exchange.FixedSessions(entry.Session),

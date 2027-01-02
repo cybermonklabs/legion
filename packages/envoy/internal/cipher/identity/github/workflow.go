@@ -40,7 +40,10 @@ func (p *Provider) workflow(token map[string]any, session string, projects []str
 		return exchange.Claims{}, fmt.Errorf("%w: the subject token's workflow_ref %s is not %s/<path>@%s: its repository, the path of its workflow file and its ref", exchange.ErrClaimMissing, workflowRef, repository, ref)
 	}
 	key := workflowKey{repository, workflow, ref}
-	if entry, listed := p.reads[resultKey{repository, workflow}]; listed {
+	// A run whose job is written in a result entry's workflow is that entry's, even where a read
+	// entry lists the workflow it entered through: that path may call the recorder on other refs.
+	_, recorded := p.results[jobRef]
+	if entry, listed := p.reads[resultKey{repository, workflow}]; listed && (jobRef == workflowRef || !recorded) {
 		return readRun(token, key, entry, workflowRef, jobRef, session, projects)
 	}
 	if entry, reserved := p.deploys[resultKey{repository, workflow}]; reserved {
