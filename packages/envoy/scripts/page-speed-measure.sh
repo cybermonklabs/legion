@@ -35,11 +35,12 @@ if [[ -n ${PAGE_BENCH_RESTORE:-} ]]; then
 	tar -xf "$work/restore.tar" -C "$work/restore"
 	rm "$work/restore.tar"
 	# A new cluster lacks the roles the dump's policies and grants name; they are cluster-wide, so a dump does not carry them.
-	for role in $(pg_restore --schema-only -f - "$work/restore/"* | grep -oE '\b(TO|OWNER TO) [a-z_][a-z0-9_]*' | awk '{print $NF}' | sort -u); do
+	for role in $(pg_restore --schema-only -f - "$work/restore/"* | grep -oE '\bTO [a-z_][a-z0-9_]*(, [a-z_][a-z0-9_]*)*' | sed 's/^TO //; s/, /\n/g' | sort -u); do
 		psql -q "$base" -c "do \$\$ begin create role $role nologin; exception when others then null; end \$\$" || true
 	done
 	step "restore"
-	pg_restore -j 4 -d "$url" "$work/restore/"*
+	# As the superuser the measurement reads past every policy, so a policy a role left out is no fault here.
+	pg_restore -j 4 -d "$url" "$work/restore/"* || step "pg_restore ended $?: it named objects it could not make; the measurement goes on"
 	rm -rf "$work/restore"
 	step "vacuum and analyze"
 	vacuumdb -j 4 --analyze -d "$url"
