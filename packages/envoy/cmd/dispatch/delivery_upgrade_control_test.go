@@ -480,8 +480,9 @@ func TestDeliveryStoreRollback(t *testing.T) {
 			t.Fatalf("the candidate did not store the signed launch observation: witnessed=%t, error=%v", witnessed, err)
 		}
 		if err := r.pg.QueryRow(t.Context(), `select signed_launch_observation is null
-			from pull_request_heads where repo = $1 and number = 41`, upgradeRepo).Scan(&witnessed); err != nil || !witnessed {
-			t.Fatalf("the candidate changed the pre-upgrade pull's NULL observation: retained=%t, error=%v", witnessed, err)
+			or signed_launch_observation @> jsonb_build_array(lower($1::text), 41, $2::text)
+			from pull_request_heads where repo = $1 and number = 41`, upgradeRepo, upgradeHead).Scan(&witnessed); err != nil || !witnessed {
+			t.Fatalf("the candidate gave the pre-upgrade pull an observation its retained signed event does not hold: held=%t, error=%v", witnessed, err)
 		}
 	}
 	assignedPull := 0
