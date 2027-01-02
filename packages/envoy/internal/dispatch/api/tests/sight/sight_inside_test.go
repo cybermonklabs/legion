@@ -105,7 +105,8 @@ func (in *sightInside) ofAnother(row any) bool {
 	of := func(agent, by string) bool {
 		return agent != "" && fields[by] != nil && !slices.Contains(in.agents, agent)
 	}
-	return in.reader.limited && (of(follower, "topics") || of(holder, "recorded_at"))
+	reasons, _ := fields["reasons"].([]any)
+	return in.reader.limited && (of(follower, "topics") || of(holder, "recorded_at") || of(follower, "legion") && len(reasons) == 0)
 }
 
 func (in *sightInside) pastOthers(row map[string]any) map[string]any {
@@ -118,41 +119,76 @@ func (in *sightInside) pastOthers(row map[string]any) map[string]any {
 	}
 	if agent, _ := row["session_id"].(string); row["kind"] == "session" && !slices.Contains(in.agents, agent) {
 		delete(past, "title")
+		delete(past, "legion")
 	}
 	return past
 }
 
+func (in *sightInside) anothers(target string) bool {
+	return in != nil && !slices.ContainsFunc(in.agents, func(own string) bool { return strings.Contains(target, own) })
+}
+
 func (in *sightInside) pastUnseen(answer any) any {
 	fields, _ := answer.(map[string]any)
-	lanes, mapped := fields["lanes"].([]any)
-	if in == nil || !mapped {
+	if in == nil || fields == nil {
 		return answer
 	}
-	cut := slices.Clone(in.seen)
-	keys := func(row map[string]any, field string) []any {
-		list, _ := row[field].([]any)
-		return list
-	}
 	past := maps.Clone(fields)
-	past["lanes"] = slices.DeleteFunc(slices.Clone(lanes), func(row any) bool {
+	if timeline, read := fields["timeline"].(map[string]any); read {
+		past["timeline"] = in.pastUnseenParents(timeline)
+	}
+	if _, mapped := fields["lanes"].([]any); mapped {
+		in.pastUnseenLanes(past)
+	}
+	return past
+}
+
+func sightListed(row any, list string) []any {
+	fields, _ := row.(map[string]any)
+	rows, _ := fields[list].([]any)
+	return slices.Clone(rows)
+}
+
+func sightText(row any, field string) string {
+	fields, _ := row.(map[string]any)
+	text, _ := fields[field].(string)
+	return text
+}
+
+func (in *sightInside) pastUnseenParents(timeline map[string]any) map[string]any {
+	cut, children, past := slices.Clone(in.seen), sightListed(timeline, "child_issues"), maps.Clone(timeline)
+	left := len(children) + 1
+	for len(children) < left {
+		left = len(children)
+		children = slices.DeleteFunc(children, func(child any) bool {
+			under := slices.Contains(cut, sightText(child, "parent"))
+			if under {
+				cut = append(cut, sightText(child, "key"))
+			}
+			return under
+		})
+	}
+	past["child_issues"] = children
+	past["tasks"] = slices.DeleteFunc(sightListed(timeline, "tasks"), func(task any) bool { return slices.Contains(cut, sightText(task, "issue_key")) })
+	return past
+}
+
+func (in *sightInside) pastUnseenLanes(mapped map[string]any) {
+	cut := slices.Clone(in.seen)
+	mapped["lanes"] = slices.DeleteFunc(sightListed(mapped, "lanes"), func(row any) bool {
 		lane, _ := row.(map[string]any)
-		head, _ := lane["head"].(map[string]any)
-		if key, _ := head["key"].(string); !slices.Contains(in.seen, key) {
+		if !slices.Contains(in.seen, sightText(lane["head"], "key")) {
 			return false
 		}
-		for _, row := range keys(lane, "cards") {
-			card, _ := row.(map[string]any)
-			key, _ := card["key"].(string)
-			cut = append(cut, key)
+		for _, card := range sightListed(lane, "cards") {
+			cut = append(cut, sightText(card, "key"))
 		}
 		return true
 	})
-	past["outside"] = slices.DeleteFunc(slices.Clone(keys(fields, "outside")), func(row any) bool {
-		issue, _ := row.(map[string]any)
-		waiting := slices.Concat(keys(issue, "waited_on_by"), keys(issue, "plan_needed_by"))
+	mapped["outside"] = slices.DeleteFunc(sightListed(mapped, "outside"), func(issue any) bool {
+		waiting := slices.Concat(sightListed(issue, "waited_on_by"), sightListed(issue, "plan_needed_by"))
 		return len(waiting) > 0 && !slices.ContainsFunc(waiting, func(key any) bool { return !slices.Contains(cut, fmt.Sprint(key)) })
 	})
-	return past
 }
 
 func (in *sightInside) shows(name string, call apitest.SightCall, response *httptest.ResponseRecorder) {
@@ -233,8 +269,9 @@ func (j *sightJudge) reportInside(t *testing.T, mine map[string]bool) {
 }
 
 // TestAReaderOfHiddenLacksOnlyWhatIsSomebodyElses judges made-up answers about HIDDEN. A reader who sees HIDDEN gets what the full
-// member gets of it, but for a row that belongs to somebody else, a row of an issue's map that hangs on it only through an issue they
-// do not see, and a part whose own route is closed to limited members. The same row of their own has to come.
+// member gets of it, but for a row that belongs to somebody else, a row of an issue's map or its timeline that hangs on it only through
+// an issue they do not see, a part whose own route is closed to limited members, and the history of somebody else's agent. The same row
+// of their own has to come.
 func TestAReaderOfHiddenLacksOnlyWhatIsSomebodyElses(t *testing.T) {
 	t.Parallel()
 	const own, others = "own-session", "hidden-session"
@@ -257,6 +294,15 @@ func TestAReaderOfHiddenLacksOnlyWhatIsSomebodyElses(t *testing.T) {
 		return `{"key":"` + key + `","waited_on_by":["` + strings.Join(waiting, `","`) + `"]}`
 	}
 	mapped := func(lanes, outside string) string { return `{"lanes":[` + lanes + `],"outside":[` + outside + `]}` }
+	timeline := func(children, tasks string) string {
+		return `{"key":"HIDDEN-2","timeline":{"child_issues":[` + children + `],"tasks":[` + tasks + `]}}`
+	}
+	child := func(key, parent string) string { return `{"key":"` + key + `","parent":"` + parent + `"}` }
+	task := func(issue string) string { return `{"key":"build","issue_key":"` + issue + `","label":"planted"}` }
+	works := func(agent, reasons, legion string) string {
+		return `{"kind":"session","session_id":"` + agent + `","reasons":[` + reasons + `],"legion":` + legion + `}`
+	}
+	holding := func(holder string) string { return `{"runs":[],"holders":[` + holder + `]}` }
 	attested := func(field string) string { return `{"runs":[],"` + field + `":[{"id":"comment-1"}]}` }
 	routes := map[string]core.ApiRouteForTest{}
 	for part, fullMembersOnly := range map[string]bool{"attestations": true, "constraints": false} {
@@ -264,7 +310,8 @@ func TestAReaderOfHiddenLacksOnlyWhatIsSomebodyElses(t *testing.T) {
 		row.Resource = part
 		routes[part] = core.ApiRouteForTest{RouteRow: row}
 	}
-	const scope, missing = `{"code":"SESSION_SCOPE"}`, `{"code":"NOT_FOUND"}`
+	const scope, missing, unanswered = `{"code":"SESSION_SCOPE"}`, `{"code":"NOT_FOUND"}`, `{"code":"AGENT_HISTORY_NO_ANSWER"}`
+	const unsupported, role, history = `{"frames":[],"supported":false}`, `{"role":"planner","role_token":"planted"}`, `{"frames":[{"text":"planted"}]}`
 	for _, row := range []struct {
 		name, target, whole string
 		inside              *sightInside
@@ -289,6 +336,18 @@ func TestAReaderOfHiddenLacksOnlyWhatIsSomebodyElses(t *testing.T) {
 		{"the title of somebody else's agent", "/api/v2/issues/HIDDEN-1/collaborators", page(titled(others, `"planted"`)), guest, 200, page(titled(others, `null`)), nil},
 		{"somebody else's agent that works on an issue", "/api/v2/issues/HIDDEN-1/collaborators", page(titled(others, `"planted"`)), guest, 200, page(), []string{others, "session_id " + others}},
 		{"the title of the reader's agent", "/api/v2/issues/HIDDEN-1/collaborators", page(titled(own, `"planted"`)), guest, 200, page(titled(own, `null`)), []string{"planted"}},
+		{"somebody else's agent that only holds a role", "/api/v2/issues/HIDDEN-1/collaborators", page(works(others, ``, role)), guest, 200, page(), nil},
+		{"somebody else's agent that holds a role and has posted", "/api/v2/issues/HIDDEN-1/collaborators", page(works(others, `"posted"`, role)), guest, 200, page(),
+			[]string{others, "session_id " + others}},
+		{"the role of somebody else's agent that has posted", "/api/v2/issues/HIDDEN-1/collaborators", page(works(others, `"posted"`, role)), guest, 200,
+			page(works(others, `"posted"`, `null`)), nil},
+		{"the reader's agent that only holds a role", "/api/v2/issues/HIDDEN-1/collaborators", page(works(own, ``, role)), guest, 200, page(),
+			[]string{own, "planted", "session_id " + own}},
+		{"the role of the reader's agent", "/api/v2/issues/HIDDEN-1/collaborators", page(works(own, ``, role)), guest, 200, page(works(own, ``, `null`)), []string{"planted"}},
+		{"another agent that only holds a role, to an agent that is no limited member's", "/api/v2/issues/HIDDEN-1/collaborators", page(works(own, ``, role)), agent, 200,
+			page(), []string{own, "planted", "session_id " + own}},
+		{"somebody else's agent among the holders of a run", "/api/v2/issues/HIDDEN-1/runs", holding(holds(others)), guest, 200, holding(``), nil},
+		{"the reader's agent among the holders of a run", "/api/v2/issues/HIDDEN-1/runs", holding(holds(own)), guest, 200, holding(``), []string{own}},
 		{"somebody else's agent as an author", "/api/v2/issues/HIDDEN-1/comments", page(`{"id":"comment-1","author":{"id":"` + others + `"}}`), guest, 200, page(`{"id":"comment-1"}`), []string{others}},
 		{"another person of the access list", "/api/v2/projects/HIDDEN/access", access(`"owner","guest","planted"`), guest, 200, access(`"owner","guest"`), nil},
 		{"the reader on the access list", "/api/v2/projects/HIDDEN/access", access(`"owner","guest"`), guest, 200, access(`"owner"`), []string{"guest"}},
@@ -301,11 +360,25 @@ func TestAReaderOfHiddenLacksOnlyWhatIsSomebodyElses(t *testing.T) {
 			mapped("", ""), []string{"HIDDEN-1"}},
 		{"a card under an issue of SEEN, to an agent that sees both", "/api/v2/issues/HIDDEN-2/map", mapped(lane("SEEN-1", "HIDDEN-1"), ""), agent, 200,
 			mapped("", ""), []string{"HIDDEN-1"}},
+		{"a child of an issue of SEEN", "/api/v2/issues/HIDDEN-2", timeline(child("HIDDEN-1", "SEEN-1"), task("HIDDEN-1")), guest, 200, timeline("", ""), nil},
+		{"a child under a child of an issue of SEEN", "/api/v2/issues/HIDDEN-2", timeline(child("HIDDEN-1", "HIDDEN-3")+","+child("HIDDEN-3", "SEEN-1"), task("HIDDEN-1")),
+			guest, 200, timeline("", ""), nil},
+		{"a child of an issue of HIDDEN", "/api/v2/issues/HIDDEN-2", timeline(child("HIDDEN-1", "HIDDEN-3"), task("HIDDEN-1")), guest, 200, timeline("", ""),
+			[]string{"HIDDEN-1", "build", "planted"}},
+		{"a task of a child of an issue of HIDDEN", "/api/v2/issues/HIDDEN-2", timeline(child("HIDDEN-1", "HIDDEN-3"), task("HIDDEN-1")), guest, 200,
+			timeline(child("HIDDEN-1", "HIDDEN-3"), ""), []string{"build", "planted"}},
+		{"a child of an issue of SEEN, to an agent that sees both", "/api/v2/issues/HIDDEN-2", timeline(child("HIDDEN-1", "SEEN-1"), ""), agent, 200, timeline("", ""),
+			[]string{"HIDDEN-1"}},
 		{"a part whose own route is closed to limited members", "/api/v2/issues/HIDDEN-1/runs", attested("attestations"), guest, 200, `{"runs":[]}`, nil},
 		{"a part whose own route is open to them", "/api/v2/issues/HIDDEN-1/runs", attested("constraints"), guest, 200, `{"runs":[]}`, []string{"comment-1"}},
 		{"a closed part less to an agent that is no limited member's", "/api/v2/issues/HIDDEN-1/runs", attested("attestations"), agent, 200, `{"runs":[]}`, []string{"comment-1"}},
 		{"the check-ins of somebody else's agent", "/api/v2/agents/" + others + "/check-ins", page(`{"id":"comment-1"}`), guest, 403, scope, nil},
 		{"the check-ins of the reader's agent", "/api/v2/agents/" + own + "/check-ins", page(`{"id":"comment-1"}`), guest, 403, scope, []string{"comment-1"}},
+		{"the history of somebody else's agent", "/api/v2/agents/" + others + "/stream/history", history, guest, 409, unanswered, nil},
+		{"the history of the reader's agent", "/api/v2/agents/" + own + "/stream/history", history, guest, 409, unanswered, []string{"planted"}},
+		{"another agent's history, to an agent that is no limited member's", "/api/v2/agents/" + own + "/stream/history", history, agent, 409, unanswered, []string{"planted"}},
+		{"a probe of somebody else's agent", "/api/v2/agents/" + others + "/stream/history", history, guest, 200, unsupported, nil},
+		{"a probe of the reader's agent", "/api/v2/agents/" + own + "/stream/history", history, guest, 200, unsupported, []string{"planted"}},
 	} {
 		gets := newSightGets([]string{"HIDDEN-1", "planted", "comment-1", "guest", own, others}, []string{"SEEN-1", "others-message"}, routes)
 		gets.inside = row.inside
