@@ -5,7 +5,6 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -17,6 +16,7 @@ import { KeptPanel } from "../../components/KeptPanel";
 import { LoadingLine } from "../../components/LoadingLine";
 import { QueryError } from "../../components/QueryError";
 import { ListMoreControl } from "../../components/ShowMore";
+import { usePressAndFocus } from "../../hooks/usePressAndFocus";
 import { copyText } from "../../lib/clipboard";
 import { useNearCards } from "../../lib/near-cards";
 import { LIST_MORE_WORDS } from "../issue-page/details-leaves";
@@ -201,6 +201,8 @@ function GraphOutline({
   });
   const { focusRowSoon, folded, itemOf, items, select, selected, setSelected, showRow } = place;
   const { toggleFold, zoomTo } = place;
+  const drawnNow = useRef({ places: read.places, select, tree });
+  drawnNow.current = { places: read.places, select, tree };
   const serves = useMemo(() => servedRowsOf(tree), [tree]);
   const lines = useMemo(
     () => graphLines(issueKey, tree, items, read.places, folded, place.zoomed),
@@ -222,27 +224,29 @@ function GraphOutline({
     showRow(row);
   }, [ready, selected, showRow, tree, visible, zoom]);
 
-  const opened = useRef<
-    { above: string | undefined; before: ReadonlySet<string>; place: string } | undefined
-  >(undefined);
+  const { press: pressMore } = usePressAndFocus();
   const openMore = (at: string) => {
     const above = shown[shown.indexOf(moreId(at)) - 1];
-    opened.current = { above, before: new Set(tree.order), place: at };
-    read.open(at);
+    const before = new Set(tree.order);
+    void pressMore({
+      focusTarget: (brought) => {
+        const { places, select: selectNow, tree: drawn } = drawnNow.current;
+        const nodesRead = new Set([...(brought ?? [])].map((id) => askOfBlock(issueKey, asks, id)));
+        const rowsRead = drawn.order.flatMap((id) => {
+          const row = before.has(id) ? undefined : drawn.rows.get(id);
+          return row !== undefined && nodesRead.has(row.node.id) ? [row] : [];
+        });
+        const first =
+          at === EARLIER_COMMENTS
+            ? rowsRead.filter((row) => row.parent === null).at(-1)
+            : rowsRead[0];
+        const next = first?.id ?? (places.has(at) ? undefined : (above ?? drawn.order[0]));
+        if (next !== undefined) selectNow(next);
+        return undefined;
+      },
+      read: () => read.open(at),
+    });
   };
-  useLayoutEffect(() => {
-    const waits = opened.current;
-    if (waits === undefined) return;
-    const fresh = tree.order.filter((id) => !waits.before.has(id));
-    const row =
-      waits.place === EARLIER_COMMENTS
-        ? fresh.filter((id) => tree.rows.get(id)?.parent === null).at(-1)
-        : fresh[0];
-    if (row === undefined && read.opening !== null) return;
-    opened.current = undefined;
-    const next = row ?? (read.places.has(waits.place) ? undefined : (waits.above ?? tree.order[0]));
-    if (next !== undefined) select(next);
-  }, [read.opening, read.places, select, tree]);
 
   const [menuRow, setMenuRow] = useState<string | null>(null);
   const [copied, setCopied] = useState<{ row: string; words: string } | null>(null);
