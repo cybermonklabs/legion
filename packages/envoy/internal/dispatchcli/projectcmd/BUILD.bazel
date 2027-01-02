@@ -37,12 +37,24 @@ go_library(
 
 go_test(
     name = "projectcmd_test",
-    srcs = ["conformance_test.go"],
+    srcs = [
+        "conformance_test.go",
+        "setting_common_test.go",
+        "setting_delete_test.go",
+        "setting_list_test.go",
+        "setting_set_test.go",
+        "setting_view_test.go",
+    ],
     embed = [":projectcmd"],
     deps = [
+        "//packages/envoy/clikit",
         "//packages/envoy/clitest",
+        "//packages/envoy/dispatchclient",
+        "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/tools",
         "//packages/envoy/internal/dispatchcli",
+        "//packages/envoy/internal/dispatchcli/cmdtest",
         "@com_github_rogpeppe_go_internal//testscript",
+        "@com_github_spf13_cobra//:cobra",
     ],
 )
