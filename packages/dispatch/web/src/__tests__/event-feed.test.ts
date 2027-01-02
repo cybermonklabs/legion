@@ -2644,6 +2644,29 @@ test.each(["check_in.changed", "check_in.reminded"] as const)(
   }
 );
 
+test.each(["comment.created", "comment.deleted"] as const)(
+  "a %s in the thread of the issue's check-in refreshes the check-in alone, and one in another thread leaves it",
+  (type) => {
+    const client = new QueryClient();
+    const checkIn: readonly unknown[] = issueCheckInQuery("CORE-1").queryKey;
+    const reminders = threadRemindersQuery("CORE-1", "comment-1").queryKey;
+    client.setQueryData(checkIn, { check_in: { thread_id: "comment-1" } });
+    client.setQueryData(reminders, { reminders: [] });
+    const inThread = (thread: string) =>
+      eventRefreshTargets(
+        event(type, { anchor: null, id: "comment-9", reply_to: thread }),
+        "alice"
+      );
+
+    refreshQueries(client, inThread("comment-2"));
+    expect(client.getQueryState(checkIn)?.isInvalidated).toBe(false);
+    refreshQueries(client, inThread("comment-1"));
+    expect(client.getQueryState(checkIn)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(reminders)?.isInvalidated).toBe(false);
+    client.clear();
+  }
+);
+
 test.each(["access_group.changed", "project.access_changed"] as const)(
   "%s discards the cached check-in, its reminders and the Check-ins list",
   (type) => {

@@ -12,6 +12,7 @@ import type {
   MyReplyThreadRow,
 } from "@legion/contracts";
 
+import type { IssueCheckIn } from "../../api/client";
 import { compareTimestamps } from "../../lib/timestamps";
 import { isDecisionAsk } from "../inbox/ask-decision";
 import { isViewer } from "../refs/actor";
@@ -23,6 +24,7 @@ export type IssuePriorities = Required<
 >;
 
 export interface IssueOfThreads extends IssuePriorities {
+  readonly checkIn?: IssueCheckIn | null | undefined;
   readonly key: string;
   readonly title: string;
 }
@@ -168,8 +170,17 @@ function lastTurn(root: Turn, replies: readonly Turn[] | null, at: string): MyRe
   };
 }
 
-export function withIssuePriority(issue: IssuePriorities, thread: MyReplyRow): MyReplyRow {
-  return { ...thread, ...replyPrioritiesOf(issue) };
+function checkInOf(issue: IssueOfThreads, thread: string): Pick<MyReplyRow, "check_in"> {
+  if (issue.checkIn?.thread_id !== thread) return {};
+  const { id, mark, next_due_at, state } = issue.checkIn;
+  return { check_in: { id, mark, next_due_at, state } };
+}
+
+export function withIssue(issue: IssueOfThreads, thread: MyReplyRow): MyReplyRow {
+  const row = { ...thread, ...replyPrioritiesOf(issue) };
+  if (issue.checkIn === undefined) return row;
+  const { check_in: _held, ...rest } = row;
+  return { ...rest, ...checkInOf(issue, thread.thread_id) };
 }
 
 function postRow(
@@ -186,6 +197,7 @@ function postRow(
     issue: { key: issue.key, title: issue.title },
     kind,
     ...replyPrioritiesOf(issue),
+    ...checkInOf(issue, root.id),
     read_through: at,
     ref: buildIssuePath({ id: root.id, key: issue.key, kind }),
     reply: lastTurn(root, replies, at),
@@ -321,9 +333,7 @@ export function mergeIssueThreads(
     }
     positions.push(position);
     const marked = marks.get(id);
-    rows.push(
-      marked === undefined ? issueThreadRow(issue, source) : withIssuePriority(issue, marked)
-    );
+    rows.push(marked === undefined ? issueThreadRow(issue, source) : withIssue(issue, marked));
   }
   return {
     boundary,

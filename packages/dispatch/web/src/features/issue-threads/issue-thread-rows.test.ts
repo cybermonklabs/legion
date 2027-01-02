@@ -7,6 +7,7 @@ import type {
   MyReplyRow,
 } from "@legion/contracts";
 
+import type { IssueCheckIn } from "../../api/client";
 import { compareTimestamps } from "../../lib/timestamps";
 import { issuePriority } from "../issue/issue-priority";
 import asksThreadBody from "../issue-page/threads/fixtures/asks-thread.json";
@@ -192,4 +193,60 @@ test("a thread read twice is drawn once", () => {
   const twice = streams([COMMENTS, COMMENTS], false);
   const once = mergeIssueThreads(ISSUE, streams([COMMENTS], false), NO_MARKS);
   expect(mergeIssueThreads(ISSUE, twice, NO_MARKS).rows).toHaveLength(once.rows.length);
+});
+
+function checkInOn(thread: string): IssueCheckIn {
+  return {
+    id: "check-in-1",
+    interval_hours: 2,
+    mark: { kind: "paused", since: null },
+    next_due_at: null,
+    now: "2026-12-30T10:00:00Z",
+    owner: "alice",
+    prompt: "Report on the release here.",
+    session_id: "session-1",
+    session_title: "Release bot",
+    state: "paused",
+    thread_id: thread,
+  };
+}
+
+const ROW_MARK: NonNullable<MyReplyRow["check_in"]> = {
+  id: "check-in-1",
+  mark: { kind: "paused", since: null },
+  next_due_at: null,
+  state: "paused",
+};
+
+test("the thread that holds the issue's check-in carries its mark as the Inbox's row does, and no other thread does", () => {
+  const [held, other] = COMMENTS.threads ?? [];
+  const ask = ASKS.threads?.[0] as AskSource | undefined;
+  const message = MESSAGES.threads?.[0];
+  if (held === undefined || other === undefined || ask === undefined || message === undefined) {
+    throw new Error("the recorded pages hold too few threads");
+  }
+  const issue = { ...ISSUE, checkIn: checkInOn(held.comment.id) };
+  expect(issueThreadRow(issue, { kind: "comment", row: held }).check_in).toEqual(ROW_MARK);
+  expect(issueThreadRow(issue, { kind: "comment", row: other }).check_in).toBeUndefined();
+  expect(issueThreadRow(issue, { kind: "ask", row: ask }).check_in).toBeUndefined();
+  expect(issueThreadRow(issue, { kind: "message", row: message }).check_in).toBeUndefined();
+  const merged = mergeIssueThreads(issue, streams([COMMENTS], false), NO_MARKS);
+  expect(merged.rows.filter((row) => row.check_in !== undefined)).toEqual([
+    expect.objectContaining({ check_in: ROW_MARK, thread_id: held.comment.id }),
+  ]);
+});
+
+test("the reader's own row of a thread shows the issue's check-in of now, and its own until the issue's is read", () => {
+  const [held, moved] = COMMENTS.threads ?? [];
+  if (held === undefined || moved === undefined) throw new Error("the recorded page holds too few");
+  const built = issueThreadRow(ISSUE, { kind: "comment", row: held });
+  const marks = new Map([[built.thread_id, { ...built, check_in: ROW_MARK, unread: true }]]);
+  const rowOf = (issue: IssueOfThreads) =>
+    mergeIssueThreads(issue, streams([COMMENTS], false), marks).rows.find(
+      (row) => row.thread_id === held.comment.id
+    );
+  expect(rowOf({ ...ISSUE, checkIn: checkInOn(moved.comment.id) })?.check_in).toBeUndefined();
+  expect(rowOf({ ...ISSUE, checkIn: null })?.check_in).toBeUndefined();
+  expect(rowOf({ ...ISSUE, checkIn: checkInOn(held.comment.id) })?.check_in).toEqual(ROW_MARK);
+  expect(rowOf(ISSUE)?.check_in).toEqual(ROW_MARK);
 });
