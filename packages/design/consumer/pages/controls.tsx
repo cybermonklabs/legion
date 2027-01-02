@@ -32,7 +32,10 @@ export const title = "Controls";
 
 const NAMED_ICON_ROWS = [
   ["icons", ["clock", "chevron-down", "more", "order", "pin"]],
-  ["icons-more", ["assign", "decline", "close-issue", "copy", "chevron-left", "chevron-right"]],
+  [
+    "icons-more",
+    ["assign", "decline", "close-issue", "copy", "chevron-left", "chevron-right", "chevron-up"],
+  ],
   ["icons-solid", ["dots", "funnel", "info", "sliders", "triangle-right", "triangle-down"]],
   ["icons-signs", ["check", "check-box", "pencil", "square-plus", "warning"]],
   ["icons-marks", ["arrow-left", "arrow-up-right", "calendar", "grip", "rows", "shift"]],

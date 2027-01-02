@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Without `DISPATCH_OPEN_DOCUMENTS_LIMIT`, the open documents of a Dispatch process may take a third
+  of its memory limit, in place of a quarter. A process with 24 GiB keeps up to 8 GiB of documents
+  open before it refuses a page as busy.
+time: 2027-01-01T23:58:00Z
+custom:
+  Issue: INFRA-7364

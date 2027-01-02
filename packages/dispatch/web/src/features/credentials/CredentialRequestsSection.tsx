@@ -14,6 +14,7 @@ import { armHeldClick } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { LabelPill } from "../../components/Pill";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
+import { signInScopesText } from "../../lib/dispatch-scope-choices";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,
@@ -23,7 +24,6 @@ import {
   pressClearanceAround,
 } from "../../theme/shell-classes";
 import { useAgentStates } from "../refs/agent-registry";
-import { signInScopesText } from "../settings/dispatch-scope-choices";
 import { doubtedNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { CredentialSessionLines } from "./CredentialSessionLines";

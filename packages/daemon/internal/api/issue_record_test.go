@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 const recordGoldenIssue = "LEGION-208"
@@ -116,6 +118,80 @@ func TestTheRecordRouteAnswersACallerNoPodClaims(t *testing.T) {
 	}
 	if got := strings.TrimSpace(record.Body.String()); got != string(written) {
 		t.Errorf("the record = %s,\nwant the record this contract writes %s", got, written)
+	}
+}
+
+func TestTheGoalRecordWorksWithAndWithoutDispatchTaskState(t *testing.T) {
+	t.Parallel()
+	const remote, document = "192.0.2.1:41000", "0c34d00c-61b9-4844-be6c-1ef49e9b2d8f"
+	const workflowPath = "/api/v2/issues/" + recordGoldenIssue + "/workflow"
+	pool := testpg.CloneStore(t, "legion_api_test").Pool()
+	kept := State{Issues: map[string]Issue{recordGoldenIssue: {
+		Key: recordGoldenIssue, Tree: recordGoldenIssue,
+		Plan:  &PlanView{Source: "default"},
+		Tasks: []TaskView{{ID: "locally-recorded", State: "running", Role: "tester", Needs: []string{}}},
+	}}}
+	for _, tc := range []struct {
+		name, state string
+		partial     bool
+	}{
+		{name: "before Dispatch added task state"},
+		{name: "with Dispatch task state", state: "waiting"},
+		{name: "with incomplete Dispatch task state", state: "waiting", partial: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snapshot := dispatch.WorkflowSnapshot{
+				Issue: recordGoldenIssue, Project: "LEGION", Revision: 1,
+				Plan: &dispatch.WorkflowPlan{Generation: 1, Source: "owner", ArtifactID: new(document), Version: new(7),
+					Tasks: []dispatch.WorkflowTask{{ID: "selected", Role: "implementer"}}},
+				Tasks: []dispatch.WorkflowTaskSlot{{ID: "selected", Key: "plan#selected@1", Role: "implementer", State: tc.state}},
+			}
+			if tc.partial {
+				snapshot.Plan.Tasks = append(snapshot.Plan.Tasks, dispatch.WorkflowTask{ID: "other", Role: "tester"})
+				snapshot.Tasks = append(snapshot.Tasks, dispatch.WorkflowTaskSlot{ID: "other", Key: "plan#other@1", Role: "tester"})
+			}
+			board := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != workflowPath {
+					t.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if err := json.NewEncoder(w).Encode(snapshot); err != nil {
+					t.Error(err)
+				}
+			}))
+			t.Cleanup(board.Close)
+			options := stateOptions(kept, nil)
+			options.StateTransactions, options.DispatchProject = pool, "LEGION"
+			options.Dispatch = dispatch.New(board.URL, DaemonAPIVersion(), board.Client().Transport)
+			handler := NewServer("127.0.0.1", 8437, options).Handler
+			plain := recordOf(t, handler, remote, recordGoldenIssue, DaemonAPIVersion())
+			got := asked(t, handler, remote, "/legion/v1/issues/"+recordGoldenIssue+"/record?view=goal", DaemonAPIVersion())
+			if tc.partial {
+				if got.Code != http.StatusBadGateway {
+					t.Fatalf("partial task projection served %d %s, want 502", got.Code, got.Body)
+				}
+				return
+			}
+			if got.Code != http.StatusOK {
+				t.Fatalf("record served %d %s, want 200", got.Code, got.Body)
+			}
+			if tc.state == "" {
+				if strings.TrimSpace(got.Body.String()) != string(plain) {
+					t.Fatalf("record lost local task data: %s, want %s", got.Body, plain)
+				}
+				return
+			}
+			var issue Issue
+			if err := json.Unmarshal(got.Body.Bytes(), &issue); err != nil {
+				t.Fatal(err)
+			}
+			if issue.Plan == nil || issue.Plan.Document != document || issue.Plan.Version != 7 ||
+				len(issue.Tasks) != 1 || issue.Tasks[0].ID != "selected" || issue.Tasks[0].State != "waiting" {
+				t.Fatalf("record does not show the selected Dispatch plan and task: %s", got.Body)
+			}
+		})
 	}
 }
 
