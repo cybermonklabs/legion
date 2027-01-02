@@ -5,10 +5,12 @@
 // hub's render does, and every one refuses both barrier subjects and both flow-control forms
 // (condition 1); on a stack with a callout, a census reading of this hub shows every declared server
 // at the login level that the judged denies need, the auth.conf sets that level or a higher one, and
-// no client is left that an older login service may have signed in, except in a hold that is held
-// (condition 2); and the hub's StatefulSet status is current and every pod of its declared servers is
-// running, on the update revision, whose pod template carries the deny digest of the auth.conf the hub
-// holds (condition 3).
+// no client is left that an older login service may have signed in, except in a hold that is held,
+// and, where the caller names the rule natslevel.RuleBucketsReleasedOnly, the census ran in the
+// caller's hold and shows no buckets client that can still publish, in any phase and whatever its
+// level tag (condition 2); and the hub's StatefulSet status is current and every pod of its declared
+// servers is running, on the update revision, whose pod template carries the deny digest of the
+// auth.conf the hub holds (condition 3).
 // The step's read (StepRead) runs first in each layout step's apply: it passes only on a stack with a
 // callout whose servers are at that level too, whose render release is at or after the floor, and
 // whose expected render, the auth.conf the apply writes, passes condition 1 and sets that level or a
@@ -179,6 +181,9 @@ func (j judge) read(ctx context.Context, src Source, reading census.Reading, in 
 			if old := j.oldClients(reading, needed); len(old) > 0 {
 				return Result{}, oldClientsLeft(old, needed)
 			}
+		}
+		if err := j.bucketsRule(in, reading); err != nil {
+			return Result{}, err
 		}
 	}
 	if err := condition3(ctx, src, in, sts, callout); err != nil {

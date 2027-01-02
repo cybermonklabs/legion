@@ -29,6 +29,12 @@ type Rule struct {
 	Exempt []string `json:"exempt,omitempty"`
 }
 
+// RuleBucketsReleasedOnly is the rule that a login service admits the buckets kind, envoy-infra
+// buckets, only while the writer hold's row that it reads is released: while the row reads prepare
+// or held, or cannot be read, it refuses the client, so no buckets client signs in with a stream
+// create during a hold. A client that signed in before the hold keeps its grant until it ends.
+const RuleBucketsReleasedOnly = "buckets-released-only"
+
 // Record is what a login service that answers at Level promises. A record on main never changes,
 // and each one holds every deny and rule of the one before it. Accounts is the account of each kind at
 // each layout step, by step and then by kind.

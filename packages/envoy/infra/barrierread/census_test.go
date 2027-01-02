@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/census"
 	"github.com/sjawhar/envoy/infra/internal/censusfixturetest"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslevel"
 )
 
@@ -164,4 +165,29 @@ func TestLoginLevelOldEndsStayWithTheirServerBuild(t *testing.T) {
 	j := currentJudge()
 	j.rule = patchedRule()
 	require.Equal(t, []OldClient{{Server: "example-nats-0", Kind: "session", EndedAt: "2026-12-23T11:58:00Z"}}, j.oldClients(reading, 1))
+}
+
+func TestTheBucketsRuleReadsTheCensusLinesOfBucketsClients(t *testing.T) {
+	level, ok := natslevel.FirstRule(natslevel.RuleBucketsReleasedOnly)
+	require.True(t, ok)
+	for _, row := range []struct {
+		name       string
+		connection census.Connection
+		left       []OldClient
+	}{
+		{"an open client at the rule's level", census.Connection{State: "open", LoginLevel: new(level)},
+			[]OldClient{{Server: "hub-2", Kind: natsgrant.KindBuckets, Level: new(level), Open: 1}}},
+		{"a client at the level that ended thirty seconds before", census.Connection{State: "closed", Stop: "2026-12-23T11:59:30Z", LoginLevel: new(level)},
+			[]OldClient{{Server: "hub-2", Kind: natsgrant.KindBuckets, Level: new(level), EndedAt: "2026-12-23T11:59:30Z"}}},
+		{"a client at the level that ended thirty-one minutes before", census.Connection{State: "closed", Stop: "2026-12-23T11:29:00Z", LoginLevel: new(level)}, nil},
+		{"an open session client at the level", census.Connection{State: "open", LoginLevel: new(level), AuthorizedUser: "session/example"}, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			connection := row.connection
+			connection.CID, connection.Start, connection.Named, connection.Class = "1", "2026-12-23T10:10:00Z", true, census.ClassAuthService
+			connection.AuthorizedUser = cmp.Or(connection.AuthorizedUser, "buckets/example-account")
+			connection.Kind = strings.Split(connection.AuthorizedUser, "/")[0]
+			require.Equal(t, row.left, currentJudge().bucketsClients(*startCensus(t, oneServerReading(connection)).Reading))
+		})
+	}
 }

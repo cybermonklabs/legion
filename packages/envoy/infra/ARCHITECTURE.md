@@ -176,6 +176,7 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   A census reading names the hub that it read, and each check compares that name, so no other hub vouches for the one it judges.
   `barrier-read` also refuses where the hub's own `auth.conf` sets a lower level, since a server that restarts would take that one.
   Except in a hold that is `held`, it also refuses while an old client is left.
+  Where the caller names the rule `buckets-released-only`, it refuses a census that did not run in the caller's hold, and in every phase a `buckets` client that can still publish, whatever its level tag.
   A render or a roll of the login service's Deployment proves no server's level, so the static rules and roll checks remain prerequisites only.
 
 - The provider's account gate compares after the hub's StatefulSet is written, and the component of a hub with accounts takes the proof away before that write, by a resource hook.

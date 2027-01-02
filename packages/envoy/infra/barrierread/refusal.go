@@ -30,6 +30,9 @@ const (
 	RuleServerBelowLevel Rule = "server-below-level"
 	RuleOldClient        Rule = "old-client"
 
+	RuleBucketsOutsideHold Rule = "buckets-outside-hold"
+	RuleBucketsClientLeft  Rule = "buckets-client-left"
+
 	RuleStatefulSetNotCurrent     Rule = "statefulset-not-current"
 	RuleRevisionWithoutDenyRender Rule = "update-revision-without-deny-render"
 	RuleHubPodNotRunning          Rule = "hub-pod-not-running"
@@ -70,12 +73,13 @@ type AdmittingUser struct {
 
 // Refusal is a read's refusal: the rule it applies and what it names. Error is the message the
 // command prints. Users are the static users it refuses, Pods the hub pods it names, Servers the hub's
-// servers and Clients the clients that a login service below the needed level may have signed in.
+// servers and Clients the clients that a login service below the needed level may have signed in, or
+// the buckets clients that can still publish in the caller's hold.
 // Object is the one other object it names: the ConfigMap that holds the hub's auth.conf, its
-// StatefulSet, a revision of the StatefulSet, a deny or a rule that no level's record holds, a release
-// tag or version, or the expected render's file. Commits are the commits it names: the floor, a release
-// tag's commit. Compared is GitHub's comparison it refuses. Err is the error of the read it could not
-// make.
+// StatefulSet, a revision of the StatefulSet, a deny or a rule that no level's record holds, a rule
+// that a census outside a hold cannot prove, a release tag or version, or the expected render's file.
+// Commits are the commits it names: the floor, a release tag's commit. Compared is GitHub's comparison
+// it refuses. Err is the error of the read it could not make.
 type Refusal struct {
 	Rule     Rule
 	Users    []AdmittingUser

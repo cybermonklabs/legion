@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+    Login level 9 denies what level 8 denies and adds the sign-in rule `buckets-released-only`: the auth service lets the `buckets` Job in only while the NATS writer hold's row reads `released`. The broker's auth service offers level 9, and its image label `org.cybermonklabs.envoy.login-levels` lists it. A hold that relies on the rule needs `BROKER_NATS_HOLD_READ=true` on each auth service that answers the hub: with it unset, the auth service reads no row and lets the Job in as in `released`. `envoy-infra barrier-read --rule buckets-released-only` needs a hub at level 9 or higher and `--hold-id`: it refuses a census outside a hold (`buckets-outside-hold`), and in every phase of the hold, `held` included, each `buckets` client that is still open or ended within the census's lookback, whatever its level tag (`buckets-client-left`). Run it after the held render's roll, which ends each `buckets` client that signed in before the hold.
+time: 2027-01-02T13:36:09Z
+custom:
+    Issue: INFRA-10530
