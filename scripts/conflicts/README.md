@@ -110,11 +110,15 @@ A pull request belongs to the session whose `Omp-Session:` trailer its newest co
 
 ### GitHub reads
 
-It reads the open pull requests of each repository in the window from GitHub's GraphQL API, 50 to a page, all repositories at once.
+It reads the open pull requests of each repository in the window from GitHub's GraphQL API, 50 to a page.
 Each owner gets one App installation token (`ghs_`) from `gh-app-token agent --owner <owner>`.
-When `gh-app-token` is not on `PATH`, fails, or gives another kind of token, that owner is read through `gh api graphql`, and stderr says so.
-A page read over HTTPS that fails with a 5xx answer, a network error or no answer in 120 seconds is tried twice more, 15 seconds apart; through `gh`, only a 5xx answer is tried again.
-Any other failure, a GraphQL error included, stops the run with exit code 1.
+When `gh-app-token` is not on `PATH`, fails, or gives another kind of token, that owner is read through `gh api --include graphql`, and stderr says so.
+The owners are read at once, and each owner's repositories one page at a time: an owner's App installation is shared with every session's `gh`, and GitHub's secondary rate limits allow it 60 seconds of GraphQL time per minute.
+After each page the map pauses as long as GitHub took for it, and at least one second: one page of cybermonklabs/legion took 5.4 seconds on 2027-01-02, and the 13:15Z round that day stopped on a secondary rate limit after about 3 minutes of pages read back to back.
+An answer that is a rate limit (HTTP 403 or 429 that says so, carries `Retry-After` or has no points left, or a GraphQL rate-limit error) is sent again after the wait GitHub asks for: `Retry-After`, else until `x-ratelimit-reset`, else 60 seconds, doubled on each repeat; stderr names each wait.
+No wait may end later than 900 seconds after the map started, so that the map ends within the 1800 seconds the hourly round gives it; a rate limit that asks for longer stops the run with exit code 1 and an error that names the seconds waited and the wait GitHub asked for.
+A page that fails with a 5xx answer, a network error or no answer in 120 seconds is tried twice more, 15 seconds apart.
+Any other failure, another 4xx answer or a GraphQL error included, stops the run with exit code 1.
 
 ### Flags
 
