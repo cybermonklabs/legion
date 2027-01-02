@@ -117,6 +117,10 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 			return nil, core.ErrReportStale
 		}
 		if identity.Known() {
+			if placement.RepositoryID != 0 && placement.RepositoryID != identity.RepositoryID ||
+				placement.PullID != 0 && placement.PullID != identity.PullID {
+				return nil, core.ErrReportStale
+			}
 			current, err := readLockedTaskPullHead(ctx, write.tx, placement.Repository, placement.PullRequest)
 			if err != nil {
 				return nil, err

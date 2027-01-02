@@ -37,16 +37,19 @@ type taskAttemptState struct {
 	testedFailure         *testedTaskFailure
 	// The GitHub IDs the attempt's accepted report recorded, and whether Dispatch checked them
 	// against its own observations when it accepted the report.
-	pullRepositoryID int64
-	pullRequestID    int64
-	identityChecked  bool
-	planGeneration   int64
-	custodyPrevious  *string
-	custodyReleased  bool
-	launchBindings   map[int64]string
-	launchRoleTypes  map[int64]string
-	revokedByFold    bool
-	imported         bool
+	pullRepositoryID         int64
+	pullRequestID            int64
+	identityChecked          bool
+	planGeneration           int64
+	custodyPrevious          *string
+	custodyReleased          bool
+	launchBindings           map[int64]string
+	launchRoleTypes          map[int64]string
+	revokedByFold            bool
+	imported                 bool
+	retainedMergerIdentity   ReportPullIdentity
+	retainedMergerNameReused bool
+	retainedMergeFinalized   *TaskPull
 }
 
 // taskSlotState holds a slot's stored facts that the snapshot does not serialize.

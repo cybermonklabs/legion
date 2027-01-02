@@ -17,8 +17,11 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestALiveConvertedMergerHoldsItsProducersWork imports a converted plan on the settlement pull
@@ -267,6 +270,14 @@ func TestConcurrentTakesKeepOneMergerAfterLegacyRelease(t *testing.T) {
 		f.RequestFor(t, http.MethodPost, "/tasks/"+url.PathEscape(generated)+"/take", f.Daemon,
 			apitest.TakeTaskBody(f.Team, uuid.NewString(), generatedSlot.ReadinessRevision)),
 	}
+	hold, err := f.Database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = hold.Rollback(t.Context()) }()
+	if err := store.LockOwner(t.Context(), hold, store.IssueOwner(f.Issue.Key)); err != nil {
+		t.Fatal(err)
+	}
 	start := make(chan struct{})
 	replies := make([]chan *httptest.ResponseRecorder, len(requests))
 	for i, request := range requests {
@@ -277,7 +288,18 @@ func TestConcurrentTakesKeepOneMergerAfterLegacyRelease(t *testing.T) {
 		}()
 	}
 	close(start)
-	first, second, competing := <-replies[0], <-replies[1], <-replies[2]
+	testwait.Until(t, "all three takes reach the held PostgreSQL owner lock", func() (int, bool) {
+		var blocked int
+		err := hold.QueryRow(t.Context(), `select count(*) from pg_locks
+			where locktype = 'advisory' and not granted and pg_backend_pid() = any(pg_blocking_pids(pid))`).Scan(&blocked)
+		return blocked, err == nil && blocked == len(requests)
+	})
+	if err := hold.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	first := testwait.Receive(t, "the first retained take", replies[0])
+	second := testwait.Receive(t, "the second retained take", replies[1])
+	competing := testwait.Receive(t, "the generated take", replies[2])
 	if second.Code == http.StatusOK {
 		first, second = second, first
 	}
@@ -293,6 +315,137 @@ func TestConcurrentTakesKeepOneMergerAfterLegacyRelease(t *testing.T) {
 		if slot.Key == generated {
 			t.Fatalf("workflow shows another merger for the same pull: %+v", slot)
 		}
+	}
+}
+
+func TestSignedRetainedMergerSettlesOnlyAfterItsOriginalLaunchEnds(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, fault string }{
+		{name: "the original pull"},
+		{name: "another pull of the same repository", fault: "number"},
+		{name: "another immutable pull at the same name and number", fault: "pull"},
+		{name: "another repository at the same name", fault: "repository"},
+		{name: "another head on the assigned pull", fault: "head"},
+		{name: "a merge attributed to another issue", fault: "issue"},
+		{name: "an unprotected merge", fault: "unprotected"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewTaskWorkflowRig(t)
+			f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
+			observe := startSignedPullIntake(t, f.TaskWorkflowRig)
+			m := boundMergerFixture{TaskSettlementFixture: f, work: uuid.NewString(), merger: uuid.NewString(), binding: uuid.NewString()}
+			m.mergerWorker = f.Worker(t, "session-retained-merge")
+			const repo = apitest.SettlementRepo
+			number := apitest.SettlementPull
+			at := time.Now().UTC().Truncate(time.Second).Add(-time.Second)
+			body := "Dispatch: " + f.Issue.Key
+			ref := func(head map[string]any) { head["ref"] = "legion/" + f.Issue.Key }
+			repositoryID, pullID := apitest.TestPullIDs(repo, number)
+			observe(repo, number, repositoryID, pullID, at, "opened", body, ref)
+			protectedBase := "main"
+			if tc.fault == "unprotected" {
+				protectedBase = "release"
+			}
+			apitest.SeedExec(t, f.Database, "the protected default branch", `insert into merge_window_repositories
+				(repo, default_branch, base_sha, required_checks, read_at) values ($1, $2, $3, '{}', now())`,
+				repo, protectedBase, signedPullBase)
+			tasks, attempts := convertedSettlement(f, m.work, m.merger, m.binding,
+				f.Worker(t, "session-retained-work"), m.mergerWorker)
+			attempts[1]["started_at"] = time.Now().UTC()
+			importConvertedPlan(t, f.TaskWorkflowRig, f.Team, tasks, attempts)
+			legacy := tasks[len(tasks)-1]["id"].(string)
+			waitID := uuid.NewString()
+			wait := report.TaskWaitDeclaration{TaskWaitProof: report.TaskWaitProof{
+				Task: apitest.TaskSlotIn(t, f.Workflow(t), legacy).Key, Attempt: m.merger, Launch: 1,
+				Session: m.mergerWorker.Token, TeamRun: f.Team, BindingID: m.binding,
+			}, WaitingOn: "the exact protected merge", WakeAt: time.Now().UTC().Add(time.Hour)}
+			apitest.WantStatus(t, "the original launch can declare its wait",
+				f.Call(t, http.MethodPut, "/workflow/waits/"+waitID, f.Daemon, map[string]any{"task_wait": wait}), http.StatusOK)
+			switch tc.fault {
+			case "number":
+				pullID, number = apitest.TestPullID(repositoryID, number+1), number+1
+			case "pull":
+				pullID++
+			case "repository":
+				repositoryID++
+			case "head":
+				ref = func(head map[string]any) {
+					head["ref"], head["sha"] = "legion/"+f.Issue.Key, apitest.LifecycleNextHead
+				}
+			case "issue":
+				other := apitest.CreateIssue(t, f.Handler, map[string]any{
+					"project": core.LegionProjectOfForTest(f.Issue.Key), "title": "Other issue", "spec": "Other work\n",
+				}, "alice")
+				body = "Dispatch: " + other.Key
+				ref = func(head map[string]any) { head["ref"] = "legion/" + other.Key }
+			}
+			observe(repo, number, repositoryID, pullID, at.Add(time.Second), "closed", body, ref)
+			if slot := apitest.TaskSlotIn(t, f.Workflow(t), legacy); slot.CompletedWithoutCommit {
+				t.Fatal("protected delivery settled the merger while its original worker still held the launch")
+			}
+			endedAt := time.Now().UTC()
+			end := report.LaunchExecution{TeamRun: m.Team, BindingID: m.binding, EndedAt: &endedAt}
+			endPath := "/runs/" + m.merger + "/launches/1/execution"
+			f.Call(t, http.MethodPut, endPath, f.Daemon, end)
+
+			recovered := testserver.NewRouteTourOnStore(t, f.Database)
+			credential, found := f.BrokerAnswer(f.Daemon.Token)
+			if !found {
+				t.Fatal("the original daemon is not registered in the fixture")
+			}
+			recovered.BrokerSays(f.Daemon.Token, credential)
+			f.RouteTour = recovered
+			apitest.WantStatus(t, "a new server replays the launch end whose response was lost",
+				f.Call(t, http.MethodPut, endPath, f.Daemon, end), http.StatusOK)
+
+			w := f.Workflow(t)
+			a := apitest.TaskAttemptIn(t, w, m.merger)
+			slot := apitest.TaskSlotIn(t, w, legacy)
+			matching := tc.fault == ""
+			if slot.CompletedWithoutCommit != matching || a.Delivered != matching ||
+				a.Report != nil || a.PassStands || len(a.Launches) != 1 || a.Launches[0].Number != 1 ||
+				a.Launches[0].Session != m.mergerWorker.Token || a.Launches[0].EndedAt == nil ||
+				matching && (slot.Ready || slot.LaunchReady) {
+				t.Fatalf("match = %t: retained launch and settlement = %+v, slot = %+v", matching, a, slot)
+			}
+			close := testserver.CloseRig{RouteTour: recovered, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
+			if !matching {
+				apitest.WantStatus(t, "verified close refuses a delivery that does not match the assignment",
+					close.Close(t, f.Daemon, uuid.NewString(), close.Revision(t)), http.StatusConflict)
+				return
+			}
+			var retros []workflowstore.TaskSlot
+			workKey := apitest.TaskSlotIn(t, w, "work").Key
+			for _, slot := range w.Tasks {
+				if slot.Role == "retro" && slot.Serves != nil && *slot.Serves == workKey {
+					retros = append(retros, slot)
+				}
+			}
+			if len(retros) != 1 || !retros[0].Ready || retros[0].MergeOccurrence == nil || *retros[0].MergeOccurrence == "" {
+				t.Fatalf("protected delivery offered retrospectives %+v, want one for the imported work", retros)
+			}
+			retro := testserver.TakeGeneratedRolesTask(t, f, retros[0])
+			worker := f.Worker(t, "session-retained-retrospective")
+			binding := f.ConfirmAt(t, retro, worker, apitest.TaskWorkflowHead)
+			receipt := f.ReportFor(t, retro, binding, worker, report.Facts{Summary: "Retrospective of the protected merge"})
+			requireVerifiedCloseOnce(t, close)
+			if mark := close.ClosedMark(t); mark == nil || mark.Disposition != model.IssueCloseVerified {
+				t.Fatalf("Dispatch did not record a verified close: %+v", mark)
+			}
+			closed := f.Workflow(t)
+			retrospective := apitest.TaskAttemptIn(t, closed, retro)
+			if len(retrospective.Inputs) != 1 || retrospective.Inputs[0].Attempt != m.work ||
+				retrospective.Report == nil || retrospective.Report.ID != receipt.ID {
+				t.Fatalf("verified close kept the wrong retrospective: %+v", retrospective)
+			}
+			for _, slot := range closed.Tasks {
+				if slot.Role == "retro" && slot.Serves != nil && *slot.Serves == workKey &&
+					(slot.Key != retros[0].Key || slot.Ready || slot.LaunchReady) {
+					t.Fatalf("verified close offered another retrospective: %+v", slot)
+				}
+			}
+		})
 	}
 }
 

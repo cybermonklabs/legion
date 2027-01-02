@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 )
 
@@ -46,7 +47,7 @@ func (w *TaskWorkflow) convertedMergerOrigin(a *TaskAttempt) *TaskAttempt {
 
 func (w *TaskWorkflow) convertedMergerSlot(slot *TaskSlot) *TaskAttempt {
 	a := w.ReleaseOwner(slot)
-	if w.convertedMergerOrigin(a) == nil {
+	if !w.ConvertedMerger(a) {
 		return nil
 	}
 	return a
@@ -57,8 +58,68 @@ func (w *TaskWorkflow) mergerInSelectedGeneration(a *TaskAttempt) bool {
 }
 
 func (w *TaskWorkflow) convertedMergerCanTake(a *TaskAttempt) bool {
+	return !liveMergerLaunch(a) && w.convertedMergerReadyPull(a) != nil
+}
+
+func (w *TaskWorkflow) convertedMergerReadyPull(a *TaskAttempt) *TaskPull {
 	ref, disputed := w.retainedMergerPull(a)
-	return !disputed && w.mergerInSelectedGeneration(a) && w.mergerPullOpen(ref)
+	if disputed {
+		return nil
+	}
+	pull := w.openMergerPull(ref)
+	if pull == nil || !w.convertedMergerAtHead(a, pull) {
+		return nil
+	}
+	if liveMergerLaunch(a) {
+		return pull
+	}
+	for i := range w.Attempts {
+		other := &w.Attempts[i]
+		if other == a {
+			continue
+		}
+		if w.retainedMergerHolds(other) {
+			bound, _ := w.retainedMergerPull(other)
+			if sameMergerPull(ref, bound) || unresolvedMergerPull(ref, bound) {
+				return nil
+			}
+		}
+		if liveMergerLaunch(other) {
+			if source := w.MergerSource(other); source != nil {
+				if bound := w.RecordedResultPull(source); bound != nil &&
+					(sameMergerPull(ref, *bound) || unresolvedMergerPull(ref, *bound)) {
+					return nil
+				}
+			}
+		}
+	}
+	return pull
+}
+
+// ConvertedMergerAssignment gives a new launch the immutable identity of its original pull.
+func (w *TaskWorkflow) ConvertedMergerAssignment(a *TaskAttempt) *report.ResultPullRequest {
+	if w.convertedMergerReadyPull(a) == nil {
+		return nil
+	}
+	ref, _ := w.retainedMergerPull(a)
+	return &ref
+}
+
+func (w *TaskWorkflow) convertedMergerAtHead(a *TaskAttempt, pull *TaskPull) bool {
+	if liveMergerLaunch(a) {
+		return true
+	}
+	for walked := 0; a != nil && walked <= len(w.Attempts); walked++ {
+		if launch := a.LatestLaunch(); launch != nil && launch.Placement != nil && launch.Placement.Revision != "" {
+			return launch.Placement.Revision == pull.Head || w.convertedMergerHeadApproved(pull)
+		}
+		prior := w.Attempt(a.Previous)
+		if prior == nil || prior.TaskKey != a.TaskKey || prior.Definition.Role != generatedMerger {
+			break
+		}
+		a = prior
+	}
+	return true
 }
 
 func liveMergerLaunch(a *TaskAttempt) bool {
@@ -67,11 +128,21 @@ func liveMergerLaunch(a *TaskAttempt) bool {
 }
 
 func (w *TaskWorkflow) retainedMergerHolds(a *TaskAttempt) bool {
-	if !w.mergerInSelectedGeneration(a) || w.convertedMergerOrigin(a) == nil {
+	if !w.ConvertedMerger(a) {
 		return false
 	}
 	if liveMergerLaunch(a) {
 		return true
+	}
+	if !w.mergerInSelectedGeneration(a) {
+		slot := w.Slot(a.TaskKey)
+		if slot == nil || slot.ReleaseID == "" {
+			return false
+		}
+	}
+	if a.Report != nil && a.Decision == report.TaskPass &&
+		(a.Report.PullRequest == nil || a.Report.PullRequest.MergeCommit == "") {
+		return false
 	}
 	slot := w.Slot(a.TaskKey)
 	if slot == nil || slot.Cancelled || w.RevokedByFold(a) || w.Plan.TaskByKey(a.TaskKey) == nil {
@@ -92,30 +163,35 @@ func (w *TaskWorkflow) retainedMergerPull(a *TaskAttempt) (report.ResultPullRequ
 	if ref.Repository == "" || ref.Number <= 0 {
 		return ref, false
 	}
-	for _, launch := range origin.Launches {
-		p := launch.Placement
-		if p == nil || p.PullRequest != ref.Number || !strings.EqualFold(ref.Repository, p.Repository) ||
-			p.RepositoryID <= 0 || p.PullID <= 0 {
-			continue
+	evidence := w.byAttempt[origin.ID]
+	ref.RepositoryID, ref.PullID = evidence.retainedMergerIdentity.RepositoryID, evidence.retainedMergerIdentity.PullID
+	mergeLaunchIDs := func(attempt *TaskAttempt) bool {
+		for _, launch := range attempt.Launches {
+			p := launch.Placement
+			if p == nil || p.PullRequest != ref.Number {
+				continue
+			}
+			if p.RepositoryID > 0 && ref.RepositoryID > 0 && p.RepositoryID != ref.RepositoryID ||
+				p.PullID > 0 && ref.PullID > 0 && p.PullID != ref.PullID {
+				return false
+			}
+			if p.RepositoryID > 0 && p.PullID > 0 && (strings.EqualFold(ref.Repository, p.Repository) || ref.RepositoryID > 0) {
+				ref.RepositoryID, ref.PullID = p.RepositoryID, p.PullID
+			}
 		}
-		if !ref.MatchesIdentity(p.RepositoryID, p.PullID) {
+		return true
+	}
+	if !mergeLaunchIDs(origin) {
+		ref.RepositoryID, ref.PullID = 0, 0
+		return ref, true
+	}
+	for launchOwner := a; launchOwner != origin; launchOwner = w.Attempt(launchOwner.Previous) {
+		if !mergeLaunchIDs(launchOwner) {
 			ref.RepositoryID, ref.PullID = 0, 0
 			return ref, true
 		}
-		ref.RepositoryID, ref.PullID = p.RepositoryID, p.PullID
 	}
-	if ref.RepositoryID == 0 && ref.PullID == 0 {
-		if _, ambiguous := w.namedDeliveryPull(&ref, true); ambiguous {
-			return ref, true
-		}
-		if producer := w.MergeProducer(ref.Repository, ref.Number); producer != nil {
-			if recorded := w.RecordedResultPull(producer); recorded != nil && ref.Number == recorded.Number &&
-				strings.EqualFold(ref.Repository, recorded.Repository) {
-				ref.RepositoryID, ref.PullID = recorded.RepositoryID, recorded.PullID
-			}
-		}
-	}
-	return ref, false
+	return ref, evidence.retainedMergerNameReused
 }
 
 func sameMergerPull(a, b report.ResultPullRequest) bool {
@@ -124,7 +200,7 @@ func sameMergerPull(a, b report.ResultPullRequest) bool {
 }
 
 func unresolvedMergerPull(a, b report.ResultPullRequest) bool {
-	return a.Number > 0 && a.Number == b.Number && a.Repository != "" && strings.EqualFold(a.Repository, b.Repository) &&
+	return a.Number > 0 && a.Number == b.Number && a.Repository != "" && b.Repository != "" &&
 		(a.RepositoryID <= 0 || a.PullID <= 0 || b.RepositoryID <= 0 || b.PullID <= 0)
 }
 
@@ -161,71 +237,97 @@ func (w *TaskWorkflow) generatedMergerHeldElsewhere(source *TaskAttempt) bool {
 	return false
 }
 
-func (w *TaskWorkflow) mergerPullOpen(ref report.ResultPullRequest) bool {
+func (w *TaskWorkflow) openMergerPull(ref report.ResultPullRequest) *TaskPull {
 	if ref.Repository == "" || ref.Number <= 0 {
-		return false
-	}
-	if ref.RepositoryID == 0 && ref.PullID == 0 {
-		named, ambiguous := w.namedDeliveryPull(&ref, true)
-		if named == nil || ambiguous {
-			return false
-		}
-		facts := w.pullFacts(named)
-		ref.RepositoryID, ref.PullID = facts.repositoryID, facts.pullRequestID
+		return nil
 	}
 	if ref.RepositoryID <= 0 || ref.PullID <= 0 {
-		return false
+		return nil
 	}
 	if named := w.Pull(ref.Repository, ref.Number); named != nil {
 		facts := w.pullFacts(named)
 		if ref.RepositoryID != facts.repositoryID || ref.PullID != facts.pullRequestID {
-			return false
+			return nil
 		}
 	}
-	open := false
+	var newest *TaskPull
 	for pull := range w.pullObservations() {
 		facts := w.pullFacts(pull)
-		if pull.Number == ref.Number && facts.repositoryID == ref.RepositoryID && facts.pullRequestID == ref.PullID {
-			if pull.State == "merged" || w.DeliveryMerge(pull) != "" {
-				return false
-			}
-			open = open || pull.State == "open"
+		if pull.Number != ref.Number || facts.repositoryID != ref.RepositoryID || facts.pullRequestID != ref.PullID {
+			continue
+		}
+		if pull.State == "merged" || w.DeliveryMerge(pull) != "" {
+			return nil
+		}
+		held := w.pullFacts(newest)
+		if newest == nil || facts.stateAt != nil && (held.stateAt == nil || facts.stateAt.After(*held.stateAt)) ||
+			facts.stateAt == nil && held.stateAt == nil && facts.latest && !held.latest {
+			newest = pull
 		}
 	}
-	return open
+	if newest == nil || newest.State != "open" {
+		return nil
+	}
+	return newest
+}
+
+func (w *TaskWorkflow) convertedMergerDeliveryCandidate(a *TaskAttempt) *TaskPull {
+	if a == nil || a.Report != nil {
+		return nil
+	}
+	launch := a.LatestLaunch()
+	if launch == nil || launch.Session == "" || launch.Placement == nil ||
+		launch.EndedAt == nil && launch.ScopeEndedAt == nil {
+		return nil
+	}
+	ref, disputed := w.retainedMergerPull(a)
+	if disputed || ref.RepositoryID <= 0 || ref.PullID <= 0 {
+		return nil
+	}
+	for pull := range w.pullObservations() {
+		facts := w.pullFacts(pull)
+		if pull.Number == ref.Number && facts.repositoryID == ref.RepositoryID && facts.pullRequestID == ref.PullID &&
+			pull.Protected && pull.State == "merged" && pull.Head == launch.Placement.Revision &&
+			commitid.Valid(pull.Head) && !commitid.Zero(pull.Head) &&
+			commitid.Valid(pull.Merge) && !commitid.Zero(pull.Merge) {
+			return pull
+		}
+	}
+	return nil
+}
+
+func (w *TaskWorkflow) settleConvertedMerger(slot *TaskSlot) {
+	a := w.convertedMergerSlot(slot)
+	if a == nil || !w.retainedMergerHolds(a) {
+		return
+	}
+	pull := w.byAttempt[a.ID].retainedMergeFinalized
+	candidate := w.convertedMergerDeliveryCandidate(a)
+	if pull == nil || candidate == nil || candidate.Merge != pull.Merge {
+		return
+	}
+	source := w.MergeProducer(pull.Repository, pull.Number)
+	delivered := w.DeliveryPull(source)
+	if source != nil && (source.Delivered && delivered != nil && delivered.RepositoryID == pull.RepositoryID &&
+		delivered.PullID == pull.PullID && w.DeliveryMerge(delivered) == pull.Merge ||
+		w.UnanchoredLegacyPull(source) && w.pullHoldsReport(pull, source.Report) && !w.JoinedDeliveryOwed(pull, source.Report)) {
+		a.Delivered, slot.CompletedWithoutCommit = true, true
+	}
 }
 
 func (w *TaskWorkflow) convertedMergerMayLaunch(a *TaskAttempt) bool {
 	if !w.retainedMergerHolds(a) {
 		return false
 	}
-	ref, disputed := w.retainedMergerPull(a)
-	if disputed || !w.mergerPullOpen(ref) {
+	pull := w.convertedMergerReadyPull(a)
+	if pull == nil {
 		return false
 	}
-	for i := range w.Attempts {
-		other := &w.Attempts[i]
-		if other == a {
-			continue
-		}
-		if w.retainedMergerHolds(other) {
-			bound, _ := w.retainedMergerPull(other)
-			if sameMergerPull(ref, bound) || unresolvedMergerPull(ref, bound) {
-				return false
-			}
-		}
-		if !liveMergerLaunch(a) && liveMergerLaunch(other) {
-			if source := w.MergerSource(other); source != nil {
-				if bound := w.RecordedResultPull(source); bound != nil &&
-					(sameMergerPull(ref, *bound) || unresolvedMergerPull(ref, *bound)) {
-					return false
-				}
-			}
-		}
+	if liveMergerLaunch(a) {
+		return true
 	}
-	repo, number := ref.Repository, ref.Number
-	producer := w.MergeProducer(repo, number)
-	return (producer == nil || producer.PassStands) && !w.producerTakenAgain(repo, number)
+	producer := w.MergeProducer(pull.Repository, pull.Number)
+	return (producer == nil || producer.PassStands) && !w.producerTakenAgain(pull.Repository, pull.Number)
 }
 
 // MergerSource returns the work a generated merger attempt merges: its input of the task the

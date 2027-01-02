@@ -270,8 +270,8 @@ func (w *TaskWorkflow) MergerLaunchPullIdentity(attempt *TaskAttempt, placement 
 		facts := w.pullFacts(current)
 		identity := ReportPullIdentity{RepositoryID: facts.repositoryID, PullID: facts.pullRequestID}
 		return identity, !disputed && current != nil && current.State == "open" && current.Head == placement.Revision &&
-			ref.Number == placement.PullRequest && identity.Known() && ref.MatchesIdentity(identity.RepositoryID, identity.PullID) &&
-			(strings.EqualFold(ref.Repository, placement.Repository) || ref.RepositoryID > 0 && ref.PullID > 0)
+			ref.Number == placement.PullRequest && identity.Known() &&
+			ref.RepositoryID == identity.RepositoryID && ref.PullID == identity.PullID
 	}
 	source := w.MergerSource(attempt)
 	if source == nil {
@@ -321,15 +321,23 @@ func (w *TaskWorkflow) retroMayLaunch(a *TaskAttempt) bool {
 	return false
 }
 
-// ConvertedMergerHeadApproved reports whether the present head of the pull request at place holds
-// the report of the producer whose result binds that pull request (MergeProducer): the head is the
-// reported commit, or a merge of main that carries the report. A converted merger launches at a
-// head other than its latest launch's only when this holds. With no producer, or with more than
-// one, no moved head is approved; the merger's first launch, and a launch at the head that its
-// latest launch had, need no approval.
+// ConvertedMergerHeadApproved checks the current head against the same evidence as a generated merger.
 func (w *TaskWorkflow) ConvertedMergerHeadApproved(place *report.Placement) bool {
-	producer := w.MergeProducer(place.Repository, place.PullRequest)
-	return producer != nil && w.pullHoldsReport(w.Pull(place.Repository, place.PullRequest), producer.Report)
+	pull := w.Pull(place.Repository, place.PullRequest)
+	return pull != nil && pull.Head == place.Revision && w.convertedMergerHeadApproved(pull)
+}
+
+func (w *TaskWorkflow) convertedMergerHeadApproved(pull *TaskPull) bool {
+	source := w.MergeProducer(pull.Repository, pull.Number)
+	if source == nil || !source.PassStands || source.Delivered {
+		return false
+	}
+	task := w.Plan.TaskByKey(source.TaskKey)
+	if task == nil {
+		return false
+	}
+	_, ready := w.mergeInputsAtHead(task, source, pull, generatedMerger, false, nil)
+	return ready
 }
 
 func (w *TaskWorkflow) producerTakenAgain(repo string, number int) bool {
@@ -373,11 +381,15 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask, replayMerger bool) ([
 	if replayUnreadPull {
 		pull = w.ReportedPullObservation(source)
 	}
+	return w.mergeInputsAtHead(task, source, pull, duty.role, replayUnreadPull, inputs)
+}
+
+func (w *TaskWorkflow) mergeInputsAtHead(task *PlanTask, source *TaskAttempt, pull *TaskPull, role string, replayUnreadPull bool, inputs []AttemptInput) ([]AttemptInput, bool) {
 	if pull == nil && (ResultPullRequest(source) != nil || task.Merges == nil) ||
 		pull != nil && (pull.State != "open" || !w.pullHoldsReport(pull, source.Report)) {
 		return nil, false
 	}
-	if duty.role == generatedMerger && pull != nil && !w.PullChecksAllowMerge(pull) && !w.forwardMergeAwaitsDecisions(source, pull) {
+	if role == generatedMerger && pull != nil && !w.PullChecksAllowMerge(pull) && !w.forwardMergeAwaitsDecisions(source, pull) {
 		return nil, false
 	}
 	if !w.reviewReadyForSuccessor(source) || pull != nil && w.NeedsJoinedCarry(source, pull) {
@@ -400,7 +412,9 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask, replayMerger bool) ([
 		if pull != nil && !w.pullHoldsReport(pull, a.Report) {
 			return nil, false
 		}
-		inputs = append(inputs, AttemptInput{Attempt: a.ID})
+		if inputs != nil {
+			inputs = append(inputs, AttemptInput{Attempt: a.ID})
+		}
 		if check.Role != "acceptance" {
 			for _, key := range a.Independent {
 				independent[key] = true

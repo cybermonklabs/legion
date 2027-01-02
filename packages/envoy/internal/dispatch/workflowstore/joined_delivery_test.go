@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 )
@@ -683,9 +684,19 @@ func TestRetainedLegacyMergerOwnsItsPull(t *testing.T) {
 		otherPull      bool
 		released       bool
 		merged         bool
+		ended          bool
+		wrongHead      bool
+		unprotected    bool
+		noFinalization bool
+		unlandedPass   bool
+		moved          bool
+		passedChecks   int
 		emptyPull      bool
 		ambiguous      bool
 		alias          bool
+		noIDs          bool
+		providerProof  bool
+		reusedName     bool
 		replaced       bool
 		wrongGen       bool
 		pending        bool
@@ -702,11 +713,28 @@ func TestRetainedLegacyMergerOwnsItsPull(t *testing.T) {
 		{name: "unsettled report", pending: true},
 		{name: "failed report", failed: true, retryReady: true},
 		{name: "protected delivery", session: "legacy-worker", merged: true},
+		{name: "protected delivery after merger ended", session: "legacy-worker", merged: true, ended: true},
+		{name: "merged row without finalization does not settle merger", session: "legacy-worker", merged: true, ended: true, noFinalization: true},
+		{name: "retirement alone does not settle protected delivery", session: "legacy-worker", merged: true, released: true},
+		{name: "protected delivery at another head does not settle merger", session: "legacy-worker", merged: true, ended: true, wrongHead: true},
+		{name: "unprotected merge does not settle merger", session: "legacy-worker", merged: true, ended: true, unprotected: true},
+		{name: "protected delivery of another pull does not settle merger", session: "legacy-worker", merged: true, ended: true, otherPull: true, retainedReady: true},
+		{name: "replacement waits for checks at moved head", session: "legacy-worker", moved: true},
+		{name: "replacement waits for review at moved head", session: "legacy-worker", moved: true, passedChecks: 1},
+		{name: "replacement starts after both checks at moved head", session: "legacy-worker", moved: true, passedChecks: 2, retainedReady: true},
 		{name: "successful predecessor", merged: true, succeeded: true},
 		{name: "different generation", wrongGen: true, generatedReady: true},
-		{name: "no pull identity", emptyPull: true, generatedReady: true},
+		{name: "earlier generation still running", session: "legacy-worker", wrongGen: true, retainedReady: true},
+		{name: "released merger of an earlier generation can be taken", released: true, wrongGen: true, retryReady: true},
+		{name: "pass without protected delivery frees pull after worker ends", session: "legacy-worker", ended: true, unlandedPass: true, generatedReady: true},
+		{name: "pass without protected delivery still holds live launch", session: "legacy-worker", unlandedPass: true},
+		{name: "ordinary merger with no pull keeps its launch", emptyPull: true, generatedReady: true, retainedReady: true},
+		{name: "failed ordinary merger with no pull can be taken", emptyPull: true, failed: true, generatedReady: true, retryReady: true},
 		{name: "ambiguous old name", ambiguous: true},
 		{name: "renamed pull", alias: true, retainedReady: true},
+		{name: "renamed pull with missing IDs keeps live merger's hold", alias: true, noIDs: true, session: "legacy-worker"},
+		{name: "provider proof recovers original renamed pull", alias: true, noIDs: true, providerProof: true, retainedReady: true},
+		{name: "provider proof refuses retained launch when its old name was reused", alias: true, noIDs: true, providerProof: true, reusedName: true},
 		{name: "same name replaced by another pull", replaced: true, generatedReady: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -721,6 +749,8 @@ func TestRetainedLegacyMergerOwnsItsPull(t *testing.T) {
 			w.setSlotResultAttempt(w.Slot(source.TaskKey), source.ID)
 			if !tc.merged {
 				pull.State, pull.Merge, pull.Protected = "open", "", false
+			} else if tc.unprotected {
+				pull.Protected = false
 			}
 			pullNumber, pullID := pull.Number, int64(9001)
 			if tc.otherPull {
@@ -750,6 +780,9 @@ func TestRetainedLegacyMergerOwnsItsPull(t *testing.T) {
 			if tc.replaced {
 				repositoryID, pullID = 502, 9003
 			}
+			if tc.noIDs {
+				repositoryID, pullID = 0, 0
+			}
 			legacy := PlanTask{ID: "legacy-merge", Role: "merger", Repository: legacyRepo, PullRequest: pullNumber, Merges: new(false)}
 			w.bySlug[legacy.ID] = len(w.Plan.Tasks)
 			w.Plan.Tasks = append(w.Plan.Tasks, legacy)
@@ -769,11 +802,49 @@ func TestRetainedLegacyMergerOwnsItsPull(t *testing.T) {
 				}},
 			})
 			retained := w.Attempt("legacy-run")
+			if tc.ended {
+				retained.Launches[0].EndedAt = new(time.Time)
+			}
+			if tc.ended || tc.moved {
+				retained.Launches[0].Retired = true
+			}
+			if tc.wrongHead {
+				retained.Launches[0].Placement.Revision = "6666666666666666666666666666666666666666"
+			}
+			if tc.moved {
+				w.Plan.Group = "team"
+				retained.Launches[0].Placement.Revision = "6666666666666666666666666666666666666666"
+				for i, role := range []string{"tester", "reviewer"} {
+					check := PlanTask{ID: role, Role: role, Attests: []string{source.Task}}
+					key, id := check.TaskKey(), role+"-run"
+					w.bySlug[check.ID] = len(w.Plan.Tasks)
+					w.Plan.Tasks = append(w.Plan.Tasks, check)
+					w.byTaskKey[key] = taskSlotState{index: len(w.Tasks)}
+					w.Tasks = append(w.Tasks, TaskSlot{ID: check.ID, Key: key})
+					if i < tc.passedChecks {
+						w.byAttempt[id] = taskAttemptState{index: len(w.Attempts)}
+						w.Attempts = append(w.Attempts, TaskAttempt{ID: id, Task: check.ID, TaskKey: key,
+							Definition: report.AttemptPlanTask(check), PassStands: true, Independent: []string{source.TaskKey},
+							Inputs: []AttemptInput{{Attempt: source.ID, Attests: true}},
+							Report: &report.Receipt{ID: role + "-receipt", Launch: 1, Facts: report.Facts{Verdict: "pass", Commit: head}}})
+						w.setSlotResultAttempt(w.Slot(key), id)
+					}
+				}
+			}
 			if tc.wrongGen {
 				retained.PlanID = "earlier-generation"
 				w.byAttempt[retained.ID] = taskAttemptState{index: len(w.Attempts) - 1, imported: true, planGeneration: 2}
 			}
-			if tc.pending || tc.failed || tc.succeeded {
+			state := w.byAttempt[retained.ID]
+			if tc.providerProof {
+				state.retainedMergerIdentity = ReportPullIdentity{RepositoryID: 501, PullID: 9001}
+				state.retainedMergerNameReused = tc.reusedName
+			}
+			if tc.merged && !tc.noFinalization {
+				state.retainedMergeFinalized = w.Pull(repo, 17)
+			}
+			w.byAttempt[retained.ID] = state
+			if tc.pending || tc.failed || tc.succeeded || tc.unlandedPass {
 				retained.Report = &report.Receipt{ID: "merger-receipt", Launch: 1}
 				switch {
 				case tc.pending:
@@ -781,7 +852,7 @@ func TestRetainedLegacyMergerOwnsItsPull(t *testing.T) {
 				case tc.failed:
 					retained.Decision = report.TaskFail
 					retained.Launches[0].Retired = true
-				case tc.succeeded:
+				case tc.succeeded || tc.unlandedPass:
 					retained.Decision, retained.PassStands = report.TaskPass, true
 				}
 			}
@@ -806,6 +877,16 @@ func TestRetainedLegacyMergerOwnsItsPull(t *testing.T) {
 			}
 			if got := w.LaunchAllowed(w.Attempt("legacy-run")); got != tc.retainedReady {
 				t.Errorf("original merger can launch = %t, want %t", got, tc.retainedReady)
+			}
+			if tc.merged {
+				w.Attempt("top-run").Inputs = nil
+				w.derive()
+				a := w.Attempt("legacy-run")
+				want := tc.ended && !tc.wrongHead && !tc.unprotected && !tc.otherPull && !tc.noFinalization
+				if slot := w.Slot(legacyKey); slot.CompletedWithoutCommit != want || (want && (a.Report != nil || a.PassStands || !a.Delivered)) {
+					t.Errorf("merger settled without a worker result = %t, want %t; delivered = %t, report = %v, pass stands = %t",
+						slot.CompletedWithoutCommit, want, a.Delivered, a.Report, a.PassStands)
+				}
 			}
 		})
 	}

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -19,6 +20,9 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 		return w.readLegacyTaskPulls(ctx, q)
 	}
 	if err := w.readTaskLaunchPulls(ctx, q); err != nil {
+		return err
+	}
+	if err := w.readRetainedMergerIdentities(ctx, q); err != nil {
 		return err
 	}
 	var repositories []string
@@ -46,6 +50,12 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 		}
 		slot := w.Slot(attempt.TaskKey)
 		selected := selectedAttempt(slot, attempt)
+		if w.byAttempt[attempt.ID].imported && attempt.Definition.Role == generatedMerger {
+			pull, _ := w.retainedMergerPull(attempt)
+			if pull.RepositoryID > 0 && pull.PullID > 0 {
+				addSubject(pull, false)
+			}
+		}
 		if attempt.BoundPull != nil {
 			subject := *attempt.BoundPull
 			subject.Repository = attempt.Definition.Repository
@@ -138,7 +148,141 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 		return err
 	}
 	rows.Close()
-	return w.readOtherPullObservations(ctx, q)
+	if err := w.readOtherPullObservations(ctx, q); err != nil {
+		return err
+	}
+	return w.readRetainedMergerFinalizations(ctx, q)
+}
+
+func (w *TaskWorkflow) readRetainedMergerIdentities(ctx context.Context, q store.Queryer) error {
+	for i := range w.Attempts {
+		a := &w.Attempts[i]
+		state := w.byAttempt[a.ID]
+		if !state.imported || a.Definition.Role != generatedMerger || a.Definition.PullRequest <= 0 ||
+			a.Definition.Repository == "" || a.StartedAt == nil {
+			continue
+		}
+		for _, launch := range a.Launches {
+			p := launch.Placement
+			if p == nil || p.PlaceKey == "" || p.PullRequest != a.Definition.PullRequest ||
+				!strings.EqualFold(p.Repository, a.Definition.Repository) {
+				continue
+			}
+			if p.RepositoryID == 0 && p.PullID == 0 {
+				if err := q.QueryRow(ctx, retainedMergerProviderIdentity, w.Issue, w.Project,
+					p.Repository, p.PullRequest, a.StartedAt, p.PlaceKey).
+					Scan(&state.retainedMergerIdentity.RepositoryID, &state.retainedMergerIdentity.PullID,
+						&state.retainedMergerNameReused); err != nil {
+					return err
+				}
+				w.byAttempt[a.ID] = state
+			}
+			break
+		}
+	}
+	return nil
+}
+
+var retainedMergerProviderIdentity = `
+	with matching as (
+		select h.* from pull_request_heads h
+		where h.number = $4 and h.pull_repository_id > 0 and h.pull_request_id > 0
+	), anchor as (
+		select coalesce(
+			(select repository_id from project_repository_ids
+			 where project = $2 and repo = lower($3) and recorded_at <= $5),
+			(select min(h.pull_repository_id) from matching h
+			 where lower(h.repo) = lower($3) and h.event_at <= $5
+			 and h.issue_key = $1 and h.attribution_complete
+			 and (h.head_ref = $6 or $6 = $1 and h.head_ref = 'legion/' || $1)
+			 and ` + retainedMergerRepositoryObservation + `
+			 having count(distinct (h.pull_repository_id, h.pull_request_id)) = 1)
+		) as repository_id
+	), candidate as (
+		select a.repository_id, min(h.pull_request_id) as pull_id
+		from anchor a join matching h on h.pull_repository_id = a.repository_id
+		group by a.repository_id
+		having count(distinct h.pull_request_id) = 1
+			and bool_or(h.issue_key = $1 and h.attribution_complete
+				and (h.head_ref = $6 or $6 = $1 and h.head_ref = 'legion/' || $1)
+				and ` + retainedMergerRepositoryObservation + `)
+	)
+	select coalesce(c.repository_id, 0), coalesce(c.pull_id, 0), exists (
+		select from matching named where lower(named.repo) = lower($3)
+		and (named.pull_repository_id, named.pull_request_id) <> (c.repository_id, c.pull_id))
+	from (select 1) request left join candidate c on not exists (
+		select from pull_request_heads conflict where conflict.pull_request_id = c.pull_id
+		and conflict.pull_repository_id > 0 and conflict.pull_repository_id <> c.repository_id)`
+
+var retainedMergerRepositoryObservation = `
+	lower(h.verified_head_repository) = lower(h.repo)
+	and h.verified_repository_head_sha = h.head_sha
+	and h.verified_repository_event_at is not distinct from h.event_at
+	and h.verified_repository_pull_repository_id = h.pull_repository_id
+	and h.verified_repository_pull_request_id = h.pull_request_id
+	and not ` + commitReadMarked("h")
+
+func (w *TaskWorkflow) readRetainedMergerFinalizations(ctx context.Context, q store.Queryer) error {
+	for i := range w.Tasks {
+		slot := &w.Tasks[i]
+		if slot.Cancelled {
+			continue
+		}
+		a := w.convertedMergerSlot(slot)
+		if a == nil || !w.retainedMergerHolds(a) {
+			continue
+		}
+		pull := w.convertedMergerDeliveryCandidate(a)
+		if pull == nil {
+			continue
+		}
+		ref, _ := w.retainedMergerPull(a)
+		current, err := ReadTaskPullHeadByID(ctx, q, ref.Repository, ref.Number, ref.RepositoryID, ref.PullID)
+		if err != nil {
+			return err
+		}
+		if current.Ambiguous || current.RepositoryID != ref.RepositoryID || current.PullRequestID != ref.PullID ||
+			current.State != "merged" || current.Head != pull.Head || current.InRepository == nil || !*current.InRepository ||
+			!current.AttributionComplete || current.Issue != w.Issue {
+			continue
+		}
+		if !strings.EqualFold(current.Repository, pull.Repository) {
+			pull = w.Pull(current.Repository, ref.Number)
+			if pull == nil || !pull.Protected || pull.State != "merged" || pull.Head != current.Head ||
+				pull.RepositoryID != ref.RepositoryID || pull.PullID != ref.PullID {
+				continue
+			}
+		}
+		finalized, err := ReadProtectedTaskFinalization(ctx, q, w.Issue, pull)
+		if err != nil {
+			return err
+		}
+		if finalized {
+			state := w.byAttempt[a.ID]
+			state.retainedMergeFinalized = pull
+			w.byAttempt[a.ID] = state
+		}
+	}
+	return nil
+}
+
+// ReadProtectedTaskFinalization checks the issue's exact attributed protected merge.
+func ReadProtectedTaskFinalization(ctx context.Context, q store.Queryer, issue string, pull *TaskPull) (bool, error) {
+	var finalized bool
+	err := q.QueryRow(ctx, `
+		select exists (
+			select from pull_request_heads h join events e on e.issue_key = h.issue_key
+			where h.issue_key = $1 and h.attribution_complete and h.repo = $2 and h.number = $3
+			and h.pull_repository_id = $4 and h.pull_request_id = $5
+			and h.head_sha = $6 and h.merge_commit_sha = $7 and h.base_ref = $8 and h.state = 'merged'
+			and e.type = $9 and e.actor @> '{"kind":"system","id":"pull-request-finalized"}'
+			and lower(e.payload->>'repository') = lower(h.repo)
+			and e.payload @> jsonb_build_object(
+				'number', h.number, 'head', h.head_sha, 'merge', h.merge_commit_sha,
+				'state', h.state, 'base', h.base_ref, 'protected', true)
+		)`, issue, pull.Repository, pull.Number, pull.RepositoryID, pull.PullID,
+		pull.Head, pull.Merge, pull.Base, model.PullRequestFinalized.Type()).Scan(&finalized)
+	return finalized, err
 }
 
 // readOtherPullObservations reads the issue's attributed occurrences of its pulls that

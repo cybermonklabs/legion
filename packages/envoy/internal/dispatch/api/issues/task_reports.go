@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -55,15 +54,7 @@ func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *wor
 	if !workflow.MergerMergeDelivers(attempt, source, pull) {
 		return core.ErrReportStale
 	}
-	var attributed bool
-	err := q.QueryRow(ctx, `
-		select exists(
-			select 1 from events where issue_key = $1 and type = $2
-			and lower(payload->>'repository') = lower($3)
-			and payload @> jsonb_build_object(
-				'number', $4::int, 'head', $5::text, 'merge', $6::text,
-				'state', 'merged', 'base', $7::text, 'protected', true)
-		)`, workflow.Issue, delivery.FinalizedEventType, pull.Repository, pull.Number, pull.Head, pull.Merge, pull.Base).Scan(&attributed)
+	attributed, err := workflowstore.ReadProtectedTaskFinalization(ctx, q, workflow.Issue, pull)
 	if err != nil {
 		return err
 	}

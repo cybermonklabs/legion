@@ -2084,8 +2084,8 @@ The six share one module, which pins their dependency versions, and one image; t
   For a retro, it checks the repository name, the number and the head.
   A retro with an assigned pull request launches, at its first launch or after an ended one, only while that pull request's head holds the approved report or the work it serves is delivered.
   A merger that the import converted from the older workflow takes no new place: the launch right after an ended one, also after a checkout mismatch, keeps the ended launch's workspace and place key, and takes only the pull request's present head.
-  It moves to a new head only when that head holds the report of the producer whose result binds the pull request, or is a merge of main that carries that report.
-  With no such producer, or with more than one, it moves to no new head, but its first launch and a launch at the head of its latest launch are allowed.
+  A replacement at a different head needs the same current producer, tester, reviewer and pull request evidence as a generated merger.
+  An original live launch keeps its assignment, and a replacement at its original head does not ask for a new head decision.
   A merger that a plan names, and not the import, keeps the rules of an ordinary task, whatever its name: Dispatch knows a converted merger by the stored import, or the import continuation, that holds its attempt, or the converted merger's attempt of the same task that its attempt follows (as when the task is opened again, also under a later plan version), not by its id.
   At the imported launch's revision the daemon opens the imported worktree again.
   At any other head the daemon makes a merger in a worktree a copy of its own, since it opens an imported worktree only at the imported launch's place key and revision.
@@ -2095,9 +2095,12 @@ The six share one module, which pins their dependency versions, and one image; t
   The bound worker reads it, and the recorded time of that first read is no evidence that the worker started.
   A release closes the task before the team inspects its launches and opens it only with the closed task's end proof.
 
-- A merger that the import converted from the older workflow waits for the producer whose result binds its pull request.
-  At each of its launches that producer's pass must stand, and no task whose result binds the pull request may be under way again or released with no result: the merge gate sends that producer back to an ordinary new commit, a stale pass offers its task again, a release can leave the producer's fix to the next take, and two writers must not work on one branch.
-  While that is not so, the merger's task says that it cannot launch, so the daemon waits for the producer and does not launch the merger again.
+- A merger that the import converted holds the original pull request against a generated merger while its worker runs, across plan generations and repository renames.
+  A replacement needs the original immutable repository and pull request IDs, either saved at launch or proved by Dispatch's attributed provider observations.
+  If the IDs are absent, another merger for the same pull number waits rather than assuming the two repository names identify different repositories.
+  A pass without a protected merge releases the pull for another merger once its worker ends.
+  If the original worker has ended without a report, its exact finalized protected delivery can complete its task without another launch or a worker pass.
+  If the producer has already returned to work, a replacement merger still waits for the producer's passing result.
   A converted merger holds that producer's work as a generated merger holds the work it merges, as the next item says.
   The next take of the task holds the released fix: the new attempt has its failed check and its findings, the failure names the new attempt, and the new attempt's pass ends the failure round, as for a fix that its team held and then released.
   A converted merger reports the merge commit of its pull request as a generated merger does, and its failing report for a required check that failed, or for a merge conflict at the pull request's current base, returns that producer's work once, as a generated merger's does.

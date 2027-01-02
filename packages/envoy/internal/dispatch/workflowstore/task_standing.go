@@ -244,6 +244,9 @@ func (w *TaskWorkflow) derive() {
 			// Only the selected slot may use the current plan role (ReadTaskRoles).
 			if task.TaskKey() == slot.Key {
 				slot.Role = task.Role
+				if task.Role == generatedMerger {
+					w.settleConvertedMerger(slot)
+				}
 			}
 			slot.Ready = w.Open && slot.ClosedAt == nil && !slot.Cancelled && !slot.ReleaseRequired && w.ReadyToTake(slot, *task)
 		}
@@ -667,6 +670,9 @@ func (w *TaskWorkflow) visitLocalTaskInputs(task PlanTask, visit func(*PlanTask,
 }
 
 func (w *TaskWorkflow) ReadyToTake(slot *TaskSlot, task PlanTask) bool {
+	if slot.CompletedWithoutCommit {
+		return false
+	}
 	if task.Role == generatedMerger {
 		if retained := w.convertedMergerSlot(slot); retained != nil && !w.convertedMergerCanTake(retained) {
 			return false
