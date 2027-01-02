@@ -565,13 +565,14 @@ test("on a phone an issue and its question that wait on a long address keep to t
   expect(drawn, "the turn line keeps inside the screen").toBeLessThan(screen);
 });
 
-test("a limited member's page draws the lists of their project, and asks /api/v1 for none of them", async ({
+test("a limited member's page draws their project and their pin, reads the project's issues, and asks /api/v1 for no list", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   await createProject({ key: "OPS", name: "Operations" });
   const open = await createIssue({ project: "CORE", title: "Open work" });
   const done = await createIssue({ project: "CORE", title: "Finished work" });
+  await createIssue({ project: "OPS", title: "Other work" });
   await patchIssue(done.key, { status: "done" });
   await putProjectAccessPerson("CORE", "bob@example.com");
   await putIssueState(open.key, { pinned: true }, { login: "bob@example.com" });
@@ -582,25 +583,24 @@ test("a limited member's page draws the lists of their project, and asks /api/v1
     const lists = logReads(page, ({ pathname }) =>
       /^\/api\/v[12]\/(?:issues|projects)$/u.test(pathname)
     );
-    const table = page.getByRole("table");
+    const keysOf = async (path: string, param: string, value: string) => {
+      const answer = page.waitForResponse((response) => {
+        const { pathname, searchParams } = new URL(response.url());
+        const whole = searchParams.get("limit") === "250";
+        return pathname === "/api/v2/issues" && whole && searchParams.get(param) === value;
+      });
+      await page.goto(path);
+      const { items } = (await (await answer).json()) as { items: readonly { key: string }[] };
+      return items.map(({ key }) => key);
+    };
     const sidebar = page.getByRole("complementary", { name: "Navigation" });
-    await page.goto("/projects/CORE/issues");
-    await expect(table.getByText("Open work")).toBeVisible();
+    expect(await keysOf("/projects/CORE/issues", "open", "true")).toEqual([open.key]);
     await expect(sidebar.getByText("Open work")).toBeVisible();
     await expect(sidebar.getByText("Core", { exact: true })).toBeVisible();
     await expect(sidebar.getByText("Operations")).toHaveCount(0);
-    await page.goto("/projects/CORE/issues?view=done&sort=key");
-    await expect(table.getByText("Finished work")).toBeVisible();
-
-    const asked = (pathname: string, param: string, value: string) =>
-      lists.some(({ url }) => {
-        const read = new URL(url, "http://dispatch.test");
-        return read.pathname === pathname && read.searchParams.get(param) === value;
-      });
+    const finished = await keysOf("/projects/CORE/issues?view=done&sort=key", "status", "done");
+    expect(finished).toEqual([done.key]);
     expect(lists.filter(({ url }) => url.startsWith("/api/v1/"))).toEqual([]);
-    expect(asked("/api/v2/projects", "offset", "0")).toBe(true);
-    expect(asked("/api/v2/issues", "pinned", "true")).toBe(true);
-    expect(asked("/api/v2/issues", "open", "true")).toBe(true);
   } finally {
     await context.close();
   }

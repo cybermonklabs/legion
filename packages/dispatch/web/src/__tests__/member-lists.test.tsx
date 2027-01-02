@@ -41,7 +41,7 @@ const OPEN_COUNT =
   "&status=in_progress&status=testing&status=needs_review&status=retro";
 type Reads = Readonly<Record<typeof OPEN_VIEW | typeof DONE_VIEW, string[]>>;
 
-function answerLists(): { asked: string[]; signIn: PromiseWithResolvers<AuthenticatedUser> } {
+function answerLists() {
   const asked: string[] = [];
   const signIn = Promise.withResolvers<AuthenticatedUser>();
   const ask = ({ request }: { request: Request }) => {
