@@ -30,12 +30,16 @@ type PR struct {
 }
 
 // Decision is the decision for a pull request at a head (spec R25), with the source of each record
-// it counted (spec R31). Pass holds when Missing is empty.
+// it counted (spec R31). Pass holds when Missing is empty. Retry, where set, names a missing item
+// that a read which failed for now caused, such as the conflict worker's call or the base branch
+// of a pull request that GitHub must be read again for: the decision lists the item, and a caller
+// that stores or posts decisions must store and post nothing and decide again later (spec R27).
 type Decision struct {
 	Pass     bool      `json:"pass"`
 	LegionPR bool      `json:"legion_pr"`
 	Counted  []Record  `json:"counted"`
 	Missing  []Missing `json:"missing"`
+	Retry    string    `json:"-"`
 }
 
 // Record is one record a decision counted. Commit is the commit the record is at. Source names who

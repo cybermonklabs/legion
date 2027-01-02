@@ -50,6 +50,8 @@ type writerReader struct {
 	reads  int
 	// onRead runs before the read numbered reads, once; a test moves the evidence between two reads.
 	onRead map[int]func()
+	base    *Base
+	carries map[conflicts.ForwardMergePair]CarryAnswer
 }
 
 func newWriterReader() *writerReader {
@@ -130,14 +132,28 @@ func (r *writerReader) TaskWorkflow(context.Context, string) (*workflowstore.Tas
 	return &workflowstore.TaskWorkflow{}, nil
 }
 
-// CarryBase answers no base: each of the writer's pull requests passes at its head, so its
-// decision reads no carry, and a record at an earlier head counts nothing.
+// CarryBase answers r.base, or no base where a test sets none: each of the writer's pull requests
+// then passes at its head, so its decision reads no carry, and a record at an earlier head counts
+// nothing.
 func (r *writerReader) CarryBase(context.Context, PR) (Base, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.base != nil {
+		return *r.base, nil
+	}
 	return Base{Unread: "the writer's test reads no base"}, nil
 }
 
-func (r *writerReader) Carries(context.Context, string, string, []conflicts.ForwardMergePair) (map[conflicts.ForwardMergePair]CarryAnswer, error) {
-	return nil, nil
+func (r *writerReader) Carries(_ context.Context, _, _ string, pairs []conflicts.ForwardMergePair) (map[conflicts.ForwardMergePair]CarryAnswer, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	answers := make(map[conflicts.ForwardMergePair]CarryAnswer, len(pairs))
+	for _, pair := range pairs {
+		if answer, ok := r.carries[pair]; ok {
+			answers[pair] = answer
+		}
+	}
+	return answers, nil
 }
 
 // recordingPublisher wraps the real publisher and keeps each batch the writer hands it. before,
@@ -495,6 +511,52 @@ func TestTheWriterLeavesAReadFailureOwedForLater(t *testing.T) {
 	}
 	if failures != 1 || !due.After(before) {
 		t.Fatalf("mark after a failed read: due %s (round at %s), failures %d; want a later due time and 1 failure", due, before, failures)
+	}
+}
+
+// TestTheWriterLeavesACarryReadThatFailedForNowOwed decides a pull request whose acceptance sits at
+// an earlier head: the carry of that acceptance is a read that failed for now, so the writer stores
+// no decision, posts nothing and keeps the issue owed with a backoff, as for any failed read (spec
+// R27). The control answers the carry with a read that no retry changes, no conflict worker: the
+// writer then stores and posts the failing decision.
+func TestTheWriterLeavesACarryReadThatFailedForNowOwed(t *testing.T) {
+	for name, c := range map[string]struct {
+		answer CarryAnswer
+		posts  bool
+	}{
+		"a failed worker call": {answer: CarryAnswer{Unread: "the conflict worker did not answer", Retry: true}},
+		"no conflict worker":   {answer: CarryAnswer{Unread: "Dispatch has no conflict worker"}, posts: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newWriterRig(t)
+			r.pull(1, head1, issue1)
+			r.reader.pass(issue1, 1, head2)
+			r.reader.checks[pullKey(issue1, 1)] = []Check{agentPass("k1", head1)}
+			r.reader.base = &Base{Ref: "main", SHA: head3}
+			r.reader.carries = map[conflicts.ForwardMergePair]CarryAnswer{{From: head2, To: head1}: c.answer}
+			r.clearMarks()
+			r.owe(issue1)
+			before := r.clock.Now()
+			r.round()
+			if !c.posts {
+				if writes := r.github.Posted(); len(writes) != 0 || r.decisions() != 0 {
+					t.Fatalf("a carry read that failed for now posted %+v and stored %d decisions; want neither", writes, r.decisions())
+				}
+				var due time.Time
+				var failures int
+				if err := r.db.Pool.QueryRow(t.Context(), `select due_at, failures from verification_owed where issue_key = $1`, issue1).Scan(&due, &failures); err != nil {
+					t.Fatalf("the mark of a carry read that failed for now: %v", err)
+				}
+				if failures != 1 || !due.After(before) {
+					t.Fatalf("mark after a carry read that failed for now: due %s (round at %s), failures %d; want a later due time and 1 failure", due, before, failures)
+				}
+				return
+			}
+			if run := r.runs()[head1]; r.decisions() != 1 || run.Conclusion != "failure" || r.count(`select count(*) from verification_owed`) != 0 {
+				t.Fatalf("with no conflict worker the writer stored %d decisions, posted %+v and left %d marks; want one failing decision posted and no mark",
+					r.decisions(), run, r.count(`select count(*) from verification_owed`))
+			}
+		})
 	}
 }
 

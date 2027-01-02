@@ -3,7 +3,9 @@ package verification
 import (
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -148,9 +150,11 @@ func pullNumber(n int) *workflowstore.StepPullRequest {
 // attestation there counts for the pull request whose task needs it (spec R25 (2)), carried across a
 // merge of main as any attestation is. It counts only where a daemon run of that task names that
 // pull request: where a run of a third task names it, or where the task is one of the pull
-// request's own tasks, the attestation decides nothing for #7 (spec R25). Refusing every other pull
-// request fails the first row; counting any pull request fails the second; counting it for an own
-// task fails the third.
+// request's own tasks, the attestation decides nothing for #7 (spec R25). Nor does one whose own
+// attesting run names a pull request that is neither #7 nor the needed task's own, whichever pull
+// request the attestation names. Refusing every other pull request fails the first row; counting
+// any pull request fails the second; counting it for an own task fails the third; not reading the
+// attesting run fails the last two.
 func TestDecideCountsANeededTasksAttestationOnItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
@@ -173,6 +177,15 @@ func TestDecideCountsANeededTasksAttestationOnItsOwnPullRequest(t *testing.T) {
 			r.steps = append(r.steps, run("impl", 3, "implementer"))
 			r.steps[len(r.steps)-1].PullRequest = pullNumber(number + 1)
 		}, missing: []string{"attestation: task impl: step 2 of task impl has no attestation record at bbbbbbbbbb"}},
+		"the needed task's own pull request, attested by a run on a third": {edit: func(r *fakeReader) {
+			r.steps[2].PullRequest = pullNumber(number + 2)
+			r.steps = append(r.steps, run("base", 1, "implementer"))
+			r.steps[len(r.steps)-1].PullRequest = pullNumber(number + 1)
+		}, missing: []string{"attestation: task base: step 2 of task base has no attestation record at bbbbbbbbbb"}},
+		"this pull request, attested by a run on another": {edit: func(r *fakeReader) {
+			r.attestations[1] = pass("base", 2, headB)
+			r.steps[2].PullRequest = pullNumber(number + 1)
+		}, missing: []string{"attestation: task base: step 2 of task base has no attestation record at bbbbbbbbbb"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -187,6 +200,46 @@ func TestDecideCountsANeededTasksAttestationOnItsOwnPullRequest(t *testing.T) {
 				Detail: "task base, step 2 of task base, pass", Carried: &Carry{From: headC, Answer: CarryForwardMergeOnly}}
 			if !slices.ContainsFunc(d.Counted, func(record Record) bool { return reflect.DeepEqual(record, want) }) {
 				t.Fatalf("Decide counted %+v; want %+v", d.Counted, want)
+			}
+		})
+	}
+}
+
+// TestDecideTakesTheNewestAttestationThatReachesTheHead: of one attester's records that count for
+// the pull request, the decision takes the newest that reaches the head, at it or carried there, so
+// a newer pass of a needed task on its own pull request at a commit the head does not hold leaves an
+// older pass at the head standing (spec R25 (2)). A newer failure still decides, wherever it is.
+func TestDecideTakesTheNewestAttestationThatReachesTheHead(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		verdict string
+		missing []string
+	}{
+		"a newer pass that does not reach the head": {verdict: workflowstore.VerdictPass},
+		"a newer failure": {verdict: workflowstore.VerdictFail,
+			missing: []string{"attestation: task base: step 2 of task base attested fail at eeeeeeeeee"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := ownPullReader()
+			r.answers = map[conflicts.ForwardMergePair]CarryAnswer{rangeTo(headC, headB): {}}
+			r.steps[2].PullRequest = nil
+			r.steps = append(r.steps, run("base", 1, "implementer"))
+			r.steps[len(r.steps)-1].PullRequest = pullNumber(number + 1)
+			older := pass("base", 2, headB)
+			newer := r.attestations[1]
+			newer.Verdict, newer.WrittenAt = c.verdict, older.WrittenAt.Add(time.Minute)
+			r.attestations[1] = newer
+			r.attestations = append(r.attestations, older)
+			d := decide(t, r, headB)
+			wantMissing(t, d, c.missing...)
+			if c.missing != nil {
+				return
+			}
+			want := Record{Kind: KindAttestation, ID: "base/base.2", Commit: headB, Source: "session session-base.2 (step step-base.2, plan generation 1)",
+				Detail: "task base, step 2 of task base, pass"}
+			if !slices.ContainsFunc(d.Counted, func(record Record) bool { return reflect.DeepEqual(record, want) }) {
+				t.Fatalf("Decide counted %+v; want the older pass at the head %+v", d.Counted, want)
 			}
 		})
 	}
@@ -240,6 +293,53 @@ func TestDecideReadsAnUnreadCarryAsMissing(t *testing.T) {
 		if len(r.asked) != 0 {
 			t.Fatalf("with a base %s: Decide asked the worker %v, want no call", name, r.asked)
 		}
+	}
+}
+
+// TestDecideNamesARetryWhereACarryReadFailedForNow: a missing item that a carry read which failed
+// for now caused sets the decision's Retry, so a writer stores and posts nothing and decides again
+// later (spec R27): the worker's call failed, the worker left the range out, or the base is unread
+// until GitHub is read again. A carry read that no retry changes, such as no worker, and an ordinary
+// commit, still fail the decision and set no Retry.
+func TestDecideNamesARetryWhereACarryReadFailedForNow(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		edit  func(r *fakeReader)
+		retry string
+	}{
+		"the worker's call failed": {edit: func(r *fakeReader) {
+			r.answers[rangeTo(headA, headB)] = CarryAnswer{Unread: "the conflict worker did not answer", Retry: true}
+		}, retry: "is unread: the conflict worker did not answer"},
+		"the worker left the range out": {edit: func(r *fakeReader) {
+			r.leaveOut = true
+		}, retry: "is unread: the conflict worker left the range unanswered"},
+		"the base is unread for now": {edit: func(r *fakeReader) {
+			r.base = &Base{Ref: "main", Unread: "two events of one second named different base branches", Retry: true}
+		}, retry: "is unread: the base main is unread: two events of one second named different base branches"},
+		"no worker": {edit: func(r *fakeReader) {
+			r.answers[rangeTo(headA, headB)] = CarryAnswer{Unread: "Dispatch has no conflict worker"}
+		}},
+		"an unread base that no retry changes": {edit: func(r *fakeReader) {
+			r.base = &Base{Ref: "main", Unread: "a push deleted the branch"}
+		}},
+		"an ordinary commit": {edit: func(*fakeReader) {}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := carriedReader(CarryAnswer{})
+			c.edit(r)
+			d := decide(t, r, headB)
+			if d.Pass || (c.retry == "") != (d.Retry == "") || !strings.Contains(d.Retry, c.retry) {
+				t.Fatalf("Decide = pass %t, retry %q, missing %q; want a failure whose retry names %q (none where empty)", d.Pass, d.Retry, missingDetails(d), c.retry)
+			}
+		})
+	}
+	// A read that failed for now and that no missing item rests on asks for no retry: every record
+	// is at the head, so the decision asks the worker nothing.
+	at := legionReader()
+	at.answers = map[conflicts.ForwardMergePair]CarryAnswer{rangeTo(headA, headB): {Unread: "the conflict worker did not answer", Retry: true}}
+	if d := decide(t, at, headA); !d.Pass || d.Retry != "" {
+		t.Fatalf("with every record at the head: Decide = pass %t, retry %q; want a pass with no retry", d.Pass, d.Retry)
 	}
 }
 
@@ -322,7 +422,8 @@ func TestDecideAnswersAFailedCarryReadAsItsError(t *testing.T) {
 
 // TestAnswerOfReadsTheWorkersAnswerWithItsGuards reads a worker's answer as the merge gate does:
 // an error, another range or no conflict_merges list is unread; a missing base_merges_only key on a
-// range that is not forward-merge-only names the resolution unread.
+// range that is not forward-merge-only names the resolution unread. An error and another range are
+// reads a later call can answer; an older worker's answer stays unread until the worker changes.
 func TestAnswerOfReadsTheWorkersAnswerWithItsGuards(t *testing.T) {
 	t.Parallel()
 	pair := rangeTo(headA, headB)
@@ -337,19 +438,20 @@ func TestAnswerOfReadsTheWorkersAnswerWithItsGuards(t *testing.T) {
 		got     conflicts.ForwardMergeAnswer
 		carries bool
 		unread  string
+		retry   bool
 	}{
-		"forward-merge-only": {decode(`{"pair":{"from":"` + headA + `","to":"` + headB + `"},"forward_merge_only":true,"base_merges_only":true,"conflict_merges":[]}`), true, ""},
-		"base-merges-only":   {decode(`{"pair":{"from":"` + headA + `","to":"` + headB + `"},"forward_merge_only":false,"base_merges_only":true,"conflict_merges":["` + headB + `"]}`), true, ""},
-		"ordinary":           {decode(`{"pair":{"from":"` + headA + `","to":"` + headB + `"},"forward_merge_only":false,"base_merges_only":false,"conflict_merges":["` + headB + `"]}`), false, ""},
-		"old worker":         {decode(`{"pair":{"from":"` + headA + `","to":"` + headB + `"},"forward_merge_only":true,"base_merges_only":true}`), false, "the conflict worker's answer has no conflict_merges list"},
+		"forward-merge-only": {decode(`{"pair":{"from":"` + headA + `","to":"` + headB + `"},"forward_merge_only":true,"base_merges_only":true,"conflict_merges":[]}`), true, "", false},
+		"base-merges-only":   {decode(`{"pair":{"from":"` + headA + `","to":"` + headB + `"},"forward_merge_only":false,"base_merges_only":true,"conflict_merges":["` + headB + `"]}`), true, "", false},
+		"ordinary":           {decode(`{"pair":{"from":"` + headA + `","to":"` + headB + `"},"forward_merge_only":false,"base_merges_only":false,"conflict_merges":["` + headB + `"]}`), false, "", false},
+		"old worker":         {decode(`{"pair":{"from":"` + headA + `","to":"` + headB + `"},"forward_merge_only":true,"base_merges_only":true}`), false, "the conflict worker's answer has no conflict_merges list", false},
 		"no base_merges_only": {decode(`{"pair":{"from":"` + headA + `","to":"` + headB + `"},"forward_merge_only":false,"conflict_merges":["` + headB + `"]}`), false,
-			"the conflict worker's answer has no base_merges_only"},
-		"error":         {decode(`{"pair":{"from":"` + headA + `","to":"` + headB + `"},"error":"fetch failed","conflict_merges":[]}`), false, "the conflict worker answered fetch failed"},
-		"another range": {decode(`{"pair":{"from":"` + headC + `","to":"` + headB + `"},"forward_merge_only":true,"conflict_merges":[]}`), false, "the conflict worker answered another range"},
+			"the conflict worker's answer has no base_merges_only", false},
+		"error":         {decode(`{"pair":{"from":"` + headA + `","to":"` + headB + `"},"error":"fetch failed","conflict_merges":[]}`), false, "the conflict worker answered fetch failed", true},
+		"another range": {decode(`{"pair":{"from":"` + headC + `","to":"` + headB + `"},"forward_merge_only":true,"conflict_merges":[]}`), false, "the conflict worker answered another range", true},
 	} {
 		answer := AnswerOf(pair, c.got)
-		if answer.Carries() != c.carries || answer.Unread != c.unread {
-			t.Errorf("%s: AnswerOf = %+v (carries %t); want carries %t, unread %q", name, answer, answer.Carries(), c.carries, c.unread)
+		if answer.Carries() != c.carries || answer.Unread != c.unread || answer.Retry != c.retry {
+			t.Errorf("%s: AnswerOf = %+v (carries %t); want carries %t, unread %q, retry %t", name, answer, answer.Carries(), c.carries, c.unread, c.retry)
 		}
 	}
 }

@@ -14,11 +14,13 @@ import (
 // CarryBase is the base that a carry to a pull request's head is read against (spec R41: main, or,
 // for a pull request whose base is another branch, that branch). Ref is the base branch that the
 // pull request's stored head row names, SHA the commit of that branch that Dispatch holds, and
-// Unread says why Dispatch holds none.
+// Unread says why Dispatch holds none. Retry marks an Unread that a later read of GitHub can
+// answer: two events of one second named different base branches of the pull request.
 type CarryBase struct {
 	Ref    string
 	SHA    string
 	Unread string
+	Retry  bool
 }
 
 // carryBaseQuery reads, for the stored head row of $1#$2 (one row, whatever the case spelling of its

@@ -118,6 +118,18 @@ test("dispatch verification prints a hidden issue's items by kind and commit alo
   );
 });
 
+test("dispatch verification prints a carry that an older server answers with no answer by its commit alone", async () => {
+  const result = await cli({
+    ...decision,
+    counted: [{ kind: "check", id: "k1", commit: head, source: "ci/test", detail: "pass", carried: { from: earlier } }],
+    missing: [],
+  });
+  expect(result.code, result.output).toBe(OK);
+  expect(result.output.split("\n")[2]).toBe(
+    "counted check k1 at 0123456789 by ci/test: pass (carried from fedcba9876)"
+  );
+});
+
 test.each([
   [404, "FEATURE_OFF", "DISPATCH_VERIFICATION is off: this Dispatch decides no pull request"],
   [404, "NOT_FOUND", "Dispatch holds no open or merged head of acme/widgets#12 that an issue owns"],

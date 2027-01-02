@@ -29,11 +29,15 @@ type Base = workflowstore.CarryBase
 // CarryAnswer is the conflict worker's answer for the range from an earlier commit to the head.
 // Unread says why no answer decides the range: the base is unread, the call failed or was refused,
 // or the answer holds an error, no conflict_merges list or, where it is not forward-merge-only, no
-// base_merges_only key.
+// base_merges_only key. Retry marks an Unread that a later read can answer: the contents token or
+// the worker's call failed, the worker answered the range with an error, answered another range or
+// left it out, or the base is unread for now (Base.Retry). No worker, and an older worker's answer
+// that lacks a list or a key, are not such reads.
 type CarryAnswer struct {
 	ForwardMergeOnly bool
 	BaseMergesOnly   bool
 	Unread           string
+	Retry            bool
 }
 
 // Carries reports whether the range carries a record from its earlier commit to the head: the
