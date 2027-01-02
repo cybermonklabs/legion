@@ -561,12 +561,13 @@ func TestTheListenersRateLimitHoldsAnEarlierDispatchAfterARollback(t *testing.T)
 }
 
 // A deadline already past holds nothing after a handoff, either way. The ledger holds the earlier
-// sweep's backoff and an App limit that each ended a minute ago: the backoff's run of strikes still
-// counts (ratelimit.StrikeReset, the hour the listener's hold.struck keeps a run for after its hold
-// ends), so the carry gives the bucket that ended hold, its until and strikes as they were, which
-// holds no sweep, and the App limit, which ended, adds nothing. A backoff that ended more than that
-// hour ago carries nothing. The bucket holds a hold of the listener's that ended a minute ago,
-// which no sweep has cleared yet, and the carry writes nothing of it into the ledger.
+// sweep's backoff and an App limit that each ended a minute ago: the backoff ended less than
+// ratelimit.StrikeReset ago, so the carry gives the bucket that ended hold, its until and strikes
+// as they were, which holds no sweep, and the App limit, which ended, adds nothing; the next strike
+// keeps the run where its last strike is within that hour (redeliver's hold.struck, the ledger's
+// Strike). A backoff that ended more than that hour ago carries nothing. The bucket holds a hold
+// of the listener's that ended a minute ago, which no sweep has cleared yet, and the carry writes
+// nothing of it into the ledger.
 func TestAHandoffCarriesNoDeadlineAlreadyPast(t *testing.T) {
 	t.Parallel()
 	t.Run("from the ledger", func(t *testing.T) {
@@ -702,14 +703,15 @@ func TestAHoldCarryPassLogsTheCarryItCouldNotMake(t *testing.T) {
 }
 
 // The carry continues a run of strikes whose hold has ended less than ratelimit.StrikeReset ago,
-// the hour both sides' strike rules keep a run for (redeliver's hold.struck, the ledger's Strike),
-// so a limit the listener meets soon after doubles the earlier sweep's run rather than starting at
-// one minute. The hold it carries is the ended one, so it holds no sweep back: a hold whose until
-// has passed stops no request (redeliver's limitHeld), and the carry never moves that until
-// forward. Here the earlier Dispatch's sweep met three limits, so its last hold was four minutes,
-// and that hold ended six minutes ago; after the carry the bucket's hold is that ended one with
-// its three strikes, the ledger's row is not moved forward, a sweep sends its listing, and the
-// limit GitHub answers it with, a wait of one second, makes the run's fourth strike, eight minutes.
+// and the next strike keeps the run where its last strike is within that hour, the rule both
+// sides' strikes follow (redeliver's hold.struck, the ledger's Strike), so a limit the listener
+// meets soon after doubles the earlier sweep's run rather than starting at one minute. The hold it
+// carries is the ended one, so it holds no sweep back: a hold whose until has passed stops no
+// request (redeliver's limitHeld), and the carry never moves that until forward. Here the earlier
+// Dispatch's sweep met three limits, so its last hold was four minutes, and that hold ended six
+// minutes ago; after the carry the bucket's hold is that ended one with its three strikes, the
+// ledger's row is not moved forward, a sweep sends its listing, and the limit GitHub answers it
+// with, a wait of one second, makes the run's fourth strike, eight minutes.
 func TestTheCarryContinuesARunOfStrikesWhoseHoldEndedLessThanAnHourAgo(t *testing.T) {
 	t.Parallel()
 	h := newHandoff(t, "")
@@ -913,6 +915,61 @@ func TestADispatchAppCallGoesOutWhileTheBucketCannotBeRead(t *testing.T) {
 	}
 	if owed := h.owedAppLimits(); len(owed) != 1 {
 		t.Errorf("the bucket owes Dispatch the App limits %v, want the listener's one still owed", owed)
+	}
+}
+
+// High 1: main's sweep wrote the App limit it met to the rate limits at the refusal, so
+// ci-backfill --compare, which read them before each App call, held its App calls for it. Here the
+// listener's sweep meets GitHub's ten-minute App limit while Dispatch's hold service is down, so
+// the limit waits in the bucket and the rate limits hold nothing. The comparison's App client, with
+// its App holds current, must answer the installation lookup held and send GitHub nothing; it must
+// write nothing, so the App's row stays absent and the bucket still owes the limit. In the control
+// row no listener limit waits, and the lookup goes to GitHub. Fails with the controls that drop
+// the comparison's App holds (controls/fd1/fd1-h1-no-compare-holds.patch: the lookup goes out) and
+// that let them record (controls/fd1/fd1-h1-compare-records.patch: the App's row is written).
+func TestTheComparisonsAppCallsHoldForAListenerLimitAndWriteNothing(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		held bool
+	}{
+		{name: "a listener limit awaits forwarding", held: true},
+		{name: "control: no listener limit"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			h := newHandoff(t, "")
+			if row.held {
+				h.listenerHoldAwaitingForwarding()
+			}
+			holds := newCompareAppHolds(connectSettingsBus(t, h.natsURL), h.limits, h.hook)
+			holds.watch(ctx)
+			awaitCurrent(t, holds)
+			github := newAppJWTGitHub(t)
+			client, err := newCompareClient(&auth.AppConfig{ClientID: handoffClientID, PEM: h.pem}, github.url, h.limits, holds.read,
+				githubrate.NewCounter(), nil)
+			if err != nil || client == nil {
+				t.Fatalf("UNKNOWN: the comparison's App client: %v, %v", client, err)
+			}
+			_, err = client.RepositoryInstallation(ctx, "acme", "widgets")
+			if !row.held {
+				if err != nil || github.requests.Load() == 0 {
+					t.Fatalf("with no listener limit the lookup answered %v after %d requests, want the installation from GitHub", err, github.requests.Load())
+				}
+				return
+			}
+			var held *githubapp.RateLimitError
+			if !errors.As(err, &held) || !held.Held || github.requests.Load() != 0 {
+				t.Fatalf("the comparison's lookup answered %v after %d requests, want the listener's limit held and none", err, github.requests.Load())
+			}
+			if limit, found, err := h.limits.InForce(ctx, githubapp.AppScope); err != nil || found {
+				t.Fatalf("the App's ledger holds %+v (present %t, err %v) after the comparison, want nothing written", limit, found, err)
+			}
+			if owed := h.owedAppLimits(); len(owed) != 1 {
+				t.Fatalf("the bucket owes Dispatch the App limits %v after the comparison, want the listener's one still owed", owed)
+			}
+		})
 	}
 }
 

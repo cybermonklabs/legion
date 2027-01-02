@@ -188,6 +188,9 @@ type listenerAppHolds struct {
 	limits *ratelimit.Store
 	hook   string
 	report func(limitstate.Limit)
+	// keepOnly holds each App limit a carry reads in the ends the process keeps and records none in
+	// the rate limits, as ci-backfill --compare, which writes no record, needs (newCompareAppHolds).
+	keepOnly bool
 	// slot holds the one App call of this process that may be in flight while the watch of the
 	// hold is not current.
 	slot chan struct{}
@@ -794,11 +797,11 @@ func (h *listenerAppHolds) beat(ctx context.Context, kv bus.KeyValue, key string
 // clears it where it reports it (h.report). It holds the process's App calls for each limit it
 // read (carried) before it stores it, so a store that fails still holds them for the limit
 // read, then holds them as the database holds the limit it recorded (recorded), and stores a limit
-// it recorded before no more. An error that wraps redeliver.ErrOwedAppHoldsUnread says it read no
-// limit.
+// it recorded before no more. With keepOnly it only holds them, and records and clears nothing. An
+// error that wraps redeliver.ErrOwedAppHoldsUnread says it read no limit.
 func (h *listenerAppHolds) carryWith(ctx context.Context, kv bus.KeyValue, after redeliver.WrittenAfter) error {
 	err := redeliver.CarryAppHolds(ctx, kv, h.hook, after, func(carried redeliver.CarriedAppHold) (time.Time, error) {
-		if h.carried(carried) {
+		if h.carried(carried) || h.keepOnly {
 			return time.Time{}, nil
 		}
 		if h.recording != nil {

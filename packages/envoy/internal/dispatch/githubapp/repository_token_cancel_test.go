@@ -176,15 +176,32 @@ func TestAnotherCallersRefusedPermitDoesNotFailAPermittedRepositoryToken(t *test
 
 func TestAFailedColdMintDoesNotFailAnotherRepositorysToken(t *testing.T) {
 	t.Parallel()
-	testColdMintRecovery(t, false)
+	testColdMintRecovery(t, false, false)
 }
 
 func TestACallerJoiningAMintRetryDoesNotReloadTheGrant(t *testing.T) {
 	t.Parallel()
-	testColdMintRecovery(t, true)
+	testColdMintRecovery(t, true, false)
 }
 
-func testColdMintRecovery(t *testing.T, joinRetry bool) {
+// Coverage (astra's review of the merge): main's cold mint ran with no App holds, so the client
+// skipped the slot (rest.go, heldLimit). With holds of one slot, each App call of the process takes
+// it and frees it as GitHub answers the call's last trip, so the calls of these rows must go out
+// one after another and send what main sent: 2 lookups and 2 mints, and the joined caller gets the
+// second mint's token, with no call waiting for a slot its answer freed. Fails with the control
+// whose calls free no slot as GitHub answers them (controls/fd1/fd1-cover-slot-not-freed.patch):
+// the second mint waits for the slot's bound, or the bubble deadlocks.
+func TestAFailedColdMintWithAnAppSlotDoesNotFailAnotherRepositorysToken(t *testing.T) {
+	t.Parallel()
+	testColdMintRecovery(t, false, true)
+}
+
+func TestACallerJoiningAMintRetryWithAnAppSlotDoesNotReloadTheGrant(t *testing.T) {
+	t.Parallel()
+	testColdMintRecovery(t, true, true)
+}
+
+func testColdMintRecovery(t *testing.T, joinRetry, slotted bool) {
 	t.Helper()
 	_, pemText := githubtest.Key(t)
 	synctest.Test(t, func(t *testing.T) {
@@ -236,12 +253,27 @@ func testColdMintRecovery(t *testing.T, joinRetry bool) {
 			}
 			return w.Result(), nil
 		})
-		client, err := New(&auth.AppConfig{ClientID: "Iv1.mint", PEM: pemText}, "https://github.test",
-			WithHTTPClient(&http.Client{Transport: transport}))
+		options := []Option{WithHTTPClient(&http.Client{Transport: transport})}
+		if slotted {
+			// One slot, which each App call takes and frees as GitHub answers it, as the listener's
+			// App holds do while their watch of its hold is not current.
+			slot := make(chan struct{}, 1)
+			holds := func(ctx context.Context) (AppAdmission, error) {
+				select {
+				case slot <- struct{}{}:
+				case <-ctx.Done():
+					return AppAdmission{}, fmt.Errorf("%w: %w", ErrAppCallNotAdmitted, context.Cause(ctx))
+				}
+				return AppAdmission{Release: sync.OnceFunc(func() { <-slot })}, nil
+			}
+			options = append(options, WithLimits(&stalledLimits{scope: "none"}), WithAppHolds(holds))
+		}
+		client, err := New(&auth.AppConfig{ClientID: "Iv1.mint", PEM: pemText}, "https://github.test", options...)
 		if err != nil {
 			t.Fatal(err)
 		}
 		ctx := t.Context()
+		began := time.Now()
 		for _, repo := range []string{"web", "docs"} {
 			if id, err := client.installationID(ctx, "acme", repo); err != nil || id != 7 {
 				t.Fatalf("warm acme/%s installation = (%d, %v), want installation 7", repo, id, err)
@@ -294,6 +326,10 @@ func testColdMintRecovery(t *testing.T, joinRetry bool) {
 		}
 		if want := []string{lookupA, lookupB, mint, mint}; !slices.Equal(requests, want) {
 			t.Errorf("GitHub requests = %v, want %v (two mints and no lookups after warming)", requests, want)
+		}
+		if bound, bounded := client.appSlotBound(); slotted && bounded && time.Since(began) >= bound {
+			t.Errorf("the App calls took %v, want less than the slot's bound %v: no call waits for a slot that its answer freed",
+				time.Since(began), bound)
 		}
 	})
 }

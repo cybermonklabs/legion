@@ -417,7 +417,7 @@ func TestAMergedRecordIsReadAndToldBeforeTheFirstScanRemovesIt(t *testing.T) {
 		}
 		holdRecords(t, r.bucket, Record{PullRequest: p, Base: "main", OwedSeq: 1, Observed: []string{"s1"}, InterestUntil: ms(r.now.Add(3 * ScanInterval))})
 		listener := rigListener(r, topicSubscribers{subject: topic, sessions: []string{"s1"}})
-		if _, err := listener.closePushed("", listener.now(), p, "main", true); err != nil {
+		if _, err := listener.closePushed(context.Background(), "", listener.now(), p, "main", true); err != nil {
 			t.Fatal(err)
 		}
 		if err := listener.RefreshSubscribed(t.Context()); err != nil {
@@ -442,7 +442,7 @@ func TestAMergedRecordIsReadAndToldBeforeTheFirstScanRemovesIt(t *testing.T) {
 		event := &Event{Head: "h", Base: "main", ConfirmedAt: ms(now)}
 		holdRecords(t, bucket, Record{PullRequest: p, Base: "main", OwedSeq: 2, Observed: []string{"s1"}, InterestUntil: ms(now.Add(3 * ScanInterval)),
 			Standing: event, Pending: event, Told: []string{"h"}})
-		if _, err := listener.closePushed("", listener.now(), p, "main", true); err != nil {
+		if _, err := listener.closePushed(context.Background(), "", listener.now(), p, "main", true); err != nil {
 			t.Fatal(err)
 		}
 		if err := listener.RefreshSubscribed(t.Context()); err != nil {

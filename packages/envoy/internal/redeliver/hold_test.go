@@ -274,37 +274,56 @@ func TestEachRateLimitInARunDoublesTheHoldUpToSixtyFourMinutes(t *testing.T) {
 	}
 }
 
-// The doubling is for a request that keeps failing on one limit, so a limit an hour or more after
-// the hold before it ended starts the run again at one minute (strikeReset). Here two limits a
-// minute apart hold one and then two minutes, no sweep runs for an hour after that second hold
-// ends, and the limit the next sweep meets holds one minute again, the first of a new run.
-// Without the reset it would hold four.
-func TestALimitAnHourAfterTheHoldBeforeItEndedStartsTheDoublingAgain(t *testing.T) {
+// The doubling is for a request that keeps failing on one limit, so a limit more than an hour after
+// the strike before it starts the run again at one minute (strikeReset), as main's ledger counted
+// the hour from struck_at (ratelimit.StrikeReset). Here two limits a minute apart hold one and then
+// two minutes. In "an hour and a second", the next sweep comes an hour and a second after the
+// second strike, and the limit it meets holds one minute again, the first of a new run; without
+// the reset it would hold four. In "exactly an hour", the next sweep comes an hour after the second
+// strike, which main's ledger still counted in the run (struck_at < now() - StrikeReset is false
+// there), and the limit it meets is the run's third strike, four minutes.
+func TestALimitAnHourAfterTheStrikeBeforeItStartsTheDoublingAgain(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t)
-	h.webhook.Limit(http.MethodGet, http.StatusForbidden, nil)
-	h.sweep()
-	h.clock.Advance(time.Minute)
-	h.sweep()
-	if held := h.hold(); held.Strikes != 2 {
-		t.Fatalf("the second limit held %+v, want its second strike", held)
-	}
-
-	h.clock.Advance(time.Hour + 2*time.Minute + time.Second)
-	struck := h.clock.Now()
-	h.sweep()
-	if held := h.hold(); !held.Until.Equal(struck.Add(time.Minute)) || held.Strikes != 1 || !held.StruckAt.Equal(struck) {
-		t.Fatalf("the limit an hour after the last held %+v, want the first strike of a new run, at %s, a minute on", held, struck.Format(time.RFC3339))
+	for _, row := range []struct {
+		name    string
+		after   time.Duration
+		strikes int
+		wait    time.Duration
+	}{
+		{name: "an hour and a second", after: time.Hour + time.Second, strikes: 1, wait: time.Minute},
+		{name: "exactly an hour", after: time.Hour, strikes: 3, wait: 4 * time.Minute},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			h.webhook.Limit(http.MethodGet, http.StatusForbidden, nil)
+			h.sweep()
+			h.clock.Advance(time.Minute)
+			h.sweep()
+			second := h.hold()
+			if second.Strikes != 2 {
+				t.Fatalf("the second limit held %+v, want its second strike", second)
+			}
+			h.clock.Advance(second.StruckAt.Add(row.after).Sub(h.clock.Now()))
+			struck := h.clock.Now()
+			h.sweep()
+			if held := h.hold(); !held.Until.Equal(struck.Add(row.wait)) || held.Strikes != row.strikes || !held.StruckAt.Equal(struck) {
+				t.Fatalf("the limit %s after the last strike held %+v, want strike %d at %s, %s on",
+					row.after, held, row.strikes, struck.Format(time.RFC3339), row.wait)
+			}
+		})
 	}
 }
 
-// The sweep sends GitHub nothing while a hold is in force, so the quiet that resets the doubling
-// is counted from the hold's end and not from the strike that set it (strikeReset): the longest
-// hold, 64 minutes, is longer than the hour, and counting from the strike would make every run
-// end as its longest hold ran out and start the next limit at one minute again, while GitHub is
-// still answering that it wants longer waits. Here seven limits take the run to a 64-minute hold,
-// and the limit met the moment that hold ends is its eighth strike, holding 64 minutes more.
-func TestALimitAtTheEndOfTheLongestHoldHoldsTheLongestAgain(t *testing.T) {
+// The quiet that resets the doubling is counted from the last strike, not from the end of its
+// hold (strikeReset), as main's ledger counted it from struck_at (ratelimit.StrikeReset): the
+// longest hold, 64 minutes, is longer than the hour, so the first limit met as it ends starts a new
+// run, as main's eighth strike did. Here seven limits take the run to a 64-minute hold; the limit
+// met the moment that hold ends holds one minute, the first strike of a new run, and the limit met
+// as that hold ends holds two, the second. Fails with the control that counts the hour from the
+// hold's end (controls/fd1/fd1-h3-reset-from-until.patch), under which the eighth limit holds 64
+// minutes more.
+func TestALimitAtTheEndOfTheLongestHoldStartsANewRun(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.webhook.Limit(http.MethodGet, http.StatusForbidden, nil)
@@ -312,11 +331,92 @@ func TestALimitAtTheEndOfTheLongestHoldHoldsTheLongestAgain(t *testing.T) {
 		h.sweep()
 		h.clock.Advance(wait)
 	}
-	struck := h.clock.Now()
-	h.sweep()
-	if held := h.hold(); !held.Until.Equal(struck.Add(64*time.Minute)) || held.Strikes != 8 {
-		t.Fatalf("the limit met as the 64-minute hold ended held %+v, want its eighth strike, 64 minutes on from %s",
-			held, struck.Format(time.RFC3339))
+	for i, wait := range []time.Duration{time.Minute, 2 * time.Minute} {
+		struck := h.clock.Now()
+		h.sweep()
+		if held := h.hold(); !held.Until.Equal(struck.Add(wait)) || held.Strikes != i+1 || !held.StruckAt.Equal(struck) {
+			t.Fatalf("limit %d, met as the hold before it ended, held %+v, want strike %d of a new run at %s, %s on",
+				8+i, held, i+1, struck.Format(time.RFC3339), wait)
+		}
+		h.clock.Advance(wait)
+	}
+}
+
+// heldByTheClient answers the listing or the redelivery request with the hold of a limit the
+// sweep's client met before (a githubapp.RateLimitError that is Held), for which the client sends
+// GitHub nothing; every other call goes to GitHub.
+type heldByTheClient struct {
+	redeliver.GitHub
+	listing, redelivery bool
+	wait                time.Duration
+}
+
+func (g heldByTheClient) DeliveryPage(ctx context.Context, link string) (githubapp.DeliveryPage, error) {
+	if g.listing {
+		return githubapp.DeliveryPage{}, &githubapp.RateLimitError{Wait: g.wait, Scope: githubapp.AppScope, Held: true}
+	}
+	return g.GitHub.DeliveryPage(ctx, link)
+}
+
+func (g heldByTheClient) Redeliver(ctx context.Context, deliveryID int64) error {
+	if g.redelivery {
+		return &githubapp.RateLimitError{Wait: g.wait, Scope: githubapp.AppScope, Held: true}
+	}
+	return g.GitHub.Redeliver(ctx, deliveryID)
+}
+
+// A hold the sweep's client met sent GitHub nothing, so it is no strike: main's sweep stopped at
+// it with the client's wait and wrote no backoff (its stoppedAtLimit's Held case), and undid the
+// claim of a held redelivery request. Here the client holds the sweep's listing, or its request for
+// the one due delivery, for three minutes. The sweep must stop short with that wait, write no
+// strike into the bucket's hold, and send GitHub no redelivery request; a held request's delivery
+// must be left unclaimed, and the request it owed the hold must be gone. Fails with the controls
+// that strike a held listing (controls/fd1/fd1-m5-listing-strikes.patch) or a held request
+// (controls/fd1/fd1-m5-request-strikes.patch): the hold then holds a strike.
+func TestAHoldTheClientMetStrikesNothing(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name                string
+		listing, redelivery bool
+	}{
+		{name: "the listing", listing: true},
+		{name: "the redelivery request", redelivery: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			failed := h.fail("guid-held-by-the-client", http.StatusServiceUnavailable, time.Minute)
+			now := h.clock.Now()
+			const wait = 3 * time.Minute
+			report := h.sweepWith(heldByTheClient{GitHub: h.client, listing: row.listing, redelivery: row.redelivery, wait: wait})
+			if held, found := h.holdAt("hold"); found && (held.Strikes != 0 || held.Until.After(now)) {
+				t.Fatalf("the client's hold of %s left the sweep's hold %+v, want no strike", row.name, held)
+			}
+			if report.Complete || !report.RateLimitedUntil.Equal(now.Add(wait)) {
+				t.Fatalf("the sweep reported complete=%t and a limit until %s, want it stopped short until %s",
+					report.Complete, report.RateLimitedUntil, now.Add(wait))
+			}
+			if got := len(h.requests()); got != 0 {
+				t.Fatalf("GitHub got %d redelivery requests, want none", got)
+			}
+			if !row.redelivery {
+				return
+			}
+			if claimed := h.record("", failed.GUID)["in_flight"]; claimed != nil {
+				t.Fatalf("the record of the held request's delivery holds in_flight %v, want its claim undone", claimed)
+			}
+			entry, err := h.state.Get("hold")
+			if err != nil {
+				t.Fatalf("UNKNOWN: read the sweep's hold: %v", err)
+			}
+			var stored map[string]any
+			if err := json.Unmarshal(entry.Value(), &stored); err != nil {
+				t.Fatalf("UNKNOWN: decode the sweep's hold %q: %v", entry.Value(), err)
+			}
+			if owed := stored["owed"]; owed != nil {
+				t.Fatalf("the sweep's hold owes %v after the held request, want no request owed", owed)
+			}
+		})
 	}
 }
 

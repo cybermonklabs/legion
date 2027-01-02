@@ -11,6 +11,9 @@ body: |-
     each request goes out, after its database read and its request permit, the client reads the
     process's memory again: a limit that the process learned meanwhile holds the request, and a
     call admitted while the watch was current waits for its turn if the watch is not current now.
+    Under the CI repair's request permit that check and its wait come once the permit's turn has
+    come and before the permit checks the pass's deadline and takes a place of the pass, so the
+    request goes out by the deadline and a call held there keeps no place.
     A check that finds a revision that the process has not carried ends the watch's currency at
     once. A request sent less than 5 seconds after the sweep's write, before the watch delivers
     the limit and before a check finds it, can go out, as main's call sent before its sweep's

@@ -379,7 +379,36 @@ func (c *Client) buildREST() error {
 				if attempt.Installation != 0 {
 					attempt.Resource = resource
 				}
+				// A call admitted with no slot asks its admission again (AppAdmission.Confirm)
+				// inside its permit, before the permit decides: a wait there for the slot, where the
+				// process's view of the listener's hold is no longer current, comes before the
+				// permit checks its deadline and its pace and takes a place, so the call goes out no
+				// later than its turn and keeps no place it did not use. The check before the send
+				// below then finds the slot taken or the view current, and waits only where the view
+				// lapsed in between.
+				confirmBeforeTurn := func() error {
+					if call.bounded != nil || call.confirm == nil || !call.slot.renew() {
+						return nil
+					}
+					again, held, err := c.confirmAppAdmission(call.caller, call.confirm)
+					switch {
+					case held != nil:
+						call.slot.close()
+						c.countRefused(call.caller, call.scope, req.Header.Get("Authorization"), resource)
+						return &RateLimitError{Wait: held.Wait, Scope: call.scope, Held: true, Recorded: held.Recorded}
+					case err != nil:
+						call.slot.close()
+						return err
+					case again != nil:
+						call.holdSlot(again.Release, c.appSlotBound)
+						call.appRefused, call.confirm = again.Refused, again.Confirm
+					}
+					return nil
+				}
 				held = func() error {
+					if err := confirmBeforeTurn(); err != nil {
+						return err
+					}
 					held, _ := c.heldShared(call.caller, call.scope, call.pastHold)
 					if held == nil {
 						return nil

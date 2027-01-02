@@ -108,17 +108,64 @@ func parseTrigger(event string, body map[string]any) (webhookTrigger, bool) {
 	return webhookTrigger{}, false
 }
 
+// receiptWorkLimit bounds the optional receipt work of one delivery (receiptTime): its reads and
+// its write of the delivery's receipt, and the read of whether the bucket keeps receipts.
+const receiptWorkLimit = 2 * time.Second
+
+// receiptReserve is the part of a delivery's remaining time that its optional receipt work leaves
+// to what the delivery needs: the note of a base push or the record of a pull request, and the
+// webhook's answer to GitHub.
+const receiptReserve = 5 * time.Second
+
+// receiptTime bounds the optional receipt work of a delivery: receiptWorkLimit from now, and no
+// later than receiptReserve before ctx's deadline. Main read and wrote no receipt, so a bucket
+// that answers late must not turn a delivery main answered in time into a failed webhook.
+func receiptTime(ctx context.Context) (context.Context, context.CancelFunc) {
+	end := time.Now().Add(receiptWorkLimit)
+	if deadline, ok := ctx.Deadline(); ok && deadline.Add(-receiptReserve).Before(end) {
+		end = deadline.Add(-receiptReserve)
+	}
+	return context.WithDeadline(ctx, end)
+}
+
+// within runs work, a bucket call that takes no context, and answers ctx's error where ctx ends
+// first; work then ends in its own time, by the bus's request timeout.
+func within[T any](ctx context.Context, work func() (T, error)) (T, error) {
+	var none T
+	if ctx.Done() == nil {
+		return work()
+	}
+	if err := ctx.Err(); err != nil {
+		return none, err
+	}
+	var value T
+	var err error
+	answered := make(chan struct{})
+	go func() {
+		value, err = work()
+		close(answered)
+	}()
+	select {
+	case <-answered:
+		return value, err
+	case <-ctx.Done():
+		return none, ctx.Err()
+	}
+}
+
 func (l *Listener) Observe(ctx context.Context, delivery, event string, body map[string]any) error {
 	trigger, ok := parseTrigger(event, body)
 	if !ok || l.Subscribers == nil {
 		return nil
 	}
 	now := l.now()
+	receipts, stop := receiptTime(ctx)
+	defer stop()
 	token := ""
-	if delivery != "" && l.keepsReceipts() {
+	if delivery != "" && l.keepsReceipts(receipts) {
 		token = deliveryToken(delivery)
-		if l.received(token, now) {
-			l.receive(token, now)
+		if l.received(receipts, token, now) {
+			l.receive(receipts, token, now)
 			return nil
 		}
 	}
@@ -132,14 +179,14 @@ func (l *Listener) Observe(ctx context.Context, delivery, event string, body map
 		err = l.notePush(ctx, trigger.pull.Owner, trigger.pull.Repo, trigger.base)
 		reached = err == nil
 	case trigger.closed:
-		reached, err = l.closePushed(token, now, trigger.pull, trigger.base, trigger.merged)
+		reached, err = l.closePushed(receipts, token, now, trigger.pull, trigger.base, trigger.merged)
 	default:
-		reached, err = l.headPushed(token, now, trigger.pull, trigger.base)
+		reached, err = l.headPushed(receipts, token, now, trigger.pull, trigger.base)
 	}
 	if err != nil || !reached || token == "" {
 		return err
 	}
-	l.receive(token, now)
+	l.receive(receipts, token, now)
 	return nil
 }
 
@@ -151,15 +198,15 @@ type receiptKeeper interface {
 // keepsReceipts reports whether Observe may dedupe a delivery by its receipt. A bucket whose stream
 // refuses per-message TTLs refuses every receipt (PutExpiring), so each delivery would read a
 // receipt that is never there and leave its token in flight on each record it reached until the
-// token's lifetime passes. There, and where the answer cannot be read, Observe applies each
-// delivery as a listener before receipts did: no receipt read or written, and no delivery held in
-// flight on a record. A Bucket that cannot say keeps receipts.
-func (l *Listener) keepsReceipts() bool {
+// token's lifetime passes. There, and where the answer cannot be read within ctx (receiptTime),
+// Observe applies each delivery as a listener before receipts did: no receipt read or written, and
+// no delivery held in flight on a record. A Bucket that cannot say keeps receipts.
+func (l *Listener) keepsReceipts(ctx context.Context) bool {
 	keeper, ok := l.Bucket.(receiptKeeper)
 	if !ok {
 		return true
 	}
-	keeps, err := keeper.KeepsReceipts()
+	keeps, err := within(ctx, keeper.KeepsReceipts)
 	if err != nil {
 		l.log().Warn("merge state applies the delivery without its receipt: the bucket's per-message TTLs cannot be read",
 			slog.String("error", err.Error()))
@@ -169,12 +216,15 @@ func (l *Listener) keepsReceipts() bool {
 }
 
 // received reports whether the receipt of the delivery whose token is token was taken within its
-// lifetime. A receipt that cannot be read says nothing, as no receipt does: the delivery is
-// applied, as main applies every delivery, where failing it would answer GitHub 5xx and draw a
-// redelivery main does not ask for. A record that still holds the token in flight (take) keeps the
-// delivery from being applied twice there.
-func (l *Listener) received(token string, now time.Time) bool {
-	value, _, err := l.Bucket.GetFromLeader(receiptKey(token))
+// lifetime. A receipt that cannot be read within ctx (receiptTime) says nothing, as no receipt
+// does: the delivery is applied, as main applies every delivery, where failing it would answer
+// GitHub 5xx and draw a redelivery main does not ask for. A record that still holds the token in
+// flight (take) keeps the delivery from being applied twice there.
+func (l *Listener) received(ctx context.Context, token string, now time.Time) bool {
+	value, err := within(ctx, func() ([]byte, error) {
+		value, _, err := l.Bucket.GetFromLeader(receiptKey(token))
+		return value, err
+	})
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return false
 	}
@@ -190,14 +240,16 @@ func (l *Listener) received(token string, now time.Time) bool {
 	return ms(now)-receipt.At <= receiptLifetime.Milliseconds()
 }
 
-// receive writes the receipt of an applied delivery. A receipt that cannot be written leaves the
-// delivery answered, as main answers a delivery whose records it wrote: each record it reached
-// holds its token in flight until the token's lifetime passes (settle), so a repeat of it is not
-// applied there again, and GitHub is asked for no redelivery.
-func (l *Listener) receive(token string, now time.Time) {
+// receive writes the receipt of an applied delivery. A receipt that cannot be written within ctx
+// (receiptTime) leaves the delivery answered, as main answers a delivery whose records it wrote:
+// each record it reached holds its token in flight until the token's lifetime passes (settle), so
+// a repeat of it is not applied there again, and GitHub is asked for no redelivery.
+func (l *Listener) receive(ctx context.Context, token string, now time.Time) {
 	value, err := json.Marshal(Receipt{At: ms(now)})
 	if err == nil {
-		err = l.Bucket.PutExpiring(receiptKey(token), value, receiptLifetime)
+		_, err = within(ctx, func() (struct{}, error) {
+			return struct{}{}, l.Bucket.PutExpiring(receiptKey(token), value, receiptLifetime)
+		})
 	}
 	if err != nil {
 		l.log().Warn("merge state answers the delivery without its receipt: the receipt cannot be written",
@@ -205,7 +257,7 @@ func (l *Listener) receive(token string, now time.Time) {
 	}
 }
 
-func (l *Listener) take(r *Record, token string, now time.Time) (bool, error) {
+func (l *Listener) take(ctx context.Context, r *Record, token string, now time.Time) (bool, error) {
 	if token == "" {
 		return true, nil
 	}
@@ -213,10 +265,10 @@ func (l *Listener) take(r *Record, token string, now time.Time) (bool, error) {
 		r.InFlight[token] = max(at, ms(now))
 		return false, nil
 	}
-	if l.received(token, now) {
+	if l.received(ctx, token, now) {
 		return false, ErrUnchanged
 	}
-	l.settle(r, now)
+	l.settle(ctx, r, now)
 	if r.InFlight == nil {
 		r.InFlight = map[string]int64{}
 	}
@@ -225,10 +277,10 @@ func (l *Listener) take(r *Record, token string, now time.Time) (bool, error) {
 }
 
 // settle drops from r the tokens in flight whose lifetime has passed or whose receipt exists. A
-// token whose receipt cannot be read stays (received).
-func (l *Listener) settle(r *Record, now time.Time) {
+// token whose receipt cannot be read within ctx stays (received).
+func (l *Listener) settle(ctx context.Context, r *Record, now time.Time) {
 	for token, at := range r.InFlight {
-		if ms(now)-at > receiptLifetime.Milliseconds() || l.received(token, now) {
+		if ms(now)-at > receiptLifetime.Milliseconds() || l.received(ctx, token, now) {
 			delete(r.InFlight, token)
 		}
 	}
@@ -240,14 +292,14 @@ func (l *Listener) retiredNow(p PullRequest) bool {
 	return l.retired[p]
 }
 
-func (l *Listener) headPushed(token string, now time.Time, p PullRequest, base string) (bool, error) {
+func (l *Listener) headPushed(ctx context.Context, token string, now time.Time, p PullRequest, base string) (bool, error) {
 	if l.retiredNow(p) {
 		return false, nil
 	}
 	reached := false
 	_, _, err := update(l.Bucket, p, len(l.Subscribers.Sessions(p)) > 0, func(r *Record) error {
 		reached = true
-		if owed, err := l.take(r, token, now); err != nil || !owed {
+		if owed, err := l.take(ctx, r, token, now); err != nil || !owed {
 			return err
 		}
 		r.Owe(base)
@@ -259,14 +311,14 @@ func (l *Listener) headPushed(token string, now time.Time, p PullRequest, base s
 	return reached, err
 }
 
-func (l *Listener) closePushed(token string, now time.Time, p PullRequest, base string, merged bool) (bool, error) {
+func (l *Listener) closePushed(ctx context.Context, token string, now time.Time, p PullRequest, base string, merged bool) (bool, error) {
 	if l.retiredNow(p) {
 		return false, nil
 	}
 	reached := false
 	_, _, err := update(l.Bucket, p, len(l.Subscribers.Sessions(p)) > 0, func(r *Record) error {
 		reached = true
-		if owed, err := l.take(r, token, now); err != nil || !owed {
+		if owed, err := l.take(ctx, r, token, now); err != nil || !owed {
 			return err
 		}
 		r.Owe(base)
@@ -332,7 +384,9 @@ func (l *Listener) oweEach(pulls []PullRequest, token string, now time.Time) (bo
 		var marked Record
 		owe := func(r *Record) error {
 			reached.Store(true)
-			if owed, err := l.take(r, token, now); err != nil || !owed {
+			// oweEach's callers give no delivery's token (basePushed, RefreshSubscribed), so take
+			// reads no receipt here; a webhook's deliveries are bounded in Observe (receiptTime).
+			if owed, err := l.take(context.Background(), r, token, now); err != nil || !owed {
 				return err
 			}
 			r.Owe("")
@@ -475,7 +529,9 @@ func (l *Listener) pruneOne(p PullRequest, now time.Time) error {
 		if err != nil || !r.prunable(now) {
 			return err
 		}
-		l.settle(&r, now)
+		// A prune runs on the listener's own scan, not on a webhook's deadline, so its settle reads
+		// each receipt as the prune reads the record: to the bus's own request timeout.
+		l.settle(context.Background(), &r, now)
 		if !r.TopicOnly && !r.Merged {
 			compact := Record{PullRequest: r.PullRequest, OwedSeq: r.OwedSeq, Closed: true,
 				Told: r.Told, Delivered: r.Delivered, Queued: r.Queued, InFlight: r.InFlight}

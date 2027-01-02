@@ -11,19 +11,24 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
+// newCompareRig is a rig for ci-backfill --compare: a database, GitHub's fake, and NATS, over which
+// the comparison's App holds watch the listener's webhook redelivery hold (newCompareAppHolds).
 func newCompareRig(t *testing.T) *backfillRig {
 	t.Helper()
-	r := &backfillRig{t: t, db: storetest.Open(t), clock: clocktest.New(backfillStart)}
+	r := &backfillRig{t: t, db: storetest.Open(t), clock: clocktest.New(backfillStart), natsLog: envoybustest.Logger(t)}
 	r.activateLongAgo()
 	r.clock.MoveAtEachArm(t)
+	_, r.natsURL = testnats.Start(t)
 	r.github = newBackfillGitHub(t, r.clock)
 	_, pemText := githubtest.Key(t)
 	r.env = map[string]string{
-		"DATABASE_URL": r.db.Pool.Config().ConnString(), "XDG_CONFIG_HOME": t.TempDir(),
+		"DATABASE_URL": r.db.Pool.Config().ConnString(), "NATS_URLS": r.natsURL, "XDG_CONFIG_HOME": t.TempDir(),
 		"DISPATCH_APP_CLIENT_ID": "Iv1.ci-compare", "DISPATCH_APP_PEM_B64": pemText, "DISPATCH_GITHUB_API_BASE": r.github.url,
 	}
 	return r
