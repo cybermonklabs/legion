@@ -453,6 +453,15 @@ func Visible(ctx context.Context, a Access, person string, projects []string) er
 }
 
 func VisibleAsOf(ctx context.Context, a Access, person string, projects []string) (time.Time, error) {
+	return visibleAsOf(ctx, a, person, projects, false)
+}
+
+// SecretMembershipAsOf checks project visibility and refuses restricted members for a secret grant.
+func SecretMembershipAsOf(ctx context.Context, a Access, person, project string) (time.Time, error) {
+	return visibleAsOf(ctx, a, person, []string{project}, true)
+}
+
+func visibleAsOf(ctx context.Context, a Access, person string, projects []string, rejectRestricted bool) (time.Time, error) {
 	asked := make(map[string]time.Time, len(projects))
 	ctx = Expect(ctx, person, projects...)
 	pending := projects
@@ -468,7 +477,7 @@ func VisibleAsOf(ctx context.Context, a Access, person string, projects []string
 			if err != nil {
 				return time.Time{}, err
 			}
-			if !answer.Visible {
+			if !answer.Visible || rejectRestricted && answer.MemberKind == MemberRestricted {
 				return time.Time{}, &NotVisibleError{Project: project}
 			}
 			asked[project] = answer.AskedAt

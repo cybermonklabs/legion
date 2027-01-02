@@ -283,14 +283,13 @@ func (m *Machine) collectProjectFactsFor(ctx context.Context, principal SessionP
 		if facts.states[project] != policy.ProjectPrivate {
 			continue
 		}
-		answer, err := m.Projects.Access(ctx, project, person)
+		asked, err := projectaccess.SecretMembershipAsOf(ctx, m.Projects, person, project)
 		switch {
-		case errors.Is(err, projectaccess.ErrProjectNotFound), errors.Is(err, projectaccess.ErrNotVisible):
-		case err != nil:
-			return projectFacts{}, fmt.Errorf("%w: %v", ErrProjectAccessUnavailable, err)
-		case answer.Visible && answer.MemberKind != projectaccess.MemberRestricted:
+		case err == nil:
 			facts.projects = append(facts.projects, project)
-			facts.asked = projectaccess.Oldest(facts.asked, answer.AskedAt)
+			facts.asked = projectaccess.Oldest(facts.asked, asked)
+		case !errors.Is(err, projectaccess.ErrNotVisible):
+			return projectFacts{}, fmt.Errorf("%w: %v", ErrProjectAccessUnavailable, err)
 		}
 	}
 	return facts, nil
