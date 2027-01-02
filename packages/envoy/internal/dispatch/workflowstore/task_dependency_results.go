@@ -463,16 +463,6 @@ func (r *dependencyResultsReader) issueDelivery(ctx context.Context, issue strin
 			if attempt == nil || attempt.Report == nil {
 				return nil, nil
 			}
-			if attempt.PassStands && attempt.Report.Commit == "" &&
-				ResultPullRequest(attempt) == nil && task.PullRequest == 0 {
-				stands, err := r.attemptInputsStand(ctx, workflow, attempt)
-				if err != nil {
-					return nil, err
-				}
-				if stands {
-					continue
-				}
-			}
 			result, err := r.protectedTaskFinalization(ctx, workflow, attempt)
 			if err != nil || result == nil {
 				return nil, err
