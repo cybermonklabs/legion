@@ -653,6 +653,9 @@ func unrecordableChange(stmt *pgquery.Node) string {
 	if change := checkReadChange(stmt); change != "" {
 		return change + ", which can change how PostgreSQL reads a CHECK"
 	}
+	if stmt.GetTransactionStmt() != nil {
+		return "controls the transaction in which the migration runner applies the migration, whose commit or rollback the check does not follow"
+	}
 	return ""
 }
 

@@ -289,6 +289,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Names collide as PostgreSQL's do: a relation's with a relation's and a type's with a type's, where each relation but an index or a sequence has a row type of its name, so an enum and an index or a sequence can share a name.
   A temporary table of a previous migration is in `pg_temp` until that migration ends or runs `DISCARD TEMP` or `DISCARD ALL`, and a statement that names no schema finds it first, so a `DROP`, a rename or an index of its name leaves `public` as it is; a temporary type hides only a type.
   In the new migration, a relation that a statement made temporary, also with `CREATE TABLE AS`, counts as temporary under its name, or the name a rename gives it, until a `DROP` of that name, `DISCARD TEMP` or `DISCARD ALL` ends it.
+  So the check refuses a transaction statement, such as `SAVEPOINT`, `ROLLBACK` or `COMMIT`, with no finding a record can list: the migration runner applies each migration in one transaction, and the check does not follow what such a statement commits or rolls back, as when a `ROLLBACK` ends a temporary table before a `DROP` of its name, which then drops the table in `public`.
   An index whose name a relation in `public` already has adds nothing.
   A record's audit of one of these statements checks that no schema where the statement can create comes before `public` on a daemon's search path, or that the previous build uses no name of what the statement creates without a schema.
 

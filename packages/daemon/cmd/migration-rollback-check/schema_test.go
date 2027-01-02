@@ -1112,3 +1112,53 @@ func TestADropOfTheMigrationsTemporaryTableBesideAPublicTableRefusesForThePublic
 		})
 	}
 }
+
+// TestATransactionStatementRefusesWithNoFindingARecordCanList runs check on a migration with a
+// transaction statement, under a record that lists the finding of each one. The migration runner
+// applies each migration in one transaction, and a ROLLBACK TO SAVEPOINT, a ROLLBACK, or a COMMIT of an
+// ON COMMIT DROP table ends the migration's temporary table claims before the DROP, which then drops
+// public's claims, which the previous release reads. The check does not follow what a transaction
+// statement commits or rolls back, so each one, also a SAVEPOINT that nothing rolls back to, refuses
+// with no finding a record can list. In the control the migration has no transaction statement and
+// passes with no record.
+func TestATransactionStatementRefusesWithNoFindingARecordCanList(t *testing.T) {
+	const (
+		temp         = "create temp table claims (token text);\n"
+		unrecordable = "controls the transaction in which the migration runner applies the migration, whose commit or rollback the check does not follow, so no record can accept it: "
+	)
+	for _, tc := range []struct {
+		name, sql string
+		listed    []string
+	}{
+		{"a ROLLBACK TO SAVEPOINT", "savepoint s;\n" + temp + "rollback to savepoint s;\ndrop table claims;", []string{"savepoint s;", "rollback to savepoint s;"}},
+		{"a ROLLBACK", temp + "rollback;\ndrop table claims;", []string{"rollback;"}},
+		{"a COMMIT of an ON COMMIT DROP table", "create temp table claims (token text) on commit drop;\ncommit;\ndrop table claims;", []string{"commit;"}},
+		{"a SAVEPOINT that nothing rolls back to", "savepoint s;\n" + temp + "drop table claims;", []string{"savepoint s;"}},
+		{"control: no transaction statement", temp + "drop table claims;", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sql := tc.sql + "\n"
+			gitRepository(t, claimsReader, map[string]string{recordedProbe: sql})
+			var records []acceptedMigration
+			if tc.listed != nil {
+				var findings []string
+				for _, listed := range tc.listed {
+					findings = append(findings, "TRANSACTION sha256:"+fileSum(listed))
+				}
+				records = append(records, acceptedMigration{version: 20990101000000, path: recordedProbe, fileSHA256: fileSum(sql), previous: []string{commitAt(t, "HEAD~1")},
+					findings: findings, reason: "the probe's audit"})
+			}
+			useRecords(t, records...)
+			var out strings.Builder
+			err := check(&out, "HEAD~1", "HEAD", runStandalone)
+			if tc.listed == nil && err != nil {
+				t.Errorf("check = %v with output %q, want no refusal", err, out.String())
+			}
+			for _, listed := range tc.listed {
+				if err == nil || !strings.Contains(err.Error(), unrecordable+listed) {
+					t.Errorf("check = %v with output %q, want the refusal %q", err, out.String(), unrecordable+listed)
+				}
+			}
+		})
+	}
+}
