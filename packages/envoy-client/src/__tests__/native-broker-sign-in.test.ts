@@ -188,6 +188,32 @@ test("A5: a token without rights is renewed on its connection until one states t
   await signed.connection.close();
 });
 
+test("the host's log tells a native connection that is gone for 60 s, and its end", async () => {
+  const r = rig();
+  const warned: string[] = [];
+  const connection = r.hub.connect();
+  const signed = await brokerSignIn({
+    ...r.options,
+    warn: (text) => warned.push(text),
+    dial: async (options) => {
+      await authenticate(options);
+      return connection;
+    },
+  })();
+  connection.break();
+  await nextTurn();
+  await r.clock.runUntil(r.clock.now() + 59_999);
+  expect(warned).toEqual([]);
+  await r.clock.runUntil(r.clock.now() + 1);
+  connection.comeBack();
+  await until("the line of the end", () => warned.length > 1);
+  expect(warned).toEqual([
+    `the session ${SESSION} has had no NATS connection for 60 s (dials: 0)`,
+    `the session ${SESSION} has a NATS connection again, after 60 s without one (dials: 0)`,
+  ]);
+  await signed.connection.close();
+});
+
 test("A5: a warning that the host throws on does not end the renewal", async () => {
   const r = rig({ renewsAtOnce: true, expiresInMs: 500 });
   r.change(null);

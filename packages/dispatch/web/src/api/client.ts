@@ -543,7 +543,12 @@ export function isReadRefusal(error: unknown): boolean {
 }
 
 export function canReadAgain(error: unknown): boolean {
-  return !isReadRefusal(error) || isUnauthorized(error) || isNotOfferedYet(error);
+  return (
+    !isReadRefusal(error) ||
+    isUnauthorized(error) ||
+    isNotOfferedYet(error) ||
+    isAgentHistoryNoAnswer(error)
+  );
 }
 
 export function errorWorthRetry(errors: readonly unknown[]): unknown {
@@ -2361,6 +2366,26 @@ export class DispatchApiClient {
 
   listSteps(key: string) {
     return this.read("/api/v1/issues/{key}/steps", { key });
+  }
+
+  async getIssueTimeline(key: string) {
+    const { timeline } = await this.read(
+      "/api/v2/issues/{key}",
+      { key },
+      { exclude: ["artifacts"], include: ["timeline"] }
+    );
+    if (timeline === undefined) throw notOfferedYetError();
+    return timeline;
+  }
+
+  async getIssueMilestones(key: string) {
+    const { milestones } = await this.read(
+      "/api/v2/issues/{key}",
+      { key },
+      { exclude: ["artifacts"], include: ["milestones"] }
+    );
+    if (milestones === undefined) throw notOfferedYetError();
+    return milestones;
   }
 
   getHandoff(id: string) {
