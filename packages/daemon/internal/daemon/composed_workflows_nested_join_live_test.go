@@ -46,12 +46,15 @@ const (
 	nestedSecondInputInParent
 )
 
-// nestedRefusal is Dispatch's answer to the child architect's verified close after a join that
-// lacks an input, and the input it lacks.
+// nestedRefusal is what the story saw after a join that lacks an input: Dispatch's answer to the
+// verified close of the child, the input the join lacks, and the close-refused notices the daemon
+// sent the child's architect.
 type nestedRefusal struct {
 	observed bool
+	child    string
 	closing  string
 	input    string
+	told     []string
 }
 
 type nestedScenario struct {
@@ -76,24 +79,38 @@ type nestedScenario struct {
 	inputs          map[string]composedWorker
 	childTeam       composedTeam
 	independent     composedWorker
-	refusal         nestedRefusal
+	refusal         *nestedRefusal
 }
 
 // composedNestedJoin runs the nested scenario with both inputs of the join in the child. Whether
-// Dispatch's refusal names the input that the first join lacks is its own subtest, so the rest of
-// the story reads apart from it.
+// Dispatch's refusal names the input that the first join lacks, and whether the child's architect
+// is given that cause, are subtests of their own, so the rest of the story reads apart from them.
 func composedNestedJoin(t *testing.T) {
 	var refusal nestedRefusal
 	t.Run("story", func(t *testing.T) {
-		refusal = composedNestedScenario(t, nestedInputsInChild)
+		composedNestedScenario(t, nestedInputsInChild, &refusal)
 	})
+	named := func(text string) bool {
+		return regexp.MustCompile(`\b` + regexp.QuoteMeta(refusal.input) + `\b`).MatchString(text)
+	}
 	t.Run("inputs-not-joined", func(t *testing.T) {
 		if !refusal.observed {
 			t.Fatal("UNKNOWN: the story ended before Dispatch refused the close of the child whose join lacks an input")
 		}
-		if named := regexp.MustCompile(`\b` + regexp.QuoteMeta(refusal.input) + `\b`); !named.MatchString(refusal.closing) {
-			t.Errorf("Dispatch's CLOSE_DELIVERY_MISSING answer to the child's architect does not name the input %s that the join's result lacks: %q",
+		if !named(refusal.closing) {
+			t.Errorf("Dispatch's CLOSE_DELIVERY_MISSING answer does not name the input %s that the join's result lacks: %q",
 				refusal.input, refusal.closing)
+		}
+	})
+	t.Run("cause-to-child-architect", func(t *testing.T) {
+		if !refusal.observed {
+			t.Fatal("UNKNOWN: the story ended before Dispatch refused the close of the child whose join lacks an input")
+		}
+		if !slices.ContainsFunc(refusal.told, func(reason string) bool {
+			return strings.Contains(reason, "Dispatch did not close "+refusal.child) && named(reason)
+		}) {
+			t.Errorf("the child's architect was not given the cause of the refused close, naming the input %s, within 10s: told %q",
+				refusal.input, refusal.told)
 		}
 	})
 }
@@ -109,10 +126,10 @@ func composedNestedJoin(t *testing.T) {
 // delivery. f3 resolves the conflict and keeps both changes, its merge task lands it, and f and h
 // wait while the child's last check is open. After the child's verified close h starts, and its
 // first checkout holds f3's commit and both input changes. g runs while f waits.
-func composedNestedScenario(t *testing.T, layout nestedLayout) nestedRefusal {
+func composedNestedScenario(t *testing.T, layout nestedLayout, refusal *nestedRefusal) {
 	f := newComposedOutside(t, "nested-join")
 	f.home.cfg.Models = append(f.home.cfg.Models, nestedInspectorModel)
-	s := &nestedScenario{f: f, t: t, layout: layout, inputs: map[string]composedWorker{}}
+	s := &nestedScenario{f: f, t: t, layout: layout, inputs: map[string]composedWorker{}, refusal: refusal}
 	s.parent = f.issue(f.home, "Parent whose task runs in its child", "backlog", "")
 	s.child = f.issue(f.home, "Child that joins two inputs", "backlog", s.parent.Key)
 	base := f.gitHome.Commit(t, "main", map[string]string{nestedSharedFile: nestedBaseLine}, "Add the shared line")
@@ -139,7 +156,6 @@ func composedNestedScenario(t *testing.T, layout nestedLayout) nestedRefusal {
 	landed, evidence := s.deliverJoin(join, pull)
 	s.startConsumer(join, landed, evidence)
 	f.finish(s.starts, s.receipts)
-	return s.refusal
 }
 
 func (s *nestedScenario) selectPlans() {
@@ -292,7 +308,7 @@ func (s *nestedScenario) offerJoinWithoutSecondInput() {
 		t.Fatalf("Dispatch counts the join %s, whose head lacks f2, as delivered", joined.ID)
 	}
 
-	client, _ := f.architectClient(s.childTeam)
+	client := f.clients[f.home]
 	var refused struct {
 		Outcome string  `json:"outcome"`
 		Code    *string `json:"code"`
@@ -308,7 +324,7 @@ func (s *nestedScenario) offerJoinWithoutSecondInput() {
 		if err := json.Unmarshal(answer, &refused); err != nil || refused.Outcome != "refused" || refused.Code == nil {
 			t.Fatalf("decode Dispatch's refusal of the child's close: %s (%v)", answer, err)
 		}
-		t.Logf("Dispatch refused the child architect's verified close of %s: %s", s.child.Key, answer)
+		t.Logf("Dispatch refused the verified close of %s: %s", s.child.Key, answer)
 		if *refused.Code != "CLOSE_REVISION_STALE" {
 			break
 		}
@@ -319,7 +335,31 @@ func (s *nestedScenario) offerJoinWithoutSecondInput() {
 	if after := f.readClose("first-join-still-open", s.child.Key); after.State != "open" || after.Disposition != nil {
 		t.Fatalf("the refused close changed the child: %+v", after)
 	}
-	s.refusal = nestedRefusal{observed: true, closing: refused.Reason, input: "f2"}
+	s.refusal.observed, s.refusal.child, s.refusal.closing, s.refusal.input = true, s.child.Key, refused.Reason, "f2"
+	for _, message := range f.notices.acceptedOn(s.parentTopic) {
+		if strings.Contains(message.Payload, "close-refused") {
+			t.Fatalf("the parent's architect was told of the child's refused close: %s", message.Payload)
+		}
+	}
+	testwait.Holds(10*time.Second, testwait.Poll, func() bool { return s.childToldWhy() })
+}
+
+// childToldWhy records each close-refused notice the daemon sent the child's architect, and reports
+// whether one arrived.
+func (s *nestedScenario) childToldWhy() bool {
+	type notice struct {
+		Kind   string `json:"kind"`
+		Reason string `json:"reason"`
+	}
+	var told []string
+	for _, message := range s.f.notices.acceptedOn(s.childTopic) {
+		var sent notice
+		if json.Unmarshal([]byte(message.Payload), &sent) == nil && sent.Kind == "close-refused" {
+			told = append(told, sent.Reason)
+		}
+	}
+	s.refusal.told = told
+	return len(told) > 0
 }
 
 // addJoinAndRefuseOtherVersions lets the child's architect select the version that adds join f3 of

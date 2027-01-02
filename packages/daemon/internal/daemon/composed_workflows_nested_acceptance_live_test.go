@@ -131,7 +131,7 @@ func (n *nestedChild) merge(label, id string, pull composedPull) composedFinaliz
 func composedNestedAcceptance(t *testing.T) {
 	f := newComposedOutside(t, "nested-acceptance")
 	n := newNestedChild(f, "accepted", f.deliveryListener())
-	owner := composedTaskAs(composedReviewOwner, "acceptance")
+	owner := composedTaskAs(composedReviewOwner, "acceptance", "j-check")
 	owner["agent"], owner["attests"] = "owner", []string{"j-check"}
 	pull := n.joined("accepted", owner)
 	f.home.boot()
