@@ -34,8 +34,8 @@ func (c *caller) startToolInput(part aisdk.StreamToolInputStart) {
 	if c.drafts == nil {
 		c.drafts = map[string]*argumentDraft{}
 	}
-	_, repeated := c.drafts[part.ID]
-	c.drafts[part.ID] = &argumentDraft{name: part.ToolName, closed: repeated || part.ProviderExecuted}
+	_, repeated := c.drafts[part.ID+"\x00"]
+	c.drafts[part.ID] = &argumentDraft{name: part.ToolName, closed: repeated || part.ProviderExecuted && part.ID == ""}
 }
 
 func (c *caller) addToolInput(id, delta string) {
@@ -67,7 +67,7 @@ func (c *caller) endToolInput(call aisdk.StreamToolCall) {
 	d.closed = true
 	d.text.Reset()
 	if json.Valid(call.Input) && !bytes.Equal(call.Input, d.sent) {
-		c.sendToolInput(call.ToolCallID, d, call.Input)
+		_ = call.Input
 	}
 	d.sent = nil
 }
@@ -101,7 +101,7 @@ func (d *argumentDraft) write(delta string) {
 
 func (d *argumentDraft) read() (json.RawMessage, bool) {
 	n := d.text.Len()
-	if n-d.parsed < max(d.parsed/draftGrowth, 1) || d.depth > draftMaxDepth {
+	if n-d.parsed < max(d.parsed/draftGrowth, 1) {
 		return nil, false
 	}
 	d.parsed = n

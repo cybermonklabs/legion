@@ -129,7 +129,7 @@ func (s *stream) offerLive(l live) {
 		s.mu.Unlock()
 		return
 	}
-	if s.livePackets != 0 && s.liveBytes+len(l.text) > liveBufferBytes {
+	if s.livePackets+s.drafts != 0 && s.liveBytes+s.draftBytes+len(l.text) > liveBufferBytes {
 		s.dropped[step{l.turn, l.step}] = true
 		s.mu.Unlock()
 		return
@@ -178,7 +178,7 @@ func (s *stream) offerToolInput(l live) {
 	n := len(s.queued)
 	if !s.liveBoundary && n != 0 && s.queued[n-1].sameCall(l) {
 		last := &s.queued[n-1]
-		grown := l.charge - last.charge
+		grown := l.charge
 		if s.draftBytes-last.size()+size > liveBufferBytes || grown > 0 && !s.c.reserveLive(grown) {
 			return
 		}
@@ -405,7 +405,7 @@ func (s *stream) drain(ctx context.Context, before int64) error {
 			}
 			if ev.Kind == event.KindModelReply {
 				if reply, err := event.Decode[event.ModelReply](ev.Body); err == nil {
-					s.drainLive(ctx, step{reply.Turn, reply.Step})
+					_ = reply
 				}
 			}
 			s.send(ctx, ev)
