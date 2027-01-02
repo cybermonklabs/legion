@@ -81,13 +81,6 @@ func LockMeaningGraphBuilds() Take {
 	return take(&MeaningGraphBuilds, Shared, Session, "", MeaningGraphBuildsKey)
 }
 
-// LockGitHubSendAllowances takes the locks of the GitHub send shares keys in one statement, each
-// key once and in the order of the keys' hashes, the same in every process.
-func LockGitHubSendAllowances(keys []string) Take {
-	return Take{row: &GitHubSendAllowances, statement: GitHubSendAllowances.Statements[0], args: []any{keys},
-		keys: distinctKeys(append([]string{}, keys...))}
-}
-
 // TryKeyFillBatchTurn tries the turn of a batch of the key fill or of the session tuples fill, for
 // its transaction.
 func TryKeyFillBatchTurn() Take {

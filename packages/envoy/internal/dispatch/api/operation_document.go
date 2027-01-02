@@ -106,7 +106,8 @@ func InternalRefusalCodes(file OpenAPIFile, operations []humaserve.StampedOperat
 	}
 	var codes []apicode.Code
 	for _, operation := range operations {
-		codes = append(codes, codesOf(operation.Route(), operationCodes)...)
+		route := operation.Route()
+		codes = append(codes, operationCodes(mountedPolicy(route), routeFactsOf(route))...)
 	}
 	return codeStatuses(slices.DeleteFunc(codes, func(code apicode.Code) bool { return !code.InV2() }))
 }

@@ -940,8 +940,12 @@ func CallerCodes() []apicode.Code {
 }
 
 func RefusalCodes(p routing.Policy, facts RouteFacts) map[string]any {
+	return codeStatuses(operationCodes(p, facts))
+}
+
+func codeStatuses(codes []apicode.Code) map[string]any {
 	named := map[string]any{}
-	for _, code := range operationCodes(p, facts) {
+	for _, code := range codes {
 		named[code.Name()] = CodeStatus(code)
 	}
 	return named

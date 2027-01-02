@@ -1796,7 +1796,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The view decides by the cause and not by the reason, since the outbox sends a copy without a long reason when an event is too large.
   Each path that knows its reader applies that rule.
   The API's event lists and its live socket, the listener and `envoy-dispatch issue-records` take `contracts.DispatchEventProjection`, which applies it in `redactDispatchIssueEvent`.
-  It does not reach the event store's public view, which applies the rule in its own SQL.
+  Neither reaches the event store's public view, which applies the rule in its own SQL.
   A login that reads the event stream itself gets the payload whole, since a cut before the publish would take the reason from a session that may see both issues.
 
 - Invocation advertising is deployment configuration, not a handler feature gate.

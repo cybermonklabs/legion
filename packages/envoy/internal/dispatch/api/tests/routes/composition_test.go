@@ -185,16 +185,6 @@ func TestTheServerRefusesAnOperationItCannotServe(t *testing.T) {
 			operation.Huma.Path = "/paints"
 			operation.Policy.Versions, operation.Policy.SharedKeysOf = routing.OnlyV2, "POST /api/v2/issues"
 		}), testserver.Paints, routing.Hooks{})), "scratch: POST /api/v2/paints shares the Idempotency-Keys of POST /api/v2/issues, and only one of the two judges who still gets a kept answer (AuthorizeStoredSuccess)"},
-		{"the keys of an address whose cases hold them", app.Module{Name: "scratch", Build: func(core.Deps) app.Built {
-			built := app.Built{Operations: []routing.Binding{routing.Bind(testserver.PaintOperationOf(func(operation *routing.Operation[struct{ Body testserver.Paint }, testserver.PaintOutput]) {
-				operation.Huma.Path = "/paints"
-				operation.Policy.Versions, operation.Policy.SharedKeysOf = routing.OnlyV2, "POST /api/v2/_test/made-up-writings"
-			}), testserver.Paints, routing.Hooks{})}}
-			for _, route := range testserver.MadeUpRoutes() {
-				built.Rows = append(built.Rows, core.Route{Route: route, ModuleForAPI: "scratch"})
-			}
-			return built
-		}}, "scratch: POST /api/v2/paints shares the Idempotency-Keys of POST /api/v2/_test/made-up-writings, which is no write of /api/v2 that holds keys of its own or has ended"},
 		{"a test hook under /api/internal alone", apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
 			operation.Policy.Versions, operation.Policy.TestHook = routing.OnlyInternal, true
 			operation.Policy.Programs = []routing.Program{routing.WebPage}

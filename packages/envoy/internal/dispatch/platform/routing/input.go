@@ -8,10 +8,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-
-	"github.com/danielgtaylor/huma/v2"
-
-	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 )
 
 // Chain is what the policy layer knows of a request beside its parameters and its body. An input
