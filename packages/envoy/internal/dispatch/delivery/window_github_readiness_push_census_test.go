@@ -1229,6 +1229,65 @@ func TestGitHubReadinessStartCensusServesAnOwedPush(t *testing.T) {
 	}
 }
 
+// A push that arrives while the census at start lists stays owed: the census at start claims the
+// pushes it serves before it lists, as the census worker does, so it clears no push it did not
+// list after.
+//
+// Fails where the census at start clears a second push of a release branch that came while it
+// listed: the push before it kept the repository's push time, and the census's coverage cleared it.
+func TestGitHubReadinessStartCensusKeepsAPushDuringItsListingOwed(t *testing.T) {
+	t.Parallel()
+	f := newPushCensusFixture(t, "release", 1)
+	f.answer("release-base")
+	f.push(t, "release", "base", "release-base")
+	f.advanceTo(t, f.clock.Now().Add(pushCensusBound+time.Second))
+	before := f.listings.Load()
+	listing, release := make(chan struct{}), make(chan struct{})
+	f.fake.mu.Lock()
+	queryTime := f.fake.readinessQueryTime
+	f.fake.readinessQueryTime = func(repo, query string) {
+		if isReadinessRunListing(query) {
+			close(listing)
+			<-release
+		}
+		queryTime(repo, query)
+	}
+	f.fake.mu.Unlock()
+	released := false
+	defer func() {
+		if !released {
+			close(release)
+		}
+	}()
+	finished := make(chan error, 1)
+	go func() { finished <- f.r.sweepGitHubReadiness(t.Context()) }()
+	select {
+	case <-listing:
+	case err := <-finished:
+		t.Fatalf("control: the census at start did not list: %v", err)
+	case <-testwait.Context(t).Done():
+		t.Fatal("control: the census at start did not reach the GitHub listing")
+	}
+	f.fake.mu.Lock()
+	f.fake.readinessQueryTime = queryTime
+	f.fake.mu.Unlock()
+	pushed := f.clock.Now()
+	f.push(t, "release", "release-base", "second-release-base")
+	close(release)
+	released = true
+	if err := testwait.Receive(t, "the census at start to finish", finished); err != nil {
+		t.Fatal(err)
+	}
+	f.age(t, f.clock.Now().Sub(pushed))
+	f.requireBase(t, "release-base")
+	f.answer("second-release-base")
+	f.advanceTo(t, pushed.Add(pushCensusBound))
+	if listed, _ := f.runDue(t); !listed || f.listings.Load()-before != 2 {
+		t.Errorf("the push during the census at start received %d listings including the census at start's, want two by its own deadline", f.listings.Load()-before)
+	}
+	f.requireBase(t, "second-release-base")
+}
+
 // A default-branch move an older worker commits after the census read the repository's row, and
 // before it stores its coverage, keeps a census owed when the census read another commit: the
 // coverage it stores does not serve the move.

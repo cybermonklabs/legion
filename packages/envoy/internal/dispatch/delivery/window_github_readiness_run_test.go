@@ -816,6 +816,12 @@ func TestReadinessRejectsAHeadConfirmationForAnotherRepository(t *testing.T) {
 	}
 }
 
+// Without the event feed no repair runs: the census lists every five minutes, and the listing five
+// minutes after the boot's reads the approval. That is two listings, the count of a census every
+// five minutes from the boot.
+//
+// Fails where the census lists more often than every five minutes without the feed, or where no
+// listing reads the approval within five minutes.
 func TestRunReadinessRepairsWithoutEventFeed(t *testing.T) {
 	t.Parallel()
 	rig := startReadinessRun(t, "REVIEW_REQUIRED", false, false)
@@ -826,7 +832,7 @@ func TestRunReadinessRepairsWithoutEventFeed(t *testing.T) {
 		o := rig.observation(t)
 		return o != nil && o.Review == "APPROVED"
 	})
-	rig.require(t, "APPROVED", "base", 1)
+	rig.require(t, "APPROVED", "base", 2)
 }
 
 func TestReadinessResumesPendingMergeabilityAfterRestart(t *testing.T) {
@@ -1355,9 +1361,10 @@ func (rig *readinessRunTest) awaitRepairs(t *testing.T, want int) {
 }
 
 // TestReadinessWaitAfterAFailedReadArmsItsMinute refuses each targeted read of #7, so the repair
-// backs acme/widgets off for the wake gap. Before that retry the window's row of the repository is
-// deleted, as before the window's first read: at the retry the repair reads nothing from GitHub and
-// arms its next pass a minute later, not at the refused read's retry, which has then passed.
+// holds acme/widgets for one minute (windowReadinessRetryAfter). Before that retry the window's row
+// of the repository is deleted, as before the window's first read: at the retry the repair reads
+// nothing from GitHub and arms its next pass a minute later, not at the refused read's retry, which
+// has then passed.
 func TestReadinessWaitAfterAFailedReadArmsItsMinute(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1420,7 +1427,8 @@ func TestReadinessWaitAfterAFailedReadArmsItsMinute(t *testing.T) {
 }
 
 // A read the repair fails, as a refused request, holds its repository for a minute, but another
-// pull request of that repository whose conflict retry falls due sooner is read at its own time.
+// pull request of that repository whose conflict retry falls due sooner is read at its own time,
+// on the database clock: #7, due when the failed pass selected it, waits for the hold.
 func TestReadinessRepairKeepsAnotherPullsRetryAfterAFailedRead(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1433,9 +1441,13 @@ func TestReadinessRepairKeepsAnotherPullsRetryAfterAFailedRead(t *testing.T) {
 	if !scaleReadinessStored(t, r, 7) || !scaleReadinessStored(t, r, 8) {
 		t.Fatal("control: the first read did not store #7 and #8")
 	}
+	before, err := r.windowClock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := r.pool.Exec(ctx, `update pull_request_window_facts set
 		github_readiness_fence = case when number = 8 then coalesce(github_readiness_fence, '{}') || jsonb_build_object(
-			'retry', true, 'retries', 1, 'retry_at', clock_timestamp() + interval '10 seconds') else github_readiness_fence end,
+			'retry', true, 'retries', 1, 'retry_at', clock_timestamp() + interval '30 seconds') else github_readiness_fence end,
 		github_readiness_invalidated_at = case when number = 7 then clock_timestamp() else github_readiness_invalidated_at end
 		where repo = 'acme/widgets' and number in (7, 8)`); err != nil {
 		t.Fatal(err)
@@ -1462,9 +1474,57 @@ func TestReadinessRepairKeepsAnotherPullsRetryAfterAFailedRead(t *testing.T) {
 	if refused.Load() == 0 {
 		t.Fatal("control: the repair did not ask GitHub for #7")
 	}
-	if delay := next.Sub(clock.Now()); delay < windowWakeGap || delay > 15*time.Second {
-		t.Fatalf("after a refused read of #7 the repair armed its next pass %s later, want #8's conflict retry about ten seconds away", delay)
+	after, err := r.windowClock(ctx)
+	if err != nil {
+		t.Fatal(err)
 	}
+	elapsed := after.Sub(before)
+	if delay := next.Sub(clock.Now()); delay < 30*time.Second-elapsed || delay > 30*time.Second+elapsed {
+		t.Fatalf("after a refused read of #7 the repair armed its next pass %s later, want #8's conflict retry 30s after the setup, %s of database time ago", delay, elapsed)
+	}
+}
+
+// A repair read that answers a pull request less than five minutes after its invalidation owes the
+// census a listing (windowReadinessEventCensus), so the repair wakes the census: the census then
+// counts its deadline from that read, not from a look it took while the pull request was unread.
+// A repair read long after the invalidation owes no listing and wakes nothing.
+//
+// Fails where the repair stores a read that owes a listing without waking the census, or wakes it
+// for a read that owes none.
+func TestReadinessRepairWakesTheCensusForAnEventItRead(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	seedWindowRepository(t, ctx, r.pool)
+	listener := listenConn(t, ctx, r.pool, MergeWindowReadinessBackstopChannel)
+	seedDueReadinessPulls(t, r, fake, 7, 7)
+	if _, err := r.refreshGitHubReadiness(ctx); err != nil && !errors.Is(err, errReadinessIncomplete) {
+		t.Fatal(err)
+	}
+	if !scaleReadinessStored(t, r, 7) {
+		t.Fatal("control: the repair did not store #7")
+	}
+	if got := notificationsBeforeMarker(t, ctx, r.pool, listener, MergeWindowReadinessBackstopChannel); len(got) == 0 || got[0].Payload != "" {
+		t.Errorf("the repair read of #7 right after its invalidation did not wake the census: %v", got)
+	}
+	tag, err := r.pool.Exec(ctx, `update pull_request_window_facts set
+		github_readiness_invalidated_at = github_readiness_invalidated_at - interval '10 minutes',
+		github_readiness_fence = jsonb_build_object('head', head_sha, 'retry', true, 'retries', 1,
+			'retry_at', clock_timestamp() - interval '1 second')
+		where repo = 'acme/widgets' and number = 7`)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("setup: owe #7 a retry ten minutes after its invalidation: %v, %v", tag, err)
+	}
+	reads := readinessReadsOfSeven(fake)
+	if _, err := r.refreshGitHubReadiness(ctx); err != nil && !errors.Is(err, errReadinessIncomplete) {
+		t.Fatal(err)
+	}
+	again := readinessReadsOfSeven(fake) - reads
+	if again == 0 {
+		t.Fatal("control: the repair did not read #7 for its retry")
+	}
+	requireNotifiedBeforeMarker(t, ctx, r.pool, listener, MergeWindowReadinessBackstopChannel,
+		"a repair read ten minutes after the invalidation", false)
 }
 
 func primeNativeReviewPolicyPull(t *testing.T, mergeable string, more ...int) (*WindowReconcile, *windowTestGitHub) {

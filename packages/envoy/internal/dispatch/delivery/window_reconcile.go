@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -60,6 +61,9 @@ type WindowReconcile struct {
 	readinessWaitMu     sync.Mutex
 	readinessWaitWarned map[string]time.Time
 	readinessSweepTurn  sync.Mutex
+	readinessUnrepaired atomic.Bool
+	readinessCensusMu   sync.Mutex
+	readinessCensusAt   map[string]time.Time
 	rules               *BranchRulesReader
 	events              WindowEventFeed
 	verdictAppID        string
@@ -274,9 +278,10 @@ const (
 //     elsewhere may be a sibling's refresh, which serves no period. While a pass is owed this
 //     process tries the pass again a gap later and makes no refresh, so no refresh of its own
 //     consumes the period either.
-//   - With readiness enabled, splitReadinessWake gives each wake to the ordinary loop and a separate
-//     bounded reader under repairLeases, which tracks the next deadline for named pull requests. It
-//     runs without the event feed too, and never records repository coverage.
+//   - With readiness enabled, the event feed and a wake, splitReadinessWake gives each wake to the
+//     ordinary loop and a separate bounded reader under repairLeases, which tracks the next
+//     deadline for named pull requests and never records repository coverage. Without the feed
+//     or a wake no repair runs, and the backstop lists every five minutes in place of hourly.
 //   - With readiness enabled, readGitHubReadinessAtStart makes one complete read at start, tried
 //     again after a failed read with waits that double from one second up to five minutes, until
 //     every readiness repository holds coverage.
@@ -299,7 +304,11 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithCancel(ctx)
 		defer cancel()
-		wake = r.splitReadinessWake(ctx, repairLeases, wake)
+		if r.events != nil && wake != nil {
+			wake = r.splitReadinessWake(ctx, repairLeases, wake)
+		} else {
+			r.readinessUnrepaired.Store(true)
+		}
 		go func() {
 			r.readGitHubReadinessAtStart(ctx, sweepLeases)
 			r.runGitHubReadinessSweep(ctx, sweepLeases, r.readinessGapWake)

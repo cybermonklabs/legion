@@ -116,11 +116,27 @@ func (r *WindowReconcile) readinessCovered(ctx context.Context) bool {
 func (r *WindowReconcile) sweepGitHubReadiness(ctx context.Context) error {
 	var errs []error
 	for _, repo := range r.readiness {
+		if err := r.claimReadinessPushes(ctx, repo); err != nil {
+			errs = append(errs, fmt.Errorf("%s: reserve readiness listing: %w", repo, err))
+			continue
+		}
 		if _, err := r.readGitHubReadinessRepository(ctx, windowReadinessScope{repo: repo}, "start", true); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", repo, err))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// claimReadinessPushes moves the repository's pending push to the census about to start, so a
+// push that arrives while it reads stays pending for the next census.
+func (r *WindowReconcile) claimReadinessPushes(ctx context.Context, repo string) error {
+	return duty.WriteFenced(ctx, r.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update merge_window_repositories w
+			set github_readiness_census_push_at = `+windowReadinessFirstPush+`,
+				github_readiness_push_at = null
+			where repo = $1`, repo)
+		return err
+	})
 }
 
 func (r *WindowReconcile) runGitHubReadinessSweep(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
@@ -220,11 +236,13 @@ type windowReadinessScope struct {
 	eventSeconds  *float64
 	retryDelay    time.Duration
 	failures      int
-	pushClaimed   bool
 }
 
 func (r *WindowReconcile) readOwedGitHubReadiness(ctx context.Context) (time.Time, error) {
-	now := r.clock.Now()
+	period := windowColdReadAge
+	if r.readinessUnrepaired.Load() {
+		period = windowReadinessRetry
+	}
 	rows, err := r.pool.Query(ctx, `
 		select w.repo, gap.at,
 			extract(epoch from (`+windowReadinessLastAttempt+` + $4::interval) - statement_timestamp())::float8,
@@ -241,7 +259,7 @@ func (r *WindowReconcile) readOwedGitHubReadiness(ctx context.Context) (time.Tim
 		) gap on true
 		left join lateral (`+windowReadinessEventCensus+`) ev on true
 		where w.repo = any($1)
-		order by w.repo`, r.readiness, windowColdReadAge, windowReadinessPushDelay, windowReadinessRetry)
+		order by w.repo`, r.readiness, period, windowReadinessPushDelay, windowReadinessRetry)
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -260,6 +278,7 @@ func (r *WindowReconcile) readOwedGitHubReadiness(ctx context.Context) (time.Tim
 	if err != nil {
 		return time.Time{}, err
 	}
+	now := r.clock.Now()
 	var errs []error
 	var next time.Time
 	retryAt := func(at time.Time) {
@@ -299,6 +318,12 @@ func (r *WindowReconcile) readOwedGitHubReadiness(ctx context.Context) (time.Tim
 		case scope.hourlySeconds != nil:
 			reason = "hourly recovery"
 			due = now.Add(time.Duration(*scope.hourlySeconds * float64(time.Second)))
+			if period != windowColdReadAge {
+				reason = "census without repairs"
+				if at, ok := r.readinessCensusStart(scope.repo); ok && at.Add(period).After(due) {
+					due = at.Add(period)
+				}
+			}
 		}
 		if retry := now.Add(scope.retryDelay); scope.retryDelay > 0 && retry.After(due) {
 			due = retry
@@ -313,12 +338,7 @@ func (r *WindowReconcile) readOwedGitHubReadiness(ctx context.Context) (time.Tim
 			retryAt(due)
 			continue
 		}
-		if err := duty.WriteFenced(ctx, r.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-			return tx.QueryRow(ctx, `update merge_window_repositories w
-				set github_readiness_census_push_at = `+windowReadinessFirstPush+`,
-					github_readiness_push_at = null
-				where repo = $1 returning github_readiness_census_push_at is not null`, scope.repo).Scan(&scope.pushClaimed)
-		}); err != nil {
+		if err := r.claimReadinessPushes(ctx, scope.repo); err != nil {
 			errs = append(errs, fmt.Errorf("%s: reserve readiness listing: %w", scope.repo, err))
 			retryAt(start.Add(windowReadinessRetry))
 			continue
@@ -402,6 +422,15 @@ func (r *WindowReconcile) readGitHubReadinessScope(ctx context.Context, scope wi
 	return r.readGitHubReadinessRepository(ctx, scope, reason, false)
 }
 
+// readinessCensusStart is when, on the reconcile's clock, this process last started a census of
+// repo.
+func (r *WindowReconcile) readinessCensusStart(repo string) (time.Time, bool) {
+	r.readinessCensusMu.Lock()
+	defer r.readinessCensusMu.Unlock()
+	at, ok := r.readinessCensusAt[strings.ToLower(repo)]
+	return at, ok
+}
+
 func (r *WindowReconcile) readGitHubReadinessRepository(ctx context.Context, scope windowReadinessScope, reason string, mergedChecks bool) (bool, error) {
 	repo, err := settingRepo(scope.repo)
 	if err != nil {
@@ -409,6 +438,12 @@ func (r *WindowReconcile) readGitHubReadinessRepository(ctx context.Context, sco
 	}
 	cost := windowPassCost{lane: githubapp.GraphQLBulk, queryShare: windowReadinessSweepShare}
 	start := r.clock.Now()
+	r.readinessCensusMu.Lock()
+	if r.readinessCensusAt == nil {
+		r.readinessCensusAt = make(map[string]time.Time)
+	}
+	r.readinessCensusAt[strings.ToLower(repo.full)] = start
+	r.readinessCensusMu.Unlock()
 	bound := r.readinessSweepTimeout(ctx, repo.full)
 	readCtx := githubapp.WithInstallationReadRetry(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), pageRetry(r.clock))
 	readCtx, cancel := r.clock.WithTimeout(cost.requests.Observe(readCtx, repo.full), bound)
@@ -878,16 +913,13 @@ func readinessCoverageError(uncovered map[int]error) error {
 }
 
 func (r *WindowReconcile) queryReadinessBatch(ctx context.Context, repo windowRepo, numbers []int,
-	repairs map[int]windowReadinessRepair, cost *windowPassCost) (map[int]*windowGitHubPull, time.Time, error) {
+	cost *windowPassCost) (map[int]*windowGitHubPull, time.Time, error) {
 	vars := windowPullVariables{Owner: repo.owner, Name: repo.name, Numbers: numbers}
 	var declared, fields strings.Builder
-	for i, number := range numbers {
+	for i := range numbers {
 		fmt.Fprintf(&declared, ",$n%d:Int!", i)
-		selection := windowReadinessSubjectSelection
-		if !repairs[number].light {
-			selection = windowReadinessIdentity + windowReadinessSelection +
-				` latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReadinessReviewNodes + `}`
-		}
+		selection := windowReadinessIdentity + windowReadinessSelection +
+			` latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReadinessReviewNodes + `}`
 		fmt.Fprintf(&fields, " p%d:pullRequest(number:$n%d){%s}", i, i, selection)
 	}
 	if writes, ok := ctx.Value(readinessWriteContextKey{}).(context.Context); ok {
@@ -956,7 +988,7 @@ func (r *WindowReconcile) readinessRulesFirst(ctx context.Context, repo windowRe
 // the caller reads its facts again.
 func (r *WindowReconcile) readReadinessFacts(ctx context.Context, repo windowReadinessRepo, numbers []int,
 	expected map[int]windowReadinessCensusHead, cost *windowPassCost) (map[int]error, []int, error) {
-	pulls, started, err := r.queryReadinessBatch(ctx, repo.windowRepo, numbers, nil, cost)
+	pulls, started, err := r.queryReadinessBatch(ctx, repo.windowRepo, numbers, cost)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1310,12 +1342,13 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 				return false, err
 			}
 			fence.Retries++
+			fence.RetryFrom = stored.Truncate(time.Microsecond)
 			fence.RetryAt = stored.Add(wait.Ceiling(fence.Retries)).Truncate(time.Microsecond)
 			r.heardReadinessAsked(p.Number, stored)
 		case fence.Retry:
-			fence.RetryAt = time.Time{}
+			fence.RetryFrom, fence.RetryAt = time.Time{}, time.Time{}
 		default:
-			fence.Retries, fence.RetryAt = 0, time.Time{}
+			fence.Retries, fence.RetryFrom, fence.RetryAt = 0, time.Time{}, time.Time{}
 		}
 		if repairing && !covered && !interrupted && !newerHeld && p.State == "OPEN" &&
 			(fence.HeadRepairAt == nil || started.After(*fence.HeadRepairAt)) {

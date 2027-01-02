@@ -56,9 +56,9 @@ type readinessRepositoryBackoff struct {
 
 const maxReadinessFailures = 9
 
-// failed holds the repository for windowReadinessRetryAfter from now. selected is when the failed
-// pass selected the reads it owed: a read due then waits for the hold, and a deadline of another
-// pull request after it is kept (nextGitHubReadinessDeadline).
+// failed holds the repository for windowReadinessRetryAfter from now. selected is when, on the
+// database clock, the failed pass selected the reads it owed: a read due then waits for the hold,
+// and a deadline of another pull request after it is kept (nextGitHubReadinessDeadline).
 func (b readinessRepositoryBackoff) failed(now, selected time.Time) readinessRepositoryBackoff {
 	b.until, b.selected = now.Add(windowReadinessRetryAfter), selected
 	return b
@@ -185,10 +185,6 @@ var windowReadinessDue = `with open_pulls as (
 	) as due_at from observations o
 ), due as (
 	select repo, number, trunk, head_sha, base_ref, landing, read_at, head_repair_at, coalesce(base_sha, '') as base_sha,
-		coalesce(evidence->>'non_candidate' = 'true' and evidence->>'head' = head_sha
-			and evidence->>'base_ref' = base_ref and (invalidated_at is null or invalidated_at < read_at)
-			and (evidence->>'base' is distinct from base_sha
-				or evidence->>'mergeability_pending' = 'true'), false) as light,
 		greatest(due_at, ` + windowReadinessRepairHolds + `,
 			fence_at + make_interval(secs => ` + fmt.Sprint(mergewindow.RulesSettle.Seconds()) + `)) as due_at
 	from candidates where due_at is not null
@@ -198,7 +194,7 @@ type windowReadinessRepair struct {
 	number                 int
 	trunk                  string
 	head, baseRef, baseSHA string
-	light, landing         bool
+	landing                bool
 }
 
 func recordWindowReadinessRefusal(ctx context.Context, tx pgx.Tx, repo string, number int, at time.Time,
@@ -312,16 +308,20 @@ func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Le
 				}
 				now := r.clock.Now()
 				var held []string
-				var heldFor []float64
+				var heldSince []*time.Time
 				for repo, backoff := range retryAfter {
 					if now.Before(backoff.until) {
-						held, heldFor = append(held, repo), append(heldFor, now.Sub(backoff.selected).Seconds())
+						var since *time.Time
+						if selected := backoff.selected; !selected.IsZero() {
+							since = &selected
+						}
+						held, heldSince = append(held, repo), append(heldSince, since)
 					}
 				}
 				next, deadlineErr = r.nextGitHubReadinessDeadline(ctx, slices.DeleteFunc(eligible(), func(repo string) bool {
 					_, waits := waitUntil[repo]
 					return waits
-				}), held, heldFor)
+				}), held, heldSince)
 				if deadlineErr != nil {
 					r.logger.Error("dispatch: read the next readiness repair deadline", "error", deadlineErr)
 				}
@@ -377,19 +377,20 @@ func (r *WindowReconcile) nextPendingGitHubReadiness(ctx context.Context) (time.
 }
 
 // nextGitHubReadinessDeadline returns when the repair next owes a read in repos. A repository in
-// held failed a read heldFor seconds before now and waits for its hold: only a deadline after the
-// failed pass selected its reads counts there, as another pull request's conflict retry, and a read
-// that was due at the selection waits for the hold.
-func (r *WindowReconcile) nextGitHubReadinessDeadline(ctx context.Context, repos, held []string, heldFor []float64) (time.Time, error) {
+// held failed a read and waits for its hold; heldSince is the database time at which that pass
+// selected its reads, or nil where it selected none. Only a deadline after the selection counts
+// there, as another pull request's conflict retry, and a read that was due at the selection waits
+// for the hold.
+func (r *WindowReconcile) nextGitHubReadinessDeadline(ctx context.Context, repos, held []string, heldSince []*time.Time) (time.Time, error) {
 	if len(repos) == 0 {
 		return time.Time{}, nil
 	}
 	var seconds *float64
 	err := r.pool.QueryRow(ctx, windowReadinessDue+`
 		select extract(epoch from min(greatest(due_at, statement_timestamp())) - statement_timestamp())::float8
-		from due left join unnest($5::text[], $6::float8[]) held(repo, seconds) on lower(held.repo) = due.repo
-		where due_at is not null and (held.repo is null or due_at > statement_timestamp() - make_interval(secs => held.seconds))`,
-		repos, windowReadinessRetry, windowReadinessRefusedRetry, windowColdReadAge, held, heldFor).Scan(&seconds)
+		from due left join unnest($5::text[], $6::timestamptz[]) held(repo, selected_at) on lower(held.repo) = due.repo
+		where due_at is not null and (held.repo is null or due_at > coalesce(held.selected_at, statement_timestamp()))`,
+		repos, windowReadinessRetry, windowReadinessRefusedRetry, windowColdReadAge, held, heldSince).Scan(&seconds)
 	if err != nil || seconds == nil {
 		return time.Time{}, err
 	}
@@ -426,8 +427,7 @@ func (r *WindowReconcile) refreshGitHubReadinessPass(ctx context.Context, repos 
 			progress.resumeRepo = full
 			break
 		}
-		selected := r.clock.Now()
-		more, waits, err := r.repairReadinessRepository(ctx, full, &cost)
+		more, waits, selected, err := r.repairReadinessRepository(ctx, full, &cost)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", full, err))
 		}
@@ -468,29 +468,31 @@ func (r *WindowReconcile) refreshGitHubReadinessPass(ctx context.Context, repos 
 	return progress, errors.Join(errs...)
 }
 
-func (r *WindowReconcile) repairReadinessRepository(ctx context.Context, full string, cost *windowPassCost) (more, waits bool, err error) {
+// repairReadinessRepository reads the due facts of full. selected is the database time at which it
+// selected them, zero where it selected none.
+func (r *WindowReconcile) repairReadinessRepository(ctx context.Context, full string, cost *windowPassCost) (more, waits bool, selected time.Time, err error) {
 	repo, err := settingRepo(full)
 	if err != nil {
-		return false, false, err
+		return false, false, selected, err
 	}
 	rows, err := r.pool.Query(ctx, windowReadinessDue+`
-		select number, trunk, head_sha, base_ref, base_sha, light, landing from due where due_at <= statement_timestamp()
+		select number, trunk, head_sha, base_ref, base_sha, landing, statement_timestamp() from due where due_at <= statement_timestamp()
 		order by landing desc, head_repair_at nulls first, read_at nulls first, number limit $5`,
 		[]string{full}, windowReadinessRetry, windowReadinessRefusedRetry, windowColdReadAge, windowRepairReads+1)
 	if err != nil {
-		return false, false, err
+		return false, false, selected, err
 	}
 	due, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (windowReadinessRepair, error) {
 		var p windowReadinessRepair
-		err := row.Scan(&p.number, &p.trunk, &p.head, &p.baseRef, &p.baseSHA, &p.light, &p.landing)
+		err := row.Scan(&p.number, &p.trunk, &p.head, &p.baseRef, &p.baseSHA, &p.landing, &selected)
 		return p, err
 	})
 	if err != nil || len(due) == 0 {
-		return false, false, err
+		return false, false, selected, err
 	}
 	if due[0].trunk == "" {
 		r.warnReadinessWait(full)
-		return false, true, nil
+		return false, true, selected, nil
 	}
 	r.endReadinessWait(full)
 	n := min(len(due), windowRepairReads)
@@ -501,18 +503,10 @@ func (r *WindowReconcile) repairReadinessRepository(ctx context.Context, full st
 	}
 	scope, err := r.readinessRepo(ctx, repo, due[0].trunk, numbers[:n])
 	if err != nil {
-		return false, false, err
-	}
-	for number := range scope.taskSubjects {
-		if held, ok := repairs[number]; ok && held.light {
-			held.light = false
-			repairs[number] = held
-		}
+		return false, false, selected, err
 	}
 	ctx = cost.requests.Observe(ctx, repo.full)
-	if slices.ContainsFunc(numbers[:n], func(number int) bool { return !repairs[number].light }) {
-		r.readinessRulesFirst(ctx, scope, numbers[:n], cost)
-	}
+	r.readinessRulesFirst(ctx, scope, numbers[:n], cost)
 	var errs []error
 	var missed []windowReadinessMiss
 	hold := func(err error) error {
@@ -533,7 +527,7 @@ func (r *WindowReconcile) repairReadinessRepository(ctx context.Context, full st
 	}
 	for start := 0; start < n; start += windowReadinessCheckBatch {
 		if err := ctx.Err(); err != nil {
-			return false, false, hold(errors.Join(errors.Join(errs...), err))
+			return false, false, selected, hold(errors.Join(errors.Join(errs...), err))
 		}
 		end := min(n, start+windowReadinessCheckBatch)
 		batchMissed, err := r.readReadinessRepairs(ctx, scope, numbers[start:end], repairs, cost)
@@ -541,11 +535,11 @@ func (r *WindowReconcile) repairReadinessRepository(ctx context.Context, full st
 		if err != nil {
 			errs = append(errs, err)
 			if readinessPassNeedsBackoff(err) {
-				return false, false, hold(errors.Join(errs...))
+				return false, false, selected, hold(errors.Join(errs...))
 			}
 		}
 	}
-	return len(due) > n, false, hold(errors.Join(errs...))
+	return len(due) > n, false, selected, hold(errors.Join(errs...))
 }
 
 type windowReadinessMiss struct {
@@ -591,7 +585,7 @@ func (r *WindowReconcile) readTargetedReadinessBatch(ctx context.Context, repo w
 
 func (r *WindowReconcile) readTargetedReadinessFacts(ctx context.Context, repo windowReadinessRepo, numbers []int,
 	repairs map[int]windowReadinessRepair, cost *windowPassCost) (map[int]error, []int, error) {
-	pulls, started, err := r.queryReadinessBatch(ctx, repo.windowRepo, numbers, repairs, cost)
+	pulls, started, err := r.queryReadinessBatch(ctx, repo.windowRepo, numbers, cost)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -635,7 +629,7 @@ func (r *WindowReconcile) readTargetedReadinessFacts(ctx context.Context, repo w
 			}
 			repaired = true
 		}
-		if ref := windowReadinessRulesRef(*p); ref != "" && !held.light && (repo.candidate(*p) || repo.readsReviewCheckPolicy(*p)) {
+		if ref := windowReadinessRulesRef(*p); ref != "" && (repo.candidate(*p) || repo.readsReviewCheckPolicy(*p)) {
 			if _, read := cost.readinessRules[windowReadinessRuleKey{repo.full, ref}]; !read {
 				r.readinessRules(ctx, repo, ref, cost)
 				late = append(late, number)
@@ -651,43 +645,23 @@ func (r *WindowReconcile) readTargetedReadinessFacts(ctx context.Context, repo w
 		}
 		repo.taskSubjects = current.taskSubjects
 	}
-	var full []int
-	var fullRefs []string
-	var fullRepairs map[int]windowReadinessRepair
-	observations = slices.DeleteFunc(observations, func(subject windowReadinessSubject) bool {
-		p := subject.pull
-		held := repairs[p.Number]
-		if !held.light || !repo.candidate(p) {
-			return false
-		}
-		if fullRepairs == nil {
-			fullRepairs = make(map[int]windowReadinessRepair)
-		}
-		if held.baseRef != p.BaseRef {
-			held.baseSHA = ""
-		}
-		held.light, held.head, held.baseRef = false, p.Head, p.BaseRef
-		fullRepairs[p.Number] = held
-		full = append(full, p.Number)
-		if ref := windowReadinessRulesRef(p); ref != "" {
-			fullRefs = append(fullRefs, ref)
-		}
-		return true
-	})
 	repo.repairs = repairs
 	uncovered, err := r.storeReadinessSubjects(ctx, repo, observations, cost)
 	maps.Copy(missing, uncovered)
-	err = errors.Join(confirmationErr, err)
-	if err == nil && len(full) != 0 {
-		if err = ctx.Err(); err == nil {
-			for _, ref := range fullRefs {
-				r.readinessRules(ctx, repo, ref, cost)
-			}
-			uncovered, err = r.readTargetedReadinessBatch(ctx, repo, full, fullRepairs, cost)
-			maps.Copy(missing, uncovered)
+	if len(observations) != 0 {
+		stored := make([]int, 0, len(observations))
+		for _, subject := range observations {
+			stored = append(stored, subject.pull.Number)
+		}
+		if _, wakeErr := r.pool.Exec(readinessWriteContext(ctx), `select pg_notify($3, '') where exists (
+			select from pull_request_window_facts f where f.repo = $1 and f.number = any($2::int[])
+				and (f.github_readiness->>'read_at')::timestamptz > f.github_readiness_invalidated_at
+				and (f.github_readiness->>'read_at')::timestamptz < f.github_readiness_invalidated_at + `+windowReadinessEventDelay+`)`,
+			repo.full, stored, MergeWindowReadinessBackstopChannel); wakeErr != nil {
+			r.logger.Warn("dispatch: merge window readiness census wake", "repo", repo.full, "error", wakeErr)
 		}
 	}
-	return missing, late, err
+	return missing, late, errors.Join(confirmationErr, err)
 }
 
 func (r *WindowReconcile) reserveReadinessHeadRepair(ctx context.Context, repo string, held windowReadinessRepair, started time.Time, sent bool) error {

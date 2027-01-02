@@ -25,9 +25,13 @@ type readinessAnchor struct {
 	stored, at time.Time
 }
 
+// readinessAnchors keeps, by pull request, the last wait the repair stored (hearReadinessAsked).
+// since is the database time of the last shift of the test's times (readinessShiftTimes): a wait
+// stored after it was stored at the test clock's present time.
 type readinessAnchors struct {
-	mu   sync.Mutex
-	rows map[int]readinessAnchor
+	mu    sync.Mutex
+	rows  map[int]readinessAnchor
+	since time.Time
 }
 
 var readinessAnchorsOf sync.Map
@@ -56,7 +60,7 @@ func readinessRefresh(ctx context.Context, t *testing.T, r *WindowReconcile) (ti
 	next, err := r.refreshGitHubReadiness(ctx)
 	rows, queryErr := r.pool.Query(t.Context(), windowReadinessDue+`
 		select d.number, nullif(d.due_at, '-infinity'), clock_timestamp(),
-			(f.github_readiness_fence->>'retry_at')::timestamptz, coalesce((f.github_readiness_fence->>'retries')::int, 0),
+			(f.github_readiness_fence->>'retry_from')::timestamptz,
 			(f.github_readiness_fence->>'head_repair_held_at')::timestamptz
 		from due d left join pull_request_window_facts f on f.repo = d.repo and f.number = d.number
 		where d.due_at is not null`,
@@ -66,7 +70,7 @@ func readinessRefresh(ctx context.Context, t *testing.T, r *WindowReconcile) (ti
 	}
 	due, queryErr := pgx.CollectRows(rows, func(row pgx.CollectableRow) (readinessDueRow, error) {
 		var d readinessDueRow
-		return d, row.Scan(&d.number, &d.due, &d.now, &d.retryAt, &d.retries, &d.heldAt)
+		return d, row.Scan(&d.number, &d.due, &d.now, &d.retryFrom, &d.heldAt)
 	})
 	if queryErr != nil {
 		t.Fatal(queryErr)
@@ -80,7 +84,7 @@ func readinessRefresh(ctx context.Context, t *testing.T, r *WindowReconcile) (ti
 			from, ok := anchors.rows[d.number]
 			if !ok {
 				from = readinessAnchor{d.now, r.clock.Now()}
-				if stored, persisted := d.persisted(); persisted && !readinessAnchorsHeard {
+				if stored, persisted := d.persisted(anchors.since); persisted && !readinessAnchorsHeard {
 					from.stored = stored
 				}
 			}
@@ -94,27 +98,23 @@ func readinessRefresh(ctx context.Context, t *testing.T, r *WindowReconcile) (ti
 }
 
 type readinessDueRow struct {
-	number, retries int
-	due, retryAt    *time.Time
-	heldAt          *time.Time
-	now             time.Time
+	number         int
+	due, retryFrom *time.Time
+	heldAt         *time.Time
+	now            time.Time
 }
 
 // persisted is the database time at which the repair last stored the wait of d's pull request, the
-// time the readiness-asked hook reports in a testhooks build: the start of its missing-answer hold,
-// or the time its retry counts from, which is retry_at less the wait of its count of retries in a
-// row. Without the hook, a deadline counted from the later query's time would lose the time the
+// time the readiness-asked hook reports in a testhooks build: the start of its missing-answer hold
+// (head_repair_held_at), or the time its retry counts from (retry_from). Only a wait stored after
+// since, the last shift of the test's times, counts: the test clock stood at its present time then.
+// Without the hook, a deadline counted from the later query's time would lose the time the
 // database took since, where the repair's own clock stood still.
-func (d readinessDueRow) persisted() (time.Time, bool) {
+func (d readinessDueRow) persisted(since time.Time) (time.Time, bool) {
 	var stored time.Time
-	if d.heldAt != nil && !d.heldAt.After(d.now) {
-		stored = *d.heldAt
-	}
-	if d.retryAt != nil && d.retries > 0 {
-		for _, wait := range []time.Duration{windowConflictRetry.Ceiling(d.retries), windowReadinessRetryBackoff.Ceiling(d.retries)} {
-			if at := d.retryAt.Add(-wait); !at.After(d.now) && d.now.Sub(at) < 5*time.Second && at.After(stored) {
-				stored = at
-			}
+	for _, at := range []*time.Time{d.heldAt, d.retryFrom} {
+		if at != nil && !at.Before(since) && !at.After(d.now) && at.After(stored) {
+			stored = *at
 		}
 	}
 	return stored, !stored.IsZero()
@@ -139,7 +139,8 @@ func readinessPassTime(t *testing.T, r *WindowReconcile, clk *clocktest.Fake, d 
 
 func readinessShiftTimes(t *testing.T, r *WindowReconcile, d time.Duration) bool {
 	t.Helper()
-	if _, err := r.pool.Exec(t.Context(), `
+	var since time.Time
+	if err := r.pool.QueryRow(t.Context(), `
 		with heads as (
 			update pull_request_heads set checked_at = checked_at - $1::interval, event_at = event_at - $1::interval
 			where lower(repo) = 'acme/widgets'
@@ -155,25 +156,30 @@ func readinessShiftTimes(t *testing.T, r *WindowReconcile, d time.Duration) bool
 		), tips as (
 			update workflow_task_readiness_base_tips set observed_at = observed_at - $1::interval
 			where repo = 'acme/widgets'
-		)
-		update pull_request_window_facts set
+		), facts as (
+			update pull_request_window_facts set
 			github_readiness = case when github_readiness ? 'read_at' then jsonb_set(github_readiness, '{read_at}',
 				to_jsonb((github_readiness->>'read_at')::timestamptz - $1::interval)) else github_readiness end,
 			github_readiness_fence = github_readiness_fence
 				|| case when github_readiness_fence ? 'retry_at' then jsonb_build_object('retry_at',
 					(github_readiness_fence->>'retry_at')::timestamptz - $1::interval) else '{}'::jsonb end
+				|| case when github_readiness_fence ? 'retry_from' then jsonb_build_object('retry_from',
+					(github_readiness_fence->>'retry_from')::timestamptz - $1::interval) else '{}'::jsonb end
 				|| case when github_readiness_fence ? 'head_repair_at' then jsonb_build_object('head_repair_at',
 					(github_readiness_fence->>'head_repair_at')::timestamptz - $1::interval) else '{}'::jsonb end
 				|| case when github_readiness_fence ? 'head_repair_held_at' then jsonb_build_object('head_repair_held_at',
 					(github_readiness_fence->>'head_repair_held_at')::timestamptz - $1::interval) else '{}'::jsonb end,
 			github_readiness_invalidated_at = github_readiness_invalidated_at - $1::interval
-		where repo = 'acme/widgets'`, d); err != nil {
+			where repo = 'acme/widgets'
+		)
+		select clock_timestamp()`, d).Scan(&since); err != nil {
 		t.Error(err)
 		return false
 	}
 	anchors := readinessAnchorsFor(r)
 	anchors.mu.Lock()
 	defer anchors.mu.Unlock()
+	anchors.since = since
 	for number, a := range anchors.rows {
 		a.stored = a.stored.Add(-d)
 		anchors.rows[number] = a
