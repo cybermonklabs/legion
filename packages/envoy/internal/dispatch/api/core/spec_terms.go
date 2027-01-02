@@ -504,10 +504,5 @@ func (f SpecForm) nearestSpecRoot(ctx context.Context, q Queryer, parent *string
 	if err != nil {
 		return "", fmt.Errorf("read the ancestors of %s: %w", *parent, err)
 	}
-	for _, ancestor := range ancestors {
-		if slices.Contains(f.Roots, ancestor) {
-			return ancestor, nil
-		}
-	}
-	return "", nil
+	return ancestors.NearestOf(f.Roots), nil
 }

@@ -7,13 +7,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"net/http"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/artifacts/{id}/comments", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
+		Sight:      routing.SightPath,
+		OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree},
 		Description: "Comment on a project document or one of its quotes, " +
 			"a bearer naming its session in actor. " + core.CommentPartiesDescription + " " +
 			issuekit.LimitedCommentMentionDescription + "A reply names the " +
@@ -26,7 +28,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Recovery: core.RecoverableWrite[core.CommentRecovery]{Write: (&Server{Server: s}).createArtifactCommentV2, Replay: conversationkit.Of(s).ReplayComment}.On(s),
 		Resource: "comments", Kind: routing.KindCollection, Key: "{id}",
 		Body:       routing.RequestBody{Kind: routing.BodyJSON, Type: core.CommentInput{}},
-		Shape:      core.RouteShape{Status: http.StatusCreated, Response: conversationkit.CommentWriteResponse{}, Advice: displaymodel.WriteAdvice{}, Refusals: core.AnchorRefusalAnswers()},
+		Shape:      core.RouteShape{Status: http.StatusCreated, Response: core.CommentWriteResponse{}, Advice: displaymodel.WriteAdvice{}, Refusals: core.AnchorRefusalAnswers()},
 		Delegation: routing.DelegationDocumentComment,
 		Scope:      routing.ScopeProject, ProjectOf: routing.ProjectPathArtifact,
 		IDs:      documentkit.V2DocumentIDs(),

@@ -79,14 +79,14 @@ func checkedIssueStateReason(sent *string) (*string, error) {
 	if sent == nil {
 		return nil, nil
 	}
-	note := core.CreateMessageInput{Body: *sent}
-	if _, err := conversationkit.ValidateCreateMessage(&note); err != nil {
+	reason, err := conversationkit.MessageBody(*sent, apicode.InvalidMessage)
+	if err != nil {
 		return nil, err
 	}
-	if length := text.Units16(note.Body); length > contracts.DispatchEventBodyMax {
+	if length := text.Units16(reason); length > contracts.DispatchEventBodyMax {
 		return nil, apiform.CapExceeded("reason", length, contracts.DispatchEventBodyMax)
 	}
-	return &note.Body, nil
+	return &reason, nil
 }
 
 type issueStateRun struct {
@@ -208,7 +208,7 @@ type issueStatePlan struct {
 	plan     StatusChangePlan
 	joined   *issuekit.IssueWriteTransaction
 	noOp     bool
-	message  *conversationkit.StoredMessagePlan
+	reason   *conversationkit.PreparedIssueComment
 	summary  *conversationkit.PreparedIssueComment
 	results  []issuekit.IssueWriteResult
 	checks   map[string]requestkit.IssueStateCheck
@@ -455,10 +455,11 @@ func issueStateLockKeys(ctx context.Context, tx pgx.Tx, steps []core.StatusChang
 	chains := make(map[string][]string, len(steps))
 	var blockers []string
 	for _, step := range steps {
-		chain, err := refs.IssueAncestors(ctx, tx, step.Key)
+		above, err := refs.IssueAncestors(ctx, tx, step.Key)
 		if err != nil {
 			return nil, nil, err
 		}
+		chain := above.Every()
 		chains[step.Key] = chain
 		keys = append(keys, chain...)
 		if step.Reparent {
@@ -533,10 +534,8 @@ func (run *issueStateRun) apply(
 		return core.StatusChangeAnswer{}, err
 	}
 	if run.reason != nil {
-		var people []string
-		input := core.CreateMessageInput{Body: *run.reason, MentionPeople: &people}
 		var err error
-		planned.message, err = conversationkit.Of(s).PrepareStoredMessage(documentCtx, tx, run.change.Status, "", &run.key, input, "", false, run.writer.Actor)
+		planned.reason, err = conversationkit.Of(s).PrepareStateReason(documentCtx, tx, run.key, run.writer.Actor, *run.reason)
 		if err != nil {
 			return core.StatusChangeAnswer{}, err
 		}
@@ -576,18 +575,16 @@ func (run *issueStateRun) apply(
 		}
 		planned.appended = append(planned.appended, event)
 	}
-	if planned.summary != nil {
-		event, body, err := conversationkit.Of(s).QueuePreparedIssueComment(documentCtx, tx, ledger, planned.summary)
+	for _, comment := range []*conversationkit.PreparedIssueComment{planned.summary, planned.reason} {
+		if comment == nil {
+			continue
+		}
+		event, body, err := conversationkit.Of(s).QueuePreparedIssueComment(documentCtx, tx, ledger, comment)
 		if err != nil {
 			return core.StatusChangeAnswer{}, err
 		}
 		planned.appended = append(planned.appended, event)
 		planned.displays[run.key] = append(planned.displays[run.key], body)
-	}
-	if planned.message != nil {
-		if err := ledger.Queue(planned.message.Queue); err != nil {
-			return core.StatusChangeAnswer{}, err
-		}
 	}
 	if err := issuekit.Of(s).QueueRankOrderChanges(ctx, tx, ledger, run.writer.Actor, ranks, &planned.appended); err != nil {
 		return core.StatusChangeAnswer{}, err
@@ -657,12 +654,6 @@ func (run *issueStateRun) queueFinalIssueState(ctx context.Context, tx pgx.Tx, b
 func (run *issueStateRun) publish(ctx context.Context, committed time.Time, planned *issueStatePlan) {
 	s := run.server
 	s.PublishAt(ctx, committed, core.AppendedEvents(planned.appended...)...)
-	if planned.message != nil {
-		s.PublishAt(ctx, committed, planned.message.Event)
-		if payload, ok := planned.message.Event.Payload.(model.MessageEventPayload); ok && payload.BodyTruncated {
-			conversationkit.Of(s).StoreBodyDisplayTrees(ctx, planned.message.Message.ID, planned.message.Message.Body)
-		}
-	}
 	for key, bodies := range planned.displays {
 		conversationkit.Of(s).StoreBodyDisplayTrees(ctx, key, bodies...)
 	}

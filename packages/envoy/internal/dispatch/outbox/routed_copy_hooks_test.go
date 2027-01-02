@@ -107,7 +107,7 @@ func listenerOutboxFrames(t *testing.T) map[string]string {
 		actor   model.Actor
 		payload string
 	}{
-		{"comment.created", hidden, `{"id":"c","body":"Readable","author":` + writer + `}`},
+		{"comment.created", hidden, `{"id":"c","body":"Readable","author":` + writer + `,"reply_block":{"node":"comment/parent#b1","block_id":"b1","text":"Readable quote","deleted_by":` + writer + `},"reply_block_projects":[]}`},
 		{"comment.resolved", alice, `{"id":"c","body":"Readable","author":` + person + `,"resolved_by":` + writer + `}`},
 		{"message.created", hidden, `{"id":"m","body":"Readable","author":` + writer + `,"reply_block":{"node":"message/parent#b1","block_id":"b1","text":"Readable quote","deleted_by":` + writer + `}}`},
 		{"ask.opened", hidden, `{"id":"a","kind":"question","question":"Readable","author":` + writer + `}`},

@@ -416,13 +416,12 @@ func (s *taskStart) readSessionFit(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if mismatch == "" {
-		if mismatch, err = s.w.podPlaceSessionMismatch(ctx, s.snapshot, s.launch, s.agent); err != nil {
-			return err
-		}
+	otherAgent, err := s.w.podPlaceSessionMismatch(ctx, s.snapshot, s.launch, s.agent)
+	if err != nil {
+		return err
 	}
 	s.reuseRoleType = roleType
-	s.facts.Fit = taskgraph.SessionFit{Read: true, Mismatch: mismatch}
+	s.facts.Fit = taskgraph.SessionFit{Read: true, Mismatch: cmp.Or(otherAgent, mismatch)}
 	s.facts.NeedsNewProcess = s.needsNewProcess()
 	return nil
 }
@@ -453,6 +452,10 @@ func (s *taskStart) wait(ctx context.Context, step taskgraph.StartStep) error {
 		soon = func() { w.taskIssues.readSoon(s.hint()) }
 	}
 	switch step.Missing {
+	case taskgraph.MissingTurnEnd:
+		if s.turnEndsUnreported() {
+			later()
+		}
 	case taskgraph.MissingPodRound:
 		if s.facts.Failure == taskgraph.FailureNone && !s.facts.AwaitsPod {
 			return nil
@@ -516,6 +519,12 @@ func (s *taskStart) wait(ctx context.Context, step taskgraph.StartStep) error {
 			record.Notice{Kind: "pr-closed-unmerged", Role: claim.RoleArchitect, Reason: reason.Error()})
 	}
 	return nil
+}
+
+func (s *taskStart) turnEndsUnreported() bool {
+	f := s.facts
+	return f.Worker.State == taskgraph.WorkerInTurn && !f.RunsByCommand &&
+		(f.Message == taskgraph.MessageNone || f.Message == taskgraph.MessageOther || f.Message == taskgraph.MessageImported)
 }
 
 func (s *taskStart) startForMessage(ctx context.Context) error {
@@ -677,11 +686,16 @@ func (s *taskStart) bindText(ctx context.Context, step taskgraph.StartStep) (del
 		roleType = string(s.served.def.Type)
 	}
 	text, err := renderTaskLaunchBrief(s.snapshot, s.attempt, launch, s.confirmed,
-		taskTextOptions{CommentReviews: w.outbox.supervisor.deps.CommentReviews, TaskByCommand: step.ByCommand, ServesAs: s.served.typeServes, RoleType: roleType, Runs: s.c.Role, Branch: branch})
+		taskTextOptions{CommentReviews: w.outbox.supervisor.deps.CommentReviews, TaskByCommand: step.ByCommand, ServesAs: s.served.typeServes, RoleType: roleType, Runs: s.role, Branch: branch})
 	if err != nil {
 		return delivery, false, err
 	}
 	if step.ByCommand {
+		if step.Do == taskgraph.AttachProcess || step.Do == taskgraph.AwaitSession {
+			if err := w.taskTreeHold(ctx, s.issue, s.m.View().Claim); err != nil {
+				return delivery, false, err
+			}
+		}
 		saved, err := w.bindTaskText(ctx, s.client, launch, s.binding, s.snapshot, s.confirmed, text)
 		if taskCustodyRefusal(err) {
 			w.custodyRefusals.note(w.log, launch.TaskLaunch, err)
@@ -782,13 +796,20 @@ func (s *taskStart) start(ctx context.Context, step taskgraph.StartStep) (over b
 		return true, err
 	}
 	if step.Do == taskgraph.ReplaceSession || step.Do == taskgraph.RestartProcess {
+		if free, err := s.stillFree(ctx); !free || err != nil {
+			return true, err
+		}
 		if allowed, err := s.mayLaunch(ctx); !allowed || err != nil {
 			return true, err
 		}
 		if step.Do == taskgraph.RestartProcess {
 			err = m.StopReadyTaskProcess(ctx, s.c)
 		} else {
-			err = m.EndIncompatibleTaskSession(ctx, s.c, s.kind, s.role, step.Reason)
+			expected := s.c
+			if !step.Adopt {
+				expected.Pending = nil
+			}
+			err = m.EndIncompatibleTaskSession(ctx, expected, s.kind, s.role, step.Reason)
 		}
 		if err != nil {
 			return true, err
@@ -828,8 +849,12 @@ func (s *taskStart) start(ctx context.Context, step taskgraph.StartStep) (over b
 		}
 	}
 	if !step.Notice {
+		role := s.role
+		if step.Do == taskgraph.ResumeSession {
+			role = ""
+		}
 		return s.started(ctx, spec,
-			m.StartTaskProcess(withTaskLaunch(ctx, spec), s.launch.BindingID, nativeInPod, s.kind, prepare))
+			m.StartTaskProcessInRole(withTaskLaunch(ctx, spec), role, s.launch.BindingID, nativeInPod, s.kind, prepare))
 	}
 	if notice := s.c.Pending.ID; s.launch.RecoveryNotice != notice {
 		if err := w.bootStore.MarkTaskRecoveryNotice(ctx, s.launch, notice); err != nil {
@@ -850,7 +875,26 @@ func (s *taskStart) start(ctx context.Context, step taskgraph.StartStep) (over b
 		}
 	}
 	return s.started(ctx, spec,
-		m.StartTaskProcessWithRecoveryNotice(withTaskLaunch(ctx, spec), s.launch.BindingID, nativeInPod, s.kind, s.recoverNotice, s.confirmAgain, prepare))
+		m.StartTaskProcessWithRecoveryNotice(withTaskLaunch(ctx, spec), s.role, s.launch.BindingID, nativeInPod, s.kind, s.recoverNotice, s.confirmAgain, prepare))
+}
+
+func (s *taskStart) stillFree(ctx context.Context) (bool, error) {
+	decided, err := s.w.outbox.inboxDecided(ctx, s.c.Token)
+	if err != nil {
+		return false, err
+	}
+	state := s.m.View().Claim.State
+	if !decided {
+		s.w.deferTaskLaunch(s.launch, s.snapshot.Revision, "its worker has to be replaced and still has events to decide",
+			fmt.Errorf("%s is %s, and it has not decided the events in its inbox within %s", s.c.Token, state, inboxBound))
+		return false, nil
+	}
+	if state == supervise.StateWorking {
+		s.w.deferTaskLaunch(s.launch, s.snapshot.Revision, "its worker has to be replaced and began a turn",
+			fmt.Errorf("%s is %s", s.c.Token, state))
+		return false, nil
+	}
+	return true, nil
 }
 
 // launchSpec is what the start of the process is built from, with the placement that Dispatch confirmed.

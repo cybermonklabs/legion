@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -25,21 +26,30 @@ func (s *Server) getCommentBlocks(w http.ResponseWriter, r *http.Request) {
 	if !core.RequireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
-	s.writeItemBlocks(w, r, refs.ItemComment)
-}
-
-func (s *Server) getMessageBlocks(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.readableMessageThread(w, r); !ok {
+	if !s.AdmitsDirectPostRead(w, r) {
 		return
 	}
-	s.writeItemBlocks(w, r, refs.ItemMessage)
-}
-
-func (s *Server) writeItemBlocks(w http.ResponseWriter, r *http.Request, kind refs.ItemKind) {
+	if err := s.refuseUnreadOpening(r, core.Errorf(apicode.NotFound, "message not found")); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	who, ok := s.ActingReader(w, r)
 	if !ok {
 		return
 	}
+	who, err := s.postGraphReader(r.Context(), who, r.PathValue("id"))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.writeItemBlocks(w, r, refs.ItemComment, who)
+}
+
+func (s *Server) getMessageBlocks(w http.ResponseWriter, r *http.Request) {
+	s.getCommentBlocks(w, conversationkit.AsMessageRoute(r, true))
+}
+
+func (s *Server) writeItemBlocks(w http.ResponseWriter, r *http.Request, kind refs.ItemKind, who model.Actor) {
 	answer, err := s.itemBlocks(r.Context(), who, kind, r.PathValue("id"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -70,16 +80,13 @@ type queuedItemBlocks struct {
 }
 
 func (s *Server) queueItemBlocks(ctx context.Context, b *pgx.Batch, who model.Actor, kind refs.ItemKind, id string) (*queuedItemBlocks, error) {
-	who, err := s.GraphReader(ctx, who)
-	if err != nil {
-		return nil, err
-	}
 	read := &queuedItemBlocks{kind: kind, id: id}
-	b.Queue(itemBlockRowsQueries[kind], id).QueryRow(func(row pgx.Row) error {
+	b.Queue(itemBlockRowsQuery, id).QueryRow(func(row pgx.Row) error {
 		var err error
-		read.stored, err = scanItemBlockRows(ctx, row, kind, id)
+		read.stored, err = scanItemBlockRows(ctx, row, id)
 		return err
 	})
+	var err error
 	if read.item, err = refs.QueueItemNode(b, who, kind, id); err != nil {
 		return nil, err
 	}
@@ -198,8 +205,7 @@ type itemBlockRow struct {
 	changedAt                     *time.Time
 }
 
-var itemBlockRowsQueries = map[refs.ItemKind]string{
-	refs.ItemComment: `
+const itemBlockRowsQuery = `
 		select c.body, st.revision, st.owed_at is not null, st.body_sha256,
 		       b.ids, b.types, b.sums, b.positions, b.revisions, b.ats, c.author
 		from comments c
@@ -210,21 +216,9 @@ var itemBlockRowsQueries = map[refs.ItemKind]string{
 			       array_agg(changed_revision order by position) as revisions, array_agg(changed_at order by position) as ats
 			from comment_blocks where comment_id = c.id and position is not null
 		) b
-		where c.id = $1`,
-	refs.ItemMessage: `
-		select m.body, null::integer, st.owed_at is not null, st.body_sha256,
-		       b.ids, b.types, b.sums, b.positions, null::integer[], null::timestamptz[], null::jsonb
-		from messages m
-		left join message_block_state st on st.message_id = m.id
-		cross join lateral (
-			select array_agg(block_id order by position) as ids, array_agg(type order by position) as types,
-			       array_agg(text_sha256 order by position) as sums, array_agg(position order by position) as positions
-			from message_blocks where message_id = m.id and position is not null
-		) b
-		where m.id = $1`,
-}
+		where c.id = $1`
 
-func scanItemBlockRows(ctx context.Context, row pgx.Row, kind refs.ItemKind, id string) (storedItemBlocks, error) {
+func scanItemBlockRows(ctx context.Context, row pgx.Row, id string) (storedItemBlocks, error) {
 	var stored storedItemBlocks
 	var ids, types, sums []string
 	var positions []int
@@ -237,16 +231,15 @@ func scanItemBlockRows(ctx context.Context, row pgx.Row, kind refs.ItemKind, id 
 		return storedItemBlocks{}, err
 	}
 	if err != nil {
-		return storedItemBlocks{}, fmt.Errorf("read the blocks of %s %s: %w", kind, id, err)
+		return storedItemBlocks{}, fmt.Errorf("read the blocks of comment %s: %w", id, err)
 	}
 	for index := range ids {
-		row := itemBlockRow{blockID: ids[index], nodeType: types[index], textSHA256: sums[index], position: positions[index]}
-		if revisions != nil {
-			row.changedRevision, row.changedAt = revisions[index], ats[index]
-		}
-		stored.rows = append(stored.rows, row)
+		stored.rows = append(stored.rows, itemBlockRow{
+			blockID: ids[index], nodeType: types[index], textSHA256: sums[index], position: positions[index],
+			changedRevision: revisions[index], changedAt: ats[index],
+		})
 	}
-	if kind == refs.ItemComment && core.ViewerHidesRows(ctx) {
+	if core.ViewerHidesRows(ctx) {
 		var author model.Actor
 		if err := json.Unmarshal(authorJSON, &author); err != nil {
 			return storedItemBlocks{}, fmt.Errorf("read the author of comment %s: %w", id, err)

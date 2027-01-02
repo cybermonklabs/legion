@@ -297,9 +297,11 @@ func (s *Server) LoadIssue(ctx context.Context, q core.Queryer, key string) (mod
 	return issue, err
 }
 
-func (s *Server) loadIssues(ctx context.Context, q core.Queryer, keys []string) (map[string]model.Issue, error) {
+func loadIssuesOfDerivedEvents(ctx context.Context, q core.Queryer, keys []string) (map[string]model.Issue, error) {
 	issues := make(map[string]model.Issue, len(keys))
-	err := readIssueRows(ctx, q, issueRowsStatement, keys, func(issue model.Issue) { issues[issue.Key] = issue })
+	err := store.AsOwnerIn(ctx, q, store.OwnerDerivesIssueEvents, func(q store.Queryer) error {
+		return readIssueRows(ctx, q, issueRowsStatement, keys, func(issue model.Issue) { issues[issue.Key] = issue })
+	})
 	return issues, err
 }
 
@@ -317,7 +319,7 @@ func loadIssueEventPayloads(ctx context.Context, q core.Queryer, keys []string) 
 	return payloads, err
 }
 
-func readIssueRows(ctx context.Context, q core.Queryer, statement string, keys []string, each func(model.Issue), extra ...any) error {
+func readIssueRows(ctx context.Context, q store.Queryer, statement string, keys []string, each func(model.Issue), extra ...any) error {
 	if len(keys) == 0 {
 		return nil
 	}
