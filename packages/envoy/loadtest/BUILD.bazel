@@ -5630,6 +5630,7 @@ go_test(
         "key_cases_test.go",
     ],
     data = [
+        "job/issue-list-run.sh",
         "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",
         "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",
     ],

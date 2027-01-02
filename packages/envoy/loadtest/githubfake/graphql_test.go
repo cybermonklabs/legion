@@ -37,13 +37,13 @@ import (
 
 var drivenQueries = map[string]string{
 	"cmd/dispatch.appMergeStates.MergeStates":                                   "the merge states",
+	"cmd/dispatch.ciCompareRun.query":                                           "a head's checks for a comparison",
 	"internal/dispatch/cireconcile.Reconciler.queryRollups":                     "the CI rollups",
-	"internal/dispatch/delivery.WindowReconcile.nextWindowReviewPage":           "the merge window",
-	"internal/dispatch/delivery.WindowReconcile.readCodeOwnersFile":             "a CODEOWNERS file",
-	"internal/dispatch/delivery.WindowReconcile.readDirect":                     "the merge window",
-	"internal/dispatch/delivery.WindowReconcile.readMergeableTargets":           "the merge window",
+	"internal/dispatch/delivery.WindowReconcile.nextWindowReviewPage":           "the GitHub readiness sweep",
+	"internal/dispatch/delivery.WindowReconcile.confirmReadinessMembership":     "the GitHub readiness sweep",
+	"internal/dispatch/delivery.WindowReconcile.readDirectWithRepairs":          "the merge window",
 	"internal/dispatch/delivery.WindowReconcile.readOpen":                       "the merge window",
-	"internal/dispatch/delivery.WindowReconcile.readReadinessBatch":             "the GitHub readiness sweep",
+	"internal/dispatch/delivery.WindowReconcile.readReadinessFacts":             "the GitHub readiness sweep",
 	"internal/dispatch/delivery.WindowReconcile.readVerifiedReadinessReviews":   "the GitHub readiness sweep",
 	"internal/dispatch/delivery.WindowReconcile.readWindowQueue":                "the merge window",
 	"internal/dispatch/delivery.WindowReconcile.sweepGitHubReadinessRepository": "the GitHub readiness sweep",
@@ -52,6 +52,7 @@ var drivenQueries = map[string]string{
 	"internal/dispatch/githubapp.Client.FileAtRefs":                             "a file at refs",
 	"internal/dispatch/githubapp.Client.RepositoryAuthority":                    "a repository's authority",
 	"internal/dispatch/githubapp.Client.StatusContextJSON":                      "a status context",
+	"internal/dispatch/githubapp.Client.StatusContextsJSON":                     "a status context",
 	"internal/dispatch/mergebot/mergebotgithub.Reads.OpenPullRequests":          "the merge bot's open pull requests",
 	"internal/dispatch/mergebot/mergebotgithub.Reads.RemovalEvent":              "a merge-queue removal",
 }
@@ -67,22 +68,23 @@ var drivenQueries = map[string]string{
 // main sends (the merge states), whose function no test outside it calls, is sent as the server's
 // builder makes it and read by the server's decoder. The readiness sweep, which production first
 // runs five minutes after the merge window's reconcile starts, is called as its loop calls it, and
-// finds each open pull request ready: at its head and main's tip as the REST reads answer them,
-// its test merge commit made of the two, a required check that only the second page of its head's
-// rollup holds as the REST read of that check finds it, a change request's replacing approval
-// verified by the review's node id, and a ruleset's delivered policy read by the ruleset's id.
+// finds the one open pull request with reviews ready: at its head and main's tip as the REST reads
+// answer them, its test merge commit made of the two, a required check that only the second page of
+// its head's rollup holds as the REST read of that check finds it, each of its approvals, the last
+// of which only the second page of its reviews holds, and a change request's replacing approval
+// verified by the review's node id. The swept repository has more open pull requests than one page
+// of the list holds, which has the sweep confirm the list.
 // Each subtest records the server functions that sent its queries, read from the stack of each
 // request; a query the subtest sends itself is recorded as the package main function's whose text
 // it holds, unless it is the whole text of a function the test can call. drivenQueries names the
 // subtest that drives each function, and the test fails where that subtest did not drive it.
-// The fake answers every branch's rules with none, so the test answers two repositories' itself:
-// one's with a rule that requires code owners' review, for the merge window's pass to read its
-// CODEOWNERS file, and the readiness sweep's with that required check. The subtests whose server
-// code writes what it read to a Dispatch database skip without DISPATCH_TEST_DATABASE_URL.
+// The fake answers every branch's rules with none, so the test answers the swept repository's
+// itself, with that required check. The subtests whose server code writes what it read to a
+// Dispatch database skip without DISPATCH_TEST_DATABASE_URL.
 func TestTheFakeAnswersEachGraphQLQueryTheServerSends(t *testing.T) {
 	t.Parallel()
-	const owner, name, repository, owned, swept = "acme", "widgets", "acme/widgets", "acme/gadgets", "globex/plant"
-	const required, ruleset = "check-101", 7
+	const owner, name, repository, swept = "acme", "widgets", "acme/widgets", "globex/plant"
+	const required = "check-101"
 	sample := sampleOf(nil, 0, 3, 150)
 	paged, reviewed := 0, 0
 	for number := 10; paged == 0 || reviewed == 0; number++ {
@@ -110,16 +112,18 @@ func TestTheFakeAnswersEachGraphQLQueryTheServerSends(t *testing.T) {
 		{Repository: repository, Number: 20001, State: "merged"}, {Repository: repository, Number: 20002, State: "merged"},
 		{Repository: repository, Number: 9, State: "closed"}, {Repository: swept, Number: checked, State: "open"},
 	}
+	for number, unreviewed := 30_001, 0; unreviewed < 100; number++ {
+		if githubfake.ReviewCount(githubfake.HeadSHA(swept, number)) == 0 {
+			heads = append(heads, githubfake.Head{Repository: swept, Number: number, State: "open"})
+			unreviewed++
+		}
+	}
 	fake, err := githubfake.New(githubfake.Options{Repositories: repositories, Latency: githubfake.LatencyNone, Sample: sample, Heads: heads})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 	github := http.NewServeMux()
 	github.Handle("/", fake)
-	github.HandleFunc("GET /repos/"+owned+"/rules/branches/main", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`[{"type":"pull_request","parameters":{"required_approving_review_count":1,"require_code_owner_review":true}}]`))
-	})
 	github.HandleFunc("GET /repos/"+swept+"/rules/branches/main", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"` + required + `"}]}}]`))
@@ -251,6 +255,10 @@ func TestTheFakeAnswersEachGraphQLQueryTheServerSends(t *testing.T) {
 		}](t, body).Data; data == nil || data.Repository == nil || data.Repository.Object == nil || data.Repository.Object.Status != nil {
 			t.Errorf("%s's query read %s; want the commit %s, with no status, as the fake holds none", fn, body, head)
 		}
+		contexts, status, err := client.StatusContextsJSON(t.Context(), token, []githubapp.StatusContext{{Owner: owner, Repo: name, SHA: head, Context: statusContext}})
+		if err != nil || status != http.StatusOK || len(contexts) != 1 || contexts[0] != nil {
+			t.Errorf("StatusContextsJSON over the fake read %s with HTTP %d, %v; want 200 and no status of %s", contexts, status, err, head)
+		}
 		answers, err := cievents.Readers()[contracts.GithubStatusKind](t.Context(), client, token,
 			lanerepair.Object{Kind: contracts.GithubStatusKind, Repo: repository, HeadSHA: head, Name: statusContext})
 		if err != nil || len(answers) != 1 || answers[0].Status != http.StatusOK {
@@ -287,23 +295,66 @@ func TestTheFakeAnswersEachGraphQLQueryTheServerSends(t *testing.T) {
 		}
 	})
 
-	run("a CODEOWNERS file", func(t *testing.T) {
-		database := storetest.Open(t)
-		ctx := t.Context()
-		ownedMain := branchSHA(t, base, token, owned, "main")
-		reconcile := delivery.NewWindowReconcile(database.Pool, client, cievents.StoreReader{Queryer: database.Pool}, []string{owned}, slog.New(slog.DiscardHandler)).
-			WithHeads(delivery.NewAttributor(), nil)
-		if err := reconcile.Pass(ctx); err != nil {
-			t.Fatalf("the merge window's pass of %s over the fake: %v", owned, err)
+	run("a head's checks for a comparison", func(t *testing.T) {
+		const query = `query($first: Int!, $o0: String!, $n0: String!, $s0: GitObjectID!, $a0: String) { h0: repository(owner: $o0, name: $n0) { object(oid: $s0) { ... on Commit { oid checkSuites(first: 100) { nodes { databaseId status } }
+			statusCheckRollup { contexts(first: $first, after: $a0) { totalCount pageInfo { hasNextPage endCursor } nodes { __typename
+				... on CheckRun { id databaseId name status conclusion checkSuite { databaseId status } }
+				... on StatusContext { id context state createdAt } } } } } } } }`
+		drawn := 0
+		for _, number := range []int{paged, reviewed, 20001, 20002} {
+			head := githubfake.HeadSHA(repository, number)
+			body, status, _, err := client.GraphQL(t.Context(), token, query, map[string]any{"first": 100, "o0": owner, "n0": name, "s0": head, "a0": nil})
+			if err != nil || status != http.StatusOK {
+				t.Fatalf("the comparison's query over the fake answered %d %s, %v; want 200", status, body, err)
+			}
+			type suite struct {
+				ID     int64  `json:"databaseId"`
+				Status string `json:"status"`
+			}
+			answer := decode[struct {
+				Data struct {
+					H0 struct {
+						Object struct {
+							OID    string `json:"oid"`
+							Suites struct {
+								Nodes []suite `json:"nodes"`
+							} `json:"checkSuites"`
+							Rollup *struct {
+								Contexts struct {
+									TotalCount int `json:"totalCount"`
+									Nodes      []struct {
+										Status string `json:"status"`
+										Suite  suite  `json:"checkSuite"`
+									} `json:"nodes"`
+								} `json:"contexts"`
+							} `json:"statusCheckRollup"`
+						} `json:"object"`
+					} `json:"h0"`
+				} `json:"data"`
+			}](t, body).Data.H0.Object
+			want := sample.CheckRunCount(head)
+			if answer.OID != head {
+				t.Errorf("the comparison's query read the commit %q; want %s", answer.OID, head)
+			}
+			if want == 0 {
+				if answer.Rollup != nil || len(answer.Suites.Nodes) != 0 {
+					t.Errorf("the comparison's query read %s of %s, which draws no check run; want no suite and no rollup", body, head)
+				}
+				continue
+			}
+			drawn++
+			if answer.Rollup == nil || answer.Rollup.Contexts.TotalCount != want || len(answer.Rollup.Contexts.Nodes) != min(want, 100) ||
+				len(answer.Suites.Nodes) != 1 || answer.Suites.Nodes[0].ID <= 0 || answer.Suites.Nodes[0].Status != "COMPLETED" {
+				t.Fatalf("the comparison's query read %s of %s; want its %d check runs and its one completed suite", body, head, want)
+			}
+			for _, run := range answer.Rollup.Contexts.Nodes {
+				if run.Status != "COMPLETED" || run.Suite != answer.Suites.Nodes[0] {
+					t.Fatalf("the comparison's query read a check run %+v of %s; want it completed, in the suite %+v", run, head, answer.Suites.Nodes[0])
+				}
+			}
 		}
-		var path, content, unread, read string
-		if err := database.Pool.QueryRow(ctx, `select path, content, unread, base_sha from merge_window_code_owners where repo = $1`, owned).
-			Scan(&path, &content, &unread, &read); err != nil {
-			t.Fatalf("read the CODEOWNERS file the pass recorded of %s, whose branch rules require code owners' review: %v", owned, err)
-		}
-		if path != ".github/CODEOWNERS" || content != "" || unread != "" || read != ownedMain {
-			t.Errorf("readCodeOwnersFile recorded %q at %s with the content %q, unread %q; want the fake's empty file at .github/CODEOWNERS, the first path it reads, at main %s, as the REST read of main answers it",
-				path, read, content, unread, ownedMain)
+		if drawn == 0 {
+			t.Fatal("UNKNOWN: none of the compared heads draws a check run")
 		}
 	})
 
@@ -339,7 +390,7 @@ func TestTheFakeAnswersEachGraphQLQueryTheServerSends(t *testing.T) {
 	run("the merge window", func(t *testing.T) {
 		database := storetest.Open(t)
 		ctx := t.Context()
-		const approved, unread = 7, 8
+		const unread = 8
 		unreadHead := githubfake.HeadSHA(repository, unread)
 		eventAt := time.Now().Add(-time.Hour)
 		if err := delivery.UpsertPullRequestHead(ctx, database.Pool, nil, delivery.PullRequestHead{
@@ -349,22 +400,18 @@ func TestTheFakeAnswersEachGraphQLQueryTheServerSends(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("store the head of #8: %v", err)
 		}
-		if _, err := database.Pool.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha) values ($1, $2, $3)`, repository, unread, unreadHead); err != nil {
+		if _, err := database.Pool.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha, github_readiness)
+			values ($1, $2, $3, '{"review":"APPROVED"}')`, repository, unread, mainSHA); err != nil {
 			t.Fatalf("store #8's window facts: %v", err)
-		}
-		if _, err := database.Pool.Exec(ctx, `insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at)
-			values ($1, $2, 'alice', 1, 'APPROVED', $3, now())`, repository, approved, githubfake.HeadSHA(repository, approved)); err != nil {
-			t.Fatalf("store #7's approval: %v", err)
 		}
 		before := countsOf(t, base)
 		reconcile := delivery.NewWindowReconcile(database.Pool, client, cievents.StoreReader{Queryer: database.Pool}, []string{repository}, slog.New(slog.DiscardHandler)).
-			WithHeads(delivery.NewAttributor(), nil).WithMergeableReadSince(time.Now(), time.Minute).
-			WithApprovalCheck(mergewindow.ApprovalCheck{Name: "approval", AppID: 1})
-		if err := reconcile.Pass(ctx); err != nil {
-			t.Fatalf("the merge window's pass over the fake: %v", err)
+			WithHeads(delivery.NewAttributor(), nil)
+		if whole, err := reconcile.Sweep(ctx); err != nil || !whole {
+			t.Fatalf("the merge window's pass over the fake read each pull request %t, %v; want each", whole, err)
 		}
-		if queries := sum(countsOf(t, base).Requests["POST /graphql"]) - sum(before.Requests["POST /graphql"]); queries < 5 {
-			t.Errorf("the pass sent %d GraphQL queries; want the mergeability read, the queue, the open list, the review page and the direct read", queries)
+		if queries := sum(countsOf(t, base).Requests["POST /graphql"]) - sum(before.Requests["POST /graphql"]); queries < 3 {
+			t.Errorf("the pass sent %d GraphQL queries; want the queue, the open list and the direct read", queries)
 		}
 		var branch, baseSHA string
 		if err := database.Pool.QueryRow(ctx, `select default_branch, base_sha from merge_window_repositories where repo = $1`, repository).Scan(&branch, &baseSHA); err != nil {
@@ -374,30 +421,23 @@ func TestTheFakeAnswersEachGraphQLQueryTheServerSends(t *testing.T) {
 			t.Errorf("the queue's read recorded the default branch %q at %s; want main at %s, as the REST read of main answers", branch, baseSHA, mainSHA)
 		}
 		var directHead string
-		if err := database.Pool.QueryRow(ctx, `select head_sha from pull_request_window_facts where repo = $1 and number = $2`, repository, approved).Scan(&directHead); err != nil {
-			t.Fatalf("read #7's window facts: %v", err)
-		}
-		if want := githubfake.HeadSHA(repository, approved); directHead != want {
-			t.Errorf("the direct read recorded #7 at %s; want its seeded head %s", directHead, want)
-		}
 		var mergeableHead *string
-		if err := database.Pool.QueryRow(ctx, `select mergeable_head from pull_request_window_facts where repo = $1 and number = $2`, repository, unread).Scan(&mergeableHead); err != nil {
-			t.Fatalf("read #8's mergeability: %v", err)
+		if err := database.Pool.QueryRow(ctx, `select head_sha, mergeable_head from pull_request_window_facts where repo = $1 and number = $2`, repository, unread).Scan(&directHead, &mergeableHead); err != nil {
+			t.Fatalf("read #8's window facts: %v", err)
 		}
-		if mergeableHead == nil || *mergeableHead != unreadHead {
-			t.Errorf("the mergeability read recorded #8 mergeable at %v; want its seeded head %s", mergeableHead, unreadHead)
+		if directHead != unreadHead || mergeableHead == nil || *mergeableHead != unreadHead {
+			t.Errorf("the direct read recorded #8 at %s, mergeable at %v; want its seeded head %s in both", directHead, mergeableHead, unreadHead)
 		}
 		for _, number := range []int{paged, reviewed} {
 			head := githubfake.HeadSHA(repository, number)
-			var recorded string
-			var reviews int
-			if err := database.Pool.QueryRow(ctx, `select f.head_sha, (select count(*) from pull_request_reviews r
-				where r.repo = f.repo and r.number = f.number and r.state = 'APPROVED' and r.commit_sha = f.head_sha)
-				from pull_request_window_facts f where f.repo = $1 and f.number = $2`, repository, number).Scan(&recorded, &reviews); err != nil {
+			var recorded, decision string
+			var reviewSeen bool
+			if err := database.Pool.QueryRow(ctx, `select head_sha, coalesce(review_decision, ''), review_seen
+				from pull_request_window_facts where repo = $1 and number = $2`, repository, number).Scan(&recorded, &decision, &reviewSeen); err != nil {
 				t.Fatalf("read #%d's window facts: %v", number, err)
 			}
-			if want := githubfake.ReviewCount(head); recorded != head || reviews != want {
-				t.Errorf("the open list and its next pages of reviews (nextWindowReviewPage) recorded #%d at %s with %d approvals; want its seeded head %s with the %d its head draws", number, recorded, reviews, head, want)
+			if recorded != head || decision != "APPROVED" || !reviewSeen {
+				t.Errorf("the open list recorded #%d at %s, review %q, a review seen %t; want its seeded head %s, approved by the reviews its head draws", number, recorded, decision, reviewSeen, head)
 			}
 		}
 	})
@@ -457,8 +497,8 @@ func TestTheFakeAnswersEachGraphQLQueryTheServerSends(t *testing.T) {
 		var logged lockedBuffer
 		reconcile := delivery.NewWindowReconcile(database.Pool, client, cievents.StoreReader{Queryer: database.Pool}, []string{swept}, slog.New(slog.NewJSONHandler(&logged, nil))).
 			WithHeads(delivery.NewAttributor(), nil).WithGitHubReadiness([]string{swept})
-		if err := reconcile.Pass(ctx); err != nil {
-			t.Fatalf("the merge window's pass of %s over the fake: %v", swept, err)
+		if whole, err := reconcile.Sweep(ctx); err != nil || !whole {
+			t.Fatalf("the merge window's pass of %s over the fake read each pull request %t, %v; want each", swept, whole, err)
 		}
 		approval := graphQLData[struct {
 			Repository struct {
@@ -484,18 +524,8 @@ func TestTheFakeAnswersEachGraphQLQueryTheServerSends(t *testing.T) {
 			on conflict (repo, number) do update set github_readiness_fence = excluded.github_readiness_fence`, swept, checked, head, fence); err != nil {
 			t.Fatalf("store #%d's change request: %v", checked, err)
 		}
-		if _, err := database.Pool.Exec(ctx, `insert into merge_window_readiness_policy_fences (repo, ruleset_id, recorded_at, witness)
-			values ($1, $2, clock_timestamp() - interval '1 minute', $3)`, swept, ruleset,
-			map[string]any{"action": "edited", "id": ruleset, "updated_at": time.Now().UTC().Add(-time.Minute)}); err != nil {
-			t.Fatalf("store ruleset %d's delivered policy: %v", ruleset, err)
-		}
-		const rulesetClass = "GET /repos/{owner}/{repo}/rulesets/{id}"
-		before := countsOf(t, base)
-		if err := reconcile.SweepGitHubReadiness(ctx); err != nil {
+		if err := reconcile.SweepGitHubReadinessForTest(ctx); err != nil {
 			t.Fatalf("the readiness sweep of %s over the fake: %v; it logged %s", swept, err, logged.String())
-		}
-		if sum(countsOf(t, base).Requests[rulesetClass]) == sum(before.Requests[rulesetClass]) {
-			t.Errorf("the readiness sweep read no ruleset; want ruleset %d, whose delivered policy names no rules", ruleset)
 		}
 		var readiness *mergewindow.GitHubReadiness
 		var completed *time.Time
@@ -513,8 +543,11 @@ func TestTheFakeAnswersEachGraphQLQueryTheServerSends(t *testing.T) {
 			t.Errorf("the readiness sweep recorded #%d at %s on %s at %s, review %q; want its seeded head %s on main at %s, as the REST read of main answers, approved once the change request's replacing approval is verified by its node id %s",
 				checked, readiness.Head, readiness.BaseRef, readiness.Base, readiness.Review, head, sweptMain, approval[0].ID)
 		}
-		if readiness.Rules == nil || !slices.Equal(readiness.Rules.Required, []string{required}) || readiness.Rules.PolicyAt.IsZero() {
-			t.Errorf("the readiness sweep recorded #%d's rules as %+v; want main's required %s, with ruleset %d's delivered policy verified", checked, readiness.Rules, required, ruleset)
+		if readiness.Rules == nil || !slices.Equal(readiness.Rules.Required, []string{required}) || readiness.Rules.Ref != "main" || readiness.Rules.ReadAt.IsZero() {
+			t.Errorf("the readiness sweep recorded #%d's rules as %+v; want main's required %s, with the time of their read", checked, readiness.Rules, required)
+		}
+		if want := githubfake.ReviewCount(head); readiness.HeadApprovals != want {
+			t.Errorf("the readiness sweep recorded %d approvals of #%d at its head; want the %d its head draws, the last from the second page of its reviews (nextWindowReviewPage)", readiness.HeadApprovals, checked, want)
 		}
 		if !wholeSHA.MatchString(readiness.MergeCommit) || readiness.Conflict != "MERGEABLE" || readiness.MergeChecks == nil || readiness.MergeChecks.Commit != readiness.MergeCommit {
 			t.Errorf("the readiness sweep recorded #%d's test merge commit %q, conflict %q, its checks %+v; want a commit whose parents are main's tip and the head, mergeable, with its checks read",
@@ -713,16 +746,10 @@ type noRecords struct{}
 func (noRecords) RecordWorkflowRuns(context.Context, contracts.CIHead, []contracts.SuiteEventObservation, []string) (bool, error) {
 	return true, nil
 }
-func (noRecords) RecordHeadRuns(context.Context, contracts.CIHead, []contracts.CIObservation) (bool, error) {
+func (noRecords) RecordHeadRuns(context.Context, contracts.CIHead, cistore.HeadListing) (bool, error) {
 	return true, nil
 }
 func (noRecords) RecordHeadEvidence(context.Context, contracts.CIHead, []contracts.CIObservation, []contracts.StatusObservation) (bool, error) {
-	return true, nil
-}
-func (noRecords) RecordSuite(context.Context, contracts.CIObservation) (bool, error) {
-	return true, nil
-}
-func (noRecords) RecordStatus(context.Context, contracts.StatusObservation) (bool, error) {
 	return true, nil
 }
 func (noRecords) CarriesHead(string, string, string, string) (cistore.Carriage, error) {

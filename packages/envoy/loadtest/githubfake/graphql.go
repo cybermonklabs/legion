@@ -487,9 +487,17 @@ func (f *Fake) commitObject(full, sha string) *graphQLObject {
 			}
 			return file()
 		},
-		"checkSuites": connection("CheckSuiteConnection", none, func() *graphQLObject { return f.checkSuiteObject(full, sha) }, nil),
-		"status":      func(map[string]any) any { return graphQLNull{of: status} },
-		"parents":     connection("CommitConnection", none, func() *graphQLObject { return f.commitObject(full, sha) }, nil),
+		"checkSuites": func(arguments map[string]any) any {
+			suite := func() *graphQLObject { return f.checkSuiteObject(full, sha) }
+			suites := func() []*graphQLObject { return []*graphQLObject{suite()} }
+			filter, _ := arguments["filterBy"].(map[string]any)
+			if app, filtered := intArgument(filter, "appId"); filtered && app != actionsAppID || drawCount(f.checkRuns, sha) == 0 {
+				suites = none
+			}
+			return connection("CheckSuiteConnection", suites, suite, nil)(arguments)
+		},
+		"status":  func(map[string]any) any { return graphQLNull{of: status} },
+		"parents": connection("CommitConnection", none, func() *graphQLObject { return f.commitObject(full, sha) }, nil),
 	})
 }
 
@@ -532,9 +540,11 @@ func statusContextObject() *graphQLObject {
 
 func (f *Fake) checkSuiteObject(full, sha string) *graphQLObject {
 	return objectOf("CheckSuite", fields{
-		"app":       object(func() *graphQLObject { return objectOf("App", fields{"databaseId": scalar(actionsAppID)}) }),
-		"commit":    object(func() *graphQLObject { return f.commitObject(full, sha) }),
-		"checkRuns": connection("CheckRunConnection", none, func() *graphQLObject { return f.checkRunObject(full, sha, exampleRun) }, nil),
+		"databaseId": func(map[string]any) any { return f.headCI(full, sha).suite },
+		"status":     scalar("COMPLETED"),
+		"app":        object(func() *graphQLObject { return objectOf("App", fields{"databaseId": scalar(actionsAppID)}) }),
+		"commit":     object(func() *graphQLObject { return f.commitObject(full, sha) }),
+		"checkRuns":  connection("CheckRunConnection", none, func() *graphQLObject { return f.checkRunObject(full, sha, exampleRun) }, nil),
 	})
 }
 

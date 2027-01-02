@@ -47,7 +47,7 @@ func (p copyProgress) requireFinishedScrub(ctx context.Context, opts copyOptions
 
 func runScrubRules(args []string, out io.Writer) error {
 	fs := newCommandFlagSet("scrub-rules", "", "Prints the digest of this build's privacy rules, which a scrub records in its copy.\n")
-	if err := fs.Parse(args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {

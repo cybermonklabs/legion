@@ -11,8 +11,9 @@ import (
 
 const (
 	hubPackage        = "internal/dispatch/api/core"
-	hubStarterPackage = "internal/dispatch/api"
+	hubStarterPackage = "internal/dispatch/api/core/requestkit"
 	hubFiles          = "delivery_live_hub*.go"
+	hubType           = "DeliveryHub"
 )
 
 func hubFilesOf(code *serverCode, rel string) []*codeFile {
@@ -38,6 +39,15 @@ func usesBeyondTheHub(code *serverCode, file *codeFile) []string {
 	}
 	for name, fn := range hub.funcs {
 		declared[name] = slices.Contains(files, fn.file)
+	}
+	if held, _ := code.structOf(typeRef{hub.path, hubType}); held != nil {
+		for _, field := range held.Fields.List {
+			if pointer, ok := field.Type.(*ast.StarExpr); ok {
+				if name, ok := pointer.X.(*ast.Ident); ok {
+					declared[name.Name] = true
+				}
+			}
+		}
 	}
 	var beyond []string
 	ast.Inspect(file.file, func(node ast.Node) bool {
@@ -76,7 +86,7 @@ func gitHubClients(code *serverCode) map[string]string {
 // server that builds requests on DISPATCH_GITHUB_API_BASE or imports go-github, nor the GitHub
 // proxy, each found from the server's code. The hub's own package also holds the CI record's reads,
 // which import go-github, so the file that starts the hub from outside that package uses only what
-// the hub's files there declare.
+// the hub's files there declare, and the types that the hub's own fields hold.
 func TestTheHubsFilesImportNoGitHubClient(t *testing.T) {
 	t.Parallel()
 	code := readingOf(t).code
@@ -103,7 +113,7 @@ func TestTheHubsFilesImportNoGitHubClient(t *testing.T) {
 			case !ok:
 			case path == code.module+"/"+hubPackage:
 				for _, use := range usesBeyondTheHub(code, file) {
-					t.Errorf("%s, which no file %s of %s declares, and that package is a GitHub client: %s", use, hubFiles, path, why)
+					t.Errorf("%s, which no file %s of %s declares and no field of its hub holds, and that package is a GitHub client: %s", use, hubFiles, path, why)
 				}
 			default:
 				t.Errorf("%s imports %s, a GitHub client: %s", code.position(spec), path, why)

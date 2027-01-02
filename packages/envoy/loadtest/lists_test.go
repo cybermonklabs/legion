@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -401,5 +402,41 @@ func TestTheListSeedWritesTheSizesItIsAsked(t *testing.T) {
 	var roster []json.RawMessage
 	if err := pool.QueryRow(ctx, `select sessions from route_roster`).Scan(&roster); err != nil || len(roster) != len(corpus.Sessions) {
 		t.Fatalf("the stored roster holds %d sessions (%v), want the corpus's %d", len(roster), err, len(corpus.Sessions))
+	}
+}
+
+func TestTheListsMixPagesTheAgentsAtFullPagesOfTheRosterFront(t *testing.T) {
+	t.Parallel()
+	mix, err := loadRouteMix(listsMixName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const registered = 1000
+	synthetic := make([]string, listSeedSizes().Sessions-registered)
+	for i := range synthetic {
+		synthetic[i] = listseed.SessionID(i)
+	}
+	pages := 0
+	for _, rt := range mix.Routes {
+		target, err := url.Parse(rt.render(seedIssue{}, "", nil, ""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		query := target.Query()
+		if target.Path != "/api/v2/agents" || !query.Has("after") {
+			continue
+		}
+		pages++
+		limit, err := strconv.Atoi(query.Get("limit"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		at := slices.Index(synthetic, query.Get("after"))
+		if query.Get("sort") != "session_id" || at < 0 || len(synthetic)-at-1 < limit {
+			t.Errorf("%s does not read a full page after a session of the roster front in the order of session_id", rt.Name)
+		}
+	}
+	if pages != 2 {
+		t.Errorf("the mix reads %d pages of the agents after the first, want 2", pages)
 	}
 }

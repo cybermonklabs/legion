@@ -264,9 +264,17 @@ func TestTheFakeComparesCommitsByWhereItsHeadsPutThem(t *testing.T) {
 	status := func(from, to string) string {
 		t.Helper()
 		_, body := call(t, http.MethodGet, base+"/repos/acme/widgets/compare/"+url.PathEscape(from)+"..."+url.PathEscape(to)+"?per_page=1&page=2", token, nil, nil)
-		return decode[struct {
-			Status string `json:"status"`
-		}](t, body).Status
+		compared := decode[struct {
+			Status    string `json:"status"`
+			MergeBase struct {
+				SHA string `json:"sha"`
+			} `json:"merge_base_commit"`
+		}](t, body)
+		want := map[string]string{"identical": to, "behind": to, "ahead": from, "diverged": githubfake.BranchSHA("acme/widgets", "main")}[compared.Status]
+		if compared.MergeBase.SHA != want {
+			t.Errorf("compare %s...%s, %s, names the merge base %s; want %s", from, to, compared.Status, compared.MergeBase.SHA, want)
+		}
+		return compared.Status
 	}
 	merged4 := githubfake.MergeCommitSHA("acme/widgets", mergedHead.Number)
 	for _, row := range []struct {

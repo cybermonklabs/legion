@@ -34,6 +34,11 @@ type imageSeedWork struct {
 // whose build waits for that job. The catalog says what is built: a declaration's row stays once its index stands.
 var owedIndexesWork = imageSeedWork{"owed_indexes", []string{"index_build_declarations"}, owedIndexesSQL}
 
+// tableCopiesWork is the copies of old tables into new ones that a release's migrations declared and left to a server's
+// job (graphstore.CopyStores is one). A copy is over once its proof stands: the job compares the two tables before it
+// stores that, at the cost of a read of both.
+var tableCopiesWork = imageSeedWork{"table_copies", []string{"table_copies"}, `select case when count(*) = 0 then 'ready' else 'pending:no proof stands of the copy of ' || string_agg(copy || ', which is at ' || coalesce(nullif(place->>'phase', ''), 'its start'), '; ' order by copy) end from public.table_copies where proved_at is null`}
+
 var imageSeedWorks = []imageSeedWork{
 	{"meaning_vectors_fill", []string{"meaning_vectors_fill"}, `select case when coalesce(bool_and(done and not paused), false) then 'ready' else 'pending:meaning_vectors_fill is unfinished or paused' end from public.meaning_vectors_fill where singleton`},
 	owedIndexesWork,
@@ -43,6 +48,7 @@ var imageSeedWorks = []imageSeedWork{
 	{"index_retirement", []string{"schema_migrations"}, imageRetirementSQL},
 	{"search_word_counts", []string{"search_word_projects"}, `select case when count(*) = 0 then 'ready' else 'pending:dispatch: the search word counts walk finished is still owed for ' || string_agg(project_key, ', ' order by project_key) end from public.search_word_projects where listed`},
 	{"search_items_bm25_terms_fill", []string{"search_items_bm25_terms_fill"}, `select case when coalesce(bool_and(done), false) then 'ready' else 'pending:dispatch: BM25 count fill finished is still owed' end from public.search_items_bm25_terms_fill`},
+	tableCopiesWork,
 }
 
 func imageReplacesBootWork(name string) bool {

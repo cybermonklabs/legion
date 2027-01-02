@@ -166,6 +166,9 @@ func TestImageSeedFinishTargetSchemasWaitAndRefuseEachOwedItem(t *testing.T) {
 						repairSQL, named = "update search_word_projects set listed = false", "search word counts walk finished"
 					case "search_items_bm25_terms_fill":
 						breakSQL, repairSQL, named = "update search_items_bm25_terms_fill set done = false", "update search_items_bm25_terms_fill set done = true", "BM25 count fill finished"
+					case tableCopiesWork.name:
+						breakSQL = tableCopiesSQL + `; insert into table_copies (copy, place) values ('graph_stores', '{"phase": "compare facts"}') on conflict (copy) do update set place = excluded.place, proved_at = null`
+						repairSQL, named = "update table_copies set proved_at = now()", "graph_stores, which is at compare facts"
 					default:
 						t.Fatalf("no owed control for %s", work.name)
 					}
@@ -210,6 +213,52 @@ const declarationsTableSQL = `create table if not exists public.index_build_decl
 	owed_since timestamptz not null,
 	primary key (schema, index_name)
 )`
+
+// tableCopiesSQL makes the table as Dispatch's migration 20270101054000 makes it, where the server that migrated the
+// database is older than the table.
+const tableCopiesSQL = `create table if not exists public.table_copies (
+	copy text primary key,
+	place jsonb not null default '{}',
+	copy_started_at timestamptz,
+	copied_at timestamptz,
+	compare_started_at timestamptz,
+	compared_at timestamptz,
+	proved_at timestamptz,
+	counts jsonb not null default '{}'
+)`
+
+func TestTheWaitForTableCopiesEndsAtTheProofOfEach(t *testing.T) {
+	db := storetest.Open(t)
+	var logged strings.Builder
+	fin := seedFinisher{lg: log.New(&logged, "", 0)}
+	owed := func(change string) string {
+		t.Helper()
+		imageFixtureExec(t, db, change)
+		says, err := fin.imageWorkOwed(t.Context(), db.Pool, tableCopiesWork)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return says
+	}
+	if says := owed("drop table if exists table_copy_open, table_copies"); says != "" || !strings.Contains(logged.String(), "no public.table_copies") {
+		t.Errorf("a server with no copies to make owes %q and logs %q, want no wait and the absent table named", says, &logged)
+	}
+	if says := owed(tableCopiesSQL); says != "" {
+		t.Errorf("a server whose migrations declared no copy owes %q, want nothing", says)
+	}
+	const unproved = "no proof stands of the copy of graph_stores, which is at "
+	for _, step := range []struct{ change, want string }{
+		{"insert into table_copies (copy) values ('graph_stores')", unproved + "its start"},
+		{`update table_copies set place = '{"round": 1, "phase": "compare facts"}', copied_at = now()`, unproved + "compare facts"},
+		{`update table_copies set place = '{"round": 1, "phase": "await older"}', compared_at = now()`, unproved + "await older"},
+		{"update table_copies set proved_at = now()", ""},
+		{"insert into table_copies (copy, proved_at) values ('later', null)", "no proof stands of the copy of later, which is at its start"},
+	} {
+		if says := owed(step.change); says != step.want {
+			t.Errorf("after %s the wait reads %q, want %q", step.change, says, step.want)
+		}
+	}
+}
 
 func TestTheWaitForDeclaredIndexesReadsTheCatalog(t *testing.T) {
 	db := storetest.Open(t)

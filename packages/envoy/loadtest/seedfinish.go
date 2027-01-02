@@ -400,8 +400,10 @@ func (f seedFinisher) waitBootWork(ctx context.Context, db pgSession) error {
 	if f.imageMigrated {
 		return f.waitImageBootWork(ctx, db)
 	}
-	if err := f.waitImageWork(ctx, db, owedIndexesWork); err != nil {
-		return err
+	for _, work := range []imageSeedWork{owedIndexesWork, tableCopiesWork} {
+		if err := f.waitImageWork(ctx, db, work); err != nil {
+			return err
+		}
 	}
 	for _, work := range bootwork.Works {
 		if f.skipTreeFill && work.Name == treeFillWork {

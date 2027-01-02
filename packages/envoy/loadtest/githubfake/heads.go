@@ -229,7 +229,7 @@ func (f *Fake) branchSHA(full, branch string) string {
 	return BranchSHA(full, branch)
 }
 
-func (f *Fake) compare(full, base, head string) string {
+func (f *Fake) compare(full, base, head string) (status, mergeBase string) {
 	f.headsMu.RLock()
 	defer f.headsMu.RUnlock()
 	held := f.heads[strings.ToLower(full)]
@@ -239,13 +239,13 @@ func (f *Fake) compare(full, base, head string) string {
 	from, to := held.side(full, base), held.side(full, head)
 	switch {
 	case from.commit == to.commit:
-		return "identical"
+		return "identical", to.commit
 	case holds(from, to):
-		return "behind"
+		return "behind", to.commit
 	case holds(to, from):
-		return "ahead"
+		return "ahead", from.commit
 	default:
-		return "diverged"
+		return "diverged", BranchSHA(held.name, defaultBranch)
 	}
 }
 

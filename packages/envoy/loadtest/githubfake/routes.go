@@ -102,6 +102,13 @@ var routes = compile([]route{
 	{method: "GET", pattern: "/repos/{owner}/{repo}", sample: repositoryClass, answer: func(c *call) answer {
 		return jsonAnswer(http.StatusOK, c.fake.repositoryPayload(c.repository()))
 	}},
+	{method: "GET", pattern: "/repos/{owner}/{repo}/commits", answer: func(c *call) answer {
+		sha := cmp.Or(c.request.URL.Query().Get("sha"), defaultBranch)
+		if !wholeSHA.MatchString(sha) {
+			sha = c.fake.branchSHA(c.repository(), sha)
+		}
+		return oneCommit(c.request, sha)
+	}},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/commits/{ref}", answer: func(c *call) answer {
 		sha := c.params["ref"]
 		if !wholeSHA.MatchString(sha) {
@@ -123,7 +130,7 @@ var routes = compile([]route{
 	{method: "GET", pattern: "/repos/{owner}/{repo}/commits/{sha}/pulls", sample: commitPullsClass, answer: emptyListAnswer},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/compare/{basehead}", sample: compareClass, answer: func(c *call) answer {
 		base, head, _ := strings.Cut(c.params["basehead"], "...")
-		status := c.fake.compare(c.repository(), base, head)
+		status, mergeBase := c.fake.compare(c.repository(), base, head)
 		ahead, behind := 0, 0
 		switch status {
 		case "ahead":
@@ -139,7 +146,7 @@ var routes = compile([]route{
 		}
 		return jsonAnswer(http.StatusOK, map[string]any{
 			"status": status, "ahead_by": ahead, "behind_by": behind, "total_commits": ahead,
-			"commits": []any{commitPayload(sha)}, "files": []any{},
+			"merge_base_commit": commitPayload(mergeBase), "commits": []any{commitPayload(sha)}, "files": []any{},
 		})
 	}},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/git/ref/heads/{branch...}", answer: func(c *call) answer {
@@ -236,12 +243,7 @@ var routes = compile([]route{
 		if err != nil {
 			return notFound()
 		}
-		from, to, link := paginate(c.request, 1)
-		list := []any{}
-		if from < to {
-			list = append(list, commitPayload(c.fake.pullOf(c.repository(), number).head))
-		}
-		return withLink(jsonAnswer(http.StatusOK, list), link)
+		return oneCommit(c.request, c.fake.pullOf(c.repository(), number).head)
 	}},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/pulls/{number}/files", answer: emptyListAnswer},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/issues/{number}", answer: func(c *call) answer {
@@ -249,9 +251,11 @@ var routes = compile([]route{
 		if err != nil {
 			return notFound()
 		}
+		pull := c.fake.pullRequestPayload(c.repository(), number, "")
 		return jsonAnswer(http.StatusOK, map[string]any{
-			"number": number, "state": "open", "title": "Issue " + c.params["number"], "labels": []any{},
-			"html_url": "https://github.com/" + c.repository() + "/issues/" + c.params["number"], "user": map[string]string{"login": appSlug},
+			"number": number, "state": pull["state"], "title": pull["title"], "labels": pull["labels"],
+			"html_url": pull["html_url"], "user": pull["user"], "repository_url": "https://api.github.com/repos/" + c.repository(),
+			"pull_request": map[string]any{"html_url": pull["html_url"], "merged_at": pull["merged_at"]},
 		})
 	}},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/issues/{number}/events", answer: emptyListAnswer},
@@ -479,6 +483,15 @@ func (f *Fake) repositoryPayload(full string) map[string]any {
 func commitPayload(sha string) map[string]any {
 	signature := map[string]any{"name": appSlug, "email": appSlug + "@example.invalid", "date": recorded}
 	return map[string]any{"sha": sha, "commit": map[string]any{"author": signature, "committer": signature, "message": "Commit " + sha[:7]}}
+}
+
+func oneCommit(r *http.Request, sha string) answer {
+	from, to, link := paginate(r, 1)
+	list := []any{}
+	if from < to {
+		list = append(list, commitPayload(sha))
+	}
+	return withLink(jsonAnswer(http.StatusOK, list), link)
 }
 
 func (c *call) mint() answer {

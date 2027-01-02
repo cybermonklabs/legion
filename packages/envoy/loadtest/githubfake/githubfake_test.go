@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
@@ -396,15 +397,29 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 			check: hasList("check_runs")},
 		{name: "a commit's pull requests", class: "GET /repos/{owner}/{repo}/commits/{sha}/pulls", method: "GET",
 			path: "/repos/acme/widgets/commits/" + headSHA + "/pulls", token: "installation", status: 200, check: emptyList},
+		{name: "the last commit on a path", class: "GET /repos/{owner}/{repo}/commits", method: "GET",
+			path: "/repos/acme/widgets/commits?sha=" + headSHA + "&path=packages%2Fenvoy&per_page=1", token: "installation", status: 200,
+			check: func(t *testing.T, _ http.Header, body []byte) {
+				commits := decode[[]struct {
+					SHA string `json:"sha"`
+				}](t, body)
+				if len(commits) != 1 || commits[0].SHA != headSHA {
+					t.Errorf("the commits on a path from %s answered %s; want that commit alone", headSHA, body)
+				}
+			}},
 		{name: "a comparison page", class: "GET /repos/{owner}/{repo}/compare/{basehead}", method: "GET",
 			path: "/repos/acme/widgets/compare/main..." + headSHA + "?per_page=1&page=2", token: "installation", status: 200,
 			check: func(t *testing.T, _ http.Header, body []byte) {
 				comparison := decode[struct {
-					Status  string            `json:"status"`
+					Status    string `json:"status"`
+					MergeBase struct {
+						SHA string `json:"sha"`
+					} `json:"merge_base_commit"`
 					Commits []json.RawMessage `json:"commits"`
 				}](t, body)
-				if comparison.Status != "behind" || len(comparison.Commits) != 1 {
-					t.Errorf("page 2 of the comparison answered status %q with %d commits; want behind, with one commit", comparison.Status, len(comparison.Commits))
+				if comparison.Status != "behind" || comparison.MergeBase.SHA != headSHA || len(comparison.Commits) != 1 {
+					t.Errorf("page 2 of the comparison answered status %q from the merge base %q with %d commits; want behind, from %s, with one commit",
+						comparison.Status, comparison.MergeBase.SHA, len(comparison.Commits), headSHA)
 				}
 			}},
 		{name: "a branch", class: "GET /repos/{owner}/{repo}/git/ref/heads/{branch}", method: "GET", path: "/repos/acme/widgets/git/ref/heads/release/v1", token: "installation", status: 200,
@@ -576,10 +591,13 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 		{name: "a pull request's files", class: "GET /repos/{owner}/{repo}/pulls/{number}/files", method: "GET", path: "/repos/acme/widgets/pulls/7/files?per_page=100&page=1", token: "installation", status: 200, check: emptyList},
 		{name: "an issue", class: "GET /repos/{owner}/{repo}/issues/{number}", method: "GET", path: "/repos/acme/widgets/issues/7", token: "installation", status: 200,
 			check: func(t *testing.T, _ http.Header, body []byte) {
-				if number := decode[struct {
-					Number int `json:"number"`
-				}](t, body).Number; number != 7 {
-					t.Errorf("issue 7 answered number %d", number)
+				issue := decode[struct {
+					Number        int       `json:"number"`
+					RepositoryURL string    `json:"repository_url"`
+					PullRequest   *struct{} `json:"pull_request"`
+				}](t, body)
+				if issue.Number != 7 || !strings.HasSuffix(issue.RepositoryURL, "/repos/acme/widgets") || issue.PullRequest == nil {
+					t.Errorf("issue 7 answered %s; want number 7 of acme/widgets, a pull request as GET /pulls/7 answers it", body)
 				}
 			}},
 		{name: "an issue's events", class: "GET /repos/{owner}/{repo}/issues/{number}/events", method: "GET", path: "/repos/acme/widgets/issues/7/events?per_page=100", token: "installation", status: 200, check: emptyList},
@@ -833,12 +851,32 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 			}
 		})
 
+		t.Run("what a number names", func(t *testing.T) {
+			kind, err := delivery.NewAttributor().ReadOpeningGitHubKind(ctx, client, "acme/widgets", 7)
+			if err != nil || kind != "pull_request" {
+				t.Errorf("ReadOpeningGitHubKind read #7 as %q, %v; want a pull request", kind, err)
+			}
+			last, err := mergebotgithub.New(client).LastPackageCommit(ctx, "acme/widgets", headSHA, "packages/envoy")
+			if err != nil || last != headSHA {
+				t.Errorf("LastPackageCommit read %q, %v; want %s", last, err, headSHA)
+			}
+		})
+
+		t.Run("merge bases", func(t *testing.T) {
+			tip := branchSHA(t, base, token, "acme/widgets", "main")
+			for _, pair := range []struct{ base, head, want string }{{tip, tip, tip}, {tip, headSHA, headSHA}} {
+				if shared, err := client.MergeBase(ctx, token, "acme", "widgets", pair.base, pair.head); err != nil || shared != pair.want {
+					t.Errorf("MergeBase of %s and %s read %q, %v; want %s", pair.base, pair.head, shared, err, pair.want)
+				}
+			}
+		})
+
 		t.Run("pull request merge answers", func(t *testing.T) {
 			commit, err := client.SquashMergePullRequest(ctx, token, "acme", "widgets", 7, headSHA, "")
 			if err != nil || !wholeSHA.MatchString(commit) {
 				t.Fatalf("SquashMergePullRequest read %q, %v; want a whole merge commit", commit, err)
 			}
-			request, err := client.MergePullRequestAsync(ctx, token, "acme", "widgets", 7, headSHA)
+			request, err := client.MergePullRequestAsync(ctx, token, "acme", "widgets", 7, headSHA, "")
 			if err != nil || request == "" {
 				t.Fatalf("MergePullRequestAsync read %q, %v; want a request id", request, err)
 			}
@@ -861,7 +899,7 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 				t.Errorf("CheckRun read %+v, %v; want run 42 named check, of App 1, at a whole commit", run, err)
 			}
 			if id, err := client.CreateCheckRun(ctx, token, "acme", "widgets", githubapp.CheckRunPost{
-				Name: "merge-window", HeadSHA: headSHA, Status: "in_progress",
+				Name: "merge-window", HeadSHA: headSHA, Conclusion: "success",
 			}); err != nil || id <= 0 {
 				t.Errorf("CreateCheckRun read %d, %v; want a positive run id", id, err)
 			}
@@ -928,7 +966,7 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 					envelope := contracts.GithubCIRepairEnvelope(contracts.RepairInput{
 						Kind: answer.Kind, Repo: object.Repo, ObjectID: answer.ID, Attempt: object.Attempt,
 						Reason: contracts.RepairOverdue, BoundaryEpoch: backfillEpoch, ReadAt: readAt,
-						Status: answer.Status, Phase: answer.Phase, Body: answer.Body,
+						Status: answer.Status, Phase: contracts.RepairPhaseObject, Body: answer.Body,
 					})
 					data, err := json.Marshal(envelope)
 					if err != nil {
@@ -982,10 +1020,10 @@ var unreadSites = map[string]string{
 	"cmd/dispatch.ciBackfillRun.readHead": "a head's check runs, check suites and workflow runs (GET " +
 		"/repos/{owner}/{repo}/commits/{sha}/check-runs, .../commits/{sha}/check-suites and .../actions/runs?head_sha=), " +
 		"each path made by the func of its backfillLists row, a value the reading does not follow; the fake answers all three",
-	"internal/dispatch/api.checkStatesCIAt":               ciRecordRead,
-	"internal/dispatch/api.server.requireCIAbsence":       ciRecordRead,
-	"internal/dispatch/delivery.CIIntake.recordWindow":    ciRecordRead,
-	"internal/dispatch/delivery.WindowReconcile.readPull": ciRecordRead,
+	"internal/dispatch/api/delivery.checkStatesCIAt":       ciRecordRead,
+	"internal/dispatch/api/issues.Server.RequireCIAbsence": ciRecordRead,
+	"internal/dispatch/delivery.CIIntake.recordWindow":     ciRecordRead,
+	"internal/dispatch/delivery.WindowReconcile.readPull":  ciRecordRead,
 }
 
 const ciRecordRead = "no GitHub route: it reads Dispatch's CI record from Postgres through cievents.Reader's " +
@@ -996,7 +1034,7 @@ var wholeRepositoryHoles = map[string]string{
 	"cmd/dispatch.openMergeBotWriter": "each repository the merge bot writes to (DISPATCH_MERGE_BOT_MODES), whose " +
 		"whole name brokertokens.readRepository joins to /repos/ at GET /repos/{owner}/{name}",
 	"cmd/dispatch.startupState.startGitHubLoops": "each repository of the merge window's CI gate " +
-		"(DISPATCH_MERGE_WINDOW_CI_GATE), which newMergeWindowLabels hands to brokertokens.Probe and whose whole " +
+		"(DISPATCH_MERGE_WINDOW_CI_GATE), which newMergeWindowLabels hands to askProfile and whose whole " +
 		"name brokertokens.readRepository joins to /repos/ at GET /repos/{owner}/{name}",
 }
 
