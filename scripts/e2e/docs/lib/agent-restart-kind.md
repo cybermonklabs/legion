@@ -1,0 +1,64 @@
+# lib/agent-restart-kind.sh
+
+[`agent-restart.sh`](../agent-restart.md) sources this file.
+It holds the runs of the case `frozen-pod` whose fault comes from outside the pod, their judge and its self-test.
+[`kind-case/faults.sh`](../kind-case/faults.md) makes each fault, so the runs exist only on a copy of the system in a kind cluster.
+Where `KIND_CASE_NODE` is not set, each of them makes no issue and exits 3.
+
+Each fault begins one minute after a command of the agent began.
+The script looks at the pod about every 5 seconds, and says UNKNOWN when it saw nothing for more than a minute.
+
+| Run | Fault |
+| --- | --- |
+| `sandbox` | The process of the gVisor sandbox gets SIGSTOP. |
+| `sandbox-paused` | `runsc pause` stops the sandbox. |
+| `launcher-lock` | The launcher takes the locks that the requests of the daemon need, and never lets them go. |
+| `silent-node` | The kubelet is stopped with SIGSTOP for 2 minutes. |
+| `silent-node-restart` | The kubelet is down for 2 minutes and then starts again. |
+| `create-refused` | Kubernetes refuses each new pod, and then the pod of the issue is deleted. |
+| `old-pod-stays` | The pod of the issue is deleted and does not go away. |
+
+## The launcher does not answer
+
+In `sandbox`, `sandbox-paused` and `launcher-lock`, Kubernetes must mark the launcher's container as not ready within 6 minutes.
+The daemon must end the pod within 30 seconds after that.
+The new pod may not be there before the old one is gone, and nobody may write to the agent or be told.
+The agent must go on with the same task in the same conversation, and its first request must say that a turn was interrupted.
+The daemon's record of the agent must say that the launcher of that pod on that node did not answer, so the daemon ended the pod.
+
+When the node cannot end the old pod, no new pod may come, and the controller must get one notice, as below.
+
+The agent works on after the launcher took its locks, so `launcher-lock` reads the first request after the daemon ended the pod.
+This run needs a launcher built with [`launcher-lock.patch`](../../controls/frozen-pod/launcher-lock.patch), and says UNKNOWN with any other.
+
+## The node says nothing
+
+In `silent-node` and `silent-node-restart` the daemon may not replace the pod.
+The same agent process must work on with the same launch, and nobody may write to it or be told.
+The script reads the node's lease and its `Ready` condition during the fault.
+It says UNKNOWN when neither shows at least 120 seconds of silence.
+A pod that was replaced fails the run however long the node was silent.
+
+## No new pod can come
+
+In `create-refused` and `old-pod-stays`, the controller must get one notice after `launch_failure_limit` failures in a row.
+The notice must name the issue, the pod, its node and the last error.
+In `create-refused` there is no pod on a node, so the notice only has to say something about the node.
+The script waits two more failures long for a second notice.
+The architect may get a word of its own, and the script does not judge it.
+
+## Controls
+
+Each patch in `scripts/e2e/controls/frozen-pod` changes one rule of the daemon or of the launcher.
+Build the copy with the patch, and the run must fail with the text.
+
+| Patch | Run | Text of the failure |
+| --- | --- | --- |
+| `no-readiness-probe.patch` | `sandbox` | `the pod has no readiness probe`, and `Kubernetes did not mark the container as not ready` |
+| `pod-ready-condition.patch` | `silent-node` | `the pod was replaced` |
+| `told-at-each-failure.patch` | `create-refused` | `the controller was told N times` |
+| `told-nobody.patch` | `create-refused` | `the controller was not told` |
+| `told-at-each-refused-write.patch` | the case `save-failure` | `the architect was told N times of the refusals of 3 minutes, want once` |
+| `refused-writes-ignored.patch` | the case `save-failure` | `the architect was told 0 times of the refusals of 3 minutes, want once` |
+
+`launcher-lock.patch` is no control: it puts the fault of its run into the launcher, and the run must pass.
