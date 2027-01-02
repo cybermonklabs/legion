@@ -126,9 +126,8 @@ func TestTheOnePlanFilesPassOverAStampThatAServerDropped(t *testing.T) {
 	}
 	defer tx.Rollback(t.Context())
 	for _, function := range droppedWhileServing {
-		var stands bool
-		if err := tx.QueryRow(t.Context(), `select to_regprocedure('public.' || $1) is not null`, function).Scan(&stands); err != nil || stands {
-			t.Fatalf("%s stands (%t, %v): this test proves nothing", function, stands, err)
+		if _, err := tx.Exec(t.Context(), `drop function public.`+function+` cascade`); err != nil {
+			t.Fatal(err)
 		}
 	}
 	for _, render := range []func() (string, error){RowSecurityOnePlanDownSQL, RowSecurityOnePlanSQL} {

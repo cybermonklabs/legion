@@ -2170,12 +2170,14 @@ This version does none of the work that they finish, and reads what that work wr
    Without this work, `changed_after=`, `GET /api/v1/me/answers` and `GET /api/v2/me/answers` leave out issues, answers and replies that older releases stored, and a search by one word of a name with a `/` can miss its item.
    A read of a plan's task identities can also answer `409` with the code `DOC_SCHEMA`, and then Legion cannot register that plan.
 
-5. Run `legion-envoy-v100.0.0` on every server until search upkeep is active and the older search upkeep is removed, the database owes no index build, and the delivery state of the older events is copied.
+5. Run `legion-envoy-v100.0.0` on every server until search upkeep is active and the older search upkeep is removed, the one-time repair of the search windows has ended, the database owes no index build, and the delivery state of the older events is copied.
 
    This version stores rows that a server of an earlier release cannot read, so no such server may run beside this version or after it.
    A server of that release whose roles include `worker` does all of it.
    Where its log names another release to run first, do that as [The switch to search upkeep](/legion/dispatch/server/search/#the-switch-to-search-upkeep) says.
-   Go on once `/healthz` of every server names a commit that begins with `89c1dd2d00ca`, `select activated_at from search_upkeep_state` answers a time, `select to_regclass('public.embedding_issue_sources') is null` answers true, `select seeded from event_delivery_rollout` answers true, and this query answers no row:
+   Go on once `/healthz` of every server names a commit that begins with `89c1dd2d00ca`, `select activated_at from search_upkeep_state` answers a time, `select to_regclass('public.embedding_issue_sources') is null` answers true, `select seeded from event_delivery_rollout` answers true, and the two queries below answer as they say.
+
+   This one answers no row:
 
    ```sql
    select d.version, d.schema, d.index_name from index_build_declarations d
@@ -2185,7 +2187,22 @@ This version does none of the work that they finish, and reads what that work wr
          and i.indisvalid and i.indisready and i.indislive and (i.indisunique or not d.unique_build));
    ```
 
-   Where a later release before this one already runs on every server, keep it, and go on once the four queries answer so.
+   This one answers true once the repair of the search windows has ended:
+
+   ```sql
+   select r.completed_at is not null and not exists (
+     select from embedding_window_membership_owed o
+      where o.reason is null or o.reason in (
+        'a block of the index is not found in the text of its version',
+        'a block of the latest version has no ID in the live text or in the index',
+        'the live text is not the latest version, and no settlement will bring it into one'))
+     from embedding_window_membership_repair r;
+   ```
+
+   A time in `completed_at` is not enough, because `legion-envoy-v100.0.0` takes back one that an earlier release wrote while an item with no reason, or with one of these three, is still listed.
+   This version has no such repair, so a window that is not corrected by then keeps the ids of blocks that are gone until its document, comment, message or ask is next written.
+
+   Where a later release before this one already runs on every server, keep it, and go on once the five queries answer so.
 
 6. Upgrade to this version, or start the auto-deployer's service again, which does it for you.
 

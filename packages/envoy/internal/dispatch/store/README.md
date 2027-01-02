@@ -470,7 +470,7 @@ A step can still end an automatic one in two moments, and a later poll then sees
 After 30 minutes in which a process has left one index to them, a WARNING line `dispatch: this process has long left a search index to a VACUUM or an ANALYZE of search_items` names the index and how long ago the process first found one of them there, which need not be the same one all that time.
 
 A join has at most 15 minutes (`store.SearchIndexStepTimeout`), and a step holds a snapshot all that time.
-Meanwhile nothing that was deleted or updated after the step began can be vacuumed, so each read and each update of the small busy tables (`issue_facts_cursor`, `backlink_pending`, `check_states_owed`, `search_coverage_deltas`, `dpop_proofs`) passes over the dead rows too, and takes the longer the longer the step runs.
+Meanwhile nothing that was deleted or updated after the step began can be vacuumed, so each read and each update of the small busy tables (`issue_facts_cursor`, `backlink_pending`, `check_states_owed`, `dpop_proofs`) passes over the dead rows too, and takes the longer the longer the step runs.
 A concurrent build of an index of any table waits for that snapshot, each kind for as long as it may:
 - The build of an owed index waits with the longest bound that PostgreSQL takes, almost 25 days ([Background index builds](background-index-builds.md)).
 - A small build of a migration run waits no longer than what is left of the run's 30-second budget (`store.SmallIndexBuildBudget`), and is then recorded as owed.

@@ -13,6 +13,6 @@ go_library(
     deps = [
         "//packages/envoy/internal/dispatch/platform/absent",
         "//packages/envoy/internal/dispatch/platform/routing",
-        "@com_github_danielgtaylor_huma_v2//:go_default_library",
+        "@com_github_danielgtaylor_huma_v2//:huma",
     ],
 )

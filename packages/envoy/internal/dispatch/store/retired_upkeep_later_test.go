@@ -53,7 +53,7 @@ func TestEachMigrationMergedAfterTheRetirementApplies(t *testing.T) {
 	switchExec(t, store.Pool, activateUpkeep)
 	retireAsARunningServer(t, store)
 	if err := store.Migrate(t.Context()); err != nil {
-		t.Fatalf("a migration merged after the removal of the older search upkeep does not apply to a database that has lost it, as production has: ask whether an object stands before you name it (README.md, \"Removing the older search upkeep\"): %v", err)
+		t.Fatalf("a migration merged after the removal of the older search upkeep does not apply to a database that has lost it, as production has: ask whether an object stands before you name it (README.md, \"The older search upkeep\"): %v", err)
 	}
 }
 

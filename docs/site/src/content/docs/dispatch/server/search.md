@@ -342,7 +342,7 @@ Search upkeep becomes active only once its counts are filled from all of its sou
 No process embeds queued items until then, and a fill that is cut starts over, so each statement of the fill may take 30 minutes (`upkeep.WholeInputTimeout`), far above the time that it should need.
 The fill takes its table locks before its first read, so that its snapshot holds what a transaction that had one of those tables locked exclusively has committed.
 An ordinary write that commits after the snapshot leaves a mark, which the worker applies after the fill.
-A change to the window kinds or to their blank test (`windowItems`) also owes a migration that replaces `search_upkeep_embedding_rows` and `search_upkeep_truncated`, which repeat them.
+A change to the window kinds (`refs.WindowKinds`) or to their blank test (`somethingToEmbed` in `embedqueue`) also owes a migration that replaces `search_upkeep_embedding_rows` and `search_upkeep_truncated`, which repeat them.
 The trigger `search_upkeep_embeddings_truncate` lists the kinds, so that migration replaces it too: after a truncate, a kind that it leaves out is counted wrong until the next recount.
 The report names unindexed kinds separately so a reader does not mistake them for covered kinds with nothing left to embed.
 The coverage report disables sort, parallel workers and JIT so that estimates do not introduce a sorted aggregate, a slower parallel plan or compilation work absent from their measurements.
@@ -450,7 +450,7 @@ To bring such a database to this release:
 
 1. Run `legion-envoy-v100.0.0` on it, with a process of the `worker` role, until its log says `dispatch: retired the older search upkeep`.
    That release removes the older objects in the background while it serves.
-   It also corrects the search windows that an earlier release left with old block IDs, and has ended that once `select completed_at from embedding_window_membership_repair` answers a time.
+   It also corrects the search windows that an earlier release left with old block IDs, and has ended that once the last query of step 5 under [Migrations](/legion/dispatch/running-dispatch/#migrations) answers true.
    A window that it has not corrected keeps its old block IDs until its document, comment, message or ask is next written.
 
 2. Where that release refuses too, its log names an older release, because `embeddings` still holds a window's waiting text or an item's failure that `embedding_queue` lacks.

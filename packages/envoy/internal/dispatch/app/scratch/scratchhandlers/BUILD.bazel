@@ -16,6 +16,6 @@ go_library(
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/routing",
-        "@com_github_danielgtaylor_huma_v2//:go_default_library",
+        "@com_github_danielgtaylor_huma_v2//:huma",
     ],
 )

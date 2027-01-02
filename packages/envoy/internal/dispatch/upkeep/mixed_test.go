@@ -211,11 +211,6 @@ func (f *fixture) embedding(t *testing.T, embedder embed.Embedder) embedqueue.De
 	return embedqueue.Deps{Store: f.Store, Embedder: embedder, Holder: id, Leases: leases}
 }
 
-func (f *fixture) cover(t *testing.T) {
-	t.Helper()
-	must(t, embedqueue.Cover(t.Context(), f.embedding(t, embed.NewDev())))
-}
-
 // storeAndMarkDead has the embedder store a vector for every queued item and mark rejected dead,
 // and returns the embedder's identity.
 func (f *fixture) storeAndMarkDead(t *testing.T, rejected model.Issue) string {
