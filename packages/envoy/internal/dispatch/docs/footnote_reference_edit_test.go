@@ -188,7 +188,7 @@ func TestAFootnoteReferenceAnEditWritesIsAFootnote(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			batch, err := applyBatch(newBatchTree(tree), test.ops, nil, "", notInTransaction)
+			batch, err := applyBatch(newBatchTree(tree), test.ops, nil, notInTransaction)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -267,7 +267,7 @@ func TestAWriteReferringToALaterDefinitionIsRefusedWhereTheBatchLeavesNone(t *te
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = applyBatch(newBatchTree(tree), ops, nil, "", notInTransaction)
+			_, err = applyBatch(newBatchTree(tree), ops, nil, notInTransaction)
 			var invalid *ErrInvalidOp
 			want := "operation 0: invalid document operation field \"" + test.field + "\": " + misread
 			if !errors.As(err, &invalid) || err.Error() != want {
@@ -592,7 +592,7 @@ func TestAnAcceptedSuggestionSpellsAReferenceLinkInline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	match, err := pmdoc.FindQuote(tree, "world", nil, nil)
+	match, err := pmdoc.FindQuote(tree, "world", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -602,6 +602,16 @@ func TestAnAcceptedSuggestionSpellsAReferenceLinkInline(t *testing.T) {
 	}
 	if markdown, err := renderTree(next); err != nil || markdown != "Hello  [text](/u) .\n" {
 		t.Errorf("the document reads %q (%v), want the link inline", markdown, err)
+	}
+	next, err = acceptedSuggestionTree(valid, match, "s1", "[TODO]: fix")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if markdown, err := renderTree(next); err != nil || markdown != "Hello \\[TODO]: fix.\n" {
+		t.Errorf("the document reads %q (%v), want the definition nothing uses kept as text", markdown, err)
+	}
+	if next, err := acceptedSuggestionTree(valid, match, "s1", "[a]: /u\n\"words\" [b]: /v"); err == nil || !strings.Contains(err.Error(), "line 2 stands among link reference definitions") {
+		t.Errorf("a suggestion that would lose a line leaves %v (%v), want it refused naming line 2", next, err)
 	}
 	if next, err := acceptedSuggestionTree(valid, match, "s1", "[][r]\n\n[r]: /u"); err == nil {
 		t.Errorf("a suggestion of a link without text leaves %v, want it refused and the text kept", next)

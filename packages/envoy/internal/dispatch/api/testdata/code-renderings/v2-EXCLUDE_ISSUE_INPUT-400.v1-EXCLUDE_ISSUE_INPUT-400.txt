@@ -1,0 +1,3 @@
+v1 v2 EXCLUDE_ISSUE_INPUT 400, v1 EXCLUDE_ISSUE_INPUT 400	400	application/json	{}	{"code":"EXCLUDE_ISSUE_INPUT","error":"m"}
+v2 problem v2 EXCLUDE_ISSUE_INPUT 400, v1 EXCLUDE_ISSUE_INPUT 400	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#exclude_issue_input","title":"Bad Request","status":400,"detail":"m","code":"EXCLUDE_ISSUE_INPUT","error":"m"}
+v2 v2 EXCLUDE_ISSUE_INPUT 400, v1 EXCLUDE_ISSUE_INPUT 400	400	application/json	{}	{"code":"EXCLUDE_ISSUE_INPUT","error":"m"}

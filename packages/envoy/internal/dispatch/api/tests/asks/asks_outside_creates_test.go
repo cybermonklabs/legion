@@ -3,6 +3,7 @@
 package asks_test
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 	"testing"
@@ -21,10 +22,11 @@ func TestAnEmptyQuestionOpensNoAsk(t *testing.T) {
 	for _, version := range []string{"v1", "v2"} {
 		for _, owner := range []string{"/issues/" + issue.Key, "/artifacts/" + document} {
 			for _, question := range []string{"", " \r\n\t\u00a0"} {
-				requireAgreementRefusal(t, version+" ask of an empty question on "+owner,
-					apitest.OutsideSession("session-asks-nothing").Send(t, rig.handler, http.MethodPost, "/api/"+version+owner+"/asks",
-						map[string]any{"question": question, "options": []map[string]string{{"label": "Yes"}}}),
-					http.StatusBadRequest, "INVALID_ASK")
+				response := apitest.OutsideSession("session-asks-nothing").Send(t, rig.handler, http.MethodPost, "/api/"+version+owner+"/asks",
+					map[string]any{"question": question, "options": []map[string]string{{"label": "Yes"}}})
+				t.Run(fmt.Sprintf("%s ask of the empty question %q on %s", version, question, owner), func(t *testing.T) {
+					apitest.RequireRefused(t, response, http.StatusBadRequest, "INVALID_ASK")
+				})
 			}
 		}
 	}
@@ -38,30 +40,6 @@ func TestAnEmptyQuestionOpensNoAsk(t *testing.T) {
 	if after := len(outsideEventsOf(t, rig.handler, issue.Key)); after != events {
 		t.Errorf("the refused asks appended %d events, want none", after-events)
 	}
-}
-
-type outsideRelated struct {
-	Kind string `json:"kind"`
-	ID   string `json:"id"`
-	Href string `json:"href"`
-}
-
-type outsideAdvice struct {
-	IssueStatus             string `json:"issue_status"`
-	SessionWritesSinceHuman int    `json:"session_writes_since_human"`
-	YourOpenAsks            []struct {
-		ID       string `json:"id"`
-		Question string `json:"question"`
-	} `json:"your_open_asks"`
-	DeclinedAsks []struct {
-		ID       string `json:"id"`
-		Question string `json:"question"`
-		Note     string `json:"note"`
-	} `json:"declined_asks"`
-	Suggestions *struct {
-		Outcome string           `json:"outcome"`
-		Related []outsideRelated `json:"related"`
-	} `json:"suggestions"`
 }
 
 func TestAV2AskAnswersItsAdviceAndTheItemsLikeIt(t *testing.T) {

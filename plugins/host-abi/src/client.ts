@@ -7,6 +7,7 @@ import type {
   HostAbiEventHandler,
   HostAbiLifecycleEvent,
   HostAbiLifecycleHandler,
+  HostAbiRegistrationEvent,
 } from "./types";
 import { HOST_ABI_MAJOR, type HostAbiResponse } from "./types";
 
@@ -158,6 +159,11 @@ export class HostAbiConnection {
     return resp.result as { generation: number | null };
   }
 
+  async watchRegistrations(major: number): Promise<void> {
+    const resp = await this.send({ watch: { registrations: true, major } });
+    if (!resp.ok) throw new HostAbiError(resp.error, resp.code);
+  }
+
   private send(msg: Record<string, unknown>): Promise<HostAbiResponse> {
     if (this.closed || this.socket.destroyed) {
       return Promise.reject(new HostAbiError("connection closed", "NOT_CONNECTED"));
@@ -169,8 +175,8 @@ export class HostAbiConnection {
     return promise;
   }
 
-  async bind(session: string, major: number): Promise<void> {
-    const resp = await this.send({ bind: { session, major } });
+  async bind(session: string, major: number, generation?: number): Promise<void> {
+    const resp = await this.send({ bind: { session, major, generation } });
     if (!resp.ok) throw new HostAbiError(resp.error, resp.code);
   }
 
@@ -178,6 +184,21 @@ export class HostAbiConnection {
     const resp = await this.send({ call: { method, params } });
     if (!resp.ok) throw new HostAbiError(resp.error, resp.code);
     return resp.result;
+  }
+
+  async subscribeOrStandBy(): Promise<boolean> {
+    const resp = await this.send({ subscribe: { standby: true } });
+    if (!resp.ok) throw new HostAbiError(resp.error, resp.code);
+    const result = resp.result;
+    if (
+      typeof result !== "object" ||
+      !result ||
+      !("subscribed" in result) ||
+      typeof result.subscribed !== "boolean"
+    ) {
+      throw new HostAbiError("invalid subscription response", "INVALID_REQUEST");
+    }
+    return result.subscribed;
   }
 
   async subscribe(): Promise<void> {
@@ -291,14 +312,23 @@ export class HostAbiClient {
     }
   }
 
-  async connect(session: string): Promise<HostAbiConnection> {
-    const connected = await this.dial();
+  async connect(
+    session: string,
+    generation?: number,
+    signal?: AbortSignal
+  ): Promise<HostAbiConnection> {
+    const connected = await this.dial(signal);
     const conn = new HostAbiConnection(connected);
+    const cancel = () => connected.destroy();
+    signal?.addEventListener("abort", cancel, { once: true });
     try {
-      await conn.bind(session, this.major);
+      if (signal?.aborted) throw new HostAbiError("binding aborted", "NOT_CONNECTED");
+      await conn.bind(session, this.major, generation);
     } catch (err) {
       conn.close();
       throw err;
+    } finally {
+      signal?.removeEventListener("abort", cancel);
     }
     return conn;
   }
@@ -326,6 +356,35 @@ export class HostAbiClient {
     handler: HostAbiLifecycleHandler,
     signal?: AbortSignal
   ): Promise<{ generation: number | null; connection: HostAbiConnection }> {
+    const { connection, result } = await this.openWatch(
+      handler,
+      (conn) => conn.watch(session, this.major),
+      signal
+    );
+    return { generation: result.generation, connection };
+  }
+
+  async watchRegistrations(
+    handler: (event: HostAbiRegistrationEvent) => void,
+    signal?: AbortSignal
+  ): Promise<HostAbiConnection> {
+    const { connection } = await this.openWatch(
+      (event) => {
+        if ("session" in event && typeof event.session === "string") {
+          handler({ ...event, session: event.session });
+        }
+      },
+      (conn) => conn.watchRegistrations(this.major),
+      signal
+    );
+    return connection;
+  }
+
+  private async openWatch<Result>(
+    handler: HostAbiLifecycleHandler,
+    begin: (connection: HostAbiConnection) => Promise<Result>,
+    signal?: AbortSignal
+  ): Promise<{ connection: HostAbiConnection; result: Result }> {
     const connected = await this.dial(signal);
     const conn = new HostAbiConnection(connected);
 
@@ -339,10 +398,10 @@ export class HostAbiClient {
         if (!signal?.aborted) handler(event);
       });
 
-      const result = await conn.watch(session, this.major);
+      const result = await begin(conn);
       if (signal?.aborted) throw new HostAbiError("watch aborted", "NOT_CONNECTED");
 
-      return { generation: result.generation, connection: conn };
+      return { result, connection: conn };
     } catch (err) {
       retireAbort();
       conn.close();

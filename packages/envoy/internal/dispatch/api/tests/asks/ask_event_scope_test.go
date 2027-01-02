@@ -19,11 +19,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const (
@@ -60,7 +62,7 @@ func newAskScopeFixture(t *testing.T) *askScopeFixture {
 		Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: apitest.RewriteJSON(t, apitest.RewriteBody, false, apitest.Option("Ship it", "Release it today."))},
 	})
 	handler, database, documents := testserver.BlockAskHandlerWithDocuments(t, func(input *api.DepsInput) {
-		input.RewriteDefine = api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules})
+		input.RewriteDefine = requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules})
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "SCOPE", "Each ask event names its map", "# Spec\n\nThe spec.\n")
 	testserver.AwaitSettled(t, database, issue.PrimaryArtifactID)
@@ -126,7 +128,7 @@ func (f *askScopeFixture) shapeBlock(t *testing.T) (scopedAsk, string, string) {
 
 func (f *askScopeFixture) shapeAnchored(t *testing.T, quote string) scopedAsk {
 	t.Helper()
-	created := apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+f.issue+"/asks", map[string]any{
+	created := apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v2/issues/"+f.issue+"/asks", map[string]any{
 		"question": fmt.Sprintf("Anchored question %d?", f.nextNumber()),
 		"options":  []map[string]string{{"label": "Yes"}, {"label": "No"}},
 		"anchor":   map[string]string{"artifact": f.anchors, "quote": quote},
@@ -143,7 +145,7 @@ func (f *askScopeFixture) shapeAnchored(t *testing.T, quote string) scopedAsk {
 func (f *askScopeFixture) shapeBoth(t *testing.T) (scopedAsk, string, string) {
 	t.Helper()
 	id, blockID, markdown := f.blockAsk(t, f.blocks)
-	apitest.SeedExec(t, f.database, "an anchor naming another document on a block ask", `
+	facts.ExecItems(t, f.database.Pool, `
 		update asks set anchor = jsonb_build_object(
 			'artifact_id', $2::text, 'block_id', null, 'mark_id', $3::text, 'version', 1,
 			'quote', 'quiet harbor', 'orphaned', false)
@@ -155,7 +157,7 @@ func (f *askScopeFixture) shapeBoth(t *testing.T) (scopedAsk, string, string) {
 
 func (f *askScopeFixture) shapeIssueOnly(t *testing.T) scopedAsk {
 	t.Helper()
-	created := apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+f.issue+"/asks", map[string]any{
+	created := apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v2/issues/"+f.issue+"/asks", map[string]any{
 		"question": fmt.Sprintf("Issue question %d?", f.nextNumber()),
 		"options":  []map[string]string{{"label": "Yes"}, {"label": "No"}},
 		"actor":    apitest.SessionActor(),
@@ -170,7 +172,7 @@ func (f *askScopeFixture) shapeIssueOnly(t *testing.T) scopedAsk {
 
 func (f *askScopeFixture) shapeProjectDoc(t *testing.T) scopedAsk {
 	t.Helper()
-	created := apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+f.projectDoc+"/asks", map[string]any{
+	created := apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v2/artifacts/"+f.projectDoc+"/asks", map[string]any{
 		"question": fmt.Sprintf("Document question %d?", f.nextNumber()),
 		"options":  []map[string]string{{"label": "Yes"}, {"label": "No"}},
 		"actor":    apitest.SessionActor(),
@@ -203,8 +205,8 @@ func (f *askScopeFixture) Settle(t *testing.T, doc string) {
 
 func (f *askScopeFixture) Answer(t *testing.T, id string) {
 	t.Helper()
-	answered := apitest.DispatchRequest(t, f.handler, http.MethodPost, "/api/v1/asks/"+id+"/answer", map[string]any{
-		"selected": []string{"Yes"}, "expected_edited_at": testserver.ReadBlockAsk(t, f.handler, id).EditedAt,
+	answered := apitest.DispatchRequest(t, f.handler, http.MethodPut, "/api/v2/asks/"+id+"/state", map[string]any{
+		"state": "answered", "selected": []string{"Yes"}, "expected_edited_at": testserver.ReadBlockAsk(t, f.handler, id).EditedAt,
 	}, "alice")
 	if answered.Code != http.StatusOK {
 		t.Fatalf("answer ask %s: status=%d body=%s", id, answered.Code, answered.Body.String())
@@ -261,16 +263,16 @@ var askScopeScenarios = map[string]askScopeScenario{
 		block, _, _ := f.shapeBlock(t)
 		return map[byte]scopedAsk{scopeShapeBlock: block}
 	}},
-	"an issue's ask route": {producer: "api/asks.go openAsk", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
+	"an issue's ask route": {producer: "usecases/asking/open.go Open", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 		return map[byte]scopedAsk{scopeShapeAnchored: f.shapeAnchored(t, "quiet harbor"), scopeShapeIssueOnly: f.shapeIssueOnly(t)}
 	}},
-	"a project document's ask route": {producer: "api/asks.go openAsk, by /artifacts/{id}/asks", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
+	"a project document's ask route": {producer: "usecases/asking/open.go Open, by /artifacts/{id}/asks", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 		return map[byte]scopedAsk{scopeShapeProjectDoc: f.shapeProjectDoc(t)}
 	}},
-	"the edit route": {producer: "api/asks.go rewordAsk", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
+	"the edit route": {producer: "usecases/asking/reword.go Reword", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 		asks := f.everyShape(t)
 		for _, shape := range scopeShapes {
-			edited := apitest.SessionRequest(t, f.handler, http.MethodPatch, "/api/v1/asks/"+asks[shape].id, map[string]any{
+			edited := apitest.SessionRequest(t, f.handler, http.MethodPatch, "/api/v2/asks/"+asks[shape].id, map[string]any{
 				"question": fmt.Sprintf("Reworded question %d?", f.nextNumber()), "actor": apitest.SessionActor(),
 			})
 			if edited.Code != http.StatusOK {
@@ -300,18 +302,18 @@ var askScopeScenarios = map[string]askScopeScenario{
 		}
 		return map[byte]scopedAsk{scopeShapeBlock: block, scopeShapeBoth: both}
 	}},
-	"the answer route": {producer: "api/ask_transitions.go closeAskTx", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
+	"the answer route": {producer: "usecases/asking/endings.go Answer", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 		asks := f.everyShape(t)
 		for _, shape := range scopeShapes {
 			f.Answer(t, asks[shape].id)
 		}
 		return asks
 	}},
-	"the resolve route": {producer: "api/ask_transitions.go recordResolution to closeAskTx", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
+	"the resolve route": {producer: "usecases/asking/endings.go Resolve", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 		asks := f.everyShape(t)
 		for _, shape := range scopeShapes {
-			resolved := apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v1/asks/"+asks[shape].id+"/resolve", map[string]any{
-				"kind": "resolved", "reason": "Settled in the thread.", "actor": apitest.SessionActor(),
+			resolved := apitest.SessionRequest(t, f.handler, http.MethodPut, "/api/v2/asks/"+asks[shape].id+"/state", map[string]any{
+				"state": "resolved", "reason": "Settled in the thread.", "actor": apitest.SessionActor(),
 			})
 			if resolved.Code != http.StatusOK {
 				t.Fatalf("resolve the ask of shape (%c): status=%d body=%s", shape, resolved.Code, resolved.Body.String())
@@ -353,12 +355,9 @@ var askScopeScenarios = map[string]askScopeScenario{
 			}
 			f.Settle(t, f.blocks)
 			apitest.SeedExec(t, f.database, "an earlier release's retraction of an answered ask", `
-				update asks
-				set state = 'resolved', answer = null,
-				    resolution = jsonb_build_object(
+				select by_hand.settle($1, 'resolved', null, jsonb_build_object(
 				      'kind', 'retracted', 'reason', 'removed from the document in version 3',
-				      'actor', jsonb_build_object('kind', 'system', 'id', 'document-settlement'), 'at', now())
-				where id = $1
+				      'actor', jsonb_build_object('kind', 'system', 'id', 'document-settlement'), 'at', now()))
 			`, answered.id)
 		}
 		block, both = f.Since(t, block), f.Since(t, both)
@@ -371,18 +370,18 @@ var askScopeScenarios = map[string]askScopeScenario{
 		}
 		return map[byte]scopedAsk{scopeShapeBlock: block, scopeShapeBoth: both}
 	}},
-	"the hand-on route": {producer: "api/ask_asked_of.go handAskOn", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
+	"the hand-on route": {producer: "usecases/asking/followers.go HandTo", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 		asks := f.everyShape(t)
 		for _, shape := range scopeShapes {
 			apitest.HandAskOn(t, f.handler, asks[shape].id, "bob", "alice")
 		}
 		return asks
 	}},
-	"the follower routes": {producer: "api/ask_followers.go writeAskFollower", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
+	"the follower routes": {producer: "usecases/asking/followers.go Follow", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 		asks := f.everyShape(t)
 		for _, shape := range scopeShapes {
-			target := "/api/v1/asks/" + asks[shape].id + "/followers/session-scope-follower"
-			if followed := apitest.DispatchRequest(t, f.handler, http.MethodPut, target, map[string]any{}, "alice"); followed.Code != http.StatusNoContent {
+			target := "/api/v2/asks/" + asks[shape].id + "/followers/session-scope-follower"
+			if followed := apitest.DispatchRequest(t, f.handler, http.MethodPut, target, map[string]any{}, "alice"); followed.Code != http.StatusOK {
 				t.Fatalf("follow the ask of shape (%c): status=%d body=%s", shape, followed.Code, followed.Body.String())
 			}
 			if left := apitest.DispatchRequest(t, f.handler, http.MethodDelete, target, map[string]any{}, "alice"); left.Code != http.StatusNoContent {
@@ -391,10 +390,10 @@ var askScopeScenarios = map[string]askScopeScenario{
 		}
 		return asks
 	}},
-	"the rewrite route": {producer: "api/ask_rewrite.go startAskRewrite, writeAskRewriteFailure", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
+	"the rewrite route": {producer: "usecases/asking/run.go RequestRun, FailRun", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 		asks := f.everyShape(t)
 		for _, shape := range scopeShapes {
-			pressed := apitest.DispatchRequest(t, f.handler, http.MethodPost, "/api/v1/asks/"+asks[shape].id+"/rewrites", nil, "alice")
+			pressed := apitest.DispatchRequest(t, f.handler, http.MethodPut, "/api/v2/asks/"+asks[shape].id+"/rewrite", nil, "alice")
 			if pressed.Code != http.StatusAccepted {
 				t.Fatalf("rewrite the ask of shape (%c): status=%d body=%s", shape, pressed.Code, pressed.Body.String())
 			}
@@ -404,7 +403,7 @@ var askScopeScenarios = map[string]askScopeScenario{
 		}
 		return asks
 	}},
-	"a version of the anchor's document moves its quote": {producer: "docs/anchor_refresh.go anchorRefreshEvent", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
+	"a version of the anchor's document moves its quote": {producer: "asks/anchors.go RefreshAnchors", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 		anchored := f.shapeAnchored(t, "first lantern burns")
 		both, _, _ := f.shapeBoth(t)
 		edited := apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+f.anchors+"/edits", map[string]any{
@@ -416,20 +415,20 @@ var askScopeScenarios = map[string]askScopeScenario{
 		}
 		return map[byte]scopedAsk{scopeShapeAnchored: anchored, scopeShapeBoth: both}
 	}},
-	"an approval request on an issue's document": {producer: "api/reviews.go openApprovalAsk", key: "the issue's approval request", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
+	"an approval request on an issue's document": {producer: "usecases/asking/approval.go RequestApproval", key: "the issue's approval request", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 		request := approvalChain(t, f, f.approvals)
 		f.byShape[scopeShapeIssueOnly] = append(f.byShape[scopeShapeIssueOnly], request)
 		return map[byte]scopedAsk{scopeShapeIssueOnly: {id: request, scope: f.spec}}
 	}},
-	"a renewal that adds a follower to an issue's approval request":         {producer: "api/reviews.go renewApprovalAsk", key: "the issue's approval request"},
-	"a version that moves an issue's approval request":                      {producer: "docs/approval_ask.go rewriteApprovalAsk", key: "the issue's approval request"},
-	"a hand-back of an issue's approval request":                            {producer: "api/reviews.go handBackApprovalAsk", key: "the issue's approval request"},
-	"a carried approval that answers an issue's approval request":           {producer: "docs/approval_carry.go answerApprovalAsk", key: "the issue's approval request"},
-	"an approval request on a project document":                             {producer: "api/reviews.go openApprovalAsk", key: "the project document's approval request", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk { return projectApproval(t, f) }},
-	"a version that moves a project document's approval request":            {producer: "docs/approval_ask.go rewriteApprovalAsk", key: "the project document's approval request"},
-	"a hand-back of a project document's approval request":                  {producer: "api/reviews.go handBackApprovalAsk", key: "the project document's approval request"},
-	"a carried approval that answers a project document's approval request": {producer: "docs/approval_carry.go answerApprovalAsk", key: "the project document's approval request"},
-	"the issue's close": {producer: "api/issue_ask_lifecycle.go recordWithdrawnAsksTx", key: "the issue's close and reopen", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
+	"a renewal that adds a follower to an issue's approval request":         {producer: "usecases/asking/approval.go RequestApproval", key: "the issue's approval request"},
+	"a version that moves an issue's approval request":                      {producer: "docs/approval_ask.go moveApprovalAsk", key: "the issue's approval request"},
+	"a hand-back of an issue's approval request":                            {producer: "usecases/asking/approval.go RequestApproval", key: "the issue's approval request"},
+	"a carried approval that answers an issue's approval request":           {producer: "docs/approval_carry.go carryNewestApproval", key: "the issue's approval request"},
+	"an approval request on a project document":                             {producer: "usecases/asking/approval.go RequestApproval", key: "the project document's approval request", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk { return projectApproval(t, f) }},
+	"a version that moves a project document's approval request":            {producer: "docs/approval_ask.go moveApprovalAsk", key: "the project document's approval request"},
+	"a hand-back of a project document's approval request":                  {producer: "usecases/asking/approval.go RequestApproval", key: "the project document's approval request"},
+	"a carried approval that answers a project document's approval request": {producer: "docs/approval_carry.go carryNewestApproval", key: "the project document's approval request"},
+	"the issue's close": {producer: "usecases/asking/issue.go Withdrawal.Write", key: "the issue's close and reopen", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 		block, _, _ := f.shapeBlock(t)
 		both, _, _ := f.shapeBoth(t)
 		asks := map[byte]scopedAsk{
@@ -450,8 +449,8 @@ var askScopeScenarios = map[string]askScopeScenario{
 		}
 		return asks
 	}},
-	"the issue's reopen": {producer: "api/issue_ask_lifecycle.go recordRestoredAsksTx", key: "the issue's close and reopen"},
-	"a reopen that leaves an approval request resolved": {producer: "api/issue_ask_lifecycle.go recordRestoredAsksTx", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
+	"the issue's reopen": {producer: "usecases/asking/issue.go RestoreOfIssue", key: "the issue's close and reopen"},
+	"a reopen that leaves an approval request resolved": {producer: "usecases/asking/issue.go RestoreOfIssue", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 		tree := f.specForm
 		fault := testserver.FormFaults[0]
 		reopened := apitest.CreateFormIssue(t, tree.Handler, tree.Outside, "Reopened under the root", fault.Document(fault.Broken))
@@ -529,9 +528,9 @@ var askScopeTable = map[string][5]askScopeCell{
 		driven("the resolve route"),
 	},
 	"ask.handed_back": {
-		excluded("api/reviews.go openApprovalAsk: only an approval request is handed back, and it is inserted with no anchor and no block"),
-		excluded("api/reviews.go openApprovalAsk: only an approval request is handed back, and it is inserted with no anchor and no block"),
-		excluded("api/reviews.go openApprovalAsk: only an approval request is handed back, and it is inserted with no anchor and no block"),
+		excluded("usecases/asking/approval.go RequestApproval: only an approval request is handed back, and it is inserted with no anchor and no block"),
+		excluded("usecases/asking/approval.go RequestApproval: only an approval request is handed back, and it is inserted with no anchor and no block"),
+		excluded("usecases/asking/approval.go RequestApproval: only an approval request is handed back, and it is inserted with no anchor and no block"),
 		driven("a hand-back of an issue's approval request"),
 		driven("a hand-back of a project document's approval request"),
 	},
@@ -680,7 +679,7 @@ func TestEveryAskEventNamesItsQuestionMapDocument(t *testing.T) {
 		if len(opened) == 0 {
 			t.Fatalf("ask %s has no ask.opened", moved.id)
 		}
-		apitest.SeedExec(t, f.database, "move the ask's block onto the spec", `update asks set block_artifact_id = $2 where id = $1`, moved.id, f.spec)
+		facts.ExecItems(t, f.database.Pool, `update asks set block_artifact_id = $2 where id = $1`, moved.id, f.spec)
 		for _, event := range storedAskEventsAfter(t, f.database, "ask.opened", moved.id, 0) {
 			requireScopeID(t, event.payload, f.blocks, fmt.Sprintf("ask.opened %d of ask %s after the ask moved to the spec", event.id, moved.id))
 		}
@@ -690,7 +689,7 @@ func TestEveryAskEventNamesItsQuestionMapDocument(t *testing.T) {
 	t.Run("an event keeps the id of its write after its document is removed", func(t *testing.T) {
 		removed := apitest.UploadDocument(t, f.handler, "/api/v1/issues/"+f.issue, "removed.md", "# Removed\n\nA quoted passage.\n").Artifact.ID
 		testserver.AwaitSettled(t, f.database, removed)
-		created := apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+f.issue+"/asks", map[string]any{
+		created := apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v2/issues/"+f.issue+"/asks", map[string]any{
 			"question": "What does this mean?", "anchor": map[string]string{"artifact": removed, "quote": "quoted passage"}, "actor": apitest.SessionActor(),
 		})
 		if created.Code != http.StatusCreated {
@@ -698,6 +697,7 @@ func TestEveryAskEventNamesItsQuestionMapDocument(t *testing.T) {
 		}
 		ask := apitest.DecodeBody[model.Ask](t, created).ID
 		testserver.AwaitSettled(t, f.database, removed)
+		facts.LetRowsDiffer(t, f.database.Pool)
 		for _, table := range []string{"doc_snapshots", "doc_updates", "doc_checkpoints", "artifact_versions", "events"} {
 			apitest.SeedExec(t, f.database, "delete the document's "+table, "delete from "+table+" where artifact_id = $1", removed)
 		}
@@ -724,6 +724,7 @@ func TestEveryAskEventNamesItsQuestionMapDocument(t *testing.T) {
 		}{
 			{"GET /api/v2/asks?source=", "/api/v2/asks?limit=200&source=" + url.QueryEscape("artifact:"+f.blocks), "items", []byte{scopeShapeBlock, scopeShapeBoth}},
 			{"GET /api/v2/issues/{key}/asks", "/api/v2/issues/" + f.issue + "/asks?state=all&limit=200", "items", []byte{scopeShapeBlock, scopeShapeAnchored, scopeShapeBoth, scopeShapeIssueOnly}},
+			{"GET /api/v2/issues/{key}/ask-threads", "/api/v2/issues/" + f.issue + "/ask-threads?limit=100", "items", []byte{scopeShapeBlock, scopeShapeAnchored, scopeShapeBoth, scopeShapeIssueOnly}},
 			{"GET /api/v2/artifacts/{id}/asks", "/api/v2/artifacts/" + f.projectDoc + "/asks?state=all&limit=200", "items", []byte{scopeShapeProjectDoc}},
 			{"GET /api/v2/issues/{key}?include=open_asks", "/api/v2/issues/" + f.issue + "?include=open_asks", "open_asks", []byte{scopeShapeBlock, scopeShapeAnchored, scopeShapeBoth, scopeShapeIssueOnly}},
 		}
@@ -858,11 +859,11 @@ func TestAnAskOnNoDocumentCarriesNoScope(t *testing.T) {
 		apitest.SeedExec(t, database, "take the issue's spec away", `update artifacts set is_primary = false where id = $1`, issue.PrimaryArtifactID)
 		answered := apitest.CreateSessionAsk(t, handler, issue.Key, "Answer me?")
 		resolved := apitest.CreateSessionAsk(t, handler, issue.Key, "Resolve me?")
-		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+answered+"/answer", map[string]any{"text": "Yes."}, "alice"); response.Code != http.StatusOK {
+		if response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+answered+"/state", map[string]any{"state": "answered", "expected_edited_at": nil, "text": "Yes."}, "alice"); response.Code != http.StatusOK {
 			t.Fatalf("answer: status=%d body=%s", response.Code, response.Body.String())
 		}
-		if response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+resolved+"/resolve", map[string]any{
-			"kind": "resolved", "reason": "Settled.", "actor": apitest.SessionActor(),
+		if response := apitest.SessionRequest(t, handler, http.MethodPut, "/api/v2/asks/"+resolved+"/state", map[string]any{
+			"state": "resolved", "reason": "Settled.", "actor": apitest.SessionActor(),
 		}); response.Code != http.StatusOK {
 			t.Fatalf("resolve: status=%d body=%s", response.Code, response.Body.String())
 		}

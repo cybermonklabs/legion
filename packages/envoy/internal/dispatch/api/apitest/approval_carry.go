@@ -44,7 +44,7 @@ func ReviewDocument(t *testing.T, handler http.Handler, artifactID, login, state
 
 func ReviseDocument(t *testing.T, handler http.Handler, artifactID, find, with string, number int) {
 	t.Helper()
-	edited := SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+	edited := SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 		"ops":   []map[string]string{{"op": "replace", "find": find, "with": with}},
 		"actor": SessionActor(),
 	})
@@ -88,7 +88,7 @@ func InsertDecisionBlocks(t *testing.T, handler http.Handler, issueKey, artifact
 
 func InsertDecisionMarkdown(t *testing.T, handler http.Handler, artifactID, markdown string, number int) {
 	t.Helper()
-	inserted := SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+	inserted := SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 		"actor": SessionActor(),
 		"ops":   []map[string]string{{"op": "insert", "after": "end", "markdown": markdown}},
 	})
@@ -296,4 +296,15 @@ func RequestApprovalWithVerification(t *testing.T, handler http.Handler, artifac
 	return DecodeBody[struct {
 		Ask CarriedAsk `json:"ask"`
 	}](t, requested).Ask
+}
+
+func RequireCarriedTo(t *testing.T, handler http.Handler, artifactID string, from, number int, what string) {
+	t.Helper()
+	read := ReadApproval(t, handler, artifactID)
+	if read.Approval == nil || read.Approval.State != "approved" || read.Approval.LatestVersion != number ||
+		read.Approval.Version == nil || *read.Approval.Version != number || read.Approval.By == nil || read.Approval.By.ID != "alice" ||
+		read.Approval.CarriesVersion == nil || *read.Approval.CarriesVersion != from {
+		t.Fatalf("%s: the spec's approval = %s, want approved by alice at version %d, carrying version %d",
+			what, DescribeApproval(read), number, from)
+	}
 }

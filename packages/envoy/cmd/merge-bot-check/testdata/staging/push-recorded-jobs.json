@@ -1,4 +1,8 @@
 {
+  "bot": {
+    "login": "legion-implementer[bot]",
+    "id": 343353655
+  },
   "repo": "cybermonklabs/legion",
   "expected_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
   "run": {

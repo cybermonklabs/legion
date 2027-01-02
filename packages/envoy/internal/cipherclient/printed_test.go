@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const printedSecret = "hunter2pwPRINTED"
@@ -159,7 +160,7 @@ func TestARefusedSettingIsNamedAndNotEchoed(t *testing.T) {
 		t.Fatal("MachineIdentity took an identity kind it does not know")
 	}
 	holdsNoSecret(t, "MachineIdentity's error", err.Error())
-	namesAll(t, "MachineIdentity's error", err.Error(), IdentityVar, IdentityKubernetes, IdentityMetadata, IdentityPool, IdentityGitHubActions)
+	namesAll(t, "MachineIdentity's error", err.Error(), IdentityVar, IdentityKubernetes, IdentityOIDC, IdentityMetadata, IdentityPool, IdentityGitHubActions)
 
 	run := map[string]string{
 		ActionsIDTokenRequestURLVar:   "https://token.actions.example/idtoken?api-version=" + printedSecret,
@@ -213,7 +214,7 @@ func TestADeviceLoginIsRefusedByName(t *testing.T) {
 		t.Fatalf("MachineIdentity = %#v, %v; want device-login refused", source, err)
 	}
 	namesAll(t, "MachineIdentity's error", err.Error(), IdentityVar, "device-login", "TypeScript",
-		IdentityKubernetes, IdentityMetadata, IdentityPool, IdentityGitHubActions)
+		IdentityKubernetes, IdentityOIDC, IdentityMetadata, IdentityPool, IdentityGitHubActions)
 }
 
 func TestGitHubActionsDescribePrintsNeitherTheRequestURLNorItsToken(t *testing.T) {
@@ -326,7 +327,7 @@ func TestDiscoveryGoesThroughTheClientEveryOtherCallDoes(t *testing.T) {
 	const issuer = "https://issuer.invalid"
 	document := `{"issuer":"` + issuer + `","device_authorization_endpoint":"` + issuer + `/device","token_endpoint":"` + issuer + `/token","authorization_endpoint":"` + issuer + `/auth","jwks_uri":"` + issuer + `/jwks"}`
 	asked := 0
-	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	client := &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		asked++
 		if r.URL.String() != issuer+"/.well-known/openid-configuration" {
 			return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody, Request: r}, nil
@@ -403,7 +404,7 @@ func TestADiscoveryWhoseBodyFailsPrintsTheReadFailure(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		flow := exampleFlowWithNoHTTP("https://stalled-issuer.example")
 		readHalf := make(chan struct{})
-		flow.HTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		flow.HTTP = &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 			reader, writer := io.Pipe()
 			go func() {
 				if _, err := io.WriteString(writer, half); err == nil {
@@ -492,10 +493,6 @@ func TestAnIssuerWhoseEndpointsRefuseTheConnectionPrintsTheClass(t *testing.T) {
 		})
 	}
 }
-
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestAnIdentityTokenThatDoesNotParseIsNotQuoted(t *testing.T) {
 	t.Parallel()
@@ -592,7 +589,10 @@ func TestASignInStoreWriteThatFailsPastItsDirectoryNamesItsSetting(t *testing.T)
 			t.Fatal("Write held a directory whose mode cannot change to this user")
 		}
 		holdsNoSecret(t, "the refused chmod", err.Error())
-		namesAll(t, "the refused chmod", err.Error(), SignInDirVar, "chmod: operation not permitted")
+		namesAll(t, "the refused chmod", err.Error(), SignInDirVar)
+		if !errors.Is(err, os.ErrPermission) {
+			t.Errorf("Write returned %v, want a permission error", err)
+		}
 	})
 	t.Run("a directory where the record goes", func(t *testing.T) {
 		store := SignInStore{Dir: filepath.Join(t.TempDir(), printedSecret, "signins")}
@@ -604,7 +604,10 @@ func TestASignInStoreWriteThatFailsPastItsDirectoryNamesItsSetting(t *testing.T)
 			t.Fatal("Write put a record in place over a directory")
 		}
 		holdsNoSecret(t, "the refused rename", err.Error())
-		namesAll(t, "the refused rename", err.Error(), SignInDirVar, "rename: file exists")
+		namesAll(t, "the refused rename", err.Error(), SignInDirVar)
+		if info, err := os.Stat(store.Path(ada.Person)); err != nil || !info.IsDir() {
+			t.Fatalf("the refused write did not preserve the directory: %v", err)
+		}
 
 		if err := os.Remove(store.Path(ada.Person)); err != nil {
 			t.Fatal(err)

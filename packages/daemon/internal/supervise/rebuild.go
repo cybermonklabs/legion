@@ -59,12 +59,14 @@ func (m *Machine) writeClaim(ctx context.Context, call func(context.Context) (bo
 		return err
 	}
 	var over bool
+	ctx = m.withOwedTaskStartRefusal(ctx)
 	err := m.write(ctx, m.withPauseOwed(func(ctx context.Context) (err error) {
 		over, err = call(ctx)
 		return err
 	}))
 	if err == nil {
 		m.claim.Over = over
+		m.claim.BootRelaunchCancelled = false
 	}
 	return err
 }
@@ -144,6 +146,12 @@ func (m *Machine) reread(ctx context.Context, store string, hold time.Duration) 
 	if len(advance.IDs) > 0 {
 		m.oweWrite("WorkRevision", errWorkRevisionPending)
 	}
+	if r := m.registration; r != nil && r.verifiedUntil.After(m.deps.Clock.Now()) &&
+		m.claim.PodSessionRegistered != r.incarnation {
+		if err := m.savePodRegistration(ctx, r); err != nil {
+			m.log.Warn("supervise: could not save the verified pod registration after rereading the claim", "error", err)
+		}
+	}
 	attrs := []any{"store", store, "state", row.State, "generation", row.Generation, "delivery", pendingID(row.Pending),
 		"writesWaitUntil", m.writesWaitUntil}
 	if owed {
@@ -168,6 +176,9 @@ func (m *Machine) awaitRead(ctx context.Context, ev Event) error {
 	switch ev.(type) {
 	case CompactEnded, ReportSettled:
 		request = true
+	}
+	if taken, ok := ev.(PodSessionTaken); ok {
+		m.notePodRegistration(taken)
 	}
 	if end, numbered := ev.(StreamTurnEnd); request || (numbered && end.Number != 0) {
 		return m.rereadWait()
@@ -217,6 +228,7 @@ func (m *Machine) rebuild(ctx context.Context, row Claim) {
 		m.previous, m.stopUnconfirmed = nil, false
 	}
 	m.build(row, doubtEventRefusedWrite)
+	m.confirmPodRegistration()
 	if process != nil && (row.Locator == nil || row.Locator.Incarnation != process.Incarnation) {
 		m.previous = process
 		if err := m.stopPrevious(ctx); err != nil {

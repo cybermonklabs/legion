@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -39,17 +40,14 @@ type LiveSocket struct {
 	Cancel       context.CancelFunc   `json:"-" dispatch:"private"`
 	Credential   *model.Credential    `json:"-" dispatch:"private"`
 	Caller       model.Actor          `json:"-" dispatch:"private"`
-	ReadMu       sync.Mutex           `json:"-" dispatch:"private"`
+	Reading      chan struct{}        `json:"-" dispatch:"private"`
 	Read         LiveSocketRead       `json:"-" dispatch:"private"`
 	Queue        chan any             `json:"-" dispatch:"private"`
 	Stream       chan LiveStreamFrame `json:"-" dispatch:"private"`
 	Full         chan struct{}        `json:"-" dispatch:"private"`
 	fullOnce     sync.Once
-	Shut         chan struct{} `json:"-" dispatch:"private"`
-	shutOnce     sync.Once
-	shutCode     int
-	shutReason   string
-	Closed       chan struct{} `json:"-" dispatch:"private"`
+	Shut         LiveSocketShut `json:"-" dispatch:"private"`
+	Closed       chan struct{}  `json:"-" dispatch:"private"`
 	deadline     sync.Mutex
 	closing      bool
 	Clock        clock.Clock `json:"-" dispatch:"private"`
@@ -58,11 +56,12 @@ type LiveSocket struct {
 	pingTag      [8]byte
 	pingSent     time.Time
 	roundTrip    time.Duration
-	RelayClock   clock.Clock                                `json:"-" dispatch:"private"`
-	RelayLatency *metrics.Histogram                         `json:"-" dispatch:"private"`
-	Subs         map[string]*LiveSub                        `json:"-" dispatch:"private"`
-	Ending       sync.WaitGroup                             `json:"-" dispatch:"private"`
-	BeforePick   func(socket *LiveSocket, takesStream bool) `json:"-" dispatch:"private"`
+	RelayClock   clock.Clock          `json:"-" dispatch:"private"`
+	RelayLatency *metrics.Histogram   `json:"-" dispatch:"private"`
+	Delivery     *events.LiveDelivery `json:"-" dispatch:"private"`
+	Subs         map[string]*LiveSub  `json:"-" dispatch:"private"`
+	Ending       duty.Work            `json:"-" dispatch:"private"`
+	Hooks        LiveSocketHooks      `json:"-" dispatch:"private"`
 }
 
 func (socket *LiveSocket) holds(scope string) bool {
@@ -96,13 +95,6 @@ func (socket *LiveSocket) overflowed() bool {
 func (socket *LiveSocket) Ended() {
 	close(socket.Closed)
 	socket.Cancel()
-}
-
-func (socket *LiveSocket) shutWith(code int, reason string) {
-	socket.shutOnce.Do(func() {
-		socket.shutCode, socket.shutReason = code, reason
-		close(socket.Shut)
-	})
 }
 
 func (socket *LiveSocket) AwaitPong(wait time.Duration) {
@@ -194,6 +186,16 @@ func (socket *LiveSocket) close(code int, reason string) {
 	socket.EndReads(LiveSocketCloseWait)
 }
 
+// CloseAfter closes the socket's connection LiveSocketCloseWait after ctx, the context of its caller's credential, ends.
+// Write sends the close frame itself once it picks the ended ctx, but a page that stopped reading can hold it inside one
+// write until liveSocketWriteWait, and only the close of the connection frees that write. The caller ends the watch with
+// stop, before ctx ends with its request.
+func (socket *LiveSocket) CloseAfter(ctx context.Context) (stop func() bool) {
+	return context.AfterFunc(ctx, func() {
+		socket.Clock.AfterFunc(LiveSocketCloseWait, func() { _ = socket.Conn.Close() })
+	})
+}
+
 func (socket *LiveSocket) CloseUnserved(code int, reason string) {
 	defer socket.Cancel()
 	defer socket.Conn.Close()
@@ -228,20 +230,15 @@ func (socket *LiveSocket) Write(ctx context.Context, lifetime <-chan struct{}, p
 		if len(socket.Queue) > 0 || taken.from != nil {
 			stream = nil
 		}
-		if socket.BeforePick != nil {
-			socket.BeforePick(socket, stream != nil)
-		}
+		socket.Hooks.beforePick(socket, stream != nil)
 		var frame any
 		select {
 		case <-readerDone:
 			return
 		case <-socket.Full:
 			continue
-		case <-socket.Shut:
-			socket.close(socket.shutCode, socket.shutReason)
-			return
 		case <-aged:
-			socket.close(contracts.LiveSocketMaxAgeClose, liveSocketMaxAgeReason)
+			socket.close(socket.Shut.AroundAge(contracts.LiveSocketMaxAgeClose, liveSocketMaxAgeReason))
 			return
 		case <-lifetime:
 			socket.close(gws.CloseServiceRestart, "")
@@ -301,8 +298,13 @@ func (socket *LiveSocket) writeStreamFrame(ctx context.Context, queued LiveStrea
 		if !socket.writeFrame(ctx, frame.Wire) {
 			return false
 		}
+		if socket.Delivery != nil {
+			socket.Delivery.Delivered(events.DeliveredSocket, frame.Position, frame.CreatedAt, frame.Subscribed, socket.RelayClock.Now())
+		}
 		queued.from.progress.Written = frame.Position
 		return true
+	case LiveAgentFrame:
+		return queued.from.Withdrawn.Load() || socket.writeFrame(ctx, frame)
 	default:
 		return socket.writeFrame(ctx, queued.frame)
 	}
@@ -344,51 +346,21 @@ func (socket *LiveSocket) writeFrame(ctx context.Context, frame any) bool {
 	return true
 }
 
-func (s *Server) shutAllLiveSockets(code int, reason string) {
-	for _, socket := range s.LiveSockets.all() {
-		socket.shutWith(code, reason)
-	}
-}
-
 type LiveSocketSet struct {
-	mu      sync.Mutex
-	open    map[*LiveSocket]struct{}
-	serving duty.Work
+	Serving duty.Work `json:"-" dispatch:"private"`
+
+	hooks openSocketsTestHooks
 }
 
 func (set *LiveSocketSet) Add(socket *LiveSocket) bool {
-	set.mu.Lock()
-	defer set.mu.Unlock()
-	if !set.serving.Begin(1) {
+	if !set.Serving.Begin(1) {
 		return false
 	}
-	if set.open == nil {
-		set.open = map[*LiveSocket]struct{}{}
-	}
-	set.open[socket] = struct{}{}
+	set.hooks.afterOpen(socket)
 	return true
 }
 
 func (set *LiveSocketSet) Remove(socket *LiveSocket) {
-	set.mu.Lock()
-	delete(set.open, socket)
-	set.mu.Unlock()
-	set.serving.Done()
-}
-
-func (set *LiveSocketSet) all() []*LiveSocket {
-	set.mu.Lock()
-	defer set.mu.Unlock()
-	sockets := make([]*LiveSocket, 0, len(set.open))
-	for socket := range set.open {
-		sockets = append(sockets, socket)
-	}
-	return sockets
-}
-
-func (set *LiveSocketSet) Wait() {
-	set.mu.Lock()
-	set.serving.Stop()
-	set.mu.Unlock()
-	set.serving.Wait()
+	set.hooks.afterClose(socket)
+	set.Serving.Done()
 }

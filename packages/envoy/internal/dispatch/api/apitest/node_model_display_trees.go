@@ -19,7 +19,7 @@ func RequireTreeOf(t *testing.T, what string, tree json.RawMessage, text string,
 		t.Errorf("%s carries no tree of %q", what, text)
 		return
 	}
-	if got, want := SameShape(t, tree), SameShape(t, pmdoc.DisplayJSON(text, mode)); !bytes.Equal(got, want) {
+	if got, want := SameShape(t, tree), SameShape(t, pmdoc.DisplayJSONWithout(text, mode, nil)); !bytes.Equal(got, want) {
 		t.Errorf("%s carries the tree\n\t%s\nwant ReadForDisplay's tree of %q\n\t%s", what, got, text, want)
 	}
 }

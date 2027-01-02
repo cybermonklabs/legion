@@ -56,3 +56,22 @@ func SeedConversationMessage(t *testing.T, database *store.Store, author model.A
 	}
 	return id
 }
+
+func SeedMessageParties(t *testing.T, database *store.Store, message string, parties ...string) {
+	t.Helper()
+	SeedExec(t, database, "name the parties of a conversation", `
+		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, parties)
+		select 'message', id::text, 'message', 'project', 'live', now(), author, 0, $2::text[] from messages where id = $1
+	`, message, parties)
+}
+
+func CreateSessionIssueMessage(t *testing.T, handler http.Handler, issueKey, body string) model.Message {
+	t.Helper()
+	created := SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/messages", map[string]any{
+		"actor": SessionActor(), "body": body,
+	})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create message: status=%d body=%s", created.Code, created.Body.String())
+	}
+	return DecodeBody[model.Message](t, created)
+}

@@ -1,6 +1,6 @@
 import { beforeAll, expect, test } from "bun:test";
 
-import type { AskResolution } from "../../api/types";
+import type { AskResolution } from "@legion/contracts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { isFoldedAsk } from "./useMarginSheet";
 

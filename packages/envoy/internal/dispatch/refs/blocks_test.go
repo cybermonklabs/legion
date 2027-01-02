@@ -180,7 +180,6 @@ func TestWindowingAnItemThatIsGoneWritesNothing(t *testing.T) {
 	}{
 		{ItemComment, comment, "a comment deleted after it was indexed"},
 		{ItemComment, never, "a comment that never existed"},
-		{ItemMessage, never, "a message that never existed"},
 		{ItemAsk, never, "an ask that never existed"},
 	} {
 		written, err := WriteItemWindows(ctx, tx, item.kind, item.id)
@@ -774,5 +773,17 @@ func TestUniqueBlocksKeepsTheFirstHolderOfEachID(t *testing.T) {
 	want := []node{{"a", 0, 10}, {atBound, 78, 79}, {"b", 80, 90}}
 	if !slices.Equal(nodes, want) || long != 2 || longest != 3200 {
 		t.Fatalf("uniqueBlocks = %#v, %d long, longest %d; want %#v, 2 long, longest 3200", nodes, long, longest, want)
+	}
+}
+
+func TestDocumentWindowsSkipsTheSecondHolderOfABlockID(t *testing.T) {
+	t.Parallel()
+	windows := documentWindows("Example", "# One\n# Two\n", []pmdoc.BlockOffset{
+		{ID: "heading", Type: "heading", From: 0, To: 6},
+		{ID: "heading", Type: "heading", From: 6, To: 12},
+	})
+	if len(windows) != 1 || !slices.Equal(windows[0].Covers, []string{"heading"}) ||
+		!strings.Contains(windows[0].Text, "# One") || strings.Contains(windows[0].Text, "# Two") {
+		t.Errorf("documentWindows = %#v, want one window of the first heading alone", windows)
 	}
 }

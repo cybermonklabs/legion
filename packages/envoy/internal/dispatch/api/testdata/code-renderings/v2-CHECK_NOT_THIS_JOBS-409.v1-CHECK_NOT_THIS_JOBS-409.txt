@@ -1,0 +1,3 @@
+v1 v2 CHECK_NOT_THIS_JOBS 409, v1 CHECK_NOT_THIS_JOBS 409	409	application/json	{}	{"code":"CHECK_NOT_THIS_JOBS","error":"m"}
+v2 problem v2 CHECK_NOT_THIS_JOBS 409, v1 CHECK_NOT_THIS_JOBS 409	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#check_not_this_jobs","title":"Conflict","status":409,"detail":"m","code":"CHECK_NOT_THIS_JOBS","error":"m"}
+v2 v2 CHECK_NOT_THIS_JOBS 409, v1 CHECK_NOT_THIS_JOBS 409	409	application/json	{}	{"code":"CHECK_NOT_THIS_JOBS","error":"m"}

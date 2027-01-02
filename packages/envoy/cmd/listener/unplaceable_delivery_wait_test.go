@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -34,8 +35,7 @@ func TestAMessageToASessionWithNoRecordKeepsItsWaitAcrossATakeover(t *testing.T)
 		{name: "a redelivery older than the wait is decided", delivered: 2, age: 10 * time.Minute, window: time.Minute},
 		{name: "a redelivery stored ahead of this pod's clock waits no longer than the wait", delivered: 2, age: -time.Second, window: time.Minute, wait: time.Minute},
 		{name: "the handler's last try is decided however young", delivered: 20, age: time.Second, window: time.Minute},
-		{name: "a delivery past 20 in a young term waits 30 s", delivered: 25, age: 5 * time.Second, window: time.Minute, wait: 30 * time.Second, young: true},
-		{name: "the server's last delivery in a young term is decided", delivered: 200, age: 5 * time.Second, window: time.Minute, young: true},
+		{name: "a delivery past 20 in a young term waits 30 s", delivered: 201, age: 5 * time.Second, window: time.Minute, wait: 30 * time.Second, young: true},
 		{name: "a first delivery with no wait set is decided", delivered: 1, age: time.Second},
 		{name: "a redelivery under a negative wait is decided", delivered: 2, age: time.Second, window: -time.Second},
 		{name: "a delivery with no metadata is decided", delivered: 1, age: time.Second, window: time.Minute, unread: true},
@@ -67,7 +67,7 @@ func TestAMessageToASessionWithNoRecordKeepsItsWaitAcrossATakeover(t *testing.T)
 				}
 			}
 
-			noRecordAgentDelivery(cfg, message, listenerTestEnvelope(contracts.LegacyAgentSubject(target), "agent-wait"), target)
+			noRecordAgentDelivery(cfg, message, listenerTestEnvelope(contracts.LegacyAgentSubject(target), "agent-wait"), target, dedupe.Attempt{})
 
 			answer := acks.answer(t, consumer, seq, row.delivered)
 			wakes, held := storedWakeCount(t, harness.client), cfg.deferredUnplaceable.size()
@@ -141,7 +141,7 @@ func TestAStopThatCancelsAMessageToASessionWithNoRecordStillStoresItsOneWake(t *
 	}{
 		{name: "the first delivery, which still owes its wait", delivered: 1},
 		{name: "an early delivery past its wait", delivered: 2},
-		{name: "the server's last delivery", delivered: durableMaxDeliver},
+		{name: "the handler's last try, which a cancel puts off", delivered: consumerMaxDeliver},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

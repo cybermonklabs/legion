@@ -103,6 +103,33 @@ func TestProbeBootRefusesWhatBootRefusesOfTheFilesItNames(t *testing.T) {
 }
 
 //nolint:paralleltest // it sets environment variables of the whole process (probeBootConfig).
+func TestConfigCheckAndProbeBootRefuseACallerRecordsClientTheDaemonCannotMake(t *testing.T) {
+	cfg, _ := probeBootConfig(t, "https://127.0.0.1:1")
+	missing := filepath.Join(t.TempDir(), "absent-kubeconfig")
+	cfg.CallerRecords = &config.CallerRecordsConfig{Issuer: callerIssuer, Kubeconfig: missing}
+	answers := func(cfg config.Config) map[string]error {
+		_, _, checked := CheckStart(cfg, nil, "")
+		stopped, stop := context.WithCancel(context.Background())
+		stop()
+		_, probed := probeBoot(stopped, cfg, nil, quietLogger(), func(context.Context, *rest.Config, sandbox.Options) (imageProber, error) {
+			return nil, errors.New("the test runs no image probe")
+		})
+		return map[string]error{"legion config check": checked, "probe-boot": probed}
+	}
+	for what, err := range answers(cfg) {
+		if err == nil || !strings.Contains(err.Error(), "caller_records") || !strings.Contains(err.Error(), missing) {
+			t.Errorf("%s with a missing caller_records.kubeconfig = %v, want a refusal naming caller_records and %s", what, err, missing)
+		}
+	}
+	cfg.CallerRecords.Kubeconfig = writeKubeconfig(t, "https://127.0.0.1:1", "test")
+	for what, err := range answers(cfg) {
+		if err != nil && strings.Contains(err.Error(), "caller_records") {
+			t.Errorf("%s with a caller_records.kubeconfig it can read = %v, want no refusal of caller_records", what, err)
+		}
+	}
+}
+
+//nolint:paralleltest // it sets environment variables of the whole process (probeBootConfig).
 func TestProbeBootRefusesAClusterWithoutAgentSandboxBeforeAnyProbe(t *testing.T) {
 	var mu sync.Mutex
 	var requested []string

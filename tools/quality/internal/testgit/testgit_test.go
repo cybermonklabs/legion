@@ -4,6 +4,9 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/testwait"
 )
 
 func TestGuardKeepsTheRunsDeadlineAndClearsTheOtherGuardedVariables(t *testing.T) {
@@ -36,13 +39,15 @@ func TestGuardKeepsTheRunsDeadlineAndClearsTheOtherGuardedVariables(t *testing.T
 		}
 	})
 	kept := map[string]string{
-		"LEGION_DEADLINE_END": "1766246400",
-		"GITHUB_ACTIONS":      "true",
-		"LEGION_TEST_PG_DSN":  "postgres://example.invalid/test",
-		"LEGION_E2E_ROOT":     "/example",
+		"LEGION_DEADLINE_END":    "1766246400",
+		"LEGION_DEADLINE_BUDGET": "55",
+		"GITHUB_ACTIONS":         "true",
+		"LEGION_TEST_PG_DSN":     "postgres://example.invalid/test",
+		"LEGION_E2E_ROOT":        "/example",
 	}
 	cleared := []string{
 		"LEGION_DEADLINE_ENDS",
+		"LEGION_DEADLINE_BUDGETS",
 		"LEGION_ACTION_DEADLINE_MS",
 		"LEGION_BASE_SHA",
 		"GIT_DIR",
@@ -71,5 +76,8 @@ func TestGuardKeepsTheRunsDeadlineAndClearsTheOtherGuardedVariables(t *testing.T
 		if got, set := os.LookupEnv(key); set {
 			t.Errorf("after Guard, %s is %q; want it cleared", key, got)
 		}
+	}
+	if got, bounded := testwait.OuterBudget(); !bounded || got != 55*time.Second {
+		t.Errorf("after Guard, testwait.OuterBudget() = %s, %t; want the 55 s of LEGION_DEADLINE_BUDGET, true: LEGION_DEADLINE_END is set, so OuterBudget reads the budget that bazel/sh/deadline.sh exports", got, bounded)
 	}
 }

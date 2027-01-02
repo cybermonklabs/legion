@@ -17,6 +17,39 @@ export function foldAnchor(element: Element): Element {
   return anchor;
 }
 
+export function openSourceAround(words: Element): void {
+  const source = words.closest("details");
+  if (source?.open === false) source.open = true;
+}
+
+function scrollPaddingOf(style: CSSStyleDeclaration): number {
+  return (
+    (Number.parseFloat(style.scrollPaddingTop) || 0) +
+    (Number.parseFloat(style.scrollPaddingBottom) || 0)
+  );
+}
+
+function roomAround(element: Element): number {
+  const view = element.ownerDocument.defaultView;
+  if (view === null) return Number.POSITIVE_INFINITY;
+  for (let box = element.parentElement; box !== null; box = box.parentElement) {
+    const style = view.getComputedStyle(box);
+    const scrolls = style.overflowY === "auto" || style.overflowY === "scroll";
+    if (scrolls && box.scrollHeight > box.clientHeight) {
+      return box.clientHeight - scrollPaddingOf(style);
+    }
+  }
+  return (
+    view.innerHeight - scrollPaddingOf(view.getComputedStyle(element.ownerDocument.documentElement))
+  );
+}
+
+export function scrollAnchorIntoView(element: Element): void {
+  const anchor = foldAnchor(element);
+  const tall = anchor.getBoundingClientRect().height > roomAround(anchor);
+  anchor.scrollIntoView({ behavior: "auto", block: tall ? "start" : "center" });
+}
+
 export function rangeBoxOutsideFolds(range: Range): DOMRect {
   const common = range.commonAncestorContainer;
   const element = common.nodeType === 1 ? (common as Element) : common.parentElement;

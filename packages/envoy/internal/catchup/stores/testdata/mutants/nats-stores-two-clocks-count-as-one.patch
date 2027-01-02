@@ -1,0 +1,14 @@
+# nats-stores-two-clocks-count-as-one: a value that fan-out's store took seconds before a move by another clock counts as drawn before it.
+# package: ./internal/catchup/stores/
+# must fail: TestAStoreHasAnotherNameBeforeALoss/drawn_less_than_a_minute_before_it
+--- a/packages/envoy/internal/catchup/stores/identity.go
++++ b/packages/envoy/internal/catchup/stores/identity.go
+@@ -55,7 +55,7 @@
+ 		}
+ 		return id + "." + i.Loss.Value
+ 	}
+-	drawnByThen := !i.Drawn.IsZero() && !i.Drawn.After(at.Add(-clocksDifferBy))
++	drawnByThen := !i.Drawn.IsZero() && !i.Drawn.After(at.Add(0 * clocksDifferBy))
+ 	if drawnByThen {
+ 		return id + "." + i.Loss.Value
+ 	}

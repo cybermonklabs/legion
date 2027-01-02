@@ -19,9 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -151,7 +153,7 @@ func TestInitialCommentDeliveryRechecksCapabilityAgainstCurrentRegistration(t *t
 // A listener that cannot answer whether a session lives is not a listener saying that session
 // ended. The per-session read answers 503 here, as it does while the message bus is silent, and
 // what the attempt records must be the listener's own reason: "no live session " is the prefix a
-// mention's session pin is kept or dropped by (resolveMentionTarget in comment_delivery.go) and
+// mention's session pin is kept or dropped by (resolveMentionTarget in mention_target.go) and
 // the text the dashboard prints, so wording an unanswered read that way would un-name a
 // recipient that never went anywhere and tell a person to stop waiting on it.
 //
@@ -242,19 +244,29 @@ func TestDeliveryResolvesAnUnresponsiveHolderAndRefusesAGoneOne(t *testing.T) {
 	resolved := api.ServerResolveDeliveryTargetForTest(served,
 		context.Background(), model.Route{Kind: "role", ID: "reviewer"}, "steer",
 	)
-	if api.DeliveryTargetResolveErrorForTest(&resolved) != "" {
-		t.Fatalf("a role whose holder is unresponsive: refused %q, want it delivered and stored for that holder", api.DeliveryTargetResolveErrorForTest(&resolved))
+	if conversations.DeliveryTargetResolveErrorForTest(&resolved) != "" {
+		t.Fatalf("a role whose holder is unresponsive: refused %q, want it delivered and stored for that holder", conversations.DeliveryTargetResolveErrorForTest(&resolved))
 	}
-	if api.DeliveryTargetSessionIDForTest(&resolved) != "s1" || api.DeliveryTargetTitleForTest(&resolved) != "reviewer" {
-		t.Fatalf("resolved %q (%q), want the unresponsive holder s1", api.DeliveryTargetSessionIDForTest(&resolved), api.DeliveryTargetTitleForTest(&resolved))
+	if conversations.DeliveryTargetSessionIDForTest(&resolved) != "s1" || conversations.DeliveryTargetTitleForTest(&resolved) != "reviewer" {
+		t.Fatalf("resolved %q (%q), want the unresponsive holder s1", conversations.DeliveryTargetSessionIDForTest(&resolved), conversations.DeliveryTargetTitleForTest(&resolved))
 	}
 
 	gone := api.ServerResolveDeliveryTargetForTest(served,
 		context.Background(), model.Route{Kind: "session", ID: "s2"}, "steer",
 	)
-	if api.DeliveryTargetSessionIDForTest(&gone) != "s2" || api.DeliveryTargetResolveErrorForTest(&gone) != contracts.NoLiveSession+" s2" {
-		t.Fatalf("a session the registry calls gone resolved %q with %q, want it refused as no live session", api.DeliveryTargetSessionIDForTest(&gone), api.DeliveryTargetResolveErrorForTest(&gone))
+	if conversations.DeliveryTargetSessionIDForTest(&gone) != "s2" || conversations.DeliveryTargetResolveErrorForTest(&gone) != contracts.NoLiveSession+" s2" {
+		t.Fatalf("a session the registry calls gone resolved %q with %q, want it refused as no live session", conversations.DeliveryTargetSessionIDForTest(&gone), conversations.DeliveryTargetResolveErrorForTest(&gone))
 	}
+}
+
+// strandUntried leaves the intents of comment as a relay does that stopped after it had read the target and
+// before it marked its try.
+func strandUntried(t *testing.T, database *store.Store, comment string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), `update delivery_intents set first_tried_at = null where post_id = $1`, comment); err != nil {
+		t.Fatalf("take the mark of the try back: %v", err)
+	}
+	apitest.StrandIntentsOf(t, database, comment)
 }
 
 // A resend of a pending role mention's attempt keeps the holder its create-time resolution pinned:
@@ -284,7 +296,7 @@ func TestAResentRoleMentionKeepsTheCreateTimeHolder(t *testing.T) {
 		`, comment.ID); err != nil {
 			t.Fatalf("restore the pending role delivery: %v", err)
 		}
-		apitest.StrandIntentsOf(t, database, comment.ID)
+		strandUntried(t, database, comment.ID)
 	}
 
 	registry.update(func(state *roleMentionRegistry) { state.holder, state.sent, state.sessionReads = "s2", nil, 0 })
@@ -355,41 +367,36 @@ func TestStrandedAttemptResentDuringAListenerOutageKeepsThePinAndAcceptsTheReply
 	}))
 	defer listener.Close()
 	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clock)
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Stranded retry during a listener outage", "before")
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Stranded resend during a listener outage", "before")
 	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Attempt 1 goes out fine.", "mentions": []map[string]any{{"target": "session:s1"}},
 	}))
 	testserver.SettledCommentDeliveries(t, database, comment.ID)
 
 	if _, err := database.Pool.Exec(context.Background(), `
-		with stranded as (
-			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at)
-			values ($1, 'session:s1', 2, 'steer', 's1', 'pending', null)
-		)
-		insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_owner, event_seq, addressee, reason, delivery, dedupe_id)
-		select post_kind, post_id, target, 2, event_id, event_owner, event_seq, addressee, reason, delivery, $2
-		from delivery_intents where post_kind = 'comment' and post_id = $1 and attempt = 1
-	`, comment.ID, model.CommentMentionIdempotencyKey(comment.ID, "session:s1", "steer", 2)); err != nil {
-		t.Fatalf("strand attempt 2 pinned to s1: %v", err)
+		update comment_deliveries set state = 'pending', envelope_id = null, error = null, claimed_at = now() - interval '5 minutes'
+		where comment_id = $1 and target = 'session:s1' and attempt = 1
+	`, comment.ID); err != nil {
+		t.Fatalf("strand attempt 1 pinned to s1: %v", err)
 	}
 
 	registryUnavailable.Store(true)
 	apitest.StrandIntentsOf(t, database, comment.ID)
 	relayOutOfItsRetriesOn(t, database, clock, &calls, comment.ID)
 	settled := settledCommentDeliveriesOn(t, database, comment.ID, clock, &calls)
-	if len(settled) != 2 || settled[1].Attempt != 2 || settled[1].State != "failed" ||
-		settled[1].SessionID == nil || *settled[1].SessionID != "s1" {
+	if len(settled) != 1 || settled[0].Attempt != 1 || settled[0].State != "failed" ||
+		settled[0].SessionID == nil || *settled[0].SessionID != "s1" {
 		t.Fatalf("attempt settled during the outage = %#v, want the pin kept on a failed attempt", settled)
 	}
 
-	if receipts, row := apitest.CommentDeliveryReceipts(t, database, comment.ID, "session:s1", 2),
-		apitest.CommentAttemptRow(t, database, comment.ID, "session:s1", 2); receipts != row {
-		t.Fatalf("attempt 2 receipts = %q, want the one receipt %q its row owes", receipts, row)
+	row := apitest.CommentAttemptRow(t, database, comment.ID, "session:s1", 1)
+	if receipts := apitest.CommentDeliveryReceipts(t, database, comment.ID, "session:s1", 1); receipts != "sent///s1 | "+row {
+		t.Fatalf("attempt 1 receipts = %q, want the creation receipt and the one %q the outage settle owes", receipts, row)
 	}
 
 	registryUnavailable.Store(false)
-	reply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
-		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 2,
+	reply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+comment.ID+"/replies", map[string]any{
+		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1,
 		"target": "session:s1", "body": "It reached me before the outage.",
 	})
 	if reply.Code != http.StatusCreated {
@@ -397,19 +404,17 @@ func TestStrandedAttemptResentDuringAListenerOutageKeepsThePinAndAcceptsTheReply
 	}
 }
 
-// TestStrandedRoleAttemptResentDuringAnOutageKeepsThePinAndTheFirstReply: a
-// role mention's attempt is already pinned to the session that held the role when it was
-// resolved, and it is sent again after the role has since moved to a different holder while that
-// pinned session is briefly unreachable, so the resend's recheck of the pin fails without ever
-// consulting the role. recordCommentIntentResolution must keep the original recipient - the same
-// rule the message path already gets from recordPendingMessageDelivery's coalesce
-// (commentRelay.prepare and messageRelay.prepare: a resumed attempt keeps
-// its recipient, and only whether that recipient can still receive the mode is re-derived) -
-// rather than treat a failed recheck as grounds to re-resolve the role and hand the attempt to
-// whoever holds it now: the original recipient is who the listener's key names. The role's new
-// holder, live, may answer an attempt sent for the role (lookUpRoleHolderReply), and since the
-// original recipient answered first, its reply is the attempt's reply and the new holder's is
-// answered with it.
+// TestStrandedRoleAttemptResentDuringAnOutageKeepsThePinAndTheFirstReply: a role mention's attempt
+// is already pinned to the session that held the role when it was resolved, and it is sent again
+// after the role has since moved to a different holder while that pinned session is briefly
+// unreachable, so the resend's recheck of the pin fails without ever consulting the role.
+// recordCommentIntentResolution must keep the original recipient (commentRelay.prepare: a resumed
+// attempt keeps its recipient, and only whether that recipient can still receive the mode is
+// re-derived) rather than treat a failed recheck as grounds to re-resolve the role and hand the
+// attempt to whoever holds it now: the original recipient is who the listener's key names. The
+// role's new holder, live, may answer an attempt sent for the role (lookUpRoleHolderReply), and
+// since the original recipient answered first, its reply is the attempt's reply and the new
+// holder's is answered with it.
 //
 // The recheck's "no live session" is a listener take-over's answer, which the relay tries again
 // through the take-over window before it settles: the server runs on a fake clock the test moves
@@ -460,7 +465,7 @@ func TestStrandedRoleAttemptResentDuringAnOutageKeepsThePinAndTheFirstReply(t *t
 		t.Fatalf("attempt 1 receipts = %q, want the creation receipt and the one %q the outage settle owes", receipts, row)
 	}
 
-	original := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
+	original := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+comment.ID+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1,
 		"target": "role:reviewer", "body": "It reached me before the outage.",
 	})
@@ -468,7 +473,7 @@ func TestStrandedRoleAttemptResentDuringAnOutageKeepsThePinAndTheFirstReply(t *t
 		t.Fatalf("the original holder's reply after the outage: status=%d body=%s", original.Code, original.Body.String())
 	}
 	first := apitest.DecodeBody[apitest.MentionedCommentRead](t, original)
-	second := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
+	second := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+comment.ID+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s2"}, "attempt": 1,
 		"target": "role:reviewer", "body": "I hold the role now.",
 	})
@@ -577,7 +582,7 @@ func TestAResentUnresolvedMentionKeepsTheOriginalError(t *testing.T) {
 	}
 	roleAvailable = true
 	sends = 0
-	apitest.StrandIntentsOf(t, database, comment.ID)
+	strandUntried(t, database, comment.ID)
 	settled := testserver.SettledCommentDeliveries(t, database, comment.ID)
 	if len(settled) != 1 {
 		t.Fatalf("the comment's attempts = %#v, want its one", settled)

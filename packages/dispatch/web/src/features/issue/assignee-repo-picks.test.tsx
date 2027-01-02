@@ -1,9 +1,9 @@
 import { expect, spyOn, test } from "bun:test";
+import type { Issue, IssueDetails, Project, UpdateIssueInput } from "@legion/contracts";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-
 import {
   bodies,
   details as issueDetails,
@@ -20,8 +20,7 @@ import { answerIssuePatches } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { issueQuery } from "../../api/queries";
 import type { DispatchQueryClient } from "../../api/query-client";
-import type { Issue, IssueDetails, Project, UpdateIssueInput } from "../../api/types";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { AssigneeControl } from "./AssigneeControl";
 import { RepoControl } from "./RepoControl";
 

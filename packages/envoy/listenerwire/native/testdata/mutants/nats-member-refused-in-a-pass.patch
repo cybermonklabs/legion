@@ -1,0 +1,16 @@
+# nats-member-refused-in-a-pass: the word is refused in each delegated caller, also in the one that the role service has verified and hands on, so a session whose rights have the word sends to no role.
+# package: ./listenerwire/native/
+# must fail: TestAPassTakesASessionWhoseRightsHaveTheWord/full
+# must fail: TestAPassTakesASessionWhoseRightsHaveTheWord/limited
+--- a/packages/envoy/listenerwire/native/role_service.go
++++ b/packages/envoy/listenerwire/native/role_service.go
+@@ -288,6 +288,9 @@
+ 			r.fail("an unverified caller has another scope than public with no projects")
+ 		}
+ 	}
++	if caller.Scope.Member != "" {
++		r.fail("a listener's authority states member")
++	}
+ 	return caller
+ }
+ 

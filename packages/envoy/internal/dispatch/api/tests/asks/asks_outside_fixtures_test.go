@@ -41,15 +41,25 @@ func newOutsideRig(t *testing.T, adjust ...func(*testserver.TestServerOptions)) 
 	for _, change := range adjust {
 		change(&options)
 	}
-	handler, database, deps := testserver.NewTestServer(t, options)
+	handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
+	liftAdviceLimit(served)
 	return outsideRig{handler: handler, database: database, deps: deps, documents: deps.Docs.(*docs.Service), settles: settles}
 }
 
 func serveOutside(t *testing.T, deps core.Deps) http.Handler {
 	t.Helper()
 	mux := http.NewServeMux()
-	testcleanup.Add(t, api.Register(mux, t.Context(), deps).Wait)
+	served := api.RegisterForTest(mux, t.Context(), deps)
+	testcleanup.Add(t, api.ServerWaitBackgroundFuncForTest(served))
+	liftAdviceLimit(served)
 	return mux
+}
+
+func liftAdviceLimit(served *api.ServerForTest) {
+	(*api.ServerAdviceQueryHookForTest(served)) = func(ctx context.Context, tx pgx.Tx, _ string) error {
+		_, err := tx.Exec(ctx, `set local statement_timeout = 0`)
+		return err
+	}
 }
 
 func (rig outsideRig) Settle(t *testing.T, document string) {
@@ -114,6 +124,30 @@ func outsideReferences(t *testing.T, handler http.Handler, ask apitest.OutsideAs
 	return edges
 }
 
+type outsideRelated struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
+	Href string `json:"href"`
+}
+
+type outsideAdvice struct {
+	IssueStatus             string `json:"issue_status"`
+	SessionWritesSinceHuman int    `json:"session_writes_since_human"`
+	YourOpenAsks            []struct {
+		ID       string `json:"id"`
+		Question string `json:"question"`
+	} `json:"your_open_asks"`
+	DeclinedAsks []struct {
+		ID       string `json:"id"`
+		Question string `json:"question"`
+		Note     string `json:"note"`
+	} `json:"declined_asks"`
+	Suggestions *struct {
+		Outcome string           `json:"outcome"`
+		Related []outsideRelated `json:"related"`
+	} `json:"suggestions"`
+}
+
 type outsideTextAsk struct {
 	BlockID    string `json:"block_id"`
 	State      string `json:"state"`
@@ -157,7 +191,7 @@ func outsideRelationsOf(t *testing.T, database *store.Store, ask string) []outsi
 
 type outsideBackend struct {
 	handler http.Handler
-	pid     uint32
+	pid     storetest.CurrentPID
 }
 
 func (rig outsideRig) backends(t *testing.T) (first, second outsideBackend) {

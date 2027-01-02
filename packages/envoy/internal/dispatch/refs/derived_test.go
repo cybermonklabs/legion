@@ -28,7 +28,7 @@ func TestDerivedStampSourceSeqIsTheStampingEventsID(t *testing.T) {
 	createReferenceProject(t, tx, "STAMP")
 	createReferenceIssue(t, tx, "STAMP-1", "STAMP")
 	document, _ := createReferenceArtifact(t, tx, "STAMP-1", "STAMP", "spec")
-	if _, err := replaceRefs(ctx, tx, "artifact", document, text.Extract(markdown, text.NewOrigins(server)), nil, false); err != nil {
+	if _, err := replaceRefs(ctx, tx, "artifact", document, text.Refs(text.ExtractAt(markdown, text.NewOrigins(server))), nil, false); err != nil {
 		t.Fatalf("index the document's references: %v", err)
 	}
 	located := text.ExtractAt(markdown, text.NewOrigins(server))
@@ -43,11 +43,11 @@ func TestDerivedStampSourceSeqIsTheStampingEventsID(t *testing.T) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	var stamping, after model.Event
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		if err := broker.QueueAppend(b, model.Event{IssueKey: new("STAMP-1"), Type: "artifact.version", Actor: alice, Payload: map[string]any{}}, func(written model.Event) { stamping = written }); err != nil {
+		if err := broker.QueueAppend(b, model.Event{IssueKey: new("STAMP-1"), Type: "artifact.version", Actor: alice, Payload: model.ArtifactVersionEventPayload{}}, func(written model.Event) { stamping = written }); err != nil {
 			return err
 		}
 		QueueStamp(b, "artifact", document)
-		return broker.QueueAppend(b, model.Event{IssueKey: new("STAMP-1"), Type: "test.after", Actor: alice, Payload: map[string]any{}}, func(written model.Event) { after = written })
+		return broker.QueueAppend(b, model.PlanRecorded.New(model.Event{IssueKey: new("STAMP-1")}, alice, model.PlanRecordedEventPayload{}), func(written model.Event) { after = written })
 	}); err != nil {
 		t.Fatalf("append and stamp: %v", err)
 	}

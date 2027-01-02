@@ -30,12 +30,12 @@ func TestADeliveryReplysQuoteRefusalComesWhereItsBlockRefusalComes(t *testing.T)
 		name, path, field, code string
 		refused                 map[string]map[string]any
 	}{
-		{"POST /api/v1/comments/{id}/reply", "/api/v1/comments/" + comment + "/reply", "reply_to_block", "INVALID_COMMENT", map[string]map[string]any{
+		{"POST /api/v2/comments/{id}/replies", "/api/v2/comments/" + comment + "/replies", "reply_to_block", "INVALID_COMMENT", map[string]map[string]any{
 			"an attempt no delivery has":            {"attempt": 7},
 			"an attempt sent to another session":    {"actor": map[string]any{"kind": "session", "id": "s2"}},
 			"a target the comment does not mention": {"target": "session:s9"},
 		}},
-		{"POST /api/v1/messages/{id}/reply", "/api/v1/messages/" + targeted + "/reply", "in_reply_to_block", "INVALID_MESSAGE", map[string]map[string]any{
+		{"POST /api/v2/messages/{id}/replies", "/api/v2/messages/" + targeted + "/replies", "in_reply_to_block", "INVALID_MESSAGE", map[string]map[string]any{
 			"an attempt no delivery has":         {"attempt": 7},
 			"an attempt sent to another session": {"actor": map[string]any{"kind": "session", "id": "s2"}},
 		}},
@@ -113,25 +113,22 @@ func TestAReplyQuoteOnAnItemThatOwesItsIndexIsCheckedOnItsWholeText(t *testing.T
 	targeted := apitest.CreateIssueMessage(t, handler, issue, map[string]any{
 		"body": farParagraph, "target": "session:" + quoteSession, "delivery": "btw",
 	}, "alice").ID
-	oweMessageIndex(t, database, targeted)
+	oweCommentIndex(t, database, targeted)
 
-	const (
-		commentState = `select body_sha256, owed_at is null from comment_block_state where comment_id = $1`
-		messageState = `select body_sha256, owed_at is null from message_block_state where message_id = $1`
-	)
+	const commentState = `select body_sha256, owed_at is null from comment_block_state where comment_id = $1`
 	for _, row := range []struct {
 		name, path, state, item string
 		input                   map[string]any
 		bearer                  bool
 	}{
-		{"a comment an older build wrote, on POST /api/v1/issues/{key}/comments", "/api/v1/issues/" + issue + "/comments",
+		{"a comment an older build wrote, on POST /api/v2/issues/{key}/comments", "/api/v2/issues/" + issue + "/comments",
 			commentState, olderComment, map[string]any{"reply_to": olderComment, "reply_to_block": "b1"}, false},
-		{"a message an older build wrote, on POST /api/v1/issues/{key}/messages", "/api/v1/issues/" + issue + "/messages",
-			messageState, olderMessage, map[string]any{"in_reply_to": olderMessage, "in_reply_to_block": "b1"}, false},
-		{"a comment owed its index, on POST /api/v1/comments/{id}/reply", "/api/v1/comments/" + mentioned + "/reply",
+		{"a message an older build wrote, on POST /api/v2/issues/{key}/messages", "/api/v2/issues/" + issue + "/messages",
+			commentState, olderMessage, map[string]any{"in_reply_to": olderMessage, "in_reply_to_block": "b1"}, false},
+		{"a comment owed its index, on POST /api/v2/comments/{id}/replies", "/api/v2/comments/" + mentioned + "/replies",
 			commentState, mentioned, map[string]any{"reply_to_block": "b1"}, true},
-		{"a message owed its index, on POST /api/v1/messages/{id}/reply", "/api/v1/messages/" + targeted + "/reply",
-			messageState, targeted, map[string]any{"in_reply_to_block": "b1"}, true},
+		{"a message owed its index, on POST /api/v2/messages/{id}/replies", "/api/v2/messages/" + targeted + "/replies",
+			commentState, targeted, map[string]any{"in_reply_to_block": "b1"}, true},
 	} {
 		input := row.input
 		input["body"], input["quote"] = "On the far word.", "zarquonfar"

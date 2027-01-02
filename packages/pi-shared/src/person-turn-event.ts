@@ -1,4 +1,5 @@
 import type { DispatchDelivery } from "@legion/envoy-client/delivery";
+import type { RetainedUserTurnRequest } from "./accept-user-turn";
 
 interface PersonTurnEventBase {
   readonly type: "person-turn";
@@ -20,10 +21,7 @@ export interface ChannelPersonTurnEvent extends PersonTurnEventBase {
 }
 
 export interface CodexPersonTurnEvent extends PersonTurnEventBase {
-  readonly frame?: {
-    readonly storedAt: string;
-    readonly receivedAtMonotonicMs: number;
-  };
+  readonly request: RetainedUserTurnRequest;
 }
 
 export type PersonTurnEvent = ChannelPersonTurnEvent | CodexPersonTurnEvent;
@@ -49,38 +47,6 @@ export interface PersonTurnWithdrawn {
   readonly messageId: string;
 }
 
-export type SubscriberPhase =
-  | "not-started"
-  | "connecting"
-  | "connected"
-  | "disconnected"
-  | "failed";
-
-export interface DispatchLiveView {
-  readonly session: string;
-  readonly generation?: number;
-  readonly conversation: unknown;
-  readonly subscriber: SubscriberPhase;
-  readonly turns: {
-    readonly accepted: number;
-    readonly last?: {
-      readonly messageId: string;
-      readonly mode: "aside" | "steer";
-      readonly at: number;
-    };
-  };
-  readonly lastRefused?: {
-    readonly messageId: string;
-    readonly reason: string;
-    readonly at: number;
-  };
-}
-
-export const HOST_ABI_METHODS = {
-  conversation: "conversation",
-  turnState: "turn-state",
-} as const;
-
 export function renderFromEvent(event: PersonTurnEvent) {
   return {
     skip: false,
@@ -94,33 +60,22 @@ export function renderFromEvent(event: PersonTurnEvent) {
 export function parseDisposition(result: unknown): PersonTurnDisposition | undefined {
   if (result === null || result === undefined || typeof result !== "object") return undefined;
   const r = result as Record<string, unknown>;
-  // biome-ignore lint/complexity/useLiteralKeys: claude-envoy's tsconfig refuses dot access on an index signature.
+  // biome-ignore-start lint/complexity/useLiteralKeys: claude-envoy's tsconfig refuses dot access on an index signature.
+  if (typeof r["messageId"] !== "string" || !r["messageId"].trim()) return undefined;
   if (
     r["kind"] === "accepted" &&
-    typeof r["messageId"] === "string" &&
     typeof r["body"] === "string" &&
-    typeof r["mode"] === "string" &&
+    (r["mode"] === "aside" || r["mode"] === "steer") &&
     typeof r["conversation"] === "string"
   ) {
     return result as PersonTurnAccepted;
   }
-  if (
-    r["kind"] === "refused" &&
-    typeof r["messageId"] === "string" &&
-    typeof r["reason"] === "string"
-  ) {
+  if (r["kind"] === "refused" && typeof r["reason"] === "string") {
     return result as PersonTurnRefused;
   }
-  if (r["kind"] === "withdrawn" && typeof r["messageId"] === "string") {
+  if (r["kind"] === "withdrawn") {
     return result as PersonTurnWithdrawn;
   }
   // biome-ignore-end lint/complexity/useLiteralKeys: see above
   return undefined;
-}
-
-export function bypassesSubscriber(delivery: {
-  readonly body: string;
-  readonly mode: string;
-}): boolean {
-  return delivery.body.startsWith("/") || delivery.mode === "btw";
 }

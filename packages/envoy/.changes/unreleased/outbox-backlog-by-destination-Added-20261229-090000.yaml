@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `/metrics` gains the number of events the outbox still owes each kind of destination, the age
+  of the oldest of each, the time of the read behind them, and a count of the reads that failed.
+  `envoy_dispatch_outbox_publish_round_trip_seconds` gains the label `destination` and now
+  also times role forwards and deliveries.
+time: 2026-12-29T09:00:00Z
+custom:
+  Issue: outbox-backlog-by-destination

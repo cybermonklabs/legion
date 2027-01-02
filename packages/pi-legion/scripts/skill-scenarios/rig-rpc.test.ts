@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readlinkSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 import { hostToolsBin } from "@legion/test-fixtures/host-tools-bin";
@@ -53,6 +60,7 @@ function fakeRelease(omp: string, version: string): FakeRelease {
 const FAKE_OMP = String.raw`#!/usr/bin/env bash
 run=$SKILL_SCENARIO_RUN plan=$FAKE_OMP_PLAN evidence=$FAKE_OMP_EVIDENCE
 env >"$run/fake-omp.env"
+[ -z "$NETWORK_PROBE" ] || /usr/bin/python3 "$NETWORK_PROBE" >"$run/network-observed.json" || exit
 now() { date -u +%Y-%m-%dT%H:%M:%S.%3NZ; }
 sessions=''
 while [ $# -gt 0 ]; do
@@ -170,7 +178,7 @@ function rpcRun(
   name: string,
   plan: FakeOmpPlan,
   starts: string[],
-  pane: { bin?: string; lines?: string[] },
+  pane: { bin?: string; lines?: string[]; model?: string },
   {
     thens = [],
     check,
@@ -204,6 +212,14 @@ function rpcRun(
   const evidence = freshDir("rpc-evidence");
   mkdirSync(path.join(evidence, "logs"));
   for (const dir of ["sessions", "cwd"]) mkdirSync(path.join(R, dir));
+  if (pane.model) {
+    const agent = path.join(R, "home/.omp/profiles/network-probe/agent");
+    mkdirSync(agent, { recursive: true });
+    writeFileSync(
+      path.join(agent, "models.yml"),
+      JSON.stringify({ providers: { standin: { baseUrl: pane.model } } })
+    );
+  }
   writeFileSync(path.join(R, "plan.json"), JSON.stringify(plan));
   writeFileSync(path.join(R, "system-prompt.md"), "the label's system prompt\n");
   writeFileSync(
@@ -232,6 +248,12 @@ function rpcRun(
     '. "$root/scripts/e2e/lib/rig.sh"',
     defs("pinned_omp", "pinned_omp_sha256", "rig_omp"),
     `. ${JSON.stringify(path.join(scenarios, "rpc.sh"))}`,
+    ...(pane.model
+      ? [
+          defs("pid_view", "view_bind", "launch_network"),
+          "here=$root/packages/pi-legion/scripts/skill-scenarios profile=network-probe P=$R/profile",
+        ]
+      : ['rpc_network() { : >"$R/rpc-view"; }']),
     `rpc_poll=${poll} omp_pid='' rpc_fd='' pin=${fakeOmpRelease.pin} pin_sha256=${fakeOmpRelease.digest}`,
     ...(check === undefined ? [] : [`rpc_part_done=(${check})`]),
     ...(sessions === undefined ? [] : [`rpc_sessions=${JSON.stringify(sessions)}`]),
@@ -952,7 +974,117 @@ status=0; rpc_bound 30 1 || status=$?; echo bound=$status
   });
 });
 
-describe("launch_rpc", () => {
+const rpcBwrap = process.env.TEST_SRCDIR
+  ? process.env.LEGION_TEST_BWRAP &&
+    path.join(process.env.TEST_SRCDIR, process.env.LEGION_TEST_BWRAP)
+  : hostTool("bwrap");
+
+test.skipIf(!rpcBwrap && process.env.TEST_SRCDIR !== undefined)(
+  "launch_rpc reaches its model and services in a private network namespace",
+  async () => {
+    if (!rpcBwrap || !existsSync("/usr/bin/python3")) throw new Error("Need Bubblewrap and Python");
+    const service = Bun.spawn(
+      [
+        process.execPath,
+        "-e",
+        `const sites = [
+          ["127.0.0.2","model"], ["127.0.0.1","dispatch"], ["127.0.0.1","envoy"],
+          ["127.0.0.1","nats"], ["127.0.0.1","daemon"], ["127.0.0.1","other-run"],
+          ["127.0.0.3","other-host"],
+        ].map(([hostname, text]) =>
+          Bun.serve({ hostname, port: 0, fetch: () => new Response(text) }).url.href);
+        console.log(JSON.stringify(sites));`,
+      ],
+      { stdout: "pipe", stderr: "inherit" }
+    );
+    const reader = service.stdout.pipeThrough(new TextDecoderStream()).getReader();
+    try {
+      let ready = "";
+      while (!ready.includes("\n")) {
+        const { done, value } = await reader.read();
+        if (done) throw new Error("The RPC network fixtures did not start");
+        ready += value;
+      }
+      const [model, dispatch, envoy, nats, daemon, otherRun, otherHost]: string[] =
+        JSON.parse(ready);
+      const routes = [model, dispatch, envoy, nats, daemon, otherRun, otherHost];
+      expect(await Promise.all(routes.map(async (url) => (await fetch(url)).text()))).toEqual([
+        "model",
+        "dispatch",
+        "envoy",
+        "nats",
+        "daemon",
+        "other-run",
+        "other-host",
+      ]);
+      const probe = path.join(freshDir("rpc-network-probe"), "probe.py");
+      writeFileSync(
+        probe,
+        `import json, os, socket, urllib.request
+routes = [${JSON.stringify(model)}, os.environ["DISPATCH_URL"], os.environ["ENVOY_URL"],
+          "http://" + os.environ["ENVOY_NATS_URL"], os.environ["LEGION_DAEMON_URL"],
+          ${JSON.stringify(otherRun)}, ${JSON.stringify(otherHost)}]
+results = []
+for url in routes:
+    try:
+        with urllib.request.urlopen(url, timeout=3) as response:
+            results.append(response.read().decode())
+    except OSError:
+        results.append("refused")
+with socket.socket(socket.AF_UNIX) as resolver:
+    try:
+        resolver.connect("/run/systemd/resolve/io.systemd.Resolve")
+    except OSError:
+        resolver_visible = False
+    else:
+        resolver_visible = True
+print(json.dumps({"namespace": os.readlink("/proc/self/ns/net"), "results": results,
+                  "resolverVisible": resolver_visible}))
+`
+      );
+      const run = rpcRun("rpc-network", {}, ["prompt"], {
+        bin: path.dirname(rpcBwrap),
+        model,
+        lines: [
+          `NETWORK_PROBE=${probe}`,
+          `DISPATCH_URL=${dispatch}`,
+          `ENVOY_URL=${envoy}`,
+          `ENVOY_NATS_URL=${new URL(nats).host}`,
+          `LEGION_DAEMON_URL=${daemon}`,
+        ],
+      });
+      if (run.code !== 0) {
+        throw new Error(
+          `${run.stderr}\n${readFileSync(path.join(run.R, "omp-stderr.txt"), "utf8")}`
+        );
+      }
+      expect({ code: run.code, stderr: run.stderr, out: run.out }).toEqual({
+        code: 0,
+        stderr: "",
+        out: "exit=0\n",
+      });
+      const observed = JSON.parse(readFileSync(path.join(run.R, "network-observed.json"), "utf8"));
+      console.log(`RPC network observations: ${JSON.stringify(observed)}`);
+      expect(observed.results).toEqual([
+        "model",
+        "dispatch",
+        "envoy",
+        "nats",
+        "daemon",
+        "refused",
+        "refused",
+      ]);
+      expect(observed.namespace).not.toBe(readlinkSync("/proc/self/ns/net"));
+      expect(observed.resolverVisible).toBe(false);
+    } finally {
+      reader.releaseLock();
+      service.kill();
+      await service.exited;
+    }
+  }
+);
+
+describe("launch_rpc lifecycle", () => {
   test("a child that never reports ready fails naming claims/ready", () => {
     const run = rpcRun("rpc-not-ready", { omitReady: true }, [], {});
     expect(run.code).toBe(1);
@@ -974,6 +1106,11 @@ describe("launch_rpc", () => {
       bin,
       lines: [`ENVOY_NATS_URL=${url}`, "NOTE=two words"],
     });
+    if (run.code !== 0) {
+      const log = path.join(run.evidence, "logs/omp.log");
+      const detail = existsSync(log) ? readFileSync(log, "utf8") : "the launcher wrote no log";
+      throw new Error(`${run.stderr}\n${detail}`.replaceAll(token, "<token>"));
+    }
     const argvLines = existsSync(argvLog)
       ? readFileSync(argvLog, "utf8").trimEnd().split("\n")
       : [];
@@ -1232,7 +1369,9 @@ describe("launch_rpc", () => {
       expect(existsSync(path.join(run.R, "rpc.jsonl"))).toBe(false);
     }
   });
+});
 
+describe("launch_rpc planning", () => {
   const sentOf = (R: string) =>
     readFileSync(path.join(R, "rpc-sent.jsonl"), "utf8")
       .trim()
@@ -1389,12 +1528,14 @@ describe("launch_rpc", () => {
     }).toEqual({ why: "each act of the case was made", end: '{"writes":7}\n' });
   });
 
-  test("a run held at its bound by an armed reminder counts the reminders where Oh My Pi kept its session: in rpc_sessions when it is set, and in the run's sessions/ when it is not", () => {
-    const next = "2026-12-14T21:00:00.000Z";
-    for (const [name, sessions] of [
-      ["rpc-reminders-question", freshDir("rpc-reminders-owner-sessions")],
-      ["rpc-reminders-own", undefined],
-    ] as const) {
+  for (const [name, location] of [
+    ["rpc-reminders-question", "the RPC session directory"],
+    ["rpc-reminders-own", "the run's session directory"],
+  ]) {
+    test(`a run held at its bound by an armed reminder counts reminders in ${location}`, () => {
+      const next = "2026-12-14T21:00:00.000Z";
+      const sessions =
+        name === "rpc-reminders-question" ? freshDir("rpc-reminders-owner-sessions") : undefined;
       const ran = rpcRun(
         name,
         { reports: [{ running: false, next }], reminders: 2, turnBeforePromptReply: true },
@@ -1415,8 +1556,8 @@ describe("launch_rpc", () => {
         out: "exit=bound\n",
         held: `the run did not end within 2 seconds: a reminder armed for ${next}, after 2 reminders\n`,
       });
-    }
-  });
+    });
+  }
 
   test("a write of the planning part's end that fails fails the run, naming the file, and sends no question", () => {
     const check = path.join(freshDir("rpc-part-unwritten-check"), "check.sh");
@@ -1447,7 +1588,9 @@ describe("launch_rpc", () => {
       });
     }
   });
+});
 
+describe("launch_rpc completion", () => {
   test("a turn's agent_end wakes the look at the run's end, which no poll of the row could reach", () => {
     const run = rpcRun(
       "rpc-wake",

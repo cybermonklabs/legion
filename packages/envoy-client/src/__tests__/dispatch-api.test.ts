@@ -19,6 +19,18 @@ const NO_ROUTE = {
   error: "no route for GET /api/v1/no-such-route",
   hint: "GET /api/v1 lists every route",
 };
+const MOVE_OF_SESSION = `/api/internal/session-moves/${SESSION}`;
+const RESERVATIONS = [
+  ["POST", "/api/v2/session-moves"],
+  ["PUT", MOVE_OF_SESSION],
+] as const;
+const NO_MOVE_ROUTE = {
+  title: "Not Found",
+  status: 404,
+  code: "NO_ROUTE",
+  error: `no route for PUT ${MOVE_OF_SESSION}`,
+  hint: "GET /api/internal/openapi describes every call",
+};
 const WHOAMI = {
   session: SESSION,
   owner: null,
@@ -53,7 +65,8 @@ interface Sent {
 
 function stubDispatch(
   redirectTo = "http://127.0.0.1:9",
-  reservationStatus?: number
+  reservationStatus?: number,
+  reservationRefusal?: object
 ): { url: string; sent: Sent[] } {
   const sent: Sent[] = [];
   const server = Bun.serve({
@@ -72,6 +85,13 @@ function stubDispatch(
           return Response.json({ routes: ["GET /api/v1/whoami"] });
         case "/api/v1/whoami":
           return Response.json(WHOAMI);
+        case "/api/v2/me":
+          return Response.json(WHOAMI);
+        case "/api/v2/no-such-issue":
+          return Response.json(
+            { title: "Not Found", status: 404, code: "ISSUE_NOT_FOUND", error: "issue not found" },
+            { status: 404, headers: { "Content-Type": "application/problem+json" } }
+          );
         case "/api/v1/signed-out":
           return Response.json(NO_IDENTITY, { status: 401 });
         case "/api/v1/no-such-route":
@@ -81,11 +101,16 @@ function stubDispatch(
             status: 502,
             headers: { "Content-Type": "text/html" },
           });
-        case "/api/v2/session-moves": {
+        case "/api/v2/session-moves":
+        case MOVE_OF_SESSION: {
           const body = sent.at(-1)?.body;
           if (reservationStatus !== undefined) {
             return Response.json(
-              { ...JSON.parse(body ?? "{}"), error: body, code: "OVERLOADED" },
+              reservationRefusal ?? {
+                ...JSON.parse(body ?? "{}"),
+                error: body,
+                code: "OVERLOADED",
+              },
               { status: reservationStatus }
             );
           }
@@ -320,15 +345,15 @@ describe("a request", () => {
     expect(sent?.method).toBe("GET");
     expect(sent?.headers.get("Authorization")).toBe(`DPoP ${trade?.token}`);
     const proof = claimsOf(sent?.headers.get("DPoP") ?? null);
-    expect(proof.htm).toBe("GET");
-    expect(proof.htu).toBe(`${server.url}/api/v1/whoami`);
-    expect(proof.ath).toBe(
+    expect(proof["htm"]).toBe("GET");
+    expect(proof["htu"]).toBe(`${server.url}/api/v1/whoami`);
+    expect(proof["ath"]).toBe(
       createHash("sha256")
         .update(trade?.token ?? "")
         .digest("base64url")
     );
-    expect(proof.jti).toEqual(expect.any(String));
-    expect(proof.jti).not.toBe(trade?.proof.jti);
+    expect(proof["jti"]).toEqual(expect.any(String));
+    expect(proof["jti"]).not.toBe(trade?.proof["jti"]);
     expect(sent?.headers.get(IDEMPOTENCY_KEY_HEADER)).toBeNull();
   });
 
@@ -409,26 +434,43 @@ describe("a request", () => {
     }
   );
 
-  test.each([400, 429, 201])(
-    "a reservation response with status %d cannot disclose its body",
-    async (status) => {
-      const broker = stubBroker(300);
-      const server = stubDispatch(undefined, status);
-      const env = sessionEnvironment(broker.url, server.url, tempDir());
-      const canary = "unprinted_reservation_proof_canary_12345678";
-      const body = JSON.stringify({ sandbox_uid: "example", registration_proof: canary });
-      const ran = await dispatch(
-        ["api", "--method", "POST", "--path", "/api/v2/session-moves", "--body-file", "-"],
-        env,
-        body
-      );
-      expect(ran.code).toBe(status === 201 ? 0 : 1);
-      expect(server.sent.at(-1)?.body === body).toBe(true);
-      const output = ran.stdout + ran.stderr;
-      expect(output.includes(canary)).toBe(false);
-      expect(output).toContain(String(status));
-    }
-  );
+  test.each(
+    RESERVATIONS.flatMap(([method, path]) =>
+      [400, 404, 429, 201].map((status) => [method, path, status] as const)
+    )
+  )("the answer of %s %s with status %d cannot disclose its body", async (method, path, status) => {
+    const broker = stubBroker(300);
+    const server = stubDispatch(undefined, status);
+    const env = sessionEnvironment(broker.url, server.url, tempDir());
+    const canary = "unprinted_reservation_proof_canary_12345678";
+    const body = JSON.stringify({ sandbox_uid: "example", registration_proof: canary });
+    const ran = await dispatch(
+      ["api", "--method", method, "--path", path, "--body-file", "-"],
+      env,
+      body
+    );
+    expect(ran.code).toBe(status === 201 ? 0 : 1);
+    expect(server.sent.map((sent) => sent.body)).toEqual([body]);
+    const output = ran.stdout + ran.stderr;
+    expect(output.includes(canary)).toBe(false);
+    expect(output).toContain(String(status));
+    expect(output).not.toContain("NO_ROUTE");
+  });
+
+  test("a reservation at an address that the server does not serve yet says NO_ROUTE", async () => {
+    const broker = stubBroker(300);
+    const server = stubDispatch(undefined, 404, NO_MOVE_ROUTE);
+    const ran = await dispatch(
+      ["api", "--method", "PUT", "--path", MOVE_OF_SESSION, "--body-file", "-"],
+      sessionEnvironment(broker.url, server.url, tempDir()),
+      "{}"
+    );
+    expect(ran.code).toBe(1);
+    expect(ran.stdout.trim()).toBe(
+      "Dispatch session move reservation response body omitted (HTTP 404 NO_ROUTE)"
+    );
+    expect(server.sent).toHaveLength(1);
+  });
 
   test("a note of the command's own goes to standard error, so standard output holds the answer alone", async () => {
     const broker = stubBroker(300);
@@ -447,34 +489,43 @@ describe("a request", () => {
     chmodSync(unwritable, 0o700);
   });
 
-  test("POST /api/v2/session-moves carries stdin and the caller's Dispatch credential", async () => {
+  test.each(RESERVATIONS)(
+    "%s %s carries stdin and the caller's Dispatch credential",
+    async (method, path) => {
+      const broker = stubBroker(300);
+      const server = stubDispatch();
+      const env = sessionEnvironment(broker.url, server.url, tempDir());
+      const body = '{"sandbox_uid":"019a0000-1234-7000-8000-000000000003"}';
+      const ran = await dispatch(
+        ["api", "--method", method, "--path", path, "--body-file", "-"],
+        env,
+        body
+      );
+      expect(ran.code, ran.stdout).toBe(0);
+      expect(ran.stdinReads).toBe(1);
+      expect(server.sent.map((sent) => [sent.method, sent.url.pathname, sent.body])).toEqual([
+        [method, path, body],
+      ]);
+      const [sent] = server.sent;
+      expect(sent?.headers.get("Authorization")).toStartWith("DPoP ");
+      expect(sent?.headers.has("Idempotency-Key")).toBe(false);
+      expect(claimsOf(sent?.headers.get("DPoP") ?? null)["htu"]).toBe(`${server.url}${path}`);
+    }
+  );
+
+  test.each([
+    ["POST", "/api/v2/session-moves/consume"],
+    ["PATCH", MOVE_OF_SESSION],
+    ["GET", "/api/internal/search-coverage"],
+  ] as const)("%s %s is not sent", async (method, path) => {
     const broker = stubBroker(300);
     const server = stubDispatch();
-    const env = sessionEnvironment(broker.url, server.url, tempDir());
-    const body = '{"sandbox_uid":"019a0000-1234-7000-8000-000000000003"}';
     const ran = await dispatch(
-      ["api", "--method", "POST", "--path", "/api/v2/session-moves", "--body-file", "-"],
-      env,
-      body
+      ["api", ...(method === "GET" ? [] : ["--method", method]), "--path", path],
+      sessionEnvironment(broker.url, server.url, tempDir())
     );
-    expect(ran.code, ran.stdout).toBe(0);
-    expect(ran.stdinReads).toBe(1);
-    expect(server.sent.map((sent) => [sent.url.pathname, sent.body])).toEqual([
-      ["/api/v2/session-moves", body],
-    ]);
-    const [sent] = server.sent;
-    expect(sent?.method).toBe("POST");
-    expect(sent?.headers.get("Authorization")).toStartWith("DPoP ");
-    expect(claimsOf(sent?.headers.get("DPoP") ?? null).htu).toBe(
-      `${server.url}/api/v2/session-moves`
-    );
-    const consume = await dispatch(
-      ["api", "--method", "POST", "--path", "/api/v2/session-moves/consume", "--body-file", "-"],
-      env,
-      body
-    );
-    expect(consume.code).toBe(2);
-    expect(server.sent).toHaveLength(1);
+    expect(ran.code).toBe(2);
+    expect(server.sent).toHaveLength(0);
   });
 
   test("a GET with a query sends the query and signs the URL without it", async () => {
@@ -488,7 +539,7 @@ describe("a request", () => {
     const [sent] = server.sent;
     expect(sent?.url.pathname).toBe("/api/v1/issues");
     expect(sent?.url.search).toBe("?project=ACME&status=open");
-    expect(claimsOf(sent?.headers.get("DPoP") ?? null).htu).toBe(`${server.url}/api/v1/issues`);
+    expect(claimsOf(sent?.headers.get("DPoP") ?? null)["htu"]).toBe(`${server.url}/api/v1/issues`);
   });
 
   test("--method POST sends the body of --body-file <file> as application/json", async () => {
@@ -518,7 +569,7 @@ describe("a request", () => {
     expect(sent?.body).toBe(COMMENT);
     expect(sent?.headers.get("Content-Type")).toBe("application/json");
     expect(sent?.headers.get(IDEMPOTENCY_KEY_HEADER)).toBeNull();
-    expect(claimsOf(sent?.headers.get("DPoP") ?? null).htm).toBe("POST");
+    expect(claimsOf(sent?.headers.get("DPoP") ?? null)["htm"]).toBe("POST");
   });
 
   test("--method POST sends standard input with --body-file -, and reads none without it", async () => {
@@ -613,6 +664,30 @@ describe("a request", () => {
     );
     expect(ran.code, ran.stdout).toBe(0);
     expect(server.sent.map((sent) => sent.url.pathname)).toEqual(["/api/v1"]);
+  });
+
+  test("a route of /api/v2 is sent, its answer printed, and its problem document's code and words told", async () => {
+    const broker = stubBroker(300);
+    const server = stubDispatch();
+    const env = jobEnvironment(broker.url, server.url, tempDir());
+
+    const read = await dispatch(["api", "--path", "/api/v2/me"], env);
+    expect(read.code, read.stdout).toBe(0);
+    expect(JSON.parse(read.stdout)).toEqual(WHOAMI);
+
+    const refused = await dispatch(["api", "--path", "/api/v2/no-such-issue"], env);
+    expect(refused.code).toBe(1);
+    expect(refused.stdout).toContain("issue not found");
+    expect(refused.stdout).toContain("ISSUE_NOT_FOUND");
+
+    const write = ["api", "--method", "PATCH", "--path", "/api/v2/me", "--body-file", "-"];
+    const written = await dispatch(write, env, COMMENT);
+    expect(written.code, written.stdout).toBe(0);
+    expect(server.sent.map(({ method, url, body }) => [method, url.pathname, body])).toEqual([
+      ["GET", "/api/v2/me", ""],
+      ["GET", "/api/v2/no-such-issue", ""],
+      ["PATCH", "/api/v2/me", COMMENT],
+    ]);
   });
 
   test("a redirect is not followed", async () => {
@@ -879,11 +954,12 @@ describe("the calls it refuses", () => {
   test.each([
     ["an absolute URL", ["--path", "https://other.example/api/v1/whoami"]],
     ["a URL with no scheme", ["--path", "//other.example/api/v1/whoami"]],
-    ["a path outside /api/v1", ["--path", "/healthz"]],
+    ["a path outside /api/v1 and /api/v2", ["--path", "/healthz"]],
     ["a dot segment", ["--path", "/api/v1/../healthz"]],
     ["an encoded dot segment", ["--path", "/api/v1/%2e%2e/healthz"]],
     ["a path that only begins as /api/v1 does", ["--path", "/api/v1x"]],
-    ["another version's path", ["--path", "/api/v2/whoami"]],
+    ["another version's path", ["--path", "/api/v3/me"]],
+    ["a session-move request that only a pod sends", ["--path", "/api/v2/%73ession-moves/consume"]],
     ["a path in backslashes", ["--path", "\\\\other.example/api/v1/whoami"]],
     ["no path", ["--method", "POST"]],
     ["an unknown method", ["--method", "FETCH", "--path", "/api/v1/whoami"]],
@@ -1022,26 +1098,23 @@ describe("with no host", () => {
     expect(broker.trades).toHaveLength(0);
   });
 
-  test.each([
-    ["a session", sessionEnvironment],
-    ["a job", jobEnvironment],
-  ] as const)(
-    "reservation --dry-run cannot disclose the request body of %s",
-    async (_caller, environment) => {
+  test.each(
+    RESERVATIONS.flatMap(([method, path]) =>
+      (
+        [
+          ["a session", sessionEnvironment],
+          ["a job", jobEnvironment],
+        ] as const
+      ).map(([caller, environment]) => [method, path, caller, environment] as const)
+    )
+  )(
+    "%s %s --dry-run cannot disclose the request body of %s",
+    async (method, path, _caller, environment) => {
       const broker = stubBroker(300);
       const server = stubDispatch();
       const canary = "unprinted_reservation_dry_run_canary_123456";
       const ran = await dispatch(
-        [
-          "api",
-          "--method",
-          "POST",
-          "--path",
-          "/api/v2/session-moves",
-          "--body-file",
-          "-",
-          "--dry-run",
-        ],
+        ["api", "--method", method, "--path", path, "--body-file", "-", "--dry-run"],
         environment(broker.url, server.url, tempDir()),
         JSON.stringify({ sandbox_uid: "example", registration_proof: canary })
       );
@@ -1259,7 +1332,7 @@ describe("each write method", () => {
 test("dispatch --help lists dispatch api, and dispatch api --help gives its flags", async () => {
   const all = await dispatch(["--help"], {});
   expect(all.code).toBe(0);
-  expect(all.stdout).toMatch(/\n {2}api +Call a Dispatch HTTP API route under \/api\/v1/);
+  expect(all.stdout).toMatch(/\n {2}api +Call a Dispatch HTTP API route/);
   const api = await dispatch(["api", "--help"], {});
   expect(api.code).toBe(0);
   expect(api.stdout).toStartWith("Usage: dispatch api [flags]\n");

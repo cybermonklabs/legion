@@ -30,6 +30,14 @@ const openPullRequestsQuery = `query MergeBotOpenPullRequests($owner:String!,$na
  }}
 }`
 
+type openPullRequestsVariables struct {
+	App    int64   `json:"app"`
+	Check  string  `json:"check"`
+	Cursor *string `json:"cursor"`
+	Name   string  `json:"name"`
+	Owner  string  `json:"owner"`
+}
+
 // openPullRequestPages bounds the list at 10,000 open pull requests.
 const openPullRequestPages = 100
 
@@ -55,7 +63,7 @@ func (r Reads) OpenPullRequests(ctx context.Context, repo string) ([]mergebot.He
 	seen := map[string]bool{}
 	for range openPullRequestPages {
 		body, status, _, _, err := r.client.GraphQLTimed(ctx, token, openPullRequestsQuery,
-			map[string]any{"owner": owner, "name": name, "cursor": cursor, "app": app, "check": checknames.MergeBotCheck}, githubapp.GraphQLBulk)
+			openPullRequestsVariables{App: app, Check: checknames.MergeBotCheck, Cursor: cursor, Name: name, Owner: owner}, githubapp.GraphQLBulk)
 		if err != nil {
 			return nil, err
 		}
@@ -141,8 +149,7 @@ type mergeBotCheckAnswer struct {
 }
 
 // mergeBotCheckOf is the conclusion of the newest merge-bot run of App app at head as answer gives
-// it, "" where none counts, and whether answer is a read of it, by the rule of the window's
-// approval check (delivery's windowApprovalCheckOf). A filter is a request, not proof: a run counts
+// it, "" where none counts, and whether answer is a read of it. A filter is a request, not proof: a run counts
 // only where the answer itself names app as its suite's App, head as its suite's commit and
 // merge-bot as its own name, and of those the newest is the one with the greatest id, as
 // MergeBotCheck takes it. The conclusion is GitHub's word in lower case, as REST spells it. An

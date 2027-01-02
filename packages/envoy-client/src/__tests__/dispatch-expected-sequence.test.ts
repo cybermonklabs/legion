@@ -8,6 +8,7 @@ import {
   answerErrors,
   answersOf,
   instance,
+  problemAnswer,
   routeAnswer,
   type Schema,
 } from "../../test/route-answers";
@@ -24,9 +25,8 @@ const requests: Recorded[] = [];
 const makeDirectory = temporaryDirectories("dispatch-expected-sequence");
 const TOKEN = fixtureSecret("dsp");
 
-const ISSUE_ROUTE = "PATCH /api/v1/issues/{key}";
+const ISSUE_ROUTE = "PATCH /api/v2/issues/{key}";
 const LIST_ROUTE = "GET /api/v1/issues";
-const STATUS_CHANGE_ROUTE = "POST /api/v1/issues/{key}/status-change";
 
 const FENCE_RULE = "expected_sequence goes without reason and without status done";
 
@@ -107,12 +107,14 @@ const STOPPED_MIDWAY = {
 let changedSince = false;
 let stoppedMidway = false;
 
-function declared(route: string, status: number, body: unknown): Response {
-  const errors = answerErrors(route, status, body);
+async function declared(route: string, answer: Response): Promise<Response> {
+  const errors = answerErrors(route, answer.status, await answer.clone().json());
   if (errors.length > 0) {
-    throw new Error(`a stub's ${status} answer to ${route} is not one it declares: ${errors}`);
+    throw new Error(
+      `a stub's ${answer.status} answer to ${route} is not one it declares: ${errors}`
+    );
   }
-  return Response.json(body, { status });
+  return answer;
 }
 
 function listed(row: {
@@ -121,9 +123,12 @@ function listed(row: {
   readonly status: string;
   readonly parent: string | null;
 }): Record<string, unknown> {
-  const unpaged = answersOf(LIST_ROUTE).find(({ schema }) => schema.type === "array");
+  const unpaged = answersOf(LIST_ROUTE).find(({ schema }) => schema["type"] === "array");
   if (unpaged === undefined) throw new Error(`${LIST_ROUTE} declares no unpaged listing`);
-  return { ...(instance(unpaged.schema.items as Schema, "least") as object), ...row };
+  return {
+    ...(instance(unpaged.schema["items"] as Schema, "least", 0, unpaged.held) as object),
+    ...row,
+  };
 }
 
 const server = Bun.serve({
@@ -134,7 +139,7 @@ const server = Bun.serve({
       const text = await request.text();
       const body: unknown = text === "" ? undefined : JSON.parse(text);
       requests.push({ method: request.method, path: pathname, body });
-      if (pathname === "/api/v1/issues/ACME-1" && request.method === "GET") {
+      if (pathname === "/api/v2/issues/ACME-1" && request.method === "GET") {
         const { key, title, status } = CHILD;
         const child = {
           key,
@@ -145,19 +150,29 @@ const server = Bun.serve({
           external_links: [],
           blockers: [],
         };
-        const answer = routeAnswer("GET /api/v1/issues/{key}", {
+        const answer = routeAnswer("GET /api/v2/issues/{key}", {
           ...storedIssue,
           children: [{ ...child, active_at: "2026-01-01T00:00:01Z" }],
         });
-        if (snapshotSequence === undefined) delete answer.last_seq;
-        else answer.last_seq = snapshotSequence;
+        if (snapshotSequence === undefined) delete answer["last_seq"];
+        else answer["last_seq"] = snapshotSequence;
         return Response.json(answer);
       }
       if (pathname === "/api/v1/issues" && request.method === "GET") {
         const { key, title, status, parent } = ISSUE;
-        return declared(LIST_ROUTE, 200, [listed({ key, title, status, parent }), listed(CHILD)]);
+        return declared(
+          LIST_ROUTE,
+          Response.json([listed({ key, title, status, parent }), listed(CHILD)])
+        );
       }
-      if (pathname === "/api/v1/issues/ACME-1" && request.method === "PATCH") {
+      if (pathname === "/api/v2/issues/ACME-1" && request.method === "PATCH") {
+        if (typeof body === "object" && body !== null && "include_children" in body) {
+          if (stoppedMidway) return declared(ISSUE_ROUTE, problemAnswer(409, STOPPED_MIDWAY));
+          const { status } = body as unknown as { status: string };
+          return Response.json(
+            routeAnswer(ISSUE_ROUTE, { issue: { ...ISSUE, status }, changed: [] })
+          );
+        }
         if (changedSince) {
           storedIssue = {
             ...storedIssue,
@@ -165,7 +180,7 @@ const server = Bun.serve({
             last_seq: storedIssue.last_seq + 1,
             external_links: [...storedIssue.external_links, CONCURRENT_LINK],
           };
-          return declared(ISSUE_ROUTE, 409, ISSUE_CHANGED);
+          return declared(ISSUE_ROUTE, problemAnswer(409, ISSUE_CHANGED));
         }
         const sent = Object.entries((body ?? {}) as Record<string, unknown>).filter(
           ([field]) => field in storedIssue
@@ -173,23 +188,13 @@ const server = Bun.serve({
         storedIssue = { ...storedIssue, ...(Object.fromEntries(sent) as Partial<StoredIssue>) };
         return Response.json(routeAnswer(ISSUE_ROUTE, storedIssue));
       }
-      if (pathname === "/api/v1/issues/ACME-1/messages" && request.method === "POST") {
+      if (pathname === "/api/v1/issues/ACME-1/comments" && request.method === "POST") {
         return Response.json(
-          routeAnswer("POST /api/v1/issues/{key}/messages", {
-            id: "message-1",
+          routeAnswer("POST /api/v1/issues/{key}/comments", {
+            id: "comment-1",
             issue_key: "ACME-1",
           }),
           { status: 201 }
-        );
-      }
-      if (pathname === "/api/v1/issues/ACME-1/status-change" && request.method === "POST") {
-        if (stoppedMidway) return declared(STATUS_CHANGE_ROUTE, 409, STOPPED_MIDWAY);
-        const { status } = body as { status: string };
-        return Response.json(
-          routeAnswer(STATUS_CHANGE_ROUTE, {
-            issue: { ...ISSUE, status },
-            changed: [],
-          })
         );
       }
       return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
@@ -252,10 +257,10 @@ describe("issue-update --expected-sequence", () => {
     const { code, stdout } = await run([...LABELS, "--expected-sequence", "7"]);
 
     expect(code, stdout).toBe(0);
-    expect(made()).toEqual(["GET /api/v1/issues/ACME-1", "PATCH /api/v1/issues/ACME-1"]);
-    const patch = bodyOf("PATCH", "/api/v1/issues/ACME-1");
-    expect(patch.labels).toEqual(["web", "api"]);
-    expect(patch.expected_sequence).toBe(7);
+    expect(made()).toEqual(["GET /api/v2/issues/ACME-1", "PATCH /api/v2/issues/ACME-1"]);
+    const patch = bodyOf("PATCH", "/api/v2/issues/ACME-1");
+    expect(patch["labels"]).toEqual(["web", "api"]);
+    expect(patch["expected_sequence"]).toBe(7);
   });
 
   test("a write the issue moved past ends with ISSUE_CHANGED and exit 1", async () => {
@@ -265,15 +270,15 @@ describe("issue-update --expected-sequence", () => {
 
     expect(code, stdout).toBe(1);
     expect(stdout).toContain(`${ISSUE_CHANGED.code}: ${ISSUE_CHANGED.error}`);
-    expect(made()).toEqual(["GET /api/v1/issues/ACME-1", "PATCH /api/v1/issues/ACME-1"]);
+    expect(made()).toEqual(["GET /api/v2/issues/ACME-1", "PATCH /api/v2/issues/ACME-1"]);
   });
 
   test("without the flag the PATCH carries no sequence", async () => {
     const { code, stdout } = await run(LABELS);
 
     expect(code, stdout).toBe(0);
-    const patch = bodyOf("PATCH", "/api/v1/issues/ACME-1");
-    expect(patch.labels).toEqual(["web", "api"]);
+    const patch = bodyOf("PATCH", "/api/v2/issues/ACME-1");
+    expect(patch["labels"]).toEqual(["web", "api"]);
     expect(Object.keys(patch)).not.toContain("expected_sequence");
   });
 
@@ -281,9 +286,9 @@ describe("issue-update --expected-sequence", () => {
     const { code, stdout } = await run(["--clear-labels", "--expected-sequence", "7"]);
 
     expect(code, stdout).toBe(0);
-    const patch = bodyOf("PATCH", "/api/v1/issues/ACME-1");
-    expect(patch.labels).toEqual([]);
-    expect(patch.expected_sequence).toBe(7);
+    const patch = bodyOf("PATCH", "/api/v2/issues/ACME-1");
+    expect(patch["labels"]).toEqual([]);
+    expect(patch["expected_sequence"]).toBe(7);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -312,17 +317,17 @@ describe("issue-update --expected-sequence", () => {
     expect(made()).toEqual([]);
   });
 
-  test("goes on the status change route with an option, and is left out without the flag", async () => {
+  test("goes on the status change with an option, and is left out without the flag", async () => {
     const option = ["--status", "in_progress", "--include-children"];
     const fenced = await run([...option, "--expected-sequence", "7"]);
 
     expect(fenced.code, fenced.stdout).toBe(0);
     expect(made()).toEqual([
-      "GET /api/v1/issues/ACME-1",
+      "GET /api/v2/issues/ACME-1",
       "GET /api/v1/issues",
-      "POST /api/v1/issues/ACME-1/status-change",
+      "PATCH /api/v2/issues/ACME-1",
     ]);
-    const change = bodyOf("POST", "/api/v1/issues/ACME-1/status-change");
+    const change = bodyOf("PATCH", "/api/v2/issues/ACME-1");
     expect(change).toMatchObject({
       status: "in_progress",
       include_children: true,
@@ -333,8 +338,8 @@ describe("issue-update --expected-sequence", () => {
     const unfenced = await run(option);
 
     expect(unfenced.code, unfenced.stdout).toBe(0);
-    expect(made()).not.toContain("PATCH /api/v1/issues/ACME-1");
-    const plain = bodyOf("POST", "/api/v1/issues/ACME-1/status-change");
+    expect(made().filter((call) => call.startsWith("PATCH "))).toHaveLength(1);
+    const plain = bodyOf("PATCH", "/api/v2/issues/ACME-1");
     expect(plain).toMatchObject({ status: "in_progress", include_children: true });
     expect(Object.keys(plain)).not.toContain("expected_sequence");
   });
@@ -356,9 +361,9 @@ describe("issue-update --expected-sequence", () => {
       `${STOPPED_MIDWAY.code}: ${STOPPED_MIDWAY.error}; the steps before the refusal changed ACME-1 (status todo -> in_progress)`
     );
     expect(made()).toEqual([
-      "GET /api/v1/issues/ACME-1",
+      "GET /api/v2/issues/ACME-1",
       "GET /api/v1/issues",
-      "POST /api/v1/issues/ACME-1/status-change",
+      "PATCH /api/v2/issues/ACME-1",
     ]);
   });
 
@@ -385,8 +390,8 @@ describe("issue-update --remove-external-link", () => {
     const { code, stdout } = await run(["--remove-external-link", REMOVED_URL]);
 
     expect(code, stdout).toBe(0);
-    expect(made()).toEqual(["GET /api/v1/issues/ACME-1", "PATCH /api/v1/issues/ACME-1"]);
-    const patch = bodyOf("PATCH", "/api/v1/issues/ACME-1");
+    expect(made()).toEqual(["GET /api/v2/issues/ACME-1", "PATCH /api/v2/issues/ACME-1"]);
+    const patch = bodyOf("PATCH", "/api/v2/issues/ACME-1");
     expect(patch).toEqual({
       external_links: [LINKS[0], LINKS[2]],
       expected_sequence: ISSUE.last_seq,
@@ -401,10 +406,10 @@ describe("issue-update --remove-external-link", () => {
     const { code, stdout } = await run(["--remove-external-link", REMOVED_URL]);
 
     expect(code, stdout).toBe(0);
-    expect(made()).toEqual(["GET /api/v1/issues/ACME-1", "PATCH /api/v1/issues/ACME-1"]);
-    const patch = bodyOf("PATCH", "/api/v1/issues/ACME-1");
-    expect(patch.external_links).toEqual([]);
-    expect(patch.expected_sequence).toBe(ISSUE.last_seq);
+    expect(made()).toEqual(["GET /api/v2/issues/ACME-1", "PATCH /api/v2/issues/ACME-1"]);
+    const patch = bodyOf("PATCH", "/api/v2/issues/ACME-1");
+    expect(patch["external_links"]).toEqual([]);
+    expect(patch["expected_sequence"]).toBe(ISSUE.last_seq);
     expect(storedIssue.external_links).toEqual([]);
     expect(stdout.split("\n")[0]).toBe(`ACME-1: unlinked ${REMOVED_URL} (0 links)`);
   });
@@ -416,10 +421,10 @@ describe("issue-update --remove-external-link", () => {
 
     expect(code, stdout).toBe(1);
     expect(stdout).toContain(`${ISSUE_CHANGED.code}: ${ISSUE_CHANGED.error}`);
-    expect(made()).toEqual(["GET /api/v1/issues/ACME-1", "PATCH /api/v1/issues/ACME-1"]);
-    const patch = bodyOf("PATCH", "/api/v1/issues/ACME-1");
-    expect(patch.external_links).toEqual([LINKS[0], LINKS[2]]);
-    expect(patch.expected_sequence).toBe(ISSUE.last_seq);
+    expect(made()).toEqual(["GET /api/v2/issues/ACME-1", "PATCH /api/v2/issues/ACME-1"]);
+    const patch = bodyOf("PATCH", "/api/v2/issues/ACME-1");
+    expect(patch["external_links"]).toEqual([LINKS[0], LINKS[2]]);
+    expect(patch["expected_sequence"]).toBe(ISSUE.last_seq);
     expect(storedIssue.external_links).toEqual([...LINKS, CONCURRENT_LINK]);
     expect(storedIssue.title).toBe("Changed elsewhere");
   });
@@ -434,9 +439,9 @@ describe("issue-update --remove-external-link", () => {
     ]);
 
     expect(code, stdout).toBe(0);
-    const patch = bodyOf("PATCH", "/api/v1/issues/ACME-1");
-    expect(patch.expected_sequence).toBe(7);
-    expect(patch.external_links).toEqual([LINKS[0], LINKS[2]]);
+    const patch = bodyOf("PATCH", "/api/v2/issues/ACME-1");
+    expect(patch["expected_sequence"]).toBe(7);
+    expect(patch["external_links"]).toEqual([LINKS[0], LINKS[2]]);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -449,7 +454,7 @@ describe("issue-update --remove-external-link", () => {
 
       expect(code, stdout).toBe(1);
       expect(stdout.split("\n")[0]).toBe(`${url} is not linked from ACME-1. Nothing was sent.`);
-      expect(made()).toEqual(["GET /api/v1/issues/ACME-1"]);
+      expect(made()).toEqual(["GET /api/v2/issues/ACME-1"]);
       expect(storedIssue).toEqual({ ...ISSUE, external_links });
     }
   });
@@ -463,7 +468,7 @@ describe("issue-update --remove-external-link", () => {
 
       expect(code, `${sequence}: ${stdout}`).toBe(1);
       expect(stdout).toContain("without a valid last_seq. Nothing was sent.");
-      expect(made()).toEqual(["GET /api/v1/issues/ACME-1"]);
+      expect(made()).toEqual(["GET /api/v2/issues/ACME-1"]);
       expect(storedIssue).toEqual({ ...ISSUE, external_links: LINKS });
     }
   });
@@ -479,9 +484,9 @@ describe("issue-update --remove-external-link", () => {
     ]);
 
     expect(code, stdout).toBe(0);
-    const patch = bodyOf("PATCH", "/api/v1/issues/ACME-1");
-    expect(patch.expected_sequence).toBe(7);
-    expect(patch.external_links).toEqual([LINKS[0], LINKS[2]]);
+    const patch = bodyOf("PATCH", "/api/v2/issues/ACME-1");
+    expect(patch["expected_sequence"]).toBe(7);
+    expect(patch["external_links"]).toEqual([LINKS[0], LINKS[2]]);
   });
 
   test("additions, clear-all, a closing reason and status-change options are refused before network access", async () => {

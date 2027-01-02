@@ -9,7 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func (rig *PrivateProjectRig) UnreadableRowSession(session string) apitest.UnreadableRowCaller {
@@ -18,6 +20,20 @@ func (rig *PrivateProjectRig) UnreadableRowSession(session string) apitest.Unrea
 	token := "the broker token of session " + session
 	rig.Broker.Says(token, answer)
 	return apitest.UnreadableRowCaller{Name: token, Request: UnreadableStatePresenting(rig.Caller, token)}
+}
+
+func (rig *PrivateProjectRig) HandlerWithNoGate(t *testing.T, route core.ApiRouteForTest) http.Handler {
+	t.Helper()
+	route.Sight = core.SightFilteredForTest
+	if api.ServerHeldByTheHiddenTargetCheckForTest(rig.Served, route) {
+		ids := *route.IDs
+		ids.Kind = ""
+		route.IDs = &ids
+	}
+	if api.ServerHeldByTheHiddenTargetCheckForTest(rig.Served, route) {
+		t.Fatalf("the hidden-target check still holds %s %s", route.Method, route.Pattern)
+	}
+	return api.ServerRouteHandlerForTest(rig.Served, route)
 }
 
 type UnreadableRowSender struct {
@@ -39,7 +55,7 @@ func (s *UnreadableRowSender) SendWith(t *testing.T, caller apitest.UnreadableRo
 		}
 		sent = named
 	}
-	request := caller.Request(t, write.Method, strings.Replace(write.Path, "{id}", id, 1), sent)
+	request := caller.Request(t, write.Method, strings.NewReplacer("{id}", id, "{key}", id).Replace(write.Path), sent)
 	for name, values := range header {
 		request.Header[name] = values
 	}
@@ -111,46 +127,4 @@ func (s *UnreadableRowSender) OrderPair(t *testing.T, caller apitest.UnreadableR
 	t.Helper()
 	s.Answers(t, caller, write, "a request refused its body or its state", row,
 		s.Send(t, caller, write, write.Body, s.Missing, row.IfMatch), s.Send(t, caller, write, write.Body, row.Id, row.IfMatch), 0, "", "")
-}
-
-func (s *UnreadableRowSender) CheckPair(t *testing.T, caller apitest.UnreadableRowCaller, write UnreadableRowWrite, row apitest.UnreadableRowSeeded) {
-	t.Helper()
-	tool, target, policy, mapped := write.Check()
-	if !mapped {
-		return
-	}
-	if write.namesSession && caller.NamesSession || caller.Scopeless {
-		policy["actor"] = map[string]any{"kind": "session", "id": apitest.UnreadableRowSession}
-	}
-	asking := CapabilityRig{Check: s.Rig.BrokerTokenRig}
-	class := apitest.CredentialClass{Name: caller.Name, Request: caller.Request}
-	what := caller.Name + ", the capability check of " + tool + " for " + write.Route
-	hidden := asking.Ask(t, class, tool, map[string]string{target: row.Id}, policy)
-	absent := asking.Ask(t, class, tool, map[string]string{target: s.Missing}, policy)
-	if want := strings.ReplaceAll(absent.Response.Body.String(), s.Missing, row.Id); hidden.Response.Body.String() != want {
-		t.Errorf("%s: the row %s the caller may not read answers %s, and an id no row holds %s, want one answer but for the id",
-			what, row.Id, strings.TrimSpace(hidden.Response.Body.String()), strings.TrimSpace(absent.Response.Body.String()))
-	}
-	if caller.Names == "" && !caller.Delegated {
-		for _, answered := range []apitest.Checked{hidden, absent} {
-			apitest.RequireUnreadableStep(t, what, answered.Answer, write.Method, write.Path)
-		}
-		return
-	}
-	call := s.Send(t, caller, write, write.Body, s.Missing, row.IfMatch)
-	for _, answered := range []apitest.Checked{hidden, absent} {
-		apitest.RequireDeniedAsItsCall(t, what, answered.Answer, write.Method, write.Path, call)
-	}
-}
-
-func (s *UnreadableRowSender) ScopeDenial(t *testing.T, caller apitest.UnreadableRowCaller, write UnreadableRowWrite, what, id string) apitest.UnreadableRowDenial {
-	t.Helper()
-	denial := apitest.UnreadableRowDenial{What: what, Call: s.Send(t, caller, write, write.Body, id, "")}
-	if tool, target, policy, mapped := write.Check(); mapped {
-		asking := CapabilityRig{Check: s.Rig.BrokerTokenRig}
-		step := apitest.OneStep(t, caller.Name+", the capability check of "+tool+" for "+what,
-			asking.Ask(t, apitest.CredentialClass{Name: caller.Name, Request: caller.Request}, tool, map[string]string{target: id}, policy).Answer)
-		denial.Step = &step
-	}
-	return denial
 }

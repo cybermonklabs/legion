@@ -24,6 +24,7 @@ export type {
   HostAbiLifecycleType,
   HostAbiMethodHandler,
   HostAbiRegistration,
+  HostAbiRegistrationEvent,
   HostAbiRequest,
   HostAbiResponse,
 } from "./types";
@@ -34,3 +35,4 @@ export {
   HostAbiDeliveryError,
   hostAbiPointerFilename,
 } from "./types";
+export { followHostSessions, type HostSession, type HostSubscriptions } from "./subscriptions";

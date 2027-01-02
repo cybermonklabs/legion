@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -66,7 +68,7 @@ type IssueResults struct {
 
 func ResultBody(check, verdict, commit string, fields map[string]any) map[string]any {
 	body := map[string]any{
-		"check": check, "role": "implementer", "verdict": verdict, "commit": commit,
+		"check": check, "verdict": verdict, "commit": commit,
 		"negative_control": "Broke what the check proves and the run failed.",
 	}
 	for name, value := range fields {
@@ -281,6 +283,7 @@ type LinkedGitHub struct {
 	Refusing                           []string
 	RateLimited                        []string
 	Erroring                           []string
+	ErrorMessage                       string
 	Hidden                             []string
 	StateReads, ReadThroughs, Compares map[string]int
 	Served                             []string
@@ -347,6 +350,7 @@ type CommitPullsFake struct {
 	Gone          map[string]bool
 	servesCommits bool
 	CommitReads   map[string]int
+	served        []string
 }
 
 func (f *CommitPullsFake) Fork(repo string) {
@@ -435,10 +439,18 @@ func (f *CommitPullsFake) Sent() int {
 	return f.requests
 }
 
-func (f *CommitPullsFake) Record(*http.Request) {
+func (f *CommitPullsFake) Record(r *http.Request) {
 	f.mu.Lock()
 	f.requests++
+	f.served = append(f.served, r.Method+" "+r.URL.Path)
 	f.mu.Unlock()
+}
+
+// SentSince is each request GitHub received after the first sent ones (Sent), as "METHOD path".
+func (f *CommitPullsFake) SentSince(sent int) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.served[min(sent, len(f.served)):])
 }
 
 func (f *CommitPullsFake) ServeCommitList(w http.ResponseWriter, r *http.Request) {
@@ -522,17 +534,45 @@ func RespellVerification(t *testing.T, database *store.Store, artifactID string,
 	ctx := context.Background()
 	var written, paragraph string
 	if err := database.Pool.QueryRow(ctx, `
-		select (select text from document_block_texts where artifact_id = $1 and block_id = 'k1' and version = $2),
-		       (select block_id from document_block_texts where artifact_id = $1 and version = $2 and text = $3)
+		select (select text from document_block_history where artifact_id = $1 and block_id = 'k1' and version = $2),
+		       (select block_id from document_block_history where artifact_id = $1 and version = $2 and text = $3)
 	`, artifactID, number, checkParagraph).Scan(&written, &paragraph); err != nil {
 		t.Fatalf("read check k1 and its paragraph at version %d: %v", number, err)
 	}
 	if written == RespelledCheckBlock {
 		t.Fatalf("this build writes check k1 as %q; the test needs a spelling no build writes", written)
 	}
+	storeBlocksRespelled(t, database, artifactID, number, RespelledCheck, map[string]string{"k1": RespelledCheckBlock, paragraph: RespelledCheckParagraph})
+}
+
+// RespellText stores version number of a document and each block that last changed in it as another
+// renderer wrote them, with respelled where this build writes written.
+func RespellText(t *testing.T, database *store.Store, artifactID string, number int, written, respelled string) {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select block_id, text from document_block_history where artifact_id = $1 and version = $2 and strpos(text, $3) > 0
+	`, artifactID, number, written)
+	if err != nil {
+		t.Fatalf("read the blocks of version %d that hold %q: %v", number, written, err)
+	}
+	bodies := map[string]string{}
+	var id, body string
+	if _, err := pgx.ForEachRow(rows, []any{&id, &body}, func() error {
+		bodies[id] = strings.ReplaceAll(body, written, respelled)
+		return nil
+	}); err != nil || len(bodies) == 0 {
+		t.Fatalf("%d blocks of version %d hold %q: %v", len(bodies), number, written, err)
+	}
+	storeBlocksRespelled(t, database, artifactID, number,
+		strings.ReplaceAll(VersionText(t, database, artifactID, number), written, respelled), bodies)
+}
+
+func storeBlocksRespelled(t *testing.T, database *store.Store, artifactID string, number int, markdown string, bodies map[string]string) {
+	t.Helper()
+	ctx := context.Background()
 	another := pmdoc.RendererVersion - 1
-	StoreVersionAs(t, database, artifactID, number, RespelledCheck, &another)
-	for id, body := range map[string]string{"k1": RespelledCheckBlock, paragraph: RespelledCheckParagraph} {
+	StoreVersionAs(t, database, artifactID, number, markdown, &another)
+	for id, body := range bodies {
 		indexed, err := database.Pool.Exec(ctx, `
 			update document_blocks set text_sha256 = $3, excerpt = $4
 			where artifact_id = $1 and block_id = $2 and changed_version = $5
@@ -676,12 +716,7 @@ func CiRunURL(id int64) string {
 
 func IssueOfProject(t *testing.T, handler http.Handler, project, title, verification string) string {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": project, "title": title, "spec": "A spec\n", "force": true}, "alice")
-	if response.Code != http.StatusCreated {
-		t.Fatalf("create issue of %s: status=%d body=%s", project, response.Code, response.Body.String())
-	}
-	key := DecodeBody[model.Issue](t, response).Key
+	key := CreateIssue(t, handler, map[string]any{"project": project, "title": title, "spec": "A spec\n", "force": true}, "alice").Key
 	UploadDocument(t, handler, "/api/v1/issues/"+key, "verification.md", verification)
 	return key
 }

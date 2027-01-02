@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"strings"
 	"time"
 
@@ -89,10 +90,36 @@ func fillSizeTemplate(ctx context.Context, database *store.Store) error {
 	}); err != nil {
 		return fmt.Errorf("write the production shape at scale %d: %w", sizeScale, err)
 	}
-	if err := fillTemplateEvents(ctx, database); err != nil {
+	earlier := testFiller(database, events.NewHorizon(database.Pool), io.Discard)
+	earlier.rules = &rulesWritingMessages
+	if err := earlier.toHorizon(ctx); err != nil {
 		return fmt.Errorf("fill the fixture's %d events: %w", shape.Events, err)
 	}
 	return nil
+}
+
+var rulesWritingMessages = newRuleSet(RulesVersion, messageKindRules(), postBody, true)
+
+func messageKindRules() map[string]rule {
+	rules := maps.Clone(versionRules)
+	for eventType, decide := range versionRules {
+		if !strings.HasPrefix(eventType, "message.") {
+			continue
+		}
+		rules[eventType] = func(e event, latest latestVersion) (version, bool, error) {
+			v, started, err := decide(e, func(kind, id string) *version {
+				if kind == kindComment {
+					kind = kindMessage
+				}
+				return latest(kind, id)
+			})
+			if started {
+				v.Kind = kindMessage
+			}
+			return v, started, err
+		}
+	}
+	return rules
 }
 
 func fillSweptSizeTemplate(ctx context.Context, database *store.Store) error {

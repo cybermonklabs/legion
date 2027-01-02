@@ -1,6 +1,6 @@
---- a/packages/envoy/internal/dispatch/api/task_take_authority.go
-+++ b/packages/envoy/internal/dispatch/api/task_take_authority.go
-@@ -301,7 +301,12 @@
+--- a/packages/envoy/internal/dispatch/api/core/legionkit/task_take_authority.go
++++ b/packages/envoy/internal/dispatch/api/core/legionkit/task_take_authority.go
+@@ -129,7 +129,12 @@
  	if !task.RequiresSourceApproval() {
  		return nil
  	}

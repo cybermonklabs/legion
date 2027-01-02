@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 type graphEdgeRow struct {
@@ -17,14 +19,19 @@ func TestGraphEdgesUnionsMentionsWithEveryStructuralRelation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
+	facts.LetRowsDiffer(t, store.Pool)
 	var ids struct {
 		Spec, ProjectDoc, BlockAsk, AnchoredAsk, ProjectAsk, PlainAsk, AnchoredComment, ProjectComment, Reply, AskReply, Message, MessageReply string
 	}
+	if _, err := store.Pool.Exec(ctx, `
+		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice@d.example');
+		insert into issues (key, project_key, number, title, created_by, rank) values ('CORE-1', 'CORE', 1, 'Parent', '{"kind":"user","id":"alice"}', 'A');
+		insert into issues (key, project_key, number, title, created_by, rank, parent_key) values ('CORE-2', 'CORE', 2, 'Child', '{"kind":"user","id":"alice"}', 'B', 'CORE-1')
+	`); err != nil {
+		t.Fatalf("seed the issues: %v", err)
+	}
 	if err := store.Pool.QueryRow(ctx, `
-		with p as (insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice@d.example') returning key),
-		parent as (insert into issues (key, project_key, number, title, created_by, rank) values ('CORE-1', 'CORE', 1, 'Parent', '{"kind":"user","id":"alice"}', 'A') returning key),
-		child as (insert into issues (key, project_key, number, title, created_by, rank, parent_key) select 'CORE-2', 'CORE', 2, 'Child', '{"kind":"user","id":"alice"}', 'B', key from parent returning key),
-		blocker as (insert into issue_links (issue_key, kind, target_key) values ('CORE-2', 'blocked_by', 'CORE-1') returning issue_key),
+		with blocker as (insert into issue_links (issue_key, kind, target_key) values ('CORE-2', 'blocked_by', 'CORE-1') returning issue_key),
 		spec as (insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by) values ('CORE-1', 'CORE', 'spec', 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}') returning id, ref_key),
 		pdoc as (insert into artifacts (project_key, slug, name, kind, created_by) values ('CORE', 'notes', 'Notes', 'doc', '{"kind":"user","id":"alice"}') returning id, ref_key),
 		block_ask as (insert into asks (issue_key, author, question, block_id, block_artifact_id) select 'CORE-1', '{"kind":"user","id":"alice"}', 'block?', 'b1', id from spec returning id),
@@ -77,6 +84,9 @@ func TestGraphEdgesUnionsMentionsWithEveryStructuralRelation(t *testing.T) {
 		{"comment", ids.Reply, "replies_to", "comment", ids.AnchoredComment, false},
 		{"comment", ids.AskReply, "replies_to", "ask", ids.PlainAsk, false},
 		{"message", ids.MessageReply, "replies_to", "message", ids.Message, false},
+		{"comment", ids.Message, "mentions", "issue", "CORE-2", true},
+		{"comment", ids.MessageReply, "replies_to", "comment", ids.Message, false},
+		{"comment", ids.MessageReply, "answers", "comment", ids.Message, false},
 		{"ask", ids.PlainAsk, "followed_by", "session", "s1", false},
 		{"issue", "CORE-2", "affects", "component", "CORE/web", false},
 	}
@@ -188,6 +198,7 @@ func TestItemBlockArmsAreGraphEdges(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
+	facts.LoadHandWrittenRows(t, store.Pool)
 	var comment, reply, message, messageReply, ask, askReply string
 	if err := store.Pool.QueryRow(ctx, `
 		with p as (insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice@d.example') returning key),
@@ -244,6 +255,7 @@ func TestItemBlockArmsAreGraphEdges(t *testing.T) {
 	}
 	commentBlock, messageBlock := "comment/"+comment+"#b1", "message/"+message+"#b1"
 	askBlock := "ask/" + ask + "#b1"
+	movedBlock := "comment/" + message + "#b1"
 	want := []graphEdgeRow{
 		{"comment_block", commentBlock, "part_of", "comment", comment, false},
 		{"comment_block", commentBlock, "mentions", "issue", "CORE-2", true},
@@ -251,6 +263,9 @@ func TestItemBlockArmsAreGraphEdges(t *testing.T) {
 		{"message_block", messageBlock, "part_of", "message", message, false},
 		{"message_block", messageBlock, "mentions", "issue", "CORE-2", true},
 		{"message", messageReply, "replies_to", "message_block", messageBlock, false},
+		{"comment_block", movedBlock, "part_of", "comment", message, false},
+		{"comment_block", movedBlock, "mentions", "issue", "CORE-2", true},
+		{"comment", messageReply, "replies_to", "comment_block", movedBlock, false},
 		{"ask_block", askBlock, "part_of", "ask", ask, false},
 		{"ask_block", askBlock, "mentions", "issue", "CORE-2", true},
 		{"comment", askReply, "replies_to", "ask_block", askBlock, false},
@@ -325,28 +340,4 @@ func explainWithoutSeqScan(t *testing.T, store *Store, query string, setup ...st
 		t.Fatalf("iterate plan: %v", err)
 	}
 	return strings.Join(lines, "\n")
-}
-
-func TestMigrate0032RefusesNonUUIDAnchorArtifactIDs(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := openMigratedTestStore(t, 31)
-	if _, err := store.Pool.Exec(ctx, `
-		insert into projects (key, name) values ('CORE', 'Core');
-		insert into issues (key, project_key, number, title, created_by, rank) values ('CORE-1', 'CORE', 1, 'Issue', '{"kind":"user","id":"alice"}', 'A');
-		insert into asks (issue_key, author, question, anchor) values ('CORE-1', '{"kind":"user","id":"alice"}', 'q', '{"artifact_id":"spec","mark_id":"m1"}');
-	`); err != nil {
-		t.Fatalf("seed legacy anchor: %v", err)
-	}
-	err := store.Migrate(ctx)
-	if err == nil || !strings.Contains(err.Error(), "0032_refs_provenance") || !strings.Contains(err.Error(), "is not a uuid") {
-		t.Fatalf("migrate with a non-uuid anchor: err=%v; want the 0032 guard to refuse", err)
-	}
-	var version int
-	if err := store.Pool.QueryRow(ctx, `select max(version) from schema_migrations`).Scan(&version); err != nil {
-		t.Fatalf("read migration version: %v", err)
-	}
-	if version != 31 {
-		t.Fatalf("schema version after refused migration = %d; want 31", version)
-	}
 }

@@ -292,7 +292,7 @@ func splitTreeOf(t testing.TB, r *gitx.Repo, rev string, m manifest.Manifest, wh
 	if err != nil {
 		t.Fatal(err)
 	}
-	loaded.Patches, loaded.BazelFormat = nil, false
+	loaded.Patches, loaded.BazelFormat, loaded.BiomeFormat = nil, false, false
 	split, err := transform.Apply(ctx, r, tree, loaded.Manifest)
 	if err != nil {
 		t.Fatal(err)
@@ -375,6 +375,7 @@ func runCarryCmd(t *testing.T, cmd *exec.Cmd) outcome {
 	})),
 		"HOME="+home,
 		"XDG_CONFIG_HOME="+filepath.Join(home, "config"),
+		"GOENV=off",
 		"XDG_STATE_HOME="+filepath.Join(home, "state"),
 		"XDG_CACHE_HOME="+filepath.Join(home, "cache"),
 	)
@@ -799,7 +800,7 @@ func TestCarryRefusesMalformedSplit(t *testing.T) {
 		testrepo.Git(t, dir, "checkout", "-q", "--detach")
 		testrepo.Git(t, dir, "update-ref", "refs/heads/main", upstream)
 		testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", base)
-		return dir, testrepo.Commit(t, dir, map[string]string{"README.md": "the branch's readme\n"}, nil, "branch work")
+		return dir, testrepo.Commit(t, dir, map[string]string{splitShared: guide + "\nThe branch's last line.\n"}, nil, "branch work")
 	}
 	splitter := func(argv ...string) func(*manifest.Manifest) {
 		return func(m *manifest.Manifest) { m.Splitter = argv }
@@ -906,7 +907,7 @@ func TestCarryRefusesMalformedSplit(t *testing.T) {
 		testrepo.Git(t, dir, "checkout", "-q", "--detach")
 		testrepo.Git(t, dir, "update-ref", "refs/heads/main", upstream)
 		testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", base)
-		head := testrepo.Commit(t, dir, map[string]string{"README.md": "the branch's readme\n"}, nil, "branch work")
+		head := testrepo.Commit(t, dir, map[string]string{splitShared: splitGuide + "\nThe branch's last line.\n"}, nil, "branch work")
 		o := runCarry(t, carry.Options{Dir: dir, Target: "main"})
 		refused(t, o, "bad-move-map", dir, head, "")
 		file := manifest.RegistryDir + "/" + splitID + "/manifest.json"
@@ -1061,6 +1062,9 @@ func TestCarrySplitWholePatchRecovery(t *testing.T) {
 				o := runCarryCommand(t, bin, dir, "-C", dir, "--no-commit", onto)
 				if o.err != nil || o.code != 2 {
 					t.Fatalf("whole patched file must conflict before recovery:\n%s", o)
+				}
+				if !bazelFormat && strings.Contains(o.stdout, "FORMATTING PENDING") {
+					t.Fatalf("a map with no formatter must not report FORMATTING PENDING on a patch conflict:\n%s", o.stdout)
 				}
 				if got := testrepo.Git(t, s.dir, "show-ref"); got != remoteBefore {
 					t.Fatalf("carry changed fixture refs:\nbefore %s\nafter %s", remoteBefore, got)

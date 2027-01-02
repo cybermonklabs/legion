@@ -141,7 +141,7 @@ func scanSQL(text string, visit func(sqlToken) error) error {
 		if failure == nil {
 			failure = visit(token)
 		}
-	}, nil)
+	})
 	return failure
 }
 
@@ -185,11 +185,12 @@ func blankSQLText(text string, out []byte, at int, body, stringsToo bool) {
 			}
 			blankSQLText(inner, out, at+token.start+len(tag), true, stringsToo)
 		}
-	}, nil)
+	})
 }
 
 // Statements is the statements of text as psql sends them, each without the comments around and
-// inside it, but with the comments of a dollar-quoted body, which are the body's own text.
+// inside it, but with the comments of a dollar-quoted body, which are the body's own text. A
+// semicolon between the begin and the end of a function's or a procedure's standard body ends none.
 func Statements(text string) []string {
 	out := []byte(text)
 	blankSQLText(text, out, 0, true, false)
@@ -201,12 +202,30 @@ func Statements(text string) []string {
 			statements = append(statements, statement)
 		}
 	}
+	words, open := 0, 0
+	creates, routine, begin := false, false, false
 	lexSQL(text, true, func(token sqlToken) {
-		if token.kind == sqlOther && text[token.start:token.end] == ";" {
+		switch {
+		case token.kind == sqlWord:
+			word := strings.ToLower(text[token.start:token.end])
+			switch {
+			case words == 0:
+				creates = word == "create"
+			case creates && !routine:
+				routine = word == "function" || word == "procedure"
+				creates = word == "or" || word == "replace"
+			case routine && (begin && word == "atomic" || word == "case" && open > 0):
+				open++
+			case routine && word == "end" && open > 0:
+				open--
+			}
+			begin = word == "begin"
+			words++
+		case token.kind == sqlOther && text[token.start:token.end] == ";" && open == 0:
 			cut(token.start)
-			from = token.end
+			from, words, creates, routine = token.end, 0, false, false
 		}
-	}, nil)
+	})
 	cut(len(text))
 	return statements
 }
@@ -225,14 +244,10 @@ type reading struct {
 }
 
 func readingOf(text string, standardConformingStrings bool) reading {
-	return readingWith(text, standardConformingStrings, nil)
-}
-
-func readingWith(text string, standardConformingStrings bool, hooks *lexHooks) reading {
 	var r reading
 	r.failure = lexSQL(text, standardConformingStrings, func(token sqlToken) {
 		r.tokens = append(r.tokens, token)
-	}, hooks)
+	})
 	return r
 }
 
@@ -267,10 +282,6 @@ func hiddenSpans(text string, onFailure int, off reading) []sqlToken {
 
 func redactedQuery(text string) string {
 	return redactReadings(text, readingOf(text, true), readingOf(text, false))
-}
-
-func redactedQueryWith(text string, hooks *lexHooks) string {
-	return redactReadings(text, readingWith(text, true, hooks), readingWith(text, false, hooks))
 }
 
 func redactReadings(text string, on, off reading) string {

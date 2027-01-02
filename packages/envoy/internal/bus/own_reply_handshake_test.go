@@ -15,69 +15,45 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const ownReplySubject = "envoy.test.own_reply.asked"
+
 var ownReplyAsks = map[string]func(context.Context, *Client) error{
-	"a session access request": func(ctx context.Context, client *Client) error {
-		_, err := NewDispatchSessionAccess(client).Request(ctx, DispatchSessionAccessRequest{Session: "asking"})
+	"a read of the records of moves": func(ctx context.Context, client *Client) error {
+		_, err := TransferReads(client).Requests.RequestWithContext(ctx, ownReplySubject, []byte("late"))
 		return err
 	},
-	"a read of the privacy answer": func(ctx context.Context, client *Client) error {
-		_, err := ReadPrivacyAnswer(ctx, client)
-		return err
-	},
-	"a read of the privacy answer on the own inbox": func(ctx context.Context, client *Client) error {
-		_, err := ReadPrivacyAnswerOnOwnInbox(ctx, client)
-		return err
-	},
-	"a write of the privacy answer": func(ctx context.Context, client *Client) error {
-		_, err := WritePrivacyAnswer(ctx, client, PrivacyAnswerRestricted, nil)
+	"a read of the records of moves on the own inbox": func(ctx context.Context, client *Client) error {
+		_, err := TransferReadsOnOwnInbox(client).Requests.RequestWithContext(ctx, ownReplySubject, []byte("late"))
 		return err
 	},
 }
 
-func watchOwnReplySends(t *testing.T, url string) (asked *nats.Subscription) {
+func watchOwnReplySends(t *testing.T, url string) *nats.Subscription {
 	t.Helper()
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream(testnats.MaxWait(t))
+	asked, err := conn.SubscribeSync(ownReplySubject)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: PrivacyAnswerBucket, Storage: nats.MemoryStorage}); err != nil {
-		t.Fatal(err)
-	}
-	asked, err = conn.SubscribeSync(DispatchSessionAccessSubject)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := conn.Flush(); err != nil {
-		t.Fatal(err)
-	}
+	testnats.RespondOn(t, conn, ownReplySubject, "answered")
 	return asked
 }
 
 func requireNoOwnReplySend(t *testing.T, asked *nats.Subscription, client *Client) {
 	t.Helper()
-	ctx := testwait.Context(t)
-	stored, err := WritePrivacyAnswer(ctx, client, PrivacyAnswerOpen, nil)
-	if err != nil {
+	if err := client.Connection().Publish(ownReplySubject, []byte("live")); err != nil {
 		t.Fatal(err)
 	}
-	if stored != 1 {
-		t.Errorf("a write after its caller had given up was stored: the first live write is revision %d, want 1", stored)
-	}
-	if err := client.Connection().Publish(DispatchSessionAccessSubject, []byte("live")); err != nil {
-		t.Fatal(err)
-	}
-	message, err := asked.NextMsgWithContext(ctx)
+	message, err := asked.NextMsgWithContext(testwait.Context(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if string(message.Data) != "live" {
-		t.Errorf("Dispatch got %s after its caller had given up", message.Data)
+		t.Errorf("the server got the request %q after its caller had given up", message.Data)
 	}
 }
 
-// TestARequestWhoseCallerHasGivenUpIsNotSent: control: take both looks at ctx out of askOnce.
 func TestARequestWhoseCallerHasGivenUpIsNotSent(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
@@ -99,8 +75,6 @@ func TestARequestWhoseCallerHasGivenUpIsNotSent(t *testing.T) {
 	requireNoOwnReplySend(t, asked, client)
 }
 
-// TestARequestThatWaitedForTheConnectionPastItsCallerIsNotSent: the caller gives up while the request waits for nats.go's
-// connection lock to subscribe its address. Control: take the look at ctx right before the send out of askOnce.
 func TestARequestThatWaitedForTheConnectionPastItsCallerIsNotSent(t *testing.T) {
 	t.Parallel()
 	client, hold := heldHandshakeClient(t)
@@ -110,7 +84,7 @@ func TestARequestThatWaitedForTheConnectionPastItsCallerIsNotSent(t *testing.T) 
 	looked := &lookedContext{Context: ctx, looked: make(chan struct{})}
 	ended := make(chan error, 1)
 	go func() {
-		_, err := askOnce(looked, client.Connection(), PrivacyAnswerReplyPrefix, &nats.Msg{Subject: privacyAnswerSubject, Data: []byte(PrivacyAnswerRestricted)})
+		_, err := askOnce(looked, client.Connection(), TransferReplyPrefix, &nats.Msg{Subject: ownReplySubject, Data: []byte("late")})
 		ended <- err
 	}()
 	testwait.Receive(t, "the request's first look at its context", looked.looked)
@@ -134,9 +108,8 @@ func (c *lookedContext) Err() error {
 	return err
 }
 
-// TestARequestOnItsOwnReplyEndsWithItsContextWhileALockIsHeld: nats.go holds its connection lock through a reconnect's
-// handshake, and a client holds its own while it waits for that one. Controls: call askOnce in the caller's own goroutine;
-// take the connection's inbox before askOnOwnReply.
+// nats.go holds its connection lock through a reconnect's handshake, and a client holds its own while it waits for that
+// one.
 func TestARequestOnItsOwnReplyEndsWithItsContextWhileALockIsHeld(t *testing.T) {
 	t.Parallel()
 	for held, hold := range map[string]func(*testing.T, *Client, *testnats.HandshakeHold) (release func()){

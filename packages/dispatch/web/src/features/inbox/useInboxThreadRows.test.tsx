@@ -1,10 +1,11 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { MyAnswersResponse, MyRepliesResponse, MyReplyRow } from "@legion/contracts";
+import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: adoption must follow a bare outside pointerup, without user-event's mouseup or click.
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef } from "react";
-
+import { quietConsoleError } from "../../__tests__/act-warnings";
 import { correction, correctionFeed, DELETION } from "../../__tests__/correction-feed";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
@@ -14,7 +15,7 @@ import {
   inboxThreadsQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import type { MyAnswersResponse, MyRepliesResponse, MyReplyRow } from "../../api/types";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { InboxShow } from "../refs/routes";
 import { replyRow } from "../threads/replies-fixture";
 import { holdThreadsRead } from "./inbox-page-fixture";
@@ -78,7 +79,7 @@ test("a refused thread read stays refused through a write by hand, a refetch and
     return held;
   };
   restores.push(spyOn(api, "listMyReplies").mockImplementation(() => reply()));
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
@@ -185,7 +186,7 @@ test("a thread row whose refetch fails after its post's edit and delete reads as
     }),
     spyOn(api, "listMyAnswers").mockResolvedValue(NO_ANSWERS)
   );
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
@@ -249,7 +250,7 @@ test("a sign-in that is no person answers the thread side with none, once the si
   restores.push(spyOn(api, "whoAmI").mockReturnValue(whoAmI.promise as never));
   const listMyReplies = spyOn(api, "listMyReplies");
   restores.push(listMyReplies);
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <QueryClientProvider client={client}>
       <Harness show="inbox" />
@@ -272,7 +273,7 @@ test("a sign-in that is no person answers the thread side with none, once the si
 
 test("a first refusal and the first rows after it adopt their readiness and refusal with the rows", async () => {
   const threads = holdThreadsRead();
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   const view = render(
     <QueryClientProvider client={client}>
@@ -332,7 +333,7 @@ test.each([
     const signIn = spyOn(api, "whoAmI").mockRejectedValue(
       new ApiError(401, { error: "not a person" })
     );
-    const client = new QueryClient({
+    const client = new DispatchQueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
     });
     if (person) {
@@ -370,7 +371,7 @@ test("Done adopts a refused dismissed read and its replacement with the combined
   const threads = holdThreadsRead("dismissed");
   const user = userEvent.setup();
   restores.push(spyOn(api, "listMyAnswers").mockResolvedValue(NO_ANSWERS));
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   const view = render(
     <QueryClientProvider client={client}>
@@ -411,6 +412,58 @@ test("Done adopts a refused dismissed read and its replacement with the combined
   } finally {
     view.unmount();
     threads.restore();
+    client.clear();
+  }
+});
+
+function FailureDetails(): ReactNode {
+  useQuery({ queryFn: () => Promise.resolve(1), queryKey: ["failure-details"] });
+  return <p>Failure details</p>;
+}
+
+function ListWithFailureDetails(): ReactNode {
+  const listRef = useRef<HTMLUListElement>(null);
+  const threads = useInboxThreadRows({
+    asksOnly: false,
+    keptAt: NO_KEPT,
+    listRef,
+    show: "inbox",
+  });
+  return (
+    <>
+      <ul data-ready={String(threads.ready)} ref={listRef} />
+      {threads.rowsRead.failed ? <FailureDetails /> : null}
+    </>
+  );
+}
+
+test("a part that reads for itself, drawn with the failure, does not update the list during that draw", async () => {
+  let failing = false;
+  restores.push(
+    spyOn(api, "listMyReplies").mockImplementation(async () => {
+      if (failing) throw new ApiError(500, { code: "TEST_REFUSED", error: "test refusal" });
+      return dismissedPage([]);
+    })
+  );
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <ListWithFailureDetails />
+    </QueryClientProvider>
+  );
+  const logged = quietConsoleError();
+  restores.push(logged);
+  try {
+    await waitFor(() => expect(screen.getByRole("list")).toHaveAttribute("data-ready", "true"));
+    failing = true;
+    await act(() => client.invalidateQueries({ queryKey: inboxThreadsQuery().queryKey }));
+    expect(screen.getByText("Failure details")).toBeInTheDocument();
+    expect(logged.mock.calls.map(([text]) => String(text))).toEqual([]);
+  } finally {
+    view.unmount();
     client.clear();
   }
 });

@@ -14,7 +14,8 @@ import (
 
 func TestALossIsToldOnceWhereAnotherListenerTakesTheSessionOver(t *testing.T) {
 	t.Parallel()
-	first := newExpiryRig(t)
+	first := expiryRigOn(t, expiryRelay(t))
+	first.joinAs(t, expirySession, expiryReturn{confirms: true})
 	second := expiryRigOn(t, expiryRelay(t))
 	second.sessionID, second.resume = first.sessionID, first.resume
 	lost, next := first.store(t, first.inbox()), first.store(t, first.inbox())
@@ -23,7 +24,7 @@ func TestALossIsToldOnceWhereAnotherListenerTakesTheSessionOver(t *testing.T) {
 	silent := first.attach(t, answerReceived)
 	silent.receive(t, 2)
 	silent.close()
-	first.relays.setOwned(false)
+	first.relays.clearOwned(nil)
 	first.ageOut(t, lost)
 
 	if frame := second.attach(t, answerDone).receive(t, 1)[0]; frame.seq != next {
@@ -37,15 +38,15 @@ func TestALossIsToldOnceWhereAnotherListenerTakesTheSessionOver(t *testing.T) {
 func TestAFrameThatIsHeldBackUntilItExpiresIsALoss(t *testing.T) {
 	t.Parallel()
 	clock := &edgeClock{}
-	access := newPrivateRigWith(t, privateRigOptions{now: clock.now, clock: newAheadClock()})
-	access.relays.setOwned(false)
+	access := newPrivateRigWith(t, privateRigOptions{now: clock.now, url: expiryURL(t), clock: newAheadClock()})
+	access.relays.clearOwned(nil)
 	rig := expiryRigOn(t, access.relayRig)
 	token := access.namedToken(privIntruder, "INFRA")
 	rig.send = func(t *testing.T, body string) *httptest.ResponseRecorder {
 		t.Helper()
 		return access.call(t, http.MethodPost, token, "/v1/interests/subscribe", body)
 	}
-	rig.join(t, privIntruder)
+	rig.joinAs(t, privIntruder, expiryReturn{confirms: true})
 	held := rig.storeProjectMail(t, "PRIV")
 	rig.pass(t, walkedAge)
 	rig.requireOwed(t, "before it is held back", held)
@@ -87,22 +88,22 @@ func TestMailThatAListenerWithoutExpiryRecordsHandsOverIsJudgedByTheConsumer(t *
 				}
 				return answerReceived(frame)
 			})
-			older.relays.setOwned(true)
+			older.relays.setOwned(endlessTerm())
 			standIn.receive(t, 2)
 			if row.answers {
 				awaitAcked(t, rig.consumers, rig.sessionID, second)
 			} else {
 				awaitAckState(t, rig.consumers, rig.sessionID, 1, first)
 			}
-			older.relays.setOwned(false)
-			rig.relays.setOwned(true)
+			older.relays.clearOwned(nil)
+			rig.relays.setOwned(endlessTerm())
 			answered := session.ExpiryKey{StreamID: rig.streamID(t), Sequence: first}
 			testwait.Eventually(t, "the listener that took over to judge the record by the consumer", func() bool {
 				record, held := rig.deps.known.Get(rig.sessionID)
 				return held && !record.Expiry.Owes(answered)
 			})
 			rig.pass(t, walkedAge+presenceInterval)
-			rig.relays.setOwned(false)
+			rig.relays.clearOwned(nil)
 			rig.ageOut(t, second)
 			rig.leave(t)
 			back := expiryReturn{resume: &rig.resume}

@@ -3,19 +3,25 @@
 package issues_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -37,6 +43,10 @@ type issueReadCostShape struct {
 	raceVersion995BeforeCut bool
 }
 
+func (s issueReadCostShape) rows() int {
+	return s.docs + s.deepestVersions + s.comments + s.openAsks + s.children + s.backlinks
+}
+
 type seededCostIssue struct {
 	shape      issueReadCostShape
 	key        string
@@ -53,14 +63,16 @@ type artifactVersionStats struct {
 
 func readArtifactVersionStats(t *testing.T, pool *store.Pool) artifactVersionStats {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	if _, err := pool.Exec(ctx, `select pg_stat_force_next_flush()`); err != nil {
 		t.Fatalf("flush connection statistics: %v", err)
 	}
 	var got artifactVersionStats
 	if err := pool.QueryRow(ctx, `
-		select coalesce((select sum(idx_tup_read) from pg_stat_user_indexes where relname = 'artifact_versions'), 0),
-		       coalesce((select seq_tup_read + idx_tup_fetch from pg_stat_user_tables where relname = 'artifact_versions'), 0)
+		select coalesce((select sum(idx_tup_read) from pg_stat_user_indexes where relid = version_stats.relid), 0),
+		       version_stats.seq_tup_read + coalesce(version_stats.idx_tup_fetch, 0)
+		from pg_stat_user_tables version_stats
+		where version_stats.relid = 'public.artifact_versions'::regclass
 	`).Scan(&got.indexEntries, &got.tableRows); err != nil {
 		t.Fatalf("read artifact_versions statistics: %v", err)
 	}
@@ -105,24 +117,51 @@ func encodeRequirementDocUpdate(t *testing.T, markdown string) []byte {
 	return crdt.EncodeStateAsUpdateV1(doc, nil)
 }
 
-func seedCostShape(t *testing.T, pool *store.Pool, shape issueReadCostShape, specMarkdown string, specUpdate []byte) seededCostIssue {
-	t.Helper()
-	ctx := context.Background()
+func seedCostShapeAlone(ctx context.Context, pool *store.Pool, shape issueReadCostShape, specMarkdown string, specUpdate []byte) (seededCostIssue, error) {
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return seededCostIssue{}, fmt.Errorf("seed %s: acquire: %w", shape.name, err)
+	}
+	defer conn.Release()
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return seededCostIssue{}, fmt.Errorf("begin seed %s: %w", shape.name, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	seeded, err := seedCostShape(ctx, tx, shape, specMarkdown, specUpdate)
+	if err != nil {
+		return seededCostIssue{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return seededCostIssue{}, fmt.Errorf("commit seed %s: %w", shape.name, err)
+	}
+	if _, err := conn.Exec(ctx, `select pg_stat_force_next_flush()`); err != nil {
+		return seededCostIssue{}, fmt.Errorf("seed %s: flush connection statistics: %w", shape.name, err)
+	}
+	return seeded, nil
+}
+
+func seedCostShape(ctx context.Context, tx pgx.Tx, shape issueReadCostShape, specMarkdown string, specUpdate []byte) (seededCostIssue, error) {
 	const actor = `{"kind":"user","id":"alice"}`
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	issueKey := shape.project + "-1"
 	hostKey := shape.project + "-2"
 
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin seed %s: %v", shape.name, err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
+	var failed error
 	exec := func(what, sql string, args ...any) {
-		t.Helper()
+		if failed != nil {
+			return
+		}
 		if _, err := tx.Exec(ctx, sql, args...); err != nil {
-			t.Fatalf("seed %s (%s): %v", shape.name, what, err)
+			failed = fmt.Errorf("seed %s (%s): %w", shape.name, what, err)
+		}
+	}
+	scan := func(what, sql string, into *string, args ...any) {
+		if failed != nil {
+			return
+		}
+		if err := tx.QueryRow(ctx, sql, args...).Scan(into); err != nil {
+			failed = fmt.Errorf("seed %s (%s): %w", shape.name, what, err)
 		}
 	}
 
@@ -149,11 +188,9 @@ func seedCostShape(t *testing.T, pool *store.Pool, shape issueReadCostShape, spe
 	`, issueKey, shape.project, actor, base, shape.docs)
 
 	var deepestID string
-	if err := tx.QueryRow(ctx, `
+	scan("deepest doc id", `
 		select id::text from artifacts where issue_key = $1 and is_primary
-	`, issueKey).Scan(&deepestID); err != nil {
-		t.Fatalf("seed %s: read deepest doc id: %v", shape.name, err)
-	}
+	`, &deepestID, issueKey)
 
 	exec("versions", `
 		insert into artifact_versions (artifact_id, number, markdown, mime, authors, summary, named, created_at)
@@ -223,13 +260,11 @@ func seedCostShape(t *testing.T, pool *store.Pool, shape issueReadCostShape, spe
 		select 'comment', id::text, 'issue', $3 from citing
 	`, hostKey, actor, issueKey, base, shape.backlinks)
 	var citerID string
-	if err := tx.QueryRow(ctx, `
+	scan("citer document", `
 		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by, created_at)
 		values ($1, $2, 'citer', 'citer.md', 'doc', false, $3::jsonb, $4)
 		returning id::text
-	`, hostKey, shape.project, actor, base).Scan(&citerID); err != nil {
-		t.Fatalf("seed %s (citer document): %v", shape.name, err)
-	}
+	`, &citerID, hostKey, shape.project, actor, base)
 	exec("citer version", `
 		insert into artifact_versions (artifact_id, number, markdown, mime, authors, summary, named, created_at)
 		values ($1::uuid, 1, $2, 'text/markdown', jsonb_build_array($3::jsonb), 'Version 1', true, $4)
@@ -239,8 +274,8 @@ func seedCostShape(t *testing.T, pool *store.Pool, shape issueReadCostShape, spe
 		values ('artifact', $1, 'artifact', $2)
 	`, citerID, issueKey+"/spec")
 
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit seed %s: %v", shape.name, err)
+	if failed != nil {
+		return seededCostIssue{}, failed
 	}
 
 	cut := base.Add(989*time.Second + 500*time.Millisecond)
@@ -251,31 +286,92 @@ func seedCostShape(t *testing.T, pool *store.Pool, shape issueReadCostShape, spe
 		citerID:    citerID,
 		cutAtV990:  cut,
 		cutRFC3339: cut.UTC().Format(time.RFC3339Nano),
-	}
+	}, nil
 }
 
-func sentStatementsSince(t *testing.T, sent *storetest.SentStatements, mark int) []storetest.SentStatement {
+func countIssueReadStatements(t *testing.T, sent *storetest.SentStatements, mark int) int {
 	t.Helper()
 	if blind := sent.Blind(); len(blind) > 0 {
 		t.Fatalf("SentStore was blind to %d event(s): %v", len(blind), blind)
 	}
-	all := sent.Statements()
-	out := make([]storetest.SentStatement, 0, len(all)-mark)
-	for _, stmt := range all[mark:] {
+	count := 0
+	for _, stmt := range sent.StatementsSince(mark) {
 		sql := strings.TrimSpace(stmt.SQL)
 		if sql == storetest.PoolPing || stmt.ConnectHook() {
 			continue
 		}
-		out = append(out, stmt)
+		count++
 	}
-	return out
+	if count == 0 {
+		t.Fatal("SentStore recorded no statement for the issue read")
+	}
+	return count
 }
 
+func readIssueCostStatements(t *testing.T, handler http.Handler, sent *storetest.SentStatements, path string) (http.Header, []byte, int) {
+	t.Helper()
+	mark := sent.StatementCount()
+	response, read := apitest.CountedMapRequest(t.Context(), handler, "alice", path)
+	if response.Code != http.StatusOK {
+		t.Fatalf("%s: status=%d body=%s", path, response.Code, response.Body.String())
+	}
+	count := 0
+	for _, stmt := range apitest.RanStatements(t, sent, mark, read) {
+		if strings.TrimSpace(stmt.SQL) != storetest.PoolPing && !stmt.ConnectHook() {
+			count++
+		}
+	}
+	if count == 0 {
+		t.Fatalf("%s: recorded no statement for the request", path)
+	}
+	return response.Header(), response.Body.Bytes(), count
+}
+
+var (
+	smallCostShape  = issueReadCostShape{name: "small", project: "CSML", docs: 1, deepestVersions: 1, comments: 1, openAsks: 1, children: 1, backlinks: 1}
+	mediumCostShape = issueReadCostShape{name: "medium", project: "CMED", docs: 100, deepestVersions: 100, comments: 100, openAsks: 100, children: 100, backlinks: 100}
+	largeCostShape  = issueReadCostShape{name: "large", project: "CLRG", docs: 1000, deepestVersions: 1000, comments: 1000, openAsks: 1000, children: 1000, backlinks: 1000}
+	deepCostShape   = issueReadCostShape{name: "deep", project: "CDEP", docs: 1, deepestVersions: 1000, comments: 1, openAsks: 1, children: 1, backlinks: 1}
+	wideCostShape   = issueReadCostShape{name: "wide", project: "CWID", docs: 1000, deepestVersions: 1, comments: 1, openAsks: 1, children: 1, backlinks: 1}
+	raceCostShape   = issueReadCostShape{
+		name: "race", project: "CRAC", docs: 1, deepestVersions: 1000, comments: 1, openAsks: 1, children: 1, backlinks: 1,
+		raceVersion995BeforeCut: true,
+	}
+)
+
+var costShapes = []issueReadCostShape{smallCostShape, mediumCostShape, largeCostShape, deepCostShape, wideCostShape, raceCostShape}
+
+// The two cases share the shapes between them, so that neither seeds them all. Each path that a
+// case reads at every size compares every shape of the case but race, which only a cut read uses.
+// Both cases seed small and medium, so each shape is compared with the same two. The first case
+// holds the three documents with a version 990, as one database: the reads of version 990 compare
+// large with deep, and the five cut reads are of deep and race. The project's document list
+// compares medium with large and with wide. A path that a case reads at no size that it seeds runs
+// in the other case, and each path that a case reads compares at least two sizes.
+//
+// Each case measures every read on one connection, because the counters of artifact_versions
+// need one: PostgreSQL can flush the counters of another connection late, into a later
+// measurement. Its last subtest reads each measured path once more on a store of normal size,
+// where late counters change nothing: at the largest shape that the path reads, and each cut
+// read. There each read must send as many statements of its request as on one connection.
 func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	t.Parallel()
+	checkIssueReadCost(t, smallCostShape, mediumCostShape, largeCostShape, deepCostShape, raceCostShape)
+}
 
+func TestIssueReadCostDoesNotGrowWithTheIssuesDocuments(t *testing.T) {
+	t.Parallel()
+	checkIssueReadCost(t, smallCostShape, mediumCostShape, wideCostShape)
+}
+
+func checkIssueReadCost(t *testing.T, shapes ...issueReadCostShape) {
 	database := storetest.Open(t)
-	single := storetest.SingleConnection(t, database)
+	sent := &storetest.SentStatements{}
+	recordRequest := func(config *pgxpool.Config) {
+		config.ConnConfig.Tracer = &apitest.QuestionMapTracer{}
+	}
+	single := storetest.SentStore(t, database, sent, storetest.SentStoreWithMaxConns(1), recordRequest)
+	seedStarted := time.Now()
 	ctx := context.Background()
 	if _, err := single.Pool.Exec(ctx, `alter table artifact_versions set (autovacuum_enabled = false)`); err != nil {
 		t.Fatalf("disable autovacuum on artifact_versions: %v", err)
@@ -284,53 +380,75 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	const specMarkdown = "# Spec\n\n:::requirement{#r1}\nThe issue read stays flat.\n:::\n"
 	specUpdate := encodeRequirementDocUpdate(t, specMarkdown)
 
-	shapes := []issueReadCostShape{
-		{name: "small", project: "CSML", docs: 1, deepestVersions: 1, comments: 1, openAsks: 1, children: 1, backlinks: 1},
-		{name: "medium", project: "CMED", docs: 100, deepestVersions: 100, comments: 100, openAsks: 100, children: 100, backlinks: 100},
-		{name: "large", project: "CLRG", docs: 1000, deepestVersions: 1000, comments: 1000, openAsks: 1000, children: 1000, backlinks: 1000},
-		{name: "deep", project: "CDEP", docs: 1, deepestVersions: 1000, comments: 1, openAsks: 1, children: 1, backlinks: 1},
-		{name: "wide", project: "CWID", docs: 1000, deepestVersions: 1, comments: 1, openAsks: 1, children: 1, backlinks: 1},
-	}
-	raceShape := issueReadCostShape{
-		name: "race", project: "CRAC", docs: 1, deepestVersions: 1000, comments: 1, openAsks: 1, children: 1, backlinks: 1,
-		raceVersion995BeforeCut: true,
-	}
-
-	seeded := make([]seededCostIssue, len(shapes))
-	byName := map[string]seededCostIssue{}
+	seededAll := make([]seededCostIssue, len(shapes))
+	seedErrors := make([]error, len(shapes))
+	var seeding sync.WaitGroup
 	for index, shape := range shapes {
-		seeded[index] = seedCostShape(t, single.Pool, shape, specMarkdown, specUpdate)
-		byName[shape.name] = seeded[index]
+		seeding.Go(func() {
+			seededAll[index], seedErrors[index] = seedCostShapeAlone(ctx, database.Pool, shape, specMarkdown, specUpdate)
+		})
 	}
-	raceIssue := seedCostShape(t, single.Pool, raceShape, specMarkdown, specUpdate)
+	seeding.Wait()
+	if err := errors.Join(seedErrors...); err != nil {
+		t.Fatal(err)
+	}
+	var seeded []seededCostIssue
+	byName := map[string]seededCostIssue{}
+	for _, issue := range seededAll {
+		byName[issue.shape.name] = issue
+		if !issue.shape.raceVersion995BeforeCut {
+			seeded = append(seeded, issue)
+		}
+	}
+	seedTime := time.Since(seedStarted)
 
+	analyzeStarted := time.Now()
 	if _, err := single.Pool.Exec(ctx, `analyze`); err != nil {
 		t.Fatalf("analyze seeded shapes: %v", err)
 	}
+	t.Logf("seeded %d issue shapes in %s and analyzed the database in %s", len(shapes), seedTime, time.Since(analyzeStarted))
 
-	singleHandler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		Store:         single,
-		DocumentClock: clocktest.Held(),
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+		Store:           single,
+		DocumentClock:   clocktest.Held(),
+		DocsTestOptions: apitest.DocsTestOptions{NoCompactionQueue: true},
 	})
-	_ = readArtifactVersionStats(t, single.Pool)
 
+	counted := slices.MaxFunc(seededAll, func(a, b seededCostIssue) int {
+		return cmp.Compare(a.shape.deepestVersions, b.shape.deepestVersions)
+	})
 	t.Run("control count(*) exceeds bound", func(t *testing.T) {
-		deep := byName["deep"]
 		before := readArtifactVersionStats(t, single.Pool)
 		var count int
-		if err := single.Pool.QueryRow(ctx, `select count(*) from artifact_versions where artifact_id = $1::uuid`, deep.deepestID).Scan(&count); err != nil {
+		if err := single.Pool.QueryRow(ctx, `select count(*) from artifact_versions where artifact_id = $1::uuid`, counted.deepestID).Scan(&count); err != nil {
 			t.Fatalf("control count(*): %v", err)
 		}
 		delta := readArtifactVersionStats(t, single.Pool).sub(before)
-		t.Logf("control count(*) on deep (%d versions): idx_tup_read=%d table_rows=%d", count, delta.indexEntries, delta.tableRows)
-		if count != 1000 {
-			t.Fatalf("control count(*) = %d, want 1000", count)
+		t.Logf("control count(*) on %s (%d versions): idx_tup_read=%d table_rows=%d", counted.shape.name, count, delta.indexEntries, delta.tableRows)
+		if count != counted.shape.deepestVersions {
+			t.Fatalf("control count(*) = %d, want %d", count, counted.shape.deepestVersions)
 		}
 		if delta.indexEntries <= 2 && delta.tableRows <= 2 {
 			t.Fatalf("control count(*) read idx_tup_read=%d table_rows=%d, want > 2 so counters distinguish a scan from a probe",
 				delta.indexEntries, delta.tableRows)
 		}
 	})
+
+	warmPath := "/api/v1/issues/" + byName["small"].key
+	if warm := apitest.DispatchRequest(t, handler, http.MethodGet, warmPath, nil, "alice"); warm.Code != http.StatusOK {
+		t.Fatalf("warm-up read on SentStore: status=%d body=%s", warm.Code, warm.Body.String())
+	}
+	singleCounts := map[string]int{}
+	measure := func(t *testing.T, path string) (http.Header, []byte, int, artifactVersionStats) {
+		t.Helper()
+		before := readArtifactVersionStats(t, single.Pool)
+		mark := sent.StatementCount()
+		header, body, requested := readIssueCostStatements(t, handler, sent, path)
+		singleCounts[path] = requested
+		statements := countIssueReadStatements(t, sent, mark)
+		delta := readArtifactVersionStats(t, single.Pool).sub(before)
+		return header, body, statements, delta
+	}
 
 	type costRow struct {
 		name            string
@@ -349,7 +467,7 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	checkVersionJSON := func(wantNumber int) func(*testing.T, seededCostIssue, http.Header, []byte) {
 		return func(t *testing.T, issue seededCostIssue, _ http.Header, body []byte) {
 			t.Helper()
-			var decoded core.ArtifactVersionTextForTest
+			var decoded documents.ArtifactVersionTextForTest
 			if err := json.Unmarshal(body, &decoded); err != nil {
 				t.Fatalf("%s: decode version JSON: %v", issue.shape.name, err)
 			}
@@ -361,7 +479,7 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	checkVersionDownload := func(wantFilename func(seededCostIssue) string) func(*testing.T, seededCostIssue, http.Header, []byte) {
 		return func(t *testing.T, issue seededCostIssue, header http.Header, _ []byte) {
 			t.Helper()
-			want := core.AttachmentDispositionForTest(wantFilename(issue))
+			want := documents.AttachmentDispositionForTest(wantFilename(issue))
 			if got := header.Get("Content-Disposition"); got != want {
 				t.Errorf("%s: Content-Disposition = %q, want %q", issue.shape.name, got, want)
 			}
@@ -550,7 +668,7 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 
 	for _, member := range []string{
 		"blocks", "comment_count", "open_asks", "children", "progress",
-		"design_gates", "reach", "referenced_by_count", "legion",
+		"design_gates", "reach", "referenced_by_count", "legion", "pull_request", "approval_gate", "conversation_nodes",
 	} {
 		member := member
 		rows = append(rows, costRow{
@@ -560,38 +678,21 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 		})
 	}
 
-	type singleMeasure struct {
-		stats  artifactVersionStats
-		header http.Header
-		body   []byte
-	}
-	measuredStats := map[string]map[string]singleMeasure{}
 	resolveIssues := func(names []string) []seededCostIssue {
 		if len(names) == 0 {
 			return seeded
 		}
 		out := make([]seededCostIssue, 0, len(names))
 		for _, name := range names {
-			out = append(out, byName[name])
+			issue, seededHere := byName[name]
+			switch {
+			case seededHere:
+				out = append(out, issue)
+			case !slices.ContainsFunc(costShapes, func(shape issueReadCostShape) bool { return shape.name == name }):
+				t.Fatalf("no issue shape is named %q", name)
+			}
 		}
 		return out
-	}
-
-	for _, row := range rows {
-		measuredStats[row.name] = map[string]singleMeasure{}
-		for _, issue := range resolveIssues(row.sizes) {
-			before := readArtifactVersionStats(t, single.Pool)
-			resp := apitest.DispatchRequest(t, singleHandler, http.MethodGet, row.path(issue), nil, "alice")
-			delta := readArtifactVersionStats(t, single.Pool).sub(before)
-			if resp.Code != http.StatusOK {
-				t.Fatalf("%s on %s (SingleConnection): status=%d body=%s", row.name, issue.shape.name, resp.Code, resp.Body.String())
-			}
-			measuredStats[row.name][issue.shape.name] = singleMeasure{
-				stats:  delta,
-				header: resp.Header().Clone(),
-				body:   append([]byte(nil), resp.Body.Bytes()...),
-			}
-		}
 	}
 
 	type cutCase struct {
@@ -641,7 +742,7 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 		},
 		{
 			name:         "v1 version 990 download at cut (race: version 995 before cut)",
-			issue:        raceIssue,
+			issue:        byName["race"],
 			version:      990,
 			download:     true,
 			maxIdx:       2 + 11,
@@ -649,6 +750,7 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 			wantFilename: "spec-v990.md",
 		},
 	}
+	cutCases = slices.DeleteFunc(cutCases, func(c cutCase) bool { return c.issue.key == "" })
 	cutPath := func(c cutCase) string {
 		q := url.Values{}
 		q.Set("as_of", c.issue.cutRFC3339)
@@ -657,97 +759,132 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 		}
 		return fmt.Sprintf("/api/v1/artifacts/%s/versions/%d?%s", c.issue.deepestID, c.version, q.Encode())
 	}
-	cutMeasures := make([]singleMeasure, len(cutCases))
-	for index, tc := range cutCases {
-		before := readArtifactVersionStats(t, single.Pool)
-		resp := apitest.DispatchRequest(t, singleHandler, http.MethodGet, cutPath(tc), nil, "alice")
-		delta := readArtifactVersionStats(t, single.Pool).sub(before)
-		if resp.Code != http.StatusOK {
-			t.Fatalf("%s (SingleConnection): status=%d body=%s", tc.name, resp.Code, resp.Body.String())
-		}
-		cutMeasures[index] = singleMeasure{
-			stats:  delta,
-			header: resp.Header().Clone(),
-			body:   append([]byte(nil), resp.Body.Bytes()...),
-		}
-	}
-
-	sent := &storetest.SentStatements{}
-	sentStore := storetest.SentStore(t, database, sent)
-	sentHandler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		Store:         sentStore,
-		DocumentClock: clocktest.Held(),
-	})
-	if warm := apitest.DispatchRequest(t, sentHandler, http.MethodGet, "/api/v1/issues/"+byName["small"].key, nil, "alice"); warm.Code != http.StatusOK {
-		t.Fatalf("warm-up read on SentStore: status=%d body=%s", warm.Code, warm.Body.String())
-	}
 
 	for _, row := range rows {
 		row := row
+		issues := resolveIssues(row.sizes)
+		if len(issues) == 0 {
+			continue
+		}
+		if len(issues) < 2 {
+			t.Fatalf("%s reads only %s in this case, so it compares no two sizes", row.name, issues[0].shape.name)
+		}
 		t.Run(row.name, func(t *testing.T) {
-			issues := resolveIssues(row.sizes)
 			var baselineCount int
 			var baselineSize string
 			for index, issue := range issues {
-				mark := len(sent.Statements())
-				resp := apitest.DispatchRequest(t, sentHandler, http.MethodGet, row.path(issue), nil, "alice")
-				stmts := sentStatementsSince(t, sent, mark)
-				if resp.Code != http.StatusOK {
-					t.Fatalf("%s on %s: status=%d body=%s", row.name, issue.shape.name, resp.Code, resp.Body.String())
-				}
-				m := measuredStats[row.name][issue.shape.name]
+				header, body, statements, stats := measure(t, row.path(issue))
 				t.Logf("%-36s size=%-6s stmts=%-2d idx_tup_read=%-5d table_rows=%-5d",
-					row.name, issue.shape.name, len(stmts), m.stats.indexEntries, m.stats.tableRows)
+					row.name, issue.shape.name, statements, stats.indexEntries, stats.tableRows)
 
 				if index == 0 {
-					baselineCount = len(stmts)
+					baselineCount = statements
 					baselineSize = issue.shape.name
-				} else if len(stmts) != baselineCount {
+				} else if statements != baselineCount {
 					t.Errorf("%s: statement count grew across sizes: %s=%d, %s=%d",
-						row.name, baselineSize, baselineCount, issue.shape.name, len(stmts))
+						row.name, baselineSize, baselineCount, issue.shape.name, statements)
 				}
 
 				if row.maxVersionStats != nil {
-					maxIdx, maxRows := row.maxVersionStats(issue, m.body)
-					if m.stats.indexEntries > maxIdx || m.stats.tableRows > maxRows {
+					maxIdx, maxRows := row.maxVersionStats(issue, body)
+					if stats.indexEntries > maxIdx || stats.tableRows > maxRows {
 						t.Errorf("%s on %s: artifact_versions idx_tup_read=%d (max %d), table_rows=%d (max %d)",
-							row.name, issue.shape.name, m.stats.indexEntries, maxIdx, m.stats.tableRows, maxRows)
+							row.name, issue.shape.name, stats.indexEntries, maxIdx, stats.tableRows, maxRows)
 					}
 				}
 
 				if row.checkResponse != nil {
-					row.checkResponse(t, issue, m.header, m.body)
+					row.checkResponse(t, issue, header, body)
 				}
 			}
 		})
 	}
 
-	for index, tc := range cutCases {
-		index, tc := index, tc
+	for _, tc := range cutCases {
 		t.Run(tc.name, func(t *testing.T) {
-			mark := len(sent.Statements())
-			resp := apitest.DispatchRequest(t, sentHandler, http.MethodGet, cutPath(tc), nil, "alice")
-			stmts := sentStatementsSince(t, sent, mark)
-			if resp.Code != http.StatusOK {
-				t.Fatalf("%s: status=%d body=%s", tc.name, resp.Code, resp.Body.String())
-			}
-			m := cutMeasures[index]
+			header, body, statements, stats := measure(t, cutPath(tc))
 			t.Logf("%-62s stmts=%-2d idx_tup_read=%-5d table_rows=%-5d",
-				tc.name, len(stmts), m.stats.indexEntries, m.stats.tableRows)
-			if m.stats.indexEntries > tc.maxIdx || m.stats.tableRows > tc.maxRows {
+				tc.name, statements, stats.indexEntries, stats.tableRows)
+			if stats.indexEntries > tc.maxIdx || stats.tableRows > tc.maxRows {
 				t.Errorf("%s: artifact_versions idx_tup_read=%d (max %d), table_rows=%d (max %d)",
-					tc.name, m.stats.indexEntries, tc.maxIdx, m.stats.tableRows, tc.maxRows)
+					tc.name, stats.indexEntries, tc.maxIdx, stats.tableRows, tc.maxRows)
 			}
 			if tc.download {
-				want := core.AttachmentDispositionForTest(tc.wantFilename)
-				if got := m.header.Get("Content-Disposition"); got != want {
+				want := documents.AttachmentDispositionForTest(tc.wantFilename)
+				if got := header.Get("Content-Disposition"); got != want {
 					t.Errorf("%s: Content-Disposition = %q, want %q", tc.name, got, want)
 				}
 			} else {
-				checkVersionJSON(tc.version)(t, tc.issue, m.header, m.body)
+				checkVersionJSON(tc.version)(t, tc.issue, header, body)
 			}
 		})
 	}
+
+	t.Run("statements on a store of normal size", func(t *testing.T) {
+		sentPooled := &storetest.SentStatements{}
+		pooledStore := storetest.SentStore(t, database, sentPooled, recordRequest)
+		if maxConns := pooledStore.Pool.Config().MaxConns; maxConns < 2 {
+			t.Fatalf("the normal pool has room for %d connections, want at least two", maxConns)
+		}
+		pooled, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+			Store:           pooledStore,
+			DocumentClock:   clocktest.Held(),
+			DocsTestOptions: apitest.DocsTestOptions{NoCompactionQueue: true},
+		})
+		other, err := pooledStore.Pool.Acquire(t.Context())
+		if err != nil {
+			t.Fatalf("reserve the other connection: %v", err)
+		}
+		defer other.Release()
+		_, _, warmCount := readIssueCostStatements(t, pooled, sentPooled, warmPath)
+		const unrelated = `select 1 /* unrelated to the issue read */`
+		for _, extra := range []int{0, 1} {
+			control := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if _, err := other.Exec(t.Context(), unrelated); err != nil {
+					t.Fatalf("send the control statement on the other connection: %v", err)
+				}
+				if extra == 1 {
+					if _, err := pooledStore.Pool.Exec(r.Context(), `select 1 /* part of the issue read */`); err != nil {
+						t.Fatalf("send the control statement for the request: %v", err)
+					}
+				}
+				pooled.ServeHTTP(w, r)
+			})
+			mark := sentPooled.StatementCount()
+			_, _, got := readIssueCostStatements(t, control, sentPooled, warmPath)
+			if !slices.ContainsFunc(sentPooled.StatementsSince(mark), func(stmt storetest.SentStatement) bool {
+				return stmt.SQL == unrelated && !stmt.Failed
+			}) {
+				t.Fatal("the wire recorder did not see the statement on the other connection")
+			}
+			if got != warmCount+extra {
+				t.Fatalf("read with %d extra request statements and one unrelated statement counted %d, want %d", extra, got, warmCount+extra)
+			}
+		}
+		checkCount := func(name, path string) {
+			want, measured := singleCounts[path]
+			if !measured {
+				_, _, want = readIssueCostStatements(t, handler, sent, path)
+			}
+			_, _, got := readIssueCostStatements(t, pooled, sentPooled, path)
+			if got != want {
+				t.Errorf("%s (%s): %d statements on the normal pool, %d on one connection", name, path, got, want)
+			}
+		}
+		for _, row := range rows {
+			issues := resolveIssues(row.sizes)
+			if len(issues) == 0 {
+				continue
+			}
+			issue := slices.MaxFunc(issues, func(a, b seededCostIssue) int {
+				return cmp.Compare(a.shape.rows(), b.shape.rows())
+			})
+			checkCount(row.name+" on "+issue.shape.name, row.path(issue))
+		}
+		for _, tc := range cutCases {
+			checkCount(tc.name, cutPath(tc))
+		}
+	})
 }
 
 func TestTheBootReadReadsNoMoreDocumentsOfALargerIssue(t *testing.T) {

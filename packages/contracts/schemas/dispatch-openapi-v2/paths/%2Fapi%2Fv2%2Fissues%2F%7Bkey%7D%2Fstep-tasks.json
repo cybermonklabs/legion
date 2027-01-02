@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "The tasks of the issue's workflow and the runs of their steps, one task an item. The tasks of the issue's newest plan come first, in the plan's order, whether a step of them ran or not, with needs and planned as GET /api/v1/issues/{key}/steps describes them: needs the ids of the tasks of that plan the task needs ([] for a task that needs none, and null where the plan's node recorded none), and planned each step the plan gives it, its place from 1, its role or role:key (each step of a word that joins steps with + at a place of its own), and where it stands among the records of the plan's own run of the issue (its generation) - not started where none of them is a run of it, running while its newest run there has no end, and that run's result once it has one. A planned task's document is the newest plan's {artifact_id, version}, or null for a plan with no document. Then each other task with a run, in the order of its first run, with null document and needs and no planned. Each task's runs come in the order they ran, each attempt its place among the issue's runs of the same task, step and kind from 1, rating and rating_reason a retro's alone, experiment and variant the experiment a draw put the issue in and the variant it drew there, start_commit, end_commit and fix_check the commits the run's task's head was at when it started and when it ended and the block id of the CI check a fix run fixes, and repo and pull_request the pull request the run worked on, its repository as owner/name and its number, each null where the run holds none; plan_document is the plan's {artifact_id, version} in force when that run started, or null if no plan was in force or it has no document; without a start it is the newest plan of that generation. A closed issue's read too; an issue with no plan and no run reads []. limit 1 to 200 (default 50) and offset; {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
+    "description": "The tasks of the issue's workflow and the runs of their steps, one task an item. The tasks of the issue's newest plan come first, in the plan's order, whether a step of them ran or not, with needs and planned as GET /api/v1/issues/{key}/steps describes them: needs the ids of the tasks of that plan the task needs, less each need of an issue the caller cannot see ([] for a task with no other, and null where the plan's node recorded none), and planned each step the plan gives it, its place from 1, its role or role:key (each step of a word that joins steps with + at a place of its own), and where it stands among the records of the plan's own run of the issue (its generation) - not started where none of them is a run of it, running while its newest run there has no end, and that run's result once it has one. A planned task's document is the newest plan's {artifact_id, version}, or null for a plan with no document. Then each other task with a run, in the order of its first run, with null document and needs and no planned. Each task's runs come in the order they ran, each attempt its place from 1 among the issue's runs of the same task, step and kind that the caller sees, rating and rating_reason a retro's alone, experiment and variant the experiment a draw put the issue in and the variant it drew there, start_commit, end_commit and fix_check the commits the run's task's head was at when it started and when it ended and the block id of the CI check a fix run fixes, and repo and pull_request the pull request the run worked on, its repository as owner/name and its number, each null where the run holds none; plan_document is the plan's {artifact_id, version} in force when that run started, or null if no plan was in force or it has no document; without a start it is the newest plan of that generation. A run that an agent of a private project recorded is left out for a caller who cannot see that project, and attempt counts the runs that are left. A run of the older form that an import carried on as a taken run keeps its id, task, step, kind, generation and attempt. Once the taken run has ended or is retired, it has that run's end: ended_at, result, report, end_commit, rating and rating_reason, and its agent, session, model, start_commit, repo and pull_request where it names them. A closed issue's read too; an issue with no plan and no run reads []. limit 1 to 200 (default 50) and offset; {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
     "operationId": "getApiV2IssuesByKeyStepTasks",
     "parameters": [
       {
@@ -41,17 +41,35 @@
     ],
     "responses": {
       "default": {
-        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
-        "content": {
-          "application/json": {
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
             "schema": {
-              "$ref": "#/components/schemas/ErrorBody"
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
       },
       "200": {
         "description": "OK",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -61,19 +79,37 @@
         }
       },
       "304": {
-        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body.",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
       },
       "400": {
         "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblem"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBody"
+                  "$ref": "#/components/schemas/Problem"
                 }
               ]
             }
@@ -110,10 +146,13 @@
       "OIDC_TOKEN_INVALID": 401,
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
+      "REQUEST_TIMEOUT": 503,
       "RESULTS_ONLY_TOKEN": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
+      "TRANSACTION_TIMEOUT": 503,
       "UNAUTHORIZED": 401
     }
   }

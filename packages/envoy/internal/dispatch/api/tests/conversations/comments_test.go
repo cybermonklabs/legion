@@ -3,7 +3,6 @@
 package conversations_test
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestMentionedCommentDeliversAndProjectsResolvedMention(t *testing.T) {
@@ -48,7 +48,7 @@ func TestMentionedCommentDeliversAndProjectsResolvedMention(t *testing.T) {
 	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clock)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Comment mentions", "before")
 
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
 		"body": "Please inspect this.", "mentions": []map[string]any{{"target": "session:s1"}},
 	}, "alice")
 	if response.Code != http.StatusCreated {
@@ -119,11 +119,7 @@ func TestMentionedCommentDeliversAndProjectsResolvedMention(t *testing.T) {
 		t.Fatalf("mention delivery frame = %#v", delivered)
 	}
 
-	reloaded := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/comments", nil, "alice")
-	if reloaded.Code != http.StatusOK {
-		t.Fatalf("reload comments: status=%d body=%s", reloaded.Code, reloaded.Body.String())
-	}
-	var comments []struct {
+	type mentioned struct {
 		ID       string `json:"id"`
 		Mentions []struct {
 			Target string `json:"target"`
@@ -132,9 +128,7 @@ func TestMentionedCommentDeliversAndProjectsResolvedMention(t *testing.T) {
 			State string `json:"state"`
 		} `json:"deliveries"`
 	}
-	if err := json.Unmarshal(reloaded.Body.Bytes(), &comments); err != nil {
-		t.Fatalf("decode reloaded comments: %v", err)
-	}
+	comments := apitest.ReadWholeList[mentioned](t, handler, "/api/v2/issues/"+issue.Key+"/comments", "alice")
 	if len(comments) != 1 || comments[0].ID != created.ID || len(comments[0].Mentions) != 1 ||
 		comments[0].Mentions[0].Target != "session:s1" || len(comments[0].Deliveries) != 1 ||
 		comments[0].Deliveries[0].State != "sent" {
@@ -165,11 +159,7 @@ func TestTheIssueCommentListKeepsMentionsAndAttemptsInOrder(t *testing.T) {
 		t.Fatalf("seed the comment's mentions and attempts: %v", err)
 	}
 
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/comments", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("list comments: status=%d body=%s", response.Code, response.Body.String())
-	}
-	comments := apitest.DecodeBody[[]model.Comment](t, response)
+	comments := apitest.ListIssueComments(t, handler, issue.Key)
 	if len(comments) != 1 || comments[0].ID != comment.ID {
 		t.Fatalf("listed comments = %#v, want only %s", comments, comment.ID)
 	}
@@ -193,25 +183,6 @@ func TestTheIssueCommentListKeepsMentionsAndAttemptsInOrder(t *testing.T) {
 	}
 }
 
-func commentEventTypes(t *testing.T, handler http.Handler, issueKey string) []string {
-	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/events", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("list events: status=%d body=%s", response.Code, response.Body.String())
-	}
-	var events []struct {
-		Type string `json:"type"`
-	}
-	if err := json.NewDecoder(response.Body).Decode(&events); err != nil {
-		t.Fatalf("decode events: %v", err)
-	}
-	types := make([]string, 0, len(events))
-	for _, event := range events {
-		types = append(types, event.Type)
-	}
-	return types
-}
-
 func TestReopenCommentClearsResolutionAndReprojects(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
@@ -221,7 +192,7 @@ func TestReopenCommentClearsResolutionAndReprojects(t *testing.T) {
 	}, "")
 	resolve := func(t *testing.T) {
 		t.Helper()
-		resolved := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+root.ID+"/resolve", nil, "alice")
+		resolved := apitest.PutCommentState(t, handler, root.ID, "resolved", "alice")
 		if resolved.Code != http.StatusOK {
 			t.Fatalf("resolve comment: status=%d body=%s", resolved.Code, resolved.Body.String())
 		}
@@ -245,21 +216,21 @@ func TestReopenCommentClearsResolutionAndReprojects(t *testing.T) {
 	}
 
 	resolve(t)
-	unnamed := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/comments/"+root.ID+"/reopen", map[string]any{})
+	unnamed := apitest.SessionRequest(t, handler, http.MethodPut, "/api/v2/comments/"+root.ID+"/state", map[string]any{"state": "open"})
 	if code, _ := testserver.RefusalOf(t, unnamed); unnamed.Code != http.StatusBadRequest || code != "ACTOR_KIND" {
 		t.Fatalf("the shared token's reopen naming no writer: status=%d body=%s, want 400 ACTOR_KIND", unnamed.Code, unnamed.Body.String())
 	}
 	if stored := testserver.ReadThreadComment(t, handler, root.ID); !stored.Resolved {
 		t.Fatalf("the comment after the refused reopen = %#v, want it resolved still", stored)
 	}
-	shared := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/comments/"+root.ID+"/reopen", map[string]any{"actor": apitest.SessionActor()})
+	shared := apitest.PutCommentState(t, handler, root.ID, "open", "")
 	if shared.Code != http.StatusOK {
 		t.Fatalf("the shared token's reopen naming its session: status=%d body=%s", shared.Code, shared.Body.String())
 	}
 	requireReopened(t, "session/"+apitest.SessionActor()["id"].(string))
 
 	resolve(t)
-	reopened := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+root.ID+"/reopen", nil, "bob")
+	reopened := apitest.PutCommentState(t, handler, root.ID, "open", "bob")
 	if reopened.Code != http.StatusOK {
 		t.Fatalf("reopen comment: status=%d body=%s", reopened.Code, reopened.Body.String())
 	}
@@ -270,6 +241,31 @@ func TestReopenCommentClearsResolutionAndReprojects(t *testing.T) {
 	if invalid.Code != http.StatusBadRequest || !strings.Contains(invalid.Body.String(), `"code":"INVALID_COMMENT"`) || !strings.Contains(invalid.Body.String(), "reopen the thread root") {
 		t.Fatalf("reopen reply: status=%d body=%s", invalid.Code, invalid.Body.String())
 	}
+
+	ask := apitest.CreateIssueAsk(t, handler, issue.Key, "Which word?")
+	underAsk := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "the first", "ask_id": ask}, "alice")
+	resolve(t)
+	contract, state := testserver.NewTourContract(t), testserver.TableRoute(t, "PUT /api/v2/comments/{id}/state")
+	reopens := len(apitest.EventWriters(t, handler, issue.Key, "comment.reopened"))
+	for _, below := range []struct{ name, id string }{
+		{"a reply of a resolved root", reply.ID}, {"a comment under an ask", underAsk.ID},
+	} {
+		refused := apitest.DispatchRequest(t, handler, state.Method, strings.Replace(state.Pattern, "{id}", below.id, 1), map[string]any{"state": "open"}, "bob")
+		contract.HoldStatusOrDefault(t, state, refused)
+		if code, words := testserver.RefusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "INVALID_COMMENT" || words != "reopen the thread root" {
+			t.Errorf("open on %s: status=%d body=%s, want 400 INVALID_COMMENT", below.name, refused.Code, refused.Body.String())
+		}
+	}
+	if stored := testserver.ReadThreadComment(t, handler, root.ID); !stored.Resolved {
+		t.Errorf("the root after the refused reopens = %#v, want it resolved still", stored)
+	}
+	if after := len(apitest.EventWriters(t, handler, issue.Key, "comment.reopened")); after != reopens {
+		t.Errorf("the refused reopens appended %d comment.reopened events, want none", after-reopens)
+	}
+
+	apitest.CloseIssue(t, handler, issue.Key)
+	apitest.AssertRefusedOnClosedIssue(t, "a reply's reopen", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+reply.ID+"/reopen", nil, "bob"))
+	apitest.AssertRefusedOnClosedIssue(t, "a reply's state open", apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/comments/"+reply.ID+"/state", map[string]any{"state": "open"}, "bob"))
 }
 
 func TestReplyToResolvedRootReopensIt(t *testing.T) {
@@ -277,11 +273,11 @@ func TestReplyToResolvedRootReopensIt(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Reply reopens root", "before")
 	root := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "root"}, "alice")
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+root.ID+"/resolve", nil, "alice"); response.Code != http.StatusOK {
+	if response := apitest.PutCommentState(t, handler, root.ID, "resolved", "alice"); response.Code != http.StatusOK {
 		t.Fatalf("resolve root: status=%d body=%s", response.Code, response.Body.String())
 	}
 
-	reply := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+	reply := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
 		"body": "new reply", "reply_to": root.ID,
 	}, "bob")
 	if reply.Code != http.StatusCreated {
@@ -291,7 +287,7 @@ func TestReplyToResolvedRootReopensIt(t *testing.T) {
 	if stored.Resolved || stored.ResolvedBy != nil || stored.ResolvedAt != nil {
 		t.Fatalf("root after reply = %#v, want unresolved without resolution metadata", stored)
 	}
-	types := strings.Join(commentEventTypes(t, handler, issue.Key), ",")
+	types := strings.Join(apitest.CommentEventTypes(t, handler, issue.Key), ",")
 	if !strings.Contains(types, "comment.created") || !strings.Contains(types, "comment.reopened") {
 		t.Fatalf("reply event log = %s, want comment.created and comment.reopened", types)
 	}
@@ -308,12 +304,12 @@ func TestReplyToADecidedSuggestionLandsAndKeepsTheDecision(t *testing.T) {
 				"body": "Use red.", "anchor": map[string]any{"artifact": "spec", "quote": "brown"},
 				"suggestion": map[string]string{"replace_with": "red"}, "actor": apitest.SessionActor(),
 			}, "")
-			decided := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+root.ID+"/"+action, map[string]any{}, "alice")
+			decided := apitest.PutCommentState(t, handler, root.ID, action+"ed", "alice")
 			if decided.Code != http.StatusOK {
 				t.Fatalf("%s suggestion: status=%d body=%s", action, decided.Code, decided.Body.String())
 			}
 
-			reply := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+			reply := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
 				"body": "After the decision", "reply_to": root.ID,
 			}, "bob")
 			if reply.Code != http.StatusCreated {
@@ -326,7 +322,7 @@ func TestReplyToADecidedSuggestionLandsAndKeepsTheDecision(t *testing.T) {
 			if stored.Suggestion == nil || stored.Suggestion.Accepted == nil || *stored.Suggestion.Accepted != (action == "accept") {
 				t.Fatalf("root's suggestion after the reply = %#v, want the %s kept", stored.Suggestion, action)
 			}
-			if types := strings.Join(commentEventTypes(t, handler, issue.Key), ","); strings.Contains(types, "comment.reopened") {
+			if types := strings.Join(apitest.CommentEventTypes(t, handler, issue.Key), ","); strings.Contains(types, "comment.reopened") {
 				t.Fatalf("event log after the reply = %s, want no comment.reopened", types)
 			}
 		})
@@ -340,7 +336,7 @@ func TestReplyToNestedCommentUsesThreadRoot(t *testing.T) {
 	root := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "root"}, "alice")
 	reply := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "first reply", "reply_to": root.ID}, "bob")
 
-	nested := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+	nested := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
 		"body": "nested reply", "reply_to": reply.ID,
 	}, "alice")
 	if nested.Code != http.StatusCreated {
@@ -373,7 +369,7 @@ func TestReplyToAskClarificationContinuesAskThread(t *testing.T) {
 		"body": "What does that change?", "ask_id": ask.ID,
 	}, "alice")
 
-	reply := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+	reply := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
 		"body": "It changes the delivery contract.", "reply_to": clarification.ID, "actor": apitest.SessionActor(),
 	})
 	if reply.Code != http.StatusCreated {
@@ -399,17 +395,6 @@ func TestReplyToAskClarificationContinuesAskThread(t *testing.T) {
 	}
 }
 
-func resolveAskAs(kind string) func(t *testing.T, handler http.Handler, issueKey, askID string) {
-	return func(t *testing.T, handler http.Handler, _, askID string) {
-		t.Helper()
-		if response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/resolve", map[string]any{
-			"kind": kind, "reason": "Settled elsewhere.", "actor": apitest.SessionActor(),
-		}); response.Code != http.StatusOK {
-			t.Fatalf("resolve the ask as %s: status=%d body=%s", kind, response.Code, response.Body.String())
-		}
-	}
-}
-
 func TestAReplyUnderAClosedAskJoinsItsThreadAndRecordsNoTurn(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -430,8 +415,8 @@ func TestAReplyUnderAClosedAskJoinsItsThreadAndRecordsNoTurn(t *testing.T) {
 			},
 			state: "answered",
 		},
-		{name: "resolved", close: resolveAskAs("resolved"), state: "resolved", kind: "resolved"},
-		{name: "retracted", close: resolveAskAs("retracted"), state: "resolved", kind: "retracted"},
+		{name: "resolved", close: apitest.ResolveAskAs("resolved"), state: "resolved", kind: "resolved"},
+		{name: "retracted", close: apitest.ResolveAskAs("retracted"), state: "resolved", kind: "retracted"},
 		{
 			name: "declined",
 			close: func(t *testing.T, handler http.Handler, _, askID string) {
@@ -462,7 +447,7 @@ func TestAReplyUnderAClosedAskJoinsItsThreadAndRecordsNoTurn(t *testing.T) {
 			askID := testserver.OpenTurnAsk(t, handler, issue.Key, "Which transport?")
 			row.close(t, handler, issue.Key, askID)
 
-			comments := "/api/v1/issues/" + issue.Key + "/comments"
+			comments := "/api/v2/issues/" + issue.Key + "/comments"
 			replies := []struct {
 				who  string
 				send func() *httptest.ResponseRecorder
@@ -595,7 +580,7 @@ func TestCreateCommentSeparatesMalformedAndWrongOwnerThreadIDs(t *testing.T) {
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
-			response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", testCase.input, "alice")
+			response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", testCase.input, "alice")
 			if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"`+testCase.code+`"`) || !strings.Contains(response.Body.String(), testCase.message) {
 				t.Fatalf("invalid thread id: status=%d body=%s", response.Code, response.Body.String())
 			}
@@ -619,7 +604,7 @@ func TestCommentReplyToNumberedAskListsOpenAsks(t *testing.T) {
 	}
 	secondAsk := apitest.DecodeBody[model.Ask](t, second)
 
-	response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+	response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
 		"body": "I recommend the first option.", "ask_id": "12", "actor": apitest.SessionActor(),
 	})
 	want := "ask IDs are UUIDs; use the full ask ID; this issue's open asks: " + first.ID[:8] + "… Which implementation?, " + secondAsk.ID[:8] + "… Which rollout?"
@@ -660,7 +645,7 @@ func TestCreateCommentRejectsReplySuggestions(t *testing.T) {
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
-			response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", testCase.input, "alice")
+			response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", testCase.input, "alice")
 			if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_COMMENT"`) || !strings.Contains(response.Body.String(), "replies cannot carry suggestions") {
 				t.Fatalf("reply suggestion: status=%d body=%s", response.Code, response.Body.String())
 			}
@@ -672,8 +657,8 @@ func requireNotAuthor(t *testing.T, what string, response *httptest.ResponseReco
 	t.Helper()
 	want := "only the " + post + " author may " + verb + " it: Dispatch records " + author +
 		" as its author, and this request writes as " + writer
-	if code, text := testserver.RefusalOf(t, response); response.Code != http.StatusForbidden || code != apicode.NotAuthor.V1Name() || text != want {
-		t.Fatalf("%s: status=%d body=%s, want 403 %s %q", what, response.Code, response.Body.String(), apicode.NotAuthor.V1Name(), want)
+	if code, text := testserver.RefusalOf(t, response); response.Code != http.StatusForbidden || code != apicode.NotAuthor.Name() || text != want {
+		t.Fatalf("%s: status=%d body=%s, want 403 %s %q", what, response.Code, response.Body.String(), apicode.NotAuthor.Name(), want)
 	}
 }
 
@@ -685,7 +670,7 @@ func TestEditCommentIsAuthorOnly(t *testing.T) {
 		"body": "before edit", "anchor": map[string]any{"artifact": "spec", "quote": "before"},
 	}, "alice")
 
-	edited := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+comment.ID, map[string]string{"body": "after edit"}, "alice")
+	edited := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/comments/"+comment.ID, map[string]string{"body": "after edit"}, "alice")
 	if edited.Code != http.StatusOK {
 		t.Fatalf("edit comment: status=%d body=%s", edited.Code, edited.Body.String())
 	}
@@ -696,13 +681,13 @@ func TestEditCommentIsAuthorOnly(t *testing.T) {
 	if projection := apitest.LoadMarkProjection(t, database, issue.PrimaryArtifactID, comment.ID); projection["text"] != "after edit" {
 		t.Fatalf("edited mark projection = %#v, want updated text", projection)
 	}
-	if !strings.Contains(strings.Join(commentEventTypes(t, handler, issue.Key), ","), "comment.edited") {
+	if !strings.Contains(strings.Join(apitest.CommentEventTypes(t, handler, issue.Key), ","), "comment.edited") {
 		t.Fatalf("event log is missing comment.edited")
 	}
 
-	other := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+comment.ID, map[string]string{"body": "bob edit"}, "bob")
+	other := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/comments/"+comment.ID, map[string]string{"body": "bob edit"}, "bob")
 	requireNotAuthor(t, "edit by another user", other, "comment", "edit", "person alice", "person bob")
-	bearer := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+comment.ID, map[string]any{
+	bearer := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/comments/"+comment.ID, map[string]any{
 		"body": "agent edit", "actor": apitest.SessionActor(),
 	})
 	requireNotAuthor(t, "a session edits a person's comment", bearer, "comment", "edit",
@@ -715,7 +700,7 @@ func TestEditCommentIsAuthorOnly(t *testing.T) {
 	agents := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
 		"body": "the session's first body", "actor": apitest.SessionActor(),
 	}, "")
-	author := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+agents.ID, map[string]any{
+	author := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/comments/"+agents.ID, map[string]any{
 		"body": "the session's second body", "actor": apitest.SessionActor(),
 	})
 	if author.Code != http.StatusOK {
@@ -724,7 +709,7 @@ func TestEditCommentIsAuthorOnly(t *testing.T) {
 	if own := apitest.DecodeBody[model.Comment](t, author); own.Body != "the session's second body" || own.EditedAt == nil {
 		t.Fatalf("the session's edit = %#v, want the new body and edited_at", own)
 	}
-	second := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+agents.ID, map[string]any{
+	second := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/comments/"+agents.ID, map[string]any{
 		"body": "another session's edit", "actor": map[string]any{"kind": "session", "id": "session-fedcba9876543210"},
 	})
 	requireNotAuthor(t, "a second session edits it", second, "comment", "edit",
@@ -739,14 +724,12 @@ func TestACommentStoredUnderAnotherCaseIsEditableByItsAuthor(t *testing.T) {
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Edit a comment stored in another case", "before")
 	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "before edit"}, "alice")
-	if moved, err := database.Pool.Exec(context.Background(),
-		`update comments set author = jsonb_set(author, '{id}', '"Alice"') where id = $1`, comment.ID); err != nil {
-		t.Fatalf("store the comment under \"Alice\": %v", err)
-	} else if moved.RowsAffected() != 1 {
+	if moved := facts.ExecItems(t, database.Pool,
+		`update comments set author = jsonb_set(author, '{id}', '"Alice"') where id = $1`, comment.ID); moved.RowsAffected() != 1 {
 		t.Fatalf("restated %d comment(s) with id %s, want the comment", moved.RowsAffected(), comment.ID)
 	}
 
-	edited := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+comment.ID, map[string]string{"body": "after edit"}, "alice")
+	edited := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/comments/"+comment.ID, map[string]string{"body": "after edit"}, "alice")
 	if edited.Code != http.StatusOK {
 		t.Fatalf("alice's edit of the comment stored under \"Alice\" answers %d, want 200: the author is compared in its canonical form", edited.Code)
 	}
@@ -774,7 +757,7 @@ func TestResolveRecordsWhoAndWhen(t *testing.T) {
 	}
 
 	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "resolve", "actor": apitest.SessionActor()}, "")
-	resolved := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/resolve", map[string]any{"actor": apitest.SessionActor()})
+	resolved := apitest.PutCommentState(t, handler, comment.ID, "resolved", "")
 	if resolved.Code != http.StatusOK {
 		t.Fatalf("resolve comment: status=%d body=%s", resolved.Code, resolved.Body.String())
 	}
@@ -783,7 +766,7 @@ func TestResolveRecordsWhoAndWhen(t *testing.T) {
 	acceptedSuggestion := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
 		"body": "accept", "anchor": map[string]any{"artifact": "spec", "quote": "before"}, "suggestion": map[string]string{"replace_with": "after"}, "actor": apitest.SessionActor(),
 	}, "")
-	accepted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+acceptedSuggestion.ID+"/accept", nil, "alice")
+	accepted := apitest.PutCommentState(t, handler, acceptedSuggestion.ID, "accepted", "alice")
 	if accepted.Code != http.StatusOK {
 		t.Fatalf("accept suggestion: status=%d body=%s", accepted.Code, accepted.Body.String())
 	}
@@ -792,7 +775,7 @@ func TestResolveRecordsWhoAndWhen(t *testing.T) {
 	rejectedSuggestion := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
 		"body": "reject", "suggestion": map[string]string{"replace_with": "ignored"}, "actor": apitest.SessionActor(),
 	}, "")
-	rejected := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+rejectedSuggestion.ID+"/reject", nil, "bob")
+	rejected := apitest.PutCommentState(t, handler, rejectedSuggestion.ID, "rejected", "bob")
 	if rejected.Code != http.StatusOK {
 		t.Fatalf("reject suggestion: status=%d body=%s", rejected.Code, rejected.Body.String())
 	}
@@ -805,13 +788,10 @@ func TestAPIWritesStoredTimestampsInUTC(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Timestamps", "The quick brown fox")
 	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "written first"}, "alice")
 	const written = "2026-10-02T00:00:01.12Z"
-	if _, err := database.Pool.Exec(context.Background(),
-		`update comments set created_at = $2::timestamptz where id = $1`, comment.ID, written,
-	); err != nil {
-		t.Fatalf("stamp the comment: %v", err)
-	}
+	facts.ExecItems(t, database.Pool,
+		`update comments set created_at = $2::timestamptz where id = $1`, comment.ID, written)
 
-	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/comments/"+comment.ID, nil, "alice")
+	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/comments/"+comment.ID, nil, "alice")
 	if read.Code != http.StatusOK {
 		t.Fatalf("read the comment: status=%d body=%s", read.Code, read.Body.String())
 	}

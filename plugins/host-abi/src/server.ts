@@ -11,6 +11,7 @@ import type {
   HostAbiLifecycleEvent,
   HostAbiMethodHandler,
   HostAbiRegistration,
+  HostAbiRegistrationEvent,
   HostAbiResponse,
 } from "./types";
 import { HOST_ABI_MAJOR, HostAbiDeliveryError } from "./types";
@@ -27,6 +28,7 @@ export interface HostAbiServer {
   unregister(session: string): void;
   onMethod(method: string, handler: HostAbiMethodHandler): void;
   deliver(session: string, id: string, data: unknown): Promise<HostAbiDisposition>;
+  deliverPrepared(session: string, id: string, prepare: () => unknown): Promise<HostAbiDisposition>;
   stop(): Promise<void>;
 }
 
@@ -36,6 +38,7 @@ interface SessionRecord {
 }
 
 interface BoundConnection {
+  standby?: boolean;
   readonly peerPid: number;
   readonly session: string;
   readonly major: number;
@@ -45,6 +48,7 @@ interface BoundConnection {
 interface BindRequest {
   readonly bind: {
     readonly session: string;
+    readonly generation?: number;
     readonly major: number;
   };
 }
@@ -57,7 +61,7 @@ interface CallRequest {
 }
 
 interface SubscribeRequest {
-  readonly subscribe: Record<string, never>;
+  readonly subscribe: { readonly standby?: boolean };
 }
 
 interface DisposeRequest {
@@ -116,10 +120,9 @@ function isDisposeRequest(msg: unknown): msg is DisposeRequest {
 }
 
 interface WatchRequest {
-  readonly watch: {
-    readonly session: string;
-    readonly major: number;
-  };
+  readonly watch:
+    | { readonly session: string; readonly major: number }
+    | { readonly registrations: true; readonly major: number };
 }
 
 function isWatchRequest(msg: unknown): msg is WatchRequest {
@@ -127,10 +130,13 @@ function isWatchRequest(msg: unknown): msg is WatchRequest {
     typeof msg === "object" &&
     msg !== null &&
     "watch" in msg &&
-    typeof (msg as WatchRequest).watch === "object" &&
-    (msg as WatchRequest).watch !== null &&
-    typeof (msg as WatchRequest).watch.session === "string" &&
-    typeof (msg as WatchRequest).watch.major === "number"
+    typeof msg.watch === "object" &&
+    msg.watch !== null &&
+    "major" in msg.watch &&
+    typeof msg.watch.major === "number" &&
+    ("session" in msg.watch
+      ? typeof msg.watch.session === "string" && !("registrations" in msg.watch)
+      : "registrations" in msg.watch && msg.watch.registrations === true)
   );
 }
 
@@ -165,6 +171,7 @@ export async function startHostAbiServer(options: HostAbiServerOptions): Promise
   const allConnectedSockets = new Set<Socket>();
 
   const watchers = new Map<string, Set<Socket>>();
+  const registrationWatchers = new Set<Socket>();
 
   const everSubscribed = new Map<string, number>();
   const subscribers = new Map<string, Socket>();
@@ -221,6 +228,22 @@ export async function startHostAbiServer(options: HostAbiServerOptions): Promise
       const sub = subscribers.get(old.session);
       if (sub === socket) {
         clearSessionSubscription(old.session);
+        for (const candidate of allConnectedSockets) {
+          const bound = bindings.get(candidate);
+          if (
+            !bound?.standby ||
+            candidate.destroyed ||
+            bound.session !== old.session ||
+            !isBindingLive(bound)
+          )
+            continue;
+          bound.standby = false;
+          subscribers.set(bound.session, candidate);
+          candidate.write(
+            `${JSON.stringify({ lifecycle: { type: "subscribed", generation: bound.generation } })}\n`
+          );
+          break;
+        }
       }
     }
   }
@@ -250,7 +273,33 @@ export async function startHostAbiServer(options: HostAbiServerOptions): Promise
     }
   }
 
+  function registrationFrame(record: SessionRecord, type: HostAbiLifecycleEvent["type"]): string {
+    const {
+      registration: { session, major, deliveryMode },
+      generation,
+    } = record;
+    const lifecycle: HostAbiRegistrationEvent = {
+      session,
+      generation,
+      type: major === HOST_ABI_MAJOR ? type : "major_mismatch",
+      ...(major === HOST_ABI_MAJOR
+        ? {}
+        : { reason: `major mismatch: server registered ${major}, caller sent ${HOST_ABI_MAJOR}` }),
+      ...(deliveryMode === undefined ? {} : { deliveryMode }),
+    };
+    return `${JSON.stringify({ lifecycle })}\n`;
+  }
+
+  function announce(record: SessionRecord, type: HostAbiLifecycleEvent["type"]): void {
+    if (registrationWatchers.size === 0) return;
+    const frame = registrationFrame(record, type);
+    for (const socket of registrationWatchers) {
+      if (!socket.destroyed) socket.write(frame);
+    }
+  }
+
   function retireSocketWatch(socket: Socket): void {
+    registrationWatchers.delete(socket);
     const wb = watchBindings.get(socket);
     if (wb !== undefined) {
       const set = watchers.get(wb.session);
@@ -319,6 +368,15 @@ export async function startHostAbiServer(options: HostAbiServerOptions): Promise
         ? ((msg as Record<string, unknown>)["id"] as number)
         : undefined;
 
+    if (registrationWatchers.has(socket) && (isBindRequest(msg) || isWatchRequest(msg))) {
+      respond(socket, requestId, {
+        ok: false,
+        error: "connection already watches registrations",
+        code: "INVALID_REQUEST",
+      });
+      return;
+    }
+
     if (isBindRequest(msg)) {
       const creds = peerCreds.get(socket);
       if (creds === null || creds === undefined) {
@@ -357,6 +415,14 @@ export async function startHostAbiServer(options: HostAbiServerOptions): Promise
           ok: false,
           error: `session ${JSON.stringify(session)} is not registered`,
           code: "UNKNOWN_SESSION",
+        });
+        return;
+      }
+      if (msg.bind.generation !== undefined && msg.bind.generation !== record.generation) {
+        respond(socket, requestId, {
+          ok: false,
+          code: "UNKNOWN_SESSION",
+          error: "registration has been replaced",
         });
         return;
       }
@@ -444,6 +510,11 @@ export async function startHostAbiServer(options: HostAbiServerOptions): Promise
 
       const existing = subscribers.get(bound.session);
       if (existing !== undefined && existing !== socket && !existing.destroyed) {
+        if (msg.subscribe.standby === true) {
+          bound.standby = true;
+          respond(socket, requestId, { ok: true, result: { subscribed: false } });
+          return;
+        }
         respond(socket, requestId, {
           ok: false,
           error: `session ${JSON.stringify(bound.session)} already has a subscriber`,
@@ -456,6 +527,7 @@ export async function startHostAbiServer(options: HostAbiServerOptions): Promise
         rejectPendingForSession(bound.session);
       }
 
+      bound.standby = false;
       subscribers.set(bound.session, socket);
       everSubscribed.set(bound.session, bound.generation);
       respond(socket, requestId, { ok: true, result: { subscribed: true } });
@@ -498,6 +570,30 @@ export async function startHostAbiServer(options: HostAbiServerOptions): Promise
           error: `caller pid ${creds.pid} is not a descendant of host pid ${hostPid}`,
           code: "UNAUTHORIZED_CALLER",
         });
+        return;
+      }
+
+      if ("registrations" in msg.watch) {
+        if (bindings.has(socket) || watchBindings.has(socket)) {
+          respond(socket, requestId, {
+            ok: false,
+            error: "registration watch requires a separate connection",
+            code: "INVALID_REQUEST",
+          });
+          return;
+        }
+        if (msg.watch.major !== HOST_ABI_MAJOR) {
+          respond(socket, requestId, {
+            ok: false,
+            error: `major mismatch: protocol requires ${HOST_ABI_MAJOR}, caller sent ${msg.watch.major}`,
+            code: "MAJOR_MISMATCH",
+          });
+          return;
+        }
+        registrationWatchers.add(socket);
+        for (const record of sessions.values())
+          socket.write(registrationFrame(record, "registered"));
+        respond(socket, requestId, { ok: true, result: { watching: true } });
         return;
       }
 
@@ -586,7 +682,9 @@ export async function startHostAbiServer(options: HostAbiServerOptions): Promise
         everSubscribed.delete(registration.session);
       }
       const generation = nextGeneration++;
-      sessions.set(registration.session, { registration, generation });
+      const record = { registration, generation };
+      sessions.set(registration.session, record);
+      announce(record, existing === undefined ? "registered" : "generation_replaced");
 
       const set = watchers.get(registration.session);
       if (set !== undefined) {
@@ -618,25 +716,24 @@ export async function startHostAbiServer(options: HostAbiServerOptions): Promise
       clearSessionSubscription(session);
       invalidateSessionBindings(session);
       everSubscribed.delete(session);
+      if (record !== undefined) announce(record, "unregistered");
       pushLifecycle(session, { type: "unregistered", generation: lastGen });
     },
     onMethod(method: string, handler: HostAbiMethodHandler) {
       methods.set(method, handler);
     },
     deliver(session: string, id: string, data: unknown): Promise<HostAbiDisposition> {
+      return server.deliverPrepared(session, id, () => data);
+    },
+    deliverPrepared(session, id, prepare) {
       const sub = subscribers.get(session);
-      if (sub === undefined) {
-        const record = sessions.get(session);
-
-        if (record !== undefined && record.registration.deliveryMode === "standalone") {
-          return Promise.reject(
-            new HostAbiDeliveryError(
-              `session ${JSON.stringify(session)} is standalone`,
-              "STANDALONE"
-            )
-          );
-        }
-
+      const record = sessions.get(session);
+      if (record?.registration.deliveryMode === "standalone") {
+        return Promise.reject(
+          new HostAbiDeliveryError(`session ${JSON.stringify(session)} is standalone`, "STANDALONE")
+        );
+      }
+      if (sub === undefined || sub.destroyed || !sub.writable) {
         const subscribedGen = everSubscribed.get(session);
         const wasSubscribed =
           record !== undefined &&
@@ -650,7 +747,6 @@ export async function startHostAbiServer(options: HostAbiServerOptions): Promise
         return Promise.reject(new HostAbiDeliveryError(msg, code));
       }
 
-      const record = sessions.get(session);
       if (record === undefined) {
         return Promise.reject(
           new HostAbiDeliveryError(
@@ -679,10 +775,18 @@ export async function startHostAbiServer(options: HostAbiServerOptions): Promise
         resolve,
         reject,
       });
-      sub.write(`${JSON.stringify({ event: { id, attempt, data } })}\n`);
+      const send = async () => {
+        const data = await prepare();
+        const frame = `${JSON.stringify({ event: { id, attempt, data } })}\n`;
+        if (pendingDeliveries.has(attempt)) sub.write(frame);
+      };
+      void send().catch((error: unknown) => {
+        if (pendingDeliveries.delete(attempt)) reject(error);
+      });
       return promise;
     },
     async stop() {
+      sessions.clear();
       for (const sock of allConnectedSockets) {
         retireSocketBinding(sock);
         if (!sock.destroyed) {
@@ -691,6 +795,7 @@ export async function startHostAbiServer(options: HostAbiServerOptions): Promise
       }
       allConnectedSockets.clear();
       watchers.clear();
+      registrationWatchers.clear();
       everSubscribed.clear();
       subscribers.clear();
 

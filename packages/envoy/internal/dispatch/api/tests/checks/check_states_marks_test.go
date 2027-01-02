@@ -6,13 +6,21 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strconv"
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -23,8 +31,6 @@ const (
 	marksLinkedRepoCased = "Acme/Gadgets"
 	marksMovedRepo       = "acme/tools"
 )
-
-const checkStatesBackfillVersion = 20261206090025
 
 const (
 	marksVerificationReworded = ":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\n" +
@@ -37,6 +43,15 @@ const (
 		"The server records a result against a check.\n" +
 		":::\n"
 )
+
+func headOntoItsRow(t *testing.T, r *testserver.MarksRig, repo string, number int, sha, state, issue string) {
+	t.Helper()
+	r.Exec(t, `insert into pull_request_heads (repo, number, head_sha, state, issue_key, event_at)
+		values ($1, $2, $3, $4, nullif($5, ''), now())
+		on conflict (lower(repo), number) do update set
+			(head_sha, state, issue_key, event_at) = (excluded.head_sha, excluded.state, excluded.issue_key, excluded.event_at)`,
+		repo, number, sha, state, issue)
+}
 
 func lastMark(t *testing.T, database *store.Store) int64 {
 	t.Helper()
@@ -244,7 +259,7 @@ func markRows() []markRow {
 			marked: []string{"ACME-1"},
 		},
 		{
-			name: "an open row inserted under another letter case marks the displaced row's issue " +
+			name: "an open head written under another letter case marks the issue its row had and the issue it has now, " +
 				"and leaves another repository's pull request of that number alone", issues: 3,
 			seed: func(t *testing.T, r *testserver.MarksRig) {
 				r.OtherProject(t)
@@ -252,19 +267,19 @@ func markRows() []markRow {
 				r.Head(t, apitest.MarksOtherRepo, 70, apitest.HeadCommit, "open", "OTHR-1")
 			},
 			write: func(t *testing.T, r *testserver.MarksRig) {
-				r.Head(t, marksOwnRepoCased, 70, apitest.NewHeadCommit, "open", "ACME-2")
+				headOntoItsRow(t, r, marksOwnRepoCased, 70, apitest.NewHeadCommit, "open", "ACME-2")
 			},
 			marked: []string{"ACME-1", "ACME-2"}, unmarked: []string{"ACME-3", "OTHR-1"},
 		},
 		{
-			name: "a closed row inserted under another letter case marks the displaced open row's issue " +
+			name: "a close written under another letter case marks the issue its open row had " +
 				"and the issue that links the pull request alone", issues: 2,
 			seed: func(t *testing.T, r *testserver.MarksRig) {
 				r.Head(t, marksLinkedRepoCased, 71, apitest.HeadCommit, "open", "ACME-1")
 				r.Link(t, "ACME-2", "https://github.com/"+marksLinkedRepoCased+"/pull/71")
 			},
 			write: func(t *testing.T, r *testserver.MarksRig) {
-				r.Head(t, marksLinkedRepo, 71, apitest.HeadCommit, "closed", "")
+				headOntoItsRow(t, r, marksLinkedRepo, 71, apitest.HeadCommit, "closed", "")
 			},
 			marked: []string{"ACME-1", "ACME-2"},
 		},
@@ -531,15 +546,14 @@ func markRows() []markRow {
 			marked: []string{"ACME-1"},
 		},
 		{
-			name: "a close of a pull request deletes its former heads under every spelling and marks its issue", issues: 1,
+			name: "a close of a pull request deletes its former heads and marks its issue", issues: 1,
 			seed: func(t *testing.T, r *testserver.MarksRig) {
-				r.Head(t, marksOwnRepoCased, 70, apitest.NewHeadCommit, "open", "ACME-1")
-				r.Head(t, apitest.MarksOwnRepo, 70, apitest.NewHeadCommit, "open", "")
-				r.FormerHead(t, marksOwnRepoCased, 70, apitest.HeadCommit)
+				r.Head(t, apitest.MarksOwnRepo, 70, apitest.NewHeadCommit, "open", "ACME-1")
+				r.FormerHead(t, apitest.MarksOwnRepo, 70, apitest.HeadCommit)
 				r.FormerHead(t, apitest.MarksOwnRepo, 70, apitest.MergeCommit)
 			},
 			write: func(t *testing.T, r *testserver.MarksRig) {
-				r.Exec(t, `update pull_request_heads set state = 'closed' where repo = $1 and number = 70`, marksOwnRepoCased)
+				r.Exec(t, `update pull_request_heads set state = 'closed' where repo = $1 and number = 70`, apitest.MarksOwnRepo)
 				if heads := r.FormerHeads(t); len(heads) != 0 {
 					t.Fatalf("after the close the former heads are %v, want none", heads)
 				}
@@ -615,7 +629,7 @@ func markRows() []markRow {
 	}
 	for _, state := range []string{"open", "merged", "closed"} {
 		rows = append(rows, markRow{
-			name: "a " + state + " insert under another letter case displacing a merged row marks its attributed and linked holders", issues: 3,
+			name: "a merged row written as " + state + " under another letter case marks its attributed and linked holders", issues: 3,
 			seed: func(t *testing.T, r *testserver.MarksRig) {
 				r.OtherProject(t)
 				r.Head(t, marksLinkedRepoCased, 71, apitest.HeadCommit, "merged", "ACME-1")
@@ -623,7 +637,7 @@ func markRows() []markRow {
 				r.Link(t, "ACME-2", "https://github.com/"+marksLinkedRepoCased+"/pull/71")
 			},
 			write: func(t *testing.T, r *testserver.MarksRig) {
-				r.Head(t, marksLinkedRepo, 71, apitest.HeadCommit, state, "ACME-3")
+				headOntoItsRow(t, r, marksLinkedRepo, 71, apitest.HeadCommit, state, "ACME-3")
 			},
 			marked: []string{"ACME-1", "ACME-2", "ACME-3"}, unmarked: []string{"OTHR-1"},
 		})
@@ -648,28 +662,6 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 			requireMarks(t, marksAfter(t, r.Database, before), row.marked, row.unmarked)
 		})
 	}
-
-	t.Run("the backfill marks each issue holding an open attributed or linked head", func(t *testing.T) {
-		t.Parallel()
-		database := migratedOver(t, checkStatesBackfillVersion-1, checkStatesBackfillVersion, "the check states backfill", []seedStatement{
-			{`insert into projects (key, name, default_assignee, default_repo) values ('ACME', 'Acme', 'alice', $1)`,
-				[]any{apitest.MarksOwnRepo}},
-			{`insert into issues (key, project_key, number, title, created_by, rank) values
-				('ACME-1', 'ACME', 1, 'One', '{"kind":"user","id":"alice"}', 'U1'),
-				('ACME-2', 'ACME', 2, 'Two', '{"kind":"user","id":"alice"}', 'U2'),
-				('ACME-3', 'ACME', 3, 'Three', '{"kind":"user","id":"alice"}', 'U3'),
-				('ACME-4', 'ACME', 4, 'Four', '{"kind":"user","id":"alice"}', 'U4')`, nil},
-			{`insert into pull_request_heads (repo, number, head_sha, state, issue_key) values
-				($1, 70, $3, 'open', 'ACME-1'),
-				($2, 71, $3, 'open', null),
-				($1, 72, $3, 'merged', 'ACME-3'),
-				($2, 73, $3, 'closed', null)`, []any{apitest.MarksOwnRepo, marksLinkedRepo, apitest.HeadCommit}},
-			{`insert into issue_external_links (issue_key, url, kind) values
-				('ACME-2', 'https://github.com/' || $1 || '/pull/71', 'url'),
-				('ACME-4', 'https://github.com/' || $1 || '/pull/73', 'url')`, []any{marksLinkedRepoCased}},
-		})
-		requireMarks(t, marksAfter(t, database, 0), []string{"ACME-1", "ACME-2"}, []string{"ACME-3", "ACME-4"})
-	})
 
 	ciRecordWrites := func(t *testing.T) (rig *testserver.CheckStatesRig, linked string) {
 		t.Helper()
@@ -802,28 +794,109 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 		t.Parallel()
 		rig, linked := ciRecordWrites(t, apitest.CheckStatesRigOptions{CiVerify: true})
 		standIn, client := newReconcileStandIn(t)
+		sentinel := rig.FileIssue(t, "An issue whose pull request no write of the verify touches")
+		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 72, eachHeadH3, "open", sentinel)
 		rig.ageHead(t, 70)
 		testserver.SettleOwed(t, rig.CheckStatesRig)
+		start := lastMark(t, rig.Database)
 		rig.Record(70, apitest.EachHeadH1, apitest.CheckStatesJob, 701, "in_progress", "")
 		rig.awaitRecordProcessed(t, 70, apitest.EachHeadH1)
+		recordKey := cirecord.Key(apitest.CiSettlementOwner, apitest.CiSettlementName, "70", apitest.EachHeadH1)
+		latest, err := rig.Listener.Bucket().Get(testnats.Context(t), recordKey)
+		if err != nil {
+			t.Fatalf("read the record of the head H1: %v", err)
+		}
+		rig.awaitWatchPast(t, 81)
+		var deadline time.Time
+		var attachedEarly, initialAttributed int
+		if err := rig.Database.Pool.QueryRow(testwait.Context(t), `select
+			(select coalesce(ci_record_expires_at, 'epoch') from pull_request_heads where repo = $1 and number = 70),
+			(select count(*) from check_states_owed where issue_key = $2 and id > $3),
+			(select count(*) from check_states_owed where issue_key = $4 and due_at <= now())`,
+			apitest.CiJobRepository, sentinel, start, rig.Issue).Scan(&deadline, &attachedEarly, &initialAttributed); err != nil {
+			t.Fatalf("read the CI record deadline of #70 and the marks of %s and %s: %v", sentinel, rig.Issue, err)
+		}
+		if attachedEarly != 0 {
+			t.Fatalf("after the run's first write of H1 began, %d marks of %s, whose pull request no write touches, were made: the CI record watch attached again, and an attach can skip a write of H1", attachedEarly, sentinel)
+		}
+		if want := latest.Created().Add(rig.Listener.Ttl).Truncate(time.Microsecond); deadline.Before(want) {
+			t.Fatalf("the CI record watch applied a later write but left the CI record deadline of #70 at %s, before the %s of the write of H1 at revision %d: it lost that write's update",
+				deadline.UTC().Format(time.RFC3339Nano), want.UTC().Format(time.RFC3339Nano), latest.Revision())
+		}
+		if initialAttributed == 0 {
+			t.Fatalf("the run's first observation of H1 left no due mark of %s before the push", rig.Issue)
+		}
 		rig.awaitAcked(t, rig.pushed(t, 70, apitest.EachHeadH1, eachHeadH4, rig.Issue, time.Now()), "the intake acknowledging the move to H4")
 		if head := rig.headOf(t, 70); head != eachHeadH4 {
 			t.Fatalf("#70 is at %.7s after the push, want H4", head)
 		}
 		testserver.SettleOwed(t, rig.CheckStatesRig)
-		rig.recordSuccess(70, apitest.EachHeadH1, apitest.CheckStatesJob, 701, func() {
-			rig.Record(99, eachHeadH2, apitest.CheckStatesJob, 991, "in_progress", "")
-			rig.awaitRecordProcessed(t, 99, eachHeadH2)
+		before := lastMark(t, rig.Database)
+		rig.recordSuccess(70, apitest.EachHeadH1, apitest.CheckStatesJob, 701, func() {})
+		verifyKey := "verify." + recordKey
+		testwait.Until(t, "the listener's verify request of the former head H1", func() (bool, bool) {
+			held := rig.Listener.Holds(verifyKey)
+			return held, held
 		})
-		wantEachMarked(t, rig, linked, 1, "the run's end at the former head")
-		testserver.SettleOwed(t, rig.CheckStatesRig)
+		rig.stopSummary()
+		rig.awaitWatchPast(t, 82)
+		var recovered, completedAttributed, completedLinks, dueAttributed, dueLinks int
+		if err := rig.Database.Pool.QueryRow(testwait.Context(t), `
+			select count(*) filter (where issue_key = $2 and id > $1), count(*) filter (where issue_key = $3 and id > $1),
+				count(*) filter (where issue_key = $4 and id > $1), count(*) filter (where issue_key = $3), count(*) filter (where issue_key = $4)
+			from check_states_owed where due_at <= now()`, before, sentinel, rig.Issue, linked).Scan(&recovered, &completedAttributed, &completedLinks, &dueAttributed, &dueLinks); err != nil {
+			t.Fatalf("count the marks of the run's completed write of H1: %v", err)
+		}
+		if recovered != 0 {
+			t.Fatalf("after the run's completed write of the former head H1 began, %d marks of %s, whose pull request no write touches, are due: the marks of every issue with an open head (an attach of the CI record watch) could stand in for the write's", recovered, sentinel)
+		}
+		if completedAttributed != 1 || completedLinks != 1 {
+			t.Fatalf("the run's completed write of the former head H1 left %d marks of %s and %d of %s before the verify, want 1 each", completedAttributed, rig.Issue, completedLinks, linked)
+		}
+		if dueAttributed != completedAttributed || dueLinks != completedLinks {
+			t.Fatalf("before the verify %d marks of %s and %d of %s are due in all, want only the %d and %d of the run's completed write of H1", dueAttributed, rig.Issue, dueLinks, linked, completedAttributed, completedLinks)
+		}
+		var watermark int64
+		drain := eventuallyContext(t)
+		testwait.Eventually(t, "a settle of the writes of the former head H1 before the verify that leaves no mark due", func() bool {
+			testserver.SettleOwed(t, rig.CheckStatesRig)
+			var left int
+			if err := rig.Database.Pool.QueryRow(drain,
+				`select count(*) filter (where due_at <= now()), coalesce(max(id), 0) from check_states_owed`).Scan(&left, &watermark); err != nil {
+				t.Fatalf("read the marks left before the verify: %v", err)
+			}
+			return left == 0
+		})
+		writes := watchCommittedWrites(t, rig.Listener.Conn, recordKey)
 		reconciler := rig.Reconciler(t, client, nil)
-		testwait.Until(t, "the verify pass's marks of the former head H1", func() ([2]int, bool) {
-			reconciler.Verify(t.Context())
-			marks := [2]int{dueMarksHeld(t, rig.Database, rig.Issue), dueMarksHeld(t, rig.Database, linked)}
-			return marks, marks[0] > 0 && marks[1] > 0
+		testwait.Until(t, "the verify pass's retirement of the former head H1", func() (bool, bool) {
+			reconciler.Verify(testwait.Context(t))
+			retired := !rig.Listener.Holds(verifyKey)
+			return retired, retired
 		})
-		wantEachMarked(t, rig, linked, 1, "the verify of the former head")
+		if stopped := rig.Listener.State(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, apitest.EachHeadH1); stopped.Claim != nil || stopped.VerifyStopped != stopped.Hash() || stopped.VerifyStops != 1 {
+			t.Fatalf("the verify of the former head left its record %+v, want the episode stopped once without a claim", stopped)
+		}
+		if stops := writes.since(t); len(stops) != 1 {
+			t.Fatalf("the verify of the former head committed %d writes of the record of H1 after the baseline (revisions %v), want its one stop", len(stops), stops)
+		}
+		rig.awaitWatchPast(t, 83)
+		var attached, attributed, links, allAttributed, allLinks int
+		if err := rig.Database.Pool.QueryRow(testwait.Context(t), `
+			select count(*) filter (where issue_key = $2 and id > $1), count(*) filter (where issue_key = $3 and id > $1),
+				count(*) filter (where issue_key = $4 and id > $1), count(*) filter (where issue_key = $3), count(*) filter (where issue_key = $4)
+			from check_states_owed where due_at <= now()`, watermark, sentinel, rig.Issue, linked).Scan(&attached, &attributed, &links, &allAttributed, &allLinks); err != nil {
+			t.Fatalf("count the marks since the verify began: %v", err)
+		}
+		if attached != 0 {
+			t.Fatalf("the CI record watch attached again during the verify of the former head: it left %d marks of %s, whose pull request no write touches, want none", attached, sentinel)
+		}
+		if attributed != 1 || links != 1 {
+			t.Fatalf("the verify of the former head left %d marks of %s and %d of %s, want 1 each", attributed, rig.Issue, links, linked)
+		}
+		if allAttributed != attributed || allLinks != links {
+			t.Fatalf("the verify of the former head left %d due marks of %s and %d of %s in all, want the %d and %d it made", allAttributed, rig.Issue, allLinks, linked, attributed, links)
+		}
 		if asked := standIn.askedAbout(apitest.EachHeadH1); asked != 0 {
 			t.Fatalf("the verify of the former head asked GitHub %d times about it, want none", asked)
 		}
@@ -880,35 +953,137 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 	})
 }
 
-type seedStatement struct {
-	sql  string
-	args []any
+// committedWrites reads each write that JetStream commits to one key of the listener's CI
+// bucket after watchCommittedWrites. The bucket keeps one entry for each key, so a write that a
+// later write replaces can be gone before a read or a watch reaches it. The test's own stream
+// therefore republishes each write of the key once it is stored, with the sequence of the key's
+// write before it (Nats-Last-Sequence), and since reads the writes back as one unbroken chain
+// from the key's revision at the start.
+type committedWrites struct {
+	js     jetstream.JetStream
+	key    string
+	from   uint64
+	writes chan *natsgo.Msg
 }
 
-// Clear the seed's own marks before applying the migration under test. Stop at that migration
-// so a later migration cannot hide a missing mark or create one the tested migration should not.
-func migratedOver(t *testing.T, before, through int, what string, seed []seedStatement) *store.Store {
+// committedWritesHeld is the number of republished writes the channel holds unread. NATS drops a
+// write that finds it full, and the chain then fails the test: a dropped write is never uncounted.
+const committedWritesHeld = 64
+
+func watchCommittedWrites(t *testing.T, conn *natsgo.Conn, key string) *committedWrites {
 	t.Helper()
-	ctx := context.Background()
-	database := storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (before %s)", before, what),
-		func(databaseURL string) error {
-			earlier, err := store.Open(ctx, databaseURL)
-			if err != nil {
-				return fmt.Errorf("open the database: %w", err)
+	ctx := testnats.Context(t)
+	js, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	stream, err := js.Stream(ctx, "KV_"+cievidence.BucketName)
+	if err != nil {
+		t.Fatalf("bind the stream of the CI bucket: %v", err)
+	}
+	inbox := natsgo.NewInbox()
+	writes := make(chan *natsgo.Msg, committedWritesHeld)
+	sub, err := conn.ChanSubscribe(inbox, writes)
+	if err != nil {
+		t.Fatalf("subscribe to the writes of %s: %v", key, err)
+	}
+	testcleanup.Add(t, func() { _ = sub.Unsubscribe() })
+	if err := conn.FlushWithContext(ctx); err != nil {
+		t.Fatalf("flush the subscription to the writes of %s: %v", key, err)
+	}
+	config := stream.CachedInfo().Config
+	config.RePublish = &jetstream.RePublish{Source: "$KV." + cievidence.BucketName + "." + key, Destination: inbox}
+	if _, err := js.UpdateStream(ctx, config); err != nil {
+		t.Fatalf("republish the writes of %s: %v", key, err)
+	}
+	w := &committedWrites{js: js, key: key, writes: writes}
+	w.from = w.revision(t)
+	return w
+}
+
+func (w *committedWrites) revision(t *testing.T) uint64 {
+	t.Helper()
+	ctx := testnats.Context(t)
+	kv, err := w.js.KeyValue(ctx, cievidence.BucketName)
+	if err != nil {
+		t.Fatalf("bind the CI bucket: %v", err)
+	}
+	entry, err := kv.Get(ctx, w.key)
+	if err != nil {
+		t.Fatalf("read %s: %v", w.key, err)
+	}
+	return entry.Revision()
+}
+
+// since returns the revisions of the writes committed to the key after watchCommittedWrites,
+// up to the key's revision now, in order. A write whose predecessor is not the write read
+// before it fails the test: a write of the key was not read. A write that is not republished
+// within testwait.Eventually's bound (a minute, or a second before the test binary's deadline,
+// also under -test.timeout 0) fails the test as well.
+func (w *committedWrites) since(t *testing.T) []uint64 {
+	t.Helper()
+	last := w.revision(t)
+	var writes []uint64
+	for at := w.from; at < last; {
+		var msg *natsgo.Msg
+		testwait.Eventually(t, fmt.Sprintf("the republished write of %s after revision %d, up to revision %d", w.key, at, last), func() bool {
+			select {
+			case msg = <-w.writes:
+				return true
+			default:
+				return false
 			}
-			storetest.WithBuildDeadline(earlier)
-			defer earlier.Pool.Close()
-			return earlier.MigrateThrough(ctx, before)
 		})
-	for _, statement := range append(seed, seedStatement{sql: `delete from check_states_owed`}) {
-		if _, err := database.Pool.Exec(ctx, statement.sql, statement.args...); err != nil {
-			t.Fatalf("seed the database as the release before %s left it: %s: %v", what, statement.sql, err)
+		seq, _ := strconv.ParseUint(msg.Header.Get(jetstream.SequenceHeader), 10, 64)
+		if seq <= w.from {
+			continue
 		}
+		if before, _ := strconv.ParseUint(msg.Header.Get(jetstream.LastSequenceHeader), 10, 64); before != at {
+			t.Fatalf("the write of %s at revision %d follows revision %d, and the write read before it is at %d: a write of the key was not read", w.key, seq, before, at)
+		}
+		writes = append(writes, seq)
+		at = seq
 	}
-	if err := database.MigrateThrough(ctx, through); err != nil {
-		t.Fatalf("migrate through %s: %v", what, err)
+	return writes
+}
+
+// awaitWatchPast writes a CI record of the pull request number, whose open head at H2 only this
+// call writes and no issue holds, and waits for the CI record watch to apply it: only that apply
+// sets the head's CI record deadline. The watch applies the bucket's writes one at a time in their
+// stream order, so once it applied this one it had applied every earlier write the stream still
+// held when the watch read it, unless it attached again in between, and each attach marks every
+// issue with an open head. The bucket keeps one entry for each key, so a write that a later write
+// of its key replaced before the watch read it is never applied; the later write carries its
+// facts. The wait is testwait.Eventually's, which gives up after a minute, or a second before the
+// test binary's deadline where that is sooner, so it ends also under -test.timeout 0, and each of
+// its readings ends by eventuallyContext.
+func (r *ciSettlementRig) awaitWatchPast(t *testing.T, number int) {
+	t.Helper()
+	apitest.WriteHead(t, r.Database, apitest.CiJobRepository, number, eachHeadH2, "open", "")
+	r.Record(number, eachHeadH2, "barrier-job", uint64(900+number), "in_progress", "")
+	reading := eventuallyContext(t)
+	testwait.Eventually(t, fmt.Sprintf("the CI record watch applying the write of #%d", number), func() bool {
+		var applied bool
+		if err := r.Database.Pool.QueryRow(reading, `select ci_record_expires_at is not null from pull_request_heads
+			where repo = $1 and number = $2`, apitest.CiJobRepository, number).Scan(&applied); err != nil {
+			t.Fatalf("read the CI record deadline of #%d: %v", number, err)
+		}
+		return applied
+	})
+}
+
+// eventuallyContext bounds the readings of a testwait.Eventually wait that starts now: it ends five
+// seconds after Eventually's minute, or at the test's give-up time where that is sooner, so a
+// reading that blocks cannot hold the wait past its bound, also under -test.timeout 0.
+func eventuallyContext(t *testing.T) context.Context {
+	t.Helper()
+	end := time.Now().Add(time.Minute + 5*time.Second)
+	if giveUp, bounded := testwait.GiveUpAt(t); bounded && giveUp.Before(end) {
+		end = giveUp
 	}
-	return database
+	ctx, cancel := context.WithDeadline(context.Background(), end)
+	testcleanup.Add(t, cancel)
+	return ctx
 }
 
 func TestChangingLegacyDecisionsToSpecDoesNotOweCheckSettlement(t *testing.T) {
@@ -930,16 +1105,20 @@ func TestChangingLegacyDecisionsToSpecDoesNotOweCheckSettlement(t *testing.T) {
 	}
 }
 
-func TestTheCheckStateBasisMigrationLeavesLegacySetsWritable(t *testing.T) {
+func TestACheckStateSetWithoutAVerificationBasisStaysWritable(t *testing.T) {
 	t.Parallel()
-	database := migratedOver(t, 20261224031500, 20261224044221, "the check-state Verification basis", []seedStatement{
-		{`insert into projects (key, name, default_assignee) values ('ACME', 'Acme', 'alice')`, nil},
-		{`insert into issues (key, project_key, number, title, created_by, rank) values
-			('ACME-1', 'ACME', 1, 'Previously published', '{"kind":"user","id":"alice"}', 'U1')`, nil},
-		{`insert into check_state_sets (issue_key, repo, head_sha, event_seq) values
-			('ACME-1', $1, $2, 1)`, []any{apitest.MarksOwnRepo, apitest.HeadCommit}},
-		{`insert into check_state_serials (issue_key, serial) values ('ACME-1', 1)`, nil},
-	})
+	database := storetest.Open(t)
+	for _, seed := range []string{
+		`insert into projects (key, name, default_assignee) values ('ACME', 'Acme', 'alice')`,
+		`insert into issues (key, project_key, number, title, created_by, rank) values
+			('ACME-1', 'ACME', 1, 'Previously published', '{"kind":"user","id":"alice"}', 'U1')`,
+		`insert into check_state_sets (issue_key, repo, head_sha, event_seq) values
+			('ACME-1', '` + apitest.MarksOwnRepo + `', '` + apitest.HeadCommit + `', 1)`,
+		`insert into check_state_serials (issue_key, serial) values ('ACME-1', 1)`,
+		`delete from check_states_owed`,
+	} {
+		apitest.SeedExec(t, database, "seed a set without a Verification basis", seed)
+	}
 	hub := startCheckStatesHub(t, database)
 	testwait.Receive(t, "the first LISTEN's wake", hub.wake)
 

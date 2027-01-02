@@ -14,7 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -225,7 +226,7 @@ func TestAMergedSubjectThatCannotBeOrderedReadsNotKnown(t *testing.T) {
 	t.Run("a pass at the older merged head", func(t *testing.T) {
 		t.Parallel()
 		rig := newMergedOrderRig(t, true)
-		recorded := testserver.RecordResult(t, rig.handler, rig.issue, apitest.ResultBody("k1", "pass", mergedOrderF71, map[string]any{"role": "tester"}))
+		recorded := testserver.RecordResultAsRole(t, rig.handler, rig.issue, "tester", apitest.ResultBody("k1", "pass", mergedOrderF71, nil))
 		if recorded.Code != http.StatusCreated {
 			t.Fatalf("the tester's pass of k1 at #71's head: status=%d body=%s", recorded.Code, recorded.Body.String())
 		}
@@ -304,6 +305,47 @@ func TestAFilledMergeAndAnUnfilledOneAreReadInTheOrderTheyMerged(t *testing.T) {
 		`insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at)
 		values ('acme/widgets', $1, $2, true, now())`, mergeOrderM6, mergeOrderM5)
 	apitest.WantBases(t, "stored ancestry orders the merges despite their timestamps", rig.Read(t, issue)["a1"], apitest.BranchBasis("main", mergeOrderM6))
+}
+
+func TestACheckIsComparedWithTheMergeThatTheAnswerBeforeItLearnedHoldsTheOther(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, repo string }{
+		{"in the issue's repository", "acme/widgets"},
+		{"in a linked repository", "acme/tools"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewAfterMergeRig(t)
+			issue := rig.Issue(t, "Two merges in one second", apitest.ParityDefaultBranchCheck+"\n"+mergeOrderBranchChecks)
+			owner := issue
+			if row.repo != "acme/widgets" {
+				owner = ""
+				apitest.LinkPullRequests(t, rig.Handler, issue, "https://github.com/"+row.repo+"/pull/5", "https://github.com/"+row.repo+"/pull/6")
+			}
+			apitest.WriteKnownMergeOnBase(t, rig.Database, row.repo, 5, mergeOrderF5, owner, "main", mergeOrderM5)
+			apitest.WriteKnownMergeOnBase(t, rig.Database, row.repo, 6, mergeOrderF6, owner, "main", mergeOrderM6)
+			rig.Github.Carry("main", mergeOrderM6, mergeOrderM5)
+			rig.Github.Hold(mergeOrderM6, mergeOrderM5)
+			rig.Record(t, issue, "d1", "tester", "pass", mergeOrderM5)
+			rig.Record(t, issue, "a1", "tester", "pass", mergeOrderM6)
+			if row.repo != "acme/widgets" {
+				apitest.SeedExec(t, rig.Database, "store the passes as ones of the linked repository", `update check_results set commit_repo = $1`, row.repo)
+			}
+			apitest.SeedExec(t, rig.Database, "forget which merge holds the other", `delete from commit_holds`)
+
+			read := rig.Read(t, issue)
+			if d1 := read["d1"]; d1.PassStands.Answer != "yes" {
+				t.Fatalf("the pass at #5's merge, which holds #6's, stands %+v, want yes", d1.PassStands)
+			}
+			a1 := read["a1"]
+			if compared := a1.ComparedWith; len(compared) == 0 || compared[len(compared)-1].MergeCommit != mergeOrderM5 {
+				t.Fatalf("the after_merge check is compared with %+v, want #5's merge %s", compared, mergeOrderM5)
+			}
+			if a1.PassStands.Answer != "no" {
+				t.Fatalf("the pass at #6's merge, which #5's holds, stands %+v, want no", a1.PassStands)
+			}
+		})
+	}
 }
 
 func TestAfterMergeResultsUseTheJoinedPullRequestsMerge(t *testing.T) {
@@ -394,41 +436,34 @@ func TestResultsFollowTheProtectedMergeThroughJoiners(t *testing.T) {
 func TestResultsSelectionFollowsAJoinerLearnedByRefreshingTheInput(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"
-	for _, mode := range []string{"after_merge", "default_branch"} {
-		for _, tc := range []struct {
-			name      string
-			delivered bool
-		}{{"merged", true}, {"open", false}} {
-			t.Run(mode+"/"+tc.name, func(t *testing.T) {
-				t.Parallel()
-				rig := testserver.NewAfterMergeRig(t)
-				issue := rig.Issue(t, "An input without a recorded merge commit", apitest.AfterMergeChecks)
-				apitest.WriteHeadOnBase(t, rig.Database, repo, 1358, apitest.HeadCommit, "merged", issue, "main")
-				want := *core.NewMergeAnswerForTest(core.MergeAnswerFieldsForTest{State: core.MergeUnknownForTest})
-				if tc.delivered {
-					apitest.WriteKnownMergeOnBase(t, rig.Database, repo, 1360, apitest.IntegrationCommit, "", "main", apitest.MergeCommit)
-					want = *core.NewMergeAnswerForTest(core.MergeAnswerFieldsForTest{State: core.MergeHeldForTest, Commit: apitest.MergeCommit})
-				} else {
-					apitest.WriteHeadOnBase(t, rig.Database, repo, 1360, apitest.IntegrationCommit, "open", "", "main")
-				}
-				rig.Github.SetPull(1358, apitest.AfterMergePull(issue, 1358, apitest.HeadCommit, "legion/"+issue,
-					"main", apitest.IntegrationCommit, mergedOrderT1), 0)
+	for _, tc := range []struct {
+		name      string
+		delivered bool
+	}{{"merged", true}, {"open", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewAfterMergeRig(t)
+			issue := rig.Issue(t, "An input without a recorded merge commit", apitest.AfterMergeChecks)
+			apitest.WriteHeadOnBase(t, rig.Database, repo, 1358, apitest.HeadCommit, "merged", issue, "main")
+			want := *checkkit.NewMergeAnswerForTest(checkkit.MergeAnswerFieldsForTest{State: checkkit.MergeUnknownForTest})
+			if tc.delivered {
+				apitest.WriteKnownMergeOnBase(t, rig.Database, repo, 1360, apitest.IntegrationCommit, "", "main", apitest.MergeCommit)
+				want = *checkkit.NewMergeAnswerForTest(checkkit.MergeAnswerFieldsForTest{State: checkkit.MergeHeldForTest, Commit: apitest.MergeCommit})
+			} else {
+				apitest.WriteHeadOnBase(t, rig.Database, repo, 1360, apitest.IntegrationCommit, "open", "", "main")
+			}
+			rig.Github.SetPull(1358, apitest.AfterMergePull(issue, 1358, apitest.HeadCommit, "legion/"+issue,
+				"main", apitest.IntegrationCommit, mergedOrderT1), 0)
 
-				reader := api.NewComparisonReaderForTest(rig.Served, core.NoCommitNamedForTest, false, nil)
-				var got core.MergeAnswerForTest
-				if mode == "after_merge" {
-					got = core.AfterMergeSelectionMergeOfForTest(core.ComparisonReaderAfterMergeInForTest(reader, t.Context(), issue, repo, false))
-				} else {
-					got = core.ComparisonReaderMergeOnForTest(reader, t.Context(), issue, repo, "main", false)
-				}
-				if reads := rig.Github.PullReadsOf(1358); reads != 1 {
-					t.Fatalf("read input pull request #1358 %d times, want one refresh", reads)
-				}
-				if got != want {
-					t.Fatalf("the first selection after refreshing the input = %+v, want %+v", got, want)
-				}
-			})
-		}
+			reader := api.NewComparisonReaderForTest(rig.Served, checkkit.NoCommitNamedForTest, false, nil)
+			got := checkkit.AfterMergeSelectionMergeOfForTest(checkkit.ComparisonReaderAfterMergeInForTest(reader, t.Context(), issue, repo, false))
+			if reads := rig.Github.PullReadsOf(1358); reads != 1 {
+				t.Fatalf("read input pull request #1358 %d times, want one refresh", reads)
+			}
+			if got != want {
+				t.Fatalf("the first selection after refreshing the input = %+v, want %+v", got, want)
+			}
+		})
 	}
 }
 

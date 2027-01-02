@@ -6,16 +6,14 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/roundtrip"
 )
-
-type nativeTransport func(*http.Request) (*http.Response, error)
-
-func (f nativeTransport) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
 
 type nativePanickingHandler struct {
 	slog.Handler
@@ -46,7 +44,7 @@ func TestNativeReceiptAnswerPanicReleasesStreamLock(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			transport := counter.Transport("", nativeTransport(func(*http.Request) (*http.Response, error) {
+			transport := counter.Transport("", roundtrip.Func(func(*http.Request) (*http.Response, error) {
 				if kind == "unanswered" {
 					return nil, io.ErrUnexpectedEOF
 				}
@@ -74,6 +72,58 @@ func TestNativeReceiptAnswerPanicReleasesStreamLock(t *testing.T) {
 			var last Receipt
 			if err := json.Unmarshal([]byte(lines[len(lines)-1]), &last); err != nil || last.Kind != "checkpoint" {
 				t.Fatalf("last receipt = %s (%v), want a checkpoint", lines[len(lines)-1], err)
+			}
+		})
+	}
+}
+
+func TestNativeReceiptGraphQLClassificationRequiresPOST(t *testing.T) {
+	const restAnswer, graphQLPrice = 1, 7
+	for _, row := range []struct {
+		name, method, path, api string
+		kinds                   []string
+		amount                  int64
+	}{
+		{"rest_get_repository_named_graphql", http.MethodGet, "/repos/acme/graphql", "rest", []string{"open", "attempt", "answer"}, restAnswer},
+		{"rest_put_content_named_graphql", http.MethodPut, "/repos/acme/widgets/contents/graphql", "rest", []string{"open", "attempt", "answer"}, restAnswer},
+		{"graphql_post_canonical", http.MethodPost, "/graphql", "graphql", []string{"open", "attempt", "answer", "price"}, graphQLPrice},
+		{"graphql_post_proxy_base", http.MethodPost, "/github/api/graphql", "graphql", []string{"open", "attempt", "answer", "price"}, graphQLPrice},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var out logtest.Buffer
+			counter := NewCounter()
+			counter.SetReceiptStream(NewReceiptStream(ProcessIdentity{Program: "dispatch"}, slog.New(slog.NewJSONHandler(&out, nil)), time.Now))
+			ctx, finish := counter.GraphQLReceipt(WithCaller(t.Context(), "merge_window"))
+			request, err := http.NewRequestWithContext(ctx, row.method, "https://example.invalid"+row.path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const answer = `{"data":{"rateLimit":{"cost":7}}}`
+			response, err := counter.Transport("", roundtrip.Func(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(answer))}, nil
+			})).RoundTrip(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := response.Body.Close(); err != nil {
+				t.Fatal(err)
+			}
+			finish([]byte(answer))
+			var kinds []string
+			var attempt, last Receipt
+			for line := range strings.Lines(out.String()) {
+				last = Receipt{}
+				if err := json.Unmarshal([]byte(line), &last); err != nil {
+					t.Fatal(err)
+				}
+				kinds = append(kinds, last.Kind)
+				if last.Kind == "attempt" {
+					attempt = last
+				}
+			}
+			if !slices.Equal(kinds, row.kinds) || attempt.API != row.api || last.Amount == nil || *last.Amount != row.amount {
+				t.Fatalf("%s %s emitted receipts %v with an attempt of %q, want %v, %q and a last amount of %d:\n%s",
+					row.method, row.path, kinds, attempt.API, row.kinds, row.api, row.amount, out.String())
 			}
 		})
 	}

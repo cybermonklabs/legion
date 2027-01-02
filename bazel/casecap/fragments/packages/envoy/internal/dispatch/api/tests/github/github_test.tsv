@@ -14,8 +14,6 @@
 ["TestASuspendedInstallationIsAnsweredAsNotInstalled"]	300
 ["TestAgentReadsWhetherTheAppInstallationExists"]	300
 ["TestAppInstallationGitHubFailureAnswers502"]	300
-["TestAppInstallationGitHubFailureWithALongMessageIsCutToTheBound"]	300
-["TestAppInstallationGitHubFailureWithAPageIsCutToTheBound"]	300
 ["TestAppInstallationPathIsHeldToTheNamesGitHubAllows"]	300
 ["TestAppInstallationWithoutAnAppKeyAnswers503"]	300
 ["TestGitHubAccountKeyedDisconnectSignsInBeforeItsKeyAndEndsOnlyItsOwnPrincipalsConnection"]	300
@@ -32,5 +30,4 @@
 ["TestGitHubSnippetPublicAnswerMakesNoPrivateProof"]	300
 ["TestGitHubSnippetPublicOnlyReaders"]	300
 ["TestGitHubSnippetTwoAndFourCallBudgetAcrossProcesses"]	300
-["TestTheCollaboratorsViewFromRoleHoldersEqualsTheRegistryView"]	300
 ["TestTwentySnippetsOfTwoFilesReadEachFileOnce"]	300

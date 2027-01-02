@@ -50,6 +50,7 @@ import {
   seedGithubLinking,
   settleCallback,
   settleRelay,
+  snippetPath,
   startLink,
   tablesHolding,
   tablesHoldingTokens,
@@ -330,42 +331,37 @@ test("connect and disconnect do not replace Dispatch sign-in", async ({ page }) 
     "user-token requests after the unlink"
   ).toEqual([]);
 
-  for (const version of [1, 2] as const) {
-    await test.step(`an established link unlinked through /api/v${version}`, async () => {
-      await linkThroughSettings(page, alice);
-      const linked = await expectLinked(page.context(), alice);
-      expect(await privateLines(page.context(), repo, commit)).toEqual([wanted, wanted]);
-      const revoked = (await fakeGithubOAuth()).counts.revoke_token ?? 0;
-      const unlink = await page
-        .context()
-        .request.delete(`${dispatchOrigin()}/api/v${version}/me/github-account`, {
-          headers: { Origin: dispatchOrigin() },
-        });
-      expect(unlink.status(), `DELETE /api/v${version}/me/github-account`).toBeGreaterThanOrEqual(
-        200
-      );
-      expect(unlink.status(), `DELETE /api/v${version}/me/github-account`).toBeLessThan(300);
-      const ended = await expectUnlinked(page.context());
-      expect(
-        BigInt(ended.connection_generation),
-        "the generation the unlink ended"
-      ).toBeGreaterThan(BigInt(linked.connection_generation));
-      expect(
-        (await fakeGithubOAuth()).counts.revoke_token,
-        "the connection's token revoked at GitHub"
-      ).toBe(revoked + 1);
-      const since = (await fakeGithubOAuth()).user_reads.length;
-      expect(await privateLines(page.context(), repo, commit)).toEqual([null, null]);
-      expect(
-        await userReadsSince(alice.login, since),
-        "user-token requests after the unlink"
-      ).toEqual([]);
-      expect(
-        (await page.context().request.get("/auth/whoami")).status(),
-        "Dispatch sign-in after the unlink"
-      ).toBe(200);
-    });
-  }
+  await test.step("an established link unlinked", async () => {
+    await linkThroughSettings(page, alice);
+    const linked = await expectLinked(page.context(), alice);
+    expect(await privateLines(page.context(), repo, commit)).toEqual([wanted, wanted]);
+    const revoked = (await fakeGithubOAuth()).counts.revoke_token ?? 0;
+    const unlink = await page
+      .context()
+      .request.delete(`${dispatchOrigin()}/api/v2/me/github-account`, {
+        headers: { Origin: dispatchOrigin() },
+      });
+    expect(unlink.status(), "DELETE /api/v2/me/github-account").toBeGreaterThanOrEqual(200);
+    expect(unlink.status(), "DELETE /api/v2/me/github-account").toBeLessThan(300);
+    const ended = await expectUnlinked(page.context());
+    expect(BigInt(ended.connection_generation), "the generation the unlink ended").toBeGreaterThan(
+      BigInt(linked.connection_generation)
+    );
+    expect(
+      (await fakeGithubOAuth()).counts.revoke_token,
+      "the connection's token revoked at GitHub"
+    ).toBe(revoked + 1);
+    const since = (await fakeGithubOAuth()).user_reads.length;
+    expect(await privateLines(page.context(), repo, commit)).toEqual([null, null]);
+    expect(
+      await userReadsSince(alice.login, since),
+      "user-token requests after the unlink"
+    ).toEqual([]);
+    expect(
+      (await page.context().request.get("/auth/whoami")).status(),
+      "Dispatch sign-in after the unlink"
+    ).toBe(200);
+  });
 });
 
 // SLOW(>=2s): links twice, once with a forged completion body and once with a refused /user.
@@ -501,14 +497,14 @@ test("email-only headers and owner-bearing machine tokens cannot link", async ({
       );
       expect(start.status(), `${who}: POST /auth/github/start`).toBeGreaterThanOrEqual(400);
       expect(start.status(), `${who}: POST /auth/github/start`).toBeLessThan(500);
-      const unlink = await anonymous.delete("/api/v1/me/github-account", { headers });
-      expect(unlink.status(), `${who}: DELETE /api/v1/me/github-account`).toBeGreaterThanOrEqual(
+      const unlink = await anonymous.delete("/api/v2/me/github-account", { headers });
+      expect(unlink.status(), `${who}: DELETE /api/v2/me/github-account`).toBeGreaterThanOrEqual(
         400
       );
-      expect(unlink.status(), `${who}: DELETE /api/v1/me/github-account`).toBeLessThan(500);
-      for (const version of [1, 2]) {
+      expect(unlink.status(), `${who}: DELETE /api/v2/me/github-account`).toBeLessThan(500);
+      for (const version of [1, 2] as const) {
         const snippet = await anonymous.get(
-          `/api/v${version}/repositories/${repo}/snippet?${new URLSearchParams({ blob: `${commit}/${PATH}`, from: "10", to: "12" })}`,
+          snippetPath(version, repo, { blob: `${commit}/${PATH}`, from: "10", to: "12" }),
           { headers }
         );
         const body = (await snippet.json().catch(() => null)) as {
@@ -1127,10 +1123,10 @@ test("unlink defeats held callback and refresh", async ({ page }) => {
     await expect.poll(() => refresh.arrived(), "the held refresh").toBe(1);
     const unlink = await page
       .context()
-      .request.delete(`${dispatchOrigin()}/api/v1/me/github-account`, {
+      .request.delete(`${dispatchOrigin()}/api/v2/me/github-account`, {
         headers: { Origin: dispatchOrigin() },
       });
-    expect(unlink.status(), "DELETE /api/v1/me/github-account").toBeLessThan(300);
+    expect(unlink.status(), "DELETE /api/v2/me/github-account").toBeLessThan(300);
     const issuedBefore = Math.max(
       ...(await fakeGithubOAuth()).access_tokens.map((token) => token.sequence)
     );
@@ -1418,8 +1414,8 @@ async function iapProjectNaming(
     headers: { Origin: origin },
   });
   expect(create.status(), "a project on the IAP pair").toBe(201);
-  const named = await browser.request.put(`${origin}/api/v1/projects/VAULT/default-repository`, {
-    data: { repo },
+  const named = await browser.request.patch(`${origin}/api/v2/projects/VAULT`, {
+    data: { default_repository: repo },
     headers: { Origin: origin },
   });
   expect(named.status(), "the project names the private repository").toBeLessThan(300);
@@ -1781,13 +1777,10 @@ test("an existing link is not inherited by another issuer's same email and subje
       headers: { Origin: dispatchOrigin() },
     });
     expect(create.status(), "the OIDC person's project").toBe(201);
-    const named = await twin.request.put(
-      `${dispatchOrigin()}/api/v1/projects/VAULT/default-repository`,
-      {
-        data: { repo },
-        headers: { Origin: dispatchOrigin() },
-      }
-    );
+    const named = await twin.request.patch(`${dispatchOrigin()}/api/v2/projects/VAULT`, {
+      data: { default_repository: repo },
+      headers: { Origin: dispatchOrigin() },
+    });
     expect(named.status(), "the project names the private repository").toBeLessThan(300);
     const settings = await twin.newPage();
     await linkThroughSettings(settings, alice);

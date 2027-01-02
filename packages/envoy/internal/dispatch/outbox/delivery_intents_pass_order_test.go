@@ -41,7 +41,7 @@ func TestADirectMessageBehindABackedOffOneWaitsForItsRetry(t *testing.T) {
 	var arms atomic.Int64
 	outbox := New(rig.deps(t))
 	outbox.clock = timers
-	outbox.afterIntentPassArmed = func(time.Duration) { arms.Add(1) }
+	setAfterIntentPassArmed(t, outbox, func(time.Duration) { arms.Add(1) })
 	t.Cleanup(runOn(t, outbox))
 
 	awaitFailedTry(t, rig.database, intents[0].ID, 1)
@@ -54,7 +54,7 @@ func TestADirectMessageBehindABackedOffOneWaitsForItsRetry(t *testing.T) {
 	}
 	// The second message's event is published, so its intent is the intent pass's to relay
 	// (intentPassEligibleSQL) when the pass below reads.
-	second := eventOfPost(t, rig.database, "message.created", messages[1])
+	second := eventOfPost(t, rig.database, "comment.created", messages[1])
 	waitFor(t, fmt.Sprintf("the second message's event %d published", second), func() bool {
 		return publishedAt(t, rig.database, second) != nil
 	})

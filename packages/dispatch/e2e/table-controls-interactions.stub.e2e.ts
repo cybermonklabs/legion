@@ -1,10 +1,10 @@
 /** The table controls under native Chromium layout and input, including narrow desktop viewports.
  *
  *  @stack stub The selection, its layout and hit testing, and the picked values' drawing are
- *  browser behavior over fixed answers. No pick confirms an epic write or reads it back. */
+ *  browser behavior over fixed answers. No pick writes. */
 import { expect, type Locator } from "@playwright/test";
 import { CONTROL } from "../web/src/components/control-names";
-import { createIssue, createNamedVersion, createProject, patchIssue } from "./api";
+import { createIssue, createNamedVersion, createProject } from "./api";
 import { control, listOf, listTrigger } from "./filters";
 import { resizeTo } from "./frames";
 import { drawer, peekTrigger, seedAsk } from "./inbox-drawer";
@@ -18,14 +18,7 @@ import {
   PHONE_SIZE,
 } from "./page-column";
 import { stubbed } from "./stub/stub-test";
-import {
-  openIssuesTab,
-  openSurface,
-  resetScroll,
-  type SurfaceScene,
-  seedSurfaces,
-  topOf,
-} from "./table-controls";
+import { openSurface, resetScroll, type SurfaceScene, seedSurfaces, topOf } from "./table-controls";
 
 const test = stubbed<SurfaceScene>(seedSurfaces);
 const footerTest = stubbed(() => seedAsk("Ship the drawer behind a flag?"));
@@ -135,9 +128,12 @@ test("the selection bar stands centred on the column of the list it marks, clear
             (overlapTop + overlapBottom) / 2
           )
         : document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+      if (hit === null || overlaps) return navigation.contains(hit);
+      const over = hit.getBoundingClientRect();
       return (
-        hit !== null &&
-        (overlaps ? navigation.contains(hit) : hit === navigation.previousElementSibling)
+        getComputedStyle(hit).position === "fixed" &&
+        over.width === innerWidth &&
+        over.height === innerHeight
       );
     }, NAVIGATION_DRAWER);
     if (!covered)
@@ -194,21 +190,13 @@ const LONG_TITLE =
 
 const pickerTest = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
-  const longEpic = await createIssue({ project: "CORE", title: LONG_TITLE });
-  const shortEpic = await createIssue({ project: "CORE", title: "Short epic" });
-  for (const epic of [longEpic, shortEpic]) await patchIssue(epic.key, { labels: ["epic"] });
-  const member = await createIssue({
-    project: "CORE",
-    parent: shortEpic.key,
-    title: "Handover step",
-  });
   const documented = await createIssue({
     project: "CORE",
     spec: "The lease passes at noon.\n",
     title: "Lease handover",
   });
   await createNamedVersion(documented.primary_artifact_id, LONG_TITLE);
-  return { documented: documented.key, member: member.key };
+  return { documented: documented.key };
 });
 
 function longValueDrawing(trigger: Locator): Promise<string[]> {
@@ -257,48 +245,22 @@ function longValueDrawing(trigger: Locator): Promise<string[]> {
   });
 }
 
-// SLOW(>=2s): three picker journeys open a list, narrow it by typing, select with Enter, and
 pickerTest(
   "a picked value too long for its list's trigger ends in an ellipsis before a whole chevron, at 1024x768",
   async ({ page, scene }) => {
     await page.setViewportSize({ height: 768, width: 1024 });
-    const wrong: string[] = [];
-    const pick = async (trigger: Locator, word: string) => {
-      await trigger.click();
-      await expect(listOf(trigger).getByRole("combobox")).toBeFocused();
-      await page.keyboard.type(word);
-      await expect(listOf(trigger).getByRole("option")).toHaveCount(1);
-      await page.keyboard.press("Enter");
-      await expect(trigger).toHaveAttribute("aria-expanded", "false");
-    };
-    const read = async (name: string, trigger: Locator) => {
-      await expect(trigger, `${name} does not show the value picked`).toContainText(LONG_TITLE);
-      for (const what of await longValueDrawing(trigger)) wrong.push(`${name}: ${what}`);
-    };
-
-    await openIssuesTab(page, "CORE", "List");
-    await page
-      .getByTestId("main-content")
-      .getByRole("checkbox", { exact: true, name: `Select ${scene.member}` })
-      .check();
-    const moveTo = listTrigger(page, "Move to epic");
-    await pick(moveTo, "regional");
-    await read("the List's Move to epic", moveTo);
-
-    await page.goto("/projects/CORE/issues?group=epic");
-    await page
-      .getByRole("row")
-      .filter({ has: page.getByRole("button", { name: /Short epic/ }) })
-      .getByRole("button", { name: "Epic actions ▾" })
-      .click();
-    const mergeInto = listTrigger(page, "Merge into another epic");
-    await pick(mergeInto, "regional");
-    await read("an epic's Merge into another epic", mergeInto);
-
     await page.goto(`/issues/${scene.documented}/spec`);
     const version = listTrigger(page, "Version");
-    await pick(version, "regional");
-    await read("the Spec tab's Version", version);
-    expect(wrong, wrong.join("; ")).toEqual([]);
+    await version.click();
+    await expect(listOf(version).getByRole("combobox")).toBeFocused();
+    await page.keyboard.type("regional");
+    await expect(listOf(version).getByRole("option")).toHaveCount(1);
+    await page.keyboard.press("Enter");
+    await expect(version).toHaveAttribute("aria-expanded", "false");
+    await expect(version, "the Spec view's Version does not show the value picked").toContainText(
+      LONG_TITLE
+    );
+    const wrong = await longValueDrawing(version);
+    expect(wrong, `the Spec view's Version: ${wrong.join("; ")}`).toEqual([]);
   }
 );

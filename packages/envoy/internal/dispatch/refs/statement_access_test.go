@@ -69,16 +69,12 @@ func linkToOwnBlocks(t *testing.T, ctx context.Context, pool *store.Pool, issue,
 			if err != nil {
 				t.Fatal(err)
 			}
-			made, value := "changed_revision", "1"
-			if kind == ItemMessage {
-				made, value = "made_at", "now()"
-			}
 			id := uuid.NewString()
 			node := itemBlockNodeID(kind, id, "b1")
 			insertItemWithID(t, tx, kind, id, issue)
 			if _, err := tx.Exec(ctx, `
-				insert into `+tables.blocks+` (`+tables.item+`, block_id, node_id, position, type, text_sha256, excerpt, `+made+`, changed_at)
-				values ($1::uuid, 'b1', $2, 0, 'paragraph', 'sha', 'cites', `+value+`, now())
+				insert into `+tables.blocks+` (`+tables.item+`, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
+				values ($1::uuid, 'b1', $2, 0, 'paragraph', 'sha', 'cites', 1, now())
 			`, id, node); err != nil {
 				t.Fatalf("index the block of the %s of %s: %v", kind, issue, err)
 			}
@@ -262,15 +258,15 @@ func TestTheReferencesStatementsWithholdARowBeforeTheyFoldIt(t *testing.T) {
 
 var ruleProbedTables = []string{
 	"issues", "artifacts", "document_blocks", "asks", "ask_blocks", "comments", "comment_blocks",
-	"messages", "message_blocks", "check_results", "components", "graph_nodes", "graph_tuples",
+	"check_results", "components", "graph_nodes", "graph_tuples",
 }
 
 var ruleAliases = []string{
 	"source_document", "source_block", "source_component", "source_result", "source_item",
-	"owner_document", "source_node", "clause_issue", "message_node", "hidden_node",
+	"owner_document", "source_node", "clause_issue", "direct_post", "direct_root", "hidden_node",
 }
 
-var ownRowRuleAliases = []string{"source_node", "message_node"}
+var ownRowRuleAliases = []string{"source_node"}
 
 var (
 	planAliasCopy = regexp.MustCompile(`_\d+$`)
@@ -591,7 +587,7 @@ func TestTheHeldReferencesStatementsReadEachRuleByItsKey(t *testing.T) {
 	}
 
 	loaders := held(listedStoredNodeAlias)
-	for _, kind := range []string{"issue", "artifact", "ask", "comment", "message"} {
+	for _, kind := range []string{"issue", "artifact", "ask", "comment"} {
 		if !slices.ContainsFunc(loaders, func(statement explaintest.Statement) bool {
 			return strings.Contains(statement.SQL, listedStoredNodeAlias+".kind = '"+kind+"'")
 		}) {
@@ -606,19 +602,25 @@ func TestTheHeldReferencesStatementsReadEachRuleByItsKey(t *testing.T) {
 			{"with no condition on (kind, id)", [][2]string{{".kind = '", ".kind || '' = '"}, {".id = any(", ".id || '' = any("}}},
 			{"by kind alone", [][2]string{{".id = any(", ".id || '' = any("}}},
 		} {
-			sql := statement.SQL
-			for _, part := range control.parts {
-				from := listedStoredNodeAlias + part[0]
-				if strings.Count(sql, from) != 1 {
-					t.Fatalf("loader statement %d holds %q %d times, not once: %s", index+1, from, strings.Count(sql, from), statementHead(sql))
-				}
-				sql = strings.Replace(sql, from, listedStoredNodeAlias+part[1], 1)
+			reads := strings.Count(statement.SQL, listedStoredNodeAlias+".kind = '")
+			if reads == 0 {
+				t.Fatalf("loader statement %d reads no stored rows by their kind: %s", index+1, statementHead(statement.SQL))
 			}
-			for _, mode := range explaintest.PlanCacheModes {
-				name := fmt.Sprintf("loader statement %d reading its stored rows %s under %s", index+1, control.name, mode)
-				planned := plan(explaintest.Statement{SQL: sql, Args: statement.Args}, mode)
-				explaintest.RequireControlFails(t, name, "the control", "a read of the list's stored rows by (kind, id) from one of every row of the index", planned,
-					func(tb testing.TB) { requireRuleReadsKeyed(tb, keys, name, planned) })
+			for read := range reads {
+				sql := statement.SQL
+				for _, part := range control.parts {
+					pieces := strings.Split(sql, listedStoredNodeAlias+part[0])
+					if read+1 >= len(pieces) {
+						t.Fatalf("loader statement %d holds %q %d times, not once in each read of its stored rows: %s", index+1, listedStoredNodeAlias+part[0], len(pieces)-1, statementHead(sql))
+					}
+					sql = strings.Join(pieces[:read+1], listedStoredNodeAlias+part[0]) + listedStoredNodeAlias + part[1] + strings.Join(pieces[read+1:], listedStoredNodeAlias+part[0])
+				}
+				for _, mode := range explaintest.PlanCacheModes {
+					name := fmt.Sprintf("loader statement %d making its read %d of stored rows %s under %s", index+1, read+1, control.name, mode)
+					planned := plan(explaintest.Statement{SQL: sql, Args: statement.Args}, mode)
+					explaintest.RequireControlFails(t, name, "the control", "a read of the list's stored rows by (kind, id) from one of every row of the index", planned,
+						func(tb testing.TB) { requireRuleReadsKeyed(tb, keys, name, planned) })
+				}
 			}
 		}
 	}

@@ -1,5 +1,5 @@
 import { beforeAll, expect, test } from "bun:test";
-import { askOpenerAttributes } from "@legion/contracts";
+import { askOpenerAttributes, type BlockTypeSchema } from "@legion/contracts";
 import {
   askBlockEditingPlugin,
   editingAskBlockPos,
@@ -14,7 +14,6 @@ import {
   TextSelection,
 } from "@legion/proof-editor/testing";
 
-import type { BlockTypeSchema } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
   askBlockFacts,
@@ -278,7 +277,7 @@ test("a role task draws whole issues and documentless default tasks with its oth
     attributes: {
       role: { kind: "string" },
       steps: { kind: "string" },
-      needs: { kind: "block[]", targets: ["plan_task"], issue_tree_creatable_since: 26 },
+      needs: { kind: "block[]", targets: ["plan_task"], issue_tree_creatable_since: 27 },
       attests: { kind: "block[]", targets: ["plan_task"] },
     },
   };

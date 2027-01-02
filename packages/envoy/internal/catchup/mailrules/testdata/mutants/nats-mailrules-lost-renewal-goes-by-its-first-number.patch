@@ -1,0 +1,16 @@
+# nats-mailrules-lost-renewal-goes-by-its-first-number: the log lost the renewal of a list, and the number of its first writing, which stands, hides that.
+# package: ./internal/catchup/mailrules/
+# must fail: TestEveryReconciliationGapKeepsItsContractStart/previous_log_lost_renewal
+# package: ./internal/catchup/lists/
+# must fail: TestTheGapForALostEndCanBeginEarlierOnceItTookTheNewestList/the_log_lost_the_renewal_of_a_list
+--- a/packages/envoy/internal/catchup/mailrules/list_base.go
++++ b/packages/envoy/internal/catchup/mailrules/list_base.go
+@@ -53,7 +53,7 @@
+ // LostNewest reports whether the loss of the log's end above through took the newest writing of a list.
+ // A renewal is one, so its own number counts and never the first one.
+ func LostNewest(newest *ListEntry, previousLogID string, through uint64) bool {
+-	return newest != nil && newest.LogID == previousLogID && newest.Number > through
++	return newest != nil && newest.LogID == previousLogID && firstNumber(*newest) > through
+ }
+ 
+ func (g owedListGap) join(next owedListGap) owedListGap {

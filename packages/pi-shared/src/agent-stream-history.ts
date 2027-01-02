@@ -4,6 +4,7 @@ import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
   AGENT_STREAM_TRUNCATION_SUFFIX,
+  type AgentStreamFailure,
   type AgentStreamFrame,
   type AgentStreamHistoryPage,
   type AgentStreamPart,
@@ -192,19 +193,29 @@ function signHistory(secret: Uint8Array, body: string): string {
   return createHmac("sha256", secret).update(body).digest("base64url");
 }
 
-export function historyCursor(secret: Uint8Array, entry: OrderedHistoryEntry | undefined): string {
-  const body = entry === undefined ? "tail" : `${entry.at}:${historyTie(entry)}`;
+export function signedCursor(secret: Uint8Array, body: string): string {
   return `${body}.${signHistory(secret, body)}`;
 }
 
-export function readHistoryCursor(secret: Uint8Array, before: string): HistoryBoundary | undefined {
+export function signedCursorBody(secret: Uint8Array, before: string): string | undefined {
   if (before.length > AGENT_STREAM_HISTORY_CURSOR_BYTES) return undefined;
   const end = before.lastIndexOf(".");
   if (end === -1) return undefined;
   const body = before.slice(0, end);
   const expected = Buffer.from(signHistory(secret, body));
   const received = Buffer.from(before.slice(end + 1));
-  if (expected.length !== received.length || !timingSafeEqual(expected, received)) return undefined;
+  return expected.length === received.length && timingSafeEqual(expected, received)
+    ? body
+    : undefined;
+}
+
+export function historyCursor(secret: Uint8Array, entry: OrderedHistoryEntry | undefined): string {
+  return signedCursor(secret, entry === undefined ? "tail" : `${entry.at}:${historyTie(entry)}`);
+}
+
+export function readHistoryCursor(secret: Uint8Array, before: string): HistoryBoundary | undefined {
+  const body = signedCursorBody(secret, before);
+  if (body === undefined) return undefined;
   if (body === "tail") return body;
   const separator = body.indexOf(":");
   return { at: Number(body.slice(0, separator)), tie: body.slice(separator + 1) };
@@ -245,11 +256,23 @@ class JsonArrayBudget {
     this.charge(bytes);
     return true;
   }
+
+  tryGrow(bytes: number): boolean {
+    if (this.#bytes + bytes > this.#limit) return false;
+    this.#bytes += bytes;
+    return true;
+  }
 }
 
 export class HistoryFrames {
   readonly #budget = new JsonArrayBudget(AGENT_STREAM_LIMITS.historyBytes);
   readonly #frames: AgentStreamFrame[] = [];
+  readonly #described: {
+    readonly at: number;
+    readonly frame: AgentStreamFrame;
+    readonly bytes: number;
+  }[] = [];
+  readonly #failed: { readonly at: number; readonly failure: AgentStreamFailure }[] = [];
   readonly #tail: readonly AgentStreamFrame[] | undefined;
   first: OrderedHistoryEntry | undefined;
   cut = false;
@@ -265,27 +288,105 @@ export class HistoryFrames {
     return this.#frames.length === 0 ? undefined : this.#budget.remaining;
   }
 
-  tryAdd(entry: OrderedHistoryEntry, frame: AgentStreamFrame, bytes = jsonBytes(frame)): boolean {
+  tryAdd(
+    entry: OrderedHistoryEntry,
+    frame: AgentStreamFrame,
+    bytes = jsonBytes(frame),
+    described?: { readonly frame: AgentStreamFrame; readonly bytes: number },
+    failure?: AgentStreamFailure
+  ): boolean {
     if (!this.#budget.tryAdd(bytes)) {
       this.cut = true;
       return false;
     }
+    if (described !== undefined) {
+      this.#described.push({ ...described, at: this.#frames.length });
+    }
+    if (failure !== undefined) this.#failed.push({ at: this.#frames.length, failure });
     this.#frames.push(frame);
     this.first = entry;
     return true;
   }
 
   finish(): AgentStreamFrame[] {
+    for (const { at, bytes, frame } of this.#described) {
+      const plain = this.#frames[at];
+      if (plain !== undefined && this.#budget.tryGrow(bytes - jsonBytes(plain))) {
+        this.#frames[at] = frame;
+      }
+    }
+    for (const { at, failure } of this.#failed) {
+      const shown = this.#frames[at];
+      if (shown === undefined) continue;
+      const failed = agentStreamFrameWithFailure(shown, failure);
+      if (this.#budget.tryGrow(jsonBytes(failed) - jsonBytes(shown))) this.#frames[at] = failed;
+    }
     this.#frames.reverse();
     if (this.#tail !== undefined) this.#frames.push(...this.#tail);
     return this.#frames;
   }
 }
 
+function describedPart(part: AgentStreamPart): boolean {
+  return (
+    part.type === "tool-call" &&
+    (part.kind !== undefined ||
+      part.status !== undefined ||
+      part.startedAt !== undefined ||
+      part.view !== undefined)
+  );
+}
+
+function withoutToolDescription(part: AgentStreamPart): AgentStreamPart {
+  if (part.type !== "tool-call") return part;
+  const { argsText, title, toolCallId, toolName } = part;
+  return {
+    argsText,
+    toolCallId,
+    toolName,
+    type: "tool-call",
+    ...(title !== undefined && { title }),
+  };
+}
+
+export function agentStreamFrameWithoutTools(frame: AgentStreamFrame): AgentStreamFrame {
+  if (frame.kind === "tool-result") {
+    const { endedAt, status, view, ...held } = frame.result;
+    if (endedAt === undefined && status === undefined && view === undefined) return frame;
+    return { ...frame, result: held };
+  }
+  if (frame.kind !== "message" || !frame.message.parts.some(describedPart)) return frame;
+  const parts = frame.message.parts.map(withoutToolDescription);
+  return { ...frame, message: { ...frame.message, parts } };
+}
+
+export function splitAgentStreamFailure(frame: AgentStreamFrame): {
+  readonly frame: AgentStreamFrame;
+  readonly failure?: AgentStreamFailure;
+} {
+  if (frame.kind !== "message" || frame.message.failure === undefined) return { frame };
+  const { failure, ...message } = frame.message;
+  return { failure, frame: { ...frame, message } };
+}
+
+export function agentStreamFrameWithFailure(
+  frame: AgentStreamFrame,
+  failure: AgentStreamFailure
+): AgentStreamFrame {
+  return frame.kind === "message" ? { ...frame, message: { ...frame.message, failure } } : frame;
+}
+
 function fitHistoryFrame(frame: AgentStreamFrame): { frame: AgentStreamFrame; bytes: number } {
   const bytes = jsonBytes(frame);
-  if (bytes <= MAX_HISTORY_FRAME_BYTES || frame.kind !== "message") {
-    return { frame, bytes };
+  if (bytes <= MAX_HISTORY_FRAME_BYTES) return { frame, bytes };
+  const plain = agentStreamFrameWithoutTools(frame);
+  if (frame.kind !== "message") {
+    return plain === frame ? { frame, bytes } : { bytes: jsonBytes(plain), frame: plain };
+  }
+  const bare = plain.kind === "message" ? plain.message.parts : frame.message.parts;
+  const plainBytes = jsonBytes(plain);
+  if (plainBytes <= MAX_HISTORY_FRAME_BYTES) {
+    return { bytes: plainBytes, frame: plain };
   }
   const marker = { type: "text", text: AGENT_STREAM_TRUNCATION_SUFFIX } as const;
   const parts: AgentStreamPart[] = [];
@@ -293,7 +394,7 @@ function fitHistoryFrame(frame: AgentStreamFrame): { frame: AgentStreamFrame; by
   const emptyBytes = jsonBytes(clipped);
   const budget = new JsonArrayBudget(AGENT_STREAM_LIMITS.historyBytes - emptyBytes);
   budget.charge(jsonBytes(marker));
-  for (const part of frame.message.parts) {
+  for (const part of bare) {
     if (!budget.tryAdd(jsonBytes(part))) break;
     parts.push(part);
   }
@@ -348,6 +449,9 @@ export class TranscriptRows {
   readonly #rows: TranscriptRow[] = [];
   readonly #bySlot = new Map<string, TranscriptRow>();
   #unsorted = false;
+  readonly #added: TranscriptRow[] = [];
+  readonly #byTie = new Map<string, TranscriptRow>();
+  #tied = 0;
 
   add(key: string, at: number, position: number): void {
     const held = this.#bySlot.get(key);
@@ -360,6 +464,11 @@ export class TranscriptRows {
     if (last !== undefined && compareHistory(last, row) > 0) this.#unsorted = true;
     this.#rows.push(row);
     this.#bySlot.set(key, row);
+    this.#added.push(row);
+  }
+
+  has(key: string): boolean {
+    return this.#bySlot.has(key);
   }
 
   move(key: string, at: number): void {
@@ -372,6 +481,18 @@ export class TranscriptRows {
     this.#rows.splice(firstAtOrAfter(this.#rows, row), 1);
     row.at = at;
     this.#rows.splice(firstAtOrAfter(this.#rows, row), 0, row);
+  }
+
+  tieNext(): boolean {
+    const row = this.#added[this.#tied];
+    if (row === undefined) return false;
+    this.#byTie.set(historyTie(row), row);
+    this.#tied += 1;
+    return true;
+  }
+
+  positionOfTie(tie: string): number | undefined {
+    return this.#byTie.get(tie)?.position;
   }
 
   page(boundary: HistoryBoundary, held: { has(key: string): boolean }): TranscriptRow[] {
@@ -411,12 +532,19 @@ export async function buildHistoryPage<T extends OrderedHistoryEntry>(
       kept.cut = true;
       break;
     }
-    const { frame, bytes } = fitHistoryFrame(body);
-    if (bytes > MAX_HISTORY_FRAME_BYTES) {
+    const { failure, frame: bare } = splitAgentStreamFailure(body);
+    const fit = fitHistoryFrame(bare);
+    if (fit.bytes > MAX_HISTORY_FRAME_BYTES) {
       kept.first = entry;
       continue;
     }
-    if (!kept.tryAdd(entry, frame, bytes)) break;
+    const plain = agentStreamFrameWithoutTools(fit.frame);
+    if (plain === fit.frame) {
+      if (!kept.tryAdd(entry, fit.frame, fit.bytes, undefined, failure)) break;
+      continue;
+    }
+    const described = { bytes: fit.bytes, frame: fit.frame };
+    if (!kept.tryAdd(entry, plain, jsonBytes(plain), described, failure)) break;
   }
   return {
     kind: "history",

@@ -1,19 +1,19 @@
+import type { Issue, IssueSummary, StatusChangeAnswer, UpdateIssueInput } from "@legion/contracts";
 import { useMutation } from "@tanstack/react-query";
 import { useCallback, useState } from "react";
-
 import { ApiError, issuePatchRequest } from "../../api/client";
 import { boardMoveMutationKey } from "../../api/queries";
-import type { Issue, IssueSummary, StatusChangeAnswer, UpdateIssueInput } from "../../api/types";
+import type { IssueStatus } from "../../lib/issue-status";
 import {
   cardClosesOverOpenChild,
   isParentStatusConflict,
   type ParentStatusQuestion,
   useParentStatusMove,
 } from "../issue/parent-status/useParentStatusMove";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { doubtedNote } from "../writes/keyed-write";
 import { useStableMutationOptions } from "../writes/stable-mutation-options";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { type IssueStatus, moveIssue, moveIssueToLane, type PriorityLane } from "./board-model";
+import { moveIssue, moveIssueToLane, type PriorityLane } from "./board-model";
 
 export const staleBoardMessage =
   "The board changed while you were moving this card - refreshed, try again.";
@@ -43,11 +43,13 @@ interface MoveListener {
 }
 
 function moveFailure(cause: unknown, key: string): string {
-  if (cause instanceof SendStoppedError) {
-    return stoppedWriteNote(`the move of ${key}`, "made", {
-      anew: "The board is read again from Dispatch, and moving the card again sends a new move.",
-    });
-  }
+  const doubted = doubtedNote(
+    cause,
+    `the move of ${key}`,
+    "made",
+    "The board is read again from Dispatch, and moving the card again sends a new move."
+  );
+  if (doubted !== undefined) return doubted;
   if (cause instanceof ApiError) {
     return cause.code === "RANK_INPUT" ? staleBoardMessage : cause.message;
   }

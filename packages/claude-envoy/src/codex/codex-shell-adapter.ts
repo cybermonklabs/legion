@@ -1,21 +1,5 @@
-import { shellCommandFrom } from "@legion/contracts/agent-stream"
-import {
-  checkShellRefusal,
-  executeShellCommand,
-  getRunningCommand,
-  SHELL_COMMAND_LIMIT_MS,
-  type ShellCommandOutcome,
-  type ShellHostAdapter,
-  type ShellSessionState,
-  stopAllCommands,
-  stopSessionCommands,
-} from "@legion/envoy-client/shell-host"
-import type { ShellConfig } from "@legion/envoy-client/typed-shell"
-import {
-  shellCommandMessage,
-  shellCommandMovedReport,
-  shellCommandShutdownReport,
-} from "@legion/envoy-client/typed-shell"
+import type { ShellHostAdapter, ShellSessionState } from "@legion/envoy-client/shell-host"
+import { type HostEnvironment, hostShellConfig } from "../host-process-env"
 
 export interface CodexShellState {
   threadId(): string
@@ -35,7 +19,8 @@ export interface CodexShellCallbacks {
 
 export function createCodexShellAdapter(
   state: CodexShellState,
-  callbacks?: CodexShellCallbacks,
+  callbacks: CodexShellCallbacks | undefined,
+  hostEnv: HostEnvironment,
 ): ShellHostAdapter {
   const session: ShellSessionState = {
     sessionId: state.threadId(),
@@ -46,7 +31,8 @@ export function createCodexShellAdapter(
   }
   return {
     session,
-    shellConfig: () => defaultCodexShellConfig(),
+    ...(callbacks?.warn === undefined ? {} : { warn: callbacks.warn }),
+    shellConfig: () => hostShellConfig(hostEnv),
     onCommandStarted: (threadId, claim) => {
       callbacks?.onCommandStarted?.(threadId, claim.command)
     },
@@ -58,46 +44,4 @@ export function createCodexShellAdapter(
       : {}),
     ...(callbacks?.onReport !== undefined ? { onReport: callbacks.onReport } : {}),
   }
-}
-
-function defaultCodexShellConfig(): ShellConfig {
-  const shell = process.env["SHELL"] ?? "/bin/bash"
-  const env: Record<string, string | undefined> = {}
-  for (const [key, value] of Object.entries(process.env)) {
-    env[key] = value
-  }
-  return { shell, env }
-}
-
-export async function runCodexShellCommand(
-  adapter: ShellHostAdapter,
-  threadId: string,
-  body: string,
-  options?: {
-    readonly messageId?: string
-    readonly limitMs?: number
-  },
-): Promise<ShellCommandOutcome | undefined> {
-  const command = shellCommandFrom(body)
-  if (command === undefined) return undefined
-  return executeShellCommand(adapter, threadId, command, body, {
-    limitMs: options?.limitMs ?? SHELL_COMMAND_LIMIT_MS,
-    ...(options?.messageId !== undefined ? { messageId: options.messageId } : {}),
-  })
-}
-
-export function refuseCodexShellOnClose(shuttingDown: boolean, body: string): string {
-  return shuttingDown ? shellCommandShutdownReport(body) : shellCommandMovedReport(body)
-}
-
-export {
-  checkShellRefusal,
-  getRunningCommand,
-  SHELL_COMMAND_LIMIT_MS,
-  type ShellCommandOutcome,
-  type ShellHostAdapter,
-  shellCommandFrom,
-  shellCommandMessage,
-  stopAllCommands,
-  stopSessionCommands,
 }

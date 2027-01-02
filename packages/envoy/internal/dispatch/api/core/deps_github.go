@@ -1,10 +1,10 @@
 package core
 
 import (
+	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type GithubDeps struct {
@@ -15,7 +15,7 @@ type GithubDeps struct {
 	// GitHub App key. Other GitHub work must use GitHub.
 	ResultsGitHub *githubapp.Client
 	// GitHubConnections opens user tokens for verified browser principals only. Nil is public-only.
-	GitHubConnections *store.GitHubConnections
+	GitHubConnections *dispatchgithub.Connections
 	// GitHubOAuth is the GitHub App's OAuth client of the account link (DepsInput.GitHubOAuth): what
 	// refreshes a linked account's expired token pair and revokes an unlinked account's token. Nil
 	// refreshes and revokes nothing.

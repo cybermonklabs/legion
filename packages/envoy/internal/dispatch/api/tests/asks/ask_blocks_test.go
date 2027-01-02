@@ -13,15 +13,15 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -38,20 +38,18 @@ func TestAnAnsweredBlockAskReadsAnsweredInTheAsksOfItsDocumentsText(t *testing.T
 	if _, err := apitest.ReplaceDocumentText(database, documentService, issue.PrimaryArtifactID, ":::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n", model.Actor{Kind: "session", ID: "session-1"}); err != nil {
 		t.Fatalf("write ask block: %v", err)
 	}
-	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Ship it?", "actor": model.Actor{Kind: "session", ID: "session-1"},
 	})
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create indexed ask: status=%d body=%s", created.Code, created.Body.String())
 	}
 	askID := apitest.DecodeBody[model.Ask](t, created).ID
-	if _, err := database.Pool.Exec(context.Background(), `
+	facts.ExecItems(t, database.Pool, `
 		update asks set block_id = 'ask-1', block_artifact_id = $2 where id = $1
-	`, askID, issue.PrimaryArtifactID); err != nil {
-		t.Fatalf("attach indexed ask to block: %v", err)
-	}
-	answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
-		"selected": []string{}, "text": "Yes.",
+	`, askID, issue.PrimaryArtifactID)
+	answered := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+askID+"/state", map[string]any{
+		"state": "answered", "expected_edited_at": nil, "selected": []string{}, "text": "Yes.",
 	}, "alice")
 	if answered.Code != http.StatusOK {
 		t.Fatalf("answer ask: status=%d body=%s", answered.Code, answered.Body.String())
@@ -75,7 +73,7 @@ func TestTheTextRoutesServeAReaderOfAsksNoAskAttributeAndEveryOtherReaderTheKept
 	if _, err := apitest.ReplaceDocumentText(database, documentService, issue.PrimaryArtifactID, stripped, model.Actor{Kind: "session", ID: "session-1"}); err != nil {
 		t.Fatalf("write ask block: %v", err)
 	}
-	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Ship it?", "options": []map[string]string{{"label": "Ship", "description": "Now."}, {"label": "Hold", "description": "Later."}},
 		"actor": model.Actor{Kind: "session", ID: "session-1"},
 	})
@@ -83,16 +81,21 @@ func TestTheTextRoutesServeAReaderOfAsksNoAskAttributeAndEveryOtherReaderTheKept
 		t.Fatalf("create indexed ask: status=%d body=%s", created.Code, created.Body.String())
 	}
 	askID := apitest.DecodeBody[model.Ask](t, created).ID
-	if _, err := database.Pool.Exec(context.Background(), `
+	facts.ExecItems(t, database.Pool, `
 		update asks set block_id = 'ask-1', block_artifact_id = $2 where id = $1
-	`, askID, issue.PrimaryArtifactID); err != nil {
-		t.Fatalf("attach indexed ask to block: %v", err)
-	}
-	answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
-		"selected": []string{"Ship"}, "text": "Ship it now.",
+	`, askID, issue.PrimaryArtifactID)
+	answered := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+askID+"/state", map[string]any{
+		"state": "answered", "expected_edited_at": nil, "selected": []string{"Ship"}, "text": "Ship it now.",
 	}, "alice")
 	if answered.Code != http.StatusOK {
 		t.Fatalf("answer ask: status=%d body=%s", answered.Code, answered.Body.String())
+	}
+	references := "/api/v2/reference-reads?read=/api/v2/asks/" + askID
+	for _, readsAsks := range []bool{true, false} {
+		response := apitest.TextRead(t, handler, references, readsAsks)
+		if vary := response.Header().Values("Vary"); response.Code != http.StatusOK || !slices.Contains(vary, contracts.DispatchAsksHeader) {
+			t.Errorf("GET %s (Dispatch-Asks %t): %d with Vary = %v, want 200 with %s named in it", references, readsAsks, response.Code, vary, contracts.DispatchAsksHeader)
+		}
 	}
 	type servedText struct {
 		Markdown string          `json:"markdown"`
@@ -164,11 +167,7 @@ func TestSearchAskBlockOptionDescription(t *testing.T) {
 		t.Fatalf("write ask block: status=%d body=%s", edited.Code, edited.Body.String())
 	}
 	ask := testwait.Until(t, "the typed ask block to settle into the inbox (whether the inbox listed it)", func() (model.Ask, bool) {
-		inbox := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice")
-		if inbox.Code != http.StatusOK {
-			t.Fatalf("read inbox: status=%d body=%s", inbox.Code, inbox.Body.String())
-		}
-		for _, ask := range apitest.DecodeBody[[]model.Ask](t, inbox) {
+		for _, ask := range inboxAsks[model.Ask](t, handler, "alice") {
 			if ask.BlockID != nil && *ask.BlockID == "agent-ask" {
 				return ask, true
 			}
@@ -425,19 +424,18 @@ func TestAnUploadedCopyOfASpecOpensNoAskForItsCopiedBlocks(t *testing.T) {
 		apitest.AwaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, block.id, block.question)
 	}
 	asks := map[string]string{}
-	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks", nil, "alice")
-	for _, ask := range apitest.DecodeBody[[]model.Ask](t, listed) {
+	for _, ask := range issueAsks(t, handler, issue.Key) {
 		if ask.BlockID != nil {
 			asks[*ask.BlockID] = ask.ID
 		}
 	}
-	if answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+asks["rec-answered"]+"/answer", map[string]any{
-		"selected": []string{"Yes"},
+	if answered := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+asks["rec-answered"]+"/state", map[string]any{
+		"state": "answered", "expected_edited_at": nil, "selected": []string{"Yes"},
 	}, "alice"); answered.Code != http.StatusOK {
 		t.Fatalf("answer: status=%d body=%s", answered.Code, answered.Body.String())
 	}
-	if resolved := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+asks["rec-resolved"]+"/resolve", map[string]any{
-		"kind": "resolved", "reason": "Waived.",
+	if resolved := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+asks["rec-resolved"]+"/state", map[string]any{
+		"state": "resolved", "reason": "Waived.",
 	}, "alice"); resolved.Code != http.StatusOK {
 		t.Fatalf("resolve: status=%d body=%s", resolved.Code, resolved.Body.String())
 	}
@@ -466,8 +464,7 @@ func TestAnUploadedCopyOfASpecOpensNoAskForItsCopiedBlocks(t *testing.T) {
 	})
 	testserver.AwaitSettled(t, database, copied)
 	var onCopy []string
-	all := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks", nil, "alice")
-	for _, ask := range apitest.DecodeBody[[]model.Ask](t, all) {
+	for _, ask := range issueAsks(t, handler, issue.Key) {
 		if ask.BlockArtifact != nil && ask.BlockArtifact.ID == copied {
 			onCopy = append(onCopy, *ask.BlockID+" "+ask.State)
 		}
@@ -504,7 +501,7 @@ func TestAnsweringOrResolvingACopysSourceSettlesTheCopy(t *testing.T) {
 	apitest.AwaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "later-answered", "Ship on Monday?")
 	apitest.AwaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "later-resolved", "Write the changelog?")
 	asks := map[string]string{}
-	for _, ask := range apitest.DecodeBody[[]model.Ask](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks", nil, "alice")) {
+	for _, ask := range issueAsks(t, handler, issue.Key) {
 		if ask.BlockID != nil {
 			asks[*ask.BlockID] = ask.ID
 		}
@@ -523,13 +520,13 @@ func TestAnsweringOrResolvingACopysSourceSettlesTheCopy(t *testing.T) {
 		`#later-resolved state="open" copied_from="`+asks["later-resolved"]+`"`,
 	), nil)
 
-	if answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+asks["later-answered"]+"/answer", map[string]any{
-		"selected": []string{"Yes"}, "text": "From the record.",
+	if answered := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+asks["later-answered"]+"/state", map[string]any{
+		"state": "answered", "expected_edited_at": nil, "selected": []string{"Yes"}, "text": "From the record.",
 	}, "alice"); answered.Code != http.StatusOK {
 		t.Fatalf("answer the source: status=%d body=%s", answered.Code, answered.Body.String())
 	}
-	if resolved := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+asks["later-resolved"]+"/resolve", map[string]any{
-		"kind": "resolved", "reason": "Waived.",
+	if resolved := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+asks["later-resolved"]+"/state", map[string]any{
+		"state": "resolved", "reason": "Waived.",
 	}, "alice"); resolved.Code != http.StatusOK {
 		t.Fatalf("resolve the source: status=%d body=%s", resolved.Code, resolved.Body.String())
 	}
@@ -565,7 +562,7 @@ func TestAnAnswerToACopysSourceAfterItsRewordingOpensTheCopysOwnAsk(t *testing.T
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Source reworded after its copy", spec)
 	apitest.AwaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "ship", "Ship on Monday?")
 	var source string
-	for _, ask := range apitest.DecodeBody[[]model.Ask](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks", nil, "alice")) {
+	for _, ask := range issueAsks(t, handler, issue.Key) {
 		if ask.BlockID != nil && *ask.BlockID == "ship" {
 			source = ask.ID
 		}
@@ -582,7 +579,7 @@ func TestAnAnswerToACopysSourceAfterItsRewordingOpensTheCopysOwnAsk(t *testing.T
 	apitest.AwaitTextShows(t, handler, copied, "its open source",
 		apitest.Contains(`#ship state="open" copied_from="`+source+`"`), nil)
 
-	reworded := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+source, map[string]any{
+	reworded := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/asks/"+source, map[string]any{
 		"question": "Ship on Tuesday?",
 		"options":  []model.AskOption{{Label: "Tuesday", Description: "Ship it."}, {Label: "No", Description: "Later."}},
 	}, "alice")
@@ -590,15 +587,15 @@ func TestAnAnswerToACopysSourceAfterItsRewordingOpensTheCopysOwnAsk(t *testing.T
 		t.Fatalf("reword the source: status=%d body=%s", reworded.Code, reworded.Body.String())
 	}
 	editedAt := apitest.DecodeBody[model.Ask](t, reworded).EditedAt
-	if answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+source+"/answer", map[string]any{
-		"selected": []string{"Tuesday"}, "expected_edited_at": editedAt,
+	if answered := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+source+"/state", map[string]any{
+		"state": "answered", "selected": []string{"Tuesday"}, "expected_edited_at": editedAt,
 	}, "alice"); answered.Code != http.StatusOK {
 		t.Fatalf("answer the reworded source: status=%d body=%s", answered.Code, answered.Body.String())
 	}
 	apitest.AwaitTextShows(t, handler, copied, "its own ask",
 		apitest.Contains(`:::ask{#ship urgency="med" multiple="false"}`+"\nShip on Monday?", `#ship state="open"`+"\n"), apitest.Contains(`state="answered"`))
 	var onCopy []string
-	for _, ask := range apitest.DecodeBody[[]model.Ask](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks", nil, "alice")) {
+	for _, ask := range issueAsks(t, handler, issue.Key) {
 		if ask.BlockArtifact != nil && ask.BlockArtifact.ID == copied {
 			onCopy = append(onCopy, *ask.BlockID+" "+ask.State+" "+ask.Question)
 		}
@@ -628,13 +625,13 @@ func TestAnUploadRewordingAnAnsweredAskLeavesItDecidedAndItsCopyOpensItsOwnAsk(t
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Answered ask reworded by upload", monday)
 	apitest.AwaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "ship", "Ship on Monday?")
 	var source string
-	for _, ask := range apitest.DecodeBody[[]model.Ask](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks", nil, "alice")) {
+	for _, ask := range issueAsks(t, handler, issue.Key) {
 		if ask.BlockID != nil && *ask.BlockID == "ship" {
 			source = ask.ID
 		}
 	}
-	if answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+source+"/answer", map[string]any{
-		"selected": []string{"Yes"},
+	if answered := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+source+"/state", map[string]any{
+		"state": "answered", "expected_edited_at": nil, "selected": []string{"Yes"},
 	}, "alice"); answered.Code != http.StatusOK {
 		t.Fatalf("answer the ask: status=%d body=%s", answered.Code, answered.Body.String())
 	}
@@ -648,9 +645,7 @@ func TestAnUploadRewordingAnAnsweredAskLeavesItDecidedAndItsCopyOpensItsOwnAsk(t
 		apitest.Contains("Ship on Monday?", "- Yes: Monday."), nil)
 	apitest.AwaitTextShows(t, handler, issue.PrimaryArtifactID, "the answer on the decided wording",
 		apitest.Contains(`#ship state="answered" answered_by="alice"`, "Ship on Monday?", "- Yes: Monday."), nil)
-	ask := apitest.DecodeBody[struct {
-		Ask model.Ask `json:"ask"`
-	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+source, nil, "alice")).Ask
+	ask := singleAsk(t, handler, source)
 	if ask.State != "answered" || ask.Question != "Ship on Monday?" || ask.Options[0].Label != "Yes" || ask.EditedAt != nil {
 		t.Fatalf("the answered ask reads %s %q %v edited %v after the upload, want it as it was answered", ask.State, ask.Question, ask.Options, ask.EditedAt)
 	}
@@ -692,11 +687,18 @@ func TestOptionlessAskBlockCarriesEmptyOptionsNotNull(t *testing.T) {
 	if options := apitest.AwaitAskBlockEvent(t, handler, issue.Key, "ask.opened", "free-ask").Options; string(options) != "[]" {
 		t.Fatalf("ask.opened options = %s, want []", options)
 	}
-	asks := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks", nil, "alice")
-	for _, ask := range apitest.DecodeBody[[]model.Ask](t, asks) {
-		if ask.BlockID != nil && *ask.BlockID == "free-ask" && ask.Options == nil {
+	listed := false
+	for _, ask := range issueAsks(t, handler, issue.Key) {
+		if ask.BlockID == nil || *ask.BlockID != "free-ask" {
+			continue
+		}
+		listed = true
+		if ask.Options == nil {
 			t.Fatalf("ask row options are nil; want an empty list")
 		}
+	}
+	if !listed {
+		t.Fatal("the issue's asks hold no row of the block free-ask")
 	}
 }
 
@@ -723,13 +725,12 @@ func TestBlockAskIndexedAfterEditKeepsTheWritingActor(t *testing.T) {
 		t.Fatalf("write ask block: status=%d body=%s", edited.Code, edited.Body.String())
 	}
 	apitest.AwaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "edited", "Edited question?")
-	asks := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks", nil, "alice")
 	want := map[string]model.Actor{
 		"seeded": {Kind: "user", ID: "alice"},
 		"edited": {Kind: "session", ID: apitest.SessionActor()["id"].(string)},
 	}
 	seen := 0
-	for _, ask := range apitest.DecodeBody[[]model.Ask](t, asks) {
+	for _, ask := range issueAsks(t, handler, issue.Key) {
 		if ask.BlockID == nil {
 			continue
 		}
@@ -752,7 +753,8 @@ func TestChangingBlockAskReplacesTheAnswerItsTextAnswers(t *testing.T) {
 	handler, _ := testserver.BlockAskHandler(t)
 	issue, askID := apitest.SeedBlockAsk(t, handler, "Change typed ask", "decision", apitest.TransportAsk, "Which transport?")
 	first := testserver.ReadBlockAsk(t, handler, askID)
-	answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
+	answered := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+askID+"/state", map[string]any{
+		"state":              "answered",
 		"selected":           []string{"REST"},
 		"text":               "REST first.",
 		"expected_edited_at": first.EditedAt,
@@ -764,9 +766,10 @@ func TestChangingBlockAskReplacesTheAnswerItsTextAnswers(t *testing.T) {
 	if original.Answer == nil {
 		t.Fatal("initial block answer is missing")
 	}
-	originalAt := core.TimestampValueForTest(original.Answer.At)
+	originalAt := apiform.Timestamp(original.Answer.At)
 
-	changed := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
+	changed := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+askID+"/state", map[string]any{
+		"state": "answered", "expected_edited_at": nil,
 		"selected":           []string{"gRPC"},
 		"expected_answer_at": originalAt,
 	}, "alice")
@@ -777,7 +780,7 @@ func TestChangingBlockAskReplacesTheAnswerItsTextAnswers(t *testing.T) {
 	if updated.Answer == nil || len(updated.Answer.Selected) != 1 || updated.Answer.Selected[0] != "gRPC" || updated.Answer.Text != nil || !updated.Answer.At.After(original.Answer.At) {
 		t.Fatalf("changed block answer = %#v", updated)
 	}
-	if shown := apitest.AgentText(t, handler, issue.PrimaryArtifactID); !strings.Contains(shown, `#decision state="answered" answered_by="alice" answered_at="`+core.TimestampValueForTest(updated.Answer.At)+`" selected=["gRPC"]`+"\n") ||
+	if shown := apitest.AgentText(t, handler, issue.PrimaryArtifactID); !strings.Contains(shown, `#decision state="answered" answered_by="alice" answered_at="`+apiform.Timestamp(updated.Answer.At)+`" selected=["gRPC"]`+"\n") ||
 		strings.Contains(shown, `answer=`) {
 		t.Fatalf("changed block text:\n%s\nwant gRPC selected and no answer", shown)
 	}

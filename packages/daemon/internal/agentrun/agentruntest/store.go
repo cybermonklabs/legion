@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,11 +24,18 @@ type row struct {
 	Origin struct {
 		Kind string `json:"kind"`
 	} `json:"origin"`
-	Parent  string  `json:"parent_tool_use_id"`
-	Cost    float64 `json:"totalCostUSD"`
+	At      time.Time `json:"timestamp"`
+	From    string    `json:"from"`
+	Parent  string    `json:"parent_tool_use_id"`
+	Cost    float64   `json:"totalCostUSD"`
 	Message struct {
 		Content json.RawMessage `json:"content"`
 	} `json:"message"`
+	Attachment struct {
+		Type   string             `json:"type"`
+		ID     string             `json:"source_uuid"`
+		Prompt []acp.ContentBlock `json:"prompt"`
+	} `json:"attachment"`
 }
 
 type part struct {
@@ -36,6 +44,14 @@ type part struct {
 	ID    string         `json:"id"`
 	Call  string         `json:"tool_use_id"`
 	Input map[string]any `json:"input"`
+
+	Source struct {
+		Data string `json:"data"`
+		Kind string `json:"media_type"`
+	} `json:"source"`
+	Resource struct {
+		Text string `json:"text"`
+	} `json:"resource"`
 }
 
 func (r row) parts() []part {
@@ -44,18 +60,44 @@ func (r row) parts() []part {
 	return parts
 }
 
-func (r row) text() string {
-	var texts []string
+func (r row) texts() (texts []string) {
 	for _, part := range r.parts() {
 		if part.Type == "text" {
 			texts = append(texts, part.Text)
 		}
 	}
-	return strings.Join(texts, "\n")
+	return texts
+}
+
+func (r row) text() string { return strings.Join(r.texts(), "\n") }
+
+func (r row) joined() (blocks []acp.ContentBlock) {
+	var texts []string
+	for _, part := range r.parts() {
+		switch part.Type {
+		case "text":
+			texts = append(texts, part.Text)
+		case "resource":
+			texts = append(texts, part.Resource.Text)
+		case "image":
+			blocks = append(blocks, acp.ImageBlock(part.Source.Data, part.Source.Kind))
+		}
+	}
+	if text := strings.TrimSpace(strings.Join(texts, "\n\n")); text != "" {
+		blocks = append([]acp.ContentBlock{acp.TextBlock(text)}, blocks...)
+	}
+	return blocks
 }
 
 func (s store) path() string {
 	return filepath.Join(s.directory, "projects", "-scripted", s.conversation+".jsonl")
+}
+
+func (s store) answer() {
+	s.write(map[string]any{
+		"type": "assistant", "uuid": uuid.NewString(),
+		"message": map[string]any{"role": "assistant", "model": Model, "content": []any{}},
+	})
 }
 
 func (s store) write(row map[string]any) {
@@ -94,6 +136,10 @@ func (s store) rows() ([]row, error) {
 		if json.Unmarshal(line, &read) != nil {
 			continue
 		}
+		if read.Type == "rewound" {
+			rows = rows[:slices.IndexFunc(rows, func(row row) bool { return row.ID == read.From })]
+			continue
+		}
 		rows = append(rows, read)
 	}
 	return rows, nil
@@ -107,8 +153,11 @@ func (a *Agent) Shown(conversation string) []string {
 	}
 	var texts []string
 	for _, row := range rows {
-		if row.Type == "user" && row.Origin.Kind == "human" {
+		switch {
+		case row.Type == "user" && row.Origin.Kind == "human":
 			texts = append(texts, row.text())
+		case len(row.Attachment.Prompt) > 0:
+			texts = append(texts, textOf(row.Attachment.Prompt))
 		}
 	}
 	return texts

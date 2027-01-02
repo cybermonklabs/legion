@@ -1,6 +1,7 @@
 package eval
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -37,6 +38,9 @@ func TestTheSeededStoreHoldsTheSeed(t *testing.T) {
 		t.Fatal(err)
 	}
 	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `drop table issue_role_holders`); err != nil {
+		t.Fatalf("drop the older role-holder table: %v", err)
+	}
 	written, err := WriteSeed(ctx, database, seed)
 	if err != nil || !written {
 		t.Fatalf("WriteSeed on an empty database = %v, %v; want the seed written", written, err)
@@ -83,6 +87,21 @@ func TestTheSeededStoreHoldsTheSeed(t *testing.T) {
 		}
 		if claimedBy != wantClaim || !sameTime(claimed, wantClaimed) {
 			t.Errorf("issue %s is claimed by %q at %v, want %q at %v", want.Key, claimedBy, claimed, wantClaim, wantClaimed)
+		}
+		wantHolders := slices.SortedFunc(slices.Values(want.RoleHolders), func(a, b RoleHolder) int {
+			return cmp.Or(strings.Compare(a.Role, b.Role), strings.Compare(a.Session, b.Session))
+		})
+		var holders []RoleHolder
+		var atCreation bool
+		if err := database.Pool.QueryRow(ctx, `
+			select coalesce(jsonb_agg(jsonb_build_object('role', role, 'session', session) order by role collate "C", session collate "C"), '[]'),
+			       coalesce(bool_and(recorded_at = $2), true)
+			from issue_role_session_holders where issue_key = $1
+		`, want.Key, want.CreatedAt).Scan(&holders, &atCreation); err != nil {
+			t.Fatalf("read the role holders of issue %s: %v", want.Key, err)
+		}
+		if !slices.Equal(holders, wantHolders) || !atCreation {
+			t.Errorf("issue %s holds the role holders %v (each recorded at its creation: %t), want %v, each recorded then", want.Key, holders, atCreation, wantHolders)
 		}
 		if specVersions != 1 || !sameTime(specAt, &want.CreatedAt) {
 			t.Errorf("the spec of issue %s holds %d versions, the first at %v; want 1 at %s", want.Key, specVersions, specAt, want.CreatedAt)
@@ -193,19 +212,24 @@ func TestTheSeededStoreHoldsTheSeed(t *testing.T) {
 		var created time.Time
 		var eventBody *string
 		var eventAt *time.Time
+		var mentions []string
 		if err := database.Pool.QueryRow(ctx, `
-			select m.issue_key, m.author->>'id', m.created_at, e.payload->>'body', e.created_at
-			from messages m
-			left join events e on e.type = 'message.created' and e.payload->>'id' = m.id::text and e.issue_key = m.issue_key
-			where m.id = $1
-		`, ItemID("message", message.ID)).Scan(&issue, &author, &created, &eventBody, &eventAt); err != nil {
+			select c.issue_key, c.author->>'id', c.created_at, e.payload->>'body', e.created_at,
+			  array(select m.target from comment_mentions m where m.comment_id = c.id order by m.target)
+			from comments c
+			left join events e on e.type = 'comment.created' and e.payload->>'id' = c.id::text and e.issue_key = c.issue_key
+			where c.id = $1
+		`, ItemID("message", message.ID)).Scan(&issue, &author, &created, &eventBody, &eventAt, &mentions); err != nil {
 			t.Fatalf("read message %s: %v", message.ID, err)
 		}
 		if issue != message.Issue || author != message.Author || !created.Equal(message.CreatedAt) {
 			t.Errorf("message %s is on %s by %s at %s, want %s by %s at %s", message.ID, issue, author, created, message.Issue, message.Author, message.CreatedAt)
 		}
+		if want := slices.DeleteFunc([]string{sessionRoute(message.To)}, func(target string) bool { return target == "" }); !slices.Equal(mentions, want) {
+			t.Errorf("message %s mentions %v, want %v", message.ID, mentions, want)
+		}
 		if eventBody == nil || *eventBody != message.Body || eventAt == nil || !eventAt.Equal(message.CreatedAt) {
-			t.Errorf("message %s has the message.created event with the body %v at %v, want one on %s with the message's body at %s",
+			t.Errorf("message %s has the comment.created event with the body %v at %v, want one on %s with the message's body at %s",
 				message.ID, eventBody, eventAt, message.Issue, message.CreatedAt)
 		}
 	}
@@ -444,11 +468,11 @@ func reopen(ctx context.Context, database *store.Store, service *docs.Service, k
 	if _, err := tx.Exec(ctx, `update issues set status = 'todo', closed_at = null where key = $1`, key); err != nil {
 		return err
 	}
-	if err := service.MarkReopenOwedAskDocuments(joined, key); err != nil {
+	versions, err := service.ClosedIssueVersions(joined, key, nil)
+	if err != nil {
 		return err
 	}
-	versions, err := service.ClosedIssueVersions(joined, key)
-	if err != nil {
+	if err := service.MarkReopenOwedAskDocuments(joined, key, nil); err != nil {
 		return err
 	}
 	if err := service.FollowClosedIssueVersions(joined, key, versions); err != nil {

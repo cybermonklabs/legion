@@ -134,14 +134,19 @@ func (k *knownLeaderReads) wrap(kv bus.KeyValue) bus.KeyValue {
 
 func (k *knownLeaderReads) open(t *testing.T, url string) *natsgo.Conn {
 	t.Helper()
+	return k.openBucket(t, url, bus.KnownSessionBucket)
+}
+
+func (k *knownLeaderReads) openBucket(t *testing.T, url, bucket string) *natsgo.Conn {
+	t.Helper()
 	conn := testnats.Connect(t, url)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the row's JetStream: %v", err)
 	}
-	leader, err := bus.OpenKeyValue(testwait.Context(t), conn, js, bus.KnownSessionBucket)
+	leader, err := bus.OpenKeyValue(testwait.Context(t), conn, js, bucket)
 	if err != nil {
-		t.Fatalf("open the known-session bucket's leader handle: %v", err)
+		t.Fatalf("open the leader handle of %s: %v", bucket, err)
 	}
 	k.mu.Lock()
 	k.leader = leader
@@ -393,7 +398,7 @@ func admissionRowLastReadsHeld(t *testing.T) {
 	what := "the heartbeat whose last leader reads of its known-session record are each held past their own bound"
 	started, recordBound := a.bounds.Now(), knownRecordWriteBound()
 	window := started.Add(listenerSendRequestBudget).Add(recordBound)
-	ends := []time.Time{started.Add(recordBound), started.Add(2 * recordBound), window.Add(-knownRecordLeaderRead), window}
+	ends := []time.Time{started.Add(recordBound), started.Add(2 * recordBound), started.Add(3 * recordBound), window.Add(-knownRecordLeaderRead), window}
 	ended := 0
 	run := a.heartbeat(t, what, causeWant{path: causeFull, status: http.StatusServiceUnavailable}, func(call *routeCall) {
 		for {
@@ -425,13 +430,42 @@ func admissionRowLastReadsHeld(t *testing.T) {
 		}
 	})
 	a.reads.disarm()
-	if got := held.Load(); got != 4 {
-		t.Errorf("%s made %d last leader reads of its known-session record, want 4: the unchanged path's fence, the answer step of the full path it fell back to, and the one retry of that step's write the record's window still holds, its read before the write and its read after the failed write", what, got)
+	if got := held.Load(); got != 5 {
+		t.Errorf("%s made %d last leader reads of its known-session record, want 5: the unchanged path's fence, the full path's fence after its row write, the answer step of the full path it fell back to, and the one retry of that step's write the record's window still holds, its read before the write and its read after the failed write", what, got)
 	}
 	requireRefused(t, what, run)
 	requireBothPaths(t, what, run)
 	a.requireFullPathRequests(t, what, run, 2)
 	a.bounds.requireRegistrationBounds(t, what, run.bounds, run.started)
+}
+
+func TestAnUnchangedHeartbeatPastItsBudgetEndsItsAdmissionCheckByFinal(t *testing.T) {
+	t.Parallel()
+	a := newAdmissionCase(t, "past_budget")
+	final := a.bounds.Now().Add(listenerSendRequestBudget + knownRecordWriteBound())
+	spend := sync.OnceFunc(func() { a.bounds.Set(final.Add(-knownRecordWriteBound() / 2)) })
+	a.a.deps.afterRegistrationUnlock = func(string) { spend() }
+	checks := make(chan context.Context, 1)
+	a.reads.arm(a.s.id, func(ctx context.Context, n int) error {
+		if n != 2 {
+			return nil
+		}
+		checks <- ctx
+		<-ctx.Done()
+		return ctx.Err()
+	}, nil)
+	fullBefore, unchangedBefore := a.a.registrations(t)
+	call := sendAsync(a.a, http.MethodPost, "/v1/interests/subscribe", a.s.encoded(t, a.s.body))
+	check := testwait.Receive(t, "the heartbeat's second leader read of its known-session record to be held", checks)
+	if full, unchanged := a.a.registrations(t); full != fullBefore || unchanged != unchangedBefore+1 {
+		t.Errorf("UNKNOWN: the held read is the full path's: envoy_listener_registrations_total moved full by %d and unchanged by %d, want unchanged alone by 1", full-fullBefore, unchanged-unchangedBefore)
+	}
+	a.bounds.endBy(t, check, "the unchanged path's admission check")
+	if ended := a.bounds.Now(); ended.After(final) {
+		t.Errorf("the unchanged path's admission check ended %s past final, the end of the registration's budget and of its record write's own bound", ended.Sub(final))
+	}
+	testwait.Receive(t, "the heartbeat to be answered", call.done)
+	requireStatus(t, call.recorder, http.StatusServiceUnavailable, "the heartbeat past its budget whose admission check got no answer")
 }
 
 type roleReadStall struct {

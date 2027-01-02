@@ -1,6 +1,6 @@
-import type { HandoffSummary } from "../../api/types";
-import { compareTimestamps } from "../../lib/timestamps";
+import type { HandoffSummary } from "@legion/contracts";
 import { type InboxListRow, rowId } from "../inbox/list-row";
+import { comparePositions, threadPosition } from "./issue-thread-rows";
 
 export interface HandoffRow {
   readonly kind: "handoff";
@@ -8,6 +8,10 @@ export interface HandoffRow {
 }
 
 export type ThreadsRow = InboxListRow | HandoffRow;
+
+export type HandoffHead = Omit<HandoffSummary, "author"> & {
+  readonly author?: HandoffSummary["author"] | undefined;
+};
 
 export function handoffTitle({
   phase,
@@ -32,32 +36,32 @@ export function handoffSearchHaystack(handoff: HandoffSummary): string {
   return parts.filter(Boolean).join(" ").toLowerCase();
 }
 
+export function handoffPosition(handoff: Pick<HandoffSummary, "created_at" | "id">): string {
+  return threadPosition(handoff.created_at, handoff.id);
+}
+
 export function placeHandoffs<T, H>(
   entries: readonly T[],
-  at: (entry: T) => string,
+  position: (entry: T) => string,
   handoffs: readonly HandoffSummary[],
   boundary: string | undefined,
   entryOf: (handoff: HandoffSummary) => H
 ): (T | H)[] {
   const drawn = handoffs
-    .filter(
-      (handoff) => boundary === undefined || compareTimestamps(handoff.created_at, boundary) >= 0
-    )
-    .sort(
-      (one, two) =>
-        compareTimestamps(two.created_at, one.created_at) || one.id.localeCompare(two.id)
-    );
+    .map((handoff) => ({ handoff, position: handoffPosition(handoff) }))
+    .filter((each) => boundary === undefined || comparePositions(each.position, boundary) >= 0)
+    .sort((one, two) => comparePositions(two.position, one.position));
   const placed: (T | H)[] = [];
   let next = 0;
   for (const entry of entries) {
     while (next < drawn.length) {
-      const handoff = drawn[next];
-      if (handoff === undefined || compareTimestamps(handoff.created_at, at(entry)) < 0) break;
-      placed.push(entryOf(handoff));
+      const each = drawn[next];
+      if (each === undefined || comparePositions(each.position, position(entry)) < 0) break;
+      placed.push(entryOf(each.handoff));
       next += 1;
     }
     placed.push(entry);
   }
-  for (const handoff of drawn.slice(next)) placed.push(entryOf(handoff));
+  for (const each of drawn.slice(next)) placed.push(entryOf(each.handoff));
   return placed;
 }

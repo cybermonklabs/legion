@@ -22,5 +22,5 @@
     "noEmit": true,
     "moduleDetection": "force"
   },
-  "include": ["src/**/*.ts", "../../packages/pi-shared/src/omp-host.d.ts"]
+  "include": ["src/**/*.ts", "test/**/*.ts", "../../packages/pi-shared/src/omp-host.d.ts"]
 }

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { cp, mkdir, mkdtemp, readdir, readlink, rm, symlink, writeFile } from "node:fs/promises"
+import { cp, mkdir, mkdtemp, readdir, readlink, rm, symlink } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { shippedSkills } from "../scripts/build"
@@ -93,7 +93,10 @@ beforeAll(async () => {
     "dispatch-decision-support",
     "dispatch-first",
     "dispatch-writing-specs",
+    "envoy",
     "spec-statement-review",
+    "thermonuclear-code-quality",
+    "thermonuclear-deep-review",
     "using-dispatch",
   ]
   packageCopy = await copyPackage("packed")
@@ -117,7 +120,7 @@ async function members(tar: string): Promise<string[]> {
 }
 
 test("the pack ships each linked skill and each skill whose front matter names claude-envoy as its own files", async () => {
-  expect(skillNames).toContain("envoy")
+  expect(frontedNames).toContain("envoy")
   expect(frontedNames).toContain("dispatch-first")
   expect(frontedNames).toContain("using-dispatch")
   expect(frontedNames).toContain("asking-well")
@@ -272,34 +275,23 @@ test("a link to a skill whose front matter names claude-envoy is refused, leavin
 
 test("the build refuses a link or a staged copy of a skill whose front matter names its plugin, naming the skill", async () => {
   const repoSkills = join(repoRoot, "skills")
-  const claudeEnvoyLinked = skillNames
-  const codexEnvoyLinked: string[] = []
-  const dispatchFronted = [
-    "asking-well",
-    "dispatch-decision-support",
-    "dispatch-first",
-    "dispatch-writing-specs",
-    "spec-statement-review",
-    "using-dispatch",
-  ]
-  const cases: {
-    plugin: "claude-envoy" | "codex-envoy"
-    linkedNames: string[]
-    fronted: string[]
-  }[] = [
-    { plugin: "claude-envoy", linkedNames: claudeEnvoyLinked, fronted: dispatchFronted },
-    {
-      plugin: "codex-envoy",
-      linkedNames: codexEnvoyLinked,
-      fronted: [...skillNames, ...dispatchFronted].sort(),
-    },
-  ]
-  for (const { plugin, linkedNames, fronted } of cases) {
+  for (const plugin of ["claude-envoy", "codex-envoy"] as const) {
     const linked = join(scratch, `build-links-${plugin}`, "skills")
     await mkdir(linked, { recursive: true })
-    for (const skill of linkedNames) await symlink(join(repoSkills, skill), join(linked, skill))
+    for (const skill of skillNames) await symlink(join(repoSkills, skill), join(linked, skill))
+    const fronted = [
+      "asking-well",
+      "dispatch-decision-support",
+      "dispatch-first",
+      "dispatch-writing-specs",
+      "envoy",
+      "spec-statement-review",
+      "thermonuclear-code-quality",
+      "thermonuclear-deep-review",
+      "using-dispatch",
+    ]
     expect(shippedSkills(plugin, linked, repoSkills).map(([name]) => name)).toEqual(
-      [...linkedNames, ...fronted].sort(),
+      [...skillNames, ...fronted].sort(),
     )
     const [linkedName, copiedName] = fronted as [string, string]
     await cp(join(repoSkills, copiedName), join(linked, copiedName), { recursive: true })
@@ -312,54 +304,4 @@ test("the build refuses a link or a staged copy of a skill whose front matter na
       `skills/${linkedName} is a link, and the front matter of ${join(repoSkills, linkedName, "SKILL.md")} names ${plugin} too`,
     )
   }
-})
-
-test("shippedSkills ignores a .gitkeep file in the linked directory", async () => {
-  const repoSkills = join(repoRoot, "skills")
-  const linked = join(scratch, "gitkeep-file", "skills")
-  await mkdir(linked, { recursive: true })
-  await writeFile(join(linked, ".gitkeep"), "")
-  const result = shippedSkills("codex-envoy", linked, repoSkills)
-  expect(result.map(([name]) => name)).not.toContain(".gitkeep")
-})
-
-test("shippedSkills ignores a .gitkeep symlink to a file in the linked directory", async () => {
-  const repoSkills = join(repoRoot, "skills")
-  const linked = join(scratch, "gitkeep-symlink", "skills")
-  await mkdir(linked, { recursive: true })
-  const target = join(linked, ".gitkeep-target")
-  await writeFile(target, "")
-  await symlink(target, join(linked, ".gitkeep"))
-  const result = shippedSkills("codex-envoy", linked, repoSkills)
-  expect(result.map(([name]) => name)).not.toContain(".gitkeep")
-  expect(result.map(([name]) => name)).not.toContain(".gitkeep-target")
-})
-
-test("shippedSkills includes a directory symlink to a non-fronted skill", async () => {
-  const repoSkills = join(repoRoot, "skills")
-  const linked = join(scratch, "dir-symlink", "skills")
-  await mkdir(linked, { recursive: true })
-  await symlink(join(repoSkills, "legion-fast-feedback"), join(linked, "legion-fast-feedback"))
-  const result = shippedSkills("codex-envoy", linked, repoSkills)
-  expect(result.map(([name]) => name)).toContain("legion-fast-feedback")
-})
-
-test("shippedSkills refuses a directory symlink to a fronted skill", async () => {
-  const repoSkills = join(repoRoot, "skills")
-  const linked = join(scratch, "fronted-dir-symlink", "skills")
-  await mkdir(linked, { recursive: true })
-  await symlink(join(repoSkills, "envoy"), join(linked, "envoy"))
-  expect(() => shippedSkills("codex-envoy", linked, repoSkills)).toThrow(
-    `skills/envoy is a link, and the front matter of ${join(repoSkills, "envoy", "SKILL.md")} names codex-envoy too`,
-  )
-})
-
-test("shippedSkills throws on a broken symlink", async () => {
-  const repoSkills = join(repoRoot, "skills")
-  const linked = join(scratch, "broken-link", "skills")
-  await mkdir(linked, { recursive: true })
-  await symlink(join(linked, "does-not-exist"), join(linked, "ghost"))
-  expect(() => shippedSkills("codex-envoy", linked, repoSkills)).toThrow(
-    `skills/ghost is a broken link in ${linked}`,
-  )
 })

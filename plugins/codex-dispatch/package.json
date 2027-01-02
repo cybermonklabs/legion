@@ -26,6 +26,7 @@
     "url": "https://github.com/cybermonklabs/legion"
   },
   "devDependencies": {
+    "@legion/cipher-client": "workspace:*",
     "@legion/contracts": "workspace:*",
     "@legion/envoy-client": "workspace:*",
     "@legion/host-abi": "workspace:*",

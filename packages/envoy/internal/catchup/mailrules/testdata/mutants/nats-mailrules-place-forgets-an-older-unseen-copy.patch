@@ -1,0 +1,14 @@
+# nats-mailrules-place-forgets-an-older-unseen-copy: a place that passes no hidden copy drops the number of an unseen one, so the session that wakes hears that all was handled.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAPassedCopyThatWasWithheldIsRemembered/none_withheld
+# must fail: TestAPassedCopyThatWasWithheldIsRemembered/that_others_had_passed_before
+--- a/packages/envoy/internal/catchup/mailrules/unseen.go
++++ b/packages/envoy/internal/catchup/mailrules/unseen.go
+@@ -54,6 +54,7 @@
+ 	if place.Seq <= moved.Seq {
+ 		return record
+ 	}
++	*unseen = nil
+ 	var above []NumberRange
+ 	for _, hidden := range record.Withheld {
+ 		if last := min(hidden.To, place.Seq); last > begins && last >= hidden.From {

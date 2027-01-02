@@ -1,9 +1,9 @@
+import type { MyRepliesResponse, UserState } from "@legion/contracts";
 import type { EventPages } from "../../../api/event-feed";
-import type { DispatchEvent, MyRepliesResponse, UserState } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { stateForIssue } from "../../issue/pins";
+import { EVENTS_PAGE, writtenEntry } from "../../issue-threads/thread-events";
 import { isViewer } from "../../refs/actor";
-import { EVENTS_PAGE } from "./thread-reads";
 import type { ThreadRecord } from "./thread-records";
 
 export type MarkedRecord = Pick<ThreadRecord, "thread" | "threadWriters" | "waitsOn" | "writes">;
@@ -15,21 +15,6 @@ export interface MarkReads {
   readonly replies: MyRepliesResponse;
   readonly state: UserState;
   readonly events: EventPages;
-}
-
-function writtenEntry(event: DispatchEvent): string | undefined {
-  switch (event.type) {
-    case "ask.answered":
-    case "ask.opened":
-    case "ask.resolved":
-    case "comment.answered":
-    case "comment.created":
-    case "message.answered":
-    case "message.created":
-      return event.payload.id;
-    default:
-      return undefined;
-  }
 }
 
 export function recordMark(record: MarkedRecord, reads: MarkReads): string | undefined {

@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // No id repeats after a restore only while Dispatch draws at most 500 ids in any one second, those
@@ -27,14 +28,20 @@ const (
 	raiseIDsBound    = 45 * time.Second
 )
 
-const tryRaiseLock = `select pg_try_advisory_xact_lock(hashtext('dispatch-event-ids'))`
+// HighestID answers the highest id in the event log, and 0 where it holds no event.
+func HighestID(ctx context.Context, q store.Queryer) (highest int64, err error) {
+	if err = q.QueryRow(ctx, `select coalesce(max(id), 0) from events`).Scan(&highest); err != nil {
+		return 0, fmt.Errorf("read the highest event id: %w", err)
+	}
+	return highest, nil
+}
 
 func pollRaiseLock(ctx context.Context, tx pgx.Tx, lockWait time.Duration) error {
 	end := clock.Real().Now().Add(lockWait)
 	pause := store.KeyPollFirstPause
 	for {
-		var granted bool
-		if err := tx.QueryRow(ctx, tryRaiseLock).Scan(&granted); err != nil {
+		granted, err := advisorystore.TryEventIDsRaise().Try(ctx, tx)
+		if err != nil {
 			return fmt.Errorf("try the lock of the event id raise: %w", err)
 		}
 		if granted {

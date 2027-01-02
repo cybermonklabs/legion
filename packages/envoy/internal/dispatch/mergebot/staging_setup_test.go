@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -63,14 +64,14 @@ func setupEvidence(t *testing.T, r *stagingRig, setupStep, testFailure string, s
 		steps = append(steps, map[string]any{"name": failedStep, "status": "completed", "conclusion": "failure"})
 		return map[string]any{"id": id, "check_run_url": fmt.Sprintf("https://api.github.com/repos/%s/check-runs/%d", stagingRepo, id), "name": name, "status": "completed", "conclusion": "failure", "steps": steps}
 	}
-	jobs := []any{job(501, "setup shard", setupStep), job(503, mergebot.CIOKCheck, "Judge every job of this run"), map[string]any{"name": mergebot.PrivateNamesCheck, "status": "completed", "conclusion": "success"}}
+	jobs := []any{job(501, "setup shard", setupStep), job(503, mergebot.CIOKCheck, "Judge every job of this run")}
 	if strings.HasPrefix(testFailure, "timeout_") {
 		timeout := job(501, "slow test", mergebot.FailedTargetsStep)
 		timeout["conclusion"] = "cancelled"
 		started := time.Unix(1, 0).UTC()
 		timeout["started_at"], timeout["completed_at"] = started, started.Add(45*time.Minute)
 		timeout["steps"] = []any{map[string]any{"name": mergebot.FailedTargetsStep, "status": "completed", "conclusion": "cancelled"}}
-		jobs = []any{job(503, mergebot.CIOKCheck, "Judge every job of this run"), map[string]any{"name": mergebot.PrivateNamesCheck, "status": "completed", "conclusion": "success"}, timeout}
+		jobs = []any{job(503, mergebot.CIOKCheck, "Judge every job of this run"), timeout}
 		if testFailure == "timeout_sibling" {
 			jobs = append(jobs, map[string]any{"name": "cancelled sibling", "check_run_url": "https://api.github.com/repos/" + stagingRepo + "/check-runs/505", "status": "completed", "conclusion": "cancelled"})
 		}
@@ -78,7 +79,7 @@ func setupEvidence(t *testing.T, r *stagingRig, setupStep, testFailure string, s
 			jobs = append(jobs, job(502, "test shard", mergebot.FailedTargetsStep))
 		}
 	} else if testFailure == "ci_only" {
-		jobs = []any{job(501, mergebot.CIOKCheck, setupStep), map[string]any{"name": mergebot.PrivateNamesCheck, "status": "completed", "conclusion": "success"}, map[string]any{"name": "test-arm64 (1)", "status": "completed", "conclusion": "success"}}
+		jobs = []any{job(501, mergebot.CIOKCheck, setupStep), map[string]any{"name": "test-arm64 (1)", "status": "completed", "conclusion": "success"}}
 	} else if testFailure != "" && testFailure != "outside_cancel" {
 		testJob := job(502, "test shard", mergebot.FailedTargetsStep)
 		if testFailure == "duplicate_name" {
@@ -171,9 +172,9 @@ func TestStagingSetupOnlyFailureRecoversTheSameCommitWithTheCancelBound(t *testi
 	if err != nil || hold.Count != 0 {
 		t.Fatalf("infrastructure failure acquired an unknown hold: %+v %v", hold, err)
 	}
-	cooldown, err := r.s.StagingCooldown(t.Context(), stagingRepo, st.Members)
-	if err != nil || !cooldown.Active {
-		t.Fatalf("third setup cancellation has no cooldown: %+v %v", cooldown, err)
+	cooldowns, err := r.s.StagingMemberCooldowns(t.Context(), stagingRepo, st.Members)
+	if err != nil || len(cooldowns) != len(st.Members) || slices.ContainsFunc(st.Members, func(m mergebot.Member) bool { return !cooldowns[m.Number].Active }) {
+		t.Fatalf("third setup cancellation has no cooldown for every member: %+v %v", cooldowns, err)
 	}
 	r.step(t)
 	if len(r.builder.sent) != 3 || len(r.all(t)) != 1 {
@@ -234,7 +235,6 @@ func TestStagingSetupUsesWorkflowStepIdentityNotMessageWords(t *testing.T) {
 		{"Write the build graph for this leg's tests that read it", true},
 		{"Read the service's settings back", true},
 		{"Check the service allows the tests' Dispatch processes", true},
-		{"Install the prepush strace recorder", true},
 		{"Stop when the queue no longer holds this run's group", true},
 		{"Run ./.github/actions/install-elan", true},
 		{"Stop containers", true},

@@ -1,14 +1,4 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
-import { act, type RenderResult, render, waitFor } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { type ComponentProps, type ReactNode, type RefObject, useEffect, useRef } from "react";
-import { MemoryRouter, useLocation } from "react-router-dom";
-
-import { displayTree } from "../../../__tests__/display-trees";
-import { nextFrame } from "../../../__tests__/frames";
-import { answerIssueComments } from "../../../__tests__/send-answers";
-import { ApiError, api } from "../../../api/client";
 import type {
   Actor,
   ArtifactText,
@@ -16,17 +6,26 @@ import type {
   Decision,
   DecisionKeep,
   IssueDecisions,
-} from "../../../api/types";
+} from "@legion/contracts";
+import { QueryClient } from "@tanstack/react-query";
+import { act, type RenderResult, render, waitFor } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { type ComponentProps, type ReactNode, type RefObject, useEffect, useRef } from "react";
+import { MemoryRouter, useLocation } from "react-router-dom";
+import { displayTree } from "../../../__tests__/display-trees";
+import { nextFrame } from "../../../__tests__/frames";
+import { answerIssueComments } from "../../../__tests__/send-answers";
+import { ApiError, api } from "../../../api/client";
 import { abortOnReaderAct } from "../../../components/reader-acts";
 import { SCROLLER_LABELS } from "../../../components/scroller-labels";
+import { useKeymapScope } from "../../../hooks/keymap";
+import { focusPageMain } from "../../../lib/roving";
 import { pageFocusedRow, pageOwnWordsRule, pageStateText } from "../../../theme/classes";
 import { pageInkText } from "../../../theme/shell-classes";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { actorLabelText } from "../../refs/AgentName";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import type { PublishedReferences } from "../../refs/reference-names";
-import { useKeymapScope } from "../../shell/keymap";
-import { focusPageMain } from "../../shell/roving";
 import type { OutlineRequest } from "../IssueTree";
 import { artifactsBySlug } from "../issue-artifacts";
 import type { TreeNode } from "../issue-tree";
@@ -526,14 +525,19 @@ test("the four parts are drawn under their headings, in order, and no sentence e
   expect(view.getByTestId("where").textContent).toBe(`/issues/${KEY}/conversation#b-kept`);
 
   const foot = view.getByRole("button", FOOT_CONTROL);
-  const mark = () =>
-    foot.querySelector('svg[aria-hidden="true"] path')?.getAttribute("d") ?? "no mark";
+  const mark = () => foot.querySelector('svg[aria-hidden="true"]')?.outerHTML ?? "no mark";
   const folded = mark();
   expect(folded).not.toBe("no mark");
   expect(foot.textContent).not.toMatch(/[▾▸]/u);
   expect(foot.getAttribute("aria-expanded")).toBe("false");
   expect(foot.hasAttribute("tabindex")).toBe(false);
   expect(tree.hasAttribute("aria-owns")).toBe(false);
+  const enter = (init: KeyboardEventInit) =>
+    foot.dispatchEvent(
+      new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter", ...init })
+    );
+  expect(enter({}), "the first Enter on the foot's control").toBe(true);
+  expect(enter({ repeat: true }), "an Enter that repeats while the key is down").toBe(false);
   await user.click(foot);
   expect(rowsOfPart(view, "agents")).toEqual([D("minor"), D("replaced")]);
   expect(foot.getAttribute("aria-expanded")).toBe("true");
@@ -886,7 +890,7 @@ test("a decision reads how it stands in the three states the page names", async 
     word: `${NODE_STATE_WORDS.decision.kept} alice`,
   });
   expect(
-    rowOf(view, D("kept")).querySelector("[data-kept-by][data-author-text]")?.textContent
+    rowOf(view, D("kept")).querySelector("[data-node-state-by][data-author-text]")?.textContent
   ).toBe("alice");
   expect(state(D("replaced"))).toEqual({
     colour: "quiet",

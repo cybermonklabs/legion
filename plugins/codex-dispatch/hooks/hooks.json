@@ -27,6 +27,18 @@
           }
         ]
       }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "^(request_user_input|request_user_input_async|send_message_to_user_async)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun --no-env-file --config=/dev/null \"${PLUGIN_ROOT}/dist/dispatch-hook.js\" no-native-ask",
+            "timeout": 20
+          }
+        ]
+      }
     ]
   }
 }

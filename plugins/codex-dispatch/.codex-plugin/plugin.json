@@ -1,6 +1,6 @@
 {
   "name": "codex-dispatch",
-  "version": "1.0.0",
+  "version": "0.0.0",
   "description": "Run the dispatch command as this Codex session, through the codex-envoy plugin's host interface. Ships the Dispatch skills.",
   "author": {
     "name": "Legion",
@@ -45,8 +45,10 @@
         "DISPATCH_TOKEN_FILE",
         "DISPATCH_URL",
         "ENVOY_CONFIG_FILE",
+        "ENVOY_SESSION_TITLE",
         "HOST_ABI_POINTER_FILE",
         "HOST_ABI_SOCKET",
+        "LEGION_CODEX_THREAD_FILE",
         "PERSON_SIGNIN_TRADE",
         "PLUGIN_DATA",
         "XDG_CONFIG_HOME",

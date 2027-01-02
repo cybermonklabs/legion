@@ -1,11 +1,20 @@
 package store
 
 import (
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlclass"
 	"github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlparse"
 )
+
+// ClassOf is what sql does to rows, read from its text alone. A text of several statements has the
+// class of the one that does the most, and a text that the reader cannot read is a Write.
+func ClassOf(sql string) Class {
+	return sqlclass.Inspect(sql, MigrationFunctionClass).SentClass()
+}
 
 type classRow struct {
 	sql  string
@@ -65,6 +74,9 @@ var statementClassesCorpus = []classRow{
 	{"select loread(1, 2), lowrite(1, ''::bytea)", Write},
 	{`select pg_catalog."lo_get"(12)`, Write},
 	{"select * from public.owner_lock('exclusive', 1, array['owner'], 2.0, 3.0)", Lock},
+	{lineOfOwners, Lock},
+	{fmt.Sprintf(lineOfAdvisories, "wanted.key", "hashtextextended(listed.arg, 0)"), Lock},
+	{"select $1::text where pg_try_advisory_xact_lock(hashtext('turn'), 0)", Lock},
 	{"select * from t for update nowait", Lock},
 	{"select * from t for no key update", Lock},
 	{"select * from t for share skip locked", Lock},
@@ -111,6 +123,7 @@ var statementClassesCorpus = []classRow{
 	{"update request_keys set id = search_coverage_issue_refresh('A-1')", Write},
 	{"with gone as (delete from request_keys returning id) insert into things select id from gone", Write},
 	{"with gone as (delete from request_keys returning id) insert into request_key_steps select id from gone", Bookkeeping},
+	{"with gone as (delete from request_invocation_steps returning id) insert into request_invocations select id from gone", Bookkeeping},
 	{"update request_keys set x = 1; copy things from stdin", Copy},
 	{"begin", Write},
 	{"select 'commit'; rollback to savepoint s; select 1", Write},
@@ -129,5 +142,39 @@ func TestClassOfReadsEachStatementsClass(t *testing.T) {
 		if got != row.want || (err != nil) != slices.Contains(refused, row.sql) {
 			t.Errorf("libpg_query class for %q = %v (%v), want %v and a parse error %t", row.sql, got, err, row.want, slices.Contains(refused, row.sql))
 		}
+	}
+}
+
+func TestTransactionControlIsFoundAtTheTopLevelOfAText(t *testing.T) {
+	t.Parallel()
+	controlOf := func(sql string) string { return statementClasses.of(sql).control }
+	commands := []string{
+		"BEGIN", "START /* a comment */ TRANSACTION", "COMMIT", "END", "ROLLBACK", "ABORT", "SAVEPOINT s", "eNd",
+		"RELEASE s", "ROLLBACK TO s", "PREPARE TRANSACTION 'x'", "COMMIT PREPARED 'x'", "ROLLBACK PREPARED 'x'",
+	}
+	for _, row := range statementClassesCorpus {
+		if row.sql == "begin" || strings.Contains(row.sql, "; rollback to savepoint") {
+			continue
+		}
+		if control := controlOf(row.sql); control != "" {
+			t.Errorf("%q holds the command %q, want none", row.sql, control)
+		}
+		if !strings.HasPrefix(strings.ToLower(row.sql), "create") {
+			continue
+		}
+		for _, command := range commands {
+			sql := row.sql + "; /* after the routine */\n" + command + "; select 1"
+			if control := controlOf(sql); control == "" || !strings.EqualFold(strings.Fields(control)[0], strings.Fields(command)[0]) {
+				t.Errorf("%q holds the command %q, want %q", sql, control, command)
+			}
+		}
+	}
+	for _, command := range commands {
+		if controlOf(command) == "" || controlOf("select 'commit'; "+command+"; select 1") == "" {
+			t.Errorf("%q is not read as a command of a transaction", command)
+		}
+	}
+	if control := controlOf("prepare transaction_name as select 1"); control != "" {
+		t.Errorf("a PREPARE of a statement holds the command %q, want none", control)
 	}
 }

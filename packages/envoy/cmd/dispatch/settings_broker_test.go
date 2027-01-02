@@ -18,9 +18,10 @@ import (
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
-	"DISPATCH_BROKER_URL":       TestMergeBotBrokerSettings,
-	"DISPATCH_BROKER_PROXY_URL": TestMergeBotBrokerSettings,
-	"DISPATCH_BROKER_CA_FILE":   TestMergeBotBrokerSettings,
+	"DISPATCH_BROKER_URL":             TestMergeBotBrokerSettings,
+	"DISPATCH_BROKER_PROXY_URL":       TestMergeBotBrokerSettings,
+	"DISPATCH_BROKER_CA_FILE":         TestMergeBotBrokerSettings,
+	"DISPATCH_BROKER_SERVICE_ACCOUNT": TestMergeBotBrokerSettings,
 })
 
 const testBrokerURL, testBrokerProxyURL = "https://secrets.internal.example", "http://secrets.internal.example:3128"
@@ -33,15 +34,22 @@ func TestMergeBotBrokerSettings(t *testing.T) {
 	if err := os.WriteFile(empty, []byte("no certificate\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	const account = "example-writer@example-project.iam.gserviceaccount.com"
 	for _, row := range []struct {
 		name              string
 		url, proxy, file  string
+		account           string
 		want              brokertokens.Config
 		refusal, withheld string
 	}{
 		{name: "unset"},
 		{name: "all three", url: testBrokerURL + "/", proxy: testBrokerProxyURL, file: ca,
 			want: brokertokens.Config{BrokerURL: testBrokerURL, ProxyURL: testBrokerProxyURL, CAFile: ca}},
+		{name: "all three and the service account", url: testBrokerURL, proxy: testBrokerProxyURL, file: ca, account: " " + account + "\t",
+			want: brokertokens.Config{BrokerURL: testBrokerURL, ProxyURL: testBrokerProxyURL, CAFile: ca, Account: account}},
+		{name: "all three and a blank service account", url: testBrokerURL, proxy: testBrokerProxyURL, file: ca, account: " \t",
+			want: brokertokens.Config{BrokerURL: testBrokerURL, ProxyURL: testBrokerProxyURL, CAFile: ca}},
+		{name: "a service account beside no broker", account: account},
 		{name: "the broker alone", url: testBrokerURL,
 			refusal: "DISPATCH_BROKER_URL, DISPATCH_BROKER_PROXY_URL and DISPATCH_BROKER_CA_FILE are set together or not at all: DISPATCH_BROKER_PROXY_URL and DISPATCH_BROKER_CA_FILE are unset"},
 		{name: "the certificate alone", file: ca,
@@ -65,7 +73,7 @@ func TestMergeBotBrokerSettings(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			env := map[string]string{}
-			for name, value := range map[string]string{"DISPATCH_BROKER_URL": row.url, "DISPATCH_BROKER_PROXY_URL": row.proxy, "DISPATCH_BROKER_CA_FILE": row.file} {
+			for name, value := range map[string]string{"DISPATCH_BROKER_URL": row.url, "DISPATCH_BROKER_PROXY_URL": row.proxy, "DISPATCH_BROKER_CA_FILE": row.file, "DISPATCH_BROKER_SERVICE_ACCOUNT": row.account} {
 				if value != "" {
 					env[name] = value
 				}
@@ -103,6 +111,16 @@ func writeTestAuthority(t *testing.T, dir string) string {
 
 func testAuthorityPEM(t *testing.T) []byte {
 	t.Helper()
+	authority, _ := newTestAuthority(t)
+	return certificatePEM(authority)
+}
+
+func certificatePEM(certificate *x509.Certificate) []byte {
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate.Raw})
+}
+
+func newTestAuthority(t *testing.T) (*x509.Certificate, *ecdsa.PrivateKey) {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -116,5 +134,9 @@ func testAuthorityPEM(t *testing.T) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	authority, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return authority, key
 }

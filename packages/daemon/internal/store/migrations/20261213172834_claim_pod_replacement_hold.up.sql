@@ -16,11 +16,10 @@
 -- three columns, then its version row. The guard refuses unresolved preparations even with the
 -- daemons stopped. A repeated way back is safe.
 --
--- The runbook is docs/kubernetes/the-ways-back-a-rollback-runs.md. Steps 1 to 3 below run before
--- the runbook's step 2 stops the daemons, with this release still running. Step 4 stops them and
--- reads again with every daemon stopped, before the runbook's step 5 runs this way back. Step 5 is
--- the runbook's step 7. This migration asks for nothing in the runbook's step 6.
--- 1. Before the runbook's step 2 stops the daemons, keep the current daemon and worker image
+-- Steps 1 to 3 below run
+-- with this release still running. Step 4 stops them and
+-- reads again with every daemon stopped, before this way back.
+-- 1. keep the current daemon and worker image
 --    running for every project on the database. Read the unresolved preparations with
 --    PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1:
 --      select project, token, pod_replacement_operation,
@@ -42,8 +41,7 @@
 -- 4. Once the read is empty, stop every daemon on the database, then, with every daemon stopped,
 --    repeat the read before running any rollback SQL. If a row appeared before the stop, restart
 --    the current daemon and return to step 2. Only an empty read permits the migration's way back.
---    Follow docs/kubernetes/the-ways-back-a-rollback-runs.md, including its reverse application
---    order and the other migrations' prerequisites. The way back refuses unresolved preparations
+--    The way back refuses unresolved preparations
 --    and drops only this migration's constraint and three columns, then its version row. It changes
 --    no pending delivery, completed phase, session or stored run.
 -- 5. Only after all required ways back finish may the daemon and worker image move to the target

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/ciphertest"
-	"github.com/sjawhar/envoy/dispatchwire/github"
 )
 
 const statesLandStack = "merge-bot-land"
@@ -20,7 +19,7 @@ func init() {
 }
 
 func startStatesLand(r *statesProof) {
-	broker := ciphertest.NewProcessAccountSessionRig(r.t, github.BrokerAccount)
+	broker := ciphertest.NewProcessAccountSessionRig(r.t, ciphertest.AccountSessionWriterAccount)
 	broker.Upstream(strings.TrimPrefix(r.github.url, "http://"), http.HandlerFunc(r.github.serve))
 	r.land = newStatesLandGitHub(r, broker)
 	r.github.land = r.land
@@ -41,12 +40,13 @@ func (r *statesProof) appStartLand() time.Time {
 		"DISPATCH_BROKER_URL="+broker.BrokerURL,
 		"DISPATCH_BROKER_PROXY_URL="+broker.ProxyURL,
 		"DISPATCH_BROKER_CA_FILE="+broker.CAFile,
+		"DISPATCH_BROKER_SERVICE_ACCOUNT="+broker.Account,
 		"DISPATCH_TEST_BROKER_IAM_URL="+broker.IAMURL,
 		"GCE_METADATA_HOST="+broker.MetadataHost,
 	)
 	started := time.Now()
 	r.dispatch.start()
-	r.github.awaitReconcileToken(started, statesWait)
+	r.awaitDeliveryPass()
 	r.appWait("land-rules-read", func() (bool, string) {
 		reads := r.land.rulesReads.Load()
 		return reads > 0, fmt.Sprintf("the window read the land rules %d times since the restart", reads)

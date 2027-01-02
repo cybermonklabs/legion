@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # write-counts.sh: cf-write-counts, the check of the write counts of embeddings, against real
 # envoy-dispatch processes built from this checkout and against its compiled wrong builds. Run it
-# only in a builds Job: scripts/e2e/docs/write-counts.md says what it needs and how it runs.
+# only in a builds Job.
 #
 # Usage: DATABASE_URL=<loopback PostgreSQL 18> TMPDIR=<disk> scripts/e2e/write-counts.sh --output <empty absolute directory>
 set -euo pipefail
@@ -110,7 +110,7 @@ finish() {
 
 # The head runs every case, its case c waiting for an hour boundary of the database's clock; the
 # wrong builds that fail case c wait for it beside it. The other wrong builds run one after
-# another meanwhile, so at most fourteen servers share the scratch server.
+# another meanwhile, so at most thirteen servers share the scratch server.
 arm head dispatch-head write-counts-test all
 waiting=()
 while IFS=$'\t' read -r name which _ _ _ _; do

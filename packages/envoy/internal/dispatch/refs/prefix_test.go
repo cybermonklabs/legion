@@ -137,17 +137,9 @@ func resolvedPrefix(t *testing.T, tx pgx.Tx, kind string, scope Scope, prefix st
 	if !bothResolve(id) {
 		return candidate
 	}
-	want := asShortIDsName(candidate)
 	whole, ambiguous := shortIDAnswers(t, tx, id, viewer)
-	if got, ok := whole[id]; !ok || !reflect.DeepEqual(got, want) || len(ambiguous) != 0 {
-		t.Fatalf("ResolvePrefixes answers the %s prefix %q in %#v with %#v, ambiguous %v; want %#v", kind, prefix, scope, whole, ambiguous, want)
-	}
-	return candidate
-}
-
-func asShortIDsName(candidate Candidate) Candidate {
-	if candidate.Kind == "block" {
-		candidate.FirstLine, candidate.FirstLinePiece = "", false
+	if got, ok := whole[id]; !ok || got != candidate.ID || len(ambiguous) != 0 {
+		t.Fatalf("ResolvePrefixes answers the %s prefix %q in %#v with %v, ambiguous %v; want %s", kind, prefix, scope, whole, ambiguous, candidate.ID)
 	}
 	return candidate
 }
@@ -175,10 +167,10 @@ func requireShortIDAmbiguous(t *testing.T, q store.Queryer, kind string, scope S
 	}
 }
 
-func shortIDAnswers(t *testing.T, q store.Queryer, id ShortID, viewer Viewer) (map[ShortID]Candidate, map[ShortID]bool) {
+func shortIDAnswers(t *testing.T, q store.Queryer, id ShortID, viewer Viewer) (map[ShortID]string, map[ShortID]bool) {
 	t.Helper()
 	reader := prefixReader
-	whole, ambiguous, err := ResolvePrefixes(context.Background(), q, &reader, viewer, []ShortID{id})
+	whole, ambiguous, err := ResolvePrefixes(context.Background(), q, &reader, viewer.Projects, []ShortID{id})
 	if err != nil {
 		t.Fatalf("ResolvePrefixes of the %s prefix %q in %#v: %v", id.Kind, id.Prefix, id.Scope, err)
 	}
@@ -388,7 +380,7 @@ func TestResolvePrefixAnswersADirectMessageFirstLineOnlyToTheConversation(t *tes
 		"the index-time resolver": {},
 	} {
 		viewer.Projects = everyProject
-		want := Candidate{Kind: "message", ID: root, FirstLine: "The secret plan."}
+		want := Candidate{Kind: "comment", ID: root, FirstLine: "The secret plan."}
 		if name == "another session" || name == "the index-time resolver" {
 			want.FirstLine = ""
 		}
@@ -396,7 +388,7 @@ func TestResolvePrefixAnswersADirectMessageFirstLineOnlyToTheConversation(t *tes
 			t.Fatalf("the direct message %s reads = %#v, want %#v", name, got, want)
 		}
 		wantIssue := Candidate{
-			Kind: "message", ID: onIssue, Ref: "dispatch://CORE-1/message/" + onIssue,
+			Kind: "comment", ID: onIssue, Ref: "dispatch://CORE-1/comment/" + onIssue,
 			IssueKey: "CORE-1", FirstLine: "Status?",
 		}
 		if got := resolvedPrefix(t, tx, "message", Scope{}, "5c000000", viewer); !reflect.DeepEqual(got, wantIssue) {
@@ -405,6 +397,38 @@ func TestResolvePrefixAnswersADirectMessageFirstLineOnlyToTheConversation(t *tes
 	}
 }
 
+func TestAnAmbiguousMessagePrefixLeavesOutTheFirstLineOfADirectPostOutsideTheConversation(t *testing.T) {
+	t.Parallel()
+	tx := prefixFixture(t)
+	const direct = "6e000000-0000-4000-8000-000000000001"
+	const onIssue = "6e000000-0000-4000-8000-000000000002"
+	target := "session:sess-one"
+	issueKey := "CORE-1"
+	insertPrefixMessage(t, tx, direct, nil, `{"kind":"user","id":"alice"}`, "The secret plan.", &target, nil)
+	insertPrefixMessage(t, tx, onIssue, &issueKey, `{"kind":"user","id":"alice"}`, "Status?", nil, nil)
+	for name, viewer := range map[string]Viewer{
+		"the session it is to": {Session: "sess-one"},
+		"another session":      {Session: "sess-nine"},
+	} {
+		viewer.Projects = everyProject
+		_, err := ResolvePrefix(context.Background(), tx, model.Actor{}, "message", Scope{}, "6e000000", viewer)
+		var ambiguous *ErrPrefixAmbiguous
+		if !errors.As(err, &ambiguous) {
+			t.Fatalf("%s: two posts under one message prefix = %v, want ErrPrefixAmbiguous", name, err)
+		}
+		secret := "The secret plan."
+		if name == "another session" {
+			secret = ""
+		}
+		want := []Candidate{
+			{Kind: "comment", ID: direct, FirstLine: secret},
+			{Kind: "comment", ID: onIssue, Ref: "dispatch://CORE-1/comment/" + onIssue, IssueKey: "CORE-1", FirstLine: "Status?"},
+		}
+		if !reflect.DeepEqual(ambiguous.Candidates, want) {
+			t.Errorf("%s: the refusal lists %#v, want %#v", name, ambiguous.Candidates, want)
+		}
+	}
+}
 func TestResolvePrefixNamesADocument(t *testing.T) {
 	t.Parallel()
 	tx := prefixFixture(t)
@@ -426,14 +450,17 @@ func TestResolvePrefixNamesADocument(t *testing.T) {
 
 func markPrefixPost(t *testing.T, tx pgx.Tx, table, id string, edited, deleted *time.Time) {
 	t.Helper()
-	if _, err := tx.Exec(context.Background(), `
-		update `+table+` set edited_at = $2,
-		       deleted_at = $3,
-		       deleted_by = case when $3::timestamptz is not null then '{"kind":"user","id":"alice"}'::jsonb end,
-		       body = case when $3::timestamptz is not null then '' else body end
-		where id = $1::uuid
-	`, id, edited, deleted); err != nil {
-		t.Fatalf("mark %s %s: %v", table, id, err)
+	if edited != nil {
+		if _, err := tx.Exec(context.Background(), `update `+table+` set edited_at = $2 where id = $1::uuid`, id, edited); err != nil {
+			t.Fatalf("mark %s %s edited: %v", table, id, err)
+		}
+	}
+	if deleted != nil {
+		if _, err := tx.Exec(context.Background(), `
+			update `+table+` set body = '', deleted_at = $2, deleted_by = '{"kind":"user","id":"alice"}' where id = $1::uuid
+		`, id, deleted); err != nil {
+			t.Fatalf("mark %s %s deleted: %v", table, id, err)
+		}
 	}
 }
 
@@ -494,28 +521,6 @@ func TestResolvePrefixCarriesAPostsEditAndDeleteMarks(t *testing.T) {
 	}
 }
 
-func TestResolvePrefixesCarriesAPostsEditAndDeleteMarks(t *testing.T) {
-	t.Parallel()
-	tx := prefixFixture(t)
-	const comment = "7d440000-0000-4000-8000-000000000005"
-	const message = "7e550000-0000-4000-8000-000000000006"
-	issueKey := "CORE-1"
-	insertPrefixComment(t, tx, comment, issueKey, "Corrected, then withdrawn.")
-	insertPrefixMessage(t, tx, message, &issueKey, `{"kind":"user","id":"alice"}`, "Corrected, then withdrawn.", nil, nil)
-	editedAt := time.Date(2026, 11, 3, 9, 0, 0, 0, time.UTC)
-	deletedAt := time.Date(2026, 11, 3, 11, 0, 0, 0, time.UTC)
-	markPrefixPost(t, tx, "comments", comment, &editedAt, &deletedAt)
-	markPrefixPost(t, tx, "messages", message, &editedAt, &deletedAt)
-
-	for _, post := range []struct{ kind, id, prefix string }{{"comment", comment, "7d440000"}, {"message", message, "7e550000"}} {
-		got := resolvedPrefix(t, tx, post.kind, Scope{IssueKey: issueKey}, post.prefix, Viewer{Projects: everyProject})
-		if got.ID != post.id || got.EditedAt == nil || !got.EditedAt.Equal(editedAt) ||
-			got.DeletedAt == nil || !got.DeletedAt.Equal(deletedAt) || got.DeletedBy == nil || got.DeletedBy.ID != "alice" {
-			t.Fatalf("the edited and deleted %s = %#v, want the edit at %s and alice's delete at %s", post.kind, got, editedAt, deletedAt)
-		}
-	}
-}
-
 func TestResolvePrefixesHoldsTheScopeChecksOfResolvePrefix(t *testing.T) {
 	t.Parallel()
 	tx := prefixFixture(t)
@@ -571,7 +576,7 @@ func TestResolvePrefixesHoldsTheScopeChecksOfResolvePrefix(t *testing.T) {
 	insertPrefixMessage(t, tx, message, &issueKey, `{"kind":"user","id":"alice"}`, "A word on the issue.", nil, nil)
 	insertPrefixMessage(t, tx, direct, nil, `{"kind":"user","id":"alice"}`, "A word in private.", &target, nil)
 	wantMessage := Candidate{
-		Kind: "message", ID: message, Ref: "dispatch://CORE-1/message/" + message,
+		Kind: "comment", ID: message, Ref: "dispatch://CORE-1/comment/" + message,
 		IssueKey: "CORE-1", FirstLine: "A word on the issue.",
 	}
 	if got := resolvedPrefix(t, tx, "message", Scope{IssueKey: "CORE-1"}, "b2000000", Viewer{Projects: everyProject}); !reflect.DeepEqual(got, wantMessage) {

@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  Dispatch stores one row for each pull request in `pull_request_heads`, whatever the case of its
+  repository's name. A unique index on `(lower(repo), number)` (`pull_request_heads_one_row`)
+  holds this, and each insert names it as its conflict target, so a write in another spelling lands
+  on the row that stands. A write no longer looks for a second row to merge and drop.
+  The migration builds the index concurrently. Where two rows differ in the case of their repository
+  alone, the build fails and names their key. An operator then keeps the row that is current, and
+  deletes the other with the statements in the migration's header, which first move that row's former
+  heads. Dispatch reads those to decide whether a check's result still counts. Then the operator runs
+  the migration again.
+time: 2026-12-29T00:15:28Z
+custom:
+  Issue: INFRA-7288

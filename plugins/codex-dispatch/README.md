@@ -1,20 +1,12 @@
-# Dispatch for the Codex CLI
+# Dispatch for Codex
 
-`@sjawhar/codex-dispatch` is Legion's Dispatch plugin for the Codex CLI.
-It provides the `dispatch` tool that runs Dispatch commands as the current Codex session,
-outside the sandbox.
+`@sjawhar/codex-dispatch` supplies the `dispatch` tool and `bin/dispatch` for a terminal.
+The tool runs commands outside the Codex sandbox for the thread in `_meta.threadId`.
+It requires `@sjawhar/codex-envoy` to identify the thread and its working directory.
+The tool refuses a command when the thread is missing or has no active registration.
 
-This plugin requires `@sjawhar/codex-envoy` to be installed: it reads thread identity
-from codex-envoy's state directory (host-abi). Without codex-envoy, the dispatch tool
-refuses and names the missing dependency.
+Run `dispatch --help` in a terminal to list the commands.
+The tool permits a subset of them. Use a terminal for `dispatch login` and `dispatch proxy`.
 
-The tool runs only the explicitly allowed Dispatch subcommands, as the thread Codex names
-in `_meta.threadId`. Unknown commands, `proxy`, `login`, `api --method` and
-`result --project` are refused before a child starts.
-
-Its `bin/dispatch` is the `dispatch` command for a terminal.
-
-```bash
-codex plugin marketplace add cybermonklabs/legion
-codex plugin add codex-dispatch@legion-plugins
-```
+At startup the plugin reads open questions for the registered session, or for the Codex thread in a standalone session.
+The `dispatch-first` skill describes how to find the relevant issue.

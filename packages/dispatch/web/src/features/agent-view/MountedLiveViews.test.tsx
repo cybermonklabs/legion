@@ -8,14 +8,22 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import type { AgentInterruptResponse, AgentStreamFrame } from "@legion/contracts";
+import type {
+  Agent,
+  AgentInterruptResponse,
+  AgentStreamFrame,
+  MessageRead,
+  UserAgentStates,
+} from "@legion/contracts";
+import { Dialog, DialogPopup } from "@legion/design/ui";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
 import { disarm } from "../../__tests__/armed-press";
+import { agentRow } from "../../__tests__/comment-fixture";
 import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
 import {
   type FakeLiveSocket,
@@ -34,10 +42,9 @@ import { answerAgentStates, answerRoute } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import { userAgentStateQuery } from "../../api/queries";
-import type { Agent, MessageRead, UserAgentStates } from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { focusPageMain } from "../../lib/roving";
 import { AgentWorkspaceNavigation, WorkspaceLink } from "../refs/WorkspaceLink";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { focusPageMain } from "../shell/roving";
 import { ShortcutHelp } from "../shell/ShortcutHelp";
 import { useAgentWorkspace } from "./agent-workspace";
 import * as conversation from "./conversation";
@@ -181,7 +188,9 @@ function mockDispatch(agentState: UserAgentStates = {}): Mock<typeof api.putAgen
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "sami" }),
     listAgents,
     listAgentStates,
-    spyOn(api, "listAgentMessages").mockImplementation(async (session) => threads[session] ?? []),
+    spyOn(api, "listAgentComments").mockImplementation(async (session) =>
+      (threads[session] ?? []).map(agentRow)
+    ),
     spyOn(api, "getMyAgentState").mockResolvedValue(agentState),
     putAgentState
   );
@@ -344,7 +353,7 @@ test("a live address opens that session's view, in front of everything else", as
 test("a mounted workspace hands Stop focus to Delivery mode when a timed-out turn ends", async () => {
   mockDispatch();
   const answer = Promise.withResolvers<AgentInterruptResponse>();
-  answerRoute<typeof api.interruptAgent>("POST", "/api/v1/agents/*/interrupts").mockReturnValue(
+  answerRoute<typeof api.interruptAgent>("POST", "/api/v2/agents/*/interrupts").mockReturnValue(
     answer.promise
   );
   const user = userEvent.setup();
@@ -392,7 +401,7 @@ test("a mounted workspace hands Stop focus to Delivery mode when a timed-out tur
 test("a mounted Stop landing leaves focus where the reader moved after its timeout", async () => {
   mockDispatch();
   const answer = Promise.withResolvers<AgentInterruptResponse>();
-  answerRoute<typeof api.interruptAgent>("POST", "/api/v1/agents/*/interrupts").mockReturnValue(
+  answerRoute<typeof api.interruptAgent>("POST", "/api/v2/agents/*/interrupts").mockReturnValue(
     answer.promise
   );
   const user = userEvent.setup();
@@ -489,6 +498,23 @@ test("a live view left by Back closes the open panel of its context ring, which 
   act(() => browserForward());
   await waitFor(() => expect(viewOf(PLANNER)).toHaveAttribute("data-front", "true"));
   expect(screen.queryByRole("dialog", { name: "Context window" })).toBeNull();
+});
+
+test("a live view left by Back closes its open list of delivery modes, which stays closed when the reader is back", async () => {
+  const user = userEvent.setup();
+  mockDispatch();
+  renderShell(`/agents/${PLANNER}/live`);
+  await user.click(await screen.findByRole("combobox", { name: "Delivery mode" }));
+  expect(await screen.findByRole("listbox", { name: "Delivery modes" })).toBeInTheDocument();
+
+  act(() => browserBack());
+  await screen.findByRole("heading", { name: "Agents" });
+  expect(viewOf(PLANNER)).toHaveAttribute("data-front", "false");
+  expect(screen.queryByRole("listbox", { name: "Delivery modes" })).toBeNull();
+
+  act(() => browserForward());
+  await waitFor(() => expect(viewOf(PLANNER)).toHaveAttribute("data-front", "true"));
+  expect(screen.queryByRole("listbox", { name: "Delivery modes" })).toBeNull();
 });
 
 function measurePages(width: (page: HTMLElement) => number): void {
@@ -1013,7 +1039,7 @@ describe("a subagent's transcript in the workspace", () => {
     const child = await oneView();
     await userEvent.click(await within(child).findByText("The relay passes pages through."));
     let closed = false;
-    render(
+    const help = render(
       <KeymapProvider>
         <MemoryRouter>
           <ShortcutHelp
@@ -1032,6 +1058,39 @@ describe("a subagent's transcript in the workspace", () => {
     });
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(closed).toBe(true));
+    help.unmount();
+    expect(childOf(PLANNER)).not.toBeNull();
+  });
+
+  test("Escape with a dialog of the design package open over the view closes the dialog and leaves the subagent open, after a press on the dialog's text", async () => {
+    const child = await oneView();
+    await userEvent.click(await within(child).findByText("The relay passes pages through."));
+    let closed = false;
+    function Rename(): ReactNode {
+      const [open, setOpen] = useState(true);
+      return (
+        <Dialog
+          onOpenChange={(next) => {
+            if (!next) closed = true;
+            setOpen(next);
+          }}
+          open={open}
+        >
+          <DialogPopup aria-label="Rename">
+            <p>Rename the session</p>
+          </DialogPopup>
+        </Dialog>
+      );
+    }
+    render(<Rename />);
+    const dialog = screen.getByRole("dialog", { name: "Rename" });
+    await userEvent.click(within(dialog).getByText("Rename the session"));
+    act(() => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    });
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(closed).toBe(true));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Rename" })).toBeNull());
     expect(childOf(PLANNER)).not.toBeNull();
   });
 

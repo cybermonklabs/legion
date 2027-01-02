@@ -1,4 +1,4 @@
-import { createButton, createField } from "@legion/design/dom";
+import { createButton, createField, createPopup } from "@legion/design/dom";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import {
   type EditorState,
@@ -86,9 +86,14 @@ export function openLinkBox(view: EditorView, range: LinkRange): boolean {
   return true;
 }
 
+export function closeLinkBox(view: EditorView): void {
+  if (view.isDestroyed || !linkBoxKey.getState(view.state)) return;
+  view.dispatch(view.state.tr.setMeta(linkBoxKey, null).setMeta("addToHistory", false));
+}
+
 function linkBox(view: EditorView) {
-  const form = document.createElement("form");
-  form.className = "proof-link-box";
+  const form = createPopup(document, { room: "form", tag: "form" });
+  form.classList.add("proof-link-box");
   form.setAttribute("role", "dialog");
   form.setAttribute("aria-label", "Link address");
   form.setAttribute("aria-modal", "true");
@@ -108,9 +113,7 @@ function linkBox(view: EditorView) {
     if (!open) return;
     open = false;
     form.remove();
-    if (!view.isDestroyed && linkBoxKey.getState(view.state)) {
-      view.dispatch(view.state.tr.setMeta(linkBoxKey, null).setMeta("addToHistory", false));
-    }
+    closeLinkBox(view);
     if (restore && !view.isDestroyed) view.focus();
   }
   form.addEventListener("submit", (event) => {

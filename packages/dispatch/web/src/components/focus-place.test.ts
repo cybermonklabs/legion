@@ -5,20 +5,18 @@ import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react
 import { act, fireEvent, render, renderHook } from "@testing-library/react";
 import { Component, createElement, Fragment, type ReactNode, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-
 import { disarm } from "../__tests__/armed-press";
 import { realClock, tick } from "../__tests__/fake-clock";
 import { frameAndTasks, nextFrame } from "../__tests__/frames";
-import { COMPOSING, KEY_CODE_229 } from "../__tests__/input-method-keys";
+import { COMPOSING, KEY_CODE_229, pressAsInputMethod } from "../__tests__/input-method-keys";
 import { type WatchedScroll, watchScrolls } from "../__tests__/scroll-box";
 import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS } from "../api/client";
 import { useReadBound } from "../api/read-bound";
-import { moveTheBox } from "../features/doc/readers-place";
 import { EDITOR_BOX_ATTRIBUTE, holdEditorAtBlock } from "../features/issue-page/node-caret";
-import { KeymapProvider } from "../features/shell/KeymapProvider";
-import { PANEL_ATTRIBUTE, useKeymap } from "../features/shell/keymap";
-import { useDialog } from "../features/shell/useDialog";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
+import { useKeymap } from "../hooks/keymap";
+import { useDialog } from "../hooks/useDialog";
+import { moveTheBox } from "../lib/readers-place";
 import { CONTROL } from "./control-names";
 import {
   ARM_ON_PRESS,
@@ -27,14 +25,17 @@ import {
   armHeldControl,
   armOnPress,
   causedByReader,
-  focusNoScroll,
+  controlBehind,
+  focusableIn,
   focusOnHeldControlLanding,
   holdHandOff,
   landNearest,
   pressArmed,
   pressLive,
+  pressMadeIn,
   pressOfWrite,
   pressWriteOut,
+  registerDialogOpener,
   resolveHeldControlLoss,
   returnFromPlaceOf,
   scrollToNearest,
@@ -42,6 +43,8 @@ import {
   useFocusPlace,
 } from "./focus-place";
 import { useHeldThroughAnswer } from "./held-press";
+import { KeymapProvider } from "./KeymapProvider";
+import { PANEL_ATTRIBUTE } from "./panel-attribute";
 
 function mainOf(...labels: string[]): HTMLElement {
   const main = document.createElement("main");
@@ -260,6 +263,13 @@ function withMain<T>(body: (main: HTMLElement) => T): T {
     main.remove();
   }
 }
+
+test("a disabled control takes no focus, also with a tabindex, and a held one does", () => {
+  const line = document.createElement("div");
+  line.innerHTML =
+    '<button disabled tabindex="0">Disabled</button><button aria-disabled="true" tabindex="0">Held</button><span tabindex="0">Stop</span><button tabindex="-1">Out</button>';
+  expect(focusableIn(line).map((control) => control.textContent)).toEqual(["Held", "Stop"]);
+});
 
 test("a component's hand-off passes over its controls out of sight to the nearest in sight, else to its fallback", () => {
   const landed: Record<string, string | null> = {};
@@ -497,6 +507,121 @@ test.each(["before", "after"] as const)(
     });
   }
 );
+
+test("a held control taken away inside a marked place hands the focus to the control at its place, to the place's own stop when the next control stands in another part, and walks back when no control follows", async () => {
+  const landed: Record<string, string | null> = {};
+  for (const way of [
+    "a control put at its place",
+    "the next control in the same part",
+    "the next control in another part",
+    "no next control",
+  ] as const) {
+    landed[way] = await inMain([], async (main) => {
+      const place = document.createElement("div");
+      place.setAttribute("aria-label", "Turn");
+      place.setAttribute("data-focus-place", "");
+      main.append(place);
+      buttonIn(place, "Pin");
+      const pressed = buttonIn(place, "Reject");
+      if (way === "the next control in the same part") buttonIn(place, "Reply");
+      if (way !== "no next control") buttonIn(main, "Line");
+      pressed.focus();
+      armHeldControl(pressed);
+      const release = holdHandOff();
+      try {
+        if (way === "a control put at its place") {
+          const reopen = document.createElement("button");
+          reopen.type = "button";
+          reopen.textContent = "Reopen";
+          pressed.replaceWith(reopen);
+        } else {
+          pressed.remove();
+        }
+        await frameAndTasks();
+        return landing();
+      } finally {
+        release();
+      }
+    });
+  }
+  expect(landed).toEqual({
+    "a control put at its place": "Reopen",
+    "no next control": "Pin",
+    "the next control in another part": "Turn",
+    "the next control in the same part": "Reply",
+  });
+});
+
+test("a held control taken away with the part that follows a marked place hands the focus to the place's own stop when the next control stands in another part, and walks back into the place when no control follows", async () => {
+  const landed: Record<string, string | null> = {};
+  for (const way of [
+    "the next control in another part",
+    "the next control in a part between",
+    "a part taken away inside a later part",
+    "no next control",
+  ] as const) {
+    landed[way] = await inMain([], async (main) => {
+      const place = document.createElement("div");
+      place.setAttribute("aria-label", "Turn");
+      place.setAttribute("data-focus-place", "");
+      const turn = document.createElement("div");
+      turn.append(place);
+      main.append(turn);
+      buttonIn(place, "Pin");
+      if (way === "the next control in a part between") buttonIn(main, "Between");
+      const note = document.createElement("div");
+      if (way === "a part taken away inside a later part") {
+        const later = document.createElement("div");
+        main.append(later);
+        later.append(note);
+      } else {
+        main.append(note);
+      }
+      const pressed = buttonIn(note, "Retry");
+      if (way !== "no next control") buttonIn(main, "Line");
+      pressed.focus();
+      armHeldControl(pressed);
+      const release = holdHandOff();
+      try {
+        note.remove();
+        await frameAndTasks();
+        return landing();
+      } finally {
+        release();
+      }
+    });
+  }
+  expect(landed).toEqual({
+    "a part taken away inside a later part": "Line",
+    "no next control": "Pin",
+    "the next control in a part between": "Line",
+    "the next control in another part": "Turn",
+  });
+});
+
+test("a press on a control a portal drew into a place stays made in that place once React takes the place down", () => {
+  function Place() {
+    const [slot, setSlot] = useState<HTMLElement | null>(null);
+    return createElement(
+      "section",
+      { "aria-label": "Place" },
+      createElement("div", { ref: setSlot }),
+      slot === null ? null : createPortal(createElement("button", { type: "button" }, "Held"), slot)
+    );
+  }
+  const page = render(createElement(Place));
+  const place = page.getByRole("region", { name: "Place" });
+  const held = page.getByRole("button", { name: "Held" });
+  try {
+    held.focus();
+    armHandOff(held);
+    page.unmount();
+    expect(place.contains(held)).toBe(false);
+    expect(pressMadeIn(place)).toBe(true);
+  } finally {
+    disarm();
+  }
+});
 
 test("held-loss arbitration leaves a plain armed control's removal unowned", async () => {
   await inMain([], async (main) => {
@@ -999,7 +1124,13 @@ test("an armed press outlives its frame's timer until the commits queued before 
   });
 });
 
-test("a key still held from the press does nothing where the focus lands, until it is let go", async () => {
+function keyOn(target: Element, key: string, init: KeyboardEventInit = {}): boolean {
+  return target.dispatchEvent(
+    new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key, ...init })
+  );
+}
+
+test("a repeat of a key that went down on another control is cancelled where the focus lands, until the key is let go", async () => {
   const heard: Record<string, string[]> = {};
   for (const [onto, key] of [
     ["button", "Enter"],
@@ -1013,20 +1144,17 @@ test("a key still held from the press does nothing where the focus lands, until 
       const box = main.appendChild(document.createElement("textarea"));
       const steps: string[] = [];
       try {
-        clickPress(line.button("Two"));
+        const pressed = line.button("Two");
+        pressed.focus();
+        keyOn(pressed, key);
+        clickPress(pressed);
         line.redraw({ labels: ["One", "Three"] });
-        if (onto === "textarea") focusNoScroll(box);
+        if (onto === "textarea") box.focus();
         const landed = onto === "textarea" ? box : line.button("Three");
         expect(document.activeElement).toBe(landed);
         landed.addEventListener("keydown", () => steps.push("heard"));
         const down = (repeat: boolean) => {
-          const event = new KeyboardEvent("keydown", {
-            bubbles: true,
-            cancelable: true,
-            key,
-            repeat,
-          });
-          if (!landed.dispatchEvent(event)) steps.push("stopped");
+          if (!keyOn(landed, key, { repeat })) steps.push("cancelled");
         };
         down(true);
         down(true);
@@ -1040,22 +1168,23 @@ test("a key still held from the press does nothing where the focus lands, until 
       heard[`${key} on a ${onto}`] = steps;
     });
   }
-  const stopped = ["stopped", "stopped", "let go", "heard", "heard"];
+  const cancelled = ["cancelled", "cancelled", "let go", "heard", "heard"];
   expect(heard).toEqual({
-    "  on a button": stopped,
-    "  on a textarea": stopped,
+    "  on a button": cancelled,
+    "  on a textarea": cancelled,
     "ArrowDown on a button": ["heard", "heard", "let go", "heard", "heard"],
-    "Enter on a button": stopped,
-    "Enter on a textarea": stopped,
+    "Enter on a button": cancelled,
+    "Enter on a textarea": cancelled,
   });
 });
 
-test("a key still held from the press does nothing where the focus lands, also after a fresh press of the other key", async () => {
-  await inMain([], async (main) => {
+test("a repeat of a key that went down on another control stays cancelled after a fresh press of the other key", async () => {
+  await inMain(["Filter"], async (main) => {
     const heard: string[] = [];
     const box = main.appendChild(document.createElement("textarea"));
     box.addEventListener("keydown", ({ key, repeat }) => heard.push(`${key}, repeat ${repeat}`));
-    focusNoScroll(box);
+    keyOn(buttonNamed("Filter"), "Enter");
+    box.focus();
     for (const [key, repeat] of [
       ["Enter", true],
       [" ", false],
@@ -1064,9 +1193,7 @@ test("a key still held from the press does nothing where the focus lands, also a
       ["Enter", false],
       ["Enter", true],
     ] as const) {
-      box.dispatchEvent(
-        new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key, repeat })
-      );
+      keyOn(box, key, { repeat });
     }
     expect(heard).toEqual([
       " , repeat false",
@@ -1075,6 +1202,72 @@ test("a key still held from the press does nothing where the focus lands, also a
       "Enter, repeat true",
     ]);
   });
+});
+
+test("a repeated Enter or Space that an input method takes passes where the focus lands, and a plain repeat stays cancelled", async () => {
+  for (const key of ["Enter", " "]) {
+    await inMain(["Filter"], async (main) => {
+      const box = main.appendChild(document.createElement("textarea"));
+      keyOn(buttonNamed("Filter"), key);
+      box.focus();
+      expect({ key, ...pressAsInputMethod(box, key, { held: { repeat: true } }) }).toEqual({
+        composing: true,
+        key,
+        plain: false,
+        safari: true,
+      });
+    });
+  }
+});
+
+test("a repeat of a key that the page never saw go down is cancelled where it arrives, unless an input method takes it, until a fresh press there", async () => {
+  for (const key of ["Enter", " "]) {
+    await inMain([], async (main) => {
+      const box = main.appendChild(document.createElement("textarea"));
+      box.focus();
+      const heard = (init: KeyboardEventInit) => keyOn(box, key, init);
+      box.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true, key }));
+      expect({
+        "a repeat": heard({ repeat: true }),
+        "a repeat while composing": heard({ isComposing: true, repeat: true }),
+        "a repeat with the input method's code": heard({ keyCode: 229, repeat: true }),
+        "a second repeat": heard({ repeat: true }),
+        "a fresh press": heard({}),
+        "its repeat": heard({ repeat: true }),
+      }).toEqual({
+        "a repeat": false,
+        "a repeat while composing": true,
+        "a repeat with the input method's code": true,
+        "a second repeat": false,
+        "a fresh press": true,
+        "its repeat": true,
+      });
+    });
+  }
+});
+
+test("a click that comes after its key's frame starts the end of the armed press again", async () => {
+  const landed: Record<string, string | null> = {};
+  for (const way of ["the key alone", "the key, then its click"] as const) {
+    landed[way] = await inMain(["Filter"], async (main) => {
+      const line = armedLineIn(main, { labels: LINE });
+      const messages = messagesByHand();
+      try {
+        const pressed = line.button("Two");
+        pressed.focus();
+        fireEvent.keyDown(pressed, { key: " " });
+        await frameAndTasks();
+        if (way === "the key, then its click") fireEvent.click(pressed);
+        await messages.run();
+        line.redraw({ labels: ["One", "Three"] });
+        return landing();
+      } finally {
+        messages.restore();
+        line.remove();
+      }
+    });
+  }
+  expect(landed).toEqual({ "the key alone": "the page", "the key, then its click": "Three" });
 });
 
 test("an armed press whose write is held hands the focus on when the write lands and takes its control away", async () => {
@@ -2504,4 +2697,28 @@ test("a cover at the bottom edge scrolls the window, or a box it stands over, th
     "cut by a cover with no box": { bottom: 608, box: [], window: [] },
     "wholly above it": { bottom: 513, box: [], window: [] },
   });
+});
+
+test("a control in a dialog counts as being where the dialog was opened, through a second dialog too", () => {
+  document.body.innerHTML = `
+    <main><button id="opener"></button></main>
+    <div id="first"><button id="in-first"></button></div>
+    <div id="second"><button id="in-second"></button></div>
+    <div id="third"><button id="in-third"></button></div>`;
+  const at = (id: string): Element => {
+    const element = document.getElementById(id);
+    if (element === null) throw new Error(`no #${id}`);
+    return element;
+  };
+  const page = at("opener").parentElement;
+  if (page === null) throw new Error("the opener stands in no page");
+  registerDialogOpener(at("first"), () => at("opener"));
+  registerDialogOpener(at("second"), () => at("in-first"));
+  registerDialogOpener(at("third"), () => at("in-third"));
+
+  expect(controlBehind(page, at("opener"))).toBe(at("opener"));
+  expect(controlBehind(page, at("in-first"))).toBe(at("opener"));
+  expect(controlBehind(page, at("in-second"))).toBe(at("opener"));
+  expect(controlBehind(page, at("in-third"))).toBe(at("in-third"));
+  document.body.innerHTML = "";
 });

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach } from "bun:test";
 
-import { appKeymap } from "../features/shell/keymap";
+import { appKeymap } from "../hooks/keymap";
 
 const BLOCK_HEIGHT = 100;
 
@@ -18,6 +18,7 @@ export interface Page {
 
 export interface DocumentPage extends Page {
   hide(hidden: boolean): void;
+  landOnWholePixels(): void;
 }
 
 const NO_BOX = { bottom: 0, height: 0, top: 0 } as DOMRect;
@@ -67,6 +68,11 @@ export function pageOf(blocks: number, documentTop: number): DocumentPage {
     },
     hide(next) {
       hidden = next;
+    },
+    landOnWholePixels() {
+      window.scrollBy = ((_x: number, y: number) => {
+        scrollY = Math.floor(scrollY + y);
+      }) as never;
     },
     resized() {
       for (const fire of [...observers]) fire();

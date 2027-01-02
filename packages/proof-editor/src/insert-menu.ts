@@ -10,10 +10,11 @@ import {
   EditorMenu,
   insertControl,
   type MenuChoice,
+  onMenuControlResize,
   positionMenuControl,
   registerMenuShortcut,
 } from "./editor-menu";
-import { insertHostOf, takeChosenFiles } from "./file-insertion";
+import { insertHostOf, insertMenusOf, takeChosenFiles } from "./file-insertion";
 import { type InsertBlock, insertBlockFits, insertBlockTransaction } from "./insert-blocks";
 import { linkFitsAt, openLinkBox } from "./link-box";
 import { dispatchAsOwnUndoStep } from "./shared-undo";
@@ -41,6 +42,7 @@ class InsertMenu {
   private readonly input: HTMLInputElement;
   private readonly choices: readonly MenuChoice[];
   private readonly unregisterShortcut: () => void;
+  private readonly stopWatchingSize: () => void;
   private opened: (Place & { menu: EditorMenu }) | undefined;
   private chosenLine: string | null = null;
 
@@ -70,6 +72,7 @@ class InsertMenu {
     view.dom.addEventListener("focus", this.update);
     view.dom.addEventListener("blur", this.update);
     this.update();
+    this.stopWatchingSize = onMenuControlResize(view, this.button, this.update);
   }
 
   open(trigger: Place["trigger"]): boolean {
@@ -86,7 +89,7 @@ class InsertMenu {
 
   private query(place: Place): string | undefined {
     const { view } = this;
-    if (!view.editable || !insertHostOf(view)) return;
+    if (!view.editable || !insertMenusOf(view)) return;
     const $head = caretParagraph(view.state);
     if (!$head || blockIdOf($head.parent) !== place.id) return;
     const empty = $head.parent.content.size === 0;
@@ -104,7 +107,7 @@ class InsertMenu {
 
   update = (): void => {
     const { view } = this;
-    const $head = view.editable && insertHostOf(view) ? caretParagraph(view.state) : undefined;
+    const $head = view.editable && insertMenusOf(view) ? caretParagraph(view.state) : undefined;
     const show = !!(
       $head &&
       $head.parent.content.size === 0 &&
@@ -193,6 +196,7 @@ class InsertMenu {
   destroy(): void {
     this.opened?.menu.close();
     this.unregisterShortcut();
+    this.stopWatchingSize();
     this.chosenLine = null;
     this.view.dom.removeEventListener("focus", this.update);
     this.view.dom.removeEventListener("blur", this.update);
@@ -212,7 +216,7 @@ export const insertMenuPlugin = $prose((ctx) => {
     },
     props: {
       handleTextInput(view, from, to, text, insert) {
-        if (from !== to || !controller || !view.editable || !insertHostOf(view)) return false;
+        if (from !== to || !controller || !view.editable || !insertMenusOf(view)) return false;
         const $head = caretParagraph(view.state);
         if ($head?.pos !== from || $head.parent.content.size !== 0) return false;
         if (text === "/") {

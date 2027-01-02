@@ -1,15 +1,18 @@
 import { AGENT_STREAM_LIMITS, capAgentStreamText } from "@legion/contracts"
+import { sizedImage } from "@legion/pi-shared/agent-stream"
+import { WAITING_RESULTS_KEPT } from "@legion/pi-shared/agent-stream-tools"
 import { rememberBoundedEntry } from "../bounded-set"
 import { redactFields } from "../claude-transcript-events"
 import type { CodexRowSource, RolloutRead, RowPick } from "./codex-history"
 import {
   attachmentNote,
   type CodexAttachmentNote,
+  type CodexItemCall,
   type CodexTranscriptEvent,
+  PROCESS_RUNNING,
 } from "./codex-transcript"
 
 export const CODEX_PROVIDER = "openai"
-const UNFAILED_RESULTS_MAX = 512
 
 function retainedOutput(output: string): string {
   const shown = capAgentStreamText(output, AGENT_STREAM_LIMITS.toolChars)
@@ -26,8 +29,19 @@ export type CodexRowTranscriptEvent = Extract<
   { kind: "event" | "user" | "assistant" | "reasoning" | "tool-call" | "tool-result" }
 >
 
+export type CodexNestedCall = Extract<CodexTranscriptEvent, { kind: "tool-item" }> & {
+  readonly call: CodexItemCall
+}
+
+export type CodexItemRowEvent = {
+  readonly kind: "item-call" | "item-result"
+  readonly callId: string
+  readonly call: CodexItemCall
+}
+
 export type CodexRowEvent =
   | CodexRowTranscriptEvent
+  | CodexItemRowEvent
   | { readonly kind: "note"; readonly note: CodexAttachmentNote }
 
 export interface CodexRowMessage {
@@ -57,6 +71,7 @@ export function codexRow(
           origin: event.origin,
           role: "event",
           timestamp,
+          ...(event.eventKind === undefined ? {} : { eventKind: event.eventKind }),
           ...(event.content === undefined
             ? {}
             : { content: event.card ? event.content : redactFields(event.content, context.paths) }),
@@ -69,6 +84,7 @@ export function codexRow(
         dispatchMessageId: undefined,
         message: {
           content: `${note.opening}${filled}${note.closing}`,
+          eventKind: "notice",
           id: note.id,
           origin: "Codex context",
           role: "event",
@@ -82,7 +98,7 @@ export function codexRow(
         message:
           event.card === undefined
             ? {
-                content: [{ text: event.text, type: "text" }],
+                content: [{ text: event.text, type: "text" }, ...(event.images ?? [])],
                 role: "user",
                 streamId: event.id,
                 timestamp,
@@ -137,7 +153,7 @@ export function codexRow(
       return {
         dispatchMessageId: undefined,
         message: {
-          content: [{ text: event.output, type: "text" }],
+          content: [{ text: event.output, type: "text" }, ...(event.images ?? [])],
           isError: failed,
           role: "toolResult",
           timestamp,
@@ -145,6 +161,21 @@ export function codexRow(
           toolName: toolName ?? "tool",
         },
       }
+    case "item-call": {
+      const { arguments: args, name } = event.call
+      const call = { arguments: args, at: timestamp, callId: event.callId, id: event.callId, name }
+      return codexRow({ ...call, kind: "tool-call" }, timestamp, context)
+    }
+    case "item-result": {
+      const result = { at: timestamp, callId: event.callId, output: event.call.output }
+      return codexRow(
+        { ...result, kind: "tool-result" },
+        timestamp,
+        context,
+        event.call.name,
+        event.call.failed,
+      )
+    }
   }
 }
 
@@ -159,9 +190,17 @@ export interface CodexRowDrawing {
   forget(): void
 }
 
+function withSizedPictures(event: CodexTranscriptEvent): CodexTranscriptEvent {
+  return (event.kind === "user" || event.kind === "tool-result") && event.images !== undefined
+    ? { ...event, images: event.images.map(sizedImage) }
+    : event
+}
+
 export function codexRowDrawing(
   draw: (row: CodexRow, source: CodexRowSource | undefined, place?: number) => void,
   settings: () => void = () => undefined,
+  nested: (event: CodexNestedCall) => void = () => undefined,
+  ended: (callId: string, resultAt: number) => void = () => undefined,
 ): CodexRowDrawing {
   let allocated = 0
   let context: CodexRowContext = { model: undefined, paths: [] }
@@ -246,11 +285,23 @@ export function codexRowDrawing(
           sourceOf({ id, kind: event.kind }, read, context, toolName, failed),
           place,
         )
-        if (event.kind === "tool-result" && !failed) {
-          const shown = { ...event, output: retainedOutput(event.output) }
-          const drawnResult = { context, event: shown, place: timestamp, read, toolName }
+        if (event.kind === "tool-result" && !failed && !PROCESS_RUNNING.test(event.output)) {
+          const kept = { ...event, output: retainedOutput(event.output) }
+          const drawnResult = { context, event: kept, place: timestamp, read, toolName }
           unfailedResults.delete(id)
-          rememberBoundedEntry(unfailedResults, id, drawnResult, UNFAILED_RESULTS_MAX)
+          rememberBoundedEntry(unfailedResults, id, drawnResult, WAITING_RESULTS_KEPT)
+        }
+        return
+      }
+      case "tool-item": {
+        const { call, callId } = event
+        if (call === undefined || toolNames.has(callId)) return
+        nested({ ...event, call })
+        for (const kind of ["item-call", "item-result"] as const) {
+          draw(
+            codexRow({ call, callId, kind }, at(event.at), context),
+            sourceOf({ id: callId, kind }, read, context, undefined, false),
+          )
         }
         return
       }
@@ -330,12 +381,17 @@ export function codexRowDrawing(
   return {
     event(event, read) {
       if (event.kind === "subagent") return
+      if (event.kind === "tool-item" && (event.call === undefined || toolNames.has(event.callId))) {
+        const place = resultPlaces.get(event.callId)
+        if (place !== undefined) ended(event.callId, place)
+        return
+      }
       if (event.kind === "tool-failed") {
         failedCalls.add(event.callId)
         failLate(event.callId)
         return
       }
-      const taken: Taken = { event, read }
+      const taken: Taken = { event: withSizedPictures(event), read }
       if (opening !== undefined) {
         if (event.kind === "event" || event.kind === "attachment-notes") {
           opening.push(taken)

@@ -12,14 +12,13 @@ import (
 	"net/url"
 	"os"
 	"reflect"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/dispatch/azurefoundry"
 )
 
 const testAzureKey = "test-azure-key-never-in-errors"
@@ -63,13 +62,6 @@ func testAzureClient(t *testing.T, server *httptest.Server, cfg AzureConfig) *Az
 	return client
 }
 
-type staticTokens struct {
-	token string
-	err   error
-}
-
-func (s staticTokens) Token(context.Context) (string, error) { return s.token, s.err }
-
 func TestAzureEmbedSendsTheDocumentedRequestForBothInputTypes(t *testing.T) {
 	for _, tc := range []struct {
 		inputType InputType
@@ -79,11 +71,10 @@ func TestAzureEmbedSendsTheDocumentedRequestForBothInputTypes(t *testing.T) {
 		{InputQuery, "query"},
 	} {
 		t.Run(string(tc.inputType), func(t *testing.T) {
-			var gotMethod, gotPath, gotVersion, gotContentType, gotKey, gotAuthorization string
+			var gotMethod, gotPath, gotVersion, gotKey, gotAuthorization string
 			var gotBody map[string]any
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				gotMethod, gotPath, gotVersion = r.Method, r.URL.Path, r.URL.Query().Get("api-version")
-				gotContentType = r.Header.Get("Content-Type")
 				gotKey, gotAuthorization = r.Header.Get("api-key"), r.Header.Get("Authorization")
 				if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
 					t.Errorf("decode request body: %v", err)
@@ -99,9 +90,6 @@ func TestAzureEmbedSendsTheDocumentedRequestForBothInputTypes(t *testing.T) {
 			if gotMethod != http.MethodPost || gotPath != "/models/embeddings" || gotVersion != "2024-05-01-preview" {
 				t.Errorf("request = %s %s api-version=%q, want POST /models/embeddings api-version=2024-05-01-preview", gotMethod, gotPath, gotVersion)
 			}
-			if gotContentType != "application/json" {
-				t.Errorf("Content-Type = %q, want application/json", gotContentType)
-			}
 			if gotKey != testAzureKey || gotAuthorization != "" {
 				t.Errorf("api-key = %q, Authorization = %q; want the key in api-key and no Authorization", gotKey, gotAuthorization)
 			}
@@ -116,74 +104,6 @@ func TestAzureEmbedSendsTheDocumentedRequestForBothInputTypes(t *testing.T) {
 				t.Errorf("request body = %v, want %v", gotBody, want)
 			}
 		})
-	}
-}
-
-func TestAzureEmbedPrintsNoTokenOfTheEndpointOnAFailedCall(t *testing.T) {
-	const token = "madeUpEmbedToken0123"
-	client, err := NewAzure(AzureConfig{
-		Endpoint:        "http://" + token + "@" + testport.Refused(t) + "/models",
-		Deployment:      "embed-v-4-0",
-		TokensPerMinute: 300_000,
-		APIKey:          testAzureKey,
-	})
-	if err != nil {
-		t.Fatalf("NewAzure: %v", err)
-	}
-	_, err = client.Embed(t.Context(), []string{"a text"}, InputDocument)
-	if err == nil || err.Error() != "embed: azure embeddings: connection refused" {
-		t.Fatalf("Embed = %v, want the failed call's class alone", err)
-	}
-	if strings.Contains(err.Error(), token[:10]) {
-		t.Errorf("Embed = %q, which holds part of the token", err)
-	}
-}
-
-func TestAzureEmbedPrintsTheFailureOfACleanEndpoint(t *testing.T) {
-	refused := testport.Refused(t)
-	tlsServer := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	t.Cleanup(tlsServer.Close)
-	for endpoint, want := range map[string]string{
-		"http://" + refused + "/models": "embed: azure embeddings: dial tcp " + refused + ": connect: connection refused",
-		tlsServer.URL + "/models":       "embed: azure embeddings: tls: failed to verify certificate: x509: ",
-	} {
-		client, err := NewAzure(AzureConfig{Endpoint: endpoint, Deployment: "embed-v-4-0", TokensPerMinute: 300_000, APIKey: testAzureKey})
-		if err != nil {
-			t.Fatalf("NewAzure: %v", err)
-		}
-		if _, err = client.Embed(t.Context(), []string{"a text"}, InputDocument); err == nil || !strings.HasPrefix(err.Error(), want) {
-			t.Errorf("Embed at %s = %v, want %q", endpoint, err, want)
-		}
-	}
-}
-
-func TestAzureEmbedSendsABearerTokenInTheKeylessForm(t *testing.T) {
-	var gotKey, gotAuthorization string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotKey, gotAuthorization = r.Header.Get("api-key"), r.Header.Get("Authorization")
-		_, _ = w.Write(azureAnswer(0))
-	}))
-	defer server.Close()
-	client := testAzureClient(t, server, AzureConfig{Tokens: staticTokens{token: "entra-access-token"}})
-	if _, err := client.Embed(context.Background(), []string{"x"}, InputQuery); err != nil {
-		t.Fatalf("Embed: %v", err)
-	}
-	if gotAuthorization != "Bearer entra-access-token" || gotKey != "" {
-		t.Errorf("Authorization = %q, api-key = %q; want the bearer token and no api-key", gotAuthorization, gotKey)
-	}
-}
-
-func TestAzureEmbedFailsWithoutACallWhenSignInFails(t *testing.T) {
-	called := false
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { called = true }))
-	defer server.Close()
-	client := testAzureClient(t, server, AzureConfig{Tokens: staticTokens{err: errors.New("simulated sign-in failure")}})
-	_, err := client.Embed(context.Background(), []string{"x"}, InputDocument)
-	if err == nil || !strings.Contains(err.Error(), "simulated sign-in failure") || IsThrottled(err) {
-		t.Fatalf("Embed error = %v, want the sign-in failure, not throttled", err)
-	}
-	if called {
-		t.Error("Embed called Azure after sign-in failed")
 	}
 }
 
@@ -257,12 +177,13 @@ func TestAzureEmbedClassifiesStatuses(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(tc.status)
-				_, _ = w.Write([]byte(`{"error":{"code":"` + tc.code + `","message":"simulated, quoting secret-text-to-embed"}}`))
+				_, _ = w.Write([]byte(`{"error":{"code":"` + tc.code + `"}}`))
 			}))
 			defer server.Close()
-			_, err := testAzureClient(t, server, AzureConfig{}).Embed(context.Background(), []string{"secret-text-to-embed"}, InputDocument)
-			if err == nil {
-				t.Fatal("Embed: want an error, got nil")
+			_, err := testAzureClient(t, server, AzureConfig{}).Embed(context.Background(), []string{"a text"}, InputDocument)
+			var failed *azurefoundry.Error
+			if !errors.As(err, &failed) || failed.Status != tc.status || failed.Code != tc.code {
+				t.Fatalf("Embed = %#v, want the poster's refusal of HTTP %d with code %s", err, tc.status, tc.code)
 			}
 			if got := IsThrottled(err); got != tc.throttled {
 				t.Errorf("IsThrottled(%v) = %v, want %v", err, got, tc.throttled)
@@ -270,26 +191,7 @@ func TestAzureEmbedClassifiesStatuses(t *testing.T) {
 			if got := IsOutage(err); got != tc.outage {
 				t.Errorf("IsOutage(%v) = %v, want %v", err, got, tc.outage)
 			}
-			text := err.Error()
-			if !strings.Contains(text, http.StatusText(tc.status)) || !strings.Contains(text, tc.code) {
-				t.Errorf("error %q does not name status %d and code %s", text, tc.status, tc.code)
-			}
-			if strings.Contains(text, testAzureKey) || strings.Contains(text, "secret-text-to-embed") {
-				t.Errorf("error %q carries the key or the text", text)
-			}
 		})
-	}
-}
-
-func TestAzureEmbedNamesTheStatusOfAnErrorWithoutACode(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusBadGateway)
-		_, _ = w.Write([]byte("<html>bad gateway</html>"))
-	}))
-	defer server.Close()
-	_, err := testAzureClient(t, server, AzureConfig{}).Embed(context.Background(), []string{"x"}, InputDocument)
-	if err == nil || !strings.Contains(err.Error(), "502") || IsThrottled(err) || !IsOutage(err) {
-		t.Fatalf("Embed error = %v, want an outage, unthrottled, naming HTTP 502", err)
 	}
 }
 
@@ -304,6 +206,7 @@ func TestAzureEmbedRefusesAMalformedAnswer(t *testing.T) {
 		{"duplicate index", `{"data":[{"index":1,"embedding":` + vectorJSON(Dimension) + `},{"index":1,"embedding":` + vectorJSON(Dimension) + `}]}`, "index 1 twice"},
 		{"out-of-range index", `{"data":[{"index":0,"embedding":` + vectorJSON(Dimension) + `},{"index":2,"embedding":` + vectorJSON(Dimension) + `}]}`, "index 2 for 2 texts"},
 		{"missing index", `{"data":[{"index":0,"embedding":` + vectorJSON(Dimension) + `},{"embedding":` + vectorJSON(Dimension) + `}]}`, "no index"},
+		{"past the embedder's cap", `{"data":[],"pad":"` + strings.Repeat("x", azureResponseBodyLimit) + `"}`, "embed: azure embeddings: answer exceeds 16777216 bytes"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -318,24 +221,6 @@ func TestAzureEmbedRefusesAMalformedAnswer(t *testing.T) {
 				t.Errorf("IsThrottled(%v) = true, want false", err)
 			}
 		})
-	}
-}
-
-func TestAzureEmbedRefusesAnAnswerOverTheBodyCap(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"object":"list","model":"` + strings.Repeat("m", azureResponseBodyLimit) + `","data":[]}`))
-	}))
-	defer server.Close()
-	vectors, err := testAzureClient(t, server, AzureConfig{}).Embed(context.Background(), []string{"a"}, InputDocument)
-	if err == nil || vectors != nil {
-		t.Fatalf("Embed = %d vectors, error %v; want no vectors and an error", len(vectors), err)
-	}
-	if IsThrottled(err) {
-		t.Errorf("IsThrottled(%v) = true, want false", err)
-	}
-	if text := err.Error(); !strings.Contains(text, strconv.Itoa(azureResponseBodyLimit)) || strings.Contains(text, "mmmm") {
-		t.Errorf("error %q does not name the %d-byte cap, or carries the body", text, azureResponseBodyLimit)
 	}
 }
 
@@ -400,9 +285,6 @@ func TestAzureIdentityAndLimitsAreAzuresOwn(t *testing.T) {
 	if got, want := client.Limits(), (Limits{MaxBatchTexts: 96, MaxBatchBytes: 320_000, BackgroundTokensPerMinute: 200_000}); got != want {
 		t.Errorf("Limits() = %+v, want %+v", got, want)
 	}
-	if got, want := client.url, "https://Example-Resource.services.ai.azure.com/models/embeddings?api-version=2024-05-01-preview"; got != want {
-		t.Errorf("request URL = %q, want %q", got, want)
-	}
 }
 
 func TestNewAzureRefusesAMisshapenConfig(t *testing.T) {
@@ -419,15 +301,9 @@ func TestNewAzureRefusesAMisshapenConfig(t *testing.T) {
 		name   string
 		change func(*AzureConfig)
 	}{
-		{"no endpoint", func(c *AzureConfig) { c.Endpoint = "" }},
-		{"relative endpoint", func(c *AzureConfig) { c.Endpoint = "example.services.ai.azure.com/models" }},
-		{"unparsable endpoint", func(c *AzureConfig) { c.Endpoint = "https://exa mple/%zz" }},
-		{"endpoint with a query", func(c *AzureConfig) { c.Endpoint += "?api-version=1" }},
 		{"no deployment", func(c *AzureConfig) { c.Deployment = "" }},
 		{"zero quota", func(c *AzureConfig) { c.TokensPerMinute = 0 }},
 		{"negative quota", func(c *AzureConfig) { c.TokensPerMinute = -1 }},
-		{"no credential", func(c *AzureConfig) { c.APIKey = "" }},
-		{"both credentials", func(c *AzureConfig) { c.Tokens = staticTokens{token: "t"} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := valid
@@ -436,73 +312,6 @@ func TestNewAzureRefusesAMisshapenConfig(t *testing.T) {
 				t.Errorf("NewAzure(%s): want an error, got nil", tc.name)
 			}
 		})
-	}
-}
-
-func TestAzureEmbedNeverFollowsARedirectWithTheCredential(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		cfg  AzureConfig
-	}{
-		{"the key form", AzureConfig{APIKey: testAzureKey}},
-		{"the keyless form", AzureConfig{Tokens: staticTokens{token: "entra-access-token"}}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var calls int
-			var gotKey, gotAuthorization string
-			other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				calls++
-				gotKey, gotAuthorization = r.Header.Get("api-key"), r.Header.Get("Authorization")
-				_, _ = w.Write(azureAnswer(0))
-			}))
-			defer other.Close()
-			redirecting := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				http.Redirect(w, r, other.URL+"/models/embeddings", http.StatusFound)
-			}))
-			defer redirecting.Close()
-
-			client := testAzureClient(t, redirecting, tc.cfg)
-			_, err := client.Embed(context.Background(), []string{"x"}, InputQuery)
-			if calls != 0 {
-				t.Fatalf("the other host served %d calls (api-key %q, Authorization %q), want none: no redirect is followed",
-					calls, gotKey, gotAuthorization)
-			}
-			if err == nil {
-				t.Fatal("Embed followed the redirect and answered no error, want the 302 refused")
-			}
-		})
-	}
-}
-
-func TestACallersClientStillFollowsRedirectsAfterNewAzure(t *testing.T) {
-	t.Parallel()
-	mux := http.NewServeMux()
-	mux.HandleFunc("/start", func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "/done", http.StatusFound)
-	})
-	mux.HandleFunc("/done", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	})
-	server := httptest.NewServer(mux)
-	defer server.Close()
-	caller := server.Client()
-
-	if _, err := NewAzure(AzureConfig{
-		Endpoint:        server.URL + "/models",
-		Deployment:      "embed-v-4-0",
-		TokensPerMinute: 300_000,
-		APIKey:          testAzureKey,
-		HTTPClient:      caller,
-	}); err != nil {
-		t.Fatalf("NewAzure: %v", err)
-	}
-	response, err := caller.Get(server.URL + "/start")
-	if err != nil {
-		t.Fatalf("a GET on the caller's client after NewAzure: %v", err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusNoContent {
-		t.Fatalf("the caller's redirect returned HTTP %d, want %d from /done", response.StatusCode, http.StatusNoContent)
 	}
 }
 

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { roleToken, roleTopic } from "@legion/contracts";
 import type { LegionClaimTask, LegionOwed, LegionWaitNews } from "@legion/contracts/legion-api";
+import { cutText } from "@legion/contracts/text-cut";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
   type KeyTakenResult,
@@ -32,6 +33,7 @@ import {
 import type { PiApi } from "./pi-types";
 import type { SessionActivityPhase } from "./session-activity";
 import type { StallLimits } from "./stall-limits";
+import { taskReportWaits } from "./task-report-store";
 
 export type EnvoyPublish = (
   input: PublishInput
@@ -411,6 +413,13 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       });
       return { reminds: false, unread: false };
     }
+    if (taskReportWaits(claim.sessionID, answer.workId)) {
+      deps.log.debug("legion: this claim's report waits for Dispatch; no reminder is sent", {
+        issue: claim.issue,
+        role: claim.role,
+      });
+      return { reminds: false, unread: false };
+    }
     return { reminds: true, work: answer.work, quiet: waitStands() };
   };
 
@@ -640,7 +649,7 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       return undefined;
     }
     const text = turn.lastAssistantText;
-    lastMessage = text.slice(0, LAST_MESSAGE_LIMIT);
+    lastMessage = cutText(text, LAST_MESSAGE_LIMIT);
     const before = stall.count;
     let remind = advance(turn);
 

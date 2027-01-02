@@ -1,0 +1,14 @@
+# nats-calls-gap-named-by-its-fields: a receipt ends each gap that says the same as the one that it names.
+# package: ./internal/catchup/calls/
+# must fail: TestAGapIsEndedByItsNameAlone
+--- a/packages/envoy/internal/catchup/mailrules/gap.go
++++ b/packages/envoy/internal/catchup/mailrules/gap.go
+@@ -189,7 +189,7 @@
+ func ConfirmGaps(open []Gap, saved []GapReceipt) []Gap {
+ 	out := make([]Gap, 0, len(open))
+ 	for _, gap := range open {
+-		if !slices.ContainsFunc(saved, func(name GapReceipt) bool { return gap.ID == name.ID }) {
++		if !slices.ContainsFunc(saved, func(name GapReceipt) bool { return slices.ContainsFunc(open, func(named Gap) bool { return named.ID == name.ID && named.LastLost == gap.LastLost && named.Since == gap.Since }) }) {
+ 			out = append(out, gap)
+ 		}
+ 	}

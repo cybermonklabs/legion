@@ -94,14 +94,14 @@ func linksAreReferences(t *testing.T, boot bootConfig, pages ...string) {
 		return response
 	}
 	for _, page := range pages {
-		if refs := text.Extract(page, origins); len(refs) != 1 || refs[0].Kind != "issue" {
+		if refs := text.Refs(text.ExtractAt(page, origins)); len(refs) != 1 || refs[0].Kind != "issue" {
 			t.Errorf("the document service reads %s as %+v, want the issue it names", page, refs)
 		}
 		if response := targets(page); response.Code != http.StatusOK {
 			t.Errorf("GET /api/v1/reference-targets?ref=%s: %d %s, want 200, a reference's", page, response.Code, response.Body.String())
 		}
 	}
-	if refs := text.Extract(unrelated, origins); len(refs) != 1 || refs[0].Kind != "url" {
+	if refs := text.Refs(text.ExtractAt(unrelated, origins)); len(refs) != 1 || refs[0].Kind != "url" {
 		t.Errorf("the document service reads %s as %+v, want the URL it is", unrelated, refs)
 	}
 	if response := targets(unrelated); response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_REFERENCE"`) {
@@ -202,7 +202,7 @@ func TestServedAndFormerAddressesAreRefusedAtBoot(t *testing.T) {
 	}
 	if err := bootRefusal(t, bootEnvironment(map[string]string{
 		"DISPATCH_SERVER_URL":     canonical,
-		"DISPATCH_PROOF_ORIGINS":  "https://b.example.test",
+		"DISPATCH_PROOF_ORIGINS":  "https://b.example.test,https://[fe80::1%25eth0]",
 		"DISPATCH_SERVED_ORIGINS": "https://b.example.test,http://c.example.test:8080",
 		"DISPATCH_FORMER_ORIGINS": "https://old.example.test,https://older.example.test",
 	})); err != nil {

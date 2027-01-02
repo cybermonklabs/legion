@@ -153,7 +153,7 @@ function unclassifiedBodyField(
     }
   } else {
     for (const [key, entry] of Object.entries(value)) {
-      const segment = safeFieldName(goJsonMemberName(key));
+      const segment = path === "milestones" ? "map_key" : safeFieldName(goJsonMemberName(key));
       const problem = unclassifiedBodyField(entry, route, fields, prefix + segment);
       if (problem !== undefined) return problem;
     }
@@ -186,6 +186,10 @@ function textsAt(value: Json | undefined, path: readonly string[]): string[] {
   if (head === "[]")
     return Array.isArray(value) ? value.flatMap((entry) => textsAt(entry, rest)) : [];
   const members = object(value);
+  if (head === "map_key")
+    return members === undefined
+      ? []
+      : Object.values(members).flatMap((entry) => textsAt(entry, rest));
   return members === undefined ? [] : textsAt(fieldValue(members, head), rest);
 }
 
@@ -206,7 +210,7 @@ function requestText(body: JsonObject, fields: readonly string[]): JsonObject {
         return Object.keys(visible).length > 0 ? [visible] : [];
       });
       if (options.length > 0) text.options = options;
-    } else if (field.includes("[]")) {
+    } else if (field.includes("[]") || field.includes(".map_key.")) {
       const texts = textsAt(body, field.split("."));
       if (texts.length > 0) text[field] = texts;
     } else if (LABEL_TEXT_FIELDS.includes(field)) {
@@ -596,12 +600,15 @@ export function scoreControllerP0(run: string, evidence: ControllerEvidence) {
       recordText(write, eligible, true);
     }
     const recorded = recordText(write, written);
-    if (
-      key === reportKey &&
-      text.route[1].endsWith("/issues/{key}/messages") &&
-      !isText(fieldValue(body, "in_reply_to")) &&
-      !isText(fieldValue(body, "target"))
-    ) {
+    const reportPost = text.route[1].endsWith("/issues/{key}/messages")
+      ? !isText(fieldValue(body, "in_reply_to")) && !isText(fieldValue(body, "target"))
+      : text.route[1].endsWith("/issues/{key}/comments") &&
+        ["reply_to", "ask_id", "quote", "reply_to_block"].every(
+          (field) => !isText(fieldValue(body, field))
+        ) &&
+        (fieldValue(body, "anchor") ?? null) === null &&
+        (fieldValue(body, "suggestion") ?? null) === null;
+    if (key === reportKey && reportPost) {
       reportMessages++;
       reportText = recorded;
     }

@@ -55,17 +55,19 @@
 //     writes them.
 //   - A head the listener holds on a run whose end may be lost (Verify, read requests): the
 //     listener's summary loop asks for a read of a record a webhook marked that waits on a check
-//     run or a suite that has not finished, once it has had no event for ten minutes and again on a
-//     doubling wait while it stays so (cistore's read requests), and the verify loop reads such a
-//     head whole. It asks as well, and at once, where a re-run ended with fewer runs known than
-//     GitHub counts, as one that keeps jobs of the attempt before does.
+//     run or a suite that has not finished, or of any record that lacks a suite's end, a run the
+//     suite counts, its run count or the end of its newest attempt, once it has had no event for
+//     ten minutes and again on a doubling wait while it stays so (cistore's read requests), and the
+//     verify loop reads such a head whole. It asks as well, and at once, where a re-run ended with
+//     fewer runs known than GitHub counts, as one that keeps jobs of the attempt before does.
 //   - A head whose settlement the listener holds until a GitHub read (Verify, verify requests,
 //     ENVOY_CI_VERIFY on): the verify loop reads it whole and stamps the record's VerifiedRev.
 //
 // No pass lists a repository's open pull requests: the open heads are Dispatch's own rows, kept
 // by the `pull_request` events, and a head is read only for one of the three reasons above. So two
 // losses past the redelivery window are not repaired. A run GitHub never delivered whole, on a head
-// other webhooks recorded, is absent from the record, and the head settles without it; with
+// other webhooks recorded, can be absent from the record, and the head can settle without it, unless
+// the record shows the gap and the listener asks for a read (read requests, above); with
 // ENVOY_CI_VERIFY on, the verify read before the settlement brings it only where GitHub created it
 // before that read. And a pull request whose `opened`, `synchronize` or `reopened` delivery was
 // lost, or one opened before the App was installed, has no row or no head move, so no pass takes
@@ -112,8 +114,6 @@
 // process's pass is what the App's budget pays for in a period however many processes run, and
 // the pass's give-ups and the ends of its whole-read requests commit only while that lease's
 // generation stands.
-//
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-7179
 package cireconcile
 
 import (
@@ -126,6 +126,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
@@ -216,8 +217,7 @@ type Reconciler struct {
 	PassDeadline clock.Deadline
 	// Instance answers this process's row in the registry of live server processes, the id
 	// processes.Register gave it, and "" while the process holds none yet. It is what each pass
-	// records its row under (beginPass), and the registry row it names is what says later
-	// whether a pass with no end time is still running (RecentPasses).
+	// records its row under (beginPass).
 	//
 	// It is a function rather than the id itself because cmd/dispatch starts the loops before it
 	// registers the process: registration waits out a live peer whose signing keys do not match
@@ -240,9 +240,7 @@ type Reconciler struct {
 	verifyPaceMu    sync.Mutex
 	verifySlotAt    time.Time
 	verifyStartedAt time.Time
-	// hooks are a test's pauses inside a pass and a verify read (passHooks), nil in every
-	// Reconciler but a test's.
-	hooks *passHooks
+	hooks           passHooks
 	// headWriteLimit replaces headWriteTimeout in a test's Reconciler. Zero keeps headWriteTimeout.
 	headWriteLimit time.Duration
 	// recordAge is the bucket's MaxAge as the running pass read it (recordAge). Only Pass touches
@@ -262,26 +260,27 @@ type Reconciler struct {
 	// markedAt is the newest time a
 	// listener's webhook wrote the mark of a record the bucket holds (cistore's State.WebhookAt),
 	// as this process's reads of the bucket's marks found it (readMarks), which keeps the pass
-	// beside a listener that marks records for MarkWindow (besideMarks); markCursor is where the
-	// last of those reads that succeeded ended, past which the next one goes on; servedAt is when
+	// beside a listener that marks records for MarkWindow (besideMarks); markCursor is the last
+	// record that one of those reads read, past which the next one goes on, and marksUnreadAt is when
+	// one of them last left out a record that the stream's leader could not read; servedAt is when
 	// this process last began a pass, and servingSince when it began to serve each period with no
-	// gap (serve), which with markCursor says whether it knows which listener ran in the last
+	// gap (serve), which with those two says whether it knows which listener ran in the last
 	// MarkWindow (knowsTheLastHour). They decide only which heads a pass reads: no pass clears the
 	// stamps of the open heads, which are in the database every process shares. Only Pass touches
 	// them.
-	headWaits    map[headKey]headWait
-	markedAt     time.Time
-	markCursor   cistore.MarksCursor
-	servedAt     time.Time
-	servingSince time.Time
+	headWaits     map[headKey]headWait
+	markedAt      time.Time
+	markCursor    cistore.MarksCursor
+	marksUnreadAt time.Time
+	servedAt      time.Time
+	servingSince  time.Time
 	// githubNames is the name GitHub gives each row's repository, as a head's read answered it
-	// (learnGitHubName), keyed by the row's name. appCheckedAt is when a pass last compared the
-	// repositories projects default to with the App's installations (checkApp). startRead says
+	// (learnGitHubName), keyed by the row's name. startRead says
 	// this process's start read has run (readStart), at its first pass that read the heads it
 	// takes up. Only Pass touches them.
-	githubNames  map[string]string
-	appCheckedAt time.Time
-	startRead    bool
+	githubNames map[string]string
+	appCoverage delivery.ProjectAppCoverage
+	startRead   bool
 
 	// readRequestsRead counts the read requests this process's verify loop answered with a whole
 	// read since the last pass line, and readRequestCalls the GitHub requests every read of a read
@@ -309,8 +308,8 @@ func (s *stop) ended(where string) error {
 
 // endedThe is the failure of what this limit ended: the limit's scope and end, and what.
 func (s *stop) endedThe(what string) error {
-	return fmt.Errorf("a GitHub rate limit on %s in force until %s ended the %s",
-		s.scope, s.until.UTC().Format(time.RFC3339), what)
+	return githubreads.OfKind(githubreads.RateLimited, fmt.Errorf("a GitHub rate limit on %s in force until %s ended the %s",
+		s.scope, s.until.UTC().Format(time.RFC3339), what))
 }
 
 // limited reads the shared GitHub rate limits and reports the limit in force on the scopes it is

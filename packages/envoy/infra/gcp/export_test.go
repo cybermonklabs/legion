@@ -1,10 +1,13 @@
 package gcp
 
 import (
+	"fmt"
+
 	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/natsversion"
 )
 
 type CloudConfig = cloudConfig
@@ -14,6 +17,7 @@ var (
 	ShellCommandUntilTheTestDeadline = shellCommandUntilTheTestDeadline
 	ScriptContext                    = scriptContext
 	UntilTheTestDeadline             = untilTheTestDeadline
+	NewDispatchMigrateJob            = newDispatchMigrateJob
 )
 
 func ResolveNatsHub(args *NatsHubArgs) error {
@@ -56,7 +60,7 @@ func HubAuthorization(users []NATSUserArgs, listenerMachineID, listenerNKey stri
 // protected subject, with the seeded listener declared at listenerPath, for the test of how it
 // names the hub's own listener's user and the session user.
 func RefuseProtectedSubjects(auth core.Authorization, listenerPath string) error {
-	return refuseProtectedSubjects(auth, &listenerUser{path: listenerPath})
+	return auth.RefuseProtectedSubjects(listenerPath)
 }
 
 // AuthorizationRefusal is both hubs' naming of a refusal of their authorization's render.
@@ -74,7 +78,7 @@ type ClusteredNatsHubSettings struct {
 	ClientNamespaces                            []string
 	MonitorNamespaces                           []string
 	MetricsNamespaces                           []string
-	AuthConf                                    string
+	AuthConf, RecoveryConfTemplate              string
 	PodAnnotations                              map[string]string
 	PodSelector                                 map[string]string
 	Tailnet                                     *ClusteredHubTailnetSettings
@@ -111,9 +115,10 @@ func ResolveClusteredNatsHub(args *ClusteredNatsHubArgs) (ClusteredNatsHubSettin
 		NatsCPU: s.size.natsCPU, NatsMemory: s.size.natsMemory,
 		StorageClassName: s.storageClassName, PriorityClassName: s.priorityClassName,
 		ClientNamespaces: s.clientNamespaces, MonitorNamespaces: s.monitorNamespaces, MetricsNamespaces: s.metricsNamespaces,
-		AuthConf:       s.authConf,
-		PodAnnotations: s.podAnnotations,
-		PodSelector:    clusteredHubSelector(s.name),
+		AuthConf:             s.authConf,
+		RecoveryConfTemplate: s.recoveryConfTemplate,
+		PodAnnotations:       s.podAnnotations,
+		PodSelector:          clusteredHubSelector(s.name),
 	}
 	if t := s.tailnet; t != nil {
 		settings.Tailnet = &ClusteredHubTailnetSettings{
@@ -156,6 +161,8 @@ func ClusteredHubListenerNamed(args *ClusteredNatsHubArgs, path string) (env []s
 
 var RefuseClusteredHubSecret = refuseClusteredHubSecret
 
+const ClusteredHubStartScript = clusteredHubStartScript
+
 var ProtectClusteredHubStatefulSet = protectClusteredHubStatefulSet
 
 // RegisterClusteredHubChart registers the hub's chart through newClusteredHubChart, the seam
@@ -168,7 +175,8 @@ func RegisterClusteredHubChart(ctx *pulumi.Context, args *ClusteredNatsHubArgs, 
 	}
 	values := clusteredHubChartValues(s)
 	edit(values)
-	return newClusteredHubChart(ctx, s, values, opts...)
+	_, err = newClusteredHubChart(ctx, s, values, opts...)
+	return err
 }
 
 const (
@@ -281,6 +289,10 @@ func DispatchKubeconfig(endpoint, ca, name string) string {
 	return renderKubeconfig(endpoint, ca, name)
 }
 
+func RefuseGkeCluster(endpoint, ca, name string) error {
+	return refuseGkeCluster(endpoint, ca, name)
+}
+
 func DispatchListenerEnvError(hostname, url string) error {
 	_, err := dispatchListenerEnv(dispatchSettings{hostname: hostname, namespace: defaultDispatchNamespace}, corev1.EnvVarArgs{}, hostname+"-listener", url)
 	return err
@@ -291,4 +303,61 @@ func ResolveEventStore(args *EventStoreArgs) error {
 	return err
 }
 
-var ClusteredHubChartTransform = clusteredHubChartTransform
+func ResolveFanout(args *FanoutArgs) error {
+	_, err := newFanoutSettings(args)
+	return err
+}
+
+// ClusteredHubChartTransform is the transform of a hub without accounts in the namespace envoy.
+func ClusteredHubChartTransform(release string) pulumi.ResourceTransform {
+	return clusteredHubChartTransform(clusteredHubSettings{name: release, namespace: "envoy"})
+}
+
+// ClusteredHubChartTransformWithFile is the transform of a hub with accounts in the namespace envoy whose
+// file is authConf.
+func ClusteredHubChartTransformWithFile(release, authConf string) pulumi.ResourceTransform {
+	return clusteredHubChartTransform(clusteredHubSettings{name: release, namespace: "envoy", fileConfigMap: release + "-config-example", authConf: authConf})
+}
+
+// ClusteredHubChartTransformOf is the transform of the hub that args describe.
+func ClusteredHubChartTransformOf(args *ClusteredNatsHubArgs) (pulumi.ResourceTransform, error) {
+	s, err := newClusteredHubSettings(args)
+	return clusteredHubChartTransform(s), err
+}
+
+// RefuseClusteredHubFile judges authConf as the file of a hub with accounts whose servers run natsImage,
+// with rule in place of the rule of this build.
+func RefuseClusteredHubFile(authConf, natsImage string, rule natsversion.HubRule) error {
+	s := clusteredHubSettings{name: "envoy-nats", fileConfigMap: "envoy-nats-config-example", authConf: authConf}
+	s.images.nats = natsImage
+	return refuseClusteredHubFile(s, rule)
+}
+
+// SignInFrontendEnvNames names, in order, the settings the sign-in frontend renders from an api
+// entry whose settings are named apiEntry, with the api entry's sign-in block first and its served
+// origins last, for the test of the api entry's settings the frontend does not render.
+func SignInFrontendEnvNames(apiEntry []string) ([]string, error) {
+	base := make(corev1.EnvVarArray, 0, len(apiEntry))
+	for _, name := range apiEntry {
+		base = append(base, valueEnv(name, "example"))
+	}
+	f := &dispatchSignInFrontend{issuer: "https://issuer.example.com", clientID: "example", group: "example",
+		origin: "https://frontend.example.com", clientSecret: dispatchSecretKey{"example", "example"}}
+	env, err := f.env(base, [2]int{0, 0}, [2]int{len(base), len(base)}, dispatchConnectionBudget{})
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(env))
+	for i, setting := range env {
+		args, ok := setting.(corev1.EnvVarArgs)
+		if !ok {
+			return nil, fmt.Errorf("setting %d is a %T", i, setting)
+		}
+		name, ok := args.Name.(pulumi.String)
+		if !ok {
+			return nil, fmt.Errorf("setting %d's name is a %T", i, args.Name)
+		}
+		names = append(names, string(name))
+	}
+	return names, nil
+}

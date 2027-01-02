@@ -1,0 +1,33 @@
+{
+  "type": "artifact.approved",
+  "payload": {
+    "artifact_id": "47474747-4747-4747-8747-474747474747",
+    "name": "plan.md",
+    "version": 2,
+    "kind": "plan_review",
+    "carries_version": null,
+    "actor": {
+      "kind": "session",
+      "id": "session-example",
+      "origin": {
+        "host": "devbox",
+        "machine": "example-machine",
+        "cwd": "/workspace/widgets",
+        "tmux": "work",
+        "pane": "1",
+        "session_title": "Review widgets"
+      },
+      "owner": "alice@example.com",
+      "act": {
+        "session": "session-example",
+        "session_proven": true,
+        "scopes": ["person"]
+      },
+      "proven": true
+    },
+    "reason": null,
+    "ask_id": null,
+    "content_sha256": "19445aa8cd0993f610aee9f18fdc4f0ddf780b39e76c68469e796417f3fc2de2",
+    "content_sha256_source": "insert"
+  }
+}

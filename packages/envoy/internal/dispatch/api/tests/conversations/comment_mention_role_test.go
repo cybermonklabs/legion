@@ -22,6 +22,7 @@ import (
 // issues.route, which appends issue.updated in the same transaction) and writes a comment that
 // mentions s1. s1 follows no topic family, so it takes the earlier event only when the outbox
 // sends it to s1 as the route on its retry; the mention's send waits until then.
+// Only unmarked events follow a route that changes after commit.
 func TestAMentionWaitsBehindAnEarlierEventWhoseRouteMovedToItsSession(t *testing.T) {
 	t.Parallel()
 	t.Logf("start %s", time.Now().UTC().Format(time.RFC3339Nano))
@@ -39,7 +40,7 @@ func TestAMentionWaitsBehindAnEarlierEventWhoseRouteMovedToItsSession(t *testing
 		}
 	}
 	route("session:s2")
-	view := &sessionView{issue: issue.Key, ownOnly: true}
+	view := &sessionView{}
 	state.Mu.Lock()
 	state.Landed = view.mentionLanded
 	state.Mu.Unlock()
@@ -54,7 +55,8 @@ func TestAMentionWaitsBehindAnEarlierEventWhoseRouteMovedToItsSession(t *testing
 	earlierComment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "the earlier event, by a person",
 	}))
-	earlier := commentEventID(t, database, earlierComment.ID)
+	earlier := apitest.CommentEventID(t, database, earlierComment.ID)
+	apitest.Unmark(t, database, earlier)
 	apitest.WaitUntil(t, "the earlier event's route send backed off", func() bool {
 		attempts, _ := eventAttempts(t, database, earlier)
 		return attempts > 0
@@ -65,7 +67,7 @@ func TestAMentionWaitsBehindAnEarlierEventWhoseRouteMovedToItsSession(t *testing
 	mention := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": body, "mentions": []map[string]any{{"target": "session:s1"}},
 	}))
-	comment := commentEventID(t, database, mention.ID)
+	comment := apitest.CommentEventID(t, database, mention.ID)
 	apitest.WaitUntil(t, "every event of the issue published and the mention settled", func() bool {
 		settled := true
 		for _, attempt := range testserver.WaitForCommentDeliveries(t, database, mention.ID, "the mention's attempts", func([]model.CommentDelivery) bool { return true }) {
@@ -88,8 +90,8 @@ func TestAMentionWaitsBehindAnEarlierEventWhoseRouteMovedToItsSession(t *testing
 // An approval request that already waits on the human, renewed unchanged by another session, makes
 // that session a follower of the request - a destination of the issue's later ask events - and
 // records it as ask.follower_added in the same transaction, so an earlier event of the issue that
-// now reaches the session holds a later comment's mention to it until the outbox has read the
-// change. The renewal still answers 200: the request stood as asked. A second unchanged renewal by
+// an older build wrote, and that now reaches the session, holds a later comment's mention to it
+// until the outbox has read the change. The renewal still answers 200: the request stood as asked. A second unchanged renewal by
 // the same session adds nothing and records nothing.
 func TestAnUnchangedApprovalRenewalThatAddsAFollowerRecordsIt(t *testing.T) {
 	t.Parallel()

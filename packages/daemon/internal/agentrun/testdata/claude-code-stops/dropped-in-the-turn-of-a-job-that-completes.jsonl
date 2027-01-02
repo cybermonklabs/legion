@@ -1,0 +1,22 @@
+{"program":"Claude Code 2.1.355","adapter":"claude-agent-acp 0.120.1 with Legion's message IDs, without its change for steered messages","model":"claude-haiku-5-5","recorded":"2026-12-31","changed":"The prompt stands before the word running. It was sent less than one millisecond after it, and Claude Code got it later in both orders."}
+{"ms":0.0,"launcher":"prompt","id":"p1"}
+{"ms":62.7,"claude":{"type":"system","subtype":"session_state_changed","state":"running"}}
+{"ms":62.9,"claude":{"type":"command_lifecycle","state":"queued","command_uuid":"p1"}}
+{"ms":63.1,"claude":{"type":"command_lifecycle","state":"started","command_uuid":"p1"}}
+{"ms":131.8,"claude":{"type":"system","subtype":"status","status":"requesting","user_message_uuids":["p1"]}}
+{"ms":1332.1,"claude":{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"j1","task_type":"local_bash","description":"Run delayed echo in background"}]}}
+{"ms":1350.7,"claude":{"type":"system","subtype":"status","status":"requesting","user_message_uuids":["p1"]}}
+{"ms":1843.0,"claude":{"type":"result","subtype":"success","terminal_reason":"completed","is_error":false,"origin":{"kind":"human"},"total_cost_usd":0.008805,"stop_reason":"end_turn","num_turns":2,"user_message_uuids":["p1"]}}
+{"ms":1843.5,"adapter":"answers","id":"p1","result":"end_turn"}
+{"ms":1843.5,"claude":{"type":"command_lifecycle","state":"completed","command_uuid":"p1"}}
+{"ms":1843.6,"claude":{"type":"system","subtype":"session_state_changed","state":"idle"}}
+{"ms":8465.1,"claude":{"type":"system","subtype":"background_tasks_changed","tasks":[]}}
+{"ms":8466.3,"launcher":"prompt","id":"p2"}
+{"ms":8466.3,"claude":{"type":"system","subtype":"session_state_changed","state":"running"}}
+{"ms":8519.4,"claude":{"type":"system","subtype":"status","status":"requesting"}}
+{"ms":8522.4,"claude":{"type":"command_lifecycle","state":"queued","command_uuid":"p2"}}
+{"ms":9047.2,"launcher":"cancel"}
+{"ms":9047.9,"adapter":"answers","id":"p2","result":"cancelled"}
+{"ms":9056.5,"claude":{"type":"command_lifecycle","state":"cancelled","command_uuid":"p2"}}
+{"ms":9056.6,"claude":{"type":"result","subtype":"success","terminal_reason":"completed","is_error":false,"origin":{"kind":"task-notification"},"total_cost_usd":0.009144,"stop_reason":"end_turn","num_turns":1}}
+{"ms":9056.8,"claude":{"type":"system","subtype":"session_state_changed","state":"idle"}}

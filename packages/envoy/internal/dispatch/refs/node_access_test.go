@@ -17,13 +17,13 @@ import (
 )
 
 var (
-	accessOutsider = model.Actor{Kind: "user", ID: "bob", Viewer: &model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"PUB"}}}
+	accessOutsider = model.Actor{Kind: "user", ID: "bob", Viewer: &model.Viewer{AtOwnSignIn: true, Open: true, AnyPrivate: true, Sees: []string{"PUB"}}}
 	accessInsider  = model.Actor{Kind: "user", ID: "alice",
-		Viewer: &model.Viewer{Person: "alice", Open: true, AnyPrivate: true, Sees: []string{"PRIV", "PUB"}}}
+		Viewer: &model.Viewer{Person: "alice", AtOwnSignIn: true, Open: true, AnyPrivate: true, Sees: []string{"PRIV", "PUB"}}}
 	restrictedOutsider = model.Actor{Kind: "user", ID: "frank",
-		Viewer: &model.Viewer{Person: "frank", Restricted: true, AnyPrivate: true, Sees: []string{"PUB"}}}
+		Viewer: &model.Viewer{Person: "frank", AtOwnSignIn: true, Restricted: true, AnyPrivate: true, Sees: []string{"PUB"}}}
 	restrictedInsider = model.Actor{Kind: "user", ID: "erin",
-		Viewer: &model.Viewer{Person: "erin", Restricted: true, AnyPrivate: true, Sees: []string{"PRIV", "PUB"}}}
+		Viewer: &model.Viewer{Person: "erin", AtOwnSignIn: true, Restricted: true, AnyPrivate: true, Sees: []string{"PRIV", "PUB"}}}
 )
 
 const (
@@ -125,8 +125,8 @@ func seedNodeAccess(t *testing.T, ctx context.Context, pool *store.Pool) {
 			('` + accessPrivateMessage + `', 'PRIV-1', null, ` + alice + `, 'A message of PRIV'),
 			('` + accessPublicMessage + `', 'PUB-1', null, ` + alice + `, 'A message of PUB'),
 			('` + accessDirectMessage + `', null, 'session:` + accessPrivateSession + `', ` + alice + `, 'A direct message to the session of PRIV')`},
-		{"index the messages' blocks", `insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
-			select id, 'b1', 'message/' || id || '#b1', 0, 'paragraph', 'sha', 'Block of a message', now(), now() from messages
+		{"index the blocks of the messages' comments", `insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
+			select id, 'b1', 'comment/' || id || '#b1', 0, 'paragraph', 'sha', 'Block of a message', 1, now() from comments
 			where id in ('` + accessPrivateMessage + `', '` + accessPublicMessage + `')`},
 		{"store the architecture sources", `insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by) values
 			('PRIV', 1, 'example/priv', 'main', 1, '{"kind":"system","id":"node-access"}'),
@@ -159,9 +159,7 @@ func seedNodeAccess(t *testing.T, ctx context.Context, pool *store.Pool) {
 			('interaction', '` + accessPrivateInteraction + `', 'interaction', 'project', 'live', now(), ` + alice + `, 0, 'PRIV', null),
 			('interaction', '` + accessPublicInteraction + `', 'interaction', 'project', 'live', now(), ` + alice + `, 0, 'PUB', null),
 			('interaction', '` + accessUnownedInteraction + `', 'interaction', 'project', 'live', now(), ` + alice + `, 0, null, null),
-			('interaction', '` + accessReservedInteraction + `', 'interaction', 'author', 'live', now(), ` + alice + `, 0, null, null),
-			('message', '` + accessDirectMessage + `', 'message', 'project', 'live', now(), ` + alice + `, 0, null,
-				array['person:alice', 'session:` + accessPrivateSession + `'])`},
+			('interaction', '` + accessReservedInteraction + `', 'interaction', 'author', 'live', now(), ` + alice + `, 0, null, null)`},
 		{"place the sessions in their projects", `insert into session_projects (session_id, project_key) values
 			('` + accessPrivateSession + `', 'PRIV'), ('` + accessPublicSession + `', 'PUB')`},
 		{"tie the session of PRIV to alice", `insert into session_owners (session_id, login) values ('` + accessPrivateSession + `', 'alice')`},
@@ -187,7 +185,8 @@ func nodeAccessCases() []nodeAccessCase {
 		{kind: "ask", hidden: []string{accessPrivateAsk, accessPrivateDocAsk}, readable: []string{accessPublicAsk, accessPublicDocAsk}},
 		{kind: "ask_block", hidden: []string{itemBlock("ask", accessPrivateAsk), itemBlock("ask", accessPrivateDocAsk)},
 			readable: []string{itemBlock("ask", accessPublicAsk), itemBlock("ask", accessPublicDocAsk)}},
-		{kind: "comment", hidden: []string{accessPrivateComment, accessPrivateDocComment}, readable: []string{accessPublicComment, accessPublicDocComment}},
+		{kind: "comment", hidden: []string{accessPrivateComment, accessPrivateDocComment, accessPrivateMessage, accessDirectMessage},
+			readable: []string{accessPublicComment, accessPublicDocComment}},
 		{kind: "comment_block", hidden: []string{itemBlock("comment", accessPrivateComment), itemBlock("comment", accessPrivateDocComment)},
 			readable: []string{itemBlock("comment", accessPublicComment), itemBlock("comment", accessPublicDocComment)}},
 		{kind: "message", hidden: []string{accessPrivateMessage, accessDirectMessage}, readable: []string{accessPublicMessage}},
@@ -245,6 +244,11 @@ func (c nodeAccessCase) check(t *testing.T, ctx context.Context, q store.Queryer
 		}
 	}
 }
+
+// ResolvableKinds is every node kind a read of the graph answers nodes of (ResolvesNodeKind),
+// sorted (nodeKinds): the kinds of VisibilityKinds less those the registry holds a predicate for
+// and no loader, the block schema's supertag and attribute. model.GraphNode's kind enum is these.
+func ResolvableKinds() []string { return slices.Clone(nodeKinds) }
 
 func TestEveryResolvedKindHoldsItsNodeToTheReadersAccess(t *testing.T) {
 	t.Parallel()

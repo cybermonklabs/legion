@@ -49,6 +49,10 @@
       "types": "./src/startup-turn.ts",
       "bun": "./src/startup-turn.ts"
     },
+    "./host-intent": {
+      "types": "./src/host-intent.ts",
+      "bun": "./src/host-intent.ts"
+    },
     "./host-agent-registry": {
       "types": "./src/host-agent-registry.ts",
       "bun": "./src/host-agent-registry.ts"
@@ -69,6 +73,10 @@
       "types": "./src/agent-stream-children.ts",
       "bun": "./src/agent-stream-children.ts"
     },
+    "./agent-stream-tools": {
+      "types": "./src/agent-stream-tools.ts",
+      "bun": "./src/agent-stream-tools.ts"
+    },
     "./loop-slice": {
       "types": "./src/loop-slice.ts",
       "bun": "./src/loop-slice.ts"
@@ -80,6 +88,10 @@
     "./dispatch-user-turn": {
       "types": "./src/dispatch-user-turn.ts",
       "bun": "./src/dispatch-user-turn.ts"
+    },
+    "./person-turn-event": {
+      "types": "./src/person-turn-event.ts",
+      "bun": "./src/person-turn-event.ts"
     },
     "./accept-user-turn": {
       "types": "./src/accept-user-turn.ts",
@@ -101,6 +113,10 @@
       "types": "./src/daemon-client.ts",
       "bun": "./src/daemon-client.ts"
     },
+    "./goal-context": {
+      "types": "./src/goal-context.ts",
+      "bun": "./src/goal-context.ts"
+    },
     "./handoff-record": {
       "types": "./src/handoff-record.ts",
       "bun": "./src/handoff-record.ts"
@@ -112,6 +128,10 @@
     "./legion-phase-ops": {
       "types": "./src/legion-phase-ops.ts",
       "bun": "./src/legion-phase-ops.ts"
+    },
+    "./task-report-store": {
+      "types": "./src/task-report-store.ts",
+      "bun": "./src/task-report-store.ts"
     },
     "./legion-claim-core": {
       "types": "./src/legion-claim-core.ts",
@@ -169,9 +189,9 @@
       "types": "./src/update-answered.ts",
       "bun": "./src/update-answered.ts"
     },
-    "./person-turn-event": {
-      "types": "./src/person-turn-event.ts",
-      "bun": "./src/person-turn-event.ts"
+    "./check-in-timer": {
+      "types": "./src/check-in-timer.ts",
+      "bun": "./src/check-in-timer.ts"
     },
     "./test/daemon-state": {
       "types": "./test/daemon-state.ts",
