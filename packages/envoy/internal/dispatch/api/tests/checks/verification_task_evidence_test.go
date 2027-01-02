@@ -784,9 +784,8 @@ func TestTheVerificationDecisionCountsANeededTasksReviewOfItsOwnPullRequest(t *t
 	made := testserver.TakeGeneratedRolesTask(t, r.TaskSettlementFixture, apitest.TaskSlotIn(t, r.Workflow(t), "base"))
 	implementer := r.Worker(t, "session-base")
 	r.reports71(t, made, r.ConfirmAt(t, made, implementer, taskVerificationHead), implementer, `{"summary":"Made base on #71."}`)
-	attempt := testserver.TakeGeneratedRolesTask(t, r.TaskSettlementFixture, apitest.TaskSlotIn(t, r.Workflow(t), "base-review"))
-	reviewer := r.Worker(t, "session-base-review")
-	reviewed := r.reports71(t, attempt, r.ConfirmAt(t, attempt, reviewer, taskVerificationHead), reviewer, "{}")
+	_, reviewBase := r.StartOn(t, "base-review", apitest.SettlementRepo, 71, taskVerificationHead)
+	reviewed := reviewBase()
 	r.join(t)
 	r.review(t, "review")
 	r.accept(t)
@@ -950,11 +949,10 @@ func (r taskVerificationRig) fixJoinAtTheHead(t *testing.T) string {
 	t.Helper()
 	r.PublishAt(t, taskVerificationHead, nil, *delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{
 		Check: "build", State: "no", Reason: "fail", CiCase: "failure", Version: 1}))
-	view := r.Workflow(t)
-	if len(view.CIFailures) != 1 {
-		t.Fatalf("the failed build opened %d fixes; want one: %+v", len(view.CIFailures), view.CIFailures)
+	fix := r.TakeLegacyCIFix(t, "join", apitest.TaskSlotIn(t, r.Workflow(t), "join").Attempt)
+	if view := r.Workflow(t); len(view.CIFailures) != 1 || view.CIFailures[0].Fix != fix {
+		t.Fatalf("the failed build opened the fixes %+v; want one, %s", view.CIFailures, fix)
 	}
-	fix := view.CIFailures[0].Fix
 	fixer := r.Worker(t, "session-join-fix")
 	r.ReportFor(t, fix, r.ConfirmAt(t, fix, fixer, taskVerificationHead), fixer,
 		report.Facts{Summary: "Fixed the build", Verdict: "pass", Commit: taskVerificationHead})

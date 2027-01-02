@@ -4,13 +4,16 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/verification", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight:    core.SightOpenOnlyForAPI,
-		Resource: "verification", Kind: core.KindReportForAPI, Read: core.ReadNoHistory,
+		Sight:      core.SightOpenOnlyForAPI,
+		OwnerRules: []ownerrule.Rule{store.OwnerJudgesChecks},
+		Resource:   "verification", Kind: core.KindReportForAPI, Read: core.ReadNoHistory,
 		Description: "Dispatch verification's decision for the pull request number of repo (owner/name, read in lower case) at the head Dispatch stores for it. " +
 			"The pull request's issue is the one its stored head row names, else the least issue key that links it from another repository, where that row was not read through another repository. " +
 			"The pull request is a Legion pull request (legion_pr) where its head branch is its issue's Legion branch, a proven Legion daemon session's step record names it, " +

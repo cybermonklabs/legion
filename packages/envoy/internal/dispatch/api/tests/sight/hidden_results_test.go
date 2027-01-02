@@ -247,6 +247,58 @@ func TestAHiddenPassGivesItsAnswerAndNoEvidence(t *testing.T) {
 	}
 }
 
+// TestTheVerificationDecisionCountsAHiddenPassAndNamesNoneOfIt decides #7, whose check hidden the
+// child alone passes at the head. A member of HIDDEN reads the pass under the check's id and the
+// result's. A reader who does not see HIDDEN reads the same decision, with the check's id and the
+// commit alone for that pass, and no word of the child, its result or its run.
+func TestTheVerificationDecisionCountsAHiddenPassAndNamesNoneOfIt(t *testing.T) {
+	t.Parallel()
+	results := newHiddenResults(t, testserver.TestServerOptions{Verification: true})
+	alone := results.record(t, results.child, "hidden", hiddenResultRun)
+	path := "/api/v2/verification?" + url.Values{"repo": {hiddenResultsRepo}, "number": {"7"}}.Encode()
+	decide := func(reader string) (checks []string, pass bool, body string) {
+		response := apitest.DispatchRequest(t, results.Rig.Handler, http.MethodGet, path, nil, reader)
+		apitest.RequireTaken(t, "read "+path+" as "+reader, response, http.StatusOK)
+		decision := apitest.DecodeBody[struct {
+			Pass    bool
+			Counted []struct{ Kind, ID, Commit, Source, Detail string }
+		}](t, response)
+		for _, record := range decision.Counted {
+			if record.Kind == "check" {
+				checks = append(checks, record.ID+" at "+record.Commit+" by "+record.Source+" "+record.Detail)
+			}
+		}
+		return checks, decision.Pass, response.Body.String()
+	}
+	member, memberPass, _ := decide(apitest.SightControl)
+	if !slices.ContainsFunc(member, func(record string) bool { return strings.HasPrefix(record, "hidden/"+alone.ID+" at "+apitest.FormerA) }) {
+		t.Fatalf("a member of HIDDEN reads the counted checks %q, want the pass %s of hidden at %s", member, alone.ID, apitest.FormerA)
+	}
+	for _, reader := range []string{apitest.SightOutsider, agentNamingSeen} {
+		var (
+			seen     []string
+			seenPass bool
+			body     string
+		)
+		if reader == agentNamingSeen {
+			response := results.asAgent(t, http.MethodGet, path, nil, apitest.SightControl, apitest.SightSeen)
+			apitest.RequireTaken(t, "read "+path+" as "+reader, response, http.StatusOK)
+			body = response.Body.String()
+		} else {
+			seen, seenPass, body = decide(reader)
+			if seenPass != memberPass || len(seen) != len(member) || !slices.Contains(seen, "hidden at "+apitest.FormerA+" by  ") {
+				t.Errorf("%s reads the counted checks %q and pass %t, want %d checks as a member reads them, with hidden at %s alone, and pass %t",
+					reader, seen, seenPass, len(member), apitest.FormerA, memberPass)
+			}
+		}
+		for _, kept := range []string{results.child, alone.ID, hiddenResultRun} {
+			if strings.Contains(body, kept) {
+				t.Errorf("GET %s names %s of HIDDEN to %s: %.1500s", path, kept, reader, body)
+			}
+		}
+	}
+}
+
 func TestTheAnswerOfARetractionNamesNoHiddenEarlierResult(t *testing.T) {
 	t.Parallel()
 	results := newHiddenResults(t, testserver.TestServerOptions{})
