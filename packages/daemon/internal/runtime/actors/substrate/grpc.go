@@ -67,9 +67,6 @@ func DialControl(c Control) (Client, *grpc.ClientConn, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	if _, err := readToken(c.TokenFile); err != nil {
-		return nil, nil, err
-	}
 	return dialControl("dns:///"+target, serverName, c.roots, tokenFile{path: c.TokenFile})
 }
 
