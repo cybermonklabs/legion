@@ -476,16 +476,16 @@ var (
 		Statements:    []Statement{{Exclusive, Transaction, textTreePartitionSQL}, {Tried, Session, textTreePartitionTry}}, unlockSQL: textTreePartitionUnlock,
 	}
 	// No take of this registry takes MeaningVectorsOwner's key: the functions that take it run in the
-	// triggers of embeddings, in the fill's batch, meaning_vectors_fill_batch, which
-	// store's FillMeaningVectorsBatch calls, in the marking of repeats, meaning_vectors_set_repeats, and in the
+	// triggers of embeddings, in the store of vectors, embeddings_store, in the marking of repeats,
+	// meaning_vectors_set_repeats, and in the
 	// delete of a hidden owner's copies, meaning_vectors_delete_copies, and a move of a project's
 	// vectors, the owner repair, the repeat pass and the stale sweep each try it in a statement of
 	// their own.
 	MeaningVectorsOwner = Row{
 		Name: "meaning-vectors-owner", Key: single(extendedHash("meaning_vectors:")), Modes: Exclusive | Shared | Tried, Scopes: Transaction, Extent: PerEntity,
-		Guards:            "The copies in meaning_vectors of one owner's embeddings, an issue or the document, comment, message or ask whose windows they are: each writer of embeddings takes it shared before it syncs the owner's copies, and the fill, a batch out of a partition, the comparison after the way back and a batch of the owner repair try it exclusive while they copy, move or compare the owner's vectors, as the marking of repeats does while it marks the owner's copies; the delete of a hidden owner's copies waits for it exclusive.",
+		Guards:            "The copies in meaning_vectors of one owner's embeddings, an issue or the document, comment, message or ask whose windows they are: a store of the owner's vectors takes it shared before it writes them, as a delete or a clear of embeddings does before it deletes them, and a batch out of a partition, the comparison after the way back and a batch of the owner repair try it exclusive while they move, compare or copy the owner's vectors, as the marking of repeats does while it marks the owner's copies; the delete of a hidden owner's copies waits for it exclusive.",
 		ChanceMeeting:     chance64,
-		ReachedBy:         "A write of embeddings fires meaning_vectors_sync, which takes it shared for the row's owner, and its delete and clear statement triggers (meaning_vectors_embedding_delete_stmt, meaning_vectors_embedding_clear_stmt), which take it shared once for each owner; meaning_vectors_fill_batch, which the fill calls (FillMeaningVectorsBatch), tries it for each owner of its batch, as store's batches out of a partition and its comparison after the way back do for theirs, its owner repair and repeat pass for their owner, its stale sweep for each owner of a batch and meaning_vectors_set_repeats for each owner whose marks it changes; meaning_vectors_delete_copies, which meaning_vectors_owner_hidden calls at the commit of a write that hides an issue, document, comment, message or ask, takes it exclusive for each owner whose copies it deletes, in key order.",
+		ReachedBy:         "embeddings_store, which the embedding worker calls, takes it shared once for each owner whose vectors it stores, as the statement triggers of a delete and a clear of embeddings do (meaning_vectors_embedding_delete_stmt, meaning_vectors_embedding_clear_stmt); store's batches out of a partition and its comparison after the way back try it for each owner of their batch, its owner repair and repeat pass for their owner, its stale sweep for each owner of a batch and meaning_vectors_set_repeats for each owner whose marks it changes; meaning_vectors_delete_copies, which meaning_vectors_owner_hidden calls at the commit of a write that hides an issue, document, comment, message or ask, takes it exclusive for each owner whose copies it deletes, in key order.",
 		KeyCapturedAt:     "297b4489",
 		StatementCaptures: []StatementCapture{{Exclusive, Transaction, "3925a28f"}},
 	}

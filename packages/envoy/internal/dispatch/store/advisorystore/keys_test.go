@@ -485,10 +485,10 @@ type fixtureRunner interface {
 
 func meaningVectorsOwnerStatement(t *testing.T, pool *pgxpool.Pool, mode Mode) string {
 	t.Helper()
-	function, take, kind, id := "meaning_vectors_sync", `perform (pg_advisory_xact_lock_shared\(.*\));`, "p_kind", "p_id"
+	function, take, kind, id := "meaning_vectors_embedding_clear_stmt", `perform (pg_advisory_xact_lock_shared\(.*\));`, "v_owner.kind", "v_owner.owner"
 	switch mode {
 	case Tried:
-		function, take, kind, id = "meaning_vectors_fill_batch", `select (pg_try_advisory_xact_lock\(.*\)) as held`, "o.kind", "o.owner"
+		function, take, kind, id = "meaning_vectors_set_repeats", `(pg_try_advisory_xact_lock\(.*\)) as held`, "o.kind", "o.owner_key"
 	case Exclusive:
 		function, take, kind, id = "meaning_vectors_delete_copies", `perform (pg_advisory_xact_lock\(.*\))\n`, "p_kind", "k.key"
 	}

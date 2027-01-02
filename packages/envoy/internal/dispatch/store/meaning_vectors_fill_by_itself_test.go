@@ -56,11 +56,11 @@ func TestEachUnfinishedMeaningVectorsFillGoesOnByItself(t *testing.T) {
 				t.Errorf("the migration set progress_at of the row it leaves from %v to %v", progress, progressAfter)
 			}
 			for range 20 {
-				batch, err := db.FillMeaningVectorsBatch(ctx)
-				if err != nil {
+				var ended bool
+				if err := db.Pool.QueryRow(ctx, `select done from meaning_vectors_fill_batch(200)`).Scan(&ended); err != nil {
 					t.Fatalf("a batch after the migration: %v", err)
 				}
-				if batch.Done {
+				if ended {
 					break
 				}
 			}

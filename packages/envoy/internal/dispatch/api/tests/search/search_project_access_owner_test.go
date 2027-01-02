@@ -82,7 +82,6 @@ func TestPastTimeSearchAppliesTheConversationFilesOwnerRule(t *testing.T) {
 	if err != nil || seeded.RowsAffected() != 1 {
 		t.Fatalf("store the version of the issue %s: %v, %v; want one row", home, seeded, err)
 	}
-	apitest.FillMeaningVectors(t, ctx, database)
 	var copies int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors where kind = 'issue' and id = $1`, home).Scan(&copies); err != nil || copies != 1 {
 		t.Fatalf("the copies of the issue %s: %d, %v; want one", home, copies, err)
