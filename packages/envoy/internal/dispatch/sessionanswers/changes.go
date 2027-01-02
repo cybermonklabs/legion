@@ -218,7 +218,7 @@ func PositionAt(ctx context.Context, db queryRower, viewer model.Viewer, horizon
 	var position Position
 	var createdAt, unsettled *time.Time
 	statement := positionQuery
-	if viewer.LoginProjects == nil {
+	if len(viewer.LoginProjects) == 0 {
 		statement = positionWithoutLoginFilterQuery
 	}
 	if err := db.QueryRow(ctx, statement, horizon, floor, access.VisibilityArgument(viewer)).Scan(&position.ID, &createdAt, &unsettled); err != nil {
