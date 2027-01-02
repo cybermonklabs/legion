@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/hosttool"
+	"github.com/sjawhar/envoy/natsurl"
 	"github.com/sjawhar/envoy/procchildren"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -80,6 +82,14 @@ func loadTwoTreeInputs(t *testing.T) *twoTreeInputs {
 	path := os.Getenv("LEGION_E2E_TWO_TREE_INPUT")
 	if path == "" {
 		return nil
+	}
+	natsURL := os.Getenv(liveNATSURLEnv)
+	broker, err := url.Parse(natsURL)
+	if err != nil || broker.Scheme == "" || broker.Hostname() == "" {
+		t.Fatal("LEGION_E2E_NATS_URL must name one broker URL with a scheme and host for the two-tree rig")
+	}
+	if why := natsurl.EntryRefusal(natsURL); why != "" {
+		t.Fatalf("invalid LEGION_E2E_NATS_URL for the two-tree rig: %s", why)
 	}
 	body, err := os.ReadFile(path)
 	if err != nil {

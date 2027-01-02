@@ -50,6 +50,7 @@ func TestV34LegacyHandoffWorksAgainstNewDispatchLive(t *testing.T) {
 	released := verifiedV34HandoffBuild(t, input.Server, dir)
 	input.Old = &released
 	r := newLateCompletionLive(t, runtime.BackendOmp, input, "v34-direct-to-new-dispatch", "")
+	readRateLaneLive(t, r.js)
 	implementer, tester := r.token(claim.RoleImplementer), r.token(claim.RoleTester)
 	r.heldTurn(claim.RoleImplementer, phase.Implementing, r.implementerCall)
 	before := r.twoTree.pane(implementer)

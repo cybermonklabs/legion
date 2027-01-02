@@ -149,6 +149,9 @@ func proveLateCompletionPairing(t *testing.T, backend runtime.Backend, homeRoot 
 	inputs := loadTwoTreeInputs(t)
 	if inputs == nil || inputs.Old == nil {
 		r := newLateCompletionLive(t, backend, inputs, "", homeRoot)
+		if inputs != nil {
+			readRateLaneLive(t, r.js)
+		}
 		r.proveLateCompletions()
 		r.recordTwoTreePairing()
 		return
@@ -172,6 +175,7 @@ func proveLateCompletionPairing(t *testing.T, backend runtime.Backend, homeRoot 
 			}
 			fmt.Printf("== subcase %s\n", subcase)
 			r := newLateCompletionLive(t, backend, inputs, string(subcase), homeRoot)
+			readRateLaneLive(t, r.js)
 			r.proveLateCompletions()
 			runs = append(runs, r.twoTreeRun())
 		})

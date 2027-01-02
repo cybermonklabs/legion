@@ -39,6 +39,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/dispatchlog"
+	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -1563,7 +1564,7 @@ func readRateLaneAt(t *testing.T, natsURL string) {
 	t.Helper()
 	conn, err := nats.Connect(natsURL)
 	if err != nil {
-		t.Fatalf("connect to scratch Dispatch's bus: %v", err)
+		t.Fatalf("connect to scratch Dispatch's bus: %v", natsconn.ConnectionError(err))
 	}
 	defer conn.Close()
 	js, err := conn.JetStream()

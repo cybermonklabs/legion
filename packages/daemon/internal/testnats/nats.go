@@ -18,6 +18,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natsversion"
 	"github.com/sjawhar/envoy/testnatsinprocess"
 
@@ -461,7 +462,7 @@ func Connect(t testing.TB, url string, options ...nats.Option) *nats.Conn {
 	t.Helper()
 	conn, err := nats.Connect(url, append([]nats.Option{nats.Name(t.Name())}, options...)...)
 	if err != nil {
-		t.Fatalf("connect to the NATS server at %s: %v", url, err)
+		t.Fatalf("connect to the NATS server: %v", natsconn.ConnectionError(err))
 	}
 	t.Cleanup(conn.Close)
 	if s := heldBy(t); s != nil && s.url == url {
@@ -476,7 +477,7 @@ func Empty(t testing.TB, url string) {
 	defer cancel()
 	conn, js, err := dialReady(ctx, url, t.Name())
 	if err != nil {
-		t.Fatalf("connect to the NATS server at %s to empty it: %v", url, err)
+		t.Fatalf("connect to the NATS server to empty it: %v", err)
 	}
 	defer conn.Close()
 	if err := releaseRefusal(conn.ConnectedServerVersion()); err != nil {
@@ -615,7 +616,7 @@ func dialReady(ctx context.Context, url, name string) (*nats.Conn, jetstream.Jet
 func ready(ctx context.Context, url, name string) (*nats.Conn, jetstream.JetStream, error) {
 	conn, err := nats.Connect(url, nats.Name(name), nats.Timeout(time.Second))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, natsconn.ConnectionError(err)
 	}
 	js, err := jetstream.New(conn)
 	if err == nil {
