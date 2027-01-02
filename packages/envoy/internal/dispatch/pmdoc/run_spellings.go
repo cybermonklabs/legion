@@ -603,7 +603,7 @@ func hasDelimiterMark(marks []Mark) bool {
 }
 
 func flankingNeutral(char rune) bool {
-	return util.IsPunctRune(char) || util.IsSpaceRune(char)
+	return util.IsPunctRune(char) || jsWhitespace(char)
 }
 
 func firstRune(text string) rune {

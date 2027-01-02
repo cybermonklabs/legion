@@ -88,8 +88,8 @@ func (p emphasisParser) Parse(_ ast.Node, block text.Reader, pc parser.Context) 
 }
 
 func flanks(before, after rune) (canOpen, canClose bool) {
-	canOpen = !util.IsSpaceRune(after) && (!util.IsPunctRune(after) || flankingNeutral(before))
-	canClose = !util.IsSpaceRune(before) && (!util.IsPunctRune(before) || flankingNeutral(after))
+	canOpen = !jsWhitespace(after) && (!util.IsPunctRune(after) || flankingNeutral(before))
+	canClose = !jsWhitespace(before) && (!util.IsPunctRune(before) || flankingNeutral(after))
 	return canOpen, canClose
 }
 

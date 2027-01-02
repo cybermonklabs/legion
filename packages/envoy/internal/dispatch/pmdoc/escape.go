@@ -44,7 +44,7 @@ func (c *escapeContext) spell(spelling runSpelling, hasLink, bareURL bool) {
 }
 
 func mayNeedEscape(char rune) bool {
-	return char < utf8.RuneSelf && !isASCIIAlphaNumeric(byte(char))
+	return char < utf8.RuneSelf && !isASCIIAlphaNumeric(byte(char)) || jsWhitespace(char)
 }
 
 func needsInlineEscape(value string, offset int, char rune, context escapeContext) bool {
@@ -104,7 +104,7 @@ func needsInlineEscape(value string, offset int, char rune, context escapeContex
 	case '.', ')':
 		return orderedListMarkerPunctuation(value, offset, textLineStart) || char == '.' && context.wwwDots && wwwDot(value, offset)
 	default:
-		return false
+		return jsWhitespace(char) && (offset == 0 && context.opener != 0 || offset+utf8.RuneLen(char) == len(value) && context.closer != 0)
 	}
 }
 
@@ -115,6 +115,9 @@ func escaped(char rune) string {
 	case ' ', '\t', '\r':
 		return numericEntity(char)
 	default:
+		if jsWhitespace(char) {
+			return fmt.Sprintf("&#x%X;", char)
+		}
 		return "\\" + string(char)
 	}
 }

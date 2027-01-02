@@ -303,7 +303,7 @@ func (r *renderer) block(n *Node, prefix string) {
 	}
 	switch n.Type {
 	case "paragraph":
-		r.paragraphInline(n.Children, prefix)
+		r.paragraph(n.Children, prefix)
 	case "heading":
 		r.heading(n, prefix)
 	case "blockquote":
@@ -437,23 +437,16 @@ func typedFence(n *Node, column int) int {
 
 func (r *renderer) heading(n *Node, prefix string) {
 	level := HeadingLevel(n)
-	if !spansLines(n.Children) {
+	if level > 2 || !spansLines(n.Children) || opensWithHTMLBlock(n.Children) {
 		r.writeSyntax(strings.Repeat("#", level) + " ")
-		r.headingInline(n.Children, prefix)
+		r.headingInline(breaksAsSpaces(n.Children), prefix)
 		return
 	}
-	switch level {
-	case 1, 2:
-		underline := "---"
-		if level == 1 {
-			underline = "==="
-		}
-		r.setextInline(n.Children, prefix)
-		r.writeSyntax("\n" + prefix + underline)
-	default:
-		r.writeSyntax(strings.Repeat("#", level) + " ")
-		r.headingInline(hardBreaksAsSpaces(n.Children), prefix)
+	underline := "---"
+	if level == 1 {
+		underline = "==="
 	}
+	r.setextHeading(n.Children, prefix, underline)
 }
 
 func (r *renderer) list(n *Node, prefix string) {
@@ -879,17 +872,6 @@ func spansLines(nodes []*Node) bool {
 	return slices.ContainsFunc(nodes, func(node *Node) bool {
 		return node.Type == "hardbreak" || strings.Contains(node.Text, "\n") || node.Type == "html" && strings.Contains(attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value(), "\n")
 	})
-}
-
-func hardBreaksAsSpaces(nodes []*Node) []*Node {
-	out := make([]*Node, len(nodes))
-	for index, n := range nodes {
-		if n.Type == "hardbreak" {
-			n = &Node{Type: "text", Text: " "}
-		}
-		out[index] = n
-	}
-	return out
 }
 
 func asWritten(doc *Node) *Node {

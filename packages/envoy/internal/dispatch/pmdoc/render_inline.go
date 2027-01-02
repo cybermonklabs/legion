@@ -19,14 +19,7 @@ type inlineContext struct {
 	startsLine bool
 	heading    bool
 	paragraph  bool
-}
-
-func (r *renderer) setextInline(nodes []*Node, prefix string) {
-	r.inlineWithEscapes(nodes, prefix, inlineContext{startsLine: true})
-}
-
-func (r *renderer) paragraphInline(nodes []*Node, prefix string) {
-	r.inlineWithEscapes(nodes, prefix, inlineContext{startsLine: true, paragraph: true})
+	spaceFirst bool
 }
 
 func (r *renderer) headingInline(nodes []*Node, prefix string) {
@@ -334,6 +327,9 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 	r.htmlLine = 0
 	var active []Mark
 	position := inlinePosition{atLineStart: context.startsLine, atTextStart: true}
+	if context.spaceFirst {
+		r.writeSyntax("&#x20;")
+	}
 	segment := 0
 	for index, n := range nodes {
 		if r.err != nil {
