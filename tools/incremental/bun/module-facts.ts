@@ -12,7 +12,7 @@ import { parseSync } from "oxc-parser";
 import { COLLECTIONS, MARKS_GLOBAL, PLACES_GLOBAL } from "./told";
 
 /** Raise the number with each change of what this file says of the same text. Bun says which modules an import loads, so its version counts. */
-export const FACTS_VERSION = `16 ${Bun.version_with_sha}`;
+export const FACTS_VERSION = `17 ${Bun.version_with_sha}`;
 
 /** A function's own body, without the bodies of the functions in it. */
 export type FunctionFacts = { name: string; digest: string; mentions: string[] };
@@ -123,7 +123,7 @@ const FORMS = new Set(
 );
 /** Words behind an at sign in a comment that say something to people and to the type checker alone. To Bun some others say how to read the text. */
 const WORDS = new Set(
-  "default deprecated example internal link param return returns see throws ts-expect-error ts-ignore ts-nocheck type".split(
+  "default deprecated example internal link param return returns see throws ts-expect-error ts-ignore ts-nocheck type vite-ignore".split(
     " "
   )
 );
@@ -236,27 +236,34 @@ function bound(value: unknown): string[] {
   return pattern.type === "RestElement" ? bound(pattern.argument) : [];
 }
 
-/** Whether an argument, a variable, a function or a class in this text has the name. */
-function isBound(value: unknown, name: string): boolean {
-  if (Array.isArray(value)) return value.some((one) => isBound(one, name));
-  if (!isTree(value)) return false;
-  const binds =
-    value.type === "VariableDeclarator" || value.type.startsWith("Class")
-      ? [value.id]
-      : value.type === "CatchClause"
-        ? [value.param]
-        : FUNCTIONS.has(value.type)
-          ? [
-              value.id,
-              ...trees(value.params).map((one) =>
-                one.type === "TSParameterProperty" ? one.parameter : one
-              ),
-            ]
-          : [];
+/** How many arguments, variables, functions, classes and types in this text have the name. */
+function bindings(value: unknown, name: string): number {
+  if (Array.isArray(value)) return value.reduce((sum, one) => sum + bindings(one, name), 0);
+  if (!isTree(value)) return 0;
+  const binds = [
+    value.id,
+    value.param,
+    ...trees(value.params).map((one) => (one.type === "TSParameterProperty" ? one.parameter : one)),
+  ];
   return (
-    binds.some((one) => bound(one).includes(name)) ||
-    Object.values(value).some((one) => isBound(one, name))
+    binds.filter((one) => bound(one).includes(name)).length + bindings(Object.values(value), name)
   );
+}
+/** The constants that a module declares outside all functions and blocks, each with its text where that can name a module. */
+function writtenConstants(body: Tree[]): Map<string, string> {
+  const constants = new Map<string, string>();
+  for (const statement of body) {
+    const tree =
+      statement.type === "ExportNamedDeclaration" ? unwrap(statement.declaration) : statement;
+    if (tree?.type !== "VariableDeclaration" || tree.kind !== "const" || tree.declare === true)
+      continue;
+    for (const { id, init } of trees(tree.declarations)) {
+      const text = writtenName(init);
+      if (isTree(id) && id.type === "Identifier" && text !== null)
+        constants.set(String(id.name), text);
+    }
+  }
+  return constants;
 }
 
 export function readModule(path: string, source: string): ModuleFacts {
@@ -314,7 +321,17 @@ export function readModule(path: string, source: string): ModuleFacts {
   /** Whether this name is always the `expect` of `bun:test`: an argument or a variable can hide the import. */
   const isExpect = (name: string): boolean => {
     const given = Object.hasOwn(facts.imports, name) ? facts.imports[name]! : null;
-    return given?.from === "bun:test" && given.name === "expect" && !isBound(body, name);
+    return given?.from === "bun:test" && given.name === "expect" && bindings(body, name) === 0;
+  };
+
+  const constants = writtenConstants(body);
+  /** The name of a module that a call asks for: written in the call, or a constant of this module that nothing in the module can hide. */
+  const askedName = (value: unknown): string | null => {
+    const tree = unwrap(value);
+    if (tree?.type !== "Identifier") return writtenName(tree);
+    const name = String(tree.name);
+    const text = constants.get(name) ?? null;
+    return text !== null && bindings(body, name) === 1 ? text : null;
   };
 
   const visitFunction = (tree: Tree, into: Draft, named: string, parent: string) => {
@@ -484,14 +501,13 @@ export function readModule(path: string, source: string): ModuleFacts {
       case "JSXText":
         return void into.text.push(JSON.stringify(tree.value));
       case "ImportExpression": {
-        into.mentions.add(`import(${writtenName(tree.source) ?? ""})`);
+        into.mentions.add(`import(${askedName(tree.source) ?? ""})`);
         if (isTree(tree.options)) whole("an import() with options");
         break;
       }
       case "CallExpression": {
         const callee = unwrap(tree.callee);
         const given = trees(tree.arguments);
-        const asked = writtenName(given[0]);
         const of = unwrap(callee?.object);
         const member = callee?.computed === true ? null : nameOf(callee?.property);
         // `expect.any(Function)` asks whether something is a function, and makes none.
@@ -515,7 +531,8 @@ export function readModule(path: string, source: string): ModuleFacts {
             isImportMeta(unwrap(place?.object)) &&
             place?.computed !== true &&
             nameOf(place?.property) === "dir");
-        if (!callee || !isAsker || asked === null) break;
+        const asked = isAsker ? askedName(given[0]) : null;
+        if (!callee || asked === null) break;
         required.add(callee);
         into.mentions.add(`import(${asked})`);
         break;

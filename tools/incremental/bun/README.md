@@ -97,7 +97,7 @@ That is so for:
 
 ## Test files that run each time
 
-- **One that asks for a module by a name that is made in the run**, as in ``import(`./pages/${name}`)``. Nothing can say what such a name would find today. Write each name out instead: `import("./pages/start")`.
+- **One that asks for a module by a name that is made in the run**, as in ``import(`./pages/${name}`)``. Nothing can say what such a name would find today. Write each name out instead: `import("./pages/start")`. A constant that the module declares outside all functions does as well: `const PAGE = "./pages/start"` and then `import(PAGE)`, as long as nothing else in the module has the name `PAGE`.
   These count as such a name, whatever they are used for: `createRequire`, `Bun.resolve`, `Bun.resolveSync`, `eval`, `Function`, `require` other than as `require("./name")`, and `import.meta` other than for the place of the module itself (`import.meta.dir`, `import.meta.url` and the like) or as `import.meta.resolve("./name")`.
 - **One that asks for a module by a name with a question mark**, as in `import("./clock.ts?again")` or ``import(`./clock.ts?${count}`)``. Bun then loads the module once more, as another one. To be kept, such a test imports the module by its plain name. If it needs a fresh state for each case, let the module give a function that makes one, such as `makeClock()`, and call that in each case.
 - One that loaded a module of the project which no import shows, for example because a package loaded it.

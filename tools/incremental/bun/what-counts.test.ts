@@ -137,6 +137,7 @@ function edited(files: Files, edits: Edit[]): Files {
 
 const STAYS: Record<string, Edit[]> = {
   "a comment": [["used.ts", "// A comment.", "// Another comment,\n// of two lines."]],
+  "a comment that speaks to Vite alone": [["used.ts", "// A comment.", "/* @vite-ignore */"]],
   "the layout": [
     [
       "used.ts",
@@ -603,6 +604,23 @@ const MOMENTS: Record<string, [files: Files, edits: Edit[]]> = {
     },
     [["main.ts", "/* A comment. */", "/* @__PURE__ */"]],
   ],
+  "the constant that an import() takes as the name of a module": [
+    {
+      "main.ts":
+        'const ONE = "./first";\nconst { word } = await import(ONE);\nconsole.log(word);\nexport {};\n',
+      "first.ts": 'export const word = "first";\n',
+      "second.ts": 'export const word = "second";\n',
+    },
+    [["main.ts", "./first", "./second"]],
+  ],
+  "a module that an import() asks for by a constant": [
+    {
+      "main.ts":
+        'export const ONE = "./first";\nconst { word } = await import(ONE);\nconsole.log(word);\n',
+      "first.ts": 'export const word = "first";\n',
+    },
+    [["first.ts", '"first"', '"second"']],
+  ],
   "what a module loads that an import() leads to, before another one loads it": [
     {
       "main.ts":
@@ -936,6 +954,24 @@ test.each([
     '[Bun.resolveSync].map((find) => find("./one", import.meta.dir))',
     true,
   ],
+  ["the name of a constant", "await import(ONE)", false],
+  ["the name of a constant, for require", "require(ONE)", false],
+  ["the name of a constant, for import.meta.resolve", "import.meta.resolve(ONE)", false],
+  ["the name of a constant, for Bun.resolveSync", "Bun.resolveSync(ONE, import.meta.dir)", false],
+  ["the name of a constant that an argument hides", "((ONE) => import(ONE))(`./${name}`)", true],
+  [
+    "the name of a constant that a variable in a block hides",
+    "(() => { let ONE = `./${name}`; return import(ONE); })()",
+    true,
+  ],
+  [
+    "the name of a constant that an enum in a block hides",
+    "(() => { enum ONE { two } return import(ONE as never); })()",
+    true,
+  ],
+  ["the name of a constant with a query", "await import(AGAIN)", true],
+  ["the name of a constant that is made", "await import(MADE)", true],
+  ["the name of a variable", "await import(later)", true],
   ["a place for import.meta.resolve", 'import.meta.resolve("./one", `/${name}/`)', true],
   ["a member by a made name", 'import.meta[`${"resolve"}`]("./one")', true],
   ["eval by a template in brackets", "globalThis[`eval`]('import(`./${name}`)')", true],
@@ -948,7 +984,7 @@ test.each([
 ])("nobody can tell what counts where code makes the name of a module: %s", (_, how, isMade) => {
   const files = {
     "main.ts":
-      `import { createRequire } from "node:module";\nexport const spare = createRequire.length;\nconst name = "one";\nconsole.log(typeof (${how}));\n`.replace(
+      `import { createRequire } from "node:module";\nexport const spare = createRequire.length;\nconst name = "one";\nconst ONE = "./one";\nconst AGAIN = "./one?first";\nconst MADE = "./" + name;\nlet later = "./one";\nconsole.log(typeof (${how}));\n`.replace(
         how.includes("createRequire") ? "\u0001" : /^.*createRequire.*\n.*\n/,
         ""
       ),

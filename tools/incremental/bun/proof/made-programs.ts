@@ -472,6 +472,7 @@ function program(r: Chance): Program {
           name: null,
           kind: "nothing",
         });
+      if (modules.length && r.is(0.15)) module.items.push(...asksByConstant(r, r.of(modules).path));
       if (modules.length && r.is(0.15))
         module.items.push({
           text: `try { log(import.meta.resolve("./${r.of(["m1", "m2", "m3", "m4", "m5"])}.ts")); } catch (error) { log(error.name); }`,
@@ -609,11 +610,24 @@ function textOf(module: Module): string {
   return hasEndings ? text : text.replace(/(["/])(m\d)\.ts"/g, '$1$2"');
 }
 
+/** A constant, and a call that takes it as the name of a module. */
+function asksByConstant(r: Chance, path: string): Program[number]["items"] {
+  return [
+    { text: `const asked = "./${path}";`, name: null, kind: "nothing" },
+    {
+      text: `try { log((await import(asked)).${r.of(NAMES)}); } catch (error) { log(error.name); }`,
+      name: null,
+      kind: "nothing",
+    },
+  ];
+}
+
 const EDITS = [
   "a comment with a word for Bun",
   "a comment with a word for Bun",
   "a name of the engine gets another value",
   "a copy of a module",
+  "a constant names another module",
   "a comment that lets Bun leave out a call",
   "a list that does not fit",
   "a literal",
@@ -824,6 +838,18 @@ function edit(r: Chance, modules: Program): string | null {
           kind: "nothing",
         });
         return true;
+      case "a constant names another module": {
+        const path = r.of(
+          canBeAsked(modules).filter(
+            (to) => to.path !== "m0.ts" && !leadsTo(modules, to.path, module.path)
+          )
+        )?.path;
+        const constant = module.items.find(({ text }) => text.startsWith("const asked"));
+        if (!path || constant?.text.includes(path)) return false;
+        if (constant) constant.text = `const asked = "./${path}";`;
+        else module.items.push(...asksByConstant(r, path));
+        return true;
+      }
       case "an export goes":
         if (!module.exports.length) return false;
         module.exports.splice(r.below(module.exports.length), 1);
