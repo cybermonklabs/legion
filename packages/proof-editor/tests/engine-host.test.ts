@@ -82,6 +82,11 @@ describe("write", () => {
     expect(written.markdown).toBe(document);
   });
 
+  test("keeps the backslash of a bracket that names a footnote", () => {
+    const markdown = "a \\[^b] **c** [^b]\n\n[^b]: note";
+    expect(write(read(markdown)).markdown).toBe(markdown);
+  });
+
   test("gives the line on which each block starts", () => {
     const { markdown, lines } = write(read(document));
     const blocks = read(document).content ?? [];

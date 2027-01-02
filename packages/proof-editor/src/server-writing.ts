@@ -1,6 +1,6 @@
 import { defaultHandlers, type Handle } from "mdast-util-to-markdown";
 import type { Options as RemarkStringifyOptions } from "remark-stringify";
-import { everyEscapeHandlers } from "./markdown-writer.js";
+import { everyEscapeHandlers, type markdownWriterSettings } from "./markdown-writer.js";
 import { tableHandler } from "./table-writer.js";
 import { BlockTrace } from "./written-blocks.js";
 
@@ -85,21 +85,21 @@ export class ServerWriting {
     }
   }
 
-  settings(editor: RemarkStringifyOptions): RemarkStringifyOptions {
-    const { root, paragraph, heading, list } = { ...defaultHandlers, ...editor.handlers };
+  settings(editor: typeof markdownWriterSettings): RemarkStringifyOptions {
+    const { root, paragraph, heading } = editor.handlers;
     const escaped = (every: Handle, own: Handle): Handle => {
       return (...args) => (this.#everyEscape ? every : own)(...args);
     };
     return {
       ...editor,
       bullet: "-",
-      join: [...(editor.join ?? []), blankLineUnderTable],
+      join: [...editor.join, blankLineUnderTable],
       handlers: {
         ...editor.handlers,
         root: this.trace.root(root),
         paragraph: escaped(everyEscapeHandlers.paragraph, paragraph),
         heading: escaped(everyEscapeHandlers.heading, heading),
-        list: listUnderTable(list),
+        list: listUnderTable(defaultHandlers.list),
         table: tableHandler(writeTable),
       },
     };

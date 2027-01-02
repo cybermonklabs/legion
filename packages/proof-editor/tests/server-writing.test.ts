@@ -37,3 +37,8 @@ describe("a list right under a table in a list item", () => {
     });
   });
 });
+
+test("a bracket that names a footnote keeps its backslash beside a reference to it", () => {
+  const markdown = "a \\[^b] **c** [^b]\n\n[^b]: note\n";
+  expect(written(markdown)).toMatchObject({ markdown, same: true });
+});
