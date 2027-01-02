@@ -1136,12 +1136,12 @@ test("a project document page draws its margin, and none of the issue page's pan
 });
 
 // SLOW(>=2s): a project document and an issue are seeded, and a person opens both.
-test("a finger drags the edge of a document's margin, and the edge of Details", async ({
+test("a finger drags the edge of a document's margin, and the edge of Details, and a swipe along the edge scrolls the document", async ({
   browser,
 }) => {
   const { key } = await seedFrame();
   const document = await createProjectDocument("FRM", {
-    content: "# The handbook\n\nA finger makes its margin wider.\n",
+    content: `# The handbook\n\n${"A finger makes its margin wider.\n\n".repeat(60)}`,
     name: "handbook.md",
   });
   const alice = await asUser(browser, "alice", { hasTouch: true });
@@ -1158,6 +1158,13 @@ test("a finger drags the edge of a document's margin, and the edge of Details", 
     await page.setViewportSize({ height: 900, width: 1440 });
     await page.goto(`/projects/FRM/documents/${document.artifact.slug}`);
     await drag(384, 480);
+    const heading = page.getByRole("heading", { level: 1, name: "The handbook" });
+    const top = async () => (await heading.boundingBox())?.y ?? Number.NaN;
+    const before = await top();
+    const start = await centerOf(handle);
+    await touchDrag(page, start, { x: start.x, y: start.y - 200 }, 0);
+    await expect.poll(top, "a swipe along the edge scrolls no text").toBeLessThan(before - 100);
+    await expect(handle).toHaveAttribute("aria-valuenow", "480");
     await page.setViewportSize({ height: 900, width: 1024 });
     await gotoIssue(page, `/issues/${key}`);
     await openDetails(page);

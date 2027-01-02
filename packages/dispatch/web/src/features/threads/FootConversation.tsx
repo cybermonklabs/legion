@@ -15,7 +15,7 @@ import { whoAmIQuery } from "../../api/queries";
 import type { Actor, DisplayTree } from "../../api/types";
 import { useRelativeTimeTick } from "../../components/list/age";
 import { compactAgeWords } from "../../components/list/relative-time";
-import { unreadDotBg } from "../../theme/classes";
+import { UnreadDot } from "../../components/list/UnreadDot";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { isViewer } from "../refs/actor";
@@ -163,17 +163,6 @@ function useFootOpen(
     if (sent) choose(true);
   }, [choose, sent]);
   return [state, choose];
-}
-
-function UnreadDot(): ReactNode {
-  return (
-    <span
-      aria-label="Unread"
-      className={`size-2 shrink-0 rounded-full ${unreadDotBg}`}
-      data-foot-line-unread-mark=""
-      role="img"
-    />
-  );
 }
 
 function Chevron({ up }: { up: boolean }): ReactNode {
