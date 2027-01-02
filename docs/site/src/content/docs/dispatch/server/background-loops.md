@@ -153,10 +153,9 @@ One rule, [`fateOf`](https://github.com/cybermonklabs/legion/blob/main/packages/
 - **Handed back to NATS:** a part with any other failure.
   After `headWriteMaxDeliveries` deliveries the part is kept, because each event that goes back keeps one of the few in-flight slots (`intakeMaxAckPending`), and a few events that cannot be written would stop the intake.
 
-Three parts are not kept.
+Two failures have special rules.
 A merge group event is given up after `headWriteMaxDeliveries` deliveries, because its group is over by then.
 The worker of the merge-group cancel decides on GitHub's own answers, so a missing record of an older run costs at most the cancel of that run; a missing record of the new group's own run delays the cancel of every older run, and loses it where GitHub does not list that run within `askingBound`.
-A GitHub authority event goes back without a limit, because acknowledging it would leave an outdated visibility decision in force.
 A settlement goes back without a limit while the completion times of the head's older CI runs could not be read, because only its next delivery reads them.
 
 To keep a part, the intake saves the event in `delivery_owed_envelopes` for the reconcile, or, for the merge window, a repair row for what the event names.
@@ -170,6 +169,105 @@ A failure is only logged where other work makes the same thing again:
 - the records of `issue.deployed` and of the production deploys, after the merge or the deploy run is stored: the next pass of the delivery reconcile
 
 [`envoy_dispatch_delivery_unapplied_total`](/legion/dispatch/server/metrics/#github-events-that-were-not-applied) counts each part that is kept, given up or too old.
+
+`delivery-authority` receives the GitHub notifications that grant or end access.
+The shared consumer acknowledges its copy without doing access work after it verifies that the authority consumer covers its repository scope and stream position and that the binding matches the authority holder's live database record.
+The consumers have separate delivery slots and fenced holds, so a blocked access write leaves the shared consumer free to handle later events.
+While the shared consumer is responsible for an access notification, it saves the envelope for the authority holder to apply.
+The holder runs saved work even when an older NATS grant prevents it from binding the dedicated consumer.
+The authority intake tries to apply the access change and saves the envelope in `delivery_owed_envelopes` if the write fails.
+The holder retries saved work after 10 seconds without using delivery slots or sending requests to GitHub.
+When the envelope is saved, a permanently invalid or exhausted event keeps its payload and last error in a row whose `next_attempt_at` is `infinity`.
+The `gave_up` outcome and its error log identify the stopped event.
+
+If the primary save is refused, the holder records the spent budget in `delivery_authority_retry_attempts` before handing the event back to JetStream for 10 seconds.
+A replacement consumer can start from the first retained notification and still uses this delivery's recorded budget.
+A successful primary save or due-row reservation carries forward the spent budget and clears its marker in the same transaction.
+An event that stops while the primary save is refused keeps its subject, payload, original `issued_at` and last error in its terminal marker.
+The marker can be recovered even if the database commits after the holder loses its connection or the hold ends before the holder can log the result.
+A retained copy of a stopped event reports the stored recovery data before acknowledging, whether a terminal marker or a stopped primary row holds it.
+A replay can repeat the terminal log.
+The delivery claim also prevents a repeat of an already committed effect.
+If a terminal marker lands beside work whose effect already committed, the retry worker clears the associated retry rows when it sees the applied delivery claim.
+A repository-scoped holder only retries saved events whose subjects match its configured repository.
+
+The 30-attempt budget includes an inline failure once either retry record commits.
+A crash or loss of the hold between the inline failure and that commit can leave the attempt unrecorded.
+If both retry writes fail transiently, the intake still hands the event back below the current consumer's delivery cap.
+At the cap or on a permanent refusal it logs the original payload, including `retry_record_error` if the marker write also failed.
+After a failed marker write, a replacement consumer can lose the unrecorded spend or terminal disposition because its delivery count starts over.
+
+### Rearm a stopped access event
+
+Repair the cause in `last_error` or the terminal log first.
+Use the Dispatch database owner or a role with read access to `applied_deliveries` and read and write access to both retry tables.
+For a saved row with `next_attempt_at = 'infinity'`, run this statement with its delivery GUID as `$1`.
+The statement returns the GUID once when it makes the row due and wakes the holder on commit.
+
+```sql
+with marker as (
+    select delivery_guid from delivery_authority_retry_attempts where delivery_guid = $1 for update
+), rearmed as (
+    update delivery_owed_envelopes set attempts = 0, next_attempt_at = now()
+    where delivery_guid = coalesce((select delivery_guid from marker), $1::text) and next_attempt_at = 'infinity'
+        and not exists (select from applied_deliveries where delivery_id = $1 and effect = 'github_authority')
+    returning delivery_guid
+), cleared as (
+    delete from delivery_authority_retry_attempts f using rearmed r where f.delivery_guid = r.delivery_guid
+)
+select delivery_guid, pg_notify('dispatch_delivery_authority_retry', '') from rearmed;
+```
+
+To recover an unsaved terminal event, use the original values from the give-up log or from `delivery_authority_retry_attempts`.
+Find a stopped marker by `delivery_guid` and `terminal = true`.
+Bind `$1` to `delivery_guid`, `$2` to `subject`, `$3` to the complete `payload`, `$4` and `$5` to its `kind` and `action`, and `$7` to the stored `last_error` or the log's `error`.
+Bind `$6` as `timestamptz`, using `to_timestamp(issued_at / 1000.0)` to convert a positive Unix millisecond value or `NULL` if the time is unavailable.
+This statement also handles a terminal marker beside a primary row whose save committed without a confirmation.
+It returns no row if the effect already committed or the primary retry is already active without a terminal marker.
+
+```sql
+with stopped as (
+    select delivery_guid, terminal from delivery_authority_retry_attempts
+    where delivery_guid = $1 for update
+), rearmed as (
+    insert into delivery_owed_envelopes as owed
+        (delivery_guid, subject, payload, kind, action, received_at, last_error, attempts, next_attempt_at)
+    select coalesce((select delivery_guid from stopped), $1::text), $2, $3, $4, $5, coalesce($6::timestamptz, now()), $7, 0, now()
+    where not exists (select from applied_deliveries where delivery_id = $1 and effect = 'github_authority')
+    on conflict (delivery_guid) do update set attempts = 0, next_attempt_at = now()
+    where owed.next_attempt_at = 'infinity' or exists (select from stopped where terminal)
+    returning delivery_guid
+), cleared as (
+    delete from delivery_authority_retry_attempts f using rearmed r where f.delivery_guid = r.delivery_guid
+)
+select delivery_guid, pg_notify('dispatch_delivery_authority_retry', '') from rearmed;
+```
+
+### Rollout and scope
+
+Provision the larger lease pool before upgrading Dispatch.
+Upgrade every shared holder with `DISPATCH_AUTHORITY_ON_SHARED=1`, or `authorityOnShared: true` on Google Cloud.
+This keeps the shared consumer saving access notices as the dedicated consumer starts.
+For callout grants, upgrade the signers and follow [the NATS login level rollout](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/nats-hub.md#the-login-level) to enforce level 9.
+Check that every hub server reports level 9 and that its client census shows no callout grants below level 9.
+For static grants, install the new Dispatch grant and the protected-consumer denies on every server.
+After the grant checks pass, clear the shared setting so Dispatch can use the dedicated binding for coverage.
+Set the shared setting again for rollback between compatible builds.
+
+To restrict the authority consumer to a different repository scope, keep the original scope while you enable the shared setting on every shared holder.
+Pause publication of new GitHub notifications and wait for the shared and authority consumers to have zero pending and unacknowledged deliveries.
+Wait for scheduled access retries in the original scope to finish.
+Keep the shared setting enabled while you apply the new scope and check that `delivery-authority` is bound with that scope.
+Clear the shared setting before resuming publication.
+If the authority consumer disappears before you finish the drain, restore a holder that covers its recorded scope so it can replay retained notifications.
+
+Before a further downgrade to a build without the authority consumer, pause publication of new GitHub notifications.
+Wait for `delivery-authority` to have zero pending and unacknowledged deliveries, and for `delivery_owed_envelopes` to have no access rows scheduled for retry.
+Keep the authority grant until both queues have drained.
+Resume publication after the older build is handling access events on the shared consumer.
+Keep a copy of stopped access rows before running a build that expires them.
+
+### Consumer takeover and acknowledgements
 
 After each take-over, the intake marks the check states of every issue with an open pull request, because a settlement can have been published while no durable existed.
 It takes events meanwhile, and a marking that fails runs again until it commits, the intake stops or the hold ends.
@@ -188,7 +286,9 @@ The two intakes order head writes by the event's update time, and a replay of th
 A worker with an older NATS grant keeps watching the CI records and retries binding the pull request durable after logging the refusal.
 The hold's row records the position after the last event that the durable's acknowledgements cover, while the durable is bound and after the intake stops, because no fence reaches a delete in NATS: one that an earlier holder sent can remove the durable of the next holder.
 A take-over that finds no durable begins at that position, so that the intake handles the events published since.
-The row's `token` in `duty_holds` is the durable's deliver subject, followed by ` start=<position>` where a position is recorded, so a query that compares the token with a deliver subject must leave that suffix out.
+The row's `token` in `duty_holds` starts with the durable's deliver subject and includes ` start=<position>` when a position is recorded.
+The authority holder also appends ` scope=<repository>` or ` scope=*` for all repositories.
+Compare only the first part of the token with the deliver subject.
 While two builds run, a worker of an older build that takes over can still write the deliver subject alone, which erases the recorded position.
 A take-over of the shared delivery durable that finds no durable and no recorded position, as in a new database or after such a write, begins at the end of the stream.
 The events before that end are skipped, a GitHub authority event among them, so an outdated visibility decision can stand for up to 24 hours.

@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Dispatch retries failed GitHub access events outside the live intake slots.
+  After the retry limit, Dispatch keeps the failed event and its error for an operator to retry.
+  The retry limit carries over if Dispatch recreates the authority consumer.
+  Provision three more lease connections per worker before upgrading. The default lease pool
+  has 55 connections with the block text compaction pass.
+time: 2027-01-02T04:54:21Z
+custom:
+  Issue: INFRA-3663

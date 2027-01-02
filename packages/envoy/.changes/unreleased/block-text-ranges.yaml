@@ -17,10 +17,10 @@ body: |-
   written version or text every six hours. A pass over the whole table runs every seven days. Each
   pass goes on at its place after a restart.
 
-  A process that runs the `worker` role holds one more PostgreSQL connection, for the lease of the
-  pass: 142 in all at the default pool sizes. The lease pool's default is 52 connections, and
-  the Pulumi component's `dispatchConnectionsPerPod` is 142. If you set `connectionBudget`, raise
-  `roles.server` by one for each process that it counts, before you deploy this release.
+  The compaction pass adds one PostgreSQL lease connection to each worker. With the GitHub
+  authority intake, the defaults are 55 lease connections and 145 connections overall per
+  worker. If you set `connectionBudget`, include the compaction pass and the GitHub authority
+  intake in `roles.server` before you deploy this release.
 
   This release leaves the rollback floor where it is: each release that Dispatch can go back to reads
   and saves shortened texts too, with no script.
