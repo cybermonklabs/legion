@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
+import { codexInboxDirectory, waitingItems } from "../src/codex/codex-inbox"
 import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
 import { give, NATIVE, NATIVE_ROW_MS, runNext, THREAD } from "./codex-native-session"
 import {
   codexConversations,
+  hookContextRow,
   inputRows,
   type RelayedFrame,
   toolCallRow,
@@ -113,6 +115,50 @@ test("on the relay, a Codex session's Dispatch unsubscribe that names a pull req
   expect(run.unsubscribeReports).toEqual(["dispatch-pr"])
   expect(run.releases).toContain(RELEASE)
 })
+
+test.each(["relay", "native"] as const)(
+  "on %s, a Codex pull request removal waits for a hook without queueing a turn",
+  async (path) => {
+    useRowGuard(NATIVE_ROW_MS)
+    const pr = pullRequestFrames()
+    const run = open(THREAD, { follows: [pr.topic, pr.follow], signsIn: true })
+    const journal = run.rollout({ made: 1 })
+    await run.start(journal, path === "native" ? { native: NATIVE } : {})
+    const by = { kind: "user", id: "alice" }
+    const { subject, payload } = run.mail("dispatch-pr-notice", "")
+    const raw = JSON.stringify({
+      ...JSON.parse(payload),
+      source: "dispatch",
+      issued_at: Date.now(),
+      payload: JSON.stringify({
+        issue_key: "CORE-1",
+        type: "subscription.removed",
+        created_at: new Date().toISOString(),
+        actor: by,
+        notify: true,
+        payload: { session_id: THREAD, by, topics: [pr.follow] },
+      }),
+    })
+    const native = path === "native" ? give(run, THREAD, "m-1", raw) : undefined
+    const relay = path === "relay" ? run.send({ subject, payload: raw }) : undefined
+    const text = `alice ended this session's follows of 1 GitHub pull request: ${pr.name}`
+    const item = await run.until("the removal to wait for a hook", async () =>
+      (await waitingItems(codexInboxDirectory(run.state, THREAD))).find(({ item }) =>
+        item.content.includes(text),
+      ),
+    )
+    expect(item.item.status).toBe(true)
+    expect(run.queuedRuns()).toBe(0)
+    journal.append(turnStarted)
+    const context = await run.postToolUse()
+    expect(context).toContain(text)
+    journal.append(hookContextRow(context))
+    if (native !== undefined) expect(await native.word()).toBe("handled")
+    if (relay !== undefined)
+      await run.until("the relay's answer", () => relay.answers().includes("done"))
+    expect(run.queuedRuns()).toBe(0)
+  },
+)
 
 test("on the relay, a Codex does not queue checks that became stale while its turn was active", async () => {
   useRowGuard(ROW_MS)

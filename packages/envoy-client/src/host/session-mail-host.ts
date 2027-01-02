@@ -1046,7 +1046,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     subject: mail.subject,
     role: mail.role,
     lines,
-    startsTurn: mail.elsewhere !== "yes",
+    startsTurn: rendered.startsTurn !== false && mail.elsewhere !== "yes",
   });
 
   const endGivenUp = async (

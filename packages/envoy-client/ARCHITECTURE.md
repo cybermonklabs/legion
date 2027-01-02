@@ -610,12 +610,16 @@ Each host supplies the session identity, working directory and shell environment
   The removal of `<topic>.>` names `<topic>` to the listener also where the agent had ended that one before, since a registration of an older build lists both there.
   The removal by a `task` subagent of Oh My Pi names only the topics that the subagent still followed.
 
+- A Dispatch removal that names GitHub pull request follows shows the number of distinct pull requests and the first ten in topic order.
+  When the removal also names its Dispatch owner topic, the notice includes the usual Dispatch unsubscribe line.
+  Otherwise the pull request notice starts no turn, and the host still ends the follows and reports the removal.
+
 - `src/host/follow-answers.ts` builds the answers of `envoy_subscribe` and `envoy_unsubscribe`, and decides when a session refuses them, so an agent reads the same on each host.
   `test/follow-answers-conformance.ts` holds one table of cases for a session with its messages on, with them off, and while it stops.
   The tests of Oh My Pi, Claude Code and Codex each run the whole table, so a host that leaves a case out fails.
   Oh My Pi also writes the answer as text.
   Where the session's records do not hold the change yet, Oh My Pi adds `saved: false`, and Claude Code and Codex say it in `warnings`.
-  Claude Code's fallback server uses the same builders without `registration_error`: it keeps no follows and tries nothing again, so a registration that fails there undoes the change and throws.
+  Claude Code's fallback server uses the same builders without `registration_error`: when the listener refuses a tool's registration, the server undoes that change and throws.
   Its unsubscribe request names `<topic>` together with `<topic>.>`, unless it still follows `<topic>` in either spelling.
 
 - A completion names the time in Envoy's log only for mail of the session's own mailbox, and a refused message does not move `lastHandledStoredAt`: a later time would hide unread mail from the notice about missing messages (`missingSince`).

@@ -318,7 +318,7 @@ export function codexCardNotifier(
       ...(eventId === undefined ? {} : { eventId }),
       ...(dispatchMessageId === undefined ? {} : { cardDispatchMessageId: dispatchMessageId }),
       ...(identity === undefined ? {} : { cardIdentity: identity }),
-      ...(status === true ? { status } : {}),
+      ...(status === true || notification.startsTurn === false ? { status: true } : {}),
       ...(shell === true ? { shell } : {}),
       ...(notification.githubWithheld === true ? { githubWithheld: true } : {}),
       ...(line === undefined ? {} : { line }),

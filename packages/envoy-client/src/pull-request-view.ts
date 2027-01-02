@@ -203,6 +203,11 @@ export function namesPullRequestTopic(topic: string): boolean {
   return pullRequestTopic(topic) !== undefined;
 }
 
+export function pullRequestLabel(topic: string): string | undefined {
+  const pull = pullRequestTopic(topic);
+  return pull === undefined ? undefined : `${pull.owner}/${pull.repo}#${pull.number}`;
+}
+
 export function pullRequestFollows(topic: string, follows: readonly string[]): readonly string[] {
   const at = pullRequestTopic(topic);
   if (at === undefined) return [];

@@ -423,6 +423,9 @@ for (const [path, begin, isNative] of [
           rowProbe(() => reports.length > 0)
         );
         await settle();
+        expect(way.host.shown(`GitHub pull request: acme/widgets#${pr.number}`)).toEqual([
+          expect.objectContaining({ options: expect.objectContaining({ triggerTurn: false }) }),
+        ]);
         expect(reports).toEqual([asked.id]);
         expect(way.ended()).toEqual(expect.arrayContaining([pr.base, pr.wide]));
         expect(savedTopics(way)).toContain(TEAM);
@@ -511,6 +514,33 @@ test(
 );
 
 describe("a pull request that a task subagent follows", () => {
+  test(
+    "a parent's Dispatch pull request removal tells the task subagent without waking it",
+    inRow(async () => {
+      const pr = pullRequest();
+      const directory = workDirectory();
+      await Bun.write(join(directory, `${RECORDED_SESSION}.jsonl`), "");
+      const { dispatch, reports } = reportingDispatch();
+      const host = await bootRecordedHost("pr-removal-child", new ConfirmedJournal(), {
+        sessionDirectory: directory,
+        dispatch,
+      });
+      const child = await bootSubagent("pr-removal-child", directory);
+      await child.use("envoy_subscribe", { topics: [pr.wide] });
+      const asked = removal(pr);
+      await settlement(host, host.relay(1, asked.raw, { subject: asked.topic }));
+      await until(
+        "the parent's report",
+        rowProbe(() => reports.includes(asked.id))
+      );
+
+      expect(child.shown("A person ended your subscription")).toEqual([
+        expect.objectContaining({ options: expect.objectContaining({ triggerTurn: false }) }),
+      ]);
+      expect(host.listed(pr.wide)).toBe(false);
+    })
+  );
+
   test(
     "a queued close unsubscribe preserves a newer task subagent follow",
     inRow(async () => {

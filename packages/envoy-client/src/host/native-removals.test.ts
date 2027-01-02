@@ -50,6 +50,30 @@ describe("a person's end of a subscription on native", () => {
     expect(await stateOf(world)).toBe("reported");
   });
 
+  test("a GitHub pull request removal shows without starting a turn and is reported", async () => {
+    const pr = "notifications.github.acme.widgets.pr.7";
+    const world = new World({
+      kind: "follow-change",
+      payload: {
+        operation: "replace",
+        topics: [pr, team],
+        native: { list: { ...REMOVED.seed.payload.native.list, topics: [pr, team] } },
+      },
+    });
+    const agent = new RemovalAgent(pr, team);
+    const process = await opened(world, agent);
+    expect(await process.handle(removalMessage("pr-removal", [pr]))).toBe("handled");
+
+    expect(world.shown.map(({ startsTurn }) => startsTurn)).toEqual([false]);
+    expect(agent.asks).toEqual([`unfollow ${pr}`]);
+    expect([...agent.followed]).toEqual([team]);
+
+    const answered = agent.handed.map(({ id }) => id);
+    await process.mail.host.save(news({ answered, list: list(team) }));
+    await world.pass(2 * MINUTE);
+    expect(agent.steps).toEqual(["list", REPORT]);
+  });
+
   test("leaves a topic alone that the agent follows again meanwhile", async () => {
     const world = new World(REMOVED.seed);
     const agent = new RemovalAgent(...topics, team);

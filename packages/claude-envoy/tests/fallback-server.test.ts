@@ -2408,6 +2408,74 @@ function deliverFrame(
 }
 
 describe("relay delivery", () => {
+  test("a Dispatch pull request removal shows once without a launcher turn", async () => {
+    const launcher = await syntheticLauncher(setup())
+    launchers.push(launcher)
+    const sessionId = "test-session"
+    const relay = mockRelay(sessionId)
+    cleanups.push(() => relay.close())
+    const notices: string[] = []
+    const base = "notifications.github.acme.widgets.pr.7"
+    const saved = Promise.withResolvers<void>()
+    const removals: (readonly string[])[] = []
+    const server = createFallbackServer({
+      socketPath: launcher.socketPath,
+      warn: (text) => notices.push(text),
+      relay: { connection: relay.connection, sessionId },
+      follows: {
+        topics: () => [base],
+        async end() {},
+        async removeRequested({ topics }) {
+          removals.push(topics)
+          await saved.promise
+        },
+      },
+    })
+    cleanups.push(() => server.shutdown())
+    await launcher.nextRequest("conversation")
+    launcher.sendConversationUpdate({ state: "open", conversation: "conv-1", cwd: "/work" })
+    await server.whenReady()
+
+    const by = { kind: "user", id: "alice" }
+    const deliver = () =>
+      relay.deliver("remove-pr", "dispatch", "", {
+        payload: JSON.stringify({
+          issue_key: "CORE-1",
+          type: "subscription.removed",
+          created_at: new Date().toISOString(),
+          actor: by,
+          notify: true,
+          payload: { session_id: sessionId, by, topics: [base] },
+        }),
+      })
+    deliver()
+    deliver()
+    try {
+      await waitUntil(
+        "both relay deliveries to reach the open removal",
+        () => removals.length === 2 || relay.published.some(({ body }) => body === "received"),
+      )
+    } finally {
+      saved.resolve()
+    }
+    const settlement = await Promise.race([
+      launcher.nextRequest("turn").then(() => "turn"),
+      waitUntil("the removal notice to settle", () =>
+        relay.published.some(({ body }) => body === "done"),
+      ).then(() => "done"),
+    ])
+    expect(settlement).toBe("done")
+    await waitUntil(
+      "the repeated delivery to settle",
+      () => relay.published.filter(({ body }) => body === "done").length === 2,
+    )
+    expect(notices.filter((line) => line.includes("GitHub pull request"))).toEqual([
+      "alice ended this session's follows of 1 GitHub pull request: acme/widgets#7",
+    ])
+    expect(removals).toContainEqual([base])
+    expect(launcher.requests.filter(({ kind }) => kind === "turn")).toHaveLength(0)
+  })
+
   test.each(["refused", "confirmed"] as const)(
     "%s close card ends only the shown PR's follows",
     async (outcome) => {
@@ -4283,6 +4351,7 @@ describe("binary with Envoy integration", () => {
             envoy.serviceTopics.has(`${topic}.checks`) === !removedFirst,
         )
         if (dispatchAfterClose !== "") {
+          const doneBefore = envoy.standIn.receipts.filter(({ body }) => body === "done").length
           const frame = deliverFrame(sessionId, "remove-base", "", 2)
           const by = { kind: "user", id: "alice" }
           envoy.standIn.deliver(sessionId, {
@@ -4292,7 +4361,7 @@ describe("binary with Envoy integration", () => {
               source: "dispatch",
               payload: JSON.stringify({
                 issue_key: "CORE-1",
-                type: "subscription.remove_requested",
+                type: "subscription.removed",
                 created_at: dispatchAfterClose === "older" ? earlier : new Date().toISOString(),
                 actor: by,
                 notify: true,
@@ -4303,19 +4372,11 @@ describe("binary with Envoy integration", () => {
           await waitUntil("the Dispatch removal to be reported", () =>
             envoy.unsubscribeReports.includes("remove-base"),
           )
-          const doneBefore = envoy.standIn.receipts.filter(({ body }) => body === "done").length
-          launcher.sendConversationUpdate({
-            state: "open",
-            conversation: "conv-close",
-            cwd: "/work",
-            ended: { turn: "turn-closed", reason: "completed" },
-          })
-          const removalCard = await launcher.nextRequest("turn")
-          launcher.answer(removalCard.id, { state: "started", turn: "turn-removal", proof: "turn" })
           await waitUntil(
             "the Dispatch card is acknowledged",
             () => envoy.standIn.receipts.filter(({ body }) => body === "done").length > doneBefore,
           )
+          expect(launcher.requests.filter(({ kind }) => kind === "turn")).toHaveLength(1)
         }
         if (reopened) {
           const doneBefore = envoy.standIn.receipts.filter(({ body }) => body === "done").length
@@ -4323,10 +4384,7 @@ describe("binary with Envoy integration", () => {
             state: "open",
             conversation: "conv-close",
             cwd: "/work",
-            ended: {
-              turn: dispatchAfterClose === "" ? "turn-closed" : "turn-removal",
-              reason: "completed",
-            },
+            ended: { turn: "turn-closed", reason: "completed" },
           })
           const frame = deliverFrame(sessionId, "reopened", "", dispatchAfterClose === "" ? 2 : 3)
           envoy.standIn.deliver(sessionId, {
@@ -4363,7 +4421,7 @@ describe("binary with Envoy integration", () => {
         )
         expect(envoy.serviceTopics.has(`${topic}.checks`)).toBe(reopened)
         expect(launcher.requests.filter(({ kind }) => kind === "turn")).toHaveLength(
-          reopened ? (dispatchAfterClose === "" ? 2 : 3) : 1,
+          reopened ? 2 : 1,
         )
         expect(replacement.requests.filter(({ kind }) => kind === "turn")).toHaveLength(0)
       } finally {

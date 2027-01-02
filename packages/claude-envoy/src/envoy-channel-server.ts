@@ -507,6 +507,7 @@ interface ChannelNotificationOf<Block> {
   readonly identity?: HandledIdentity
   readonly blocks?: readonly Block[]
   readonly status?: true
+  readonly startsTurn?: false
   readonly githubWithheld?: true
   readonly session?: string
   readonly line?: StatusLine
@@ -553,11 +554,11 @@ export function terminalNotifier(
 ): ChannelNotifier {
   return {
     notification: async (
-      { content, blocks, eventId, dispatchMessageId, mayWrite, status, cameFor },
+      { content, blocks, eventId, dispatchMessageId, mayWrite, status, startsTurn, cameFor },
       _relayDeliveryKey,
       checkRecipient,
     ) => {
-      if (status === true) {
+      if (status === true || startsTurn === false) {
         await claude.showStatus(content, eventId)
         return "taken"
       }
@@ -1011,12 +1012,24 @@ export function claudeNotifier(
   findDurable?: FindDurableEvent,
   pane?: ChannelNotifier,
 ): ChannelNotifier {
-  return (
-    pane ?? {
-      ...terminalNotifier(claude, receipt, findDurable),
-      note: (content) => claude.showStatus(content),
-    }
-  )
+  const terminal = terminalNotifier(claude, receipt, findDurable)
+  if (pane === undefined) return { ...terminal, note: (content) => claude.showStatus(content) }
+  const card = pane.card?.bind(pane)
+  return {
+    ...pane,
+    notification: (item, key, check) =>
+      item.startsTurn === false
+        ? terminal.notification(item, key, check)
+        : pane.notification(item, key, check),
+    ...(card === undefined
+      ? {}
+      : {
+          card: async (item, key) =>
+            item.startsTurn === false
+              ? ((await terminal.notification(item, key)) ?? undefined)
+              : card(item, key),
+        }),
+  }
 }
 
 export function claudeSessionNotifier(options: {
@@ -1530,6 +1543,7 @@ function installDeliveryQueue(input: ChannelDeliveryInput) {
   const notification = (rendered: RenderInboundResult, content: string): ChannelNotification => {
     return {
       content,
+      ...(rendered.startsTurn === false ? { startsTurn: false } : {}),
       ...(rendered.envelope?.event_id === undefined ? {} : { eventId: rendered.envelope.event_id }),
       ...dispatchCardFields(rendered),
     }

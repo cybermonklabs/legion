@@ -87,7 +87,8 @@ interface InboxHost {
       readonly subagentDelivery: string;
       readonly subagentIdentity: HandledIdentity;
       readonly pullRequestChecks?: PullRequestChecksEvidence;
-    }
+    },
+    startsTurn: boolean
   ): void | Promise<void>;
   appendChecks?(type: string, evidence: PullRequestChecksEvidence): void;
   notice(text: string): void;
@@ -157,7 +158,8 @@ export class SubagentInbox {
     content: string | readonly ContentBlock[],
     direct?: { readonly mayBeRepeat: boolean },
     handoff?: PullRequestCardHandoff,
-    checksEvidence?: (offered?: boolean) => PullRequestChecksEvidence | undefined
+    checksEvidence?: (offered?: boolean) => PullRequestChecksEvidence | undefined,
+    startsTurn = true
   ): Promise<boolean> {
     const key = subagentMailKey(identity);
     if (this.#pending.has(key)) throw new ChildRefusedError("at-work");
@@ -224,11 +226,15 @@ export class SubagentInbox {
         const words = repeat ? withRepeatNote(shown) : shown;
         pending.handed = true;
         const evidence = checksEvidence?.(true);
-        const sending = this.#host.send(words, {
-          subagentDelivery: key,
-          subagentIdentity: identity,
-          ...(evidence === undefined ? {} : { pullRequestChecks: evidence }),
-        });
+        const sending = this.#host.send(
+          words,
+          {
+            subagentDelivery: key,
+            subagentIdentity: identity,
+            ...(evidence === undefined ? {} : { pullRequestChecks: evidence }),
+          },
+          startsTurn
+        );
         if (sending === undefined && context.sessionManager.flushSyncThenConfirm === undefined) {
           this.#fallback();
           pending.saved = true;

@@ -1485,6 +1485,7 @@ export function createClaudeRecordDelivery(
         if (!isHeld && !isNoted) await runtime.handOver(identity)
         const notification: ChannelNotification = {
           content,
+          ...(whole.startsTurn === false ? { startsTurn: false } : {}),
           identity,
           ...(eventId === undefined ? {} : { eventId }),
           ...(candidate === undefined ? {} : { messageId: candidate.id, mayWrite }),

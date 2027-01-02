@@ -5849,7 +5849,11 @@ function installDelivery(
           }
           const outcome = showCard(
             mayBeRepeat ? withRepeatNote(content) : content,
-            rendered.delivery?.mode === "aside" ? "aside" : "card"
+            rendered.startsTurn === false
+              ? "inert"
+              : rendered.delivery?.mode === "aside"
+                ? "aside"
+                : "card"
           );
           if (outcome !== "closed") owner.heldInputs.delete(claim);
           if (outcome !== "closed") markPicturesShown(shownPictures(session), card.shown);
@@ -12205,10 +12209,13 @@ function installSubagentRelays(
     context: () => vars.subagentContext,
     open: () => !vars.shuttingDown,
     appendChecks: (type, evidence) => pi.appendEntry(type, evidence),
-    send: (content, details) =>
+    send: (content, details, startsTurn) =>
       pi.sendMessage(
         { customType: ENVOY_MESSAGE, content, display: true, details },
-        { deliverAs: "aside", triggerTurn: true }
+        {
+          deliverAs: !startsTurn && vars.subagentContext?.isIdle?.() !== false ? "steer" : "aside",
+          triggerTurn: startsTurn,
+        }
       ),
     notice: (content) => showSubagentNotice(pi, vars.subagentContext, content),
     log: (message) => logger.info(message),
@@ -12248,7 +12255,8 @@ function installSubagentRelays(
           rendered.content,
           direct && { mayBeRepeat: direct.mayBeRepeat === true },
           rendered.pullRequestCardAtHandoff,
-          rendered.pullRequestChecksEvidence
+          rendered.pullRequestChecksEvidence,
+          rendered.startsTurn
         );
         if (!shown) return;
         if (rendered.envelope !== undefined && !vars.shuttingDown) noteInbox(rendered.envelope);

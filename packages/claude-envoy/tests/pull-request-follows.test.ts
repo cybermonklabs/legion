@@ -9,6 +9,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { until } from "@legion/test-fixtures/wait"
 import {
   type ChannelSession,
+  claudeNotifier,
   startChannelSession,
   terminalNotifier,
 } from "../src/envoy-channel-server"
@@ -623,6 +624,53 @@ function removalNotice(topics: readonly string[], at = Date.now()): string {
     }),
   })
 }
+
+testOnBothPaths(
+  "a pull request removal goes to Claude's status rows instead of the pane inbox",
+  async (optionsOn) => {
+    const pr = pullRequestFrames()
+    const nats = new FakeNats()
+    const pane = new FakeNotifier()
+    const statuses: string[] = []
+    const notifier = claudeNotifier(
+      {
+        async show() {
+          throw new Error("the removal tried to start a turn")
+        },
+        async showStatus(text) {
+          statuses.push(text)
+        },
+      },
+      undefined,
+      undefined,
+      pane,
+    )
+    const session = await startChannelSession(
+      optionsOn(new SessionIdentity(SESSION, "/tmp"), scratchState(), {
+        connection: nats,
+        notifier,
+      }),
+    )
+    try {
+      const reply = "_INBOX.quiet-pull-removal"
+      nats.emitRelay(SESSION, {
+        subject: legacyAgentSubject(SESSION),
+        seq: 1,
+        raw: removalNotice([pr.follow]),
+        reply,
+      })
+      expect(await nats.settled(reply)).toBe("done")
+      expect(statuses.filter((text) => text.includes(pr.name))).toEqual([
+        expect.stringContaining(
+          `alice ended this session's follows of 1 GitHub pull request: ${pr.name}`,
+        ),
+      ])
+      expect(pane.notifications.some(({ content }) => content.includes(pr.name))).toBe(false)
+    } finally {
+      await session.shutdown()
+    }
+  },
+)
 
 test.each(["older", "newer"] as const)(
   "a native reopen restores the base only if the Dispatch request is %s than the original ask",

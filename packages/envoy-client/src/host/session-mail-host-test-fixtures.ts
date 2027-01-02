@@ -244,7 +244,10 @@ export const REMOVED = {
   } satisfies NewRecord,
 };
 
-export function removalMessage(id = "removal"): MessageItem {
+export function removalMessage(
+  id = "removal",
+  topics: readonly string[] = [REMOVED.named]
+): MessageItem {
   const by = { kind: "user", id: "alice" };
   const notice = {
     ...message(id).envelope,
@@ -256,7 +259,7 @@ export function removalMessage(id = "removal"): MessageItem {
       created_at: new Date(T0).toISOString(),
       actor: by,
       notify: true,
-      payload: { session_id: SESSION, by, topics: [REMOVED.named] },
+      payload: { session_id: SESSION, by, topics },
     }),
   };
   return itemOf(id, notice, {});

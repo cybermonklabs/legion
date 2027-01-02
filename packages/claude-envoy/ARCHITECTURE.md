@@ -92,6 +92,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The fallback server saves the pending removal through `rememberRemoval` before acknowledging the closed card as `done`.
   If the save fails, it replies `nak` so the listener retries the delivery.
   Once the removal is saved, `drainRemovals` retries it until the listener confirms it.
+  The fallback launcher can display a message only by starting a turn, so the fallback server writes a pull request removal notice that starts no turn to stderr.
   Claude Code holds a message that waits for the running turn in memory alone, so it has no effect yet: its frame stays open until a request has carried the message and its row is on disk, a Stop withdraws it, or no one can say whether it showed.
   A repeat of that open frame takes its words from Dispatch's copy of the attempt (`readAttempt` in pi-shared's `src/stop-told.ts`), since Dispatch accepts an attempt once.
   A session without host records keeps them in `turns/<session>.json` (`waiting`) instead.

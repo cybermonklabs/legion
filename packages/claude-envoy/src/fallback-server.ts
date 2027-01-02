@@ -735,7 +735,7 @@ export function createFallbackServer(options: FallbackServerOptions): FallbackSe
           return
         }
       }
-      if (rendered.skip && retryClose === undefined) {
+      if (delivered.has(messageId) || (rendered.skip && retryClose === undefined)) {
         ack(reply, "done")
         return
       }
@@ -751,8 +751,9 @@ export function createFallbackServer(options: FallbackServerOptions): FallbackSe
       inFlight.set(messageId, [reply])
       startProgress(messageId)
       try {
+        if (rendered.startsTurn === false) options.warn(rendered.content)
         const result =
-          retryClose === undefined
+          retryClose === undefined && rendered.startsTurn !== false
             ? await reader.deliver(messageId, blocks, rendered.pullRequestCardAtHandoff)
             : undefined
         if (result === undefined || result.outcome === "confirmed") {

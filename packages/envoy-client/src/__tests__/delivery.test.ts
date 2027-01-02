@@ -1847,6 +1847,45 @@ describe("renderInbound dispatch events", () => {
     expect(rendered).toMatchObject({ skip: false, content: "Unsubscribed from DSP-1 by alice" });
   });
 
+  test("a removal notice lists up to ten distinct pull requests in topic order", () => {
+    const rendered = renderInbound(
+      dispatchEvent("subscription.removed", {
+        session_id: reader,
+        by: { kind: "user", id: "alice" },
+        topics: [
+          "notifications.dispatch.issue.OTHER-1.>",
+          "notifications.github.acme.widgets.pr.20.>",
+          "github.acme.widgets.pr_workflow.20.ci.completed",
+          "notifications.github.other.tools.stream.8.comment",
+          ...Array.from({ length: 10 }, (_, i) => `notifications.github.acme.widgets.pr.${i + 1}`),
+        ],
+      }),
+      reader
+    );
+
+    expect(rendered.content).toBe(
+      "alice ended this session's follows of 12 GitHub pull requests: acme/widgets#20, other/tools#8, acme/widgets#1, acme/widgets#2, acme/widgets#3, acme/widgets#4, acme/widgets#5, acme/widgets#6, acme/widgets#7, acme/widgets#8, and 2 more"
+    );
+  });
+
+  test.each(["dispatch.issue.DSP-1", "notifications.dispatch.issue.DSP.DSP-1.>"])(
+    "a removal of %s and pull request topics includes both notices",
+    (owner) => {
+      const rendered = renderInbound(
+        dispatchEvent("subscription.removed", {
+          session_id: reader,
+          by: { kind: "user", id: "alice" },
+          topics: [owner, "notifications.github.acme.widgets.pr.20.checks"],
+        }),
+        reader
+      );
+
+      expect(rendered.content).toBe(
+        "Unsubscribed from DSP-1 by alice\nalice ended this session's follows of 1 GitHub pull request: acme/widgets#20"
+      );
+    }
+  );
+
   test("falls back to 'someone' when subscription.removed carries no actor", () => {
     const rendered = renderInbound(
       dispatchEvent("subscription.removed", { session_id: reader, topics: [] }),

@@ -13,6 +13,7 @@ import {
   DELIVERY_DUPLICATE_WINDOW_MS,
   type DeliveryCapability,
   DISPATCH_DOCUMENT_TOPIC_PREFIX,
+  DISPATCH_ISSUE_TOPIC_PREFIX,
   DISPATCH_TOPIC_PREFIX,
   type InboundDispatchEvent as DispatchEvent,
   type DispatchPayloadReading,
@@ -32,6 +33,7 @@ import {
   type MessageRead,
   type MessageReplyInput,
   InboundNodeChangedEventPayloadSchema as NodeChangedPayloadSchema,
+  normalizeSubscriptionTopic,
   PRIVATE_PREFIX,
   parseRoleClaimKey,
   perSessionForm,
@@ -68,6 +70,7 @@ import {
   type PullRequestChecksEvidence,
   type PullRequestLifecycle,
   type PullRequestMemory,
+  pullRequestLabel,
   pullRequestMemoryOf,
   pullRequestView,
 } from "./pull-request-view";
@@ -306,6 +309,7 @@ export type DeliveryEnvelope = Pick<
 export type RenderInboundResult = {
   readonly skip: boolean;
   readonly content: string;
+  readonly startsTurn?: false;
   readonly envelope?: InboundEnvelope;
   readonly dispatchActor?: DispatchEvent["actor"];
   readonly delivery?: DispatchDelivery;
@@ -1283,10 +1287,41 @@ export function dispatchFrameDropped(
 
 export type DispatchNotice =
   | { readonly kind: "skip" }
-  | { readonly kind: "notice"; readonly content: string };
+  | { readonly kind: "notice"; readonly content: string; readonly startsTurn?: false };
 
 function checkInChanged(type: string): boolean {
   return type === "check_in.changed";
+}
+
+function removalNamesOwner(
+  event: DispatchEvent,
+  topic: string | undefined,
+  removed: readonly string[]
+): boolean {
+  const document = topicDocument(topic);
+  const owner =
+    event.issue_key !== null
+      ? `${DISPATCH_ISSUE_TOPIC_PREFIX}${event.issue_key}`
+      : document === undefined
+        ? undefined
+        : `${DISPATCH_DOCUMENT_TOPIC_PREFIX}${document.project}.${document.slug}`;
+  return (
+    owner !== undefined &&
+    removed.some((name) =>
+      topicForms(normalizeSubscriptionTopic(name)).some(
+        (form) => form === owner || form.startsWith(`${owner}.`)
+      )
+    )
+  );
+}
+
+function pullRequestRemovalText(topics: readonly string[], who: string): string | undefined {
+  const pulls = [...new Set(topics.map(pullRequestLabel).filter((label) => label !== undefined))];
+  const count = pulls.length;
+  if (count === 0) return undefined;
+  const listed = pulls.slice(0, 10).join(", ");
+  const extra = count > 10 ? `, and ${count - 10} more` : "";
+  return `${who} ended this session's follows of ${count} GitHub pull request${count === 1 ? "" : "s"}: ${listed}${extra}`;
 }
 
 export function dispatchNotice(
@@ -1299,10 +1334,13 @@ export function dispatchNotice(
     const removed = SubscriptionRemovedPayloadSchema.safeParse(event.payload);
     if (!removed.success || removed.data.session_id !== sessionID) return { kind: "skip" };
     const who = removed.data.by?.id ?? "someone";
-    return {
-      kind: "notice",
-      content: `Unsubscribed from ${dispatchOwner(event, topic)} by ${who}`,
-    };
+    const topics = removed.data.topics ?? [];
+    const pullRequests = pullRequestRemovalText(topics, who);
+    const owner = `Unsubscribed from ${dispatchOwner(event, topic)} by ${who}`;
+    if (pullRequests === undefined) return { kind: "notice", content: owner };
+    return removalNamesOwner(event, topic, topics)
+      ? { kind: "notice", content: `${owner}\n${pullRequests}` }
+      : { kind: "notice", content: pullRequests, startsTurn: false };
   }
   if (event.type === "ask.follower_added" || event.type === "ask.follower_removed") {
     const follower = AskFollowerPayloadSchema.safeParse(event.payload);
@@ -1870,7 +1908,10 @@ export function renderInbound(
       ? renderDispatchPayload(envelope.payload, context, wholeBody)
       : undefined;
   if (dispatch?.kind === "skip") return { skip: true, content: "", envelope };
-  if (dispatch?.kind === "notice") return { skip: false, content: dispatch.content, envelope };
+  if (dispatch?.kind === "notice") {
+    const { content, startsTurn } = dispatch;
+    return { skip: false, content, envelope, ...(startsTurn === false ? { startsTurn } : {}) };
+  }
   const event = dispatch?.kind === "event" ? dispatch : undefined;
   const unread = dispatch?.kind === "unrecognised" ? dispatch : undefined;
   const ended = pullRequest?.kind === "show" ? pullRequest.ended : undefined;
