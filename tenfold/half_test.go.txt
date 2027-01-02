@@ -1,0 +1,61 @@
+//go:build testhooks
+
+package docs
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+)
+
+// Scratch of the tester of INFRA-7364: row 2b, every block new beside a writer that never pauses, in documents of
+// the size of production's largest one, which holds 7,810 blocks, and of half the most blocks.
+func init() {
+	line := func(int) string { return "---\n\n" }
+	paragraph := func(index int) string {
+		return fmt.Sprintf("Paragraph %05d holds a text of about as many words as a paragraph of a real specification has in a line or two.\n\n", index)
+	}
+	for _, size := range []struct {
+		row, what string
+		blocks    int
+		filler    func(int) string
+	}{
+		{"H1", "7,810 blocks, most of them rules", 7810, line},
+		{"H2", "10,922 blocks, most of them rules", 10922, line},
+		{"H3", "7,810 blocks, most of them paragraphs", 7810, paragraph},
+	} {
+		lockRows = append(lockRows, lockRow{name: size.row, probe: true, run: func(h *lockHolds, t *testing.T, run int) {
+			markdown := editableBlocks(size.blocks, size.filler)
+			say("LETTERS of run %d, row %s: the document measures %+v", run, size.row, pmdoc.MeasureDocument(markdown))
+			document := h.written(t, h.service, fmt.Sprintf("sized-%s-%d", strings.ToLower(size.row), run), markdown)
+			h.passBesideAWriter(t, lockMeasurement{row: size.row, run: run, what: "every block new of " + size.what + ", beside a writer that never pauses", limit: lockHoldLimit},
+				document, 5*time.Minute, 0, pairedEdits(), storedByAgent)
+		}})
+	}
+}
+
+func editableBlocks(blocks int, filler func(int) string) string {
+	var body strings.Builder
+	body.WriteString(titled("edited", ""))
+	fillers := blocks - 3*editPairs - editLines - 1
+	between, made := fillers/(editPairs+editLines), 0
+	fill := func(count int) {
+		for range count {
+			body.WriteString(filler(made))
+			made++
+		}
+	}
+	for index := range editPairs + editLines {
+		if index < editPairs {
+			body.WriteString(pairText("A", index) + "\n\n" + pairText("B", index) + "\n\nThe same line.\n\n")
+		} else {
+			body.WriteString(lineText(index-editPairs, 0) + "\n\n")
+		}
+		fill(between)
+	}
+	fill(fillers - made)
+	return body.String()
+}

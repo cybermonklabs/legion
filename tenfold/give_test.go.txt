@@ -1,0 +1,32 @@
+//go:build testhooks
+
+package docs
+
+import (
+	"fmt"
+	"testing"
+	"time"
+)
+
+// Scratch of the tester of INFRA-7364: row 2b where a step of the server lets the writes before it go first for no time,
+// and for half a second, in place of 5 s.
+func init() {
+	for _, give := range []struct {
+		row string
+		way time.Duration
+	}{{"W0", 0}, {"W1", 500 * time.Millisecond}} {
+		lockRows = append(lockRows, lockRow{name: give.row, probe: true, run: func(h *lockHolds, t *testing.T, run int) {
+			pool := h.service.store.Pool
+			was := pool.TurnLimits()
+			limits := was
+			limits.GiveWay = give.way
+			pool.SetTurnLimitsForTest(limits)
+			defer pool.SetTurnLimitsForTest(was)
+			say("LETTERS of run %d, row %s: a step gives way for %s in place of %s", run, give.row, pool.TurnLimits().GiveWay, was.GiveWay)
+			document := h.written(t, h.service, fmt.Sprintf("way-%d-%d", give.way.Milliseconds(), run), editableBreaks())
+			what := fmt.Sprintf("every block new, beside a writer that never pauses, where a step gives way for %s", give.way)
+			h.passBesideAWriter(t, lockMeasurement{row: give.row, run: run, what: what, limit: lockHoldLimit},
+				document, 5*time.Minute, 0, pairedEdits(), storedByAgent)
+		}})
+	}
+}
