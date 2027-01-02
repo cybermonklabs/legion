@@ -3455,7 +3455,8 @@ To raise the hub to level 5, deploy the `envoy-infra` release that holds its rec
 A hub below level 5 can run the intake with the current Dispatch grant.
 Its login policy can still admit an older auth service whose grants lack the durable's protections.
 
-Login level 9 guarantees that only the listener grants and Dispatch's can publish on the controller subjects: the delivery service and its replies, the delivery permits and duplicates on the kept lane, the marked expiries, and the answers to an edge's claim and to a feed's intake.
+Login level 9 guarantees that only the listener grants and Dispatch's can publish on the controller subjects: the delivery service, the delivery permits and duplicates on the kept lane, and the marked expiries.
+Each answer has only its responders as writers: only Dispatch's grant answers the delivery service and the cutover operator, only the grants of the listeners that relay a session answer an edge's claim, and only the listener grants that are not a host's answer a feed's intake and a question about a mailbox's floor.
 Only the grants of the listeners that relay a session can publish a feed receipt: the listener beside Dispatch relays none.
 An edge's grant may also publish its own claim and intake.
 Only the cutover operator's grant may publish a request for a projection install to a Dispatch worker.
