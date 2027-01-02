@@ -50,8 +50,9 @@ func identityFetch(parent context.Context, timeout time.Duration, method, url st
 	}
 	response, err := identityHTTP.Do(request)
 	if err != nil {
+		failure := fetchAbortOr(parent, ctx, err)
 		cancel()
-		return nil, fetchAbortOr(parent, ctx, err)
+		return nil, failure
 	}
 	return &fetched{response: response, ctx: ctx, parent: parent, cancel: cancel}, nil
 }

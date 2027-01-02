@@ -14,7 +14,8 @@ go_library(
         "broker_github.go",
         "broker_keys.go",
         "broker_metadata.go",
-        "broker_pending.go",
+        "broker_person.go",
+        "broker_person_idtoken.go",
         "broker_person_passover.go",
         "broker_person_settings.go",
         "broker_person_signins.go",
@@ -51,6 +52,7 @@ go_library(
 go_test(
     name = "dispatchsettings_test",
     srcs = [
+        "broker_person_test.go",
         "broker_refusal_patterns_test.go",
         "codexrole_test.go",
         "command_test.go",
