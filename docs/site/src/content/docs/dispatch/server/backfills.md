@@ -205,6 +205,21 @@ Before any process of release 1 serves, the release pass that copies the moved p
 Where the drain fails, the pass fails and leaves the copy not done, and its next run goes on from the posts still queued.
 The store's [rolling-release notes](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases) give the locks and the record in full.
 
+### The copy of the queue to the attempts
+
+An attempt to deliver a post holds its own place in the queue, in the columns `send_*` of `comment_deliveries`.
+A build before that kept the place in `delivery_intents`, and the end of a copy that was kept for a role in `kept_delivery_expiries`.
+The release pass `attempt-sends-copy` (`store.CopyAttemptSends`) copies both to the attempts that were stored before these columns, and triggers carry each later write in both directions.
+It runs before a process serves, after the two passes of the moved posts: a post that waits in `delivery_intents` alone would never be sent.
+The build before keeps serving while it runs.
+It commits up to 500 attempts at a time, so a write of that build waits for one such batch at most.
+It passes over an attempt that another transaction holds and walks again until nothing is left.
+If one attempt stays locked for a minute, the pass fails and names the attempt, and the next run goes on from what is left.
+It leaves the old rows as they are.
+Where two rows of `delivery_intents` name one attempt, the attempt gets the earlier one, and a row whose attempt was deleted stays where it is.
+At its end it logs how many attempts it wrote and how long it took, and records its receipt in `release_pass_receipts`.
+A later start, of this build or another one, reads the receipt and copies nothing.
+
 ### Backfilling the file text of uploaded files
 
 The file text extractor claims the latest owed version first, so that a version inserted during the backfill does not wait for every older file.

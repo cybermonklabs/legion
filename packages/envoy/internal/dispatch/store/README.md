@@ -1807,7 +1807,7 @@ End the savepoint of a failed statement with `store.RollbackAndRelease`, because
 ## The locks of a delivery attempt
 
 An attempt to deliver a post is a row of `comment_deliveries`, which also holds its place in the queue that the relay sends from.
-Only the package `internal/dispatch/attempts` writes it.
+Only the package `internal/dispatch/attempts` writes it, outside the release pass `attempt-sends-copy` and the triggers.
 Each write takes its locks in this order, and skips those that it does not need:
 
 1. the issue or document of the post (`LockOwners`)
@@ -1861,6 +1861,14 @@ So store the attempt first, and set its key, its event, `send_queued_at` and `se
 
 - A transaction that sets `dispatch.attempt_followed` to `on` with `set_config(…, true)` writes one side alone.
   Only a copy that compares both sides itself may do so.
+
+- The release pass `attempt-sends-copy` (`CopyAttemptSends`) gives the attempts from before the columns their key, and every process waits for it before it serves, because the sender reads the attempts alone.
+  It holds up to 500 attempts at a time, so it never waits for one that another transaction holds: it passes over that attempt and comes back later.
+  Do not make it wait: a write of the build before that holds one attempt and wants a second one could then wait for the pass while the pass waits for it, and PostgreSQL would end one of the two.
+  For the same reason it takes no lock of an issue or a document.
+  It marks no list as changed, because `comment_deliveries_watermark` names none of the columns that it writes.
+  It leaves a row of the queue whose attempt is gone where it is: the build before ends such a row as `refused` and sends nothing, and the sender of this one never reads it.
+  The triggers keep what it wrote, also after a rollback, so one receipt in `release_pass_receipts` is enough for every later build.
 
 - `comment_deliveries_watermark` names the columns whose change marks a list of comments as changed.
   Add a new column of `comment_deliveries` there if a list shows it.
