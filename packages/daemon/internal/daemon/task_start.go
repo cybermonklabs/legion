@@ -416,6 +416,8 @@ func (s *taskStart) readImportedPull(ctx context.Context) error {
 	return err
 }
 
+var breakOnPurposeArchive = true
+
 func (s *taskStart) readSessionFit(ctx context.Context) error {
 	spec, err := s.w.selectedTaskLaunchSpec(ctx, s.snapshot, s.attempt, s.issue, report.Placement{Repository: s.binding.Repository})
 	if err != nil {
@@ -423,7 +425,7 @@ func (s *taskStart) readSessionFit(ctx context.Context) error {
 	}
 	spec.Way = &s.way
 	var priorType func() (string, error)
-	if s.canReadImportedRoleType() {
+	if !breakOnPurposeArchive && s.canReadImportedRoleType() {
 		priorType = func() (string, error) {
 			return s.w.importedQueuedSessionRoleType(ctx, s.issue, s.attempt, s.c)
 		}
