@@ -145,7 +145,7 @@ func (e *Engine) enqueueArchitectStart(ctx context.Context, tx pgx.Tx, root reco
 ) error {
 	var readmission *record.Readmission
 	if promoted {
-		readmission = root.Readmitted()
+		readmission = nil
 	}
 	return e.EnqueueNaming(ctx, tx, root.Key, root.Tree, record.SuperviseRequest{Op: "start", Tree: root.Tree,
 		Role: claim.RoleArchitect, Generation: root.GenerationOf("start", claim.RoleArchitect), Task: task, Entry: entry, Kept: kept,
