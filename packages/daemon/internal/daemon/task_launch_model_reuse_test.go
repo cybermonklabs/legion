@@ -1216,6 +1216,7 @@ func TestImportedSessionSurvivesARefusedStart(t *testing.T) {
 		{name: "repository role retries after two refusals", refusals: 2, resume: true, servedType: "testing", answeredModel: model},
 		{name: "repository role after another process that took no task", applied: true, resume: true, servedType: "testing", answeredModel: model},
 		{name: "repository role changed", servedType: "implementation", answeredModel: model},
+		{name: "repository role whose queued step names another type", resume: true, servedType: "testing", queuedType: "implementation", answeredModel: model},
 		{name: "repository role lacks evidence", answeredModel: model},
 		{name: "repository role model changed", servedType: "testing", answeredModel: "test-provider/old-model"},
 		{name: "plan role retries without historical type", plan: true, refusals: 1, resume: true, queuedType: "testing", answeredModel: model},
@@ -1583,6 +1584,31 @@ func TestRetainedRoleTypeComesFromTheOriginalServedEntry(t *testing.T) {
 		{name: "a step that started in the current conversation proves its type", want: []string{"testing"}, change: func(s *legacyTaskWorkflow, c *supervise.Claim) {
 			c.Abandoned.At = time.Now()
 			s.Runs[0].StartedAt = new(c.Abandoned.At.Add(time.Minute))
+		}},
+		{name: "an open run of the served entry cancels the proof", change: func(s *legacyTaskWorkflow, _ *supervise.Claim) {
+			open := s.Runs[0]
+			open.State = "open"
+			s.Runs = append(s.Runs, open)
+		}},
+		{name: "a run of the served entry that is not a step cancels the proof", change: func(s *legacyTaskWorkflow, _ *supervise.Claim) {
+			other := s.Runs[0]
+			other.Kind = "agent"
+			s.Runs = append(s.Runs, other)
+		}},
+		{name: "a run of the served entry that names no type cancels the proof", change: func(s *legacyTaskWorkflow, _ *supervise.Claim) {
+			untyped := s.Runs[0]
+			untyped.Record.Type = ""
+			s.Runs = append(s.Runs, untyped)
+		}},
+		{name: "a run of the served entry under no plan version cancels the proof", change: func(s *legacyTaskWorkflow, _ *supervise.Claim) {
+			unplanned := s.Runs[0]
+			unplanned.PlanVersion = nil
+			s.Runs = append(s.Runs, unplanned)
+		}},
+		{name: "a run of the served entry under a version the owner did not select cancels the proof", change: func(s *legacyTaskWorkflow, _ *supervise.Claim) {
+			unselected := s.Runs[0]
+			unselected.PlanVersion = new(9)
+			s.Runs = append(s.Runs, unselected)
 		}},
 		{name: "a run before the current conversation does not cancel the proof of a run in it", want: []string{"testing"},
 			change: func(s *legacyTaskWorkflow, c *supervise.Claim) {
