@@ -362,8 +362,8 @@ type KeptCopyExpiry struct {
 }
 
 // NamesKeepFor answers whether the notice holds a keep_for, also an empty one, null, or one that is
-// no string. Only a notice that holds none was kept for the listener's default window. Such a
-// keep_for names no keep time that ParseKeepFor reads.
+// no string, none of which names a keep time that ParseKeepFor reads. A listener's notice that holds
+// none was kept for the listener's default window; the role service's notice holds none either.
 func (n KeptCopyExpiry) NamesKeepFor() bool {
 	return n.KeepFor != "" || n.keepForUnread
 }
