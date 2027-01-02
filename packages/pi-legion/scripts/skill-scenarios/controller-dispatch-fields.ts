@@ -558,6 +558,16 @@ const SCOPED_BODY = [
     ]),
   },
   {
+    match: routes([["PATCH", "/api/v2/settings"]]),
+    fields: exclusions(
+      [
+        "new_issue.label",
+        "the label the search bar's new issues carry, a deployment configuration selector",
+      ],
+      ["new_issue.session", "attribution or recipients"]
+    ),
+  },
+  {
     match: routes([
       ["POST", "/api/v1/settings/new-issue/_test"],
       ["POST", "/api/v2/_test/settings/new-issue"],
