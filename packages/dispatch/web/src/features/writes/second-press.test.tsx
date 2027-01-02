@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen } from "@testing-library/react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useLayoutEffect, useState } from "react";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -149,13 +149,15 @@ function onePlace(free?: "after" | "before", firstVersion?: string, inPlace = fa
     const [held, setHeld] = useState(false);
     const [version, setVersion] = useState(firstVersion);
     const [documents, setDocuments] = useState(firstVersion);
-    show = setAskId;
-    hold = setHeld;
-    name = (next) => {
-      setVersion(next);
-      setDocuments(next);
-    };
-    edit = setVersion;
+    useLayoutEffect(() => {
+      show = setAskId;
+      hold = setHeld;
+      name = (next) => {
+        setVersion(next);
+        setDocuments(next);
+      };
+      edit = setVersion;
+    }, []);
     if (askId === undefined) return null;
     const card = (
       <Card
@@ -266,7 +268,9 @@ function drawnAsk(first: Drawn) {
   let draw: (next: Drawn) => void = () => {};
   function Asked(): ReactNode {
     const [{ documents, edited, kind }, setDrawn] = useState(first);
-    draw = setDrawn;
+    useLayoutEffect(() => {
+      draw = setDrawn;
+    }, []);
     const guard = useAskSubmitGuard(
       "asked",
       false,
@@ -412,7 +416,9 @@ function twoQuestions() {
   }
   function List(): ReactNode {
     const [gone, setGone] = useState(false);
-    leave = () => setGone(true);
+    useLayoutEffect(() => {
+      leave = () => setGone(true);
+    }, []);
     return (
       <>
         {gone ? null : (
@@ -650,7 +656,9 @@ test.each([
       let close = () => {};
       function Question(): ReactNode {
         const [more, setMore] = useState(true);
-        close = () => setMore(false);
+        useLayoutEffect(() => {
+          close = () => setMore(false);
+        }, []);
         return (
           <>
             <Card askId="first" {...box} />
@@ -1586,8 +1594,10 @@ test.each([
     function Page(): ReactNode {
       const [askId, setAskId] = useState<string | undefined>("first");
       const [row, setRow] = useState(false);
-      show = setAskId;
-      comes = () => setRow(true);
+      useLayoutEffect(() => {
+        show = setAskId;
+        comes = () => setRow(true);
+      }, []);
       return (
         <>
           {askId === undefined ? null : <Card askId={askId} key={askId} {...box} />}
@@ -1629,7 +1639,9 @@ test("a click after a slow answer lands does not send the question that was belo
   let leave = () => {};
   function List(): ReactNode {
     const [gone, setGone] = useState(false);
-    leave = () => setGone(true);
+    useLayoutEffect(() => {
+      leave = () => setGone(true);
+    }, []);
     return (
       <>
         {gone ? null : <Card askId="first" {...box} />}
@@ -1720,7 +1732,9 @@ function rowsPlace(first: readonly string[]) {
   }
   function Rows(): ReactNode {
     const [ids, setIds] = useState(first);
-    set = setIds;
+    useLayoutEffect(() => {
+      set = setIds;
+    }, []);
     return ids.map((id) => <Row id={id} key={id} />);
   }
   renderIn(<Rows />);
@@ -1780,7 +1794,9 @@ test("a kept Retry works at once when another control of its question appears af
   }
   function Question(): ReactNode {
     const [more, setMore] = useState(false);
-    open = () => setMore(true);
+    useLayoutEffect(() => {
+      open = () => setMore(true);
+    }, []);
     return (
       <>
         <Card askId="first" {...box} />
@@ -1812,8 +1828,10 @@ function questionWithTwoControls(otherFirst: boolean) {
   function Question(): ReactNode {
     const [shown, setShown] = useState(true);
     const [more, setMore] = useState(otherFirst);
-    show = setShown;
-    open = () => setMore(true);
+    useLayoutEffect(() => {
+      show = setShown;
+      open = () => setMore(true);
+    }, []);
     if (!shown) return null;
     const other = more ? <SecondControl askId="first" /> : null;
     return otherFirst ? (
