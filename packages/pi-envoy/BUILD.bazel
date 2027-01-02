@@ -59,6 +59,7 @@ _HOST_RECORDS = [
     "follows",
     "native",
     "native-stops",
+    "reloaded",
     "repeats",
     "saves",
     "shell",
