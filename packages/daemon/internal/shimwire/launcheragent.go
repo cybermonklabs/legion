@@ -49,6 +49,10 @@ const (
 // its order. The launcher then ends the program, and opens no other conversation in its place.
 const LauncherExitConversationUnknown = -4
 
+// LauncherReconnectCap is the longest pause of a launcher between two tries to reach the daemon. A daemon that
+// starts can take the silence of a launcher as an answer only after it.
+const LauncherReconnectCap = 30 * time.Second
+
 // LauncherAgentOrder orders one run of an agent whose program the launcher speaks to itself. The
 // command that starts the program is the start's argv.
 //
