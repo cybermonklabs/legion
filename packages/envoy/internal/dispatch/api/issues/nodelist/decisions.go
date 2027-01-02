@@ -4,14 +4,14 @@ import (
 	"context"
 
 	ops "github.com/sjawhar/envoy/dispatchops/nodes"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	issuenodes "github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 const kindDecision = "decision"
 
 func (read reading) decisions(ctx context.Context) (ops.NodeList, error) {
-	server, key := issues.Of(read.Server), read.in.Issue
+	server, key := issuenodes.Of(read.Server), read.in.Issue
 	owed, err := server.DecisionsIndexOwed(ctx, read.who, key)
 	if err != nil {
 		return ops.NodeList{}, err

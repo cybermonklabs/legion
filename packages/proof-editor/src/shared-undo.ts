@@ -30,6 +30,7 @@ import {
   stepAfterOutlineMove,
 } from "./outliner-structure";
 import { readThePage } from "./progressive-build";
+import { hasFrozenTables } from "./table-frame-protection";
 import { type UndoAction, undoKeyOf } from "./textarea-history";
 import { transferOf, withTransfer } from "./transfers";
 
@@ -211,6 +212,7 @@ export function clearSharedUndo(view: EditorView): void {
 }
 
 function runSharedUndo(view: EditorView, action: UndoAction): boolean {
+  if (hasFrozenTables(view)) return true;
   const manager = sharedManagerOf(view);
   if (!manager) return false;
   runWithSavedCaret(view, manager, action);

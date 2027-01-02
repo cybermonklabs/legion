@@ -40,6 +40,7 @@ type resolvedNode struct {
 	askPart      string
 	documentName string
 	status       string
+	direct       bool
 	piece        bool
 	uncutBlock   bool
 	named        bool
@@ -117,7 +118,7 @@ func queueNodes(ctx context.Context, who model.Actor, byRefKey bool, scopes node
 		byKind[row.otherKind] = append(byKind[row.otherKind], row.otherID)
 	}
 	nodes := make(map[[2]string]resolvedNode, len(seen))
-	read := &nodeRead{who: who, scopes: scopes, results: allowsResultNodes(ctx)}
+	read := &nodeRead{who: who, scopes: scopes, results: allowsResultNodes(ctx), successorOf: confirmedSuccessorsOf(ctx)}
 	for _, kind := range slices.Sorted(maps.Keys(byKind)) {
 		load := registry[kind].load
 		if load == nil {
@@ -138,10 +139,11 @@ func queueNodes(ctx context.Context, who model.Actor, byRefKey bool, scopes node
 }
 
 type nodeRead struct {
-	who     model.Actor
-	scopes  nodeScopes
-	results bool
-	loads   []*nodeLoad
+	who         model.Actor
+	scopes      nodeScopes
+	results     bool
+	successorOf []string
+	loads       []*nodeLoad
 }
 
 type nodeLoad struct {
@@ -153,7 +155,7 @@ type nodeLoad struct {
 	identity  rowIdentity
 }
 
-type rowIdentity struct{ columns, node string }
+type rowIdentity struct{ columns, node, direct string }
 
 func rowIs(kind, columns string) rowIdentity {
 	return rowIdentity{columns: columns, node: `node_id, '` + kind + `', node_id, coalesce(node_project, '')`}
