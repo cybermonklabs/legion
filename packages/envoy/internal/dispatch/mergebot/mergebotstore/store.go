@@ -243,12 +243,6 @@ func judgeAndInsertGroup(ctx context.Context, tx pgx.Tx, g *mergebot.Group) (boo
 		return false, err
 	}
 	if found && mergebot.SameGroup(last, *g) {
-		if last.OwnCIRefused || !slices.Equal(last.OwnCIReused, g.OwnCIReused) {
-			last.OwnCIReused, last.OwnCIRefused = g.OwnCIReused, false
-			if err := updateGroupRows(ctx, tx, last); err != nil {
-				return false, fmt.Errorf("record group of %s: mark own ci reuse: %w", g.Repo, err)
-			}
-		}
 		return false, nil
 	}
 	if !isJudgedPass {
