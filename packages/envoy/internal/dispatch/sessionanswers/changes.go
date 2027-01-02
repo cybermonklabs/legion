@@ -201,17 +201,10 @@ var uncaughtExists = `
 		where ` + personWords + ` and e.id <= $1 and e.created_at >= f.event_from`
 
 var uncursoredExists = `
-		select
-		from (
-			select d.id from event_delivery_published d
-			where d.published_at is not null and d.created_at >= f.event_from
-			order by d.created_at offset 0
-		) d
-		cross join lateral (
-			select e.* from event_delivery e where e.id = d.id offset 0
-		) e
-		where not exists (select from event_recipients_catch_up)
-		  and ` + personWords + ` and e.id <= $1`
+		select from (
+			select d.created_at` + positionUncursoredFilter + `
+			order by d.created_at limit 1
+		) candidate`
 
 type positionBranch struct {
 	value, join, exists string
