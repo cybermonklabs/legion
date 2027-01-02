@@ -1,13 +1,21 @@
 import { type BrowserContext, expect, type Locator, type Page } from "@playwright/test";
 
+function storeScript(
+  key: string,
+  value: string,
+  { unlessStored }: { unlessStored: boolean }
+): string {
+  const [name, stored] = [JSON.stringify(key), JSON.stringify(value)];
+  const store = `window.localStorage.setItem(${name}, ${stored});`;
+  const guarded = unlessStored
+    ? `if (window.localStorage.getItem(${name}) === null) ${store}`
+    : store;
+  return `try { ${guarded} } catch {}`;
+}
+
 export async function withIssuePage(context: BrowserContext, login: string): Promise<void> {
   await context.addInitScript(
-    ({ key }) => {
-      try {
-        window.localStorage.setItem(key, "outline");
-      } catch {}
-    },
-    { key: `dispatch.issue.page:${login.toLowerCase()}` }
+    storeScript(`dispatch.issue.page:${login.toLowerCase()}`, "outline", { unlessStored: false })
   );
 }
 
@@ -15,23 +23,13 @@ export type IssuePageStart = "nothing stored" | "today";
 
 export async function keepTodaysIssuePage(context: BrowserContext, login: string): Promise<void> {
   await context.addInitScript(
-    ({ key }) => {
-      try {
-        if (window.localStorage.getItem(key) === null) window.localStorage.setItem(key, "tabs");
-      } catch {}
-    },
-    { key: `dispatch.issue.page:${login.toLowerCase()}` }
+    storeScript(`dispatch.issue.page:${login.toLowerCase()}`, "tabs", { unlessStored: true })
   );
 }
 
 export async function withDetailsShut(context: BrowserContext, login: string): Promise<void> {
   await context.addInitScript(
-    ({ key }) => {
-      try {
-        if (window.localStorage.getItem(key) === null) window.localStorage.setItem(key, "shut");
-      } catch {}
-    },
-    { key: `dispatch.issue.drawer:${login.toLowerCase()}` }
+    storeScript(`dispatch.issue.drawer:${login.toLowerCase()}`, "shut", { unlessStored: true })
   );
 }
 
