@@ -64,13 +64,13 @@ import {
   DAY,
   endNotKnown,
   type Fold,
-  finishOf,
   firstZoom,
   foldRuns,
   forecasts,
   freedBy,
   instant,
   isChild,
+  issueFinish,
   lateChain,
   mostAtOnce,
   needArrows,
@@ -91,7 +91,6 @@ import {
   timelineTasks,
   timeWindow,
   undatedTasks,
-  unplannedCount,
   waitingOn,
   waitsFor,
   type Zoom,
@@ -499,12 +498,17 @@ function TimelineChart({
     [all, groups.moving]
   );
   const due = read.due_date === null ? undefined : dayEnd(read.due_date, clock);
-  const finish = useMemo(
-    () => (closed === undefined ? finishOf(all, planned, due, now, ratio) : undefined),
-    [all, closed, due, now, planned, ratio]
+  const ending = useMemo(
+    () => (closed === undefined ? issueFinish(read, all, planned, due, now, ratio) : undefined),
+    [all, closed, due, now, planned, ratio, read]
   );
+  const finish = ending === undefined || "reason" in ending ? undefined : ending;
+  const noFinish = ending !== undefined && "reason" in ending ? ending : undefined;
   const late = useMemo(
-    () => (finish?.lateness === "late" ? lateChain(all, planned, due, now) : new Set<string>()),
+    () =>
+      finish?.lateness === "late" && !finish.sooner
+        ? lateChain(all, planned, due, now)
+        : new Set<string>(),
     [all, due, finish, now, planned]
   );
   const span = timeWindow(
@@ -524,7 +528,9 @@ function TimelineChart({
   const most = mostAtOnce(all, now);
   const ran = ranAtOnce(all, now);
   const holders = closed === undefined ? slotHolders(all, now).length : 0;
-  const held = finish === undefined && holders > 0 && unplannedCount(all, planned) > 0;
+  const ranUnknown = all.some((task) =>
+    task.runs.some((run) => run.role !== "plan" && endNotKnown(run))
+  );
   const freed = useMemo(() => freedBy(all, planned, now), [all, now, planned]);
   const historyUnread = ratio === null && read.signs_incomplete === true;
   const historyFailed = historyUnread && read.folded_agent_spans !== null;
@@ -546,7 +552,7 @@ function TimelineChart({
     when: (at) => `${day(at)} ${hours.format(at)}`,
   };
   const between =
-    finish === undefined || day(finish.early) === day(finish.last)
+    finish === undefined || finish.sooner || day(finish.early) === day(finish.last)
       ? undefined
       : TIMELINE_WORDS.finish_between(days(finish.early, finish.last));
   const dueDay = due === undefined ? "" : day(due - 1);
@@ -567,8 +573,11 @@ function TimelineChart({
           ),
           ...(between === undefined ? [] : [TIMELINE_WORDS.finish_range_dates]),
         ]),
-    ran === 0 ? TIMELINE_WORDS.finish_one_at_once : TIMELINE_WORDS.finish_at_once(most),
+    ran === 0 && !ranUnknown
+      ? TIMELINE_WORDS.finish_one_at_once
+      : TIMELINE_WORDS.finish_at_once(most, ranUnknown),
     ...(holders === 0 ? [] : [TIMELINE_WORDS.finish_held_slots(holders)]),
+    ...(finish?.sooner ? [TIMELINE_WORDS.finish_sooner] : []),
   ].join(" ");
   const counts = taskCounts(all, now);
   const owned = counts.done + counts.underWay + counts.notStarted;
@@ -805,7 +814,7 @@ function TimelineChart({
             finish: {
               at: finish.at,
               late: finish.lateness === "late",
-              words: TIMELINE_WORDS.finish_edge(day(finish.at)),
+              words: TIMELINE_WORDS.finish_edge(day(finish.at), finish.sooner),
             },
           }),
       now,
@@ -967,11 +976,23 @@ function TimelineChart({
           </p>
         )}
         {finish === undefined ? (
-          held ? (
+          noFinish === undefined ? null : (
             <p className="m-0 text-sm" data-timeline-finish="" {...pageChrome}>
-              {TIMELINE_WORDS.finish_held(holders, most)}
+              {noFinish.reason === "held"
+                ? TIMELINE_WORDS.finish_held(noFinish.holders, most)
+                : TIMELINE_WORDS.no_finish(
+                    TIMELINE_WORDS.not_shown(noFinish.tasks, noFinish.children)
+                  )}
+              {due !== undefined && now >= due ? (
+                <>
+                  {" "}
+                  <span className="whitespace-nowrap text-page-failed">
+                    {TIMELINE_WORDS.finish_late(dueDay)}
+                  </span>
+                </>
+              ) : null}
             </p>
-          ) : null
+          )
         ) : (
           <>
             <p className="m-0 text-sm" data-timeline-finish="" {...pageChrome}>
@@ -982,12 +1003,8 @@ function TimelineChart({
                 onClick={() => setFinishOpen((held) => !held)}
                 open={finishOpen}
               >
-                {TIMELINE_WORDS.finish(day(finish.at))}
-                {between === undefined ? null : ` ${between}`}
-                {read.omitted_tasks > 0
-                  ? TIMELINE_WORDS.finish_leaves_out(read.omitted_tasks)
-                  : null}
-                .
+                {TIMELINE_WORDS.finish(day(finish.at), finish.sooner)}
+                {between === undefined ? null : ` ${between}`}.
                 {finish.lateness === "may_be_late"
                   ? ` ${TIMELINE_WORDS.finish_may_be_late(dueDay)}`
                   : null}

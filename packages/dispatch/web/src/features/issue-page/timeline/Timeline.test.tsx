@@ -8,7 +8,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import type { IssueTimeline } from "@legion/contracts/dispatch-api-v2";
+import type { IssueTimeline, TimelineRun } from "@legion/contracts/dispatch-api-v2";
 import { contrastRatio } from "@legion/design/checks/contrast";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
@@ -3226,8 +3226,7 @@ test("the axis starts at the first child span when it is earlier than every own 
   }
 });
 
-test("the page says how many tasks the read left out, a task done with no time is finished with no date, a retrospective counts no hours, and a failed history read says so", async () => {
-  const user = userEvent.setup();
+test("the page says how many tasks the read left out and that it has no finish date, a task done with no time is finished with no date, a retrospective counts no hours, and a failed history read says so", () => {
   const view = renderTimeline(
     timelineRead(
       [
@@ -3254,10 +3253,8 @@ test("the page says how many tasks the read left out, a task done with no time i
     expect(rowOf(view, "b").querySelector("[data-timeline-hours]")?.getAttribute("title")).toBe(
       "The agent's estimate of the work: 1h. The history could not be read."
     );
-    const button = view.container.querySelector<HTMLElement>("[data-timeline-finish-button]");
-    if (button !== null) await user.click(button);
-    expect(view.container.querySelector("[data-timeline-finish-detail]")?.textContent).toBe(
-      "Hours as the agents wrote them; the history could not be read. At most 1 task at once, as so far."
+    expect(view.container.querySelector("[data-timeline-finish]")?.textContent).toBe(
+      "No finish date: 12 tasks are not shown."
     );
     expect(TIMELINE_WORDS.omitted(1)).toBe("1 more task is left out.");
   } finally {
@@ -3510,23 +3507,35 @@ test("a finish at the midnight that ends the due day is late, and one a minute b
   expect(finishLine(minutes - 1)).toBe(`${TIMELINE_WORDS.finish(day(midnight - MINUTE))}.`);
 });
 
-test("when the read leaves tasks out, the finish says in its own sentence that it does not count them", () => {
-  const finishLine = (omitted: number) => {
-    const view = renderTimeline(
-      timelineRead([timelineTask("a", { estimate_minutes: 120 })], { omitted_tasks: omitted })
-    );
-    try {
-      return view.container.querySelector("[data-timeline-finish-button]")?.textContent;
-    } finally {
-      view.unmount();
-    }
-  };
-  const about = TIMELINE_WORDS.finish(day(TIMELINE_NOW + 2 * HOUR));
-  expect([finishLine(0), finishLine(1), finishLine(12)]).toEqual([
-    `${about}.`,
-    `${about}, not counting the 1 task left out.`,
-    `${about}, not counting the 12 tasks left out.`,
+test("when the read leaves tasks or issues under it out, the issue has no finish date and no finish line, and says why", () => {
+  const dueDay = (at: number) => new Date(at).toLocaleDateString("en-CA");
+  const seen = (extra: Partial<IssueTimeline>) =>
+    withHeadWidth(1000, () => {
+      const view = renderTimeline(
+        timelineRead([timelineTask("a", { estimate_minutes: 120 })], extra)
+      );
+      try {
+        return [
+          view.container.querySelector("[data-timeline-finish]")?.textContent,
+          headMark(view, "finish") !== null,
+        ];
+      } finally {
+        view.unmount();
+      }
+    });
+  expect(seen({})).toEqual([`${TIMELINE_WORDS.finish(day(TIMELINE_NOW + 2 * HOUR))}.`, true]);
+  expect(seen({ omitted_tasks: 1 })).toEqual(["No finish date: 1 task is not shown.", false]);
+  expect(seen({ omitted_tasks: 12 })[0]).toBe("No finish date: 12 tasks are not shown.");
+  expect(seen({ omitted_child_issues: 2 })).toEqual([
+    "No finish date: 2 child issues are not shown.",
+    false,
   ]);
+  expect(seen({ omitted_child_issues: 1, omitted_tasks: 3 })[0]).toBe(
+    "No finish date: 3 tasks and 1 child issue are not shown."
+  );
+  expect(seen({ due_date: dueDay(TIMELINE_NOW - 24 * HOUR), omitted_tasks: 1 })[0]).toBe(
+    `No finish date: 1 task is not shown. ${TIMELINE_WORDS.finish_late(day(TIMELINE_NOW - 24 * HOUR))}`
+  );
 });
 
 test("when the children's runs were not read too, the page cannot tell a failed history from a short one and says only what is true of both", async () => {
@@ -4061,4 +4070,114 @@ test("a child row whose read left out some of its runs says at least before its 
   expect(row(0)).toMatchObject({ hours: "3h" });
   expect(row(0).agents).toContain(TIMELINE_WORDS.agent_count(2));
   expect(TIMELINE_WORDS.agent_count(2, true)).toBe("at least 2 agents");
+});
+
+test("a run with a result and no end counts only its known hours: the finish says or sooner and at most may be late, with no range, no chain of late tasks and no red until the due day has passed", () => {
+  const dueDay = (at: number) => new Date(at).toLocaleDateString("en-CA");
+  const seen = (last: TimelineRun, extra: Partial<IssueTimeline>) =>
+    withHeadWidth(1000, () => {
+      const task = timelineTask("a", {
+        estimate_minutes: 40 * 60,
+        runs: [timelineRun("implement", -10, -9), last],
+      });
+      const view = renderTimeline(timelineRead([task], extra));
+      try {
+        const line = view.container.querySelector("[data-timeline-finish]");
+        const lines = [...view.container.querySelectorAll("[data-plan-finish-line]")];
+        const detail = view.container.querySelector("[data-timeline-finish-detail]")?.textContent;
+        return {
+          chain: view.container.querySelector("[data-plan-late]") !== null,
+          detail: [TIMELINE_WORDS.finish_at_once(1, true), TIMELINE_WORDS.finish_sooner].map(
+            (words) => detail?.includes(words)
+          ),
+          label: headMark(view, "finish")?.textContent,
+          red: [
+            line?.querySelector(".text-page-failed")?.textContent ?? null,
+            lines.length > 0 && lines.every((one) => one.classList.contains("border-page-failed")),
+          ],
+          words: line?.textContent,
+        };
+      } finally {
+        view.unmount();
+      }
+    });
+  const unended = timelineRun("test", -8, null, { result: "passed" });
+  const finish = TIMELINE_NOW + 39 * HOUR;
+  const sooner = `${TIMELINE_WORDS.finish(day(finish), true)}.`;
+  const yesterday = TIMELINE_NOW - 24 * HOUR;
+  expect(seen(unended, { due_date: dueDay(TIMELINE_NOW) })).toEqual({
+    chain: false,
+    detail: [true, true],
+    label: TIMELINE_WORDS.finish_edge(day(finish), true),
+    red: [null, false],
+    words: `${sooner} ${TIMELINE_WORDS.finish_may_be_late(day(TIMELINE_NOW))}`,
+  });
+  expect(seen(unended, { due_date: dueDay(yesterday) })).toMatchObject({
+    chain: false,
+    red: [TIMELINE_WORDS.finish_late(day(yesterday)), true],
+    words: `${sooner} ${TIMELINE_WORDS.finish_late(day(yesterday))}`,
+  });
+  const ratio = { median: 1, project: "CORE", q25: 0.5, q75: 2, tasks: 18 };
+  expect(seen(unended, { estimate_ratio: ratio }).words).toBe(sooner);
+  const known = seen(timelineRun("test", -8, -1), { due_date: dueDay(TIMELINE_NOW) });
+  expect(known).toMatchObject({
+    chain: true,
+    detail: [false, false],
+    red: [TIMELINE_WORDS.finish_late(day(TIMELINE_NOW)), true],
+    words: `${TIMELINE_WORDS.finish(day(TIMELINE_NOW + 32 * HOUR))}. ${TIMELINE_WORDS.finish_late(day(TIMELINE_NOW))}`,
+  });
+});
+
+test("a row's hours say at least only for a run they count, and hours not known when they count none", () => {
+  const unended = (role: TimelineRun["role"], extra: Partial<TimelineRun> = {}) =>
+    timelineRun(role, -1, null, { result: "passed", ...extra });
+  const view = renderTimeline(
+    timelineRead([
+      timelineTask("a", { runs: [timelineRun("implement", -3, -2), unended("plan")] }),
+      timelineTask("b", {
+        runs: [timelineRun("implement", -3, -2), unended("review", { retrospective: true })],
+      }),
+      timelineTask("c", { runs: [timelineRun("implement", -3, -2), unended("test")] }),
+      timelineTask("d", { runs: [unended("test")] }),
+    ])
+  );
+  try {
+    expect(
+      ["a", "b", "c", "d"].map(
+        (key) => rowOf(view, key).querySelector("[data-timeline-hours]")?.textContent
+      )
+    ).toEqual([
+      `1h${TIMELINE_WORDS.of_expected("1h")}`,
+      `1h${TIMELINE_WORDS.of_expected("1h")}`,
+      `${TIMELINE_WORDS.at_least("1h")}${TIMELINE_WORDS.of_expected("1h")}`,
+      `${TIMELINE_WORDS.hours_not_known} · ${TIMELINE_WORDS.expected("1h")}`,
+    ]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an issue under it whose read left some of its tasks out is never red for going over its estimate", () => {
+  const hours = (tasks: number) => {
+    const view = renderTimeline(
+      timelineRead([childTask("A-1", "c1", { estimate_minutes: 60 })], {
+        child_issues: [
+          childIssue("A-1", "in_progress", {
+            runs: [timelineRun("implement", -3, -1)],
+            spans: [statusSpan("in_progress", -6, null)],
+            tasks,
+          }),
+        ],
+        omitted_tasks: tasks - 1,
+      })
+    );
+    try {
+      const shown = rowOf(view, "#A-1").querySelector("[data-timeline-hours]");
+      return [shown?.textContent, shown?.querySelector(".text-page-failed") !== null];
+    } finally {
+      view.unmount();
+    }
+  };
+  expect(hours(1)).toEqual([`2h${TIMELINE_WORDS.of_expected("1h")}`, true]);
+  expect(hours(2)).toEqual(["2h", false]);
 });

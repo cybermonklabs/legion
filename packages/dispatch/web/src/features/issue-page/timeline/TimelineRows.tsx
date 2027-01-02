@@ -45,6 +45,7 @@ import {
   DAY,
   endNotKnown,
   expectedMinutes,
+  hoursUnknown,
   hoursUsed,
   hoursWords,
   idleSince,
@@ -385,14 +386,14 @@ function HoursWords({
         ? [TIMELINE_WORDS.no_estimate]
         : []),
   ];
-  if (used === 0 && words.length === 0) return null;
+  if (used === 0 && !atLeast && words.length === 0) return null;
   const finished = taskState(task, frame.now) === "done";
   return (
     <span data-timeline-hours="" title={expectedDetail(task, frame)}>
       {used > 0 && finished ? TIMELINE_WORDS.took : null}
-      {used === 0 ? null : (
+      {used === 0 && !atLeast ? null : (
         <b className={`font-semibold ${over ? "text-page-failed" : ""}`}>
-          {usedWords(used, atLeast)}
+          {used === 0 ? TIMELINE_WORDS.hours_not_known : usedWords(used, atLeast)}
         </b>
       )}
       {used === 0 || estimate === undefined
@@ -400,7 +401,7 @@ function HoursWords({
         : (finished ? TIMELINE_WORDS.took_expected : TIMELINE_WORDS.of_expected)(
             hoursWords(estimate)
           )}
-      {used > 0 && words.length > 0 ? " · " : null}
+      {(used > 0 || atLeast) && words.length > 0 ? " · " : null}
       {words.join(" · ")}
     </span>
   );
@@ -888,7 +889,7 @@ export function taskParts({
           </>
         )}
         <HoursWords
-          atLeast={runsLeftOut || unended}
+          atLeast={runsLeftOut || hoursUnknown(task)}
           child={child !== undefined}
           frame={frame}
           task={task}

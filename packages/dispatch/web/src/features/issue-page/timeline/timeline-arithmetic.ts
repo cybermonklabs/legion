@@ -89,13 +89,22 @@ function unionLength(spans: readonly Span[]): number {
   return total;
 }
 
+function inHours(run: TimelineRun): boolean {
+  return run.role !== "plan" && !run.retrospective;
+}
+
 export function hoursUsed(task: TimelineTask, now: number): number {
   return unionLength(
     task.runs.flatMap((run) => {
-      const span = run.role === "plan" || run.retrospective ? undefined : runSpan(run, now);
+      const span = inHours(run) ? runSpan(run, now) : undefined;
       return span === undefined ? [] : [span];
     })
   );
+}
+
+/** Whether hoursUsed is only a lower bound: a run it counts has a result and no end. */
+export function hoursUnknown(task: TimelineTask): boolean {
+  return task.runs.some((run) => inHours(run) && endNotKnown(run));
 }
 
 export function sendsBack(run: TimelineRun): boolean {
@@ -595,9 +604,16 @@ export interface Finish {
   readonly early: number;
   readonly last: number;
   readonly lateness: Lateness | undefined;
+  /** A task it counts has hoursUnknown, so each end may come sooner and only a past due day is late. */
+  readonly sooner: boolean;
   readonly undated: number;
   readonly unestimated: number;
 }
+
+/** Why the issue has no finish date. */
+export type NoFinish =
+  | { readonly reason: "left_out"; readonly tasks: number; readonly children: number }
+  | { readonly reason: "held"; readonly holders: number };
 
 function lastEnd(
   tasks: readonly TimelineTask[],
@@ -630,7 +646,8 @@ export function finishOf(
     ratio === null || ratio === undefined
       ? at
       : (lastEnd(tasks, forecasts(tasks, now, { ...ratio, median: times })) ?? at);
-  const early = Math.min(at, endWith(ratio?.q25 ?? 1));
+  const sooner = tasks.some((task) => !isDone(task) && planned.has(task.key) && hoursUnknown(task));
+  const early = sooner ? now : Math.min(at, endWith(ratio?.q25 ?? 1));
   const last = Math.max(at, endWith(ratio?.q75 ?? 1));
   const unestimated = tasks.filter(
     (task) => !isChild(task) && task.in_plan && !isDone(task) && task.estimate_minutes === null
@@ -639,7 +656,27 @@ export function finishOf(
     tasks.flatMap((task) => (task.estimate_minutes === null ? [] : [task.key]))
   );
   const undated = [...undatedTasks(tasks).keys()].filter((key) => estimated.has(key)).length;
-  return { at, early, last, lateness: latenessOf(early, last, due), undated, unestimated };
+  return { at, early, last, lateness: latenessOf(early, last, due), sooner, undated, unestimated };
+}
+
+/** The issue's finish, the reason it has none, or undefined where it has nothing to date. */
+export function issueFinish(
+  read: { readonly omitted_child_issues: number; readonly omitted_tasks: number },
+  tasks: readonly TimelineTask[],
+  planned: ReadonlyMap<string, Span>,
+  due: number | undefined,
+  now: number,
+  ratio?: TimelineEstimateRatio | null
+): Finish | NoFinish | undefined {
+  if (read.omitted_tasks > 0 || read.omitted_child_issues > 0) {
+    return { children: read.omitted_child_issues, reason: "left_out", tasks: read.omitted_tasks };
+  }
+  const finish = finishOf(tasks, planned, due, now, ratio);
+  if (finish !== undefined) return finish;
+  const holders = slotHolders(tasks, now).length;
+  return holders > 0 && unplannedCount(tasks, planned) > 0
+    ? { holders, reason: "held" }
+    : undefined;
 }
 
 export function lateChain(

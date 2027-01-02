@@ -80,7 +80,9 @@ export function childTaskKey(key: string): string {
 
 export function childTask(child: TimelineChildIssue, tasks: readonly TimelineTask[]): TimelineTask {
   const own = tasks.filter((task) => task.issue_key === child.key);
-  const estimates = own.flatMap((task) => task.estimate_minutes ?? []);
+  // With tasks left out of the read, their sum is not the child's estimate.
+  const estimates =
+    own.length < child.tasks ? [] : own.flatMap((task) => task.estimate_minutes ?? []);
   const runs =
     child.runs ??
     own

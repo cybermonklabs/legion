@@ -45,6 +45,7 @@ export const TIMELINE_WORDS = {
   expected_history: (project: string, times: number) =>
     `With reviews, repairs and waits, ${project} tasks take ${Math.round(times * 10) / 10} times that.`,
   expected_history_failed: "The history could not be read.",
+  hours_not_known: "hours not known",
   folded: (count: number) => `${count} tasks, not started, no estimate`,
   child_closed: (status: string, day: string | undefined) =>
     day === undefined ? status : `${status} ${day}`,
@@ -88,9 +89,12 @@ export const TIMELINE_WORDS = {
       ...(underWay === 0 ? [] : [`${underWay} started`]),
       ...(notStarted === 0 ? [] : [`${notStarted} not started`]),
     ].join(", ")}.`,
-  finish: (day: string) => `Expected to finish about ${day}`,
-  finish_at_once: (most: number) =>
-    `At most ${most} ${most === 1 ? "task" : "tasks"} at once, as so far.`,
+  finish: (day: string, sooner = false) =>
+    `Expected to finish about ${day}${sooner ? " or sooner" : ""}`,
+  finish_at_once: (most: number, atLeast = false) =>
+    atLeast
+      ? `At least ${most} ${most === 1 ? "task" : "tasks"} at once so far; the forecast takes ${most}.`
+      : `At most ${most} ${most === 1 ? "task" : "tasks"} at once, as so far.`,
   finish_one_at_once: "One task at a time.",
   finish_held: (running: number, most: number) =>
     `No expected finish: ${running === 1 ? "a running task has" : `${running} running tasks have`} no expected day, and ${most === 1 ? "one task runs" : `at most ${most} tasks run`} at once.`,
@@ -99,11 +103,11 @@ export const TIMELINE_WORDS = {
       ? "A running task with no expected day holds one of them."
       : `${held} running tasks with no expected day hold ${held} of them.`,
   finish_between: (days: string) => `(${days})`,
-  finish_leaves_out: (count: number) =>
-    `, not counting the ${count} ${count === 1 ? "task" : "tasks"} left out`,
-  finish_edge: (day: string) => `Finish ${day}`,
+  finish_edge: (day: string, sooner = false) => `Finish ${day}${sooner ? " or sooner" : ""}`,
   finish_late: (due: string) => `Late: due ${due}.`,
   finish_may_be_late: (due: string) => `It may be late: due ${due}.`,
+  finish_sooner:
+    "A run with a result and no end time counts only its known hours, so the work may finish sooner and is late only past the due day.",
   finish_estimates_only: "Hours as the agents wrote them.",
   finish_no_history: "Hours as the agents wrote them, no history yet.",
   finish_history_failed: "Hours as the agents wrote them; the history could not be read.",
@@ -132,6 +136,12 @@ export const TIMELINE_WORDS = {
   more_runs: (count: number) => `${count} earlier ${count === 1 ? "run" : "runs"}`,
   more_tasks: (count: number) => `${count} more ${count === 1 ? "task" : "tasks"}`,
   need: (name: string) => inSentence(name),
+  no_finish: (why: string) => `No finish date: ${why}.`,
+  not_shown: (tasks: number, children: number) =>
+    `${[
+      ...(tasks === 0 ? [] : [`${tasks} ${tasks === 1 ? "task" : "tasks"}`]),
+      ...(children === 0 ? [] : [`${children} ${children === 1 ? "child issue" : "child issues"}`]),
+    ].join(" and ")} ${tasks + children === 1 ? "is" : "are"} not shown`,
   no_date_child: (cause: string, issue: string) =>
     `no date: waits for ${cut(cause)}, a task of ${issue} not done yet`,
   no_date_circle: (next: string) => `no date: waits in a circle with ${cut(next)}`,
