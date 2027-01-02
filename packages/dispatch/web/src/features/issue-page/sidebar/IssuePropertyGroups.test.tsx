@@ -842,6 +842,7 @@ const REFUSED_WRITES: readonly (readonly [
   DetailsRow,
   PropertyGroupName,
   (user: UserEvent) => Promise<void>,
+  (() => () => void)?,
 ])[] = [
   [
     "route",
@@ -891,13 +892,57 @@ const REFUSED_WRITES: readonly (readonly [
       await user.keyboard("{Enter}");
     },
   ],
+  [
+    "advances",
+    "where",
+    async (user) => {
+      await toggleEvals(
+        user,
+        await screen.findByRole("button", { name: addPriorityControlName("CORE-1") })
+      );
+    },
+    () => {
+      const priorities = spyOn(api, "listPriorities").mockResolvedValue(oneLivePriority);
+      return () => priorities.mockRestore();
+    },
+  ],
+  [
+    "components",
+    "code",
+    async (user) => {
+      await user.click(
+        await screen.findByRole("button", {
+          name: componentsControlName("CORE-1", {
+            components: issue.components,
+            saving: false,
+            words: CONTROL_NAME_WORDS,
+          }),
+        })
+      );
+      await user.click(
+        await screen.findByRole("option", { name: "dispatch-server · Dispatch server" })
+      );
+      act(() => screen.getByRole("combobox", { name: "Search components" }).focus());
+      await user.keyboard("{Escape}");
+    },
+    () => {
+      const reads = [
+        spyOn(api, "listProjectArchitectureSources").mockResolvedValue([architectureSource]),
+        spyOn(api, "getArchitecture").mockResolvedValue(architecture),
+      ];
+      return () => {
+        for (const read of reads) read.mockRestore();
+      };
+    },
+  ],
 ];
 
 test.each(REFUSED_WRITES)(
   "a %s refusal that lands after the reader closed Details opens it once, with the row's group unfolded, and a later close stays",
-  async (row, group, start) => {
+  async (row, group, start, reads) => {
     const user = userEvent.setup();
     const { getIssue, patchIssue, restore } = stubIssueApi();
+    const stopReads = reads?.();
     const held = Promise.withResolvers<Issue>();
     patchIssue.mockImplementationOnce(() => held.promise);
     const calls: DrawerCall[] = [];
@@ -945,6 +990,7 @@ test.each(REFUSED_WRITES)(
       expect(refusals(), "the refusal opened Details more than once").toHaveLength(1);
     } finally {
       unmount();
+      stopReads?.();
       restore();
       window.localStorage.removeItem(FOLDS);
     }

@@ -29,7 +29,7 @@ import {
   rowMarks,
   useGroupMax,
 } from "./group-parts";
-import { OpensDetailsAt } from "./refusal-opens";
+import { OpensDetailsAt, OpensDetailsOnRefusal } from "./refusal-opens";
 import { useRelationTitles } from "./relation-titles";
 
 export const PARENT_ERROR_ID = "issue-parent-error";
@@ -108,9 +108,14 @@ export function WhereItSitsGroup({
   const tasks = issue.progress?.tasks;
   return (
     <PropertyGroup fold={fold} id={groupId("where")} title={GROUP_TITLES.where}>
-      <Property label={PROPERTY_LABELS.advances} marks={rowMarks(PROPERTY_LABELS.advances)}>
+      <Property
+        label={PROPERTY_LABELS.advances}
+        marks={rowMarks(PROPERTY_LABELS.advances, "advances")}
+      >
         <div className="contents" data-testid="issue-advances">
-          <IssuePriorityLine disabled={isClosed} inRow issue={issue} max={max} />
+          <OpensDetailsOnRefusal row="advances">
+            <IssuePriorityLine disabled={isClosed} inRow issue={issue} max={max} />
+          </OpensDetailsOnRefusal>
         </div>
       </Property>
       <Property label={PROPERTY_LABELS.parent} marks={rowMarks(PROPERTY_LABELS.parent, "parent")}>

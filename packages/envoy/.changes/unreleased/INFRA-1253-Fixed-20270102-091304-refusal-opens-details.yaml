@@ -1,0 +1,5 @@
+kind: Fixed
+body: On the new issue page, a refused change to the priorities an issue advances or to its components opens Details at that row when Details was closed, as a refused change to the other rows does.
+time: 2027-01-02T09:13:04Z
+custom:
+  Issue: INFRA-1253

@@ -1,6 +1,7 @@
-import { useEffect, useRef } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { placeInView } from "../../../lib/readers-place";
+import { DetailsRefusalReport } from "../../issue/HeaderDetails";
 import { DETAILS_ROW_ATTRIBUTE, DETAILS_ROW_REQUEST_EVENT, type DetailsRow } from "../details-rows";
 import { DETAILS_ATTRIBUTE, useMarginDrawer } from "../margin-slot";
 
@@ -24,4 +25,20 @@ export function OpensDetailsAt({ row }: { readonly row: DetailsRow }): null {
     });
   }, [drawer, row, shut]);
   return null;
+}
+
+export function OpensDetailsOnRefusal({
+  children,
+  row,
+}: {
+  readonly children: ReactNode;
+  readonly row: DetailsRow;
+}): ReactNode {
+  const [refusal, setRefusal] = useState<string | null>(null);
+  return (
+    <DetailsRefusalReport value={setRefusal}>
+      {children}
+      {refusal === null ? null : <OpensDetailsAt row={row} />}
+    </DetailsRefusalReport>
+  );
 }
