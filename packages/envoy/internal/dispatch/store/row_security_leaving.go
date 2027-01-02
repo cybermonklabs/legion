@@ -1,6 +1,6 @@
 package store
 
-var leavingTables = []string{"ask_followers", "going_events"}
+var leavingTables []string
 
 func markLeaving(classes RowSecurityList) {
 	for _, name := range leavingTables {
