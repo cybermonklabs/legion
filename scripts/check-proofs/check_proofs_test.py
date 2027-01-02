@@ -225,13 +225,70 @@ class RunnerTest(unittest.TestCase):
 
     def test_control_crash_after_assertion_does_not_qualify(self):
         self.proof()
-        self.output("fault", "FAILED", FAIL + "panic: unexpected crash\n", 3)
+        for crash in ("panic: unexpected crash\n", "fatal error: unexpected fault\n",
+                      "signal: killed\n", "panic: test timed out after 1s\n"):
+            with self.subTest(crash):
+                self.output("fault", "FAILED", FAIL + crash, 3)
+                self.verify("CONTROL_CRASH")
+
+    def test_control_without_package_end_is_a_crash(self):
+        self.proof()
+        self.output("fault", "FAILED", FAIL.removesuffix("\x16FAIL\n"), 3)
         self.verify("CONTROL_CRASH")
 
     def test_control_log_is_not_an_assertion(self):
         self.proof()
         self.output("fault", "FAILED", FAIL.replace("\x0f", "").replace("\x0e", ""), 3)
-        self.verify("CONTROL_CRASH")
+        receipt = self.verify("CONTROL_NO_OWN_FAILURE")
+        self.assertIn("TestProof has no assertion of its own", receipt["detail"])
+        self.assertIsNone(receipt["faults"][0]["first_failing_line"])
+
+    def test_control_on_parent_names_the_failed_subtest_without_its_assertion(self):
+        self.proof()
+        assertion = "unregistered assertion text"
+        log = GO_MESSAGES["real"].replace("fixture rejected the planted fault", assertion)
+        self.output("fault", "FAILED", log, 3)
+        receipt = self.verify("CONTROL_NO_OWN_FAILURE")
+        self.assertIn("TestProof has no assertion of its own", receipt["detail"])
+        self.assertIn("TestProof/selected failed.", receipt["detail"])
+        self.assertIsNone(receipt["faults"][0]["first_failing_line"])
+        for suffix in ("json", "md"):
+            published = (self.root / "out" / f"example.{suffix}").read_text()
+            self.assertNotIn(assertion, published)
+
+    def test_control_on_parent_reports_a_failed_subtest_without_an_assertion(self):
+        self.proof()
+        self.output("fault", "FAILED", GO_MESSAGES["log"], 3)
+        receipt = self.verify("CONTROL_NO_OWN_FAILURE")
+        self.assertIn("TestProof/selected", receipt["detail"])
+        self.assertNotIn("proof_test.go:7", receipt["detail"])
+
+    def test_failed_command_receipt_redacts_the_diagnostic_without_publishing_the_log(self):
+        self.proof()
+        build_service = self.root / "build-service"
+        build_service.mkdir()
+        self.env["RUNNER_TEMP"] = str(self.root)
+        private_host, private_token = 'runner."example".internal', 'fixture-"token"'
+        (build_service / "redact").write_text(private_host + "\n")
+        (build_service / "token").write_text(private_token + "\n")
+        log_only = "unregistered text from the test log"
+        diagnostics = f"host={private_host} token={private_token}\n"
+        self.output("fault", "FAILED", log_only + "\n" + FAIL + diagnostics, 3)
+        receipt = self.verify()
+        self.assertEqual(receipt["commands"][1]["diagnostic"], "host=[redacted] token=[redacted]")
+        published = (self.root / "out" / "example.json").read_text()
+        self.assertNotIn(log_only, published)
+        for value in (private_host, private_token):
+            self.assertNotIn(json.dumps(value)[1:-1], published)
+
+    def test_control_on_parent_bounds_the_failed_subtest_name(self):
+        self.proof()
+        subtest = "TestProof/" + "x" * 1000
+        self.output("fault", "FAILED", GO_MESSAGES["real"].replace("TestProof/selected", subtest), 3)
+        receipt = self.verify("CONTROL_NO_OWN_FAILURE")
+        name = receipt["detail"].rsplit(". ", 1)[1].removesuffix(" failed.")
+        self.assertEqual(name, subtest[:299] + "…")
+        self.assertIn(name, (self.root / "out" / "example.md").read_text())
 
     def test_control_failure_must_match_the_patch_expectation(self):
         self.proof()
@@ -276,12 +333,13 @@ class RunnerTest(unittest.TestCase):
                       receipt["commands"][1]["argv"])
 
     def test_control_cannot_borrow_another_subtests_assertion(self):
-        self.proof(subtests="fault")
-        base = "=== RUN   TestProof\n=== RUN   TestProof/fault\n--- PASS: TestProof (0.00s)\n    --- PASS: TestProof/fault (0.00s)\n"
-        other = "=== RUN   TestProof/other\n    graph_test.go:23: unrelated failure\n"
-        self.output("base", "PASSED", base + "PASS\n")
-        self.output("fault", "FAILED", base.replace("--- PASS", "--- FAIL") + other + "FAIL\n", 3)
-        self.verify("CONTROL_CRASH")
+        self.selected_proof()
+        log = (GO_HEAD + GO_SIBLING).replace(
+            "\x0f    proof_test.go:11: selected subtest failed for another reason\x0e\n", "")
+        self.output("fault", "FAILED", log, 3)
+        receipt = self.verify("CONTROL_NO_OWN_FAILURE")
+        self.assertNotIn("TestProof/sibling", receipt["detail"])
+        self.assertIsNone(receipt["faults"][0]["first_failing_line"])
 
     def expect(self, pattern):
         (self.repo / "change.patch").write_text(PATCH.replace(PATCH.splitlines()[1], f"Expect: {pattern}"))
@@ -305,8 +363,9 @@ class RunnerTest(unittest.TestCase):
 
     def test_control_refuses_text_outside_a_whole_message_of_the_case(self):
         self.selected_proof()
-        reasons = {"log": "CONTROL_CRASH", "stdout": "CONTROL_CRASH", "escapedlog": "CONTROL_CRASH",
-                   "unclosed": "CONTROL_CRASH", "sibling": "CONTROL_WRONG_FAILURE", "stdout-in-message": "CONTROL_CRASH"}
+        reasons = dict.fromkeys(("log", "stdout", "escapedlog", "unclosed", "stdout-in-message"),
+                                "CONTROL_NO_OWN_FAILURE")
+        reasons["sibling"] = "CONTROL_WRONG_FAILURE"
         for fixture, reason in reasons.items():
             with self.subTest(fixture):
                 self.output("fault", "FAILED", GO_MESSAGES[fixture], 3)
@@ -320,6 +379,15 @@ class RunnerTest(unittest.TestCase):
         self.output("base", "PASSED", "", xml=base)
         self.output("fault", "FAILED", "", 3, xml=fault)
         self.verify()
+
+    def test_control_crash_reported_only_by_bun_junit_does_not_qualify(self):
+        self.proof(test="review > completes")
+        xml = '<testsuite name="review"><testcase classname="src/review.test.ts" name="completes">{}</testcase></testsuite>'
+        self.output("base", "PASSED", "", xml=xml.format(""))
+        for finding in ('<failure message="signal: killed"/>', '<error message="runtime stopped"/>'):
+            with self.subTest(finding):
+                self.output("fault", "FAILED", "", 3, xml=xml.format(finding))
+                self.verify("CONTROL_CRASH")
 
     def test_plan_admits_only_complete_maps_and_packs_runnable_treatments(self):
         self.proof()
