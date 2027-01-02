@@ -96,7 +96,7 @@ func meaningVectorCommentLive(seen string) string {
 }
 
 func meaningVectorArmFinds(own searchOwnWindowKind, arm *meaningVectorArmKind, p meaningVectorParams, credential string) string {
-	reached := searchParam(p.walked(arm)) + "::text[] || " + searchParam(p.exact(arm)) + "::text[]"
+	reached := "nullif(" + searchParam(p.walked(arm)) + "::text[] || " + searchParam(p.exact(arm)) + "::text[], '{}')"
 	notStatus := ""
 	if own.kind == searchCommentKind {
 		notStatus = `
