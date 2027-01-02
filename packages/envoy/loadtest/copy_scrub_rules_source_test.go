@@ -231,3 +231,13 @@ func TestTheDigestOfTheScrubsSourcesReadsCodeAndNoComment(t *testing.T) {
 		}
 	}
 }
+
+// TestTheScrubRulesAreThoseOfTheStandingCopies: a run refuses a copy that other rules scrubbed (requireScrubIdentity),
+// so with another digest here no run takes a copy that stands. Change the digest only where each copy is made anew.
+func TestTheScrubRulesAreThoseOfTheStandingCopies(t *testing.T) {
+	t.Parallel()
+	const standing = "e81b8ec2ab5aad037d231bc9a675b37a382bfd26035a116936963b0c0bb0e241"
+	if rules, err := digestScrubRules(); err != nil || rules != standing {
+		t.Errorf("the scrub's rules have the digest %s (%v), and the copies that stand were scrubbed by %s", rules, err, standing)
+	}
+}

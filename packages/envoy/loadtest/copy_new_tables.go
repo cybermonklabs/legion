@@ -11,7 +11,7 @@ import (
 )
 
 // copyNewTable is the rule of a table that a later migration brings. Texts are its text and JSON columns, which
-// hold the kinds and ids of other rows and no words of a person.
+// no scrub reads: one that can hold a person's words is in a table that the copy leaves empty (copyRuleOmit).
 type copyNewTable struct {
 	Rule  copyTableRule
 	Texts []string
@@ -37,6 +37,14 @@ var copyNewTables = map[string]copyNewTable{
 				"triggers on search_items note and a server's compaction clears; the copy empties search_items, writes its rows again and then builds each index from them, so no index holds one in its memory",
 		},
 		Texts: []string{"kind", "id"},
+	},
+	"search_word_changes": {
+		Rule: copyTableRule{
+			Table: copyRuleOmit,
+			Why: "what each statement on search_items changed in search_word_counts, with the words, until the server's pass adds it there and deletes the row " +
+				"(migration 20270102060000, which makes the table empty); the copy writes the counts of its rows into search_word_counts itself (copy_search_items.go)",
+		},
+		Texts: []string{"project_key", "words"},
 	},
 }
 

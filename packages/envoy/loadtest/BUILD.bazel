@@ -2429,12 +2429,14 @@ go_test(
     for name, case in _COPY_FILL_DUMP_PARTS.items()
 ]
 
+# gazelle:exclude copy_new_tables_fixture_test.go
 # gazelle:exclude copy_new_tables_test.go
 # keep
 go_test(
     name = "loadtest_copy_new_tables_test",
     size = "small",
     srcs = [
+        "copy_new_tables_fixture_test.go",
         "copy_new_tables_test.go",
         "copy_rows_fixture_test.go",
         "copy_source_test.go",
@@ -2918,6 +2920,7 @@ go_test(
     size = "small",
     srcs = [
         "copy_catalog_rules_test.go",
+        "copy_new_tables_fixture_test.go",
         "copy_rule_inventory_test.go",
         "testmain_test.go",
     ],
