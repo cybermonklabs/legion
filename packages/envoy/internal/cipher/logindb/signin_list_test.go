@@ -45,7 +45,10 @@ func TestTheSignInListKeepsItsFirstEndsAndItsStop(t *testing.T) {
 func TestTheSignInListKeepsEachPositionItHasSeen(t *testing.T) {
 	t.Parallel()
 	s := signingInTogether(t)
-	s.exec(t, `insert into signin_list_seen values ('example-signin', 'h1', 9, 'e9'), ('example-signin', 'h1', 9, 'other'), ('example-signin', 'h1', 12, 'e12'), ('example-signin', 'h2', 0, ''), ('example-other', 'h1', 9, 'g9')`)
+	s.exec(t, `insert into signin_list_seen values
+		('example-signin', 'h1', 9, 'e9'), ('example-signin', 'h1', 9, 'other'), ('example-signin', 'h1', 12, 'e12'),
+		('example-signin', 'h2', 0, ''), ('example-signin', 'h2', 9, 'e9'), ('example-signin', 'h2', 12, 'e9'),
+		('example-other', 'h1', 9, 'e9')`)
 	require.Equal(t, 0, read[int](t, s, `select count(*) from signin_list_positions`))
 
 	for name, statement := range map[string]string{
