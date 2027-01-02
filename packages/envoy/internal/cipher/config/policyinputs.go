@@ -75,7 +75,6 @@ var accessSettings = []string{
 	NativeNATSServerNamesVariable, NATSPathsLetInVariable, NATSWakeReadersVariable,
 	"BROKER_NATS_SERVICES", "BROKER_PANE_REGISTRARS", "BROKER_PERSON_CONTAINERS",
 	"BROKER_POD_OPERATORS", "BROKER_POD_REGISTRARS", "BROKER_RESTRICTED_POD_SERVICES",
-	ordinaryGradeSetting,
 	requesterPlacementsSetting,
 	"BROKER_SERVICE_ACCOUNT_MINT_SOURCES", "BROKER_SESSION_ACCOUNT_PAIRS", "BROKER_SESSION_HANDOVERS", sessionMoveLegacyAccountSetting,
 	"BROKER_VM_EXCHANGE_ACCOUNTS", "BROKER_VM_EXCHANGE_JOB_ACCOUNTS", "BROKER_VM_INSTANCES", "BROKER_VM_PROJECTS",
@@ -113,7 +112,7 @@ func accessDigest(getenv func(string) string) string {
 		}
 		var entries []string
 		switch {
-		case name == ordinaryGradeSetting, name == "BROKER_AWS_OIDC_ISSUER", name == "BROKER_AWS_OIDC_AUDIENCE", name == "BROKER_NATS_AWS_AUDIENCE",
+		case name == "BROKER_AWS_OIDC_ISSUER", name == "BROKER_AWS_OIDC_AUDIENCE", name == "BROKER_NATS_AWS_AUDIENCE",
 			strings.HasPrefix(value, "json="):
 			entries = []string{value}
 		default:

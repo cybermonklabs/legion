@@ -412,21 +412,19 @@ func main() {
 	airlockTLS, err := airlockTLSBind(cfg, proxied)
 	fatal(err)
 
-	gradeGeneration := gens.served
 	senderID := uuid.NewString()
 	started, err := boot(ctx, brokerBoot{
 		LoadPolicy: func(serving context.Context) (*policy.Current, error) {
 			first := func() (*policy.Current, error) {
-				return loadFirstPolicy(serving, loader, groupReader, registry, firstGroupReadsWait, brokerPrivateSecrets(&gradeGeneration.cfg)...)
+				return loadFirstPolicy(serving, loader, groupReader, registry, firstGroupReadsWait)
 			}
 			if gens.held == nil {
 				return first()
 			}
 			return loadChosen(first, gens.held.identity, func() (policyrev.Head, error) { return st.PolicyIdentity(serving) }, func() (*policy.Current, error) {
-				gradeGeneration = gens.held
 				activated := candidateLoader
 				activated.Activation = replica
-				return loadPolicy(serving, activated, groupReader, registry, firstGroupReadsWait, brokerPrivateSecrets(&gradeGeneration.cfg)...)
+				return loadPolicy(serving, activated, groupReader, registry, firstGroupReadsWait)
 			})
 		},
 		StartListener: func(serving context.Context, current *policy.Current, onConnected func()) {
@@ -659,9 +657,6 @@ func main() {
 		NATSEnds:     endRoutes(cfg.NATS, cfg.Identity, login),
 		SessionPaths: paths.routes(cfg, natsTokens),
 	}
-	gradeCfg := gradeGeneration.cfg
-	deps.OrdinaryGrades = newOrdinaryGradeService(gradeCfg.OrdinaryGrades, st, gradeGeneration.opened.Store, gradeCfg.Secrets.Prefix(),
-		newGitHubApp(gradeCfg, retry, kms), &http.Client{Timeout: ordinaryGradeProviderTimeout})
 	if authorities != nil {
 		deps.ProxyReady = func() error { return authorities.Ready(current.Get().Head.ProfileGeneration) }
 	}
@@ -2000,13 +1995,13 @@ const firstGroupReadsWait = 15 * time.Second
 // waits up to wait for those reads, so the pod does not serve its first requests with no group
 // read yet. A read still under way after the wait goes on, and its group admits nobody until it
 // ends; a failed one is read again at the next load (groups.Reader.Want).
-func loadFirstPolicy(serving context.Context, loader policy.Loader, groupReader *groups.Reader, registry *metrics.Registry, wait time.Duration, private ...string) (*policy.Current, error) {
+func loadFirstPolicy(serving context.Context, loader policy.Loader, groupReader *groups.Reader, registry *metrics.Registry, wait time.Duration) (*policy.Current, error) {
 	groupReader.Start(serving)
-	return loadPolicy(serving, loader, groupReader, registry, wait, private...)
+	return loadPolicy(serving, loader, groupReader, registry, wait)
 }
 
 // loadPolicy is loadFirstPolicy once the group reader has started, which it does once in a process.
-func loadPolicy(serving context.Context, loader policy.Loader, groupReader *groups.Reader, registry *metrics.Registry, wait time.Duration, private ...string) (*policy.Current, error) {
+func loadPolicy(serving context.Context, loader policy.Loader, groupReader *groups.Reader, registry *metrics.Registry, wait time.Duration) (*policy.Current, error) {
 	current, err := policy.NewCurrent(serving, loader, policyRefresh)
 	if err != nil {
 		if errors.Is(err, policyrev.ErrHeadMoved) {
@@ -2018,22 +2013,8 @@ func loadPolicy(serving context.Context, loader policy.Loader, groupReader *grou
 	groupReader.WaitReads(firstReads)
 	cancel()
 	policy.NewPolicyGauges(registry, current)
-	policy.NewUnservableSecrets(registry, current, private...)
+	policy.NewUnservableSecrets(registry, current)
 	return current, nil
-}
-
-// brokerPrivateSecrets is the store id of each secret the broker reads as its own credential and
-// never serves: the ordinary grades' GitHub App secret, when ordinary grades are configured. The
-// configuration check has already proved its name has a slug.
-func brokerPrivateSecrets(cfg *config.Config) []string {
-	if cfg.OrdinaryGrades == nil {
-		return nil
-	}
-	slug, err := policy.NameToSlug(cfg.OrdinaryGrades.GitHubAppSecret)
-	if err != nil {
-		return nil
-	}
-	return []string{cfg.Secrets.Prefix() + slug}
 }
 
 // The request machine answers every question the model judge asks of the broker. The assertion

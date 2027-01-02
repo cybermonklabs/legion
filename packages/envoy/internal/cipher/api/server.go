@@ -260,8 +260,6 @@ type Deps struct {
 	// names this process by, the value the airlock's proxy is given too (proxy.Options). The zero
 	// value writes each line with those fields empty.
 	PolicyCompletions answer.PolicyCompletions
-	// OrdinaryGrades is the optional broker-owned ordinary grade service.
-	OrdinaryGrades *OrdinaryGrades
 	// Clock is the clock the server arms its request timers on. The server's clock and the answer
 	// recorder's (answer.MiddlewareOn) are one clock; nil is clock.Real().
 	Clock clock.Clock

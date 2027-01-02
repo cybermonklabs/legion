@@ -308,12 +308,12 @@ func armedAt(fake *clocktest.Fake, at time.Time) int {
 func awaitGrantWatchTimers(t *testing.T, r *rig, due time.Time, all bool) {
 	t.Helper()
 	c := r.watchClock(t)
-	testwait.UntilChanged(t, fmt.Sprintf("grant watches to be armed for %s (all: %t)", due, all), func() (map[string]time.Time, bool, <-chan struct{}) {
+	testwait.UntilChanged(t, fmt.Sprintf("grant watches to be armed for %s (all: %t)", due, all), func() (map[watchKey]time.Time, bool, <-chan struct{}) {
 		changed := c.timerChanges()
 		w := r.proxy.carried
 		w.mu.Lock()
 		defer w.mu.Unlock()
-		timers := make(map[string]time.Time, len(w.watches))
+		timers := make(map[watchKey]time.Time, len(w.watches))
 		armed := 0
 		for id, g := range w.watches {
 			at := g.timer.(*grantWatchTimer).due
