@@ -502,7 +502,8 @@ func (b *backlogWriterRig) requireEndedBy(t *testing.T, deadline func() (time.Ti
 			ended = now
 		}
 		due, _, known := deadline()
-		if !gone.IsZero() || !ended.IsZero() && now.Sub(ended) > backlogEndGrace || known && now.After(due.Add(backlogPastDeadline)) || now.After(giveUp) {
+		late := known && slices.ContainsFunc(b.writeStarts(t), func(start time.Time) bool { return start.After(due) })
+		if !gone.IsZero() || !ended.IsZero() && now.Sub(ended) > backlogEndGrace || late || known && now.After(due.Add(backlogPastDeadline)) || now.After(giveUp) {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
