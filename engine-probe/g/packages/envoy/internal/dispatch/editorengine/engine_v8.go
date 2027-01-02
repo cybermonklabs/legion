@@ -34,6 +34,7 @@ type Engine struct {
 	empty      chan struct{}
 	done       chan struct{}
 	installing sync.Mutex
+	starting   sync.WaitGroup
 
 	mu      sync.Mutex
 	schema  []byte
@@ -130,9 +131,17 @@ func (e *Engine) Warm(ctx context.Context) error {
 	return errors.Join(failures...)
 }
 
-// Close ends each idle instance now and each other one when its call ends. A later call answers
-// ErrClosed.
+// Instances says how many instances the engine has.
+func (e *Engine) Instances() int { return e.config.Instances }
+
+// Close ends each idle instance now and each other one when its call ends, and waits for one that
+// starts. A later call answers ErrClosed.
 func (e *Engine) Close() {
+	e.shut()
+	e.starting.Wait()
+}
+
+func (e *Engine) shut() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.closed {
@@ -226,20 +235,20 @@ func (e *Engine) vacate() {
 
 func (e *Engine) replace(inst *instance) {
 	inst.dispose()
-	go func() {
-		select {
-		case <-e.done:
-			e.vacate()
-			return
-		default:
-		}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		heaps.give(e.config.HeapLimit)
+		return
+	}
+	e.starting.Go(func() {
 		fresh, err := e.newInstance()
 		if err != nil {
 			e.vacate()
 			return
 		}
 		e.put(fresh)
-	}()
+	})
 }
 
 func (e *Engine) newInstance() (*instance, error) {

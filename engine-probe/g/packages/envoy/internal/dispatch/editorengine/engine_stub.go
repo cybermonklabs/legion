@@ -19,5 +19,8 @@ func (*Engine) Warm(context.Context) error { return ErrUnavailable }
 // Call answers ErrUnavailable.
 func (*Engine) Call(context.Context, []byte) (string, error) { return "", ErrUnavailable }
 
+// Instances is 0.
+func (*Engine) Instances() int { return 0 }
+
 // Close does nothing.
 func (*Engine) Close() {}

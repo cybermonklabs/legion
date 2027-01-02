@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -20,8 +21,10 @@ const greedyCode = `
 ;{
   const { call } = dispatchEngine;
   let calls = 0;
+  let list = [];
   const acts = {
-    "a list that grows": () => { const held = []; for (;;) held.push(Array(1000).fill(held.length)); },
+    "a list that grows": () => { list = []; for (;;) list.push(Array(1000).fill(list.length)); },
+    "how long the list is": () => list.length + "",
     "a list that doubles": () => { let held = [1, 2, 3, 4]; for (;;) held = held.concat(held); },
     "one parse that passes the limit": () => JSON.parse("[" + "{},".repeat(5592404) + "1]").length + "",
     "a parse whose garbage is gone before the answer": () => {
@@ -93,6 +96,27 @@ func TestEveryInstancePassesItsMemoryLimitAtOneTime(t *testing.T) {
 			}
 			everyInstanceStillAnswers(t, engine)
 		})
+	}
+}
+
+func TestAHeapStaysInItsRoomUntilItsCallEnds(t *testing.T) {
+	// Not parallel: the engines of one process share the room of heaps.
+	engine := greedyEngine(t, Config{Instances: 1})
+	inst := <-engine.idle
+	defer engine.put(inst)
+	if _, err := inst.call(t.Context(), DefaultCPULimit, "a list that grows"); !errors.Is(err, ErrMemoryLimit) {
+		t.Fatalf("a list that grows answers %v", err)
+	}
+	answer, err := inst.call(t.Context(), DefaultCPULimit, "how long the list is")
+	if err != nil {
+		t.Fatal(err)
+	}
+	length, err := strconv.Atoi(answer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held := uint64(length) * 4000; held < DefaultHeapLimit/2 || held > HeapGrowth*DefaultHeapLimit {
+		t.Errorf("the call ends when its list holds %d MiB, and the limit is %d MiB", held>>20, DefaultHeapLimit>>20)
 	}
 }
 

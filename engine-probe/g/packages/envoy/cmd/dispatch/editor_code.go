@@ -32,8 +32,8 @@ func startEditorCode(ctx context.Context, on bool, memory, goLimit int64) (*edit
 		return nil, err
 	}
 	slog.Info("dispatch: the editor's code reads, edits and writes the fixed text as Bun does",
-		"instances", instances, "memory_limit_bytes", editorengine.DefaultHeapLimit,
-		"together_bytes", instances*editorInstanceBytes, "took", time.Since(began))
+		"instances", engine.Instances(), "memory_limit_bytes", editorengine.DefaultHeapLimit,
+		"together_bytes", engine.Instances()*editorInstanceBytes, "took", time.Since(began))
 	return engine, nil
 }
 
