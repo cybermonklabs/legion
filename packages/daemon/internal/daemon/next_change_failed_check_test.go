@@ -47,9 +47,9 @@ func TestACheckTaskOfMergedWorkPassesWithoutAMergeOrANextChange(t *testing.T) {
 	proveFailedCheckOnMergedWork(t, failedCheckRecheck)
 }
 
-// TestAWithdrawnFixOfMergedWorkNeverStarts has a reviewer of merged p fail it while q runs. The
-// architect adds the fix and then withdraws it with a reason: the reason stays on the issue's task
-// and the fix never starts, before or after q's merge.
+// TestAWithdrawnFixOfMergedWorkNeverStarts follows the same failed check of merged p while q runs.
+// The architect adds the fix and then withdraws it with a reason: the reason stays on the issue's
+// task and the fix never starts, before or after q's merge.
 func TestAWithdrawnFixOfMergedWorkNeverStarts(t *testing.T) {
 	t.Parallel()
 	proveFailedCheckOnMergedWork(t, failedCheckWithdraw)
@@ -91,27 +91,14 @@ func proveFailedCheckOnMergedWork(t *testing.T, name string) {
 	r, client := f.r, f.client
 	architect := r.worker(claim.RoleArchitect)
 
-	var failed report.Receipt
-	var failedResult string
-	endCheck := func() {}
-	if name == failedCheckWithdraw {
-		f.plan(fmt.Sprintf("\n:::plan_task{#p-audit role=\"reviewer\" needs=%[1]q attests=%[1]q}\nReview p's merged work.\n:::\n", f.block+"p"))
-		audit := takeAttestationTask(r, client, "p-audit", claim.RoleReviewer, f.pHead, f.pPull)
-		failed = audit.submit(t, client, report.Facts{Summary: "p's merged work has a defect.", Verdict: "fail",
-			Commit: f.pHead, Body: "{}", FailedTasks: []string{"p"}})
-		audit.worker.endTurn()
-		f.logf("a reviewer of merged p reports its defect in %s", failed.ID)
-	} else {
-		f.plan(fmt.Sprintf("\n:::plan_task{#p-check role=\"tester\" needs=%[1]q attests=%[1]q}\nCheck p's merged work.\n:::\n", f.block+"p"))
-		check := takeAttestationTask(r, client, "p-check", claim.RoleTester, f.pHead, f.pPull, 0)
-		failed = check.submit(t, client, report.Facts{Summary: "Checked p's merged work.", Verdict: "pass", Commit: f.pHead, Body: "{}"})
-		if decision := attestationAttempt(t, readTypedPlan(t, client, r.key), check.start.Run).Decision; decision != "waiting" {
-			t.Fatalf("UNKNOWN: p-check's report %s was decided %q before the check of merged p ran, want waiting", failed.ID, decision)
-		}
-		failedResult = recordAttestationCheck(r, f.pMerge, "fail")
-		f.logf("p-check reported %s at p's head %s; the check failed in result %s at p's protected merge %s", failed.ID, f.pHead, failedResult, f.pMerge)
-		endCheck = check.worker.endTurn
+	f.plan(fmt.Sprintf("\n:::plan_task{#p-check role=\"tester\" needs=%[1]q attests=%[1]q}\nCheck p's merged work.\n:::\n", f.block+"p"))
+	check := takeAttestationTask(r, client, "p-check", claim.RoleTester, f.pHead, f.pPull, 0)
+	failed := check.submit(t, client, report.Facts{Summary: "Checked p's merged work.", Verdict: "pass", Commit: f.pHead, Body: "{}"})
+	if decision := attestationAttempt(t, readTypedPlan(t, client, r.key), check.start.Run).Decision; decision != "waiting" {
+		t.Fatalf("UNKNOWN: p-check's report %s was decided %q before the check of merged p ran, want waiting", failed.ID, decision)
 	}
+	failedResult := recordAttestationCheck(r, f.pMerge, "fail")
+	f.logf("p-check reported %s at p's head %s; the check failed in result %s at p's protected merge %s", failed.ID, f.pHead, failedResult, f.pMerge)
 	defect := dispatch.WorkflowDefect{Attempt: f.p.start.Run, Receipt: failed.ID}
 	if !testwait.Holds(20*time.Second, testwait.Poll, func() bool { return slices.Contains(readTypedPlan(t, client, r.key).Defects, defect) }) {
 		view := readTypedPlan(t, client, r.key)
@@ -123,15 +110,16 @@ func proveFailedCheckOnMergedWork(t *testing.T, name string) {
 		}
 		t.Fatalf("Dispatch recorded defects %+v, want %+v; the failed report's attempt is %+v", view.Defects, defect, attestationAttempt(t, view, failed.Run))
 	}
-	if failedResult != "" {
-		var evidence []string
-		if err := f.provider.QueryRow(t.Context(), `select task #> '{tested_failure,results}' from workflow_task_attempts where issue_key = $1 and id = $2::uuid`,
-			r.key, failed.Run).Scan(&evidence); err != nil || !slices.Equal(evidence, []string{failedResult}) {
-			t.Fatalf("the defect of p keeps failed results %v (%v), want the published failed check %s", evidence, err, failedResult)
-		}
-		f.logf("Dispatch settled p-check's report %s from the failed result %s and recorded the defect %+v", failed.ID, failedResult, defect)
+	var evidence []string
+	if err := f.provider.QueryRow(t.Context(), `select task #> '{tested_failure,results}' from workflow_task_attempts where issue_key = $1 and id = $2::uuid`,
+		r.key, failed.Run).Scan(&evidence); err != nil || !slices.Equal(evidence, []string{failedResult}) {
+		t.Fatalf("the defect of p keeps failed results %v (%v), want the published failed check %s", evidence, err, failedResult)
 	}
-	endCheck()
+	if decision := attestationAttempt(t, readTypedPlan(t, client, r.key), check.start.Run).Decision; decision != "pass" {
+		t.Fatalf("the failed check of merged p left p-check's report %q, want pass with the defect of p", decision)
+	}
+	f.logf("Dispatch settled p-check's report %s from the failed result %s and recorded the defect %+v", failed.ID, failedResult, defect)
+	check.worker.endTurn()
 	notice := f.awaitDefectNotice(architect.session, "p", failed.ID)
 	match := defectNoticeReport.FindStringSubmatch(notice)
 	if match == nil || match[1] != failed.ID {
