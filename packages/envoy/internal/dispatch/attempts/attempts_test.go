@@ -321,6 +321,48 @@ func TestATryThatSentNothingLeavesNoMark(t *testing.T) {
 	}
 }
 
+// The time in which a failed send is tried again counts from the first try, and no wait for the attempt is part of it.
+func TestTheFirstTryIsOfTheMomentWhenTheAttemptWasFree(t *testing.T) {
+	r := newRig(t)
+	attempt := r.queued(r.post("SENDS-1"), session)
+	before := r.claim(attempt).Tried
+	ctx := testwait.Context(t)
+	holder, err := r.db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if err := attempts.Lock(ctx, holder, attempt); err != nil {
+		t.Fatal(err)
+	}
+	var try attempts.Try
+	begun := make(chan error, 1)
+	go func() {
+		begun <- pgx.BeginFunc(ctx, r.db.Pool, func(tx pgx.Tx) error {
+			began, ok, err := attempts.BeginTry(ctx, tx, attempt, before, attempts.Tried{})
+			if err == nil && !ok {
+				err = errors.New("the try did not begin")
+			}
+			try = began
+			return err
+		})
+	}()
+	storetest.WaitForLockWaiters(t, holder, 1)
+	var held time.Time
+	if err := holder.QueryRow(ctx, `select clock_timestamp()`).Scan(&held); err != nil {
+		t.Fatal(err)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the try", begun); err != nil {
+		t.Fatal(err)
+	}
+	if try.FirstTriedAt.Before(held) {
+		t.Errorf("the first try is of %s, %s before the attempt was free", try.FirstTriedAt, held.Sub(try.FirstTriedAt))
+	}
+}
+
 func TestAnOutcomeIsStoredWhileTheAttemptHasNone(t *testing.T) {
 	r := newRig(t)
 	attempt := r.queued(r.post("SENDS-1"), session)
