@@ -73,15 +73,17 @@ const (
 	AtParagraphs
 )
 
+const mostOfUpload = 16
+
 // OfUpload answers the stretches that hold the changed parts of the block's text, given in order, where
 // next is its new text. everyEscape says of a paragraph whether its text has every backslash. ok is
-// false where a part stands in no stretch.
+// false where a part stands in no stretch, and where there are too many of them.
 func OfUpload(block *pmdoc.Node, text, next string, everyEscape func(paragraph textparts.Range) bool, ends Ends, parts []textparts.Part) (cuts []Cut, ok bool) {
 	s := searchOf(block, text, everyEscape, ends)
 	from := 0
 	for _, part := range parts {
 		found, ok := s.ofPart(next, part, from)
-		if !ok || !s.add(found) {
+		if !ok || !s.add(found) || len(s.found) > mostOfUpload {
 			return nil, false
 		}
 		from = part.Stored.End

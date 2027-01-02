@@ -187,7 +187,7 @@ func TestAParagraphInsideABlockIsFoundByHowOftenItsLettersStand(t *testing.T) {
 		start                         int
 	}{
 		{"the third of four same items", "- same words\n- same words\n- same words\n- same words", "- same words\n- same words\n- same new words\n- same words", "same words", "same new words", blockcut.Item, 31},
-		{"one of two same cells", "| a one | b two |\n| ------- | ------- |\n| same | same |", "| a one | b two |\n| ------- | ------- |\n| same | same too |", "same", "same too", blockcut.Cell, 28},
+		{"one of two same cells", "| a one | b two |\n| --- | --- |\n| same | same |", "| a one | b two |\n| --- | --- |\n| same | same too |", "same", "same too", blockcut.Cell, 22},
 		{"a ticked item", "- [x] some words\n- [ ] other words", "- [x] some new words\n- [ ] other words", "some words", "some new words", blockcut.DoneTask, 3},
 		{"a later paragraph of an item", "- some words\n\n  more words\n- other words", "- some words\n\n  more new words\n- other words", "more words", "more new words", blockcut.Line, 15},
 		{"a quotation that begins with a sign", "> \\* some words\n>\n> other words", "> \\* some new words\n>\n> other words", "\\* some words", "\\* some new words", blockcut.Line, 2},
@@ -235,7 +235,7 @@ func TestACutEndsInMarkedWordsOnlyWhereThatIsAsked(t *testing.T) {
 
 func TestAChangeBehindACellsLastWordIsMovedIntoTheCell(t *testing.T) {
 	t.Parallel()
-	block, text := storedBlock(t, "| a one | b two |\n| ------- | ------- |\n| some | words |")
+	block, text := storedBlock(t, "| a one | b two |\n| --- | --- |\n| some | words |")
 	at := rangeIn(t, text, "some ")
 	behind := textparts.Range{Start: at.End, End: at.End}
 	next := text[:at.End] + "new " + text[at.End:]
@@ -258,6 +258,20 @@ func TestACutSaysWhatStandsInTheRestOfItsParagraph(t *testing.T) {
 	}
 	if whole := (textparts.Range{End: len(text)}); cuts[0].Paragraph != whole {
 		t.Errorf("its paragraph is at %+v, want %+v", cuts[0].Paragraph, whole)
+	}
+}
+
+func TestTwoChangesThatMeetAtACellsEndAreNotJoined(t *testing.T) {
+	t.Parallel()
+	block, text := storedBlock(t, "| a | b |\n| --- | --- |\n| one | two three four |")
+	at := rangeIn(t, text, "four")
+	next := strings.Replace(text, "four |", "five |", 1)
+	cuts, ok := blockcut.OfUpload(block, text, next, none, blockcut.Anywhere, []textparts.Part{
+		{Stored: at, New: textparts.Range{Start: at.Start, End: at.Start}},
+		{Stored: textparts.Range{Start: at.End, End: at.End + 1}, New: textparts.Range{Start: at.Start, End: at.Start + len("five ")}},
+	})
+	if ok && cuts[0].Sent != "two three five" {
+		t.Errorf("the change is cut at\n%s, which becomes %q", shown(text, cuts), cuts[0].Sent)
 	}
 }
 

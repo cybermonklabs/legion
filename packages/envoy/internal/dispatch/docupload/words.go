@@ -103,8 +103,6 @@ func sizeOfWords(paragraphs [][]sentWords) (size int) {
 	return size
 }
 
-const mostCuts = 16
-
 type wordsAsked struct {
 	s            *stretch
 	stored, next string
@@ -145,7 +143,7 @@ func (a *wordsAsked) paragraphs() ([][]sentWords, bool) {
 	cuts, ok := blockcut.OfUpload(a.block, a.stored, a.next, blockcut.EveryEscape(a.stored, a.byEditor, func(paragraph textparts.Range) int {
 		return grewIn(paragraph, parts)
 	}), a.ends, parts)
-	if !ok || len(cuts) > mostCuts || !blockcut.Smaller(a.stored, cuts) {
+	if !ok || !blockcut.Smaller(a.stored, cuts) {
 		return nil, false
 	}
 	a.cuts = cuts

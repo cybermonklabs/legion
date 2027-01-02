@@ -11,7 +11,7 @@ import (
 
 func TestTheGoCopyCountsWhatTheEditorsCodeReadsOfAnUpload(t *testing.T) {
 	t.Parallel()
-	const text = "# Title\n\nOne.\n\n- a\n- b\n- c\n\nTwo.\n"
+	const text = "# Title\n\nOne.\n\n1. a\n2. b\n3. c\n\nTwo.\n"
 	counted := map[bool]string{}
 	for _, edits := range []bool{false, true} {
 		rig := newUploadRig(t)
@@ -23,7 +23,7 @@ func TestTheGoCopyCountsWhatTheEditorsCodeReadsOfAnUpload(t *testing.T) {
 		for _, upload := range []string{
 			strings.Replace(text, "Two", "Three", 1),
 			strings.Replace(text, "Two", "Four", 1),
-			strings.Replace(text, "- b\n", "- b\n\n  more\n- new\n", 1),
+			strings.Replace(text, "2. b\n", "2. new\n3. b\n", 1),
 			"---\n\n" + text,
 			text,
 		} {
