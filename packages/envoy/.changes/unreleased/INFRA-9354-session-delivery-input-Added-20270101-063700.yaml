@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `gcp:Dispatch` takes `sessionDelivery`, `listener` by default. At `envoy`, it sets
+  `DISPATCH_SESSION_DELIVERY=envoy` on `envoy-dispatch` in each Deployment of `roles`, and on the migrate
+  Job. It also takes `dispatchEndpoints`, false by default, which sets `ENVOY_DISPATCH_ENDPOINTS=on` on
+  `<hostname>-listener` and needs `natsAudience`. Without them the pods stay as they are.
+
+  Turn `ownReplyInbox` and `dispatchEndpoints` on first, and set `sessionDelivery` to `envoy` in a later
+  update, once the listener says on `/healthz` that it serves the endpoints.
+time: 2027-01-01T06:37:00Z
+custom:
+  Issue: INFRA-9354
