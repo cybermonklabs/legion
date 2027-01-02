@@ -38,6 +38,6 @@ fake-expect socket expect.json
 {"role":"example-lead","released":"example-helper","warnings":[]}
 -- expect.json --
 [
-  {"method":"GET","path":"/session"}, {"method":"POST","path":"/role","body":{"role":"example-lead"}},
-  {"method":"GET","path":"/session"}, {"method":"POST","path":"/role","body":{"role":"example-lead"}}
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/role","body":{"role":"example-lead"}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/role","body":{"role":"example-lead"}}
 ]
