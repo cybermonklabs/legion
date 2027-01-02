@@ -80,7 +80,7 @@ const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) 
       request
     );
   }
-  if (request.method === "POST" && pathname === "/api/v2/issues/DSP-1/asks") {
+  if (request.method === "POST" && pathname === "/api/v2/asks") {
     return keyed(
       Response.json(
         {
@@ -89,9 +89,7 @@ const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) 
           question: body?.["question"],
           urgency: "med",
           advice: ADVICE,
-          ...(typeof placedUnder(body) === "string" && !olderServer
-            ? { under: placedUnder(body) }
-            : {}),
+          ...(typeof placedUnder(body) === "string" ? { under: placedUnder(body) } : {}),
         },
         { status: 201 }
       ),
@@ -550,18 +548,8 @@ describe("dispatch ask --under", () => {
     expect(code, stdout).toBe(0);
     expect(stdout).toStartWith(`Asked ask-a on DSP-1 under ${under} (urgency med)`);
     const [ask] = posted();
-    expect(ask?.path).toBe("/api/v2/issues/DSP-1/asks");
-    expect(ask?.body).toMatchObject({ under });
-  });
-
-  test("a server older than under is reported, not taken as placed", async () => {
-    olderServer = true;
-    const under = `dispatch://DSP-1/comment/${COMMENT}`;
-    const { code, stdout, stderr } = await run(["ask", "--under", under, "--question", "Which?"]);
-    expect(code, stdout).not.toBe(0);
-    expect(`${stdout}${stderr}`).toContain(
-      `Dispatch opened ask ask-a without its place under ${under}: this Dispatch server predates under`
-    );
+    expect(ask?.path).toBe("/api/v2/asks");
+    expect(ask?.body).toMatchObject({ issue: "DSP-1", under });
   });
 
   test("under a node of another issue than --issue names is refused before anything is sent", async () => {
@@ -624,7 +612,7 @@ describe("dispatch ask --under", () => {
     ]);
     expect(code, stdout).toBe(0);
     expect(stdout).toStartWith("Asked ask-a on DSP-1 under dispatch://DSP-1 (urgency med)");
-    expect(posted().map((request) => request.path)).toEqual(["/api/v2/issues/DSP-1/asks"]);
+    expect(posted().map((request) => request.path)).toEqual(["/api/v2/asks"]);
     expect(posted()[0]?.body).toMatchObject({ responds_to: respondsTo });
     expect(posted()[0]?.body).not.toHaveProperty("under");
   });
@@ -642,22 +630,6 @@ describe("dispatch ask --under", () => {
     ]);
     expect(code, stdout).toBe(0);
     expect(posted()[0]?.body).toMatchObject({ under: "dispatch://DSP-1", responds_to: respondsTo });
-  });
-
-  test("a server older than responds_to is reported, not taken as placed", async () => {
-    olderServer = true;
-    const respondsTo = `dispatch://DSP-1/comment/${COMMENT}`;
-    const { code, stdout, stderr } = await run([
-      "ask",
-      "--responds-to",
-      respondsTo,
-      "--question",
-      "Placed?",
-    ]);
-    expect(code, stdout).not.toBe(0);
-    expect(`${stdout}${stderr}`).toContain(
-      `Dispatch opened ask ask-a without its place beside ${respondsTo}: this Dispatch server predates responds_to`
-    );
   });
 
   test("its help names each flag in one sentence", async () => {
