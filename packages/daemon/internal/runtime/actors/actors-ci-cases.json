@@ -65,7 +65,6 @@
     "TestAStartThatRacesItsActorsDeleteLeavesItsUserOut",
     "TestADeleteClosesTheRecordWhenTheDeploymentRetiredAGrantsBinding",
     "TestTheVersionedFakeRefusesAStaleUpdate",
-    "TestAStartKeepsTheGrantsWhenItCannotReadItsActorsRecordAgain",
     "TestAnActorMarkedForDeleteLosesItsGrantsWhenItsDeleteStopsLater",
     "TestASweepTakesOutAnActorWhoseDeleteFoundNoUserDuringIt",
     "TestTheDaemonLeavesASameNameRoleBindingThatItDidNotWrite",

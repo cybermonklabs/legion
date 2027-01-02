@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -21,11 +21,10 @@ import (
 
 const (
 	grantLabel = "legion.dev/actor-grant"
+	// revokesAnnotation counts the revokes written to a binding.
+	revokesAnnotation = "legion.dev/actor-grant-revokes"
 	// grantWriters bounds the bindings that one start writes at once.
 	grantWriters = 8
-	// grantCheckBound bounds a start's second read of its actor's record and the undo of its
-	// writes, which outlive the start's context.
-	grantCheckBound = time.Minute
 )
 
 var errNotLive = errors.New("the actor's owner record is closed, or marked for delete")
@@ -108,7 +107,17 @@ type declared struct {
 	labels   map[string]string
 	roleRef  rbacv1.RoleRef
 	subjects []rbacv1.Subject
-	update   func(context.Context, []rbacv1.Subject) error
+	update   func(ctx context.Context, subjects []rbacv1.Subject, revoke bool) error
+}
+
+func counted(annotations map[string]string) map[string]string {
+	out := maps.Clone(annotations)
+	if out == nil {
+		out = map[string]string{}
+	}
+	n, _ := strconv.Atoi(out[revokesAnnotation])
+	out[revokesAnnotation] = strconv.Itoa(n + 1)
+	return out
 }
 
 func (g *actorGrants) read(ctx context.Context, gr grant) (declared, error) {
@@ -118,8 +127,11 @@ func (g *actorGrants) read(ctx context.Context, gr grant) (declared, error) {
 		if err != nil {
 			return declared{}, err
 		}
-		return declared{b.Labels, b.RoleRef, b.Subjects, func(ctx context.Context, subjects []rbacv1.Subject) error {
+		return declared{b.Labels, b.RoleRef, b.Subjects, func(ctx context.Context, subjects []rbacv1.Subject, revoke bool) error {
 			b.Subjects = subjects
+			if revoke {
+				b.Annotations = counted(b.Annotations)
+			}
 			_, err := bindings.Update(ctx, b, metav1.UpdateOptions{})
 			return err
 		}}, nil
@@ -129,8 +141,11 @@ func (g *actorGrants) read(ctx context.Context, gr grant) (declared, error) {
 	if err != nil {
 		return declared{}, err
 	}
-	return declared{b.Labels, b.RoleRef, b.Subjects, func(ctx context.Context, subjects []rbacv1.Subject) error {
+	return declared{b.Labels, b.RoleRef, b.Subjects, func(ctx context.Context, subjects []rbacv1.Subject, revoke bool) error {
 		b.Subjects = subjects
+		if revoke {
+			b.Annotations = counted(b.Annotations)
+		}
 		_, err := bindings.Update(ctx, b, metav1.UpdateOptions{})
 		return err
 	}}, nil
@@ -138,11 +153,13 @@ func (g *actorGrants) read(ctx context.Context, gr grant) (declared, error) {
 
 // set writes into the binding of gr the users that change returns from those it holds, at the
 // resourceVersion it read; a conflict reads the binding again and calls change again. A binding
-// that is missing, holds another role or lacks the labels of this daemon's atespace is left as it is.
-func (g *actorGrants) set(ctx context.Context, gr grant, missingIsDone bool, change func(ctx context.Context, held []string) ([]string, error)) error {
+// that is missing, holds another role or lacks the labels of this daemon's atespace is left as it
+// is. A revoke counts a missing binding as done, and always writes: an add or a sweep that read
+// the actor live before the revoke then fails its update, and its retry reads the actor again.
+func (g *actorGrants) set(ctx context.Context, gr grant, revoke bool, change func(ctx context.Context, held []string) ([]string, error)) error {
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		b, err := g.read(ctx, gr)
-		if apierrors.IsNotFound(err) && missingIsDone {
+		if apierrors.IsNotFound(err) && revoke {
 			return nil
 		}
 		if apierrors.IsNotFound(err) {
@@ -162,10 +179,10 @@ func (g *actorGrants) set(ctx context.Context, gr grant, missingIsDone bool, cha
 		if err != nil {
 			return err
 		}
-		if only && slices.Equal(have, want) {
+		if !revoke && only && slices.Equal(have, want) {
 			return nil
 		}
-		return b.update(ctx, subjectsOf(want))
+		return b.update(ctx, subjectsOf(want), revoke)
 	})
 	if err != nil {
 		return fmt.Errorf("the binding %s of %s %s in cluster %s: %w", g.name(gr), gr.role.Kind, gr.role.Name, gr.cluster, err)
@@ -190,46 +207,21 @@ func (g *actorGrants) each(ctx context.Context, write func(context.Context, gran
 	return errors.Join(errs...)
 }
 
-// add puts user into each grant's binding while its actor is live. A delete that another daemon
-// process began during the writes may have read a binding before this add wrote it, so add reads
-// the record again after them, past ctx, and takes user out if the actor is no longer live. A
-// record that it cannot read then leaves the user to the sweep.
+// add puts user into each grant's binding, reading live in each update after the binding: a revoke
+// always writes the binding, so an update that read the actor live before a revoke fails and
+// reads it again. A record that cannot be read writes nothing.
 func (g *actorGrants) add(ctx context.Context, user string, live func(context.Context) (bool, error)) error {
 	g.op.Lock()
 	defer g.op.Unlock()
-	switch ok, err := live(ctx); {
-	case err != nil:
-		return err
-	case !ok:
-		return errNotLive
-	}
-	err := g.each(ctx, func(ctx context.Context, gr grant) error {
-		return g.set(ctx, gr, false, func(_ context.Context, held []string) ([]string, error) {
-			return sortedUsers(append(held, user)), nil
-		})
-	})
-	after, cancel := context.WithTimeout(context.WithoutCancel(ctx), grantCheckBound)
-	defer cancel()
-	var ok bool
-	checkErr := retry.OnError(retry.DefaultBackoff, func(error) bool { return after.Err() == nil }, func() error {
-		var err error
-		ok, err = live(after)
-		return err
-	})
-	switch {
-	case checkErr != nil:
-		return errors.Join(err, fmt.Errorf("read the actor's record after its grants were written: %w", checkErr))
-	case ok:
-		return err
-	}
-	return errors.Join(err, errNotLive, g.takeOut(after, []string{user}))
-}
-
-// A binding that the deployment no longer declares holds no one, so its absence counts as done.
-func (g *actorGrants) takeOut(ctx context.Context, users []string) error {
 	return g.each(ctx, func(ctx context.Context, gr grant) error {
-		return g.set(ctx, gr, true, func(_ context.Context, held []string) ([]string, error) {
-			return slices.DeleteFunc(slices.Clone(held), func(s string) bool { return slices.Contains(users, s) }), nil
+		return g.set(ctx, gr, false, func(ctx context.Context, held []string) ([]string, error) {
+			switch ok, err := live(ctx); {
+			case err != nil:
+				return nil, err
+			case !ok:
+				return nil, errNotLive
+			}
+			return sortedUsers(append(held, user)), nil
 		})
 	})
 }
@@ -237,40 +229,24 @@ func (g *actorGrants) takeOut(ctx context.Context, users []string) error {
 func (g *actorGrants) remove(ctx context.Context, user string) error {
 	g.op.Lock()
 	defer g.op.Unlock()
-	return g.takeOut(ctx, []string{user})
+	return g.each(ctx, func(ctx context.Context, gr grant) error {
+		return g.set(ctx, gr, true, func(_ context.Context, held []string) ([]string, error) {
+			return slices.DeleteFunc(slices.Clone(held), func(s string) bool { return s == user }), nil
+		})
+	})
 }
 
-// sweep sets each grant's binding to the users that live returns, read after the binding, so that
-// a write of another daemon process after that read makes the update a conflict. A delete that
-// found no user to take out writes nothing, so sweep reads live again after its writes and takes
-// out each user that it read live and that is live no more.
+// sweep sets each grant's binding to the users that live returns, read in each update after the
+// binding, as add reads.
 func (g *actorGrants) sweep(ctx context.Context, live func(context.Context) ([]string, error)) error {
 	g.op.Lock()
 	defer g.op.Unlock()
-	var mu sync.Mutex
-	seen := map[string]bool{}
-	err := g.each(ctx, func(ctx context.Context, gr grant) error {
+	return g.each(ctx, func(ctx context.Context, gr grant) error {
 		return g.set(ctx, gr, false, func(ctx context.Context, _ []string) ([]string, error) {
 			users, err := live(ctx)
-			mu.Lock()
-			for _, u := range users {
-				seen[u] = true
-			}
-			mu.Unlock()
 			return sortedUsers(users), err
 		})
 	})
-	now, nowErr := live(ctx)
-	if nowErr != nil {
-		return errors.Join(err, nowErr)
-	}
-	for _, u := range now {
-		delete(seen, u)
-	}
-	if len(seen) == 0 {
-		return err
-	}
-	return errors.Join(err, g.takeOut(ctx, slices.Sorted(maps.Keys(seen))))
 }
 
 func (r *Runtime) grantLive(owner Owner) func(context.Context) (bool, error) {
