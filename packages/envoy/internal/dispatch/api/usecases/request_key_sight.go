@@ -47,7 +47,6 @@ var keptAnswers = map[string]routing.KeptAnswer{
 	"POST /credential-requests/{id}/dismiss":   routing.KeptNoProject,
 	"PUT /credential-requests/{id}/state":      routing.KeptNoProject,
 	"POST /definitions":                        routing.KeptNoProject,
-	"POST /deploys":                            routing.KeptNoProject,
 	"POST /machine-login-lookups":              routing.KeptNoProject,
 	"POST /me/inbox/dismiss":                   routing.KeptNoProject,
 	"POST /me/inbox/dismiss-by-type":           routing.KeptNoProject,

@@ -74,7 +74,7 @@ If the route that takes its place does not exist yet, your feature is its first 
    Only a route that takes an `Idempotency-Key` leaves the field out for now, and gets an empty file in `api/testdata/owner-pool-routes/`.
    For a page, put `core.PageQuery` into the type of the query and answer `core.NewPage`.
    Callers act on the code of a refusal, so a shared one such as `core.ProjectMissingRefusal` is worth more to them than a new one.
-   For a token that may do one thing and nothing else, look at `DeploysScope` in `api/delivery/route_api_v2_deploys+post.go`.
+   For a token that may do one thing and nothing else, look at `DeploysScope` in `packages/envoy/dispatchops/deploys/deploys.go`.
 
 2. **Write the published description:** `go run -tags testhooks ./cmd/dispatch openapi` in `packages/envoy`, and commit what it writes.
    `bun run gen:api` in `packages/contracts` then gives the web page its types, which Git ignores.

@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `GET /api/v2/deploys` and `POST /api/v2/deploys` are declared as Huma operations. Each takes,
+  answers and refuses what it did before, and the published document of the API is the same.
+time: 2027-01-02T06:00:00Z
+custom:
+  Issue: INFRA-10462

@@ -1317,11 +1317,13 @@ func legionPublisherRefusalFor(routes []core.ApiRoute) string {
 }
 
 func deploysOnlyRefusal(routes []core.ApiRoute) string {
-	var listed []string
-	for _, route := range routes {
-		if route.DeploysScope {
-			listed = append(listed, route.Method+" "+route.Pattern)
-		}
+	named := slices.DeleteFunc(slices.Clone(routes), func(route core.ApiRoute) bool { return !route.DeploysScope })
+	slices.SortFunc(named, func(a, b core.ApiRoute) int {
+		return cmp.Or(strings.Compare(a.Pattern, b.Pattern), strings.Compare(a.Method, b.Method))
+	})
+	listed := make([]string, len(named))
+	for index, route := range named {
+		listed[index] = route.Method + " " + route.Pattern
 	}
 	return "this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (" +
 		strings.Join(listed, ", ") + ")" + requestkit.CallerIntrospectionRefusalSuffix(routes)
