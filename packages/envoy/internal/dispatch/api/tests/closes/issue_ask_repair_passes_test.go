@@ -199,34 +199,21 @@ func TestARepairOpensNoDocumentOfAClosedIssueThatOnlyOwesSettlements(t *testing.
 	}
 }
 
-type issueAskFailingDocs struct {
+type issueAskSchedulingDocs struct {
 	docs.API
-	failing string
 	issues  map[string]string
 	mu      sync.Mutex
 	repairs map[string]int
 }
 
-func (d *issueAskFailingDocs) count(issueKey string) {
+func (d *issueAskSchedulingDocs) ScheduleSettlement(document string) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.repairs[issueKey]++
-}
-
-func (d *issueAskFailingDocs) ScheduleSettlement(document string) {
-	d.count(d.issues[document])
+	d.repairs[d.issues[document]]++
+	d.mu.Unlock()
 	d.API.ScheduleSettlement(document)
 }
 
-func (d *issueAskFailingDocs) WriteIssueAskStates(ctx context.Context, issueKey string, asks []asks.Ask, actor model.Actor, late *docs.LateStates, copies docs.CopyWrite) error {
-	d.count(issueKey)
-	if issueKey == d.failing {
-		return errors.New("the issue's documents cannot be written")
-	}
-	return d.API.WriteIssueAskStates(ctx, issueKey, asks, actor, late, copies)
-}
-
-func (d *issueAskFailingDocs) takeRepairs() map[string]int {
+func (d *issueAskSchedulingDocs) takeRepairs() map[string]int {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	repairs := d.repairs
@@ -260,7 +247,14 @@ func TestARepairPassThatFailsOneIssueStillMovesTheWindowAndRetriesIt(t *testing.
 	`, documents); err != nil {
 		t.Fatalf("age the documents' marks: %v", err)
 	}
-	wrapper := &issueAskFailingDocs{API: f.Documents, failing: failing.Key, repairs: map[string]int{},
+	if _, err := f.Database.Pool.Exec(ctx, `
+		create function refuse_ask_end() returns trigger language plpgsql as $$
+			begin raise exception 'the asks of the issue cannot be written'; end $$;
+		create trigger refuse_ask_end before update on asks for each row when (old.issue_key = '`+failing.Key+`') execute function refuse_ask_end();
+	`); err != nil {
+		t.Fatalf("refuse each end of an ask of %s: %v", failing.Key, err)
+	}
+	wrapper := &issueAskSchedulingDocs{API: f.Documents, repairs: map[string]int{},
 		issues: map[string]string{remarked.PrimaryArtifactID: remarked.Key, untouched.PrimaryArtifactID: untouched.Key}}
 	deps := f.Deps
 	deps.Docs = wrapper
@@ -273,7 +267,7 @@ func TestARepairPassThatFailsOneIssueStillMovesTheWindowAndRetriesIt(t *testing.
 	if !reflect.DeepEqual(retry, []string{failing.Key}) {
 		t.Fatalf("the first pass carries %v, want the failed issue %s alone", retry, failing.Key)
 	}
-	if got, want := wrapper.takeRepairs(), map[string]int{failing.Key: 1, remarked.Key: 1, untouched.Key: 1}; !reflect.DeepEqual(got, want) {
+	if got, want := wrapper.takeRepairs(), map[string]int{remarked.Key: 1, untouched.Key: 1}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the first pass repaired the issues %v times, want %v", got, want)
 	}
 	if _, err := f.Database.Pool.Exec(ctx, `update doc_settlements_pending set marked_at = now() where artifact_id = $1`, remarked.PrimaryArtifactID); err != nil {
@@ -281,8 +275,8 @@ func TestARepairPassThatFailsOneIssueStillMovesTheWindowAndRetriesIt(t *testing.
 	}
 
 	next, retry := api.ServerRepairIssueAsksOnTickForTest(s, ctx, markedSince, retry)
-	if got, want := wrapper.takeRepairs(), map[string]int{failing.Key: 1, remarked.Key: 1}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the second pass repaired the issues %v times, want %v: the failed issue again and the document marked since", got, want)
+	if got, want := wrapper.takeRepairs(), map[string]int{remarked.Key: 1}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the second pass repaired the issues %v times, want %v: the document marked since", got, want)
 	}
 	if next == nil || !next.After(*markedSince) {
 		t.Fatalf("the second pass moved the window from %v to %v, want it later", *markedSince, next)

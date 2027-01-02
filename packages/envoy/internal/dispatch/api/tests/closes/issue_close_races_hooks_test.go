@@ -99,11 +99,8 @@ func TestClosingAnIssueWaitsForTheSettlementOfItsDocumentInFlight(t *testing.T) 
 	apitest.RequireLiveText(t, handler, spec, resolved)
 	testserver.AwaitSettled(t, database, spec)
 	written := versionMarkdowns(t, database, spec)[versions:]
-	if len(written) != 2 || !strings.Contains(written[0], "#late-decision") || strings.Contains(written[0], `state="`) {
-		t.Fatalf("the document's versions since the ask block was written are %q, want the edit's own, holding no state of the open ask, and one more", written)
-	}
-	if want := strings.Replace(written[0], `multiple="false"}`, `multiple="false" state="resolved"}`, 1); written[1] != want {
-		t.Fatalf("the version the withdrawal settled into = %q, want the edit's own with the block's opener showing it resolved: %q", written[1], want)
+	if len(written) != 1 || !strings.Contains(written[0], "#late-decision") {
+		t.Fatalf("the document's versions since the ask block was written are %q, want the edit's own alone", written)
 	}
 	apitest.RequireNoAnswerAttributes(t, "the edit's version", written[0])
 }
@@ -169,7 +166,7 @@ func TestTheRepairSweepLeavesTheCopyOfAResolvedDecisionResolved(t *testing.T) {
 	}
 	closer := apitest.RepairActor("session-closer")
 	closeWithoutWithdrawing(t, f, issue.Key, &closer, time.Now())
-	requireLiveTree(t, f.Documents, copied, `#close-decision urgency="med" multiple="false" copied_from="`+decision+`"`)
+	requireLiveTree(t, f.Documents, copied, `#close-decision urgency="med" multiple="false"}`)
 
 	if repair := testserver.RepairNow(t, f); repair.Withdrawn != 0 || repair.Restored != 0 {
 		t.Fatalf("repair = %+v, want no ask withdrawn or restored", repair)
@@ -178,7 +175,7 @@ func TestTheRepairSweepLeavesTheCopyOfAResolvedDecisionResolved(t *testing.T) {
 		t.Fatalf("settle the copy that the repair left owed: %v", err)
 	}
 	requireResolvedDecisionAndCopy(t, f.Handler, f.Database, issue.PrimaryArtifactID, decision, copied)
-	requireLiveTree(t, f.Documents, copied, `#close-decision urgency="med" multiple="false" state="resolved" copied_from="`+decision+`"`)
+	requireLiveTree(t, f.Documents, copied, `#close-decision urgency="med" multiple="false"}`)
 }
 
 func TestTheRepairSweepLeavesTheCopyOfAnAnsweredDecisionAnswered(t *testing.T) {
@@ -188,7 +185,7 @@ func TestTheRepairSweepLeavesTheCopyOfAnAnsweredDecisionAnswered(t *testing.T) {
 	answered := answerDecision(t, f.Handler, f.Database, issue.PrimaryArtifactID, decision)
 	closer := apitest.RepairActor("session-closer")
 	closeWithoutWithdrawing(t, f, issue.Key, &closer, time.Now())
-	requireLiveTree(t, f.Documents, copied, `#close-decision urgency="med" multiple="false" copied_from="`+decision+`"`)
+	requireLiveTree(t, f.Documents, copied, `#close-decision urgency="med" multiple="false"}`)
 
 	if repair := testserver.RepairNow(t, f); repair.Withdrawn != 0 || repair.Restored != 0 {
 		t.Fatalf("repair = %+v, want no ask withdrawn or restored", repair)

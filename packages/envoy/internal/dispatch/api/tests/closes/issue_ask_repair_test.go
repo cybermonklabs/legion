@@ -629,8 +629,8 @@ func TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument(t *testing.
 		t.Fatalf("the document's latest version is %d, want %d, the one the settlement after the repair writes", got, settled)
 	}
 	apitest.RequireIndexedAt(t, f.Database, issue.PrimaryArtifactID, settled)
-	if _, version := testserver.DocumentTexts(t, f.Handler, issue.PrimaryArtifactID); !strings.Contains(version, `#close-decision urgency="med" multiple="false" state="resolved"`) {
-		t.Fatalf("version %d reads:\n%s\nwant the withdrawn decision's block resolved", settled, version)
+	if _, version := testserver.DocumentTexts(t, f.Handler, issue.PrimaryArtifactID); !strings.Contains(version, `#close-decision urgency="med" multiple="false"}`) {
+		t.Fatalf("version %d reads:\n%s\nwant the withdrawn decision's block with no state", settled, version)
 	}
 	testserver.RequireWithdrawn(t, f.Handler, issue.Key, ask, closer)
 	if count := apitest.AskEventCount(t, f.Database, ask, "ask.resolved"); count != 1 {

@@ -1145,9 +1145,8 @@ func TestIssueStateCloseRepairsRepeatedBlockIDsBeforeWithdrawal(t *testing.T) {
 	}
 	for _, block := range []string{"close-decision", *copied.BlockID} {
 		apitest.AskDirective(t, version, block)
-		if line := apitest.AskDirective(t, live, block); !strings.Contains(line, `state="resolved"`) {
-			t.Errorf("block %s in the live tree of the closed document reads %s, want it resolved", block, line)
-		}
+		apitest.AskDirective(t, live, block)
+		apitest.RequireLiveText(t, handler, issue.PrimaryArtifactID, "#"+block+` state="resolved"`)
 	}
 }
 
@@ -1258,10 +1257,6 @@ func TestIssueStateCloseSharesMatchingPendingSiblingAsks(t *testing.T) {
 	}
 	testserver.RequireWithdrawn(t, handler, issue.Key, id, model.Actor{Kind: "user", ID: "alice", Proven: true})
 	for _, document := range []string{issue.PrimaryArtifactID, sibling} {
-		line := apitest.AskDirective(t, apitest.LiveTree(t, documents, document), "same-pending")
-		if !strings.Contains(line, `state="resolved"`) || document != source && !strings.Contains(line, `copied_from="`+id+`"`) {
-			t.Errorf("sibling %s live tree: %s, want a withdrawn block sharing %s", document, line, id)
-		}
 		wantAgent := `#same-pending state="resolved"`
 		if document != source {
 			wantAgent += ` copied_from="` + id + `"`
@@ -1392,9 +1387,8 @@ func TestIssueStateCloseWithholdsAnswerWordsFromCopies(t *testing.T) {
 		_, version := testserver.DocumentTexts(t, handler, document)
 		for where, text := range map[string]string{"live tree": apitest.LiveTree(t, documents, document), "newest version": version} {
 			line := apitest.AskDirective(t, text, "close-decision")
-			if !strings.Contains(line, `state="answered" answered_by="alice" answered_at="`) ||
-				strings.Contains(line, "answer=") || strings.Contains(line, "selected=") {
-				t.Errorf("the %s of the copy on %s reads %.300s after the close, want who answered and when, without words or choices", where, document, line)
+			if !strings.HasSuffix(line, `multiple="false"}`) {
+				t.Errorf("the %s of the copy on %s reads %.300s after the close, want no attribute of the answer", where, document, line)
 			}
 			if len(text) > pmdoc.MaxDocumentBytes {
 				t.Errorf("the %s of the closed copy on %s has %d bytes, past the %d document bound", where, document, len(text), pmdoc.MaxDocumentBytes)
@@ -1427,7 +1421,7 @@ func TestTheSettlementAfterAnIssueStateCloseCorrectsABrowserBlockWrittenAfterPre
 	author := testserver.ReadBlockAsk(t, handler, original).Author
 	peer := apitest.ConnectBrowserPeer(t, documents, issue.PrimaryArtifactID)
 	testcleanup.Add(t, peer.Close)
-	wrapper.insert = func() {
+	wrapper.afterPreparation = func() {
 		peer.AppendParagraph(t, ":::ask{#late-state urgency=\"low\" multiple=\"false\" state=\"open\"}\nWritten during the atomic close?\n:::\n")
 		apitest.WaitForLiveText(t, documents, issue.PrimaryArtifactID, `#late-state urgency="low" multiple="false" state="open"}`)
 	}
@@ -1437,22 +1431,21 @@ func TestTheSettlementAfterAnIssueStateCloseCorrectsABrowserBlockWrittenAfterPre
 	if ask := testserver.ReadBlockAsk(t, handler, original); !ask.Author.SameAs(author) {
 		t.Errorf("close replaced original author %+v with %+v", author, ask.Author)
 	}
-	requireLiveTree(t, documents, issue.PrimaryArtifactID, `#close-decision urgency="med" multiple="false" state="resolved"`)
 	apitest.RequireLiveText(t, handler, issue.PrimaryArtifactID, `#close-decision state="resolved"`, `#late-state state="resolved"`)
 	if err := documents.SettleIssueDocuments(t.Context(), issue.Key); err != nil {
 		t.Fatalf("settle the closed issue's documents: %v", err)
 	}
 	requireLiveTree(t, documents, issue.PrimaryArtifactID,
-		`#close-decision urgency="med" multiple="false" state="resolved"`, `#late-state urgency="low" multiple="false"}`)
+		`#close-decision urgency="med" multiple="false"}`, `#late-state urgency="low" multiple="false"}`)
 	testserver.AwaitSettled(t, database, issue.PrimaryArtifactID)
 	if id := apitest.FindBlockAsk(t, handler, issue.Key, issue.PrimaryArtifactID, "late-state"); id != "" {
 		t.Fatalf("the browser's after-fork block opened ask %s on a closed issue", id)
 	}
 	if _, version := testserver.DocumentTexts(t, handler, issue.PrimaryArtifactID); !apitest.Contains(
-		`#close-decision urgency="med" multiple="false" state="resolved"`,
+		`#close-decision urgency="med" multiple="false"}`,
 		`#late-state urgency="low" multiple="false"}`,
 	)(version) {
-		t.Fatalf("the closed issue's newest version reads:\n%s\nwant the spec's ask block resolved and the browser's with no state", version)
+		t.Fatalf("the closed issue's newest version reads:\n%s\nwant neither ask block to hold a state", version)
 	}
 }
 

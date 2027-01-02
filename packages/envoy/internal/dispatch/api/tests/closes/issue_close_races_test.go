@@ -225,10 +225,8 @@ func requireAnsweredDecisionAndCopy(t *testing.T, handler http.Handler, database
 	if live, _ := testserver.DocumentTexts(t, handler, spec); live != answered.spec {
 		t.Fatalf("spec %s live text:\n%s\nwant it as the answer left it:\n%s", spec, live, answered.spec)
 	}
-	if line := apitest.AskDirective(t, apitest.LiveTree(t, documents, copied), "close-decision"); !apitest.Contains(`state="answered"`, `answered_by="alice"`, `answered_at="`,
-		`copied_from="`+decision+`"`)(line) || strings.Contains(line, "selected=") || strings.Contains(line, "answer=") {
-		t.Fatalf("copy %s opens its block %s, want it answered by alice, naming its source, without the selection or the answer", copied, line)
-	}
+	apitest.RequireLiveText(t, handler, copied, `#close-decision state="answered" answered_by="alice"`, `copied_from="`+decision+`"`)
+	requireLiveTree(t, documents, copied, `#close-decision urgency="med" multiple="false"}`)
 }
 
 const sessionResolution = "Settled in the meeting."

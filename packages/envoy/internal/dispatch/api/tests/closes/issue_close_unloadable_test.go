@@ -51,8 +51,8 @@ func TestRebuildingAClosedIssuesUnloadableDocumentShowsItsWithdrawnDecisionBlock
 		t.Fatalf("rebuild the notes: status=%d body=%s", rebuilt.Code, rebuilt.Body.String())
 	}
 	live := apitest.LiveTree(t, f.Documents, notes)
-	if !strings.Contains(live, `#rebuilt-decision urgency="med" multiple="false" state="resolved"`) {
-		t.Fatalf("the rebuilt notes' live tree:\n%s\nwant the withdrawn ask block resolved", live)
+	if !strings.Contains(live, `#rebuilt-decision urgency="med" multiple="false"}`) {
+		t.Fatalf("the rebuilt notes' live tree:\n%s\nwant the withdrawn ask block with no state", live)
 	}
 	if strings.Contains(live, open) {
 		t.Fatalf("the rebuilt notes' live tree:\n%s\nshows the withdrawn ask block open on a closed issue", live)

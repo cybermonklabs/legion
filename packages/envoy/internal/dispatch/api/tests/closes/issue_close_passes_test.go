@@ -36,9 +36,6 @@ import (
 const (
 	questionBlock          = "block"
 	copyBlock              = "copy"
-	copyBehindIndex        = "copy behind the index"
-	copyIndexedUnreadable  = "copy indexed while unreadable"
-	copyDuringClose        = "copy written during the close"
 	copyAfterFirstPass     = "copy stored after the first pass"
 	copyOwed               = "copy that the close settles"
 	copyBeforeLostSource   = "copy before the source that lost its block"
@@ -57,20 +54,20 @@ const (
 )
 
 var closeCases = []string{
-	copyBeforeLostSource, questionBlock, lostSource, copyBlock, copyBehindIndex, copyIndexedUnreadable, copyDuringClose, copyAfterFirstPass,
+	copyBeforeLostSource, questionBlock, lostSource, copyBlock, copyAfterFirstPass,
 	copyOwed, copyAfterLostSource, answeredSource, copyOfAnswered, newQuestionElsewhere, retiredOwed, owesNothing, newQuestionHeld, newQuestionPastTheEnd,
 }
 
 type closeHooks struct {
 	docs.API
-	afterFirstPass, duringWrite func()
-	firstPass, write            sync.Once
-	preparations                atomic.Int32
-	afterPreparation            func()
-	holdSettlementOf            string
-	budgetEnds                  time.Time
-	closes                      atomic.Bool
-	closeRead                   chan struct{}
+	afterFirstPass   func()
+	firstPass        sync.Once
+	preparations     atomic.Int32
+	afterPreparation func()
+	holdSettlementOf string
+	budgetEnds       time.Time
+	closes           atomic.Bool
+	closeRead        chan struct{}
 }
 
 func (h *closeHooks) holdUntilTheCloseIsRead(t *testing.T) {
@@ -100,17 +97,6 @@ func (h *closeHooks) PrepareIssueClose(ctx context.Context, issueKey string, def
 	return err
 }
 
-func (h *closeHooks) WriteIssueAskStates(ctx context.Context, issueKey string, asks []asks.Ask, actor model.Actor, late *docs.LateStates, copies docs.CopyWrite) error {
-	err := h.API.WriteIssueAskStates(ctx, issueKey, asks, actor, late, copies)
-	if err == nil && h.duringWrite != nil {
-		h.write.Do(h.duringWrite)
-	}
-	if err == nil {
-		h.closes.Store(true)
-	}
-	return err
-}
-
 type closeRig struct {
 	database        *store.Store
 	hooks           *closeHooks
@@ -119,7 +105,6 @@ type closeRig struct {
 	issue           string
 	cases           map[string]string
 	documents       []string
-	storedAtClose   int
 }
 
 func newCloseRig(t *testing.T) *closeRig {
@@ -218,15 +203,10 @@ func (r *closeRig) prepare(t *testing.T, route closeRoute) {
 	r.write(t, lost, lostSource)
 	r.write(t, answered, answeredSource)
 	apitest.SettleIssue(t, r.second, r.issue)
-	r.write(t, main, copyBlock, copyBehindIndex, copyIndexedUnreadable)
+	r.write(t, main, copyBlock)
 	r.write(t, lost, copyBeforeLostSource, copyAfterLostSource)
 	r.write(t, answered, copyOfAnswered)
 	apitest.SettleIssue(t, r.second, r.issue)
-
-	r.exec(t, copyBehindIndex, `delete from document_blocks where artifact_id = $1 and block_id = '`+mainQuestion+`'`)
-	r.exec(t, copyBehindIndex, `update document_block_versions set version = null where artifact_id = $1`)
-	r.exec(t, copyBehindIndex, `delete from document_indexed_versions where artifact_id = $1 and version = (select max(number) from artifact_versions where artifact_id = $1)`)
-	r.exec(t, copyIndexedUnreadable, `delete from document_blocks where artifact_id = $1`)
 
 	apitest.RemoveBlockAsABrowserDoes(t, r.second, r.cases[lostSource], lostQuestion)
 	apitest.AwaitOwedSettlement(t, r.database, r.cases[lostSource])
@@ -243,15 +223,12 @@ func (r *closeRig) prepare(t *testing.T, route closeRoute) {
 		apitest.RequireTaken(t, "answer the question before the close", apitest.DispatchRequest(t, r.other, http.MethodPost, "/api/v1/asks/"+id+"/answer",
 			map[string]any{"selected": []string{"Yes"}, "text": decisionAnswer, "expected_edited_at": testserver.ReadBlockAsk(t, r.other, id).EditedAt}, "alice"), http.StatusOK)
 	}
-	r.hooks.duringWrite = func() {
-		r.storedAtClose = apitest.StoredUpdateCount(t, r.database, r.cases[copyDuringClose])
-		typeUnstored(t, r.second, r.cases[copyDuringClose], main, "Ship it?")
-	}
 	storeCopy := func() {
 		r.typed(t, copyAfterFirstPass, main)
 		if blocks := apitest.CountRows(t, r.database, `select count(*) from document_blocks where artifact_id = $1 and block_id = '`+mainQuestion+`'`, r.cases[copyAfterFirstPass]); blocks != 0 {
 			t.Errorf("%s: the index holds the copy that a page wrote, %d rows, before the document settled", copyAfterFirstPass, blocks)
 		}
+		r.hooks.closes.Store(true)
 	}
 	if route == stateRoute {
 		answer()
@@ -321,72 +298,33 @@ func (r *closeRig) updates(t *testing.T) map[string]int {
 	return counts
 }
 
-func (r *closeRig) judge(t *testing.T, closed bool) map[string]int {
+func (r *closeRig) settleEveryDocumentAgain(t *testing.T) (wrote map[string]int) {
 	t.Helper()
-	ctx := context.Background()
 	before := r.updates(t)
-	rows, err := r.database.Pool.Query(ctx, `
-		insert into doc_settlements_pending (artifact_id) select unnest($1::uuid[]) on conflict do nothing returning artifact_id::text`, r.documents)
-	if err != nil {
+	if _, err := r.database.Pool.Exec(context.Background(), `
+		insert into doc_settlements_pending (artifact_id) select unnest($1::uuid[]) on conflict do nothing`, r.documents); err != nil {
 		t.Fatalf("mark each document as one that owes work: %v", err)
 	}
-	added, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("mark each document as one that owes work: %v", err)
-	}
-	r.writeStates(t, func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger) ([]asks.Ask, *docs.LateStates, error) {
-		if closed {
-			ended, err := api.ServerAskReadsForTest(testserver.UnsentAskServer()).In(tx).EndedUnchecked(ctx, r.issue)
-			return nil, &docs.LateStates{Ended: ended}, err
-		}
-		lock, err := store.HoldOwner(ctx, tx, store.IssueOwner(r.issue))
-		if err != nil {
-			return nil, nil, err
-		}
-		open, err := asks.OpenOfIssue(ctx, ledger.Asks, lock, r.issue)
-		questions := make([]asks.Ask, len(open))
-		for index, stored := range open {
-			questions[index] = stored.Ask
-		}
-		return questions, nil, err
-	})
-	wrote := map[string]int{}
+	apitest.SettleIssue(t, r.closing, r.issue)
+	wrote = map[string]int{}
 	for name, count := range r.updates(t) {
 		if count != before[name] {
 			wrote[name] = count - before[name]
 		}
 	}
-	if _, err := r.database.Pool.Exec(ctx, `delete from doc_settlements_pending where artifact_id = any($1::uuid[])`, added); err != nil {
-		t.Fatalf("take the added marks away: %v", err)
-	}
 	return wrote
 }
 
-func (r *closeRig) writeStates(t *testing.T, read func(context.Context, pgx.Tx, *docs.Ledger) ([]asks.Ask, *docs.LateStates, error)) {
+func (r *closeRig) requireStates(t *testing.T, when, want string, names ...string) {
 	t.Helper()
-	ctx := testwait.Context(t)
-	tx, err := r.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
+	for _, name := range names {
+		if served := apitest.ServedAskState(t, r.handler, r.cases[name], mainQuestion); served != want {
+			t.Errorf("%s: the text answers the question as %q %s, want %s", name, served, when, want)
+		}
+		if stored := storedState(t, r.database, r.cases[name], mainQuestion); stored != "" {
+			t.Errorf("%s: the stored text holds the state %q %s, want none", name, stored, when)
+		}
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	joined, ledger := r.closing.Join(ctx, tx)
-	defer ledger.Discard()
-	shown, late, err := read(joined, tx, ledger)
-	if err != nil {
-		t.Fatalf("read the questions of %s: %v", r.issue, err)
-	}
-	if err := r.closing.WriteIssueAskStates(joined, r.issue, shown, model.Actor{Kind: "user", ID: "alice"}, late, docs.CopiesNow); err != nil {
-		t.Fatalf("write the states of the questions of %s: %v", r.issue, err)
-	}
-	if err := ledger.Commit(ctx); err != nil {
-		t.Fatalf("write the states of the questions of %s: %v", r.issue, err)
-	}
-}
-
-func (r *closeRig) storedState(t *testing.T, name, block string) string {
-	t.Helper()
-	return storedState(t, r.database, r.cases[name], block)
 }
 
 func settled(name string) []string { return []string{"artifact.version: " + name} }
@@ -420,7 +358,7 @@ func (r *closeRig) eventsOfClose(t *testing.T, route closeRoute, cases []string)
 	want := slices.Concat(settled(lostSource), []string{"ask.resolved: " + lostSource}, settled(copyOwed))
 	withdrawn := []string{questionBlock, newQuestionElsewhere, newQuestionHeld}
 	if route == stateRoute {
-		want = slices.Concat(want, settled(answeredSource), settled(copyOfAnswered), asked(newQuestionElsewhere), asked(newQuestionHeld))
+		want = slices.Concat(want, asked(newQuestionElsewhere), asked(newQuestionHeld))
 	} else {
 		withdrawn = append(withdrawn, copyAfterLostSource)
 		want = slices.Concat(want, asked(copyAfterLostSource), asked(newQuestionElsewhere), asked(newQuestionHeld))
@@ -449,17 +387,7 @@ func (r *closeRig) close(t *testing.T, route closeRoute, cases []string) {
 	before := apitest.LatestIssueSeq(t, r.database, r.issue)
 	r.holdNewQuestion(t)
 	apitest.RequireTaken(t, "close the issue", route.send(t, r.handler, r.issue, "done"), http.StatusOK)
-	for name, opened := range map[string]bool{
-		questionBlock: true, copyOwed: route == stateRoute, copyBlock: false, copyBehindIndex: false, copyIndexedUnreadable: false, copyAfterFirstPass: false,
-	} {
-		state := r.storedState(t, name, mainQuestion)
-		if (state == asks.StateResolved) != opened {
-			t.Errorf("%s: the store shows %q right after the close; want %s: %t", name, state, asks.StateResolved, opened)
-		}
-		if state != asks.StateResolved && !apitest.DocumentOwesSettlement(t, r.database, r.cases[name]) {
-			t.Errorf("%s: the store shows %q right after the close, and the document owes no settlement", name, state)
-		}
-	}
+	r.requireStates(t, "right after the close", asks.StateResolved, questionBlock, copyBlock, copyOwed, copyAfterFirstPass)
 	if owes := apitest.DocumentOwesSettlement(t, r.database, r.cases[retiredOwed]); owes != (route == stateRoute) {
 		t.Errorf("%s: the document owes its settlement right after the close: %t, want %t", retiredOwed, owes, route == stateRoute)
 	}
@@ -467,17 +395,12 @@ func (r *closeRig) close(t *testing.T, route closeRoute, cases []string) {
 	close(r.hooks.closeRead)
 }
 
-func (r *closeRig) requireNoWorkLeft(t *testing.T) {
+func (r *closeRig) requireNoWorkLeft(t *testing.T, state string) {
 	t.Helper()
-	apitest.AwaitStoredUpdates(t, r.database, r.cases[copyDuringClose], r.storedAtClose+1)
 	apitest.SettleIssue(t, r.closing, r.issue)
-	for _, name := range []string{questionBlock, copyBlock, copyBehindIndex, copyIndexedUnreadable, copyDuringClose, copyAfterFirstPass, copyOwed} {
-		if state := r.storedState(t, name, mainQuestion); state != asks.StateResolved {
-			t.Errorf("%s: the store shows %q after the settlement, want %s", name, state, asks.StateResolved)
-		}
-	}
-	if wrote := r.judge(t, true); len(wrote) != 0 {
-		t.Errorf("a pass over every document of the closed issue wrote into %v, want none", wrote)
+	r.requireStates(t, "after the settlement", state, questionBlock, copyBlock, copyOwed, copyAfterFirstPass)
+	if wrote := r.settleEveryDocumentAgain(t); len(wrote) != 0 {
+		t.Errorf("a second settlement of every document wrote into %v, want none", wrote)
 	}
 }
 
@@ -500,34 +423,11 @@ func closeWithWorkOwed(t *testing.T, route closeRoute) {
 		}
 	}
 	rig.close(t, route, cases)
-	rig.requireNoWorkLeft(t)
+	rig.requireNoWorkLeft(t, asks.StateResolved)
 
-	t.Run("a pass over every document sees an old state", func(t *testing.T) {
-		rig.writeStates(t, func(ctx context.Context, tx pgx.Tx, _ *docs.Ledger) ([]asks.Ask, *docs.LateStates, error) {
-			ended, err := api.ServerAskReadsForTest(testserver.UnsentAskServer()).In(tx).EndedUnchecked(ctx, rig.issue)
-			old := slices.DeleteFunc(ended, func(ask asks.Ask) bool { return *ask.BlockID != elsewhereQuestion })
-			for index := range old {
-				old[index].State = asks.StateOpen
-			}
-			return old, nil, err
-		})
-		rig.exec(t, newQuestionElsewhere, `delete from doc_settlements_pending where artifact_id = $1`)
-		if state := rig.storedState(t, newQuestionElsewhere, elsewhereQuestion); state != "" {
-			t.Fatalf("the store shows %q, want the state of an open question", state)
-		}
-		if wrote, want := rig.judge(t, true), map[string]int{newQuestionElsewhere: 1}; !maps.Equal(wrote, want) {
-			t.Fatalf("a pass over every document wrote into %v, want %v", wrote, want)
-		}
-	})
 	t.Run("a reopen", func(t *testing.T) {
 		apitest.RequireTaken(t, "reopen the issue", route.send(t, rig.handler, rig.issue, "in_progress"), http.StatusOK)
-		apitest.SettleIssue(t, rig.closing, rig.issue)
-		if state := rig.storedState(t, copyBlock, mainQuestion); state != "" {
-			t.Errorf("%s: the store shows %q after the reopen, want the state of an open question", copyBlock, state)
-		}
-		if wrote := rig.judge(t, false); len(wrote) != 0 {
-			t.Errorf("a pass over every document of the reopened issue wrote into %v, want none", wrote)
-		}
+		rig.requireNoWorkLeft(t, asks.StateOpen)
 	})
 }
 
@@ -574,17 +474,14 @@ func closeWithADocumentThatFailsToOpen(t *testing.T, route closeRoute) {
 		rig.write(t, question(mainQuestion, "Ship it?"), questionBlock)
 		apitest.SettleIssue(t, rig.second, rig.issue)
 		rig.failToOpen(t, questionBlock)
-		before, stored := apitest.LatestIssueSeq(t, rig.database, rig.issue), rig.updates(t)
+		stored := rig.updates(t)
 		apitest.RequireTaken(t, "a close whose question stands in a document that fails to open",
-			route.send(t, rig.handler, rig.issue, "done"), http.StatusServiceUnavailable)
-		if open := apitest.CountRows(t, rig.database, `select count(*) from issues where key = $1 and status <> 'done' and closed_at is null`, rig.issue); open != 1 {
-			t.Error("the refused close closed the issue")
-		}
-		if appended := rig.eventsAfter(t, before); len(appended) != 0 {
-			t.Errorf("the refused close appended the events %q, want none", appended)
+			route.send(t, rig.handler, rig.issue, "done"), http.StatusOK)
+		if open := apitest.ServedAskState(t, rig.handler, rig.cases[questionBlock], mainQuestion); open != asks.StateResolved {
+			t.Errorf("the closed issue's question is served as %q, want %s", open, asks.StateResolved)
 		}
 		if now := rig.updates(t); !maps.Equal(now, stored) {
-			t.Errorf("the documents hold %v updates after the refused close, want the %v from before it", now, stored)
+			t.Errorf("the documents hold %v updates after the close, want the %v from before it", now, stored)
 		}
 	})
 	t.Run("another document", func(t *testing.T) {
@@ -599,7 +496,7 @@ func closeWithADocumentThatFailsToOpen(t *testing.T, route closeRoute) {
 		release()
 		rig.documents = slices.DeleteFunc(rig.documents, func(document string) bool { return document == rig.cases[failsToOpen] })
 		delete(rig.cases, failsToOpen)
-		rig.requireNoWorkLeft(t)
+		rig.requireNoWorkLeft(t, asks.StateResolved)
 	})
 }
 
