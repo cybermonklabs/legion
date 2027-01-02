@@ -3,8 +3,8 @@ import type { RefObject } from "react";
 import type { ListMarks } from "../../components/MultiSelect";
 import { WINDOW_ROW_ATTRIBUTE } from "../../components/RowWindow";
 import { abortOnReaderAct, claimUnacted } from "../../components/reader-acts";
-import { useKeymap, useKeymapScope } from "../shell/keymap";
-import { closestMatching, focusedMatching } from "../shell/roving";
+import { useKeymap, useKeymapScope } from "../../hooks/keymap";
+import { closestMatching, focusedMatching } from "../../lib/roving";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 
 const AGENT_ROW_ATTRIBUTE = "data-agent-row";

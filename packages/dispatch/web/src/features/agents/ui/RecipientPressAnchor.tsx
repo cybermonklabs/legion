@@ -1,6 +1,6 @@
 import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
 
-import { moveTheBox, watchSizesAround } from "../../doc/readers-place";
+import { moveTheBox, watchSizesAround } from "../../../lib/readers-place";
 import { AGENT_ROW_SELECTOR } from "../keyboard";
 
 interface RecipientPress {
