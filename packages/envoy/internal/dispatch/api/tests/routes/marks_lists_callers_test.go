@@ -67,7 +67,7 @@ func storeMarks(t *testing.T, w *callerfixture.CallerWorld, login string, marked
 		`insert into user_issue_state (login, issue_key, pinned, last_read_seq, dismissed, seq) values ($1, $2, true, 3, '["pinned_items:event:1"]', 5)`: marked.issue,
 		`insert into user_document_reads (login, artifact_id, version) values ($1, $2::uuid, 1)`:                                                         marked.document,
 		`insert into user_agent_pin (login, session_id, pinned_at) values ($1, $2, now())`:                                                               marked.session,
-		`insert into answer_agreements (login, ask_id, answer_event_id, answer_at)
+		`insert into agreements (login, ask_id, answer_event_id, answer_at)
 			select $1, $2::uuid, id, (payload->'answer'->>'at')::timestamptz from events where type = 'ask.answered' and payload->>'id' = $2::text`: marked.ask,
 	} {
 		if id != "" {

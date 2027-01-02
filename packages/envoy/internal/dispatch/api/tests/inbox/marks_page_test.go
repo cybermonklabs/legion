@@ -60,8 +60,8 @@ func TestAPageOfMarksComesWithoutTheRestOfTheList(t *testing.T) {
 		`insert into user_document_reads (login, artifact_id, version, project_key) select login, md5('document ' || n)::uuid, 1, `+project+marks,
 		`insert into user_threads (login, thread_id, kind, project_key, read_through, subject_project) select login, md5('ask ' || n)::uuid, 'ask', `+project+`, now(), `+project+marks,
 		`insert into user_ask_snooze (login, ask_id, snoozed_until, project_key) select login, md5('ask ' || n)::uuid, now(), `+project+marks,
-		`insert into answer_agreements (login, ask_id, answer_event_id, answer_at, project_key) select login, md5('ask ' || n)::uuid, n, now(), `+project+marks)
-	tableOf := map[string]string{"issue": "user_issue_state", "issue&has=pinned": "user_issue_state", "artifact": "user_document_reads", "thread": "user_threads", "ask": "user_ask_snooze", "answer": "answer_agreements"}
+		`insert into agreements (login, ask_id, answer_event_id, answer_at, project_key) select login, md5('ask ' || n)::uuid, n, now(), `+project+marks)
+	tableOf := map[string]string{"issue": "user_issue_state", "issue&has=pinned": "user_issue_state", "artifact": "user_document_reads", "thread": "user_threads", "ask": "user_ask_snooze", "answer": "agreements"}
 	for _, table := range append(slices.Sorted(maps.Values(tableOf)), "artifacts", "asks") {
 		apitest.VacuumUntilAllVisible(t, rig.database, table)
 	}
@@ -152,7 +152,7 @@ func TestEveryPageOfMarksIsItsCutOfTheWholeList(t *testing.T) {
 		`insert into asks (id, issue_key, author, question, state, answer) values
 			('`+ask+`', 'MARK-1', '{"kind":"user","id":"alice"}', 'Why?', 'answered', '{"user":"alice","text":"So.","at":"2026-01-08T00:00:00Z"}'),
 			('`+laterAsk+`', 'MARK-1', '{"kind":"user","id":"alice"}', 'How?', 'answered', '{"user":"alice","text":"Thus.","at":"2026-01-08T01:00:00Z"}')`,
-		`insert into answer_agreements (login, ask_id, answer_event_id, answer_at, agreed_at) values
+		`insert into agreements (login, ask_id, answer_event_id, answer_at, agreed_at) values
 			('alice', '`+laterAsk+`', 41, '2026-01-08T00:00:00Z', '2026-01-09T00:00:00Z'), ('alice', '`+ask+`', 42, '2026-01-08T00:00:00Z', '2026-01-10T00:00:00Z'),
 			('bob', '`+ask+`', 42, '2026-01-08T00:00:00Z', now())`)
 	issueMarks := []string{

@@ -231,14 +231,14 @@ func marksMoves(t *testing.T, w *callerfixture.CallerWorld, placed string) []mar
 var (
 	marksVolatile = regexp.MustCompile(`"\d{4}-\d\d-\d\dT[^"]*"|"(seq|ask_id|answer_event_id|last_reply_id|message_id|reply_id|token_id)": ("[^"]*"|\d+)`)
 	marksTables   = []string{"user_threads", "user_agent_thread_dismissed", "user_document_reads", "user_issue_state", "user_agent_state",
-		"user_agent_read", "user_agent_reply_read", "user_agent_pin", "answer_agreements"}
+		"user_agent_read", "user_agent_reply_read", "user_agent_pin", "agreements"}
 )
 
 func marksStored(t *testing.T, w *callerfixture.CallerWorld, id string) []string {
 	t.Helper()
 	tables := make([]string, 0, len(marksTables))
 	for _, table := range marksTables {
-		tables = append(tables, `select '`+table+`' as place, m.login, to_jsonb(m)::text as held from `+table+` m
+		tables = append(tables, `select '`+table+`' as place, m.login, (to_jsonb(m) - 'id')::text as held from `+table+` m
 			where exists (select from jsonb_each_text(to_jsonb(m)) field where field.value in (select id from named))`)
 	}
 	return w.Strings(t, `with named as (select $1::text as id union select id::text from messages where target = 'session:' || $1::text)

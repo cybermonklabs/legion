@@ -194,7 +194,7 @@ func TestAnAgreementBehindAChangeOfItsAnswerIsRefusedWithItsWholeList(t *testing
 			}
 			requireStored := func(when string, want int64) {
 				t.Helper()
-				if stored := apitest.CountRows(t, database, `select (select count(*) from answer_agreements where login = 'bob' and ask_id = $1::uuid)
+				if stored := apitest.CountRows(t, database, `select (select count(*) from agreements where login = 'bob' and ask_id = $1::uuid)
 					+ (select count(*) from user_issue_state where login = 'bob' and issue_key = $2 and pinned)`, ask.ID, place.pinned); stored != want {
 					t.Errorf("%s bob has %d of the two marks, want %d", when, stored, want)
 				}

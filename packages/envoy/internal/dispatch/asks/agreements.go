@@ -184,7 +184,7 @@ func agreedAnswersOf(match string) string {
 	return `
 	with agreed as (
 		select g.ask_id, g.answer_event_id, g.answer_at, g.agreed_at, g.token_id, g.session
-		from answer_agreements g
+		from ` + agreements.OnAnswers + ` g
 		where g.login = $1` + match + `
 	)
 	select counted.total, g.ask_id::text, g.answer_event_id, g.answer_at, g.agreed_at, g.token_id, g.session, ` + agreedAskColumns + `
