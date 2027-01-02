@@ -36,10 +36,12 @@ import {
   builtParserCheck,
   capturedAnswer,
   dispatchIssue,
+  documentsAtV2,
   parserFor,
   plansCountPath,
   plansPath,
   repositoryParser,
+  sentForDocument,
 } from "./dispatch-fixtures";
 import { artifactSlug } from "./dispatch-model";
 import { type CapturedRead, DispatchReadLine } from "./owner-cases-contracts";
@@ -1474,7 +1476,7 @@ test("rebuild keeps a 404 at the cut, refuses other non-answers with status, and
   const env = await brokerDispatchFixture(kept.dir, (route, headers) => {
     if (route === issuePath) return Response.json(issue, { headers });
     if (route === commentsPath) return Response.json([before], { headers });
-    if (route === absentPath)
+    if (route === sentForDocument(absentPath, {})[0])
       return Response.json(
         { error: "not found" },
         {
@@ -1962,6 +1964,14 @@ const sentPlansRoute = (route: string) =>
   route === plansRoute || route === plansCountRoute
     ? `${route}&to=${encodeURIComponent(planningKase.at)}`
     : undefined;
+const sentReads = (
+  routes: readonly string[],
+  world: Readonly<Record<string, unknown>> = {}
+): string[] =>
+  routes.flatMap(
+    (route) =>
+      sentPlansRoute(route) ?? sentForDocument(route, { ...planningWorld(false), ...world })
+  );
 const atTheCut = `as_of=${encodeURIComponent(planningKase.at)}`;
 const boardRoute = "/api/v1/projects/DEMO/legion/board";
 const searchRoute = "/api/v1/search/results?q=stale+reads";
@@ -2052,9 +2062,12 @@ async function planningDispatch(
     }
     if (request.headers.get(DISPATCH_ASKS_HEADER) === "1") asked.push(url.pathname);
     const route = `${url.pathname}${url.search}`;
+    const held: Record<string, unknown> = { ...planningWorld(cut === null), ...world };
     const answer = absent.includes(route)
       ? undefined
-      : { ...planningWorld(cut === null), ...world }[route];
+      : url.pathname.startsWith("/api/v2/")
+        ? documentsAtV2(route, held)
+        : held[route];
     if (answer === undefined) {
       return Response.json({ error: "not found", code: "NOT_FOUND" }, { status: 404 });
     }
@@ -3564,16 +3577,16 @@ test("rebuild captures a planning case's fixed reads as of the case's time", asy
       staged = StagedCase.parse(JSON.parse(stagedObject(objects, object)));
     },
   });
-  expect(production.requests).toEqual(planningReads.map((route) => sentPlansRoute(route) ?? route));
+  expect(production.requests).toEqual(sentReads(planningReads));
   expect(production.trades).toEqual([
     ["read", planningKase.at, production.env.DISPATCH_SESSION_ID],
     ["read", null, production.env.DISPATCH_SESSION_ID],
   ]);
   expect(production.asked).toEqual([
-    "/api/v1/artifacts/art-21/text",
-    "/api/v1/artifacts/art-21/text",
-    "/api/v1/artifacts/art-20/text",
-    "/api/v1/artifacts/art-20/text",
+    "/api/v2/artifacts/art-21",
+    "/api/v2/artifacts/art-21",
+    "/api/v2/artifacts/art-20",
+    "/api/v2/artifacts/art-20",
   ]);
   expect(staged?.world).toEqual(planningKase.world);
   const answers = new Map(staged?.dispatch.map((read) => [read.path, read]));
@@ -3988,8 +4001,10 @@ test("rebuild reads Dispatch at the case's time through the query's as_of in the
     },
   });
   expect(production.requests).toEqual(
-    planningReads.map(
-      (route) => sentPlansRoute(route) ?? `${route}${route.includes("?") ? "&" : "?"}${atTheCut}`
+    sentReads(planningReads).map((route) =>
+      route.startsWith("/api/v2/projects/DEMO/plans?") || route.includes("/versions/")
+        ? route
+        : `${route}${route.includes("?") ? "&" : "?"}${atTheCut}`
     )
   );
   expect(production.trades).toEqual([]);
@@ -3998,7 +4013,7 @@ test("rebuild reads Dispatch at the case's time through the query's as_of in the
   await expect(
     captureDispatch({ ...production.env, SKILL_REBUILD_AS_OF: "broker" }, [issuePath], kase.at)
   ).rejects.toThrow("SKILL_REBUILD_AS_OF takes query");
-  expect(production.requests).toHaveLength(planningReads.length);
+  expect(production.requests).toHaveLength(sentReads(planningReads).length);
 });
 
 const answeredKase = RebuildCase.parse({
@@ -4411,7 +4426,7 @@ test("rebuild stages a planning case whose turn filed its planned issue and serv
   expect(runs.map(({ code }) => code)).toEqual([0, 0, 0]);
   expect(runs[0]?.stdout).toMatch(/^Created DEMO-23: Child of DEMO-20/);
   expect(runs[2]?.stdout).toContain(`\n${plan}`);
-  expect(requests.filter((route) => route.startsWith("/api/v1/issues/DEMO-23"))).toEqual([]);
+  expect(requests.filter((route) => /^\/api\/v[12]\/issues\/DEMO-23/.test(route))).toEqual([]);
   expect(requests[0]).toBe("/api/v1/issues/DEMO-20");
   const reads = await readRows(run);
   expect(reads.filter((read) => !read.captured)).toEqual([]);
@@ -5078,7 +5093,7 @@ test("rebuild captures each issue a planning case's turn wrote to as it captures
     },
     { input: wroteKase, world: wroteWorld() }
   );
-  expect(requests).toEqual(wroteReads.map((route) => sentPlansRoute(route) ?? route));
+  expect(requests).toEqual(sentReads(wroteReads, wroteWorld()));
   expect(runs.map(({ code }) => code)).toEqual([0, 0]);
   expect(runs[1]?.stdout).toContain("# Spec of DEMO-24");
   const writes = await writeRows(run);
@@ -5094,7 +5109,7 @@ test("rebuild captures each issue a planning case's turn wrote to as it captures
     },
     { input: answeredKase, world: wroteWorld() }
   );
-  expect(bare.requests).toEqual(planningReads.map((route) => sentPlansRoute(route) ?? route));
+  expect(bare.requests).toEqual(sentReads(planningReads));
   expect(unnamed.map(({ code }) => code)).toEqual([1]);
   expect(unnamed[0]?.stdout).toContain("REBUILD_NOT_CAPTURED");
   expect(await writeRows(bare.run)).toEqual([]);
