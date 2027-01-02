@@ -106,6 +106,22 @@ function stripTableChrome(copy: DocumentFragment): DocumentFragment {
   return copy;
 }
 
+function clonePartialTableSelection(
+  range: Range,
+  swap?: (element: Element) => Node | undefined
+): DocumentFragment {
+  const copy = swap === undefined ? range.cloneContents() : cloneSelected(range, swap);
+  removeTableBlockIds(copy);
+  return stripTableChrome(copy);
+}
+
+function selectionReachesTableChrome(range: Range, table: HTMLTableElement): boolean {
+  return (
+    !table.contains(range.commonAncestorContainer) ||
+    Array.from(table.querySelectorAll(tableChrome)).some((control) => range.intersectsNode(control))
+  );
+}
+
 function coversTable(range: Range, table: HTMLTableElement): boolean {
   const bounds = table.ownerDocument.createRange();
   bounds.selectNodeContents(table);
@@ -170,10 +186,19 @@ function copyVisibleTables(
     }
   }
   if (covered.length === 0) return;
+  const copyingPost = event.type === "copy" && covered.some(({ post }) => post);
   const start = range.startContainer;
   const from = (start instanceof Element ? start : start.parentElement)?.closest("th, td");
   if (from?.contains(range.endContainer)) {
-    if (event.type === "copy" && covered.some(({ frame }) => frame.projected.contains(from))) {
+    const controls = copyingPost
+      ? from.querySelector(`[${TABLE_FRAME_MARKS.headerControls}]`)
+      : null;
+    if (controls !== null && range.intersectsNode(controls)) {
+      writeSelectedReferences(event, range, clonePartialTableSelection);
+    } else if (
+      event.type === "copy" &&
+      covered.some(({ frame }) => frame.projected.contains(from))
+    ) {
       writeSelectedReferences(event, range);
     }
     return;
@@ -193,6 +218,7 @@ function copyVisibleTables(
   if (only !== undefined && copies.size === 1) {
     const one = copies.get(only.frame);
     const bounds = document.createRange();
+    bounds.selectNode(only.frame);
     if (one !== undefined && containsRange(bounds, range)) {
       clipboardData.setData("text/plain", one.text);
       clipboardData.setData("text/html", one.html.innerHTML);
@@ -201,13 +227,13 @@ function copyVisibleTables(
     }
   }
 
-  if (
-    copies.size === 0 &&
-    !covered.some(
-      ({ frame: { table }, post }) =>
-        post && !(table.contains(start) && table.contains(range.endContainer))
-    )
-  ) {
+  if (copies.size === 0) {
+    if (
+      copyingPost &&
+      covered.some(({ frame, post }) => post && selectionReachesTableChrome(range, frame.table))
+    ) {
+      writeSelectedReferences(event, range, clonePartialTableSelection);
+    }
     return;
   }
   writeSelectedReferences(event, range, (selected, swap) => {
