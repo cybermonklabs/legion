@@ -38,7 +38,6 @@ var reads = routing.Read{
 }
 
 var formRefusals = []apicode.Refusal{
-	{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},
 	{Condition: apicode.FormNotServedAtACut, Code: apicode.AsOfNotServed},
 	{Condition: apicode.DocumentServiceDown, Code: apicode.DocServiceUnavailable},
 	{Condition: apicode.DocumentNewerContent, Code: apicode.DocNewerContent},
@@ -75,6 +74,7 @@ var Read = routing.Declare(Operations, routing.Operation[ReadInput, ReadOutput]{
 		Read: reads, AbsentFields: []absent.Field{},
 		Resource: "results", Kind: routing.KindItem, Key: "{id}",
 		Refusals: slices.Concat(formRefusals, []apicode.Refusal{
+			{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},
 			{Condition: apicode.ResultMissing, Code: apicode.ResultNotFound},
 		}),
 	},

@@ -64,7 +64,11 @@ func TestEachCallerReadsTheResultsOfAnIssueAtBothAddressesAlike(t *testing.T) {
 							continue
 						}
 						if reply.Status != http.StatusOK {
-							if !atACut && answer.Body.String() != old.Body.String() {
+							if says := "no issue " + key; reply.Status == http.StatusNotFound {
+								if apitest.DecodeBody[struct{ Error string }](t, answer).Error != says {
+									t.Errorf("%s: GET %s is refused with %s\nwant %q, for an issue that they do not see too", kind.Id, address, answer.Body, says)
+								}
+							} else if !atACut && answer.Body.String() != old.Body.String() {
 								t.Errorf("%s: GET %s is refused with %s\nwant the words of the issue's address, %s", kind.Id, address, answer.Body, old.Body)
 							}
 							continue

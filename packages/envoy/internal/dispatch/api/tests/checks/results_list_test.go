@@ -526,7 +526,7 @@ func TestTheResultsListRefusesWhatItCannotAnswer(t *testing.T) {
 		{"a commit to compare with and no standing", "issue=" + issue + "&at=" + apitest.HeadCommit, "INVALID_INPUT", http.StatusBadRequest, "include=standing"},
 		{"a short commit to compare with", "issue=" + issue + "&include=standing&at=1111111", "INVALID_INPUT", http.StatusBadRequest, "at must be"},
 		{"two issues", "issue=" + issue + "&issue=TEST-2", "INVALID_INPUT", http.StatusBadRequest, "issue"},
-		{"an issue that does not exist", "issue=TEST-999", "ISSUE_NOT_FOUND", http.StatusNotFound, "issue not found"},
+		{"an issue that does not exist", "issue=TEST-999", "ISSUE_NOT_FOUND", http.StatusNotFound, "no issue TEST-999"},
 	} {
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/results?"+refused.query, nil, "alice")
 		if response.Code != refused.status || apitest.ResponseCode(t, response) != refused.code || !strings.Contains(response.Body.String(), refused.says) {

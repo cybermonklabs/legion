@@ -12,12 +12,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // TestTheListOfResultsHoldsACarriedPassWhereItsWordsAreSeen carries two passes over two pushes, one that an outsider sees
-// and one that they do not. Beside a request pool, in each state of row security, a member finds every result in the list,
-// in its count and by its id, and the outsider those alone whose words they see.
+// and one that they do not. On a request pool, with row security off and on, a member finds every result in the list, in its
+// count and by its id, and the outsider those alone whose words they see.
 func TestTheListOfResultsHoldsACarriedPassWhereItsWordsAreSeen(t *testing.T) {
 	t.Parallel()
 	var roles atomic.Pointer[storetest.RequestRoles]
@@ -44,8 +45,18 @@ func TestTheListOfResultsHoldsACarriedPassWhereItsWordsAreSeen(t *testing.T) {
 		return apitest.DispatchRequest(t, results.Rig.Handler, http.MethodGet, path, nil, reader)
 	}
 	readers := map[string][]string{apitest.SightControl: slices.Concat(shown, hidden), apitest.SightOutsider: shown}
-	testserver.InEachRowSecurityState(t, results.Rig.Database, &roles, nil, func(state testserver.RowSecurityState) {
-		state.RequireRole(t, "GET /api/v2/results", func() {
+	asRequest := func(route, state string, send func()) {
+		t.Helper()
+		ran := &storetest.RequestRoles{}
+		roles.Store(ran)
+		send()
+		ran.Require(t, route+" while row security is "+state, store.RequestRole)
+	}
+	for _, state := range []string{"off", "on"} {
+		if state == "on" {
+			storetest.TurnRowSecurityOn(t, results.Rig.Database)
+		}
+		asRequest("GET /api/v2/results", state, func() {
 			for reader, sees := range readers {
 				answer := get("/api/v2/results?issue="+results.parent, reader)
 				apitest.RequireTaken(t, "list the results as "+reader, answer, http.StatusOK)
@@ -59,14 +70,14 @@ func TestTheListOfResultsHoldsACarriedPassWhereItsWordsAreSeen(t *testing.T) {
 				}
 				slices.Sort(listed)
 				if want := slices.Sorted(slices.Values(sees)); !slices.Equal(listed, want) || list.Total != len(want) {
-					t.Errorf("while %s, %s reads the results %v of %d, want %v", state.Name, reader, listed, list.Total, want)
+					t.Errorf("while row security is %s, %s reads the results %v of %d, want %v", state, reader, listed, list.Total, want)
 				}
 				if reader == apitest.SightOutsider {
-					results.hides(t, "the list while "+state.Name, answer, hidden...)
+					results.hides(t, "the list while row security is "+state, answer, hidden...)
 				}
 			}
 		})
-		state.RequireRole(t, "GET /api/v2/results/{id}", func() {
+		asRequest("GET /api/v2/results/{id}", state, func() {
 			for reader, sees := range readers {
 				for _, id := range slices.Concat(shown, hidden) {
 					want := http.StatusNotFound
@@ -74,10 +85,10 @@ func TestTheListOfResultsHoldsACarriedPassWhereItsWordsAreSeen(t *testing.T) {
 						want = http.StatusOK
 					}
 					if one := get("/api/v2/results/"+id, reader); one.Code != want {
-						t.Errorf("while %s, %s reads the result %s as %d %s, want %d", state.Name, reader, id, one.Code, one.Body, want)
+						t.Errorf("while row security is %s, %s reads the result %s as %d %s, want %d", state, reader, id, one.Code, one.Body, want)
 					}
 				}
 			}
 		})
-	})
+	}
 }

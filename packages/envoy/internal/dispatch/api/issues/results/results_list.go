@@ -103,14 +103,10 @@ func (s *Server) readResult(ctx context.Context, id string) (resultops.ListedRes
 }
 
 func refuseUnseenIssue(ctx context.Context, q core.Queryer, key string) error {
-	err := pgx.ErrNoRows
-	if core.IssueKeySeen(ctx)(key) {
-		err = core.RefuseMissingIssue(ctx, q, key)
+	if !core.IssueKeySeen(ctx)(key) {
+		return core.IssueNotFoundV2(key)
 	}
-	if errors.Is(err, pgx.ErrNoRows) {
-		return core.Errorf(apicode.IssueNotFound, "issue not found")
-	}
-	return err
+	return core.IssueNotFoundOf(core.RefuseMissingIssue(ctx, q, key), key)
 }
 
 func readListedResults(ctx context.Context, q store.Queryer, where string, args ...any) ([]resultops.ListedResult, error) {
