@@ -94,7 +94,7 @@ func NewCopy(m Message) (CopyRecord, error) {
 		c.NoticeTo = m.DaemonLane
 	case m.From.Session != "":
 		project := m.To.Project
-		if sees(project, nil, m.Public) == Yes {
+		if sees(project, m.Public) == Yes {
 			project = contracts.NoProject
 		}
 		c.NoticeTo = sessionNotices + project + "." + m.From.Session
