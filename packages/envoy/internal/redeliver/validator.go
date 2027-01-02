@@ -355,31 +355,54 @@ var errValidatorTooLarge = errors.New("the value is larger than the bucket keeps
 // the last Save gave them: no later Save places them, since a later place would put them ahead of
 // the pages saved since; and a write of the key by a process whose lease lapsed that lands between
 // a Save's read of the key and its write of the index leaves the pages it adds in those places too.
-// A stop of this process before then, or another process's Save in that time, leaves them in those
-// places. Each failure is logged at WARN, and a failed timed write runs again validatorUsedEvery
-// less githubapp.DurableReadTimeout later while pages stay noted. At most 1 charged full GET per
-// such page at its next read, only where the byte bound or the count evicts it before that read, on
-// the listing's App JWT. Main shares no such event: main's LRU noted each read in the memory of its
-// Dispatch, with no write that could fail; a stop of main's Dispatch lost every answer main kept,
-// not these places alone. Per hour, while the writes keep failing: at most 1 charged full GET per
-// page the byte bound or the count evicts in that hour. The bounds evict at most 461,558 pages of a
-// hook's index in an hour in which the lease passes to no other listener process and no process
-// whose lease lapsed before the hour sends a listing request or makes a Save, and over H such hours
-// at most 65,536 plus 396,022 for each hour; each time the lease passes to another listener process
-// adds at most 22, and 44 where it passes because the holder's lease lapsed; and each process whose
-// lease lapsed before the hour, and that in it sends the request it checked before the lapse or
-// makes the Saves of a request it sent before the hour, adds at most 22. No code bounds how often
-// the lease passes in an hour: a listener releases it at each stop (Sweeper.Run), and the
-// operator's command at the end of each run (RunUntilComplete), and no code bounds how often
-// listeners stop or the command runs. The lease passes by lapsing at most once per LeaseFor, 13
-// times an hour, where the processes' clocks agree, since each take or renewal of it sets its end
-// LeaseFor ahead (acquireLease). So an hour in which the lease passes K times, L of them by
-// lapsing, and in which S processes whose lease lapsed before the hour send the request they
-// checked before the lapse or make the Saves of a request they sent before the hour, evicts at most
-// 461,558 + 22*K + 22*L + 22*S pages. K has no bound in the code, nor has S, so no finite hourly
-// maximum holds unconditionally: the figure is per handover, at most 22 pages for each time the
-// lease passes and 22 more for each lapse, in whichever hour the old holder sends its request or
-// makes its Saves. The derivation: only the holder of the hook's lease sweeps (Sweeper.Holder,
+// Where this process's write before it lets the lease pass fails, it holds the pages it noted by
+// then apart (heldGen), read before another process could take the lease, and its next write or
+// Save puts them before the pages the key names where a writer changed the key since that write
+// read it (heldRev), and after them otherwise, so that no page another process read after the lease
+// passed goes behind them (TestAFailedWriteBeforeTheLeasePassesKeepsTheOrderOfReads). Named limit,
+// held pages: the pages the key named when that write read it go behind them too where a writer
+// changed the key since, though read before them; where its read failed, any change is taken as
+// one; where this process's Save fails and its clean-up writes no index, it notes them again as
+// read after the lease passed; and after more than one such failed write before a write or Save
+// takes them, the last one's read orders all of them. At most 1 charged full GET per page so put
+// behind, at its next read, only where the byte bound or the count evicts it before that read, on
+// the listing's App JWT. A stop of this process before then, or another process's Save in that
+// time, leaves them in those places. Each failure is logged at WARN, and a failed timed write runs
+// again validatorUsedEvery less githubapp.DurableReadTimeout later while pages stay noted. At most
+// 1 charged full GET per such page at its next read, only where the byte bound or the count evicts
+// it before that read, on the listing's App JWT. Named limit, lapsed holder: a Save of a process
+// whose lease lapsed that writes the index after indexSeen, the revision of the index the holder
+// last wrote or read, and leaves validator.used at a revision later than indexSeen (its read of the
+// key failed, or its delete of it failed or found a later write), leaves the holder taking
+// indexSeen as the index's revision until it next lets the lease pass (latestIndex): the holder's
+// next write of the key keeps that key's pages, and its next Save places them first, ahead of the
+// pages saved since. The lapsed process logs a failed read of the key at WARN; a failed delete of
+// it is not logged. At most 1 charged full GET per page that late placement pushes out, at its next
+// read, only where the byte bound or the count evicts it before that read, on the listing's App
+// JWT, which githubapp's DeliveryPage signs each listing read with. Each page it pushes out is one
+// of the pages the bounds below evict in the hour of that eviction: the late placement changes
+// which pages are evicted, not how many; the lapsed process's Saves, at most 22 a lapse, count in S
+// in the hour it makes them. Main shares no such event: main's LRU noted each read in the memory of
+// its Dispatch, with no write that could fail; a stop of main's Dispatch lost every answer main
+// kept, not these places alone. Per hour, while the writes keep failing: at most 1 charged full GET
+// per page the byte bound or the count evicts in that hour. The bounds evict at most 461,558 pages
+// of a hook's index in an hour in which the lease passes to no other listener process and no
+// process whose lease lapsed before the hour sends a listing request or makes a Save, and over H
+// such hours at most 65,536 plus 396,022 for each hour; each time the lease passes to another
+// listener process adds at most 22, and 44 where it passes because the holder's lease lapsed; and
+// each process whose lease lapsed before the hour, and that in it sends the request it checked
+// before the lapse or makes the Saves of a request it sent before the hour, adds at most 22. No
+// code bounds how often the lease passes in an hour: a listener releases it at each stop
+// (Sweeper.Run), and the operator's command at the end of each run (RunUntilComplete), and no code
+// bounds how often listeners stop or the command runs. The lease passes by lapsing at most once per
+// LeaseFor, 13 times an hour, where the processes' clocks agree, since each take or renewal of it
+// sets its end LeaseFor ahead (acquireLease). So an hour in which the lease passes K times, L of
+// them by lapsing, and in which S processes whose lease lapsed before the hour send the request
+// they checked before the lapse or make the Saves of a request they sent before the hour, evicts at
+// most 461,558 + 22*K + 22*L + 22*S pages. K has no bound in the code, nor has S, so no finite
+// hourly maximum holds unconditionally: the figure is per handover, at most 22 pages for each time
+// the lease passes and 22 more for each lapse, in whichever hour the old holder sends its request
+// or makes its Saves. The derivation: only the holder of the hook's lease sweeps (Sweeper.Holder,
 // LeaseFor); its sweep sends a listing request at most once per ListingPace, 200 ms, within a pass
 // (sweepRun.read), and waits at least twice leaseRetry, 10 s, after each pass (Sweeper.Run), and
 // the listener sets no MaxListingPages, so no count of pages ends a pass: at most 18,001 listing
@@ -466,7 +489,18 @@ type listingValidator struct {
 	// (latestIndex). usedMu guards both.
 	indexSeen  uint64
 	indexKnown bool
+
+	// heldGen is usedGen as this process's last write of validator.used before it let the hook's
+	// lease pass (FlushListingValidator) failed, 0 where a write or Save took the pages since: a page
+	// last noted at or before it is held, read before another process could take the lease
+	// (splitHeld). heldRev is the revision of validator.used that write read, unreadRevision where
+	// its read failed. usedMu guards both.
+	heldGen uint64
+	heldRev uint64
 }
+
+// unreadRevision stands for the revision of validator.used a failed read did not learn (heldRev).
+const unreadRevision = ^uint64(0)
 
 // validatorEntry is a page the index names: its ID (readID), its charge, the revision of its first
 // key, as the Save that wrote it answered, the minute of its last Save, and whether the count may
@@ -605,14 +639,30 @@ func (v *listingValidator) flushDelay() time.Duration {
 	return max(v.usedEvery-githubapp.DurableReadTimeout, 0)
 }
 
-// takeUsed takes, for a Save, the pages noted (used) and those the writes that succeeded took
-// since the last Save (published), and clears both.
-func (v *listingValidator) takeUsed() ([]uint64, []publishedPage) {
+// takeUsed takes, for a Save, the pages noted (used), those held apart (splitHeld) and those the
+// writes that succeeded took since the last Save (published), and clears them.
+func (v *listingValidator) takeUsed() (own, held []uint64, published []publishedPage) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	used, published := v.used, v.published
-	v.used, v.notedGen, v.published = nil, nil, nil
-	return used, published
+	own, held = v.splitHeld(v.used)
+	published = v.published
+	v.used, v.notedGen, v.published, v.heldGen = nil, nil, nil, 0
+	return own, held, published
+}
+
+// splitHeld splits pages, pages noted, the oldest first, into those last noted after heldGen and
+// those last noted at or before it, held: read before another process could take the lease after
+// this process's write of validator.used failed, and so before any page another process read since.
+// The caller holds mu and usedMu.
+func (v *listingValidator) splitHeld(pages []uint64) (own, held []uint64) {
+	for _, page := range pages {
+		if v.heldGen > 0 && v.notedGen[page] <= v.heldGen {
+			held = append(held, page)
+		} else {
+			own = append(own, page)
+		}
+	}
+	return own, held
 }
 
 // restoreUsed notes pages again, the oldest first, each at its last place in pages, before the
@@ -709,7 +759,10 @@ func FlushListingValidator(ctx context.Context, store githubapp.DurableRead) {
 // encodeUsed left out of the key included, with the revision the write answered (publish), for this
 // process's next Save, which places first those no Save placed since (unplaced). A write that
 // fails, or that another writer's overtakes, keeps them noted, is logged and, where again is set,
-// set to run again while pages stay noted (armFlush), before usedMu is released.
+// set to run again while pages stay noted (armFlush), before usedMu is released; where again is not
+// set, a write before the lease passes, it holds the pages noted by then apart (heldGen, heldRev),
+// so that this process's next write or Save keeps them before the pages another process reads after
+// the lease passes.
 func (v *listingValidator) writeNoted(ctx context.Context, again bool) {
 	v.usedMu.Lock()
 	defer v.usedMu.Unlock()
@@ -719,21 +772,26 @@ func (v *listingValidator) writeNoted(ctx context.Context, again bool) {
 		v.flush = nil
 	}
 	noted, gen := slices.Clone(v.used), v.usedGen
+	rest, held := v.splitHeld(noted)
 	v.mu.Unlock()
 	if len(noted) == 0 {
 		return
 	}
-	revision, err := v.writeUsed(ctx, noted)
+	revision, read, err := v.writeUsed(ctx, held, rest)
 	if err == nil {
 		v.mu.Lock()
 		v.dropWritten(gen)
 		v.publish(noted, revision)
 		v.mu.Unlock()
+		v.heldGen = 0
 		return
 	}
 	v.logger().Warn("listing validator: the pages loaded since the last save were not written to the bucket; a listener started before the next save places them where the last save did",
 		"key", v.usedKey(), "pages", len(noted), "error", err)
 	if !again {
+		v.mu.Lock()
+		v.heldGen, v.heldRev = v.usedGen, read
+		v.mu.Unlock()
 		return
 	}
 	v.mu.Lock()
@@ -786,27 +844,40 @@ func unplaced(published []publishedPage, index uint64) []uint64 {
 // recentPages is what a Save places first (placeIndex): the pages its process's writes of
 // validator.used took since its last Save (published); the pages that key names, the oldest first,
 // and its revision, as the Save read them (readUsed), none and 0 where the read failed or the key
-// holds none; and the pages its process noted and has not written (own).
+// holds none; and the pages its process noted and has not written: those held, noted before a
+// failed write before the lease passed (splitHeld), which go before the key's pages where heldFirst
+// is set, the key having changed since that write read it (heldRev), and after them otherwise, and
+// the rest (own).
 type recentPages struct {
 	published []publishedPage
 	named     []uint64
 	revision  uint64
+	held      []uint64
+	heldFirst bool
 	own       []uint64
 }
 
-// at answers the pages a Save that read the index at revision index places first, the oldest
-// first: those of published no Save placed since their write (unplaced), then those validator.used
-// names, only where its revision is later than index, then own. A key older than the index is one a
-// Save wrote the index after and did not delete: that Save placed the key's pages and then failed
-// to delete it, or failed to read it and placed of its pages those its own process wrote alone
-// (unplaced), leaving the rest in the places the last Save gave them. Either way no page of it goes
-// first again, ahead of the pages saved since, where main's LRU, which noted each read as it was
-// made, put none of them (TestASaveAfterAFailedReadOfThePagesUsedPlacesNoneOfThemLate,
+// at answers the pages a Save that read the index at revision index places first, the oldest first:
+// those of published no Save placed since their write (unplaced), then held where heldFirst is set,
+// then those validator.used names, only where its revision is later than index, then held where
+// heldFirst is not set, then own (TestAFailedWriteBeforeTheLeasePassesKeepsTheOrderOfReads). A key
+// older than the index is one a Save wrote the index after and did not delete: that Save placed the
+// key's pages and then failed to delete it, or failed to read it and placed of its pages those its
+// own process wrote alone (unplaced), leaving the rest in the places the last Save gave them.
+// Either way no page of it goes first again, ahead of the pages saved since, where main's LRU,
+// which noted each read as it was made, put none of them
+// (TestASaveAfterAFailedReadOfThePagesUsedPlacesNoneOfThemLate,
 // TestAPageAnotherProcessWroteBeforeAFailedReadOfThePagesUsedIsNotPlacedLate).
 func (r recentPages) at(index uint64) []uint64 {
 	pages := unplaced(r.published, index)
+	if r.heldFirst {
+		pages = append(pages, r.held...)
+	}
 	if r.revision > index {
 		pages = append(pages, r.named...)
+	}
+	if !r.heldFirst {
+		pages = append(pages, r.held...)
 	}
 	return append(pages, r.own...)
 }
@@ -820,9 +891,11 @@ func (v *listingValidator) seeIndex(revision uint64, latest bool) {
 }
 
 // latestIndex answers the revision of the index's first key: indexSeen where indexKnown is set,
-// since only the holder of the hook's lease saves, so no process but one whose lease lapsed wrote
-// the index since; otherwise the revision it reads from the stream's leader (getFromLeader), 1 NATS
-// request more, which sets indexKnown. The caller holds usedMu.
+// which an index write that answers an error clears, since it may have landed (placeIndex,
+// dropFromIndex, TestAnIndexWriteWhoseReplyIsLostLeavesTheIndexUnknown), since only the holder of
+// the hook's lease saves, so no process but one whose lease lapsed wrote the index since; otherwise
+// the revision it reads from the stream's leader (getFromLeader), 1 NATS request more, which sets
+// indexKnown. The caller holds usedMu.
 func (v *listingValidator) latestIndex(ctx context.Context, kv bus.KeyValue) (uint64, error) {
 	if v.indexKnown {
 		return v.indexSeen, nil
@@ -835,38 +908,47 @@ func (v *listingValidator) latestIndex(ctx context.Context, kv bus.KeyValue) (ui
 	return v.indexSeen, nil
 }
 
-// writeUsed writes noted to validator.used after the pages the key names that noted does not, by
-// compare-and-set over the revision it read from the stream's leader (getFromLeader), so that it
-// neither drops nor fails on a write another process made just before, which a copy of the stream a
-// write behind may not yet hold. It keeps those pages only where the key's revision is later than
-// the index's (latestIndex): a key older than the index names pages a Save placed, or whose read of
-// the key failed and left them where the last Save put them (recentPages.at), which, kept in a
-// write, would go first again at the next Save, ahead of the pages saved since. It answers the
-// revision its write answered.
-func (v *listingValidator) writeUsed(ctx context.Context, noted []uint64) (uint64, error) {
+// writeUsed writes held and noted to validator.used after the pages the key names that neither
+// does, held going before those pages where the key's revision is not heldRev, a writer having
+// changed the key since the failed write that held them read it, so that a page another process
+// read after the lease passed stays after them, by compare-and-set over the revision it read from
+// the stream's leader (getFromLeader), so that it neither drops nor fails on a write another
+// process made just before, which a copy of the stream a write behind may not yet hold. It keeps
+// those pages only where the key's revision is later than the index's (latestIndex): a key older
+// than the index names pages a Save placed, or whose read of the key failed and left them where the
+// last Save put them (recentPages.at), which, kept in a write, would go first again at the next
+// Save, ahead of the pages saved since. It answers the revision its write answered and the key's
+// revision it read, unreadRevision where that read failed.
+func (v *listingValidator) writeUsed(ctx context.Context, held, noted []uint64) (uint64, uint64, error) {
 	kv, err := v.bucket(ctx)
 	if err != nil {
-		return 0, err
+		return 0, unreadRevision, err
 	}
 	value, revision, err := v.getFromLeader(ctx, kv, v.usedKey())
 	if err != nil {
-		return 0, err
+		return 0, unreadRevision, err
 	}
-	ours := make(map[uint64]bool, len(noted))
-	for _, page := range noted {
+	ours := make(map[uint64]bool, len(held)+len(noted))
+	for _, page := range slices.Concat(held, noted) {
 		ours[page] = true
 	}
 	pages := slices.DeleteFunc(decodeUsed(value), func(page uint64) bool { return ours[page] })
 	if len(pages) > 0 {
 		index, err := v.latestIndex(ctx, kv)
 		if err != nil {
-			return 0, err
+			return 0, revision, err
 		}
 		if revision < index {
 			pages = nil
 		}
 	}
-	return v.swap(ctx, kv, v.usedKey(), encodeUsed(append(pages, noted...), v.usedPages), revision)
+	if revision != v.heldRev {
+		pages = slices.Concat(held, pages)
+	} else {
+		pages = append(pages, held...)
+	}
+	written, err := v.swap(ctx, kv, v.usedKey(), encodeUsed(append(pages, noted...), v.usedPages), revision)
+	return written, revision, err
 }
 
 // readUsed answers the pages validator.used names, read from the stream's leader (getFromLeader),
@@ -1313,7 +1395,8 @@ func (v *listingValidator) place(entries []validatorEntry, saved validatorEntry,
 // the index it wrote evicts. racing, where set, runs once, after the first reads of the index and
 // of the page's first key and before the index's write, as another writer that writes between them
 // does (a test's). It keeps the revision of each index it reads, and of the one it writes
-// (seeIndex).
+// (seeIndex), and takes the index as unknown (indexKnown) after an index write that answers an
+// error, which may have landed (writeValue).
 func (v *listingValidator) placeIndex(ctx context.Context, kv bus.KeyValue, keys partKeys, saved validatorEntry, recent recentPages, now time.Time, racing func()) ([]validatorEntry, error) {
 	cutoff := minuteOf(now.Add(-retention))
 	for try := 1; ; try++ {
@@ -1348,6 +1431,7 @@ func (v *listingValidator) placeIndex(ctx context.Context, kv bus.KeyValue, keys
 			v.seeIndex(written, true)
 			return evicted, nil
 		}
+		v.indexKnown = false
 		if !errors.Is(err, githubapp.ErrDurableSaveStale) || try >= validatorIndexTries {
 			return nil, err
 		}
@@ -1468,9 +1552,10 @@ func (v *listingValidator) save(ctx context.Context, read string, value []byte, 
 	// older than the index; one whose clean-up writes no index keeps them as they were.
 	v.usedMu.Lock()
 	defer v.usedMu.Unlock()
-	own, published := v.takeUsed()
+	own, held, published := v.takeUsed()
 	noted, usedRevision := v.readUsed(ctx, kv)
 	recent := recentPages{published: published, named: noted, revision: usedRevision, own: own}
+	recent.held, recent.heldFirst = held, usedRevision != v.heldRev
 	evicted, err := v.placeIndex(ctx, kv, keys, saved, recent, now, racing)
 	if err != nil {
 		if v.withdraw(ctx, kv, keys, revision, gen, len(parts)) {
@@ -1479,7 +1564,7 @@ func (v *listingValidator) save(ctx context.Context, read string, value []byte, 
 				return 0, err
 			}
 		}
-		v.restoreUsed(own)
+		v.restoreUsed(slices.Concat(held, own))
 		v.restorePublished(published)
 		return 0, err
 	}
@@ -1523,7 +1608,7 @@ func (v *listingValidator) withdraw(ctx context.Context, kv bus.KeyValue, keys p
 // validator.used, and the writes of it whose pages this process keeps (published), older than the
 // index, so the Save notes again the pages it would have placed first over that revision (save,
 // recentPages.at). It keeps the revision of the index it reads, and of the one it writes
-// (seeIndex).
+// (seeIndex), and takes the index as unknown (indexKnown) after a write that answers an error.
 func (v *listingValidator) dropFromIndex(ctx context.Context, kv bus.KeyValue, page, revision uint64) (replaced uint64, err error) {
 	defer func() {
 		if err != nil {
@@ -1550,6 +1635,7 @@ func (v *listingValidator) dropFromIndex(ctx context.Context, kv bus.KeyValue, p
 	}
 	written, err := v.writeValue(ctx, kv, v.indexKeys, gen, parts, index.revision, index)
 	if err != nil {
+		v.indexKnown = false
 		return 0, err
 	}
 	v.seeIndex(written, true)

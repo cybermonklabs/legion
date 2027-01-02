@@ -58,53 +58,76 @@ body: |-
   leaves the pages the key names that this process did not write, another process's, in the places
   the last Save gave them: no later Save places them, since a later place would put them ahead of
   the pages saved since; and a write of the key by a process whose lease lapsed that lands between a
-  Save's read of the key and its write of the index leaves the pages it adds in those places too. A
-  stop of this process before then, or another process's Save in that time, leaves them in those
+  Save's read of the key and its write of the index leaves the pages it adds in those places too.
+  Where this process's write before it lets the lease pass fails, it holds the pages it noted by
+  then apart (heldGen), read before another process could take the lease, and its next write or Save
+  puts them before the pages the key names where a writer changed the key since that write read it
+  (heldRev), and after them otherwise, so that no page another process read after the lease passed
+  goes behind them (TestAFailedWriteBeforeTheLeasePassesKeepsTheOrderOfReads). Named limit, held
+  pages: the pages the key named when that write read it go behind them too where a writer changed
+  the key since, though read before them; where its read failed, any change is taken as one; where
+  this process's Save fails and its clean-up writes no index, it notes them again as read after the
+  lease passed; and after more than one such failed write before a write or Save takes them, the
+  last one's read orders all of them. At most 1 charged full GET per page so put behind, at its next
+  read, only where the byte bound or the count evicts it before that read, on the listing's App JWT.
+  A stop of this process before then, or another process's Save in that time, leaves them in those
   places. Each failure is logged at WARN, and a failed timed write runs again validatorUsedEvery
   less githubapp.DurableReadTimeout later while pages stay noted. At most 1 charged full GET per
   such page at its next read, only where the byte bound or the count evicts it before that read, on
-  the listing's App JWT. Main shares no such event: main's LRU noted each read in the memory of its
-  Dispatch, with no write that could fail; a stop of main's Dispatch lost every answer main kept,
-  not these places alone. Per hour, while the writes keep failing: at most 1 charged full GET per
-  page the byte bound or the count evicts in that hour. The bounds evict at most 461,558 pages of a
-  hook's index in an hour in which the lease passes to no other listener process and no process
-  whose lease lapsed before the hour sends a listing request or makes a Save, and over H such hours
-  at most 65,536 plus 396,022 for each hour; each time the lease passes to another listener process
-  adds at most 22, and 44 where it passes because the holder's lease lapsed; and each process whose
-  lease lapsed before the hour, and that in it sends the request it checked before the lapse or
-  makes the Saves of a request it sent before the hour, adds at most 22. No code bounds how often
-  the lease passes in an hour: a listener releases it at each stop (Sweeper.Run), and the operator's
-  command at the end of each run (RunUntilComplete), and no code bounds how often listeners stop or
-  the command runs. The lease passes by lapsing at most once per LeaseFor, 13 times an hour, where
-  the processes' clocks agree, since each take or renewal of it sets its end LeaseFor ahead
-  (acquireLease). So an hour in which the lease passes K times, L of them by lapsing, and in which S
-  processes whose lease lapsed before the hour send the request they checked before the lapse or
-  make the Saves of a request they sent before the hour, evicts at most 461,558 + 22*K + 22*L + 22*S
-  pages. K has no bound in the code, nor has S, so no finite hourly maximum holds unconditionally:
-  the figure is per handover, at most 22 pages for each time the lease passes and 22 more for each
-  lapse, in whichever hour the old holder sends its request or makes its Saves. The derivation: only
-  the holder of the hook's lease sweeps (Sweeper.Holder, LeaseFor); its sweep sends a listing
-  request at most once per ListingPace, 200 ms, within a pass (sweepRun.read), and waits at least
-  twice leaseRetry, 10 s, after each pass (Sweeper.Run), and the listener sets no MaxListingPages,
-  so no count of pages ends a pass: at most 18,001 listing requests an hour from one process. Its
-  sweep reads the lease right before each request (limitHeld), so each time the lease passes, the
-  new holder's first request may follow the last request of the one before by less than ListingPace,
-  1 request more; where it passed because the old holder's lease lapsed, as only a holder that
-  stalled past LeaseFor less leaseRenewAfter between that read and its request lets it, the old
-  holder may still send that request, 1 more, when it resumes, which no code bounds: in the hour of
-  the lapse or a later one, where it is S. A holder that stalls past its lease after a request's
-  call ends and before that request's Saves (readListPage, between the call and saveDurableStep)
-  makes them when it resumes, each within a DurableReadTimeout of its own, with no end of the call's
-  and no read of the lease (saveDurableStep, saveDurable), and reads the lease only before its next
-  request (limitHeld): the Saves of 1 request more, in the hour of the lapse or a later one, where
-  it is S. After a lapse the old holder sends that 1 request or makes those Saves, not both, since
-  it reads the lease after a request's Saves and before the next request. A request follows at most
-  10 redirects, net/http's default, since the client sets no CheckRedirect: at most 11 trips, each a
-  page of its own. A request loads each trip's page at most once, that Load saves it again at most
-  once (a refresh), and the request saves each page's answer at most once (durableStep): at most 22
-  Saves a request, 396,022 an hour from one process. A Save adds at most 1 page to the index, since
-  place drops the saved page's own entry, and each eviction removes a page the index names: one of
-  at most validatorPages, 65,536, at the start of the hour, or one a Save added in it. Where GitHub
+  the listing's App JWT. Named limit, lapsed holder: a Save of a process whose lease lapsed that
+  writes the index after indexSeen, the revision of the index the holder last wrote or read, and
+  leaves validator.used at a revision later than indexSeen (its read of the key failed, or its
+  delete of it failed or found a later write), leaves the holder taking indexSeen as the index's
+  revision until it next lets the lease pass (latestIndex): the holder's next write of the key keeps
+  that key's pages, and its next Save places them first, ahead of the pages saved since. The lapsed
+  process logs a failed read of the key at WARN; a failed delete of it is not logged. At most 1
+  charged full GET per page that late placement pushes out, at its next read, only where the byte
+  bound or the count evicts it before that read, on the listing's App JWT, which githubapp's
+  DeliveryPage signs each listing read with. Each page it pushes out is one of the pages the bounds
+  below evict in the hour of that eviction: the late placement changes which pages are evicted, not
+  how many; the lapsed process's Saves, at most 22 a lapse, count in S in the hour it makes them.
+  Main shares no such event: main's LRU noted each read in the memory of its Dispatch, with no write
+  that could fail; a stop of main's Dispatch lost every answer main kept, not these places alone.
+  Per hour, while the writes keep failing: at most 1 charged full GET per page the byte bound or the
+  count evicts in that hour. The bounds evict at most 461,558 pages of a hook's index in an hour in
+  which the lease passes to no other listener process and no process whose lease lapsed before the
+  hour sends a listing request or makes a Save, and over H such hours at most 65,536 plus 396,022
+  for each hour; each time the lease passes to another listener process adds at most 22, and 44
+  where it passes because the holder's lease lapsed; and each process whose lease lapsed before the
+  hour, and that in it sends the request it checked before the lapse or makes the Saves of a request
+  it sent before the hour, adds at most 22. No code bounds how often the lease passes in an hour: a
+  listener releases it at each stop (Sweeper.Run), and the operator's command at the end of each run
+  (RunUntilComplete), and no code bounds how often listeners stop or the command runs. The lease
+  passes by lapsing at most once per LeaseFor, 13 times an hour, where the processes' clocks agree,
+  since each take or renewal of it sets its end LeaseFor ahead (acquireLease). So an hour in which
+  the lease passes K times, L of them by lapsing, and in which S processes whose lease lapsed before
+  the hour send the request they checked before the lapse or make the Saves of a request they sent
+  before the hour, evicts at most 461,558 + 22*K + 22*L + 22*S pages. K has no bound in the code,
+  nor has S, so no finite hourly maximum holds unconditionally: the figure is per handover, at most
+  22 pages for each time the lease passes and 22 more for each lapse, in whichever hour the old
+  holder sends its request or makes its Saves. The derivation: only the holder of the hook's lease
+  sweeps (Sweeper.Holder, LeaseFor); its sweep sends a listing request at most once per ListingPace,
+  200 ms, within a pass (sweepRun.read), and waits at least twice leaseRetry, 10 s, after each pass
+  (Sweeper.Run), and the listener sets no MaxListingPages, so no count of pages ends a pass: at most
+  18,001 listing requests an hour from one process. Its sweep reads the lease right before each
+  request (limitHeld), so each time the lease passes, the new holder's first request may follow the
+  last request of the one before by less than ListingPace, 1 request more; where it passed because
+  the old holder's lease lapsed, as only a holder that stalled past LeaseFor less leaseRenewAfter
+  between that read and its request lets it, the old holder may still send that request, 1 more,
+  when it resumes, which no code bounds: in the hour of the lapse or a later one, where it is S. A
+  holder that stalls past its lease after a request's call ends and before that request's Saves
+  (readListPage, between the call and saveDurableStep) makes them when it resumes, each within a
+  DurableReadTimeout of its own, with no end of the call's and no read of the lease
+  (saveDurableStep, saveDurable), and reads the lease only before its next request (limitHeld): the
+  Saves of 1 request more, in the hour of the lapse or a later one, where it is S. After a lapse the
+  old holder sends that 1 request or makes those Saves, not both, since it reads the lease after a
+  request's Saves and before the next request. A request follows at most 10 redirects, net/http's
+  default, since the client sets no CheckRedirect: at most 11 trips, each a page of its own. A
+  request loads each trip's page at most once, that Load saves it again at most once (a refresh),
+  and the request saves each page's answer at most once (durableStep): at most 22 Saves a request,
+  396,022 an hour from one process. A Save adds at most 1 page to the index, since place drops the
+  saved page's own entry, and each eviction removes a page the index names: one of at most
+  validatorPages, 65,536, at the start of the hour, or one a Save added in it. Where GitHub
   redirects no listing request: at most 36,002 Saves and 101,538 evictions in such an hour. One Save
   evicts at most 1 page by the count, and by the byte bound pages that, but the first of them,
   charge less in all than the page saved, so one Save of a large page can evict many small ones; the

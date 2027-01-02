@@ -3152,6 +3152,168 @@ func TestAFailedSaveWhoseCleanUpWritesTheIndexNotesItsPagesAgain(t *testing.T) {
 	}
 }
 
+// A process whose write of validator.used before it lets the hook's lease pass fails keeps the
+// pages it noted by then before the pages another process reads after the lease passes, at its next
+// write or Save (heldGen, heldRev, recentPages.at, writeUsed), as main's LRU, which noted each read
+// as it was made, ordered them. Here validator a saves p1, p2 and p3, of one charge each, with its
+// byte bound then what the 3 pages charge, so the index names p3, p2 and p1, and lets the lease
+// pass (FlushListingValidator), so that it no longer knows the index's revision; validator b loads
+// p3 and writes it: validator.used must name p3. a loads p1, and its write before the lease passes
+// fails: in one row its read of the index's first key from the stream's leader fails (latestIndex),
+// in another its read of validator.used does; it must log 1 line at WARN and leave validator.used
+// naming p3. b then loads p2 and writes it: validator.used must name p3 and then p2. a loads p3
+// and, in the row that says so, writes it: validator.used must then name p1, p2 and p3, in that
+// order. a then saves p4: the index must name exactly p4, p3 and p2, in that order, p1 evicted, as
+// main's LRU, which read p3, p1, p2 and p3 in that order and then saved p4, named them (checkpoint
+// placed), and a validator started after it must load p2's answer, so that p2's next read sends its
+// ETag and GitHub answers 304, 0 charged and 1 request, as main's did (checkpoint kept). Fails, in
+// the rows where a saves without a write, with the control whose Save puts the held pages after the
+// key's (controls/round12/validator-held-after-the-key-at-save.patch), and, in the row where a
+// writes first, with the control whose write does
+// (controls/round12/validator-held-after-the-key-at-write.patch): the index names p4, p3 and p1, p2
+// evicted, and the later validator loads no answer for p2, whose read is then a full GET, 1 charged
+// and 1 request, where main's was 0 and 1.
+func TestAFailedWriteBeforeTheLeasePassesKeepsTheOrderOfReads(t *testing.T) {
+	t.Parallel()
+	index := ListingValidator(nil, "").(*listingValidator).indexKeys(0, 0)
+	used := ListingValidator(nil, "").(*listingValidator).usedKey()
+	for _, row := range []struct {
+		name   string
+		failed string
+		write  bool
+	}{
+		{name: "its read of the index fails and it saves", failed: index},
+		{name: "its read of validator.used fails and it saves", failed: used},
+		{name: "its read of the index fails and it writes, then saves", failed: index, write: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			state, raw := validatorBucket(t)
+			logs := &validatorLog{}
+			fail := &atomic.Bool{}
+			failing := bus.NewKeyValue(failingUsedReads{KeyValue: state.Legacy(), leader: state, key: row.failed, fail: fail}, state.WatchHandle(), state.Streams())
+			a, b := recencyValidator(t, failing, logs), recencyValidator(t, state, logs)
+			a.maxBytes = savePagesOfOneCharge(t, a, 3)
+			FlushListingValidator(ctx, a)
+			p1, p2, p3, p4 := readID(usedPageRead(1)), readID(usedPageRead(2)), readID(usedPageRead(3)), readID(usedPageRead(4))
+			loadPage(t, b, 3)
+			FlushListingValidator(ctx, b)
+			if got := usedNames(t, raw, b, "after b's first write"); !slices.Equal(got, []uint64{p3}) {
+				t.Fatalf("UNKNOWN: after b's first write validator.used names %x, want %x, p3", got, []uint64{p3})
+			}
+
+			loadPage(t, a, 1)
+			fail.Store(true)
+			warned := len(logs.warnings())
+			FlushListingValidator(ctx, a)
+			fail.Store(false)
+			if warnings := logs.warnings()[warned:]; len(warnings) != 1 {
+				t.Fatalf("UNKNOWN: a's write before the lease passed logged %q at WARN, want exactly 1 line: it did not fail", warnings)
+			}
+			if got := usedNames(t, raw, a, "after a's failed write"); !slices.Equal(got, []uint64{p3}) {
+				t.Fatalf("UNKNOWN: after a's failed write validator.used names %x, want %x, p3: the write landed", got, []uint64{p3})
+			}
+			loadPage(t, b, 2)
+			FlushListingValidator(ctx, b)
+			if got, want := usedNames(t, raw, b, "after b's second write"), []uint64{p3, p2}; !slices.Equal(got, want) {
+				t.Fatalf("UNKNOWN: after b's second write validator.used names %x, want %x", got, want)
+			}
+			loadPage(t, a, 3)
+			if row.write {
+				FlushListingValidator(ctx, a)
+				if got, want := usedNames(t, raw, a, "after a's write"), []uint64{p1, p2, p3}; !slices.Equal(got, want) {
+					t.Errorf("checkpoint written: after a's write validator.used names %x, want %x: p1, read before the lease passed, then p2, which b read after, then p3", got, want)
+				}
+			}
+			if _, err := a.Save(ctx, usedPageRead(4), []byte("page"), 0); err != nil {
+				t.Fatalf("UNKNOWN: a's Save of p4: %v", err)
+			}
+			if got, want := indexPages(t, a), []uint64{p4, p3, p2}; !slices.Equal(got, want) {
+				t.Errorf("checkpoint placed: after a's Save of p4 the index names %x, want %x: p4, p3, then p2, which b read after a read p1; p1 evicted, as main's LRU evicted it", got, want)
+			}
+			if !keptOn(t, state, 2) {
+				t.Errorf("checkpoint kept: a validator started after a's Save of p4 loads no answer for p2: its next read is a full GET, 1 charged, where main's LRU answered 304")
+			}
+		})
+	}
+}
+
+// An index write that answers an error takes the index's revision as unknown (indexKnown), since
+// the write may have landed, so that a later write of validator.used reads the index's first key
+// from the stream's leader and keeps no page of a key older than the index (latestIndex,
+// writeUsed). Here a validator whose writes of validator.used run only when called saves p1, p2 and
+// p3, of one charge each, with its byte bound then what the 3 pages charge, so the index names p3,
+// p2 and p1; it loads p1 and its timed write (flushUsed) writes it: validator.used must name p1. It
+// saves p4, and its index write lands but its reply is lost and the Save's context ends right
+// after, so the Save can neither read the index back nor withdraw p4: the Save must answer an
+// error, exactly 1 index write must fail, and the index must name p4, p1 and p3. It loads p3 and
+// writes it (FlushListingValidator): validator.used must name p3 alone (checkpoint written). It
+// saves p5: the index must name exactly p5, p3 and p4, in that order, p1 evicted, as main's LRU,
+// which read p1, saved p4, read p3 and saved p5, named them (checkpoint placed), and a validator
+// started after it must load p4's answer (checkpoint kept). Fails with the control whose index
+// write that answers an error leaves the index's revision known
+// (controls/round12/validator-index-unknown-after-a-lost-reply.patch): the write keeps p1,
+// validator.used names p1 and then p3, the index names p5, p3 and p1, p4 evicted, and the later
+// validator loads no answer for p4, whose read is then a full GET, 1 charged and 1 request, where
+// main's was 0 and 1.
+func TestAnIndexWriteWhoseReplyIsLostLeavesTheIndexUnknown(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	state, raw := validatorBucket(t)
+	logs := &validatorLog{}
+	var fail atomic.Bool
+	var failed atomic.Int64
+	var cancelSave context.CancelFunc
+	handle, err := faultyIndexBucket(state, func(write func() (uint64, error)) (uint64, error) {
+		if !fail.CompareAndSwap(true, false) {
+			return write()
+		}
+		failed.Add(1)
+		if _, err := write(); err != nil {
+			return 0, err
+		}
+		cancelSave()
+		return 0, errLostWriteReply
+	})(ctx)
+	if err != nil {
+		t.Fatalf("UNKNOWN: open the handle whose index write loses its reply: %v", err)
+	}
+	v := recencyValidator(t, handle, logs)
+	v.maxBytes = savePagesOfOneCharge(t, v, 3)
+	p1, p3, p4, p5 := readID(usedPageRead(1)), readID(usedPageRead(3)), readID(usedPageRead(4)), readID(usedPageRead(5))
+	loadPage(t, v, 1)
+	v.flushUsed()
+	if got := usedNames(t, raw, v, "after the timed write"); !slices.Equal(got, []uint64{p1}) {
+		t.Fatalf("UNKNOWN: after the timed write validator.used names %x, want %x, p1", got, []uint64{p1})
+	}
+
+	saveCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cancelSave = cancel
+	fail.Store(true)
+	if _, err := v.Save(saveCtx, usedPageRead(4), []byte("page"), 0); err == nil || failed.Load() != 1 {
+		t.Fatalf("UNKNOWN: the Save of p4 answered %v, and %d index writes lost their reply; want an error and 1", err, failed.Load())
+	}
+	if got, want := indexPages(t, v), []uint64{p4, p1, p3}; !slices.Equal(got, want) {
+		t.Fatalf("UNKNOWN: after the Save of p4 the index names %x, want %x: its index write did not land", got, want)
+	}
+	loadPage(t, v, 3)
+	FlushListingValidator(ctx, v)
+	if got, want := usedNames(t, raw, v, "after the write of p3"), []uint64{p3}; !slices.Equal(got, want) {
+		t.Errorf("checkpoint written: after the write of p3 validator.used names %x, want %x, p3 alone: p1, which the Save of p4 placed, would go first again", got, want)
+	}
+	if _, err := v.Save(ctx, usedPageRead(5), []byte("page"), 0); err != nil {
+		t.Fatalf("UNKNOWN: the Save of p5: %v", err)
+	}
+	if got, want := indexPages(t, v), []uint64{p5, p3, p4}; !slices.Equal(got, want) {
+		t.Errorf("checkpoint placed: after the Save of p5 the index names %x, want %x: p5, p3, then p4; p1 evicted, as main's LRU evicted it", got, want)
+	}
+	if !keptOn(t, state, 4) {
+		t.Errorf("checkpoint kept: a validator started after the Save of p5 loads no answer for p4: its next read is a full GET, 1 charged, where main's LRU answered 304")
+	}
+}
+
 // A Save whose read of validator.used, from the stream's leader, fails places the pages its process
 // noted and has not written, and those it wrote that no Save placed since (unplaced), alone, and
 // the failed read is logged (readUsed). Here readUsed reads the key, which holds nothing, with a
