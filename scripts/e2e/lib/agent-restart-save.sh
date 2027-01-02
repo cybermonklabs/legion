@@ -156,13 +156,13 @@ saves_fail() {
     sleep 5
   done
   sleep 60
-  # shellcheck disable=SC2016
-  [ "$program" = codex ] || both talks 600 "$at_work >= $agents" || unknown "not every agent is at work, so nothing waits to be saved"
+  all_work "$agents"
   both take claims
   both keep_before
   if [ "$what" = save-fails ]; then
     refuses 30 brief
     sleep 150
+    all_work "$agents"
   fi
   down_at=$(date +%s)
   refuses 180 long
@@ -170,6 +170,10 @@ saves_fail() {
   sleep 120
   both take claims published
   save_reading >"$dir/run.json" || unknown "the readings cannot be joined"
+}
+
+all_work() {
+  [ "$program" = codex ] || both talks 600 "$at_work >= $1" || unknown "not every agent is at work, so nothing waits to be saved"
 }
 
 # shellcheck disable=SC2016

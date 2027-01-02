@@ -27,7 +27,7 @@
 #
 # On pods, for each case FILE is scripts/e2e/agent-restart-texts/RUN.md for claude-code and RUN-NAME.md for each other
 # NAME, also when --spec-file is missing, and the runs of stops and bars take the text of paused. They need claude-code
-# or omp as NAME, since no other conversation can be read. save-failure reads no conversation, so it takes codex too.
+# or omp as NAME, since no other conversation can be read. save-failure takes codex too, and cannot see whether it works.
 # Each needs AGENT_STAGING: the absolute path of scripts/e2e/agent-staging.ts on staging or on a copy, or of a stand-in,
 # which causes each fault and reads what happened. Its head has its calls. The runs daemon-down, daemon-stops,
 # daemon-rollout, no-daemon and cannot-start end the daemon of the whole project, and cannot-start and no-controller

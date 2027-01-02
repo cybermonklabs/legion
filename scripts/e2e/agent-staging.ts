@@ -1194,7 +1194,7 @@ function pausedOf({ stopped, left }: Paused): number {
 
 function endPrograms(role: string, seconds: number, file: string) {
   const fs = require("node:fs") as typeof import("node:fs");
-  fs.writeFileSync(file, "");
+  fs.writeFileSync(file, "", { flag: "a" });
   const until = Date.now() + seconds * 1000;
   while (Date.now() < until && fs.existsSync(file)) {
     for (const pid of fs.readdirSync("/proc").filter((name) => /^\d+$/.test(name)))
