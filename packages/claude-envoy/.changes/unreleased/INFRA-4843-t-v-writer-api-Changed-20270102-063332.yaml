@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The bundled `dispatch verification` prints the decision's revision first, and takes
+  `--revision <r>` for a stored decision or `--live` for a decision made for the read.
+time: 2027-01-02T06:33:33Z
+custom:
+  Issue: INFRA-4843

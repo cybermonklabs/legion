@@ -134,6 +134,10 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 	"GET /api/v2/verification": {
 		{Name: "a repo that is no owner/name", Change: refusalQueryReplaced("repo", "acme"), Code: apicode.InvalidRepository},
 		{Name: "a number below 1", Change: refusalQueryReplaced("number", "0"), Code: apicode.InvalidQuery},
+		{Name: "a revision below 1", Change: refusalQueryReplaced("revision", "0"), Code: apicode.InvalidQuery},
+		{Name: "a revision beside live=true", Change: func(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+			return refusalQueryReplaced("live", "true")(t, tour, refusalQueryReplaced("revision", "7")(t, tour, request))
+		}, Code: apicode.InvalidQuery},
 	},
 	"GET /api/v2/repositories/{owner}/{repo}/forward-merge": {
 		{Name: "an owner that is no GitHub owner", Change: refusalPath("owner", "bad owner"), Code: apicode.InvalidRepository},

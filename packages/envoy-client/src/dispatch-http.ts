@@ -2337,8 +2337,17 @@ export class DispatchClient {
     return this.#json("GET", ["api", "v2", "merge-bot", "staging"], undefined, { repo, day });
   }
 
-  async verification(repo: string, number: number): Promise<VerificationAnswer> {
-    return this.#json("GET", ["api", "v2", "verification"], undefined, { repo, number });
+  async verification(
+    repo: string,
+    number: number,
+    read: { revision?: number; live?: boolean } = {}
+  ): Promise<VerificationAnswer> {
+    return this.#json("GET", ["api", "v2", "verification"], undefined, {
+      repo,
+      number,
+      ...(read.revision === undefined ? {} : { revision: read.revision }),
+      ...(read.live === true ? { live: "true" } : {}),
+    });
   }
 
   async retractResult(
