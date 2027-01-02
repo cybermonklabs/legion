@@ -441,6 +441,7 @@ func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
 	committed = true
 	logSessionClaim(session.Decided.Session, session.Principal, session.Registrar, "", take, fixed)
 	stateAuthority(response, request, session.Decided)
+	p.tellLogin(ctx, session.Decided)
 	p.oauth.WriteAccessResponse(ctx, w, request, response)
 }
 

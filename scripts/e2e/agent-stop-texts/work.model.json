@@ -21,7 +21,7 @@
       "until": "Plan version 2"
     },
     {
-      "bash": "dispatch artifact --issue ${ISSUE} --name plan.md --content ':::plan_task{#turn role=\"implementer\" agent=\"turn\" merges=\"false\"}\nRun the command that the issue gives for the implementer turn, as the issue says.\n:::\n\n:::plan_task{#check role=\"reviewer\" agent=\"check\" needs=\"dispatch://${ISSUE}/artifact/plan-md#b-turn\" attests=\"dispatch://${ISSUE}/artifact/plan-md#b-turn\" merges=\"false\"}\nThis task never starts, because the task turn never reports.\n:::'",
+      "bash": "T=$(dispatch doc-read --issue ${ISSUE} --artifact plan.md | sed -n 's/^Document token: //p') && dispatch artifact --issue ${ISSUE} --name plan.md --force --precondition-json \"{\\\"document\\\":\\\"$T\\\"}\" --content ':::plan_task{#turn role=\"implementer\" agent=\"turn\" merges=\"false\"}\nRun the command that the issue gives for the implementer turn, as the issue says.\n:::\n\n:::plan_task{#check role=\"reviewer\" agent=\"check\" needs=\"dispatch://${ISSUE}/artifact/plan-md#b-turn\" attests=\"dispatch://${ISSUE}/artifact/plan-md#b-turn\" merges=\"false\"}\nThis task never starts, because the task turn never reports.\n:::'",
       "timeout": 120
     },
     {

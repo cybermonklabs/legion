@@ -134,19 +134,6 @@ type ListenerContainer struct {
 // ListenerStartPeriod allows the listener to connect and read its first copies.
 const ListenerStartPeriod = 300
 
-const listenerWaitForRoleTokens = `attempts=60
-for token_file do
-    until [ -f "$token_file" ] && [ -r "$token_file" ] && [ -s "$token_file" ]; do
-        if [ "$attempts" -eq 0 ]; then
-            printf 'listener role-token file did not become readable: %s\n' "$token_file" >&2
-            exit 1
-        fi
-        attempts=$((attempts - 1))
-        sleep 2
-    done
-done
-exec "$0"`
-
 func ListenerContainerDefinitions(c ListenerContainer) (string, error) {
 	if c.SeedSecretArn != nil && c.Env.Settings.NATSServiceTokenFile != "" {
 		return "", core.InputErrorf("seedSecretArn", "seedSecretArn cannot be used with a NATS service token file")
@@ -177,11 +164,12 @@ func ListenerContainerDefinitions(c ListenerContainer) (string, error) {
 		secrets = append(secrets, secret(core.EnvNATSSeed, *c.SeedSecretArn))
 	}
 
+	var entryPoint []string
 	command := []string{"/usr/local/bin/envoy-listener"}
 	tokenFiles := slices.DeleteFunc([]string{c.Env.Settings.NATSServiceTokenFile, c.Env.Settings.AgentSecretsAccountTokenFile},
 		func(file string) bool { return file == "" })
 	if len(tokenFiles) != 0 {
-		command = append([]string{listenerWaitForRoleTokens, command[0]}, tokenFiles...)
+		entryPoint, command = StartAfterRoleTokens(command[0], tokenFiles...)
 	}
 
 	listener := core.Object{
@@ -196,8 +184,8 @@ func ListenerContainerDefinitions(c ListenerContainer) (string, error) {
 			fmt.Sprintf(`u="http://$(hostname -i | cut -d' ' -f1):%d"; if [ -e /tmp/has-served ]; then curl -sf "$u/livez"; else h=$(curl -sf "$u/healthz") && case "$h" in *'"status":"%s"'*) ;; *) touch /tmp/has-served;; esac; fi || exit 1`, ListenerPort, listenerwire.HealthStarting), ListenerStartPeriod)},
 		{Key: "logConfiguration", Value: logConfiguration(c.LogGroup, c.Region, ListenerContainerName)},
 	}
-	if len(tokenFiles) != 0 {
-		listener = append(listener, core.Field{Key: "entryPoint", Value: []string{"/bin/sh", "-ec"}})
+	if len(entryPoint) != 0 {
+		listener = append(listener, core.Field{Key: "entryPoint", Value: entryPoint})
 	}
 	if len(c.MountPoints) != 0 {
 		listener = append(listener, core.Field{Key: "mountPoints", Value: c.MountPoints})

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -189,6 +190,8 @@ func New(c Config) (*Provider, error) {
 var (
 	repositoryIDPattern       = regexp.MustCompile(`^[1-9][0-9]*$`)
 	deployWorkflowPathPattern = regexp.MustCompile(`^\.github/workflows/[A-Za-z0-9._-]+\.ya?ml$`)
+	deployEnvironmentPattern  = regexp.MustCompile(`^[A-Za-z0-9._-]{1,255}$`)
+	deployEventPattern        = regexp.MustCompile(`^[a-z][a-z_]{0,63}$`)
 )
 
 // LoadConfig and New validate deploy entries with the same rules.
@@ -205,8 +208,28 @@ func checkDeployEntry(entry DeployEntry) error {
 	if err := CheckWorkflowRef(entry.Ref); err != nil {
 		return err
 	}
-	if !deployWorkflowPathPattern.MatchString(entry.Recorder) {
-		return fmt.Errorf("the recorder path %q must name a literal .yml or .yaml file in .github/workflows/", entry.Recorder)
+	topLevel := entry.Recorder == TopLevelRecorder
+	if !topLevel && !deployWorkflowPathPattern.MatchString(entry.Recorder) {
+		return fmt.Errorf("the recorder path %q must name a literal .yml or .yaml file in .github/workflows/, or be %s for a job written in the caller itself", entry.Recorder, TopLevelRecorder)
+	}
+	if topLevel && len(entry.Environments) == 0 {
+		return fmt.Errorf("the recorder %[1]s, a job written in the caller itself, must list the environments reserved for it, as %[1]s:<environment>[,<environment>]...: a workflow runs many jobs, and only the environment tells its deploying job from the others, so each listed environment must be reserved for that job", TopLevelRecorder)
+	}
+	for i, environment := range entry.Environments {
+		if !deployEnvironmentPattern.MatchString(environment) {
+			return fmt.Errorf("the environment %q must be 1 to 255 letters, digits, '.', '_' or '-'", environment)
+		}
+		if slices.Contains(entry.Environments[:i], environment) {
+			return fmt.Errorf("the environment %q is listed twice", environment)
+		}
+	}
+	for i, event := range entry.Events {
+		if !deployEventPattern.MatchString(event) {
+			return fmt.Errorf("the event %q must be a GitHub event name: a lowercase letter, then up to 63 lowercase letters and '_'", event)
+		}
+		if slices.Contains(entry.Events[:i], event) {
+			return fmt.Errorf("the event %q is listed twice", event)
+		}
 	}
 	if entry.Session == "" {
 		return errors.New("the session is required, so that each deploy record names one writer")
@@ -218,7 +241,8 @@ func checkDeployEntry(entry DeployEntry) error {
 }
 
 // reserveDeployPaths reserves a caller exclusively, and a recorder for recorder use only.
-// Neither reservation depends on the entry's ref or repository ID.
+// Neither reservation depends on the entry's ref or repository ID. A TopLevelRecorder entry's
+// job is written in its caller, so it reserves the caller alone.
 func reserveDeployPaths(entry DeployEntry, where string, callers, recorders map[resultKey]string) error {
 	caller := resultKey{entry.Repository, entry.Workflow}
 	if other := callers[caller]; other != "" {
@@ -226,6 +250,10 @@ func reserveDeployPaths(entry DeployEntry, where string, callers, recorders map[
 	}
 	if other := recorders[caller]; other != "" {
 		return fmt.Errorf("%s and %s both name the workflow %s/%s, as caller and recorder", where, other, caller.repository, caller.workflow)
+	}
+	if entry.Recorder == TopLevelRecorder {
+		callers[caller] = where
+		return nil
 	}
 	recorder := resultKey{entry.Repository, entry.Recorder}
 	if recorder == caller {
@@ -264,7 +292,9 @@ func (p *Provider) addDeploys(entries []DeployEntry, spelledBy map[string]string
 		}
 		spelledBy[principal] = where
 		p.deploys[resultKey{entry.Repository, entry.Workflow}] = entry
-		p.deploys[resultKey{entry.Repository, entry.Recorder}] = DeployEntry{}
+		if entry.Recorder != TopLevelRecorder {
+			p.deploys[resultKey{entry.Repository, entry.Recorder}] = DeployEntry{}
+		}
 		p.listings = append(p.listings, exchange.Listing{Where: where, Principal: principal, Session: exchange.FixedSessions(entry.Session)})
 	}
 	return nil

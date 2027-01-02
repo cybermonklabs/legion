@@ -1,6 +1,7 @@
 export { macBaseKeymap } from "@milkdown/kit/prose/commands";
 export { DOMSerializer, type Node as ProseMirrorNode, Schema } from "@milkdown/kit/prose/model";
-export { EditorState, Plugin, TextSelection } from "@milkdown/kit/prose/state";
+export { AllSelection, EditorState, Plugin, TextSelection } from "@milkdown/kit/prose/state";
+export { CellSelection } from "@milkdown/kit/prose/tables";
 export { EditorView, type NodeView } from "@milkdown/kit/prose/view";
 export { prosemirrorJSONToYXmlFragment } from "y-prosemirror";
 export { Awareness } from "y-protocols/awareness";
