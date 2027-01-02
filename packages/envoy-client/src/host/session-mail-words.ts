@@ -1,4 +1,9 @@
 import {
+  DISPATCH_ISSUE_TOPIC_PREFIX,
+  GITHUB_TOPIC_PREFIX,
+  ISSUE_KEY_PATTERN,
+} from "@legion/contracts";
+import {
   AGENT_INPUT_IN_FAMILY,
   parseAgentInputSubject,
   type SessionMailPageGap,
@@ -122,6 +127,45 @@ export function startOf({ since, open_start }: SessionMailPageGap, own: MissingS
   return { since: Math.min(since, own.since), orEarlier: own.orEarlier };
 }
 
+type NameOf = (tokens: readonly string[]) => string | undefined;
+
+const issueOf: NameOf = (tokens) =>
+  tokens.slice(0, 2).find((token) => ISSUE_KEY_PATTERN.test(token));
+
+const GITHUB_NAME = /^[A-Za-z0-9-]+$/;
+const pullRequestOf: NameOf = ([owner = "", repo = "", kind, number = ""]) =>
+  kind === "pr" && [owner, repo].every((name) => GITHUB_NAME.test(name)) && /^\d+$/.test(number)
+    ? `https://github.com/${owner}/${repo}/pull/${number}`
+    : undefined;
+
+const namesIn = (topics: readonly string[], prefix: string, nameOf: NameOf): readonly string[] => [
+  ...new Set(
+    topics.flatMap((topic) =>
+      topic.startsWith(prefix) ? (nameOf(topic.slice(prefix.length).split(".")) ?? []) : []
+    )
+  ),
+];
+
+const NAMED_MAX = 10;
+const firstOf = (names: readonly string[], others: string): string => {
+  const left = names.length - NAMED_MAX;
+  return `${names.slice(0, NAMED_MAX).join(", ")}${left > 0 ? ` and ${left} ${others}` : ""}`;
+};
+
+function catchUpWords(topics: readonly string[]): string {
+  const issues = namesIn(topics, DISPATCH_ISSUE_TOPIC_PREFIX, issueOf);
+  const pullRequests = namesIn(topics, GITHUB_TOPIC_PREFIX, pullRequestOf);
+  const ofIssues =
+    issues.length === 0
+      ? ""
+      : ` To see what happened in ${firstOf(issues, "more issues")}, run \`dispatch read --ref dispatch://<KEY>/log --events 50\` for each of them. It prints the newest events, oldest first. If the first one is later than the time above, run it again with a larger number.`;
+  const ofPullRequests =
+    pullRequests.length === 0
+      ? ""
+      : ` Look also at these pull requests on GitHub: ${firstOf(pullRequests, "more")}.`;
+  return ofIssues + ofPullRequests;
+}
+
 export function lossWords(session: string, losses: readonly Loss[], reader: GapReader): string {
   const start: Start = {
     since: Math.min(...losses.map((loss) => loss.start.since)),
@@ -132,7 +176,7 @@ export function lossWords(session: string, losses: readonly Loss[], reader: GapR
   const words: string[] = [];
   if (canName && losses.some(({ followsSlept }) => followsSlept))
     words.push(
-      `Messages of these topics ${sinceWords(start)} may be missing: ${reader.topics.join(", ")}.${lateOnes(start, "your")} This session follows them again from now on.${reader.replacesOthers ? " Messages to a session that this one replaced may no longer come here." : ""}`
+      `Messages of these topics ${sinceWords(start)} may be missing: ${reader.topics.join(", ")}.${lateOnes(start, "your")} This session follows them again from now on.${reader.replacesOthers ? " Messages to a session that this one replaced may no longer come here." : ""}${catchUpWords(reader.topics)}`
     );
   if (!canName || losses.some(({ followsSlept }) => !followsSlept))
     words.push(
