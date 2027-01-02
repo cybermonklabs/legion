@@ -209,12 +209,12 @@ func CheckTexts(markdown string, offsets []pmdoc.BlockOffset) map[string]string 
 	return texts
 }
 
-// EqualCheckWords reports whether two texts of a check block hold the same words: the same body
-// and the same attributes, branches aside.
+// EqualCheckWords reports whether two texts of a check block hold the same words: the same body,
+// however Markdown spells it, and the same attributes, branches aside.
 func EqualCheckWords(before, after string) bool {
 	beforeOpen, beforeBody, beforeLine := strings.Cut(before, "\n")
 	afterOpen, afterBody, afterLine := strings.Cut(after, "\n")
-	if !beforeLine || !afterLine || beforeBody != afterBody {
+	if !beforeLine || !afterLine {
 		return false
 	}
 	beforeKind, beforeAttrs, beforeOK := pmdoc.ParseTypedDirectiveOpen(strings.TrimSuffix(beforeOpen, "\r"))
@@ -224,5 +224,37 @@ func EqualCheckWords(before, after string) bool {
 	}
 	delete(beforeAttrs, "branches")
 	delete(afterAttrs, "branches")
-	return maps.Equal(beforeAttrs, afterAttrs)
+	if !maps.Equal(beforeAttrs, afterAttrs) {
+		return false
+	}
+	return beforeBody == afterBody || equalCheckBodies(before, after)
+}
+
+func equalCheckBodies(before, after string) bool {
+	beforeCheck, afterCheck := parsedCheck(before), parsedCheck(after)
+	return beforeCheck != nil && afterCheck != nil && equalChildren(beforeCheck, afterCheck)
+}
+
+func equalChildren(before, after *pmdoc.Node) bool {
+	if len(before.Children) != len(after.Children) {
+		return false
+	}
+	for index, child := range before.Children {
+		if !child.Equal(after.Children[index]) {
+			return false
+		}
+	}
+	return true
+}
+
+func parsedCheck(text string) *pmdoc.Node {
+	tree, err := pmdoc.Parse(text)
+	if err != nil {
+		return nil
+	}
+	checks := checkBlockNodes(tree)
+	if len(checks) != 1 {
+		return nil
+	}
+	return checks[0]
 }

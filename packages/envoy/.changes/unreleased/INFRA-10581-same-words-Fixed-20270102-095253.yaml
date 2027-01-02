@@ -1,14 +1,19 @@
 kind: Fixed
 body: |-
-  A document write, settlement and the record of a hand result now judge whether a result recorded
-  by hand is against a check's words as the results read does. A change of only the check's
-  `branches`, or a new spelling of the same words by the block index, does not move its words.
-  Before, these three compared text sums alone. So a check that carried `ci_check` and held a result
-  recorded by hand against its words, whose `branches` then changed, kept its `ci_check` and refused
-  every new hand result with `CHECK_PROVED_BY_CI`, while the results read found it ordinary: no pass
-  could stand for it. Now settlement takes its `ci_check` off, a write that gives it one is refused
-  with `INVALID_CI_CHECK`, and a new hand result is recorded. Where a write cannot read a check's
-  words, every result recorded by hand against the check counts.
+  A document write, settlement, the record of a hand result and a read at a cut now judge whether a
+  result recorded by hand is against a check's words as the present results read does. A change of
+  only the check's `branches`, or a new spelling of the same words, by the block index or by the
+  writer, does not move its words. Before, the write, settlement and the record compared text sums
+  alone. So a check that carried `ci_check` and held a result recorded by hand against its words,
+  whose `branches` then changed, kept its `ci_check` and refused every new hand result with
+  `CHECK_PROVED_BY_CI`, while the results read found it ordinary. Now settlement takes its
+  `ci_check` off, a write that gives it one is refused with `INVALID_CI_CHECK`, and a new hand result
+  is recorded. A write that keeps a check's `ci_check` and gives it back the words of a hand result
+  is refused with `INVALID_CI_CHECK` too. Settlement no longer takes `ci_check` off a check whose
+  words an edit changed after settlement read them: it settles the document again as it is then. A
+  read at a cut judges a check from every result recorded against it, also the results its reader
+  may not see, as the present read does. Where a write cannot read a check's words, every result
+  recorded by hand against the check counts.
 time: 2027-01-02T09:52:53Z
 custom:
   Issue: INFRA-10581-same-words

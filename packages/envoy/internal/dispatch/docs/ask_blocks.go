@@ -233,6 +233,7 @@ type blockRepair struct {
 	blockID   string
 	blockType string
 	waiting   bool
+	words     *pmdoc.Node
 	set       func(*pmdoc.Node) bool
 }
 
@@ -269,6 +270,15 @@ func (r *settlementReconciliation) repair(node *pmdoc.Node, blockID string, set 
 	return true
 }
 
+func (r *settlementReconciliation) repairJudgedWords(node *pmdoc.Node, blockID string, set func(*pmdoc.Node) bool) bool {
+	words := node.Clone()
+	if !r.repair(node, blockID, set) {
+		return false
+	}
+	r.repairs[len(r.repairs)-1].words = words
+	return true
+}
+
 func (r *settlementReconciliation) repairAsk(node *pmdoc.Node, blockID string, set func(*pmdoc.Node) bool, event *model.Event) bool {
 	if !r.repair(node, blockID, set) {
 		return false
@@ -291,10 +301,20 @@ func (r *settlementReconciliation) writeLive(live *pmdoc.Node) (bool, error) {
 			return false, errPlanOvertaken
 		}
 	}
-	return r.repairLive(live) || len(r.wordings) > 0, nil
+	holders := r.repairHolders(live)
+	for _, repair := range r.repairs {
+		if repair.words != nil && !sameWordsButBranches(repair.words, holders[repair.blockID]) {
+			return false, errPlanOvertaken
+		}
+	}
+	return r.repairHeld(holders) || len(r.wordings) > 0, nil
 }
 
 func (r *settlementReconciliation) repairLive(live *pmdoc.Node) bool {
+	return r.repairHeld(r.repairHolders(live))
+}
+
+func (r *settlementReconciliation) repairHolders(live *pmdoc.Node) map[string]*pmdoc.Node {
 	holders := make(map[string]*pmdoc.Node, len(r.repairs))
 	for _, repair := range r.repairs {
 		holders[repair.blockID] = nil
@@ -308,6 +328,10 @@ func (r *settlementReconciliation) repairLive(live *pmdoc.Node) bool {
 		}
 		return unfound > 0
 	})
+	return holders
+}
+
+func (r *settlementReconciliation) repairHeld(holders map[string]*pmdoc.Node) bool {
 	changed := false
 	for _, repair := range r.repairs {
 		holder := holders[repair.blockID]
@@ -323,6 +347,17 @@ func (r *settlementReconciliation) repairLive(live *pmdoc.Node) bool {
 		}
 	}
 	return changed
+}
+
+func sameWordsButBranches(judged, live *pmdoc.Node) bool {
+	return live != nil && withoutBranches(judged).Equal(withoutBranches(live))
+}
+
+func withoutBranches(node *pmdoc.Node) *pmdoc.Node {
+	copied := *node
+	copied.Attrs.Block = maps.Clone(node.Attrs.Block)
+	delete(copied.Attrs.Block, "branches")
+	return &copied
 }
 
 func (r *settlementReconciliation) nameVersion(
