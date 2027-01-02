@@ -1,0 +1,13 @@
+Fault: a tester report whose handoff names no check states serial is refused, so a tester must give a serial it cannot know and gets no immediate receipt
+Expect: record the bound attempt's report: status=400 body=.*check states serial
+diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+index 47ebf2ee5b70..6c53253f1136 100644
+--- a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+@@ -674,2 +674,6 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
+ 		receipt.HandoffID, receipt.HandoffVersion = handoff.ID, handoff.Version
++		var serial *int64
++		if taskReport != nil && taskReport.task.Testing() && write.tx.QueryRow(ctx, `select check_states_serial from handoffs where id = $1::uuid`, handoff.ID).Scan(&serial) == nil && serial == nil {
++			return write.keepRefusal(launch.Number, core.Errorf(apicode.RunReportInput, "the tester report's handoff names no check states serial"))
++		}
+ 		events = append(events, handoffRecordedEvent(handoff, author, input.Body))

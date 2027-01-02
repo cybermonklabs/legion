@@ -1,5 +1,5 @@
 Fault: a verified close takes the child's delivered work as enough while its required post-merge check still has no pass
-Expect: the close answered 200 \{.*"outcome":"closed"
+Expect: (?:the close answered 200 \{.*"outcome":"closed")|(?:the child [A-Z]+-[0-9]+ closed while its required check [a-z0-9-]+ had no pass)
 diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
 index c7d044c19ae..0f97b9e6060 100644
 --- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go

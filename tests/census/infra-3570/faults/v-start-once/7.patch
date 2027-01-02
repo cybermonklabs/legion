@@ -1,0 +1,26 @@
+Fault: Dispatch takes the managing architect's todo on a child a person paused: the resume of a parked child no longer reads who stopped it
+Expect: the root's architect's todo of .* in icebox = 200 .*want 403 STATUS_WRITE_NOT_PERMITTED
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_status_rights.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_status_rights.go
+index f4eb13c..2803ade 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_status_rights.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_status_rights.go
+@@ -275,9 +275,6 @@ func (s *Server) authorizeManagementWriteAs(ctx context.Context, q core.Queryer,
+ 	case managingPark:
+ 		authorization.parkRole = managingParentParkRole
+ 	case ownParkResume:
+-		if err := requireClearChildStop(ctx, q, step, session); err != nil {
+-			return statusAuthorization{}, err
+-		}
+ 		if step.StatusBefore == "backlog" {
+ 			reason, err := childTriageHold(ctx, q, step.Key, step.Project)
+ 			if err != nil {
+@@ -287,9 +284,6 @@ func (s *Server) authorizeManagementWriteAs(ctx context.Context, q core.Queryer,
+ 				return authorization, refuseAgentStatus(ctx, q, step, status, before, after, session)
+ 			}
+ 		}
+-		if err := requireManagingParentPark(ctx, q, step, session, after.ArchitectOn); err != nil {
+-			return statusAuthorization{}, err
+-		}
+ 		authorization.ManagingResume = true
+ 		if !attribute {
+ 			return authorization, RequireRunnableChild(ctx, q, step.Key)

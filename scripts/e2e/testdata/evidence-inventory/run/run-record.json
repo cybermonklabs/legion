@@ -18,7 +18,7 @@
   ],
   "exit": 0,
   "evidence": {
-   "object": "gs://build-results/results/legion/20270102T120000Z-cccccccccccc-f1x7/artifacts.tar.gz",
+   "object": "results/legion/20270102T120000Z-cccccccccccc-f1x7/artifacts.tar.gz",
    "sha256": "filled-in-by-the-test"
   },
   "job": {

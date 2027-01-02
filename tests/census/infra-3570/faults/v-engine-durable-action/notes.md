@@ -10,3 +10,29 @@
 - Fault 1: the control row is TestAReleaseEndsALaunchBoundToNoProcess at its "launch bound to the queued claim's generation with no process" assertion. The real-process test TestABootAdoptsTheRealProcessACrashedLaunchStartedAndRecordsNoneForOneItDidNotStart fails earlier under the same patch (the exact tmux search left starts held) and never reaches its runtime-work assertion.
 - Fault 1 row names the subtests of_its_project and of_its_task: the parent test has no assertion line of its own (its lines stand in the subtests), which the proof program refuses. Framed run (-test.v=test2json, the program's filter) read with go_cases: both subtests fail with the Expect line as their only message; base passes.
 - Build cluster, Bazel, with each patch applied on a throwaway ref (deleted after): daemon_test_shard_58 with the program's filter for fault 1's two subtests, and daemon_real_task_process_test for fault 2; go_cases on each test.log reads every named case red at the Expect line, package end FAIL, no crash line.
+
+## Joined scenario test
+
+Joined test: packages/daemon/internal/daemon/durable_action_joined_test.go, TestADurableTaskActionEndsInOneWorkingProcessOrAnUnstartedEndAcrossCrashesAndALostAnswer (both twins; treatment rows on daemon_test_shard_58 and daemon_test_shard_59, control rows 1 and 2 on the same targets). Story on LEGION-209 (task check, one attempt, one claim) and LEGION-210 (task check, start call never runs), real scratch Dispatch, the daemon's own launchSelectedTask, real tmux panes of the real-process fixture with a stand-in agent that records the prompt it read under HOME/taken/<pid>.
+
+| Words part | Assertion (file:line) |
+|---|---|
+| S3, run: connection broken after the take commits, before its answer | durable_action_joined_test.go:395, :400 (one committed take, one event, answer never arrived), :406 (daemon keeps the take under its request id) |
+| S3: the same answer under the original key, one effect, same issue | :421 (same request, same grant, no new event), :429 (daemon records that attempt once), :441 (Dispatch: one attempt, one take receipt naming it, no new event, same revision) |
+| Run: crash immediately before and after the start call | :466-:493 (both interruption points reached in one daemon life; no write after the death; the pane the start call opened belongs to the claim) |
+| Run: real runtime process alive after the start-call crash | :495 (the agent of LEGION-209 takes its work before the boot) |
+| S1, S4: each receipt matches a real process taking work; no receipt for the never-started action | :512, :515 (LEGION-210 receipts), :518 (LEGION-209 receipts: live pid and start ticks, own claim, prompt with its attempt and binding) |
+| S1: never-started action has no receipt and no prompt | :523, :528, :532 |
+| Run: observe adopted process identity | :538 (claim and launch name the incarnation the start call returned, same generation), :545 (Dispatch binding and attempt match the adopted launch) |
+| S2, S5: adopted, not launched twice; no attempt has two processes | :552-:561 (two more launches after the boot make no start call; one live pane; only that agent read the prompt) |
+| S1, run: terminal reason if no process receives work | :565-:578 (release ends LEGION-210's launch as never started: ended, generation 0, no locator or session, no agent, no start) |
+
+Controls (build cluster, Bazel with race, probe refs of check-cases de920cf682c0 plus the new file; gocases.py on each test.log):
+- 1.patch (ref 2b1c5a7e48b2): red, first failure durable_action_joined_test.go:512 "the launch of LEGION-210 records the process , which is no live process that took its work: the locator ... names no incarnation of a process; its start call never ran, so want the launch bound to the queued claim's generation with no process, or unbound"; gocases: the case fails with an expect-match, package end FAIL, no crash. Later failures in the same run: :518 (LEGION-209's launch keeps the locator with no incarnation after adoption), :523 (boot holds LEGION-210's start), :528, :538, :565 (release refused: locator with no runtime).
+- 2.patch (ref 5ae61e02ac50): red, first failure durable_action_joined_test.go:512 "the claim of LEGION-210 records the process <pid>:<ticks>, which is no live process that took its work: the agent <pid> read the prompt ... of LEGION-209 ..."; gocases: expect-match, package end FAIL, no crash. Later: the same for the launch receipt (:512), :528, :571, :577 (the release stopped the adopted pane of LEGION-209).
+
+Treatment evidence: local run with race on check-cases 549cb1b1b113: PASS 22.8 s (logs/DurableJoined.dev4.log). Build cluster: base ref a8294d2809c8 (check-cases de920cf682c0) on daemon_test_shard_58 PASS 15.42 s and on daemon_test_shard_59 PASS 10.58 s; origin/main f93ce8bcf82d ref 910dad4fed80 on daemon_test_shard_58 PASS 16.29 s. Test logs under logs/art.*.
+
+Gazelle: the new file adds no import the daemon_test deps lack, and srcs is a kept glob; the cluster --sh run could not find bazel on PATH (rc 127), so Gazelle itself was not run.
+
+Observation (not a gap): the replayed take answer carries the same task, attempt and team run, and its write-recipient list names no event, where the lost answer named the one event of the commit.

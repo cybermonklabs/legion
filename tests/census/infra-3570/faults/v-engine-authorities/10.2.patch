@@ -1,0 +1,11 @@
+Fault: the tmux runtime claims the Sandbox's way of opening task worktrees through a launcher, so the daemon records a pod worktree for a tmux pane's task and the tmux route is missing from the record
+Expect: the tmux start is not the tmux way: .*pod worktree on record "legion/LEGION-209[.]task-[0-9a-f]+[.]native"
+diff --git a/packages/daemon/internal/runtime/tmux/tmux.go b/packages/daemon/internal/runtime/tmux/tmux.go
+index 355ba62064b0..a4f9376f2fb5 100644
+--- a/packages/daemon/internal/runtime/tmux/tmux.go
++++ b/packages/daemon/internal/runtime/tmux/tmux.go
+@@ -319,2 +319,4 @@ func (r *Runtime) ProvisionsWorkspaces() bool { return false }
+ 
++func (*Runtime) SupportsTaskWorktrees() bool { return true }
++
+ func (r *Runtime) ProvisionBound() time.Duration { return 0 }

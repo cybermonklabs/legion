@@ -1,5 +1,5 @@
 Fault: The source daemon can write with its former plan attempt after another team takes management.
-Expect: former source daemon plan write returned HTTP 200, want HTTP 409
+Expect: (?:former source daemon plan write returned HTTP 200, want HTTP 409)|(?:the former holder's delayed plan change returned HTTP 200, want HTTP 409)
 diff --git a/packages/envoy/internal/dispatch/api/core/task_take_authority.go b/packages/envoy/internal/dispatch/api/core/task_take_authority.go
 index 4c28ec2f1fb..209f458edd8 100644
 --- a/packages/envoy/internal/dispatch/api/core/task_take_authority.go

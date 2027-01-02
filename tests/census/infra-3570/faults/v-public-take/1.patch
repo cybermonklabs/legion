@@ -1,5 +1,5 @@
 Fault: the repository answer read with the installation token loses its numeric id, so registering the default repository records no repository id
-Expect: the default repository write recorded a repository id = false, want true
+Expect: the default repository write recorded a repository id = false, want true|registered source repository ID = 0, want 81
 diff --git a/packages/envoy/internal/dispatch/githubapp/commits.go b/packages/envoy/internal/dispatch/githubapp/commits.go
 index 0c7ed719e4c6..064204c2e901 100644
 --- a/packages/envoy/internal/dispatch/githubapp/commits.go

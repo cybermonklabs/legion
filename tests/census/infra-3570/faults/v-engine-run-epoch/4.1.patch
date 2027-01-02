@@ -1,0 +1,12 @@
+Fault: the reconcile that releases a stopped issue's task no longer stops the process of the agent that was working on it, so once the launcher link returns the original agent lives on until another path ends it
+Expect: (5s after the launcher link returned no stop reached the original agent of \S+, which is alive=true|the runtime stopped the original agent .+ after the launcher link returned at .+, want it within 1s)
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 138693f8042..8273ec0458f 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -2560,5 +2560,2 @@ func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch stor
+ 	}
+-	if err := m.StopTaskProcess(ctx, launch.ProcessGeneration); err != nil {
+-		return err
+-	}
+ 	return w.bootStore.RecordTaskProcessExit(ctx, launch)
