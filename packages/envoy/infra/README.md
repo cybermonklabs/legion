@@ -10,6 +10,7 @@
 | `aws:WebhookIntake` | A public webhook receiver on Fargate, three SQS queues, and alerts. |
 | <a name="awsdispatch"></a>`aws:Dispatch` | Dispatch on Fargate, with PostgreSQL, object storage, and backups. See [database role setup](docs/gcp-dispatch-inputs.md#database-roles-on-an-instance-of-your-own). |
 | <a name="awssecretsbroker"></a>`aws:SecretsBroker` | The secrets broker on Fargate, with Aurora PostgreSQL and nightly dumps. |
+| <a name="awsroleservice"></a>`aws:RoleService` | Envoy's [role service](../cmd/role-service/README.md) on Fargate, with an alarm. |
 | <a name="awseventstore"></a>`aws:EventStore` | ClickHouse and its event reader on one Amazon EC2 instance, with a retained disk. |
 | `gcp:NatsHub` | NATS with JetStream on one Google Cloud virtual machine on a tailnet. |
 | <a name="gcpclusterednatshub"></a>`gcp:ClusteredNatsHub` | Three NATS servers on Google Kubernetes Engine (GKE), with an optional session listener and tailnet entry. |
@@ -63,6 +64,16 @@ For a broker-backed hub, configure the broker's callout in `authorization.callou
 Run `aws iam enable-outbound-web-identity-federation` once in the AWS account that owns the task role before starting a token-backed listener. [AWS IAM outbound identity federation](https://docs.aws.amazon.com/IAM/latest/APIReference/API_EnableOutboundWebIdentityFederation.html)
 `envoy-infra aws-role-token` requests up to one hour and starts refreshing with 12 minutes left. It requests a shorter token if the current task-role session cannot cover the full hour.
 Register `webhook-listener/<machineId>/*` for a listener that receives GitHub webhooks, or `listener/<machineId>/*` for other listeners, with the exact AWS Identity and Access Management (IAM) task role ARN.
+Set the broker's `BROKER_NATS_AWS_AUDIENCE` to `natsAudience`, and its `BROKER_AWS_OIDC_ISSUER` to the account's issuer, which `aws iam get-outbound-web-identity-federation-info` prints.
+An entry admits every task that runs as the role, because the token names the role and not the task.
+To shut a role out, take its entries out of `BROKER_NATS_SERVICES` and restart the broker.
+Its open connections end with their logins, 10 to 15 minutes after each login began.
+To shut out the tokens that a role already has, end the role as the broker's guide says, and replace its tasks.
+A role whose name or path holds `=` or `,` cannot stand in `BROKER_NATS_SERVICES`, and the broker refuses to start with one.
+The listener sends its token to a `nats://` address in the clear, so use such an address only on a network that you trust.
+No test has signed in with a token that AWS made.
+Before a stack depends on this way, start one listener with it on your account and check that it connects.
+Give that listener's role a path, such as `/envoy/`, since AWS's pages do not say that a token names the role with its path.
 A supplied `taskRoleArn` needs `sts:GetWebIdentityToken` for the configured audience. Allow `sts:DurationSeconds` up to `3600` with `NumericLessThanEquals`, set `sts:SigningAlgorithm` to `RS256`, and set `sts:SubjectMode` to `AWSIdentity`.
 For a seeded listener, set `seedSecretArn` and omit `natsAudience`.
 When `privateProjects` and `authorization.heldRender` are off, register the public key of a dedicated bucket operator with the [bucket grant](docs/buckets.md#the-bucket-operators-grant).
@@ -85,6 +96,12 @@ The listener's one-off task creates missing copied buckets at the listener's rep
 The update fails before starting the listener if an existing bucket has a different replica count or configuration.
 Use the hub's `topology` input to provision selected declared stores such as the CI event stream.
 Give that job the explicit `command` provider and list the desired stores in `topology.stores`.
+For fan-out, list `ENVOY_MAILBOXES`, `KV_envoy_fanout`, `KV_envoy_fanout_liveness`, `KV_envoy_private_projects` and `KV_envoy_session_records` there.
+The job runs with `--set one`, so it also makes the readers of those stores, and fan-out's readers of the log where the log stands.
+On a new hub the listener makes the log after this job, and fan-out makes no reader itself.
+So run the job again once the log stands, with `pulumi up --replace '<urn>'`.
+The quotes keep the shell from taking the `$command` in it for a variable.
+The `<urn>` is that of the command whose name ends in `-topology-apply`, which `pulumi stack --show-urns` shows.
 Set `topology.image` to a digest-pinned Envoy image that includes `envoy-infra`.
 Use `topology.seedSecretArn` or the pair `topology.natsAudience` and `topology.taskRoleArn`.
 Use the token option when both `authorization.callout` and `authorization.streamsOperatorMade` are set. Those settings remove stream creation from static users.
@@ -98,6 +115,15 @@ Use the `SecretVersion` resource's `secretArn` output if this update creates the
 Set the listener's `internalUrl` as Dispatch's `envoyUrl` and pass the listener component in Dispatch's Pulumi `dependsOn` option.
 The listener creates the `ENVOY_NOTIFICATIONS` stream that Dispatch needs to start.
 For a database with ownerless projects, set `projectOwnerFallback` to the lowercase email of a full member.
+
+To keep roles and their messages in the role service, add `aws:RoleService` on a broker-backed hub, and follow [its move](../cmd/role-service/README.md#move-to-the-role-service-and-back).
+Register both of its entries, `role-service/-/*` and `role-storage/-/*`, with its task role's ARN before you deploy it.
+The broker needs a release that takes AWS roles there, with `BROKER_AWS_OIDC_ISSUER` set and `BROKER_NATS_AWS_AUDIENCE` equal to `natsAudience`: an older one does not start with such an entry.
+As for a listener with `natsAudience`, outbound web identity federation has to be on in the AWS account.
+The role is called `<namePrefix><component name>-task-role` under `iamPath`, so its ARN is known before the role exists.
+Make the service's nine stores before the component, since the hub's `topology` input does not make them in this release.
+Without them no task gets healthy, and the update fails.
+If the listener limits its senders, give the component the same `senderMessagesPerMinute` and `senderMessageBurst`.
 
 On Google, give `gcp:ClusteredNatsHub` a `listener` and set `bucketProvisioning.seedSecretName` and `bucketProvisioning.seedSecretKey` to a Kubernetes Secret in the hub's namespace.
 Register that seed's public key with the same [bucket grant](docs/buckets.md#the-bucket-operators-grant).
@@ -275,8 +301,13 @@ It makes a Deployment `<name>-fanout` with its ServiceAccount, and the objects t
 Do these steps in this order:
 
 1. Make the stores that the program reads and writes, since it creates none.
-   `envoy-infra topology apply` makes `envoy_private_projects`, `envoy_fanout` and `envoy_fanout_liveness`, and the listener makes the log, `ENVOY_NOTIFICATIONS`.
-   Nothing in this release makes the mailboxes, `ENVOY_MAILBOXES`.
+   The listener makes the log, `ENVOY_NOTIFICATIONS`, and `envoy-infra topology apply` makes the others by its `--set`:
+
+   - `today`, the default, makes `envoy_private_projects` and [fan-out's readers of the log](docs/nats-hub.md#the-auth-service).
+   - `native` makes the mailboxes, `ENVOY_MAILBOXES`, and `envoy_fanout`, `envoy_fanout_liveness` and `envoy_session_records`.
+   - `one` makes all of these, for a deployment with a single set of NATS servers.
+
+   Before the log stands, a run makes no readers of it and ends well all the same, so run it again then.
    The listener makes the log without `deny_delete` and `deny_purge`, and every slice waits until the log has both.
 2. Add fan-out's namespace to `clientNamespaces` of the hub.
 3. Add two entries to `BROKER_NATS_SERVICES` of the auth service, `fanout/-/*=<account>` and `fanout-answer/-/*=<account>`.
@@ -312,10 +343,17 @@ Where a server lacks one, fan-out writes a note at `sign.<slice>` in the bucket 
 No session of the native path gets mail then, and nothing is lost by the wait while the log still holds the messages, which is for 72 hours.
 The log line `fanout: a store shows a sign of loss, so every slice stops until an operator has looked` has the slice and the number.
 
-Nothing but `envoy-infra fanout sign` removes a note.
+`envoy-infra fanout sign` ends a note, and so does a recovery of the store that the note names, since its new identity leaves the note without a meaning.
 Do not delete one by hand: fan-out would go on over a loss.
 Restart no NATS server while a note stands.
 A server that starts again takes the messages of the one that leads, and can lose good ones that way.
+
+**A deployment without an operator,** such as one for tests whose messages may be lost, can't run this command.
+There, set up the servers of the mailboxes anew and empty, all of them together, and make their stores again with `envoy-infra topology apply --set native`.
+The log can stay.
+Where one set of servers holds everything, set up that one anew, with `--set one`.
+Fan-out then starts as after the loss of all three servers.
+Do not empty `envoy_fanout` alone: fan-out compares the copies in the mailboxes with the log again, and can stop once more.
 
 ### Run the command
 
@@ -367,6 +405,8 @@ envoy-infra fanout sign \
 
 Give one name for a server that stands alone, or all three names of a cluster.
 The name of a server is its `server_name`, which its monitoring port shows at `/varz`.
+For a hub without the auth service, give the seed file of a static user with an operator's rights with `--seed-file <file>` in place of `--token-file`.
+Where that user may take replies only below `_INBOX_envoy._operator`, give `--inbox-prefix _INBOX_envoy._operator` too.
 The server of `single-node.compose.yml` has the name `envoy-nats`.
 It checks no login, so any text in the file of `--token-file` is enough there.
 `--servers` goes with no flag for Kubernetes or for a second set of servers, and not with `--freeze-ends`.
@@ -378,10 +418,11 @@ Four things are different from a hub in Kubernetes:
   The note goes when this server shows the right messages, or shows that they ended by age.
   Where it shows a wrong message, [no server holds the messages](#no-server-holds-the-messages).
 - The command writes no entry, so the parts below on entries do not apply.
-  Where one server of three shows a wrong message and another the right one, it prints the name of the wrong one and leaves the note.
-  Give that server an empty store, wait until it has the same messages as the others, and run the command again.
+  Where a line says `repair its store` of a server, give that server an empty store, wait until it has the same messages as the others, and run the command again.
+  Without such a line every server keeps its store, also one that showed a wrong message, since one of them can hold the last copy.
 - Each run asks every server again, also one that showed a wrong message before.
   At the end of a run a server that showed everything right leads.
+  Where none did, or the run ended early, restart no server, and run the command again.
 
 ### What an answer means
 
@@ -399,7 +440,7 @@ The command reads the notes at one server, which can be behind the others: if th
 | --- | --- |
 | `removed` | Nothing. The slices go on within seconds |
 | `counts for nothing` | Nothing. The note is about a store that was replaced since, and stops no slice |
-| `stays: the noted messages are not at <server>` | That server lacks messages, and no longer leads. [Repair it](#repair-a-server-that-lacks-messages) |
+| `stays: the noted messages are not at <server>` | That server lacks messages. [Repair it](#repair-a-server-that-lacks-messages) only where the command names it, by its entry or by a line that says `repair its store`. Otherwise every server keeps its disk, since this one can hold the last copy of another message |
 | `stays: nothing is known of <server>` | Bring the server back, and run the command again |
 | `stays: envoy-lacking-servers has the entry <key>` | Settle that entry first. It is in the namespace of the servers that hold the note's store. The note stays as long as an entry there names a server, or the store itself |
 | `stays: its messages ended by age at some servers alone` | Run the command again after some minutes |
@@ -407,7 +448,7 @@ The command reads the notes at one server, which can be behind the others: if th
 | `stays: another line says what kept the run from its end` | Put right what that line names, and run the command again |
 | `stays: run the command again: it was written anew` | Fan-out has found an older loss. Run the command again |
 | `stays: nothing shows whether its store is a present one` | The mailboxes hold no copy that tells. Leave the note, and ask the owner of fan-out |
-| `every note stays` | The command could not check any note, and the line says why. Put that right, and run the command again |
+| `every note stays` | The command could not check any note, and the line says why, for example a wrong name in `--servers`. Put that right, and run the command again |
 | `every note of these servers stays` | The same, for the notes of one set of servers |
 
 ### Repair a server that lacks messages
@@ -432,7 +473,10 @@ So the way out is yours:
 
 The command names no server where none is known to be better than the others.
 That is so where no server shows the right message, and where each one that answers lacks a message that another has.
-Its own entry stays then.
+It also names none that can hold the last copy of another note's message.
+That is so where it alone showed that message, where it gave no answer for one that no other server showed, and where the command could not read a note or not tell which store it is about.
+Repair no server then, not even one that has an entry from an earlier run: every one keeps its disk until the command can read every note and names it.
+The command's own entry stays then.
 
 ### The command's own entry
 

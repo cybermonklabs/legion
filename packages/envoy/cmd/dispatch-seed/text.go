@@ -12,8 +12,7 @@ import (
 )
 
 var mentionKinds = []string{
-	"issue", "artifact", "ask", "comment", "message", "component", "block", "ask_block",
-	"comment_block", "message_block",
+	"issue", "artifact", "ask", "comment", "component", "block", "ask_block", "comment_block",
 }
 
 func (p *seedPlan) buildMentionTargets() {
@@ -57,9 +56,6 @@ func (p *seedPlan) mentionText(kindIndex, nth int) string {
 	case "comment":
 		comment := p.comments[p.issueComments[nth%len(p.issueComments)]]
 		return "dispatch://" + p.issues[comment.Issue].Key + "/comment/" + comment.ID
-	case "message":
-		message := p.messages[nth%len(p.messages)]
-		return "dispatch://" + p.issues[message.Issue].Key + "/message/" + message.ID
 	case "component":
 		component := p.components[nth%len(p.components)]
 		return "dispatch://" + p.projects[component.Project].Key + "/component/" + component.ID
@@ -68,12 +64,9 @@ func (p *seedPlan) mentionText(kindIndex, nth int) string {
 	case "ask_block":
 		ask := p.asks[p.issueAsks[nth%len(p.issueAsks)]]
 		return "dispatch://" + p.issues[ask.Issue].Key + "/ask/" + ask.ID + "#b-" + askQuestionBlock
-	case "comment_block":
+	default:
 		comment := p.comments[p.issueComments[nth%len(p.issueComments)]]
 		return "dispatch://" + p.issues[comment.Issue].Key + "/comment/" + comment.ID + "#b-b1"
-	default:
-		message := p.messages[nth%len(p.messages)]
-		return "dispatch://" + p.issues[message.Issue].Key + "/message/" + message.ID + "#b-b1"
 	}
 }
 

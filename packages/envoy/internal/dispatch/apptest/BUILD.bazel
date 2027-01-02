@@ -7,15 +7,19 @@ go_library(
     testonly = True,  # keep
     srcs = [
         "apptest.go",
+        "call.go",
+        "modules.go",
         "modules_testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/apptest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/apitest/testserver",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/app",
+        "//packages/envoy/internal/dispatch/app/humadoc",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docstest",
@@ -24,6 +28,8 @@ go_library(
         "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/routes",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/testcleanup",
     ],
 )

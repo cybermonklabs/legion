@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `controller_session_max_age_hours` counts the age of a controller's session from its first registration
+  where the ID of the session tells no time, as with Claude Code. A restart of the daemon or a new
+  connection does not change it. A claim whose session is given up keeps the built-in role that a
+  role of a plan serves as.
+time: 2027-01-01T23:14:36Z
+custom:
+  Issue: INFRA-8609

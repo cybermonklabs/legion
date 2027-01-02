@@ -20,6 +20,7 @@ import (
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/labelfold"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -193,9 +194,9 @@ func TestAListAtACutAnswersWhatItAnsweredFromTheEventsAlone(t *testing.T) {
 		{"one parent", func(args []any) { args[2] = parent }},
 		{"changed since the first cut", func(args []any) { args[3] = first.Time() }},
 		{"one label", func(args []any) {
-			labels := []string{issuekit.LabelKeyForTest("bug")}
-			args[4] = labels
-			args[15], args[16] = lists.LabelFoldMapForTest(labels)
+			picks := labelfold.Of([]string{"bug"})
+			args[4] = picks.Keys
+			args[15], args[16] = picks.From, picks.To
 		}},
 		{"open", func(args []any) { args[5] = true }},
 		{"one priority, inherited too", func(args []any) { args[6] = []int16{1} }},

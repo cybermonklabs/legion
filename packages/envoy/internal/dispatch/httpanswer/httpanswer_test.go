@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"testing/iotest"
 	"time"
@@ -121,7 +122,13 @@ func servePiped(t testing.TB, handler http.Handler, options Options, head string
 	t.Helper()
 	client, listener := listenPiped()
 	ended := make(chan struct{})
-	server := &http.Server{Handler: Wrap(handler, options), ConnState: func(_ net.Conn, state http.ConnState) {
+	answers := Wrap(handler, options)
+	var handling sync.WaitGroup
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handling.Add(1)
+		defer handling.Done()
+		answers.ServeHTTP(w, r)
+	}), ConnState: func(_ net.Conn, state http.ConnState) {
 		if state == http.StateClosed || state == http.StateHijacked {
 			close(ended)
 		}
@@ -135,6 +142,7 @@ func servePiped(t testing.TB, handler http.Handler, options Options, head string
 			t.Errorf("Serve: %v", err)
 		}
 		<-ended
+		handling.Wait()
 	})
 	if err := client.SetDeadline(time.Now().Add(time.Minute)); err != nil {
 		t.Fatal(err)
@@ -296,8 +304,13 @@ func TestDownloadsAndEventStreamsOutliveWholeAnswers(t *testing.T) {
 				}), Options{Bounds: Bounds{Whole: whole, Download: perWrite, EventFrame: perWrite}}, "GET /answer HTTP/1.1\r\nHost: localhost\r\n\r\n")
 				began := time.Now()
 				response := readPiped(t, client)
-				if _, err := io.ReadFull(response.Body, make([]byte, frames*len(frame))); err != nil {
+				want := strings.Repeat(frame, frames)
+				healthy := make([]byte, len(want))
+				if _, err := io.ReadFull(response.Body, healthy); err != nil {
 					t.Fatalf("a healthy answer was cut %s after its request: %v", time.Since(began), err)
+				}
+				if string(healthy) != want {
+					t.Fatalf("the client read %q, want the frames the handler wrote, %q", healthy, want)
 				}
 				_, _ = testwait.Within(closed, time.Minute)
 				if open, want := time.Since(began), frames*pause+perWrite; open != want {

@@ -129,10 +129,9 @@ func TestTheWindowReadsADeliveryOnEitherFormOnceForItsSession(t *testing.T) {
 		t.Errorf("Read answers %+v, want %+v", subjects, want)
 	}
 
-	// A schema without the view keeps a delivery in the columns of events alone, and has no trigger that can refuse
-	// a write to them.
+	// A schema without the view keeps a delivery in the columns of events alone.
 	if _, err := database.Pool.Exec(ctx, `
-		drop trigger event_delivery_legacy on events;
+		alter table events add column published_at timestamptz, add column published_destinations text[] not null default '{}';
 		update events e set published_at = s.published_at, published_destinations = s.published_destinations
 		from event_delivery_state s where s.id = e.id
 	`); err != nil {

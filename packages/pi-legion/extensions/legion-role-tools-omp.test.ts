@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { readFile, symlink } from "node:fs/promises";
 import * as path from "node:path";
+import { LAUNCHER_SOCKET_VARIABLE } from "@legion/contracts/launcher";
 import {
   type Cleanup,
   call,
@@ -14,6 +15,7 @@ import {
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
+import { PANE_ROW_GUARD_MS, toolNames } from "../test/phase-stall-pane";
 
 const { skip, setup } = ompNatsGuard();
 
@@ -45,7 +47,8 @@ afterEach(async () => {
 async function toolsPane(
   run: { readonly binary: string; readonly nats: string },
   pane: { readonly role: Role; readonly root: boolean },
-  replies: readonly Reply[]
+  replies: readonly Reply[],
+  env: Readonly<Record<string, string>> = {}
 ): Promise<LegionPane> {
   const { role, root } = pane;
   const issue = root ? TREE : "TOOLS-2";
@@ -62,6 +65,7 @@ async function toolsPane(
       env: {
         JJ_USER: "Legion Test",
         JJ_EMAIL: "legion-test@example.invalid",
+        ...env,
       },
       prepare: async ({ workspace, bin }) => {
         const scratch = path.dirname(workspace);
@@ -140,4 +144,48 @@ test.skipIf(skip)(
     await expectEverySucceeded(pane, 4);
   },
   COLD_PANE_GUARD_MS
+);
+
+const CLAIMED_PANES: readonly { readonly role: Role; readonly root: boolean }[] = [
+  { role: "architect", root: true },
+  { role: "reviewer", root: false },
+];
+
+async function firstTurnTools(
+  pane: { readonly role: Role; readonly root: boolean },
+  env: Readonly<Record<string, string>>
+): Promise<string[]> {
+  const started = await toolsPane(setup(), pane, [[{ type: "text", text: "Done." }]], env);
+  expect(started.requests.map((request) => request.path)).toContain("/legion/v1/claims/register");
+  const [first] = started.turns();
+  if (first === undefined) throw new Error(`the ${pane.role} pane sent no model request`);
+  return toolNames(first);
+}
+
+test.skipIf(skip)(
+  "beside the launcher, a root architect and a reviewer register their claim and are offered no legion tool",
+  async () => {
+    useRowGuard(PANE_ROW_GUARD_MS);
+    for (const pane of CLAIMED_PANES) {
+      const tools = await firstTurnTools(pane, {
+        [LAUNCHER_SOCKET_VARIABLE]: "/run/legion-launcher/agent.sock",
+      });
+      expect(tools).toContain("bash");
+      expect(tools).not.toContain("legion");
+    }
+  },
+  60_000
+);
+
+test.skipIf(skip)(
+  "control: with no launcher, the same root architect and reviewer are offered the legion tool",
+  async () => {
+    useRowGuard(PANE_ROW_GUARD_MS);
+    for (const pane of CLAIMED_PANES) {
+      const tools = await firstTurnTools(pane, {});
+      expect(tools).toContain("bash");
+      expect(tools).toContain("legion");
+    }
+  },
+  60_000
 );
