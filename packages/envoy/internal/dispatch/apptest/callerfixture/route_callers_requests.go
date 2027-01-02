@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
@@ -58,7 +59,7 @@ func CallerRequests(t *testing.T, mounts []CallerMount) map[string]CallerRequest
 			withCases[mount.At.Route.Method+" "+mount.At.Route.Pattern] = true
 		}
 	}
-	for _, drives := range []map[string]apitest.RowDrive{testserver.ReadRowDrives, apitest.GetWriteDrives} {
+	for _, drives := range []map[string]apitest.RowDrive{routedrives.ReadRowDrives, apitest.GetWriteDrives} {
 		for name, drive := range drives {
 			if len(named[name]) == 0 {
 				add(name, callerGET(drive))

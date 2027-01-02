@@ -37,6 +37,11 @@
     },
     "team_run": {
       "type": "string"
+    },
+    "worker_key_thumbprint": {
+      "description": "The worker key thumbprint that the broker confirmed for this session. Omit it when reserving a launch or confirming a legacy worker.",
+      "pattern": "^[A-Za-z0-9_-]{43}$",
+      "type": "string"
     }
   },
   "required": [

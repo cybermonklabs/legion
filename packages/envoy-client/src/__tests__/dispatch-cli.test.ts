@@ -3761,7 +3761,7 @@ describe("the dispatch CLI", () => {
     const fetchImpl = keyedLayer(async (input: string | URL | Request, init?: RequestInit) => {
       const request = new Request(input, init);
       const { pathname } = new URL(request.url);
-      if (request.method === "POST" && pathname === "/api/v1/artifacts/doc-2/edits") {
+      if (request.method === "POST" && pathname === "/api/v2/artifacts/doc-2/edits") {
         sent = await request.json();
         return Response.json({ applied: 1, version: { number: 4 }, token: "sha256:read" });
       }
