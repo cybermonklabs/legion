@@ -196,11 +196,6 @@ func (b *LockBatch) Queue(sql string, args ...any) *pgx.QueuedQuery {
 	return b.batch.Queue(sql, args...)
 }
 
-// QueueExec queues sql with args on b, as QueueExec queues it on a pgx.Batch.
-func (b *LockBatch) QueueExec(what, sql string, args ...any) {
-	QueueExec(&b.batch, what, sql, args...)
-}
-
 // QueueReadAsOwner queues the reads that queue puts on b to run as the tables' owner, as the function QueueReadAsOwner does.
 func (b *LockBatch) QueueReadAsOwner(ctx context.Context, tx pgx.Tx, rule OwnerRule, queue func(*pgx.Batch)) error {
 	return QueueReadAsOwner(ctx, tx, &b.batch, rule, queue)

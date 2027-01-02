@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package delivery
 
 import (
@@ -10,17 +12,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-type claimMarkWriter interface {
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-}
 
 const hiddenIssueKey = "HIDE-7"
 
@@ -36,27 +33,11 @@ var creatingIssue = crossingWriter{"the issue", func(ctx context.Context, pool *
 	})
 }}
 
-func claimMarkExec(t *testing.T, q claimMarkWriter, sql string, args ...any) {
-	t.Helper()
-	if _, err := q.Exec(t.Context(), sql, args...); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func holdPullRequest(t *testing.T, tx pgx.Tx, repo string, number int) {
 	t.Helper()
 	if err := store.LockAdvisory(t.Context(), tx, store.PullRequestHeadLockOf(repo, number)); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func claimMarkCount(t *testing.T, pool *store.Pool) int {
-	t.Helper()
-	var count int
-	if err := pool.QueryRow(t.Context(), `select count(*) from pull_request_item_claim_marks`).Scan(&count); err != nil {
-		t.Fatal(err)
-	}
-	return count
 }
 
 func TestItemClaimMarksRetainContendedRawInsertDeleteProvenance(t *testing.T) {

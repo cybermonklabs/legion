@@ -29,16 +29,6 @@ type errorWriters struct {
 	own    []OwnWriter
 }
 
-func init() {
-	apirefusal.Forwards(routing.WriteError, (*errorWriters).write)
-}
-
-func (writers *errorWriters) write(w http.ResponseWriter, r *http.Request, err error) {
-	if !refused(w, r, err) {
-		writers.server.WriteHandlerError(w, r, err)
-	}
-}
-
 func refused(w http.ResponseWriter, r *http.Request, err error) bool {
 	problem, ok := errors.AsType[*routing.Problem](err)
 	if !ok {

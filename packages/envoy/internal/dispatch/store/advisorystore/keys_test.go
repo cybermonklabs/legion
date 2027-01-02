@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package advisorystore
 
 import (
@@ -149,7 +151,7 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &MachineLoginApprovals:
 		return LockMachineLoginApprovals(in["email"], mode)
 	case &AccessGroupName:
-		return LockAccessGroupName(in["name"])
+		return TakeOf(&AccessGroupName, Exclusive, Transaction, in["name"])
 	case &SlackChannels:
 		return TakeOf(&SlackChannels, Exclusive, Transaction)
 	case &GroupOwner:

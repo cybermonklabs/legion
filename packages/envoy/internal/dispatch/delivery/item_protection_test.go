@@ -1,7 +1,8 @@
+//go:build testhooks
+
 package delivery
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"slices"
@@ -343,21 +344,6 @@ func TestDeletingADeliveryKeepsTheClaimsOfItsWords(t *testing.T) {
 			}
 		})
 	}
-}
-
-type itemUseQueryCounter struct {
-	store.Queryer
-	queries int
-}
-
-func (q *itemUseQueryCounter) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	q.queries++
-	return q.Queryer.Query(ctx, sql, args...)
-}
-
-func (q *itemUseQueryCounter) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	q.queries++
-	return q.Queryer.QueryRow(ctx, sql, args...)
 }
 
 func TestPullRequestItemAnswersUseCanonicalClaimsWithoutStoringThem(t *testing.T) {

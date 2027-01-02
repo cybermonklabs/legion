@@ -281,11 +281,6 @@ ORDER BY create_time FORMAT JSONEachRow`
 	checkRewritePartsStatement = "SELECT partition_id, data_version FROM system.parts WHERE database = 'events' AND table = 'github_deliveries' AND active FORMAT JSONEachRow"
 )
 
-// CheckStatements are every statement the check sends, for its tests and its review.
-var CheckStatements = []string{checkServerStatement, readRecordedStatement, checkDuplicatesStatement, checkTablesStatement, checkUserStatement,
-	checkGrantsStatement, checkKeeperStatement, checkReplicasStatement, checkChangesStatement, checkDDLStatement,
-	checkRewriteStatement, checkRewritePartsStatement, heldVisibilitiesStatement}
-
 type readState int
 
 const (

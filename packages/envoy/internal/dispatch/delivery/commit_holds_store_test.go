@@ -193,7 +193,7 @@ type holdsAsk struct {
 func ask(t *testing.T, g *holdsGitHub, s *holdsStore, pool *store.Pool, client *githubapp.Client, worker *conflicts.Client, repo, commit, merge string, readOnly bool) holdsAsk {
 	t.Helper()
 	before, taken := len(g.counter.Requests()), s.served.Taken()
-	answer, err := (&delivery.Branches{}).CommitHolds(t.Context(), pool, client, delivery.NewStoreReads(t.Context(), worker), repo, commit, merge, time.Now(), readOnly)
+	answer, err := delivery.ReadStoredHold(t.Context(), pool, delivery.NewStoreReads(t.Context(), worker), repo, commit, merge).Answer(t.Context(), pool, client, time.Now(), readOnly)
 	return holdsAsk{answer: answer, err: err, requests: g.since(before), transport: s.served.Taken() - taken}
 }
 
@@ -443,7 +443,7 @@ func TestCommitHoldsRequestBoundCatchesAPlantedExcess(t *testing.T) {
 	measure := func(worker *conflicts.Client, commit string, plant func(context.Context) error) holdsRequests {
 		t.Helper()
 		before := len(g.counter.Requests())
-		if _, err := (&delivery.Branches{}).CommitHolds(t.Context(), pool, live, delivery.NewStoreReads(t.Context(), worker), "o/r", commit, s.merge, time.Now(), true); err != nil {
+		if _, err := delivery.ReadStoredHold(t.Context(), pool, delivery.NewStoreReads(t.Context(), worker), "o/r", commit, s.merge).Answer(t.Context(), pool, live, time.Now(), true); err != nil {
 			t.Fatal(err)
 		}
 		if plant != nil {
@@ -549,7 +549,7 @@ func TestStoreReadsSpendOneBudgetOfWaitingForTheWorkerPerRequest(t *testing.T) {
 		client := g.client(t)
 		before, started := len(g.counter.Requests()), time.Now()
 		for _, commit := range commits {
-			if _, err := (&delivery.Branches{}).CommitHolds(t.Context(), pool, client, reads(), "o/r", commit, s.merge, time.Now(), true); err != nil {
+			if _, err := delivery.ReadStoredHold(t.Context(), pool, reads(), "o/r", commit, s.merge).Answer(t.Context(), pool, client, time.Now(), true); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -647,6 +647,6 @@ func TestStoreReadsSpendOneBudgetOfWaitingForTheWorkerPerRequest(t *testing.T) {
 func askThrough(t *testing.T, g *holdsGitHub, s *holdsStore, pool *store.Pool, reads *delivery.StoreReads, commit string) holdsAsk {
 	t.Helper()
 	before, taken := len(g.counter.Requests()), s.served.Taken()
-	answer, err := (&delivery.Branches{}).CommitHolds(t.Context(), pool, g.client(t), reads, "o/r", commit, s.merge, time.Now(), true)
+	answer, err := delivery.ReadStoredHold(t.Context(), pool, reads, "o/r", commit, s.merge).Answer(t.Context(), pool, g.client(t), time.Now(), true)
 	return holdsAsk{answer: answer, err: err, requests: g.since(before), transport: s.served.Taken() - taken}
 }

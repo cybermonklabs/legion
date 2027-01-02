@@ -22,7 +22,7 @@ func TestPartiesValueRefusesAPartyThatHoldsWhiteSpace(t *testing.T) {
 		if value, err := PartiesValue([]string{PartySession("ok"), party}); !errors.Is(err, ErrBadParty) {
 			t.Errorf("PartiesValue of %q answered %q, %v, want ErrBadParty", party, value, err)
 		}
-		node := MessageNode("m-bad", "", []string{party}, who, at)
+		node := objectNode(TypeMessage, "m-bad", "", []string{party}, who, at)
 		if _, _, err := WriteArms(1, []Node{node}, nil, nil); !errors.Is(err, ErrBadParty) {
 			t.Errorf("WriteArms of a node between %q answered %v, want ErrBadParty", party, err)
 		}
@@ -37,7 +37,7 @@ func TestAWriteBetweenAPartyThatHoldsWhiteSpaceWritesNothing(t *testing.T) {
 	ctx := context.Background()
 	at := time.Date(2026, 11, 17, 0, 0, 0, 0, time.UTC)
 	who := model.Actor{Kind: "user", ID: "alice"}
-	bad := MessageNode("44444444-4444-4444-8444-000000000001", "", []string{PartySession("a b")}, who, at)
+	bad := objectNode(TypeMessage, "44444444-4444-4444-8444-000000000001", "", []string{PartySession("a b")}, who, at)
 	for name, write := range map[string]func(pgx.Tx) error{
 		"Write": func(tx pgx.Tx) error { return Write(ctx, tx, []Node{bad}, nil) },
 		"QueueNodes": func(tx pgx.Tx) error {
