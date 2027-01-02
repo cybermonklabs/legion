@@ -286,7 +286,8 @@ test("document panel: an edit of a comment on a project document shows its new t
   }
 });
 
-test("budget: a document in another project citing 25 documents reads no issue detail, Inbox count or ask list for an open issue page", async ({
+for (const round of [1, 2, 3, 4, 5, 6, 7, 8]) {
+test(`budget, round ${round}: a document in another project citing 25 documents`, async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -345,6 +346,7 @@ test("budget: a document in another project citing 25 documents reads no issue d
     await alice.close();
   }
 });
+}
 
 test("snooze: another person's event feed carries nothing that names the ask alice snoozed", async ({
   browser,
