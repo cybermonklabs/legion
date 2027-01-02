@@ -567,9 +567,7 @@ func (b *Bot) groupWaitsChanged(ctx context.Context, repo string, judged mergewi
 }
 
 func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, seen evaluated) map[int]IssueResults {
-	if seen.snapshot.EventCIEvidence {
-		ctx = context.WithValue(ctx, windowReceiptReadStartKey{}, &windowReceiptReadStart{})
-	}
+	ctx = withJudgementReceiptReads(ctx, seen.snapshot.EventCIEvidence)
 	prs := make(map[int]mergewindow.PullRequest, len(seen.snapshot.PullRequests))
 	for _, p := range seen.snapshot.PullRequests {
 		prs[p.Number] = p

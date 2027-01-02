@@ -214,6 +214,14 @@ func (v View) Facts(ctx context.Context, s mergewindow.Snapshot) (*mergewindow.B
 	return facts, nil
 }
 
+// PassReads is the context of the WouldTake calls of one pass over s (mergewindow.BotView). A pass
+// over a snapshot read in the event serving mode (Snapshot.EventCIEvidence) shares one receipt read
+// start among all its results reads, as a judgement of the bot does (withJudgementReceiptReads). The
+// pass then waits for receipt coverage once, not once for each wave of reads.
+func (View) PassReads(ctx context.Context, s mergewindow.Snapshot) context.Context {
+	return withJudgementReceiptReads(ctx, s.EventCIEvidence)
+}
+
 func (v View) readRecordVersions(s mergewindow.Snapshot, facts *mergewindow.BotFacts) bool {
 	if _, _, watched := v.Records.Revisions(nil); !watched {
 		return false

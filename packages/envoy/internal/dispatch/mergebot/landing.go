@@ -607,9 +607,10 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	var unready Member
 	var unreadyNamed []int
 	var readinessErr error
+	readCtx := withJudgementReceiptReads(ctx, seen.snapshot.EventCIEvidence)
 	for _, m := range rest {
 		pr := prs[m.Number]
-		checks, named, err := l.b.landingMemberReady(ctx, l.s, seen, m, pr, bases[pr.BaseRef])
+		checks, named, err := l.b.landingMemberReady(readCtx, l.s, seen, m, pr, bases[pr.BaseRef])
 		if errors.Is(err, errPeerReadPending) {
 			readinessErr = errPeerReadPending
 			continue

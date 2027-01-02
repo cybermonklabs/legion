@@ -44,6 +44,7 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 	if input != seen.evaluation.InputFingerprint {
 		return nil, false, false, false
 	}
+	ctx = withJudgementReceiptReads(ctx, seen.snapshot.EventCIEvidence)
 	bases := mergewindow.BaseHeads(seen.snapshot)
 	wait := false
 	for _, member := range s.Members {

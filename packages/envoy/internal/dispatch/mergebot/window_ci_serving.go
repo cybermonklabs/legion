@@ -39,6 +39,18 @@ func WindowReceiptReadStart(ctx context.Context, started time.Time) time.Time {
 	return read.start
 }
 
+// withJudgementReceiptReads makes the results reads under ctx of one judgement in the event
+// serving mode share one receipt read start (WindowReceiptReadStart). The judgement then waits
+// for receipt coverage once, not once for each pull request it reads. A judgement in the legacy
+// serving mode reads no receipts, and ctx stays as it is. Give each judgement its own context:
+// a start kept past its judgement lets a later read accept older receipt coverage.
+func withJudgementReceiptReads(ctx context.Context, event bool) context.Context {
+	if !event {
+		return ctx
+	}
+	return context.WithValue(ctx, windowReceiptReadStartKey{}, &windowReceiptReadStart{})
+}
+
 type windowCheckFailuresKey struct{}
 
 type windowCheckFailures struct {
