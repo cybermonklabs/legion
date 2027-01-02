@@ -404,10 +404,10 @@ func (scope checksScope) pushChecks(runs []commitCheckRun, statuses []commitStat
 // absent, still runs or completed with no conclusion is one the bot waits for. A status's success
 // is the list's success only for a name the rules take from no App.
 //
-// As read (scope.at unset), the reading takes the push's checks first and then the newest of each
-// name: a later push's run, or main's after a landing, does not hide the push's. At the journal's
-// time of a verdict it takes the newest of each name that had started then and then the push's, as
-// the bot's reads did (mergebot.readPushChecks).
+// The reading keeps the push's checks first and then the newest of each name, as the bot's reads
+// do (mergebot.readPushChecks): a later push's run, main's after a landing, or a re-run of an
+// earlier push's run does not hide the push's. At the journal's time of a verdict it first keeps
+// what had started then.
 func readListedChecks(checks *stagingChecks, own []string, sha string, scope checksScope) listedReading {
 	at := "at staging commit " + sha
 	var r listedReading
@@ -432,13 +432,8 @@ func readListedChecks(checks *stagingChecks, own []string, sha string, scope che
 	setOn := slices.DeleteFunc(slices.Clone(checks.Statuses), func(status commitStatus) bool {
 		return !status.ofCommit(sha) || !slices.Contains(r.list, status.Context)
 	})
-	var runs []commitCheckRun
-	var statuses map[string]commitStatus
 	by := ""
-	if scope.at.IsZero() {
-		ofCommit, setOn = scope.pushChecks(ofCommit, setOn, checks.ActionsRuns, sha)
-		runs, statuses = newestStagingRuns(ofCommit), newestStagingStatuses(setOn)
-	} else {
+	if !scope.at.IsZero() {
 		by = " by " + stamp(scope.at)
 		switch i := slices.IndexFunc(ofCommit, func(run commitCheckRun) bool { return run.StartedAt == nil }); {
 		case checks.ReadAt == nil:
@@ -453,14 +448,9 @@ func readListedChecks(checks *stagingChecks, own []string, sha string, scope che
 		}
 		ofCommit = slices.DeleteFunc(ofCommit, func(run commitCheckRun) bool { return run.StartedAt.After(scope.at) })
 		setOn = slices.DeleteFunc(setOn, func(status commitStatus) bool { return status.CreatedAt.After(scope.at) })
-		newest := newestStagingStatuses(setOn)
-		var kept []commitStatus
-		for _, status := range newest {
-			kept = append(kept, status)
-		}
-		runs, kept = scope.pushChecks(newestStagingRuns(ofCommit), kept, checks.ActionsRuns, sha)
-		statuses = newestStagingStatuses(kept)
 	}
+	ofCommit, setOn = scope.pushChecks(ofCommit, setOn, checks.ActionsRuns, sha)
+	runs, statuses := newestStagingRuns(ofCommit), newestStagingStatuses(setOn)
 	line := func(kind listedKind, format string, args ...any) {
 		r.lines = append(r.lines, listedLine{kind, fmt.Sprintf(format, args...)})
 	}

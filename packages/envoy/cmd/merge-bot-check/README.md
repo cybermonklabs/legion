@@ -78,10 +78,11 @@ or a status is UNKNOWN; the window reads that time from the journal.
 In a window (`--ref-prefix`, which refuses `--check-wait`), the journal's verdict of each staging
 that a run gives is compared with this reading at the commit of the run the staging ended on, of
 the push that run tested, as the checks stood at the journal's time of the verdict, the staging's
-`ended_at`: the newest check run of each name and App that had started by then, one not completed
-by then (with one second for the clocks) still running, and the statuses set by then. The checks
-must have been read after that time, and each check run of the list must give its start; else the
-comparison is UNKNOWN. The list is the one the rules in force at that time give: the window
+`ended_at`: of the push's check runs that had started by then, the newest of each name and App,
+one not completed by then (with one second for the clocks) still running, and the statuses set by
+then. The checks must have been read after that time, and each check run of the list must give
+its start; else the comparison is UNKNOWN. The list is the one the rules in force at that time
+give: the window
 records each ruleset of the repository with the versions of its history from the one in force at
 the window's start on, as `verdict-time` reads them. Where no ruleset changed after the verdict,
 the rules as read are those rules; else each ruleset's version in force then counts. Without the
