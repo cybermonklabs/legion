@@ -124,6 +124,7 @@ func (p copyProgress) requireScrubIdentity(ctx context.Context, opts copyOptions
 	if err != nil {
 		return err
 	}
+	want.Rules = cmp.Or(opts.AcceptScrubRules, want.Rules)
 	var raw []byte
 	err = p.pool.QueryRow(ctx, `select record from public.loadtest_copy_progress
 		where copy_id = $1 and step = $2 and table_name = '' and replica = 0`, p.copyID, copyStepScrubRules).Scan(&raw)

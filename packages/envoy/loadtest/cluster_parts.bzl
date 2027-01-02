@@ -157,6 +157,7 @@ CLUSTER_TEST_PARTS = [
     "scrub-identity-seeded",
     "scrub-identity-replay-mix",
     "scrub-identity-replay-mix-window",
+    "scrub-identity-named-rules",
     "scrub-identity-replay-mix-rolled",
     "scrub-identity-run-job",
     "module-archives",

@@ -37,6 +37,7 @@ type copyOptions struct {
 	PrivateProjects   []string
 	PublicProjects    string
 	AcceptPrivate     *acceptedPrivateProjects
+	AcceptScrubRules  string
 	OutDir            string
 	RecoveryPoint     time.Time
 	BuildStart        time.Time
@@ -143,7 +144,7 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 		if err := progress.requireOnlyCopy(ctx); err != nil {
 			return nil, err
 		}
-		if err := progress.requireScrubIdentity(ctx, opts); err != nil {
+		if err := progress.requireFinishedScrub(ctx, opts, logger); err != nil {
 			return nil, err
 		}
 		if opts.UpkeepCounted {
@@ -898,6 +899,7 @@ type copyCLIConfig struct {
 	restoreCreate     bool
 	proxyAddress      string
 	checkComplete     bool
+	acceptScrubRules  acceptedScrubRules
 	upkeepCounted     bool
 	makeRankCopy      bool
 	dropRankCopy      bool
@@ -974,7 +976,8 @@ func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
                    where given, -private-projects scrubbed it. On production's data it also checks
                    -public-projects, as -make-rank-copy and the multiply do; each of them lets the
                    projects that -accept-private-projects lists pass, and takes the same list. With
-                   -upkeep-counted it also refuses a database that still owes the search upkeep's
+                   -accept-scrub-rules the copy's rules have to be the named ones in place of this
+                   build's. With -upkeep-counted it also refuses a database that still owes the search upkeep's
                    first count.
   -make-rank-copy  Make the ranking copy, dispatch_rank, a file copy of the target on its server.
   -drop-rank-copy  Drop the ranking copy.
@@ -1059,6 +1062,7 @@ copy.json records the copy's identity, source, multiple and its rule, size and p
 	fs.BoolVar(&cfg.restoreCreate, "restore-create", false, "the restore's create step on a new scratch instance, with -check-target and -target cloudsql alone: the guard also takes postgres as the current database, on an instance that holds no dispatch database")
 	fs.StringVar(&cfg.proxyAddress, "proxy-address", "", "with -check-target and -target cloudsql alone: the HOST:PORT where Google's Cloud SQL Auth Proxy listens for the run's load, which the guard refuses, naming both, unless the DSN's login reaches there the server that the DSN's own address reaches: the same postmaster's start time, and the direct session among its own")
 	fs.BoolVar(&cfg.checkComplete, "check-complete", false, "run only the completeness check of -copy-id's public.loadtest_copy_progress rows and exit without writing")
+	fs.Var(&cfg.acceptScrubRules, acceptScrubRulesFlag, "with -check-complete alone: the `digest`, 64 hexadecimal characters, of the privacy rules that scrubbed the copy, where this build's are others (loadgen scrub-rules prints them). A copy that other rules scrubbed is refused, and so are another -scrub-seed and other -private-projects")
 	fs.BoolVar(&cfg.upkeepCounted, "upkeep-counted", false, "with -check-complete: also refuse a database on which the search upkeep's first count has not ended, for a copy that was made ready before")
 	fs.BoolVar(&cfg.makeRankCopy, "make-rank-copy", false, "make the ranking copy dispatch_rank from the target, after dropping any left there")
 	fs.BoolVar(&cfg.dropRankCopy, "drop-rank-copy", false, "drop the ranking copy dispatch_rank")
@@ -1169,6 +1173,7 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 		ProxyAddress:      strings.TrimSpace(cfg.proxyAddress),
 		CheckComplete:     cfg.checkComplete,
 		UpkeepCounted:     cfg.upkeepCounted,
+		AcceptScrubRules:  string(cfg.acceptScrubRules),
 		MakeRankCopy:      cfg.makeRankCopy,
 		DropRankCopy:      cfg.dropRankCopy,
 		ProbeProjects:     cfg.probeProjects,
@@ -1216,6 +1221,9 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 	}
 	if cfg.upkeepCounted && !cfg.checkComplete {
 		return nil, copyOptions{}, errors.New("-upkeep-counted goes with -check-complete")
+	}
+	if cfg.acceptScrubRules != "" && !cfg.checkComplete {
+		return nil, copyOptions{}, errors.New("-" + acceptScrubRulesFlag + " goes with -check-complete alone: a scrub that goes on needs the rules that began it")
 	}
 	if opts.AcceptPrivate, err = acceptedPrivateOf(fs); err != nil {
 		return nil, copyOptions{}, err

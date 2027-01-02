@@ -26,6 +26,7 @@ var loadgenCommands = []struct {
 	{"restore", "Restore a dump of production's dispatch database and record it as the copy's source", runRestore},
 	{"dump", "Write a dump of a seeded database or a scrubbed copy, in the form restore loads", runDump},
 	{"copy", "Guard, multiply, scrub or inspect a scratch database copy", runCopy},
+	{"scrub-rules", "Print the digest of this build's privacy rules, which a scrub records in its copy", scrubRulesCommand},
 	{"copy-fills", "Fill and count the scratch copy's search table before a server starts", runCopyFills},
 	{"server-step", "Write a server's copy ledger, fixtures and open compatibility decisions", runServerStep},
 	{"ci-lane", "Read a guarded copy's CI lane: its mode, latest control and CI record's size", func(args []string) error { return runCILaneRead(args, os.Stdout) }},

@@ -2110,6 +2110,7 @@ case $verb in
       # loadgen legion-settings in the runner (stub_legion_start), which names the Legion stand-in in
       # each project's setting as a signed-in person: each run recorded in legion-settings-runs; it
       # fails, as a refused setting does, where FAKE_LEGION_SETTINGS_FAIL is set.
+      *"/work/loadgen scrub-rules"*) printf '%064d\n' 7 ;;
       *"/work/loadgen legion-settings "*)
         printf '%s\n' "$c" >>"$FAKE_DIR/legion-settings-runs"
         if [ -n "${FAKE_LEGION_SETTINGS_FAIL:-}" ]; then
@@ -2374,7 +2375,7 @@ case $verb in
           exit 1
         fi
         public_projects_fake "$c" || exit 1
-        if [ "${FAKE_SCRUB_RULES_CHANGED:-}" = 1 ]; then
+        if [ "${FAKE_SCRUB_RULES_CHANGED:-}" = 1 ] && [[ $c != *" -accept-scrub-rules ${FAKE_SCRUB_RULES:-none} "* ]]; then
           echo 'loadgen copy: copy was scrubbed with other privacy rules; restore the dump afresh' >&2
           exit 1
         fi
@@ -4970,7 +4971,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
   FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL \
   FAKE_HEALTHZ_COMMIT FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_ROUND_TRIP_LOST FAKE_NO_PROBE_PROJECTS FAKE_PRIVATE_PROJECT FAKE_REAL_LOADGEN \
-  FAKE_REAL_PLAN FAKE_STALL_LINES FAKE_HANDOVER_FAIL FAKE_COPY_VECTORS_FAIL FAKE_SCRUB_RULES_CHANGED FAKE_COPY_PROJECTS FAKE_COPY_FILE_SEARCH FAKE_LEDGER_LATER FAKE_HEALTHZ_OUTBOX FAKE_HEALTHZ_NO_OUTBOX \
+  FAKE_REAL_PLAN FAKE_STALL_LINES FAKE_HANDOVER_FAIL FAKE_COPY_VECTORS_FAIL FAKE_SCRUB_RULES_CHANGED FAKE_SCRUB_RULES FAKE_COPY_PROJECTS FAKE_COPY_FILE_SEARCH FAKE_LEDGER_LATER FAKE_HEALTHZ_OUTBOX FAKE_HEALTHZ_NO_OUTBOX \
   FAKE_ATTRIBUTION_GIVEN FAKE_ATTRIBUTION_STAGED FAKE_SETTINGS_OMIT FAKE_RANK_DEPLOYMENT FAKE_RANK_CLONE_FAILS FAKE_RANK_LOCK_LOST FAKE_RANK_LOG_LOST FAKE_LOG_PARAMETERS_KEPT FAKE_PG_LOG_SHORT FAKE_PG_LOG_FULL \
   FAKE_PG_SESSIONS FAKE_EXEC_RAW FAKE_PRODUCTION_LISTENER FAKE_PRODUCTION_DISPATCH_LISTENER FAKE_PRODUCTION_REFUSED FAKE_SENDER_ENDED_EARLY \
   FAKE_PSQL_LOST FAKE_PSQL_QUIET FAKE_LATE_POD FAKE_ROLL_CRASH FAKE_WATCH_LOST FAKE_DRIVE_COPY_FAIL FAKE_DISPATCH_PATCH_FAIL FAKE_DISPATCH_PATCH_LOSE_LOCK \
@@ -12024,6 +12025,26 @@ FAKE_COPY_FILE_SEARCH=all FAKE_COPY_PROJECTS=ACME,BETA run_cluster replay-mix --
 FAKE_SCRUB_RULES_CHANGED=1 roll_refused "replay-mix after a window on the same copy, with other rules," 'other privacy rules' replay-mix --namespace "$ns" other "${mix[@]}"
 { [ -d "$run_dir/steps/whole" ] && [ ! -e "$run_dir/steps/other" ]; } || fail "a refused replay-mix made its step directory: $(ls "$run_dir/steps")"
 pass "replay-mix checks a complete copy of production's data once before its window, and checks it again before the next, which other rules stop"
+}
+
+part_scrub_identity_named_rules() {
+
+local mix rules named
+rules=$(printf 'a1%.0s' {1..32})
+mix=(--mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}")
+replay_mix_setup "$tmp/root-scrub-identity-named-rules"
+identity_state '.checked_copy = "copy-20261201T040000Z-m10"'
+export FAKE_SCRUB_RULES_CHANGED=1 FAKE_SCRUB_RULES=$rules FAKE_COPY_PROJECTS=ACME,BETA
+roll_refused "replay-mix with a part of a digest" '--accept-scrub-rules takes the whole digest' replay-mix --namespace "$ns" part --accept-scrub-rules "${rules:0:12}" --public-projects "$public_projects" "${mix[@]}"
+roll_refused "replay-mix with the digest of other rules" 'other privacy rules' replay-mix --namespace "$ns" other --accept-scrub-rules "${rules:0:62}b2" --public-projects "$public_projects" "${mix[@]}"
+FAKE_COPY_PROJECTS=ACME,ZULU roll_refused "replay-mix with the copy's digest and a project that turned private" 'not public in production, as read at' replay-mix --namespace "$ns" closed --accept-scrub-rules "$rules" --public-projects "$public_projects" "${mix[@]}"
+run_cluster replay-mix --namespace "$ns" named --accept-scrub-rules "$rules" --public-projects "$public_projects" "${mix[@]}"
+((RC == 0)) || fail "replay-mix with the copy's digest exited $RC: $(tail -n 4 "$tmp/out")"
+run_cluster replay-mix --namespace "$ns" kept --public-projects "$public_projects" "${mix[@]}"
+((RC == 0)) || fail "the next window, which was given no digest, exited $RC: $(tail -n 4 "$tmp/out")"
+named=$(grep -F -- "-report-note the copy was scrubbed by the privacy rules $rules, " "$fake/judge-input-runs" | grep -cF "own, $(printf '%064d' 7)") || named=0
+[ "$named" = 2 ] || fail "$named of the two windows' reports name both digests: $(grep -o 'report-note .*' "$fake/judge-input-runs")"
+pass "--accept-scrub-rules lets a copy of other rules pass by its whole digest alone and no project that turned private, and each later window keeps it and names both digests in its report"
 }
 
 part_scrub_identity_replay_mix_rolled() {

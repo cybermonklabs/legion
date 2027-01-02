@@ -568,6 +568,9 @@
 #       them are not public, and TEXT. Every command that takes --public-projects takes the two flags
 #       too, and each command on a copy needs the list and TEXT that the copy was made with; only a copy
 #       that loadgen copy -scrub-only ended with none takes its first list from the run that multiplies it.
+#       --accept-scrub-rules DIGEST, on the same commands, lets a finished copy pass that was scrubbed by
+#       other privacy rules than this build's, where DIGEST is the whole digest that the copy holds. The run
+#       keeps it for each later check of the copy, and each report names both digests.
 #       Where --resume finds the multiply
 #       ended, or waits for one that still runs, copy holds the copy to that list and to this
 #       build's privacy rules, as start --reuse-copy does (below), before it starts Dispatch.
@@ -3441,7 +3444,7 @@ DB_READING_ARGS=()
 parse() {
   local vflags=" $1 " bflags=" $2 " flag
   shift 2
-  [[ $vflags != *" public-projects "* ]] || vflags+="accept-private-projects accept-private-reason "
+  [[ $vflags != *" public-projects "* ]] || vflags+="accept-private-projects accept-private-reason accept-scrub-rules "
   OPT=() POS=() REPORT_NOTES=() MIX_CHANGES=() DB_READINGS=()
   while [ $# -gt 0 ]; do
     case $1 in
@@ -3489,6 +3492,8 @@ parse() {
     die "$CMD: --migrate-deadline '$deadline' is not a whole number of seconds from $MIGRATE_DEADLINE_MIN_SECONDS to $MIGRATE_DEADLINE_MAX_SECONDS: the activeDeadlineSeconds of the migrate Job and the rank Job"
   [[ ${OPT[unindexed-documents]-0} =~ ^(0|[1-9][0-9]{0,8})$ ]] ||
     die "$CMD: --unindexed-documents '${OPT[unindexed-documents]}' is not a whole number, 0 or more: how many of the copy's documents no server can ever index"
+  [[ -z ${OPT[accept-scrub-rules]+set} || ${OPT[accept-scrub-rules]} =~ ^[0-9a-f]{64}$ ]] ||
+    die "$CMD: --accept-scrub-rules takes the whole digest, 64 lower-case hexadecimal characters"
   accept_private_check
 }
 
@@ -12547,6 +12552,8 @@ replay_mix_run() {
   mkdir -p -- "$dir" "$RUN_DIR/phases"
   ! state_is '.meaning_fill_held // false' ||
     REPORT_NOTES+=("the fill of meaning_vectors was held from the run's start (--hold-meaning-fill), so the server built no meaning graph during the load")
+  ! state_is '.scrub_rules.accepted != null' ||
+    REPORT_NOTES+=("$(state '"the copy was scrubbed by the privacy rules \(.scrub_rules.accepted), which --accept-scrub-rules named, and not by this load test\u0027s own, \(.scrub_rules.own)"')")
   # shellcheck disable=SC2016 # $ARGS and $n are jq's
   state_set '.report_notes = $n' --argjson n "$(jq -nc '$ARGS.positional' --args ${REPORT_NOTES[@]+"${REPORT_NOTES[@]}"})"
   printf '%s\n' "$name" >>"$RUN_DIR/phases/replay-mix"
@@ -13601,7 +13608,9 @@ reuse_copy_run() {
 }
 
 reuse_check_complete() {
-  local copy_id=$1 who=${2:-start --reuse-copy} script private=${OPT[private-projects]:-} flag=${3:-} delete_words
+  local copy_id=$1 who=${2:-start --reuse-copy} script private=${OPT[private-projects]:-} flag=${3:-} delete_words accept own
+  accept=${OPT[accept-scrub-rules]:-$(state '.scrub_rules.accepted // empty')}
+  [ -z "$accept" ] || flag+="-accept-scrub-rules $accept "
   copy_load_state
   delete_words=$(copy_delete_words) || exit 1
   public_projects_put
@@ -13613,6 +13622,11 @@ reuse_check_complete() {
     "$who: copy $copy_id is not a complete copy on the run's database" \
     ": a foreign or unfinished copy, one that other privacy rules or other private projects scrubbed, or one with a project that is not public in production now, is refused and no Dispatch is scaled up; its message is $(message_place), and $delete_words" \
     "$script" "$copy_id" "$private"
+  [ -z "$accept" ] || {
+    own=$(runner_exec /work/loadgen scrub-rules) && [[ $own =~ ^[0-9a-f]{64}$ ]] ||
+      die "$who: loadgen scrub-rules printed no digest of this load test's own privacy rules, so the report could not name them"
+    state_set '.scrub_rules = {accepted: $accepted, own: $own}' --arg accepted "$accept" --arg own "$own"
+  }
   scrub_record "$copy_id"
 }
 
