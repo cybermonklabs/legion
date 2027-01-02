@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -30,18 +31,24 @@ var (
 )
 
 type sightInside struct {
-	reader  sightCaller
-	address string
-	person  string
-	agents  []string
-	seen    []string
-	shown   map[string]string
+	reader   sightCaller
+	address  string
+	person   string
+	agents   []string
+	searches []string
+	seen     []string
+	shown    map[string]string
 }
 
 func (w *sightWalk) compareInside() {
 	w.t.Helper()
 	w.judge.inside = map[string]*sightGets{}
-	w.judge.inside[w.hiddenAgent.who] = w.getsInside(sightInside{reader: w.hiddenAgent, agents: []string{w.hiddenAgent.agent.Token}})
+	testserver.AwaitBackgroundWrites(w.t, w.tour.Served)
+	hiddenAgent := w.getsInside(sightInside{reader: w.hiddenAgent, agents: []string{w.hiddenAgent.agent.Token}})
+	if len(hiddenAgent.inside.searches) == 0 {
+		w.t.Fatalf("%s has no search of its own to look for", w.hiddenAgent.who)
+	}
+	w.judge.inside[w.hiddenAgent.who] = hiddenAgent
 	var full *sightFull
 	for _, reader := range w.inside {
 		gets := w.getsInside(sightInside{reader: reader, person: sightInsidePerson, agents: []string{sightInsideSession}, seen: w.openWords()})
@@ -63,6 +70,14 @@ func (w *sightWalk) getsInside(inside sightInside) *sightGets {
 		words = append(words, inside.person)
 	}
 	slices.Sort(words)
+	_, caller, _ := strings.Cut(inside.address, ":")
+	rows, err := w.tour.Database.Pool.Query(context.Background(), `select id::text from search_records where coalesce(acting_session, caller_id) = $1`, caller)
+	if err == nil {
+		inside.searches, err = pgx.CollectRows(rows, pgx.RowTo[string])
+	}
+	if err != nil {
+		w.t.Fatalf("list the searches of %s: %v", inside.reader.who, err)
+	}
 	gets := newSightGets(words, slices.Concat(inside.seen, w.ofOthers(inside)), w.routes)
 	gets.inside = &inside
 	return gets
@@ -108,9 +123,8 @@ func (in *sightInside) ofAnother(target string, row any) bool {
 	if recipient, _ := fields["recipient"].(string); recipient != "" && fields["owed_at"] != nil {
 		return recipient != in.address
 	}
-	if maker, _ := fields["caller_id"].(string); fields["searched_at"] != nil {
-		_, caller, _ := strings.Cut(in.address, ":")
-		return maker != caller && len(sightListed(fields["filters"], "projects")) == 0 && sightText(fields["filters"], "number_project") == ""
+	if id, _ := fields["id"].(string); fields["searched_at"] != nil {
+		return !slices.Contains(in.searches, id) && len(sightListed(fields["filters"], "projects")) == 0 && sightText(fields["filters"], "number_project") == ""
 	}
 	follower, _ := fields["session_id"].(string)
 	holder, _ := fields["session"].(string)
@@ -303,8 +317,8 @@ func TestAReaderOfHiddenLacksOnlyWhatIsSomebodyElses(t *testing.T) {
 	t.Parallel()
 	const own, others = "own-session", "hidden-session"
 	page := func(rows ...string) string { return `{"items":[` + strings.Join(rows, ",") + `]}` }
-	guest := &sightInside{reader: sightCaller{who: "guest", login: "guest", limited: true}, address: "user:guest", person: "guest", agents: []string{own}, seen: []string{"SEEN-1"}}
-	agent := &sightInside{reader: sightCaller{who: "agent"}, address: "session:" + others, agents: []string{others}}
+	guest := &sightInside{reader: sightCaller{who: "guest", login: "guest", limited: true}, address: "user:guest", person: "guest", agents: []string{own}, searches: []string{"comment-1"}, seen: []string{"SEEN-1"}}
+	agent := &sightInside{reader: sightCaller{who: "agent"}, address: "session:" + others, agents: []string{others}, searches: []string{"comment-1"}}
 	notice := func(recipient string) string {
 		return `{"id":"comment-1","recipient":"` + recipient + `","owed_at":"now"}`
 	}
@@ -338,8 +352,8 @@ func TestAReaderOfHiddenLacksOnlyWhatIsSomebodyElses(t *testing.T) {
 		routes[part] = core.ApiRouteForTest{RouteRow: row}
 	}
 	routes["role-holders"] = core.ApiRouteForTest{RouteRow: core.RouteRowForTest{Method: http.MethodGet, Pattern: "/api/v1/issues/HIDDEN-1/role-holders", Sight: routing.SightPath, FullMembersOnly: true}}
-	searched := func(maker, projects string) string {
-		return page(`{"id":"comment-1","searched_at":"now","caller_id":"` + maker + `","words":"planted","filters":{"projects":[` + projects + `]}}`)
+	searched := func(id, projects string) string {
+		return page(`{"id":"` + id + `","searched_at":"now","caller_id":"member","words":"planted","filters":{"projects":[` + projects + `]}}`)
 	}
 	talk := func(author, answerer string) string {
 		return `[{"message":{"id":"comment-1","author":{"id":"` + author + `"}},"replies":[{"author":{"id":"` + answerer + `"}}]}]`
@@ -362,10 +376,10 @@ func TestAReaderOfHiddenLacksOnlyWhatIsSomebodyElses(t *testing.T) {
 		{"a notice to the reader", "/api/v2/issues/HIDDEN-1/workflow", page(notice("user:guest")), guest, 200, page(), []string{"comment-1", "guest"}},
 		{"a notice to another agent", "/api/v2/issues/HIDDEN-1/workflow", page(notice("session:" + own)), agent, 200, page(), nil},
 		{"a notice to the agent", "/api/v2/issues/HIDDEN-1/workflow", page(notice("session:" + others)), agent, 200, page(), []string{"comment-1", others}},
-		{"the reader's own search", "/api/v2/search-records", searched("guest", ``), guest, 200, page(), []string{"comment-1", "guest", "planted"}},
-		{"the agent's own search", "/api/v2/search-records", searched(others, ``), agent, 200, page(), []string{"comment-1", others, "planted"}},
-		{"somebody else's search that names no project", "/api/v2/search-records", searched("member", ``), agent, 200, page(), nil},
-		{"somebody else's search of HIDDEN", "/api/v2/search-records", searched("member", `"HIDDEN-1"`), agent, 200, page(), []string{"HIDDEN-1", "comment-1", "planted"}},
+		{"the reader's own search", "/api/v2/search-records", searched("comment-1", ``), guest, 200, page(), []string{"comment-1", "planted"}},
+		{"the agent's own search", "/api/v2/search-records", searched("comment-1", ``), agent, 200, page(), []string{"comment-1", "planted"}},
+		{"somebody else's search that names no project", "/api/v2/search-records", searched("others-search", ``), agent, 200, page(), nil},
+		{"somebody else's search of HIDDEN", "/api/v2/search-records", searched("others-search", `"HIDDEN-1"`), agent, 200, page(), []string{"HIDDEN-1", "others-search", "planted"}},
 		{"a thread of others at somebody else's agent", "/api/v2/agents/" + others + "/messages", page(`{"id":"others-message","body":"planted"}`), guest, 200, page(), nil},
 		{"a thread at somebody else's agent that is not theirs alone", "/api/v2/agents/" + others + "/messages", page(`{"id":"comment-1","body":"planted"}`), guest, 200, page(),
 			[]string{"comment-1", "planted"}},
