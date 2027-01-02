@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"runtime/debug"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -352,9 +353,13 @@ func (s *Server) ServeAgentRead(ctx context.Context, caller core.ResolvedCaller,
 	defer release()
 	caller.ForRun = true
 	ctx = withGoingCaller(core.WithoutAuthTime(context.WithValue(ctx, core.RequestViewerKey{}, nil)), caller)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.Deps.Origins.Canonical()+path, nil)
+	method, address, sent := goingapi.ReadAddress(path)
+	req, err := http.NewRequestWithContext(ctx, method, s.Deps.Origins.Canonical()+address, strings.NewReader(sent))
 	if err != nil {
 		return agentwire.CallAnswer{Status: http.StatusInternalServerError}
+	}
+	if sent != "" {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	out := &goingAgentResponse{header: make(http.Header)}
 	s.AgentReads.ServeHTTP(out, req)

@@ -169,6 +169,7 @@ func goingAPIOperations(
 		BodyRequired:  emitted.RequestBody != nil && emitted.RequestBody.RequestBody != nil && emitted.RequestBody.RequestBody.Required != nil && *emitted.RequestBody.RequestBody.Required,
 		Keyed:         usecases.KeyedMethod(route) && !route.AnswerHoldsSecret && route.KeyedFor == nil,
 		Picks:         route.Going.Picks,
+		Computes:      route.Kind == core.KindComputation,
 		QueryDefaults: route.Going.QueryDefaults,
 		Own:           goingAPIOwn(route),
 		Auto:          route.Going.Auto,

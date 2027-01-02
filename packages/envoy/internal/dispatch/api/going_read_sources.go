@@ -1,7 +1,6 @@
 package api
 
 import (
-	"net/http"
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -10,7 +9,7 @@ import (
 )
 
 var goingReadSources = sync.OnceValue(func() map[string]core.GoingReadRows {
-	return apigoing.GoingReadSourcesOf((&server{Server: &core.Server{}}).routes(), goingAgentReadRoute,
+	return apigoing.GoingReadSourcesOf((&server{Server: &core.Server{}}).routes(), goingMounted,
 		map[string][]string{"/api/v2/reference-reads": graph.ReferenceReadRoutes})
 })
 
@@ -21,10 +20,6 @@ var goingAgentReads = sync.OnceValue(func() map[[2]string]bool {
 	}
 	return catalogue.Mounts()
 })
-
-func goingAgentReadRoute(pattern string) bool {
-	return goingAgentReads()[[2]string{http.MethodGet, pattern}]
-}
 
 func goingMounted(method, pattern string) bool {
 	return goingAgentReads()[[2]string{method, pattern}]

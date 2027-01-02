@@ -19,7 +19,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/asks/{id}/rewrites", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
-		Going: goingapi.Declared{LeftOut: "PATCH /api/v2/asks/{id} makes the same change, and one act takes one name"},
+		Going: goingapi.Declared{LeftOut: "PUT /api/v2/asks/{id}/rewrite makes the same change, and one act takes one name"},
 		Description: "PUT /asks/{id}/rewrite takes the place of this route. Rewrite an open question for its reader: answers 202 at once with {ask_id, started, " +
 			"rewrite} and rewrites in the background. rewrite is {state, by, at, original, reason?, instructions?} as every " +
 			"ask read carries it: rewriting while the rewrite runs. A Rewrite with the person's own instructions is POST " +

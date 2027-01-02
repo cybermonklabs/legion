@@ -46,7 +46,7 @@ func TestEveryReadOfTheCommandBarRecordsEachRecordItAnswersAsASourceOfItsKind(t 
 	mounts, sources := catalogue.Mounts(), api.GoingReadSourcesForTest()
 	met := make(map[string]int)
 	for _, route := range served {
-		if route.Method != http.MethodGet || !mounts[[2]string{route.Method, route.Pattern}] {
+		if route.Method != http.MethodGet && route.Kind != core.KindComputation || !mounts[[2]string{route.Method, route.Pattern}] {
 			continue
 		}
 		record, paged := answeredRecord(reflect.TypeOf(route.ShapeForAPI().Response))
@@ -136,7 +136,7 @@ func TestEveryReadOfTheCommandBarRecordsWhatItAnswersOrSaysWhyItNeedsNoSource(t 
 		going.SourceAskForTest: true, going.SourceMessageForTest: true, going.SourceSessionForTest: true, going.SourcePersonForTest: true, "unknown": true}
 	walked := make(map[string]int)
 	for _, route := range served {
-		if route.Method != http.MethodGet || !mounts[[2]string{route.Method, route.Pattern}] {
+		if route.Method != http.MethodGet && route.Kind != core.KindComputation || !mounts[[2]string{route.Method, route.Pattern}] {
 			continue
 		}
 		rows := sources[route.Pattern]

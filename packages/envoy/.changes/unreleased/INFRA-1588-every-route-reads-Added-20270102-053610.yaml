@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The command bar reads the routes that compute an answer and store nothing as reads, not as changes to approve: `POST /api/v2/delivery-rank`, `POST /api/v2/projects/{key}/delivery-rank`, `POST /api/v2/markdown-round-trips`, `POST /api/v2/projects/{key}/related-searches`, `POST /api/v2/issues/{key}/results/dry-run` and `POST /api/v2/issues/{key}/result-carries/dry-run`. So it can answer a question such as "why does X rank above Y". A value that the words give as a list, such as the issues of a delivery rank, takes every issue key the words name.
+  The command bar can ask for a rewrite of a side question for its reader (`PUT /api/v2/asks/{id}/rewrite`). The row waits for you, and the side question stays sent.
+time: 2027-01-02T05:36:10Z
+custom:
+  Issue: INFRA-1588
