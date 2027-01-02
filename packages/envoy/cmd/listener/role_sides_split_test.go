@@ -34,7 +34,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testnats/calloutinventory"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
@@ -86,7 +85,7 @@ func startSplitHubWithout(t *testing.T, missing func(subject string) bool, servi
 }
 
 func roleServiceStore(stream string) bool {
-	return stream == native.RoleMailboxStream || slices.Contains(natsgrant.RoleServiceStores(), stream)
+	return slices.Contains(natsgrant.RoleServiceStores(), stream)
 }
 
 func (h *splitHub) makeStores(t *testing.T, made func(stream string) bool) {
@@ -249,8 +248,8 @@ func (h *splitHub) serveRoles(t *testing.T, logs *logtest.Buffer) {
 	t.Helper()
 	calls, _ := natscred.RoleService(natscred.ServiceFile(h.tokens[passRoleService], natscred.ServiceTokenFileEnvVar))
 	stores, _ := natscred.RoleStorage(natscred.ServiceFile(h.tokens[passRoleStorage], natscred.ServiceTokenFileEnvVar))
-	dial := func(credential natsgo.Option, inbox string) func() (*natsgo.Conn, error) {
-		return func() (*natsgo.Conn, error) {
+	dial := func(credential natsgo.Option, inbox string) func(context.Context) (*natsgo.Conn, error) {
+		return func(context.Context) (*natsgo.Conn, error) {
 			return natsgo.Connect(h.url, credential, natsgo.CustomInboxPrefix(inbox), natsgo.NoReconnect())
 		}
 	}

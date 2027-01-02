@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/cipher/natscallout/decide.go b/packages/envoy/internal/cipher/natscallout/decide.go
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -256,7 +256,7 @@
+@@ -273,7 +273,7 @@
  	case config.NATSFanoutAnswer:
  		return natsgrant.FanoutAnswer()
  	case config.NATSCaptureRead:

@@ -7,7 +7,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/rolelease"
@@ -19,7 +21,7 @@ type Call struct{ Name, Key string }
 // Writes says whether the call changes the store.
 func (c Call) Writes() bool {
 	_, does, _ := strings.Cut(c.Name, ".")
-	return slices.Contains([]string{"Write", "Delete", "Put", "End", "Store", "Push", "Take"}, does)
+	return slices.Contains([]string{"Write", "Delete", "Put", "End", "EndStray", "Store", "Push", "Take", "MakeWhole"}, does)
 }
 
 // Hook decides what becomes of a call. do makes the call and says whether it failed. The engine gets the
@@ -36,9 +38,17 @@ func Around(stores roleservice.Stores, hook Hook) roleservice.Stores {
 	stores.Mail = aroundMail{stores.Mail, hook}
 	stores.Groups = aroundGroups{stores.Groups, hook}
 	stores.Presence = aroundPresence{stores.Presence, hook}
-	stores.Marks = aroundMarks{stores.Marks, hook}
 	stores.Projects = aroundProjects{stores.Projects, hook}
 	stores.Notices = aroundNotices{stores.Notices, hook}
+	cutoff := stores.LeasesCutoff
+	stores.LeasesCutoff = func(ctx context.Context, group contracts.CutoffGroup) (rolelease.Cutoff, error) {
+		return around(ctx, hook, Call{"Leases.Cutoff", contracts.CutoffKey(group)}, func() (rolelease.Cutoff, error) { return cutoff(ctx, group) })
+	}
+	if ask := stores.LeasesTime; ask != nil {
+		stores.LeasesTime = func(ctx context.Context) (time.Time, error) {
+			return around(ctx, hook, Call{Name: "Leases.Time"}, func() (time.Time, error) { return ask(ctx) })
+		}
+	}
 	return stores
 }
 
@@ -86,12 +96,16 @@ type aroundMail struct {
 	hook Hook
 }
 
-func (m aroundMail) Identity(ctx context.Context) (string, error) {
-	return around(ctx, m.hook, Call{Name: "Mail.Identity"}, func() (string, error) { return m.Store.Identity(ctx) })
+func (m aroundMail) Identity(ctx context.Context, of rolemailbox.Name) (string, error) {
+	return around(ctx, m.hook, Call{"Mail.Identity", string(of)}, func() (string, error) { return m.Store.Identity(ctx, of) })
 }
 
-func (m aroundMail) Put(ctx context.Context, subject string, meta map[string]string, body []byte) error {
-	return m.hook(ctx, Call{"Mail.Put", subject}, func() error { return m.Store.Put(context.WithoutCancel(ctx), subject, meta, body) })
+func (m aroundMail) Cutoff(ctx context.Context, of rolemailbox.Name, group contracts.CutoffGroup) (rolemailbox.Cutoff, error) {
+	return around(ctx, m.hook, Call{"Mail.Cutoff", string(of)}, func() (rolemailbox.Cutoff, error) { return m.Store.Cutoff(ctx, of, group) })
+}
+
+func (m aroundMail) Put(ctx context.Context, subject string, meta map[string]string, body []byte, read rolemailbox.Cutoff) error {
+	return m.hook(ctx, Call{"Mail.Put", subject}, func() error { return m.Store.Put(context.WithoutCancel(ctx), subject, meta, body, read) })
 }
 
 func (m aroundMail) Read(ctx context.Context, subject string) (rolemailbox.Copy, error) {
@@ -100,6 +114,18 @@ func (m aroundMail) Read(ctx context.Context, subject string) (rolemailbox.Copy,
 
 func (m aroundMail) Subjects(ctx context.Context, of rolemailbox.Name) ([]string, error) {
 	return around(ctx, m.hook, Call{"Mail.Subjects", string(of)}, func() ([]string, error) { return m.Store.Subjects(ctx, of) })
+}
+
+func (m aroundMail) Parts(ctx context.Context) []rolemailbox.Part {
+	parts, err := around(ctx, m.hook, Call{Name: "Mail.Parts"}, func() ([]rolemailbox.Part, error) { return m.Store.Parts(ctx), nil })
+	if err != nil {
+		return []rolemailbox.Part{{Err: err}}
+	}
+	return parts
+}
+
+func (m aroundMail) EndStray(ctx context.Context, part int, subject string, keep func(c rolemailbox.Copy) bool) error {
+	return m.hook(ctx, Call{"Mail.EndStray", subject}, func() error { return m.Store.EndStray(context.WithoutCancel(ctx), part, subject, keep) })
 }
 
 func (m aroundMail) End(ctx context.Context, subject string, sequence uint64) error {
@@ -115,6 +141,10 @@ func (g aroundGroups) Read(ctx context.Context) (roleservice.Groups, error) {
 	return around(ctx, g.hook, Call{Name: "Groups.Read"}, func() (roleservice.Groups, error) { return g.GroupRecords.Read(ctx) })
 }
 
+func (g aroundGroups) MakeWhole(ctx context.Context) error {
+	return g.hook(ctx, Call{Name: "Groups.MakeWhole"}, func() error { return g.GroupRecords.MakeWhole(ctx) })
+}
+
 type aroundPresence struct {
 	roleservice.Presence
 	hook Hook
@@ -128,19 +158,6 @@ func (p aroundPresence) Known(ctx context.Context) (map[roleservice.Process]bool
 	return around(ctx, p.hook, Call{Name: "Presence.Known"}, func() (map[roleservice.Process]bool, error) { return p.Presence.Known(ctx) })
 }
 
-type aroundMarks struct {
-	roleservice.Marks
-	hook Hook
-}
-
-func (m aroundMarks) Read(ctx context.Context, session string) (rolelease.Mark, error) {
-	return around(ctx, m.hook, Call{"Marks.Read", session}, func() (rolelease.Mark, error) { return m.Marks.Read(ctx, session) })
-}
-
-func (m aroundMarks) Standing(ctx context.Context) (map[string]rolelease.Mark, error) {
-	return around(ctx, m.hook, Call{Name: "Marks.Standing"}, func() (map[string]rolelease.Mark, error) { return m.Marks.Standing(ctx) })
-}
-
 type aroundProjects struct {
 	roleservice.Projects
 	hook Hook
@@ -151,8 +168,8 @@ func (p aroundProjects) Public(ctx context.Context, project string) rolelease.An
 	return answer
 }
 
-func (p aroundProjects) Named(ctx context.Context) ([]string, error) {
-	return around(ctx, p.hook, Call{Name: "Projects.Named"}, func() ([]string, error) { return p.Projects.Named(ctx) })
+func (p aroundProjects) Private(ctx context.Context) ([]string, error) {
+	return around(ctx, p.hook, Call{Name: "Projects.Private"}, func() ([]string, error) { return p.Projects.Private(ctx) })
 }
 
 type aroundNotices struct {
@@ -183,14 +200,17 @@ const (
 	LandsLate Fault = "lands after the next read and its answer is lost"
 	// Dies ends the service after the call. No later call of it reaches a store.
 	Dies Fault = "is the last one of the service"
+	// Ends ends a connection of the stores after the call. Every store still works, and the answer of the act goes
+	// to nobody.
+	Ends Fault = "is the last one before a connection ends"
 )
 
 // FaultsOf are the faults that a call can have. A read lands nothing, so each way to lose its answer is one.
 func FaultsOf(call Call) []Fault {
 	if call.Writes() {
-		return []Fault{Refused, AnswerLost, NothingLanded, LandsLate, Dies}
+		return []Fault{Refused, AnswerLost, NothingLanded, LandsLate, Dies, Ends}
 	}
-	return []Fault{Refused, NothingLanded, Dies}
+	return []Fault{Refused, NothingLanded, Dies, Ends}
 }
 
 var errLost = fmt.Errorf("%w: the answer was lost", rolemailbox.ErrTryAgain)
@@ -206,6 +226,8 @@ type Faults struct {
 	late  func() error
 	lost  bool
 	dead  bool
+	ended bool
+	after []Call
 }
 
 // Break breaks the nth call, counted from 0, of the stores that Stores gives. It breaks none if nth is
@@ -213,7 +235,15 @@ type Faults struct {
 func (w *World) Break(nth int, fault Fault) *Faults { return &Faults{world: w, nth: nth, fault: fault} }
 
 // Stores are those of the world with the fault in them.
-func (f *Faults) Stores() roleservice.Stores { return Around(f.world.Stores(), f.hook) }
+func (f *Faults) Stores() roleservice.Stores {
+	stores := Around(f.world.Stores(), f.hook)
+	stores.Stands = func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return !f.ended
+	}
+	return stores
+}
 
 // Calls are the calls so far.
 func (f *Faults) Calls() []Call {
@@ -222,11 +252,18 @@ func (f *Faults) Calls() []Call {
 	return slices.Clone(f.calls)
 }
 
-// Dead says whether the service has died, so that nobody hears its answer.
+// Dead says whether the service has died or lost a connection, so that nobody hears its answer.
 func (f *Faults) Dead() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.dead
+	return f.dead || f.ended
+}
+
+// WrittenAfterEnd are the writes that reached a store after a connection ended.
+func (f *Faults) WrittenAfterEnd() []Call {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.after)
 }
 
 // Lost says whether a write that had to land late has not.
@@ -241,6 +278,9 @@ func (f *Faults) hook(_ context.Context, call Call, do func() error) error {
 	defer f.mu.Unlock()
 	if f.dead {
 		return errLost
+	}
+	if f.ended && call.Writes() {
+		f.after = append(f.after, call)
 	}
 	f.calls = append(f.calls, call)
 	if len(f.calls)-1 != f.nth {
@@ -261,6 +301,9 @@ func (f *Faults) hook(_ context.Context, call Call, do func() error) error {
 	case Dies:
 		_ = do()
 		f.dead = true
+	case Ends:
+		f.ended = true
+		return do()
 	}
 	return errLost
 }

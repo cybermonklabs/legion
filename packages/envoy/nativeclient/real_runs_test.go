@@ -26,12 +26,12 @@ type realRuns struct {
 	push   func(session, rights string, body []byte)
 	alters func([]byte) []byte
 	holds  atomic.Bool
+	claims atomic.Bool
 	groups roleservice.Groups
 
 	mu    sync.Mutex
 	named map[string]string
 	first map[realRunsEpoch][]byte
-	known map[realRunsEpoch]bool
 }
 
 type realRunsEpoch struct {
@@ -44,23 +44,18 @@ const (
 	realShare      = 40
 )
 
-var errRealLinks = errors.New("the links have no leader")
-
-type realRunsLinks struct {
-	roleservice.Bucket
-	holds *atomic.Bool
-}
-
-func (l realRunsLinks) Read(ctx context.Context, key string) (roleservice.Record, error) {
-	if l.holds.Load() && strings.HasPrefix(key, strings.TrimSuffix(rolelease.SuspendedKeys, ">")) {
-		return roleservice.Record{}, errRealLinks
-	}
-	return l.Bucket.Read(ctx, key)
-}
+var errRealLeases = errors.New("the leases have no leader")
 
 type realRunsLeases struct {
 	roleservice.Bucket
 	r *realRuns
+}
+
+func (l realRunsLeases) Read(ctx context.Context, key string) (roleservice.Record, error) {
+	if l.r.holds.Load() && l.r.claims.Load() {
+		return roleservice.Record{}, errRealLeases
+	}
+	return l.Bucket.Read(ctx, key)
 }
 
 func (l realRunsLeases) Write(ctx context.Context, key string, value []byte, read uint64) (bool, error) {
@@ -76,11 +71,11 @@ type realRunsMail struct {
 	r *realRuns
 }
 
-func (m realRunsMail) Put(ctx context.Context, subject string, meta map[string]string, body []byte) error {
+func (m realRunsMail) Put(ctx context.Context, subject string, meta map[string]string, body []byte, read rolemailbox.Cutoff) error {
 	if m.r.alters != nil {
 		body = m.r.alters(body)
 	}
-	return m.Store.Put(ctx, subject, meta, body)
+	return m.Store.Put(ctx, subject, meta, body, read)
 }
 
 type realRunsNotices struct {
@@ -96,7 +91,7 @@ func (n realRunsNotices) Push(_ context.Context, subject string, body []byte) er
 
 func startRealRuns(t *testing.T, push func(session, rights string, body []byte)) rolemailruns.Service {
 	r := &realRuns{
-		push: push, named: map[string]string{}, first: map[realRunsEpoch][]byte{}, known: map[realRunsEpoch]bool{},
+		push: push, named: map[string]string{}, first: map[realRunsEpoch][]byte{},
 		groups: roleservice.Groups{
 			Small:   roleservice.Group{Side: roleservice.SideService},
 			Rest:    roleservice.Group{Side: roleservice.SideService},
@@ -106,7 +101,6 @@ func startRealRuns(t *testing.T, push func(session, rights string, body []byte))
 	r.realService = newRealServiceOn(t, func(stores *roleservice.Stores) {
 		stores.MaxAnswer = realRunsAnswer
 		stores.Leases = realRunsLeases{stores.Leases, r}
-		stores.Links = realRunsLinks{stores.Links, &r.holds}
 		stores.Mail = realRunsMail{stores.Mail, r}
 		stores.Notices = realRunsNotices{stores.Notices, r}
 	})
@@ -144,6 +138,8 @@ func (r *realRuns) Call(session, rights, verb string, body []byte) []byte {
 	r.mu.Lock()
 	r.named[under.Context] = rights
 	r.mu.Unlock()
+	r.claims.Store(verb == native.RoleCallVerbClaim)
+	defer r.claims.Store(false)
 	return r.asks(session, under, verb, body)
 }
 
@@ -206,7 +202,7 @@ func (r *realRuns) LoseMail(role rolemailruns.Role, next uint64) {
 		}
 	}
 	r.world.Mail.Lose()
-	const spent = "spent"
+	spent := named.Mailbox() + ".spent"
 	for number := uint64(1); err == nil && number < next; number++ {
 		r.world.Mail.Aim(spent)
 		err = r.world.Mail.End(r.t.Context(), spent, number)
@@ -233,7 +229,6 @@ func (r *realRuns) LeaseBack(role rolemailruns.Role, epoch uint64) {
 	key := realRole(nativeclient.Role(role)).Key()
 	r.mu.Lock()
 	value := r.first[realRunsEpoch{key, epoch}]
-	delete(r.known, realRunsEpoch{key, epoch})
 	r.mu.Unlock()
 	r.putsBack(key, value)
 }
@@ -272,54 +267,10 @@ func realScripts(t *testing.T) (runs rolemailruns.Runs) {
 	return runs
 }
 
-type realOutcome struct {
-	rolemailruns.Outcome
-	isNamed bool
+func playRealRun(t *testing.T, runs rolemailruns.Runs, run rolemailruns.Run) rolemailruns.Outcome {
+	return rolemailruns.PlayOn(t, runs, run, 10*time.Second, startRunsClient(t), startRealRuns)
 }
 
-func (r *realRuns) hears(verb string, body, raw []byte) {
-	epoch := uint64(0)
-	switch verb {
-	case native.RoleCallVerbClaim:
-		if a, err := native.DecodeRoleClaimAnswer(raw); err == nil && a.Result == native.RoleClaimResultHeld {
-			epoch = a.HolderEpoch
-		}
-	case native.RoleCallVerbRead:
-		if a, err := native.DecodeRoleLeaseRead(raw); err == nil && a.Result == native.LeaseResultLease {
-			epoch = a.HolderEpoch
-		}
-	}
-	if epoch == 0 {
-		return
-	}
-	var asked struct{ Project, Role string }
-	if err := json.Unmarshal(body, &asked); err != nil {
-		r.t.Error(err)
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.known[realRunsEpoch{realRole(nativeclient.Role{Project: asked.Project, Name: asked.Role}).Key(), epoch}] = true
-}
-
-func playRealRun(t *testing.T, runs rolemailruns.Runs, run rolemailruns.Run) (out realOutcome) {
-	t.Helper()
-	var r *realRuns
-	serves := func(t *testing.T, push func(session, rights string, body []byte)) rolemailruns.Service {
-		r = startRealRuns(t, push).(*realRuns)
-		return r
-	}
-	hears := func(verb string, body, raw []byte) { r.hears(verb, body, raw) }
-	out.Outcome = rolemailruns.PlayOn(t, runs, run, 10*time.Second, startHearingClient(t, hears), serves)
-	named := runs.World.Roles["b"]
-	b := nativeclient.Role{Project: named.Project, Name: named.Role}
-	out.isNamed = r.known[realRunsEpoch{realRole(b).Key(), r.leaseOf(b).Epoch}]
-	return out
-}
-
-// TestRealServiceEveryScript leaves a run out where all that is broken is what
-// TestRealServiceNamesNobodyItsOwnLeaseUnderFewerRights holds of the service: it answers a read with not_allowed, so the
-// session never hears that it is the holder. Where an answer has named the epoch that stands, the session can release
-// it, and the run counts.
 func TestRealServiceEveryScript(t *testing.T) {
 	t.Parallel()
 	runs := realScripts(t)
@@ -342,11 +293,8 @@ func playRealRuns(t *testing.T, runs rolemailruns.Runs, list []rolemailruns.Run,
 			ends := search.Part()
 			defer ends()
 			out := playRealRun(t, runs, run)
-			switch {
-			case out.Missed && len(out.Broken) == 1:
+			if out.Missed && len(out.Broken) == 1 {
 				t.Skip("the call that the fault is for does not go out on the engine, whose pages and pushes differ from the model's")
-			case len(out.Broken) > 0 && isOpenRun(run, out):
-				t.Skipf("what an order with isOpenOnTheService shows: %s", strings.Join(out.Broken, "\n"))
 			}
 			search.Plays.Add(1)
 			for _, what := range out.Broken {
@@ -356,29 +304,9 @@ func playRealRuns(t *testing.T, runs rolemailruns.Runs, list []rolemailruns.Run,
 	}
 }
 
-func isOpenRun(run rolemailruns.Run, out realOutcome) bool {
-	narrows := slices.ContainsFunc(run.Script.Steps, func(s rolemailruns.Step) bool { return s.Rights == "narrow" })
-	isDenied := slices.ContainsFunc(out.Log, func(line string) bool { return strings.Contains(line, "read b: not_allowed") })
-	follows := []string{"the end: the release of b goes again as release, and it should as hand_back"}
-	if !out.isNamed {
-		follows = append(follows,
-			"at the end: the session still holds role b, which it should not",
-			"the end: role b stands for the session 7m0s after an older lease of it has come back",
-			"the end: role b is still held ",
-			`the run: "release b: done" did not come in its order`,
-		)
-	}
-	if out.Missed {
-		follows = append(follows, `the run: the call "release b `)
-	}
-	return narrows && isDenied && !slices.ContainsFunc(out.Broken, func(broken string) bool {
-		return !slices.ContainsFunc(follows, func(what string) bool { return strings.HasPrefix(broken, what) })
-	})
-}
-
 func realBase(t *testing.T, runs rolemailruns.Runs) func(rolemailruns.Script) rolemailruns.Outcome {
 	return func(s rolemailruns.Script) rolemailruns.Outcome {
-		return playRealRun(t, runs, rolemailruns.Run{Script: s}).Outcome
+		return playRealRun(t, runs, rolemailruns.Run{Script: s})
 	}
 }
 

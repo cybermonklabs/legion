@@ -99,6 +99,11 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 			grant = natsgrant.RoleService()
 		case natsgrant.KindRoleStorage:
 			grant = natsgrant.RoleStorage()
+		case natsgrant.KindRoleMove:
+			grant = natsgrant.RoleMove()
+			if p.User == natscred.RoleMoveCensusUser {
+				grant = natsgrant.RoleMoveCensus()
+			}
 		case natsgrant.KindSessionMove:
 			grant = natsgrant.SessionMove()
 		case natsgrant.KindBackup:
@@ -376,7 +381,7 @@ var (
 	signKeys            = "$KV.envoy_fanout.sign.*"
 	signKeyGet          = "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.sign.*"
 	notificationsDelete = "$JS.API.STREAM.MSG.DELETE.ENVOY_NOTIFICATIONS"
-	roleMailboxesPurge  = "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES"
+	roleMailboxesPurge  = "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_2"
 	mailboxesDelete     = "$JS.API.STREAM.MSG.DELETE.ENVOY_MAILBOXES"
 	firstHold           = natslayout.StepFirstHold
 	containment         = natslayout.StepContainment
@@ -388,6 +393,21 @@ var (
 	readerLogReset      = "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.fanout-log-0"
 	dispatchOccupant    = natslayout.Occupant{Kind: natsgrant.KindDispatch, User: natscred.ServiceUser}
 )
+
+func TestNoIdentityDeletesOrPurgesTheNotificationStream(t *testing.T) {
+	t.Parallel()
+	for _, step := range []natslayout.Step{firstHold, containment} {
+		in := productionInput(t, step)
+		require.NotEmpty(t, in.Grants, "the census reads no grant at %s", step)
+		for _, grants := range []Grants{in.Grants, in.CutWriters} {
+			for occupant, grant := range grants {
+				for _, call := range []string{notificationsDelete, "$JS.API.STREAM.PURGE.ENVOY_NOTIFICATIONS"} {
+					require.False(t, publishes(grant, call), "%s at %s holds %s", occupantName(occupant), step, call)
+				}
+			}
+		}
+	}
+}
 
 type verifierRow struct {
 	name    string
@@ -569,9 +589,9 @@ func verifierRows() []verifierRow {
 			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.MailboxesAccount, bus.MailboxHoldBarrier)
 		}, RuleRouteExclusion, bus.MailboxHoldBarrier, false},
 		{"role-mail-crossed-with-its-barrier", containment, func(t *testing.T, in *Input) {
-			dropServiceImport(t, &in.Layout, natslayout.RoleAccount, "notifications.envoy.mailbox.role.*.*.*")
-			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.MailboxesAccount, "notifications.envoy.mailbox.role.>")
-		}, RuleClassification, bus.RoleMailboxHoldBarrier, false},
+			dropServiceImport(t, &in.Layout, natslayout.RoleAccount, "notifications.envoy.mailbox.role.1.*.*.*")
+			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.MailboxesAccount, "notifications.envoy.mailbox.role.1.>")
+		}, RuleClassification, "notifications.envoy.mailbox.role.1.hold.barrier", false},
 		{"map-authority-pass", firstHold, func(t *testing.T, in *Input) {
 			importStream(t, &in.Layout, natslayout.JetStreamAccount, natslayout.ClientsAccount, "ordinary.x", natslayout.MapTo("notifications.envoy.authority.pass"))
 		}, RuleProtectedStreamImport, "notifications.envoy.authority.pass", false},
@@ -712,6 +732,12 @@ func verifierRows() []verifierRow {
 		{"another-kind-as-connection-cut-in-system-account", firstHold, func(t *testing.T, in *Input) {
 			place(&in.Layout, natslayout.Occupant{Kind: natsgrant.KindDaemon, User: "connection-cut"}, natslayout.SystemAccount)
 		}, RuleSystemAccount, "daemon/connection-cut", false},
+		{"another-kind-as-role-move-census-in-system-account", firstHold, func(t *testing.T, in *Input) {
+			place(&in.Layout, natslayout.Occupant{Kind: natsgrant.KindRoleStorage, User: "role-move-census"}, natslayout.SystemAccount)
+		}, RuleSystemAccount, "role-storage/role-move-census", false},
+		{"first-login-of-role-move-in-system-account", firstHold, func(t *testing.T, in *Input) {
+			place(&in.Layout, natslayout.Occupant{Kind: natsgrant.KindRoleMove, User: "role-move"}, natslayout.SystemAccount)
+		}, RuleSystemAccount, "role-move/role-move", false},
 		{"roleclaims-imports-api", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.RoleClaimsAccount, natslayout.LegacyAccount, "$JS.API.>")
 		}, RuleOperatorImport, "$JS.API.>", false},
@@ -881,8 +907,8 @@ func verifierRows() []verifierRow {
 			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.RoleAccount, "notifications.envoy.mailbox.role.>")
 		}, RuleServiceRelay, "notifications.envoy.mailbox.role.>", false},
 		{"relay-of-part-of-an-import", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.RoleAccount, "notifications.envoy.mailbox.role.p1.r1.c1")
-		}, RuleServiceRelay, "notifications.envoy.mailbox.role.p1.r1.c1", false},
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.RoleAccount, "notifications.envoy.mailbox.role.1.p1.r1.c1")
+		}, RuleServiceRelay, "notifications.envoy.mailbox.role.1.p1.r1.c1", false},
 		{"relay-by-a-wider-export", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.RoleAccount, "notifications.envoy.mailbox.>")
 		}, RuleServiceRelay, "notifications.envoy.mailbox.>", false},

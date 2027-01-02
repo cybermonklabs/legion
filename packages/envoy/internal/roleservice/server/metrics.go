@@ -17,6 +17,16 @@ const SendsMetric = "envoy_role_service_sends_total"
 // ReadyMetric is 1 while /readyz answers 200, and 0 while it does not.
 const ReadyMetric = "envoy_role_service_ready"
 
+// ServersMetric is 1 for each set of NATS servers to which the replica has its connections and where it has opened the
+// stores. /readyz does not say it of the native servers: a replica without them is ready, unless the rule of the NATS
+// versions refuses their build. On one set both values are those of that set.
+const ServersMetric = "envoy_role_service_servers_connected"
+
+const (
+	logServers    = "log"
+	nativeServers = "native"
+)
+
 const outcomeError = "error"
 
 const unknownCaller = "unknown"
@@ -34,6 +44,7 @@ const (
 	noAnswer              = "no_answer"
 	tooManySends          = "too_many_sends"
 	storesUnavailable     = "stores_unavailable"
+	storesMaybeStored     = "stores_maybe_stored"
 	listenerServes        = "listener_serves"
 	unreadableAnswer      = "unreadable_answer"
 	listenerUnavailable   = "listener_unavailable"
@@ -57,7 +68,7 @@ var sendReasons = map[string][]string{
 	},
 	native.RoleSendOutcomeUnavailable: {
 		noConnection, noListener, noAnswer, tooManySends, unreadableAnswer, native.RoleUnavailableSenderRateLimited,
-		listenerUnavailable, listenerMaybeStored, listenerFailed, listenerPublishDenied, storesUnavailable, listenerServes,
+		listenerUnavailable, listenerMaybeStored, listenerFailed, listenerPublishDenied, storesUnavailable, storesMaybeStored, listenerServes,
 	},
 	native.RoleSendOutcomeEnded: {rolelease.EndExpired, rolelease.EndRefused},
 	outcomeError:                {invalidRequest, foreignReply, listenerRefused},

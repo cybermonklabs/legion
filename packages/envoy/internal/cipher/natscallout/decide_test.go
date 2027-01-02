@@ -1148,7 +1148,7 @@ func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
 	require.Equal(t, "edge-listener/"+machineID, services[0].Name())
 	grant := serviceGrant(services[0])
 	require.Equal(t, edgeAnswer(t, machineID, services[0].Projects...), grant)
-	require.Contains(t, grant.Publish, "envoy.roles.v1.successors.listener.host%2Eexample%2Einternal")
+	require.NotContains(t, grant.Publish, "envoy.roles.v1.successors.listener.host%2Eexample%2Einternal")
 	durable := bus.ListenerDurable(machineID)
 	require.Equal(t, "listener-host%2Eexample%2Einternal", durable)
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+durable)
@@ -1166,8 +1166,17 @@ func TestAnEdgeEntryWhoseProjectsEdgeRefusesGetsNoGrant(t *testing.T) {
 	require.Equal(t, labelOpenDirection, refused.Label)
 }
 
-func TestRefusals(t *testing.T) {
-	t.Parallel()
+type refusalRow struct {
+	name   string
+	deps   Deps
+	ctx    context.Context
+	req    Request
+	label  string
+	reason string
+}
+
+func refusals(t *testing.T) []refusalRow {
+	t.Helper()
 	now := time.Now()
 	a := newSession(t, "ses_a", 15*time.Minute)
 	expired := newSession(t, "ses_expired", 15*time.Minute)
@@ -1245,14 +1254,6 @@ func TestRefusals(t *testing.T) {
 	cancel()
 	badSig := a.request(t, "nonce")
 	badSig.Sig = "%%%"
-	type refusalRow struct {
-		name   string
-		deps   Deps
-		ctx    context.Context
-		req    Request
-		label  string
-		reason string
-	}
 	rows := []refusalRow{
 		{"no credential", deps, nil, Request{UserNkey: "UUSER", ServerID: "NSERVER", Received: now}, labelNoCredential, "no credential this hub admits"},
 		{"a user and no password", deps, nil, Request{UserNkey: "UUSER", User: natscred.ServiceUser, Received: now}, labelNoCredential, "no credential this hub admits"},
@@ -1288,7 +1289,12 @@ func TestRefusals(t *testing.T) {
 	for i, s := range narrowed {
 		rows = append(rows, refusalRow{"a token narrowed from a " + kinds[i], deps, nil, s.request(t, "nonce"), labelNotASession, "token is no session's credential"})
 	}
-	for _, row := range rows {
+	return rows
+}
+
+func TestRefusals(t *testing.T) {
+	t.Parallel()
+	for _, row := range refusals(t) {
 		t.Run(row.name, func(t *testing.T) {
 			ctx := row.ctx
 			if ctx == nil {

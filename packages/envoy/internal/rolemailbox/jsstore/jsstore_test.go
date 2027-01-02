@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -19,32 +21,41 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/rolemailbox/jsstore"
 	"github.com/sjawhar/envoy/internal/rolemailbox/rolemailboxtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func TestStoreContract(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
-	streams := 0
 	rolemailboxtest.Run(t, func(t *testing.T) rolemailboxtest.Rig {
-		streams++
-		stream := fmt.Sprintf("MAILBOXES_%d", streams)
-		prefix := fmt.Sprintf("notifications.envoy.mailbox.case%d.", streams)
-		cluster.CreateStream(t, streamConfig(stream, prefix, 3))
-		testnats.AwaitStreamCopies(t, cluster.JetStream(t), stream, 3)
-		rig := rolemailboxtest.Rig{Store: jsstore.New(connect(t, cluster.URL()), stream), Prefix: prefix}
+		t.Cleanup(func() {
+			for n := range topology.RoleMailStreams {
+				if err := cluster.JetStream(t).DeleteStream(n.Name()); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+		for n := range topology.RoleMailStreams {
+			cluster.CreateStream(t, streamConfig(n, 3))
+			testnats.AwaitStreamCopies(t, cluster.JetStream(t), n.Name(), 3)
+		}
+		stream := ofAB.Name()
+		rig := rolemailboxtest.Rig{Store: jsstore.New(connect(t, cluster.URL()))}
 		for _, server := range cluster.Servers {
-			rig.Others = append(rig.Others, jsstore.New(connect(t, server.URL()), stream))
+			rig.Others = append(rig.Others, jsstore.New(connect(t, server.URL())))
 		}
 		rig.Break = func(t *testing.T, unopenable, damaged string) func() {
 			const broken = 2
 			last := streamState(t, cluster.JetStream(t), stream).LastSeq
 			cluster.AwaitStreamStored(t, "$G", stream, 3, last)
-			mend := breakCopies(t, cluster.Servers[broken], stream, unopenable, damaged)
+			mend := breakCopies(t, cluster.Servers[broken], stream, placed(unopenable), placed(damaged))
 			cluster.AwaitReady(t)
 			cluster.AwaitStreamStored(t, "$G", stream, 3, last)
 			cluster.MoveStreamLeader(t, stream, broken)
@@ -52,10 +63,15 @@ func TestStoreContract(t *testing.T) {
 		}
 		asker := connect(t, cluster.URL())
 		other := stream + "_OTHER"
-		cluster.CreateStream(t, nats.StreamConfig{Name: other, Subjects: []string{"other." + prefix + ">"}, Replicas: 1, AllowDirect: true})
+		cluster.CreateStream(t, nats.StreamConfig{Name: other, Subjects: []string{"other." + native.RoleMailboxPrefix + ">"}, Replicas: 1, AllowDirect: true})
+		t.Cleanup(func() {
+			if err := cluster.JetStream(t).DeleteStream(other); err != nil {
+				t.Error(err)
+			}
+		})
 		rig.Aim = func(t *testing.T, subject, answer string) {
 			ask, request := "$JS.API.DIRECT.GET."+other, `{"last_by_subj":"other.`+subject+`"}`
-			block := "NATS/1.0\r\nEnvoy-Role-Copy: record\r\n\r\n"
+			block := "NATS/1.0\r\nEnvoy-Role-Record: record\r\n\r\n"
 			switch answer {
 			case rolemailboxtest.NoCopy:
 				ask, request = "$JS.API.STREAM.INFO."+stream, ""
@@ -71,13 +87,27 @@ func TestStoreContract(t *testing.T) {
 				now := streamState(t, cluster.JetStream(t), other).LastSeq
 				return now, now > last
 			})
-			if err := asker.PublishRequest(ask, subject, []byte(request)); err != nil {
+			if err := asker.PublishRequest(ask, placed(subject), []byte(request)); err != nil {
 				t.Fatal(err)
 			}
 		}
-		rig.Pull = func(t *testing.T) string {
-			subject, js := "other."+prefix+"pulled", cluster.JetStream(t)
-			if _, err := js.AddConsumer(other, &nats.ConsumerConfig{Durable: "pull", AckPolicy: nats.AckNonePolicy}); err != nil {
+		rig.Barriers = func(t *testing.T) {
+			for n := range topology.RoleMailStreams {
+				for _, subject := range []string{n.HoldBarrier(), contracts.RoleMailboxCutoffSubject(uint64(n), contracts.CutoffSmall, 0, 1)} {
+					if _, err := cluster.JetStream(t).Publish(subject, nil); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+		}
+		rig.Stray = func(t *testing.T, ours map[string]string) (foreign []string, own string) {
+			pulled, js := "other."+native.RoleMailboxPrefix+"pulled", cluster.JetStream(t)
+			elsewhere := ((ofAB + 1) % topology.RoleMailStreams).Prefix() + "a.b."
+			header := nats.Header{}
+			for name, value := range ours {
+				header.Set(name, value)
+			}
+			if _, err := js.AddConsumer(other, &nats.ConsumerConfig{Durable: "pull", AckPolicy: nats.AckNonePolicy, DeliverPolicy: nats.DeliverNewPolicy}); err != nil {
 				t.Fatal(err)
 			}
 			next := "$JS.API.CONSUMER.MSG.NEXT." + other + ".pull"
@@ -85,13 +115,32 @@ func TestStoreContract(t *testing.T) {
 				_, err := asker.Request(next, []byte(`{"batch":1,"no_wait":true}`), time.Second)
 				return err, err == nil
 			})
-			if _, err := js.Publish(subject, []byte("pulled")); err != nil {
+			for subject, header := range map[string]nats.Header{pulled: nil, elsewhere + "foreign": nil, elsewhere + "own": header} {
+				if _, err := js.PublishMsg(&nats.Msg{Subject: subject, Header: header, Data: []byte("a stray")}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := asker.PublishRequest(next, ofAB.Prefix()+"a.b.pulled", []byte("1")); err != nil {
 				t.Fatal(err)
 			}
-			if err := asker.PublishRequest(next, prefix+"a.b.pulled", []byte("1")); err != nil {
-				t.Fatal(err)
+			return []string{pulled, elsewhere + "foreign"}, elsewhere + "own"
+		}
+		rig.Stored = func(t *testing.T) []string {
+			var stored []string
+			for n := range topology.RoleMailStreams {
+				info, err := cluster.JetStream(t).StreamInfo(n.Name(), &nats.StreamInfoRequest{SubjectsFilter: ">"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				stored = slices.AppendSeq(stored, maps.Keys(info.State.Subjects))
 			}
-			return subject
+			slices.Sort(stored)
+			return stored
+		}
+		rig.CutOff = func(t *testing.T, group contracts.CutoffGroup, number uint64) {
+			for n := range topology.RoleMailStreams {
+				writeCutoff(t, cluster.JetStream(t), n, group, number, contracts.CutoffValue(number))
+			}
 		}
 		rig.StopLeader = func(t *testing.T) func() {
 			info := testnats.AwaitStreamCopies(t, cluster.JetStream(t), stream, 3)
@@ -100,13 +149,15 @@ func TestStoreContract(t *testing.T) {
 			for _, member := range stopped {
 				cluster.Servers[member].Stop(t)
 			}
-			testwait.Until(t, "the server left alone to answer although nobody leads", func() (string, bool) {
-				info, err := left.StreamInfo(stream, nats.MaxWait(200*time.Millisecond))
-				if err != nil {
-					return err.Error(), false
-				}
-				return "led by " + info.Cluster.Leader, info.Cluster.Leader == ""
-			})
+			for n := range topology.RoleMailStreams {
+				testwait.Until(t, "the server left alone to answer although nobody leads "+n.Name(), func() (string, bool) {
+					info, err := left.StreamInfo(n.Name(), nats.MaxWait(200*time.Millisecond))
+					if err != nil {
+						return err.Error(), false
+					}
+					return "led by " + info.Cluster.Leader, info.Cluster.Leader == ""
+				})
+			}
 			return func() {
 				for _, member := range stopped {
 					cluster.Servers[member].Start(t)
@@ -129,11 +180,21 @@ func TestStoreContract(t *testing.T) {
 	})
 }
 
-func streamConfig(name, prefix string, replicas int) nats.StreamConfig {
+const mailboxAB = native.RoleMailboxPrefix + "a.b"
+
+var ofAB = topology.RoleMailStreamOf("a", "b")
+
+func placed(subject string) string {
+	return ofAB.Prefix() + strings.TrimPrefix(subject, native.RoleMailboxPrefix)
+}
+
+func streamConfig(n topology.RoleMailStream, replicas int) nats.StreamConfig {
+	metadata := n.Metadata()
+	metadata[bus.StreamIDMetadataKey] = n.Name() + "-identity"
 	return nats.StreamConfig{
-		Name: name, Subjects: []string{prefix + ">"}, Replicas: replicas, Storage: nats.FileStorage,
+		Name: n.Name(), Subjects: []string{n.Prefix() + ">"}, Replicas: replicas, Storage: nats.FileStorage,
 		MaxBytes: rolemailboxtest.Room, Discard: nats.DiscardNew, AllowDirect: true, MaxMsgsPerSubject: 1, DiscardNewPerSubject: true,
-		Metadata: map[string]string{bus.StreamIDMetadataKey: name + "-identity"},
+		Metadata: metadata,
 	}
 }
 
@@ -201,23 +262,23 @@ func breakCopies(t *testing.T, server *testnats.Server, stream, unopenable, dama
 
 func TestALostAnswerIsNeverARefusal(t *testing.T) {
 	t.Parallel()
-	const stream, prefix = "MAILBOXES", "notifications.envoy.mailbox.lost."
-	const subject = prefix + "a.b.1"
+	const subject = mailboxAB + ".1"
+	stream := ofAB.Name()
 	_, url := testnats.Start(t)
 	direct := connect(t, url)
-	testnats.CreateStreamOn(t, direct, streamConfig(stream, prefix, 1))
-	store := jsstore.New(direct, stream)
+	testnats.CreateStreamOn(t, direct, streamConfig(ofAB, 1))
+	store := jsstore.New(direct)
 	proxy := testnats.StartProxy(t, url)
-	through := jsstore.New(connect(t, proxy.URL()), stream)
+	through := jsstore.New(connect(t, proxy.URL()))
 
 	const second, limit, busyMachine = time.Second, 5 * time.Second, 500 * time.Millisecond
 	withheld := proxy.WithholdPublishAck(stream, 1)
 	began := time.Now()
-	if err := through.Put(t.Context(), subject, nil, []byte("x")); !errors.Is(err, rolemailbox.ErrTryAgain) || time.Since(began) > limit+busyMachine {
+	if err := through.Put(t.Context(), subject, nil, []byte("x"), rolemailbox.Cutoff{}); !errors.Is(err, rolemailbox.ErrTryAgain) || time.Since(began) > limit+busyMachine {
 		t.Fatalf("a put whose answer was lost: %v after %s", err, time.Since(began))
 	}
 	withheld.Release()
-	if err := through.Put(t.Context(), subject, nil, []byte("x")); !errors.Is(err, rolemailbox.ErrThere) {
+	if err := through.Put(t.Context(), subject, nil, []byte("x"), rolemailbox.Cutoff{}); !errors.Is(err, rolemailbox.ErrThere) {
 		t.Fatalf("the same put again: %v", err)
 	}
 	if last := streamState(t, jetStream(t, direct), stream).LastSeq; last != 1 {
@@ -225,9 +286,19 @@ func TestALostAnswerIsNeverARefusal(t *testing.T) {
 	}
 
 	read := func(s *jsstore.Store) error { _, err := s.Read(t.Context(), subject); return err }
-	list := func(s *jsstore.Store) error { _, err := s.Subjects(t.Context(), ""); return err }
+	list := func(s *jsstore.Store) error { return s.Parts(t.Context())[ofAB].Err }
 	end := func(s *jsstore.Store) error { return s.End(t.Context(), subject, 1) }
 	var group sync.WaitGroup
+	leaderless := testnats.StartUnansweredSubjectInfoRelayOn(t, url, stream, ">")
+	leaderless.Arm(100)
+	silent := jsstore.New(connect(t, leaderless.URL()))
+	group.Go(func() {
+		began := time.Now()
+		err := list(silent)
+		if took := time.Since(began); !errors.Is(err, rolemailbox.ErrTryAgain) || leaderless.Sent() != 1 || took > limit+busyMachine {
+			t.Errorf("a list whose stream answered the small question and then no more: %v after %d requests and %s", err, leaderless.Sent(), took)
+		}
+	})
 	for _, row := range []struct {
 		name, api  string
 		call       func(*jsstore.Store) error
@@ -241,7 +312,7 @@ func TestALostAnswerIsNeverARefusal(t *testing.T) {
 		{"an end whose answer is lost", "STREAM.PURGE.", end, 1, 1, limit, rolemailbox.ErrTryAgain},
 	} {
 		relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API."+row.api+stream)
-		lossy := jsstore.New(connect(t, relay.URL()), stream)
+		lossy := jsstore.New(connect(t, relay.URL()))
 		relay.Arm(row.lost)
 		group.Go(func() {
 			began := time.Now()
@@ -259,128 +330,199 @@ func TestALostAnswerIsNeverARefusal(t *testing.T) {
 
 func TestTheAnswerAboutAnotherStreamOrCopyIsNoAnswer(t *testing.T) {
 	t.Parallel()
-	const stream, other, prefix = "MAILBOXES", "OTHERS", "notifications.envoy.mailbox.crossed."
-	const box, anotherBox = prefix + "a.b", prefix + "c.d"
-	const subject, another = box + ".1", anotherBox + ".1"
+	other := (ofAB + 1) % topology.RoleMailStreams
+	anotherBox := native.RoleMailboxPrefix + roleIn(t, ofAB)
+	subject, another := mailboxAB+".1", anotherBox+".1"
 	_, url := testnats.Start(t)
 	direct := connect(t, url)
-	testnats.CreateStreamOn(t, direct, streamConfig(stream, prefix, 1))
-	testnats.CreateStreamOn(t, direct, streamConfig(other, "others.", 1))
+	for n := range topology.RoleMailStreams {
+		testnats.CreateStreamOn(t, direct, streamConfig(n, 1))
+	}
 	for _, of := range []string{subject, another} {
-		if err := jsstore.New(direct, stream).Put(t.Context(), of, nil, []byte(of)); err != nil {
+		if err := jsstore.New(direct).Put(testwait.Context(t), of, nil, []byte(of), rolemailbox.Cutoff{}); err != nil {
 			t.Fatalf("put %s: %v", of, err)
 		}
 	}
-	info := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO."+stream)
-	info.Misdirect(0, math.MaxInt, "$JS.API.STREAM.INFO."+other)
+	info := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO."+ofAB.Name())
+	info.Misdirect(0, math.MaxInt, "$JS.API.STREAM.INFO."+other.Name())
 	ofAnother := func(request []byte) ([]byte, error) {
-		return bytes.Replace(request, []byte(box), []byte(anotherBox), 1), nil
+		return bytes.Replace(request, []byte(placed(mailboxAB)), []byte(placed(anotherBox)), 1), nil
 	}
-	get := testnats.StartPublishRewriteRelayOn(t, url, "$JS.API.STREAM.MSG.GET."+stream, ofAnother)
-	list := testnats.StartPublishRewriteRelayOn(t, url, "$JS.API.STREAM.INFO."+stream, ofAnother)
-	identity, err := jsstore.New(connect(t, info.URL()), stream).Identity(t.Context())
+	get := testnats.StartPublishRewriteRelayOn(t, url, "$JS.API.STREAM.MSG.GET."+ofAB.Name(), ofAnother)
+	list := testnats.StartPublishRewriteRelayOn(t, url, "$JS.API.STREAM.INFO."+ofAB.Name(), ofAnother)
+	identity, err := jsstore.New(connect(t, info.URL())).Identity(testwait.Context(t), mailboxAB)
 	if !errors.Is(err, rolemailbox.ErrTryAgain) || !errors.Is(err, bus.ErrOtherAnswer) {
-		t.Errorf("the identity of %s, answered with %s, is %q, %v", stream, other, identity, err)
+		t.Errorf("the identity of %s, answered with %s, is %q, %v", ofAB.Name(), other.Name(), identity, err)
 	}
-	got, err := jsstore.New(connect(t, get.URL()), stream).Read(t.Context(), subject)
+	got, err := jsstore.New(connect(t, get.URL())).Read(testwait.Context(t), subject)
 	if !errors.Is(err, rolemailbox.ErrTryAgain) || !errors.Is(err, bus.ErrOtherAnswer) {
 		t.Errorf("the read of %s, answered with %s, is %+v, %v", subject, another, got, err)
 	}
-	listed, err := jsstore.New(connect(t, list.URL()), stream).Subjects(t.Context(), box)
+	listed, err := jsstore.New(connect(t, list.URL())).Subjects(testwait.Context(t), mailboxAB)
 	if !errors.Is(err, rolemailbox.ErrTryAgain) || !errors.Is(err, bus.ErrOtherAnswer) {
-		t.Errorf("the copies of %s, answered with those of %s, are %q, %v", box, anotherBox, listed, err)
+		t.Errorf("the copies of %s, answered with those of %s, are %q, %v", mailboxAB, anotherBox, listed, err)
 	}
-	const literal = box + ".>"
+	literal := placed(mailboxAB) + ".>"
 	if _, err := jetStream(t, direct).Publish(literal, nil); err != nil {
 		t.Fatalf("publish on %s: %v", literal, err)
 	}
-	if listed, err := jsstore.New(direct, stream).Subjects(t.Context(), box); err != nil || !slices.Equal(listed, []string{subject, literal}) {
-		t.Errorf("the copies of %s, with a message on %s, are %q, %v", box, literal, listed, err)
+	if err := jsstore.New(direct).EndStray(testwait.Context(t), int(ofAB), literal, func(rolemailbox.Copy) bool { return false }); !errors.Is(err, rolemailbox.ErrInvalid) {
+		t.Errorf("an end of the stray %s: %v, want %v, since it is a filter for the whole mailbox", literal, err, rolemailbox.ErrInvalid)
+	}
+	if listed, err := jsstore.New(direct).Subjects(testwait.Context(t), mailboxAB); err != nil || !slices.Equal(listed, []string{subject}) {
+		t.Errorf("the copies of %s, with a message on %s, are %q, %v", mailboxAB, literal, listed, err)
+	}
+	if part := jsstore.New(direct).Parts(testwait.Context(t))[ofAB]; part.Err != nil || !slices.Equal(part.Strays, []string{literal}) {
+		t.Errorf("the strays of %s, with a message on %s, are %q, %v", ofAB.Name(), literal, part.Strays, part.Err)
 	}
 }
 
 // Such a member has no Raft node yet, names itself as the leader and holds nothing.
 func TestAMemberThatIsStillStartingDoesNotEmptyAMailbox(t *testing.T) {
 	t.Parallel()
-	const stream, box = "STARTING", "starting.ACME.reviewer"
 	_, url := testnats.Start(t)
-	testnats.CreateStreamOn(t, connect(t, url), streamConfig(stream, "starting.", 1))
-	member := testnats.StartStartingMember(t, url, stream)
-	store := jsstore.New(connect(t, member.URL()), stream)
-	if err := store.Put(testwait.Context(t), box+".1", nil, []byte("mail")); err != nil {
+	testnats.CreateStreamOn(t, connect(t, url), streamConfig(ofAB, 1))
+	member := testnats.StartStartingMember(t, url, ofAB.Name())
+	store := jsstore.New(connect(t, member.URL()))
+	if err := store.Put(testwait.Context(t), mailboxAB+".1", nil, []byte("mail"), rolemailbox.Cutoff{}); err != nil {
 		t.Fatal(err)
 	}
 	member.Answers(func(bool) bool { return true })
 	for call, answered := range map[string]func(ctx context.Context) (any, error){
-		"list the mailbox":       func(ctx context.Context) (any, error) { return store.Subjects(ctx, box) },
-		"list the stream":        func(ctx context.Context) (any, error) { return store.Subjects(ctx, "") },
-		"read what no get found": func(ctx context.Context) (any, error) { return store.Read(ctx, box+".2") },
-		"read the identity":      func(ctx context.Context) (any, error) { return store.Identity(ctx) },
+		"list the mailbox":       func(ctx context.Context) (any, error) { return store.Subjects(ctx, mailboxAB) },
+		"list the stream":        func(ctx context.Context) (any, error) { part := store.Parts(ctx)[ofAB]; return part, part.Err },
+		"read what no get found": func(ctx context.Context) (any, error) { return store.Read(ctx, mailboxAB+".2") },
+		"read the identity":      func(ctx context.Context) (any, error) { return store.Identity(ctx, mailboxAB) },
 	} {
 		if got, err := answered(testwait.Context(t)); !errors.Is(err, rolemailbox.ErrTryAgain) || !errors.Is(err, bus.ErrNotFromLeader) {
 			t.Errorf("%s: %v, %v; the leader did not answer", call, got, err)
 		}
 	}
-	if stored, err := store.Read(testwait.Context(t), box+".1"); err != nil || string(stored.Body) != "mail" {
+	if stored, err := store.Read(testwait.Context(t), mailboxAB+".1"); err != nil || string(stored.Body) != "mail" {
 		t.Errorf("read the copy that waits: %+v, %v", stored, err)
 	}
 	member.Answers(nil)
-	if got, err := store.Subjects(testwait.Context(t), box); err != nil || len(got) != 1 {
+	if got, err := store.Subjects(testwait.Context(t), mailboxAB); err != nil || len(got) != 1 {
 		t.Errorf("the leader's list after it: %v, %v", got, err)
 	}
 }
 
-// Such a member had a write error, and answers until its server is restarted.
+// Such a member had a write error, and answers the first asking of each question until its server is restarted.
+// Where no answer of the leader comes, a call ends after the second for which the leader is asked, and not after
+// five. It then says that nobody knows, and stores nothing.
 func TestTheMailWorksBesideAMemberThatKnowsNoLeader(t *testing.T) {
 	t.Parallel()
-	const stream, subject = "LEADERLESS", "leaderless.ACME.reviewer.1"
+	const subject = mailboxAB + ".1"
 	_, url := testnats.Start(t)
-	testnats.CreateStreamOn(t, connect(t, url), streamConfig(stream, "leaderless.", 1))
-	store := jsstore.New(connect(t, testnats.StartLeaderlessMember(t, url, stream).URL()), stream)
-	if err := store.Put(testwait.Context(t), subject, nil, []byte("mail")); err != nil {
+	testnats.CreateStreamOn(t, connect(t, url), streamConfig(ofAB, 1))
+	store := jsstore.New(connect(t, testnats.StartLeaderlessMember(t, url, ofAB.Name()).URL()))
+	if err := store.Put(testwait.Context(t), subject, nil, []byte("mail"), rolemailbox.Cutoff{}); err != nil {
 		t.Fatalf("store the mail: %v", err)
 	}
 	stored, err := store.Read(testwait.Context(t), subject)
 	if err != nil || string(stored.Body) != "mail" {
 		t.Errorf("read the mail: %+v, %v", stored, err)
 	}
-	if got, err := store.Subjects(testwait.Context(t), ""); err != nil || !slices.Equal(got, []string{subject}) {
-		t.Errorf("list the mail: %v, %v", got, err)
+	if got := store.Parts(testwait.Context(t))[ofAB]; got.Err != nil || !slices.Equal(got.Subjects, []string{subject}) {
+		t.Errorf("list the mail: %+v", got)
+	}
+
+	const absent, limit = mailboxAB + ".2", 3 * time.Second
+	for name, how := range map[string]testnats.Answering{
+		"it answers each question":                  testnats.AnswersAlone,
+		"it answers once, and nobody does later":    testnats.AnswersOnce,
+		"it says late that JetStream has no leader": testnats.AnswersLate,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, url := testnats.Start(t)
+			testnats.CreateStreamOn(t, connect(t, url), streamConfig(ofAB, 1))
+			direct := jsstore.New(connect(t, url))
+			if err := direct.Put(testwait.Context(t), subject, nil, []byte("mail"), rolemailbox.Cutoff{}); err != nil {
+				t.Fatalf("store the mail: %v", err)
+			}
+			member := testnats.StartLeaderlessMember(t, url, ofAB.Name())
+			store := jsstore.New(connect(t, member.URL()))
+			for call, answered := range map[string]func(ctx context.Context) (any, error){
+				"read the mail":              func(ctx context.Context) (any, error) { return store.Read(ctx, subject) },
+				"read a copy that is absent": func(ctx context.Context) (any, error) { return store.Read(ctx, absent) },
+				"list the mailbox":           func(ctx context.Context) (any, error) { return store.Subjects(ctx, mailboxAB) },
+				"list the stream":            func(ctx context.Context) (any, error) { part := store.Parts(ctx)[ofAB]; return part, part.Err },
+				"read the identity":          func(ctx context.Context) (any, error) { return store.Identity(ctx, mailboxAB) },
+				"write a copy": func(ctx context.Context) (any, error) {
+					return nil, store.Put(ctx, absent, nil, []byte("more"), rolemailbox.Cutoff{})
+				},
+				"write the mail again": func(ctx context.Context) (any, error) {
+					return nil, store.Put(ctx, subject, nil, []byte("more"), rolemailbox.Cutoff{})
+				},
+			} {
+				member.Answers(how, how)
+				began := time.Now()
+				got, err := answered(testwait.Context(t))
+				if took := time.Since(began); !errors.Is(err, rolemailbox.ErrTryAgain) || errors.Is(err, context.DeadlineExceeded) || took > limit {
+					t.Errorf("%s: %v, %v after %s, want %v within %s", call, got, err, took, rolemailbox.ErrTryAgain, limit)
+				}
+			}
+			if got, err := direct.Subjects(testwait.Context(t), mailboxAB); err != nil || !slices.Equal(got, []string{subject}) {
+				t.Errorf("the mailbox after it: %v, %v", got, err)
+			}
+			if stored, err := direct.Read(testwait.Context(t), subject); err != nil || string(stored.Body) != "mail" {
+				t.Errorf("the mail after it: %+v, %v", stored, err)
+			}
+		})
+	}
+}
+
+func TestACallThatEndsWhileItAsksForTheLeaderSaysTryAgain(t *testing.T) {
+	t.Parallel()
+	const subject = mailboxAB + ".1"
+	_, url := testnats.Start(t)
+	testnats.CreateStreamOn(t, connect(t, url), streamConfig(ofAB, 1))
+	member := testnats.StartLeaderlessMember(t, url, ofAB.Name())
+	member.Answers(testnats.AnswersAlone, testnats.AnswersAlone)
+	store := jsstore.New(connect(t, member.URL()))
+	for call, ask := range map[string]func(ctx context.Context) error{
+		"a read": func(ctx context.Context) error { _, err := store.Read(ctx, subject); return err },
+		"a list": func(ctx context.Context) error { _, err := store.Subjects(ctx, mailboxAB); return err },
+	} {
+		ctx, cancel := context.WithTimeout(testwait.Context(t), bus.LeaderAskLimit/2)
+		if err := ask(ctx); !errors.Is(err, rolemailbox.ErrTryAgain) || !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("%s: %v, want %v and %v", call, err, rolemailbox.ErrTryAgain, context.DeadlineExceeded)
+		}
+		cancel()
 	}
 }
 
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestEachRefusedRequestOfTheMailboxWritesItsLine(t *testing.T) {
-	const absent, small, subject = "ABSENT", "SMALL", "small.ACME.reviewer.1"
+	const gone, noMessage = 10059, 10037
+	absent := rolemailbox.Name(native.RoleMailboxPrefix + roleIn(t, (ofAB+1)%topology.RoleMailStreams))
 	_, url := testnats.Start(t)
 	conn := connect(t, url)
-	config := streamConfig(small, "small.", 1)
+	config := streamConfig(ofAB, 1)
 	config.MaxMsgSize = 100
 	testnats.CreateStreamOn(t, conn, config)
-	const gone, noMessage = 10059, 10037
+	store := jsstore.New(conn)
 	for _, row := range []struct {
-		name, stream string
-		request      func(ctx context.Context, store *jsstore.Store) error
-		want         []eventlinetest.APIError
+		name    string
+		request func(ctx context.Context) error
+		want    []eventlinetest.APIError
 	}{
-		{"a list", absent, func(ctx context.Context, store *jsstore.Store) error {
-			_, err := store.Subjects(ctx, "small.ACME.reviewer")
-			return err
-		},
-			[]eventlinetest.APIError{{Family: "STREAM.INFO", Caller: "Store.send", Code: gone}}},
-		{"a read", absent, func(ctx context.Context, store *jsstore.Store) error { _, err := store.Read(ctx, subject); return err },
-			[]eventlinetest.APIError{{Family: "STREAM.MSG.GET", Caller: "Store.send", Code: gone}}},
-		{"an end", absent, func(ctx context.Context, store *jsstore.Store) error { return store.End(ctx, subject, 1) },
-			[]eventlinetest.APIError{{Family: "STREAM.PURGE", Caller: "Store.send", Code: gone}}},
-		{"a read of a copy that is gone", small, func(ctx context.Context, store *jsstore.Store) error { _, err := store.Read(ctx, subject); return err },
-			[]eventlinetest.APIError{{Family: "STREAM.MSG.GET", Caller: "Store.send", Code: noMessage}}},
-		{"control: a write, whose answer is no answer of the API", small, func(ctx context.Context, store *jsstore.Store) error {
-			return store.Put(ctx, subject, nil, make([]byte, 200))
+		{"a list", func(ctx context.Context) error { _, err := store.Subjects(ctx, absent); return err },
+			[]eventlinetest.APIError{{Family: "STREAM.INFO", Caller: "stream.send", Code: gone}}},
+		{"a read", func(ctx context.Context) error { _, err := store.Read(ctx, string(absent)+".1"); return err },
+			[]eventlinetest.APIError{{Family: "STREAM.MSG.GET", Caller: "stream.send", Code: gone}}},
+		{"an end", func(ctx context.Context) error { return store.End(ctx, string(absent)+".1", 1) },
+			[]eventlinetest.APIError{{Family: "STREAM.PURGE", Caller: "stream.send", Code: gone}}},
+		{"a read of a copy that is gone", func(ctx context.Context) error { _, err := store.Read(ctx, mailboxAB+".1"); return err },
+			[]eventlinetest.APIError{{Family: "STREAM.MSG.GET", Caller: "stream.send", Code: noMessage}}},
+		{"control: a write, whose answer is no answer of the API", func(ctx context.Context) error {
+			return store.Put(ctx, mailboxAB+".1", nil, make([]byte, 200), rolemailbox.Cutoff{})
 		}, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			lines := eventlinetest.Install(t, eventline.RoleService, "mailbox-errors", time.Hour)
-			if err := row.request(testwait.Context(t), jsstore.New(conn, row.stream)); err == nil {
+			if err := row.request(testwait.Context(t)); err == nil {
 				t.Fatal("the request was not refused")
 			}
 			if got := lines.APIErrors(t); !slices.Equal(got, row.want) {
@@ -390,37 +532,403 @@ func TestEachRefusedRequestOfTheMailboxWritesItsLine(t *testing.T) {
 	}
 }
 
+func TestACrossedAnswerIsNoAnswer(t *testing.T) {
+	t.Parallel()
+	empty := (ofAB + 1) % topology.RoleMailStreams
+	beside := native.RoleMailboxPrefix + roleIn(t, ofAB)
+	_, url := testnats.Start(t)
+	direct := connect(t, url)
+	testnats.CreateStreamOn(t, direct, streamConfig(ofAB, 1))
+	testnats.CreateStreamOn(t, direct, streamConfig(empty, 1))
+	for _, box := range []string{beside, mailboxAB} {
+		if err := jsstore.New(direct).Put(testwait.Context(t), box+".1", nil, []byte(box), rolemailbox.Cutoff{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(ctx context.Context, s *jsstore.Store) (string, error) {
+		got, err := s.Read(ctx, mailboxAB+".1")
+		return string(got.Body), err
+	}
+	list := func(ctx context.Context, s *jsstore.Store) (string, error) {
+		got, err := s.Subjects(ctx, mailboxAB)
+		return strings.Join(got, " "), err
+	}
+	identity := func(ctx context.Context, s *jsstore.Store) (string, error) { return s.Identity(ctx, mailboxAB) }
+	for _, row := range []struct {
+		name, api, other, want string
+		call                   func(context.Context, *jsstore.Store) (string, error)
+	}{
+		{"a read answered for another copy", "STREAM.MSG.GET.", "", mailboxAB, read},
+		{"a list answered for another mailbox", "STREAM.INFO.", "", mailboxAB + ".1", list},
+		{"a list answered by an empty stream", "STREAM.INFO.", empty.Name(), mailboxAB + ".1", list},
+		{"an identity answered by another stream", "STREAM.INFO.", empty.Name(), ofAB.Name() + "-identity", identity},
+	} {
+		for others, fails := range map[int]error{1: nil, 2: bus.ErrOtherAnswer} {
+			left := others
+			relay := testnats.StartPublishRewriteRelayOn(t, url, "$JS.API."+row.api+ofAB.Name(), func(request []byte) ([]byte, error) {
+				if row.other != "" || left == 0 {
+					return request, nil
+				}
+				left--
+				return bytes.Replace(request, []byte(placed(mailboxAB)), []byte(placed(beside)), 1), nil
+			})
+			if row.other != "" {
+				relay.Misdirect(0, others, "$JS.API."+row.api+row.other)
+			}
+			got, err := row.call(testwait.Context(t), jsstore.New(connect(t, relay.URL())))
+			switch {
+			case fails == nil && (err != nil || got != row.want):
+				t.Errorf("%s once: %q, %v; want %q", row.name, got, err, row.want)
+			case fails != nil && (!errors.Is(err, fails) || !errors.Is(err, rolemailbox.ErrTryAgain)):
+				t.Errorf("%s twice: %q, %v; want %v and %v", row.name, got, err, rolemailbox.ErrTryAgain, fails)
+			}
+			if relay.Sent() != 2 {
+				t.Errorf("%s: %d requests, want 2", row.name, relay.Sent())
+			}
+		}
+	}
+}
+
+// A newer nats-server can answer the read of a message that it cannot load with its store's error, and not
+// with "no message found".
+func TestACopyThatTheStoreFailsToReadIsUnreadableAndNoOutage(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	direct := connect(t, url)
+	testnats.CreateStreamOn(t, direct, streamConfig(ofAB, 1))
+	if err := jsstore.New(direct).Put(testwait.Context(t), mailboxAB+".1", nil, []byte("mail"), rolemailbox.Cutoff{}); err != nil {
+		t.Fatal(err)
+	}
+	failing := testnats.AnswerStoreFailure(t, direct)
+	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.MSG.GET."+ofAB.Name())
+	store := jsstore.New(connect(t, relay.URL()))
+	for _, row := range []struct {
+		id       string
+		failures int
+		want     error
+	}{{"1", 1, nil}, {"1", 2, rolemailbox.ErrUnreadable}, {"2", 1, rolemailbox.ErrGone}} {
+		relay.Misdirect(0, row.failures, failing)
+		got, err := store.Read(testwait.Context(t), mailboxAB+"."+row.id)
+		if !errors.Is(err, row.want) || (err == nil) != (row.want == nil) || (err == nil) != (string(got.Body) == "mail") {
+			t.Errorf("after %d failed reads of %s Read = %q, %v; want the error %v", row.failures, row.id, got.Body, err, row.want)
+		}
+	}
+
+	lists := 0
+	crossed := testnats.StartPublishRewriteRelayOn(t, relay.URL(), "$JS.API.STREAM.INFO."+ofAB.Name(), func(request []byte) ([]byte, error) {
+		if lists++; lists > 1 {
+			return request, nil
+		}
+		return bytes.Replace(request, []byte(placed(mailboxAB+".1")), []byte(placed(mailboxAB+".2")), 1), nil
+	})
+	store = jsstore.New(connect(t, crossed.URL()))
+	relay.Misdirect(0, 1, failing)
+	if got, err := store.Read(testwait.Context(t), mailboxAB+".1"); err != nil || string(got.Body) != "mail" {
+		t.Errorf("after a failed read and a list that names another copy Read = %q, %v; want the copy", got.Body, err)
+	}
+}
+
+func TestAListThatCountsLessThanItsStreamIsNoAnswer(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	direct := connect(t, url)
+	for n := range topology.RoleMailStreams {
+		testnats.CreateStreamOn(t, direct, streamConfig(n, 1))
+	}
+	beside := native.RoleMailboxPrefix + roleIn(t, ofAB) + ".1"
+	for _, subject := range []string{mailboxAB + ".1", beside} {
+		if err := jsstore.New(direct).Put(testwait.Context(t), subject, nil, []byte("x"), rolemailbox.Cutoff{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for others, fails := range map[int]error{0: nil, 1: nil, 2: bus.ErrOtherAnswer} {
+		left := others
+		relay := testnats.StartPublishRewriteRelayOn(t, url, "$JS.API.STREAM.INFO."+ofAB.Name(), func(request []byte) ([]byte, error) {
+			if left == 0 || !bytes.Contains(request, []byte(`"\u003e"`)) {
+				return request, nil
+			}
+			left--
+			return bytes.Replace(request, []byte(`\u003e`), []byte(placed(beside)), 1), nil
+		})
+		part := jsstore.New(connect(t, relay.URL())).Parts(testwait.Context(t))[ofAB]
+		if !errors.Is(part.Err, fails) || part.Err == nil && len(part.Subjects) != 2 || left != 0 {
+			t.Errorf("after %d answers for one copy the list is %q, %v; want both copies, or %v", others, part.Subjects, part.Err, fails)
+		}
+	}
+}
+
+func TestAPutWritesNothingBehindOneEmptyList(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	direct := connect(t, url)
+	for n := range topology.RoleMailStreams {
+		testnats.CreateStreamOn(t, direct, streamConfig(n, 1))
+	}
+	const subject = mailboxAB + ".1"
+	if err := jsstore.New(direct).Put(testwait.Context(t), subject, nil, []byte("the copy"), rolemailbox.Cutoff{}); err != nil {
+		t.Fatal(err)
+	}
+	writes, err := direct.SubscribeSync(placed(subject))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := direct.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	lists := 0
+	relay := testnats.StartPublishRewriteRelayOn(t, url, "$JS.API.STREAM.INFO."+ofAB.Name(), func(request []byte) ([]byte, error) {
+		lists++
+		if lists > 1 {
+			return request, nil
+		}
+		return bytes.Replace(request, []byte(placed(subject)), []byte(placed(mailboxAB+".2")), 1), nil
+	})
+	if err := jsstore.New(connect(t, relay.URL())).Put(testwait.Context(t), subject, nil, []byte("another copy"), rolemailbox.Cutoff{}); !errors.Is(err, rolemailbox.ErrThere) {
+		t.Errorf("a put on a subject with a copy ends with %v, want %v", err, rolemailbox.ErrThere)
+	}
+	if err := direct.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if sent, _, err := writes.Pending(); err != nil || sent != 0 {
+		t.Errorf("behind one empty list the put sent %d writes (%v), want none", sent, err)
+	}
+}
+
+func TestACrossedAnswerOfAPutIsNoAnswer(t *testing.T) {
+	t.Parallel()
+	const subject = mailboxAB + ".1"
+	_, url := testnats.Start(t)
+	direct := connect(t, url)
+	testnats.CreateStreamOn(t, direct, streamConfig(ofAB, 1))
+	relay := testnats.StartUnansweredRelayOn(t, url, placed(subject))
+	store := jsstore.New(connect(t, relay.URL()))
+	stands := rolemailbox.Cutoff{Group: contracts.CutoffRest, Number: 7, Sequence: 5}
+	for name, row := range map[string]struct {
+		answer string
+		read   rolemailbox.Cutoff
+	}{
+		"acknowledgement":      {`{"stream":"OTHER","seq":1}`, rolemailbox.Cutoff{}},
+		"empty-answer":         {`{"stream":"` + ofAB.Name() + `"}`, rolemailbox.Cutoff{}},
+		"refusal":              {`{"error":{"code":400,"err_code":10071,"description":"wrong last sequence: 1"},"stream":"OTHER","seq":0}`, rolemailbox.Cutoff{}},
+		"number-of-the-cutoff": {`{"stream":"` + ofAB.Name() + `","seq":5}`, stands},
+		"number-below-it":      {`{"stream":"` + ofAB.Name() + `","seq":4}`, stands},
+	} {
+		testnats.RespondOn(t, direct, "crossed."+name, row.answer)
+		relay.Misdirect(0, 1, "crossed."+name)
+		err := store.Put(testwait.Context(t), subject, nil, []byte("x"), row.read)
+		if !errors.Is(err, rolemailbox.ErrTryAgain) || !errors.Is(err, bus.ErrOtherAnswer) || errors.Is(err, rolemailbox.ErrThere) || relay.Sent() != 1 {
+			t.Errorf("a put that hears the %s of another request: %v after %d sends, want %v and %v after 1", name, err, relay.Sent(), rolemailbox.ErrTryAgain, bus.ErrOtherAnswer)
+		}
+	}
+	if err := store.Put(testwait.Context(t), subject, nil, []byte("x"), rolemailbox.Cutoff{}); err != nil {
+		t.Errorf("the same put with its own answer: %v", err)
+	}
+	if got, err := store.Read(testwait.Context(t), subject); err != nil || string(got.Body) != "x" {
+		t.Errorf("then the copy is %+v, %v", got, err)
+	}
+}
+
+func TestACrossedAnswerOfAPurgeEndsNoCopy(t *testing.T) {
+	t.Parallel()
+	const subject = mailboxAB + ".1"
+	_, url := testnats.Start(t)
+	direct := connect(t, url)
+	testnats.CreateStreamOn(t, direct, streamConfig(ofAB, 1))
+	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.PURGE."+ofAB.Name())
+	store := jsstore.New(connect(t, relay.URL()))
+	if err := store.Put(testwait.Context(t), subject, nil, []byte("x"), rolemailbox.Cutoff{}); err != nil {
+		t.Fatal(err)
+	}
+	testnats.RespondOn(t, direct, "crossed.purge", `{"success":true,"purged":1}`)
+	relay.Misdirect(0, 1, "crossed.purge")
+	if err := store.End(testwait.Context(t), subject, 1); !errors.Is(err, rolemailbox.ErrTryAgain) || !errors.Is(err, bus.ErrOtherAnswer) || relay.Sent() != 1 {
+		t.Errorf("an end that hears of another purge: %v after %d sends, want %v and %v after 1", err, relay.Sent(), rolemailbox.ErrTryAgain, bus.ErrOtherAnswer)
+	}
+	if got, err := store.Read(testwait.Context(t), subject); err != nil || string(got.Body) != "x" {
+		t.Errorf("then the copy is %+v, %v; want it unchanged", got, err)
+	}
+	if err := store.End(testwait.Context(t), subject, 1); err != nil {
+		t.Errorf("the same end with its own answer: %v", err)
+	}
+	if got, err := store.Read(testwait.Context(t), subject); !errors.Is(err, rolemailbox.ErrGone) {
+		t.Errorf("then the copy is %+v, %v; want %v", got, err, rolemailbox.ErrGone)
+	}
+}
+
 func TestWhatTheServerRefuses(t *testing.T) {
 	t.Parallel()
-	const stream, prefix = "MAILBOXES", "notifications.envoy.mailbox.refused."
-	const subject = prefix + "a.b.1"
+	const subject = mailboxAB + ".1"
 	_, url := testnats.Start(t)
 	conn := connect(t, url)
-	store := jsstore.New(conn, stream)
-	if _, err := store.Identity(t.Context()); !errors.Is(err, rolemailbox.ErrTryAgain) {
+	store := jsstore.New(conn)
+	if _, err := store.Identity(t.Context(), mailboxAB); !errors.Is(err, rolemailbox.ErrTryAgain) {
 		t.Errorf("a stream that is not there: %v", err)
 	}
-	config := streamConfig(stream, prefix, 1)
-	config.MaxBytes, config.MaxMsgSize, config.Metadata = -1, 1000, nil
+	config := streamConfig(ofAB, 1)
+	config.MaxBytes, config.MaxMsgSize, config.Metadata = -1, 1000, ofAB.Metadata()
 	testnats.CreateStreamOn(t, conn, config)
-	if identity, err := store.Identity(t.Context()); !errors.Is(err, rolemailbox.ErrTryAgain) {
+	if identity, err := store.Identity(t.Context(), mailboxAB); !errors.Is(err, rolemailbox.ErrTryAgain) {
 		t.Errorf("a stream without an identity calls itself %q, %v", identity, err)
 	}
+	config.Metadata = streamConfig(ofAB, 1).Metadata
+	testnats.UpdateStream(t, jetStream(t, conn), config)
 	for name, body := range map[string]int{"the stream's limit": 2_000, "the server's limit": int(conn.MaxPayload()) + 1} {
-		if err := store.Put(t.Context(), subject, nil, make([]byte, body)); !errors.Is(err, rolemailbox.ErrTooLarge) {
+		if err := store.Put(t.Context(), subject, nil, make([]byte, body), rolemailbox.Cutoff{}); !errors.Is(err, rolemailbox.ErrTooLarge) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	long := map[string]string{"Envoy-Role-Copy": strings.Repeat("x", 70_000)}
+	long := map[string]string{"Envoy-Role-Record": strings.Repeat("x", 70_000)}
 	config.MaxMsgSize = -1
 	testnats.UpdateStream(t, jetStream(t, conn), config)
-	if err := store.Put(t.Context(), subject, long, nil); !errors.Is(err, rolemailbox.ErrTooLarge) {
+	if err := store.Put(t.Context(), subject, long, nil, rolemailbox.Cutoff{}); !errors.Is(err, rolemailbox.ErrTooLarge) {
 		t.Errorf("a header above the server's limit: %v", err)
 	}
 	conn.Close()
-	if err := store.Put(t.Context(), subject, nil, nil); !errors.Is(err, rolemailbox.ErrTryAgain) {
+	if err := store.Put(t.Context(), subject, nil, nil, rolemailbox.Cutoff{}); !errors.Is(err, rolemailbox.ErrTryAgain) {
 		t.Errorf("a closed connection: %v", err)
 	}
+}
+
+func TestAStreamWithoutAnAnswerStopsItsOwnRoles(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	conn := connect(t, url)
+	for n := range topology.RoleMailStreams {
+		testnats.CreateStreamOn(t, conn, streamConfig(n, 1))
+	}
+	silence := func(url string, n topology.RoleMailStream) string {
+		relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO."+n.Name())
+		relay.Arm(1000)
+		return relay.URL()
+	}
+	store := jsstore.New(connect(t, silence(url, ofAB)))
+	var group sync.WaitGroup
+	group.Go(func() {
+		if err := store.Check(t.Context()); err != nil {
+			t.Errorf("the check with one silent stream: %v", err)
+		}
+	})
+	group.Go(func() {
+		if err := store.Put(t.Context(), mailboxAB+".1", nil, nil, rolemailbox.Cutoff{}); !errors.Is(err, rolemailbox.ErrTryAgain) {
+			t.Errorf("a put into the silent stream: %v", err)
+		}
+	})
+	for n := range topology.RoleMailStreams {
+		if n == ofAB {
+			continue
+		}
+		if err := store.Put(t.Context(), native.RoleMailboxPrefix+roleIn(t, n)+".1", nil, nil, rolemailbox.Cutoff{}); err != nil {
+			t.Errorf("a put into %s: %v", n.Name(), err)
+		}
+	}
+	group.Wait()
+	for n, part := range store.Parts(t.Context()) {
+		if topology.RoleMailStream(n) == ofAB {
+			if !errors.Is(part.Err, rolemailbox.ErrTryAgain) {
+				t.Errorf("the silent stream lists %+v", part)
+			}
+		} else if part.Err != nil || len(part.Subjects) != 1 {
+			t.Errorf("stream %d lists %+v", n, part)
+		}
+	}
+
+	for n := range topology.RoleMailStreams {
+		url = silence(url, n)
+	}
+	none := jsstore.New(connect(t, url))
+	group.Go(func() {
+		if err := none.Check(t.Context()); !errors.Is(err, rolemailbox.ErrTryAgain) {
+			t.Errorf("the check with four silent streams: %v", err)
+		}
+	})
+	const oneAlone = 5 * time.Second
+	began := time.Now()
+	none.Parts(t.Context())
+	if took := time.Since(began); took > 3*oneAlone {
+		t.Errorf("four silent streams are listed after %v, want them asked side by side", took)
+	}
+	group.Wait()
+}
+
+func TestARestoredSnapshotHasEachCopy(t *testing.T) {
+	t.Parallel()
+	const header = "Envoy-Role-Record"
+	_, url := testnats.Start(t)
+	conn := connect(t, url)
+	js := jetStream(t, conn)
+	for n := range topology.RoleMailStreams {
+		testnats.CreateStreamOn(t, conn, streamConfig(n, 1))
+	}
+	store := jsstore.New(conn)
+	stored := func(id string) rolemailbox.Copy {
+		t.Helper()
+		c, err := store.Read(t.Context(), mailboxAB+"."+id)
+		if err != nil {
+			t.Fatalf("read copy %s: %v", id, err)
+		}
+		return c
+	}
+	put := func(id string) rolemailbox.Copy {
+		t.Helper()
+		if err := store.Put(t.Context(), mailboxAB+"."+id, map[string]string{header: "record of " + id}, []byte("text of "+id), rolemailbox.Cutoff{}); err != nil {
+			t.Fatal(err)
+		}
+		return stored(id)
+	}
+	first := put("1")
+	if _, err := js.Publish(ofAB.HoldBarrier(), nil); err != nil {
+		t.Fatal(err)
+	}
+	second := put("2")
+
+	snapshot, err := testnats.SnapshotStream(testwait.Context(t), conn, ofAB.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := js.DeleteStream(ofAB.Name()); err != nil {
+		t.Fatal(err)
+	}
+	if err := testnats.RestoreStream(testwait.Context(t), conn, ofAB.Name(), snapshot); err != nil {
+		t.Fatal(err)
+	}
+	config := streamConfig(ofAB, 1)
+	config.Metadata[bus.StreamIDMetadataKey] = "restored"
+	testnats.UpdateStream(t, js, config)
+
+	box := &rolemailbox.Box{
+		Store: store, Now: time.Now, MaxAge: 72 * time.Hour,
+		Note: func(c rolemailbox.Copy) (string, error) {
+			if c.Meta[header] == "" {
+				return "", rolemailbox.ErrForeign
+			}
+			return c.Meta[header], nil
+		},
+	}
+	want := []rolemailbox.Mailbox{{Name: mailboxAB, Due: true, Copies: []rolemailbox.Waits{
+		{Ref: first.Ref, First: first.First, Note: "record of 1"}, {Ref: second.Ref, First: second.First, Note: "record of 2"},
+	}}}
+	if boxes, _, err := box.All(t.Context()); err != nil || !reflect.DeepEqual(boxes, want) {
+		t.Errorf("the restored mailboxes are %+v (%v), want %+v", boxes, err, want)
+	}
+	if left := streamState(t, js, ofAB.Name()).Msgs; left != 3 {
+		t.Errorf("then the stream has %d messages, want both copies and the barrier", left)
+	}
+	for _, c := range []rolemailbox.Copy{first, second} {
+		if got := stored(string(c.ID)); !reflect.DeepEqual(got, c) {
+			t.Errorf("the restored copy is %+v, want %+v", got, c)
+		}
+	}
+}
+
+func roleIn(t *testing.T, n topology.RoleMailStream) string {
+	t.Helper()
+	for i := range 100 {
+		if role := fmt.Sprintf("role%d", i); topology.RoleMailStreamOf("ACME", role) == n {
+			return "ACME." + role
+		}
+	}
+	t.Fatalf("the mail of none of 100 roles lies in %s", n.Name())
+	return ""
 }
 
 func jetStream(t *testing.T, conn *nats.Conn) nats.JetStreamContext {

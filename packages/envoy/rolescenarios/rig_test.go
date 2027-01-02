@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/presence"
 	"github.com/sjawhar/envoy/rolecaller"
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/topology"
 )
 
 var reviewer = rolelease.Role{Project: "ACME", Name: "reviewer"}
@@ -41,6 +42,7 @@ type rig struct {
 	daemon, dispatch *caller
 	operator         *caller
 	catchup          *nats.Conn
+	options          []nats.Option
 }
 
 type replica struct {
@@ -51,6 +53,7 @@ type replica struct {
 	change  []func(roleservice.Stores) roleservice.Stores
 	engine  *roleservice.Engine
 	stores  *nats.Conn
+	pushes  *nats.Conn
 	end     func()
 	calls   *nats.Conn
 	down    atomic.Bool
@@ -62,12 +65,19 @@ func newRig(t *testing.T, change ...func(roleservice.Stores) roleservice.Stores)
 	r.admin = testnats.Connect(t, r.cluster.URL())
 	rolestoretest.Provision(t, r.cluster, r.admin)
 	rolestoretest.Private(t, r.admin)
+	rolestoretest.WriterBack(t, r.admin, time.Hour)
 	r.serve(groupOf(service), groupOf(service))
 	for range 2 {
 		p := r.replica(change...)
 		p.start()
 		r.replicas = append(r.replicas, p)
 	}
+	r.programs()
+	return r
+}
+
+func (r *rig) programs() {
+	r.t.Helper()
 	under := func(kind string) *caller {
 		return r.caller(kind, "acme", native.CanonicalScope{
 			Scope: native.RoleScopeNamed, Projects: []string{"ACME"}, OnBehalfOf: native.RoleServiceOnBehalfOf(kind, "acme"),
@@ -76,21 +86,25 @@ func newRig(t *testing.T, change ...func(roleservice.Stores) roleservice.Stores)
 	r.daemon, r.operator = under(native.RoleCallerDaemon), under(native.RoleCallerOperator)
 	dispatch, err := native.RoleServiceDispatchScope("dispatch-a")
 	if err != nil {
-		t.Fatal(err)
+		r.t.Fatal(err)
 	}
 	r.dispatch = r.caller(native.RoleCallerDispatch, "dispatch-a", dispatch)
 	replies, err := native.RoleChainReplyPrefix(native.RoleChainCallerCatchup, "catchup-a")
 	if err != nil {
-		t.Fatal(err)
+		r.t.Fatal(err)
 	}
-	r.catchup = testnats.Connect(t, r.cluster.URL(), nats.CustomInboxPrefix(replies))
-	return r
+	r.catchup = r.connect(replies + "." + native.RoleReplyToken)
+}
+
+func (r *rig) connect(replies string) *nats.Conn {
+	r.t.Helper()
+	return testnats.Connect(r.t, r.cluster.URL(), append([]nats.Option{nats.CustomInboxPrefix(replies)}, r.options...)...)
 }
 
 func (r *rig) replica(change ...func(roleservice.Stores) roleservice.Stores) *replica {
 	r.t.Helper()
 	series := metrics.New()
-	p := &replica{r: r, series: series, signals: roleservice.NewSignals(series), seen: &rolestore.Seen{}, change: change}
+	p := &replica{r: r, series: series, signals: roleservice.NewSignals(series), seen: rolestore.NewSeen(r.clock.Now), change: change}
 	p.opens(r.cluster.URL())
 	return p
 }
@@ -98,8 +112,8 @@ func (r *rig) replica(change ...func(roleservice.Stores) roleservice.Stores) *re
 func (p *replica) opens(url string) {
 	t := p.r.t
 	t.Helper()
-	conn, logger := testnats.Connect(t, url), slog.New(slog.DiscardHandler)
-	stores, end, err := rolestore.Open(testwait.Context(t), conn, p.seen, p.signals, logger)
+	conn, pushes, logger := testnats.Connect(t, url), testnats.Connect(t, url), slog.New(slog.DiscardHandler)
+	stores, end, err := rolestore.Open(testwait.Context(t), conn, pushes, p.seen, p.signals, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,19 +122,8 @@ func (p *replica) opens(url string) {
 	for _, c := range p.change {
 		stores = c(stores)
 	}
-	p.stores, p.end = conn, end
+	p.stores, p.pushes, p.end = conn, pushes, end
 	p.engine = roleservice.New(stores, roleservice.Options{Now: p.r.clock.Now, Logger: logger, Signals: p.signals})
-}
-
-func (r *rig) changesConnections() {
-	r.t.Helper()
-	for _, p := range r.replicas {
-		p.dies()
-		p.end()
-		p.stores.Close()
-		p.opens(r.cluster.URL())
-		p.start()
-	}
 }
 
 func (p *replica) start() {
@@ -270,16 +273,20 @@ func (r *rig) caller(kind, identity string, scope native.CanonicalScope) *caller
 	r.t.Helper()
 	c := &caller{kind: kind, identity: identity, scope: scope}
 	var err error
-	if kind == native.RoleCallerSession {
-		if c.context, err = scope.ContextID(identity); err != nil {
-			r.t.Fatal(err)
-		}
+	switch kind {
+	case native.RoleCallerSession:
+		c.context, err = scope.ContextID(identity)
+	case native.RoleCallerListener:
+		c.context, err = native.ListenerContextID(identity, scope)
+	}
+	if err != nil {
+		r.t.Fatal(err)
 	}
 	replies, err := native.RoleServiceReplyPrefix(kind, identity, c.context)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	c.conn = testnats.Connect(r.t, r.cluster.URL(), nats.CustomInboxPrefix(replies))
+	c.conn = r.connect(replies)
 	return c
 }
 
@@ -305,7 +312,12 @@ func (r *rig) agentOf(person, session string, projects ...string) *agent {
 	if projects == nil {
 		projects = []string{reviewer.Project}
 	}
-	scope := native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: projects, Owner: "owner-1", OnBehalfOf: person}
+	return r.agentOfMember(native.TokenMemberFull, person, session, projects...)
+}
+
+func (r *rig) agentOfMember(member, person, session string, projects ...string) *agent {
+	r.t.Helper()
+	scope := native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: projects, Owner: "owner-1", OnBehalfOf: person, Member: member}
 	return &agent{r: r, process: "p1", role: reviewer, by: r.caller(native.RoleCallerSession, session, scope)}
 }
 
@@ -630,11 +642,15 @@ func (r *rig) inMailbox() int {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	info, err := js.StreamInfo(native.RoleMailboxStream)
-	if err != nil {
-		r.t.Fatal(err)
+	copies := 0
+	for n := range topology.RoleMailStreams {
+		info, err := js.StreamInfo(n.Name())
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		copies += int(info.State.Msgs)
 	}
-	return int(info.State.Msgs)
+	return copies
 }
 
 func (a *agent) liveSubject() string {
@@ -658,14 +674,11 @@ func (r *rig) pushesTo(a *agent) <-chan *nats.Msg {
 	return pushed
 }
 
-// takes reads every push to the agent that a replica has sent so far. The engine does not wait for the
-// servers to take a push, so each replica sends a last message behind its own, on the connection that the
-// engine pushes with.
 func (a *agent) takes(pushed <-chan *nats.Msg) (n int) {
 	a.r.t.Helper()
 	const last = "last"
 	for _, p := range a.r.replicas {
-		if err := p.stores.Publish(a.liveSubject(), []byte(last)); err != nil {
+		if err := p.pushes.Publish(a.liveSubject(), []byte(last)); err != nil {
 			a.r.t.Fatal(err)
 		}
 	}

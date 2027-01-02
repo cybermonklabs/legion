@@ -18,8 +18,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"The response is {project, repo}. repo is the current default, or " +
 		"null if no default is set. 400 INVALID_PROJECT names repo when the request omits it or gives an " +
 		"invalid GitHub repository name. An unknown project returns 404 PROJECT_NOT_FOUND. The default " +
-		"belongs to the deployment. A project-scoped credential gets 403 PROJECT_SCOPE_DEPLOYMENT even when " +
-		"it names this project. Each project stores its own default repository. No server setting sets it. " +
+		"belongs to the deployment. A project-scoped credential gets 403 OAUTH_SCOPE_REQUIRED even when " +
+		"it names this project, since none holds the settings scope. Each project stores its own default repository. No server setting sets it. " +
 		"The dashboard's Settings → Projects screen changes the same value.",
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).putProjectDefaultRepository(arg0, arg1)

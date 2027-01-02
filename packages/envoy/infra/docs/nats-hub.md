@@ -29,6 +29,67 @@ its identity recheck and purge are not atomic. Dispatch checks that the copy str
 retained sequence passed the recorded gap before it spends a GitHub read. The purge does not
 touch `ENVOY_CI_RECEIPTS` or `ENVOY_NOTIFICATIONS`; do not delete individual copies.
 
+## The stores of the role service
+
+[The role service](../../cmd/role-service/README.md) keeps nine stores, and `envoy-infra topology apply` makes them before its first start:
+
+| The run | The stores that it makes |
+| --- | --- |
+| `--set native` | the buckets `envoy_role_leases`, `envoy_role_succession` and `envoy_role_outcomes`, and the streams `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3` |
+| `--set today`, the default | the buckets `envoy_role_groups` and `envoy_role_groups_copy` |
+| `--set one` | all nine |
+
+Go in this order:
+
+1. Deploy this release's auth service on every deployment that answers the hub's sign-ins.
+   The run's rights come from the one that answers it, and an older one refuses the calls on these stores, which ends the run with an error.
+2. Deploy the servers with [`accountLayout: native`](#the-layout-of-new-servers) from this release.
+   Their accounts file gets the imports for the run's calls on the seven stores there.
+   The two `envoy_role_groups` buckets can be made only on a hub with no layout step.
+   At the step `first-hold` the run makes them but cannot write their records, so it fails, and so does each later one.
+   At `containment` it cannot make them.
+3. Set [the login level](#the-login-level) to 4 or higher.
+   From level 1 on, `notifications.envoy.mailbox.>` is denied to every client that is no writer of it, and only from level 4 on are both `envoy_role_groups` buckets denied to every other login too.
+   No run looks at the level.
+4. Run `envoy-infra topology apply` on each set of servers, and give the run that makes the two `envoy_role_groups` buckets `ENVOY_COPIED_BUCKET_REPAIR=first:envoy_role_groups` in its environment.
+5. Start the role service ([Move to the role service, and back](../../cmd/role-service/README.md#move-to-the-role-service-and-back)).
+   On a hub with two sets of servers, give it both addresses ([On two sets of NATS servers](../../cmd/role-service/README.md#on-two-sets-of-nats-servers)).
+6. On a hub with two sets of servers, take the variable out before a group moves to the role service.
+   With `--set one` it can stay.
+
+**Why the two buckets need the variable.** They hold the record of each role group, which says who serves its roles.
+With the variable, a run that finds no store of the role service on its servers makes the two buckets first and writes the first record of each group, which names the listener.
+Only then it makes the other stores of its row.
+Without the variable, such a run makes none of them, prints a line that says so and ends with exit code 0, and so does `check`.
+A run with `--set native` needs no variable, since the two buckets are not on its servers.
+
+After a group has moved to the role service, a new record that names the listener gives each of its roles a second holder.
+So no run may take a loss of both buckets for a first time:
+
+- **On one set of servers,** a run with `--set one` makes both buckets before any other of the nine.
+  Where another one stands without them, they are lost: a run makes neither, with or without the variable and whatever its `--set` is, names the two and ends with exit code 1.
+  Where all nine are lost, no record of a role is left, and a run with the variable makes them as on a new hub.
+- **With two sets,** the run for today's servers finds no other store of the role service there, and cannot tell the two apart.
+  So there a person says which it is, and takes the variable out after the first run.
+
+More about the two buckets:
+
+- Never make the two buckets by hand without their records: a listener takes such a bucket for a lost one and serves no role.
+- Where one of the two stands, each run makes the other, empty, with or without the variable, and the role service copies the records into it.
+- A run that is stopped before it has written both records leaves `envoy_group_keys` at `unwritten` in the metadata of `KV_envoy_role_groups`.
+  The next run writes the records that are missing and takes that entry out, with or without the variable.
+- The variable can also hold a list with `first:envoy_role_groups` as its last word, behind a comma.
+  This release reads no other word of it.
+- `--stores` takes the two buckets only together.
+- Do not make one of the other seven alone on a hub with one set, as `--stores` can: each later run then takes the two buckets for lost.
+
+Each run with `--set native`, and each with `--set one` where the two buckets stand or are lost, makes each of the other seven that is missing, also one that the hub has lost, and it comes back empty.
+So while one of them is lost, keep the topology Job from running until you have followed [When one store is lost](../../cmd/role-service/README.md#when-one-store-is-lost).
+While both `envoy_role_groups` buckets are lost, keep it from running until you have followed [The two buckets of the groups' records](../../cmd/role-service/README.md#the-two-buckets-of-the-groups-records).
+
+The seven add 27.41 GiB of file store on each native server, and the two buckets 0.14 GiB on each of today's servers.
+`--max-store-bytes` makes them smaller where a run makes them.
+
 ## Deleting the role service's nine stores
 
 The role service keeps its data in nine streams (`natsgrant.RoleServiceStores`). The operator that
@@ -46,16 +107,42 @@ row, and answers as in `released`.
 The phase counts when the login signs in.
 An open connection keeps its rights until it ends, ten minutes at most, also when a hold starts or the row can no longer be read.
 
-Use this when one of the nine is lost, but not when it is only `envoy_role_groups` or only `envoy_role_groups_copy`.
-These two hold the same keys, so a lost one comes back alone while the other stands: a reviewed change sets `ENVOY_COPIED_BUCKET_REPAIR` to `create:<name>`, and the deploy makes that store again.
+**On two sets of servers** ([Two sets of servers](#two-sets-of-servers)) `KV_envoy_role_groups` and `KV_envoy_role_groups_copy` stand on today's servers, and the other seven on the new ones.
+The steps below are for one set.
+
+Use this when one of the nine is lost, but not when the lost ones are `envoy_role_groups`, `envoy_role_groups_copy` or both.
+These two hold the same keys, so a lost one comes back alone while the other stands: the next run of the deploy job makes that store again, and the role service copies the keys.
 Delete nothing then.
 
+**When both are lost and the other seven stand,** delete none of the seven, because they hold good leases and unread mail.
+The one exception is in step 2.
+On two sets of servers that is the loss of both on today's servers while the new ones stand.
+Start no listener again and roll none out until step 3 is done: a listener that starts before then finds a hub without a role service, and serves every role itself.
+Keep the topology Job from running until the last step is done, on both sets of servers.
+With `ENVOY_COPIED_BUCKET_REPAIR=first:envoy_role_groups`, a run for today's servers takes the loss for a first time and writes records that name the listener.
+And once step 2 has deleted the leases, a run makes that bucket again at once, which is too early.
+
+1. Make the two again with a login of your deployment that may, in the form that [Connections and stores](../../cmd/role-service/README.md#connections-and-stores) lists.
+   Leave the entry `envoy_group_keys` out of their metadata: a run of the topology Job takes a bucket that has it for a new one, and writes records that name the listener.
+
+2. If the listeners' bucket `envoy_roles` was lost too, delete `KV_envoy_role_leases`, although it is whole.
+   A claim that a listener took without the records can be newer than the lease, and the service would go by the older lease.
+   Do this before step 3, because the service uses the leases again as soon as the records stand.
+
+3. Write the record of each group with the side that served it last, as [The two buckets of the groups' records](../../cmd/role-service/README.md#the-two-buckets-of-the-groups-records) says.
+   Until then each call for a role hears `unavailable`.
+
+4. If you deleted the leases in step 2, give both commands of step 3 `--leases-lost` as well.
+   Make the bucket again once both have said `The store can be made now.`, in the form of step 1.
+   Each agent then claims its role anew, above the old lease and above the claim at the listener.
+
 The deploy job is the provisioning Job that runs `envoy-infra topology apply`.
-Both ways need a release whose deploy job makes the nine stores and reads `ENVOY_COPIED_BUCKET_REPAIR`.
-The deploy job of this release does neither, so with this release stop nothing and delete nothing.
+Both ways need a release whose deploy job makes one of the nine again only where `ENVOY_COPIED_BUCKET_REPAIR` names it with `create:`.
+The deploy job of this release reads no such value, and it makes a lost store of the native servers again at each run.
+So with this release stop nothing and delete nothing, and keep that job from running while one is lost ([The stores of the role service](#the-stores-of-the-role-service)).
 
 The steps are for [the clustered hub](#the-clustered-hub-gcpclusterednatshub): `envoy-infra barrier-read`, which they need, refuses a hub on one machine.
-Without the setting the deploy job makes none of the nine again.
+Without the setting, the deploy job of such a release makes none of the nine again.
 **Before you stop or delete anything,** check each of these.
 While one does not hold, stop nothing, delete nothing, and wait:
 
@@ -492,18 +579,20 @@ user and the session user are named by their inputs in the same refusals, as
 as the listener's user repeating it, as `listener "<h>": name repeats users[<index>]`, naming
 `users`, since that entry is the one to rename.
 
-Last, a hub refuses a user whose publish rules admit either stream barrier,
-`notifications.envoy.hold.barrier` or `notifications.envoy.mailbox.hold.barrier`, which only the
-held operator publishes, or either flow-control form of the retired store `envoy_context_records`,
+Last, a hub refuses a user whose publish rules admit a stream barrier,
+`notifications.envoy.hold.barrier`, `notifications.envoy.mailbox.hold.barrier` or, for `<n>` from 0
+to 3, `notifications.envoy.mailbox.role.<n>.hold.barrier`, which only the held operator publishes, or
+either flow-control form of the retired store `envoy_context_records`,
 `$JS.FC.KV_envoy_context_records.>` and `$JS.FC._.*.KV_envoy_context_records.>`, as
-`users[1]: its publish rules admit notifications.envoy.hold.barrier, notifications.envoy.mailbox.hold.barrier, $JS.FC.KV_envoy_context_records.>, $JS.FC._.*.KV_envoy_context_records.>, which every static user of the hub must be refused: deny each explicitly in publish.deny`,
-naming the listener's input or `sessionUser` for those two users. An allow that overlaps one of
-them passes beside an explicit deny of each it admits, judged by nats-server's own matcher: a deny
-that covers only part of a subject leaves the rest of it admitted. Every user the hub builds from a
-kind passes; a `permissions` user that publishes `>` needs all four denies (the example in
-[A NATS hub, in YAML](#a-nats-hub-in-yaml)). So every render a hub applies, and the one a refused
-reload leaves a server on, refuses all four to every static user. No hub refuses a user over the
-three role-lease keys, `$KV.envoy_role_leases.dropped.rebuilt.>`,
+`users[1]: its publish rules admit notifications.envoy.hold.barrier, …, which every static user of the hub must be refused: deny each explicitly in publish.deny`,
+naming each subject that they admit, and the listener's input or `sessionUser` for those two users.
+An allow that overlaps one of them passes beside an explicit deny of each it admits, judged by
+nats-server's own matcher: a deny that covers only part of a subject leaves the rest of it admitted.
+Every user the hub builds from a kind passes; a `permissions` user that publishes `>` needs a deny of
+each (the example in [A NATS hub, in YAML](#a-nats-hub-in-yaml)), where
+`notifications.envoy.mailbox.role.*.hold.barrier` covers the barriers of role mail. So every render a
+hub applies, and the one a refused reload leaves a server on, refuses each of them to every static
+user. No hub refuses a user over the three role-lease keys, `$KV.envoy_role_leases.dropped.rebuilt.>`,
 `$KV.envoy_role_leases.hold.barrier` and `$KV.envoy_role_leases.accounts.moved`, which the held
 operator alone writes; `envoy-infra barrier-read --role-lease-keys` refuses a user that admits one
 (`envoy-infra barrier-read` and `step-read`).
@@ -606,6 +695,14 @@ The broker does not start with a second entry of either kind, or with two entrie
 `fanout-answer` gets `natsgrant.FanoutAnswer()`, which hears `envoy.fanout.ask`, answers under `_INBOX_envoy._dispatch.fanout` and reaches no store.
 Each of the two logins ends at the latest ten minutes after the hub's request (`natsgrant.MailLoginLife`).
 
+On AWS, the account of fan-out is the role of its ECS tasks, and so is the account of the read service.
+Give fan-out a role of its own and the read service another one, each a role that ECS alone can take on and that no other task uses.
+An entry for a role that both used would give each of them the rights of the other.
+The two entries of one service, such as `fanout` and `fanout-answer`, name the same role.
+The broker sees only the role's name, so it cannot check this.
+The role of an EC2 instance does not do, since every program on the machine has it.
+Neither does a role that a person or a CI job can assume.
+
 The provisioning Job that runs `envoy-infra topology apply` is admitted the same way, by its
 service identity: the broker's entry `topology/-/*=system:serviceaccount:<namespace>:<name>`
 answers its projected token as `topology/<account>` with `natsgrant.Topology()`, and the commands
@@ -634,11 +731,8 @@ outside the writer hold: the operator's grant holds a stream create or update on
 held. The topology table does not declare `ENVOY_NOTIFICATIONS`, nor the buckets
 `envoy_session_consumers`, `envoy_interests`, `envoy_roles`, `envoy_sessions`,
 `envoy_known_sessions`, `envoy_ci_state`, `legion_agents` and `envoy_dpop_proofs`, so the Job cannot
-make them. The same holds for six stores of the role service: the buckets `envoy_role_leases`,
-`envoy_role_succession`, `envoy_role_groups`, `envoy_role_groups_copy` and `envoy_role_outcomes`, and the stream
-`ENVOY_ROLE_MAILBOXES`. Before you set the two settings to `true`, the hub must hold every store that
-a running program needs. When one of these stores except `envoy_session_consumers` and the role
-service's six is missing later:
+make them. Before you set the two settings to `true`, the hub must hold every one of these stores that
+a running program needs. When one of them except `envoy_session_consumers` is missing later:
 
 1. Set `BROKER_NATS_STREAMS_OPERATOR_MADE` to `false`, and the hub's `streamsOperatorMade` input too.
 2. Make the store. [`envoy-infra buckets create`](buckets.md) makes a copied bucket. The start of the
@@ -660,14 +754,9 @@ No program's start makes `envoy_session_consumers`, with the settings on or off:
 grant holds its create, and only while the hold is held. A listener needs that bucket only with
 `ENVOY_CONSUMER_NAMES=fresh`.
 
-Nor does a program's start make the role service's six stores, and no grant in this repository holds
-their create, the operator's while the hold is held included. So make them with a login of your
-deployment that may, before the role service starts
-([Move to the role service, and back](../../cmd/role-service/README.md#move-to-the-role-service-and-back)).
-The service is not ready until each store is there in the right form: its `/readyz` names a store that
+Nor does a program's start make the role service's nine stores. The topology Job makes them, before the
+role service starts ([The stores of the role service](#the-stores-of-the-role-service)). The service is not ready until each store is there in the right form: its `/readyz` names a store that
 is missing or wrong ([Connections and stores](../../cmd/role-service/README.md#connections-and-stores)).
-The buckets of the leases, the succession and the groups must keep 3 values of a key, and a bucket
-keeps 1 unless you say otherwise.
 
 After the stores of the topology table, the Job makes fan-out's sixteen readers of `ENVOY_NOTIFICATIONS`, `fanout-log-<slice>` and `fanout-oldlog-<slice>`, each by its name.
 With `--set native` it makes none of them, and with `--stores` only where `--set` is given too.
@@ -680,7 +769,37 @@ An older one that answers refuses the Job, and the run fails with the refused ca
 At [login level](#the-login-level) 8 or higher, no auth service that offers only lower levels can answer.
 With [`accountLayout: native`](#the-layout-of-new-servers) the Job also waits for an auth service whose release carries that layout, since this release's refuses each sign-in there with `layout_unknown`.
 
-The Job changes the configuration of `ENVOY_NOTIFICATIONS` in one way, and only where `ENVOY_TOPOLOGY_ADD_LANES` is set: it adds the lanes that the setting names to the stream's subjects.
+Without `--set native` the Job also makes `KV_envoy_transfers`, the records of the sessions' moves ([Moving a session to the native path](../../deploy/session-move.md)).
+Here too, each auth service that answers the hub's sign-ins first runs a release that declares the store.
+On a hub with no auth callout, copy `natsgrant.Topology()` into the topology user's rules again.
+Each server needs room for 1,181,116,007 more bytes within its `maxFileStoreGb`: the store's limit of 1 GiB and a tenth of it.
+To make this store alone, run `envoy-infra topology apply` with `--stores KV_envoy_transfers` and without `--set`.
+
+Where the Job makes fan-out's readers of `ENVOY_NOTIFICATIONS`, it also turns on two settings of that stream, `deny_delete` and `deny_purge`.
+Nothing is to be set on the Job for that.
+From then on nats-server refuses every delete and every purge of a message in this stream, so `nats stream rmm` and `nats stream purge` fail there, and a message leaves only by the stream's age and size limits.
+Fan-out waits until both are on, because it reads the stream by number and a deleted number looks to it like a lost message.
+
+There is no way back: nats-server refuses an update that turns either of them off.
+Only a delete of the whole stream ends them, and that loses every message in it.
+
+Before the Job runs, update each auth service that answers the hub, since it gives the Job the right to update the stream.
+An older one refuses the update, and the run fails with the refused call in its error.
+On a hub with no auth callout, copy `natsgrant.Topology()` into the topology user's rules again.
+
+Make the first such run while no listener starts.
+A listener that starts writes the stream's whole configuration too, so the later of two writes at one time undoes the earlier one, or is refused if it would turn one of the two settings off.
+
+The Job sends both settings in one update, and only under a leader that has led the stream for a minute; until then it runs again every second.
+It prints `stream ENVOY_NOTIFICATIONS: set deny_delete from false to true` and the same for `deny_purge`.
+A later run sends no update and prints `stream ENVOY_NOTIFICATIONS holds deny_delete and deny_purge: nothing to set`.
+`envoy-infra topology check` prints each of the two that is off as a difference, and exits 1.
+
+The Job does not ask whether messages were deleted before.
+To see that, read `num_deleted` in the `state` of the stream's info; it is absent when none was.
+A number deleted among the newest 20,000 can hold up fan-out's first start until the stream's first number has passed it.
+
+The Job changes one more part of that configuration, and only where `ENVOY_TOPOLOGY_ADD_LANES` is set: it adds the lanes that the setting names to the stream's subjects.
 The setting is a comma-separated list, and it may name `notifications.envoy.list.*`, `notifications.envoy.notice.>`, `notifications.envoy.deadletter.*.*` and `notifications.envoy.brokerwake.>`.
 Follow this order on each hub:
 
@@ -851,7 +970,7 @@ A login of the operator or of the broker's own `connection-cut` entry lasts one 
 To cut one sooner, within 10 seconds of the end of its right, the auth service lists and ends connections by a login of its own in the hub's system account (`natsgrant.ConnectionCut`).
 A connection on servers [where the broker does not look](#two-sets-of-servers) stays until its login ends.
 A right ends when a session's mail path changes or gets a new link, when a person loses access to a project, and when a token, a machine login, a person's sign-in or an agent's binding is revoked.
-The operator also ends a pod of a service or a Google service account's tokens with `POST /v1/nats/ends`.
+The operator also ends a pod, or the tokens of a Google service account or an AWS role, with `POST /v1/nats/ends`, at the hub and on every route of the broker.
 The broker's guide says how to send that, what stays stored, and what to alert on: "The cut of a connection whose right has ended" in `docs/site/src/content/docs/broker/operate.md`.
 It needs two settings of the broker, and the broker refuses to start with one of them alone:
 
@@ -892,9 +1011,9 @@ Unset, they stand in the broker's own database, and rows that are there stay.
   that name with the letters `a` to `z`, digits and `_` alone: a start refuses each other name,
   since Postgres reads `Login` as `login`. The broker makes the tables at its start, so its user
   needs the right to create tables there. The startup message of each connection names
-  `search_path`, `default_transaction_isolation` and `idle_in_transaction_session_timeout`, the last
-  with a minute unless the URL sets another time. The two pools that serve logins also name
-  `enable_seqscan`, with `off`. A pooler on the way has to pass all four.
+  `search_path`, `default_transaction_isolation`, `jit` and `idle_in_transaction_session_timeout`:
+  `jit` with `off`, and the last with a minute unless the URL sets another time. The two pools that
+  serve logins also name `enable_seqscan`, with `off`. A pooler on the way has to pass all five.
 - **A pooler that refuses `enable_seqscan`** lets no session in at the hub, and with
   `BROKER_NATS_HOLD_READ=true` nobody but the operator. The start still logs `the NATS login's database`
   with `state` `ready`, but not where the address is unset. Before that line stands the warning
@@ -1033,8 +1152,16 @@ each, with the same seed files and entries. A request belongs to the set over wh
    `broker: the login that cuts NATS connections signed in` once for each of them. Until then a connection
    there stays until its login ends, also when its right has ended.
 6. Give the programs the second address.
+   The role service takes it as `NATIVE_NATS_URLS`, and then looks for seven of its nine stores on the new servers alone.
+   Make those seven there first with `envoy-infra topology apply --set native` ([The stores of the role service](#the-stores-of-the-role-service)), and delete them on today's servers ([On two sets of NATS servers](../../cmd/role-service/README.md#on-two-sets-of-nats-servers)).
 
-**To go back**, first take the second address off the programs. Empty both settings 16 minutes later, or
+**To go back**, prepare the role service first.
+A replica of it that starts without `NATIVE_NATS_URLS` looks for all nine stores on today's servers, and takes no request while one is missing.
+
+1. Move each group of roles that is on `service` back to `listener`, since its leases and its mail lie on the new servers alone.
+2. While both groups are on `listener`, make the seven stores on today's servers again.
+
+Then take the second address off the programs. Empty both settings 16 minutes later, or
 run the older release then. If they go first, today's servers finish an end whose connection may still stand
 on the new ones, for 15 minutes at most. The older release also asks again about each end that still waits
 for its 16 minutes, and counts it once in `broker_nats_cut_overdue_total` with the reason `server_silent`,
@@ -1139,8 +1266,8 @@ that is not offered to every session, or with session ids named and no offer.
 
 **The requests.** The operator's entry of `BROKER_NATS_SERVICES` may send them, and so may the entry
 of the tool that moves sessions, `session-move/-/*=<account>`, except where the table says otherwise.
-Each presents its platform token for the audience of `BROKER_NATS_K8S_AUDIENCE` or
-`BROKER_NATS_GOOGLE_AUDIENCE`.
+Each presents its platform token for the audience of `BROKER_NATS_K8S_AUDIENCE`,
+`BROKER_NATS_GOOGLE_AUDIENCE` or `BROKER_NATS_AWS_AUDIENCE`.
 
 | Request | What it does |
 | --- | --- |
@@ -1282,9 +1409,10 @@ paths are those of the backup. A session that was moved since reads as `legacy`,
    Set it on each copy without `BROKER_NATS_URLS` that gives out tokens too. No session is let
    in at the hub from then on. The operator and the services are. The tool gets 503 `try_again` to each
    request, and so does the operator to each move, `"from": "legacy"` or `"from": "native"`.
-2. Restore the database. If it is the broker's own, run `envoy-broker after-restore` on it before any
+2. Restore the database. If it is the broker's own, end each right that the backup brought back before any
    broker or auth process starts on it: "After a restore of the broker's database" in
-   `docs/site/src/content/docs/broker/operate.md`. The login's own database alone needs no such run.
+   `docs/site/src/content/docs/broker/operate.md`. The login's own database alone needs only that each end
+   of a pod or an account since the backup is sent again.
    Wait until 12 minutes after the last auth pod without that value has ended.
    The login's own database is restored into a new instance, once the old one is closed. Each pod that
    reaches the hub or gives out tokens gets the new address together with `restore`, never before it. Then set the row of
@@ -2122,8 +2250,9 @@ A user that needs the bare create keeps that reach.
 
 ### The stream barriers' release
 
-The release that adds the stream barriers' deny changes every grant built on the listener grant (above), and from it every hub refuses to render a static user whose publish rules admit either stream barrier or either flow-control form of `envoy_context_records` without an explicit deny of each ([The hub's users](#the-hubs-users)).
-So before a hub's pin moves to it, give each hand-written `permissions` user whose allow covers one of the four, such as one that publishes `>`, an explicit deny of each.
+The release that adds the stream barriers' deny changes every grant built on the listener grant (above), and from it every hub refuses to render a static user whose publish rules admit a stream barrier or either flow-control form of `envoy_context_records` without an explicit deny of each ([The hub's users](#the-hubs-users)).
+So before a hub's pin moves to it, give each hand-written `permissions` user whose allow covers one of these subjects, such as one that publishes `>`, an explicit deny of each.
+The release that lays role mail into four streams adds the barriers of role mail, so such a user whose allow covers one of those needs an explicit deny of `notifications.envoy.mailbox.role.*.hold.barrier` too.
 The upgrade:
 
 - replaces each `gcp:NatsHub` VM that renders a user built on the listener grant, once, with the outage above;
@@ -2424,7 +2553,7 @@ tailnet auth key from a secret config value. `example-hub`, `example-project`, t
 `example.invalid` images and each `<...>` are placeholders for your own values. Its users are
 `example-host-a`, the host whose listener the module's YAML example
 runs; `example-operator`, a client with permissions of its own, which publishes every subject but
-those its seven denies name: the two stream barriers and both flow-control forms of `envoy_context_records`, each of which
+those its eight denies name: the stream barriers, where one deny covers those of role mail, and both flow-control forms of `envoy_context_records`, each of which
 the hub refuses every static user unless it denies them explicitly, and the three role-lease keys,
 which `envoy-infra barrier-read --role-lease-keys` holds every static user to; and `example-dispatch`, the user
 `envoy-dispatch` shares with its listener. It runs a listener of its own, whose seed is in the secret `example-hub-listener-seed`, and admits a client presenting no
@@ -2480,6 +2609,7 @@ resources:
               deny:
                 - "notifications.envoy.hold.barrier"
                 - "notifications.envoy.mailbox.hold.barrier"
+                - "notifications.envoy.mailbox.role.*.hold.barrier"
                 - "$JS.FC.KV_envoy_context_records.>"
                 - "$JS.FC._.*.KV_envoy_context_records.>"
                 - "$KV.envoy_role_leases.dropped.rebuilt.>"
@@ -2765,7 +2895,7 @@ A change of the input restarts the hub's pods one at a time ([A reload, not a re
 
 `accountLayout` names the layout step the hub's `auth.conf` declares.
 A hub has a step from its first start or never: no deploy gives a running hub its first step or takes the last one away ([A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)).
-Unset, the hub renders one account's users with no step tag, and the auth service places every client in the account `BROKER_NATS_ACCOUNT` names; only two users sit apart, in `$SYS`: the hold census's, only while the writer hold is held, and `connection-cut`, only while it is not.
+Unset, the hub renders one account's users with no step tag, and the auth service places every client in the account `BROKER_NATS_ACCOUNT` names; three users alone sit apart, in `$SYS`: the hold census's, only while the writer hold is held, `connection-cut`, only while it is not, and `role-move-census`, which lists the connections for a move of roles.
 `first-hold` and `containment` each render that step's accounts block, in place of the users' block, from the step's declaration in `packages/envoy/natslayout`: each account under a comment saying why it stands apart, with its JetStream, its exports and its imports, the hub's static users in the callout's account `CLIENTS`, the `auth_callout` block naming `account: "CLIENTS"`, and after the ping lines the server tag `envoy-layout-<step>`, in one `server_tags` line beside `envoy-private-projects` with `privateProjects`.
 nats-server copies the tag into each authorization request, and the auth service places each client where that server's step places it, so while a hub rolls from one step to the next, each server's connections follow its own step (the broker's settings, "The Envoy hub's NATS auth service").
 A session on the mail path `native` is refused at each step but `native`, since those steps place sessions in `CLIENTS` ([A session's mail path](#a-sessions-mail-path)).
@@ -2774,7 +2904,7 @@ A step refuses the hub's own session listener, given by `listener` or `tailnet` 
 A step refuses a `clickHouse` user, naming `accountLayout`, the step and the user's index (`users[<i>]`), never its name: the step would write it into `CLIENTS`, where its subscription of every reply inbox would receive every other client's replies, so at a step the event store's reader connects through the auth service, which places it.
 A step also refuses, naming the user, a static user whose publish rules admit catch-up's session subjects, `envoy.catchup.v1.*.session.>`, which only a session's own native user, outside `CLIENTS`, may publish on.
 It refuses in the same way a static user whose publish rules admit one of the operator's three calls to the read service, `envoy.catchup.v1.report.operator`, `envoy.catchup.v1.give_again.operator` and `envoy.catchup.v1.set_place.operator`, which only the operator's login may publish on, or a subject under `envoy.catchup.v1.move_end.>`, which only the move tool's may.
-So on a hub with a step, a `permissions` user that publishes `>` needs a deny of these subjects beside the four denies every hub requires, and `envoy.catchup.v1.>` denies them all; a hub with no step asks for no such deny.
+So on a hub with a step, a `permissions` user that publishes `>` needs a deny of these subjects beside the denies every hub requires, and `envoy.catchup.v1.>` denies them all; a hub with no step asks for no such deny.
 A hub that has a step already needs these denies before it takes a release that asks for them.
 A step also refuses a static user whose publish rules, less their denies, admit a call that changes what fan-out keeps or takes a message from it.
 What fan-out keeps is its two stores, `envoy_fanout` and `envoy_fanout_liveness`, and its 24 readers: `fanout-rows-<slice>` on `KV_envoy_fanout`, and `fanout-log-<slice>` and `fanout-oldlog-<slice>` on `ENVOY_NOTIFICATIONS`, with the slices 0 to 7.
@@ -2814,11 +2944,18 @@ Production supplies one row for each call that the grant of `catchup-store` publ
 At either step the account that holds `ENVOY_MAILBOXES` exports the live names of the stored copies, `envoy.live.session.>`, to `CLIENTS` alone.
 `CatchupStreamSubjects` supplies capture-validation facts, not stream provisioning; the notification stream captures `notifications.envoy.list.*`, `notifications.envoy.deadletter.*.*` and `notifications.envoy.notice.>` only once the topology Job has added them (`ENVOY_TOPOLOGY_ADD_LANES`).
 
-`ROLE`, the account of the role service's storage identity, has no JetStream: each entry of `natsgrant.RoleStorage` that a store answers is a same-name service import from the account that holds the store, and the watch on the leases delivers through the one inbox prefix that the leases' account exports to it.
-Its store `ENVOY_ROLE_MAILBOXES` moves into `MAILBOXES` at the containment cut, and `KV_envoy_role_groups`, `KV_envoy_role_groups_copy` and `KV_envoy_role_outcomes` into `STORE`.
-At that cut `CLIENTS` imports of the role service's stores only the requests that a listener's entry allows (`natsgrant.RoleListener`): the info and the stored-message get of `KV_envoy_role_groups` and `KV_envoy_role_groups_copy`, and the info of `KV_envoy_role_leases`, `KV_envoy_role_succession`, `KV_envoy_role_outcomes` and each of `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3`.
-Those four streams do not exist yet: `MAILBOXES` answers so, and a listener on a hub without a role service needs that answer.
+`ROLE`, the account of the role service's storage identity and of the tool that moves role groups, has no JetStream: each entry of `natsgrant.RoleStorage` and `natsgrant.RoleMove` that a store answers is a same-name service import from the account that holds the store, and the watch on the leases delivers through the one inbox prefix that the leases' account exports to it.
+Of the two, `role-move` alone may write the cutoffs of a move in the notification stream (`notifications.envoy.kept.cutoff.>`).
+An answer of the server that `role-storage` aims at such a subject returns through a service import, and the server does not store such an answer; `TestEachImportCarriesOnlyItsDeclaredOperation` holds that at both steps with another subject of the same stream.
+`role-move` could do the same with the two purges that `ROLE` imports for `role-storage`: it names one as the address of an answer of the server, and that purge empties `KV_envoy_role_leases` or `KV_envoy_role_succession`.
+The shared account is accepted for both.
+`role-storage` belongs to the role service, and `role-move` to the tool with which an operator moves role groups; no agent can read either key, and each of the two can purge the role mail already.
+Nothing crosses from `ROLE` to the live subject of a session: the role service's other login, `role-service` in `CLIENTS`, tells a session that mail waits.
+Its stores `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3` move into `MAILBOXES` at the containment cut, and `KV_envoy_role_groups`, `KV_envoy_role_groups_copy` and `KV_envoy_role_outcomes` into `STORE`.
+At that cut `CLIENTS` imports of the role service's stores only the requests that a listener's entry allows (`natsgrant.RoleListenerReads`): the info and the stored-message get of `KV_envoy_role_groups` and `KV_envoy_role_groups_copy`, and the info of `KV_envoy_role_leases`, `KV_envoy_role_succession`, `KV_envoy_role_outcomes` and each of `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3`.
+On a hub without a role service those four streams do not exist: `MAILBOXES` answers so, and a listener needs that answer.
 A listener that reads who serves a role needs these imports on every server before it starts: [Move to the role service, and back](../../cmd/role-service/README.md#move-to-the-role-service-and-back) has the order.
+While the hold is held, the operator may also purge each of the four streams, since a stream refuses a barrier as long as the one of an earlier hold is in it.
 
 `MOVETOOL` is the account of the tool that moves a session between message paths, and it holds that tool's login alone.
 It has no JetStream: each call of the login on a store (`natsgrant.SessionMove`) is a same-name service import into it from the account that holds that store, and it imports `$JS.API.INFO`, which the login does not hold, as each account without JetStream does.
@@ -2901,21 +3038,21 @@ Four accounts have stores, and no program stands in them:
 | `STORE` | `KV_envoy_fanout`, `KV_envoy_fanout_liveness`, `KV_envoy_session_records`, `KV_envoy_role_outcomes` |
 
 Role mail stands in the four numbered streams alone.
-The role service's storage login can store mail in them there, and it cannot read or clear it yet: `natsgrant.RoleStorage` still names `ENVOY_ROLE_MAILBOXES`, which stands on no new server.
-Do not run the role service on such servers before that right names the four.
 
 Each of them also holds its operator user, and has a reader account, `READER_<account>`.
 There stand the two logins that only read: the diagnostic reader's, `jsread-<account>`, and the backup's, `backup-<account>`.
 The reader account takes only reads from its one store account, so no answer to these logins reaches a store or a session.
 
-The logins stand in eight accounts without stores:
+The logins stand in ten accounts without stores:
 
 | Account | Who stands there |
 | --- | --- |
 | `SESSION` | every session |
+| `PROGRAMS` | every program that follows topics under its own name |
 | `CLIENTS` | `catchup-answer`, `role-service`, `fanout-answer`, Dispatch, the operator's `service`, the audit reader |
 | `CATCHUP_STORE` | `catchup-store` |
 | `ROLE` | `role-storage` |
+| `ROLE_MOVE` | `role-move` |
 | `FANOUT` | `fanout`, the login with which fan-out stores |
 | `TOPOLOGY` | the job that makes the stores |
 | `STEPDOWN` | the login that moves a store's leader |
@@ -2924,6 +3061,8 @@ The logins stand in eight accounts without stores:
 `MOVETOOL` has of the stores only the leader reads of `KV_envoy_fanout` and `KV_envoy_session_records`; the records of moves stay with the notification stream.
 Its request that ends a session's list on the native path crosses to the read service in `CLIENTS` as a stream, and the answer comes back as a service that `MOVETOOL` offers.
 Servers that started with an earlier release get this account by a restart, and until then the auth service can let the tool in nowhere on them.
+
+`role-move`, the login of the tool that moves role groups, stands apart from `role-storage`: in one account it could have an answer of the server delivered to the call with which the role service empties the leases or the successions.
 
 A kind of login without a row has no place on these servers, and the auth service refuses it there.
 Nobody gets a right for repairs there from a maintenance stop, so `hold-census` has no place either.

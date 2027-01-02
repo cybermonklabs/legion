@@ -3,9 +3,13 @@ package rolestore
 import (
 	"context"
 	"log/slog"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/roleservice"
 )
 
@@ -24,8 +28,36 @@ func AtLeader[T any](ctx context.Context, ask func(context.Context) (T, error)) 
 	return atLeader(ctx, ask)
 }
 
+// ChangeGroupAt is ChangeGroup by another clock.
+func ChangeGroupAt(ctx context.Context, conn *nats.Conn, now func() time.Time, key string, change GroupChange) (GroupWrite, error) {
+	return groupWriter{conn, now}.change(ctx, key, change)
+}
+
 // Follow copies the leases as Open does, and has seen none yet.
 func Follow(ctx context.Context, leases *Bucket) (all func(context.Context) (map[string][]byte, error), end func(), err error) {
-	held, err := follow(ctx, leases, "", &SeenLeases{}, slog.Default())
+	held, err := follow(ctx, leases, NewSeen(time.Now), slog.Default())
 	return held.All, held.end, err
+}
+
+// FollowAfter is Follow in a process that has seen the lease older of key, and whose copy still has it.
+func FollowAfter(ctx context.Context, leases *Bucket, key string, older []byte, revision uint64) (all func(context.Context) (map[string][]byte, error), end func(), err error) {
+	seen := NewSeen(time.Now)
+	if err := seen.ask(key)(revision, older); err != nil {
+		return nil, nil, err
+	}
+	leases.memory = seen
+	held, err := follow(ctx, leases, seen, slog.Default())
+	if err != nil {
+		return nil, nil, err
+	}
+	held.Apply(kvwatch.Entry{Key: key, Value: older, Revision: revision, Op: kvwatch.OpPut}, kvwatch.Read{})
+	return held.All, held.end, nil
+}
+
+// DecodeGroupIn decodes the record of a group as each read of one store does in one process.
+func DecodeGroupIn() func(key string, revision uint64, text []byte) (roles.Group, error) {
+	s := new(groupStore)
+	return func(key string, revision uint64, text []byte) (roles.Group, error) {
+		return s.decode(key, bus.LeaderEntry{Revision: revision, Value: text})
+	}
 }

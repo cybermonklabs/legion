@@ -293,9 +293,9 @@ func TestASessionOnNativeIsRefusedWhereAStepPlacesItInClients(t *testing.T) {
 // hold row with that phase's grant (natsgrant.Operator), held included, where its one addition is
 // the source rows of the first hold's moves out of the global account that Operator(held) lacks
 // (natsgrant.GlobalSourceMoveRows). Each store account's operator user is refused: no account holds
-// a store without a step. Two users are the exception, both placed in the system account: the hold's
-// census user, while the hold row reads held and refused otherwise, and the connection-cut login, which
-// is refused while the row reads held.
+// a store without a step. Three users are the exception, all placed in the system account: the hold's
+// census user, while the hold row reads held and refused otherwise, the connection-cut login, which
+// is refused while the row reads held, and the census user of role-move.
 func TestWithNoTagEveryUserIsPlacedAsOnMain(t *testing.T) {
 	t.Parallel()
 	kinds := config.NATSServiceKinds()
@@ -342,6 +342,9 @@ func TestWithNoTagEveryUserIsPlacedAsOnMain(t *testing.T) {
 	t.Run("connection-cut", func(t *testing.T) {
 		r.setPhase(t, natsgrant.OperatorPhaseReleased)
 		require.Equal(t, "$SYS", r.account(t, connectionCut))
+	})
+	t.Run("role-move-census", func(t *testing.T) {
+		require.Equal(t, "$SYS", r.account(t, roleMoveCensus))
 	})
 }
 
@@ -620,14 +623,14 @@ func with(grant natsgrant.Permissions, publish, subscribe []string) natsgrant.Pe
 }
 
 // The guard admits a grant that names a system subject only as the hold census's exact grant
-// (natsgrant.IsHoldCensus) or as the connection cut's (natsgrant.IsConnectionCut), each placed in the
-// system account, and places nothing else there. It refuses the census's grant in any other account,
+// (natsgrant.IsHoldCensus), as the connection cut's (natsgrant.IsConnectionCut) or as role-move's census's
+// (natsgrant.IsRoleMoveCensus), each placed in the system account, and places nothing else there. It refuses the census's grant in any other account,
 // the callout account included, whether that is the configured account or a step's CLIENTS, the
 // census's grant without its JSZ, and the census's grant with anything added: a $NRG or a reply-inbox
 // subscribe, any $SYS subscribe, or another system request. It refuses the PING requests' wildcard
 // form, the census's literals or its KICK in another kind's grant, and another kind placed in $SYS. It
-// holds the connection cut's grant to the same: any other account, and any subject more or less, is
-// refused.
+// holds the connection cut's grant and that of role-move's census to the same: any other account, and any
+// subject more or less, is refused.
 // The one other exception is a connection's request about its own login, in the exact grants of the
 // role service's two sign-ins (natsgrant.RoleStorage, natsgrant.RoleService) and of the read service's
 // (natsgrant.CatchupAnswer), and outside $SYS.
@@ -643,6 +646,10 @@ func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 	cutWithoutKick.Publish = []string{"$SYS.REQ.SERVER.PING.CONNZ"}
 	cutPingWildcard := cut
 	cutPingWildcard.Publish = []string{"$SYS.REQ.SERVER.PING.*", "$SYS.REQ.SERVER.*.KICK"}
+	moves := natsgrant.RoleMoveCensus()
+	movesPingWildcard, movesOneServer := moves, moves
+	movesPingWildcard.Publish = []string{"$SYS.REQ.SERVER.PING.*"}
+	movesOneServer.Publish = []string{"$SYS.REQ.SERVER.*.CONNZ"}
 	for _, row := range []struct {
 		name string
 		// account is the decision's; "" places it in the configured callout account.
@@ -674,6 +681,22 @@ func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 		{"cut-with-inbox-subscribe", "$SYS", with(cut, nil, []string{"_INBOX.>"}), false},
 		{"cut-ping-wildcard", "$SYS", cutPingWildcard, false},
 		{"cut-without-kick", "$SYS", cutWithoutKick, false},
+		{"role-move-census-in-sys", "$SYS", moves, true},
+		{"role-move-census-in-callout-account", "", moves, false},
+		{"role-move-census-in-clients", "CLIENTS", moves, false},
+		{"role-move-census-in-role", "ROLE", moves, false},
+		{"role-move-census-with-kick", "$SYS", with(moves, []string{natsgrant.HoldCensusKick}, nil), false},
+		{"role-move-census-with-accountz", "$SYS", with(moves, []string{natsgrant.HoldCensusAccountz}, nil), false},
+		{"role-move-census-with-jsz", "$SYS", with(moves, []string{natsgrant.HoldCensusJsz}, nil), false},
+		{"role-move-census-with-a-plain-publish", "$SYS", with(moves, []string{"notifications.example"}, nil), false},
+		{"role-move-census-with-a-store", "$SYS", with(moves, natsgrant.RoleMove().Publish, nil), false},
+		{"role-move-census-with-sys-subscribe", "$SYS", with(moves, nil, []string{"$SYS.ACCOUNT.>"}), false},
+		{"role-move-census-with-inbox-subscribe", "$SYS", with(moves, nil, []string{"_INBOX.>"}), false},
+		{"role-move-census-ping-wildcard", "$SYS", movesPingWildcard, false},
+		{"role-move-census-of-one-server", "$SYS", movesOneServer, false},
+		{"role-move", "ROLE", natsgrant.RoleMove(), true},
+		{"role-move-in-sys", "$SYS", natsgrant.RoleMove(), false},
+		{"role-move-with-a-ping", "ROLE", with(natsgrant.RoleMove(), []string{natsgrant.HoldCensusConnz}, nil), false},
 		{"role-storage", "ROLE", natsgrant.RoleStorage(), true},
 		{"role-storage-in-sys", "$SYS", natsgrant.RoleStorage(), false},
 		{"role-storage-with-a-ping", "ROLE", with(natsgrant.RoleStorage(), []string{natsgrant.HoldCensusConnz}, nil), false},
@@ -813,7 +836,7 @@ func ungranted(operations []reviewed.SupportedOperation, grants map[string][]nat
 // kind's grants are read as admittedServiceGrants reads them (the operator's in the phases its
 // service user holds under a step), built for the reviewed rows' projects, beside ClickHouse's and
 // the reviewed rows' session's. An operation the list marks as one that does not cross, a lane that
-// stays in the kind's account, is admitted too and crosses through no service import at all. The three
+// stays in the kind's account, is admitted too and crosses through no service import at all. The six
 // barrier publishes and a project's instructions alone are admitted by no grant: the listener's denies
 // them. No issued grant of a listener admits a subject of a protected family that another client
 // writes, such as a role's kept session or daemon lane, and no service import carries one out of its
@@ -840,13 +863,25 @@ func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 	}
 	operations := reviewed.SupportedOperations()
 	require.NotEmpty(t, operations)
-	refused := []string{"notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier", "notifications.envoy.mailbox.role.hold.barrier", "notifications.legion.p1.input.v1.x"}
+	refused := []string{
+		"notifications.envoy.hold.barrier",
+		"notifications.envoy.mailbox.hold.barrier",
+		"notifications.legion.p1.input.v1.x",
+	}
+	for range []string{natsgrant.KindRoleStorage, natsgrant.KindRoleMove} {
+		refused = append(refused,
+			"notifications.envoy.mailbox.role.0.hold.barrier",
+			"notifications.envoy.mailbox.role.1.hold.barrier",
+			"notifications.envoy.mailbox.role.2.hold.barrier",
+			"notifications.envoy.mailbox.role.3.hold.barrier",
+		)
+	}
 	refusedToListeners := []string{
 		"notifications.envoy.kept.session.p1.s1",
 		"notifications.envoy.kept.daemon.p1.r1",
 		"notifications.envoy.mailbox.session.s1",
 		"notifications.envoy.mailbox.fence.p0",
-		"notifications.envoy.mailbox.role.p1.r1.c1",
+		"notifications.envoy.mailbox.role.1.p1.r1.c1",
 		"notifications.envoy.fanout.p0",
 		"notifications.envoy.authority.pass",
 		"notifications.envoy.retire.s1",

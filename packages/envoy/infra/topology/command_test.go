@@ -87,7 +87,7 @@ func startHub(t *testing.T, binary string, prepare bool, grants string) *command
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
-	addNotifications(t, js)
+	addUnmade(t, js)
 	h := &commandHub{url: url, adminConn: conn, admin: js, seed: seed,
 		tokenFile:    writeFile(t, tokensDir, listedAccount, listedToken),
 		unlistedFile: writeFile(t, tokensDir, unlistedAccount, unlistedToken),
@@ -109,11 +109,16 @@ func startHub(t *testing.T, binary string, prepare bool, grants string) *command
 	return h
 }
 
-func addNotifications(t *testing.T, js nats.JetStreamContext) {
+func addUnmade(t *testing.T, js nats.JetStreamContext) {
 	t.Helper()
-	_, err := js.AddStream(&nats.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.agent.>"}, Storage: nats.FileStorage, Replicas: 3, MaxBytes: 1 << 20})
-	require.NoError(t, err)
-	testnats.AwaitStreamCopies(t, js, "ENVOY_NOTIFICATIONS", 3)
+	for _, config := range []nats.StreamConfig{
+		{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.agent.>"}, Storage: nats.FileStorage, Replicas: 3, MaxBytes: 1 << 20, DenyDelete: true, DenyPurge: true},
+		rowOf(t, groupsStream).Config(), rowOf(t, groupsCopy).Config(),
+	} {
+		_, err := js.AddStream(&config)
+		require.NoError(t, err)
+		testnats.AwaitStreamCopies(t, js, config.Name, 3)
+	}
 }
 
 func (h *commandHub) settle(t *testing.T, rows ...topology.Store) {
@@ -160,6 +165,7 @@ func madeLines() []string {
 		"made stream KV_envoy_merge_state",
 		"made stream KV_envoy_webhook_redelivery",
 		"made stream KV_envoy_presence",
+		"made stream KV_envoy_transfers",
 		"made stream ENVOY_CI_COPIES",
 		"made consumer dispatch-ci on stream ENVOY_CI_COPIES",
 		"made stream ENVOY_CI_RECEIPTS",
@@ -171,6 +177,10 @@ func madeLines() []string {
 	}
 	return made
 }
+
+const logHolds = "stream ENVOY_NOTIFICATIONS holds deny_delete and deny_purge: nothing to set"
+
+func appliedLines() []string { return append(madeLines(), logHolds) }
 
 func lines(text string) []string {
 	if text == "" {
@@ -277,7 +287,7 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 
 		stdout.Reset()
 		require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply", "--webhook-intake"), &stdout, &stderr), stderr.String())
-		require.Equal(t, "made stream "+webhookHandledStream+"\n", stdout.String())
+		require.Equal(t, "made stream "+webhookHandledStream+"\n"+logHolds+"\n", stdout.String())
 		info := testnats.AwaitStreamCopies(t, h.admin, webhookHandledStream, 3)
 		require.EqualValues(t, webhookHandledBytes, info.Config.MaxBytes)
 		require.Equal(t, 72*time.Hour, info.Config.MaxAge)
@@ -298,20 +308,21 @@ func TestTopologyApplyPrintsEachChange(t *testing.T) {
 	h := startHub(t, calloutBinary(t), false, "")
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())
-	require.Equal(t, madeLines(), lines(stdout.String()))
+	require.Equal(t, appliedLines(), lines(stdout.String()))
 	require.Empty(t, stderr.String())
 	require.NotContains(t, stdout.String()+stderr.String(), listedToken)
 	h.settle(t)
 	watch := h.watchWrites(t)
 	stdout.Reset()
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())
-	require.Empty(t, stdout.String())
+	require.Equal(t, []string{logHolds}, lines(stdout.String()))
 	require.Empty(t, watch.take(t))
 	info, err := h.admin.StreamInfo(topology.MeasureStream, nats.Context(testwait.Context(t)))
 	require.NoError(t, err)
 	info.Config.MaxBytes = 2 << 20
 	testnats.UpdateStream(t, h.admin, info.Config)
 	watch.take(t)
+	stdout.Reset()
 	require.Equal(t, 1, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr))
 	require.Empty(t, stdout.String())
 	require.Len(t, lines(stderr.String()), 1)
@@ -369,7 +380,10 @@ func TestTopologyReportsLinesItCannotPrint(t *testing.T) {
 	h.settle(t)
 	stderr.Reset()
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), brokenStdout{}, &stderr), stderr.String())
-	require.Empty(t, stderr.String(), "an apply that changed nothing has no line to print")
+	require.Equal(t, "envoy-infra topology apply: could not print that ENVOY_NOTIFICATIONS holds both settings: write /dev/stdout: no space left on device\n", stderr.String())
+	stderr.Reset()
+	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply", "--stores", topology.MeasureStream), brokenStdout{}, &stderr), stderr.String())
+	require.Empty(t, stderr.String(), "an apply that changed nothing and does not look at the log has no line to print")
 }
 
 type admissionClock struct {
@@ -511,7 +525,7 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 						require.Contains(t, text, context.Canceled.Error())
 					}
 					if wantCode == 0 && word == "apply" {
-						require.Equal(t, madeLines(), lines(stdout.String()))
+						require.Equal(t, appliedLines(), lines(stdout.String()))
 						h.settle(t)
 						require.Len(t, watch.take(t), len(madeLines()))
 					} else {
@@ -534,7 +548,7 @@ func TestTopologyApplyConnectsWithASeedFile(t *testing.T) {
 		args := []string{word, "--servers", h.url, "--seed-file", h.seedFile}
 		require.Equal(t, 0, command.Command(testwait.Context(t), args, &stdout, &stderr), stderr.String())
 		if word == "apply" {
-			require.Equal(t, madeLines(), lines(stdout.String()))
+			require.Equal(t, appliedLines(), lines(stdout.String()))
 			h.settle(t)
 		} else {
 			require.Empty(t, stdout.String())

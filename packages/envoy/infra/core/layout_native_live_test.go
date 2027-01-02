@@ -154,6 +154,7 @@ func TestEachProgramReachesItsStoresAtNative(t *testing.T) {
 	programs := []*rigStatic{
 		nativeLogin(l, natsgrant.KindCatchupStore, natscred.CatchupStoreUser, natsgrant.CatchupStore()),
 		nativeLogin(l, natsgrant.KindRoleStorage, natscred.RoleStorageUser, natsgrant.FamilyDeny(natsgrant.RoleStorage(), natsgrant.FamilyGrantRoleStorage)),
+		nativeLogin(l, natsgrant.KindRoleMove, natscred.RoleMoveUser, natsgrant.FamilyDeny(natsgrant.RoleMove(), natsgrant.FamilyGrantRoleMove)),
 		nativeLogin(l, natsgrant.KindFanout, natscred.FanoutUser, natsgrant.Fanout()),
 		nativeLogin(l, natsgrant.KindTopology, natscred.ServiceUser, natsgrant.Topology()),
 		nativeLogin(l, natsgrant.KindOperator, natscred.ServiceUser, natslayout.OperatorAtNative()),
@@ -351,6 +352,22 @@ func requireHeard(t *testing.T, sender *rigClient, heard *natsgo.Subscription, s
 	})
 }
 
+func drain(t *testing.T, sub *natsgo.Subscription) []string {
+	t.Helper()
+	var got []string
+	for {
+		m, err := sub.NextMsg(1)
+		if errors.Is(err, natsgo.ErrNoResponders) {
+			continue
+		}
+		if err != nil {
+			require.ErrorIs(t, err, natsgo.ErrTimeout)
+			return got
+		}
+		got = append(got, string(m.Data))
+	}
+}
+
 // A session of the new servers hears the copies of its stored mail and what the role service sends it, once.
 // The read service and the role service take its calls, and it hears their answers, once. Every other login
 // that stands in CLIENTS tries to send it something: by itself, and with the answer of the server to a
@@ -424,19 +441,6 @@ func TestASessionHearsOnlyItsMailAtNative(t *testing.T) {
 		require.NoError(t, conn.Flush())
 		require.NoError(t, conn.LastError())
 	}
-	drain := func(sub *natsgo.Subscription) []string {
-		var got []string
-		for {
-			m, err := sub.NextMsg(1)
-			if errors.Is(err, natsgo.ErrNoResponders) {
-				continue
-			}
-			if err != nil {
-				return got
-			}
-			got = append(got, string(m.Data))
-		}
-	}
 
 	for from, s := range c.servers {
 		pusher := roles.connect(t, s.url)
@@ -445,7 +449,7 @@ func TestASessionHearsOnlyItsMailAtNative(t *testing.T) {
 		}
 		testwait.Span(t, noAnswer, "the role service's sends reach every server")
 		for to := range sessions {
-			drain(sessions[to].hears[0])
+			drain(t, sessions[to].hears[0])
 		}
 		once := fmt.Sprintf("once from %s", c.names[from])
 		require.NoError(t, pusher.Publish(live, []byte("role "+once)))
@@ -454,7 +458,7 @@ func TestASessionHearsOnlyItsMailAtNative(t *testing.T) {
 		require.NoError(t, err)
 		testwait.Span(t, noAnswer, "a second copy comes as fast as the first")
 		for to := range sessions {
-			require.ElementsMatch(t, []string{"role " + once, "mail " + once}, drain(sessions[to].hears[0]), "the session on %s", c.names[to])
+			require.ElementsMatch(t, []string{"role " + once, "mail " + once}, drain(t, sessions[to].hears[0]), "the session on %s", c.names[to])
 		}
 		asker := sessions[(from+1)%len(sessions)]
 		for i, service := range []struct {
@@ -471,12 +475,12 @@ func TestASessionHearsOnlyItsMailAtNative(t *testing.T) {
 				return m, err == nil
 			})
 			require.NoError(t, asker.asks.Flush())
-			drain(asker.hears[i+1])
+			drain(t, asker.hears[i+1])
 			require.NoError(t, question.Respond([]byte(once)))
 			require.NoError(t, serving.Flush())
 			testwait.Span(t, noAnswer, "a second copy comes as fast as the first")
 			for to := range sessions {
-				require.Equal(t, []string{once}, drain(sessions[to].hears[i+1]), "the answer of %s at the session on %s", service.login.name, c.names[to])
+				require.Equal(t, []string{once}, drain(t, sessions[to].hears[i+1]), "the answer of %s at the session on %s", service.login.name, c.names[to])
 			}
 			require.NoError(t, calls.Unsubscribe())
 			require.NoError(t, serving.Flush())
@@ -484,7 +488,7 @@ func TestASessionHearsOnlyItsMailAtNative(t *testing.T) {
 	}
 	for to := range sessions {
 		for i := range addresses {
-			drain(sessions[to].taps[i])
+			drain(t, sessions[to].taps[i])
 		}
 	}
 
@@ -518,7 +522,7 @@ func TestASessionHearsOnlyItsMailAtNative(t *testing.T) {
 	testwait.Span(t, noAnswer, "an answer that crosses comes as fast as the one that the tap heard")
 	for to := range sessions {
 		for i, address := range addresses {
-			require.Empty(t, drain(sessions[to].hears[i]), "the session on %s heard at %s what neither its mail nor the role service sent", c.names[to], address)
+			require.Empty(t, drain(t, sessions[to].hears[i]), "the session on %s heard at %s what neither its mail nor the role service sent", c.names[to], address)
 		}
 	}
 }

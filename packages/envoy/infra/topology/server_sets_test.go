@@ -123,7 +123,7 @@ func (h *commandHub) refusesOtherSets(t *testing.T, watch *writeWatch, cluster s
 //nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
 func TestTopologyOnTodaysServersKeepsToTheirStores(t *testing.T) {
 	h := startNamedHub(t, "envoy-test")
-	addNotifications(t, h.admin)
+	addUnmade(t, h.admin)
 	watch := h.watchWrites(t)
 	today, native := rowsOn(t, topology.LogServers), rowsOn(t, topology.NativeServers)
 	require.Contains(t, namesOf(native), nativeRecords)
@@ -132,7 +132,7 @@ func TestTopologyOnTodaysServersKeepsToTheirStores(t *testing.T) {
 		h.refusesOtherSets(t, watch, "envoy-test", []string{"--set", "native"})
 	})
 	t.Run("makes_no_native_store", func(t *testing.T) {
-		require.Equal(t, setRun{stdout: madeLines()}, h.run(t, "apply"))
+		require.Equal(t, setRun{stdout: appliedLines()}, h.run(t, "apply"))
 		require.ElementsMatch(t, append(namesOf(today), "ENVOY_NOTIFICATIONS"), h.streams(t))
 	})
 	h.settle(t, today...)
@@ -140,14 +140,48 @@ func TestTopologyOnTodaysServersKeepsToTheirStores(t *testing.T) {
 		require.Equal(t, setRun{}, h.run(t, "check"))
 		require.Equal(t, setRun{}, h.run(t, "check", "--set", "today"))
 	})
+	t.Run("makes_the_missing_records_of_moves_alone_and_once", func(t *testing.T) {
+		const moves = "KV_envoy_transfers"
+		alone := []string{"--stores", moves}
+		stands := func() *nats.StreamInfo {
+			info, err := h.admin.StreamInfo(moves, nats.Context(testwait.Context(t)))
+			require.NoError(t, err)
+			return info
+		}
+		require.NoError(t, h.admin.DeleteStream(moves, nats.Context(testwait.Context(t))))
+		watch.take(t)
+		for _, flags := range [][]string{nil, alone} {
+			require.Equal(t, setRun{code: 1, stdout: []string{"stream " + moves + " is missing"}}, h.run(t, "check", flags...), "check %v", flags)
+		}
+		require.Equal(t, setRun{stdout: []string{"made stream " + moves}}, h.run(t, "apply", alone...))
+		require.Equal(t, []string{"$JS.API.STREAM.CREATE." + moves}, watch.take(t))
+		testnats.AwaitStreamCopies(t, h.admin, moves, 3)
+		made := stands()
+		identity := made.Config.Metadata["envoy_stream_id"]
+		require.NotEmpty(t, identity)
+		made.Config.Metadata = nil
+		require.Equal(t, nats.StreamConfig{
+			Name: moves, Subjects: []string{"$KV.envoy_transfers.>"}, MaxMsgsPerSubject: 1, MaxMsgSize: 98_445, MaxBytes: 1 << 30,
+			Storage: nats.FileStorage, Replicas: 3, Duplicates: 2 * time.Minute, Discard: nats.DiscardNew, MaxConsumers: -1, MaxMsgs: -1,
+			AllowRollup: true, AllowDirect: true, DenyDelete: true,
+		}, made.Config)
+		for _, run := range []struct{ flags, applied []string }{{nil, []string{logHolds}}, {alone, nil}} {
+			require.Equal(t, setRun{stdout: run.applied}, h.run(t, "apply", run.flags...), "apply %v", run.flags)
+			require.Equal(t, setRun{}, h.run(t, "check", run.flags...), "check %v", run.flags)
+		}
+		require.Empty(t, watch.take(t))
+		again := stands()
+		require.Equal(t, made.Created, again.Created)
+		require.Equal(t, identity, again.Config.Metadata["envoy_stream_id"])
+	})
 	t.Run("names_a_native_store_that_stands_here_and_leaves_it", func(t *testing.T) {
 		stray, err := h.admin.AddStream(&nats.StreamConfig{Name: nativeRecords, Subjects: []string{"stray.>"}, Storage: nats.FileStorage, Replicas: 3})
 		require.NoError(t, err)
 		testnats.AwaitStreamCopies(t, h.admin, nativeRecords, 3)
 		watch.take(t)
-		for _, word := range []string{"apply", "check"} {
-			require.Equal(t, setRun{stdout: []string{"stream " + nativeRecords + " stands here and belongs on the native servers: left as it is"}}, h.run(t, word), word)
-		}
+		stands := "stream " + nativeRecords + " stands here and belongs on the native servers: left as it is"
+		require.Equal(t, setRun{stdout: []string{logHolds, stands}}, h.run(t, "apply"))
+		require.Equal(t, setRun{stdout: []string{stands}}, h.run(t, "check"))
 		require.Empty(t, watch.take(t))
 		left, err := h.admin.StreamInfo(nativeRecords, nats.Context(testwait.Context(t)))
 		require.NoError(t, err)
@@ -156,7 +190,7 @@ func TestTopologyOnTodaysServersKeepsToTheirStores(t *testing.T) {
 		require.NoError(t, h.admin.DeleteStream(nativeRecords, nats.Context(testwait.Context(t))))
 	})
 	t.Run("one_set_of_servers_takes_every_row", func(t *testing.T) {
-		require.Equal(t, setRun{stdout: madeUnder(0, native)}, h.run(t, "apply", "--set", "one"))
+		require.Equal(t, setRun{stdout: append(madeUnder(0, native), logHolds)}, h.run(t, "apply", "--set", "one"))
 		h.settle(t, defaultRows()...)
 		require.Equal(t, setRun{}, h.run(t, "check", "--set", "one"))
 	})
@@ -174,7 +208,7 @@ func TestTopologyOnTodaysServersKeepsToTheirStores(t *testing.T) {
 			missing := h.run(t, "check", named...)
 			require.Equal(t, 1, missing.code)
 			require.Len(t, missing.stdout, len(readerLines()))
-			require.Equal(t, setRun{stdout: readerLines()}, h.run(t, "apply", named...))
+			require.Equal(t, setRun{stdout: append(readerLines(), logHolds)}, h.run(t, "apply", named...))
 			h.settle(t)
 			require.Equal(t, setRun{}, h.run(t, "check", named...))
 		}

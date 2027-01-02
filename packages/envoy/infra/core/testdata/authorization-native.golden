@@ -11,14 +11,38 @@ accounts {
       {"accounts": ["CATCHUP_STORE"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.catchup-old-mail"}
       {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_MAILBOXES.catchup-old-mail"}
       {"accounts": ["CATCHUP_STORE", "TOPOLOGY", "FANOUT"], "service": "$JS.API.STREAM.INFO.ENVOY_MAILBOXES"}
-      {"accounts": ["ROLE"], "service": "notifications.envoy.mailbox.role.0.*.*.*"}
-      {"accounts": ["ROLE"], "service": "notifications.envoy.mailbox.role.1.*.*.*"}
-      {"accounts": ["ROLE"], "service": "notifications.envoy.mailbox.role.2.*.*.*"}
-      {"accounts": ["ROLE"], "service": "notifications.envoy.mailbox.role.3.*.*.*"}
+      {"accounts": ["ROLE", "ROLE_MOVE", "TOPOLOGY"], "service": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_0"}
+      {"accounts": ["ROLE", "ROLE_MOVE"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_0"}
+      {"accounts": ["ROLE", "ROLE_MOVE"], "service": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_0"}
+      {"accounts": ["ROLE", "ROLE_MOVE", "TOPOLOGY"], "service": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_1"}
+      {"accounts": ["ROLE", "ROLE_MOVE"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_1"}
+      {"accounts": ["ROLE", "ROLE_MOVE"], "service": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_1"}
+      {"accounts": ["ROLE", "ROLE_MOVE", "TOPOLOGY"], "service": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_2"}
+      {"accounts": ["ROLE", "ROLE_MOVE"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_2"}
+      {"accounts": ["ROLE", "ROLE_MOVE"], "service": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_2"}
+      {"accounts": ["ROLE", "ROLE_MOVE", "TOPOLOGY"], "service": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_3"}
+      {"accounts": ["ROLE", "ROLE_MOVE"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_3"}
+      {"accounts": ["ROLE", "ROLE_MOVE"], "service": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_3"}
+      {"accounts": ["ROLE", "ROLE_MOVE"], "service": "notifications.envoy.mailbox.role.0.*.*.*"}
+      {"accounts": ["ROLE", "ROLE_MOVE"], "service": "notifications.envoy.mailbox.role.1.*.*.*"}
+      {"accounts": ["ROLE", "ROLE_MOVE"], "service": "notifications.envoy.mailbox.role.2.*.*.*"}
+      {"accounts": ["ROLE", "ROLE_MOVE"], "service": "notifications.envoy.mailbox.role.3.*.*.*"}
+      {"accounts": ["ROLE_MOVE"], "service": "notifications.envoy.mailbox.role.0.cutoff.*.n.*"}
+      {"accounts": ["ROLE_MOVE"], "service": "notifications.envoy.mailbox.role.1.cutoff.*.n.*"}
+      {"accounts": ["ROLE_MOVE"], "service": "notifications.envoy.mailbox.role.2.cutoff.*.n.*"}
+      {"accounts": ["ROLE_MOVE"], "service": "notifications.envoy.mailbox.role.3.cutoff.*.n.*"}
       {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.CREATE.ENVOY_MAILBOXES"}
       {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.UPDATE.ENVOY_MAILBOXES"}
       {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.CREATE.ENVOY_MAILBOXES.catchup-old-mail"}
       {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.CREATE.ENVOY_MAILBOXES.catchup-old-mail.>"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.CREATE.ENVOY_ROLE_MAILBOXES_0"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.UPDATE.ENVOY_ROLE_MAILBOXES_0"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.CREATE.ENVOY_ROLE_MAILBOXES_1"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.UPDATE.ENVOY_ROLE_MAILBOXES_1"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.CREATE.ENVOY_ROLE_MAILBOXES_2"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.UPDATE.ENVOY_ROLE_MAILBOXES_2"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.CREATE.ENVOY_ROLE_MAILBOXES_3"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.UPDATE.ENVOY_ROLE_MAILBOXES_3"}
       {"accounts": ["STEPDOWN"], "service": "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_MAILBOXES.>"}
       {"accounts": ["STEPDOWN"], "service": "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_MAILBOXES"}
       {"accounts": ["STEPDOWN"], "service": "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_ROLE_MAILBOXES_0"}
@@ -41,13 +65,15 @@ accounts {
   ROLELEASES {
     jetstream: enabled
     exports: [
-      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.INFO.KV_envoy_role_leases"}
-      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_role_leases"}
+      {"accounts": ["ROLE", "ROLE_MOVE", "TOPOLOGY"], "service": "$JS.API.STREAM.INFO.KV_envoy_role_leases"}
+      {"accounts": ["ROLE", "ROLE_MOVE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_role_leases"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.PURGE.KV_envoy_role_leases"}
       {"accounts": ["ROLE"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_role_leases.>"}
       {"accounts": ["ROLE"], "service": "$JS.API.CONSUMER.DELETE.KV_envoy_role_leases.>"}
       {"accounts": ["ROLE"], "service": "$JS.FC.KV_envoy_role_leases.>"}
-      {"accounts": ["ROLE"], "service": "$KV.envoy_role_leases.>"}
+      {"accounts": ["ROLE", "ROLE_MOVE"], "service": "$KV.envoy_role_leases.>"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.CREATE.KV_envoy_role_leases"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.UPDATE.KV_envoy_role_leases"}
       {"accounts": ["STEPDOWN"], "service": "$JS.API.STREAM.LEADER.STEPDOWN.KV_envoy_role_leases"}
       {"accounts": ["READER_ROLELEASES"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.INFO"}
       {"accounts": ["READER_ROLELEASES"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.NAMES"}
@@ -64,10 +90,12 @@ accounts {
   ROLESUCCESSION {
     jetstream: enabled
     exports: [
-      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.INFO.KV_envoy_role_succession"}
+      {"accounts": ["ROLE", "ROLE_MOVE", "TOPOLOGY"], "service": "$JS.API.STREAM.INFO.KV_envoy_role_succession"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_role_succession"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.PURGE.KV_envoy_role_succession"}
       {"accounts": ["ROLE"], "service": "$KV.envoy_role_succession.>"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.CREATE.KV_envoy_role_succession"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.UPDATE.KV_envoy_role_succession"}
       {"accounts": ["STEPDOWN"], "service": "$JS.API.STREAM.LEADER.STEPDOWN.KV_envoy_role_succession"}
       {"accounts": ["READER_ROLESUCCESSION"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.INFO"}
       {"accounts": ["READER_ROLESUCCESSION"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.NAMES"}
@@ -85,15 +113,15 @@ accounts {
     exports: [
       {"accounts": ["CLIENTS"], "service": "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.sign.*"}
       {"accounts": ["CLIENTS", "FANOUT"], "service": "$KV.envoy_fanout.sign.*"}
-      {"accounts": ["CLIENTS", "CATCHUP_STORE", "ROLE", "TOPOLOGY", "STEPDOWN", "FANOUT", "MOVETOOL", "READER_STORE"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.INFO"}
+      {"accounts": ["CLIENTS", "CATCHUP_STORE", "ROLE", "ROLE_MOVE", "TOPOLOGY", "STEPDOWN", "FANOUT", "MOVETOOL", "READER_STORE"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.INFO"}
       {"accounts": ["CATCHUP_STORE"], "service": "$KV.envoy_session_records.>"}
       {"accounts": ["CATCHUP_STORE", "TOPOLOGY", "FANOUT", "MOVETOOL"], "service": "$JS.API.STREAM.INFO.KV_envoy_session_records"}
       {"accounts": ["CATCHUP_STORE", "FANOUT", "MOVETOOL", "READER_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_session_records"}
       {"accounts": ["CATCHUP_STORE", "TOPOLOGY", "FANOUT", "MOVETOOL"], "service": "$JS.API.STREAM.INFO.KV_envoy_fanout"}
       {"accounts": ["CATCHUP_STORE", "FANOUT", "MOVETOOL", "READER_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout"}
-      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.INFO.KV_envoy_role_outcomes"}
-      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_role_outcomes"}
-      {"accounts": ["ROLE"], "service": "$KV.envoy_role_outcomes.>"}
+      {"accounts": ["ROLE", "ROLE_MOVE", "TOPOLOGY"], "service": "$JS.API.STREAM.INFO.KV_envoy_role_outcomes"}
+      {"accounts": ["ROLE", "ROLE_MOVE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_role_outcomes"}
+      {"accounts": ["ROLE", "ROLE_MOVE"], "service": "$KV.envoy_role_outcomes.>"}
       {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.CREATE.KV_envoy_session_records"}
       {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.UPDATE.KV_envoy_session_records"}
       {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.CREATE.KV_envoy_fanout"}
@@ -125,6 +153,8 @@ accounts {
       {"accounts": ["TOPOLOGY", "FANOUT"], "service": "$JS.API.STREAM.INFO.KV_envoy_fanout_liveness"}
       {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.CREATE.KV_envoy_fanout_liveness"}
       {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.UPDATE.KV_envoy_fanout_liveness"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.CREATE.KV_envoy_role_outcomes"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.UPDATE.KV_envoy_role_outcomes"}
       {"accounts": ["STEPDOWN"], "service": "$JS.API.CONSUMER.LEADER.STEPDOWN.KV_envoy_fanout.>"}
       {"accounts": ["STEPDOWN"], "service": "$JS.API.STREAM.LEADER.STEPDOWN.KV_envoy_session_records"}
       {"accounts": ["STEPDOWN"], "service": "$JS.API.STREAM.LEADER.STEPDOWN.KV_envoy_role_outcomes"}
@@ -239,7 +269,7 @@ accounts {
       {"service": {"account": "STORE", "subject": "$JS.API.INFO"}, "share": true}
     ]
   }
-  # The role service's login for its stores alone: no other identity writes a lease, a succession, an outcome or a role's mail.
+  # The role service's login for its stores alone: of all programs it alone writes a succession, and only the tool that moves role groups writes a lease, an outcome or a role's mail beside it.
   ROLE {
     imports: [
       {"service": {"account": "ROLELEASES", "subject": "$JS.API.STREAM.INFO.KV_envoy_role_leases"}, "share": true}
@@ -250,6 +280,18 @@ accounts {
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_role_outcomes"}, "share": true}
       {"service": {"account": "ROLELEASES", "subject": "$JS.API.STREAM.PURGE.KV_envoy_role_leases"}, "share": true}
       {"service": {"account": "ROLESUCCESSION", "subject": "$JS.API.STREAM.PURGE.KV_envoy_role_succession"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_0"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_0"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_0"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_1"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_1"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_1"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_2"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_2"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_2"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_3"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_3"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_3"}, "share": true}
       {"service": {"account": "ROLELEASES", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_role_leases.>"}, "share": true}
       {"service": {"account": "ROLELEASES", "subject": "$JS.API.CONSUMER.DELETE.KV_envoy_role_leases.>"}, "share": true}
       {"service": {"account": "ROLELEASES", "subject": "$JS.FC.KV_envoy_role_leases.>"}}
@@ -262,6 +304,39 @@ accounts {
       {"service": {"account": "MAILBOXES", "subject": "notifications.envoy.mailbox.role.3.*.*.*"}}
       {"service": {"account": "STORE", "subject": "$JS.API.INFO"}, "share": true}
       {"stream": {"account": "ROLELEASES", "subject": "_INBOX_envoy.role-storage.service.roleleases.>"}}
+    ]
+  }
+  # The tool that moves role groups, apart from the role service's login: in one account it could have an answer of the server delivered to the call with which that login empties the leases or the successions.
+  ROLE_MOVE {
+    imports: [
+      {"service": {"account": "ROLELEASES", "subject": "$JS.API.STREAM.INFO.KV_envoy_role_leases"}, "share": true}
+      {"service": {"account": "ROLELEASES", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_role_leases"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_role_outcomes"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_role_outcomes"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_0"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_0"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_0"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "notifications.envoy.mailbox.role.0.*.*.*"}}
+      {"service": {"account": "MAILBOXES", "subject": "notifications.envoy.mailbox.role.0.cutoff.*.n.*"}}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_1"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_1"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_1"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "notifications.envoy.mailbox.role.1.*.*.*"}}
+      {"service": {"account": "MAILBOXES", "subject": "notifications.envoy.mailbox.role.1.cutoff.*.n.*"}}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_2"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_2"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_2"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "notifications.envoy.mailbox.role.2.*.*.*"}}
+      {"service": {"account": "MAILBOXES", "subject": "notifications.envoy.mailbox.role.2.cutoff.*.n.*"}}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_3"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_3"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_3"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "notifications.envoy.mailbox.role.3.*.*.*"}}
+      {"service": {"account": "MAILBOXES", "subject": "notifications.envoy.mailbox.role.3.cutoff.*.n.*"}}
+      {"service": {"account": "ROLESUCCESSION", "subject": "$JS.API.STREAM.INFO.KV_envoy_role_succession"}, "share": true}
+      {"service": {"account": "ROLELEASES", "subject": "$KV.envoy_role_leases.>"}}
+      {"service": {"account": "STORE", "subject": "$KV.envoy_role_outcomes.>"}}
+      {"service": {"account": "STORE", "subject": "$JS.API.INFO"}, "share": true}
     ]
   }
   # Fan-out's storing login alone, the only account from which a session's mail is stored.
@@ -345,6 +420,27 @@ accounts {
       {"service": {"account": "MAILBOXES", "subject": "$JS.API.CONSUMER.INFO.ENVOY_MAILBOXES.catchup-old-mail"}, "share": true}
       {"service": {"account": "MAILBOXES", "subject": "$JS.API.CONSUMER.CREATE.ENVOY_MAILBOXES.catchup-old-mail"}, "share": true}
       {"service": {"account": "MAILBOXES", "subject": "$JS.API.CONSUMER.CREATE.ENVOY_MAILBOXES.catchup-old-mail.>"}, "share": true}
+      {"service": {"account": "ROLELEASES", "subject": "$JS.API.STREAM.INFO.KV_envoy_role_leases"}, "share": true}
+      {"service": {"account": "ROLELEASES", "subject": "$JS.API.STREAM.CREATE.KV_envoy_role_leases"}, "share": true}
+      {"service": {"account": "ROLELEASES", "subject": "$JS.API.STREAM.UPDATE.KV_envoy_role_leases"}, "share": true}
+      {"service": {"account": "ROLESUCCESSION", "subject": "$JS.API.STREAM.INFO.KV_envoy_role_succession"}, "share": true}
+      {"service": {"account": "ROLESUCCESSION", "subject": "$JS.API.STREAM.CREATE.KV_envoy_role_succession"}, "share": true}
+      {"service": {"account": "ROLESUCCESSION", "subject": "$JS.API.STREAM.UPDATE.KV_envoy_role_succession"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_role_outcomes"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.CREATE.KV_envoy_role_outcomes"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.UPDATE.KV_envoy_role_outcomes"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_0"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.CREATE.ENVOY_ROLE_MAILBOXES_0"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.UPDATE.ENVOY_ROLE_MAILBOXES_0"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_1"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.CREATE.ENVOY_ROLE_MAILBOXES_1"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.UPDATE.ENVOY_ROLE_MAILBOXES_1"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_2"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.CREATE.ENVOY_ROLE_MAILBOXES_2"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.UPDATE.ENVOY_ROLE_MAILBOXES_2"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_3"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.CREATE.ENVOY_ROLE_MAILBOXES_3"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.UPDATE.ENVOY_ROLE_MAILBOXES_3"}, "share": true}
       {"service": {"account": "STORE", "subject": "$JS.API.INFO"}, "share": true}
     ]
   }

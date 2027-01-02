@@ -14,6 +14,7 @@ A bad value ends the start with exit code 2 and names the setting.
 | Setting | Default | Rule |
 | --- | --- | --- |
 | `NATS_URLS` | Required | The NATS servers, comma-separated. A server URL that holds a user name or a password is refused. |
+| `NATIVE_NATS_URLS` | Empty | The second of two sets of NATS servers, by the rules of `NATS_URLS`. An address that stands in both settings is refused. Empty means that one set holds every store. |
 | `NATS_SERVICE_TOKEN_FILE` | Unset | The file of the service's own identity token. It is read again at each connect, so its writer may replace it, and it may appear after the start. |
 | `NATS_SERVICE_GOOGLE_AUDIENCE` | Unset | The audience of the service's Google identity token. Set this or the file, not both. |
 | `ENVOY_ALLOW_REMOTE_NATS` | Unset | `1` allows a NATS server on another machine. |
@@ -75,8 +76,8 @@ A static user whose rules somebody writes by hand could do the same on any hub: 
 
 | Program | Entry | What it adds |
 | --- | --- | --- |
-| The role service | `role-service/-/*=<account>` | It takes sends and calls, hands sends and questions who holds a role over, and answers them. |
-| The role service's stores | `role-storage/-/*=<account>`, for the same token | It keeps holders and messages, pushes to a holder, and wakes an agent. |
+| The role service | `role-service/-/*=<account>` | It takes sends and calls, hands sends and questions who holds a role over, answers them, and tells a holder that mail waits. |
+| The role service's stores | `role-storage/-/*=<account>`, for the same token | It keeps holders and messages, and wakes an agent. |
 | A Dispatch | `dispatch/<machine id>/*=<account>`, the entry that it has already | It may send as `dispatch`, `<machine id>`. A machine id that holds a dot gives no right to send. |
 | A Legion daemon | `daemon/-/-=<account>`. With `daemon/-/*` it cannot send. `daemon/-/-` also lets the daemon read the events of private projects only where they are its own. | It may send as `daemon`, `<project token>`, for each project of its account, once it has its row in `ENVOY_ROLE_TRUSTED_SCOPES` too. |
 | A listener | `listener/<machine id>/*=<account>` or `webhook-listener/<machine id>/*=<account>`, the entry that it has already | It takes hand-overs, and passes calls of its own callers on. |
@@ -94,8 +95,8 @@ Move in this order, so that each program finds what it uses:
    So bring the new listener up before the old one ends, and before a replacement under hold look first which release the auth service runs.
 
    Only from login level 2 on is every other login denied the role service's stores (`packages/envoy/natslevel/records/2.json`): below it, an auth service of an older release can still answer a sign-in, without those denies.
-   The bucket `envoy_role_groups_copy` is denied to every other login only from the login level of the writer families on, the first whose record in `packages/envoy/natslevel/records` names it.
-   A deployment that relies on these denies needs its hub's `loginLevel` at that level or above.
+   The bucket `envoy_role_groups_copy` is denied to every other login only from login level 4 on (`packages/envoy/natslevel/records/4.json`).
+   A deployment that relies on these denies needs its hub's `loginLevel` at 4 or more.
    `packages/envoy/infra/docs/nats-hub.md`, "The login level", says how to raise it and what to check first.
 
 2. Where the hub is at the layout step `containment` (`accountLayout`, [The account layout](../../infra/docs/nats-hub.md#the-account-layout)): the hub's accounts, on every server.
@@ -122,11 +123,12 @@ Move in this order, so that each program finds what it uses:
 
 4. The role service.
    Make its stores first, and with them the record of each group, which names the listener ("Which side serves a role").
+   `envoy-infra topology apply` does both for a hub's first role service, where it is told so ([The stores of the role service](../../infra/docs/nats-hub.md#the-stores-of-the-role-service)).
    The service is not ready before it has opened each store.
    From that moment the listeners need the two buckets of the groups' records too, also while both groups are still theirs ("What a listener does with a role").
-   Write the records into the bucket `envoy_role_groups` alone, each with the present time in seconds since 1970 (`date +%s`) as its `number`.
+   Where somebody made the stores another way, a person writes the records with `envoy-role-service change-group --side`.
    The service is ready without a group's record, but then each send to a role of that group hears `unavailable`.
-   `envoy_role_service_group_stores_differ` stays 1 with this release, because no program writes into `envoy_role_groups_copy` yet, and an empty bucket counts like a lost one.
+   `envoy_role_service_group_stores_differ` is 1 until both buckets have both records, because nobody serves a group without a record, and an empty bucket counts like a lost one.
    Wait until `/readyz` answers 200.
 
 5. The programs that send to it.
@@ -137,6 +139,8 @@ Go back in the other order:
 
 2. The role service: stop it.
    A release that does not know unnamed senders cannot read a message that one of them left for a role, and counts it in `envoy_role_service_unreadable_copies`.
+   A release that does not know the fields `words`, `event_id` and `sent` of an outcome cannot read an outcome that has one of them, and holds its message back for up to 72 hours.
+   So once a group has moved to the role service, move the group back before you start such a release.
    Leave its stores where they are.
 
 3. The listeners.
@@ -155,9 +159,14 @@ Go back in the other order:
 
 ## Connections and stores
 
+This section describes a service whose stores stand on one set of NATS servers.
+"On two sets of NATS servers" below says what differs where `NATIVE_NATS_URLS` names a second set.
+
 The service connects to NATS with its token as the password: as the CONNECT user `role-service` where the requests come, and as `role-storage` to its stores.
+The push that tells a running holder of its mail leaves on the first of the two.
+A push that NATS refuses or loses costs no mail: the message stays in the role's mailbox, and the next minute pass pushes again.
 The hub ends each connection 10 minutes after its sign-in at the latest (`natsgrant.MailLoginLife`), whatever the token's expiry, and no connection is made again in place.
-The auth service sets that end by its own clock, so the service also takes a connection that has up to 10 seconds more.
+The auth service gives that end by the time that the hub put on its request, so the clocks of the two need not agree.
 Once half of the time that the hub leaves is over, the service opens two new connections with an engine of their own, reads the waiting mail once, and takes the requests there.
 That first pass gets 3 minutes, and at most half of the time that the old connections have left.
 What it has not read by then, the passes after the change read.
@@ -165,17 +174,72 @@ The old ones take nothing new, answer what they have begun, and close.
 After a loss, the service opens new ones at once, and tries again every 2 seconds.
 A write that NATS does not take for 5 seconds ends the connection, so that the service can open a new one.
 A caller that gets no answer asks again under the same id: on a hub of several servers, one of them can drop a call that is on its way while a connection changes.
+A connection can also end without a word, for example when its machine is gone.
+The hub notices that within 80 seconds (`infra/docs/nats-hub.md`) and can give a call to the dead connection until then, so more than one try can go unanswered in that time.
 It needs no listener to start, and the two can start in either order.
 
 The service creates no store.
 A new process takes no request before it has opened every store, so each request goes to a replica that stands beside it.
-While a bucket or a stream is missing or has a form that could lose a message, `/readyz` answers 503 and names it, and so does an error in the log.
+While a bucket or a stream is missing or has a form that could lose a message or a record, `/readyz` answers 503 and names it, and so does an error in the log.
 A connection that the hub never ends, or ends later than that, counts as a missing store.
 The process looks again every 2 seconds, and starts once the store is right.
 Only the groups' records lie in two buckets, and the service starts with one of them ("The two buckets of the groups' records").
 
+This is the form that the service asks for.
+Who makes a store by hand gives it these settings, and as many copies (`num_replicas`) as the other stores of the hub have:
+
+| Stream | Subjects | Settings |
+| --- | --- | --- |
+| `KV_envoy_role_leases`, `KV_envoy_role_succession`, `KV_envoy_role_groups` and `KV_envoy_role_groups_copy` | `$KV.<bucket>.>` | `max_msgs_per_subject` 3 or more, `max_age` 0, `discard` `new`. Not `allow_rollup_hdrs`, `allow_msg_ttl` or `deny_purge` |
+| `KV_envoy_role_outcomes` | `$KV.envoy_role_outcomes.>` | `max_msgs_per_subject` 1 or more, `max_age` 72 hours, `discard` `new`. Not `allow_rollup_hdrs` or `allow_msg_ttl` |
+| `ENVOY_ROLE_MAILBOXES_<n>`, with `<n>` from 0 to 3 | `notifications.envoy.mailbox.role.<n>.>` alone | `max_msgs_per_subject` 1, `max_age` 0, `discard` `new` with `discard_new_per_subject`, `retention` `limits`, and in the metadata `envoy_role_mail_number` `<n>`, `envoy_role_mail_count` `4` and an `envoy_stream_id` that no stream had before. Not `allow_rollup_hdrs`, `allow_msg_ttl`, `deny_purge` or `subject_transform` |
+
+`nats kv add` makes a bucket with `allow_rollup_hdrs`, which the service refuses, so make each bucket as a stream.
+
 A process that has started and then cannot reach a store answers each call and each send `unavailable`.
 It hands no send to a listener then: only the stores say which side serves a role, and a message that a listener stores for a role of this service reaches nobody.
+
+Role mail lies in four streams, `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3`, and all mail of one role in one of them (`topology.RoleMailStreamOf`).
+Stream `<n>` takes `notifications.envoy.mailbox.role.<n>.>` and no other subject, and its metadata says which one it is and that they are four (`topology.RoleMailStream`).
+While one of them has no leader, a send, a page and a receipt hear `unavailable` for the roles whose mail lies there.
+A claim and the question who holds the role need no mail, and every other role is served.
+A minute pass does its work for the others and is not whole.
+Until all waiting mail can be listed again, the ages of the unread messages rise and never fall, so an alert can go on for a message that has ended.
+When one stream is lost or has to be restored, follow "When one store is lost": every holder then hears of a gap, also one whose mail lies in another stream.
+
+### On two sets of NATS servers
+
+Each of the nine stores stands on one of the two sets, and the service looks for it there alone:
+
+| Servers | Stores of the service |
+| --- | --- |
+| `NATS_URLS` | `KV_envoy_role_groups` and `KV_envoy_role_groups_copy`, beside the log, the presences and the list of private projects |
+| `NATIVE_NATS_URLS` | `KV_envoy_role_leases`, `KV_envoy_role_succession`, `KV_envoy_role_outcomes` and the four streams of role mail |
+
+The service has two connections to each set.
+It takes each request on both sets, and its answer goes out on the set from which the request came.
+The push to a running holder leaves on the servers of `NATIVE_NATS_URLS`.
+
+**While the servers of `NATIVE_NATS_URLS` are away,** each process goes on without them, also one that starts then.
+It passes on what a listener serves and looks after the groups' records, and every other call and send hears `unavailable`.
+`/readyz` stays at 200, and the process looks for the servers again every 2 seconds.
+
+**While the servers of `NATS_URLS` are away,** the service serves no role, since only the groups' records say which side serves one.
+`/readyz` answers 503.
+A call on the servers of `NATIVE_NATS_URLS` can find nobody who takes it, and its caller repeats it until a replica answers.
+
+**A store on the servers of `NATIVE_NATS_URLS` that is missing or unfit** keeps a new process from taking requests, and `/readyz` names the store.
+A process that has started goes on without those servers and stays ready.
+Its log and the metric `envoy_role_service_servers_connected` tell it.
+A login there that the hub never ends, or ends later than 10 minutes, counts as a server that is away, and not as a missing store.
+
+**While the hub's rule refuses the build of a server of `NATIVE_NATS_URLS`,** `/readyz` answers 503.
+A new process takes no request then, and one that has started goes on without those servers.
+A build there that cannot be read counts as a server that is away.
+
+Nothing copies a store from one set to the other.
+So give a stack its second set before the service serves a group.
+Delete the seven stores of the second row on the servers of `NATS_URLS` first: a replica without `NATIVE_NATS_URLS` then finds them missing and takes no request.
 
 ## Which side serves a role
 
@@ -186,33 +250,130 @@ Each group's record (`roles.Group`) names a side:
   What a listener passed on goes to no second listener: a send, a claim, a release or a `read` of one hears `unavailable`, and nothing is stored or changed.
 
 - `moving`, or no record that counts: neither side takes anything, and each send and each call about a role hears `unavailable`.
+  A receipt or a refusal is still taken while the group leaves this service, since it ends a message that lies here.
 
 - `service`: this service serves the group.
 
 A replica may use the answer for 10 seconds, and an act ends 30 seconds after that read.
 
+A move of a group leaves a cutoff with its number in the leases and in each stream of role mail.
+A replica does nothing for a role while the group's record has no higher number than the cutoff.
+So a replica that stood still, or a write that was long on its way, changes nothing after the group has left:
+
+- A stream of role mail refuses a message that was sent under an older cutoff.
+- After each claim and each release the replica reads the lease, the cutoff and the group's record again, and says that it is done only if all three still hold.
+- A page, the holder of a role, the list of all holders and each refusal rest on the cutoff too, and where none stands on the group's record as its leader has it at that moment.
+
+The caller hears `unavailable` otherwise, and repeats the call.
+Nobody deletes a cutoff: without one each late write would count again.
+
+A message that nobody confirmed for 72 hours ends, and its sender is told, also where a listener serves its role: what this service keeps for a role stays here when the group of the role goes back.
+While a group moves, has no record or still has `started_at`, no message of its roles ends by its age, because a copy can lie on the other side too.
+It ends with the first pass after that.
+A pass reads the group's record at the leader before it ends the first message of a role for its age.
+A move that begins right after that read can still meet the end of such a message.
+A message whose end was written already, by its receipt, its refusal or its age, is still deleted while its group moves, and its sender is told of a refusal or an end by age.
+Where the group has no record, that waits too.
+
 Two calls are about no single role.
 `successors` gets its answer whatever the records say.
 `holders` lists the roles of the groups that this service serves and of a group that moves away from it, and hears `unavailable` while one of the two records is missing.
+Each page of `holders` names in `unreadable` every role of these whose lease the service cannot read or decode: that role can have a holder, so a reader keeps what it last knew of it and never takes it for free.
+With more than 100 of them, `holders` hears `unavailable`.
 
-Outside a hold, the grants of this repository let only the service's own login `role-storage` write a group's record or delete a key of the role stores, and the service writes no group's record.
-So the step that makes the stores, and whoever moves a group or deletes a key, needs a login that has these rights.
+Outside a hold, the grants of this repository let only three logins write a group's record: the service's own login `role-storage`, that of `envoy-infra topology apply`, and `role-move`, the login of the tool that moves groups.
+Only the first one can delete a key of the role stores.
+The service only copies such a record: over a spoiled value, and from one of its two buckets into the other.
+The topology run writes only the first ones.
+So whoever moves a group or deletes a key needs a login that has these rights.
 
-Write a group's record into the bucket `envoy_role_groups` alone, and never into `envoy_role_groups_copy`.
-Move no group before a release of the service fills that bucket: until then the loss of `envoy_role_groups` loses the side of every group.
+An operator changes a group's record with `envoy-role-service change-group`, which keeps every field that no flag names, sets the `number` and writes both buckets:
 
-Each record has a `number`: the present time in seconds since 1970 (`date +%s`), or one more than the last number if that is higher.
-The higher number is the newer record, and nothing else orders two of them.
-A record of this version without a number, or with any other fault, counts as a spoiled one: the last good record under it counts.
+```sh
+envoy-role-service change-group --leases-lost
+envoy-role-service change-group --store-lost
+envoy-role-service change-group --group small --roles ACME.reviewer,ACME.tester
+envoy-role-service change-group --group rest --side listener
+```
 
-Write it with `nats kv create` or `nats kv update`, which name the revision that they replace.
-The service takes a record that `nats kv put` wrote for one that the hub was made to store.
-It goes on with the last good one and leaves yours over it, and three spoiled values in a row lose the record in that bucket.
-If the key had no good record before, every send to a role of the group hears `unavailable`.
+- It takes the settings of the service and signs in as the service does, so run it where the service runs.
+
+- `--group` is `small`, `rest` or `both`, and `both` where it is left out.
+  A change of the side or of the list needs it.
+
+- `--leases-lost` and `--store-lost` note the present time as `leases_lost_at` and `restored_at` ("When one store is lost").
+
+- It moves no role, since it carries no unread mail to the other side.
+  So it refuses a `--side` that is not the one in the record, and a new list in `--roles` unless both groups are on one side and no `started_at` is set.
+  It also refuses a new list while the `place` of one group differs from that of the other and the later one is less than 72 hours old, and the refusal names the time from which the list is taken.
+  A `place` in one record alone counts as different, and the rule holds too while the service serves both groups.
+  Each group has a place of its own in the listeners' log, and a role that changes groups gets the other one, so a message that nobody read could be passed over.
+  Only the program that moves a group gives it another side.
+  Change no list of roles while a move runs or is about to start: the command looks at the other group's record once, and does not see a move that starts after that.
+
+- `--number` gives the record a higher `number` than it gets by itself, and the command refuses a lower one.
+  Use it where a process has read a `number` above the present time, as one from a clock that was wrong, and both buckets have lost that record: the process follows no lower one until it starts again.
+  The log names that number as `remembered`.
+  It needs `--group`.
+
+- The list in `--roles` takes at most 30 KiB in the record, which is about 1,400 roles with names of 18 letters.
+  The command refuses a longer one.
+
+- A record has room for 500 void copies of the last move, which are messages that were read before the move.
+  The command keeps the first 500 and prints the ids of the others.
+  After that, a holder on the listeners' side can get each of those messages a second time.
+
+- `--side` writes a record again where none counts: it is missing or spoiled in both buckets, or they hold two different ones under one `number`.
+  Name the side that served the group last, since with the wrong one the roles get two holders.
+  The small group needs its `--roles` too, and `--roles ""` if it has none.
+  Give the same list as before the loss: nothing compares the two, and a role that changes groups can lose mail that nobody read.
+  Make sure of the list before you run the command, because it warns of that only once the record is written.
+  If one of the groups still has a `place` that is less than 72 hours old, the warning names the time from which another list does no harm.
+  A wrong list can be put right only from that time on, and only while both groups are on one side.
+  Neither the service nor a listener names the list in a log line, a metric or an answer, so keep the output of the last `change-group --group small`, which prints the whole record.
+  The command writes no record again where one of the two comes from a move: the program that moves the group repairs that one when it starts again.
+
+- It ends with exit code 0 once everything is written and any wait is over, and with 1 where a record may not be written or the wait was cut short.
+  It also ends with 1 where another writer was first in the second bucket with a newer record, or with another one under the same number, as a move that starts meanwhile, and it says which number counts then.
+  Run the command again once that move has ended.
+
+A program that writes a group's record uses one of three functions, which set the `number` and write both buckets:
+
+- `rolestore.CreateGroup` writes the first record, and refuses if either bucket has anything under the key.
+
+- `rolestore.ChangeGroup` does what `change-group` does, on a stack that runs.
+
+- `rolestore.ReplaceGroup` writes a whole record over whatever is there.
+  Use it only while no role service and no listener runs, since it holds back no late write of the other side.
+
+Write no record in another way.
+The service takes one that `nats kv put` wrote for one that the hub was made to store, and its next minute pass puts the last good one back.
+A record of this version without a `number`, or with any other fault, counts as such a one too: the last good record under it counts.
+If the key had no good record before, every send to a role of the group hears `unavailable`, and `change-group --side` writes one.
 
 Delete a key of the role stores with `nats stream purge KV_<bucket> --subject '$KV.<bucket>.<key>'`.
 `nats kv del` writes a marker, which the service takes for one that the hub was made to store, and `nats kv purge` writes one that these stores refuse.
-Note the time of a deleted lease as `leases_lost_at` in the record of the role's group, with a new `number` and with `nats kv update`.
+Note the loss of a deleted lease in the record of the role's group, with `envoy-role-service change-group --group <small or rest> --leases-lost`.
+Without that time the role stays `unavailable` at each process that has seen the lease ("An older lease").
+For 30 seconds after that time no role of the group that has no lease goes to anybody.
+
+### When one store is lost
+
+These steps are for each store of the service, while the service runs, but not for the two buckets of the groups' records.
+Those have steps of their own ("The two buckets of the groups' records").
+
+1. Delete the store if a damaged one still stands, so that nobody writes into it in between.
+
+2. Note the loss: `envoy-role-service change-group --leases-lost` for the bucket of the leases, and `envoy-role-service change-group --store-lost` for every other store.
+   The command writes both groups' records and then waits 30 seconds, since a process can go by the old record for that long.
+   With a new bucket of the leases such a process could give a role an epoch below the last one, and what the new holder does would count as an old holder's.
+   With a new stream of role mail it would show no gap, and a holder could get a new message before an older one, since the numbers begin again.
+
+3. Make the store again once the command says `The store can be made now.`, with the form that "Connections and stores" lists.
+   If the command ends with an error, do what it says first.
+   The mail and the links can also be restored from a copy.
+
+4. If a role stays `unavailable` after a loss of the leases, run the command once more.
 
 ### What a listener does with a role
 
@@ -253,15 +414,20 @@ A record serves for 10 seconds from the moment its read was sent.
 
 - `keep: false`, `keep_for` and a claim's `if_claim_revision` have no meaning here: for a role of this service the listener refuses them with `400` and names the field.
   It takes `keep: false` from a Legion daemon that signs in as itself and from a caller that names no session, since this service keeps no message of either for a role without a live holder.
+  To such a send it answers `200` without a holder, and never `202`, where the message is stored and no session is known to have it.
+  That answer does not tell a repeat from a first send.
+  A daemon without its own sign-in does not hear that such a message ended unread, and does not tell the decisions in it again.
 
 - The list of a session's roles at a listener holds the roles of both sides.
   It hears "try again" while this service does not answer or states no `number` for a group, so run no replica of an earlier release beside a group on `service`.
   It can hear it for 10 seconds after each change of a group's record too, since a replica of this service goes by the old record for that long.
+  A role whose lease this service cannot read stays with the session that the listener's last list has for it.
 
-- The stamp of a message that the listener delivers itself names its sender's roles of both sides.
+- The stamp of a message that the listener delivers itself or passes on names its sender's title and its roles of both sides.
   Those of this service come from the last list that the listener has read, however old, and from each claim and release that it has passed on since.
   No send waits for a list.
-  A message to a role of this service goes out from here, and its stamp is the sender's session id alone.
+  This service keeps a stamp only where a listener states it for the session whose message it passes on.
+  A message that a session sends here itself names the session's id alone.
 
 The listener's `/metrics` say how it reads:
 
@@ -286,16 +452,19 @@ A record under a higher `number` ends that for both.
 ### The two buckets of the groups' records
 
 Each group's record lies under one key in two buckets, `envoy_role_groups` (the first) and `envoy_role_groups_copy` (the copy).
-The service reads both and writes neither, and `roles.JoinGroup` says what counts:
+The service reads both, and `roles.JoinGroup` says what counts:
 
-- The record with the higher `number` counts, with its own `leases_lost_at` and `restored_at`.
+- Each write gives the record a higher `number`: the present time in seconds since 1970, or one more than the last one if that is higher.
+  So a record that is written after the loss of both buckets has a higher one than each process has read, if no clock was wrong.
+
+- The record with the higher `number` counts, with its own `leases_lost_at` and `restored_at`, and nothing else orders two of them.
 
 - Where one bucket is missing, does not answer, or has no good record or a lower number than was read before, the other bucket counts.
   If that one holds the record, no role stops.
 
 - A process that has read both of two different records under one number, at once or one after the other, serves nobody in the group until it reads a higher number, also while one of the buckets is silent or gone.
   A process that starts while one of the buckets is silent cannot know of another record there, and follows the one that it reads.
-  Write the right record into the first bucket with a higher number.
+  Write the record again with `change-group --side`.
   In one bucket the upper of two such records has replaced the lower one: a process that starts then follows it.
 
 - Nobody serves the group while one bucket has a record of a later version than this release knows, whatever its number.
@@ -303,16 +472,26 @@ The service reads both and writes neither, and `roles.JoinGroup` says what count
   Run the release that wrote it.
 
 - Nobody serves the group at a process that has read a higher `number` than is left, as after the loss of a bucket that alone had the last record.
-  The log names that number as `remembered`, and a wrong clock can have left one above the present time.
-  Write the right record into the first bucket with a higher one.
+  Run `change-group` for the group with the side that served it last: the record gets the present time as its `number`.
+  If the process has read a number above that, which the log names as `remembered`, give a higher one with `--number`.
+  If the command refuses that side, the lost record came from a move, and the program that moves the group repairs it when it starts again.
 
 A call about a role of such a group hears `unavailable`, and the caller tries again.
 
 While the two buckets do not hold the same good record of each group, or nobody serves a group, `envoy_role_service_group_stores_differ` is 1, and the log names the bucket, the key and why.
-A lost bucket stays empty after somebody has made it again, with the settings of the other one, and the roles go on with the other one.
+The next minute pass copies the record that counts into the other bucket as it is stored, also into one that was made again, and needs no restart.
+So for one lost bucket there is one step: make it again, with the settings of the other one.
+
+- The pass copies from one bucket into the other only while both answer, since a silent one can hold a later record.
+
+- Over a spoiled value it puts that bucket's own last good record back, also while the other one is silent.
+
+- It gives no record a number or a time, and copies nothing from one bucket into the other where nobody serves the group.
+  Where only a person can end that, the log says `nobody serves a group until a person writes its record with change-group --side`.
 
 The service does not start while both buckets are missing, or while one that is there has settings that could lose a record.
-While the first bucket does not answer, a new process does not start, because it cannot know whether the records are written yet.
+While the first bucket does not answer, a new process starts only if the second one gives a record of a group, also one of a later release, because such a record shows that the records are written.
+A process that has read a record from either bucket knows that they are, and opens its next connection then too.
 
 When both buckets are gone, or a key in both of them, no program writes the record again by itself:
 
@@ -321,12 +500,17 @@ When both buckets are gone, or a key in both of them, no program writes the reco
 
 2. Make the buckets that are missing.
 
-3. Write each missing record into `envoy_role_groups`, with the present time in seconds since 1970 (`date +%s`) as its `number`, or one more than `remembered` in the log if that is higher.
-   Every process follows it then.
+3. Write each missing record, with `change-group --group small --side <side> --roles <list> --store-lost` and `change-group --group rest --side <side> --store-lost`.
+   The time of an earlier restore is lost with the records, so `--store-lost` gives them the present one: each holder then hears of a gap that it may have missed.
+   Take the list of the small group from the output of the last `change-group --group small`, since no running program names it.
+   Make sure of it before you run the command: a wrong list can be put right only from the time that the command names, and only while both groups are on one side.
+   Each command waits 30 seconds after it has written, as after any loss.
+   Every process follows the records then, but for one that has read a `number` above the present time (`--number`).
 
 Whoever installs the stores can say in the metadata of the stream `KV_envoy_role_groups` that the records are not written yet, with `envoy_group_keys` set to `unwritten`.
 While it says so, the service does not start and names the entry, since it cannot tell such a bucket from one that has lost its records.
 Take the entry out once both records are written.
+The first run of `envoy-infra topology apply` with `ENVOY_COPIED_BUCKET_REPAIR=first:envoy_role_groups` does all of this, and each run that finds the entry writes the records that are missing and takes it out.
 
 ## Sends
 
@@ -363,8 +547,18 @@ The caller's inbox beside that prefix is refused too, because what reads it may 
 `projects` in a request decides nothing.
 
 Where this service serves the role, it stores the message and answers `delivered`, with the holder, if an agent that runs holds the role and may see it, and else `stored`.
+It leaves the holder out where the sender may not see it.
+In the answer to a repeat, a sender that does not see every holder also hears of none once that session holds the role no more.
 Four sends are kept only for a holder that runs: a `connected_only` one, a daemon's, an operator's that names no session to tell of its end, and an unnamed sender's.
-To anyone else they are `refused`, as a listener refuses them, but a daemon's is `stored` for an agent that is suspended.
+To anyone else they are `refused`, as a listener refuses them.
+
+If a store fails while the service serves a send, the answer is `unavailable`, and its reason says whether the message can be stored.
+`maybe_stored` stands from the moment that the service hands the message to its stream of role mail: the caller sends the same words again under the same id, and hears what became of them.
+Without that reason, this call stored nothing.
+A caller that heard `maybe_stored` for an earlier try keeps its id whatever a later try answers, since a store that does not answer cannot say what the earlier one left.
+
+An id counts for one sender and one role.
+So a sender that tells two roles of one thing under one id reaches both, and another summary or payload to the same role under that id is `refused` with `key_taken`.
 
 A message can ask in its payload to be given to the agent in one mode (`delivery.mode`: `aside`, `btw` or `steer`).
 Where the role's holder does not take that mode, or the mode cannot be read, the send is `refused` with `forbidden_mode` and nothing is stored.
@@ -432,14 +626,24 @@ For a message that it forwards, the listener logs `listener role send does not w
 ## Calls of a role's holder
 
 Beside the sends, the service answers `claim`, `read`, `catchup`, `receipt`, `refuse` and `release` on `envoy.roles.v1.<call>.session.<session>.<context>`, `read` from a daemon and from Dispatch too, `holders` from Dispatch, and `successors` from a listener and from `catchup`.
-On a hub neither of the last two hears an answer to `successors` yet:
+A listener of every project hears `successors` under the reply prefix of its other calls, `_INBOX_envoy.listener.<machine id>.roles.<context>`.
+A listener of some projects may not ask, and gets no answer: the answer names sessions of other projects.
+On a hub `catchup` hears no answer to `successors` yet: the service answers it under `_INBOX_envoy.catchup.<identity>.roles.` alone, since `catchup` keeps other inboxes beside that one, and no grant lets the service publish there.
 
-- A listener: the service may publish into its inbox only under `_INBOX_envoy.listener.<machine id>.roles.`, and it gives no answer to a `successors` whose reply subject lies there.
-
-- `catchup`: no grant lets the service publish into its inbox.
+A `successors` request of the kind `chain` names every session that the asked one replaced, and one of the kind `replaced_by` every session that replaced it, each directly or through another.
+Two sessions can each take a role of one session, so the second answer can part into branches, and its rows name both.
 
 The requests and the answers are in `packages/envoy/listenerwire/native` (`role_calls.go`, `leaseread.go` and `role_chain.go`).
 Each call states the caller's scope in the header `Envoy-Role-Authority`.
+
+What a session sees goes by the person behind it, whom its scope tells by the word `member`:
+
+- `full`: the projects that its token names, and each public one.
+
+- `limited`, or no word: the projects that its token names, and no other.
+  Such a session gets no role of another project, hears of no holder that has none of its projects, and reads a message as if each other project were private.
+
+Where a listener calls for a session, the scope never holds the word, and the session sees what a `full` one sees within the projects that the listener serves.
 
 | What the service meets | What the caller hears |
 | --- | --- |
@@ -448,10 +652,15 @@ Each call states the caller's scope in the header `Envoy-Role-Authority`.
 | No connection to its stores, or 256 calls under way | `unavailable` with a wait of 5 seconds |
 | A role that a listener serves | The listener's own answer to a `read`, for which the service waits `native.RolePassWait`. `unavailable` with a wait of 5 seconds to every other call, and to a `read` that no listener answers, which writes a warning to the log |
 | A role that moves | `unavailable` with a wait of 5 seconds |
+| A role whose native holder has an old presence or none, while the read service (`cmd/catchup`) is away or not yet back for 300 seconds | `unavailable` with a wait of 5 seconds, to a soft claim of another session and to a `read`. A hard claim gets the role, and the answer to a session's `read` names the epoch for it (`holder_epoch`), unless it is known that the session may not see the holder |
+| A role whose holder claimed it less than 2 minutes ago and has not been seen since | The same |
+| A held role whose project the caller sees, and of which nobody can say now whether the caller may see its holder, such as while the list of private projects cannot be read | `unavailable` with a wait of 5 seconds to a session's `read`, with the epoch (`holder_epoch`), and a hard claim gets the role |
+| A message of which nobody can say now whether the reader may see it, such as while the list of private projects cannot be read | A page of a `catchup` ends before it, with `more: true`. A `catchup` that would begin with it gets `unavailable` with a wait of 5 seconds |
+| A claim of a role without a lease, less than 30 seconds after the noted loss of the leases | `unavailable` with a wait of 5 seconds |
 
 ### Calls that a listener passes on
 
-A listener passes on a send, a `claim`, a `release` and a `read` for a caller of its own, and asks for `holders` in its own name, each on `envoy.roles.v1.<call>.listener.<machine id>.<context>`.
+A listener passes on a send, a `claim`, a `release` and a `read` for a caller of its own, reads, confirms and refuses with `catchup`, `receipt` and `refuse` the mail of a role that a session of its own holds, and asks for `holders` in its own name, each on `envoy.roles.v1.<call>.listener.<machine id>.<context>`.
 Its authority holds its own scope, the `ceiling`, and the caller for whom it calls, `delegated`.
 Such a caller is served as when it calls itself, but for these points:
 
@@ -466,22 +675,35 @@ Such a caller is served as when it calls itself, but for these points:
   Another session that asks through the same listener hears `no_lease` of such a holder.
   With no `delegated` the `read` sees the public projects alone.
 
+- A `catchup`, a `receipt` and a `refuse` need a session in `delegated` too, and hear `unavailable` without one, with an error in the log.
+  Behind a listener of some projects, a page holds nothing of any other project: the service cuts that out of a Dispatch event, also where no project is private and where the caller itself may see it.
+
+- Once a session has claimed its role at the service by itself, its listener's `catchup`, `refuse` and `release` hear `superseded`, though the epoch is still the same: an older client of the session could refuse what the newer one takes, or give up its role.
+  A late `receipt` of the listener still counts, since the older client has handled that message.
+
 - Behind a listener of some projects, the next session of a process keeps the role as elsewhere, but the service writes no record that it took its predecessor's place, since it cannot know whether the two belong to those projects.
   A claim of the same person on another way counts as another person's.
   So such an agent gets its predecessor's direct mail from the listener alone.
 
-- A session that claims through a listener gets no push for its mail.
+- A session that claims through a listener gets no push for its mail, and neither does the listener.
 
 - A caller whom nobody verified (`on_behalf_of` is `unverified`) never counts as the same person as another one, so its session follows no other session in a role.
+
+- A repeat of a send is answered with the `event_id` of the message that is stored.
+  That also holds for Dispatch, which gives each try an event id of its own, and after the holder has confirmed the message.
+  The notice that the message ended names the same one.
 
 - A send for a caller that names no session has the kind `unnamed`.
   Nobody hears that such a message ended unread.
   Without a holder that runs it is refused with `no_source_session`, also where the listener has `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION`: that setting has an effect only on a role that a listener serves.
   This refusal names no holder, so the listener then asks who holds the role, and answers `404` with that holder and its state, as for a role of its own.
-  It asks as itself, and hears of public projects alone: a holder whose projects are all private reads as no holder, as it does for a role of the listener.
+  It asks as itself, and hears of public projects alone.
+  A holder whose claim names private projects alone reads as no holder, so the answer is `404`, as it is for a role of the listener.
+  Where this service names the holder and its registration at the listener hides it, the answer is `503`, to try again.
+  So such a sender can learn that a role has a holder whom it may not see, and never who that is or since when.
   A holder that lives by then is named as unresponsive: a repeat under the same id hears the same refusal, and one under a new id reaches the holder.
-  The service knows a repeat by the sender and the id, and every `unnamed` caller whom nobody verified is the same sender, behind whichever listener.
-  So a second text under the same id hears the first one's answer, `delivered` for example, and is not stored.
+  The service knows a repeat by the sender, the role and the id, and every `unnamed` caller whom nobody verified is the same sender, behind whichever listener.
+  So a second text under the same id is refused with `key_taken`, also if it comes from another of them.
   Whoever passes such a send on puts a digest of the text into the id.
 
 ## HTTP routes
@@ -490,8 +712,13 @@ Such a caller is served as when it calls itself, but for these points:
 
 - `GET /readyz`: 200 while the service is connected to NATS and NATS has taken its subscriptions, else 503 with the reason in `error`, and 503 once it stops.
   A new process subscribes once it has opened its stores, and until then names the store that it waits for.
-  A process that has started stays ready when it loses its stores.
+  A process that has started stays ready when it loses its stores, but not while the hub's rule refuses the build of a NATS server that it is connected to.
+  "On two sets of NATS servers" says which of this holds for the servers of `NATIVE_NATS_URLS`.
   It looks for no listener.
+  `the hub's nats-server build does not carry the fix` and `the hub's nats-server build cannot be read` say that the rule refuses the server of one of the two connections (`packages/envoy/README.md`, "The hub's nats-server build").
+  Meanwhile a new process takes no request, and one that has started answers each call and each send `unavailable` and changes nothing in its stores.
+  Run a build that the rule passes on each server of the hub.
+  The service asks about the server of each new connection, so it serves again soon after the last server has restarted.
   `NATS refused a subscription of the service` stays until the service signs in with the right: check its entry `role-service/-/*` in `BROKER_NATS_SERVICES` and the release of the auth service.
   The service asks again with each new connection, so 10 minutes later at the latest.
 
@@ -520,7 +747,8 @@ One line has none: a listener that answers `role_pass_unavailable` has not prove
 | `unavailable`, `no_connection` | This service lost NATS before it handed the send over. | Check the NATS server and this service's log. |
 | `unavailable`, `too_many_sends` | 32 sends ran in this process already. | With `no_answer` beside it, repair the slow listener. Alone, run more processes of this service. |
 | `unavailable`, `unreadable_answer` | A listener's answer, a refusal among them, is one that this release cannot read or pass on. | Compare the releases of the two. |
-| `unavailable`, `stores_unavailable` | The service could not read or write what the send needs, the role moves, or its clock and the stores' are more than 10 seconds apart. | Read the warning or the error of the same time in this service's log, and check NATS. The callers repeat the send under the same id. |
+| `unavailable`, `stores_unavailable` | The service could not read what the send needs, its stream of role mail is full, the role moves, or the service's clock and the stores' are more than 10 seconds apart. Nothing was stored. | Read the warning or the error of the same time in this service's log, and check NATS. The callers repeat the send under the same id. |
+| `unavailable`, `stores_maybe_stored` | The service handed the message to its stream of role mail, and then a store did not confirm a write or did not answer. The caller hears `maybe_stored`. | The same. A repeat under the same id finds the message and hears what became of it. |
 | `unavailable`, `listener_serves` | A listener passed the send on, and the record of the role's group names the listener. | A few in the seconds after a group has moved are normal. Else that listener reads another record than this service: find `through_listener` in the log, and compare `envoy_role_service_group_side`. |
 | `unavailable`, `sender_rate_limited` | One sender spent its limit, here or at the listener. | Find the `caller` in the log. The service itself needs nothing. |
 | `unavailable`, `listener_unavailable` | The listener answered `503`: it is at its own bound, it stops, it takes no role send now because its NATS connection was replaced or asks for no credential, NATS did not answer it, the stream does not store the role's kept lane, or it is full and refused to keep a message of Dispatch. | Read which in the listener's log line: its `outcome` is `role_pass_busy`, `listener_stopping`, `role_pass_unavailable`, `bus_unavailable`, `subject_not_deployed` or `stream_full`. A `role_pass_unavailable` line has no `publication_id`: find it by its time. A few at a listener's restart are normal. |
@@ -547,21 +775,42 @@ The engine has these series, and each replica reports its own:
 | `envoy_role_service_pass_completed_timestamp_seconds` | When the last whole minute pass ended. It stands still while a pass fails, and the log says why. |
 | `envoy_role_service_oldest_unread_seconds` | The age of the oldest unread role message. |
 | `envoy_role_service_live_oldest_unread_seconds` | The age of the oldest one that a holder that runs may see. Above an hour, that agent's library is stuck, or the session does not know that it holds the role. |
-| `envoy_role_service_suspended_oldest_unread_seconds` | The age of the oldest one whose holder is suspended. |
-| `envoy_role_service_unreadable_copies` | Role messages that cannot be read. Each keeps its place until an operator deletes it, and the log names its role. |
-| `envoy_role_service_unreadable_records_total` | Reads of a lease, a link, a suspended role's key, an outcome or a group's record that the store cannot return, that has no good value left, or that this release cannot decode, and reads of [a record of a group with a lower number](#an-older-record-of-a-group) than one that was read. A bucket without a record of a group adds nothing here: `envoy_role_service_group_stores_differ` shows it. Every act on that role hears `unavailable` until an operator deletes the key, which the log names. For an older one, follow its section: it can also come right by itself. |
+| `envoy_role_service_unreadable_copies` | Role messages that cannot be read, whichever side serves the role, and those that another release stored where this one looks for none. While a group has no record, those of its roles do not count. Each keeps its place until an operator deletes it. The log names the role of one that lies in a mailbox. |
+| `envoy_role_service_unreadable_records_total` | Reads of a lease, a link, an outcome or a group's record that the store cannot return, that has no good value left, or that this release cannot decode, and reads of [an older lease](#an-older-lease) or of [a record of a group with a lower number](#an-older-record-of-a-group) than one that was read. A bucket without a record of a group adds nothing here: `envoy_role_service_group_stores_differ` shows it. Every act on that role hears `unavailable` until an operator deletes the key, which the log names. For an older one, follow its section: it can also come right by itself. |
+| `envoy_role_service_unplaced_messages_total` | Messages that were stored though their projects cannot be read, so that nobody gets them. The alert `envoy_role_message_unplaced` fires at once (`alerts/README.md`). |
 | `envoy_role_service_foreign_messages_total` | Messages that this service did not store: replaced by the last good value of a record, or deleted from a mailbox. Look in NATS for the client that has answers of the server sent to these subjects. |
 | `envoy_role_service_copies_passed_over_total` | How often a page left such a message out. |
 | `envoy_role_service_messages_ended_total` | Messages that ended, by `how`: `receipt`, `refusal` or `age`. |
 | `envoy_role_service_clock_difference_seconds` | How far this replica's clock and the stores' are apart. Above 10 seconds it answers no claim, release or send, and ends nothing by its age. |
 | `envoy_role_service_group_side` | 1 for the side that each group's record names. |
-| `envoy_role_service_group_stores_differ` | 1 while the two buckets do not hold the same good record of each group, or nobody serves a group. Where one bucket is enough, the roles go on with it. The log says which bucket, which record and why ("The two buckets of the groups' records"). It stays 1 while `envoy_role_groups_copy` is empty. |
+| `envoy_role_service_group_stores_differ` | 1 while the two buckets of the groups' records do not hold the same good record of each group, or nobody serves a group. Where one bucket is enough, the roles go on with it, and the next minute pass puts the other one right. After 5 minutes the alert `envoy_role_group_stores_differ` fires (`alerts/README.md`), and the log says which bucket and why ("The two buckets of the groups' records"). |
+| `envoy_role_service_servers_connected` | 1 for each `set` of NATS servers to which the replica has its connections and where it has opened the stores: `log` for those of `NATS_URLS`, `native` for those of `NATIVE_NATS_URLS`. Without `NATIVE_NATS_URLS` both are those of `NATS_URLS`. While only `native` is 0, `/readyz` answers `200`, and the log line `the role service goes on without the native servers` says why. It answers `503` while the hub's rule refuses the build of a native server, also in a process that has started. |
+
+### An older lease
+
+A damaged NATS server can name an older lease of a role than the newest, or none.
+Each process remembers the newest lease of each role that it has read or written, also when it changes its connections.
+Where the leader names none, a process believes it only if the lease that it remembers may have been deleted: released 72 hours ago, its holder gone for 30 days, or older than the noted loss.
+Where the leader names an older one, every act on that role hears `unavailable`, and the log says `the leader names an older lease than this process has seen`.
+
+1. Let each of the other servers lead the stream `KV_envoy_role_leases` in turn.
+   The errors end once a server leads that holds the newest lease.
+
+2. If they go on under each server, none holds the newest lease any more.
+   Delete the leases that the log names, and at once run `envoy-role-service change-group --leases-lost`.
+   Do this only while the leader names no older lease but those that you delete, since each process then forgets what it has seen.
+   The agents then claim their roles again, and get them from 30 seconds after that time on.
+
+After a loss of the whole bucket ("When one store is lost"), each role that a process has seen in the old one is `unavailable` until the loss is noted.
+A process that has just started has seen nothing, and believes what the leader names.
+So does one that could not follow the leases for 50 minutes, since a role can have been released and its lease deleted by then.
 
 ### An older record of a group
 
 A damaged NATS server can name an older record of a group than the newest, or none.
 Each process remembers the record with the highest `number` that it has read of each group, from either bucket and over all its connections, also where it could not follow that one and where the bucket failed before the read ended.
 Where the leader of one of the two streams names a lower number, or none, nobody follows it, since two sides would then serve the group, and the other bucket counts.
+The next minute pass writes the other bucket's record over the lower one.
 The log names the number that the process has read as `remembered`.
 For a lower number it says `the leader names an older record of a group than this process has read, or none`, with the record's `number`, and for none `it has no record`.
 For a value that is no record, it also says what is wrong with it, such as `it has no number`.
@@ -572,7 +821,9 @@ Where both name an older one, it counts as a missing one, so every act on a role
 1. Let each of the other servers lead the streams `KV_envoy_role_groups` and `KV_envoy_role_groups_copy` in turn.
    The errors end once a server leads that holds the newest record.
 
-2. If they go on under each server, write both records again as they were last into `envoy_role_groups`, each with the present time in seconds since 1970 (`date +%s`) as its `number`, or one more than `remembered` if that is higher.
+2. If they go on under each server, the newest record is lost.
+   Delete the key in both buckets, and write the record again as it was last, with `change-group --side`.
+   Give it a higher `--number` if the one in `remembered` is above the present time.
 
 ## Logs
 

@@ -15,6 +15,7 @@
           "stream": "ENVOY_ROLE_MAILBOXES_0",
           "subjects": [
             "notifications.envoy.mailbox.role.0.*.*.*",
+            "notifications.envoy.mailbox.role.0.cutoff.*.n.*",
             "notifications.envoy.mailbox.role.0.hold.barrier"
           ]
         },
@@ -22,6 +23,7 @@
           "stream": "ENVOY_ROLE_MAILBOXES_1",
           "subjects": [
             "notifications.envoy.mailbox.role.1.*.*.*",
+            "notifications.envoy.mailbox.role.1.cutoff.*.n.*",
             "notifications.envoy.mailbox.role.1.hold.barrier"
           ]
         },
@@ -29,6 +31,7 @@
           "stream": "ENVOY_ROLE_MAILBOXES_2",
           "subjects": [
             "notifications.envoy.mailbox.role.2.*.*.*",
+            "notifications.envoy.mailbox.role.2.cutoff.*.n.*",
             "notifications.envoy.mailbox.role.2.hold.barrier"
           ]
         },
@@ -36,6 +39,7 @@
           "stream": "ENVOY_ROLE_MAILBOXES_3",
           "subjects": [
             "notifications.envoy.mailbox.role.3.*.*.*",
+            "notifications.envoy.mailbox.role.3.cutoff.*.n.*",
             "notifications.envoy.mailbox.role.3.hold.barrier"
           ]
         }
@@ -65,6 +69,7 @@
     { "name": "CLIENTS", "stores": [] },
     { "name": "CATCHUP_STORE", "stores": [] },
     { "name": "ROLE", "stores": [] },
+    { "name": "ROLE_MOVE", "stores": [] },
     { "name": "FANOUT", "stores": [] },
     { "name": "TOPOLOGY", "stores": [] },
     { "name": "STEPDOWN", "stores": [] },
@@ -296,6 +301,246 @@
       "to": "ROLE",
       "subject": "notifications.envoy.mailbox.role.3.*.*.*",
       "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "ROLE",
+      "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_0",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "ROLE",
+      "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_0",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "ROLE",
+      "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_0",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "ROLE",
+      "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_1",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "ROLE",
+      "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_1",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "ROLE",
+      "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_1",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "ROLE",
+      "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_2",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "ROLE",
+      "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_2",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "ROLE",
+      "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_2",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "ROLE",
+      "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_3",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "ROLE",
+      "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_3",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "ROLE",
+      "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_3",
+      "answers": "one"
+    },
+    {
+      "from": "ROLELEASES",
+      "to": "ROLE_MOVE",
+      "subject": "$JS.API.STREAM.INFO.KV_envoy_role_leases",
+      "answers": "one"
+    },
+    {
+      "from": "ROLELEASES",
+      "to": "ROLE_MOVE",
+      "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_role_leases",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "ROLE_MOVE",
+      "subject": "$JS.API.STREAM.INFO.KV_envoy_role_outcomes",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "ROLE_MOVE",
+      "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_role_outcomes",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "ROLE_MOVE",
+      "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_0",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "ROLE_MOVE",
+      "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_0",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "ROLE_MOVE",
+      "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_0",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "ROLE_MOVE",
+      "subject": "notifications.envoy.mailbox.role.0.*.*.*",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "ROLE_MOVE",
+      "subject": "notifications.envoy.mailbox.role.0.cutoff.*.n.*",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "ROLE_MOVE",
+      "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_1",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "ROLE_MOVE",
+      "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_1",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "ROLE_MOVE",
+      "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_1",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "ROLE_MOVE",
+      "subject": "notifications.envoy.mailbox.role.1.*.*.*",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "ROLE_MOVE",
+      "subject": "notifications.envoy.mailbox.role.1.cutoff.*.n.*",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "ROLE_MOVE",
+      "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_2",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "ROLE_MOVE",
+      "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_2",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "ROLE_MOVE",
+      "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_2",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "ROLE_MOVE",
+      "subject": "notifications.envoy.mailbox.role.2.*.*.*",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "ROLE_MOVE",
+      "subject": "notifications.envoy.mailbox.role.2.cutoff.*.n.*",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "ROLE_MOVE",
+      "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_3",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "ROLE_MOVE",
+      "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_3",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "ROLE_MOVE",
+      "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_3",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "ROLE_MOVE",
+      "subject": "notifications.envoy.mailbox.role.3.*.*.*",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "ROLE_MOVE",
+      "subject": "notifications.envoy.mailbox.role.3.cutoff.*.n.*",
+      "answers": "one"
+    },
+    {
+      "from": "ROLESUCCESSION",
+      "to": "ROLE_MOVE",
+      "subject": "$JS.API.STREAM.INFO.KV_envoy_role_succession",
+      "answers": "one"
+    },
+    {
+      "from": "ROLELEASES",
+      "to": "ROLE_MOVE",
+      "subject": "$KV.envoy_role_leases.>",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "ROLE_MOVE",
+      "subject": "$KV.envoy_role_outcomes.>",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "ROLE_MOVE",
+      "subject": "$JS.API.INFO",
+      "answers": "read"
     },
     { "from": "STORE", "to": "FANOUT", "subject": "$JS.API.INFO", "answers": "read" },
     {
@@ -731,6 +976,132 @@
       "subject": "$JS.API.CONSUMER.CREATE.ENVOY_MAILBOXES.catchup-old-mail.>",
       "answers": "one"
     },
+    {
+      "from": "ROLELEASES",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.INFO.KV_envoy_role_leases",
+      "answers": "one"
+    },
+    {
+      "from": "ROLELEASES",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.CREATE.KV_envoy_role_leases",
+      "answers": "one"
+    },
+    {
+      "from": "ROLELEASES",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.UPDATE.KV_envoy_role_leases",
+      "answers": "one"
+    },
+    {
+      "from": "ROLESUCCESSION",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.INFO.KV_envoy_role_succession",
+      "answers": "one"
+    },
+    {
+      "from": "ROLESUCCESSION",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.CREATE.KV_envoy_role_succession",
+      "answers": "one"
+    },
+    {
+      "from": "ROLESUCCESSION",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.UPDATE.KV_envoy_role_succession",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.INFO.KV_envoy_role_outcomes",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.CREATE.KV_envoy_role_outcomes",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.UPDATE.KV_envoy_role_outcomes",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_0",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.CREATE.ENVOY_ROLE_MAILBOXES_0",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.UPDATE.ENVOY_ROLE_MAILBOXES_0",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_1",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.CREATE.ENVOY_ROLE_MAILBOXES_1",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.UPDATE.ENVOY_ROLE_MAILBOXES_1",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_2",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.CREATE.ENVOY_ROLE_MAILBOXES_2",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.UPDATE.ENVOY_ROLE_MAILBOXES_2",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_3",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.CREATE.ENVOY_ROLE_MAILBOXES_3",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.UPDATE.ENVOY_ROLE_MAILBOXES_3",
+      "answers": "one"
+    },
     { "from": "STORE", "to": "STEPDOWN", "subject": "$JS.API.INFO", "answers": "read" },
     {
       "from": "STORE",
@@ -1107,30 +1478,12 @@
       "local": "envoy.audit.store"
     }
   ],
-  "families_here_alone": [
-    {
-      "pattern": "notifications.envoy.mailbox.role.*.hold.barrier",
-      "writers": ["held-operator"],
-      "class": "never-joins",
-      "except": [],
-      "writer_accounts": ["MAILBOXES"],
-      "capture_account": "MAILBOXES"
-    }
-  ],
-  "exceptions_here_alone": [
-    {
-      "pattern": "notifications.envoy.mailbox.>",
-      "except": ["notifications.envoy.mailbox.role.*.hold.barrier"]
-    },
-    {
-      "pattern": "notifications.envoy.mailbox.role.>",
-      "except": ["notifications.envoy.mailbox.role.*.hold.barrier"]
-    }
-  ],
+  "families_here_alone": [],
+  "exceptions_here_alone": [],
   "families": [
     {
       "pattern": "notifications.envoy.mailbox.>",
-      "writer_accounts": ["FANOUT", "ROLE"],
+      "writer_accounts": ["FANOUT", "ROLE", "ROLE_MOVE"],
       "capture_account": "MAILBOXES"
     },
     {
@@ -1145,7 +1498,7 @@
     },
     {
       "pattern": "notifications.envoy.mailbox.role.>",
-      "writer_accounts": ["ROLE"],
+      "writer_accounts": ["ROLE", "ROLE_MOVE"],
       "capture_account": "MAILBOXES"
     },
     {
@@ -1154,9 +1507,24 @@
       "capture_account": "MAILBOXES"
     },
     {
-      "pattern": "notifications.envoy.mailbox.role.hold.barrier",
+      "pattern": "notifications.envoy.mailbox.role.0.hold.barrier",
       "writer_accounts": ["MAILBOXES"],
-      "capture_account": ""
+      "capture_account": "MAILBOXES"
+    },
+    {
+      "pattern": "notifications.envoy.mailbox.role.1.hold.barrier",
+      "writer_accounts": ["MAILBOXES"],
+      "capture_account": "MAILBOXES"
+    },
+    {
+      "pattern": "notifications.envoy.mailbox.role.2.hold.barrier",
+      "writer_accounts": ["MAILBOXES"],
+      "capture_account": "MAILBOXES"
+    },
+    {
+      "pattern": "notifications.envoy.mailbox.role.3.hold.barrier",
+      "writer_accounts": ["MAILBOXES"],
+      "capture_account": "MAILBOXES"
     },
     {
       "pattern": "notifications.envoy.fanout.>",
@@ -1179,13 +1547,18 @@
       "capture_account": ""
     },
     {
+      "pattern": "notifications.envoy.kept.cutoff.>",
+      "writer_accounts": ["ROLE_MOVE"],
+      "capture_account": ""
+    },
+    {
       "pattern": "notifications.envoy.kept.daemon.>",
-      "writer_accounts": ["ROLE"],
+      "writer_accounts": ["ROLE", "ROLE_MOVE"],
       "capture_account": ""
     },
     {
       "pattern": "notifications.envoy.kept.expired.>",
-      "writer_accounts": ["CLIENTS", "ROLE"],
+      "writer_accounts": ["CLIENTS", "ROLE", "ROLE_MOVE"],
       "capture_account": ""
     },
     {
@@ -1195,7 +1568,7 @@
     },
     {
       "pattern": "notifications.envoy.kept.role.>",
-      "writer_accounts": ["CLIENTS"],
+      "writer_accounts": ["CLIENTS", "ROLE_MOVE"],
       "capture_account": ""
     },
     {
@@ -1205,12 +1578,12 @@
     },
     {
       "pattern": "notifications.envoy.kept.for.*.cursor.>",
-      "writer_accounts": ["CLIENTS"],
+      "writer_accounts": ["CLIENTS", "ROLE_MOVE"],
       "capture_account": ""
     },
     {
       "pattern": "notifications.envoy.kept.cursor.>",
-      "writer_accounts": ["CLIENTS"],
+      "writer_accounts": ["CLIENTS", "ROLE_MOVE"],
       "capture_account": ""
     },
     {
@@ -1275,7 +1648,7 @@
     },
     {
       "pattern": "notifications.envoy.notice.>",
-      "writer_accounts": ["CATCHUP_STORE", "CLIENTS", "ROLE"],
+      "writer_accounts": ["CATCHUP_STORE", "CLIENTS", "ROLE", "ROLE_MOVE"],
       "capture_account": ""
     },
     {
@@ -1305,27 +1678,27 @@
     },
     {
       "pattern": "$KV.envoy_role_leases.>",
-      "writer_accounts": ["ROLE", "ROLELEASES"],
+      "writer_accounts": ["ROLE", "ROLELEASES", "ROLE_MOVE"],
       "capture_account": "ROLELEASES"
     },
     {
       "pattern": "$KV.envoy_role_succession.>",
-      "writer_accounts": ["ROLE", "ROLESUCCESSION"],
+      "writer_accounts": ["ROLE", "ROLESUCCESSION", "ROLE_MOVE"],
       "capture_account": "ROLESUCCESSION"
     },
     {
       "pattern": "$KV.envoy_role_outcomes.>",
-      "writer_accounts": ["ROLE", "STORE"],
+      "writer_accounts": ["ROLE", "ROLE_MOVE", "STORE"],
       "capture_account": "STORE"
     },
     {
       "pattern": "$KV.envoy_role_groups.>",
-      "writer_accounts": ["ROLE", "TOPOLOGY"],
+      "writer_accounts": ["ROLE", "ROLE_MOVE", "TOPOLOGY"],
       "capture_account": ""
     },
     {
       "pattern": "$KV.envoy_role_groups_copy.>",
-      "writer_accounts": ["ROLE", "TOPOLOGY"],
+      "writer_accounts": ["ROLE", "ROLE_MOVE", "TOPOLOGY"],
       "capture_account": ""
     },
     {

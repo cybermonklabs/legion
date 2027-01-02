@@ -46,6 +46,7 @@ import (
 	"github.com/sjawhar/envoy/presence"
 	"github.com/sjawhar/envoy/testnatscallout"
 	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const (
@@ -131,7 +132,10 @@ func lastWrites(t *testing.T, conn *natsgo.Conn) map[string]uint64 {
 	if err != nil {
 		t.Fatal(err)
 	}
-	streams := []string{"KV_" + bus.RoleClaimBucket, "KV_" + bus.RoleLeasesBucket, "KV_" + bus.RoleSuccessionBucket, "KV_" + bus.RoleOutcomesBucket, bus.Stream, native.RoleMailboxStream}
+	streams := []string{"KV_" + bus.RoleClaimBucket, "KV_" + bus.RoleLeasesBucket, "KV_" + bus.RoleSuccessionBucket, "KV_" + bus.RoleOutcomesBucket, bus.Stream}
+	for n := range topology.RoleMailStreams {
+		streams = append(streams, n.Name())
+	}
 	last := map[string]uint64{}
 	for _, stream := range streams {
 		info, err := js.StreamInfo(stream)
@@ -553,18 +557,19 @@ func (r *sidesRig) serviceOnAClock(t *testing.T) (later func(time.Duration)) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dial := func(inbox string) func() (*natsgo.Conn, error) {
-		return func() (*natsgo.Conn, error) {
+	dial := func(inbox string) func(context.Context) (*natsgo.Conn, error) {
+		return func(context.Context) (*natsgo.Conn, error) {
 			return natsgo.Connect(r.url, natsgo.CustomInboxPrefix(inbox), natsgo.NoReconnect())
 		}
 	}
 	ahead := &atomic.Int64{}
 	shifts := &server.Shifts{
 		Calls: dial(natsgrant.RoleServiceInbox), Stores: dial(natsgrant.RoleStorageInbox),
+		Hub:  func(context.Context, *natsgo.Conn) error { return nil },
 		Left: func(context.Context, *natsgo.Conn) (time.Duration, error) { return time.Hour, nil },
 	}
-	shifts.Open = func(ctx context.Context, conn *natsgo.Conn, seen *rolestore.Seen, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
-		stores, end, err := rolestore.Open(ctx, conn, seen, signals, logger)
+	shifts.Open = func(ctx context.Context, conn, calls *natsgo.Conn, seen *rolestore.Seen, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
+		stores, end, err := rolestore.Open(ctx, conn, calls, seen, signals, logger)
 		stores.Groups = groupsAhead{stores.Groups, ahead}
 		shifts.Options.Now = func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) }
 		return stores, end, err
@@ -572,7 +577,7 @@ func (r *sidesRig) serviceOnAClock(t *testing.T) (later func(time.Duration)) {
 	ctx, stop := context.WithCancel(context.Background())
 	ended := make(chan error, 1)
 	go func() {
-		ended <- server.RunOn(ctx, listener, shifts, slog.New(slog.NewJSONHandler(r.serviceLogs, nil)))
+		ended <- server.RunOn(ctx, listener, shifts, func() {}, slog.New(slog.NewJSONHandler(r.serviceLogs, nil)))
 	}()
 	r.stop = sync.OnceFunc(func() {
 		stop()
@@ -620,6 +625,7 @@ func TestASoftClaimAcrossAnEdgeListenerAndTheServiceWaitsUntilTheHolderIsSilent(
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := onlyService(t)
+			rolestoretest.WriterBack(t, rig.admin, time.Hour)
 			later := rig.serviceOnAClock(t)
 			edge := rig.edgeBeside(t, "INFRA")
 			tokens := map[string]string{}

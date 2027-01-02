@@ -65,6 +65,18 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 ## Invariants
 
+- In a terminal session, a person's direct `!` line runs in the session's working directory.
+  Claude Code supplies the parent process environment.
+  Codex supplies the environment of the recorded app server, including when a standby handles the thread.
+  If that environment is unavailable, the plugin refuses the command.
+  A managed worker leaves execution to its launcher.
+  Older workers receive the line as text.
+  The person gets the result when the command ends.
+  Claude Code offers the report as status.
+  Codex keeps it for the next prompt or tool call in the original thread, even if the person leaves and returns.
+  A model turn can stop while the command continues.
+  A timeout or session shutdown stops the command and its children.
+
 - A session run by the launcher registers and reports ready before its first message, without a transcript path, since that message creates the transcript.
   Its role claim keeps the first-turn wait and bound, giving the daemon time to send the first task before kept role messages.
 
@@ -540,7 +552,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 - Nothing opens the journal's file beside SQLite once the file exists.
   On Linux, a close drops every lock that the process holds on the file, so another program could write inside an open transaction, whose commit then fails.
 
-- The session advertises the delivery modes `sessionCapabilities` computes from what it can take now, never a constant, so Dispatch refuses a message nothing can show rather than report it delivered.
+- The session advertises the delivery modes `sessionCapabilities` computes from what it can take now, never a constant, so Dispatch records a post nothing can show as a failed delivery rather than report it delivered.
 
 - Every message into a terminal session goes through the mod's `session.message`.
   A resumed session gets its mail before its mod connects, so a delivery waits for the mod rather than failing, since a third failure gives the message up.
@@ -594,6 +606,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 - Each session of a process has its own outage of the records (`recordsOutage`), and hears of it only while it is the open one.
   A fork that cannot save its follows has no relay to show whether a message waits, so its refused save counts as a start that failed.
   Dispatch hears how many of a person's messages wait for the session's records, in calls to the records alone and in the queue behind such a wait, never in reads of the conversation (`heldMessages` in `packages/envoy-client/src/host/held-messages.ts`, `counts` and `waitsForRecords` in `src/claude-record-delivery.ts`).
+  On the native path the mail host counts them, with the session's one reporter (`openClaudeSessionWay`).
 
 - A session's stop waits for an answer that is being posted to Dispatch and for its record, because an answer without its record is a message that the session seems not to have taken.
   It waits at most 3 s from its start, because a post can take 60 s: the worker shim kills its program 12 s after SIGTERM, and in a Claude Code pane the bridge kills Claude Code 3 s after SIGTERM.
@@ -687,7 +700,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The mod writes one event once, so a card goes to it under the event ID of its identity, which is a new one where an operator gives the message again.
   A card that the relay kept as a debt (`owed`) still shows first at a start on either path.
   The records decide what a person hears of a Stop (`untoldStops` in pi-shared's `src/stop-told.ts`).
-  The answer to a Stop names what Claude Code gave back within 1.5 s (`WITHDRAWAL_SAVE_MS`), and a withdrawal that is known later is told to its person.
+  The answer to a Stop names each message whose newest attempt Claude Code gave back within 1.5 s (`WITHDRAWAL_SAVE_MS`), and a withdrawal that is known later is told to its person.
   The mod takes back one message by its event and never says `withdrawn` on a guess: a message that it cannot place ends as `stop-not-known`, and its person is told at once, or at a later heartbeat or start while Dispatch does not answer.
   The mod gives some messages up before it writes the Stop's note, so where Claude Code refuses that note, each of those still ends, as `withdrawn` or as `stop-not-known` (`giveUp` in `src/placed.ts`), and the others stay for the next request.
   A person's message that comes while the Stop runs ends the same way where the mod gives it up, and its person is told at once.

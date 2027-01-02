@@ -159,6 +159,7 @@ func TestCopiesAreReadWholeOrNotAtAll(t *testing.T) {
 			"a lane with a wildcard":     changed(func(c *rolelease.CopyRecord) { c.NoticeTo = "notifications.>" }),
 			"projects out of order":      changed(func(c *rolelease.CopyRecord) { c.Projects = []string{"CORE", "ACME"} }),
 			"no form of a login's entry": changed(func(c *rolelease.CopyRecord) { c.Login = "CORE" }),
+			"a move above 2^53":          changed(func(c *rolelease.CopyRecord) { c.Move = 1 << 53 }),
 		})
 	for _, asked := range []string{"login:", "login:ACME,CORE"} {
 		m := message(fromSession, "CORE")
@@ -180,6 +181,28 @@ func TestCopiesAreReadWholeOrNotAtAll(t *testing.T) {
 	}
 }
 
+func TestOnlyACopyOfAMoverNamesAMove(t *testing.T) {
+	t.Parallel()
+	sent := copyOf(t, message(fromSession))
+	text := `{"v":1,"origin":"` + origin + `","digest":"` + sent.Digest + `","projects":["ACME"],"placed":true,"sender_kind":"session","sender_principal":"ann","sender_session":"s9",` +
+		`"notice_to":"notifications.envoy.notice.ACME.s9","notice_id":"` + nonce + `","notice_event_id":"` + event + `"`
+	for move, end := range map[uint64]string{0: `}`, 1798387200: `,"move":1798387200}`, 1<<53 - 1: `,"move":9007199254740991}`} {
+		c := sent
+		c.Move = move
+		if raw, err := rolelease.EncodeCopy(c); err != nil || string(raw) != text+end {
+			t.Errorf("a copy of move %d is written as %s (%v), want %s", move, raw, err, text+end)
+		}
+		if back, err := rolelease.DecodeCopy([]byte(text + end)); err != nil || back.Move != move {
+			t.Errorf("a copy of move %d comes back with move %d (%v)", move, back.Move, err)
+		}
+	}
+	for _, end := range []string{`,"move":0}`, `,"move":null}`, `,"move":9007199254740992}`, `,"move":"7"}`} {
+		if back, err := rolelease.DecodeCopy([]byte(text + end)); !errors.Is(err, rolelease.ErrUnreadable) {
+			t.Errorf("a copy that ends with %s is read as %+v, %v", end, back, err)
+		}
+	}
+}
+
 func TestWhoSeesACopy(t *testing.T) {
 	service := rolelease.Caller{Kind: rolelease.CallerDispatch, Principal: "dispatch", SeesAll: true}
 	for _, row := range []struct {
@@ -195,11 +218,19 @@ func TestWhoSeesACopy(t *testing.T) {
 		{"the other one is private", []string{"ACME", "CORE"}, session("s1", "ACME"), map[string]rolelease.Answer{"CORE": rolelease.No}, rolelease.No},
 		{"nobody can say", []string{"ACME", "CORE"}, session("s1", "ACME"), nil, rolelease.Unknown},
 		{"one is private, and nobody can say of the other", []string{"CORE", "ZED"}, session("s1"), map[string]rolelease.Answer{"ZED": rolelease.No}, rolelease.No},
+		{"the other one is public, and the reader limited", []string{"ACME", "CORE"}, limited("s1", "ACME"), map[string]rolelease.Answer{"CORE": rolelease.Yes}, rolelease.No},
+		{"the token of a limited reader names each one", []string{"ACME", "CORE"}, limited("s1", "ACME", "CORE"), nil, rolelease.Yes},
 		{"a service", []string{"CORE", "ZED"}, service, nil, rolelease.Yes},
 	} {
 		c := rolelease.Mentions{Projects: row.names, Placed: true}
 		if got := rolelease.MaySee(c, row.by, answers(row.public)); got != row.want {
 			t.Errorf("%s: %v, want %v", row.what, got, row.want)
+		}
+		holder := heldBy(func(l *rolelease.Lease) {
+			l.Holder.Sees = rolelease.Visibility{Known: !row.by.SeesAll, Projects: row.by.Projects, Limited: row.by.Limited}
+		})
+		if got := facts(holder, seen(0)).Held().LiveSees(c, answers(row.public)); got != row.want {
+			t.Errorf("%s, as the holder that its lease says: %v, want %v", row.what, got, row.want)
 		}
 		c.Placed = false
 		if got := rolelease.MaySee(c, row.by, answers(row.public)); got != rolelease.No {
@@ -263,6 +294,46 @@ func TestWhatASenderIsToldOfAnEnd(t *testing.T) {
 	for _, from := range []rolelease.Sender{fromOperator, fromUnnamed} {
 		if n, told := rolelease.NoticeOf(copyOf(t, message(from)), rolelease.EndExpired); told {
 			t.Errorf("a %s without a session is told %+v", from.Kind, n)
+		}
+	}
+}
+
+func TestAWordForWhoCanReadTheTextDecidesNothing(t *testing.T) {
+	plain, err := rolelease.EncodeCopy(copyOf(t, message(fromSession)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, word := range []string{"full_member", "a word of a later release"} {
+		text := strings.TrimSuffix(string(plain), "}") + `,"only_for":"` + word + `"}`
+		c, err := rolelease.DecodeCopy([]byte(text))
+		if err != nil || c.OnlyFor != word {
+			t.Errorf("%s is read as %q (%v), want the word %q", text, c.OnlyFor, err, word)
+			continue
+		}
+		if again, err := rolelease.EncodeCopy(c); err != nil || string(again) != text {
+			t.Errorf("%s is written again as %s (%v)", text, again, err)
+		}
+		without := c.Mentions
+		without.OnlyFor = ""
+		for _, by := range []rolelease.Caller{session("s1", "ACME"), session("s1", "OTHER"), session("s1")} {
+			for _, public := range []rolelease.Answer{rolelease.Yes, rolelease.No, rolelease.Unknown} {
+				says := func(string) rolelease.Answer { return public }
+				if got, want := rolelease.MaySee(c.Mentions, by, says), rolelease.MaySee(without, by, says); got != want {
+					t.Errorf("with the word %q a caller of %v may see the copy: %v, and without it %v", word, by.Projects, got, want)
+				}
+			}
+		}
+	}
+}
+
+func TestAnOutcomeTellsTheSenderAsItsCopyDoes(t *testing.T) {
+	for _, from := range []rolelease.Sender{fromSession, fromDispatch, fromDaemon, fromOperator, fromUnnamed, {Kind: rolelease.CallerOperator, Principal: "sam", Session: "s7"}} {
+		for _, reason := range []string{rolelease.EndExpired, rolelease.EndRefused} {
+			c := copyOf(t, message(from))
+			want, told := rolelease.NoticeOf(c, reason)
+			if got, tells := c.Sent("key", "source").Notice(reason); got != want || tells != told {
+				t.Errorf("a %s is told %+v (%t) by the outcome, and %+v (%t) by the copy", from.Kind, got, tells, want, told)
+			}
 		}
 	}
 }

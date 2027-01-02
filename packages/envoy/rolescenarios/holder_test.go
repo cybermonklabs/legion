@@ -168,8 +168,7 @@ func TestAFormerHolderIsRefused(t *testing.T) {
 }
 
 // While its group is with the listener, the service grants no role, stores no message, says of no holder,
-// gives out and ends no mail, and hands the send over. Without the small group's record it serves neither
-// group.
+// gives out no mail, and hands the send over. Without the small group's record it serves neither group.
 func TestAGroupOfTheListenerIsLeftAlone(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -200,16 +199,7 @@ func TestAGroupOfTheListenerIsLeftAlone(t *testing.T) {
 			t.Errorf("the %s of its holder hears %+v", what, got)
 		}
 	}
-	unclaimed, err := native.EncodeRolePassAnswer(native.RolePassAnswer{Status: http.StatusNotFound, Body: []byte(`{"error":"nobody holds it","reason":"unclaimed"}`)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.admin.QueueSubscribe(native.RolePassSubject, native.RolePassQueue, func(m *nats.Msg) { _ = m.Respond(unclaimed) }); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.admin.FlushWithContext(testwait.Context(t)); err != nil {
-		t.Fatal(err)
-	}
+	r.aListenerHoldsNothing()
 	if got := r.send(a.by, reviewer, "one", "one"); got.Outcome != rolelease.SendRefused || got.Reason != rolelease.SendUnclaimed {
 		t.Errorf("a send to it hears %+v, want the listener's answer", got)
 	}
@@ -227,5 +217,19 @@ func TestAGroupOfTheListenerIsLeftAlone(t *testing.T) {
 	r.clock.Pass(11 * time.Second)
 	if got := planner.triesToClaim(native.RoleClaimModeSoft); got.Result != native.RoleClaimResultUnavailable {
 		t.Errorf("without the small group's record a claim of the rest hears %+v", got)
+	}
+}
+
+func (r *rig) aListenerHoldsNothing() {
+	r.t.Helper()
+	unclaimed, err := native.EncodeRolePassAnswer(native.RolePassAnswer{Status: http.StatusNotFound, Body: []byte(`{"error":"nobody holds it","reason":"unclaimed"}`)})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if _, err := r.admin.QueueSubscribe(native.RolePassSubject, native.RolePassQueue, func(m *nats.Msg) { _ = m.Respond(unclaimed) }); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := r.admin.FlushWithContext(testwait.Context(r.t)); err != nil {
+		r.t.Fatal(err)
 	}
 }

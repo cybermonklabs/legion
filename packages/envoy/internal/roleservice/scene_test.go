@@ -6,18 +6,20 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-const sessionA, sessionB, sessionS = "ses_a", "ses_b", "ses_suspended"
+const sessionA, sessionB = "ses_a", "ses_b"
 
 var start = time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
 
@@ -26,17 +28,16 @@ var (
 	sender   = agent("ses_sender")
 	dispatch = rolelease.Caller{Kind: rolelease.CallerDispatch, Principal: "dispatch-1", SeesAll: true}
 	daemon   = rolelease.Caller{Kind: rolelease.CallerDaemon, Principal: "acme", Projects: []string{"ACME"}}
-	standing = rolelease.Mark{Stands: rolelease.Yes, ID: "mark-1"}
 )
 
 func agent(session string) rolelease.Caller {
-	return rolelease.Caller{Kind: rolelease.CallerSession, Principal: "person-1", Session: session, Owner: "owner-1", Projects: []string{"ACME"}}
+	return rolelease.Caller{Kind: rolelease.CallerSession, Principal: "person-1", Session: session, Context: strings.Repeat("c", 64), Projects: []string{"ACME"}}
 }
 
 type sent struct {
 	by     rolelease.Caller
 	change func(*roleservice.SendRequest)
-	answer roleservice.SendAnswer
+	answer rolelease.SendAnswer
 	at     time.Time
 }
 
@@ -53,10 +54,10 @@ type scene struct {
 	faults *storetest.Faults
 
 	sent     map[string]sent
+	tries    int
 	holders  []holder
 	copies   []native.RoleMailCopy
 	receipts map[string]bool
-	marked   string
 }
 
 func newScene(t *testing.T, what string) *scene {
@@ -95,10 +96,7 @@ func (s *scene) holds(by rolelease.Caller) {
 }
 
 func (s *scene) claim(by rolelease.Caller, mode, previous string) native.RoleClaimAnswer {
-	if by.Session != s.marked {
-		s.world.Seen(by.Session, "p")
-	}
-	by.Context = strings.Repeat("c", 64)
+	s.world.Seen(by.Session, "p")
 	answer := s.engine.Claim(s.Context(), by, native.RoleClaimRequest{
 		Role: "reviewer", Project: "ACME", ClientInstanceID: "p", Mode: mode, PreviousSessionID: previous,
 	})
@@ -123,31 +121,18 @@ func (s *scene) epochOf(by rolelease.Caller) native.HeldRole {
 }
 
 func (s *scene) release(by rolelease.Caller, mode string) native.RoleEndAnswer {
-	answer := s.engine.Release(s.Context(), by, native.RoleReleaseRequest{HeldRole: s.epochOf(by), Mode: mode})
-	if by.Session == s.marked && answer.Result != native.RoleEndResultUnavailable && !s.dead() {
-		s.marked = ""
-	}
-	return answer
+	return s.engine.Release(s.Context(), by, native.RoleReleaseRequest{HeldRole: s.epochOf(by), Mode: mode})
 }
 
-func (s *scene) suspend(by rolelease.Caller) {
-	suspend(s.T, s.world, by, "reviewer", s.epochOf(by).HolderEpoch)
-	s.mark(by)
-}
-
-func (s *scene) mark(by rolelease.Caller) {
-	s.world.Mark(by.Session, standing)
-	s.world.Gone(by.Session, "p")
-	s.marked = by.Session
-}
-
-func (s *scene) send(by rolelease.Caller, id string, change func(*roleservice.SendRequest)) roleservice.SendAnswer {
+func (s *scene) send(by rolelease.Caller, id string, change func(*roleservice.SendRequest)) rolelease.SendAnswer {
 	ask := roleservice.SendRequest{
 		Role: "reviewer", Project: "ACME", ID: id, Origin: "envoy.roles.v1.send." + string(by.Kind) + ".x", Mode: rolelease.ModeOrdinary,
 		Envelope: envelopeOf(s.T, func(item *contracts.Envelope) {
 			item.DedupeKey, item.EventID, item.PayloadSummary = id, "event-of-"+id, "the text of "+id
 			if by.Kind == rolelease.CallerDispatch {
 				item.Source, item.Payload = "dispatch", eventOn("ACME-4", "comment.created", `{}`)
+				s.tries++
+				item.EventID = fmt.Sprintf("event-%d-of-%s", s.tries, id)
 			}
 		}),
 	}
@@ -159,6 +144,9 @@ func (s *scene) send(by rolelease.Caller, id string, change func(*roleservice.Se
 		s.fails("Send: %v", err)
 	}
 	if first, repeated := s.sent[id]; repeated {
+		if h := first.answer.Holder; h != nil && by.Kind == rolelease.CallerSession && s.holders[len(s.holders)-1].by.Session != h.Session {
+			first.answer.Holder = nil
+		}
 		if answer.Result != rolelease.SendUnavailable && answer.Result != rolelease.SendEnded && !reflect.DeepEqual(answer, first.answer) {
 			s.fails("the sender of %s heard %+v first and then %+v", id, first.answer, answer)
 		}
@@ -188,16 +176,18 @@ func (s *scene) page(by rolelease.Caller, after uint64) native.RoleCatchupAnswer
 
 func (s *scene) read(by rolelease.Caller) {
 	s.Helper()
-	s.copies = nil
-	for after, more := uint64(0), true; more; {
-		page := s.page(by, after)
-		if page.Result != native.RoleCatchupResultPage {
-			s.fails("%s reads %+v, want a page", by.Session, page)
-			return
-		}
-		s.copies = append(s.copies, page.Copies...)
-		after, more = page.Next, page.More
+	if last := s.readsOn(by); last.Result != native.RoleCatchupResultPage {
+		s.fails("%s reads %+v, want a page", by.Session, last)
 	}
+}
+
+func (s *scene) readsOn(by rolelease.Caller) (last native.RoleCatchupAnswer) {
+	s.copies = nil
+	for last.More = true; last.More; {
+		last = s.page(by, last.Next)
+		s.copies = append(s.copies, last.Copies...)
+	}
+	return last
 }
 
 func (s *scene) ref(by rolelease.Caller) native.RoleReceiptRequest {
@@ -243,40 +233,13 @@ func eventOn(issue, kind, payload string) string {
 	return `{"id":1,"type":"` + kind + `","issue_key":"` + issue + `","project":"` + project + `","actor":{"kind":"user","id":"alice"},"payload":` + payload + `}`
 }
 
-const suspendedKey = "suspended.ACME.reviewer"
-
-func suspend(t *testing.T, world *storetest.World, holder rolelease.Caller, role string, epoch uint64) {
-	t.Helper()
-	world.Mark(holder.Session, standing)
-	key, err := rolelease.EncodeSuspendedRole(rolelease.SuspendedRole{
-		Role: acme(role), Session: holder.Session, Process: "p", Principal: holder.Principal,
-		Owner: holder.Owner, Sees: rolelease.Visibility{Known: true, Projects: holder.Projects}, Epoch: epoch, Mark: standing.ID,
-	})
-	if err != nil {
-		t.Fatal(err)
+func refuses(what ...string) storetest.Hook {
+	return func(_ context.Context, call storetest.Call, do func() error) error {
+		if slices.Contains(what, call.Name) {
+			return rolemailbox.ErrTryAgain
+		}
+		return do()
 	}
-	put(t, &world.Links, rolelease.SuspendedKey(acme(role)), string(key))
-}
-
-func keyStands(t *testing.T, world *storetest.World) bool {
-	t.Helper()
-	return record(t, &world.Links, suspendedKey).Found
-}
-
-func holderOf(t *testing.T, world *storetest.World) rolelease.Holder {
-	t.Helper()
-	got := record(t, &world.Leases, "ACME.reviewer")
-	if !got.Found {
-		return rolelease.Holder{}
-	}
-	lease, err := rolelease.DecodeLease(acme("reviewer"), got.Value)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if lease.Holder == nil {
-		return rolelease.Holder{}
-	}
-	return *lease.Holder
 }
 
 type unreadable struct{ roleservice.Bucket }

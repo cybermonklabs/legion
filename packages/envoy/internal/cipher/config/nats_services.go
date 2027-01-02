@@ -48,6 +48,7 @@ const (
 	NATSBackup            NATSServiceKind = natsgrant.KindBackup
 	NATSRoleService       NATSServiceKind = natsgrant.KindRoleService
 	NATSRoleStorage       NATSServiceKind = natsgrant.KindRoleStorage
+	NATSRoleMove          NATSServiceKind = natsgrant.KindRoleMove
 	NATSAuditRead         NATSServiceKind = natsgrant.KindAuditRead
 	NATSAuditDrill        NATSServiceKind = natsgrant.KindAuditDrill
 	NATSAuditDrillControl NATSServiceKind = natsgrant.KindAuditDrillControl
@@ -65,21 +66,28 @@ var natsServiceMachines = map[NATSServiceKind]bool{
 	NATSProofFrontier: false, NATSStepDown: false, NATSOSSVFind: false, NATSOSSVFindConsumers: false,
 	NATSOperator: false, NATSProbe: false, NATSTopology: false, NATSConsumerAge: false,
 	NATSConsumerDrill: false, NATSWakeAdvisories: false, NATSCaptureRead: false, NATSSessionMove: false, NATSRoleService: false,
-	NATSRoleStorage: false, NATSConnectionCut: false,
+	NATSRoleStorage: false, NATSRoleMove: false, NATSConnectionCut: false,
 	NATSAuditRead: false, NATSAuditDrill: false, NATSAuditDrillControl: false,
 	NATSBrokerWake: false, NATSSessionWatch: false, NATSBackup: false,
 }
 
 func NATSServiceKinds() []NATSServiceKind { return slices.Sorted(maps.Keys(natsServiceMachines)) }
 
-func (kind NATSServiceKind) RequiresKubernetes() bool {
+// CheckAccount refuses an account of an identity kind that an entry of this service kind does not take, and
+// says what the entry must name. The kinds here need an account that belongs to one program.
+func (kind NATSServiceKind) CheckAccount(account identity.Kind) error {
 	switch kind {
-	case NATSProofFrontier, NATSCaptureRead, NATSAuditRead, NATSAuditDrill, NATSAuditDrillControl,
-		NATSCatchupStore, NATSCatchupAnswer, NATSConnectionCut, NATSFanout, NATSFanoutAnswer, NATSSessionWatch, NATSBackup:
-		return true
-	default:
-		return false
+	case NATSProofFrontier, NATSCaptureRead, NATSAuditRead, NATSAuditDrill, NATSAuditDrillControl, NATSConnectionCut,
+		NATSSessionWatch, NATSBackup:
+		if !boot.IsPodKind(account) {
+			return errors.New("must name a Kubernetes ServiceAccount")
+		}
+	case NATSCatchupStore, NATSCatchupAnswer, NATSFanout, NATSFanoutAnswer:
+		if !boot.IsPodKind(account) && !boot.IsTaskRoleKind(account) {
+			return errors.New("must name a Kubernetes ServiceAccount or the AWS role of its tasks")
+		}
 	}
+	return nil
 }
 
 func onlyOne(kind NATSServiceKind) bool {
@@ -125,6 +133,8 @@ func (s NATSService) User() string {
 		return natscred.RoleServiceUser
 	case NATSRoleStorage:
 		return natscred.RoleStorageUser
+	case NATSRoleMove:
+		return natscred.RoleMoveUser
 	default:
 		return natscred.ServiceUser
 	}
@@ -136,6 +146,8 @@ func (s NATSService) Users() []string {
 		return append([]string{natscred.ServiceUser, natscred.HoldCensusUser}, natslayout.OperatorUsers()...)
 	case NATSJSRead:
 		return append([]string{natscred.ServiceUser}, natslayout.JSReadUsers()...)
+	case NATSRoleMove:
+		return []string{natscred.RoleMoveUser, natscred.RoleMoveCensusUser}
 	case NATSBackup:
 		return append([]string{natscred.ServiceUser}, natslayout.BackupUsers()...)
 	}
@@ -146,7 +158,7 @@ func (s NATSService) HasUser(user string) bool {
 	switch s.Kind {
 	case NATSOperator:
 		return user == natscred.ServiceUser || user == natscred.HoldCensusUser || natslayout.IsOperatorUser(user)
-	case NATSJSRead, NATSBackup:
+	case NATSJSRead, NATSBackup, NATSRoleMove:
 		return slices.Contains(s.Users(), user)
 	}
 	return user == s.User()
@@ -205,6 +217,25 @@ func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, err
 	return services, nil
 }
 
+// RecordServices are the entries of a BROKER_NATS_SERVICES value as natsgrant.ParseProgramRecords judges a
+// stack's records by them. It leaves out the issuers that an entry names, because a record may not stand for
+// an account of Envoy's own in any cluster, so a caller needs no identity settings.
+func RecordServices(raw string) ([]natsgrant.Service, error) {
+	entries := strings.Fields(raw)
+	for i, text := range entries {
+		entries[i], _, _ = cutIssuerNames(text)
+	}
+	listed, err := ParseNATSServices(strings.Join(entries, " "), boot.Settings{})
+	if err != nil {
+		return nil, err
+	}
+	services := make([]natsgrant.Service, len(listed))
+	for i, entry := range listed {
+		services[i] = natsgrant.Service{Kind: string(entry.Kind), MachineID: entry.MachineID, Account: entry.Account.Address}
+	}
+	return services, nil
+}
+
 func oneFanoutAccount(services []NATSService) error {
 	at := func(kind NATSServiceKind) int {
 		return slices.IndexFunc(services, func(entry NATSService) bool { return entry.Kind == kind })
@@ -226,7 +257,7 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 		for _, kind := range NATSServiceKinds() {
 			kinds = append(kinds, string(kind))
 		}
-		return fmt.Errorf("%s must be <kind>/<machine id or ->/<scope>=<account> entries, scope * or - where allowed, or <KEY>[,<KEY>…] for edge-listener and proof-frontier, the kind one of %s and the account system:serviceaccount:<namespace>:<name> or google:<service account email>, got %q", NATSServicesVariable, strings.Join(kinds, ", "), text)
+		return fmt.Errorf("%s must be <kind>/<machine id or ->/<scope>=<account> entries, scope * or - where allowed, or <KEY>[,<KEY>…] for edge-listener and proof-frontier, the kind one of %s and the account %s, got %q", NATSServicesVariable, strings.Join(kinds, ", "), strings.Join(boot.NATSAccountForms(), " or "), text)
 	}
 	withAccount, names, named := cutIssuerNames(text)
 	head, account, ok := strings.Cut(withAccount, "=")
@@ -300,6 +331,8 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 			return NATSService{}, fmt.Errorf("%s entry %q holds the backup to its exchange projects, which its grant cannot be held to: it reads the stored messages of every project, so write *", NATSServicesVariable, text)
 		case NATSRoleStorage:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the role service's storage to its exchange projects, which its grant cannot be held to: its stores keep the roles of every project, so write *", NATSServicesVariable, text)
+		case NATSRoleMove:
+			return NATSService{}, fmt.Errorf("%s entry %q holds the tool that moves role groups to its exchange projects, which its grant cannot be held to: a group holds the roles of every project, so write *", NATSServicesVariable, text)
 		case NATSAuditRead:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the audit reader to its exchange projects, which its grant cannot be held to: it reads the audit event of every project's JetStream API answers, so write *", NATSServicesVariable, text)
 		case NATSAuditDrill, NATSAuditDrillControl:
@@ -318,15 +351,15 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 	default:
 		return NATSService{}, form()
 	}
-	parsed, err := ParseAccount(NATSServicesVariable, text, account)
+	parsed, err := identities.ParseNATSAccount(NATSServicesVariable, text, account)
 	if errors.Is(err, boot.ErrAccountForm) {
 		return NATSService{}, form()
 	}
 	if err != nil {
 		return NATSService{}, err
 	}
-	if entry.Kind.RequiresKubernetes() && !boot.IsPodKind(parsed.Kind) {
-		return NATSService{}, fmt.Errorf("%s entry %q must name a Kubernetes ServiceAccount", NATSServicesVariable, text)
+	if err := entry.Kind.CheckAccount(parsed.Kind); err != nil {
+		return NATSService{}, fmt.Errorf("%s entry %q %w", NATSServicesVariable, text, err)
 	}
 	entry.Account = parsed
 	if entry.Issuers, err = identities.EntryIssuers(parsed, NATSServicesVariable, text, names); err != nil {

@@ -75,12 +75,12 @@ var rules = []func(*judge){
 var (
 	holdCensus            = natslayout.Occupant{Kind: natsgrant.KindOperator, User: natscred.HoldCensusUser}
 	connectionCut         = natslayout.Occupant{Kind: natsgrant.KindConnectionCut, User: natscred.ConnectionCutUser}
+	roleMoveCensus        = natslayout.Occupant{Kind: natsgrant.KindRoleMove, User: natscred.RoleMoveCensusUser}
 	fanoutStream          = kvStream + native.FanoutBucket
 	streamLevelGet        = jsAPI + "DIRECT.GET." + fanoutStream
 	checkpointGet         = streamLevelGet + "." + kvKeys + native.FanoutBucket + "." + bus.FanoutCheckpointKeyPrefix + "*"
 	mailboxMsgDelete      = jsAPI + "STREAM.MSG.DELETE." + native.MailboxStream
 	notificationMsgDelete = jsAPI + "STREAM.MSG.DELETE." + bus.Stream
-	roleMailPurge         = jsAPI + "STREAM.PURGE." + native.RoleMailboxStream
 )
 
 func reaches(pattern string, f reviewed.Family) bool {
@@ -159,12 +159,14 @@ func staticUserAccount(j *judge) {
 	}
 }
 
-func inSystemAccount(o natslayout.Occupant) bool { return o == holdCensus || o == connectionCut }
+func inSystemAccount(o natslayout.Occupant) bool {
+	return o == holdCensus || o == connectionCut || o == roleMoveCensus
+}
 
 func systemAccount(j *judge) {
 	for _, o := range j.occupants() {
 		if o.account == natslayout.SystemAccount && !inSystemAccount(o.Occupant) {
-			j.refuse(RuleSystemAccount, o.account, occupantName(o.Occupant), "only the hold's census user and the connection-cut login sit in the system account")
+			j.refuse(RuleSystemAccount, o.account, occupantName(o.Occupant), "only the hold's census user, the connection-cut login and the census user of role-move sit in the system account")
 		}
 	}
 }
@@ -453,17 +455,21 @@ func clickHouseAccount(j *judge) {
 }
 
 func deleteImport(j *judge) {
+	type deletion struct {
+		subject string
+		takers  []string
+	}
+	deletions := []deletion{{mailboxMsgDelete, nil}, {notificationMsgDelete, nil}}
+	for n := range topology.RoleMailStreams {
+		deletions = append(deletions, deletion{jsAPI + "STREAM.PURGE." + n.Name(), []string{natslayout.RoleAccount, natslayout.RoleMoveAccount}})
+	}
 	for _, a := range j.l.Accounts {
 		for _, i := range a.ServiceImports {
 			if j.firstHoldAPI(a.Name, i) {
 				continue
 			}
-			for _, d := range []struct{ subject, taker string }{
-				{mailboxMsgDelete, ""},
-				{roleMailPurge, natslayout.RoleAccount},
-				{notificationMsgDelete, ""},
-			} {
-				if a.Name != d.taker && natsgrant.SubjectsOverlap(i.Subject, d.subject) {
+			for _, d := range deletions {
+				if !slices.Contains(d.takers, a.Name) && natsgrant.SubjectsOverlap(i.Subject, d.subject) {
 					j.refuse(RuleDeleteImport, a.Name, i.Subject, "it imports %s, which %s may not take", d.subject, a.Name)
 				}
 			}

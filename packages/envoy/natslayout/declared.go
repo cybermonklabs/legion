@@ -76,7 +76,9 @@ func stores() []store {
 		{bus.Stream, JetStreamAccount, todaysCalls},
 		{natsgrant.HoldBarrierStream, JetStreamAccount, noCalls},
 		{native.MailboxStream, MailboxesAccount, noCalls},
-		{native.RoleMailboxStream, MailboxesAccount, noCalls},
+	}
+	for n := range topology.RoleMailStreams {
+		rows = append(rows, store{n.Name(), MailboxesAccount, noCalls})
 	}
 	bucket := func(name, account string, clients clientCalls) {
 		rows = append(rows, store{kvStream + name, account, clients})
@@ -155,7 +157,7 @@ func storeAccountsOf(step Step) []string {
 var whys = map[string]string{
 	ClientsAccount:    "The callout account: every static user and every admitted kind the step places nowhere else. It holds no JetStream, so each of its requests reaches a store only through a crossing it imports.",
 	ClickHouseAccount: "ClickHouse's reader alone: it subscribes every reply inbox, which in a shared account would receive every other client's replies, and it imports only its two durables' reads.",
-	RoleAccount:       "The role service's storage identity alone, the only account the role service's protected families cross from, so no other identity writes them.",
+	RoleAccount:       "The role service's storage identity and the tool that moves role groups, alone: the protected families of roles cross from no other account of a program, so no other program writes them.",
 	FanoutAccount:     "Fan-out alone, the only account fan-out's protected families cross from, so no other identity writes them.",
 	CatchupStoreAccount: "Catch-up's storage identity alone, the only account the session records' keys, the session lists and catch-up's dead letters cross from, " +
 		"since any requester beside it could aim an answer at one of those subjects.",
@@ -225,11 +227,6 @@ func declare(step Step, in Inputs) (Layout, error) {
 	for _, st := range table {
 		holders[st.stream] = st.holderAt(step)
 	}
-	// A listener's grant names the streams that role mail is to lie in, and the table still has the one before
-	// them. Its account has to answer that they do not exist: no answer would leave the listener in doubt.
-	for n := range topology.RoleMailStreams {
-		holders[n.Name()] = holders[native.RoleMailboxStream]
-	}
 	holder := func(stream string) string { return holders[stream] }
 	storeAccounts := storeAccountsOf(step)
 
@@ -281,6 +278,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 			b.service(holder(kvStream+native.PresenceBucket), ClientsAccount, read, Response{})
 		}
 		b.service(holder(kvStream+native.PresenceBucket), ClientsAccount, jsAPI+"DIRECT.GET."+kvStream+native.PresenceBucket, streamedResponse)
+		b.service(holder(kvStream+bus.RoleClaimBucket), ClientsAccount, natsgrant.RolesTogether, streamedResponse)
 		for _, read := range natsgrant.TransferReads() {
 			b.service(holder(kvStream+native.TransfersBucket), ClientsAccount, read, Response{})
 		}
@@ -428,6 +426,18 @@ func declare(step Step, in Inputs) (Layout, error) {
 		b.service(holder(targets[c.Target]), CatchupStoreAccount, c.Call, catchupResponse(c))
 	}
 
+	for _, entry := range natsgrant.RoleMove().Publish {
+		crosses := func(i ServiceImport) bool { return bus.SubjectContains(i.Subject, entry) }
+		if slices.ContainsFunc(b.at(RoleAccount).ServiceImports, crosses) {
+			continue
+		}
+		stream := calledStream(entry)
+		if stream == "" {
+			stream = bus.Stream
+		}
+		b.service(holder(stream), RoleAccount, entry, Response{})
+	}
+
 	if step == StepContainment {
 		for _, account := range storeAccounts {
 			reads := natsgrant.JSRead().Publish
@@ -541,17 +551,21 @@ func clientsFamilies() []string {
 type writerFamily struct{ account, stream, subject string }
 
 func writerFamilies() []writerFamily {
-	return []writerFamily{
+	families := []writerFamily{
 		{BrokerWakeAccount, bus.Stream, native.BrokerWakePrefix + "*"},
 		{FanoutAccount, native.MailboxStream, native.SessionMailboxPrefix + ">"},
 		{FanoutAccount, native.MailboxStream, native.MailboxFencePrefix + ">"},
 		{FanoutAccount, bus.Stream, bus.FanoutTopicPrefix + ">"},
 		{FanoutAccount, bus.Stream, bus.AuthorityTopicPrefix + ">"},
 		{FanoutAccount, bus.Stream, native.RetirePrefix + ">"},
-		{RoleAccount, native.RoleMailboxStream, native.RoleMailboxPrefix + "*.*.*"},
-		{RoleAccount, bus.Stream, bus.KeptDaemonPrefix + ">"},
-		{RoleAccount, bus.Stream, bus.KeptExpiredSubjectPrefix + ">"},
 	}
+	for n := range topology.RoleMailStreams {
+		families = append(families, writerFamily{RoleAccount, n.Name(), n.Prefix() + "*.*.*"}, writerFamily{RoleAccount, n.Name(), n.Prefix() + contracts.RoleMailboxCutoffs})
+	}
+	return append(families,
+		writerFamily{RoleAccount, bus.Stream, bus.KeptDaemonPrefix + ">"},
+		writerFamily{RoleAccount, bus.Stream, bus.KeptExpiredSubjectPrefix + ">"},
+	)
 }
 
 func clientsKeyWrites() []string {
@@ -582,6 +596,7 @@ func placements(step Step, storeAccounts []string) []Placement {
 		place(natsgrant.KindFanoutAnswer, natscred.FanoutAnswerUser, ClientsAccount),
 		place(natsgrant.KindIntakeReceiver, natscred.ServiceUser, IntakeAccount),
 		place(natsgrant.KindRoleStorage, natscred.RoleStorageUser, RoleAccount),
+		place(natsgrant.KindRoleMove, natscred.RoleMoveUser, RoleAccount),
 		place(natsgrant.KindSessionMove, natscred.ServiceUser, MoveToolAccount),
 		place(natsgrant.KindBrokerWake, natscred.ServiceUser, BrokerWakeAccount),
 		place(natsgrant.KindJSRead, natscred.ServiceUser, readers),
@@ -593,6 +608,7 @@ func placements(step Step, storeAccounts []string) []Placement {
 		place(natsgrant.KindAuditDrillControl, natscred.AuditDrillControlUser, ClientsAccount),
 		place(natsgrant.KindSessionWatch, natscred.ServiceUser, ClientsAccount),
 		place(natsgrant.KindConnectionCut, natscred.ConnectionCutUser, SystemAccount),
+		place(natsgrant.KindRoleMove, natscred.RoleMoveCensusUser, SystemAccount),
 	)
 	for _, kind := range []string{
 		natsgrant.KindDispatch, natsgrant.KindDispatchListener, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDaemon,

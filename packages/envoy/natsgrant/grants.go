@@ -59,6 +59,8 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, jetStre
 		"RoleService()":       RoleService(),
 		"RolePassListener()":  RolePassListener(),
 		"RoleStorage()":       RoleStorage(),
+		"RoleMove()":          RoleMove(),
+		"RoleMoveCensus()":    RoleMoveCensus(),
 		"SessionMove()":       SessionMove(),
 		"AuditRead()":         AuditRead(),
 		"AuditDrill()":        AuditDrill(),
@@ -129,6 +131,11 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, jetStre
 			return nil, err
 		}
 		grants["RoleListener("+id+", "+listenerContext+")"] = roleListener
+		roleDispatchListener, err := RoleDispatchListener(id, scope)
+		if err != nil {
+			return nil, err
+		}
+		grants["RoleDispatchListener("+id+", "+listenerContext+")"] = roleDispatchListener
 	}
 	return grants, nil
 }

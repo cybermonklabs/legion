@@ -1,7 +1,6 @@
 package core_test
 
 import (
-	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -93,19 +92,6 @@ func TestAProgramAloneHearsItsMailAndAnswersAtNative(t *testing.T) {
 		}
 		at[i] = ear
 	}
-	drain := func(sub *natsgo.Subscription) []string {
-		var got []string
-		for {
-			m, err := sub.NextMsg(1)
-			if errors.Is(err, natsgo.ErrNoResponders) {
-				continue
-			}
-			if err != nil {
-				return got
-			}
-			got = append(got, string(m.Data))
-		}
-	}
 
 	for from, s := range c.servers {
 		storing := rigJetStream(t, fanout.connect(t, s.url).Conn)
@@ -120,7 +106,7 @@ func TestAProgramAloneHearsItsMailAndAnswersAtNative(t *testing.T) {
 		}
 		testwait.Span(t, noAnswer, "the first copies reach every server")
 		for to := range at {
-			drain(at[to].mail)
+			drain(t, at[to].mail)
 		}
 		once := "once from " + c.names[from]
 		_, err := storing.Publish(rigContext(t), mail, []byte(once))
@@ -137,7 +123,7 @@ func TestAProgramAloneHearsItsMailAndAnswersAtNative(t *testing.T) {
 			return n, n > 0
 		})
 		testwait.Span(t, noAnswer, "the first calls arrive")
-		drain(calls)
+		drain(t, calls)
 		require.NoError(t, asker.PublishRequest(call, answer, []byte(once)))
 		question, err := calls.NextMsg(noAnswer)
 		require.NoError(t, err)
@@ -145,12 +131,12 @@ func TestAProgramAloneHearsItsMailAndAnswersAtNative(t *testing.T) {
 		require.NoError(t, question.Respond([]byte(once)))
 		require.NoError(t, serving.Flush())
 		testwait.Span(t, noAnswer, "a second copy comes as fast as the first")
-		require.Empty(t, drain(calls), "the read service heard one call twice")
+		require.Empty(t, drain(t, calls), "the read service heard one call twice")
 		for to := range at {
-			require.Equal(t, []string{once}, drain(at[to].mail), "the mail of the program on %s", c.names[to])
-			require.Equal(t, []string{once}, drain(at[to].answers), "the answer to the program on %s", c.names[to])
-			require.Equal(t, []string{once}, drain(at[to].atSessions), "the answer in the account of the agents on %s", c.names[to])
-			drain(at[to].atClients)
+			require.Equal(t, []string{once}, drain(t, at[to].mail), "the mail of the program on %s", c.names[to])
+			require.Equal(t, []string{once}, drain(t, at[to].answers), "the answer to the program on %s", c.names[to])
+			require.Equal(t, []string{once}, drain(t, at[to].atSessions), "the answer in the account of the agents on %s", c.names[to])
+			drain(t, at[to].atClients)
 		}
 		require.NoError(t, calls.Unsubscribe())
 		require.NoError(t, serving.Flush())
@@ -171,6 +157,6 @@ func TestAProgramAloneHearsItsMailAndAnswersAtNative(t *testing.T) {
 	}
 	testwait.Span(t, noAnswer, "an answer that crosses comes as fast as the one that the tap heard")
 	for to := range at {
-		require.Empty(t, drain(at[to].answers), "the program on %s heard an answer of the server to somebody else's question", c.names[to])
+		require.Empty(t, drain(t, at[to].answers), "the program on %s heard an answer of the server to somebody else's question", c.names[to])
 	}
 }

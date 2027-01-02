@@ -2,10 +2,15 @@ package roleservice_test
 
 import (
 	"context"
+	"errors"
+	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
@@ -15,42 +20,72 @@ const day = 24 * time.Hour
 
 func TestALeaseEnds30DaysAfterItsHolderWentIfNoMailWaits(t *testing.T) {
 	for _, row := range []struct {
-		what    string
-		last    func(s *passScene)
-		refused string
-		stands  bool
+		what   string
+		last   func(s *passScene)
+		hook   storetest.Hook
+		fails  bool
+		stands bool
 	}{
-		{"no mail waits", func(*passScene) {}, "", false},
-		{"mail waits", func(s *passScene) { s.stores("reviewer", "m1") }, "", true},
-		{"a copy cannot be read", func(s *passScene) { s.world.Mail.Break(s.stores("reviewer", "m1"), true) }, "", true},
-		{"the mail cannot be listed", func(*passScene) {}, "Mail.Subjects", true},
+		{"no mail waits", func(*passScene) {}, refuses(""), false, false},
+		{"mail waits", func(s *passScene) { s.stores("reviewer", "m1") }, refuses(""), false, true},
+		{"mail waits behind one empty answer", func(s *passScene) { s.stores("reviewer", "m1") }, emptyOnce("Mail.Subjects"), false, true},
+		{"a copy cannot be read", func(s *passScene) { s.world.Mail.Break(s.stores("reviewer", "m1"), true) }, refuses(""), false, true},
+		{"the mail cannot be listed", func(*passScene) {}, refuses("Mail.Subjects"), true, true},
 	} {
 		t.Run(row.what, func(t *testing.T) {
 			s := newPassScene(t)
 			s.claims("reviewer", "ses_a", native.RoleClaimModeSoft)
 			s.world.Gone("ses_a", "p")
+			s.world.Pass(2 * time.Minute)
 			s.pass()
 			s.world.Pass(30 * day)
 			row.last(s)
-			err := s.on(storetest.Around(s.world.Stores(), refuses(row.refused))).Pass(t.Context())
-			if stands := record(t, &s.world.Leases, "ACME.reviewer").Found; stands != row.stands || (err != nil) != (row.refused != "") {
+			err := s.on(storetest.Around(s.world.Stores(), row.hook)).Pass(t.Context())
+			if stands := record(t, &s.world.Leases, "ACME.reviewer").Found; stands != row.stands || (err != nil) != row.fails {
 				t.Errorf("the lease stands: %t, want %t (Pass = %v)", stands, row.stands, err)
 			}
 		})
 	}
 }
 
+func emptyOnce(what string) storetest.Hook {
+	var asked atomic.Bool
+	return func(_ context.Context, call storetest.Call, do func() error) error {
+		if call.Name == what && !asked.Swap(true) {
+			return nil
+		}
+		return do()
+	}
+}
+
+// Each pass has an engine of its own, as after a change of the connection.
 func TestTheCleanUpRunsOnceAnHour(t *testing.T) {
 	s := newPassScene(t)
 	s.releases("reviewer", "ses_a", native.RoleReleaseModeRelease, s.claims("reviewer", "ses_a", native.RoleClaimModeSoft))
 	s.world.Pass(3*day - 30*time.Minute)
 	stands := func(after time.Duration) bool {
 		s.world.Pass(after)
+		s.engine = s.on(s.world.Stores())
 		s.pass()
 		return record(t, &s.world.Leases, "ACME.reviewer").Found
 	}
-	first, within, hour := stands(0), stands(time.Hour-1), stands(1)
-	if !first || !within || hour {
+	first, within := stands(0), stands(time.Hour-1)
+	cut, end := context.WithCancel(t.Context())
+	end()
+	s.world.Pass(1)
+	if err := s.engine.Pass(cut); err == nil {
+		t.Error("a pass that is cut is whole")
+	}
+	away := s.on(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+		if store, _, _ := strings.Cut(call.Name, "."); slices.Contains([]string{"Leases", "Links", "Outcomes", "Held", "Mail"}, store) {
+			return roleservice.ErrAway
+		}
+		return do()
+	}))
+	if err := away.Pass(t.Context()); !errors.Is(err, roleservice.ErrAway) {
+		t.Errorf("a pass without the servers of the leases = %v, want %v", err, roleservice.ErrAway)
+	}
+	if hour := stands(0); !first || !within || hour {
 		t.Errorf("the lease stands in the first pass %t, within the hour %t, and after it %t; want true, true, false", first, within, hour)
 	}
 }

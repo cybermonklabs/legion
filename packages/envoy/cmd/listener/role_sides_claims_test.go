@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -33,46 +34,44 @@ import (
 const sidesThird = "ses_sides_third"
 
 type lateWrites struct {
+	mu      sync.Mutex
+	passes  int
+	holds   bool
+	waiting []func()
+}
+
+type lateConn struct {
 	net.Conn
-
-	mu    sync.Mutex
-	holds bool
-	held  []byte
+	writes *lateWrites
 }
 
-func (w *lateWrites) Dial(network, address string) (net.Conn, error) {
-	conn, err := net.Dial(network, address)
-	w.Conn = conn
-	return w, err
-}
-
-func (w *lateWrites) Write(p []byte) (int, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if !w.holds {
-		return w.Conn.Write(p)
+func (c lateConn) Write(p []byte) (int, error) {
+	c.writes.mu.Lock()
+	defer c.writes.mu.Unlock()
+	if !c.writes.holds && bytes.Contains(p, []byte(native.RoleServicePrefix+native.RoleCallVerbClaim+".")) {
+		c.writes.holds = c.writes.passes == 0
+		c.writes.passes--
 	}
-	w.held = append(w.held, p...)
+	if !c.writes.holds {
+		return c.Conn.Write(p)
+	}
+	late := slices.Clone(p)
+	c.writes.waiting = append(c.writes.waiting, func() { _, _ = c.Conn.Write(late) })
 	return len(p), nil
-}
-
-func (w *lateWrites) hold() {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.holds = true
-}
-
-func (w *lateWrites) holdsCall(verb string) bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return bytes.Contains(w.held, []byte("HPUB "+native.RoleServicePrefix+verb+"."))
 }
 
 func (w *lateWrites) letGo() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	_, _ = w.Conn.Write(w.held)
-	w.holds, w.held = false, nil
+	for _, write := range w.waiting {
+		write()
+	}
+	w.holds, w.waiting = false, nil
+}
+
+func (w *lateWrites) Dial(network, address string) (net.Conn, error) {
+	conn, err := net.Dial(network, address)
+	return lateConn{conn, w}, err
 }
 
 func (r *sidesRig) atCall(call int32, then func()) (restore func()) {
@@ -130,6 +129,12 @@ func TestAClaimThatIsLongOnItsWayTakesTheRoleFromNobodyWhoCameLater(t *testing.T
 			requireStatus(t, rig.release(t, third, sidesThird, "epoch-1", sidesRole), http.StatusOK, "the third session's release")
 		}, false},
 		{"never held", func(*testing.T, *sidesRig, string) {}, false},
+		{"held, and nobody can say which projects are private", func(t *testing.T, rig *sidesRig, _ string) {
+			const hidden = "ses_sides_hidden"
+			rig.takes(t, rig.register(t, hidden, "epoch-1", "PRIV"), hidden, sidesRole)
+			rig.makePrivate(t, "PRIV")
+			rolestoretest.Drop(t, rig.admin, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey)
+		}, false},
 		{"free, and overtaken once before", func(*testing.T, *sidesRig, string) {}, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -145,7 +150,7 @@ func TestAClaimThatIsLongOnItsWayTakesTheRoleFromNobodyWhoCameLater(t *testing.T
 			}
 			t.Cleanup(slow.Close)
 			service := rig.deps.sides.service
-			answers := make(chan *natsgo.Msg, 8)
+			answers := make(chan *natsgo.Msg, 64)
 			if _, err := rig.admin.ChanSubscribe(service.replies+".>", answers); err != nil {
 				t.Fatal(err)
 			}
@@ -154,23 +159,21 @@ func TestAClaimThatIsLongOnItsWayTakesTheRoleFromNobodyWhoCameLater(t *testing.T
 			}
 			hears := service.conn
 			service.conn = func() *natsgo.Conn { return slow }
-			claim := int32(2)
 			if row.refused {
 				defer rig.atCall(2, func() { rig.claimsDirectly(t, sidesThird, sidesRole) })()
-				claim = 4
+				writes.passes = 1
 			}
-			restore := rig.atCall(claim, writes.hold)
 			answered := make(chan *httptest.ResponseRecorder, 1)
 			go func() {
 				answered <- rig.claimRole(t, late, "/v1/roles/set", map[string]any{"session_id": sidesHolder, "role": sidesRole})
 			}()
-			for range claim - 1 {
-				testwait.Receive(t, "the answers before the claim that is late", answers)
-			}
-			testwait.Eventually(t, "the claim to be on its way", func() bool { return writes.holdsCall(native.RoleCallVerbClaim) })
+			testwait.Eventually(t, "the claim to be on its way", func() bool {
+				writes.mu.Lock()
+				defer writes.mu.Unlock()
+				return len(writes.waiting) != 0
+			})
 			rig.harness.sessionClock.Advance(listenerSendRequestBudget)
 			requireLostClaim(t, testwait.Receive(t, "the claim to end with its caller's time", answered), "a claim that is still on its way")
-			restore()
 			service.conn = hears
 
 			epoch := rig.takes(t, next, sidesOther, sidesRole)
@@ -182,8 +185,8 @@ func TestAClaimThatIsLongOnItsWayTakesTheRoleFromNobodyWhoCameLater(t *testing.T
 			}
 			writes.letGo()
 			testwait.Receive(t, "the service's answer to the late claim", answers)
-			if lease := rig.lease(t, sidesRole); lease.Holder == nil || lease.Holder.Session != sidesOther || lease.HolderEpoch != epoch {
-				t.Errorf("after the late claim the lease is %+v (holder %+v), want %s with epoch %d", lease, lease.Holder, sidesOther, epoch)
+			if held := rig.storedHolder(t, sidesRole); held.session != sidesOther || held.epoch != epoch {
+				t.Errorf("after the late claim the lease is %+v, want %s with epoch %d", held, sidesOther, epoch)
 			}
 		})
 	}
@@ -191,14 +194,26 @@ func TestAClaimThatIsLongOnItsWayTakesTheRoleFromNobodyWhoCameLater(t *testing.T
 
 func TestAHardClaimThatIsOvertakenWhileItsCallerWaitsStillGetsTheRole(t *testing.T) {
 	t.Parallel()
-	for _, held := range []bool{true, false} {
-		t.Run(map[bool]string{true: "held before", false: "free before"}[held], func(t *testing.T) {
+	for _, row := range []struct {
+		name          string
+		held, unknown bool
+	}{
+		{"held before", true, false},
+		{"free before", false, false},
+		{"held before, and nobody knows whether either holder runs", true, true},
+		{"free before, and nobody knows whether the holder in between runs", false, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := onlyService(t)
 			token, third := rig.register(t, sidesHolder, "epoch-1", "INFRA"), rig.register(t, sidesThird, "epoch-1", "INFRA")
 			rig.register(t, sidesOther, "epoch-1", "INFRA")
-			if held {
+			if row.held {
 				rig.takes(t, third, sidesThird, sidesRole)
+			}
+			if row.unknown {
+				rig.dropsPresence(t, sidesThird, "epoch-1")
+				rig.dropsPresence(t, sidesOther, "epoch-1")
 			}
 			between := uint64(0)
 			calls := rig.watchCalls(t)
@@ -216,6 +231,67 @@ func TestAHardClaimThatIsOvertakenWhileItsCallerWaitsStillGetsTheRole(t *testing
 				t.Errorf("the lease is %+v (holder %+v), want %s, who claimed last", lease, lease.Holder, sidesHolder)
 			}
 		})
+	}
+}
+
+func TestAHardClaimGetsTheRoleAtOnceWhileNobodyKnowsWhetherTheHolderRuns(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, session, process string }{
+		{"the holder's own session, from a new process", sidesHolder, "epoch-2"},
+		{"another session", sidesOther, "epoch-1"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := onlyService(t)
+			tokens := map[string]string{}
+			for _, session := range []string{sidesHolder, sidesOther} {
+				tokens[session] = rig.register(t, session, "epoch-1", "INFRA")
+			}
+			epoch := rig.takes(t, tokens[sidesHolder], sidesHolder, sidesRole)
+			rig.dropsPresence(t, sidesHolder, "epoch-1")
+			requireFollowsRole(t, rig, "before the claims", sidesHolder, true)
+			claim := map[string]any{"session_id": row.session, "role": sidesRole, "client_instance_id": row.process}
+			const why = "it cannot say now who holds the role"
+			requireTryAgain(t, rig.claimRole(t, tokens[row.session], "/v1/roles/set-if-holder", claim), "a claim with a condition", listenerwire.CodeRoleClaimNotWritten, "", why)
+			claim["soft"] = true
+			requireTryAgain(t, rig.claimRole(t, tokens[row.session], "/v1/roles/set", claim), "a soft claim", listenerwire.CodeRoleClaimNotWritten, "", why)
+			if held := rig.storedHolder(t, sidesRole); held.session != sidesHolder || held.epoch != epoch {
+				t.Errorf("after both the lease is %+v, want %s with epoch %d", held, sidesHolder, epoch)
+			}
+
+			delete(claim, "soft")
+			calls := rig.watchCalls(t)
+			requireStatus(t, rig.claimRole(t, tokens[row.session], "/v1/roles/set", claim), http.StatusOK, "a hard claim")
+			if claims := rig.claimsAmong(t, calls); len(claims) != 1 || claims[0].Mode != native.RoleClaimModeHard || claims[0].IfEpoch == nil || *claims[0].IfEpoch != epoch {
+				t.Errorf("the service got the claims %+v, want one hard one under epoch %d", claims, epoch)
+			}
+			if held := rig.storedHolder(t, sidesRole); held.session != row.session || held.process != row.process || held.epoch <= epoch {
+				t.Errorf("after the hard claim the lease is %+v, want %s in process %s with an epoch after %d", held, row.session, row.process, epoch)
+			}
+			for _, session := range []string{sidesHolder, sidesOther} {
+				requireFollowsRole(t, rig, "after the hard claim", session, session == row.session)
+			}
+		})
+	}
+}
+
+func (r *sidesRig) dropsPresence(t *testing.T, session, process string) {
+	t.Helper()
+	presence, err := native.PresenceKey(session, process)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rolestoretest.Drop(t, r.admin, native.PresenceBucket, presence)
+}
+
+func requireFollowsRole(t *testing.T, rig *sidesRig, when, session string, want bool) {
+	t.Helper()
+	interest, err := rig.deps.registry.ReadInterestFromLeader(testwait.Context(t), session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if follows := slices.Contains(interest.Topics, contracts.RoleTopicPrefix+sidesRole); follows != want {
+		t.Errorf("%s the record of %s has the topics %v, want the role's among them: %t", when, session, interest.Topics, want)
 	}
 }
 
@@ -427,6 +503,18 @@ func TestTheClientRepeatsAClaimThatTheServiceLeftOpenWithAConditionAndTakesTheRo
 				t.Errorf("the lease is %+v (holder %+v), want %s with epoch %d", lease, lease.Holder, holder, epoch)
 			}
 		})
+	}
+}
+
+func TestAClaimThatLandedAtTheServiceIsAnsweredAsItStandsWhereTheSessionsRowIsNotWritten(t *testing.T) {
+	t.Parallel()
+	rig, _ := newLaneRig(t)
+	epoch := rig.takes(t, signSidesSession(t, rig.broker, rig.caller.JKT(), sidesHolder, sidesPerson, "", "INFRA"), sidesHolder, sidesRole)
+	if lease := rig.lease(t, sidesRole); epoch == 0 || lease.Holder == nil || lease.Holder.Session != sidesHolder || lease.HolderEpoch != epoch {
+		t.Errorf("the claim is answered with epoch %d and the lease is %+v (holder %+v), want %s with that epoch", epoch, lease, lease.Holder, sidesHolder)
+	}
+	if row, _ := rig.deps.registry.Cached(sidesHolder); slices.Contains(row.Topics, contracts.RoleTopicPrefix+sidesRole) {
+		t.Errorf("UNKNOWN: the row follows %v, so its write did not fail", row.Topics)
 	}
 }
 

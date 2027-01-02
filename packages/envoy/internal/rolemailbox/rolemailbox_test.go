@@ -11,9 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/rolemailbox/rolemailboxtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const (
@@ -52,8 +54,8 @@ func newFixture() *fixture {
 
 func (f *fixture) put(t *testing.T, to rolemailbox.Name, id rolemailbox.ID, body string) rolemailbox.Ref {
 	t.Helper()
-	if err := f.Put(t.Context(), to, id, map[string]string{"record": string(id)}, []byte(body)); err != nil {
-		t.Fatalf("put %s: %v", id, err)
+	if there, err := f.Put(t.Context(), to, id, map[string]string{"record": string(id)}, []byte(body), rolemailbox.Cutoff{}); err != nil || there != nil {
+		t.Fatalf("put %s: %+v, %v", id, there, err)
 	}
 	c, err := f.store.Read(t.Context(), string(to)+"."+string(id))
 	if err != nil {
@@ -156,15 +158,22 @@ func TestPage(t *testing.T) {
 		put   string
 		see   map[rolemailbox.ID]rolemailbox.Answer
 		bytes int
+		after uint64
 		ids   string
 		next  uint64
 		more  bool
+		err   error
 	}{
+		{name: "an empty mailbox gives back the place that was asked for", after: 7, next: 7},
 		{name: "exactly a hundred is the end", put: numbered(1, 100), ids: numbered(1, 100), next: 100},
 		{name: "a hidden copy is passed over and takes no bytes", put: "aa bb cc dd", bytes: 4,
 			see: map[rolemailbox.ID]rolemailbox.Answer{"bb": rolemailbox.No, "dd": rolemailbox.No}, ids: "aa cc", next: 4},
-		{name: "a copy that nobody can judge ends the page, with no more to read now", put: numbered(1, 150),
-			see: map[rolemailbox.ID]rolemailbox.Answer{"002": rolemailbox.Unknown}, ids: "001", next: 1},
+		{name: "a copy that nobody can judge ends the page, with more to read", put: numbered(1, 3),
+			see: map[rolemailbox.ID]rolemailbox.Answer{"002": rolemailbox.Unknown}, ids: "001", next: 1, more: true},
+		{name: "one behind a hidden copy ends it too", put: "aa bb cc",
+			see: map[rolemailbox.ID]rolemailbox.Answer{"aa": rolemailbox.No, "bb": rolemailbox.Unknown}, next: 1, more: true},
+		{name: "the next copy is one that nobody can judge", put: "aa bb cc", after: 1,
+			see: map[rolemailbox.ID]rolemailbox.Answer{"bb": rolemailbox.Unknown}, err: rolemailbox.ErrTryAgain},
 		{name: "the bytes of a page", put: "aa bb cc", bytes: 4, ids: "aa bb", next: 2, more: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -176,13 +185,13 @@ func TestPage(t *testing.T) {
 			if row.bytes > 0 {
 				f.PageBytes = row.bytes
 			}
-			page, err := f.Page(t.Context(), inbox, &owner{see: row.see}, &owner{}, 0)
+			page, err := f.Page(t.Context(), inbox, &owner{see: row.see}, &owner{}, row.after)
 			var ids []string
 			for _, c := range page.Copies {
 				ids = append(ids, string(c.Body))
 			}
-			if got := strings.Join(ids, " "); err != nil || got != row.ids || page.Next != row.next || page.More != row.more {
-				t.Errorf("read %q, next %d, more %t, %v\nwant %q, next %d, more %t", got, page.Next, page.More, err, row.ids, row.next, row.more)
+			if got := strings.Join(ids, " "); !errors.Is(err, row.err) || got != row.ids || page.Next != row.next || page.More != row.more {
+				t.Errorf("read %q, next %d, more %t, %v\nwant %q, next %d, more %t, %v", got, page.Next, page.More, err, row.ids, row.next, row.more, row.err)
 			}
 		})
 	}
@@ -313,6 +322,36 @@ func TestTheFirstEndOfACopyStandsAndAPageHidesACopyItsAgeMayEnd(t *testing.T) {
 	}
 }
 
+func TestFinishEndsEndsNothingForItsAge(t *testing.T) {
+	t.Parallel()
+	f := newFixture()
+	store := f.watch()
+	o := &owner{decided: map[rolemailbox.ID]rolemailbox.End{}}
+	for id, stands := range map[rolemailbox.ID]rolemailbox.End{"old": {Expired: true}, "refused": {Reason: "no form for it"}, "taken": {Confirmed: true}} {
+		stands.Sequence = f.put(t, inbox, id, "x").Sequence
+		o.decided[id] = stands
+	}
+	o.still = func(id rolemailbox.ID) bool { return slices.Contains(strings.Fields(f.ids(t)), string(id)) }
+	f.put(t, inbox, "broken", "x")
+	f.breakCopy(inbox, "broken")
+	f.put(t, inbox, "due", "x")
+	f.now = f.now.Add(maxAge)
+	store.reads()
+
+	for _, read := range []string{"broken due old refused taken", "broken due"} {
+		unreadable, err := f.FinishEnds(t.Context(), inbox, o)
+		if got, left := store.reads(), f.ids(t); got != read || left != "broken due" || unreadable != 1 || err != nil {
+			t.Errorf("it read %q and left %q, unreadable %d, %v; want %q, %q and 1", got, left, unreadable, err, read, "broken due")
+		}
+	}
+	if want := []string{"told expired old", "gap old", "told no form for it refused"}; !slices.Equal(o.log, want) {
+		t.Errorf("the owner heard %q\nwant %q", o.log, want)
+	}
+	if _, err := f.Expire(t.Context(), inbox, o); err != nil || f.ids(t) != "broken" || !o.decided["due"].Expired {
+		t.Errorf("once its age counts, a copy whose end could have stood leaves %q, %v", f.ids(t), err)
+	}
+}
+
 type watched struct {
 	rolemailbox.Store
 	before func(id string)
@@ -327,12 +366,10 @@ func (f *fixture) watch() *watched {
 	return w
 }
 
-func (w *watched) Subjects(ctx context.Context, of rolemailbox.Name) ([]string, error) {
-	subjects, err := w.Store.Subjects(ctx, of)
-	if of == "" {
-		w.listed()
-	}
-	return subjects, err
+func (w *watched) Parts(ctx context.Context) []rolemailbox.Part {
+	parts := w.Store.Parts(ctx)
+	w.listed()
+	return parts
 }
 
 func (w *watched) Read(ctx context.Context, subject string) (rolemailbox.Copy, error) {
@@ -353,13 +390,51 @@ func (w *watched) reads() string {
 	return read
 }
 
+func TestExpireReadsOnlyWhatCanBeDue(t *testing.T) {
+	t.Parallel()
+	f := newFixture()
+	store := f.watch()
+	expire := func(step, read string, ended, unreadable int) {
+		t.Helper()
+		o := &owner{still: func(rolemailbox.ID) bool { return true }}
+		f.ended = nil
+		gotUnreadable, err := f.Expire(t.Context(), inbox, o)
+		if got := store.reads(); err != nil || got != read || len(f.ended) != ended || gotUnreadable != unreadable {
+			t.Errorf("%s: read %q, ended %+v, unreadable %d, %v; want %q, %d and %d", step, got, f.ended, gotUnreadable, err, read, ended, unreadable)
+		}
+	}
+	f.put(t, inbox, "old", "x")
+	f.now = f.now.Add(time.Nanosecond)
+	for _, id := range strings.Fields(numbered(1, 50)) {
+		f.put(t, inbox, rolemailbox.ID(id), "x")
+	}
+	if _, err := f.Waiting(t.Context(), inbox); err != nil {
+		t.Fatal(err)
+	}
+	store.reads()
+	f.now = f.now.Add(maxAge - time.Nanosecond)
+	expire("one of 51 is due", "old", 1, 0)
+	f.put(t, inbox, "broken", "x")
+	f.put(t, inbox, "new", "x")
+	f.breakCopy(inbox, "broken")
+	for range 2 {
+		expire("one that cannot be read, and one that nobody has looked at", "broken new", 0, 1)
+	}
+}
+
 func TestWaiting(t *testing.T) {
 	t.Parallel()
 	f := newFixture()
 	store := f.watch()
 	expect := func(step string, of rolemailbox.Name, read string, want ...string) {
 		t.Helper()
-		boxes, err := f.Waiting(t.Context(), of)
+		var boxes []rolemailbox.Mailbox
+		var err error
+		if of == "" {
+			boxes, _, err = f.All(t.Context())
+		} else {
+			boxes, err = f.Waiting(t.Context(), of)
+		}
 		var got []string
 		for _, box := range boxes {
 			text := strings.TrimPrefix(string(box.Name), "notifications.envoy.mailbox.role.ACME.") + ":"
@@ -371,6 +446,7 @@ func TestWaiting(t *testing.T) {
 			}
 			got = append(got, fmt.Sprintf("%s, due %t, unreadable %d", text, box.Due, box.Unreadable))
 		}
+		slices.Sort(got)
 		if err != nil || !slices.Equal(got, want) {
 			t.Errorf("%s: %q, %v\nwant %q", step, got, err, want)
 		}
@@ -385,10 +461,12 @@ func TestWaiting(t *testing.T) {
 		}
 		store.reads()
 	}
-	check := func(of rolemailbox.Name) {
+	check := func(names ...rolemailbox.Name) {
 		t.Helper()
-		if _, err := f.Expire(t.Context(), of, &owner{}); err != nil {
-			t.Fatalf("expire %s: %v", of, err)
+		for _, of := range names {
+			if _, err := f.Expire(t.Context(), of, &owner{}); err != nil {
+				t.Fatalf("expire %s: %v", of, err)
+			}
 		}
 		store.reads()
 	}
@@ -399,16 +477,16 @@ func TestWaiting(t *testing.T) {
 	b := f.put(t, inbox, "b", "x")
 	expect("one mailbox that this box has not checked", inbox, "b z", "one: z b, due true, unreadable 0")
 	expect("all of them", "", "a", "one: z b, due true, unreadable 0", "onetwo: a, due true, unreadable 0")
-	check("")
+	check(inbox, other)
 	expect("copies that this box checked", "", "", "one: z b, due false, unreadable 0", far)
 	c := f.put(t, inbox, "c", "x")
 	expect("a new copy costs one read", inbox, "c", "one: z b c, due true, unreadable 0")
-	check("")
+	check(inbox, other)
 	end(z)
 	expect("a copy that ended, and the others are still known", "", "", "one: b c, due false, unreadable 0", far)
 	z = f.put(t, inbox, "z", "x")
 	expect("one stored again after a call that did not list it", inbox, "z", "one: b c z, due true, unreadable 0")
-	check("")
+	check(inbox, other)
 	f.put(t, broken, "d", "no note")
 	f.put(t, broken, "e", "x")
 	f.breakCopy(broken, "e")
@@ -425,9 +503,50 @@ func TestWaiting(t *testing.T) {
 	check(inbox)
 	expect("one stored again under its id is young", inbox, "", "one: b, due false, unreadable 0")
 	f.store.StopLeader(true)
-	if got, err := f.Waiting(t.Context(), ""); !errors.Is(err, rolemailbox.ErrTryAgain) || got != nil {
+	if got, _, err := f.All(t.Context()); !errors.Is(err, rolemailbox.ErrTryAgain) || got != nil {
 		t.Errorf("without a leader: %+v, %v", got, err)
 	}
+}
+
+func TestAPartWithoutALeaderHidesNoOther(t *testing.T) {
+	t.Parallel()
+	f := newFixture()
+	store := f.watch()
+	f.put(t, inbox, "a", "x")
+	f.put(t, other, "b", "x")
+	f.put(t, broken, "c", "x")
+	list := func(step string, want error, names ...rolemailbox.Name) {
+		t.Helper()
+		boxes, _, err := f.All(t.Context())
+		var got []rolemailbox.Name
+		for _, box := range boxes {
+			got = append(got, box.Name)
+		}
+		slices.Sort(got)
+		if !errors.Is(err, want) || !slices.Equal(got, names) {
+			t.Errorf("%s: %q, %v; want %q and %v", step, got, err, names, want)
+		}
+	}
+	list("all parts", nil, inbox, other, broken)
+	store.reads()
+	f.put(t, inbox, "d", "x")
+	f.store.StopLeader(true, broken)
+	list("one part silent", rolemailbox.ErrTryAgain, inbox, other)
+	if _, err := f.Page(t.Context(), broken, &owner{}, &owner{}, 0); !errors.Is(err, rolemailbox.ErrTryAgain) {
+		t.Errorf("a page of a mailbox in the silent part: %v", err)
+	}
+	if got := f.page(t, inbox, 0); got != "x x, next 3, more false" {
+		t.Errorf("a page of another one: %q", got)
+	}
+	store.reads()
+	f.store.StopLeader(false, broken)
+	list("all parts again", nil, inbox, other, broken)
+	if read := store.reads(); read != "" {
+		t.Errorf("once the part answers again %q is read anew", read)
+	}
+	f.put(t, broken, "e", "x")
+	store.before = func(id string) { f.store.StopLeader(id == "e", broken) }
+	list("one part that falls silent between its list and a read", rolemailbox.ErrTryAgain, inbox, other)
 }
 
 func (f *fixture) page(t *testing.T, of rolemailbox.Name, after uint64) string {
@@ -450,7 +569,7 @@ func TestAPageOfAKnownMailboxReadsOnlyWhatItGives(t *testing.T) {
 	for _, id := range strings.Fields(numbered(1, 150)) {
 		f.put(t, inbox, rolemailbox.ID(id), id)
 	}
-	if _, err := f.Waiting(t.Context(), ""); err != nil {
+	if _, _, err := f.All(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	store.reads()
@@ -530,7 +649,7 @@ func TestAnOldListTakesNoCopyFromAnotherCall(t *testing.T) {
 	}
 	go func() {
 		defer close(ended)
-		if _, err := f.Waiting(t.Context(), ""); err != nil {
+		if _, _, err := f.All(t.Context()); err != nil {
 			t.Error(err)
 		}
 	}()
@@ -558,7 +677,7 @@ func TestASlowMailboxHoldsUpNoOther(t *testing.T) {
 	}
 	go func() {
 		defer close(ended)
-		if boxes, err := f.Waiting(t.Context(), ""); err != nil || len(boxes) != 2 {
+		if boxes, _, err := f.All(t.Context()); err != nil || len(boxes) != 2 {
 			t.Errorf("the slow list: %+v, %v", boxes, err)
 		}
 	}()
@@ -601,14 +720,17 @@ func TestPutAndFind(t *testing.T) {
 	f := newFixture()
 	f.PageBytes = 4
 	f.put(t, inbox, "a", "four")
-	if err := f.Put(t.Context(), inbox, "b", nil, []byte("fives")); !errors.Is(err, rolemailbox.ErrTooLarge) {
+	if _, err := f.Put(t.Context(), inbox, "b", nil, []byte("fives"), rolemailbox.Cutoff{}); !errors.Is(err, rolemailbox.ErrTooLarge) {
 		t.Errorf("one byte more than a page takes: %v", err)
 	}
 	for _, id := range []rolemailbox.ID{"", "*", "b.c", "b c"} {
 		_, err := f.Find(t.Context(), inbox, id)
-		if put := f.Put(t.Context(), inbox, id, nil, nil); !errors.Is(put, rolemailbox.ErrInvalid) || !errors.Is(err, rolemailbox.ErrInvalid) {
+		if _, put := f.Put(t.Context(), inbox, id, nil, nil, rolemailbox.Cutoff{}); !errors.Is(put, rolemailbox.ErrInvalid) || !errors.Is(err, rolemailbox.ErrInvalid) {
 			t.Errorf("the id %q: put %v, find %v", id, put, err)
 		}
+	}
+	if there, err := f.Put(t.Context(), inbox, "a", nil, []byte("more"), rolemailbox.Cutoff{}); err != nil || there == nil || string(there.Body) != "four" {
+		t.Errorf("a put under an id that is taken gives back %+v, %v, want the copy that is there", there, err)
 	}
 	if left := f.ids(t); left != "a" {
 		t.Errorf("the mailbox holds %q", left)
@@ -623,11 +745,11 @@ func TestALostStoreIsANewOne(t *testing.T) {
 	f := newFixture()
 	f.put(t, inbox, "a", "before")
 	f.breakCopy(inbox, "a")
-	before, _ := f.Identity(t.Context())
+	before, _ := f.Identity(t.Context(), inbox)
 	f.store.Lose()
 	ref := f.put(t, inbox, "a", "after")
 	got, err := f.Find(t.Context(), inbox, "a")
-	if after, _ := f.Identity(t.Context()); after == before || ref.Sequence != 1 || err != nil || string(got.Body) != "after" {
+	if after, _ := f.Identity(t.Context(), inbox); after == before || ref.Sequence != 1 || err != nil || string(got.Body) != "after" {
 		t.Errorf("%q became %q, and the first copy is %+v, %v", before, after, got, err)
 	}
 }
@@ -638,7 +760,6 @@ func TestStoreContract(t *testing.T) {
 		store := rolemailboxtest.NewStore(time.Now, rolemailboxtest.Room)
 		return rolemailboxtest.Rig{
 			Store:  store,
-			Prefix: "notifications.envoy.mailbox.test.",
 			Others: []rolemailbox.Store{store},
 			Break: func(_ *testing.T, unopenable, damaged string) func() {
 				store.Break(unopenable, true)
@@ -646,13 +767,19 @@ func TestStoreContract(t *testing.T) {
 				return func() { store.Break(unopenable, false) }
 			},
 			Aim: func(_ *testing.T, subject, _ string) { store.Aim(subject) },
-			Pull: func(t *testing.T) string {
-				const subject = "notifications.agent.ses_1"
-				if err := store.Put(t.Context(), subject, nil, []byte("pulled")); err != nil {
-					t.Fatal(err)
+			Barriers: func(*testing.T) {
+				for n := range topology.RoleMailStreams {
+					store.Aim(rolemailboxtest.Barrier(n))
 				}
-				return subject
 			},
+			Stray: func(_ *testing.T, ours map[string]string) (foreign []string, own string) {
+				store.Aim("notifications.agent.ses_1")
+				store.Aim("notifications.agent.ses_2")
+				store.Stray("notifications.agent.ses_3", ours)
+				return []string{"notifications.agent.ses_1", "notifications.agent.ses_2"}, "notifications.agent.ses_3"
+			},
+			Stored: func(*testing.T) []string { return store.Stored() },
+			CutOff: func(_ *testing.T, group contracts.CutoffGroup, number uint64) { store.CutOff(group, number) },
 			StopLeader: func(*testing.T) func() {
 				store.StopLeader(true)
 				return func() { store.StopLeader(false) }

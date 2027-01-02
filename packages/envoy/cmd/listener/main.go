@@ -49,6 +49,7 @@ import (
 type listenerDeps struct {
 	sides             *roleSides
 	lists             *roleLists
+	roleCleanup       *roleCleanup
 	roleSendsTooLarge *metrics.Counter
 
 	client                       *bus.Client
@@ -65,6 +66,7 @@ type listenerDeps struct {
 	legionKeyPolicy              legionKeyPolicy
 	ciStore                      *cistore.Store
 	checkWaitShutdown            context.Context
+	checkWaitLimits              *checkWaitLimits
 	roleLane                     *bus.Client
 	consumers                    *sessionDelivery
 	caches                       []listenerCache
@@ -1212,9 +1214,6 @@ func main() {
 			return session.OpenSessionRegistry(starting, conn, sessionOptions...)
 		})
 	})
-	if sides != nil {
-		sides.sessions = sessions
-	}
 
 	logger.Info("session record lifetime resolved; a session record is dropped this long after its last write",
 		slog.String("ttl", sessions.TTL().String()),
@@ -1299,11 +1298,9 @@ func main() {
 	start.exit = reports.leave
 	passesCtx, stopPasses := context.WithCancel(context.Background())
 	pushesCtx, stopPushes := context.WithCancel(context.Background())
-	wakeStorage := wakeStore{sharedOnly: cfg.HostListener}
 	var wakes *wakeReporter
 	if edge == nil {
 		wakes = newWakeReporter(reports, client)
-		wakes.store = wakeStorage
 	}
 
 	var handoff *legionHandoff
@@ -1359,7 +1356,7 @@ func main() {
 
 		fanoutUnresponsiveSkips: fanoutUnresponsiveSkips,
 		wakesWithoutProject:     wakesWithoutProject,
-		wakeStore:               wakeStorage,
+		wakesSharedOnly:         cfg.HostListener,
 
 		unplaceableRetryWindow: unplaceableRetryWindow,
 		consumerHold:           consumerCopyHold,
@@ -1373,6 +1370,9 @@ func main() {
 		handoffGiveUpWindow:    legionHandoffWindow(),
 		now:                    time.Now,
 		consumerGrant:          &consumerGrantAnswer{},
+	}
+	if wakes != nil {
+		wakes.store = deliveryConfig.wakeStore()
 	}
 	deliveryConfig = wireRoleForwarder(deliveryConfig)
 	roleForwards := deliveryConfig.roleForwards
@@ -1413,6 +1413,9 @@ func main() {
 	serveSessionMoves(met, delivery.paths)
 	deliveryConfig.consumerGrant.set(delivery.holdsConsumerGrant)
 	deliveryConfig.consumerGrant.setRefused(delivery.grantRefused)
+	if !cfg.HostListener {
+		recordFreedRoles(registry, deliveryConfig)
+	}
 	relays.restartWait = func() time.Duration { return relayRestartWait(podLease.Load()) }
 	converted := func(err error) {
 		logger.Error("session consumer naming stops the listener: "+err.Error(), slog.String("error", err.Error()))
@@ -1588,7 +1591,8 @@ func main() {
 	kvLoopsDone := []<-chan struct{}{startKeptRoleWalks(passesCtx, walksDelivery, roleWakeInterval,
 		sweepPhase(sweepPhaseSeed("kept role sweep"), roleWakeInterval))}
 	if sides != nil {
-		kvLoopsDone = append(kvLoopsDone, sides.follow(passesCtx))
+		ready.roleCleanup = newRoleCleanup(ready, logger)
+		kvLoopsDone = append(kvLoopsDone, sides.follow(passesCtx), ready.roleCleanup.start(passesCtx))
 	}
 	if ciStore != nil {
 		kvLoopsDone = append(kvLoopsDone, startCIRepairs(passesCtx, client, ciStore, webhookCfg.GitHub.VerdictAppID, logger.Slog()))

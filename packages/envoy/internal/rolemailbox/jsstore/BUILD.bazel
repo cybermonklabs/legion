@@ -10,7 +10,10 @@ go_library(
     deps = [
         "//packages/envoy/eventline",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/rolemailbox",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
@@ -20,6 +23,7 @@ go_test(
     name = "jsstore_test",
     size = "small",  # keep
     srcs = [
+        "cutoff_test.go",
         "jsstore_test.go",
         "split_test.go",
     ],
@@ -36,11 +40,15 @@ go_test(
         "//packages/envoy/eventline",
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/rolemailbox",
         "//packages/envoy/internal/rolemailbox/rolemailboxtest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
 )
 

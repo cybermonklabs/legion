@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/cipher/natscallout/decide.go b/packages/envoy/internal/cipher/natscallout/decide.go
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -256,7 +256,7 @@
+@@ -273,7 +273,7 @@
  	case config.NATSFanoutAnswer:
  		return natsgrant.FanoutAnswer()
  	case config.NATSCaptureRead:
@@ -10,7 +10,7 @@ diff --git a/packages/envoy/internal/cipher/natscallout/decide.go b/packages/env
  	case config.NATSBackup:
  		return natsgrant.Backup()
  	case config.NATSRoleStorage:
-@@ -310,7 +310,7 @@
+@@ -329,7 +329,7 @@
  		return natsgrant.OSSVFindConsumersOwner()
  	case config.NATSTopology:
  		return natsgrant.TopologyOwner()

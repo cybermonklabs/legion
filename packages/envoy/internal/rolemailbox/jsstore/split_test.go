@@ -12,13 +12,12 @@ import (
 
 func TestStoreContractBehind(t *testing.T) {
 	t.Parallel()
-	const stream, prefix = "MAILBOXES", "notifications.envoy.mailbox.behind."
-	split := testnats.StartSplit(t, streamConfig(stream, prefix, 0))
-	store, behind := jsstore.New(split.Leader, stream), jsstore.New(split.Behind, stream)
-	const ended, later = prefix + "a.b.ended", prefix + "a.b.later"
+	split := testnats.StartSplit(t, streamConfig(ofAB, 0))
+	store, behind := jsstore.New(split.Leader), jsstore.New(split.Behind)
+	const ended, later = mailboxAB + ".ended", mailboxAB + ".later"
 	put := func(subject string) rolemailbox.Ref {
 		t.Helper()
-		if err := store.Put(t.Context(), subject, nil, []byte("x")); err != nil {
+		if err := store.Put(t.Context(), subject, nil, []byte("x"), rolemailbox.Cutoff{}); err != nil {
 			t.Fatal(err)
 		}
 		c, err := store.Read(t.Context(), subject)
@@ -39,7 +38,7 @@ func TestStoreContractBehind(t *testing.T) {
 	if got, err := behind.Read(t.Context(), ended); !errors.Is(err, rolemailbox.ErrGone) && !errors.Is(err, rolemailbox.ErrTryAgain) {
 		t.Errorf("the copy that had ended: %+v, %v", got, err)
 	}
-	if got, err := behind.Subjects(t.Context(), prefix+"a.b"); !slices.Equal(got, []string{later}) && !errors.Is(err, rolemailbox.ErrTryAgain) {
+	if got, err := behind.Subjects(t.Context(), mailboxAB); !slices.Equal(got, []string{later}) && !errors.Is(err, rolemailbox.ErrTryAgain) {
 		t.Errorf("the list: %q, %v", got, err)
 	}
 }

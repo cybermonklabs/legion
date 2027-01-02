@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 
 	"github.com/nats-io/nats.go"
@@ -40,18 +41,18 @@ func (e *roleHeld) Error() string {
 	return (&store.ErrRoleHeld{Role: e.role, Holder: e.holder, HolderEpoch: e.epoch}).Error()
 }
 
-// claimAtService claims under the holder that it has just read, so a claim that is long on its way takes the role
-// from nobody who came later: with that holder's epoch, or soft where the read names nobody. A hard claim takes the
-// role also from a live holder whom its caller may not see, and of such a one neither the read nor the refusal says
-// a word: it goes once more then, with no epoch.
+const epochOfNoHolder uint64 = 1
+
 func (d *listenerDeps) claimAtService(ctx context.Context, caller roleCaller, claim serviceClaim) (serviceGrant, error) {
+	defer d.roleCleanup.unsettle(claim.session)
 	name, err := contracts.RoleClaimOf(claim.role)
 	if err != nil {
 		return serviceGrant{}, err
 	}
-	for tested := false; ; {
+	isOutright := !claim.soft && !claim.conditional
+	for tested, unnamed := false, false; ; {
 		read, err := d.leaseAtService(ctx, &caller, claim.role)
-		if err != nil {
+		if err != nil && !(isOutright && read.HolderEpoch > 0) {
 			return serviceGrant{}, err
 		}
 		former := ""
@@ -65,14 +66,16 @@ func (d *listenerDeps) claimAtService(ctx context.Context, caller roleCaller, cl
 			Role: name.Role, Project: name.Project, ClientInstanceID: claim.process,
 			Mode: native.RoleClaimModeSoft, PreviousSessionID: claim.replaced,
 		}
-		if former != "" && !claim.soft {
-			ask.Mode, ask.IfEpoch = native.RoleClaimModeHard, &read.HolderEpoch
+		if isOutright || former != "" && !claim.soft {
+			ask.Mode = native.RoleClaimModeHard
+			if read.HolderEpoch > 0 || !unnamed {
+				ask.IfEpoch = new(max(read.HolderEpoch, epochOfNoHolder))
+			}
+		}
+		if former == "" && (err != nil || unnamed) {
+			former = d.lists.holderOf(ctx, contracts.RoleClaimKey(name.Project, name.Role))
 		}
 		answer, err := d.sides.service.claim(ctx, caller, ask)
-		if hidden := answer.Reason == native.RoleClaimRefusalHeldByOther && answer.Holder == nil; hidden && former == "" && !claim.soft && !claim.conditional {
-			former, ask.Mode = d.lists.holderOf(ctx, contracts.RoleClaimKey(name.Project, name.Role)), native.RoleClaimModeHard
-			answer, err = d.sides.service.claim(ctx, caller, ask)
-		}
 		switch {
 		case err != nil:
 			d.lists.passed(name, "")
@@ -91,7 +94,7 @@ func (d *listenerDeps) claimAtService(ctx context.Context, caller roleCaller, cl
 		case answer.Reason == native.RoleClaimRefusalNotAllowed:
 			return serviceGrant{}, errRoleNotAllowed
 		case !claim.soft && !tested:
-			tested = claim.conditional
+			tested, unnamed = claim.conditional, isOutright && answer.Holder == nil
 			continue
 		}
 		held := &roleHeld{role: claim.role}
@@ -150,9 +153,13 @@ func (d *listenerDeps) claimPassed(ctx context.Context, w http.ResponseWriter, r
 		narrowFormerHolder(ctx, d, logger, claim.role, claim.session, granted.former)
 	}
 	if err != nil {
-		writeStoreError(ctx, w, hideClaimant(logger, "listener role claim landed at the role service, but the role's topic was not written on the claimant's interest record; its answer names no session",
-			claim.role, claim.session, "write the topic of role "+claim.role+" on the claimant's interest record", err), http.StatusServiceUnavailable)
-		return true
+		logger.Warn("listener role claim landed at the role service, but the role's topic was not written on the claimant's interest record; the claim is answered as it stands",
+			slog.String("role", claim.role), slog.String("session_id", claim.session), slog.String("error", err.Error()))
+		row, held := d.registry.Cached(claim.session)
+		if !held {
+			row = store.Interest{SessionID: claim.session, MachineID: landed.registration.MachineID}
+		}
+		landed.item = row
 	}
 	d.answerLandedClaim(ctx, w, r, logger, landed)
 	return true
@@ -200,8 +207,13 @@ func (d *listenerDeps) roleReleaserFor(r *http.Request, sessionID, process strin
 		if err != nil {
 			return nil, err
 		}
-		asks := d.sides.ownHold(caller, name.Project)
-		read, err := d.leaseAtService(ctx, &asks, role)
+		read, err := d.leaseAtService(ctx, &caller, role)
+		if errors.Is(err, errRoleNotAllowed) && !d.sides.service.serves(name.Project) {
+			if force {
+				return nil, err
+			}
+			return leaves(true), nil
+		}
 		switch {
 		case errors.Is(err, errRoleNotAllowed):
 			return leaves(false), nil

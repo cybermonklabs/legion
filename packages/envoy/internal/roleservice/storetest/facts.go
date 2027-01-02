@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -24,20 +23,21 @@ type World struct {
 	Leases, Links, Outcomes Bucket
 	Mail                    *rolemailboxtest.Store
 
-	mu       sync.Mutex
-	clock    func() time.Time
-	passed   time.Duration
-	groups   roleservice.Groups
-	behind   time.Duration
-	presence map[roleservice.Process]rolelease.Presence
-	since    time.Time
-	marks    map[string]rolelease.Mark
-	public   map[string]rolelease.Answer
-	notices  []Notice
-	noticed  map[string]time.Time
-	pushes   []Notice
-	wait     time.Duration
-	taken    map[string]int
+	mu           sync.Mutex
+	clock        func() time.Time
+	passed       time.Duration
+	groups       roleservice.Groups
+	behind       time.Duration
+	leasesBehind time.Duration
+	presence     map[roleservice.Process]rolelease.Presence
+	since        time.Time
+	away         bool
+	public       map[string]rolelease.Answer
+	notices      []Notice
+	noticed      map[string]time.Time
+	pushes       []Notice
+	wait         time.Duration
+	taken        map[string]int
 }
 
 // Notice is a message that the service sent on its own. ID is empty for one that nobody keeps.
@@ -58,7 +58,7 @@ func NewWorld(now time.Time) *World { return NewWorldOn(func() time.Time { retur
 func NewWorldOn(clock func() time.Time) *World {
 	w := &World{
 		clock: clock, since: clock().Add(-time.Hour), presence: map[roleservice.Process]rolelease.Presence{},
-		marks: map[string]rolelease.Mark{}, public: map[string]rolelease.Answer{}, taken: map[string]int{}, noticed: map[string]time.Time{},
+		public: map[string]rolelease.Answer{}, taken: map[string]int{}, noticed: map[string]time.Time{},
 	}
 	w.groups.Small.Side, w.groups.Rest.Side = roleservice.SideService, roleservice.SideService
 	w.Mail = rolemailboxtest.NewStore(w.Now, mailRoom)
@@ -77,7 +77,8 @@ func (w *World) EngineOn(stores roleservice.Stores) *roleservice.Engine {
 func (w *World) Stores() roleservice.Stores {
 	return roleservice.Stores{
 		Leases: &w.Leases, Links: &w.Links, Outcomes: &w.Outcomes, Held: &w.Leases, Mail: w.Mail, MaxAnswer: maxAnswer,
-		Groups: groups{w}, Presence: presences{w}, Marks: marks{w}, Projects: projects{w}, Notices: notices{w},
+		Groups: groups{w}, Presence: presences{w}, Projects: projects{w}, Notices: notices{w}, LeasesTime: w.leasesTime,
+		LeasesCutoff: w.leasesCutoff,
 	}
 }
 
@@ -96,18 +97,42 @@ func (w *World) Pass(d time.Duration) {
 	w.passed += d
 }
 
-// Serve sets who serves the roles. The store's clock is the engine's, less what StoreBehind says.
+// Serve sets who serves the roles. The clock of their store is the engine's, less what StoreBehind says.
 func (w *World) Serve(groups roleservice.Groups) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.groups = groups
 }
 
-// StoreBehind sets how far the store's clock is behind the engine's.
+// StoreBehind sets how far the clock of the groups' store is behind the engine's.
 func (w *World) StoreBehind(d time.Duration) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.behind = d
+}
+
+// LeasesBehind sets how far the clock of the leases' store is behind the engine's.
+func (w *World) LeasesBehind(d time.Duration) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.leasesBehind = d
+}
+
+// CutOff writes a cutoff of a group into the leases and into every part of the mail, as a mover does.
+func (w *World) CutOff(group contracts.CutoffGroup, number uint64) {
+	w.Leases.Put(contracts.CutoffKey(group), contracts.CutoffValue(number))
+	w.Mail.CutOff(group, number)
+}
+
+func (w *World) leasesCutoff(ctx context.Context, group contracts.CutoffGroup) (rolelease.Cutoff, error) {
+	record, err := w.Leases.Read(ctx, contracts.CutoffKey(group))
+	return rolelease.Cutoff{Known: err == nil, Number: contracts.ReadCutoff(record.Value).Number}, err
+}
+
+func (w *World) leasesTime(context.Context) (time.Time, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.time().Add(-w.leasesBehind), nil
 }
 
 // Seen writes the presence of a process now, in a record that does not say what the process takes.
@@ -138,11 +163,10 @@ func (w *World) LosePresence() {
 	w.since, w.presence = w.time(), map[roleservice.Process]rolelease.Presence{}
 }
 
-// Mark sets the suspend mark of a session.
-func (w *World) Mark(session string, mark rolelease.Mark) {
+func (w *World) WriterAway(away bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.marks[session] = mark
+	w.away = away
 }
 
 // Private makes a project private, or one that nobody can judge now. Every other project is public.
@@ -190,13 +214,15 @@ func (w groups) Read(context.Context) (roleservice.Groups, error) {
 	return answer, nil
 }
 
+func (groups) MakeWhole(context.Context) error { return nil }
+
 type presences struct{ *World }
 
 func (w presences) Read(_ context.Context, session, process string) (rolelease.Presence, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	answer := w.presence[roleservice.Process{Session: session, ID: process}]
-	answer.Read, answer.Since = true, w.since
+	answer.Read, answer.Since, answer.WriterAway = true, w.since, w.away
 	return answer, nil
 }
 
@@ -210,30 +236,6 @@ func (w presences) Known(context.Context) (map[roleservice.Process]bool, error) 
 	return known, nil
 }
 
-type marks struct{ *World }
-
-func (w marks) Read(_ context.Context, session string) (rolelease.Mark, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if mark, ok := w.marks[session]; ok {
-		return mark, nil
-	}
-	return rolelease.Mark{Stands: rolelease.No}, nil
-}
-
-func (w marks) Standing(context.Context) (map[string]rolelease.Mark, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	for session, mark := range w.marks {
-		if mark.Stands == rolelease.Unknown {
-			return nil, fmt.Errorf("the mark of %s can be missing", session)
-		}
-	}
-	standing := maps.Clone(w.marks)
-	maps.DeleteFunc(standing, func(_ string, mark rolelease.Mark) bool { return mark.Stands != rolelease.Yes })
-	return standing, nil
-}
-
 type projects struct{ *World }
 
 func (w projects) Public(_ context.Context, project string) rolelease.Answer {
@@ -245,15 +247,19 @@ func (w projects) Public(_ context.Context, project string) rolelease.Answer {
 	return rolelease.Yes
 }
 
-func (w projects) Named(context.Context) ([]string, error) {
+func (w projects) Private(context.Context) ([]string, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	var private []string
 	for project, public := range w.public {
-		if public == rolelease.Unknown {
+		switch public {
+		case rolelease.Unknown:
 			return nil, fmt.Errorf("nobody can say whether %s is public", project)
+		case rolelease.No:
+			private = append(private, project)
 		}
 	}
-	return slices.Collect(maps.Keys(w.public)), nil
+	return private, nil
 }
 
 type notices struct{ *World }

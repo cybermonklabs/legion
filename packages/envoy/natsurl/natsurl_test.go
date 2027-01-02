@@ -108,3 +108,32 @@ func TestAsksForTLSReadsTheSchemeAsTheClientDoes(t *testing.T) {
 		}
 	}
 }
+
+func TestShared(t *testing.T) {
+	todays := []string{"nats://127.0.0.1:4222", "nats://hub-b:4223"}
+	for _, tc := range []struct {
+		name          string
+		first, second []string
+		want          int
+	}{
+		{"no list of a second set", todays, nil, 0},
+		{"two sets", todays, []string{"nats://127.0.0.1:4224", "nats://127.0.0.2:4222", "nats://hub-b"}, 0},
+		{"the same text", todays, []string{"nats://hub-c:4222", "nats://hub-b:4223"}, 2},
+		{"the first of two", todays, []string{"nats://hub-b:4223", "nats://127.0.0.1:4222"}, 1},
+		{"without its scheme", todays, []string{"hub-b:4223"}, 1},
+		{"without its port", todays, []string{"nats://127.0.0.1"}, 1},
+		{"with a path and another scheme", todays, []string{"tls://hub-b:4223/"}, 1},
+		{"in capitals and with the dot of a whole name", todays, []string{"nats://HUB-B.:4223"}, 1},
+		{"by the name localhost", todays, []string{"nats://LocalHost:4222"}, 1},
+		{"by the longer form of its number", todays, []string{"nats://[::ffff:7f00:1]:4222"}, 1},
+		{"with a zero before its port", todays, []string{"nats://127.0.0.1:04222"}, 1},
+		{"by the port of a secure websocket", []string{"wss://hub-a", "hub-b"}, []string{"wss://hub-c", "hub-b:443"}, 2},
+		{"by the port of a websocket", []string{"ws://hub-a"}, []string{"ws://hub-a:80"}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Shared(tc.first, tc.second); got != tc.want {
+				t.Fatalf("Shared(%q, %q) = %d, want %d", tc.first, tc.second, got, tc.want)
+			}
+		})
+	}
+}

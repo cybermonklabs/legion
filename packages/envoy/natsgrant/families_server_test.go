@@ -22,7 +22,7 @@ const earlyFamilyStream = "EARLY_FAMILIES"
 
 func earlyFamilySubjects() map[string][]string {
 	subjects := map[string][]string{
-		"notifications.envoy.mailbox.>":                        {"notifications.envoy.mailbox.a.b", "notifications.envoy.mailbox.hold.barrier", "notifications.envoy.mailbox.fence.0", "notifications.envoy.mailbox.session.a.b", "notifications.envoy.mailbox.role.EXAMPLE.architect.c1"},
+		"notifications.envoy.mailbox.>":                        {"notifications.envoy.mailbox.a.b", "notifications.envoy.mailbox.hold.barrier", "notifications.envoy.mailbox.fence.0", "notifications.envoy.mailbox.session.a.b", "notifications.envoy.mailbox.role.EXAMPLE.architect.c1", "notifications.envoy.mailbox.role.0.EXAMPLE.architect.c1"},
 		"notifications.envoy.agentinput.cut":                   {"notifications.envoy.agentinput.cut"},
 		"notifications.envoy.context.>":                        {"notifications.envoy.context.r.k", "notifications.envoy.context.sync"},
 		"notifications.envoy.retire.>":                         {"notifications.envoy.retire.s", "notifications.envoy.retire.a.b"},
@@ -45,7 +45,7 @@ func earlyFamilySubjects() map[string][]string {
 		"notifications.envoy.kept.daemon.>":                    {"notifications.envoy.kept.daemon.k", "notifications.envoy.kept.daemon.a.b"},
 		"notifications.envoy.kept.role.>":                      {"notifications.envoy.kept.role.example"},
 		"notifications.envoy.kept.expired.>":                   {"notifications.envoy.kept.expired.example"},
-		"notifications.envoy.kept.for.>":                       {"notifications.envoy.kept.for.a.b", "notifications.envoy.kept.for.5.role.example"},
+		"notifications.envoy.kept.for.>":                       {"notifications.envoy.kept.for.a.b", "notifications.envoy.kept.for.5.role.example", "notifications.envoy.kept.for.5.cursor.example"},
 		"notifications.envoy.kept.for.*.role.>":                {"notifications.envoy.kept.for.5.role.example"},
 		"notifications.envoy.resume.>":                         {"notifications.envoy.resume.ses_a"},
 		"notifications.envoy.takeover.>":                       {"notifications.envoy.takeover.example"},
@@ -72,7 +72,7 @@ func earlyFamilySubjects() map[string][]string {
 		"notifications.envoy.github_rate.>":                    {"notifications.envoy.github_rate.example.scope"},
 		"notifications.envoy.refused_message_end.>":            {"notifications.envoy.refused_message_end.ses_example"},
 		"notifications.envoy.mailbox.session.>":                {"notifications.envoy.mailbox.session.example.ses_a"},
-		"notifications.envoy.mailbox.role.>":                   {"notifications.envoy.mailbox.role.EXAMPLE.architect.c1", "notifications.envoy.mailbox.role.hold.barrier"},
+		"notifications.envoy.mailbox.role.>":                   {"notifications.envoy.mailbox.role.EXAMPLE.architect.c1", "notifications.envoy.mailbox.role.0.EXAMPLE.architect.c1", roleBarriers[0]},
 		"$KV.envoy_waiting_items.>":                            {"$KV.envoy_waiting_items.example"},
 		"$KV.envoy_session_records.>":                          {"$KV.envoy_session_records.ses_a"},
 		"$KV.envoy_fanout.>":                                   {"$KV.envoy_fanout.example", "$KV.envoy_fanout.readiness", "$KV.envoy_fanout.sign.example"},
@@ -97,9 +97,9 @@ func earlyFamilySubjects() map[string][]string {
 		"$KV.envoy_privacy_answer.>":                           {"$KV.envoy_privacy_answer.answer"},
 		"notifications.envoy.mailbox.role.*.*.*.>":             {"notifications.envoy.mailbox.role.0.EXAMPLE.architect.c1"},
 		"notifications.envoy.mailbox.role.hold.barrier":        {"notifications.envoy.mailbox.role.hold.barrier"},
-		"notifications.envoy.mailbox.role.*.hold.barrier":      {"notifications.envoy.mailbox.role.0.hold.barrier"},
+		"notifications.envoy.mailbox.role.*.hold.barrier":      roleBarriers,
 		"notifications.envoy.kept.cutoff.>":                    {"notifications.envoy.kept.cutoff.small-0"},
-		"notifications.envoy.mailbox.role.*.cutoff.>":          {"notifications.envoy.mailbox.role.2.cutoff.small-0"},
+		"notifications.envoy.mailbox.role.*.cutoff.>":          {"notifications.envoy.mailbox.role.2.cutoff.small-0", "notifications.envoy.mailbox.role.2.cutoff.small-7.n.1"},
 		"$KV.envoy_roles.cutoff.>":                             {"$KV.envoy_roles.cutoff.small-0"},
 		"$KV.envoy_role_leases.cutoff.>":                       {"$KV.envoy_role_leases.cutoff.small-0"},
 	}
@@ -131,7 +131,7 @@ func TestAWriterIsRefusedWhatAnotherOneWritesBesideIt(t *testing.T) {
 		{"kind:role-storage", "notifications.envoy.mailbox.role.EXAMPLE.architect.c1", heldOperator, []string{"notifications.envoy.mailbox.role.hold.barrier"}},
 		{"kind:role-move", "$KV.envoy_role_groups.group.small", heldOperator, barriers("envoy_role_groups")},
 		{"kind:role-storage", "$KV.envoy_role_leases.example", "kind:role-move", []string{"$KV.envoy_role_leases.cutoff.small-0"}},
-		{"kind:role-storage", "notifications.envoy.mailbox.role.2.EXAMPLE.architect.c1", "kind:role-move", []string{"notifications.envoy.mailbox.role.2.cutoff.small-0"}},
+		{"kind:role-storage", "notifications.envoy.mailbox.role.2.EXAMPLE.architect.c1", "kind:role-move", []string{"notifications.envoy.mailbox.role.2.cutoff.small-7.n.1"}},
 		{heldOperator, "$KV.envoy_role_leases.hold.barrier", "kind:role-move", []string{"$KV.envoy_role_leases.cutoff.small-0", "$KV.envoy_roles.cutoff.small-0"}},
 		{"Listener", "$KV.envoy_roles.example", "kind:role-move", []string{"$KV.envoy_roles.cutoff.small-0"}},
 		{"Listener", "notifications.envoy.kept.role.example", "kind:role-move", []string{"notifications.envoy.kept.cutoff.small-0"}},
@@ -223,9 +223,10 @@ func TestEarlyFamilyServer(t *testing.T) {
 	built := []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch", "DispatchListener", "Host"}
 	inboxes := map[string]string{
 		"Operator(prepare)": natsgrant.OperatorInbox, "Operator(released)": natsgrant.OperatorInbox, "Operator(held)": natsgrant.OperatorInbox, "OperatorHeldIn": natsgrant.OperatorInbox,
-		"kind:" + natsgrant.KindBrokerWake: bus.BrokerWakeInbox, "kind:" + natsgrant.KindRoleStorage: natsgrant.RoleStorageInbox, "kind:" + natsgrant.KindCatchupStore: natsgrant.CatchupStoreInbox,
+		"kind:" + natsgrant.KindBrokerWake: bus.BrokerWakeInbox, "kind:" + natsgrant.KindRoleStorage: natsgrant.RoleStorageInbox, "kind:" + natsgrant.KindRoleMove: natsgrant.RoleMoveInbox, "kind:" + natsgrant.KindCatchupStore: natsgrant.CatchupStoreInbox,
 		"kind:" + natsgrant.KindSessionMove: natsgrant.SessionMoveInbox, "kind:" + natsgrant.KindFanout: natsgrant.FanoutInbox,
 		"WithinProjects(Daemon)": natsgrant.InboxPrefix("system:serviceaccount:fixture:daemon"), "Edge": natsgrant.EdgeInboxPrefix("fixture"),
+		"Topology": natsgrant.TopologyInbox,
 	}
 	add("writer", natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{"_INBOX.>"}})
 	exported := make(map[string]natsgrant.Permissions)
@@ -277,7 +278,7 @@ func TestEarlyFamilyServer(t *testing.T) {
 		conn, errs := intakeSeedConnection(t, server.URL(), seeds[name])
 		refused(name, conn, errs)
 	}
-	for _, kind := range []string{natsgrant.KindRoleStorage, natsgrant.KindCatchupStore, natsgrant.KindSessionMove} {
+	for _, kind := range []string{natsgrant.KindRoleStorage, natsgrant.KindRoleMove, natsgrant.KindCatchupStore, natsgrant.KindSessionMove} {
 		conn, errs := connected("kind:" + kind)
 		refused("kind:"+kind, conn, errs)
 	}
@@ -339,13 +340,19 @@ func TestEarlyFamilyServer(t *testing.T) {
 	for name, written := range map[string][]string{
 		"Operator(held)": {
 			"notifications.envoy.agentinput.cut", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier",
-			"notifications.envoy.mailbox.role.hold.barrier", "$KV.envoy_role_leases.accounts.moved",
+			roleBarriers[0], "$KV.envoy_role_leases.accounts.moved",
 		},
 		"OperatorHeldIn": {"notifications.envoy.agentinput.cut", "notifications.envoy.hold.barrier"},
 		"kind:" + natsgrant.KindRoleStorage: {
-			"notifications.envoy.mailbox.role.EXAMPLE.architect.c1", "notifications.envoy.kept.daemon.a.b", notice,
+			"notifications.envoy.mailbox.role.0.EXAMPLE.architect.c1", "notifications.envoy.kept.daemon.a.b", notice,
 			"notifications.legion.INFRA.wake", "private.INFRA.notifications.legion.wake",
 			"$KV.envoy_role_leases.example", "$KV.envoy_role_succession.example", "$KV.envoy_role_groups.group.small", "$KV.envoy_role_groups_copy.group.small", "$KV.envoy_role_outcomes.example",
+		},
+		"kind:" + natsgrant.KindRoleMove: {
+			"notifications.envoy.mailbox.role.0.EXAMPLE.architect.c1", "notifications.envoy.mailbox.role.2.cutoff.small-7.n.1", "notifications.envoy.kept.daemon.a.b", notice,
+			"notifications.envoy.kept.cutoff.small-0", "notifications.envoy.kept.role.example", "notifications.envoy.kept.cursor.example",
+			"$KV.envoy_role_leases.example", "$KV.envoy_role_leases.cutoff.small-0", "$KV.envoy_roles.cutoff.small-0", "$KV.envoy_role_groups.group.small", "$KV.envoy_role_groups_copy.group.small",
+			"$KV.envoy_role_outcomes.example",
 		},
 		"kind:" + natsgrant.KindFanout: {"notifications.legion.INFRA.wake", "notifications.legion.wake", "private.INFRA.notifications.legion.wake"},
 	} {

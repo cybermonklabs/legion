@@ -1,6 +1,10 @@
 package roles
 
-import "slices"
+import (
+	"slices"
+
+	"github.com/sjawhar/envoy/rolelease"
+)
 
 // GroupSaid is what one of the two stores says of the record of a group.
 type GroupSaid uint8
@@ -90,5 +94,16 @@ func (a GroupAnswer) hides() bool { return a.Said == GroupSpoiled || a.Said == G
 // Equal says whether both records say the same, under one number.
 func (g Group) Equal(other Group) bool {
 	return g.Number == other.Number && g.Side == other.Side && g.From == other.From && g.StartedAt.Equal(other.StartedAt) &&
-		g.LeasesLostAt.Equal(other.LeasesLostAt) && g.RestoredAt.Equal(other.RestoredAt) && slices.Equal(g.Roles, other.Roles)
+		g.LeasesLostAt.Equal(other.LeasesLostAt) && g.RestoredAt.Equal(other.RestoredAt) && slices.Equal(g.Roles, other.Roles) &&
+		g.Goal == other.Goal && slices.Equal(g.Read, other.Read) && g.Place.Equal(other.Place)
+}
+
+// Note is what the rules of a move need of the record that counts, as JoinGroup or a reader of both stores gives it.
+// A group on no side, or in a move that leaves none, has no record that counts, and the note has no Side then.
+// atLeader says that both stores were asked for the decision that the note is for, and not that the process remembers
+// their answer.
+func (g Group) Note(atLeader bool) rolelease.GroupNote {
+	note := rolelease.NoteOf(rolelease.Side(g.Side), rolelease.Side(g.From), g.StartedAt, g.Number)
+	note.Place, note.AtLeader = g.Place, atLeader
+	return note
 }

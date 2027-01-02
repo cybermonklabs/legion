@@ -126,15 +126,15 @@ func newSidesRigOn(t *testing.T, config string, small, rest roles.Group) *sidesR
 
 func (r *sidesRig) startService(t *testing.T) {
 	t.Helper()
-	dial := func(inbox string) func() (*natsgo.Conn, error) {
-		return func() (*natsgo.Conn, error) {
+	dial := func(inbox string) func(context.Context) (*natsgo.Conn, error) {
+		return func(context.Context) (*natsgo.Conn, error) {
 			return natsgo.Connect(r.url, natsgo.CustomInboxPrefix(inbox), natsgo.NoReconnect())
 		}
 	}
 	r.stop = runRoleService(t, r.serviceLogs, dial(natsgrant.RoleServiceInbox), dial(natsgrant.RoleStorageInbox))
 }
 
-func runRoleService(t *testing.T, logs *logtest.Buffer, calls, stores func() (*natsgo.Conn, error)) (end func()) {
+func runRoleService(t *testing.T, logs *logtest.Buffer, calls, stores func(context.Context) (*natsgo.Conn, error)) (end func()) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -142,12 +142,13 @@ func runRoleService(t *testing.T, logs *logtest.Buffer, calls, stores func() (*n
 	}
 	shifts := &server.Shifts{
 		Calls: calls, Stores: stores, Open: rolestore.Open,
+		Hub:  func(context.Context, *natsgo.Conn) error { return nil },
 		Left: func(context.Context, *natsgo.Conn) (time.Duration, error) { return time.Hour, nil },
 	}
 	ctx, stop := context.WithCancel(context.Background())
 	ended := make(chan error, 1)
 	go func() {
-		ended <- server.RunOn(ctx, listener, shifts, slog.New(slog.NewJSONHandler(logs, nil)))
+		ended <- server.RunOn(ctx, listener, shifts, func() {}, slog.New(slog.NewJSONHandler(logs, nil)))
 	}()
 	end = sync.OnceFunc(func() {
 		stop()
@@ -175,11 +176,11 @@ func (r *sidesRig) followSides(t *testing.T) {
 
 func (r *sidesRig) followSidesOn(t *testing.T, clk clock.Clock) {
 	t.Helper()
-	sides, err := newRoleSides(r.harness.client, "test-machine", nil, r.met, r.harness.config.logger, func(err error) { t.Errorf("the router ends the listener: %v", err) })
+	sides, err := newRoleSides(r.harness.client, "test-machine", r.projects, r.met, r.harness.config.logger, func(err error) { t.Errorf("the router ends the listener: %v", err) })
 	if err != nil {
 		t.Fatal(err)
 	}
-	sides.clk, sides.sessions = clk, r.deps.sessions
+	sides.clk = clk
 	inner := readKey(sides.read)
 	r.readKeys.Store(&inner)
 	sides.read = func(ctx context.Context, key string) (rolestore.GroupRead, error) {

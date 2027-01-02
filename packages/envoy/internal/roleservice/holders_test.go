@@ -52,6 +52,96 @@ func TestTheHoldersAreThoseWithAPresence(t *testing.T) {
 	}
 }
 
+func TestTheHoldersNameEachRoleWhoseLeaseCannotBeRead(t *testing.T) {
+	service, listener := roleservice.Group{Side: roleservice.SideService}, roleservice.Group{Side: roleservice.SideListener}
+	moves := roleservice.Group{Side: roleservice.SideMoving, From: roleservice.SideService}
+	all := roleservice.Groups{Small: service, Rest: service}
+	small := func(small, rest roleservice.Group) roleservice.Groups {
+		return roleservice.Groups{Small: small, Rest: rest, InSmall: map[string]bool{"ACME.reviewer": true, "ACME.tester": true, "ACME.damaged": true}}
+	}
+	behindAListener := func(project string) rolelease.Caller {
+		return rolelease.Caller{Kind: rolelease.CallerListener, Projects: []string{project}, Ceiling: rolelease.Visibility{Known: true, Projects: []string{project}}}
+	}
+	named := func(names ...string) (roles []native.RoleName) {
+		for _, name := range names {
+			project, role, _ := strings.Cut(name, ".")
+			roles = append(roles, native.RoleName{Project: project, Role: role})
+		}
+		return roles
+	}
+	var many []string
+	for i := range native.RoleHoldersMaxUnreadable + 1 {
+		many = append(many, fmt.Sprintf("ACME.damaged-%03d", i))
+	}
+	both := []string{"ACME/reviewer", "ACME/tester"}
+	for _, row := range []struct {
+		what    string
+		damaged []string
+		groups  roleservice.Groups
+		by      rolelease.Caller
+		roles   []string
+		want    []native.RoleName
+	}{
+		{"none", nil, all, dispatch, both, nil},
+		{"one beside two good ones", []string{"ACME.damaged"}, all, dispatch, both, named("ACME.damaged")},
+		{"some, in the order of the holders", []string{"ACME2.a", "ACME.z", "ACME.legion-acme-acme-1-architect"}, all, dispatch, both,
+			named("ACME.legion-acme-acme-1-architect", "ACME.z", "ACME2.a")},
+		{"one of a group that the listener serves", []string{"ACME.damaged", "ACME.other"}, small(service, listener), dispatch, both, named("ACME.damaged")},
+		{"one of a group that moves to the listener", []string{"ACME.damaged", "ACME.other"}, small(moves, listener), dispatch, both, named("ACME.damaged")},
+		{"one of a project that the listener does not serve", []string{"ACME2.damaged"}, all, behindAListener("ACME"), both, nil},
+		{"one of the project that the listener serves", []string{"ACME.damaged", "ACME2.damaged"}, all, behindAListener("ACME2"), nil, named("ACME2.damaged")},
+		{"100", many[1:], all, dispatch, both, named(many[1:]...)},
+	} {
+		t.Run(row.what, func(t *testing.T) {
+			s := newPassScene(t)
+			s.claims("reviewer", "ses_a", native.RoleClaimModeSoft)
+			s.claims("tester", "ses_b", native.RoleClaimModeSoft)
+			for _, role := range named(row.damaged...) {
+				put(t, &s.world.Leases, rolelease.Role{Project: role.Project, Name: role.Role}.Key(), "{}")
+			}
+			s.world.Serve(row.groups)
+			if roles, _, page := s.holders(s.engine, row.by, 1<<20); page.Result != native.RoleHoldersResultPage || !slices.Equal(roles, row.roles) || !slices.Equal(page.Unreadable, row.want) {
+				t.Errorf("the answer is %+v, want the holders of %v and %v unreadable", page, row.roles, row.want)
+			}
+		})
+	}
+	t.Run("101", func(t *testing.T) {
+		s := newPassScene(t)
+		s.claims("reviewer", "ses_a", native.RoleClaimModeSoft)
+		for _, key := range many {
+			put(t, &s.world.Leases, key, "{}")
+		}
+		if got := s.engine.Holders(t.Context(), dispatch, native.RoleHoldersRequest{}); got.Result != native.RoleHoldersResultUnavailable {
+			t.Errorf("101 leases that cannot be read give %+v, want unavailable", got)
+		}
+	})
+	t.Run("on each page", func(t *testing.T) {
+		s := newPassScene(t)
+		want := named("ACME.a-damaged", "ACME.z-damaged")
+		for _, role := range want {
+			put(t, &s.world.Leases, role.Project+"."+role.Role, "{}")
+		}
+		for i := range 20 {
+			s.claims(fmt.Sprintf("role-%02d", i), "ses_a", native.RoleClaimModeSoft)
+		}
+		const limit = 900
+		stores := s.world.Stores()
+		stores.MaxAnswer = limit
+		engine, held, pages := s.on(stores), 0, 0
+		for next := ""; pages == 0 || next != ""; pages++ {
+			page := engine.Holders(t.Context(), dispatch, native.RoleHoldersRequest{After: next})
+			text, err := native.EncodeRoleHoldersAnswer(page)
+			if err != nil || len(text) > limit || !slices.Equal(page.Unreadable, want) {
+				t.Fatalf("page %d of %d bytes is %+v (%v), want %v unreadable in at most %d bytes", pages, len(text), page, err, want, limit)
+			}
+			held, next = held+len(page.Holders), page.Next
+		}
+		if held != 20 || pages < 2 {
+			t.Errorf("%d pages list %d holders, want 20 on more than one page", pages, held)
+		}
+	})
+}
+
 func TestTheHoldersAreThoseOfTheGroupsThatTheServiceServes(t *testing.T) {
 	side := func(small, rest roleservice.Side) roleservice.Groups {
 		return roleservice.Groups{Small: roleservice.Group{Side: small}, Rest: roleservice.Group{Side: rest}, InSmall: map[string]bool{"ACME.reviewer": true}}
@@ -78,6 +168,8 @@ func TestTheHoldersAreThoseOfTheGroupsThatTheServiceServes(t *testing.T) {
 		{"the record of the small one is missing", side(missing, service), "", nil, false, true},
 		{"the records cannot be read", side(service, service), "Groups.Read", nil, false, true},
 		{"the copy of the leases is not whole", side(service, service), "Held.All", nil, false, true},
+		{"none, while the copy of the leases is not whole", side(listener, listener), "Held.All", nil, true, false},
+		{"one moves to the service while the copy of the leases is not whole", leaves(listener), "Held.All", nil, false, true},
 		{"the presences cannot be listed", side(service, service), "Presence.Known", nil, false, true},
 	} {
 		t.Run(row.what, func(t *testing.T) {

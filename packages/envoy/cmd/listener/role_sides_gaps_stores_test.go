@@ -407,7 +407,7 @@ func TestEachCauseOfTryAgainIsCountedUnderItsOwnName(t *testing.T) {
 			putRest(t, admin, numbered(onListener(), 9))
 		}, later: tenSecondsLater},
 		{cause: roleKeyNewer, before: serve(onService()), then: func(t *testing.T, admin *natsgo.Conn) {
-			rolestoretest.Put(t, admin, bus.RoleGroupsCopyBucket, bus.RoleGroupRest, []byte(`{"v":2,"side":"listener"}`))
+			rolestoretest.Put(t, admin, bus.RoleGroupsCopyBucket, bus.RoleGroupRest, []byte(`{"v":3,"side":"listener"}`))
 		}},
 		{cause: roleKeysDiffer, before: func(t *testing.T, admin *natsgo.Conn) {
 			serve(onListener())(t, admin)

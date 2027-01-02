@@ -1,13 +1,16 @@
-# nats-native-role-mail-read-unlisted: the role service reads a stream of its mail, and the list by hand still says that the right is missing.
+# nats-native-role-mail-read-unlisted: no crossing lets the role service read the state of the first stream of its mail.
 # package: ./natslayout/
 # must fail: TestTheRoleServiceReadsItsMailAtNative
 --- a/packages/envoy/natslayout/native.go
 +++ b/packages/envoy/natslayout/native.go
-@@ -131,6 +131,7 @@
- 	n.right(RoleAccount, natsgrant.RoleStorage().Publish)
+@@ -132,7 +132,9 @@
+ 	n.right(ClientsAccount, OperatorAtNative().Publish)
+ 	n.right(CatchupStoreAccount, natsgrant.CatchupStore().Publish)
+ 	storage := natsgrant.FamilyDeny(natsgrant.RoleStorage(), natsgrant.FamilyGrantRoleStorage)
+-	n.right(RoleAccount, storage.Publish, storage.PublishDeny...)
++	n.right(RoleAccount, slices.DeleteFunc(storage.Publish, func(right string) bool {
++		return right == jsAPI+"STREAM.INFO."+topology.RoleMailStream(0).Name()
++	}), storage.PublishDeny...)
+ 	n.right(RoleMoveAccount, natsgrant.RoleMove().Publish)
  	n.right(TopologyAccount, natsgrant.Topology().Publish)
  	n.right(StepDownAccount, natsgrant.StepDown().Publish)
-+	n.right(RoleAccount, []string{jsAPI + "STREAM.INFO." + topology.RoleMailStream(0).Name()})
- 	n.right(FanoutAccount, natsgrant.Fanout().Publish)
- 	for _, account := range nativeStoreAccounts {
- 		for _, read := range natsgrant.JSRead().Publish {

@@ -115,13 +115,14 @@ func Presence() []string {
 // host's sessions share may write none, and a listener under either set registers no session. The direct
 // Send
 // receipts' two subjects follow, then the two leader reads of the records of moves (TransferReads),
-// and last the listener's one call to the role service, the read of the successors of a role's holder
-// (native.RoleChainSubject) under its own machine id in the listener's spelling. The reads of the
+// then the listener's one call to the role service, the read of the successors of a role's holder
+// (native.RoleChainSubject) under its own machine id in the listener's spelling, and last the read of
+// several roles' holders in one request (RolesTogether). The reads of the
 // records and the subscription to their own reply addresses (bus.TransferReplyPrefix) are here and
 // not in listenerGrant, since Host is built on that and a host's sessions share Host's user, and who
 // sees an address can answer on it. Edge reads the records on its own machine's inbox.
-// ListenerHost, WebhookListener and WebhookListenerHost hold these calls too, and Host and Dispatch
-// hold no call of the successors. Edge narrows the selection writes to the sessions' records, holds no
+// ListenerHost, WebhookListener and WebhookListenerHost hold these calls too, and Host, Dispatch and
+// Edge hold no call of the successors. Edge narrows the selection writes to the sessions' records, holds no
 // repair-bucket create, and takes out the read of the names.
 // A hub that renders this set for its own listener gives that listener consumer delivery.
 // A listener connecting as a host or Dispatch user has none, and has no session of its own registered
@@ -150,13 +151,22 @@ func Listener(machineID string, storeWords []string) Permissions {
 	grant.Publish = append(grant.Publish, Presence()...)
 	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
 	grant.Publish = append(grant.Publish, TransferReads()...)
-	grant.Publish = append(grant.Publish, roleCall(native.RoleChainSubject(native.RoleChainCallerListener, bus.ListenerSpelling(machineID)))...)
+	grant.Publish = append(grant.Publish, successorsRead(machineID)...)
+	grant.Publish = append(grant.Publish, RolesTogether)
 	grant.Subscribe = append(grant.Subscribe, bus.TransferReplyPrefix+">")
 	grant.Subscribe = append(grant.Subscribe, accountReplies(machineID, storeWords)...)
 	return built(grant)
 }
 
 const migrationNames = bus.StreamConsumerNamesSubject
+
+// RolesTogether reads the newest records of several keys of the holders' bucket in one request. Edge lacks it, as it
+// lacks every direct get of a bucket, and an edge listener reads one key at a time.
+const RolesTogether = jsAPI + "DIRECT.GET." + kvStream + bus.RoleClaimBucket
+
+func successorsRead(machineID string) []string {
+	return roleCall(native.RoleChainSubject(native.RoleChainCallerListener, bus.ListenerSpelling(machineID)))
+}
 
 func ListenerHost(machineID string, storeWords []string) Permissions {
 	grant := Listener(machineID, storeWords)
@@ -184,6 +194,12 @@ func DispatchReplyPrefix(machineID string) string {
 // answer.
 func DispatchEndpointsReplyPrefix(machineID string) string {
 	return DispatchReplyPrefix(machineID) + ".endpoints"
+}
+
+// DispatchPublisherReplyPrefix is where the stream acknowledges what Dispatch's own publisher stores
+// (envoybus.ConnectPublisher).
+func DispatchPublisherReplyPrefix(machineID string) string {
+	return DispatchReplyPrefix(machineID) + ".publisher"
 }
 
 func EdgeRelayReplyPrefix(machineID string) string {
@@ -275,8 +291,8 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // Nor does it hold the merge-state bucket's purge: an edge listener mounts no GitHub webhook route,
 // so it retires no merge-state record.
 //
-// It holds the read of the successors of a role's holder under its own machine id, as Listener holds
-// it under its own.
+// It holds no read of the successors of a role's holder: the answer names sessions of projects that the edge
+// does not serve, and the role service gives an edge listener no answer to it.
 //
 // It holds no read of the stream's consumer names (migrationNames), which Listener adds after the
 // session consumers' calls: an edge listener owns no stream, so its start moves no role lane off
@@ -381,7 +397,8 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	removed = append(removed, Refusals(machineID)...)
 	removed = append(removed, LastSeen()...)
 	removed = append(removed, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
-	removed = append(removed, migrationNames)
+	removed = append(removed, migrationNames, RolesTogether)
+	removed = append(removed, successorsRead(machineID)...)
 	publish := []string{contracts.AgentTopicPrefix + ">"}
 	for _, project := range projects {
 		publish = append(publish, contracts.RoleTopicPrefix+project+".>")
@@ -594,10 +611,11 @@ func DispatchOutboxInbox(machineID string) string {
 // envoy-dispatch's outbox publishes every event there as this user.
 //
 // The auth service issues this grant, and a hub renders it, with the protected families' denies
-// (FamilyDeny), which refuse both barriers. A deployment's pin rule compares this function's output
-// (cmd/dispatch-grant) across releases, so a deny that Dispatch's grant gains goes there and not
-// here. For the same reason this grant allows the CI lane, which Dispatch never publishes. No
-// session connects as this user, so no session publishes on that lane through it.
+// (FamilyDeny), which refuse both barriers. A deployment compares Dispatch's entry, which holds
+// this function's output (cmd/dispatch-grant), across releases, so a deny that Dispatch's grant
+// gains goes there and not here. For the same reason this grant allows the CI lane, which Dispatch
+// never publishes. No session connects as this user, so no session publishes on that lane through
+// it.
 //
 // Dispatch publishes CI repair and replay messages on GitHub's lane. NATS applies a deny before
 // an allow, so the whole lane must come off the deny for those messages to reach the stream.
@@ -719,8 +737,9 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 //
 // It adds the origin record of a direct send, which Dispatch makes through this listener, the read of
 // the stream's consumer names, which a start that owns the stream makes (migrationNames), the two
-// leader reads of the records of moves (TransferReads), the addresses of the server's answers about
-// those records (bus.TransferReplyPrefix), its own account replies, for storeWords as
+// leader reads of the records of moves (TransferReads), the read of the successors of a role's holder,
+// whose answer comes under the reply prefix that RoleDispatchListener adds, the addresses of the server's
+// answers about those records of moves (bus.TransferReplyPrefix), its own account replies, for storeWords as
 // Listener takes them, and the listener's side of the endpoints for the Dispatch of its
 // machine id: their requests in the endpoints' queue group and the answers, but no request, which
 // Dispatch alone makes. It reads the sessions' presence records, which say whether the recipient of a
@@ -738,7 +757,7 @@ func DispatchListener(machineID string, storeWords []string) Permissions {
 		copied = append(copied, jsAPI+"STREAM.INFO."+kvStream+bucket, jsAPI+"STREAM.UPDATE."+kvStream+bucket)
 	}
 	grant.Publish = slices.DeleteFunc(grant.Publish, func(entry string) bool { return slices.Contains(unused, entry) })
-	grant.Publish = slices.Concat(grant.Publish, copied, []string{bus.DirectSendOriginSubject, migrationNames}, TransferReads(), KVRead(native.PresenceBucket))
+	grant.Publish = slices.Concat(grant.Publish, copied, []string{bus.DirectSendOriginSubject, migrationNames}, TransferReads(), KVRead(native.PresenceBucket), successorsRead(machineID))
 	grant.Subscribe = append(grant.Subscribe, bus.TransferReplyPrefix+">")
 	grant.Subscribe = append(grant.Subscribe, accountReplies(machineID, storeWords)...)
 	served := dispatchEndpointsServed(machineID)
@@ -950,7 +969,7 @@ func StepDown() Permissions {
 		jsAPI + "CONSUMER.LEADER.STEPDOWN." + native.MailboxStream + ".>",
 		jsAPI + "CONSUMER.LEADER.STEPDOWN." + kvStream + native.FanoutBucket + ".>",
 	}
-	streams := []string{native.MailboxStream, native.RoleMailboxStream}
+	streams := []string{native.MailboxStream}
 	for n := range topology.RoleMailStreams {
 		streams = append(streams, n.Name())
 	}
@@ -1104,10 +1123,11 @@ const SessionMoveInbox = ReplyRoot + "._session_move"
 // records and their keys (TransferReads), the notification stream's info and stored messages, any
 // consumer's info there, a session's selection record with the info of its store
 // (consumernames.SessionBucket), its interests and its known-session record, and of the new path
-// fan-out's places and the read service's records. Each read is the leader's, since a move is
-// decided on what the stream holds now. It asks the read service to end the list of any session
-// (native.CatchupMoveEndPrefix). It holds no consumer create, delete, pull or ack, no mailbox, no
-// direct get and no publish on a notification topic.
+// fan-out's places and the read service's records. The info of the known-session store lists the
+// sessions that the listeners know, for a repair of every record. Each read is the leader's, since a
+// move is decided on what the stream holds now. It asks the read service to end the list of any
+// session (native.CatchupMoveEndPrefix). It holds no consumer create, delete, pull or ack, no mailbox,
+// no direct get and no publish on a notification topic.
 func SessionMove() Permissions {
 	publish := append([]string{kvSubjects + native.TransfersBucket + ".>"}, TransferReads()...)
 	publish = append(publish,
@@ -1115,6 +1135,7 @@ func SessionMove() Permissions {
 		jsAPI+"STREAM.MSG.GET."+bus.Stream,
 		jsAPI+"CONSUMER.INFO."+bus.Stream+".*",
 		jsAPI+"STREAM.INFO."+kvStream+consumernames.SessionBucket,
+		jsAPI+"STREAM.INFO."+kvStream+bus.KnownSessionBucket,
 	)
 	for _, bucket := range []string{consumernames.SessionBucket, bus.InterestBucket, bus.KnownSessionBucket} {
 		publish = append(publish, jsAPI+"STREAM.MSG.GET."+kvStream+bucket)
@@ -1195,8 +1216,10 @@ const TopologyInbox = ReplyRoot + "._topology"
 
 // Topology is the topology service's grant. It reads the stream info of KV_envoy_privacy_answer, which
 // topology.Declared does not name: an earlier envoy-infra topology reads it, and stops at the first read that is refused.
-// It updates the notification stream, whose session listener makes it, for the lanes that ENVOY_TOPOLOGY_ADD_LANES names.
-// It deletes topology.LeftoverStream, and no other stream.
+// It updates the notification stream, whose session listener makes it, for deny_delete and deny_purge and for the lanes
+// that ENVOY_TOPOLOGY_ADD_LANES names.
+// It deletes topology.LeftoverStream, and no other stream. It reads the two stores of the role groups and writes the
+// record of each group there, since the run that makes them writes the first ones (internal/rolestore.CreateGroup).
 func Topology() Permissions {
 	publish := []string{jsAPI + "INFO"}
 	for _, store := range topology.Declared() {
@@ -1207,6 +1230,10 @@ func Topology() Permissions {
 			jsAPI+"STREAM.UPDATE."+stream,
 		)
 		publish = append(publish, declaredConsumerCalls(store)...)
+	}
+	for _, bucket := range []string{bus.RoleGroupsBucket, bus.RoleGroupsCopyBucket} {
+		publish = append(publish, jsAPI+"STREAM.MSG.GET."+kvStream+bucket,
+			kvSubjects+bucket+"."+bus.RoleGroupSmall, kvSubjects+bucket+"."+bus.RoleGroupRest)
 	}
 	publish = append(publish, jsAPI+"STREAM.INFO.KV_envoy_privacy_answer", jsAPI+"STREAM.INFO."+bus.Stream, jsAPI+"STREAM.UPDATE."+bus.Stream)
 	for _, reader := range topology.FanoutLogReaders() {

@@ -77,6 +77,8 @@ go_test(
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/githubtest",
+        "//packages/envoy/internal/roles",
+        "//packages/envoy/internal/rolestore",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testnats/processhub",

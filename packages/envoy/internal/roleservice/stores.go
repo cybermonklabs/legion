@@ -5,18 +5,31 @@ package roleservice
 
 import (
 	"context"
+	"errors"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-// Stores are the records of the role service over one connection. A connection that ends takes them with it: a
-// write under an old revision must not land in a store that was made again.
+// ErrAway is the error of each call to a store whose servers are away. Whoever opens the stores logs that once, so the
+// engine logs no call and no pass that ends with it.
+var ErrAway = errors.New("the servers of the store are away")
+
+// Stores are the records of the role service over the connections of which Stands says whether each of them still
+// stands. One that ends takes them all with it: a write under an old revision must not land in a store that was made
+// again, and nobody may act on what was read before. Stores without a connection leave Stands nil.
+//
+// LeasesCutoff reads the last cutoff of a group among the leases at the leader, and changes nothing. It is an error
+// while nobody can say which one stands.
+//
+// LeasesTime asks for the clock of the servers of the leases, which date the mail too. It is nil where these are the
+// servers of the groups, whose records come with their clock.
 //
 // Leases are under rolelease.Role.Key and Outcomes under the id of their copy. Links holds which session took
-// the place of which, under rolelease.Link.Key, and the keys of suspended roles, under rolelease.SuspendedKey.
-// Held is a copy of Leases that finds work and fills lists, and nothing is decided from it.
+// the place of which, under rolelease.Link.Key. Held is a copy of Leases that finds work and fills lists, and
+// nothing is decided from it.
 type Stores struct {
 	Leases    Bucket
 	Links     Bucket
@@ -26,18 +39,21 @@ type Stores struct {
 	MaxAnswer int
 	Groups    GroupRecords
 	Presence  Presence
-	Marks     Marks
 	Projects  Projects
 	Notices   Notices
+	Stands    func() bool
+
+	LeasesCutoff func(ctx context.Context, group contracts.CutoffGroup) (rolelease.Cutoff, error)
+	LeasesTime   func(ctx context.Context) (time.Time, error)
 }
 
 // Bucket holds one record for each key. The leader of its stream answers each read.
 //
 // Read finds no record only if the leader's index names none: a record that is there and cannot be read is an
 // error, and it is rolelease.ErrUnreadable while no value of the key that the store keeps can be read. Write
-// lands only if the key is still as a read saw it, and Delete leaves a newer value; each is false if there is
-// one. Their error says nothing about whether they landed. Keys can name a key under which Read finds no
-// record.
+// lands only if the key is still as a read saw it, and Delete only if this call deletes the record and no newer
+// one is there. Their error says nothing about whether they landed. Keys can name a key under which Read finds
+// no record.
 type Bucket interface {
 	Read(ctx context.Context, key string) (Record, error)
 	Write(ctx context.Context, key string, value []byte, read uint64) (bool, error)
@@ -46,11 +62,13 @@ type Bucket interface {
 }
 
 // Record is what a read saw of a key. A key without a record has the revision 0, for the write that makes
-// the record.
+// the record. LostAt is the last loss of the leases that the process has read of when it gives a lease, which can
+// be later than the one in the group's record that an act goes by.
 type Record struct {
 	Found    bool
 	Value    []byte
 	Revision uint64
+	LostAt   time.Time
 }
 
 // HeldLeases is a copy of the bucket of the leases, of whatever kind each record is. It is an error while the
@@ -61,8 +79,12 @@ type HeldLeases interface {
 
 // GroupRecords says who serves the roles. Without the small group's record nobody knows which roles are in it, so the
 // rest is SideMissing too.
+//
+// The records can lie in more than one place, so that a loss of one stops no role. Each minute pass asks
+// MakeWhole to repair such a loss. It changes nothing that Read says, and only copies what one of the places has.
 type GroupRecords interface {
 	Read(ctx context.Context) (Groups, error)
+	MakeWhole(ctx context.Context) error
 }
 
 // Side is who serves a group of roles.
@@ -86,13 +108,17 @@ type Groups struct {
 }
 
 // Group is the record of one group. From is the side that a group in SideMoving leaves, SideMissing for a
-// group that does not move. Number is higher at each write of the record.
+// group that does not move. StartedAt is when a move that is not finished yet began, zero for none: the side
+// can have changed already. Number is higher at each write of the record, 0 for a record that states none.
 type Group struct {
 	Side         Side
 	From         Side
+	StartedAt    time.Time
 	LeasesLostAt time.Time
 	RestoredAt   time.Time
 	Number       uint64
+
+	name contracts.CutoffGroup
 }
 
 // Presence says when a process of a session was last seen. Known lists the processes that have a record, and
@@ -105,17 +131,11 @@ type Presence interface {
 // Process is one process of a session.
 type Process struct{ Session, ID string }
 
-// Marks says whether a session is suspended. Standing is an error if a mark that stands can be missing in it.
-type Marks interface {
-	Read(ctx context.Context, session string) (rolelease.Mark, error)
-	Standing(ctx context.Context) (map[string]rolelease.Mark, error)
-}
-
-// Projects says whether a project is public. It is Unknown while Dispatch does not say. Named lists each project
-// that was ever made private, so that one it does not list is public. It is an error while Dispatch does not say.
+// Projects says whether a project is public. It is Unknown while Dispatch does not say. Private lists the projects
+// that are private now. It is an error while nobody can say that of one of them.
 type Projects interface {
 	Public(ctx context.Context, project string) rolelease.Answer
-	Named(ctx context.Context) ([]string, error)
+	Private(ctx context.Context) ([]string, error)
 }
 
 // Notices sends what the service has to say on its own. Store keeps a message for its reader, and drops one
