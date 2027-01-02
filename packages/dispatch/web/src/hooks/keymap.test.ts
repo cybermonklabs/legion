@@ -1386,7 +1386,7 @@ test("Define's modified key binds nothing else and is no browser's or macOS's ke
     web
       .filter(({ presses }) => presses.some((press) => define.has(press)))
       .map(({ file, key }) => ({ file, key }))
-  ).toEqual([{ file: join("features", "doc", "ProofDocument.tsx"), key: "$mod+Alt+y" }]);
+  ).toEqual([{ file: join("hooks", "keymap-catalogue-document.ts"), key: "$mod+Alt+y" }]);
 
   const editor = modifiedKeysIn(
     join(import.meta.dir, "..", "..", "..", "..", "proof-editor", "src"),
