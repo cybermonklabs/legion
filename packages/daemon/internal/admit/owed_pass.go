@@ -120,15 +120,16 @@ func rereadSince(ctx context.Context, asked uint64) bool {
 	return true
 }
 
-// ReadEndsWork reports whether the Dispatch read in ctx shows that issue is closed, parked, in triage or without its
+// ReadStopsWork reports whether the Dispatch read in ctx shows that issue is open and parked, in triage or without its
 // label, at a revision and in a state that its record does not have. A pass admits by such a read and applies no stop.
-func ReadEndsWork(ctx context.Context, issue record.Issue) bool {
+// A close is not such a stop: only the close's own event says whether Dispatch verified it.
+func ReadStopsWork(ctx context.Context, issue record.Issue) bool {
 	read, found := taskAdmissionReadOf(ctx, issue.Key)
-	if !found || read.err != nil || !issue.Behind(read.revision) {
+	if !found || read.err != nil || !read.open || !issue.Behind(read.revision) {
 		return false
 	}
-	ended := !read.open || dispatch.Parked(read.status) || read.status == "triage"
-	return ended && read.status != issue.DispatchStatus || !read.labeled && issue.HandedOver
+	parked := dispatch.Parked(read.status) || read.status == "triage"
+	return parked && read.status != issue.DispatchStatus || !read.labeled && issue.HandedOver
 }
 
 func (a *Admission) oweFailedReads(ctx context.Context) {

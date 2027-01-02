@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
@@ -1133,15 +1134,13 @@ func TestBacklogStopTheOwedPassReadTakesTheStopALostEventMade(t *testing.T) {
 		changed string
 		by      dispatch.Actor
 		change  func(*dispatch.IssueSummary)
-		stopped bool
 		actor   string
 	}{
-		{name: "a person's backlog", changed: "status", by: backlogStopPerson, change: backlogStopTo("backlog"), stopped: true, actor: "user:a-person"},
-		{name: "a session's backlog", changed: "status", by: backlogStopSession, change: backlogStopTo("backlog"), stopped: true, actor: "session:ses_worker"},
-		{name: "a person's icebox", changed: "status", by: backlogStopPerson, change: backlogStopTo("icebox"), stopped: true, actor: "user:a-person"},
-		{name: "a person's triage", changed: "status", by: backlogStopPerson, change: backlogStopTo("triage"), stopped: true, actor: "user:a-person"},
-		{name: "a person takes the label away", changed: "labels", by: backlogStopPerson, change: unlabel, stopped: true, actor: "user:a-person"},
-		{name: "a person's done", changed: "status", by: backlogStopPerson, change: backlogStopTo(record.DoneStatus)},
+		{name: "a person's backlog", changed: "status", by: backlogStopPerson, change: backlogStopTo("backlog"), actor: "user:a-person"},
+		{name: "a session's backlog", changed: "status", by: backlogStopSession, change: backlogStopTo("backlog"), actor: "session:ses_worker"},
+		{name: "a person's icebox", changed: "status", by: backlogStopPerson, change: backlogStopTo("icebox"), actor: "user:a-person"},
+		{name: "a person's triage", changed: "status", by: backlogStopPerson, change: backlogStopTo("triage"), actor: "user:a-person"},
+		{name: "a person takes the label away", changed: "labels", by: backlogStopPerson, change: unlabel, actor: "user:a-person"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1149,8 +1148,8 @@ func TestBacklogStopTheOwedPassReadTakesTheStopALostEventMade(t *testing.T) {
 				rig.receive(t, rig.client.move(t, backlogStopRoot, tc.changed, tc.by, tc.change))
 				rig.owedPass(t, "after the stop")
 			})
-			if want.Phase == phase.Implementing || tc.stopped != (want.StoppedBy == backlogStopRoot) {
-				t.Fatalf("the delivered event leaves %s at %+v, want its work ended: the control cannot fail", backlogStopRoot, want)
+			if want.Phase == phase.Implementing || want.StoppedBy != backlogStopRoot {
+				t.Fatalf("the delivered event leaves %s at %+v, want it stopped: the control cannot fail", backlogStopRoot, want)
 			}
 			got, actor := backlogStopPath(t, "the owed pass's read", backlogStopRoot, true, func(t *testing.T, rig *backlogStopRig) {
 				rig.client.move(t, backlogStopRoot, tc.changed, tc.by, tc.change)
@@ -1229,6 +1228,9 @@ func TestBacklogStopTheOwedPassReadOffersNoIssueThatStillWorks(t *testing.T) {
 		{name: "a read level with the record", path: func(*testing.T, *backlogStopRig) {}},
 		{name: "a later read of an issue at work", path: func(t *testing.T, rig *backlogStopRig) {
 			rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("needs_review"))
+		}},
+		{name: "a close, which its own event applies with who verified it", path: func(t *testing.T, rig *backlogStopRig) {
+			rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo(record.DoneStatus))
 		}},
 		{name: "a stop the record already took", path: func(t *testing.T, rig *backlogStopRig) {
 			rig.receive(t, rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("backlog")))

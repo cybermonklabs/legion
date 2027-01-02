@@ -222,7 +222,7 @@ func (w *workflowRuntime) readOwedTaskAdmission(ctx context.Context) (context.Co
 	}
 	ctx = w.admission.ReadTaskAdmission(ctx, keys)
 	for _, issue := range atWork {
-		if admit.ReadEndsWork(ctx, issue) {
+		if admit.ReadStopsWork(ctx, issue) {
 			w.wakeIssueReconcile(issue.Key)
 		}
 	}
