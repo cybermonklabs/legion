@@ -585,6 +585,80 @@ test("on a phone a tap on each button of the selection bar acts, also where the 
   }
 });
 
+const tasksUnderTheBar = [
+  ...Array.from({ length: 8 }, (_, at) => `Lead paragraph ${at + 1} above the tasks`),
+  "- [ ] Rope task words\n- [ ] Sail task words",
+  ...Array.from({ length: 14 }, (_, at) => `Filler paragraph ${at + 1} below the tasks`),
+].join("\n\n");
+
+function readOverTheBar(row: Locator) {
+  return row.evaluate((item) => {
+    const bar = document.querySelector(".dispatch-action-bar");
+    const handle = document.querySelector(
+      '.proof-outline-controls button[aria-label="Move block"]'
+    );
+    const box = item.querySelector(':scope > input[data-task-checkbox="true"]');
+    if (bar === null || handle === null || box === null)
+      return "the bar, handle or task box is missing";
+    const over = bar.getBoundingClientRect();
+    const drawnAt = (part: Element) => {
+      const at = part.getBoundingClientRect();
+      const left = Math.max(at.left, over.left);
+      const right = Math.min(at.right, over.right);
+      const top = Math.max(at.top, over.top);
+      const bottom = Math.min(at.bottom, over.bottom);
+      if (left >= right || top >= bottom) return "apart from the bar";
+      const drawn = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+      return bar.contains(drawn) ? "the bar" : (drawn?.ariaLabel ?? drawn?.localName ?? "nothing");
+    };
+    return { box: drawnAt(box), handle: drawnAt(handle) };
+  });
+}
+
+// SLOW(>=2s): it seeds an issue with tasks, signs in, and scrolls a task row under the bar.
+test("on a phone every button of the selection bar stays above the row under it, its handle and its task box, and a tap there leaves the task as it was @phone @phone-only", async ({
+  browser,
+}) => {
+  const alice = await asUser(browser, "alice");
+
+  try {
+    const page = await alice.newPage();
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({
+      project: "CORE",
+      spec: tasksUnderTheBar,
+      title: "Tasks under the bar",
+    });
+    await page.goto(`/issues/${issue.key}/spec`);
+    const editor = documentEditor(page);
+    await expect(editor).toContainText("Filler paragraph 14 below the tasks");
+    await expect(connectedDot(page)).toHaveText("connected");
+    const row = editor.locator("li", { hasText: "Rope task words" });
+    const box = row.locator(':scope > input[data-task-checkbox="true"]');
+    await selectEditorText(page, "Rope");
+    await expect(actionBar(page)).toHaveAttribute("data-touch", "true");
+    await expect(page.getByRole("button", { exact: true, name: "Move block" })).toBeVisible();
+    await row.evaluate((item) => {
+      const bar = document.querySelector(".dispatch-action-bar")?.getBoundingClientRect();
+      if (bar === undefined) throw new Error("the page holds no selection bar");
+      let scroller = item.parentElement;
+      while (scroller !== null && scroller.scrollHeight <= scroller.clientHeight + 1)
+        scroller = scroller.parentElement;
+      const mark = item.getBoundingClientRect().top + 12;
+      (scroller ?? document.scrollingElement)?.scrollBy(0, mark - (bar.top + bar.height / 2));
+    });
+    await expect.poll(() => readOverTheBar(row)).toEqual({ box: "the bar", handle: "the bar" });
+    const point = await box.evaluate((input) => {
+      const at = input.getBoundingClientRect();
+      return { x: at.left + at.width / 2, y: at.top + at.height / 2 };
+    });
+    await page.touchscreen.tap(point.x, point.y);
+    await expect(box).not.toBeChecked();
+  } finally {
+    await alice.close();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("a phone can open a project document's Comments margin sheet @phone @phone-only", async ({
   browser,

@@ -18,6 +18,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 5. `src/editor/schema/block-ids.ts`'s default id generator is `uuidV4` from `@legion/contracts/ids`, in place of `crypto.randomUUID`.
 
 6. The copy-attributes fix in `src/block-schema.ts` and `src/tests/block-schema.test.ts`: `typedBlockSpec` moved out of `blockSchemaPlugins`'s `$nodeSchema` callback and exported, `attributeText` lifted out of `markdownAttrs`, the new `domAttributeName`, `domAttrs` and `parsedDomAttrs`, the parse rule's `getAttrs` and `contentElement`, the `withDomAttributes` wrapper on `toDOM`, and the suite's cases for all of it.
+    `typedBlockSpec` sets `outlineHost` for `render: "host"` so the outline can find the block's child rows.
 
 7. `src/lib.ts` installs its peer cursors through `collabCursorPlugin` from `./collab-cursor-plugin` instead of calling `yCursorPlugin` itself.
     It builds the editor a batch of top-level blocks at a time through `./progressive-build`: `constructProofEditor` builds it hidden and empty, its construction's `bind` fills it, `createProofEditor` runs the two back to back, and the options and handle members that build needs (`beforeBuild`, `betweenBatches`, `onBatch`, `reveal`) are new; `beforeBuild` runs once the handle exists, and one that throws ends the editor through `handle.destroy`, as a build that fails does; the peer cursors go in a task of their own once the binding has adopted the build.
@@ -220,6 +221,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     `bind` reads the shared document's fragment once, into `fragment`, which it hands to the build, to `startSharedUndo`, to `connectWithSharedUndo` and to `connectWithLocalUndo`.
 
 67. `src/lib.ts` installs `outlinerFoldsPlugin` from `./outliner-folds`, `outlinerActionsPlugin` from `./outliner-actions` and `outlinerControlsPlugin` from `./outliner-controls` after `listTabPlugin`.
+    For hosts with `outlineRows` it also installs `outlinerRowsPlugin` from `./outliner-rows` and marks the editor root with `data-outline-rows`.
     It builds `gfmPreset` from `outlinerGfm` of `./outliner-actions` in place of `@milkdown/preset-gfm`'s `gfm`, which it no longer imports, so the `gfm` that 58, 59 and 60 name is `outlinerGfm`.
     It imports `foldAnchor` from `./fold-anchor`, and the handle's `markOffsets` measures each span's fold anchor (`foldAnchor(span)`) in place of the span itself, so a mark inside a fold takes its fold's place and the read lays out none of what the fold hides.
     `@legion/proof-editor/fold-anchor` exports that DOM-only helper and attribute directly from `src/fold-anchor.ts`, without loading the display schema or editor modules.
@@ -227,6 +229,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     `focusMark` and `focusBlock` take a new options argument, `{ reveal?: boolean }`, true by default; with `reveal: false` they call no `revealFoldsAt`, and both scroll to their element's fold anchor (`foldAnchor`) in place of the element, or to the table frame that 105 names, so a host's refocus leaves a fold the reader closed again closed and scrolls to that fold.
     They answer a `boolean` in place of `void`: false where they find no element, at the early return they already had, and true after the pulse, so a host can tell a refocus that first finds its target, which reveals, from one that follows a focus that found it, which does not; their doc comments on the handle say so.
     `src/lib.css` imports `./outliner.css`.
+    `src/outliner.css` draws the empty outline editor's placeholder on the caret line with `::after` and paints the paragraph's marker in its background.
+    When a host supplies `tableFrames`, the shared table frame carries the outline row decoration and the inner table keeps its source address.
     `src/dispatch-action-bar.ts`'s `getAnchorBox` measures each end of the selection through `coordsOutsideFolds` from `./outliner-folds` in place of `view.coordsAtPos`, so an end a fold hides is measured at its fold and the read lays out none of what the fold hides, and `src/tests/dispatch-action-bar-position.test.ts`'s view doubles declare the `domAtPos` that function reads.
 
 68. `src/lib.ts` installs `sublistOnMarkerLineSchema` from `./milkdown-plugins`, which applies `./empty-list-paragraph`'s `sublistOnMarkerLine` to the gfm preset's list item, right after the block-id plugins, and `src/lib-headless.ts` gets the same spec right after the block-id specs through `createProofSchema` (`./proof-schema.ts`).
@@ -317,7 +321,9 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     Its existing fine-pointer, two-editor selectionchange and mouse-overrides-coarse rows run the frame before reading the position.
     The fine-pointer row's name, "fine-pointer selections still appear immediately above their selection", becomes "fine-pointer selections show immediately and are positioned above their selection in the next frame", since the position now comes in the next frame.
 
-83. `src/lib.ts` takes `scrollerLabels` (`ScrollerLabels`, re-exported from `./scroller-names`), passes it to `mermaidCodeBlockPlugin`, and installs `scrollerNamesPlugin(opts.scrollerLabels)` so overflowing Mermaid previews, code blocks and tables carry the host's accessible names.
+83. `src/lib.ts` takes `scrollerLabels` (`ScrollerLabels`, re-exported from `./scroller-names`) and passes it to `mermaidCodeBlockPlugin`.
+    It installs `scrollerNamesPlugin(opts.scrollerLabels)` for editors without `tableFrames`, so overflowing blocks carry the host's accessible names.
+    A host supplying `tableFrames` passes its table label through to `tableFramesPlugin`.
 
 84. `src/lib.ts` and `src/lib-headless.ts` import `autolinkHandlers` from `./autolink-address`, legion's own, and spread it in their markdown writer's `handlers` right after `hardBreakHandlers` (74), as its `link` handler, with a comment naming the module: `src/lib.ts` in `remarkStringifyOptionsCtx`, `src/lib-headless.ts` in `serializeProcessor`'s remark-stringify options.
     A link that mdast-util-to-markdown's own handler writes as an autolink is written `<`, its address and `>`, with no backslash escape, since neither reader reads one inside `<…>`.
@@ -352,7 +358,9 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     A level whose widest text is in its own font keeps `20ch`.
     A level is given its room only where the level around it, whose room it inherits, keeps another.
 
-93. `src/lib.ts` takes `firstTextTiming` and `onFirstText` and installs `firstTextTimingPlugin(opts.firstTextTiming, opts.onFirstText)` from `./first-text-timing` right after `scrollerNamesPlugin`: a node decoration puts the host's Element Timing identifier on the document's first text block that holds words, so the host times the paint of the document's first words, and `onFirstText` tells the host whether the document holds any, so a document with none can have its host mark its own empty state.
+93. `src/lib.ts` takes `firstTextTiming` and `onFirstText` and installs `firstTextTimingPlugin(opts.firstTextTiming, opts.onFirstText)` from `./first-text-timing` at the scroller-naming step.
+    A node decoration puts the host's Element Timing identifier on the first text block that holds words.
+    `onFirstText` tells the host whether the document holds words so it can mark its own empty state.
 
 94. `src/lib.ts` imports `saveInputBeforeTeardown` from `./flush-input`, legion's own, and the construction's new member of that name, declared on `ProofEditorConstruction` with its doc comment, calls it with the construction's view, so a host has the editor take the input its page holds that the editor has not read before it tears the editor down.
     The construction's `closeLinkBox` calls the function of that name from `./link-box`, legion's own, for a view that outlives its page.
@@ -389,9 +397,12 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     `src/lib.css` and `src/outliner.css` take their text sizes, spaces, corners, colours and layers from that package's scale and roles, so a host of the editor loads its theme (`@legion/design/theme.css`).
     The menus, the link address box, the selection bar, the outline handle and the line that shows where a dragged block goes stand on the layer of the package's popups (`--layer-popup`); the gutter buttons have no layer of their own.
     `src/lib.css` omits the fork's rules that no element of this editor has (`.attestation-*`, `.mark-selection-bar*`, the variables of the provenance colours and gutter, and `--content-max-width`).
-    It omits what the host draws: the default colours and font (the host gives `--bg-color`, `--text-color`, `--font-family` and the colours of code and quotes), the sizes of `h1` to `h3`, the size of code in a line, the colour of links, and the looks of inserted, deleted and replaced words (`span[data-proof="suggestion"]`, `.mark-replace-insert`) and of the words a comment is being written on (`.mark-compose-anchor`).
+    It leaves the host to give the default colours and font (`--bg-color`, `--text-color`, `--font-family` and the colours of code and quotes), heading sizes outside outlines, the size of code in a line, the colour of links, and the look of suggestions and comment selections.
     It holds the rules of `h1` to `h3`, equal without their sizes, as one, sizes the code in a block, writes the line that opens a diagram's source in ordinary letters, and draws no line over that source.
     It keeps the fork's text of 16 px on a line of 1.6 with bold headings: a document's text is content, and content keeps its sizes when the controls around it move to the scale.
+    Outline headings use the body text size and bold weight.
+    The outline rules draw unindented root paragraph bullets as a background in the gutter.
+    The outline Mermaid rules keep the marker visible beyond the diagram edge and carry the diagram's corners onto its preview and source.
     It also keeps the indent of a list (`1.5em`), since the numbers in it grow with the text.
     In a slot (`.not-prose`), where the host draws parts of its own in smaller text, it keeps the fork's space under paragraphs, lists, their items, headings and code blocks, its space around a rule and its size of code, all measured from that text; the head and the foot of a decision's card are slots too, but there Dispatch's `styles.css` takes the editor's rules back.
 

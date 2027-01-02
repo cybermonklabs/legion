@@ -90,6 +90,39 @@ Dispatch answers a send when it has saved the message, and its relay sends the m
 A row that expects a sent message polls `getSentMessages` (`e2e/agents.ts`) with `expect.poll`.
 A row that saves a message and expects that none is sent first waits until the delivery is settled, because an empty list also passes before the relay has tried.
 
+### Outline timing
+
+Build the outline frontend and the main frontend with `bun run build:web:test --outDir <absolute-path>` from each checkout's `packages/dispatch` directory.
+Run the paired timing checks on demand from the outline checkout.
+Continuous integration does not run them.
+
+```bash
+DISPATCH_E2E_OUTLINE_TIMING=1 \
+  DISPATCH_E2E_WEB_DIST=/absolute/path/to/outline-web \
+  DISPATCH_E2E_WEB_DIST_B=/absolute/path/to/main-web \
+  bun run e2e:multiprocess:run e2e/outliner-timing.multiprocess.e2e.ts \
+    --project=chromium --project=iphone --project=webkit-iphone --workers=1
+```
+
+Both readers use one frontend at a time and send document traffic to server A.
+For typing, each case checks that the second browser's median key-to-paint time rises by at most 20 ms.
+For Enter in 4,392 blocks, desktop Chromium checks that every sample is below 200 ms, and iPhone WebKit checks that the outline adds at most 20 ms to the median.
+The single-build tests still check the 200 ms absolute bound for the other Enter cases, typing, and folding.
+Each comparison alternates eleven samples per frontend and attaches the difference of the medians and a 95% paired bootstrap confidence interval.
+The outline goes first in odd pairs and main goes first in even pairs.
+The interval describes the variation in the estimate.
+The median difference determines whether it meets the 20 ms limit.
+Record `/proc/loadavg` before and after each invocation.
+Count the run only if the one-minute load is at or below 16 at both ends.
+The test also records the load around its measurements and skips a comparison whose start or end load exceeds 16.
+A skipped timing case is UNKNOWN.
+The default reporter prints UNKNOWN and exits with an error if every selected timing case was skipped.
+When you override the reporter, check that the cases passed and produced their timing attachments.
+For a fresh stack per case, name one project and use `--grep` to select one case at a time.
+Set `OUTLINE_PEER_DELAY_MS=350` to delay the real document socket messages to the outline peer and exercise the comparison's failure.
+In `outliner.e2e.ts`, `OUTLINE_LOCAL_DELAY_MS=350` exercises the local timing failures.
+`OUTLINE_CLIP_TABLE_MARKER=1` clips the gutter so the table marker pixel check fails.
+
 ### Supplied server builds
 
 Set `DISPATCH_E2E_SERVER_BIN` to a prebuilt server, or `DISPATCH_E2E_BINARY_B` to the second server in two-process mode.

@@ -141,6 +141,7 @@ export function VersionView({
         awareness: null,
         blockSchema: compiledBlockSchema,
         heatMapMode: "hidden",
+        outlineRows: true,
         onAskBlockHosts: setAskBlockHosts,
         openLink,
         onDefine: definable ? define : undefined,

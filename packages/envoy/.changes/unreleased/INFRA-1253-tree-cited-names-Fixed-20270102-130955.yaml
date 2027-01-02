@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  In the Conversation tree and its views, a link to a question, comment or message of the issue's own
+  tree shows its name and author ("CORE-1 · question by alice") when the row is first drawn, also on
+  a row below the window, in place of its address first and its name later, so the row keeps its
+  height.
+time: 2027-01-02T13:09:55Z
+custom:
+  Issue: INFRA-1253

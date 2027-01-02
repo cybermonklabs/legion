@@ -1,3 +1,4 @@
+import { GapCursor } from "@milkdown/kit/prose/gapcursor";
 import type { Node } from "@milkdown/kit/prose/model";
 import {
   AllSelection,
@@ -15,6 +16,8 @@ import { $prose } from "@milkdown/kit/utils";
 import { ySyncPluginKey } from "y-prosemirror";
 import { blockIdOf } from "./editor/schema/block-ids";
 import { foldAnchor, OUTLINE_HIDDEN_ATTR } from "./fold-anchor";
+import { firstChildRow, outlineRowAt, ownsOutlineRows } from "./outliner-row-types";
+import { hasOutlineRows } from "./outliner-rows";
 import {
   hasSection,
   itemAt,
@@ -41,16 +44,26 @@ type FoldChange = { toggle: number } | { reveal: number } | { restore: FoldState
 export const outlineFoldsKey = new PluginKey<FoldState>("outline-folds");
 const guardedSyncViews = new WeakSet<Plugin>();
 
-export function canFold(doc: Node, pos: number): boolean {
-  const node = doc.nodeAt(pos);
-  return node?.type.name === "list_item" ? node.childCount > 1 : hasSection(doc, pos);
+function firstFoldedChild(node: Node, outlined: boolean): number | undefined {
+  if (outlined) return ownsOutlineRows(node) ? firstChildRow(node) : undefined;
+  return node.type.name === "list_item" ? 1 : undefined;
 }
 
-export function foldRange(doc: Node, pos: number): FoldRange | undefined {
+export function canFold(doc: Node, pos: number, outlined = false): boolean {
   const node = doc.nodeAt(pos);
-  if (!node || !canFold(doc, pos)) return undefined;
-  if (node.type.name === "list_item")
-    return { from: pos + 1 + node.child(0).nodeSize, to: pos + node.nodeSize - 1 };
+  if (!node) return false;
+  const first = firstFoldedChild(node, outlined);
+  return first === undefined ? hasSection(doc, pos) : node.childCount > first;
+}
+
+export function foldRange(doc: Node, pos: number, outlined = false): FoldRange | undefined {
+  const node = doc.nodeAt(pos);
+  if (!node || !canFold(doc, pos, outlined)) return undefined;
+  const first = firstFoldedChild(node, outlined);
+  if (first !== undefined) {
+    const firstSize = first === 0 ? 0 : node.child(0).nodeSize;
+    return { from: pos + 1 + firstSize, to: pos + node.nodeSize - 1 };
+  }
   return { from: pos + node.nodeSize, to: sectionEnd(doc, pos) };
 }
 
@@ -70,6 +83,7 @@ function hiddenBlocks(
   doc: Node,
   pos: number,
   held: ReadonlySet<string> | undefined,
+  outlined: boolean,
   end?: number
 ): OutlineNode[] {
   const node = doc.nodeAt(pos);
@@ -81,17 +95,20 @@ function hiddenBlocks(
     });
   }
   const blocks: OutlineNode[] = [];
-  if (node?.type.name === "list_item") {
-    node.forEach((child, offset) => {
-      if (offset > 0) blocks.push({ node: child, pos: pos + 1 + offset });
+  const first = node === null ? undefined : firstFoldedChild(node, outlined);
+  if (node && first !== undefined) {
+    node.forEach((child, offset, index) => {
+      if (index >= first) blocks.push({ node: child, pos: pos + 1 + offset });
     });
   }
   return blocks;
 }
 
-function foldEnd(doc: Node, pos: number): number {
+function foldEnd(doc: Node, pos: number, outlined: boolean): number {
   const node = doc.nodeAt(pos);
-  return node?.type.name === "list_item" ? pos + node.nodeSize - 1 : sectionEnd(doc, pos);
+  return node && firstFoldedChild(node, outlined) !== undefined
+    ? pos + node.nodeSize - 1
+    : sectionEnd(doc, pos);
 }
 
 function outsideEveryFold(ends: ReadonlyMap<number, number>, from: number, to: number): boolean {
@@ -106,17 +123,17 @@ function changedSpan(before: Node, after: Node): FoldRange | undefined {
   return { from, to: Math.max(from, end?.a ?? from) };
 }
 
-function reaches(doc: Node, pos: number, span: FoldRange): boolean {
+function reaches(doc: Node, pos: number, span: FoldRange, outlined: boolean): boolean {
   if (span.to < pos) return false;
-  const range = foldRange(doc, pos);
+  const range = foldRange(doc, pos, outlined);
   return range !== undefined && span.from <= range.to;
 }
 
-function idsInside(doc: Node, pos: number): (string | null)[] {
+function idsInside(doc: Node, pos: number, outlined: boolean): (string | null)[] {
   const blocks =
     doc.nodeAt(pos)?.type.name === "heading"
       ? sectionBlocks(doc, pos)
-      : hiddenBlocks(doc, pos, undefined);
+      : hiddenBlocks(doc, pos, undefined, outlined);
   const ids: (string | null)[] = [];
   for (const block of blocks) {
     ids.push(blockIdOf(block.node));
@@ -129,9 +146,15 @@ function idsInside(doc: Node, pos: number): (string | null)[] {
   return ids;
 }
 
-function changedInside(before: Node, was: number, after: Node, pos: number): boolean {
-  const had = idsInside(before, was);
-  const has = idsInside(after, pos);
+function changedInside(
+  before: Node,
+  was: number,
+  after: Node,
+  pos: number,
+  outlined: boolean
+): boolean {
+  const had = idsInside(before, was, outlined);
+  const has = idsInside(after, pos, outlined);
   const known = new Set(had);
   return has.length !== had.length || has.some((id) => !known.has(id));
 }
@@ -245,7 +268,11 @@ function foldDecorations(doc: Node, hidden: readonly (readonly OutlineNode[])[])
   return new FoldDecorations(top.sort(byPosition), DecorationSet.create(doc, deeper));
 }
 
-function keptFolds(tr: Transaction, previous: FoldState, before: Node): FoldState | undefined {
+function mapUnchangedFolds(
+  tr: Transaction,
+  previous: FoldState,
+  before: Node
+): FoldState | undefined {
   const after = tr.doc;
   let kept = previous;
   const from = tr.docChanged ? before.content.findDiffStart(after.content) : null;
@@ -271,7 +298,12 @@ function keptFolds(tr: Transaction, previous: FoldState, before: Node): FoldStat
       for (const [pos, holds] of previous.folds) folds.set(mapping.map(pos), holds);
       const ends = new Map<number, number>();
       for (const [pos, at] of previous.ends) ends.set(mapping.map(pos), mapping.map(at));
-      kept = { folds, ends, decorations: previous.decorations.mapAround(mapping, from, after) };
+      kept = {
+        ...previous,
+        folds,
+        ends,
+        decorations: previous.decorations.mapAround(mapping, from, after),
+      };
     }
   }
   const caret = tr.selection.empty ? tr.selection.from : undefined;
@@ -308,7 +340,8 @@ export function visibleSiblings(state: EditorState): SiblingView {
   const hidden = new Set<number>();
   for (const [fold, holds] of folds ?? []) {
     if (!holds) continue;
-    for (const block of hiddenBlocks(state.doc, fold, holds)) hidden.add(block.pos);
+    for (const block of hiddenBlocks(state.doc, fold, holds, hasOutlineRows(state)))
+      hidden.add(block.pos);
   }
   return { hidden: (pos) => hidden.has(pos), folded: (pos) => folds?.has(pos) ?? false };
 }
@@ -323,6 +356,56 @@ export function captureFolds(state: EditorState): CapturedFolds {
   return captured;
 }
 
+function sectionBlockIds(doc: Node, pos: number): ReadonlySet<string> | undefined {
+  if (doc.nodeAt(pos)?.type.name !== "heading") return undefined;
+  const ids = new Set<string>();
+  for (const { node } of sectionBlocks(doc, pos)) {
+    const id = blockIdOf(node);
+    if (id) ids.add(id);
+  }
+  return ids;
+}
+
+function selectionTouchesFold(selection: Selection, { from, to }: FoldRange): boolean {
+  if (selection instanceof AllSelection) return false;
+  if (selection.empty || selection instanceof NodeSelection)
+    return selection.from >= from && selection.from < to;
+  return selection.from < to && selection.to > from;
+}
+
+function visibleTextNear(
+  doc: Node,
+  from: number,
+  direction: -1 | 1,
+  hides: (pos: number) => boolean
+): Selection | null {
+  let next = Selection.findFrom(doc.resolve(from), direction, true);
+  while (next instanceof TextSelection && hides(next.from)) {
+    const boundary = direction === 1 ? next.$from.after() : next.$from.before();
+    next = Selection.findFrom(doc.resolve(boundary), direction, true);
+  }
+  return next;
+}
+
+function selectionOnFold(
+  doc: Node,
+  pos: number,
+  node: Node,
+  endOfRow: boolean,
+  hides: (pos: number) => boolean
+): Selection {
+  if (node.isTextblock)
+    return TextSelection.create(doc, pos + 1 + (endOfRow ? node.content.size : 0));
+  if (firstChildRow(node) > 0 && node.firstChild)
+    return TextSelection.create(doc, pos + 2 + (endOfRow ? node.firstChild.content.size : 0));
+  const after = pos + node.nodeSize;
+  return (
+    visibleTextNear(doc, after, 1, hides) ??
+    visibleTextNear(doc, pos, -1, hides) ??
+    new GapCursor(doc.resolve(hides(after) ? doc.content.size : after))
+  );
+}
+
 export function restoreFolds(view: EditorView, captured: CapturedFolds): void {
   if (captured.size === 0) return;
   const restore = new Map<number, ReadonlySet<string> | undefined>();
@@ -330,6 +413,10 @@ export function restoreFolds(view: EditorView, captured: CapturedFolds): void {
     const id = blockIdOf(node);
     if (id && captured.has(id)) restore.set(pos, captured.get(id));
   });
+  setFolds(view, restore);
+}
+
+function setFolds(view: EditorView, restore: FoldState["folds"]): void {
   view.dispatch(
     view.state.tr
       .setMeta(outlineFoldsKey, { restore } satisfies FoldChange)
@@ -358,31 +445,52 @@ export function coordsOutsideFolds(
   return { top, bottom, left, right };
 }
 
-export function toggleFold(view: EditorView, pos: number): boolean {
+export function toggleFold(
+  view: EditorView,
+  pos: number,
+  { endOfRow = false }: { endOfRow?: boolean } = {}
+): boolean {
   if (view.isDestroyed) return false;
-  const range = foldRange(view.state.doc, pos);
+  const outlined = hasOutlineRows(view.state);
+  const range = foldRange(view.state.doc, pos, outlined);
   if (!range) return false;
   const tr = view.state.tr;
-  if (
-    !outlineFoldsKey.getState(view.state)?.folds.has(pos) &&
-    view.state.selection.from >= range.from &&
-    view.state.selection.from < range.to
-  ) {
-    const node = view.state.doc.nodeAt(pos);
-    if (node) tr.setSelection(TextSelection.near(tr.doc.resolve(pos + 1)));
-  }
+  const node = tr.doc.nodeAt(pos);
+  const previous = outlineFoldsKey.getState(view.state);
+  const wasFolded = previous?.folds.has(pos) ?? false;
+  const inside = endOfRow
+    ? selectionTouchesFold(tr.selection, range)
+    : tr.selection.from >= range.from && tr.selection.from < range.to;
+  if (!wasFolded && inside && node)
+    tr.setSelection(
+      outlined
+        ? selectionOnFold(
+            tr.doc,
+            pos,
+            node,
+            endOfRow,
+            (at) => previous?.decorations.hides(at) ?? false
+          )
+        : TextSelection.near(tr.doc.resolve(pos + 1))
+    );
   view.dispatch(
     tr.setMeta(outlineFoldsKey, { toggle: pos } satisfies FoldChange).setMeta("addToHistory", false)
   );
   return true;
 }
 
-export function foldAtSelection(state: EditorState): number | undefined {
+export function foldAtSelection(state: EditorState, outlined = false): number | undefined {
   const { $from } = state.selection;
-  if (foldRange(state.doc, state.selection.from)) return state.selection.from;
-  if ($from.parent.type.name === "heading") return $from.before();
+  if (!outlined) {
+    if (foldRange(state.doc, state.selection.from)) return state.selection.from;
+    if ($from.parent.type.name === "heading") return $from.before();
+  } else {
+    const row = outlineRowAt($from, state.selection instanceof NodeSelection);
+    if (row && canFold(state.doc, row.pos, true)) return row.pos;
+    if (row?.node.type.name !== "paragraph") return undefined;
+  }
   const item = itemAt($from);
-  if (item && foldRange(state.doc, item.pos)) return item.pos;
+  if (item && canFold(state.doc, item.pos, outlined)) return item.pos;
   return undefined;
 }
 
@@ -408,16 +516,22 @@ export const outlinerFoldsPlugin = $prose(
     new Plugin<FoldState>({
       key: outlineFoldsKey,
       state: {
-        init: () => ({ folds: new Map(), ends: new Map(), decorations: noHiddenBlocks }),
+        init: () => ({
+          folds: new Map(),
+          ends: new Map(),
+          decorations: noHiddenBlocks,
+        }),
         apply(tr, previous, oldState) {
           const change = tr.getMeta(outlineFoldsKey) as FoldChange | undefined;
           if (!tr.docChanged && !tr.selectionSet && !change) return previous;
-          if (previous.folds.size === 0 && !change) return previous;
           const batch = !change && tr.getMeta(BUILD_BATCH_META) === true;
+          if (previous.folds.size === 0 && !change) return previous;
           const grown = batch ? grownByBatch(tr, previous.folds, oldState.doc) : undefined;
           if (batch && !grown) return previous;
-          const carried = change || batch ? undefined : keptFolds(tr, previous, oldState.doc);
+          const carried =
+            change || batch ? undefined : mapUnchangedFolds(tr, previous, oldState.doc);
           if (carried) return carried;
+          const outlined = hasOutlineRows(oldState);
           const restoring = change && "restore" in change ? change.restore : undefined;
           const folds = new Map<number, ReadonlySet<string> | undefined>(restoring);
           const missing = new Map<string, ReadonlySet<string> | undefined>();
@@ -435,11 +549,11 @@ export const outlinerFoldsPlugin = $prose(
             const at = mapped.pos;
             const node = oldState.doc.nodeAt(pos);
             const id = node && blockIdOf(node);
-            if (id && span && reaches(oldState.doc, pos, span)) touched.set(id, pos);
+            if (id && span && reaches(oldState.doc, pos, span, outlined)) touched.set(id, pos);
             const now = tr.doc.nodeAt(at);
-            if (id && (now === null || blockIdOf(now) !== id)) missing.set(id, holds);
+            if (id && (mapped.deletedAcross || now === null || blockIdOf(now) !== id))
+              missing.set(id, holds);
             else if (!mapped.deletedAcross) folds.set(at, holds);
-            else if (id) missing.set(id, holds);
           }
           if (missing.size > 0) {
             tr.doc.descendants((node, pos) => {
@@ -453,33 +567,26 @@ export const outlinerFoldsPlugin = $prose(
           }
           if (change && "toggle" in change) {
             if (folds.has(change.toggle)) folds.delete(change.toggle);
-            else if (tr.doc.nodeAt(change.toggle)?.type.name === "heading") {
-              const holds = new Set<string>();
-              for (const { node } of sectionBlocks(tr.doc, change.toggle)) {
-                const id = blockIdOf(node);
-                if (id) holds.add(id);
-              }
-              folds.set(change.toggle, holds);
-            } else folds.set(change.toggle, undefined);
+            else folds.set(change.toggle, sectionBlockIds(tr.doc, change.toggle));
           }
           const reveal = change && "reveal" in change ? change.reveal : undefined;
           const caret =
-            tr.selection.empty && (tr.selectionSet || tr.docChanged || change)
+            tr.selection.empty && (tr.selectionSet || tr.docChanged || restoring)
               ? tr.selection.from
               : undefined;
           const kept = new Map<number, ReadonlySet<string> | undefined>();
           const ends = new Map<number, number>();
           const hidden: OutlineNode[][] = [];
           for (const [pos, holds] of folds) {
-            const end = foldEnd(tr.doc, pos);
-            const blocks = hiddenBlocks(tr.doc, pos, holds, end);
+            const end = foldEnd(tr.doc, pos, outlined);
+            const blocks = hiddenBlocks(tr.doc, pos, holds, outlined, end);
             const node = tr.doc.nodeAt(pos);
+            if (blocks.length === 0) continue;
             const id = touched.size > 0 && node !== null ? blockIdOf(node) : null;
             const was = id === null ? undefined : touched.get(id);
             if (
-              blocks.length === 0 ||
               (holds !== undefined && blocks.length !== holds.size) ||
-              (was !== undefined && changedInside(oldState.doc, was, tr.doc, pos)) ||
+              (was !== undefined && changedInside(oldState.doc, was, tr.doc, pos, outlined)) ||
               blocks.some(
                 ({ node, pos: at }) =>
                   (reveal !== undefined && reveal >= at && reveal < at + node.nodeSize) ||
@@ -499,7 +606,11 @@ export const outlinerFoldsPlugin = $prose(
             )
           )
             return previous;
-          return { folds: kept, ends, decorations: foldDecorations(tr.doc, hidden) };
+          return {
+            folds: kept,
+            ends,
+            decorations: foldDecorations(tr.doc, hidden),
+          };
         },
       },
       view(view) {
@@ -522,7 +633,11 @@ export const outlinerFoldsPlugin = $prose(
             };
           };
         }
-        return { update: drawWholeSelectionAtText };
+        return {
+          update(updated) {
+            drawWholeSelectionAtText(updated);
+          },
+        };
       },
       props: {
         handleScrollToSelection(view) {

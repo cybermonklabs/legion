@@ -823,8 +823,13 @@ export function askFollowerRequest(id: string, sessionId: string): WriteRequest<
   }) as WriteRequest<void>;
 }
 
-export function deleteCommentRequest(id: string) {
-  return writeRequest("delete", "/api/v2/comments/{id}", { id }, {});
+export function deleteCommentRequest(id: string, wordsRevision?: string) {
+  const request = writeRequest("delete", "/api/v2/comments/{id}", { id }, {});
+  if (wordsRevision === undefined) return request;
+  const query: QueryParams<Op<"/api/v2/comments/{id}", "delete">> = {
+    words_revision: wordsRevision,
+  };
+  return { ...request, path: routeUrl("/api/v2/comments/{id}", { id }, query) };
 }
 
 export function threadReadRequest(threadId: string, readThrough: string) {
