@@ -7,7 +7,10 @@ import "github.com/sjawhar/envoy/internal/dispatch/graphstore"
 // registered with the predicate most kinds take and no loader (unresolvedKind): a reader sees a
 // node of one as the conversation read shows it, and no read of the graph resolves its address
 // into a node.
-var ConversationNodeKinds = []string{graphstore.KindCheck, graphstore.KindRequirement}
+var ConversationNodeKinds = []string{
+	graphstore.KindCheck,
+	graphstore.KindRequirement,
+}
 
 var _ = declareConversationNodeKinds()
 
