@@ -62,6 +62,11 @@ var triggerWholeReads = []triggerWholeRead{
 		table: "workflow_task_slots", function: "owe_workflow_task_readiness",
 		reason: "a change of a whole repository starts from the issues that hold a task, not from every pull request", bound: "one row per task of an issue's plan",
 	},
+	{
+		table: "comments", function: "message_comments_make",
+		reason: "it asks which of the given messages have no comment; the planner reads the whole key only of a small table",
+		bound:  "the messages of one statement or of one batch of the copy; in a pod with 1,500 comments it searched comments_pkey for each",
+	},
 	{table: "merge_bot_groups", function: "merge_bot_first_readiness_history", reason: displacedGroup, bound: displacedOnly + groupsStored},
 	{table: "merge_bot_groups", function: "merge_bot_repair_first_readiness", reason: displacedGroup, bound: displacedOnly + groupsStored},
 	{table: "merge_bot_stagings", function: "merge_bot_first_readiness_history", reason: displacedGroup, bound: displacedOnly + stagingsStored},
