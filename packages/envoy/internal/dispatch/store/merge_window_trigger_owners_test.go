@@ -28,6 +28,12 @@ func TestARequestsWriteTellsTheMergeWindowOfAChangeThroughAClosedTable(t *testin
 		{name: "an issue's new rank", function: "merge_window_event_rows()", stored: "rank:CORE-1",
 			write: `insert into events (issue_key, seq, type, actor, payload, notify)
 				values ('CORE-1', 9001, 'issue.updated', '@alice', '{"changed": ["rank"]}', false)`},
+		{name: "an issue's recorded result", function: "merge_window_event_rows()", stored: "result:CORE-1",
+			write: `insert into events (issue_key, seq, type, actor, payload, notify)
+				values ('CORE-1', 9002, 'result.recorded', '@alice', '{"issue": "CORE-1"}', false)`},
+		{name: "an issue's new link", function: "merge_window_event_rows()", stored: "issue_link:CORE-1",
+			write: `insert into events (issue_key, seq, type, actor, payload, notify)
+				values ('CORE-1', 9003, 'issue.updated', '@alice', '{"changed": ["external_links"]}', false)`},
 		{name: "a design gate", function: "merge_window_design_gate_rows()", stored: "design_gate:CORE-1",
 			write: `insert into design_gate_changes (issue) values ('CORE-1')`},
 	} {
