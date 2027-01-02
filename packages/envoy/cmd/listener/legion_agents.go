@@ -12,7 +12,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -161,26 +160,6 @@ func (r *legionAgentRegistry) serving(w http.ResponseWriter) (*legionagents.Stor
 }
 
 func (r *legionAgentRegistry) store() *legionagents.Store { return r.state.Load().store }
-
-// unreadEntryStands is how long one failed read answers for the entry of every wake's session, where a
-// wake waits for its entry. A registry that does not answer takes 2 s of each read, and the durable's
-// handler and the keeper's pass take one wake after another.
-const unreadEntryStands = 5 * time.Second
-
-func (r *legionAgentRegistry) entriesUnread(clk clock.Clock) bool {
-	if r == nil {
-		return false
-	}
-	until := r.unreadUntil.Load()
-	return until != nil && clk.Now().Before(*until)
-}
-
-func (r *legionAgentRegistry) readFailed(clk clock.Clock) {
-	if r != nil && !r.entriesUnread(clk) {
-		until := clk.Now().Add(unreadEntryStands)
-		r.unreadUntil.Store(&until)
-	}
-}
 
 func (r *legionAgentRegistry) unread() error {
 	if state := r.state.Load(); state.store == nil && !state.missing {

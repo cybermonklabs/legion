@@ -237,9 +237,12 @@ func decideStoppedAgentMessage(cfg listenerDeliveryHandlerConfig, message delive
 	if verdict.action == frameGiveBack && !cfg.lastTry(message) && sendBackHeld(cfg, message, item, sessionID, attempt, cfg.agentWait()) {
 		return
 	}
-	// The offer reads the registry too.
-	if verdict.action != framePass || cfg.handoff.agentRegistry().entriesUnread(cfg.clk()) {
+	if verdict.action != framePass {
 		reportNoRecordWake(cfg, message, item, sessionID, sessionID, legionEntryRead{}, attempt)
+		return
+	}
+	// The offer reads the registry too.
+	if cfg.handoff.entriesUnread(cfg.clk()) && sentBackForEntry(cfg, message, item, sessionID, unreadWakeProject, attempt) {
 		return
 	}
 	offered, read := offerAgentDeliveryToLegion(cfg, message, item, sessionID, attempt)
@@ -298,9 +301,7 @@ func reportNoRecordWake(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 		return
 	}
 	project := cfg.wakeStore().agentWakeProject(context.Background(), cfg.clk(), cfg.handoff, woken, read)
-	if cfg.wakeStore().waitsForEntry(project) && cfg.holdForEntry(message) {
-		logWakeRetry(cfg, message, item, sessionID, errWakeProjectUnread)
-		sendAgentMessageBack(cfg, message, item, sessionID, attempt)
+	if sentBackForEntry(cfg, message, item, sessionID, project, attempt) {
 		return
 	}
 	project.count(cfg.wakesWithoutProject, wakeKindAgent)
@@ -328,16 +329,12 @@ func reportNoRecordWake(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 	message.answer(durableGiveUp, 0)
 }
 
-// wakeEntryDeliveries is the delivery of a stored message from which its wake waits for no entry. The
-// message's later tries are for a store that fails.
-const wakeEntryDeliveries = 3
-
-// holdForEntry tells whether message may wait for the entry of its wake's session, and takes the place that
-// it then needs. A message sent back stays one of the durable's pending ones for its whole wait, and a
-// durable full of them hands over no message of any project.
-func (cfg listenerDeliveryHandlerConfig) holdForEntry(message deliveryMessage) bool {
-	metadata := message.metadata
-	return metadata != nil && metadata.NumDelivered < wakeEntryDeliveries && cfg.deferredUnplaceable.take(metadata.Sequence.Stream)
+func sentBackForEntry(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, project wakeProject, attempt dedupe.Attempt) bool {
+	if !cfg.wakeStore().waitsForEntry(project) || !sendBackBeforeLast(cfg, message, item, sessionID, attempt) {
+		return false
+	}
+	logWakeRetry(cfg, message, item, sessionID, errWakeProjectUnread)
+	return true
 }
 
 const wakeRetriedLine = "listener sends a message back until its wake is stored"

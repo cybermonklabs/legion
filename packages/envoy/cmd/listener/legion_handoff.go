@@ -71,13 +71,6 @@ func (h *legionHandoff) clk() clock.Clock {
 	return h.clock
 }
 
-func (h *legionHandoff) agentRegistry() *legionAgentRegistry {
-	if h == nil {
-		return nil
-	}
-	return h.agents
-}
-
 type legionHandedOff struct {
 	listenerwire.LegionHandoff
 	subject string
