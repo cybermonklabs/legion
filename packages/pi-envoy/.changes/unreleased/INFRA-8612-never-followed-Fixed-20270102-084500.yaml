@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A session that never followed a topic no longer reads that its list of topics was lost when it moves from
+  Envoy's relay to the native path. The line still comes where the list was lost.
+time: 2027-01-02T08:45:00Z
+custom:
+  Issue: INFRA-8612
