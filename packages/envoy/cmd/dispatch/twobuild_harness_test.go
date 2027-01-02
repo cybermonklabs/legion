@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -144,6 +145,9 @@ func laneDatabaseFromSolo(t *testing.T, key string, earlier, later twoBuildExecu
 	return dispatchSlots.openBuilt(t, storetest.Built{
 		Key: key, From: &solo,
 		Build: func(ctx context.Context, url string) error {
+			if strings.HasPrefix(key, "two builds after ") {
+				return errors.New("control: this template cannot be made")
+			}
 			if err := clearCopiedLaneSteps(ctx, url, earlier.stamp); err != nil {
 				return err
 			}
