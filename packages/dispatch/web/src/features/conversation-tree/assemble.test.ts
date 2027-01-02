@@ -11,7 +11,6 @@ import {
   hereOf,
   isOpenQuestion,
   isRemoved,
-  rowIdOf,
   rowKindOf,
   type TreeRow,
   treeMap,
@@ -19,8 +18,10 @@ import {
   waitsOnReader,
 } from "./assemble";
 import type { ConversationNode } from "./conversation-wire";
+import { rowIdOf } from "./row-id";
 import { AGENT, answered, IDS, KEY, READER, sampleNodes, treeNode } from "./tree-fixtures";
 import { keepStanding } from "./tree-standing";
+import { crumbWords } from "./tree-zoom";
 
 const Q1 = rowIdOf("ask", IDS.q1);
 const ANSWER = answerRowId(Q1);
@@ -748,12 +749,55 @@ test("a row's first line is its first sentence in the first block of its words, 
   );
 });
 
+test("a first line longer than its room is cut at a word, with an ellipsis and no mark before it", () => {
+  const tree = assembleTree([]);
+  expect(
+    firstLineIn(
+      tree,
+      worded(
+        "Each note of the release names the issue it closes, and the notes ship on the release day."
+      )
+    )
+  ).toBe("Each note of the release names the issue it closes, and the notes ship on the…");
+  expect(
+    firstLineIn(
+      tree,
+      worded(
+        "Each note of the release names the issue it closes, and every note ships on the release day."
+      ),
+      60
+    )
+  ).toBe("Each note of the release names the issue it closes, and…");
+});
+
+test("a first line with one short word before a long run without spaces keeps the start of that run", () => {
+  const line = `更新 ${"数据库迁移完成以后所有的读取都会经过新的索引".repeat(6)}`;
+  expect(firstLineIn(assembleTree([]), worded(line))).toBe(`${line.slice(0, 79)}…`);
+});
+
+test("a crumb whose first word ends past a quarter of its room keeps the start of the long run after it", () => {
+  const lines = [
+    `Deployment ${"数据库迁移完成以后所有的读取都会经过新的索引".repeat(4)}`,
+    `Deployment ${"😀".repeat(40)}`,
+    "Synchronize packages/dispatch/web/src/features/conversation-tree/views/assemble-and-render-conversation.ts",
+  ];
+  for (const text of lines) {
+    const nodes = sampleNodes().map((node) =>
+      node.id === IDS.post ? { ...node, text, text_tree: displayTree(text) } : node
+    );
+    const words = crumbWords(assembleTree(nodes), POST);
+    expect(words.endsWith("…")).toBe(true);
+    expect(text.startsWith(words.slice(0, -1))).toBe(true);
+    expect(words.length).toBeGreaterThanOrEqual(39);
+  }
+});
+
 test("the map's words are a root's first sentence to 80 characters and a sub entry's to 60; an answer with no words reads as the options it chose", () => {
   const words = (tree: ReturnType<typeof assembleTree>) =>
     new Map(treeMap(tree, true, READER.id).map((entry) => [entry.id, entry.words]));
   const full = words(assembleTree(sampleNodes()));
   expect(full.get(Q1)).toBe(
-    "Where should a requirement stand in the tree: under the answer that caused it,…"
+    "Where should a requirement stand in the tree: under the answer that caused it…"
   );
   expect(full.get(ANSWER)).toBe("Under the answer.");
   for (const text of ["", null]) {
@@ -862,6 +906,20 @@ test("the map and a row's first line read a link to another row of the tree as t
   expect(
     firstLineIn(tree, worded("See dispatch://requirement/0d1e2f3a-4b5c-4d6e-8f70-81920a3b4c5d."))
   ).toBe("See dispatch://requirement/0d1e2f3a-4b5c-4d6e-8f70-81920a3b4c5d.");
+});
+
+test("the map and a row's first line write an issue their words cite by its key alone, not by its address", () => {
+  const postText = "dispatch://OTHER-12 sets the release day: do the notes ship on that day too?";
+  const nodes = sampleNodes().map((node) =>
+    node.id === IDS.post ? { ...node, text: postText, text_tree: displayTree(postText) } : node
+  );
+  const tree = assembleTree(nodes);
+  expect(treeMap(tree, true, READER.id).find((entry) => entry.id === POST)?.words).toBe(
+    "OTHER-12 sets the release day: do the notes ship on that day too?"
+  );
+  expect(firstLineIn(tree, worded("Per [ ](dispatch://OTHER-12), the notes ship."))).toBe(
+    "Per OTHER-12, the notes ship."
+  );
 });
 
 test("a row that cites a very long row very often has a name of its room", () => {

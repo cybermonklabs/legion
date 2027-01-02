@@ -258,8 +258,8 @@ func openToThePaneUser(t *testing.T, dir string) {
 }
 
 // The pane of a role that the daemon's acp_roles names runs the role's launcher. Under runtime.tmux.pane_user the
-// launcher runs as the pane user under the one sudo rule of a worker shim and makes its private directory below
-// /tmp as that user, since the pane gives it no --private-dir and the pane user's environment has no TMPDIR. A stop
+// launcher runs as the pane user under the operator's sudo rule and makes its private directory below /tmp as that
+// user, since the pane gives it no --private-dir and the pane user's environment has no TMPDIR. A stop
 // ends the launcher, its agent and the agent's background job in a session of its own, and the launcher removes
 // that directory. The daemon's environment names Go and bun caches in a directory that only the daemon user may
 // enter, as a daemon whose caches lie in its home does; the launcher starts all the same.

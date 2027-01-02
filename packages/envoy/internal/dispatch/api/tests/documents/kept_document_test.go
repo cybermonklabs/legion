@@ -157,19 +157,24 @@ func TestTheNextAgentsEditFindsItsDocumentOpen(t *testing.T) {
 		{name: "after_29_minutes", after: 29 * time.Minute, open: true},
 		{name: "after_a_refused_edit", refused: true, after: 29 * time.Minute, open: true},
 		{name: "after_31_minutes", after: 31 * time.Minute},
+		{name: "after_31_minutes_with_a_refused_edit", refused: true, after: 31 * time.Minute},
 	} {
 		t.Run(wait.name, func(t *testing.T) {
-			document := newAgentDocument(t)
+			idle := clocktest.New(time.Now())
+			document := newAgentDocumentTo(t, testserver.TestServerOptions{DocumentClock: clocktest.New(time.Now()), RoomIdleClock: idle, DocumentTestHooks: true})
 			document.mustEdit(t, first, "One place is open.", "One place holds the first edit.")
 			head := document.storedHead(t)
 			testserver.AwaitSettledDocuments(t, document.database)
+			remains := wait.after
 			if wait.refused {
-				document.closeUnusedAfter(t, 10*time.Minute)
+				const refusedAfter = 10 * time.Minute
+				idle.Advance(refusedAfter)
+				remains -= refusedAfter
 				if response := document.edit(t, second, "first edit", "refused edit", map[string]string{"document": "no-token-of-it"}); response.Code != http.StatusConflict {
 					t.Fatalf("the edit on another text: status=%d body=%s, want 409", response.Code, response.Body.String())
 				}
 			}
-			document.closeUnusedAfter(t, wait.after)
+			document.closeUnusedAfter(t, remains)
 
 			history := document.storedBytesAfter(t, 0)
 			decoded := decodedDuring(func() { document.mustEdit(t, second, "the first edit", "the first edit and the second") })

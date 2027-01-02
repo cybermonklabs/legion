@@ -6,6 +6,7 @@ A Dispatch process whose roles include `worker` reads CI copies from `ENVOY_CI_C
 The copies cover GitHub workflow jobs, workflow runs, check runs, check suites, commit statuses, merge groups, and pull requests that enter or leave a merge queue (`enqueued`, `dequeued`).
 A copy holds only the members of its kind's body that the intake reads, which is the shape the intake decodes (`githubbody`'s CI copy shapes; the listener stores `githubbody.ProjectCICopy` of the body).
 Check runs, check suites, workflow runs, commit statuses and workflow jobs update Dispatch's CI record; a workflow job keeps its latest state in `ci_workflow_jobs`, one row a job, never deleted.
+The intake acknowledges a copy of a merge group or of a pull request's queue move and records nothing of it: only sessions that follow its subject read it, and Dispatch takes those events from `notifications.github.<owner>.<repo>.merge_group` and `.pr.<n>`.
 A build that adds a handler replays the rows of its kind that an earlier build parked as `no_handler`, and the intake replays the rows it parked as `lock_conflict` (below) the same way.
 Undecodable or poison messages are parked with their payload and error and are not replayed automatically.
 From its fifth delivery the intake applies a message alone, and an error of its handlers then parks it as poison, unless a handler asks for a later retry or the error is a lock conflict.

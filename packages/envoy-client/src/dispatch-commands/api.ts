@@ -89,11 +89,17 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v1/comments/{id}/direct-replies", commands: ["comment"] },
   { method: "POST", pattern: "/api/v2/agents/{session}/messages", commands: ["send-to-agent"] },
   { method: "POST", pattern: "/api/v1/artifacts/{id}/edits", commands: ["doc-edit"] },
+  { method: "POST", pattern: "/api/v2/artifacts/{id}/edits", commands: ["doc-edit"] },
   { method: "PATCH", pattern: "/api/v1/artifacts/{id}", commands: ["artifact-rename"] },
   { method: "PATCH", pattern: "/api/v2/artifacts/{id}", commands: ["artifact-rename"] },
   {
     method: "POST",
     pattern: "/api/v1/artifacts/{id}/approval-requests",
+    commands: ["request-approval"],
+  },
+  {
+    method: "POST",
+    pattern: "/api/v2/artifacts/{id}/approval-requests",
     commands: ["request-approval"],
   },
   { method: "POST", pattern: "/api/v1/artifacts/{id}/plan-reviews", commands: ["plan-approve"] },
@@ -109,7 +115,7 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v2/issues/{key}/result-carries/dry-run", commands: ["result"] },
   { method: "PUT", pattern: "/api/v2/results/{id}/state", commands: ["result"] },
   { method: "POST", pattern: "/api/v2/artifacts/{id}/reviews", commands: ["review"] },
-  { method: "POST", pattern: "/api/v1/projects/{key}/results", commands: ["result"] },
+  { method: "POST", pattern: "/api/v2/projects/{key}/spec-check-results", commands: ["result"] },
   { method: "POST", pattern: "/api/v2/deploys", commands: ["deploy"] },
   { method: "POST", pattern: "/api/v2/issues/{key}/handoffs", commands: ["handoff-write"] },
   {
@@ -206,6 +212,7 @@ const V1_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "DELETE", pattern: "/api/v1/messages/{id}", commands: ["delete-message"] },
   { method: "POST", pattern: "/api/v1/agents/{session}/messages", commands: ["send-to-agent"] },
   { method: "POST", pattern: "/api/v1/projects/{key}/related", commands: ["related"] },
+  { method: "POST", pattern: "/api/v1/projects/{key}/results", commands: ["result"] },
 ];
 
 export const WRITE_ROUTES: readonly WriteRoute[] = [
