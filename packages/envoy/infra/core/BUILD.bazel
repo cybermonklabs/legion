@@ -189,7 +189,7 @@ go_test(
     deadline = 60,  # keep
     embed = [":core"],
     race = "on",  # keep
-    shards = 1,  # keep
+    shards = 2,  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/infra/aws/rendering",
