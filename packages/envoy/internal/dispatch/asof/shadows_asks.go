@@ -81,8 +81,12 @@ func AsksWordingUnknownSQL(ids, cut string) string {
 		where ev.created_at > ` + cut + `
 		order by ev.id limit 1
 	) n on true
-	left join public.asks r on n.type is null and s.payload is not null
-		and r.id = (case when pg_input_is_valid(a.id, 'uuid') then a.id::uuid end)
+	left join lateral (
+		select case when pg_input_is_valid(a.id, 'uuid') then a.id::uuid end as id
+		where n.type is null and s.payload is not null
+		offset 0
+	) unchanged on true
+	left join public.asks r on r.id = unchanged.id
 	where case
 		when s.payload is null then false
 		when n.type is null then r.id is not null and ` + askWordingDiffers(askWordingAt, askWordingOfTheRow) + `
