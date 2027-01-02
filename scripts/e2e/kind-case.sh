@@ -85,6 +85,7 @@ collect() {
   kind_k_within 60 -n legion logs --all-containers --prefix --tail=-1 -l legion.dev/project >"$evidence/pods.log" 2>&1 || true
   kind_k_within 60 -n kube-system logs deployment/coredns --tail=200 >"$evidence/dns.log" 2>&1 || true
   kind_broker_logs "$evidence/broker.log"
+  if [ -s "$work/addresses.json" ]; then cp -r "$(jq -r .directory "$work/addresses.json")/logs" "$evidence/services" 2>/dev/null || true; fi
 }
 
 cleanup() {
@@ -98,6 +99,7 @@ cleanup() {
   for child in "${children[@]}"; do wait "$child" 2>/dev/null; done
   kind_sandbox_teardown 0 "$evidence" || echo "the cluster was not removed" >&2
   kind_sandbox_remove_container "$database"
+  sudo -n umount "$work/storage" 2>/dev/null
   sudo -n rm -rf "$work" 2>/dev/null || rm -rf "$work" 2>/dev/null || echo "could not remove $work" >&2
   case $judged in
     0) verdict=PASS status=0 said=${said:-the case holds} ;;
@@ -159,6 +161,12 @@ docker pull --quiet "$image" >"$evidence/image-pull.log" 2>&1 &
 pull=$!
 children+=("$pull")
 
+if [ "$case" = disk-sizes ]; then
+  truncate -s 12G "$work/disk.img"
+  mkfs.ext4 -q -F -m 0 -N 2500000 "$work/disk.img"
+  sudo -n mount -o loop "$work/disk.img" "$work/storage"
+  sudo -n chmod 0777 "$work/storage"
+fi
 note "the cluster"
 kind_sandbox_install_kind "$work"
 kind_sandbox_create "kind-case-$$" "$work" "$work/storage"
@@ -176,7 +184,7 @@ for _ in $(seq 1 90); do
   ! docker exec "$database" pg_isready -h 127.0.0.1 -p 5432 -U postgres >/dev/null 2>&1 || break
   sleep 1
 done
-docker exec "$database" psql -XAtq -v ON_ERROR_STOP=1 -U postgres -d postgres -c 'create database broker' >/dev/null ||
+docker exec "$database" psql -XAtq -v ON_ERROR_STOP=1 -U postgres -d postgres -c 'create database kind_broker' >/dev/null ||
   fail "the database did not start within 90s"
 
 note "the programs of this checkout"
@@ -212,7 +220,7 @@ controller=legion-$token-controller
 (
   umask 077
   {
-    printf 'BROKER_DATABASE_URL=postgres://postgres:%s@%s:5432/broker?sslmode=disable\n' "$password" "$reach"
+    printf 'BROKER_DATABASE_URL=postgres://postgres:%s@%s:5432/kind_broker?sslmode=disable\n' "$password" "$reach"
     printf 'BROKER_EXCHANGE_ACCOUNTS=%s=%s=%s=legion-daemon:%s system:serviceaccount:legion:legion-worker=%s=%s\n' \
       "$kind_broker_registrar" "$project" "$person" "$project" "$project" "$person"
     printf 'BROKER_EXCHANGE_ISSUE_CREATE_PODS=system:serviceaccount:legion:legion-worker=%s\n' "$controller"
@@ -223,7 +231,7 @@ kind_broker_start_cipherd "$root" "$work" "$worker" "$work/system/bin/cipherd" "
 note "Dispatch, Envoy and NATS"
 (umask 077 && openssl rand -hex 24 >"$work/webhook-secret")
 cat >"$work/dispatch.env" <<EOF
-DISPATCH_PROOF_ORIGINS=http://$pass_through:8766
+DISPATCH_PROOF_ORIGINS=http://127.0.0.1:8766,http://$pass_through:8766
 DISPATCH_AGENT_SECRETS_URL=$kind_broker_url
 DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=$kind_broker_dispatch_token_file
 DISPATCH_ISSUE_CREATE_SCOPE=on
@@ -233,7 +241,7 @@ EOF
 bun "$root/scripts/e2e/agent-system.ts" --services-only --listen 0.0.0.0 --ports dispatch=8766,listener=9020,nats=4222 \
   --postgres "postgres://postgres:$password@127.0.0.1:5432/postgres?sslmode=disable" \
   --dispatch-env "$work/dispatch.env" --listener-env "$work/listener.env" --webhook-secret "$work/webhook-secret" \
-  --binaries "$work/system" --project "$project" --repository "$repository" --addresses "$work/addresses.json" \
+  --binaries "$work/system" --project "$project" --repository "$repository" --person "$person" --addresses "$work/addresses.json" \
   >"$evidence/services.log" 2>&1 &
 children+=("$!")
 for _ in $(seq 1 180); do
@@ -247,11 +255,11 @@ address() { jq -er "$1" "$work/addresses.json" || fail "addresses.json has no $1
 note "the stand-ins for GitHub and the model"
 bun "$standin" serve --repository "$repository" --dir "$work/github/repository" --listen 0.0.0.0 --tls-port 8443 --http-port 8770 \
   --tls-cert "$work/github/tls.pem" --tls-key "$work/github/tls.key" --log "$evidence/github.jsonl" \
-  --webhook "http://127.0.0.1:9020/webhooks/github" --webhook-secret-file "$work/webhook-secret" >"$evidence/github.log" 2>&1 &
+  --webhook "http://127.0.0.1:9020/webhook/github" --webhook-secret-file "$work/webhook-secret" >"$evidence/github.log" 2>&1 &
 children+=("$!")
 bun "$root/scripts/e2e/lib/scripted-model.ts" --listen 0.0.0.0:8790 --steps "$steps" --log "$evidence/model.jsonl" >"$evidence/model.log" 2>&1 &
 children+=("$!")
-answers "http://127.0.0.1:8770/repos/$repository" 30 || { tail -n 20 "$evidence/github.log" >&2; fail "the GitHub stand-in does not answer"; }
+answers "http://127.0.0.1:8770/__standin/state" 30 || { tail -n 20 "$evidence/github.log" >&2; fail "the GitHub stand-in does not answer"; }
 
 note "the pass-through"
 kind_k_within 60 -n legion create configmap agent-staging --from-file="$root/scripts/e2e/agent-staging.ts" >/dev/null
@@ -267,7 +275,7 @@ note "the daemon"
   openssl rand -hex 24 >"$work/daemon/operator-token"
   openssl genrsa -traditional -out "$work/daemon/implement-app.pem" 2048 2>/dev/null
   openssl genrsa -traditional -out "$work/daemon/review-app.pem" 2048 2>/dev/null
-  cp "$(address .envoy.token_file)" "$work/daemon/envoy-token"
+  cp "$(address .listener.token_file)" "$work/daemon/envoy-token"
   printf 'postgres://postgres:%s@%s:5432/legion?sslmode=disable' "$password" "$reach" >"$work/daemon/postgres-dsn"
   printf 'postgres://postgres:%s@%s:5432/sessions?sslmode=disable' "$password" "$pass_through" >"$work/session-dsn"
 )

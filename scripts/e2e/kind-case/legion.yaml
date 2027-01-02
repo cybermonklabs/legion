@@ -22,10 +22,10 @@ gates:
   design: "off"
 github_apps:
   implement:
-    app_id: "1"
+    app_id: "1001"
     private_key_command: cat /etc/legion/implement-app.pem
   review:
-    app_id: "2"
+    app_id: "1002"
     private_key_command: cat /etc/legion/review-app.pem
 runtime:
   kubernetes:

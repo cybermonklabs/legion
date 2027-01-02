@@ -1149,7 +1149,7 @@ class World {
     };
     this.comments.push(made);
     pull.updated = at;
-    await this.tellComment("created", actor, pull, made);
+    this.tellComment("created", actor, pull, made);
     return made;
   }
 
@@ -1188,11 +1188,110 @@ class World {
     });
   }
 
-  async tellPush(_actor: Actor, _change: Change, _forced: boolean) {}
-  async tellRun(_action: string, _actor: Actor, _suite: Suite, _run: Run) {}
-  async tellReview(_action: string, _actor: Actor, _pull: Pull, _review: Review) {}
-  async tellReviewComment(_actor: Actor, _pull: Pull, _comment: ReviewComment) {}
-  async tellComment(_action: string, _actor: Actor, _pull: Pull, _comment: Comment) {}
+  async tellPush(actor: Actor, { ref, before, after }: Change, forced: boolean) {
+    if (this.setting.webhook === undefined) return;
+    const pushed = async () => {
+      if (after === zero) return [];
+      const range = before === zero ? [after, "--not", "refs/heads/main"] : [`${before}..${after}`];
+      return this.git.commits(["--reverse", "-50", ...range]);
+    };
+    const shown = (commit: Commit) => ({
+      id: commit.sha,
+      tree_id: commit.tree,
+      distinct: true,
+      message: commit.message,
+      timestamp: commit.committer.date,
+      url: `${web}/${this.slug}/commit/${commit.sha}`,
+      author: { name: commit.author.name, email: commit.author.email },
+      committer: { name: commit.committer.name, email: commit.committer.email },
+      added: [],
+      removed: [],
+      modified: [],
+    });
+    const head = after === zero ? undefined : await this.git.commit(after);
+    this.deliver("push", actor, {
+      ref,
+      before,
+      after,
+      created: before === zero,
+      deleted: after === zero,
+      forced,
+      base_ref: null,
+      compare: `${web}/${this.slug}/compare/${before.slice(0, 12)}...${after.slice(0, 12)}`,
+      commits: (await pushed()).map(shown),
+      head_commit: head === undefined ? null : shown(head),
+      pusher: { name: actor.user.login, email: this.emailOf(actor.user) },
+    });
+  }
+
+  async tellRun(action: string, actor: Actor, suite: Suite, run: Run) {
+    if (this.setting.webhook === undefined) return;
+    const suiteNow = suiteJson(this, suite);
+    const ended = action === "completed" && suiteNow.status === "completed";
+    const flow = async (state: string) => ({
+      action: state,
+      workflow: workflowJson(this),
+      workflow_run: {
+        ...(await workflowRunJson(this, suite)),
+        ...(state === "completed" ? {} : { status: state, conclusion: null }),
+      },
+    });
+    const started = action === "created" && suite.runs.length === 1;
+    if (suite.workflow !== null && action === "created") {
+      this.deliver("workflow_run", actor, await flow("requested"));
+      this.deliver("workflow_run", actor, await flow("in_progress"));
+    }
+    if (started) this.deliver("check_suite", actor, { action: "requested", check_suite: suiteNow });
+    this.deliver("check_run", actor, {
+      action,
+      check_run: { ...runJson(this, suite, run), check_suite: suiteNow },
+    });
+    if (suite.workflow !== null)
+      this.deliver("workflow_job", actor, {
+        action: run.status === "completed" ? "completed" : "in_progress",
+        workflow_job: jobJson(this, suite, run),
+      });
+    if (!ended) return;
+    if (suite.workflow !== null) this.deliver("workflow_run", actor, await flow("completed"));
+    this.deliver("check_suite", actor, { action: "completed", check_suite: suiteNow });
+  }
+
+  async tellReview(action: string, actor: Actor, pull: Pull, review: Review) {
+    await this.tell("pull_request_review", action, actor, pull, {
+      review: { ...reviewJson(this, review), state: review.state.toLowerCase() },
+    });
+  }
+
+  async tellReviewComment(actor: Actor, pull: Pull, comment: ReviewComment) {
+    await this.tell("pull_request_review_comment", "created", actor, pull, {
+      comment: reviewCommentJson(this, comment),
+    });
+  }
+
+  tellComment(action: string, actor: Actor, pull: Pull, comment: Comment) {
+    this.deliver("issue_comment", actor, {
+      action,
+      issue: issueJson(this, pull),
+      comment: commentJson(this, comment),
+    });
+  }
+
+  tellStatus(actor: Actor, status: Status) {
+    this.deliver("status", actor, {
+      id: status.id,
+      sha: status.sha,
+      name: this.slug,
+      context: status.context,
+      state: status.state,
+      description: status.description,
+      target_url: status.target,
+      created_at: status.at,
+      updated_at: status.at,
+      branches: this.pulls
+        .filter((pull) => pull.headSha === status.sha)
+        .map((pull) => ({ name: pull.headRef, commit: { sha: status.sha }, protected: false })),
+    });
+  }
 
   deliver(event: string, actor: Actor, payload: Obj) {
     const { webhook, secret = "" } = this.setting;
@@ -2819,14 +2918,14 @@ const routes: Route[] = [
     const comment = byId(world.comments, id);
     comment.body = text(body.body, comment.body);
     comment.updated = now();
-    await world.tellComment("edited", actor, world.pull(comment.number), comment);
+    world.tellComment("edited", actor, world.pull(comment.number), comment);
     return commentJson(world, comment);
   }),
   inRepository("DELETE", "/issues/comments/:id", async (world, { actor }, id = "") => {
     need(actor, "issues");
     const comment = byId(world.comments, id);
     world.comments.splice(world.comments.indexOf(comment), 1);
-    await world.tellComment("deleted", actor, world.pull(comment.number), comment);
+    world.tellComment("deleted", actor, world.pull(comment.number), comment);
     return new Made(204, null);
   }),
   inRepository("GET", "/issues/:number", (world, _, number) =>
@@ -2998,6 +3097,7 @@ const routes: Route[] = [
       at: now(),
     };
     world.statuses.push(status);
+    world.tellStatus(actor, status);
     return new Made(201, statusJson(world, status));
   }),
   inRepository(
@@ -4418,13 +4518,13 @@ function mutations(): Fields {
       const comment = await one<Comment>(world, input.id, "IssueComment");
       comment.body = text(input.body);
       comment.updated = now();
-      await world.tellComment("edited", actor, world.pull(comment.number), comment);
+      world.tellComment("edited", actor, world.pull(comment.number), comment);
       return { issueComment: new Node("IssueComment", comment) };
     }),
     deleteIssueComment: made("issues", async (input, world, { actor }) => {
       const comment = await one<Comment>(world, input.id, "IssueComment");
       world.comments.splice(world.comments.indexOf(comment), 1);
-      await world.tellComment("deleted", actor, world.pull(comment.number), comment);
+      world.tellComment("deleted", actor, world.pull(comment.number), comment);
       return {};
     }),
     minimizeComment: made("issues", async (input, world) => {
