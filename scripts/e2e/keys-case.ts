@@ -122,6 +122,11 @@ async function launches(issue: string): Promise<Row[]> {
   return (await rows("workflow_run_launches", issue)).filter(({ run_id }) => own.includes(run_id)).sort((a, b) => a.start_no - b.start_no);
 }
 
+async function plannedRuns(issue: string): Promise<string[]> {
+  const { attempts } = JSON.parse(await staging("read", issue, "work")) as { attempts: Row[] };
+  return attempts.filter(({ definition }) => definition?.block_id).map(({ id }) => id);
+}
+
 let code = 2;
 try {
   const columns = await sql`select table_name, string_agg(column_name, ',' order by ordinal_position) as columns
@@ -166,7 +171,10 @@ try {
   if (kind === "wait") await within(1800, "Dispatch has a declared wait", async () => (await rows("workflow_task_waits", issue)).length > 0);
   await within(planned > 1 ? 3600 : 1500, `Dispatch has ${wanted} report(s) of the planned tasks`, async () => {
     const sent = requests(issue).filter(({ method, path, status }) => method === "PUT" && /\/runs\/[^/]+\/reports/.test(path) && status < 300);
-    return new Set(sent.map(({ path }) => path)).size >= wanted;
+    const paths = [...new Set(sent.map(({ path }) => path))];
+    if (paths.length < wanted) return false;
+    const runs = await plannedRuns(issue);
+    return paths.filter((path) => runs.some((run) => path.includes(run))).length >= wanted;
   });
   await Bun.sleep(45_000);
   const all = { registrations: registrations(), requests: requests(issue), waits: await rows("workflow_task_waits", issue).catch(String), reports: await reports().catch(String), launches: await launches(issue).catch(String) };
@@ -188,9 +196,10 @@ try {
   const reads = of("GET", /\/agents\/[^/]+\/task$/).filter(({ caller }) => own.some((each) => each.session === caller));
   step("task read", judged.every((each) => reads.some(({ caller, status }) => caller === each.session && status === 200)) && !reads.some(({ status }) => status === 403), reads);
   const sent = of("PUT", /\/runs\/[^/]+\/reports/);
-  const ofPlan = (path: string) => own.some((each) => path.includes(each.run_id));
+  const runs = await plannedRuns(issue);
+  const ofPlan = (path: string) => runs.some((run) => path.includes(run));
   step("report accepted", new Set(sent.filter(({ status, path }) => status < 300 && ofPlan(path)).map(({ path }) => path)).size === wanted, sent);
-  const counted = Array.isArray(all.reports) ? all.reports.filter(({ run_id }) => own.some((each) => each.run_id === run_id)) : [];
+  const counted = Array.isArray(all.reports) ? all.reports.filter(({ run_id }) => runs.includes(run_id)) : [];
   step("report counted once", counted.length >= wanted && new Set(counted.map(({ run_id }) => run_id)).size === counted.length, Array.isArray(all.reports) ? all.reports.map(({ id, run_id, launch, state, commit_id }) => ({ id, run_id, launch, state, commit_id })) : all.reports);
   if (kind === "wait") {
     const waits = Array.isArray(all.waits) ? all.waits : [];
