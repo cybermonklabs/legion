@@ -10,7 +10,7 @@ import {
   TextButton,
 } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import type { IssueCheckIn } from "../../../api/client";
@@ -24,7 +24,8 @@ import { useAgentText } from "../../refs/AgentName";
 import { AgentDialog } from "./AgentDialog";
 import { type CheckInWrite, checkInWriteNote, useCheckInWrite } from "./check-in-write";
 import { QuestionDialog } from "./QuestionDialog";
-import { footWords, scheduleHoursFor, scheduleWords } from "./words";
+import { takeTurnedOn } from "./turned-on";
+import { footWords, nextCheckInWords, scheduleHoursFor, scheduleWords } from "./words";
 
 type Opened = "agent" | "question";
 
@@ -79,10 +80,13 @@ function FootDialog({
 
 function FootMenu({
   checkIn,
+  full,
   issueKey,
   words,
 }: {
   checkIn: IssueCheckIn;
+  /** The schedule in full, as the menu's first line, where the trigger says it short. */
+  full?: string | undefined;
   issueKey: string;
   words: string;
 }): ReactNode {
@@ -94,6 +98,10 @@ function FootMenu({
     null
   );
   const trigger = useRef<HTMLButtonElement>(null);
+  // A check-in the reader just turned on opens its question, as Dispatch stored it, once.
+  useEffect(() => {
+    if (takeTurnedOn(checkIn.thread_id)) setOpened("question");
+  }, [checkIn.thread_id]);
   const write = useCheckInWrite(issueKey, (act) => {
     setOpened(null);
     if (act.kind !== "remove") return;
@@ -105,10 +113,13 @@ function FootMenu({
     focusOwnStop(landing.thread);
   });
   const agents = useAgentText(checkIn);
-  const agent = agents.sessionText(
-    checkIn.session_id,
-    checkIn.session_title === "" ? undefined : checkIn.session_title
-  );
+  const agent =
+    checkIn.session_id === ""
+      ? agents.label({ id: "dispatch", kind: "system" })
+      : agents.sessionText(
+          checkIn.session_id,
+          checkIn.session_title === "" ? undefined : checkIn.session_title
+        );
   const paused = checkIn.state === "paused";
   const note = opened === null ? checkInWriteNote(write) : undefined;
   return (
@@ -139,6 +150,14 @@ function FootMenu({
           }
         />
         <MenuPopup align="start" aria-label="Check-in" className={pageMenu}>
+          {full === undefined ? null : (
+            <>
+              <MenuItem className={pageMenuItem} data-check-in-foot-full="" disabled>
+                {full}
+              </MenuItem>
+              <MenuSeparator />
+            </>
+          )}
           <MenuRadioGroup
             onValueChange={(value) => {
               const hours = scheduleHoursFor(checkIn.interval_hours).find(
@@ -232,5 +251,32 @@ export function CheckInFoot({
         <p data-check-in-foot="text">{words}</p>
       )}
     </div>
+  );
+}
+
+/** The check-in's schedule in the head of its pane: how long until the next check-in, with its
+ *  clock time, zone and schedule in the menu it opens for the check-in's owner, and in the words'
+ *  title for anyone else. */
+export function CheckInSchedule({
+  checkIn,
+  issueKey,
+}: {
+  checkIn: IssueCheckIn;
+  issueKey: string;
+}): ReactNode {
+  const viewer = useQuery(whoAmIQuery()).data;
+  useRelativeTimeTick();
+  const now = Date.now();
+  const words = nextCheckInWords(checkIn, now);
+  const full = footWords(checkIn, now, undefined, true);
+  const owns = viewer?.kind === "user" && viewer.login === checkIn.owner;
+  return (
+    <span className={`min-w-0 ${pageMutedText}`} data-check-in-schedule={checkIn.state}>
+      {owns ? (
+        <FootMenu checkIn={checkIn} full={full} issueKey={issueKey} words={words} />
+      ) : (
+        <span title={full}>{words}</span>
+      )}
+    </span>
   );
 }

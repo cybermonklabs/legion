@@ -1052,7 +1052,6 @@ func (h *lockHolds) passBesideAWriter(t *testing.T, made lockMeasurement, docume
 var windowRows = []keptRows{
 	{"embeddings", `kind = '` + refs.DocumentWindowKind + `' and split_part(id, '#', 1) = $1::uuid::text and kind in ` + refs.WindowKinds},
 	{"embedding_queue", `kind = '` + refs.DocumentWindowKind + `' and split_part(id, '#', 1) = $1::uuid::text`},
-	{"embedding_window_states", `kind = '` + refs.DocumentWindowKind + `' and owner_key = $1::uuid::text`},
 }
 
 func (h *lockHolds) keepIndex(t *testing.T, document, name string) {

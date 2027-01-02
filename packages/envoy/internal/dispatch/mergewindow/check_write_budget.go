@@ -5,14 +5,17 @@ import (
 	"errors"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+const mirroredInstallation = "mirrored:"
 
 func ReserveCheckWrite(ctx context.Context, pool *store.Pool, installation string) (int64, time.Time, error) {
 	if pool == nil {
 		return 0, time.Time{}, errors.New("check-write budget has no database")
 	}
-	id, due, _, err := windowJournal.reserveCheckWrite(ctx, pool, installation, nil, PostsPerMinute, PostsPerHour)
+	id, due, _, err := publicationJournal{checkName: checknames.MergeBotCheck}.reserveCheckWrite(ctx, pool, installation, nil, PostsPerMinute, PostsPerHour)
 	return id, due, err
 }
 
@@ -37,23 +40,19 @@ func (j publicationJournal) reserveCheckWrite(ctx context.Context, pool *store.P
 	} else if err = tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&now); err != nil {
 		return 0, time.Time{}, spent, err
 	}
-	if _, err = tx.Exec(ctx, `delete from merge_window_post_attempts where installation=$1 and attempted_at <= $2 and not unresolved`, installation, now.Add(-time.Hour)); err != nil {
-		return 0, time.Time{}, spent, err
-	}
-	if _, err = tx.Exec(ctx, `delete from check_run_post_attempts where installation=$1 and attempted_at <= $2 and not unresolved`, installation, now.Add(-time.Hour)); err != nil {
+	made := []string{installation, mirroredInstallation + installation}
+	if _, err = tx.Exec(ctx, `delete from check_run_post_attempts where `+inTurn(`installation=any($1) and attempted_at <= $2 and not unresolved`), made, now.Add(-time.Hour)); err != nil {
 		return 0, time.Time{}, spent, err
 	}
 	var hour, minute *time.Time
 	err = tx.QueryRow(ctx, `with attempts as (
-		select attempted_at from merge_window_post_attempts where installation=$1 and attempted_at>$2
-		union all
-		select attempted_at from check_run_post_attempts where installation=$1 and attempted_at>$2
+		select attempted_at from check_run_post_attempts where installation=any($1) and attempted_at>$2
 	) select
 		(select attempted_at from attempts order by attempted_at desc offset $4 limit 1),
 		(select attempted_at from attempts where attempted_at>$3 order by attempted_at desc offset $5 limit 1),
 		(select count(*) from attempts where attempted_at>$3),
 		(select count(*) from attempts)`,
-		installation, now.Add(-time.Hour), now.Add(-time.Minute), perHour-1, perMinute-1).Scan(&hour, &minute, &spent.minute, &spent.hour)
+		made, now.Add(-time.Hour), now.Add(-time.Minute), perHour-1, perMinute-1).Scan(&hour, &minute, &spent.minute, &spent.hour)
 	if err != nil {
 		return 0, time.Time{}, spent, err
 	}
@@ -70,12 +69,7 @@ func (j publicationJournal) reserveCheckWrite(ctx context.Context, pool *store.P
 		return 0, due, spent, tx.Commit(ctx)
 	}
 	var id int64
-	if j.named() {
-		err = tx.QueryRow(ctx, `insert into check_run_post_attempts(installation,attempted_at,check_name) values($1,$2,$3) returning id`, installation, now, j.checkName).Scan(&id)
-	} else {
-		err = tx.QueryRow(ctx, `insert into merge_window_post_attempts(installation,attempted_at) values($1,$2) returning id`, installation, now).Scan(&id)
-	}
-	if err != nil {
+	if err = tx.QueryRow(ctx, `insert into check_run_post_attempts(installation,attempted_at,check_name) values($1,$2,$3) returning id`, installation, now, j.checkName).Scan(&id); err != nil {
 		return 0, time.Time{}, spent, err
 	}
 	return id, time.Time{}, spent, tx.Commit(ctx)

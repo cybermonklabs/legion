@@ -173,7 +173,7 @@
       ]
     },
     "progress": {
-      "$ref": "#/components/schemas/IssueProgress"
+      "$ref": "#/components/schemas/IssueProgressV2"
     },
     "rank": {
       "type": "string"

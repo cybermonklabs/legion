@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
-	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
@@ -622,9 +621,6 @@ func TestAVersionThePreviousReleaseWritesThatOnlyDropsABlockReachesTheStore(t *t
 	registerProcess(t, database, "")
 	previousLeaves := registerProcess(t, database, previousReleaseCommit)
 	indexAsThePreviousRelease(t, database, service, document, removeBlockWithID(dropped.blockID), []blockLinkRow{dropped}, nil)
-	if _, err := database.Pool.Exec(ctx, `delete from refs_grammar_owed where kind = 'artifact' and id = $1::uuid`, document); err != nil {
-		t.Fatalf("settle the re-index queue's row of %s as the previous release's version write does: %v", slug, err)
-	}
 	if rows := blockRowsOf(t, database, document, dropped.blockID); rows != 0 {
 		t.Fatalf("the closing paragraph keeps %d row(s) after the previous release's version, want its row dropped: this test proves nothing", rows)
 	}
@@ -671,9 +667,6 @@ func registerProcess(t *testing.T, database *store.Store, commit string) func() 
 		}
 	})
 	testcleanup.Add(t, deregister)
-	if !processestest.ExcerptRegistrationExists(t, database, registration.ID) {
-		t.Fatalf("the process serving commit %q registered with no row in server_process_excerpts_owed_by_document", commit)
-	}
 	return deregister
 }
 
@@ -695,11 +688,6 @@ func moveLinkAsThePreviousRelease(t *testing.T, database *store.Store, service *
 		replaceText(tree, middleWords+".", middleWords+mention+".")
 		return tree
 	}, []blockLinkRow{dropped}, []blockLinkRow{added})
-	if _, err := database.Pool.Exec(context.Background(), `
-		delete from refs_grammar_owed where kind = 'artifact' and id = $1::uuid
-	`, document); err != nil {
-		t.Fatalf("settle the re-index queue's row of %s as the previous release's version write does: %v", slug, err)
-	}
 	if mention == "" {
 		t.Fatalf("no text of %s starts with %q, so the edit moved nothing", slug, innerWords)
 	}
@@ -742,9 +730,6 @@ func createAsThePreviousRelease(t *testing.T, database *store.Store, service *Se
 		t.Fatalf("append the creation's event of %s: %v", slug, err)
 	}
 	indexVersionAsThePreviousRelease(t, tx, document, 1, versionAt, event, markdown, blocks, nil, []blockLinkRow{link})
-	if _, err := tx.Exec(ctx, `delete from refs_grammar_owed where kind = 'artifact' and id = $1::uuid`, document); err != nil {
-		t.Fatalf("settle the re-index queue's row of %s as the previous release's upload does: %v", slug, err)
-	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -791,9 +776,6 @@ func createIssueAsThePreviousRelease(t *testing.T, database *store.Store, servic
 		t.Fatalf("append the issue.created event of %s: %v", key, err)
 	}
 	indexVersionAsThePreviousRelease(t, tx, document, 1, versionAt, event, markdown, blocks, nil, []blockLinkRow{link})
-	if _, err := tx.Exec(ctx, `delete from refs_grammar_owed where kind = 'artifact' and id = $1::uuid`, document); err != nil {
-		t.Fatalf("settle the re-index queue's row of the spec of %s as the previous release's issue create does: %v", key, err)
-	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}

@@ -26,7 +26,7 @@ set local lock_timeout = '500ms';
 func RowSecurityFollowersAndFramesReturnSQL() (string, error) {
 	migration := RowSecurityClasses["ask_followers"].Leaving
 	version, _, _ := strings.Cut(migration, "_")
-	changed, err := changedStatements(contentLeftThrough(migration), contentLeftThrough(version))
+	changed, err := changedStatements(contentLeftThrough(RowSecurityClasses, migration), contentLeftThrough(RowSecurityClasses, version))
 	again := "--   " + strings.Replace(followersTakeTheirKeys, "\n", "\n--   ", 1)
 	return strings.Replace(followersAndFramesReturnHead, "@again", again, 1) + changed + followersTakeTheirKeys +
 		`update public.key_fills set next_block = 0, stale = 0, done_at = null where table_name in ('ask_followers', 'going_events');

@@ -2418,7 +2418,10 @@
         "expected_at": "<time>",
         "id": "first-eval",
         "issue": "DSP-1",
-        "name": "First evaluation available"
+        "name": "First evaluation available",
+        "wait_for_milestones": [
+          "DSP-2/review"
+        ]
       },
       "requests": [
         {
@@ -2445,7 +2448,14 @@
             "milestones": {
               "first-eval": {
                 "expected_at": "<time>",
-                "name": "First evaluation available"
+                "name": "First evaluation available",
+                "waits_for": {
+                  "asks": [],
+                  "issues": [],
+                  "milestones": [
+                    "DSP-2/review"
+                  ]
+                }
               }
             }
           }
@@ -3841,31 +3851,6 @@
       "text": [
         "spec.md version 1:",
         "Dispatch read the form of 2 statements, 0 claims, 1 purpose and 0 definitions: no text breaks it."
-      ]
-    },
-    {
-      "tool": "dispatch_spec_source",
-      "call": "valid",
-      "args": {
-        "action": "list",
-        "project": "CORE"
-      },
-      "requests": [
-        {
-          "method": "GET",
-          "path": "/api/v2/projects/CORE/spec-sources?limit=200&offset=0",
-          "headers": {
-            "Accept": "application/json",
-            "Authorization": "Bearer secret",
-            "User-Agent": "dispatch-client/0.1.0"
-          },
-          "body": null
-        }
-      ],
-      "outcome": "result",
-      "text": [
-        "Spec sources of CORE:",
-        "- acme/app@main"
       ]
     },
     {

@@ -166,6 +166,11 @@ func (s *Server) AnswerIssueCreate(w http.ResponseWriter, r *http.Request, input
 // no answer: a near copy is a DuplicateRefusal, and an import of a reference that an issue already
 // holds is that issue.
 //
+// Before its transaction it runs the near-copy check and then prepares the spec's text (docs.API's
+// PrepareSeed), both under one block schema, so no other write of the project waits while it works on
+// a text. It runs both again, after it has ended its transaction, where an install of another schema
+// overtakes the prepared text.
+//
 // writer is the request's, read with the actor that input names. It carries the caller's
 // credential beside the actor the create records, which carries none (model.Actor.Recorded), for
 // the p0 check, and the one project the credential names (CallerProject), for the project checks,
@@ -245,13 +250,34 @@ func (s *Server) CreateIssue(ctx context.Context, writer core.IssueWriter, input
 			}
 			nearCopyRecord = graphkit.NewNearCopyCheckRow(rowID, input.Project, actor, input.Title, spec, parentKey, outcome.Check)
 		}
-		gate()
-		if err := refuseNearCopy(); err != nil {
-			return CreatedIssue{}, err
-		}
 	}
 	if outage == nil && gate == nil {
 		accesslog.NoteCreateSteps(ctx, nearCopyStep, relatedRefused)
+	}
+	markdown := input.SeededSpec()
+	var seed docs.PreparedSeed
+	prepareSpec := func() error {
+		for {
+			if gate != nil {
+				gate()
+				if err := refuseNearCopy(); err != nil {
+					return err
+				}
+			}
+			var err error
+			if seed, err = s.Deps.Docs.PrepareSeed(ctx, markdown); err == nil {
+				err = ctx.Err()
+			}
+			if err != nil {
+				return err
+			}
+			if gate == nil || seed.Schema() == gateSchema {
+				return nil
+			}
+		}
+	}
+	if err := prepareSpec(); err != nil {
+		return CreatedIssue{}, err
 	}
 
 	externalRepo, externalNumber, explicitPull := external.opening()
@@ -263,7 +289,6 @@ func (s *Server) CreateIssue(ctx context.Context, writer core.IssueWriter, input
 	if err != nil {
 		return CreatedIssue{}, err
 	}
-	markdown := input.SeededSpec()
 	var tx pgx.Tx
 	var trees *treelocks.Trees
 	var ledger *docs.Ledger
@@ -332,10 +357,10 @@ func (s *Server) CreateIssue(ctx context.Context, writer core.IssueWriter, input
 				return CreatedIssue{}, err
 			}
 		}
-		// The create's read phase: the spec's parse, render and encoding (SeedText), its
-		// task count, its reference index and the advice all run here, before the update of the
-		// project's next_number - the create's first write, which every later statement follows - so
-		// none of that work holds the transaction's id. The read above took the next number
+		// The create's read phase: the checks that hold the prepared spec to the store
+		// (SeedPrepared), its task count, its reference index and the advice all run here, before the
+		// update of the project's next_number - the create's first write, which every later statement
+		// follows - so none of that work holds the transaction's id. The read above took the next number
 		// under the project owner lock and the spec's id before either row is written.
 		// The spec's writes are queued here with its version, its task count and its index,
 		// and run in the write phase after the artifact's insert. An issue created without
@@ -368,16 +393,9 @@ func (s *Server) CreateIssue(ctx context.Context, writer core.IssueWriter, input
 			PendingParent: parentKey,
 			Project:       input.Project,
 		})
-		// The spec is written as every whole-text write of a document is (docs.WriteDocumentText): its
-		// seed, its version, its task count off the tree the seed stored,
-		// and its references. documentReadBack is the rendering the seed stored, read back by its own
-		// parse, which the advice's blocks read in place of parsing the same markdown again
-		// (DocumentBlocksFor).
-		seedCtx := documentCtx
-		if gate != nil {
-			seedCtx = docs.WithSeedSchema(documentCtx, gateSchema)
-		}
-		specWrite, err = docs.WriteDocumentText(seedCtx, s.Deps.Docs, artifactID, markdown, actor, nil, true, nil)
+		// documentReadBack is the rendering the seed stored, read back by its own parse, which the
+		// advice's blocks read in place of parsing the same markdown again (DocumentBlocksFor).
+		specWrite, err = docs.WritePreparedText(documentCtx, s.Deps.Docs, artifactID, seed, actor)
 		if errors.Is(err, docs.ErrSeedOvertaken) {
 			ledger.Discard()
 			if err := ctx.Err(); err != nil {
@@ -386,8 +404,7 @@ func (s *Server) CreateIssue(ctx context.Context, writer core.IssueWriter, input
 			if err := tx.Rollback(ctx); err != nil {
 				return CreatedIssue{}, err
 			}
-			gate()
-			if err := refuseNearCopy(); err != nil {
+			if err := prepareSpec(); err != nil {
 				return CreatedIssue{}, err
 			}
 			continue
@@ -410,6 +427,11 @@ func (s *Server) CreateIssue(ctx context.Context, writer core.IssueWriter, input
 		ctx, tx, core.RouteName(ctx), key, actor, model.IssueStatusTriage,
 		documentkit.AdviceIssueRow{Project: input.Project, Parent: parentRef, Labels: labels}, documentkit.AdviceAsks{},
 	)
+
+	issueRank, err := boardrank.NewIssueRank(ctx, tx, input.Project, boardParent)
+	if err != nil {
+		return CreatedIssue{}, err
+	}
 
 	// The write phase: the statements from here on run back to back.
 	var written int
@@ -437,10 +459,6 @@ func (s *Server) CreateIssue(ctx context.Context, writer core.IssueWriter, input
 		assignee = &projectDefaultAssignee
 	case assignee == nil && !input.Unassigned:
 		assignee = defaultAssignee(actor, parentAssignee, projectDefaultAssignee)
-	}
-	issueRank, err := boardrank.NewIssueRank(ctx, tx, input.Project, boardParent)
-	if err != nil {
-		return CreatedIssue{}, err
 	}
 	// The issue's node and its spec's node go in before the two rows, in one write that takes
 	// them in the store's order, each in the issue's project; what that write states waits for
@@ -655,6 +673,8 @@ func (s *Server) openIssueCreate(
 		if opened.trees, err = s.LockDependencyWrite(ctx, tx, createTrees(parentKey, blockers), apicode.DependencyCycle); err != nil {
 			return opened, err
 		}
+	} else if err := treelocks.Mark(ctx, tx, true); err != nil {
+		return opened, err
 	}
 	if parentKey != "" {
 		if opened.parentProject, opened.parentAssignee, err = ReadCreateParent(ctx, tx, callerProject, parentKey); err != nil {

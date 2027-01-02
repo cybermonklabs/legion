@@ -478,7 +478,7 @@ func droppedSchemaLogLines(t *testing.T, path string) []string {
 // the session's answer at the v2 message reply route under its broker-delegated token stored on
 // both; each delivery intent ends with the receipt it ends with on the full schema, a Retry of a moved message's among
 // them, while another project is private; the
-// forms-index settle, the path of refs_result_forms_relay, runs with no error; the head
+// forms-index settle runs with no error; the head
 // holds the block-index lease and the moved posts' (docs.MovedPostsLease) for a tick each, which log
 // no error; the only errors the head logs are the failed builds of the indexes that its set still
 // owes on a dropped message table (store.OwableIndexes), and that such a build is overdue

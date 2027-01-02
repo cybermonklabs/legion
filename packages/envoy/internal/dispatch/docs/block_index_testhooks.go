@@ -36,6 +36,15 @@ func (s *Service) runWokenPasses(ctx context.Context, leases duty.Leases, passes
 	return next
 }
 
+// RunRefsFormsReconciliationOnWake is the same for the pass over refs_forms_owed.
+func (s *Service) RunRefsFormsReconciliationOnWake(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
+	drain := newFormsDrain()
+	duty.RunWoken(poolguard.WithTransactionTracking(ctx), duty.WokenLoop{
+		Lease: RefsFormsLease, Leases: leases, Logger: s.logger, Wake: wake, Retry: blockIndexStep,
+		Pass: func(ctx context.Context) time.Time { return time.Now().Add(s.refsFormsTick(ctx, drain)) },
+	})
+}
+
 type blockIndexSeams struct {
 	afterBlockIndexWrite func(artifactID string, writes int) error
 	afterBlockBatch      func(artifactID string, last bool) error

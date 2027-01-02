@@ -13,6 +13,7 @@
       "type": "array"
     },
     "milestones": {
+      "description": "Bare milestone IDs for this issue and KEY/id for other issues.",
       "items": {
         "type": "string"
       },

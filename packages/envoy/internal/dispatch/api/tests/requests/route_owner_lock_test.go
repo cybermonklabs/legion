@@ -58,9 +58,6 @@ var routeOwnerLockTable = []routeOwnerLockCase{
 	{name: "the architecture source route on a new repository", route: "PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo} (putArchitectureSourceV2)", ready: withSeparateRouteFixture(architectureSourceWindow.adds), events: []string{"settings.architecture_source.updated"}},
 	{name: "the architecture source route on a repository it has", route: "PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo} (putArchitectureSourceV2)", ready: withSeparateRouteFixture(architectureSourceWindow.moves), events: []string{"settings.architecture_source.updated"}},
 	{name: "the architecture source removal route", route: "DELETE /api/v2/projects/{key}/architecture-sources/{owner}/{repo} (deleteArchitectureSourceV2)", ready: withSeparateRouteFixture(architectureSourceWindow.removes), events: []string{"settings.architecture_source.updated"}},
-	{name: "the spec source route on a new repository", route: "PUT /api/v2/projects/{key}/spec-sources/{owner}/{repo} (putSpecSourceV2)", ready: withSeparateRouteFixture(specSourceWindow.adds), events: []string{"settings.spec_source.updated"}},
-	{name: "the spec source route on a repository it has", route: "PUT /api/v2/projects/{key}/spec-sources/{owner}/{repo} (putSpecSourceV2)", ready: withSeparateRouteFixture(specSourceWindow.moves), events: []string{"settings.spec_source.updated"}},
-	{name: "the spec source removal route", route: "DELETE /api/v2/projects/{key}/spec-sources/{owner}/{repo} (deleteSpecSourceV2)", ready: withSeparateRouteFixture(specSourceWindow.removes), events: []string{"settings.spec_source.updated"}},
 	{name: "the decision keep route", route: "POST /api/v1/artifacts/{id}/blocks/{block_id}/keep (WriteDecisionKeep)", ready: withSeparateRouteFixture(readyDecisionKeep), events: []string{"decision.kept"}},
 }
 

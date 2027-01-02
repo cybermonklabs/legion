@@ -15,6 +15,8 @@ var searchRecordKeyColumns = []RowSecurityColumn{
 }
 
 const milestoneRecordType = "milestone.recorded"
+const claimPlanEventType = "issue.claim_plan_changed"
+const claimStepEventType = "issue.claim_step_changed"
 
 var ownerlessEventTypes = []string{
 	"access_group.changed", "check_in.reminded", "github_repository.invalidated", "message.accepted", "message.answered",
@@ -40,7 +42,7 @@ var judgedEventTypes = []string{
 	"child.status", "comment.accepted", "comment.anchor_refreshed", "comment.answered", "comment.created", "comment.deleted",
 	"comment.delivery", "comment.edited", "comment.reopened", "comment.resolved", "comment.withdrawn", "controller.feed", "decision.kept",
 	"deploy.recorded", "deploy.written", "document.retired", "github_repository.invalidated", "handoff.recorded",
-	"issue.claimed", "issue.closed", "issue.created", "issue.deployed", "issue.eligibility_changed",
+	claimPlanEventType, claimStepEventType, "issue.claimed", "issue.closed", "issue.created", "issue.deployed", "issue.eligibility_changed",
 	"issue.pull_request_attribution_changed", "issue.pull_request_closed", "issue.released", "issue.role_failed",
 	"issue.role_holders_changed", "issue.stopped", "issue.updated", "merge_bot.group_recorded",
 	"merge_window.stack_lending_changed", "message.accepted", "message.answered", "message.created", "message.deleted",
@@ -91,7 +93,7 @@ var contentRelations = []string{
 	"search_items_queue", "search_items_unwritten", "server_process_excerpts_owed_by_document",
 	"user_threads", "push_waits", "push_deliveries", "push_subscriptions", "request_keys", "request_key_steps",
 	"projects", "project_access", "project_access_changes", "project_controllers", "project_privacy_acks",
-	"project_privacy_preparations", "project_rank_orders", "project_role_holder_marks",
+	"project_privacy_preparations", "project_rank_orders",
 	"legion_current", "legion_event_cursors", "legion_event_parts", "legion_fences", "legion_observations", "legion_reads", "legion_settings",
 	"design_gate_changes", "design_gate_publications", "design_gates", "core_outage_effects", "core_outage_items",
 	"user_issue_state",

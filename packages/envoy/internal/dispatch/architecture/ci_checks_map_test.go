@@ -909,11 +909,11 @@ func seedOPSSourceOn(t *testing.T, database *store.Store, branch string) {
 	}
 }
 
-func setOPSSourceEnabled(t *testing.T, database *store.Store, enabled bool) {
+func moveOPSSource(t *testing.T, database *store.Store, branch string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(),
-		`update architecture_sources set enabled = $1 where project_key = 'OPS'`, enabled); err != nil {
-		t.Fatalf("set OPS's source of %s enabled %t: %v", archRepo, enabled, err)
+		`update architecture_sources set branch = $1 where project_key = 'OPS'`, branch); err != nil {
+		t.Fatalf("move OPS's source of %s to %s: %v", archRepo, branch, err)
 	}
 }
 
@@ -1034,14 +1034,13 @@ func requireRetiredMapHead(t *testing.T, database *store.Store) {
 	}
 }
 
-// A map head that no enabled source on the repository's default branch can refresh proves nothing:
-// once the default branch is trunk, whose one source (OPS's) is disabled, CORE's sync of main
-// imports its architecture, retires the head, so ReadHeads answers no map, and marks the check
-// states of the repository's open pull request; its next sync writes its newer read into the
-// retired head and marks nothing. Once OPS's source on trunk is enabled, it names trunk's version
-// again. With OPS's source disabled once more, a sync of main whose head lookup fails, as once main
-// is gone, and then one whose .dispatch listing fails, each retires the head too: its failure
-// record writes the retirement.
+// A map head that no source on the repository's default branch can refresh proves nothing: once the
+// default branch is trunk, which no source is on, CORE's sync of main imports its architecture,
+// retires the head, so ReadHeads answers no map, and marks the check states of the repository's
+// open pull request; its next sync writes its newer read into the retired head and marks nothing.
+// Once OPS's source moves to trunk, its sync names trunk's version again. With OPS's source back on
+// its own branch, a sync of main whose head lookup fails, as once main is gone, and then one whose
+// .dispatch listing fails, each retires the head too: its failure record writes the retirement.
 func TestAMapHeadNoSourceOnTheDefaultBranchCanRefreshIsRetired(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1060,8 +1059,7 @@ func TestAMapHeadNoSourceOnTheDefaultBranchCanRefreshIsRetired(t *testing.T) {
 
 	branch.moveBranch("trunk", commitOne)
 	branch.setDefaultBranch("trunk")
-	seedOPSSourceOn(t, database, "trunk")
-	setOPSSourceEnabled(t, database, false)
+	seedOPSSourceOn(t, database, "release")
 	clock.Advance(time.Hour)
 	source, err := importer.Sync(ctx, "CORE", archRepo)
 	if err != nil || source.LastError != nil || source.LastCommit == nil || *source.LastCommit != commitOne {
@@ -1083,7 +1081,7 @@ func TestAMapHeadNoSourceOnTheDefaultBranchCanRefreshIsRetired(t *testing.T) {
 		t.Fatalf("CORE's next sync marked %v, want nothing", marked)
 	}
 
-	setOPSSourceEnabled(t, database, true)
+	moveOPSSource(t, database, "trunk")
 	if _, err := importer.Sync(ctx, "OPS", archRepo); err != nil {
 		t.Fatalf("OPS's sync of trunk: %v", err)
 	}
@@ -1100,7 +1098,7 @@ func TestAMapHeadNoSourceOnTheDefaultBranchCanRefreshIsRetired(t *testing.T) {
 		{".dispatch listing", func() { branch.failTrees(http.StatusInternalServerError) }, func() { branch.failTrees(0) }},
 	} {
 		if !t.Run("a failed "+failing.read, func(t *testing.T) {
-			setOPSSourceEnabled(t, database, false)
+			moveOPSSource(t, database, "release")
 			failing.fail()
 			if _, err := importer.Sync(ctx, "CORE", archRepo); err == nil {
 				t.Fatalf("CORE's sync of main whose %s fails answered no error", failing.read)
@@ -1110,7 +1108,7 @@ func TestAMapHeadNoSourceOnTheDefaultBranchCanRefreshIsRetired(t *testing.T) {
 				t.Fatalf("the retirement at CORE's failed %s marked %v, want CORE-1", failing.read, marked)
 			}
 			failing.mend()
-			setOPSSourceEnabled(t, database, true)
+			moveOPSSource(t, database, "trunk")
 			if _, err := importer.Sync(ctx, "OPS", archRepo); err != nil {
 				t.Fatalf("OPS's sync of trunk after CORE's failed %s: %v", failing.read, err)
 			}

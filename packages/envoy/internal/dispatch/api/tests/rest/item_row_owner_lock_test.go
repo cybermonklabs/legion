@@ -826,7 +826,7 @@ func readyDirectPostFormsDrain(t *testing.T) apitest.LockedItemWrite {
 	`, post).Scan(&enqueuedAt); err != nil {
 		t.Fatalf("owe the direct post a forms pass: %v", err)
 	}
-	owed := refs.Owed{Queue: refs.RefsFormsOwed, Kind: "comment", ID: post, EnqueuedAt: enqueuedAt}
+	owed := refs.Owed{Kind: "comment", ID: post, EnqueuedAt: enqueuedAt}
 	return directPostDrain(t, rig, post, "the post's index, whose forms row it settles",
 		func(ctx context.Context, pool *store.Pool) (bool, error) {
 			return refs.ReindexOwed(ctx, pool.Begin, owed, api.ServerDepsForTest(rig.Served).Origins)

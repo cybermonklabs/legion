@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -223,9 +224,19 @@ func (r *Reconcile) replayOwedDelivery(ctx context.Context, settings *DeliverySe
 		return false, false, err
 	}
 	payload := flatPayload(fields)
+	var size pullSizeObservation
+	if observation := fields[owedPullSize]; observation != nil {
+		if err := json.Unmarshal(observation, &size); err != nil {
+			size = pullSizeObservation{}
+		}
+		if len(size.Counts) != 3 || slices.ContainsFunc(size.Counts, func(n int) bool { return n < 0 }) {
+			size.Counts = nil
+		}
+	}
 	apply := eventApply{pullRequestWriter: pullRequestWriter{
 		pool: r.pool, github: cmp.Or(r.github, r.withoutApp), events: r.events, attributor: r.attributor,
 		clock: r.clock, deadlines: clock.Real(), log: r.logger(),
+		webhookSize: size,
 	}, pushes: r.pushes}
 	work := keptKinds[delivery.Kind]
 	_, errs := work.apply(apply, ctx, settings, payload)

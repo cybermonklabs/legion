@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -201,8 +200,10 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer gate.Rollback(context.Background())
-				if err := issuekit.LockDeploymentIssueDependenciesForTest(context.Background(), gate); err != nil {
-					t.Fatal(err)
+				for _, link := range ring {
+					if err := apicore.LockIssueTreeForTest(context.Background(), gate, link.issue); err != nil {
+						t.Fatal(err)
+					}
 				}
 				responses := make(chan *httptest.ResponseRecorder, len(writes))
 				for _, link := range writes {
@@ -482,8 +483,10 @@ func TestAnAcceptanceWriteTakesTheDependencyLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer gate.Rollback(context.Background())
-	if err := issuekit.LockDeploymentIssueDependenciesForTest(context.Background(), gate); err != nil {
-		t.Fatal(err)
+	for _, issue := range core {
+		if err := apicore.LockIssueTreeForTest(context.Background(), gate, issue); err != nil {
+			t.Fatal(err)
+		}
 	}
 	plain := make(chan *httptest.ResponseRecorder, 1)
 	go func() {

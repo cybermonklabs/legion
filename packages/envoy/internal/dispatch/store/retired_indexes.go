@@ -82,6 +82,12 @@ var retiredIndexes = []retiredIndex{{
 	definition:            `CREATE INDEX %I ON public.issues USING btree (rank, created_at, key COLLATE "C")`,
 	build:                 `(rank, created_at, key collate "C")`,
 }, {
+	schema:     "public",
+	table:      "events",
+	name:       "events_repo_project",
+	definition: "CREATE INDEX %I ON public.events USING btree (created_at) WHERE (type = 'settings.repo_project.updated'::text)",
+	build:      "(created_at) where type = 'settings.repo_project.updated'",
+}, {
 	schema:                "public",
 	table:                 "comments",
 	name:                  "comments_artifact_id",

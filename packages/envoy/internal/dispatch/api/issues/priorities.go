@@ -282,7 +282,7 @@ func (s *Server) changePriority(ctx context.Context, actor model.Actor, id strin
 			return none, apicode.Refuse(apicode.RankInput, "rank names the priority this one lands above in before, the one it lands below in after, or both")
 		}
 	}
-	tx, err := s.beginPriorityWrite(ctx, id, input.Rank != nil)
+	tx, ranks, err := s.beginPriorityWrite(ctx, id, input.Rank != nil)
 	if err != nil {
 		return none, err
 	}
@@ -301,7 +301,7 @@ func (s *Server) changePriority(ctx context.Context, actor model.Actor, id strin
 		return none, priorityWriteRefusal(id, err)
 	}
 	if input.Rank != nil {
-		if _, err := prioritystore.Move(ctx, tx, id, before, after, actor, at); err != nil {
+		if _, err := ranks.Move(ctx, id, before, after, actor, at); err != nil {
 			return none, priorityWriteRefusal(id, err)
 		}
 	}
@@ -326,10 +326,11 @@ func (s *Server) changePriority(ctx context.Context, actor model.Actor, id strin
 	return priorityAnswer(priorityFrom(node), trees), nil
 }
 
-func (s *Server) beginPriorityWrite(ctx context.Context, id string, isMoved bool) (pgx.Tx, error) {
-	return s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+func (s *Server) beginPriorityWrite(ctx context.Context, id string, isMoved bool) (pgx.Tx, prioritystore.Ranks, error) {
+	var ranks prioritystore.Ranks
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
 		if isMoved {
-			if err := prioritystore.LockRankOrder(ctx, tx); err != nil {
+			if ranks, err = prioritystore.LockRanks(ctx, tx); err != nil {
 				return err
 			}
 		}
@@ -342,6 +343,7 @@ func (s *Server) beginPriorityWrite(ctx context.Context, id string, isMoved bool
 		}
 		return core.LockProjectsServing(ctx, tx, id)
 	})
+	return tx, ranks, err
 }
 
 func patchExpected(input priorities.PatchPriorityInput) (map[string][]string, string) {

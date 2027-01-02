@@ -434,6 +434,7 @@ describe("DispatchClient's writes", () => {
       "acceptCommentDelivery",
       "acceptSuggestion",
       "answerAsk",
+      "changeClaimStep",
       "claimIssue",
       "deleteArtifact",
       "deleteComment",
@@ -448,6 +449,7 @@ describe("DispatchClient's writes", () => {
       "resolveAsk",
       "resolveComment",
       "retractResult",
+      "saveClaimPlan",
       "sendRoute",
       "unfollowAsk",
       "unfollowCommentThread",
@@ -457,7 +459,16 @@ describe("DispatchClient's writes", () => {
       [
         "PUT /api/v2/projects/{key}/legion/daemon",
         "DELETE /api/v2/projects/{key}/legion/daemon",
-      ].map((route) => ({ by: "sendRoute", key: null, route }))
+        "PUT /api/v2/issues/{key}/claim-steps/{task}/state",
+      ]
+        .map((route) => ({ by: "sendRoute", key: null, route }))
+        .concat([
+          {
+            by: "changeClaimStep",
+            key: null,
+            route: "PUT /api/v2/issues/{key}/claim-steps/{task}/state",
+          },
+        ])
     );
   });
 

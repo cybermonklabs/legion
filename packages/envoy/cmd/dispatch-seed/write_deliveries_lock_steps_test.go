@@ -45,7 +45,7 @@ func TestTheSeedsDeliveryWriteTakesTheStoreLockOrder(t *testing.T) {
 		Statement: lockstep.OwnerLockStatement,
 		Unlocked: []string{
 			"asks", "ask_blocks", "ask_block_state", "ask_block_texts", "ask_block_refs",
-			"embedding_window_states", "embeddings", "events", "event_recipients",
+			"embeddings", "events", "event_recipients",
 		},
 	}, issueOwnerLock.owner)
 	pid, done := f.startWrite(t, f.run.writeDeliveries)
