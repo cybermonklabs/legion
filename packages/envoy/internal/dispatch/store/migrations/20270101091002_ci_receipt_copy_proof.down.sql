@@ -368,6 +368,11 @@ create or replace function ci_loss_range_covered(l ci_loss_recovery) returns boo
                     and s.copy_first_at >= c.recorded_at - interval '5 minutes')), false)
 $$;
 
+drop function ci_first_receipt_may_hold(ci_receipt_debts, ci_loss_recovery);
+drop function ci_first_receipt_unresolved(ci_receipt_debts);
+drop function ci_first_receipt_lead_from(ci_loss_recovery);
+drop table ci_first_receipts_pruned;
+
 drop function ci_receipt_exact_copy_seq(bigint, bigint);
 
 alter table ci_receipt_debts

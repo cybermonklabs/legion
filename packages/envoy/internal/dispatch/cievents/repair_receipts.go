@@ -217,6 +217,21 @@ const receiptCopyAccepted = `(coalesce(d.copy_seq, -1) = 0 and ` + receiptNamedC
 // raw_sequence), null where it names only a lower bound.
 const receiptNamedCopy = `ci_receipt_exact_copy_seq($14::bigint, $9)`
 
+// receiptFirstAgain is true where learnReceipt's receipt is a later first receipt ($14 copy_seq 0) of a
+// row that names no accepted copy. The row then takes that receipt's publish as its received_at ($15)
+// where it is later: the covered-gap rule (ci_first_receipt_may_hold) and the prune time a receipt that
+// names no accepted copy by its latest first receipt, as a redelivery's copy follows its own first
+// receipt.
+const receiptFirstAgain = `(coalesce(d.copy_seq, -1) = 0 and $14::bigint = 0)`
+
+// receiptReceivedAt is the received_at a row takes from learnReceipt's receipt: the receipt that names
+// the accepted copy of a row that named none gives its own publish ($15), so the row holds the time of
+// its first applied exact receipt, as main's insert keeps its first receipt (on conflict do nothing),
+// also where a later first receipt was applied before it; a later first receipt of a row with no
+// accepted copy moves it later (receiptFirstAgain). Every other receipt leaves it.
+const receiptReceivedAt = `(case when ` + receiptCopyAccepted + ` then $15::timestamptz
+		when ` + receiptFirstAgain + ` then greatest(d.received_at, $15::timestamptz) else d.received_at end)`
+
 // receiptRawSeq is the sequence a row takes from learnReceipt's receipt. A row or a receipt that names
 // an exact copy gives the row the lowest exact copy either names, as a copy-first listener's receipts
 // name them; a receipt that names only a lower bound then moves nothing, so a first receipt applied
@@ -234,7 +249,8 @@ const receiptRawSeq = `(case when ci_receipt_exact_copy_seq(d.copy_seq, d.raw_se
 // receipt that names its copy's exact sequence, as main's one receipt does (the receipt of the accepted
 // copy, or the one receipt of a copy-first listener), then gives the row the answer that main's insert of
 // that receipt would take now (receiptTakesAnswer): a read can answer the object while the first
-// receipt's row is not yet committed, and that read's answer could not settle the row.
+// receipt's row is not yet committed, and that read's answer could not settle the row. The row's
+// received_at follows receiptReceivedAt.
 func learnReceipt(ctx context.Context, tx pgx.Tx, rawStream string, epoch int64, object lanerepair.Object, r *contracts.GitHubCIReceipt,
 	statusCreated *time.Time, statusID, copySeq *int64, msg Message) (Applied, error) {
 	if err := lockReceiptObject(ctx, tx, receiptLockKey(rawStream, epoch, object)); err != nil {
@@ -250,6 +266,7 @@ func learnReceipt(ctx context.Context, tx pgx.Tx, rawStream string, epoch int64,
 	err := tx.QueryRow(ctx, `update ci_receipt_debts d
 		set raw_seq = `+receiptRawSeq+`,
 			receipt_seq = case when `+receiptRawSeq+` <> d.raw_seq then $10 else d.receipt_seq end,
+			received_at = `+receiptReceivedAt+`,
 			copy_seq = coalesce(least(ci_receipt_exact_copy_seq(d.copy_seq, d.raw_seq), `+receiptNamedCopy+`), 0),
 			status_created_at = coalesce(d.status_created_at, $12::timestamptz),
 			status_id = coalesce(d.status_id, $13::bigint),
@@ -269,10 +286,11 @@ func learnReceipt(ctx context.Context, tx pgx.Tx, rawStream string, epoch int64,
 					and not exists (select 1 from ci_event_held h where h.delivery_id = a.delivery_id and h.effect = a.effect))
 			and ($9 < d.raw_seq or `+receiptLearnsVersion+`
 				or (coalesce($14::bigint, 0) > 0 and d.copy_seq is distinct from $14::bigint)
-				or `+receiptCopyAccepted+`)
+				or `+receiptCopyAccepted+`
+				or (`+receiptFirstAgain+` and $15::timestamptz > d.received_at))
 		returning coalesce(d.copy_seq, 1) <> 0`,
 		object.Repo, object.HeadSHA, object.Kind, object.ID, object.Name, int32(object.Attempt), r.DeliveryGUID, epoch,
-		int64(r.RawSequence), int64(msg.StreamSeq), rawStream, statusCreated, statusID, copySeq).Scan(&holds)
+		int64(r.RawSequence), int64(msg.StreamSeq), rawStream, statusCreated, statusID, copySeq, msg.PublishedAt).Scan(&holds)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Applied{}, nil
 	}

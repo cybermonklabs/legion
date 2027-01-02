@@ -483,6 +483,7 @@ var RowSecurityClasses = RowSecurityList{
 	"ci_event_held":                            {Class: RowSecurityServer, Holds: "the id of a GitHub delivery and the name of an effect that waits", Requests: true},
 	"ci_event_positions":                       {Class: RowSecurityNone},
 	"ci_event_projections":                     {Class: RowSecurityNone},
+	"ci_first_receipts_pruned":                 {Class: RowSecurityNone},
 	"ci_lane_controls":                         {Class: RowSecurityNone},
 	"ci_loss_interior_scan":                    {Class: RowSecurityNone},
 	"ci_loss_recovery":                         {Class: RowSecurityNone},

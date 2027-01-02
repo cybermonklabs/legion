@@ -54,13 +54,50 @@ where d.raw_seq > d.answered_through
 -- the receipt ledger proves that the intake committed it, yet its copy may be a failing status that
 -- the broker accepted and lost before the intake applied it, where the listener ended before it stored
 -- the receipt of the accepted copy. Main keeps every gap and marks the status the gap holds
--- (status_before_lane_gap), so such a receipt keeps the range from covering: a receipt of the range's
--- copy stream epoch, unanswered, of a delivery that no applied copy covers, whose lower bound is at or
--- below the range's last copy (its copy follows it in the stream), and stored no more than 11 minutes
--- before the range's earliest copy (cievents.receiptLead: a copy follows its first receipt within the
--- listener's publish timeouts, so the copy of an earlier receipt is older than the range). Once the
--- receipt names its accepted copy (copy_seq above 0), the loss repair reads it by its copy, and once a
--- redelivery's copy applies, the delivery is covered; either way the range covers again.
+-- (status_before_lane_gap), so such a receipt keeps the range from covering
+-- (ci_first_receipt_may_hold): a receipt of the range's copy stream epoch, unanswered, of a delivery
+-- that no applied copy covers (ci_first_receipt_unresolved), whose lower bound is at or below the
+-- range's last copy (its copy follows it in the stream), and whose latest first receipt was stored no
+-- more than 11 minutes before the range's earliest copy (ci_first_receipt_lead_from,
+-- cievents.receiptLead: a copy follows its first receipt within the listener's publish timeouts, so the
+-- copy of an earlier receipt is older than the range). A row that names no accepted copy takes the
+-- publish time of each later first receipt of its delivery (received_at, cievents.learnReceipt), so a
+-- redelivery whose copy is lost counts from its own first receipt. Once the receipt names its accepted
+-- copy (copy_seq above 0), the loss repair reads it by its copy, and once a redelivery's copy applies,
+-- the delivery is covered; either way the range covers again.
+--
+-- The delivery reconcile's prune deletes such a receipt 72 hours after its latest first receipt. In
+-- the same statement it records, from the rows its delete removed, each one's copy stream epoch, lower
+-- bound and latest first receipt (ci_first_receipts_pruned), and a range that one of them could stand
+-- for, by the same test as a stored receipt's, does not cover, whenever the range was captured: main
+-- covers none. A row is a status delivery whose first receipt stood 72 hours with no accepted copy, no
+-- answer and no applied copy.
+create table ci_first_receipts_pruned (
+    stream_epoch bigint not null,
+    raw_seq bigint not null,
+    received_at timestamptz not null,
+    primary key (stream_epoch, raw_seq, received_at)
+);
+
+create function ci_first_receipt_lead_from(l ci_loss_recovery) returns timestamptz language sql stable as $$
+    select case when l.first_seq <= 1 then least(l.earliest_at, to_timestamp(l.stream_epoch / 1000000.0)) else l.earliest_at end
+        - interval '11 minutes'
+$$;
+
+create function ci_first_receipt_unresolved(r ci_receipt_debts) returns boolean language sql stable as $$
+    select r.kind = 'status' and r.copy_seq = 0 and r.raw_seq > r.answered_through
+        and not exists (
+            select 1 from applied_deliveries a
+            where a.delivery_id = r.delivery_guid and a.effect = 'ci_' || r.kind
+                and not exists (select 1 from ci_event_held h where h.delivery_id = a.delivery_id and h.effect = a.effect))
+$$;
+
+create function ci_first_receipt_may_hold(r ci_receipt_debts, l ci_loss_recovery) returns boolean language sql stable as $$
+    select r.stream_epoch = l.stream_epoch and r.raw_seq <= l.last_seq
+        and coalesce(r.received_at >= ci_first_receipt_lead_from(l), true)
+        and ci_first_receipt_unresolved(r)
+$$;
+
 create or replace function ci_loss_range_covered(l ci_loss_recovery) returns boolean language sql stable as $$
     select coalesce(l.phase in ('ready', 'finished') and l.receipt_covered_epoch <> 0 and l.receipt_ledger_covered_at >= l.observed_at
         and exists (
@@ -73,14 +110,11 @@ create or replace function ci_loss_range_covered(l ci_loss_recovery) returns boo
                     and s.copy_first_at >= c.recorded_at - interval '5 minutes'))
         and not exists (
             select from ci_receipt_debts r
-            where r.stream_epoch = l.stream_epoch and r.copy_seq = 0 and r.kind = 'status' and r.raw_seq <= l.last_seq
-                and r.raw_seq > r.answered_through
-                and coalesce(r.received_at >= case when l.first_seq <= 1
-                    then least(l.earliest_at, to_timestamp(l.stream_epoch / 1000000.0)) else l.earliest_at end - interval '11 minutes', true)
-                and not exists (
-                    select 1 from applied_deliveries a
-                    where a.delivery_id = r.delivery_guid and a.effect = 'ci_' || r.kind
-                        and not exists (select 1 from ci_event_held h where h.delivery_id = a.delivery_id and h.effect = a.effect))), false)
+            where r.stream_epoch = l.stream_epoch and r.copy_seq = 0 and r.raw_seq <= l.last_seq and ci_first_receipt_may_hold(r, l))
+        and not exists (
+            select from ci_first_receipts_pruned p
+            where p.stream_epoch = l.stream_epoch and p.raw_seq <= l.last_seq
+                and p.received_at >= ci_first_receipt_lead_from(l)), false)
 $$;
 
 -- The read role dispatch_reader reads these columns, as it reads the rest of ci_receipt_debts and
@@ -94,5 +128,6 @@ begin
     grant select (answered_status_created_at, answered_status_id, copy_seq, copy_wait_through)
         on public.ci_receipt_debts to dispatch_reader;
     grant select (copy_seq) on public.ci_receipt_uncovered to dispatch_reader;
+    grant select (raw_seq, received_at, stream_epoch) on public.ci_first_receipts_pruned to dispatch_reader;
 end
 $$;
