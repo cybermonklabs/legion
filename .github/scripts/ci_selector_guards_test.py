@@ -341,6 +341,18 @@ class BiomeSelectionTest(RequiredFixture):
             with self.subTest(touched=topic == touched_topic):
                 self.assert_changed_scope(self.merge_topic(topic), expected)
 
+    def test_biome_scope_rejects_a_tree_as_its_comparison_base(self):
+        head = self.base
+        tree = self.git('rev-parse', 'HEAD^{tree}')
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            rejected = subprocess.run(
+                [sys.executable, '-I', SCRIPT, 'biome-scope', tree, head, output],
+                env=self.env, cwd=self.root, capture_output=True, text=True)
+            self.assertNotEqual(0, rejected.returncode, rejected.stdout)
+            self.assertFalse((output / 'mode').exists())
+        self.assert_changed_scope(head, [])
+
     def test_biome_scope_has_no_path_for_a_deleted_file(self):
         path = 'scripts/deleted.json'
         self.write(path, '{}\n')

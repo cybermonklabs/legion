@@ -242,6 +242,10 @@ func TestTheOldSideAtTheHub(t *testing.T) {
 			s.Seen(t, 70*time.Hour)
 		}},
 		{name: "it owes nothing, and nobody knows when it was seen", want: place(1, native.StartSourceServer), set: owesNothing},
+		{name: "it owes nothing, and the record of when it was seen names another session", want: place(1, native.StartSourceServer), set: func(t *testing.T, s *livetest.Hub) {
+			owesNothing(t, s)
+			s.Put(t, bus.KnownSessionBucket, session.KnownSession{SessionID: "ses_other", LastSeen: time.Now().UnixMilli()})
+		}},
 		{name: "it owes nothing, and a piece of when it was seen is missing", want: place(1, native.StartSourceServer), set: func(t *testing.T, s *livetest.Hub) {
 			owesNothing(t, s)
 			pieces := s.PutInPieces(t, bus.KnownSessionBucket, session.KnownSession{SessionID: moved, LastSeen: time.Now().UnixMilli(), Topics: long})

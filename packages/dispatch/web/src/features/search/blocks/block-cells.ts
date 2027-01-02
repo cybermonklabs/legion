@@ -1,6 +1,7 @@
 import type { GoingBlockData } from "@legion/contracts";
+import { statusText } from "../../../lib/issue-status";
 import { PROPERTY_LABELS } from "../../issue-page/property-labels";
-import { laneLabel, statusText } from "../../project/board-model";
+import { laneLabel } from "../../project/board-model";
 
 export type BlockOf<K extends GoingBlockData["kind"]> = Extract<GoingBlockData, { kind: K }>;
 

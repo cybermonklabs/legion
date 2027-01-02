@@ -2575,8 +2575,9 @@ func TestAKeyedDaemonWriteKeepsItsCommitMark(t *testing.T) {
 //   - a write whose transaction names no level and only reads (the release of a claim the issue
 //     does not hold, which commits a transaction that changed nothing) commits as it would with no
 //     fence, its transaction counted nowhere;
-//   - a write whose transaction names READ COMMITTED (a status PATCH, WriteIssue) is stored and
-//     counted passed, so the step judges the transaction's own level, not the database's.
+//   - a write whose transaction names READ COMMITTED (a status PATCH, WriteIssue, and a state PUT)
+//     is stored and counted passed, so the step judges the transaction's own level, not the
+//     database's.
 func TestTheFenceStepRefusesAnotherIsolationLevel(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -2617,11 +2618,21 @@ func TestTheFenceStepRefusesAnotherIsolationLevel(t *testing.T) {
 	checks = rig.checkCounts(t)
 	apitest.WantStatus(t, "the status PATCH at READ COMMITTED",
 		rig.Serve(rig.daemonWrite(t, http.MethodPatch, "/api/v1/issues/"+issue, 2, map[string]any{"status": "in_progress", "actor": apitest.DaemonSessionOf(fenceTestProject)})), http.StatusOK)
-	var status string
-	if err := rig.Database.Pool.QueryRow(context.Background(), `select status from issues where key = $1`, issue).Scan(&status); err != nil || status != "in_progress" {
-		t.Errorf("the PATCH at READ COMMITTED left %s %q (%v), want in_progress", issue, status, err)
+	requireStatus := func(what, want string) {
+		t.Helper()
+		var status string
+		if err := rig.Database.Pool.QueryRow(context.Background(), `select status from issues where key = $1`, issue).Scan(&status); err != nil || status != want {
+			t.Errorf("%s at READ COMMITTED left %s %q (%v), want %s", what, issue, status, err, want)
+		}
 	}
+	requireStatus("the PATCH", "in_progress")
 	rig.requireChecksCounted(t, "the write at READ COMMITTED", checks, map[string]int64{"request/passed": 1, "transaction/passed": 1})
+
+	checks = rig.checkCounts(t)
+	apitest.WantStatus(t, "the state PUT at READ COMMITTED",
+		rig.Serve(rig.daemonWrite(t, http.MethodPut, apitest.IssueStatePath(issue), 2, map[string]any{"state": "todo", "actor": apitest.DaemonSessionOf(fenceTestProject)})), http.StatusOK)
+	requireStatus("the state PUT", "todo")
+	rig.requireChecksCounted(t, "the state PUT at READ COMMITTED", checks, map[string]int64{"request/passed": 1, "transaction/passed": 1})
 }
 
 func TestARefusedDocumentWriteLeavesItsRoom(t *testing.T) {
