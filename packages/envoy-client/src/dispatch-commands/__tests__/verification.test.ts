@@ -30,7 +30,7 @@ const decision = {
       commit: head,
       source: "ci/test",
       detail: "pass",
-      carried: { from: earlier },
+      carried: { from: earlier, answer: "forward_merge_only" },
     },
   ],
   missing: [{ kind: "attestation", detail: "task t1 step review has no attestation" }],
@@ -82,7 +82,7 @@ test("dispatch verification asks for the pull request's number and prints the de
     [
       "acme/widgets#12 at 0123456789: fail (ACME-1, Legion)",
       "counted design_gate ACME-1/spec at 0123456789 by design gate: the spec's approval stands",
-      "counted check k1 at 0123456789 by ci/test: pass (carried from fedcba9876)",
+      "counted check k1 at 0123456789 by ci/test: pass (carried from fedcba9876: forward_merge_only)",
       "missing attestation: task t1 step review has no attestation",
       "",
     ].join("\n")

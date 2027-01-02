@@ -279,7 +279,7 @@ interface VerificationCounted {
   readonly commit: string;
   readonly source: string;
   readonly detail: string;
-  readonly carried: { readonly from: string } | null;
+  readonly carried: { readonly from: string; readonly answer: string } | null;
 }
 
 interface VerificationMissing {
