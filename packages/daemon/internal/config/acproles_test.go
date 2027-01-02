@@ -233,8 +233,9 @@ func TestACPRolesRefusesWhatTheFirstVersionCannotRun(t *testing.T) {
 			brokeredCodexKubernetes + scopedCodexMicroVM + scopedCodexPod + scopedCodexIssues, "implementer",
 			"codex_issues",
 		},
-		"a name that is no issue role": {kubernetesFile + claudeImplementer, "cook", "cook"},
-		"a role named twice":           {kubernetesFile + claudeImplementer, "implementer, implementer", "twice"},
+		"a name that is no issue role":              {kubernetesFile + claudeImplementer, "cook", "cook"},
+		"a role named twice":                        {kubernetesFile + claudeImplementer, "implementer, implementer", "twice"},
+		"the controller that the operator launches": {actorsFile(t, "", ""), "controller", "controller: daemon"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := LoadForValidation(writeConfigFile(t, tc.file), noEnv); err != nil {
@@ -245,6 +246,33 @@ func TestACPRolesRefusesWhatTheFirstVersionCannotRun(t *testing.T) {
 				t.Errorf("LoadForValidation = %v, want a refusal that names %s and %q", err, acpRolesKey, tc.want)
 			}
 		})
+	}
+}
+
+// Under runtime.actors, acp_roles names the controller, whose program runs on Oh My Pi and reads no task, where the
+// daemon launches the controller; and an issue role on Oh My Pi, which the actor's start runs as a pod's does.
+//
+// Control (run first): a read that takes no controller fails the case.
+func TestACPRolesNamesTheControllerAndTheImplementerOnOhMyPiUnderActors(t *testing.T) {
+	cfg, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "", "")+"controller: daemon\nacp_roles: [controller, implementer]\n"), noEnv)
+	if err != nil {
+		t.Fatalf("LoadForValidation = %v, want the controller and the implementer on Oh My Pi over ACP under the actors", err)
+	}
+	for _, role := range []claim.Role{claim.RoleController, claim.RoleImplementer} {
+		if !cfg.ACPRole(role) || cfg.BackendFor(role) != runtime.BackendOmp {
+			t.Errorf("the %s runs %s, acp %t, want Oh My Pi over ACP", role, cfg.BackendFor(role), cfg.ACPRole(role))
+		}
+	}
+}
+
+// Under runtime.actors the controller's program runs on Oh My Pi only: the actor's start runs no other program for
+// it (actorstart), so acp_roles refuses the controller on Claude Code there.
+//
+// Control (run first): a check that takes the controller on any backend under the actors fails the case.
+func TestACPRolesRefusesTheControllerOnClaudeCodeUnderActors(t *testing.T) {
+	_, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "", "")+"controller: daemon\nworker_backends: {controller: claude}\nacp_roles: [controller]\n"), noEnv)
+	if err == nil || !strings.Contains(err.Error(), "acp_roles names the controller, whose program runs on omp only under runtime.actors") {
+		t.Errorf("LoadForValidation = %v, want the controller on Claude Code refused under the actors", err)
 	}
 }
 

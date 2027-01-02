@@ -132,8 +132,12 @@ func (r *Runtime) deleteIssueActor(ctx context.Context, owner Owner, reason Dele
 	return nil
 }
 
-// deleteChecks finishes a transition the owner's record holds and reads what holds its actor. A
-// transition that cannot finish, such as a rescue whose pod may remain, holds the actor too.
+// deleteChecks finishes a transition the owner's record holds and reads what holds its actor. A transition that
+// cannot finish, such as a rescue whose pod may remain, holds the actor too. A transition in a phase that the delete
+// does not finish (settles), such as a phase of a recovery, holds the actor before any resume: the delete neither
+// finishes nor resumes it. A suspended actor resumes first, because the holds are read from its launchers, which a
+// suspended actor does not connect; its role launchers connect again on their own after its own launcher, so the
+// checks wait for them (awaitRoles).
 func (r *Runtime) deleteChecks(ctx context.Context, owner Owner, reason DeleteReason) error {
 	held := func(err error) error {
 		var hold *runtime.ActorHeldError
@@ -146,10 +150,60 @@ func (r *Runtime) deleteChecks(ctx context.Context, owner Owner, reason DeleteRe
 	if err != nil {
 		return err
 	}
-	if _, _, err := r.settle(ctx, records, owner); err != nil {
+	prior, err := sleepOf(ctx, records, owner.UID)
+	if err != nil {
+		return err
+	}
+	if !settles(prior.Phase) {
+		return held(&runtime.ActorHeldError{Issue: owner.Key, Reason: fmt.Sprintf(
+			"its record holds the transition %s in the phase %q, which the delete does not finish or resume",
+			prior.Transition, prior.Phase)})
+	}
+	settled, sleep, err := r.settle(ctx, records, owner)
+	if err != nil {
 		return held(&runtime.ActorHeldError{Issue: owner.Key, Reason: err.Error()})
 	}
-	return held(r.holds(ctx, owner, reason == DeleteCleanup))
+	if sleep.Suspended {
+		_, resumed, err := r.resume(ctx, records, settled, sleep)
+		if err != nil {
+			return held(&runtime.ActorHeldError{Issue: owner.Key, Reason: fmt.Sprintf(
+				"its actor %s is suspended, and its resume for the checks of the delete failed: %v", owner.Name, err)})
+		}
+		settled = resumed
+		r.awaitRoles(ctx, settled)
+	}
+	return held(r.holds(ctx, settled, reason == DeleteCleanup))
+}
+
+// settles says whether a delete finishes a transition in the phase: the phases of a suspend, of a resume and of a
+// rescue. Any other phase, such as a phase of a recovery, holds the delete.
+func settles(phase string) bool {
+	switch phase {
+	case "", SleepClosing, SleepSuspending, SleepResuming, SleepOpening, SleepRescuing:
+		return true
+	}
+	return false
+}
+
+// awaitRoles waits, within launchBound, until the launcher of each slot of the owner's actor has told its state: each
+// slot that roleSlots names, with the slots that the actor's launcher serves, since a resume returns only once that
+// launcher serves its link. One that does not connect in time is left to holds, which holds the actor for it.
+func (r *Runtime) awaitRoles(ctx context.Context, owner Owner) {
+	waiting, cancel := context.WithTimeout(ctx, launchBound)
+	defer cancel()
+	slots, served := r.slots(owner.Kind), []string(nil)
+	if link := r.links.Link(owner.UID, owner.UID); link != nil {
+		slots, served = r.roleSlots(owner, link)
+	}
+	for _, slot := range slots {
+		token, _, err := r.roleClaim(owner, slot, served)
+		if err != nil {
+			return
+		}
+		if _, err := r.launchers.Await(waiting, token, owner.UID); err != nil {
+			return
+		}
+	}
 }
 
 // readable says whether the actor's launcher and each role's launcher are connected, so that holds

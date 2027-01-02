@@ -41,7 +41,11 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 )
 
+// testActorsBlock is an actors block as the config reads one: each passthrough host of its egress is named (or takes
+// the config's default), since an actor reaches no host that its egress policy leaves out, and Agent Substrate
+// refuses a policy with a rule of no host or port.
 func testActorsBlock() *config.Actors {
+	endpoint := func(host string) config.ActorEndpoint { return config.ActorEndpoint{Host: host, Port: 443} }
 	return &config.Actors{
 		APIAddress: "https://substrate.legion.example", APITokenFile: "/var/run/secrets/substrate-api/token",
 		IssueTemplate: "legion-issue", ControllerTemplate: "legion-controller", WorkerStreamHost: "stream.legion.example",
@@ -53,8 +57,10 @@ func testActorsBlock() *config.Actors {
 			Cipher: "https://cipher-token.legion.example",
 		},
 		Egress: config.ActorEgress{
-			EnvoyWSS: config.ActorEndpoint{Host: "envoy-wss.legion.example", Port: 443}, EnvoyListener: config.ActorEndpoint{Host: "envoy.legion.example", Port: 443},
-			Dispatch: config.ActorEndpoint{Host: "dispatch.legion.example", Port: 443}, CipherAPI: config.ActorEndpoint{Host: "cipher.legion.example", Port: 8443},
+			EnvoyWSS: endpoint("envoy-wss.legion.example"), EnvoyListener: endpoint("envoy.legion.example"),
+			Dispatch: endpoint("dispatch.legion.example"), CipherAPI: config.ActorEndpoint{Host: "cipher.legion.example", Port: 8443},
+			CipherAirlock: endpoint("airlock.legion.example"), SessionStore: config.ActorEndpoint{Host: "sessions.legion.example", Port: 6432},
+			ModelGateway: endpoint("model-gateway.internal.theorem.dev"), GitHub: endpoint("github.com"),
 		},
 	}
 }
@@ -596,7 +602,10 @@ func TestTheActorOwnerStoreRecordsTransitionsAndKeepsWhatAgentSubstrateAnswered(
 	for _, sleep := range sleeps {
 		got[sleep.Owner.UID] = sleep.Sleep
 	}
-	if len(got) != 2 || got["uid-1"] != suspending || !got["uid-c"].Suspended || !got["uid-c"].Deadline.Equal(deadline) || got["uid-c"].Transition != "" {
+	issueSleep := got["uid-1"]
+	sameSuspend := issueSleep.Suspended && issueSleep.Transition == suspending.Transition && issueSleep.Phase == suspending.Phase &&
+		len(issueSleep.Opens) == 0 && !issueSleep.ResumeOwed
+	if len(got) != 2 || !sameSuspend || !got["uid-c"].Suspended || !got["uid-c"].Deadline.Equal(deadline) || got["uid-c"].Transition != "" {
 		t.Fatalf("Sleeps = %+v, want the issue's suspend in its phase and the controller suspended until %s", got, deadline)
 	}
 	if _, ok := got["uid-2"]; ok {

@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -107,5 +109,54 @@ func TestOwnJobPodsFollowsEachReadOfTheIssue(t *testing.T) {
 	pods.read(waitsOn(other), []store.SavedTaskLaunch{other})
 	if pods.holds(other.Issue) {
 		t.Fatal("holds of an issue with an active launch and no wait = true, want false")
+	}
+}
+
+// An outside task's wait holds the pod or actor that serves its launch, the team issue's named by the launch's claim,
+// and not the issue that holds the wait. The waits of two issues that one actor serves hold it independently: the end
+// of one leaves it held by the other. The quiet decision is told of each change of the serving issue's hold.
+//
+// Control (run first): a read that holds the issue that holds the wait leaves the team issue's actor free while the
+// outside task's agent waits for its own job, and the case fails.
+func TestAnOutsideTasksWaitHoldsTheActorThatServesIt(t *testing.T) {
+	t.Parallel()
+	yes := true
+	const team = "LEGION-410"
+	worker, err := claim.AgentToken("legion", team, "tester")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pods := &ownJobPods{}
+	var told []string
+	pods.onChange(func(issue string, held bool) { told = append(told, fmt.Sprintf("%s %t", issue, held)) })
+	pods.read(waitsOn(ownJobLaunch(team)), nil)
+	if pods.holds(team) {
+		t.Fatal("holds of the team issue read with no wait = true, want false")
+	}
+	first, second := ownJobLaunch("OTHER-7"), ownJobLaunch("OTHER-8")
+	first.Claim, second.Claim = worker, worker
+	pods.read(waitsOn(first, openWaitOf(first, &yes)), []store.SavedTaskLaunch{first})
+	if !pods.holds(team) {
+		t.Fatal("holds of the team issue while the outside task's agent waits for its own job = false, want true")
+	}
+	if pods.holds(first.Issue) {
+		t.Error("holds of the issue that holds the wait = true, want false: no pod or actor of its own serves the launch")
+	}
+	pods.read(waitsOn(second, openWaitOf(second, &yes)), []store.SavedTaskLaunch{second})
+	ended := openWaitOf(first, &yes)
+	ended.Current = false
+	pods.read(waitsOn(first, ended), []store.SavedTaskLaunch{first})
+	if !pods.holds(team) {
+		t.Fatal("holds of the team issue after one of two waits ended = false, want true: the other still waits")
+	}
+	ended = openWaitOf(second, &yes)
+	ended.Current = false
+	pods.read(waitsOn(second, ended), []store.SavedTaskLaunch{second})
+	if pods.holds(team) {
+		t.Fatal("holds of the team issue after both waits ended = true, want false")
+	}
+	want := []string{"LEGION-410 false", "LEGION-410 true", "OTHER-7 false", "OTHER-8 false", "LEGION-410 false"}
+	if !slices.Equal(told, want) {
+		t.Errorf("the read told %q, want %q", told, want)
 	}
 }

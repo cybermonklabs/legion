@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -882,22 +883,35 @@ func run(t *testing.T, program agentrun.Program, agent *agentruntest.Agent, limi
 	return testwait.Receive(t, "the end of the turn", runs.ended)
 }
 
-// world is the host and the daemon of one run.
+// world is the host and the daemon of one run. last is the state that the runner told the daemon last.
 type world struct {
 	agentrun.Daemon
 	agent  *agentruntest.Agent
 	orders chan agentrun.Orders
 	open   chan struct{}
 	ended  chan journal.End
+
+	mu   sync.Mutex
+	last agentrun.State
 }
 
 func (w *world) Opened(orders agentrun.Orders) { w.orders <- orders }
 
-func (w *world) Changed(agentrun.State) {
+func (w *world) Changed(state agentrun.State) {
+	w.mu.Lock()
+	w.last = state
+	w.mu.Unlock()
 	select {
 	case w.open <- struct{}{}:
 	default:
 	}
+}
+
+// told is the state that the runner told the daemon last.
+func (w *world) told() agentrun.State {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.last
 }
 
 func (w *world) TurnEnded(_ context.Context, end journal.End) error {
@@ -1082,6 +1096,30 @@ func TestTheGateCountsAJobOfOhMyPi(t *testing.T) {
 	}
 	lists(agentrun.Admission{Closed: true, JobsRunning: true}, map[string]any{"id": "sleep-1", "type": "bash", "label": "sleep 300", "startedAt": 1767142800000})
 	lists(agentrun.Admission{Closed: true})
+}
+
+// TestTheDaemonIsToldOfEachListOfOhMyPisJobs: outside a turn, Oh My Pi lists a background job of its agent, and later
+// none. Each list alone tells the daemon whether a job runs, so the quiet period of the agent's actor starts when the
+// last job ends, and no suspend waits for another message of the agent.
+//
+// Control (run first): a runner that does not tell the daemon again when the jobs that run change fails the case.
+func TestTheDaemonIsToldOfEachListOfOhMyPisJobs(t *testing.T) {
+	t.Parallel()
+	program, keep := inTheDatabase(t, nil)
+	keep(question, good)
+	agent := &agentruntest.Agent{ConfigDir: t.TempDir()}
+	agent.Put(conversation, "an old message")
+	runs, _ := launch(t, program, agent)
+	lists := func(running bool, jobs ...map[string]any) {
+		t.Helper()
+		agent.Notify("_omp/jobs", map[string]any{"sessionId": conversation, "jobs": append([]map[string]any{}, jobs...)})
+		testwait.Until(t, fmt.Sprintf("the daemon to be told JobsRunning %t after a list of %d jobs", running, len(jobs)), func() (agentrun.State, bool) {
+			state := runs.told()
+			return state, state.JobsRunning == running
+		})
+	}
+	lists(true, map[string]any{"id": "sleep-1", "type": "bash", "label": "sleep 300", "startedAt": 1767142800000})
+	lists(false)
 }
 
 func TestClientsGetNoPlanMode(t *testing.T) {

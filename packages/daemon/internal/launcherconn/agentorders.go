@@ -49,6 +49,74 @@ func (a Agents) AgentCompact(ctx context.Context, token claim.Token, podUID stri
 	return *answer.Compacted, answer.Reason, nil
 }
 
+// AgentAdmission gives the launcher of that run an admission order (close, open, release or status) and returns
+// the status after it. A launcher without an agent run for the generation says so with ErrOrderNotTaken: the
+// caller must not take that for an open gate with nothing in it. A close and a release go only to a launcher that
+// takes the release (shimwire.LauncherOrderRelease): an older one answers the close with a status that counts
+// less, so its gate is never closed for a suspend.
+func (a Agents) AgentAdmission(ctx context.Context, token claim.Token, podUID string, generation uint64, op shimwire.AdmissionOp) (shimwire.LauncherAdmissionStatus, error) {
+	need := shimwire.LauncherOrderAdmission
+	if op == shimwire.AdmissionOpClose || op == shimwire.AdmissionOpRelease {
+		need = shimwire.LauncherOrderRelease
+	}
+	session, _, err := a.launchers.orderSession(token, podUID, generation, need)
+	if err != nil {
+		return shimwire.LauncherAdmissionStatus{}, err
+	}
+	frame := shimwire.LauncherAdmission{ID: rand.Text(), Generation: generation, Op: op}
+	answer, err := giveOrder[shimwire.LauncherAdmissionAnswer](ctx, a.launchers, session, frame, frame.ID, admissionBound)
+	switch {
+	case err != nil:
+		return shimwire.LauncherAdmissionStatus{}, err
+	case answer.Error != nil:
+		return shimwire.LauncherAdmissionStatus{}, answer.Error
+	case answer.Unsupported:
+		return shimwire.LauncherAdmissionStatus{}, fmt.Errorf("%w: the launcher runs no agent run for generation %d", runtime.ErrOrderNotTaken, generation)
+	}
+	return *answer.Status, nil
+}
+
+var _ runtime.ReleaseTaker = Agents{}
+
+// TakesRelease says whether the launcher of the claim in the pod takes the orders of a suspend: the close and the
+// release.
+func (a Agents) TakesRelease(token claim.Token, podUID string) bool {
+	session := a.launchers.forPod(token, podUID)
+	return session != nil && slices.Contains(session.orders, shimwire.LauncherOrderRelease)
+}
+
+// PodRun is what one launcher connection of a pod runs: the generation of its agent, 0 when it runs none, on the
+// connection that Connection numbers.
+type PodRun struct {
+	Generation, Connection uint64
+}
+
+// PodRuns reads each open launcher connection of the pod, by its claim: the generation that its launcher runs now,
+// which a start that the launcher confirmed sets before the launcher reports it.
+func (d *Launchers) PodRuns(podUID string) map[claim.Token]PodRun {
+	d.mu.Lock()
+	var sessions []*Session
+	for _, session := range d.sessions {
+		if session.PodUID == podUID {
+			sessions = append(sessions, session)
+		}
+	}
+	d.mu.Unlock()
+	runs := map[claim.Token]PodRun{}
+	for _, session := range sessions {
+		session.mu.Lock()
+		run, closed := PodRun{Connection: session.sequence}, session.closed
+		if session.state.Child != nil {
+			run.Generation = session.state.Child.Generation
+		}
+		session.mu.Unlock()
+		if !closed {
+			runs[session.Token] = run
+		}
+	}
+	return runs
+}
+
 func (d *Launchers) orderSession(token claim.Token, podUID string, generation uint64, order string) (*Session, string, error) {
 	session := d.agentSession(token, podUID, generation)
 	if session == nil {

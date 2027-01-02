@@ -10,14 +10,21 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/actorrequests"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/launcherconn"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/substrate"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 // The phases of a transition that the owner record holds. Each is recorded before its step starts. The owner finishes
 // a recorded transition before the actor's next one, under the actor's lock, and at the daemon's start (settle,
 // ReplayTransitions): a call that may have started is sent again until Agent Substrate answers it.
 const (
+	// SleepClosing: a quiet suspend closes the turn admission of the actor's agents and releases their roles and
+	// registration, under the actor's lock. A settle of a record left in it aborts the suspend: the actor runs, and
+	// the agents that Opens names owe an open (SleepOpening).
+	SleepClosing = "closing"
 	// SleepSuspending: the daemon calls SuspendActor.
 	SleepSuspending = "suspending"
 	// SleepResuming: the daemon calls ResumeActor, and waits until the actor's launcher serves its link.
@@ -25,6 +32,10 @@ const (
 	// SleepRescuing: a rescue pod, which the transition names, may mount the suspended actor's work volume. The actor
 	// resumes only once the pod's removal is confirmed.
 	SleepRescuing = "rescuing"
+	// SleepOpening: the actor runs, after a resume or an aborted suspend, and each agent that Opens names owes an open
+	// of its turn admission, which also starts the programs beside it again. The record says that the actor runs only
+	// once each launcher has confirmed its open.
+	SleepOpening = "opening"
 )
 
 // Sleep is what an owner record holds of a suspend: whether the daemon intends the actor suspended, and the
@@ -37,6 +48,13 @@ type Sleep struct {
 	// Deadline is the earliest timer deadline of the actor's agents that the suspend holds, and zero when there is
 	// none: the daemon resumes the actor before it.
 	Deadline time.Time
+	// Opens names the agents (their claim tokens) whose turn admission a quiet suspend closed and whose roles it
+	// released. The record keeps them from the close through the sleep, and each owes an open once the actor runs
+	// again (SleepOpening).
+	Opens []string
+	// ResumeOwed says that a wake came while the actor was intended suspended or in a transition: the owner resumes
+	// the actor once the transition ends, if it sleeps then. The daemon writes it in the wake's own transaction.
+	ResumeOwed bool
 }
 
 // OwnerSleep is a live record with what it holds of a suspend.
@@ -136,6 +154,10 @@ func (r *Runtime) settle(ctx context.Context, records SleepRecords, owner Owner)
 	switch {
 	case sleep.Transition == "" && sleep.Phase == "":
 		return owner, sleep, nil
+	case sleep.Phase == SleepClosing:
+		return r.abort(ctx, records, owner, sleep)
+	case sleep.Phase == SleepOpening:
+		return r.open(ctx, records, owner, sleep)
 	case sleep.Phase == SleepSuspending:
 		return r.suspend(ctx, records, owner, sleep)
 	case sleep.Phase == SleepResuming:
@@ -151,7 +173,8 @@ func (r *Runtime) settle(ctx context.Context, records SleepRecords, owner Owner)
 // suspend sends the recorded SuspendActor of the owner's actor until Agent Substrate answers. A suspended actor's
 // launchers connect again on new links when it resumes, so the daemon ends its links from the actor and the state
 // they told; the record takes what the answer said of the actor (recordAnswer), which has no activation once it is
-// suspended, and then holds the actor suspended. A refusal aborts: the actor runs, and the record says so.
+// suspended, and then holds the actor suspended, with the opens its agents owe and a resume that a wake owes. A
+// refusal aborts: the actor runs, and the record says so once its agents' opens are confirmed (abort).
 func (r *Runtime) suspend(ctx context.Context, records SleepRecords, owner Owner, sleep Sleep) (Owner, Sleep, error) {
 	ref := substrate.Ref{Atespace: owner.Atespace, Name: owner.Name, UID: owner.UID}
 	var answered substrate.Actor
@@ -165,23 +188,133 @@ func (r *Runtime) suspend(ctx context.Context, records SleepRecords, owner Owner
 		return owner, sleep, err
 	case err != nil:
 		refused := fmt.Errorf("suspend actor %s (uid %s): %w: %w", owner.Name, owner.UID, actorrequests.ErrRefused, err)
-		running, recordErr := records.RecordSleep(ctx, owner.UID, owner.Revision, Sleep{})
-		if recordErr != nil {
-			return owner, sleep, errors.Join(refused, fmt.Errorf("record that actor %s runs: %w", owner.Name, recordErr))
+		running, now, abortErr := r.abort(ctx, records, owner, sleep)
+		if abortErr != nil {
+			return running, now, errors.Join(refused, abortErr)
 		}
-		return running, Sleep{}, refused
+		return running, now, refused
 	}
 	r.dropLinks(owner.UID)
-	owner, err = r.recordAnswer(ctx, owner, answered)
+	var done Sleep
+	suspended, err := r.inTransition(ctx, records, owner, sleep, func(owner Owner, now Sleep) (Owner, error) {
+		owner, err := r.recordAnswer(ctx, owner, answered)
+		if err != nil {
+			return owner, err
+		}
+		done = Sleep{Suspended: true, Deadline: now.Deadline, Opens: now.Opens, ResumeOwed: now.ResumeOwed}
+		recorded, err := records.RecordSleep(ctx, owner.UID, owner.Revision, done)
+		if err != nil {
+			return owner, fmt.Errorf("record actor %s suspended: %w", owner.Name, err)
+		}
+		return recorded, nil
+	})
 	if err != nil {
-		return owner, sleep, err
-	}
-	done := Sleep{Suspended: true, Deadline: sleep.Deadline}
-	suspended, err := records.RecordSleep(ctx, owner.UID, owner.Revision, done)
-	if err != nil {
-		return owner, sleep, fmt.Errorf("record actor %s suspended: %w", owner.Name, err)
+		return suspended, sleep, err
 	}
 	return suspended, done, nil
+}
+
+// abort ends a transition whose actor runs: a quiet suspend called off before its call, a closing that a settle
+// finds, or a suspend that Agent Substrate refused. The agents that the transition closed (Opens) owe an open, so the
+// record takes the phase opening with them and says that the actor runs once each launcher has confirmed it (open).
+// A resume that a wake owed is not owed any more: the actor runs.
+func (r *Runtime) abort(ctx context.Context, records SleepRecords, owner Owner, sleep Sleep) (Owner, Sleep, error) {
+	next := Sleep{}
+	if len(sleep.Opens) > 0 {
+		next = Sleep{Transition: sleep.Transition, Phase: SleepOpening, Opens: sleep.Opens}
+	}
+	recorded, err := r.inTransition(ctx, records, owner, sleep, func(owner Owner, _ Sleep) (Owner, error) {
+		return records.RecordSleep(ctx, owner.UID, owner.Revision, next)
+	})
+	if err != nil {
+		return recorded, sleep, fmt.Errorf("record that actor %s runs again: %w", owner.Name, err)
+	}
+	if next.Phase != SleepOpening {
+		return recorded, next, nil
+	}
+	return r.open(ctx, records, recorded, next)
+}
+
+// open sends each open that the record owes (Opens) until the agent's launcher confirms it, and then records that the
+// actor runs. A ctx that ends first leaves the record in the phase opening, so the next settle sends the opens again.
+func (r *Runtime) open(ctx context.Context, records SleepRecords, owner Owner, sleep Sleep) (Owner, Sleep, error) {
+	for _, token := range sleep.Opens {
+		if err := r.openAgent(ctx, owner, claim.Token(token)); err != nil {
+			return owner, sleep, err
+		}
+	}
+	running, err := r.inTransition(ctx, records, owner, sleep, func(owner Owner, _ Sleep) (Owner, error) {
+		return records.RecordSleep(ctx, owner.UID, owner.Revision, Sleep{})
+	})
+	if err != nil {
+		return running, sleep, fmt.Errorf("record actor %s running after its opens: %w", owner.Name, err)
+	}
+	return running, Sleep{}, nil
+}
+
+// openBound bounds one open of an agent's turn admission.
+const openBound = 2 * time.Minute
+
+// openAgent opens the turn admission of the agent token in the owner's actor, and tries again until its launcher
+// confirms the open or ctx ends. A launcher that runs no agent, or whose agent run does not take admission orders,
+// has no gate to open: a new run starts with its gate open, and a launcher that does not take the release was never
+// closed by a suspend. A launcher that is not connected yet, as after a resume, is waited for.
+func (r *Runtime) openAgent(ctx context.Context, owner Owner, token claim.Token) error {
+	for failures := 0; ; failures++ {
+		err := r.openOnce(ctx, owner.UID, token)
+		if err == nil {
+			return nil
+		}
+		wait := min(time.Second<<min(failures, 5), suspendRetryLongest)
+		r.log.Info("actor runtime: the open of an agent's turn admission is not confirmed yet; it goes again",
+			"actor", owner.Name, "uid", owner.UID, "agent", token, "in", wait, "error", err)
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("open the turn admission of %s in actor %s: %w", token, owner.Name, errors.Join(errNoAnswer, ctx.Err(), err))
+		case <-time.After(wait):
+		}
+	}
+}
+
+func (r *Runtime) openOnce(ctx context.Context, uid string, token claim.Token) error {
+	state, connected := r.launchers.State(token, uid)
+	switch {
+	case !connected:
+		return fmt.Errorf("the launcher of %s is not connected", token)
+	case state.Child == nil || state.Child.Generation == 0:
+		return nil
+	}
+	bounded, cancel := context.WithTimeout(ctx, openBound)
+	defer cancel()
+	_, err := r.launchers.Agents().AgentAdmission(bounded, token, uid, state.Child.Generation, shimwire.AdmissionOpOpen)
+	if errors.Is(err, runtime.ErrOrderNotTaken) {
+		return nil
+	}
+	return err
+}
+
+// inTransition runs write on the owner's record, and once more on the record read anew when the record changed since
+// it was read (ErrOwnerChanged) and still holds the same transition in the same phase: a wake's OweActorResume changes
+// only whether a resume is owed, and the revision. write gets the record and what it holds of a suspend.
+func (r *Runtime) inTransition(ctx context.Context, records SleepRecords, owner Owner, sleep Sleep, write func(Owner, Sleep) (Owner, error)) (Owner, error) {
+	for attempt := 1; ; attempt++ {
+		written, err := write(owner, sleep)
+		if err == nil || !errors.Is(err, ErrOwnerChanged) || attempt == 3 {
+			return written, err
+		}
+		current, ok, readErr := r.owners.ByUID(ctx, owner.UID)
+		if readErr != nil || !ok || current.Deleting() {
+			return written, errors.Join(err, readErr)
+		}
+		now, readErr := sleepOf(ctx, records, owner.UID)
+		if readErr != nil {
+			return written, errors.Join(err, readErr)
+		}
+		if now.Transition != sleep.Transition || now.Phase != sleep.Phase || now.Suspended != sleep.Suspended {
+			return written, err
+		}
+		owner, sleep = current, now
+	}
 }
 
 // resume resumes the owner's actor and returns the launcher link that its connection serves. The record takes the
@@ -189,13 +322,20 @@ func (r *Runtime) suspend(ctx context.Context, records SleepRecords, owner Owner
 // record takes what the answer said of the actor (recordAnswer), its new activation and its volumes, before the
 // launcher's link; a link that comes while the record holds no activation, as after a refused resume of an actor that
 // ran already, has the resume sent again for it (resumeForActivation); and the record says the actor runs only once its
-// launcher serves the link. A resume of an actor that runs can be refused
-// while its launcher reconnects, so a refusal counts only when no link comes within launchBound: the transition then
-// ends, and the record holds what prior held. A launcher that does not connect after a resume leaves the transition
-// recorded, so the next settle sends the resume again.
+// launcher serves the link and each agent that a quiet suspend closed (Opens) has confirmed its open (SleepOpening). A
+// resume of an actor that runs can be refused while its launcher reconnects, so a refusal counts only when no link
+// comes within launchBound: the transition then ends, and the record holds what prior held, also a resume that a wake
+// owes. A launcher that does not connect after a resume leaves the transition recorded, so the next settle sends the
+// resume again. A wake that writes the record during the call changes only its revision and the resume it owes, so
+// each write reads the record again then (inTransition).
 func (r *Runtime) resume(ctx context.Context, records SleepRecords, owner Owner, prior Sleep) (*launcherconn.Link, Owner, error) {
+	resuming := prior
 	if prior.Phase != SleepResuming {
-		recorded, err := records.RecordSleep(ctx, owner.UID, owner.Revision, Sleep{Transition: transitionID("resume"), Phase: SleepResuming})
+		resuming = Sleep{Transition: transitionID("resume"), Phase: SleepResuming, Opens: prior.Opens}
+		recorded, err := r.inTransition(ctx, records, owner, prior, func(owner Owner, now Sleep) (Owner, error) {
+			prior = now
+			return records.RecordSleep(ctx, owner.UID, owner.Revision, resuming)
+		})
 		if err != nil {
 			return nil, owner, fmt.Errorf("record the resume of actor %s: %w", owner.Name, err)
 		}
@@ -216,7 +356,9 @@ func (r *Runtime) resume(ctx context.Context, records SleepRecords, owner Owner,
 	}
 	if resumeErr == nil {
 		// Before the launcher's link: each role's hello is checked against the activation that the record holds.
-		recorded, err := r.recordAnswer(ctx, owner, answered)
+		recorded, err := r.inTransition(ctx, records, owner, resuming, func(owner Owner, _ Sleep) (Owner, error) {
+			return r.recordAnswer(ctx, owner, answered)
+		})
 		if err != nil {
 			return nil, owner, err
 		}
@@ -234,18 +376,37 @@ func (r *Runtime) resume(ctx context.Context, records SleepRecords, owner Owner,
 		return nil, owner, fmt.Errorf("wait for the launcher of actor %s: %w", owner.Name, err)
 	case err != nil:
 		refused := fmt.Errorf("resume actor %s (uid %s): %w: %w", owner.Name, owner.UID, actorrequests.ErrRefused, resumeErr)
-		back, recordErr := records.RecordSleep(ctx, owner.UID, owner.Revision, Sleep{Suspended: prior.Suspended, Deadline: prior.Deadline})
+		back := Sleep{Suspended: prior.Suspended, Deadline: prior.Deadline, Opens: prior.Opens, ResumeOwed: prior.ResumeOwed}
+		ended, recordErr := r.inTransition(ctx, records, owner, resuming, func(owner Owner, _ Sleep) (Owner, error) {
+			return records.RecordSleep(ctx, owner.UID, owner.Revision, back)
+		})
 		if recordErr != nil {
 			return nil, owner, errors.Join(refused, fmt.Errorf("record the end of the resume of actor %s: %w", owner.Name, recordErr))
 		}
-		return nil, back, refused
+		return nil, ended, refused
 	}
 	if owner.Activation == "" {
 		// The link came with no activation in the record, as after a refused resume of an actor that ran already:
 		// each role's hello is admitted only in the activation the record holds, so the resume goes again.
 		owner = r.resumeForActivation(ctx, owner)
 	}
-	running, err := records.RecordSleep(ctx, owner.UID, owner.Revision, Sleep{})
+	if len(resuming.Opens) > 0 {
+		opening := Sleep{Transition: resuming.Transition, Phase: SleepOpening, Opens: resuming.Opens}
+		recorded, err := r.inTransition(ctx, records, owner, resuming, func(owner Owner, _ Sleep) (Owner, error) {
+			return records.RecordSleep(ctx, owner.UID, owner.Revision, opening)
+		})
+		if err != nil {
+			return nil, owner, fmt.Errorf("record the opens that the agents of actor %s owe: %w", owner.Name, err)
+		}
+		running, _, err := r.open(ctx, records, recorded, opening)
+		if err != nil {
+			return nil, running, err
+		}
+		return link, running, nil
+	}
+	running, err := r.inTransition(ctx, records, owner, resuming, func(owner Owner, _ Sleep) (Owner, error) {
+		return records.RecordSleep(ctx, owner.UID, owner.Revision, Sleep{})
+	})
 	if err != nil {
 		return nil, owner, fmt.Errorf("record actor %s running: %w", owner.Name, err)
 	}
@@ -343,8 +504,11 @@ func (r *Runtime) endRescue(ctx context.Context, records SleepRecords, owner Own
 	case !gone:
 		return owner, sleep, errors.New(waits)
 	}
-	done := Sleep{Suspended: true, Deadline: sleep.Deadline}
-	ended, err := records.RecordSleep(ctx, owner.UID, owner.Revision, done)
+	var done Sleep
+	ended, err := r.inTransition(ctx, records, owner, sleep, func(owner Owner, now Sleep) (Owner, error) {
+		done = Sleep{Suspended: true, Deadline: now.Deadline, Opens: now.Opens, ResumeOwed: now.ResumeOwed}
+		return records.RecordSleep(ctx, owner.UID, owner.Revision, done)
+	})
 	if err != nil {
 		return owner, sleep, fmt.Errorf("record the end of the rescue of actor %s: %w", owner.Name, err)
 	}

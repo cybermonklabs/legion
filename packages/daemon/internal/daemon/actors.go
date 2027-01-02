@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/actortoken"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -308,6 +310,17 @@ type actorOwners struct {
 }
 
 var _ actors.Owners = actorOwners{}
+
+// OweResume writes a wake of the quiet key, an issue or the controller's claim token, into the live owner record of its
+// actor in the wake's transaction tx, and answers whether the record owes the actor's resume now
+// (store.OweActorResume).
+func (a actorOwners) OweResume(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
+	kind, owner := store.ActorOwnerIssue, key
+	if claim.Token(key).IsController() {
+		kind, owner = store.ActorOwnerController, a.project
+	}
+	return a.st.OweActorResume(ctx, tx, a.project, kind, owner)
+}
 
 func (a actorOwners) Reserve(ctx context.Context, owner actors.Owner) (actors.Owner, bool, error) {
 	reserved, inserted, err := a.st.ReserveActorOwner(ctx, store.ActorOwner{

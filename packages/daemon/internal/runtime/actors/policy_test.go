@@ -61,6 +61,26 @@ func TestTheEgressPolicyRefusesATokenRouteThatIsNoHTTPSOrigin(t *testing.T) {
 	}
 }
 
+// An endpoint with no host or no port is refused when the runtime is built, not at the first egress write of an
+// actor's start or resume, where Agent Substrate refuses the policy (InvalidArgument).
+//
+// Controls (run first): a build that does not check a passthrough endpoint, or an inspected one, gives a rule of no
+// host, and its case fails.
+func TestTheEgressPolicyRefusesAnEndpointWithNoHostOrPort(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(*config.Actors){
+		"a passthrough endpoint with no host": func(cfg *config.Actors) { cfg.Egress.Dispatch = config.ActorEndpoint{} },
+		"a passthrough endpoint with no port": func(cfg *config.Actors) { cfg.Egress.GitHub.Port = 0 },
+		"an inspected endpoint with no host":  func(cfg *config.Actors) { cfg.Egress.GoogleAPIs = []config.ActorEndpoint{{Port: 443}} },
+	} {
+		cfg := testActorsConfig()
+		change(cfg)
+		if rules, err := egressRules(cfg); err == nil {
+			t.Errorf("egress rules with %s: %d rules and no error, want a refusal", name, len(rules))
+		}
+	}
+}
+
 func TestTheEgressPolicyNamesEachRuleOnce(t *testing.T) {
 	t.Parallel()
 	cfg := testActorsConfig()

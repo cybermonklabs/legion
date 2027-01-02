@@ -17,10 +17,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
 )
 
+// wantAdmission compares the earliest deadline as an instant, and the rest of the status field by field.
 func wantAdmission(t *testing.T, got, want agentrun.Admission) {
 	t.Helper()
-	if got != want {
-		t.Fatalf("the runner says %+v, want %+v", got, want)
+	deadlines := got.EarliestDeadline.Equal(want.EarliestDeadline)
+	got.EarliestDeadline, want.EarliestDeadline = time.Time{}, time.Time{}
+	if got != want || !deadlines {
+		t.Fatalf("the runner says %+v (deadlines equal: %t), want %+v", got, deadlines, want)
 	}
 }
 
@@ -492,13 +495,102 @@ func TestTheGateCountsTheBackgroundTasksOfClaudeCode(t *testing.T) {
 	})
 }
 
+// lastTold is the state that the runner last told the daemon.
+func lastTold(r *rig) agentrun.State {
+	r.daemon.mu.Lock()
+	defer r.daemon.mu.Unlock()
+	if len(r.daemon.states) == 0 {
+		return agentrun.State{}
+	}
+	return r.daemon.states[len(r.daemon.states)-1]
+}
+
+// The runner tells the daemon its state again each time its work outside a turn changes, with no turn between: a
+// background task of Claude Code that starts, ends, and counts until Claude Code has taken its end into a turn, the
+// end of a job that waits behind a closed gate until a turn takes it, and a new try that a closed gate holds back.
+// The daemon's quiet period starts when the last of them ends.
+//
+// Controls (run first): a runner that is not woken by a change of Claude Code's tasks, one that does not tell a change
+// of its work, and a state that leaves the work out each fail a case.
+func TestTheDaemonIsToldEachChangeOfTheWorkOutsideATurn(t *testing.T) {
+	t.Parallel()
+	t.Run("a background task of Claude Code", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			r := start(t)
+			list := func(tasks ...map[string]any) {
+				r.agent.Raw(map[string]any{"type": "system", "subtype": "background_tasks_changed", "tasks": append([]map[string]any{}, tasks...), "uuid": "u"})
+				synctest.Wait()
+			}
+			if told := lastTold(r); told.JobsRunning {
+				t.Fatalf("the daemon was told %+v before a task ran, want no job", told)
+			}
+			list(map[string]any{"task_id": "b1", "task_type": "local_bash", "description": "sleep 45"})
+			if told := lastTold(r); !told.JobsRunning || told.Turn != "" {
+				t.Fatalf("the daemon was last told %+v after a background task started with no turn, want a job", told)
+			}
+			list()
+			if told := lastTold(r); !told.JobsRunning {
+				t.Fatalf("the daemon was last told %+v after the last background task left the list, before Claude Code took its end, want a job", told)
+			}
+			r.agent.Raw(claudeRuns, map[string]any{"type": "system", "subtype": "status", "status": "requesting"},
+				map[string]any{"type": "system", "subtype": "session_state_changed", "state": "idle"})
+			synctest.Wait()
+			if told := lastTold(r); told.JobsRunning || told.Turn != "" {
+				t.Fatalf("the daemon was last told %+v after Claude Code took the end of the last background task, want no job", told)
+			}
+		})
+	})
+	t.Run("the end of a job", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			r := withJobs(t)
+			r.launch()
+			r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome { return turn.Reply("BGW7A3F") }
+			closeAdmission(t, r)
+			r.jobEnds("job:call_1", result)
+			pass(time.Hour)
+			if told := lastTold(r); !told.ResultWaiting {
+				t.Fatalf("the daemon was last told %+v while the end of a job waited behind the closed gate, want a result waiting", told)
+			}
+			openAdmission(t, r)
+			pass(time.Minute)
+			wantPrompts(t, r, result)
+			if told := lastTold(r); told.ResultWaiting || told.Turn != "" {
+				t.Fatalf("the daemon was last told %+v after a turn took the result, want none waiting", told)
+			}
+		})
+	})
+	t.Run("a new try", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			r := newRig(t)
+			r.agent.Refuse = refusesOnce()
+			r.launch()
+			r.turn("m1", "Do it.")
+			wantPrompts(t, r, "Do it.")
+			closeAdmission(t, r)
+			pass(time.Hour)
+			if told := lastTold(r); !told.WorkOwed {
+				t.Fatalf("the daemon was last told %+v while a new try waited behind the closed gate, want work owed", told)
+			}
+			openAdmission(t, r)
+			pass(time.Minute)
+			wantPrompts(t, r, "Do it.", "Do it.")
+			if told := lastTold(r); told.WorkOwed || told.Turn != "" {
+				t.Fatalf("the daemon was last told %+v after the new try ran, want no work owed", told)
+			}
+		})
+	})
+}
+
 // TestTheGateHoldsTheEndOfATaskWhileTheRunnerTakesClaudeCodesTurn reads the gate at each step of the turn that Claude
 // Code starts for the end of a task. The runner takes a signal of the program only after the program has read the
 // message, and a daemon's read can fall between the two, so the test reads the gate there too. At running the runner
 // has not opened the turn yet, so the end itself must still hold the gate. Before the turn says anything, the runner
 // has opened it at running, and the end still holds the gate as well. At the turn's result the turn is still open.
-// The runner ends the turn at that result, so at idle only the save of its end can still hold the gate, and the end
-// of the task no longer does.
+// The runner ends the turn at that result, so at idle only the save of its end and its send to the daemon can still
+// hold the gate, and the end of the task no longer does.
 func TestTheGateHoldsTheEndOfATaskWhileTheRunnerTakesClaudeCodesTurn(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -542,7 +634,10 @@ func TestTheGateHoldsTheEndOfATaskWhileTheRunnerTakesClaudeCodesTurn(t *testing.
 		wantAdmission(t, running, agentrun.Admission{JobsRunning: true})
 		wantAdmission(t, taken, agentrun.Admission{TurnOpen: true, JobsRunning: true})
 		wantAdmission(t, result, agentrun.Admission{TurnOpen: true, JobsRunning: true})
-		idle.TurnOpen = false
+		// The runner ends the turn and saves its end on its catch-up goroutine (saveNext), and the daemon confirms the
+		// end on the tell goroutine (tellOnce): a read at idle can come before either, with the turn still open or its
+		// end unsent. Neither is the end of the task, and the read after the turn finds both done.
+		idle.TurnOpen, idle.EndsUnsent = false, false
 		wantAdmission(t, idle, agentrun.Admission{})
 		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{})
 		wantPrompts(t, r)
@@ -765,7 +860,10 @@ func TestTheGateCountsATurnOfTheProgramBeforeTheJournalHasIt(t *testing.T) {
 		release := holdEnds(t, r)
 		close(first)
 		pass(time.Second)
-		wantAdmission(t, r.daemon.orders().AdmissionStatus(), agentrun.Admission{Closed: true, TurnOpen: true, InputSinceClose: true})
+		// holdEnds makes the saved requests unreadable, so the gate says that a wait, a report and a wait for the
+		// agent's own job may still wait.
+		wantAdmission(t, r.daemon.orders().AdmissionStatus(), agentrun.Admission{Closed: true, TurnOpen: true, InputSinceClose: true,
+			WaitsUnsent: true, ReportsUnsent: true, OwnJobWait: true})
 		release()
 		close(second)
 		pass(time.Minute)

@@ -30,7 +30,13 @@ func (r *runner) heard(signal Signal) {
 	if signal.Asked {
 		r.asks()
 	}
-	if r.runsOn(running(r.program.Background())) && (r.free() || r.turn != nil && r.turn.kind == journal.KindProgram) {
+	if !r.runsOn(running(r.program.Background())) {
+		return
+	}
+	// The jobs that run changed, such as by a new list of Oh My Pi's jobs, which is no other Signal: the run's work
+	// outside a turn changed with them.
+	r.notify() // A new list of the jobs that run (tellWork).
+	if r.free() || r.turn != nil && r.turn.kind == journal.KindProgram {
 		r.saveRunning()
 	}
 }
@@ -73,11 +79,11 @@ func (r *runner) apply(signal Signal) {
 		if signal.Died {
 			r.came()
 			r.cut, r.dead = append(r.cut, r.cutOff(running(signal.Lost)...)...), true
-			r.notify()
 		}
 		for _, job := range signal.Ended {
 			r.add(job)
 		}
+		r.notify() // The jobs that run changed, and with them the run's work (tellWork).
 		return
 	}
 	if t := r.work; signal.Result && t != nil && t.ending != nil && slices.Contains(t.took, signal.Took) {

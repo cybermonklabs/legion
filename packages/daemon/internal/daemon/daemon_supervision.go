@@ -128,7 +128,8 @@ func prepareAgentRuns(ctx context.Context, cfg config.Config, p *plan, st *store
 		p.agentRuns.limits = callLimits(cfg)
 		p.agentProgramOf = agentPrograms(cfg.ACPRole, cfg.BackendFor)
 		if len(cfg.ACPRoles) > 0 {
-			log.Info("taskway: the launcher runs the program of these roles, which read their task from Dispatch", "roles", cfg.ACPRoles)
+			log.Info("taskway: the launcher runs the program of these roles; an issue role's agent reads its task from Dispatch, and the controller's reads none",
+				"roles", cfg.ACPRoles)
 		}
 	}
 	if p.setAgentRuns != nil {
@@ -211,6 +212,9 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	}
 	if panes, ok := rt.(*tmux.Runtime); ok {
 		listener.SetLauncherResolver(panes.LauncherResolver(hello))
+	}
+	if quietCfg, ok := quietConfig(rt, p.ownJobPods, log); ok {
+		startQuiet(supervising, quietCfg, p.ownJobPods, p.agentRuns, actorOwners{st: st, project: cfg.Project}.OweResume)
 	}
 	var sessionStops sessionStopsInFlight
 	launches := launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole)

@@ -195,7 +195,8 @@ func (r *Runtime) rescueActor(ctx context.Context, owner Owner, w io.Writer) err
 		return err
 	}
 	pod := "rescue-" + strings.ToLower(rand.Text())
-	rescuing := Sleep{Suspended: true, Transition: rescueTransition(pod), Phase: SleepRescuing, Deadline: sleep.Deadline}
+	rescuing := Sleep{Suspended: true, Transition: rescueTransition(pod), Phase: SleepRescuing, Deadline: sleep.Deadline,
+		Opens: sleep.Opens, ResumeOwed: sleep.ResumeOwed}
 	reserved, err := records.RecordSleep(ctx, current.UID, current.Revision, rescuing)
 	if err != nil {
 		return fmt.Errorf("record the rescue pod %s of actor %s: %w", pod, current.Name, err)

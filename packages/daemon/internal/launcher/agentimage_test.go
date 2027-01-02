@@ -1,12 +1,14 @@
 package launcher
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/runtime/omprules"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -100,5 +102,32 @@ func TestAnAgentStartsWithoutThePluginsThatItsImageLacks(t *testing.T) {
 	}
 	if !slices.Equal(command.Argv, given) || len(command.Agent.PluginDirs) != 2 || len(command.Agent.ToolServers) != 2 {
 		t.Errorf("the daemon's own order changed to %+v", command)
+	}
+}
+
+// The command of an agent program names files that its start fills itself, which no image holds before the start:
+// the rules of Oh My Pi among the generation's private files (`--extension <generation>/omp-rules`, which the actor's
+// start and the pod's agentArgv give an Oh My Pi program where the launcher writes nested files), and a plugin of the
+// generation's install (rolestart.PluginGenDir, where the start script installs the plugins that the spec names). Both
+// follow `--extension`, whose word agentFilesOfTheImage does not read. A real launcher takes the start and writes the
+// rules.
+//
+// Control (run first): an agentFilesOfTheImage that reads the rules, or the plugin, refuses the start, as neither is in
+// the image, and the case fails.
+func TestAnAgentStartWhoseCommandNamesFilesItsStartFillsIsTaken(t *testing.T) {
+	t.Parallel()
+	a := newAgentLive(t)
+	const generation = 3
+	start := a.order("tester", generation)
+	rules := filepath.Join(generationDir(a.roleView, generation), omprules.Dir)
+	plugin := RoleStateHome("tester") + "/legion-plugins/" + shimwire.GenerationDir(generation) + "/node_modules/@sjawhar/pi-envoy"
+	start.Argv = append(start.Argv, "--extension", plugin, "--extension", rules)
+	maps.Copy(start.Files, omprules.Files())
+	if result := a.conn.start(start); !result.OK {
+		t.Fatalf("the start of an agent run whose command names the rules %s and the plugin %s: %q; the launcher's log:\n%s",
+			rules, plugin, result.Error, a.log.String())
+	}
+	if _, err := os.Stat(filepath.Join(generationDir(a.private, generation), omprules.Dir)); err != nil {
+		t.Errorf("the launcher took the start and wrote no rules: %v", err)
 	}
 }
