@@ -1325,7 +1325,7 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
 	inbox := conn.NewInbox()
-	replies, subscribed, err := subscribedWithin(requestCtx, func() (*nats.Subscription, error) { return conn.SubscribeSync(inbox) })
+	replies, subscribed, err := subscribedWithin(requestCtx, func() (*Answers, error) { return SubscribeAnswers(conn, inbox) })
 	if !subscribed {
 		return nil, c.endedBeforeSend(ctx, conn, msg.Subject)
 	}
@@ -1333,7 +1333,7 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 		return nil, c.refusedAtSend(msg.Subject, err)
 	}
 	replied := false
-	defer func() { endReplies(replies, replied && lifeCurrent(life)) }()
+	defer func() { endReplies(replies.Subscription, replied && lifeCurrent(life)) }()
 	request := &nats.Msg{Subject: msg.Subject, Reply: inbox, Header: msg.Header, Data: msg.Data}
 	for wait := again; ; wait *= 2 {
 		var wentOut bool
@@ -1379,7 +1379,7 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 	}
 }
 
-func (c *Client) nextReply(ctx context.Context, replies *nats.Subscription, wait time.Duration) (reply *nats.Msg, unanswered bool, err error) {
+func (c *Client) nextReply(ctx context.Context, replies *Answers, wait time.Duration) (reply *nats.Msg, unanswered bool, err error) {
 	if wait == 0 {
 		c.replyWaitBeginsForTest()
 		reply, err = replies.NextMsgWithContext(ctx)
@@ -1392,7 +1392,7 @@ func (c *Client) nextReply(ctx context.Context, replies *nats.Subscription, wait
 	return reply, err != nil && errors.Is(err, try.Err()) && ctx.Err() == nil, err
 }
 
-func readyReply(replies *nats.Subscription) (*nats.Msg, error) {
+func readyReply(replies *Answers) (*nats.Msg, error) {
 	reply, err := replies.NextMsg(0)
 	if errors.Is(err, nats.ErrNoResponders) {
 		return nil, err
