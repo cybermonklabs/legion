@@ -15,6 +15,10 @@ type TestHooks struct{}
 // On reports whether the server serves its test hooks, which no server of the production build does.
 func (TestHooks) On() bool { return false }
 
+// OpensLensesOnConversationNodes reports whether the server invokes a lens on a requirement or a
+// check of the conversation tree, which no server of the production build does yet.
+func (TestHooks) OpensLensesOnConversationNodes() bool { return false }
+
 type serverTestHooks struct{}
 
 func (*serverTestHooks) RunBeforeDeliveryCommit(context.Context, pgx.Tx, DeliveryWrite) error {

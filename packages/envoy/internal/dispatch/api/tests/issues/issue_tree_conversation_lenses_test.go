@@ -63,7 +63,7 @@ func cvLensAddresses(lenses []displaymodel.LensRead) []string {
 
 func TestALensStandsOnEachNodeTheConversationTreeDraws(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewReasoningRig(t)
+	rig := testserver.NewReasoningRigOn(t, testserver.TestServerOptions{LensesOnConversationNodes: true})
 	c := reasonedConversation(t, rig)
 	ask := c.ask("Which region holds the store?", cvAt(1), "One", "Two")
 	c.place(graphstore.KindAsk, ask.ID, graphstore.KindIssue, rig.Issue)
@@ -140,7 +140,7 @@ func TestALensStandsOnEachNodeTheConversationTreeDraws(t *testing.T) {
 
 func TestTheConversationReadCarriesTheLensesOnEachNodeInInvocationOrder(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewReasoningRig(t)
+	rig := testserver.NewReasoningRigOn(t, testserver.TestServerOptions{LensesOnConversationNodes: true})
 	c := reasonedConversation(t, rig)
 	source := c.comment(cvPerson, "One region holds the store.", cvAt(1), "")
 	requirement := c.node(cvNode{kind: graphstore.KindRequirement, parentKind: graphstore.KindComment, parentID: source, at: cvAt(2), text: cvLensRequirement, rank: "a0"})
