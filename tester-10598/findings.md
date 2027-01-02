@@ -13,7 +13,9 @@ Command: `TestZZStoodAlone` in `zz_extra_test.go` (run 20270102T111233Z-7b9197f7
 
 `insert into late values (1, date_trunc('minute', clock_timestamp()))` cuts with exit 0, and the cut prints no line about `late.at`. The two zones of the replays (`<west>+12` and `<east>-14:30`) give the same minute, so the value varies only if the two replays write it in different minutes. In the real cut they wrote 5 s apart. The spec's list of what the cut cannot find has rounding in a fixed zone and rounding to a week, a month, a quarter or a year, and not this form. A zone with seconds is no fix: PostgreSQL 18 refuses `<east>-14:30:30` ("appears to use leap seconds").
 
-Commands: `TestZZClocks/the_minute_of_a_clock` (run 20270102T111127Z-7b9197f78171-eb88) and `TestZZRounded` in `zz_round_test.go`.
+The new baseline then holds `INSERT INTO public.late (id, at) VALUES (1, '2027-01-02 11:32:00+00');`, so each later database gets the minute of the cut. `date_trunc('minute', now())` gives the same. `date_trunc('hour', now())` stops, because the zone of the first replay and that of the second differ by half an hour.
+
+Commands: `TestZZRounded` in `zz_round_test.go` (run 20270102T112739Z-7b9197f78171-b38c) and `TestZZClocks/the_minute_of_a_clock` (run 20270102T111127Z-7b9197f78171-eb88).
 
 ## 3. Tests that do not see the break that they are for
 
