@@ -45,8 +45,8 @@ func TestAVersionNumberAboveTheColumnsRangeIsRefusedNotAFaultUnderV2(t *testing.
 		status int
 		code   string
 	}{
-		{fmt.Sprintf("/api/v2/artifacts/%s/changes?version_from=1&version_to=2147483648", artifactID), http.StatusBadRequest, "INVALID_QUERY"},
-		{fmt.Sprintf("/api/v2/artifacts/%s/changes?version_from=2147483648&version_to=2147483649", artifactID), http.StatusBadRequest, "INVALID_QUERY"},
+		{fmt.Sprintf("/api/v2/artifacts/%s/changes?version_from=1&version_to=2147483648", artifactID), http.StatusBadRequest, "INVALID_INPUT"},
+		{fmt.Sprintf("/api/v2/artifacts/%s/changes?version_from=2147483648&version_to=2147483649", artifactID), http.StatusBadRequest, "INVALID_INPUT"},
 		{fmt.Sprintf("/api/v2/artifacts/%s/versions/2147483648", artifactID), http.StatusNotFound, "VERSION_NOT_FOUND"},
 		{fmt.Sprintf("/api/v2/artifacts/%s/changes?version_from=1&version_to=2147483647", artifactID), http.StatusNotFound, "VERSION_NOT_FOUND"},
 		{fmt.Sprintf("/api/v2/artifacts/%s/versions/2147483647", artifactID), http.StatusNotFound, "VERSION_NOT_FOUND"},

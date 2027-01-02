@@ -61,6 +61,14 @@ func (statedScope) JSONSchemaBytes() ([]byte, error) {
 
 func (statedScope) InlineJSONSchema() {}
 
+type statedPair struct {
+	Value string `json:"value"`
+}
+
+func (statedPair) JSONSchemaBytes() ([]byte, error) {
+	return []byte(`{"type": "object", "properties": {"value": {"type": ["string", "integer"], "description": "a text or a count"}}, "required": ["value"], "additionalProperties": false}`), nil
+}
+
 type nullForms struct {
 	Plain     *nullOwner     `json:"plain"`
 	Noted     *nullOwner     `json:"noted" doc:"who holds it"`
@@ -101,6 +109,7 @@ type nullForms struct {
 	Grown     map[string]*statedTree `json:"grown,omitempty"`
 	Told      *nullOwner             `json:"told" description:"who was told"`
 	Scope     statedScope            `json:"scope,omitzero"`
+	Pairs     []statedPair           `json:"pairs,omitempty"`
 	*NullHead
 }
 
@@ -109,7 +118,8 @@ type nullForms struct {
 // says that the server never does, and nullable:"true" that it does though the field is left out
 // when it is empty, as ornull:"true" says of a pointer to an object. A pointer to a number has no format but the one that its tag gives. An embedded
 // pointer has no member of its own, and neither has a field that is not exported. A type that states
-// its schema in place keeps it, also in a list and in a map, and the tag description gives a text as doc does.
+// its schema in place keeps it, also in a list and in a map, and one that states it alone has it as its component. The tag description
+// gives a text as doc does.
 func TestThePassReadsTheGoField(t *testing.T) {
 	t.Parallel()
 	for _, version := range []int{1, 2} {
@@ -155,7 +165,11 @@ func TestThePassReadsTheGoField(t *testing.T) {
 			"grown": {"type": "object", "additionalProperties": {"type": "object", "properties": {"type": {"type": "string"}}, "required": ["type"], "additionalProperties": true, "description": "a node"}},
 			"told": {"description": "who was told", "anyOf": [{"$ref": "#/components/schemas/NullOwner"}, {"type": "null"}]},
 			"scope": {"type": ["string", "null"]},
+			"pairs": {"type": "array", "items": {"$ref": "#/components/schemas/StatedPair"}},
 			"lead": {"anyOf": [{"$ref": "#/components/schemas/NullOwner"}, {"type": "null"}]}
+		}`)
+		requireJSON(t, "a struct that states its schema", component(t, registry, "StatedPair"), `{
+			"type": "object", "properties": {"value": {"type": ["string", "integer"], "description": "a text or a count"}}, "required": ["value"], "additionalProperties": false
 		}`)
 		if held := registry.Map()["StatedScope"]; held != nil {
 			t.Errorf("the /api/v%d document holds a component of a struct that it states in place: %v", version, held)
