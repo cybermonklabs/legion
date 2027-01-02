@@ -58,6 +58,8 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, jetStre
 		"RoleService()":       RoleService(),
 		"RolePassListener()":  RolePassListener(),
 		"RoleStorage()":       RoleStorage(),
+		"RoleMove()":          RoleMove(),
+		"RoleMoveCensus()":    RoleMoveCensus(),
 		"SessionMove()":       SessionMove(),
 		"AuditRead()":         AuditRead(),
 		"AuditDrill()":        AuditDrill(),
