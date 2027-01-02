@@ -32,6 +32,8 @@ The migration that filled approval-request documents appended no event, so an as
 An event can hold only a truncated comment body, and edits before `post_body_history` can replace the rest without retaining it.
 The time at which the outbox settles an event does not show when each topic received it.
 Where no receipt or reply event at the cut dates a delivery attempt, its state and the fields written by the send cannot be reconstructed.
+The `send_*` columns of an attempt are dated by its own row: the key, the event and the number of tries from `send_queued_at` on, the first try and its holder from `send_first_tried_at` on, and the end, the last error and the receipt from `send_ended_at` on.
+No record dates each try, the time of the next one or the end of a kept copy, so a read at a cut gives the number of tries as it is now, and `send_next_try_at` and `send_ended_envelopes` as `null`.
 
 ## Tables read as they stand now
 
