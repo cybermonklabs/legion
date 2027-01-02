@@ -5,6 +5,7 @@ package going_test
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -358,5 +359,138 @@ func TestAnApprovalRequestAnsweredByAPlanApprovesOnlyTheVersionItsQuestionShowed
 	}
 	if read := w.ReadAsk(t, ask.ID); read.State != "open" {
 		t.Fatalf("the request is %s after the answer of its older question, want it open", read.State)
+	}
+}
+
+type twoDocuments struct {
+	w            testserver.CommandWitness
+	issue        string
+	spec         string
+	verification string
+}
+
+func newTwoDocuments(t *testing.T, w testserver.CommandWitness) twoDocuments {
+	t.Helper()
+	created := apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": apitest.CommandWitnessProject, "title": "Ferry rules", "spec": "# Spec\n\nThe ferry leaves at nine.\n", "force": true}, "")
+	apitest.RequireCommandStatus(t, "create the issue of the spec", created, http.StatusCreated)
+	issue := apitest.DecodeBody[struct {
+		Key               string `json:"key"`
+		PrimaryArtifactID string `json:"primary_artifact_id"`
+	}](t, created)
+	d := twoDocuments{w: w, issue: issue.Key, spec: issue.PrimaryArtifactID,
+		verification: apitest.UploadDocument(t, w.Alice, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne.\n").Artifact.ID}
+	apitest.RequestApprovalWithVerification(t, w.Handler, d.spec)
+	return d
+}
+
+func (d twoDocuments) moveVerification(t *testing.T) {
+	t.Helper()
+	apitest.UploadDocument(t, d.w.Alice, "/api/v1/issues/"+d.issue, "verification.md", "# Verification\n\nTwo.\n")
+	handed := apitest.SessionRequest(t, d.w.Handler, http.MethodPost, "/api/v2/artifacts/"+d.spec+"/approval-requests",
+		map[string]any{"actor": apitest.SessionActor(), "summary": "Adds the second check."})
+	apitest.RequireCommandStatus(t, "hand the request of both back", handed, http.StatusCreated)
+}
+
+func (d twoDocuments) reviews(t *testing.T) map[string][]int {
+	t.Helper()
+	held := map[string][]int{}
+	for name, id := range map[string]string{"spec.md": d.spec, "verification.md": d.verification} {
+		for _, review := range d.w.Reviews(t, id) {
+			held[name] = append(held[name], review.Version)
+		}
+	}
+	return held
+}
+
+func requireNamesEachDocument(t *testing.T, stage string, row goingplan.Row, want map[string]int) {
+	t.Helper()
+	for _, value := range row.Values {
+		var documents []struct {
+			Name    string `json:"name"`
+			Version int    `json:"version"`
+		}
+		if value.In != "body" || value.Name != "documents" || value.Editable || json.Unmarshal(value.Value, &documents) != nil {
+			continue
+		}
+		named := map[string]int{}
+		for _, document := range documents {
+			named[document.Name] = document.Version
+		}
+		if maps.Equal(named, want) && strings.Contains(row.Says, "verification.md") {
+			return
+		}
+	}
+	t.Fatalf("%s: the review row says %q with values %+v, want it to name each document of the request at its version %v, which the person cannot change",
+		stage, row.Says, row.Values, want)
+}
+
+// TestAReviewOfARequestOfTwoDocumentsShowsSendsAndWaitsOnTheVersionOfEach: an open request names
+// the spec and its Verification document, and its approval records a review of each. The review
+// row names both documents with their versions. A new version of the Verification document, handed
+// back to the person, arrives after the person approved the row, or after the write checked the
+// documents and before the route records the reviews: the write records nothing, the row names the
+// new version and waits, and approved again it records each document at the version its row named.
+func TestAReviewOfARequestOfTwoDocumentsShowsSendsAndWaitsOnTheVersionOfEach(t *testing.T) {
+	t.Parallel()
+	for name, afterCheck := range map[string]bool{"after_the_approval": false, "after_its_last_check": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			d := newTwoDocuments(t, w)
+			path, client := w.Propose(t, "Approve the spec", apitest.CommandCall(t, http.MethodPost, "/api/v2/artifacts/"+d.spec+"/reviews", map[string]any{"state": "approved"}))
+			plan := w.ReadPlan(t, path)
+			tick := apitest.CommandTick{Row: 0, Tick: true}
+			apitest.RequireCommandStatus(t, "approve the review", w.Review(t, path, plan, tick), http.StatusOK)
+			id := apitest.RunIDOf(path)
+			run, step := apitest.ClaimCommandRows(t, client, id, []int{0})
+			var moved atomic.Bool
+			if afterCheck {
+				w.Server.Hooks.SetAfterGoingObserve(func(_ context.Context, item string) {
+					if item == "/api/v2/artifacts/"+d.spec+"/reviews" && moved.CompareAndSwap(false, true) {
+						d.moveVerification(t)
+					}
+				})
+			} else {
+				d.moveVerification(t)
+				moved.Store(true)
+			}
+			row := run.Rows[0]
+			answer, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1,
+				Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+			w.Server.Hooks.SetAfterGoingObserve(nil)
+			if !moved.Load() {
+				t.Fatal("the write never reached the point after its last check")
+			}
+			if got := d.reviews(t); len(got) != 0 {
+				t.Fatalf("after verification.md moved to version 2 the approved row answered %d %s (%v) and the documents hold reviews %v; want none, since the row said %q",
+					answer.Status, answer.Body, err, got, plan.Rows[0].Says)
+			}
+			apitest.RequireAgentCode(t, err, apicode.AgentRowWaits.FrameName())
+			if afterCheck {
+				var status int
+				var refusal string
+				if err := w.Db.Pool.QueryRow(t.Context(), `select coalesce(status, 0), coalesce(convert_from(response, 'UTF8'), '') from request_keys
+					where idempotency_key like 'going.' || $1 || '.%'`, id).Scan(&status, &refusal); err != nil ||
+					status != http.StatusConflict || !strings.Contains(refusal, apicode.ReviewVersionMoved.Name()) {
+					t.Fatalf("the route answered %d %s (%v), want its 409 %s", status, refusal, err, apicode.ReviewVersionMoved.Name())
+				}
+			}
+			requireNamesEachDocument(t, "the plan", plan.Rows[0], map[string]int{"spec.md": 1, "verification.md": 1})
+			fresh := w.ReadPlan(t, path)
+			if fresh.State != "waiting" || fresh.Rows[0].State != "waiting" {
+				t.Fatalf("after the new version the plan is %s with its row %s, want both waiting", fresh.State, fresh.Rows[0].State)
+			}
+			requireNamesEachDocument(t, "the plan after the new version", fresh.Rows[0], map[string]int{"spec.md": 1, "verification.md": 2})
+			apitest.RequireCommandStatus(t, "approve the review of the new version", w.Review(t, path, fresh, tick), http.StatusOK)
+			again := testserver.CommandCallRun{W: w, Id: id, Path: path, Client: client}
+			again.Run, again.Step = apitest.ClaimCommandRows(t, client, id, []int{0})
+			if answer := again.CarryOut(t, again.Step); answer.Status != http.StatusCreated {
+				t.Fatalf("the review approved again answered %d %s, want it recorded", answer.Status, answer.Body)
+			}
+			if got, want := d.reviews(t), map[string][]int{"spec.md": {1}, "verification.md": {2}}; !maps.EqualFunc(got, want, slices.Equal) {
+				t.Fatalf("the documents hold reviews %v, want %v, the versions the person approved", got, want)
+			}
+		})
 	}
 }
