@@ -3058,7 +3058,11 @@ test("f comes back from a link in an option of a question the reader can answer,
       ? {
           ...ask,
           options: [
-            { description: "See [the option guide](https://example.com/option).", label: "Narrow" },
+            {
+              description:
+                "See [the option guide](https://example.com/option) and [its source](https://example.com/source).",
+              label: "Narrow",
+            },
           ],
         }
       : ask
@@ -3075,8 +3079,17 @@ test("f comes back from a link in an option of a question the reader can answer,
     expect(document.activeElement).toBe(body);
     await user.keyboard("f");
     expect(document.activeElement).toBe(option);
-    await user.keyboard("f");
-    expect(document.activeElement, "after the option's link f comes back").toBe(body);
+    const source = await linkIn(
+      question,
+      `[data-tree-answering] a[href="https://example.com/source"]`
+    );
+    await user.keyboard("{Tab}");
+    expect(document.activeElement, "Tab goes on in the answer's form").toBe(source);
+    await user.keyboard("{Shift>}{Tab}{/Shift}");
+    expect(document.activeElement, "Shift+Tab goes back in the answer's form").toBe(option);
+    expect(given.sent, "Tab in the answer's form moved the question").toEqual([]);
+    await user.keyboard("ff");
+    expect(document.activeElement, "after the option's last link f comes back").toBe(body);
     await user.keyboard("f");
     await user.keyboard("j");
     await waitFor(() => expect(question.getAttribute("aria-selected")).toBe("false"));
