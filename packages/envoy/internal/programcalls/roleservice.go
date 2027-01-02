@@ -353,6 +353,13 @@ func (c *call) resolve(ctx context.Context, caller *roleCaller, role string) (ro
 	return held, nil
 }
 
+func (h roleHolder) seen() *int64 {
+	if h.lastSeen == 0 {
+		return nil
+	}
+	return new(h.lastSeen)
+}
+
 func (f *Front) readHolders(ctx context.Context) (map[string][]string, error) {
 	for range roleListReads {
 		holders, whole, err := f.roles.allHolders(ctx)

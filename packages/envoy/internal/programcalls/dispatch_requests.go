@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"time"
@@ -90,7 +91,7 @@ func (c *call) listInterests(ctx context.Context, request listenerwire.Interests
 	}
 	held, err := c.hearSessions(ctx, nil)
 	if err != nil {
-		return "", nil, fmt.Errorf("%w: %w", errSessionsUnread, err)
+		c.logger.Warn("listener could not read the presence of the sessions, so Dispatch's list of followers has the times of their lists alone", slog.String("error", err.Error()))
 	}
 	seen := make(map[string]presence.SessionPresence, len(held.sessions))
 	for _, session := range held.sessions {
@@ -183,7 +184,7 @@ func (c *call) rolesOfSessions(ctx context.Context, request listenerwire.Session
 	if !held.service.AbsenceKnown(now) {
 		return "", nil, errAbsenceUnknown
 	}
-	rolesOf, err := c.heldRoles(ctx)
+	rolesOf, err := c.holders.getOrKept(ctx)
 	if err != nil {
 		return "", nil, err
 	}

@@ -763,7 +763,7 @@ func TestASendThatFailsItsSignInLeavesItsLine(t *testing.T) {
 		}
 	}
 
-	send(http.StatusServiceUnavailable, "auth_unavailable")
+	send(http.StatusServiceUnavailable, "starting")
 	routes := http.NewServeMux()
 	routes.Handle("/v1/messages/send", served)
 	gate.open(routes)

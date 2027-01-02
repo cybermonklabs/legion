@@ -36,7 +36,6 @@ import (
 	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
-	"github.com/sjawhar/envoy/topology"
 )
 
 const dispatchName = "system:serviceaccount:envoy:dispatch"
@@ -109,14 +108,7 @@ func (h *hub) heardFor(span time.Duration) {
 
 func (h *hub) createPrivateProjects() {
 	h.t.Helper()
-	for _, row := range topology.Declared() {
-		if row.Name() == "KV_"+bus.PrivateProjectsBucket {
-			config := row.Config()
-			config.Replicas, config.Metadata = 1, map[string]string{bus.StreamIDMetadataKey: "private-projects"}
-			_, err := h.js.AddStream(&config)
-			require.NoError(h.t, err)
-		}
-	}
+	require.NoError(h.t, bustest.ProvisionPrivateProjects(h.js, 1))
 }
 
 func (h *hub) unfinishedPrivateProjects() {

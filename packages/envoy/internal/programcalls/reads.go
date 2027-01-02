@@ -97,7 +97,7 @@ func (c *call) holderOf(ctx context.Context, name string) (any, error) {
 		HolderEpoch:      held.epoch,
 		HolderState:      held.sessionState,
 		Host:             cmp.Or(held.record.Host, held.record.MachineID),
-		LastSeen:         new(held.lastSeen),
+		LastSeen:         held.seen(),
 		MachineID:        held.record.MachineID,
 		Role:             role,
 		Title:            held.record.Title,

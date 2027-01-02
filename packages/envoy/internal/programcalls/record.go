@@ -43,6 +43,7 @@ const (
 	outcomeAuthUnavailable         requestOutcome = "auth_unavailable"
 	outcomeAuthRateLimited         requestOutcome = "auth_rate_limited"
 	outcomePreHandlerResponse      requestOutcome = "pre_handler_response"
+	outcomeStarting                requestOutcome = "starting"
 )
 
 type counters struct {
@@ -110,8 +111,8 @@ func recordOn(route string) *record {
 }
 
 func (f *Front) newRecord(w http.ResponseWriter, r *http.Request, caller Caller, route string) *record {
-	if reached, ok := r.Context().Value(reachedKey{}).(*bool); ok {
-		*reached = true
+	if request, ok := r.Context().Value(refusalKey{}).(*unreached); ok {
+		request.reached = true
 	}
 	rec := recordOn(route)
 	rec.front, rec.logger, rec.w, rec.requestID = f, f.logger, w, id.New()

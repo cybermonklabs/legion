@@ -11,6 +11,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/topology"
@@ -46,7 +47,7 @@ func ProvisionPrivateProjects(js natsgo.JetStreamContext, replicas int) error {
 	for _, row := range topology.Declared() {
 		if row.Name() == "KV_"+topology.PrivateProjectsBucket {
 			config := row.Config()
-			config.Replicas = replicas
+			config.Replicas, config.Metadata = replicas, map[string]string{bus.StreamIDMetadataKey: id.New()}
 			_, err := js.AddStream(&config)
 			return err
 		}

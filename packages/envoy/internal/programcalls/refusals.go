@@ -7,9 +7,26 @@ import (
 
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
-type reachedKey struct{}
+type refusalKey struct{}
+
+type unreached struct {
+	reached, starting bool
+}
+
+// RefuseWhileStarting answers a request that comes before the listener serves its calls.
+func RefuseWhileStarting(w http.ResponseWriter, r *http.Request) {
+	if request, ok := r.Context().Value(refusalKey{}).(*unreached); ok {
+		request.starting = true
+	}
+	if r.Method == http.MethodGet && r.URL.Path == sessionsRoute {
+		listsRefilling().write(w)
+		return
+	}
+	writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Code: listenerwire.CodeServiceStarting, Error: listenerwire.ServiceStarting})
+}
 
 // RecordRefusals writes the line of a send or a publish that next answers before it reaches a Front, such as
 // one with a bad sign-in, so that whoever looks for a lost message finds it where each other one is.
@@ -20,14 +37,18 @@ func RecordRefusals(logger *logging.Logger, next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		reached, answer := false, &statusRecorder{ResponseWriter: w, status: http.StatusOK}
-		next.ServeHTTP(answer, r.WithContext(context.WithValue(r.Context(), reachedKey{}, &reached)))
-		if reached {
+		request, answer := &unreached{}, &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(answer, r.WithContext(context.WithValue(r.Context(), refusalKey{}, request)))
+		if request.reached {
 			return
+		}
+		outcome := refusedOutcome(answer.status)
+		if request.starting {
+			outcome = outcomeStarting
 		}
 		rec := recordOn(route)
 		rec.logger, rec.requestID, rec.peer, rec.credential = logger, id.New(), r.RemoteAddr, "none"
-		rec.write(answer.status, refusedOutcome(answer.status))
+		rec.write(answer.status, outcome)
 	})
 }
 

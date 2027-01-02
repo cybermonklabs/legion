@@ -53,6 +53,16 @@ func (s *shared[T]) get(ctx context.Context) (T, error) {
 	}
 }
 
+func (s *shared[T]) getOrKept(ctx context.Context) (T, error) {
+	value, err := s.get(ctx)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err != nil && s.kept != nil {
+		return s.kept.value, nil
+	}
+	return value, err
+}
+
 func (s *shared[T]) newest() T {
 	s.mu.Lock()
 	defer s.mu.Unlock()

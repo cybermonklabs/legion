@@ -151,8 +151,7 @@ func (s *rigSession) present(ctx context.Context) error {
 		return nil
 	}
 	_, err := presence.Write(ctx, s.bus, s.id, native.Presence{SessionID: s.id, ClientInstanceID: s.process,
-		Plugin: "idle-rig", PluginVersion: "0", MachineID: "idle-rig", Host: "127.0.0.1", Dir: "/legion", Title: "idle rig",
-		Capabilities: []string{"prompt_async"}})
+		Plugin: "idle-rig", PluginVersion: "0", MachineID: "idle-rig", Host: "127.0.0.1", Dir: "/legion", Title: "idle rig"})
 	return err
 }
 

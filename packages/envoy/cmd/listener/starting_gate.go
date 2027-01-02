@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/programcalls"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type startingGate struct {
@@ -47,7 +46,7 @@ func (g *startingGate) refuse(w http.ResponseWriter, r *http.Request) {
 		slog.String("method", callerText(r.Method)),
 		requestPath(r),
 	)
-	writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Code: listenerwire.CodeServiceStarting, Error: listenerwire.ServiceStarting})
+	programcalls.RefuseWhileStarting(w, r)
 }
 
 func (g *startingGate) ahead(next http.Handler) http.Handler {

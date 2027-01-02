@@ -317,9 +317,9 @@ func holderRefusal(role string, held roleHolder, sameName []string) listenerwire
 	}
 	answer.Holder, answer.HolderEpoch, answer.HolderState = held.session, held.epoch, held.sessionState
 	answer.ClientInstanceID, answer.HandedBack, answer.ClaimReleased = held.process, held.handedBack, new(false)
+	answer.LastSeen = held.seen()
 	lastSeen := " (last seen unavailable)"
-	if held.lastSeen != 0 {
-		answer.LastSeen = new(held.lastSeen)
+	if answer.LastSeen != nil {
 		lastSeen = fmt.Sprintf(" (last seen %d)", held.lastSeen)
 	}
 	answer.Error = fmt.Sprintf("role %s holder %s lapsed; claim retained%s", role, held.session, lastSeen)
