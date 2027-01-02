@@ -45,9 +45,8 @@ type identityRow struct {
 //   - two logins one character apart, and two personal tokens of one deployment held by two
 //     people, answer two person nodes;
 //   - an actor that merely claims another person's session earns no alias;
-//   - the role's held_by tuple names the proved session, the session hangs under the role and
-//     the role's page under the role, and a delivery to the role ends at the role and on no
-//     person's page;
+//   - the role's held_by tuple names the proved session, the session hangs under the role, and
+//     a delivery to the role ends at the role and on no person's page;
 //   - a delivery to the person's proved session reaches that person's page and count, and
 //     neither the page nor the count of the person one character away.
 //
