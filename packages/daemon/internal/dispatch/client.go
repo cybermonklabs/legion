@@ -46,6 +46,7 @@ type HTTPClient struct {
 	contract     string
 	encode       func(any) ([]byte, error)
 	decode       func([]byte, any) error
+	reportRoute  reportRouteCache
 }
 
 type Option func(*HTTPClient)
@@ -1091,14 +1092,21 @@ func (c *HTTPClient) exchangeWithHeaders(ctx context.Context, client *http.Clien
 	if err != nil || into == nil {
 		return header, err
 	}
+	if err := c.decodeResponse(method, path, payload, into); err != nil {
+		return nil, err
+	}
+	return header, nil
+}
+
+func (c *HTTPClient) decodeResponse(method, path string, payload []byte, into any) error {
 	if err := c.decode(payload, into); err != nil {
 		failure := fmt.Errorf("decode Dispatch %s %s response: %w", method, path, err)
 		if method == http.MethodGet {
 			failure = failedRead(path, "the response does not match the expected JSON", failure)
 		}
-		return nil, failure
+		return failure
 	}
-	return header, nil
+	return nil
 }
 
 func (c *HTTPClient) callWithHeaders(ctx context.Context, client *http.Client, method, path, key string, body any, decoded bool, headers http.Header) (_ []byte, _ http.Header, err error) {
