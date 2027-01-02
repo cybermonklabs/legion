@@ -26,6 +26,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.UndeclaredKeyRefusal,
 			{Condition: apicode.MergeBotUnconfigured, Code: apicode.FeatureOff},
 		},
-		RefusalForm: routing.RefusalProblem,
 	}
 })

@@ -39,6 +39,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.MergeBotUnconfigured, Code: apicode.FeatureOff},
 			{Condition: apicode.MergeBotStopProofMissing, Code: apicode.MergeBotStopUnconfirmed},
 		},
-		RefusalForm: routing.RefusalProblem,
 	}
 })

@@ -33,6 +33,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.ContinuationOfOtherFilters, Code: apicode.PageTokenFilters},
 			{Condition: apicode.MergeBotUnconfigured, Code: apicode.FeatureOff},
 		},
-		RefusalForm: routing.RefusalProblem,
 	}
 })
