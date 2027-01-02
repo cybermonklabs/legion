@@ -1,5 +1,6 @@
 cloud.google.com/go/auth
 cloud.google.com/go/compute/metadata
+github.com/coder/websocket
 github.com/coreos/go-oidc/v3
 github.com/go-jose/go-jose/v4
 github.com/google/jsonschema-go

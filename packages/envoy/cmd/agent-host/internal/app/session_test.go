@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/agenthost/abi"
+	"github.com/sjawhar/envoy/agenthost/transport"
 )
 
 func TestSessionComposition(t *testing.T) {
@@ -18,7 +19,7 @@ func TestSessionComposition(t *testing.T) {
 		}
 	}()
 	inbound := &testInbound{started: make(chan struct{})}
-	status := transportView{kind: "relay", build: "fixture-build", connected: true}
+	status := transport.Status{Transport: transport.Relay, Build: "fixture-build", Connected: true}
 	store := &testStore{flush: func() { calls = append(calls, "flush") }}
 	registrar := &testRegistrar{
 		register: func(ctx context.Context, registration abi.Registration) (abi.Answer, error) {
@@ -49,12 +50,12 @@ func TestSessionComposition(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	components := sessionComponents{
-		inbound: func(_ context.Context, registration abi.Registration) (selectedInbound, error) {
+		inbound: func(_ context.Context, config transport.Config) (selectedInbound, error) {
 			calls = append(calls, "inbound")
-			if registration.SessionID != "session-1" {
-				t.Errorf("inbound opened session %q", registration.SessionID)
+			if config.Session != "session-1" {
+				t.Errorf("inbound opened session %q", config.Session)
 			}
-			return selectedInbound{Inbound: inbound, status: func() transportView { return status }}, nil
+			return selectedInbound{Inbound: inbound, status: func() transport.Status { return status }}, nil
 		},
 		registrar: func(_ context.Context, got abi.Inbound, gotSink abi.Sink) (abi.Registrar, error) {
 			calls = append(calls, "registrar")
@@ -79,7 +80,7 @@ func TestSessionComposition(t *testing.T) {
 			if err != nil || before.Session != sessionID || before.Transport != "relay" || before.Build != "fixture-build" || !before.Connected {
 				t.Errorf("socket before switch = %+v, %v", before, err)
 			}
-			status = transportView{kind: "today", build: "fixture-build"}
+			status = transport.Status{Transport: transport.Today, Build: "fixture-build"}
 			after, err := got.Describe(ctx)
 			if err != nil || after.Session != sessionID || after.Transport != "today" || after.Build != before.Build || after.Connected {
 				t.Errorf("socket after switch = %+v, %v", after, err)
