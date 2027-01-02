@@ -1123,7 +1123,7 @@ func TestAStopRecordsWhatItWithdrewOnceABusyIssueIsFree(t *testing.T) {
 func TestAStopThatTheSessionPerformedRecordsItsWithdrawalsHoweverLongItWaitsForAConnection(t *testing.T) {
 	t.Parallel()
 	stream := agentstream.NewMemory()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: stream, EnvoyURL: withdrawalListenerURL(t)})
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: stream, EnvoyURL: apitest.WithdrawalListenerURL(t)})
 	var turn string
 	var message model.Message
 	apitest.RefuseEachWait(t, handler, func(nth int) *http.Request {
@@ -1138,7 +1138,7 @@ func TestAStopThatTheSessionPerformedRecordsItsWithdrawalsHoweverLongItWaitsForA
 			apitest.RequireTryAgain(t, what, response.Result(), apitest.TryAgainCode(refused))
 			return
 		}
-		expectInterrupt(t, response, turn, agentstream.Stopped, []string{message.ID}, "")
+		testserver.ExpectInterrupt(t, response, turn, agentstream.Stopped, []string{message.ID}, "")
 		if got := readWithdrawnMessage(t, handler, message.ID).Deliveries; len(got) != 1 || got[0].WithdrawnAt == nil {
 			t.Errorf("%s: withdrawal marks = %+v, want one", what, got)
 		}
