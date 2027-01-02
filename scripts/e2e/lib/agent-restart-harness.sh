@@ -9,10 +9,10 @@ harness_talk='
   def began_command($id): command_start($id).at;
   def follows($event): if .seq != null and $event.seq != null then .seq > $event.seq else .at > $event.at end;
   def open_command($id): command_start($id) != null and tool_result($id) == null;
-  def replacement_work($id):
+  def replacement_work($id; $after):
     command_start($id) as $original | tool_result($id) as $interrupted |
-    $original.executor != null and $interrupted != null and
-    any(.[]; .kind == "tool_started" and .executor != null and .executor != $original.executor and follows($interrupted));
+    $original.executor != null and $interrupted != null and $after != null and
+    any(.[]; .kind == "tool_started" and .executor != null and .executor != $original.executor and .at >= $after and follows($interrupted));
   def harness_call($run):
     . as $log |
     (first(to_entries[] | select(.value |
@@ -23,7 +23,7 @@ harness_talk='
     else $mark.value as $call | .[$mark.key + 1:] as $later |
       if model_run($run) then
         (first($later[] | select(.kind == "model_error" or acts)) // null) as $end |
-        {began: $call.at, ended: $end.at,
+        {began: $call.at, ended: $end.at, readinessCall: $call.id,
          status: (if $end == null then null elif $end.kind == "model_error" then "model_error" else "ok" end),
          detail: $end.text, went_on: ($end != null and any($later[]; follows($end) and acts))}
       elif child_run($run) then
@@ -43,13 +43,13 @@ harness_talk='
 
 harness_hung_reading() {
   jq -n --arg run "$1" --arg role "$2" --arg issue "$3" --argjson down "${down_at:-null}" --argjson up "${up_at:-null}" --argjson met "${met:-null}" \
-    --argjson metAt "${met_at:-null}" \
+    --argjson metAt "${met_at:-null}" --arg metTool "${met_tool:-}" \
     --slurpfile talk "$4/conversation.json" --slurpfile work "$4/work.json" --slurpfile agents "$4/agents.json" \
     --slurpfile before "$4/before.json" --slurpfile child "$4/child.json" "$talk$harness_talk"'
     ($before[0].conversation) as $session |
     {call: ($talk[0] | map(select(.session == $session)) | harness_call($run)),
       childCall: ($child[0] | harness_call("tool-call-hangs")),
-      down: $down, up: $up, met: $met, metAt: $metAt, before: $before[0],
+      down: $down, up: $up, met: $met, metAt: $metAt, metTool: $metTool, before: $before[0],
       after: {task: task($work[0]; $role; $issue), conversation: agent($agents[0]; $role).conversation}}'
 }
 
@@ -62,6 +62,8 @@ harness_hung_judge='
     if .call.began == null then "UNKNOWN no durable start of the expected call"
     elif any(.before.task, .before.conversation; (. // "") == "") then "UNKNOWN the work of the agent before the call is missing"
     elif model_run($run) and (.met != 1 or .metAt == null) then "UNKNOWN the model fault has no single observed request"
+    elif model_run($run) and (.metTool == "" or .metTool != .call.readinessCall)
+      then "UNKNOWN the fault lacks the readiness tool call of the selected session"
     elif model_run($run) and (.metAt < .call.began - 2 or .metAt > .call.began + 60)
       then "UNKNOWN the model fault did not meet the request after the readiness marker"
     elif $run == "daemon-down" and (.down == null or .up == null or .down <= .call.began or .up <= .down)
@@ -70,6 +72,7 @@ harness_hung_judge='
       (if model_run($run) then .metAt else .call.began end) as $began |
       (if .after != .before then "the agent did not go on with the same task in the same conversation" else empty end),
       (if .call.status != $status or .call.ended == null then "the call ended as \(.call.status), expected \($status)"
+       elif $run == "own-deadline" and .call.ended - $began <= 300 then "the call did not run beyond the default 300-second deadline"
        elif .call.ended - $began < $minimum - 5 then "the call ended before \($minimum) seconds"
        elif .call.ended - $began > $minimum + (if child_run($run) then 180 else 60 end) then "the call exceeded the expected bound of \($minimum) seconds"
        else empty end),
@@ -81,7 +84,7 @@ harness_hung_judge='
         then "the parent did not get the child session ID promptly" else empty end),
       (if child_run($run) and .childCall.began == null then "UNKNOWN no durable start of the subagent command"
        elif child_run($run) and (.childCall.status != (if $run == "subagent-hangs" then "timeout" else "ok" end) or
-           .childCall.ended == null or .childCall.ended - .childCall.began < $minimum - 5 or
+           .childCall.ended == null or .childCall.ended > .call.ended or .childCall.ended - .childCall.began < $minimum - 5 or
            .childCall.deadline != (if $run == "subagent-hangs" then 480 else 360 end))
          then "the subagent command did not end with the expected outcome and deadline"
        else empty end),
@@ -118,7 +121,7 @@ self_test_harness_hung() {
        {kind: "answer", at: 1601, text: "continued"}];
     def check($run; $want):
       (harness_call($run)) as $call | {call: $call, before: {task: "T", conversation: "C"}, after: {task: "T", conversation: "C"},
-        down: 1020, up: 1150, met: 1, metAt: 1000, childCall: {began: 1002, ended: 1482, status: "timeout", deadline: 480}} |
+        down: 1020, up: 1150, met: 1, metAt: 1000, metTool: "ready", childCall: {began: 1002, ended: 1482, status: "timeout", deadline: 480}} |
       [wrong($run)] | join("; ") |
       select(if $want == "" then . != "" else contains($want) | not end) | "\($run), want \($want), got \(.)";
     (command_log | check("daemon-down"; "")),

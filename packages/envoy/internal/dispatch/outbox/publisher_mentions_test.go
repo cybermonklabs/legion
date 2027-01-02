@@ -695,22 +695,20 @@ func TestTheCopyOfAFailedMentionCarriesTheMentionsDedupeKey(t *testing.T) {
 				seedDelivery(t, database, commentID, "session:mentioned", "mentioned", "failed")
 			},
 			stored: func(t *testing.T, database *store.Store, commentID string) {
-				laterExec(t, database, "the key an older build gave each attempt", `
+				seedExec(t, database, "the key an older build gave each attempt", `
 					update delivery_intents set dedupe_id = $2 where post_id = $1
 				`, commentID, model.CommentMentionIdempotencyKey(commentID, "session:mentioned", "steer", 1))
 			},
 			wantKey: "agent.mentioned.00000000-0000-0000-0004-000000000004:session:mentioned:steer",
 		},
 		{
-			// The message that the later release carried may have reached the session under that key,
-			// with the text before the edit that mentions the role.
-			name:      "a failed attempt that the later release keyed as the message it carried",
+			name:      "a failed attempt whose intent carries the message's key",
 			commentID: "00000000-0000-0000-0004-000000000005",
 			seed: func(t *testing.T, database *store.Store, commentID string) {
 				seedDelivery(t, database, commentID, "role:reviewer", "mentioned", "failed")
 			},
 			stored: func(t *testing.T, database *store.Store, commentID string) {
-				laterExec(t, database, "the key the later release gave the attempt", `
+				seedExec(t, database, "the message's key of the attempt", `
 					update delivery_intents set dedupe_id = $2 where post_id = $1
 				`, commentID, model.MessageIdempotencyKey(commentID, "steer"))
 			},
@@ -725,11 +723,11 @@ func TestTheCopyOfAFailedMentionCarriesTheMentionsDedupeKey(t *testing.T) {
 				seedDelivery(t, database, commentID, "role:reviewer", "new-holder", "failed")
 			},
 			stored: func(t *testing.T, database *store.Store, commentID string) {
-				laterExec(t, database, "the age of the older build's attempt", `
+				seedExec(t, database, "the age of the older build's attempt", `
 					update comment_deliveries set created_at = now() - interval '73 hours', claimed_at = now() - interval '73 hours'
 					where comment_id = $1 and attempt = 1
 				`, commentID)
-				laterExec(t, database, "the intent that build did not write", `
+				seedExec(t, database, "the intent that build did not write", `
 					delete from delivery_intents where post_id = $1 and attempt = 1
 				`, commentID)
 			},

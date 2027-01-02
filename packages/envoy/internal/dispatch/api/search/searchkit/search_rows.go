@@ -202,8 +202,6 @@ func searchHref(kind string, owner model.SearchOwner, artifact *model.SearchArti
 			return documentHref + "#b-" + text.EncodeBlockID(*blockID)
 		}
 		return documentHref + "?ask=" + url.QueryEscape(id)
-	case "message":
-		return issueHref + "/messages/" + id
 	default:
 		return ""
 	}
