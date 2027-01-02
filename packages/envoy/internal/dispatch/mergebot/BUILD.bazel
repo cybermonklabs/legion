@@ -169,6 +169,7 @@ go_test(
         "outcome_watch_test.go",
         "own_ci_pass_test.go",
         "own_ci_requests_test.go",
+        "own_ci_reuse_start_test.go",
         "own_ci_test.go",
         "partial_queue_end_test.go",
         "pass_heartbeat_test.go",

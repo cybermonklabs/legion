@@ -58,18 +58,36 @@ const (
 // nothing holds it back. Verdicts is the window's evidence for each member of an in-flight
 // staging or a pending half that the group holds no row for (WindowVerdict, Input.EvidenceFor),
 // so a member of a split's half that the group omits can be told why (StagingDrop).
+// OwnCIReused are the own-ci facts of the group's rows that the decision took from its judged
+// pass's read (View.WouldTake) rather than from a read of the bot's step, in row order, members
+// first. A staging starts from such a group only after the bot reads each of them from GitHub
+// again and gets the same state (Store.SettleOwnCIReuse). OwnCIRefused is a group whose read
+// again gave another state: no staging starts from it until the bot records the group again.
 type Group struct {
-	Repo      string
-	ID        uuid.UUID
-	PassAt    time.Time
+	Repo         string
+	ID           uuid.UUID
+	PassAt       time.Time
+	Judgement    int64
+	BaseSHA      string
+	Members      []Member
+	Size         int
+	LeftOut      []LeftOut
+	Mode         string
+	Waits        LandingWait
+	Verdicts     []WindowVerdict
+	OwnCIReused  []ReusedOwnCI
+	OwnCIRefused bool
+}
+
+// ReusedOwnCI is an own-ci fact a Group's decision took from its judged pass's read: the pull
+// request's number, the head and base branch it was read at, the State read, and the Judgement of
+// the pass that read it.
+type ReusedOwnCI struct {
+	Number    int
+	Head      string
+	Base      string
+	State     OwnCIState
 	Judgement int64
-	BaseSHA   string
-	Members   []Member
-	Size      int
-	LeftOut   []LeftOut
-	Mode      string
-	Waits     LandingWait
-	Verdicts  []WindowVerdict
 }
 
 // WindowVerdict is the merge window's evidence for one pull request of its read at the head it
@@ -290,10 +308,16 @@ type QueueEntry struct {
 	Position int
 }
 
-// Store keeps the group and outcome records the bot's print loop reads and writes.
+// Store keeps the group and outcome records the bot's print loop reads and writes. RecordGroup
+// records a group unless it is the same as the last group (SameGroup); then the last group takes
+// the group's OwnCIReused and is no longer OwnCIRefused, with no new record. SettleOwnCIReuse
+// settles a group's OwnCIReused where they are still the ones checked: it clears them, or, where
+// refused, marks the group OwnCIRefused. It reports false, changing nothing, where the group's
+// OwnCIReused are no longer the ones checked or it is already refused.
 type Store interface {
 	RecordGroup(ctx context.Context, g Group) (bool, error)
 	LastGroup(ctx context.Context, repo string) (Group, bool, error)
+	SettleOwnCIReuse(ctx context.Context, repo string, group uuid.UUID, checked []ReusedOwnCI, refused bool) (bool, error)
 	RecordOutcomes(ctx context.Context, outcomes []Outcome) error
 	OutcomesBetween(ctx context.Context, repo string, from, to time.Time) ([]Outcome, error)
 	RecordRunCause(ctx context.Context, cause RunCause) (bool, error)

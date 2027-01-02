@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -55,10 +56,18 @@ func groupRecordedPayloadOf(g mergebot.Group) model.GroupRecordedPayload {
 }
 
 type memberRow struct {
-	Number int     `json:"number"`
-	Head   string  `json:"head"`
-	Rank   rankRow `json:"rank"`
-	Lower  int     `json:"lower,omitempty"`
+	Number      int             `json:"number"`
+	Head        string          `json:"head"`
+	Rank        rankRow         `json:"rank"`
+	Lower       int             `json:"lower,omitempty"`
+	OwnCIReused *ownCIReusedRow `json:"own_ci_reused,omitempty"`
+}
+
+type ownCIReusedRow struct {
+	Base      string `json:"base"`
+	State     string `json:"state"`
+	Judgement int64  `json:"judgement"`
+	Refused   bool   `json:"refused,omitempty"`
 }
 
 func memberRowsOf(members []mergebot.Member) []memberRow {
@@ -103,15 +112,45 @@ func (r rankRow) rank() mergewindow.DeliveryRank {
 }
 
 type leftOutRow struct {
-	Number       int     `json:"number"`
-	Head         string  `json:"head,omitempty"`
-	Rank         rankRow `json:"rank"`
-	Reason       string  `json:"reason"`
-	Check        string  `json:"check,omitempty"`
-	Behind       int     `json:"behind,omitempty"`
-	Fact         string  `json:"fact,omitempty"`
-	OwnReadiness string  `json:"own_readiness,omitempty"`
-	NamesKnown   bool    `json:"names_known,omitempty"`
+	Number       int             `json:"number"`
+	Head         string          `json:"head,omitempty"`
+	Rank         rankRow         `json:"rank"`
+	Reason       string          `json:"reason"`
+	Check        string          `json:"check,omitempty"`
+	Behind       int             `json:"behind,omitempty"`
+	Fact         string          `json:"fact,omitempty"`
+	OwnReadiness string          `json:"own_readiness,omitempty"`
+	NamesKnown   bool            `json:"names_known,omitempty"`
+	OwnCIReused  *ownCIReusedRow `json:"own_ci_reused,omitempty"`
+}
+
+func groupRowsOf(g mergebot.Group) ([]memberRow, []leftOutRow) {
+	type rowKey struct {
+		number int
+		head   string
+	}
+	reused := make(map[rowKey]*ownCIReusedRow, len(g.OwnCIReused))
+	for _, fact := range g.OwnCIReused {
+		reused[rowKey{fact.Number, fact.Head}] = &ownCIReusedRow{Base: fact.Base, State: string(fact.State), Judgement: fact.Judgement, Refused: g.OwnCIRefused}
+	}
+	members := memberRowsOf(g.Members)
+	for k := range members {
+		members[k].OwnCIReused = reused[rowKey{members[k].Number, members[k].Head}]
+	}
+	leftOut := make([]leftOutRow, len(g.LeftOut))
+	for k, l := range g.LeftOut {
+		leftOut[k] = leftOutRow{Number: l.Number, Head: l.Head, Rank: rankRowOf(l.Rank), Reason: string(l.Reason), Check: l.Check,
+			Behind: l.Behind, Fact: l.Fact, OwnReadiness: l.OwnReadiness, NamesKnown: l.NamesKnown, OwnCIReused: reused[rowKey{l.Number, l.Head}]}
+	}
+	return members, leftOut
+}
+
+func ownCIReusedOf(g *mergebot.Group, number int, head string, row *ownCIReusedRow) {
+	if row == nil {
+		return
+	}
+	g.OwnCIReused = append(g.OwnCIReused, mergebot.ReusedOwnCI{Number: number, Head: head, Base: row.Base, State: mergebot.OwnCIState(row.State), Judgement: row.Judgement})
+	g.OwnCIRefused = g.OwnCIRefused || row.Refused
 }
 
 type verdictRow struct {
@@ -179,6 +218,12 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 		return false, err
 	}
 	if found && mergebot.SameGroup(last, g) {
+		if last.OwnCIRefused || !slices.Equal(last.OwnCIReused, g.OwnCIReused) {
+			last.OwnCIReused, last.OwnCIRefused = g.OwnCIReused, false
+			if err := updateGroupRows(ctx, tx, last); err != nil {
+				return false, fmt.Errorf("record group of %s: mark own ci reuse: %w", g.Repo, err)
+			}
+		}
 		return false, tx.Commit(ctx)
 	}
 	if !isJudgedPass {
@@ -186,12 +231,7 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 			return false, err
 		}
 	}
-	members := memberRowsOf(g.Members)
-	leftOut := make([]leftOutRow, len(g.LeftOut))
-	for k, l := range g.LeftOut {
-		leftOut[k] = leftOutRow{Number: l.Number, Head: l.Head, Rank: rankRowOf(l.Rank), Reason: string(l.Reason), Check: l.Check,
-			Behind: l.Behind, Fact: l.Fact, OwnReadiness: l.OwnReadiness, NamesKnown: l.NamesKnown}
-	}
+	members, leftOut := groupRowsOf(g)
 	verdicts := make([]verdictRow, len(g.Verdicts))
 	for k, v := range g.Verdicts {
 		verdicts[k] = verdictRow(v)
@@ -286,6 +326,45 @@ const pruneGroupHistorySQL = `
 
 const groupColumns = `repo, id, pass_at, base_sha, members, size, left_out, mode, judgement, waits, verdicts`
 
+func updateGroupRows(ctx context.Context, tx pgx.Tx, g mergebot.Group) error {
+	members, leftOut := groupRowsOf(g)
+	_, err := tx.Exec(ctx, `update merge_bot_groups set members = $3, left_out = $4 where repo = $1 and id = $2`, g.Repo, g.ID, members, leftOut)
+	return err
+}
+
+func (s *Store) SettleOwnCIReuse(ctx context.Context, repo string, group uuid.UUID, checked []mergebot.ReusedOwnCI, refused bool) (bool, error) {
+	settled, err := s.settleOwnCIReuse(ctx, repo, group, checked, refused)
+	if err != nil {
+		return false, fmt.Errorf("settle own ci reuse of group %s of %s: %w", group, repo, err)
+	}
+	return settled, nil
+}
+
+func (s *Store) settleOwnCIReuse(ctx context.Context, repo string, group uuid.UUID, checked []mergebot.ReusedOwnCI, refused bool) (bool, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	rows, err := tx.Query(ctx, `select `+groupColumns+` from merge_bot_groups where repo = $1 and id = $2 for update`, repo, group)
+	if err != nil {
+		return false, err
+	}
+	groups, err := pgx.CollectRows(rows, scanGroup)
+	if err != nil || len(groups) == 0 || groups[0].OwnCIRefused || !slices.Equal(groups[0].OwnCIReused, checked) {
+		return false, err
+	}
+	g := groups[0]
+	g.OwnCIRefused = refused
+	if !refused {
+		g.OwnCIReused = nil
+	}
+	if err := updateGroupRows(ctx, tx, g); err != nil {
+		return false, err
+	}
+	return true, tx.Commit(ctx)
+}
+
 func scanGroup(row pgx.CollectableRow) (mergebot.Group, error) {
 	var (
 		g        mergebot.Group
@@ -300,10 +379,14 @@ func scanGroup(row pgx.CollectableRow) (mergebot.Group, error) {
 	g.Waits = mergebot.LandingWait(waits)
 	g.PassAt = g.PassAt.UTC()
 	g.Members = membersOf(members)
+	for _, m := range members {
+		ownCIReusedOf(&g, m.Number, m.Head, m.OwnCIReused)
+	}
 	g.LeftOut = make([]mergebot.LeftOut, len(leftOut))
 	for k, l := range leftOut {
 		g.LeftOut[k] = mergebot.LeftOut{Number: l.Number, Head: l.Head, Rank: l.Rank.rank(), Reason: mergebot.LeftOutReason(l.Reason), Check: l.Check,
 			Behind: l.Behind, Fact: l.Fact, OwnReadiness: l.OwnReadiness, NamesKnown: l.NamesKnown}
+		ownCIReusedOf(&g, l.Number, l.Head, l.OwnCIReused)
 	}
 	if len(verdicts) > 0 {
 		g.Verdicts = make([]mergebot.WindowVerdict, len(verdicts))

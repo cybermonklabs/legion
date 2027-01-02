@@ -1063,7 +1063,13 @@ The six share one module, which pins their dependency versions, and one image; t
 - The merge bot reads a pull request's own CI from GitHub at each judged pass, and reads it once in that pass: the window's `mergebot.View.WouldTake` reads it, and the step that records the pass's evaluation gives that answer (`mergebot.Bot.OnEvaluation`) in place of a second read.
   `mergebot.View.Facts` begins each pass's answers and the evaluation takes them, so no answer reaches a later pass.
   An answer that could not be read, a fact `WouldTake` took from its take cache, each recheck of the latest evaluation (after a lease-held pass, or when the group's waits change) and the retry of a record that failed read GitHub again.
-  So a run that changes while the pass reads reaches the group at the next judged pass, where a second read in the same pass would have seen it.
+  The recorded group marks each answer it took this way (`mergebot.Group.OwnCIReused`, on its rows in `merge_bot_groups`), also where its decision is the last group's and the store records no new group.
+  Before a staging of a marked group starts, the replica that claimed the staging step reads each marked answer from GitHub again (`mergebot.Store.SettleOwnCIReuse`).
+  The same states clear the mark and the staging starts; another state marks the group refused, and no staging starts from it, and no step reads it again, until the bot records the group again.
+  The store changes the group only where its marks, each with the judgement of the pass that read it, are still the ones read again.
+  So each own-CI answer a staging starts on was read from GitHub no earlier than the step's own read would have been, and a run that changes while the pass reads cannot start a staging on the answer from before the change.
+  A run that changes again before the start, such as a rerun that passes, can start the staging that a later judged pass would start.
+  A pass whose step tries no start reads each answer once; a step that tries a start reads each reused answer at most once more, as main's step reads it, and stops at the first that differs.
   A staging's readiness and a landing read their own answers.
 
 - At its start the server gives the Go runtime a memory limit of three quarters of its container's (`memorybudget.SetGoLimit`), and `GOMEMLIMIT` wins over it.

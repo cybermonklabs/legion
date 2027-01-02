@@ -101,13 +101,20 @@ type passOwnCIRig struct {
 }
 
 func newPassOwnCIRig(t *testing.T, event bool, answers ...mergebot.OwnCI) *passOwnCIRig {
+	return newPassOwnCIRigIn(t, mergebot.ModePrint, event, answers...)
+}
+
+func newPassOwnCIRigIn(t *testing.T, mode string, event bool, answers ...mergebot.OwnCI) *passOwnCIRig {
 	github := &passOwnCIGitHub{answers: answers}
 	store := &passOwnCIStore{modeStepStore: &modeStepStore{}, revision: "revision-1"}
-	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: store,
+	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mode}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: store,
 		OwnCI: github.read, Now: func() time.Time { return botPassAt },
 		Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
 			return mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: true, DependsOnCI: event}, nil
 		}}
+	if mode != mergebot.ModePrint {
+		bot.Stagings = store
+	}
 	in := botInput([]mergewindow.PullRequest{readyPull(1, 1)}, 4)
 	in.Snapshot.EventCIEvidence = event
 	return &passOwnCIRig{t: t, github: github, store: store, bot: bot, in: in,
@@ -163,24 +170,39 @@ func (r *passOwnCIRig) members() []int {
 	return members
 }
 
-// The step that records a judged pass's evaluation gives the fact on the pull request's own ci
-// that the window's WouldTake read from GitHub in the same pass, in both serving modes: the pass
-// reads that fact from GitHub once, where main reads it in WouldTake and again in the step, and
-// the group holds the pull request as ci passed.
+// In every mode, the step that records a judged pass's evaluation gives the fact on the pull
+// request's own ci that the window's WouldTake read from GitHub in the same pass, in both serving
+// modes: the pass reads that fact from GitHub once, where main reads it in WouldTake and again in
+// the step, and the group holds the pull request as ci passed. The group marks that fact as reused
+// (Group.OwnCIReused), also where a delivery came during the window's read, so a staging starts
+// from it only after a read of GitHub again gives the same state
+// (TestMergeBotStartsAStagingOfReusedOwnCIOnlyWhereGitHubReadsTheSame).
 func TestMergeBotStepGivesTheOwnCIItsPassReadFromGitHub(t *testing.T) {
 	t.Parallel()
-	for _, event := range []bool{false, true} {
-		t.Run(fmt.Sprintf("event serving mode %t", event), func(t *testing.T) {
-			t.Parallel()
-			r := newPassOwnCIRig(t, event, passOwnCIPassed)
-			r.pass()
-			if want := []passReads{{window: 1}}; !slices.Equal(r.reads, want) {
-				t.Errorf("a judged pass read the own ci %+v (in WouldTake, in the step), want %+v", r.reads, want)
+	for _, mode := range []string{mergebot.ModePrint, mergebot.ModeStage, mergebot.ModeLand} {
+		for _, event := range []bool{false, true} {
+			for _, delivery := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/event serving mode %t/delivery during the read %t", mode, event, delivery), func(t *testing.T) {
+					t.Parallel()
+					r := newPassOwnCIRigIn(t, mode, event, passOwnCIPassed)
+					if delivery {
+						r.github.deliverDuringNextRead(passOwnCIFailed)
+					}
+					r.pass()
+					if want := []passReads{{window: 1}}; !slices.Equal(r.reads, want) {
+						t.Errorf("a judged pass read the own ci %+v (in WouldTake, in the step), want %+v", r.reads, want)
+					}
+					if got := r.members(); !slices.Equal(got, []int{1}) {
+						t.Fatalf("the step recorded groups of %v members, want one group holding #1", got)
+					}
+					pr := r.in.Snapshot.PullRequests[0]
+					want := []mergebot.ReusedOwnCI{{Number: 1, Head: pr.Head, Base: pr.BaseRef, State: mergebot.OwnCIPassed, Judgement: r.judged}}
+					if got := r.store.groups[0].OwnCIReused; !slices.Equal(got, want) {
+						t.Errorf("the group marks the own ci it reused as %+v, want %+v", got, want)
+					}
+				})
 			}
-			if got := r.members(); !slices.Equal(got, []int{1}) {
-				t.Errorf("the step recorded groups of %v members, want one group holding #1", got)
-			}
-		})
+		}
 	}
 }
 

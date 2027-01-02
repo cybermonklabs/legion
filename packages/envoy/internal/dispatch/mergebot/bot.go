@@ -483,9 +483,11 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated, know
 			return false, err
 		}
 	}
+	results, reused := b.issueResults(ctx, log, repo, seen)
 	group := Build(Input{Repo: repo, ID: id, Now: seen.evaluation.PassAt, Mode: mode, Snapshot: seen.snapshot,
-		Evaluation: seen.evaluation, Results: b.issueResults(ctx, log, repo, seen), Size: b.GroupSizes[repo], Excluded: excluded,
+		Evaluation: seen.evaluation, Results: results, Size: b.GroupSizes[repo], Excluded: excluded,
 		CoolingDown: coolingDown, StacksProven: b.Stacks[repo], EvidenceFor: evidenceFor})
+	group.OwnCIReused = reusedInRows(group, reused)
 	inserted, err := b.Store.RecordGroup(ctx, group)
 	if err != nil {
 		log.Error("dispatch: merge bot: record the group", "group", group.ID, "error", err)
@@ -587,26 +589,47 @@ func (b *Bot) groupWaitsChanged(ctx context.Context, repo string, judged mergewi
 	})
 }
 
-func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, seen evaluated) map[int]IssueResults {
+func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, seen evaluated) (map[int]IssueResults, map[int]ReusedOwnCI) {
 	prs := make(map[int]mergewindow.PullRequest, len(seen.snapshot.PullRequests))
 	for _, p := range seen.snapshot.PullRequests {
 		prs[p.Number] = p
 	}
 	results := map[int]IssueResults{}
+	reused := map[int]ReusedOwnCI{}
 	bases := mergewindow.BaseHeads(seen.snapshot)
 	for _, admission := range seen.evaluation.Admissions {
 		pr, held := prs[admission.Number]
 		if !held || !readyBeforeIssue(pr, &admission, seen.snapshot.DefaultBranch, bases[pr.BaseRef], seen.snapshot.Producer.DispatchApp).Ready {
 			continue
 		}
-		read, err := b.readIssue(ctx, repo, seen.snapshot.EventCIEvidence, pr, pr.Head, bases[pr.BaseRef], seen.passOwnCI(pr))
+		passFact := seen.passOwnCI(pr)
+		read, err := b.readIssue(ctx, repo, seen.snapshot.EventCIEvidence, pr, pr.Head, bases[pr.BaseRef], passFact)
 		if err != nil {
 			log.Warn("dispatch: merge bot: read the issue's results at the head", "number", pr.Number, "issue", pr.Rank.IssueKey, "head", pr.Head, "error", err)
 			continue
 		}
 		results[pr.Number] = read
+		if passFact != nil && read.CI != nil {
+			reused[pr.Number] = ReusedOwnCI{Number: pr.Number, Head: pr.Head, Base: pr.BaseRef, State: passFact.State, Judgement: seen.evaluation.Judgement}
+		}
 	}
-	return results
+	return results, reused
+}
+
+func reusedInRows(g Group, reused map[int]ReusedOwnCI) []ReusedOwnCI {
+	var rows []ReusedOwnCI
+	take := func(number int, head string) {
+		if fact, found := reused[number]; found && fact.Head == head {
+			rows = append(rows, fact)
+		}
+	}
+	for _, m := range g.Members {
+		take(m.Number, m.Head)
+	}
+	for _, l := range g.LeftOut {
+		take(l.Number, l.Head)
+	}
+	return rows
 }
 
 // SameGroup compares group contents, not their record ids, judgement ids or

@@ -48,6 +48,13 @@ func (r ownCIRequestsRow) String() string {
 	return r.path + "/" + string(r.variant)
 }
 
+func ownCIRequestsKey(mode string, row ownCIRequestsRow) string {
+	if mode == mergebot.ModePrint {
+		return row.String()
+	}
+	return mode + ":" + row.String()
+}
+
 func ownCIRequestsRows() []ownCIRequestsRow {
 	var rows []ownCIRequestsRow
 	for _, path := range []string{"judged", "judged/revision_moved", "judged/event", "judged/event_revision_moved", "lease_held"} {
@@ -73,36 +80,96 @@ const (
 )
 
 var mainOwnCIPassRequests = map[string][ownCIRequestsPasses]requestCount{
-	"judged/as is":                                         {mainRequests(5, 4, 1, 2), mainRequests(1, 0, 1, 1), mainRequests(1, 0, 1, 1)},
-	"judged/delivery during the read":                      {mainRequests(7, 7, 1, 2), mainRequests(1, 0, 1, 1), mainRequests(1, 0, 1, 1)},
-	"judged/event/as is":                                   {mainRequests(5, 4, 1, 2), mainRequests(1, 0, 1, 1), mainRequests(1, 0, 1, 1)},
-	"judged/event/delivery during the read":                {mainRequests(7, 7, 1, 2), mainRequests(1, 0, 1, 1), mainRequests(1, 0, 1, 1)},
-	"judged/event/rerun":                                   {mainRequests(5, 4, 1, 2), mainRequests(2, 2, 1, 1), mainRequests(1, 0, 1, 1)},
-	"judged/event/rerun fails":                             {mainRequests(5, 4, 1, 2), mainRequests(3, 3, 1, 1), mainRequests(1, 0, 1, 1)},
-	"judged/event/rerun paged":                             {mainRequests(7, 5, 2, 4), mainRequests(3, 2, 2, 2), mainRequests(2, 0, 2, 2)},
-	"judged/event/unread":                                  {mainRequests(5, 5, 0, 2), mainRequests(2, 0, 2, 2), mainRequests(1, 0, 1, 1)},
-	"judged/event_revision_moved/as is":                    {mainRequests(5, 4, 1, 2), mainRequests(2, 0, 2, 2), mainRequests(2, 0, 2, 2)},
-	"judged/event_revision_moved/delivery during the read": {mainRequests(7, 7, 1, 2), mainRequests(2, 0, 2, 2), mainRequests(2, 0, 2, 2)},
-	"judged/event_revision_moved/rerun":                    {mainRequests(5, 4, 1, 2), mainRequests(3, 2, 2, 2), mainRequests(2, 0, 2, 2)},
-	"judged/event_revision_moved/rerun fails":              {mainRequests(5, 4, 1, 2), mainRequests(4, 3, 2, 2), mainRequests(2, 0, 2, 2)},
-	"judged/event_revision_moved/rerun paged":              {mainRequests(7, 5, 2, 4), mainRequests(5, 2, 4, 4), mainRequests(4, 0, 4, 4)},
-	"judged/event_revision_moved/unread":                   {mainRequests(5, 5, 0, 2), mainRequests(2, 0, 2, 2), mainRequests(2, 0, 2, 2)},
-	"judged/rerun":                                         {mainRequests(5, 4, 1, 2), mainRequests(2, 2, 1, 1), mainRequests(1, 0, 1, 1)},
-	"judged/rerun fails":                                   {mainRequests(5, 4, 1, 2), mainRequests(3, 3, 1, 1), mainRequests(1, 0, 1, 1)},
-	"judged/rerun paged":                                   {mainRequests(7, 5, 2, 4), mainRequests(3, 2, 2, 2), mainRequests(2, 0, 2, 2)},
-	"judged/revision_moved/as is":                          {mainRequests(5, 4, 1, 2), mainRequests(2, 0, 2, 2), mainRequests(2, 0, 2, 2)},
-	"judged/revision_moved/delivery during the read":       {mainRequests(7, 7, 1, 2), mainRequests(2, 0, 2, 2), mainRequests(2, 0, 2, 2)},
-	"judged/revision_moved/rerun":                          {mainRequests(5, 4, 1, 2), mainRequests(3, 2, 2, 2), mainRequests(2, 0, 2, 2)},
-	"judged/revision_moved/rerun fails":                    {mainRequests(5, 4, 1, 2), mainRequests(4, 3, 2, 2), mainRequests(2, 0, 2, 2)},
-	"judged/revision_moved/rerun paged":                    {mainRequests(7, 5, 2, 4), mainRequests(5, 2, 4, 4), mainRequests(4, 0, 4, 4)},
-	"judged/revision_moved/unread":                         {mainRequests(5, 5, 0, 2), mainRequests(2, 0, 2, 2), mainRequests(2, 0, 2, 2)},
-	"judged/unread":                                        {mainRequests(5, 5, 0, 2), mainRequests(2, 0, 2, 2), mainRequests(1, 0, 1, 1)},
-	"lease_held/as is":                                     {mainRequests(5, 4, 1, 2), mainRequests(1, 0, 1, 1), mainRequests(1, 0, 1, 1)},
-	"lease_held/delivery during the read":                  {mainRequests(7, 7, 1, 2), mainRequests(1, 0, 1, 1), mainRequests(1, 0, 1, 1)},
-	"lease_held/rerun":                                     {mainRequests(5, 4, 1, 2), mainRequests(2, 2, 1, 1), mainRequests(1, 0, 1, 1)},
-	"lease_held/rerun fails":                               {mainRequests(5, 4, 1, 2), mainRequests(3, 3, 1, 1), mainRequests(1, 0, 1, 1)},
-	"lease_held/rerun paged":                               {mainRequests(7, 5, 2, 4), mainRequests(3, 2, 2, 2), mainRequests(2, 0, 2, 2)},
-	"lease_held/unread":                                    {mainRequests(5, 5, 0, 2), mainRequests(2, 0, 2, 2), mainRequests(1, 0, 1, 1)},
+	"judged/as is":                                               {mainRequests(5, 4, 1, 2), mainRequests(1, 0, 1, 1), mainRequests(1, 0, 1, 1)},
+	"judged/delivery during the read":                            {mainRequests(7, 7, 1, 2), mainRequests(1, 0, 1, 1), mainRequests(1, 0, 1, 1)},
+	"judged/event/as is":                                         {mainRequests(5, 4, 1, 2), mainRequests(1, 0, 1, 1), mainRequests(1, 0, 1, 1)},
+	"judged/event/delivery during the read":                      {mainRequests(7, 7, 1, 2), mainRequests(1, 0, 1, 1), mainRequests(1, 0, 1, 1)},
+	"judged/event/rerun":                                         {mainRequests(5, 4, 1, 2), mainRequests(2, 2, 1, 1), mainRequests(1, 0, 1, 1)},
+	"judged/event/rerun fails":                                   {mainRequests(5, 4, 1, 2), mainRequests(3, 3, 1, 1), mainRequests(1, 0, 1, 1)},
+	"judged/event/rerun paged":                                   {mainRequests(7, 5, 2, 4), mainRequests(3, 2, 2, 2), mainRequests(2, 0, 2, 2)},
+	"judged/event/unread":                                        {mainRequests(5, 5, 0, 2), mainRequests(2, 0, 2, 2), mainRequests(1, 0, 1, 1)},
+	"judged/event_revision_moved/as is":                          {mainRequests(5, 4, 1, 2), mainRequests(2, 0, 2, 2), mainRequests(2, 0, 2, 2)},
+	"judged/event_revision_moved/delivery during the read":       {mainRequests(7, 7, 1, 2), mainRequests(2, 0, 2, 2), mainRequests(2, 0, 2, 2)},
+	"judged/event_revision_moved/rerun":                          {mainRequests(5, 4, 1, 2), mainRequests(3, 2, 2, 2), mainRequests(2, 0, 2, 2)},
+	"judged/event_revision_moved/rerun fails":                    {mainRequests(5, 4, 1, 2), mainRequests(4, 3, 2, 2), mainRequests(2, 0, 2, 2)},
+	"judged/event_revision_moved/rerun paged":                    {mainRequests(7, 5, 2, 4), mainRequests(5, 2, 4, 4), mainRequests(4, 0, 4, 4)},
+	"judged/event_revision_moved/unread":                         {mainRequests(5, 5, 0, 2), mainRequests(2, 0, 2, 2), mainRequests(2, 0, 2, 2)},
+	"judged/rerun":                                               {mainRequests(5, 4, 1, 2), mainRequests(2, 2, 1, 1), mainRequests(1, 0, 1, 1)},
+	"judged/rerun fails":                                         {mainRequests(5, 4, 1, 2), mainRequests(3, 3, 1, 1), mainRequests(1, 0, 1, 1)},
+	"judged/rerun paged":                                         {mainRequests(7, 5, 2, 4), mainRequests(3, 2, 2, 2), mainRequests(2, 0, 2, 2)},
+	"judged/revision_moved/as is":                                {mainRequests(5, 4, 1, 2), mainRequests(2, 0, 2, 2), mainRequests(2, 0, 2, 2)},
+	"judged/revision_moved/delivery during the read":             {mainRequests(7, 7, 1, 2), mainRequests(2, 0, 2, 2), mainRequests(2, 0, 2, 2)},
+	"judged/revision_moved/rerun":                                {mainRequests(5, 4, 1, 2), mainRequests(3, 2, 2, 2), mainRequests(2, 0, 2, 2)},
+	"judged/revision_moved/rerun fails":                          {mainRequests(5, 4, 1, 2), mainRequests(4, 3, 2, 2), mainRequests(2, 0, 2, 2)},
+	"judged/revision_moved/rerun paged":                          {mainRequests(7, 5, 2, 4), mainRequests(5, 2, 4, 4), mainRequests(4, 0, 4, 4)},
+	"judged/revision_moved/unread":                               {mainRequests(5, 5, 0, 2), mainRequests(2, 0, 2, 2), mainRequests(2, 0, 2, 2)},
+	"judged/unread":                                              {mainRequests(5, 5, 0, 2), mainRequests(2, 0, 2, 2), mainRequests(1, 0, 1, 1)},
+	"land:judged/as is":                                          {mainRequests(5, 4, 1, 2), mainRequests(1, 0, 1, 1), mainRequests(1, 0, 1, 1)},
+	"land:judged/delivery during the read":                       {mainRequests(7, 7, 1, 2), mainRequests(1, 0, 1, 1), mainRequests(1, 0, 1, 1)},
+	"land:judged/event/as is":                                    {mainRequests(5, 4, 1, 2), mainRequests(1, 0, 1, 1), mainRequests(1, 0, 1, 1)},
+	"land:judged/event/delivery during the read":                 {mainRequests(7, 7, 1, 2), mainRequests(1, 0, 1, 1), mainRequests(1, 0, 1, 1)},
+	"land:judged/event/rerun":                                    {mainRequests(5, 4, 1, 2), mainRequests(2, 2, 1, 1), mainRequests(1, 0, 1, 1)},
+	"land:judged/event/rerun fails":                              {mainRequests(5, 4, 1, 2), mainRequests(3, 3, 1, 1), mainRequests(1, 0, 1, 1)},
+	"land:judged/event/rerun paged":                              {mainRequests(7, 5, 2, 4), mainRequests(3, 2, 2, 2), mainRequests(2, 0, 2, 2)},
+	"land:judged/event/unread":                                   {mainRequests(5, 5, 0, 2), mainRequests(2, 0, 2, 2), mainRequests(1, 0, 1, 1)},
+	"land:judged/event_revision_moved/as is":                     {mainRequests(5, 4, 1, 2), mainRequests(2, 0, 2, 2), mainRequests(2, 0, 2, 2)},
+	"land:judged/event_revision_moved/delivery during the read":  {mainRequests(7, 7, 1, 2), mainRequests(2, 0, 2, 2), mainRequests(2, 0, 2, 2)},
+	"land:judged/event_revision_moved/rerun":                     {mainRequests(5, 4, 1, 2), mainRequests(3, 2, 2, 2), mainRequests(2, 0, 2, 2)},
+	"land:judged/event_revision_moved/rerun fails":               {mainRequests(5, 4, 1, 2), mainRequests(4, 3, 2, 2), mainRequests(2, 0, 2, 2)},
+	"land:judged/event_revision_moved/rerun paged":               {mainRequests(7, 5, 2, 4), mainRequests(5, 2, 4, 4), mainRequests(4, 0, 4, 4)},
+	"land:judged/event_revision_moved/unread":                    {mainRequests(5, 5, 0, 2), mainRequests(2, 0, 2, 2), mainRequests(2, 0, 2, 2)},
+	"land:judged/rerun":                                          {mainRequests(5, 4, 1, 2), mainRequests(2, 2, 1, 1), mainRequests(1, 0, 1, 1)},
+	"land:judged/rerun fails":                                    {mainRequests(5, 4, 1, 2), mainRequests(3, 3, 1, 1), mainRequests(1, 0, 1, 1)},
+	"land:judged/rerun paged":                                    {mainRequests(7, 5, 2, 4), mainRequests(3, 2, 2, 2), mainRequests(2, 0, 2, 2)},
+	"land:judged/revision_moved/as is":                           {mainRequests(5, 4, 1, 2), mainRequests(2, 0, 2, 2), mainRequests(2, 0, 2, 2)},
+	"land:judged/revision_moved/delivery during the read":        {mainRequests(7, 7, 1, 2), mainRequests(2, 0, 2, 2), mainRequests(2, 0, 2, 2)},
+	"land:judged/revision_moved/rerun":                           {mainRequests(5, 4, 1, 2), mainRequests(3, 2, 2, 2), mainRequests(2, 0, 2, 2)},
+	"land:judged/revision_moved/rerun fails":                     {mainRequests(5, 4, 1, 2), mainRequests(4, 3, 2, 2), mainRequests(2, 0, 2, 2)},
+	"land:judged/revision_moved/rerun paged":                     {mainRequests(7, 5, 2, 4), mainRequests(5, 2, 4, 4), mainRequests(4, 0, 4, 4)},
+	"land:judged/revision_moved/unread":                          {mainRequests(5, 5, 0, 2), mainRequests(2, 0, 2, 2), mainRequests(2, 0, 2, 2)},
+	"land:judged/unread":                                         {mainRequests(5, 5, 0, 2), mainRequests(2, 0, 2, 2), mainRequests(1, 0, 1, 1)},
+	"land:lease_held/as is":                                      {mainRequests(5, 4, 1, 2), mainRequests(1, 0, 1, 1), mainRequests(1, 0, 1, 1)},
+	"land:lease_held/delivery during the read":                   {mainRequests(7, 7, 1, 2), mainRequests(1, 0, 1, 1), mainRequests(1, 0, 1, 1)},
+	"land:lease_held/rerun":                                      {mainRequests(5, 4, 1, 2), mainRequests(2, 2, 1, 1), mainRequests(1, 0, 1, 1)},
+	"land:lease_held/rerun fails":                                {mainRequests(5, 4, 1, 2), mainRequests(3, 3, 1, 1), mainRequests(1, 0, 1, 1)},
+	"land:lease_held/rerun paged":                                {mainRequests(7, 5, 2, 4), mainRequests(3, 2, 2, 2), mainRequests(2, 0, 2, 2)},
+	"land:lease_held/unread":                                     {mainRequests(5, 5, 0, 2), mainRequests(2, 0, 2, 2), mainRequests(1, 0, 1, 1)},
+	"lease_held/as is":                                           {mainRequests(5, 4, 1, 2), mainRequests(1, 0, 1, 1), mainRequests(1, 0, 1, 1)},
+	"lease_held/delivery during the read":                        {mainRequests(7, 7, 1, 2), mainRequests(1, 0, 1, 1), mainRequests(1, 0, 1, 1)},
+	"lease_held/rerun":                                           {mainRequests(5, 4, 1, 2), mainRequests(2, 2, 1, 1), mainRequests(1, 0, 1, 1)},
+	"lease_held/rerun fails":                                     {mainRequests(5, 4, 1, 2), mainRequests(3, 3, 1, 1), mainRequests(1, 0, 1, 1)},
+	"lease_held/rerun paged":                                     {mainRequests(7, 5, 2, 4), mainRequests(3, 2, 2, 2), mainRequests(2, 0, 2, 2)},
+	"lease_held/unread":                                          {mainRequests(5, 5, 0, 2), mainRequests(2, 0, 2, 2), mainRequests(1, 0, 1, 1)},
+	"stage:judged/as is":                                         {mainRequests(5, 4, 1, 2), mainRequests(1, 0, 1, 1), mainRequests(1, 0, 1, 1)},
+	"stage:judged/delivery during the read":                      {mainRequests(7, 7, 1, 2), mainRequests(1, 0, 1, 1), mainRequests(1, 0, 1, 1)},
+	"stage:judged/event/as is":                                   {mainRequests(5, 4, 1, 2), mainRequests(1, 0, 1, 1), mainRequests(1, 0, 1, 1)},
+	"stage:judged/event/delivery during the read":                {mainRequests(7, 7, 1, 2), mainRequests(1, 0, 1, 1), mainRequests(1, 0, 1, 1)},
+	"stage:judged/event/rerun":                                   {mainRequests(5, 4, 1, 2), mainRequests(2, 2, 1, 1), mainRequests(1, 0, 1, 1)},
+	"stage:judged/event/rerun fails":                             {mainRequests(5, 4, 1, 2), mainRequests(3, 3, 1, 1), mainRequests(1, 0, 1, 1)},
+	"stage:judged/event/rerun paged":                             {mainRequests(7, 5, 2, 4), mainRequests(3, 2, 2, 2), mainRequests(2, 0, 2, 2)},
+	"stage:judged/event/unread":                                  {mainRequests(5, 5, 0, 2), mainRequests(2, 0, 2, 2), mainRequests(1, 0, 1, 1)},
+	"stage:judged/event_revision_moved/as is":                    {mainRequests(5, 4, 1, 2), mainRequests(2, 0, 2, 2), mainRequests(2, 0, 2, 2)},
+	"stage:judged/event_revision_moved/delivery during the read": {mainRequests(7, 7, 1, 2), mainRequests(2, 0, 2, 2), mainRequests(2, 0, 2, 2)},
+	"stage:judged/event_revision_moved/rerun":                    {mainRequests(5, 4, 1, 2), mainRequests(3, 2, 2, 2), mainRequests(2, 0, 2, 2)},
+	"stage:judged/event_revision_moved/rerun fails":              {mainRequests(5, 4, 1, 2), mainRequests(4, 3, 2, 2), mainRequests(2, 0, 2, 2)},
+	"stage:judged/event_revision_moved/rerun paged":              {mainRequests(7, 5, 2, 4), mainRequests(5, 2, 4, 4), mainRequests(4, 0, 4, 4)},
+	"stage:judged/event_revision_moved/unread":                   {mainRequests(5, 5, 0, 2), mainRequests(2, 0, 2, 2), mainRequests(2, 0, 2, 2)},
+	"stage:judged/rerun":                                         {mainRequests(5, 4, 1, 2), mainRequests(2, 2, 1, 1), mainRequests(1, 0, 1, 1)},
+	"stage:judged/rerun fails":                                   {mainRequests(5, 4, 1, 2), mainRequests(3, 3, 1, 1), mainRequests(1, 0, 1, 1)},
+	"stage:judged/rerun paged":                                   {mainRequests(7, 5, 2, 4), mainRequests(3, 2, 2, 2), mainRequests(2, 0, 2, 2)},
+	"stage:judged/revision_moved/as is":                          {mainRequests(5, 4, 1, 2), mainRequests(2, 0, 2, 2), mainRequests(2, 0, 2, 2)},
+	"stage:judged/revision_moved/delivery during the read":       {mainRequests(7, 7, 1, 2), mainRequests(2, 0, 2, 2), mainRequests(2, 0, 2, 2)},
+	"stage:judged/revision_moved/rerun":                          {mainRequests(5, 4, 1, 2), mainRequests(3, 2, 2, 2), mainRequests(2, 0, 2, 2)},
+	"stage:judged/revision_moved/rerun fails":                    {mainRequests(5, 4, 1, 2), mainRequests(4, 3, 2, 2), mainRequests(2, 0, 2, 2)},
+	"stage:judged/revision_moved/rerun paged":                    {mainRequests(7, 5, 2, 4), mainRequests(5, 2, 4, 4), mainRequests(4, 0, 4, 4)},
+	"stage:judged/revision_moved/unread":                         {mainRequests(5, 5, 0, 2), mainRequests(2, 0, 2, 2), mainRequests(2, 0, 2, 2)},
+	"stage:judged/unread":                                        {mainRequests(5, 5, 0, 2), mainRequests(2, 0, 2, 2), mainRequests(1, 0, 1, 1)},
+	"stage:lease_held/as is":                                     {mainRequests(5, 4, 1, 2), mainRequests(1, 0, 1, 1), mainRequests(1, 0, 1, 1)},
+	"stage:lease_held/delivery during the read":                  {mainRequests(7, 7, 1, 2), mainRequests(1, 0, 1, 1), mainRequests(1, 0, 1, 1)},
+	"stage:lease_held/rerun":                                     {mainRequests(5, 4, 1, 2), mainRequests(2, 2, 1, 1), mainRequests(1, 0, 1, 1)},
+	"stage:lease_held/rerun fails":                               {mainRequests(5, 4, 1, 2), mainRequests(3, 3, 1, 1), mainRequests(1, 0, 1, 1)},
+	"stage:lease_held/rerun paged":                               {mainRequests(7, 5, 2, 4), mainRequests(3, 2, 2, 2), mainRequests(2, 0, 2, 2)},
+	"stage:lease_held/unread":                                    {mainRequests(5, 5, 0, 2), mainRequests(2, 0, 2, 2), mainRequests(1, 0, 1, 1)},
 }
 
 type ownCIRequestsGitHub struct {
@@ -284,8 +351,9 @@ func (p ownCIPlanting) RoundTrip(r *http.Request) (*http.Response, error) {
 	return response, nil
 }
 
-func runOwnCIRequests(t *testing.T, row ownCIRequestsRow, plant ownCIPlant) [ownCIRequestsPasses]requestCount {
+func runOwnCIRequests(t *testing.T, mode string, row ownCIRequestsRow, plant ownCIPlant) [ownCIRequestsPasses]requestCount {
 	t.Helper()
+	key := ownCIRequestsKey(mode, row)
 	fake := &ownCIRequestsGitHub{t: t, attempt: 1, plant: plant}
 	switch row.variant {
 	case ownCIRerunPaged:
@@ -305,11 +373,14 @@ func runOwnCIRequests(t *testing.T, row ownCIRequestsRow, plant ownCIPlant) [own
 	reads := mergebotgithub.New(client)
 	event := strings.HasPrefix(row.path, "judged/event")
 	store := &passOwnCIStore{modeStepStore: &modeStepStore{}, revision: "revision-1"}
-	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: store,
+	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mode}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: store,
 		GitHub: &reads, OwnCI: reads.OwnCI, Now: func() time.Time { return botPassAt },
 		Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
 			return mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: true, DependsOnCI: event}, nil
 		}}
+	if mode != mergebot.ModePrint {
+		bot.Stagings = store
+	}
 	in := botInput([]mergewindow.PullRequest{readyPull(1, 1)}, 4)
 	in.Snapshot.EventCIEvidence = event
 	view := mergebot.View{Bot: bot, Store: store, Takes: new(mergebot.TakeCache)}
@@ -317,7 +388,7 @@ func runOwnCIRequests(t *testing.T, row ownCIRequestsRow, plant ownCIPlant) [own
 		s := in.Snapshot
 		facts, err := view.Facts(t.Context(), s)
 		if err != nil || facts == nil {
-			t.Fatalf("%s pass %d: the bot's facts: %+v, %v", row, i+1, facts, err)
+			t.Fatalf("%s pass %d: the bot's facts: %+v, %v", key, i+1, facts, err)
 		}
 		s.Bot = facts
 		switch {
@@ -338,7 +409,7 @@ func runOwnCIRequests(t *testing.T, row ownCIRequestsRow, plant ownCIPlant) [own
 		}
 		bot.Step(t.Context())
 		if len(store.groups) != groups+1 {
-			t.Errorf("%s pass %d: the step recorded %d groups, want one", row, i+1, len(store.groups)-groups)
+			t.Errorf("%s pass %d: the step recorded %d groups, want one", key, i+1, len(store.groups)-groups)
 		}
 	}
 	var counts [ownCIRequestsPasses]requestCount
@@ -354,46 +425,51 @@ func runOwnCIRequests(t *testing.T, row ownCIRequestsRow, plant ownCIPlant) [own
 		if n := len(store.groups); n > 0 {
 			members = len(store.groups[n-1].Members)
 		}
-		t.Logf("%s pass %d: total %d, charged %d, conditional %d, listings %d, jobs %d, annotations %d, members %d", row, i+1,
+		t.Logf("%s pass %d: total %d, charged %d, conditional %d, listings %d, jobs %d, annotations %d, members %d", key, i+1,
 			counts[i].total, counts[i].charged, counts[i].conditional, counts[i].listings, counts[i].jobs, counts[i].annotations, members)
 	}
 	return counts
 }
 
-// Passes of the merge window that judge a pull request, each followed by the bot's step that
-// records it, have sent by the end of each pass at most the requests main has sent by then for its
-// own ci, in all, charged (not 304), conditional (If-None-Match) and runs listings, in each row:
-// with nothing moved, with the issue's revision moved at each pass, both in the event serving
-// mode, and with lease-held passes after the first; as is, after a rerun at the same head (one
-// page, several pages, a failing attempt), after a first read that answered unread, and after a
-// delivery during the first read, whose new attempt main's first step reads and the next pass
-// reads here.
+// In every mode, passes of the merge window that judge a pull request, each followed by the bot's
+// step that records it, have sent by the end of each pass at most the requests main has sent by
+// then in the same mode for its own ci, in all, charged (not 304), conditional (If-None-Match) and
+// runs listings, in each row: with nothing moved, with the issue's revision moved at each pass, both
+// in the event serving mode, and with lease-held passes after the first; as is, after a rerun at the
+// same head (one page, several pages, a failing attempt), after a first read that answered unread,
+// and after a delivery during the first read, whose new attempt main's first step reads and the
+// next pass reads here.
 // The bot reads GitHub through the production reader (mergebotgithub.Reads) and a GitHub App
 // client, against a fake GitHub that answers 304 to a matching If-None-Match. Where the window's
 // WouldTake listed the head's runs in a judged pass, the step sends no listing of its own, so that
-// pass sends fewer listings than main. A row whose first pass sends no request measured nothing:
-// UNKNOWN, a failure. Main's counts (mainOwnCIPassRequests) are this harness's at 1e581f86a249.
+// pass sends fewer listings than main. These passes start no staging; a start reads each reused
+// fact once (TestMergeBotStartsAStagingOfReusedOwnCIOnlyWhereGitHubReadsTheSame). A row whose
+// first pass sends no request measured nothing: UNKNOWN, a failure. Main's counts
+// (mainOwnCIPassRequests) are this harness's at 1e581f86a249.
 func TestOwnCIPassesSendNoMoreGitHubRequestsThanMain(t *testing.T) {
 	t.Parallel()
-	for _, row := range ownCIRequestsRows() {
-		t.Run(row.String(), func(t *testing.T) {
-			t.Parallel()
-			bound, measured := mainOwnCIPassRequests[row.String()]
-			if !measured {
-				t.Fatalf("UNKNOWN: main's counts hold no row %s", row)
-			}
-			counts := runOwnCIRequests(t, row, ownCIPlantNone)
-			if counts[0].total == 0 {
-				t.Fatalf("UNKNOWN: the first pass sent no request, so the row measured nothing")
-			}
-			for _, over := range ownCIOverMain(counts, bound) {
-				t.Errorf("by pass %d the passes sent more than main: %s", over.pass, over.detail)
-			}
-			if row.variant != ownCIUnread && ownCIListedAgain(counts, bound) {
-				t.Errorf("the first judged pass listed the head's runs %d times, as main (%d): its step listed them again",
-					counts[0].listings, bound[0].listings)
-			}
-		})
+	for _, mode := range []string{mergebot.ModePrint, mergebot.ModeStage, mergebot.ModeLand} {
+		for _, row := range ownCIRequestsRows() {
+			key := ownCIRequestsKey(mode, row)
+			t.Run(key, func(t *testing.T) {
+				t.Parallel()
+				bound, measured := mainOwnCIPassRequests[key]
+				if !measured {
+					t.Fatalf("UNKNOWN: main's counts hold no row %s", key)
+				}
+				counts := runOwnCIRequests(t, mode, row, ownCIPlantNone)
+				if counts[0].total == 0 {
+					t.Fatalf("UNKNOWN: the first pass sent no request, so the row measured nothing")
+				}
+				for _, over := range ownCIOverMain(counts, bound) {
+					t.Errorf("by pass %d the passes sent more than main: %s", over.pass, over.detail)
+				}
+				if row.variant != ownCIUnread && ownCIListedAgain(counts, bound) {
+					t.Errorf("the first judged pass listed the head's runs %d times, as main (%d): its step listed them again",
+						counts[0].listings, bound[0].listings)
+				}
+			})
+		}
 	}
 }
 
@@ -446,7 +522,7 @@ func TestOwnCIRequestBoundCatchesAPlantedRequest(t *testing.T) {
 	if !measured {
 		t.Fatalf("UNKNOWN: main's counts hold no row %s", row)
 	}
-	plain := runOwnCIRequests(t, row, ownCIPlantNone)
+	plain := runOwnCIRequests(t, mergebot.ModePrint, row, ownCIPlantNone)
 	if plain[0].total == 0 {
 		t.Fatalf("UNKNOWN: the first pass sent no request, so the row measured nothing")
 	}
@@ -470,7 +546,7 @@ func TestOwnCIRequestBoundCatchesAPlantedRequest(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			counts := runOwnCIRequests(t, row, tc.plant)
+			counts := runOwnCIRequests(t, mergebot.ModePrint, row, tc.plant)
 			for i, c := range counts {
 				p := plain[i]
 				added := requestCount{total: c.total - p.total, charged: c.charged - p.charged, conditional: c.conditional - p.conditional, listings: c.listings - p.listings}
