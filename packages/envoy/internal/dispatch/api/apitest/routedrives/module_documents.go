@@ -33,6 +33,7 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 	"GET /api/v1/issues/_test/task-progress-worker": {Target: "/api/v1/issues/_test/task-progress-worker",
 		FromMemory: apitest.DocumentHookRead, Status: http.StatusNotFound},
 	"GET /api/v2/agents/{session_id}/artifacts": {Target: "/api/v2/agents/$session/artifacts", Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+where\b`)},
+	"GET /api/v2/answers":                       {Target: "/api/v2/answers?artifact=$notes&sort=-event_seq", Statement: apitest.StatementOf(`\bfrom\s+place\s+join\s+artifact_reviews\b`)},
 	"GET /api/v2/artifacts/{id}/versions":       {Target: "/api/v2/artifacts/$notes/versions", Statement: apitest.StatementOf(`\bfrom\s+artifact_versions\s+v\s+where\b`)},
 	"GET /api/v2/issues/{key}/artifacts":        {Target: "/api/v2/issues/$issue/artifacts?include=text,blocks&limit=10", Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+where\b`)},
 	"GET /api/v2/projects/{key}/artifacts":      {Target: "/api/v2/projects/$project/artifacts?include=text,blocks&limit=10", Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+where\b`)},

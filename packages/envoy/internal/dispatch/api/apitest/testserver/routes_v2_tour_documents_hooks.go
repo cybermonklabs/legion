@@ -229,6 +229,14 @@ func documentsTourSteps() []TourStep {
 			Setup: onSpec(nil, nil), Missing: documentMissing,
 		},
 		{
+			Method: http.MethodGet, Pattern: "/answers", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				document := tour.Document(t)
+				apitest.ReviewDocument(t, tour.Handler, document, "alice", "approved", "")
+				return TourRequest{Query: url.Values{"artifact": {document}, "sort": {"-event_seq"}}, As: alice}
+			},
+		},
+		{
 			Method: http.MethodPost, Pattern: "/artifacts/{id}/reviews", Status: http.StatusCreated,
 			Setup: onSpec(nil, func(*testing.T, *RouteTour, apitest.TourIssue) any {
 				return map[string]any{"state": "approved"}
