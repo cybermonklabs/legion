@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
@@ -43,6 +44,10 @@ func readReadyz(t *testing.T, baseURL string, bound time.Duration) readyzObserva
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), bound)
 	defer cancel()
+	return readReadyzUnder(ctx, baseURL)
+}
+
+func readReadyzUnder(ctx context.Context, baseURL string) readyzObservation {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/readyz", nil)
 	if err != nil {
 		return readyzObservation{Err: err}
@@ -922,7 +927,7 @@ func TestAProbeWhoseClientLeavesKeepsThePrerequisiteReadsConnection(t *testing.T
 	answer := httptest.NewRecorder()
 	answered := make(chan struct{}, 1)
 	go func() {
-		readyzHandler(database, &readiness.Build{}, nil, nil)(answer, httptest.NewRequestWithContext(probe, http.MethodGet, "/readyz", nil))
+		readyzHandler(database, clock.Real(), clock.Deadline{}, &readiness.Build{}, nil, nil)(answer, httptest.NewRequestWithContext(probe, http.MethodGet, "/readyz", nil))
 		answered <- struct{}{}
 	}()
 	testwait.UntilBeforeAnswer(t, "the prerequisite read waits for the held table", "the probe", answered, func() (bool, bool) {
@@ -949,22 +954,41 @@ func TestAProbeWhoseClientLeavesKeepsThePrerequisiteReadsConnection(t *testing.T
 	}
 }
 
-//nolint:paralleltest // the held probe must end at /readyz's one-second health bound (readyzTimeout) inside requireReadyz's two seconds, and the next probe must answer within one second while the first probe's connection is still held: wall-clock bounds load could break.
 func TestReadyzRecoversOnTheNextProbeWhileTheTimedOutConnectionIsHeld(t *testing.T) {
+	t.Parallel()
 	gate := storetest.NewStatementGate()
 	database, link := storetest.LinkedStore(t, storetest.Open(t), gate)
-	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, issuers{}, nil))
+	start := time.Date(2026, time.November, 28, 7, 0, 0, 0, time.UTC)
+	fake := clocktest.New(start)
+	server := httptest.NewServer(readyzHandler(database, fake, clock.Deadline{}, nil, nil, nil))
 	defer server.Close()
-	requireReadyz(t, server.URL, time.Second)
+	ctx := testwait.Context(t)
+	if got := readReadyzUnder(ctx, server.URL); !got.matches(nil) {
+		t.Fatalf("/readyz = %+v, want ready", got)
+	}
 
 	connections := make(chan *pgx.Conn, 1)
 	gate.Arm(func(data pgx.TraceQueryStartData) bool { return data.SQL == "select 1" }, func(_ context.Context, conn *pgx.Conn) {
 		t.Cleanup(link.Hold(t, conn))
 		connections <- conn
 	})
-	requireReadyz(t, server.URL, 2*time.Second, "database")
-	testwait.Receive(t, "the failed readiness probe's health connection", connections)
-	requireReadyz(t, server.URL, time.Second)
+	answered := make(chan readyzObservation, 1)
+	go func() { answered <- readReadyzUnder(ctx, server.URL) }()
+	const bound = time.Second
+	due := start.Add(bound)
+	fake.AwaitArmedAt(t, "the readiness probe's bound on the fake", due)
+	testwait.Receive(t, "the readiness probe's health connection", connections)
+	fake.Advance(bound - time.Nanosecond)
+	if armed := fake.Armed(); len(armed) != 1 || !armed[0].Equal(due) {
+		t.Fatalf("a nanosecond before the bound the fake holds %v, want the probe's bound %s alone, not yet fired", armed, due.Format(time.RFC3339Nano))
+	}
+	fake.Advance(time.Nanosecond)
+	if got := testwait.Receive(t, "the probe's answer once the fake reaches its bound", answered); !got.matches([]string{"database"}) {
+		t.Fatalf("/readyz at its bound = %+v, want missing [database]", got)
+	}
+	if got := readReadyzUnder(ctx, server.URL); !got.matches(nil) {
+		t.Fatalf("/readyz while the timed-out connection is held = %+v, want ready", got)
+	}
 }
 
 func TestReadyzIsReadyOverADatabaseANewerBuildMigratedFurther(t *testing.T) {
@@ -978,8 +1002,8 @@ func TestReadyzIsReadyOverADatabaseANewerBuildMigratedFurther(t *testing.T) {
 	requireServedAsset(t, p)
 }
 
-//nolint:paralleltest // it holds a step to a wall-clock bound load could break: checkReadyzDatabaseLoss's 1200 ms for /readyz around the server's one-second health ping (readyzTimeout) while the database is black-holed.
 func TestAReadyServerTurnsNotReadyWhileTheDatabaseIsUnreachable(t *testing.T) {
+	t.Parallel()
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")
@@ -993,7 +1017,9 @@ func TestAReadyServerTurnsNotReadyWhileTheDatabaseIsUnreachable(t *testing.T) {
 func checkReadyzDatabaseLoss(t *testing.T, p *dispatchProcess, blocked *outage) {
 	t.Helper()
 	blocked.Store(true)
-	requireReadyz(t, p.url(""), 1200*time.Millisecond, "database")
+	if got := readReadyzUnder(testwait.Context(t), p.url("")); !got.matches([]string{"database"}) {
+		t.Fatalf("/readyz while the database is unreachable = %+v, want missing [database]", got)
+	}
 	blocked.Store(false)
 	waitReadyz(t, p)
 }
@@ -1007,7 +1033,7 @@ func TestAStepOffServerAnswersReadyzOnceItListens(t *testing.T) {
 	p.call(t, http.MethodGet, "/livez", "", http.StatusNoContent)
 }
 
-//nolint:paralleltest // it holds /readyz to 1200 ms around the server's one-second health ping (checkReadyzDatabaseLoss); load could break that bound.
+//nolint:paralleltest // each of its twenty probes of a ready server must answer inside the server's one-second health ping (readyzTimeout): a wall-clock bound load could break.
 func TestAReadyServerReadsNoReleasePrerequisiteAgain(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)

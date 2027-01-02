@@ -35,7 +35,7 @@ func writeReadyz(w http.ResponseWriter, missing []string) {
 	routing.WriteJSON(w, http.StatusServiceUnavailable, readyzResponse{Missing: missing})
 }
 
-func readyzHandler(database *store.Store, release *readiness.Build, outbox outboxStatus, access natsAccesses) http.HandlerFunc {
+func readyzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadline, release *readiness.Build, outbox outboxStatus, access natsAccesses) http.HandlerFunc {
 	var prerequisitesDone atomic.Bool
 	prerequisitesDone.Store(release == nil)
 	databaseMissing := func(r *http.Request) []string {
@@ -43,12 +43,12 @@ func readyzHandler(database *store.Store, release *readiness.Build, outbox outbo
 		case database == nil:
 			return []string{"database"}
 		case prerequisitesDone.Load():
-			if database.Pool.PingHealthWithin(r.Context(), readyzTimeout) != nil {
+			if database.Pool.PingHealthBy(r.Context(), probeClock, d, readyzTimeout) != nil {
 				return []string{"database"}
 			}
 			return nil
 		}
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), readyzTimeout)
+		ctx, cancel := d.WithTimeout(probeClock, context.WithoutCancel(r.Context()), readyzTimeout)
 		report, err := readiness.Check(ctx, database.Pool, *release)
 		cancel()
 		switch {

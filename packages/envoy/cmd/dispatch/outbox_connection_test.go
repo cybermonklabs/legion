@@ -186,9 +186,9 @@ func requireStoredOnceInOrder(t *testing.T, adminURL, issue string, written []mo
 	}
 }
 
-func serveReadyz(database *store.Store, outbox outboxStatus) (int, readyzResponse, error) {
+func serveReadyz(database *store.Store, outbox outboxStatus, deadline clock.Deadline) (int, readyzResponse, error) {
 	response := httptest.NewRecorder()
-	readyzHandler(database, nil, outbox, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	readyzHandler(database, clock.Real(), deadline, nil, outbox, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
 	var body readyzResponse
 	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
 		return 0, body, fmt.Errorf("decode /readyz %s: %w", response.Body, err)
@@ -198,7 +198,7 @@ func serveReadyz(database *store.Store, outbox outboxStatus) (int, readyzRespons
 
 func readyzOf(t *testing.T, database *store.Store, outbox outboxStatus) (int, readyzResponse) {
 	t.Helper()
-	code, body, err := serveReadyz(database, outbox)
+	code, body, err := serveReadyz(database, outbox, clock.DeadlineAt(testwait.GiveUpAt(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +230,7 @@ func outboxRefusalProbes(t *testing.T, database *store.Store, path *envoybustest
 	deadline := clock.DeadlineAt(testwait.GiveUpAt(t))
 	return []func() error{
 		func() error {
-			code, body, err := serveReadyz(database, path)
+			code, body, err := serveReadyz(database, path, deadline)
 			if err == nil && (code != http.StatusServiceUnavailable || !slices.Equal(body.Missing, []string{"outbox_inbox"})) {
 				err = fmt.Errorf("/readyz with the outbox's inbox refused = %d %+v, want 503 missing outbox_inbox", code, body)
 			}

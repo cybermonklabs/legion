@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
@@ -101,7 +102,7 @@ func TestReadyzNamesWhatEachNATSConnectionMisses(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			response := httptest.NewRecorder()
-			readyzHandler(nil, nil, row.outbox, row.access).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+			readyzHandler(nil, clock.Real(), clock.Deadline{}, nil, row.outbox, row.access).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
 			var got readyzResponse
 			if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil {
 				t.Fatalf("read /readyz %s: %v", response.Body, err)
