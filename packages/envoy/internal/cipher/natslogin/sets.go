@@ -45,7 +45,7 @@ func (s *Sets) JudgeReady() error {
 
 // Stands is whether the process stands in the login's queue now, at today's servers and at the new ones.
 func (s *Sets) Stands() (today, native bool) {
-	stands := func(service *natscallout.Service) bool { return service != nil && service.LoginState().Level >= 0 }
+	stands := func(service *natscallout.Service) bool { return service != nil }
 	return stands(s.today.Load()), stands(s.native.Load())
 }
 

@@ -71,7 +71,7 @@ func newAnswering(settings Settings, login *natslogin.Login, sets *natslogin.Set
 	return a
 }
 
-func (a *answering) looks() []*look { return []*look{a.keys, a.database, a.session} }
+func (a *answering) looks() []*look { return []*look{a.keys, a.database} }
 
 func (a *answering) ask(ctx context.Context) (id string, inTime bool, err error) {
 	asking, cancel := a.clock.WithTimeout(ctx, askLimit)

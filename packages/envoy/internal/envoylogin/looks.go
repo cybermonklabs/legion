@@ -73,6 +73,9 @@ func (f *lookFailed) Unwrap() error { return f.cause }
 
 func databaseLook(want string, own func() string, broker func(context.Context) (string, error)) *look {
 	return &look{name: lookDatabase, check: func(ctx context.Context) error {
+		if _, err := broker(ctx); err != nil {
+			return err
+		}
 		switch id := own(); id {
 		case want:
 		case "":
