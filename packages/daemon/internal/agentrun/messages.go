@@ -63,10 +63,13 @@ func (r *runner) stillHolds(ctx context.Context, m acphub.Message) (roleVerdict,
 	cancel()
 	r.mu.Lock()
 	switch {
-	case err != nil:
-		return roleAgain, err
 	case r.changed != before:
 		return roleAgain, nil
+	case errors.Is(err, acphub.ErrNoRoleClient):
+		r.log.Warn("no program answers whether the session still holds the role of a message, so the message goes in", "message", m.ID, "role", m.Role)
+		return roleHeld, nil
+	case err != nil:
+		return roleAgain, err
 	case !held:
 		return roleMoved, nil
 	}
@@ -479,8 +482,7 @@ func (r *runner) settle(t *turn, id string, looks int, read bool) bool {
 	}
 	switch verdict, err := r.stillHolds(r.life, acphub.Message{ID: id, Actor: m.actor, Key: m.key, Role: m.role, Epoch: m.epoch, Blocks: m.blocks}); {
 	case err != nil:
-		r.log.Warn("whether the session still holds the role of a message is not known, so its turn waits", "message", id, "role", m.role, "error", err)
-		return false
+		r.log.Warn("whether the session still holds the role of a message is not known, so its turn starts", "message", id, "role", m.role, "error", err)
 	case verdict == roleAgain:
 		return false
 	case verdict == roleMoved:

@@ -6,24 +6,28 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/legionacp"
 )
 
-// ErrNoRoleClient is HoldsRole's error while no client that sent a message of a role is connected.
+const (
+	roleClientWait = 10 * time.Second
+	roleClientLook = 50 * time.Millisecond
+)
+
+// ErrNoRoleClient is HoldsRole's error when no client that sent a message of a role connects within 10 s.
 var ErrNoRoleClient = errors.New("no client that sends the messages of a role is connected")
 
 // HoldsRole asks the newest connected client that sent a message of a role whether its session still holds role
 // under the claim of this holder epoch, with legionacp.MethodRoleHeld. It fails with ErrNoRoleClient while no such
-// client is connected, and when the client does not answer before ctx ends or it disconnects. The caller starts no
-// turn for the message and does not put it into one after an error: it asks again later.
+// client connects within 10 s or before ctx ends. It fails with another error when the client does not answer
+// before ctx ends or it disconnects. Only the answer false means that another session holds the role.
 func (h *Hub) HoldsRole(ctx context.Context, role string, epoch uint64) (bool, error) {
-	h.mu.Lock()
-	c, session := h.roles, h.session
-	if c == nil {
-		h.mu.Unlock()
-		return false, ErrNoRoleClient
+	c, session, err := h.roleClient(ctx)
+	if err != nil {
+		return false, err
 	}
 	if c.calls == nil {
 		c.calls = map[string]chan request{}
@@ -55,6 +59,27 @@ func (h *Hub) HoldsRole(ctx context.Context, role string, epoch uint64) (bool, e
 		return false, fmt.Errorf("the client disconnected before it answered %s", legionacp.MethodRoleHeld)
 	case <-ctx.Done():
 		return false, ctx.Err()
+	}
+}
+
+func (h *Hub) roleClient(ctx context.Context) (*client, string, error) {
+	waited := time.NewTimer(roleClientWait)
+	defer waited.Stop()
+	looked := time.NewTicker(roleClientLook)
+	defer looked.Stop()
+	for {
+		h.mu.Lock()
+		if h.roles != nil {
+			return h.roles, h.session, nil
+		}
+		h.mu.Unlock()
+		select {
+		case <-looked.C:
+		case <-waited.C:
+			return nil, "", ErrNoRoleClient
+		case <-ctx.Done():
+			return nil, "", ErrNoRoleClient
+		}
 	}
 }
 
