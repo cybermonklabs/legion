@@ -51,7 +51,7 @@ retry:
   rateLimitWalksChain: true
   fallbackReturn: compaction
   fallbackChains:
-    %[1]s: [%[2]s]
+    openai/gpt-small: [%[2]s]
 `
 
 type chainRun struct {
