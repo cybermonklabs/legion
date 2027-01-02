@@ -137,11 +137,16 @@ func main() {
 		}
 		return strings.Join(parts, ".")
 	}
+	named := 0
 	same := func(a, b *decl) (bool, string) {
-		i, j := 0, 0
+		i, j, labels := 0, 0, 0
 		for i < len(a.tokens) || j < len(b.tokens) {
 			if j+1 < len(b.tokens) && (b.tokens[j] == "doctree" || b.tokens[j] == "pmdoc") && b.tokens[j+1] == "." && (i >= len(a.tokens) || a.tokens[i] != b.tokens[j]) {
 				j += 2
+				continue
+			}
+			if j > 0 && j+1 < len(b.tokens) && b.tokens[j+1] == ":" && (b.tokens[j-1] == "{" || b.tokens[j-1] == ",") && (i+1 >= len(a.tokens) || a.tokens[i+1] != ":") {
+				i, j, labels = i, j+2, labels+1
 				continue
 			}
 			if i < len(a.tokens) && j < len(b.tokens) && (a.tokens[i] == b.tokens[j] || pairs[[2]string{a.tokens[i], b.tokens[j]}]) {
@@ -150,6 +155,9 @@ func main() {
 			}
 			at := func(t []string, n int) string { return strings.Join(t[max(0, n-4):min(len(t), n+14)], " ") }
 			return false, "  old: " + at(a.tokens, i) + "\n  new: " + at(b.tokens, j)
+		}
+		if labels > 0 {
+			named++
 		}
 		return true, ""
 	}
@@ -214,5 +222,5 @@ func main() {
 	write("prove-lost.txt", lost)
 	write("prove-new.txt", fresh)
 	write("prove-comments.txt", comments)
-	fmt.Println("declarations:", counts, "changed:", len(changed), "lost:", len(lost), "new:", len(fresh), "comments differ:", len(comments))
+	fmt.Println("literals that now name their fields:", named, "declarations:", counts, "changed:", len(changed), "lost:", len(lost), "new:", len(fresh), "comments differ:", len(comments))
 }

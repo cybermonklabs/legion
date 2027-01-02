@@ -56,6 +56,7 @@ type file struct {
 	fset       *token.FileSet
 	test, x    bool
 	edits      map[int]edit
+	labels     map[int]string
 }
 
 type mover struct {
@@ -181,7 +182,7 @@ func (m *mover) declare(p *packages.Package) {
 		if m.files[name] == nil {
 			src, err := os.ReadFile(path)
 			check(err)
-			m.files[name] = &file{path: path, name: name, src: src, ast: a, fset: p.Fset, test: test, x: strings.HasSuffix(p.Name, "_test"), edits: map[int]edit{}}
+			m.files[name] = &file{path: path, name: name, src: src, ast: a, fset: p.Fset, test: test, x: strings.HasSuffix(p.Name, "_test"), edits: map[int]edit{}, labels: map[int]string{}}
 		}
 		set := func(n *ast.Ident, key, kind string) {
 			if n.Name == "_" || n.Name == "init" && kind == "func" {
@@ -597,6 +598,7 @@ func (m *mover) rewrite(p *packages.Package) {
 			}
 			return true
 		})
+		m.nameFields(p, a, f, chunks)
 		ast.Inspect(a, func(n ast.Node) bool {
 			id, ok := n.(*ast.Ident)
 			if !ok || skip[id] {
@@ -634,6 +636,44 @@ func (m *mover) rewrite(p *packages.Package) {
 			m.comments(f, chunks)
 		}
 	}
+}
+
+// nameFields writes the field names in each literal of a moved struct that staying code makes, since vet asks for them
+// outside the package of the type.
+func (m *mover) nameFields(p *packages.Package, a *ast.File, f *file, chunks []chunk) {
+	off := func(pos token.Pos) int { return p.Fset.Position(pos).Offset }
+	ast.Inspect(a, func(n ast.Node) bool {
+		lit, ok := n.(*ast.CompositeLit)
+		if !ok || len(lit.Elts) == 0 {
+			return true
+		}
+		if _, keyed := lit.Elts[0].(*ast.KeyValueExpr); keyed {
+			return true
+		}
+		of := types.Unalias(p.TypesInfo.TypeOf(lit))
+		if pointer, ok := of.(*types.Pointer); ok {
+			of = types.Unalias(pointer.Elem())
+		}
+		named, ok := of.(*types.Named)
+		if !ok {
+			return true
+		}
+		fields, ok := named.Underlying().(*types.Struct)
+		if !ok || m.key(p, named.Obj()) == "" || !m.ownerMoved(p, named.Obj()) {
+			return true
+		}
+		if c := m.at(f, chunks, off(lit.Pos())); c != nil && c.moved {
+			return true
+		}
+		for i, elt := range lit.Elts {
+			name := fields.Field(i).Name()
+			if to := m.rename[m.key(p, fields.Field(i))]; to != "" {
+				name = to
+			}
+			f.labels[off(elt.Pos())] = name + ": "
+		}
+		return true
+	})
 }
 
 func (m *mover) ownerMoved(p *packages.Package, o types.Object) bool {
@@ -686,12 +726,17 @@ func (m *mover) comments(f *file, chunks []chunk) {
 
 func (f *file) cut(from, to int) string {
 	var es []edit
+	for at, label := range f.labels {
+		if at >= from && at < to {
+			es = append(es, edit{at, at, label})
+		}
+	}
 	for _, e := range f.edits {
 		if e.from >= from && e.to <= to {
 			es = append(es, e)
 		}
 	}
-	sort.Slice(es, func(i, j int) bool { return es[i].from < es[j].from })
+	sort.SliceStable(es, func(i, j int) bool { return es[i].from < es[j].from })
 	var out strings.Builder
 	at := from
 	for _, e := range es {
@@ -751,7 +796,7 @@ func (m *mover) write() {
 			}
 		}
 		switch {
-		case moved == 0 && len(f.edits) == 0:
+		case moved == 0 && len(f.edits) == 0 && len(f.labels) == 0:
 			continue
 		case moved == len(chunks) && own && moved > 0 && len(origins[f.name]) == 1:
 			text := f.cut(0, len(f.src))

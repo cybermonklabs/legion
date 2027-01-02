@@ -181,6 +181,7 @@ go_library(
         "source_lines.go",
         "splice.go",
         "table.go",
+        "table_grid.go",
         "table_rows.go",
         "task_form_comments.go",
         "tasks.go",
