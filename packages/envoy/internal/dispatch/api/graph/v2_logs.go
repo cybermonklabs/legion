@@ -98,7 +98,7 @@ func readWithin(edges *refs.Query, query referencesV2Query, ref text.Ref) error 
 			strings.Join(refs.WithinKinds, ","), strings.Join(query.Kind, ","))
 	}
 	if query.DependencyKind != "" {
-		return core.Errorf(apicode.InvalidReference, "within=true reads no depends_on edge, and dependency_kind picks among those: leave out one of the two")
+		return core.Errorf(apicode.InvalidReference, "within=true reads no needs between components, and dependency_kind picks among those: leave out one of the two")
 	}
 	edges.Within = true
 	return nil

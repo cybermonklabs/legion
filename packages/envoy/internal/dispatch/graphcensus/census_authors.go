@@ -398,18 +398,18 @@ func recordedSessions(authors string) string {
 // every message event recorded, the target of each mention a comment's create or edit event named,
 // and each role an answer's text named (an ask.answered event's named_targets). A node is history
 // and never goes, so an issue routed to one role and then re-routed to another still owes the first
-// its node and its page: issues.route names only the second, and the issue's own events name both.
+// its node: issues.route names only the second, and the issue's own events name both.
 //
-// It is one definition read by two: the census's role and page row side (roleNames)
+// It is one definition read by two: the census's role row side (roleNames)
 // and the backfill's role pass (backfillRoles), so the roles the backfill gives a node are
-// exactly the roles the census holds to one. The publisher writes a role's node and its page from
+// exactly the roles the census holds to one. The publisher writes a role's node from
 // those same fields of those same events (outbox.addressedRoles), whether or not it routed
 // anything to the role. Every role a row names now was named by the event its write appended, so
 // the two sides agree once the outbox has read the log; a role named by an event the outbox has
 // not read yet is a row with no node until it does.
 //
 // It reads every event of eight types, which no index narrows, so a census reads it once and binds
-// the names into every statement that reads the role and page rows (projection.names).
+// the names into every statement that reads the role rows (projection.names).
 const addressedRoles = `
 	select name, min(event) as event from (
 		select substring(d.target from 6) as name, null::bigint as event
@@ -444,7 +444,7 @@ const addressedRoles = `
 	group by name`
 
 // roleNames is the role row side as a kind binds it (projection.names): the name of every role
-// addressedRoles names, which the role kind and the page kind both read.
+// addressedRoles names.
 const roleNames = `select addressed.name from (` + addressedRoles + `) addressed`
 
 // readNames reads the row side a kind binds (projection.names) once for a run of the census, in

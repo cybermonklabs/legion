@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func TestTheBackfillGivesEveryRoleTheCensusNamesItsNodeAndItsPage(t *testing.T) {
+func TestTheBackfillGivesEveryRoleTheCensusNamesItsNode(t *testing.T) {
 	const (
 		routedFirst = "backfill-route-first"
 		routedNow   = "backfill-route-now"
