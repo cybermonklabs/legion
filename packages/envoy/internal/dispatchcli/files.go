@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/clikit"
+	"github.com/spf13/cobra"
 	"golang.org/x/text/encoding/unicode"
 )
 
@@ -50,13 +51,57 @@ func stdinPath(value string) bool {
 	return value == "/dev/stdin" || value == "/dev/fd/0" || value == "/proc/self/fd/0"
 }
 
+func bareDash(flag string) string {
+	return fmt.Sprintf(`--%s - sends the one character "-". --%s-file <path> reads --%s from a file, and --%s-file - reads it from stdin. One flag of a call may read stdin.`, flag, flag, flag, flag)
+}
+
+func bareDashes(problems []string) error {
+	refusal := clikit.Usage(problems...)
+	refusal.Bare = true
+	return refusal
+}
+
+func refuseBareDashes(cmd *cobra.Command, words []string) error {
+	call := callArgs(cmd, words)
+	var problems []string
+	seen := make(map[string]bool)
+	for i := 0; i < len(call); i++ {
+		if call[i] == "--" {
+			break
+		}
+		if !strings.HasPrefix(call[i], "--") {
+			continue
+		}
+		name, value, inline := strings.Cut(call[i][2:], "=")
+		flag := cmd.Flags().Lookup(name)
+		if flag == nil {
+			continue
+		}
+		if !inline {
+			if flag.NoOptDefVal != "" || i+1 == len(call) {
+				continue
+			}
+			i++
+			value = call[i]
+		}
+		if value == "-" && !seen[name] && cmd.Flags().Lookup(name+"-file") != nil {
+			seen[name] = true
+			problems = append(problems, bareDash(name))
+		}
+	}
+	if len(problems) == 0 {
+		return nil
+	}
+	return bareDashes(problems)
+}
+
 // ReadTextValue applies the text flag policy using the supplied byte reader for the file form.
 func ReadTextValue(flag, inline, file string, readFile func(flag, path string, limit int64) ([]byte, error)) (string, error) {
 	flag = strings.TrimPrefix(flag, "--")
 	if file == "" {
 		switch inline {
 		case "-":
-			return "", clikit.Usage(fmt.Sprintf(`--%s - sends the one character "-". --%s-file <path> reads --%s from a file, and --%s-file - reads it from stdin. One flag of a call may read stdin.`, flag, flag, flag, flag))
+			return "", bareDashes([]string{bareDash(flag)})
 		case "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0":
 			return "", clikit.Usage(fmt.Sprintf("--%s names standard input. Use --%s-file - to read it.", flag, flag))
 		}

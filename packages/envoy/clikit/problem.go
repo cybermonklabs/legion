@@ -54,10 +54,12 @@ type Step = problem.Step
 // Problem is a single RFC 9457 error. Supply text that is safe to print in public logs.
 type Problem = problem.Problem
 
-// CommandError carries an exit status and one problem.
+// CommandError carries an exit status and one problem. Bare keeps a usage refusal to its own
+// problems: the program adds no list of allowed flags and no example to it.
 type CommandError struct {
 	Exit    int
 	Problem Problem
+	Bare    bool
 }
 
 // Error implements error.

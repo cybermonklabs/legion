@@ -106,6 +106,9 @@ func (r *registrar) Add(parent, cmd *cobra.Command, command Command) {
 	}
 	if command.Run != nil {
 		cmd.RunE = func(cmd *cobra.Command, args []string) error {
+			if err := refuseBareDashes(cmd, args); err != nil {
+				return err
+			}
 			selected, err := selectTool(cmd, decl, alternatives)
 			if err != nil {
 				return err

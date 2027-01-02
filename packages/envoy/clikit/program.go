@@ -528,21 +528,23 @@ func (p *Program) refuse(cmd *cobra.Command, args []string, err error) int {
 			noun = "problem"
 		}
 		problem.Detail = fmt.Sprintf("%s was not called: %d %s", cmd.CommandPath(), count, noun)
-		var flags []string
-		for _, flag := range flagsOf(cmd, p.decls[cmd]) {
-			flags = append(flags, "--"+flag.Name)
+		if !failure.Bare {
+			var flags []string
+			for _, flag := range flagsOf(cmd, p.decls[cmd]) {
+				flags = append(flags, "--"+flag.Name)
+			}
+			example := cmd.CommandPath() + " --help"
+			if cmd.DisableFlagParsing {
+				example = p.Root.Name() + " help " + strings.TrimPrefix(cmd.CommandPath(), p.Root.Name()+" ")
+			}
+			if examples := p.decls[cmd].Examples; len(examples) != 0 {
+				example = examples[0].Command
+			}
+			if problem.Hint != "" {
+				problem.Hint += "\n"
+			}
+			problem.Hint += "Allowed flags: " + strings.Join(flags, ", ") + "\nExample: " + example
 		}
-		example := cmd.CommandPath() + " --help"
-		if cmd.DisableFlagParsing {
-			example = p.Root.Name() + " help " + strings.TrimPrefix(cmd.CommandPath(), p.Root.Name()+" ")
-		}
-		if examples := p.decls[cmd].Examples; len(examples) != 0 {
-			example = examples[0].Command
-		}
-		if problem.Hint != "" {
-			problem.Hint += "\n"
-		}
-		problem.Hint += "Allowed flags: " + strings.Join(flags, ", ") + "\nExample: " + example
 	}
 	_ = WriteProblem(cmd.ErrOrStderr(), jsonRequested(cmd, args), failure.Problem)
 	return failure.Exit
