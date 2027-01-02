@@ -66,7 +66,7 @@ type Turn struct {
 
 type part struct {
 	took, pages, requests []float64
-	uses                  []map[string]Use
+	uses, within          []map[string]Use
 	sent                  []map[string]float64
 	plans                 map[string]Plan
 	set                   int
@@ -77,7 +77,7 @@ type part struct {
 }
 
 func (p part) and(more part) part {
-	return part{took: slices.Concat(p.took, more.took), pages: slices.Concat(p.pages, more.pages), requests: slices.Concat(p.requests, more.requests), uses: slices.Concat(p.uses, more.uses), sent: slices.Concat(p.sent, more.sent)}
+	return part{took: slices.Concat(p.took, more.took), pages: slices.Concat(p.pages, more.pages), requests: slices.Concat(p.requests, more.requests), uses: slices.Concat(p.uses, more.uses), within: slices.Concat(p.within, more.within), sent: slices.Concat(p.sent, more.sent)}
 }
 
 func shareOf(runs, round int) int {
@@ -267,9 +267,13 @@ func (b *Bench) turn(ctx context.Context, turn *Turn, runs int, left *time.Durat
 
 func (b *Bench) items(ctx context.Context, turns []*Turn) ([]Item, error) {
 	var texts map[string]string
+	var outlines map[string]Word
 	if slices.ContainsFunc(turns, func(turn *Turn) bool { return turn.item.Write }) {
 		var err error
 		if texts, err = textsOf(ctx, b.DB); err != nil {
+			return nil, err
+		}
+		if outlines, err = outlinesWithin(ctx, b.DB); err != nil {
 			return nil, err
 		}
 	}
@@ -296,6 +300,14 @@ func (b *Bench) items(ctx context.Context, turns []*Turn) ([]Item, error) {
 		item.Runs, item.Pages, item.Median, item.Request, item.Takes = whole.Runs, whole.Pages, whole.Median, whole.Request, taken
 		if item.Write {
 			item.Plans = turn.plans
+			for _, one := range append(slices.Collect(maps.Values(item.Sets)), item) {
+				if one.Takes == nil {
+					continue
+				}
+				for id, inner := range one.Takes.Within {
+					one.Takes.Within[id] = Inner{inner.Pages, outlines[id]}
+				}
+			}
 		}
 		items[i] = item
 	}
@@ -403,6 +415,10 @@ func (b *Bench) counts(ctx context.Context, runs int, do func(context.Context) e
 	if err != nil {
 		return part{}, err
 	}
+	within, err := countedAt(ctx, b.DB, false)
+	if err != nil {
+		return part{}, err
+	}
 	var got part
 	for range runs {
 		var now map[entry]counter
@@ -419,6 +435,11 @@ func (b *Bench) counts(ctx context.Context, runs int, do func(context.Context) e
 		}
 		uses, _ := gained(before, now)
 		got.uses, got.sent, before = append(got.uses, uses), append(got.sent, timesSent(sent)), now
+		if now, err = countedAt(ctx, b.DB, false); err != nil {
+			return part{}, err
+		}
+		uses, _ = gained(within, now)
+		got.within, within = append(got.within, uses), now
 	}
 	return got, nil
 }

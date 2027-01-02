@@ -752,6 +752,32 @@ func TestAWriteCountsThePagesThatATriggerReadsAtItsEnd(t *testing.T) {
 	}
 }
 
+func TestAWriteNamesTheStatementThatReadsWithinItsTrigger(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	bench, server := opened(t, 0)
+	if err := onesource.Named(ctx, bench.DB); err != nil {
+		t.Skip("PostgreSQL counts no statements here: ", err)
+	}
+	mustExec(t, bench.DB, `create extension if not exists pg_stat_statements`)
+	mustExec(t, server.conn, `set pg_stat_statements.track = 'all'`)
+	var pages float64
+	if err := bench.DB.QueryRow(ctx, `select (pg_relation_size('notes') / current_setting('block_size')::int)::float8`).Scan(&pages); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, bench.DB, `create table public.inner_read (id int)`)
+	mustExec(t, bench.DB, `create trigger at_once after insert on inner_read for each row execute function read_all()`)
+	items := written(t, bench, &onesource.Shop{Session: "s"}, rowFor("light"), rowFor("heavy"), rowFor("inner_read"))
+	if len(items) != 3 || len(items[0].Takes.Within) != 0 || len(items[1].Takes.Within) != 0 || len(items[2].Takes.Within) != 1 {
+		t.Fatalf("within a plain row run %v, within one whose trigger waits for the end %v, within one whose trigger reads at once %v", items[0].Takes.Within, items[1].Takes.Within, items[2].Takes.Within)
+	}
+	for _, inner := range items[2].Takes.Within {
+		if inner.Said != "select notes" || inner.Pages < pages || inner.Pages > items[2].Pages {
+			t.Errorf("the statement of the trigger is %+v; want the %v pages of the notes and no more than the %v of the whole write", inner, pages, items[2].Pages)
+		}
+	}
+}
+
 func TestWhatTheServerSendsWhileNobodyAsksIsNoPartOfARequest(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

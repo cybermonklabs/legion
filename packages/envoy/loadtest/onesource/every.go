@@ -21,8 +21,12 @@ type counter struct {
 }
 
 func everyCount(ctx context.Context, db *pgx.Conn) (map[entry]counter, error) {
+	return countedAt(ctx, db, true)
+}
+
+func countedAt(ctx context.Context, db *pgx.Conn, top bool) (map[entry]counter, error) {
 	rows, err := db.Query(ctx, `select queryid::text, userid::text, calls::float8, total_exec_time::float8, shared_blk_read_time::float8, (shared_blks_hit + shared_blks_read)::float8, stats_since
-		from pg_stat_statements(false) where toplevel and queryid is not null and dbid = (select oid from pg_database where datname = current_database())`)
+		from pg_stat_statements(false) where toplevel = $1 and queryid is not null and dbid = (select oid from pg_database where datname = current_database())`, top)
 	if err != nil {
 		return nil, Fail("every statement that the database counts", err)
 	}
@@ -68,7 +72,31 @@ func gained(before, after map[entry]counter) (all map[string]Use, forgot []strin
 }
 
 func textsOf(ctx context.Context, db *pgx.Conn) (map[string]string, error) {
-	rows, err := db.Query(ctx, `select queryid::text, min(query) from pg_stat_statements where toplevel and queryid is not null and dbid = (select oid from pg_database where datname = current_database()) group by 1`)
+	return textsAt(ctx, db, true)
+}
+
+func outlinesWithin(ctx context.Context, db *pgx.Conn) (map[string]Word, error) {
+	texts, err := textsAt(ctx, db, false)
+	if err != nil || len(texts) == 0 {
+		return nil, err
+	}
+	here, err := column(ctx, db, namesHere)
+	if err != nil {
+		return nil, Fail("the names of the tables and functions", err)
+	}
+	names := map[string]bool{}
+	for _, name := range here {
+		names[name] = true
+	}
+	outlines := map[string]Word{}
+	for id, text := range texts {
+		outlines[id] = Outlined(text, names)
+	}
+	return outlines, nil
+}
+
+func textsAt(ctx context.Context, db *pgx.Conn, top bool) (map[string]string, error) {
+	rows, err := db.Query(ctx, `select queryid::text, min(query) from pg_stat_statements where toplevel = $1 and queryid is not null and dbid = (select oid from pg_database where datname = current_database()) group by 1`, top)
 	if err != nil {
 		return nil, Fail("the statements that the database counts", err)
 	}

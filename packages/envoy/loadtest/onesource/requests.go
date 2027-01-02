@@ -25,6 +25,15 @@ type Taken struct {
 	Commits   []string           `json:"commits,omitempty"`
 	Aside     map[string]Sends   `json:"aside,omitempty"`
 	RequestMs float64            `json:"request_ms,omitempty"`
+	Within    map[string]Inner   `json:"within,omitempty"`
+}
+
+// Inner is a statement that runs within those of a request, as in a trigger, where the database counts such
+// statements: what it reads for one request, which its outer statement counts too, and its verbs and the names of
+// the tables and functions in it.
+type Inner struct {
+	Pages float64 `json:"pages"`
+	Said  Word    `json:"said,omitempty"`
 }
 
 // Cost is what one call of a statement takes, without the reads from disk and the waits for locks.

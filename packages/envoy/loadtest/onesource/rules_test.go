@@ -132,7 +132,8 @@ func TestAnItemThatReadsMoreWithOneSetOfStatisticsIsALoss(t *testing.T) {
 		for i, each := range pages {
 			set := onesource.Item{Runs: 10, Pages: each, Median: 10}
 			if write {
-				set.Takes = &onesource.Taken{Calls: map[string]float64{"7": 2}, Alone: map[string]onesource.Cost{"7": {Pages: each / 2, WorkMs: 5}}}
+				set.Takes = &onesource.Taken{Calls: map[string]float64{"7": 2}, Alone: map[string]onesource.Cost{"7": {Pages: each / 2, WorkMs: 5}},
+					Within: map[string]onesource.Inner{"8": {Pages: each / 2, Said: "select notes"}, "9": {Pages: each, Said: "select people"}, "10": {Pages: each / 100}}}
 			} else {
 				set.Plans = map[string]onesource.Plan{"7": {Node: onesource.Node{Kind: "Index Scan", Index: fmt.Sprintf("by_%d", int(each)), Hit: each}}}
 			}
@@ -174,6 +175,13 @@ func TestAnItemThatReadsMoreWithOneSetOfStatisticsIsALoss(t *testing.T) {
 		}
 		if most := found.Losses[0].Most; c.set > 0 && (most.ID != "7" || !c.before[0].Write && (most.PlanBefore != fmt.Sprintf("Index Scan by_%d", int(c.was)) || most.PlanAfter != fmt.Sprintf("Index Scan by_%d", int(c.is)))) {
 			t.Errorf("%s: the statement that grew the most is %+v", c.name, most)
+		}
+		var within []onesource.Deeper
+		if c.before[0].Write {
+			within = []onesource.Deeper{{ID: "9", Said: "select people", Before: c.was, After: c.is}, {ID: "8", Said: "select notes", Before: c.was / 2, After: c.is / 2}}
+		}
+		if got := found.Losses[0].Within; !slices.Equal(got, within) {
+			t.Errorf("%s: within its statements %+v read more; want %+v", c.name, got, within)
 		}
 	}
 }

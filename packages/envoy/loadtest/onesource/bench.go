@@ -245,6 +245,14 @@ func (p part) sentEach(text string) float64 {
 
 func (b *Bench) taken(plans map[string]Plan, texts map[string]string, runs part) Taken {
 	taken := Taken{Calls: map[string]float64{}, Alone: map[string]Cost{}, Aside: map[string]Sends{}}
+	for id, use := range middleUse(runs.within) {
+		if use.Pages > pagesMargin {
+			if taken.Within == nil {
+				taken.Within = map[string]Inner{}
+			}
+			taken.Within[id] = Inner{Pages: use.Pages}
+		}
+	}
 	for id, use := range middleUse(runs.uses) {
 		text, commit := texts[id], commits.MatchString(texts[id])
 		_, own := plans[id]

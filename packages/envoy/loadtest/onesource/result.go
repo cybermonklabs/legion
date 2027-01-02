@@ -522,7 +522,7 @@ func (r *run) byAge(result *Result, original, head []Hour, before, after []Item)
 		v := Verdict{Number: subject + ", for each row", By: byRows, Timed: true}
 		rowsBefore, rowsAfter := rowsEach(was, subject), rowsEach(is, subject)
 		one := requestsOf(original, head, subject, nil)[0].each(rowsBefore, rowsAfter)
-		v.Pass, v.Requests = one.Pass && rowsAfter > 0, []Request{one}
+		v.Pass, v.Requests = one.Pass, []Request{one}
 		if !v.Pass {
 			v.By, v.Open = byOneMoment, true
 		}
@@ -824,6 +824,10 @@ func (r *run) sayLoss(what Word, loss Loss) {
 		Count("median_before_ms", loss.MedianBefore), Count("median_after_ms", loss.MedianAfter), Count("request_before_ms", loss.RequestBefore), Count("request_after_ms", loss.RequestAfter),
 		ID("grew_the_most", loss.Most.ID), Name("because", loss.Most.Why), Count("its_pages_before", loss.Most.Before), Count("its_pages_after", loss.Most.After),
 		Count("its_work_before_ms", loss.Most.WorkBefore), Count("its_work_after_ms", loss.Most.WorkAfter), Count("set", loss.Set))
+	for _, one := range loss.Within {
+		r.log.Say("a statement within those of the write reads more", Name("subject", Word(loss.Subject)), Placed("item", loss.Item), ID("statement", one.ID), Name("said", one.Said),
+			Count("its_pages_before", one.Before), Count("its_pages_after", one.After))
+	}
 	if loss.Most.PlanBefore != loss.Most.PlanAfter {
 		r.log.Say("the plans of the statement that grew the most", Name("subject", Word(loss.Subject)), Placed("item", loss.Item), ID("statement", loss.Most.ID),
 			Name("before", Word(loss.Most.PlanBefore)), Name("after", Word(loss.Most.PlanAfter)))

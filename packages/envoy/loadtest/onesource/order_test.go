@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -74,7 +75,7 @@ type world struct {
 	shut, sets                                  []string
 	clone                                       string
 	followed                                    float64
-	unnamed                                     bool
+	unnamed, nested                             bool
 	ran                                         map[string]bool
 	drifts                                      []onesource.Drift
 	half                                        int
@@ -95,6 +96,7 @@ type world struct {
 	toldAt                                      time.Time
 	rare                                        map[onesource.Build][]float64
 	rareAside                                   map[onesource.Build]map[string]onesource.Sends
+	rarePages                                   map[onesource.Build]float64
 }
 
 func newWorld() *world {
@@ -265,6 +267,9 @@ func (w *world) Alone(_ context.Context, build onesource.Build, pass onesource.P
 	if cost, set := w.cost[build]; set {
 		item.Pages *= cost
 	}
+	if w.nested {
+		item.Takes = &onesource.Taken{Calls: map[string]float64{"1": 1}, Alone: map[string]onesource.Cost{"1": {Pages: item.Pages}}, Within: map[string]onesource.Inner{"9": {Pages: item.Pages - 2, Said: "select notes"}}}
+	}
 	if runs, set := w.runs[build]; set {
 		item.Runs = runs
 	}
@@ -279,7 +284,9 @@ func (w *world) Alone(_ context.Context, build onesource.Build, pass onesource.P
 	}
 	if w.ids != nil {
 		asked := w.now
-		item.ToldAt, w.toldAt = &asked, asked
+		if item.ToldAt = &asked; build == onesource.Graph && w.toldAt.IsZero() {
+			w.toldAt = asked
+		}
 	}
 	if w.inPlan != "" && build == onesource.Graph {
 		item.Plans = map[string]onesource.Plan{"1": {Node: onesource.Node{Index: w.inPlan}}}
@@ -316,6 +323,9 @@ func (w *world) Alone(_ context.Context, build onesource.Build, pass onesource.P
 	for i := range items {
 		if w.slows != nil && items[i].Write {
 			items[i].Request += w.slows(build, len(w.held))
+		}
+		if items[i].Write && w.rounds != nil {
+			items[i].Rounds = slices.Clone(item.Rounds)
 		}
 	}
 	if w.none {
@@ -370,7 +380,7 @@ func (w *world) Hour(_ context.Context, build onesource.Build, name string) (one
 	for i, work := range w.rare[build] {
 		name := fmt.Sprintf("a rare family %d", i)
 		hour.Ungated = append(hour.Ungated, onesource.Ungated{Name: "p95 of " + name, Subject: name, Limit: 300, Why: "the hour held no request of it"}, onesource.Ungated{Name: "p99 of " + name, Subject: name, Limit: 1000, Why: "the hour held no request of it"})
-		hour.Requests[name] = onesource.Taken{Calls: map[string]float64{name: 1}, Alone: map[string]onesource.Cost{name: {Pages: 100, WorkMs: work}}, Aside: w.rareAside[build]}
+		hour.Requests[name] = onesource.Taken{Calls: map[string]float64{name: 1}, Alone: map[string]onesource.Cost{name: {Pages: 100 * cmp.Or(w.rarePages[build], 1), WorkMs: work}}, Aside: w.rareAside[build]}
 	}
 	if taken, sent := hour.Requests[subject]; sent {
 		taken.Aside = w.beyond[build]
@@ -838,6 +848,36 @@ func TestTwoRunsMeasureTheTwoHalvesAtOneTime(t *testing.T) {
 		if result := w.result(); !result.PartTwoPassed || result.PartTwo[0].Original != one.kept[0].Loads["original-1"].Numbers[0].Value || w.kept[1].Picks.Salt != one.kept[0].Picks.Salt {
 			t.Errorf("%s: part 2 is %+v with the items %+v; want the hours and the items of the first half", c.name, result.PartTwo[0], w.kept[1].Picks)
 		}
+	}
+}
+
+func TestASecondHalfThatStartsAgainAfterTheOtherOneEndedStillComparesWithIt(t *testing.T) {
+	t.Parallel()
+	one, options := newWorld(), usual()
+	options.Half, options.Apart = 1, true
+	one.passes(t, options)
+	options.Half = 2
+	w := newWorld()
+	w.dies = "drop"
+	f := &fromAnotherRun{world: w, firsts: []*onesource.Half{one.kept[0]}}
+	options.Pause = func(_ context.Context, long time.Duration) error {
+		w.now = w.now.Add(long)
+		return nil
+	}
+	starts := func() (err error, lost bool) {
+		defer func() {
+			if e := recover(); e != nil {
+				_, lost = e.(died)
+			}
+		}()
+		clock := func() time.Time { return w.now }
+		return onesource.Run(t.Context(), onesource.NewLog(io.Discard, clock), w, f, clock, options), false
+	}
+	if _, lost := starts(); !lost {
+		t.Fatal("the pod stands")
+	}
+	if err, lost := starts(); err != nil || lost || !w.result().PartTwoPassed || w.result().PartTwo[0].Original != one.kept[0].Loads["original-1"].Numbers[0].Value {
+		t.Errorf("the second start ends with %v, lost %v; want the hours of the first half", err, lost)
 	}
 }
 
@@ -1532,9 +1572,9 @@ func TestARowThatIsMissingWithTheHeadHasToBeTooOld(t *testing.T) {
 		return id + "@" + strconv.FormatInt(w.now.Add(-ago).Unix(), 36)
 	}
 	probe := newWorld()
-	began, options := probe.now, usual()
-	probe.ids, options.SkipDeletion = map[onesource.Build][]string{}, true
-	probe.passes(t, options)
+	began := probe.now
+	probe.ids = map[onesource.Build][]string{}
+	probe.passes(t, usual())
 	listed := probe.toldAt.Sub(began)
 	for _, c := range []struct {
 		name string
@@ -1544,6 +1584,9 @@ func TestARowThatIsMissingWithTheHeadHasToBeTooOld(t *testing.T) {
 		{"each row is there", func(w *world) ([]string, []string) { all := []string{row(w, "a", time.Hour)}; return all, all }, 0},
 		{"one has become too old", func(w *world) ([]string, []string) {
 			return []string{row(w, "a", time.Hour), row(w, "b", 7*24*time.Hour-time.Hour)}, []string{row(w, "a", time.Hour)}
+		}, 0},
+		{"one became too old before the list ran", func(w *world) ([]string, []string) {
+			return []string{row(w, "a", time.Hour), row(w, "b", 7*24*time.Hour-listed+time.Minute)}, []string{row(w, "a", time.Hour)}
 		}, 0},
 		{"one is missing and not too old", func(w *world) ([]string, []string) {
 			return []string{row(w, "a", time.Hour), row(w, "b", 6*24*time.Hour)}, []string{row(w, "a", time.Hour)}
@@ -1561,6 +1604,12 @@ func TestARowThatIsMissingWithTheHeadHasToBeTooOld(t *testing.T) {
 		if out := w.passes(t, usual()); w.exit != c.exit || !strings.Contains(out, `"the rows of a list that goes by their age"`) {
 			t.Errorf("%s: the run ends with %d, %q", c.name, w.exit, w.result().NotPassed)
 		}
+	}
+	none := onesource.Item{IDs: []string{}}
+	if kept, err := json.Marshal(none); err != nil {
+		t.Fatal(err)
+	} else if none = (onesource.Item{}); json.Unmarshal(kept, &none) != nil || none.IDs == nil {
+		t.Errorf("a list without a row is %s in the record, which reads as a list whose rows nobody noted", kept)
 	}
 }
 
@@ -1580,10 +1629,16 @@ func TestTimesOfTwoMachinesCountOnlyAgainstTheDifferenceOfTheirSpeed(t *testing.
 		loads   map[string]float64
 		cost    map[onesource.Build]float64
 		medians map[onesource.Build]float64
+		rare    float64
+		writes  float64
 		exit    int
 		of      string
 	}{
 		{name: "both are as fast", two: 105, three: 109},
+		{name: "a family without a request reads as much on a slower one", two: 120, three: 100, rare: 1},
+		{name: "it reads more there", two: 120, three: 100, rare: 2, exit: onesource.PartFailed, of: "part 2 failed"},
+		{name: "a write takes longer on one as fast", two: 100, three: 100, writes: 20, exit: onesource.PartFailed, of: "part 3 failed"},
+		{name: "a write takes longer on a slower one", two: 100, three: 120, writes: 20, exit: onesource.NotJudged, of: "part 3: the later build ran on a slower machine"},
 		{name: "the head of part 2 runs on a faster machine", two: 80, three: 100, exit: onesource.NotJudged, of: "part 2: the later build ran on a faster machine"},
 		{name: "it misses a limit there", two: 80, three: 100, loads: map[string]float64{"graph-1": 400, "graph-2": 400}, exit: onesource.PartFailed, of: "part 2 failed"},
 		{name: "it runs on a slower one and keeps each limit", two: 120, three: 100},
@@ -1607,6 +1662,15 @@ func TestTimesOfTwoMachinesCountOnlyAgainstTheDifferenceOfTheirSpeed(t *testing.
 		maps.Copy(w.loads, c.loads)
 		maps.Copy(w.cost, c.cost)
 		maps.Copy(w.medians, c.medians)
+		if c.rare > 0 {
+			w.rare, w.rarePages = map[onesource.Build][]float64{onesource.Original: {1}, graph: {1}}, map[onesource.Build]float64{graph: c.rare}
+		}
+		if c.writes > 0 {
+			w.more = []onesource.Item{{Subject: "a write", Item: "open issue #1", Write: true, Runs: 30, Pages: 1, Median: 1, Request: 9}}
+			w.slows = func(build onesource.Build, _ int) float64 {
+				return map[onesource.Build]float64{deletes: c.writes}[build]
+			}
+		}
 		out := w.passes(t, usual())
 		said := strings.Join(w.result().NotPassed, "; ")
 		if w.exit != c.exit || (said == "") != (c.of == "") || !strings.Contains(said, c.of) || strings.Count(out, `"the fixed calculation at its fastest with each build"`) != 2 {
@@ -1988,6 +2052,9 @@ func TestTheFirstCountedHourIsEnoughOnceTheProcessorsKeepTheirLimits(t *testing.
 		if hours := len(w.loadsRun("original")); hours != 4 {
 			t.Errorf("%s: the original build has %d hours", c.name, hours)
 		}
+		if asked := strings.Count(out, `"what":"the first hour that counts keeps each limit, so the other two are not needed once somebody says`); asked > 1 || asked == 1 && !strings.Contains(out, `processors keep theirs","hour":"graph-1"`) {
+			t.Errorf("%s: %d hours ask whether they are enough; want the first of the head alone", c.name, asked)
+		}
 	}
 	w, options := newWorld(), usual()
 	options.Answers, options.EnoughWithin = answered(enough), time.Minute
@@ -2076,6 +2143,16 @@ func TestARunEndsWithTheStatusOfWhatDidNotPass(t *testing.T) {
 			}
 			wantActs(t, w.acts, "rights")
 		})
+	}
+}
+
+func TestALossNamesTheStatementWithinTheWriteThatReadsMore(t *testing.T) {
+	t.Parallel()
+	w := newWorld()
+	w.cost[onesource.Deletes], w.nested = 1.5, true
+	out := w.passes(t, usual())
+	if want := `"what":"a statement within those of the write reads more","subject":"` + onesource.ControlSubject + `","item":"INFRA-1","statement":"9","said":"select notes","its_pages_before":98,"its_pages_after":148`; w.exit != onesource.PartFailed || !strings.Contains(out, want) {
+		t.Errorf("the run ends with %d and its log lacks %s", w.exit, want)
 	}
 }
 
@@ -2561,6 +2638,7 @@ func TestFamiliesWithoutARequestThatAreSlowerTogetherAreNoChance(t *testing.T) {
 		longer, shorter int
 	}{
 		{"none differs", same, 0, 0, 0},
+		{"none differs, beside a family with requests whose limit both builds miss", same, 0, 0, 0},
 		{"six of eight take over a tenth longer", []float64{1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1, 1}, 0, 6, 0},
 		{"seven of eight do", []float64{1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1}, onesource.NotJudged, 7, 0},
 		{"seven do and one takes over a tenth less", []float64{1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 0.8}, 0, 7, 1},
@@ -2568,6 +2646,11 @@ func TestFamiliesWithoutARequestThatAreSlowerTogetherAreNoChance(t *testing.T) {
 	} {
 		w := newWorld()
 		w.rare = map[onesource.Build][]float64{onesource.Original: same, onesource.Graph: c.head}
+		if strings.Contains(c.name, "both builds miss") {
+			for _, hour := range []string{"original-1", "original-2", "original-3", "graph-1", "graph-2", "graph-3"} {
+				w.loads[hour] = 400
+			}
+		}
 		out := w.passes(t, usual())
 		want := fmt.Sprintf(`"families":8,"over_a_tenth_longer":%d,"over_a_tenth_shorter":%d,"over_a_tenth_more_pages":0,"chance":%v`, c.longer, c.shorter, c.exit != onesource.NotJudged)
 		if said := strings.Join(w.result().NotPassed, "; "); w.exit != c.exit || !strings.Contains(out, want) || strings.Contains(said, "it is no chance") != (c.exit == onesource.NotJudged) || w.result().PartTwoPassed != (c.exit == 0) {

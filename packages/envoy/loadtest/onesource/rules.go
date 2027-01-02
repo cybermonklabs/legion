@@ -577,19 +577,43 @@ type Grown struct {
 
 // Loss is an item that is slower or reads more with the later build.
 type Loss struct {
-	Subject       string  `json:"subject"`
-	Item          string  `json:"item"`
-	Why           Word    `json:"why"`
-	Set           int     `json:"set,omitempty"`
-	Before        float64 `json:"before"`
-	After         float64 `json:"after"`
-	MedianBefore  float64 `json:"median_before_ms"`
-	MedianAfter   float64 `json:"median_after_ms"`
-	RequestBefore float64 `json:"request_before_ms"`
-	RequestAfter  float64 `json:"request_after_ms"`
-	Most          Grown   `json:"grew_the_most"`
-	RoundsBefore  []Round `json:"rounds_before,omitempty"`
-	RoundsAfter   []Round `json:"rounds_after,omitempty"`
+	Subject       string   `json:"subject"`
+	Item          string   `json:"item"`
+	Why           Word     `json:"why"`
+	Set           int      `json:"set,omitempty"`
+	Before        float64  `json:"before"`
+	After         float64  `json:"after"`
+	MedianBefore  float64  `json:"median_before_ms"`
+	MedianAfter   float64  `json:"median_after_ms"`
+	RequestBefore float64  `json:"request_before_ms"`
+	RequestAfter  float64  `json:"request_after_ms"`
+	Most          Grown    `json:"grew_the_most"`
+	Within        []Deeper `json:"grew_within,omitempty"`
+	RoundsBefore  []Round  `json:"rounds_before,omitempty"`
+	RoundsAfter   []Round  `json:"rounds_after,omitempty"`
+}
+
+// Deeper is a statement within those of a write, as in a trigger, that reads more for one request.
+type Deeper struct {
+	ID     string  `json:"id"`
+	Said   Word    `json:"said,omitempty"`
+	Before float64 `json:"before"`
+	After  float64 `json:"after"`
+}
+
+const deeperNamed = 5
+
+func deeper(before, after Item) (all []Deeper) {
+	if before.Takes == nil || after.Takes == nil {
+		return nil
+	}
+	for _, id := range slices.Sorted(maps.Keys(after.Takes.Within)) {
+		if was, is := before.Takes.Within[id], after.Takes.Within[id]; is.Pages > was.Pages+pagesMargin {
+			all = append(all, Deeper{id, is.Said, was.Pages, is.Pages})
+		}
+	}
+	slices.SortStableFunc(all, func(a, b Deeper) int { return cmp.Compare(b.After-b.Before, a.After-a.Before) })
+	return all[:min(len(all), deeperNamed)]
 }
 
 // Comparison is what a later pass is beside an earlier one. Longer are the writes whose request takes clearly
@@ -643,7 +667,7 @@ func Compare(before, after []Item) (found Comparison) {
 		pages := func(s Sends) float64 { pages, _ := s.takes(); return pages }
 		loss := Loss{
 			Subject: b.Subject, Item: b.Item, Before: b.Pages, After: a.Pages, MedianBefore: b.Median, MedianAfter: a.Median, RequestBefore: b.Request, RequestAfter: a.Request,
-			Most: grown(b, a, pages), RoundsBefore: b.Rounds, RoundsAfter: a.Rounds,
+			Most: grown(b, a, pages), Within: deeper(b, a), RoundsBefore: b.Rounds, RoundsAfter: a.Rounds,
 		}
 		if a.Runs > 0 && b.Runs > 0 {
 			switch {
@@ -688,6 +712,7 @@ func readsMore(loss *Loss, before, after Item, pages func(Sends) float64) (more 
 		is := after.Sets[set]
 		if was, is = was.beside(is), is.beside(was); both && morePagesThan(was, is) && (!more || is.Pages-was.Pages > loss.After-loss.Before) {
 			loss.Why, loss.Set, loss.Before, loss.After, loss.Most, more = morePages, set, was.Pages, is.Pages, grown(was, is, pages), true
+			loss.Within = deeper(was, is)
 		}
 	}
 	return more

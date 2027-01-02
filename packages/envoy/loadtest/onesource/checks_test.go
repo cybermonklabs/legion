@@ -692,6 +692,7 @@ func TestTheListsCommandRefusesInputsThatCannotRun(t *testing.T) {
 		{"part 3 alone with a load", append(append(whole, servers...), "-part-three-alone", "builds", "-load-file", program), "-part-three-alone takes no cluster, no load"},
 		{"part 3 alone of no kind", append(append(whole, servers...), "-part-three-alone", "a-planted-word"), "-part-three-alone is deletion or builds"},
 		{"part 3 alone without the later build", append(append(whole, servers...), "-part-three-alone", "builds"), "missing for the build deletes"},
+		{"part 3 alone with its two builds", append(append(whole, "-part-three-alone", "builds"), "-server", "graph="+program, "-server", "deletes="+program), "reaching the clone"},
 		{"own short answers in a whole run", append(append(whole, servers...), "-skip-deletion", "-own-short-answers"), "-own-short-answers needs -part-three-alone"},
 		{"one hour is enough and nobody can say so", append(append(whole, servers...), "-skip-deletion", "-enough-within", "15m"), "-enough-within needs -answers"},
 		{"both halves beside another run", append(append(whole, servers...), "-skip-deletion", "-other-half-beside"), "-other-half-beside needs -half"},
