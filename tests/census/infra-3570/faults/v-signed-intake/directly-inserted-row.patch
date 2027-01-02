@@ -1,15 +1,15 @@
 Fault: A stored pull row that no signed event wrote, such as a cached provider read, supplies the launch placement.
 Expect: launch (with only a cached provider read|without matching signed evidence) = 200
 diff --git a/packages/envoy/internal/dispatch/api/issues/task_launch_placement.go b/packages/envoy/internal/dispatch/api/issues/task_launch_placement.go
-index 1a3b06f64726..690cbc6eb5b5 100644
+index 8e485eb45777..65eec5939248 100644
 --- a/packages/envoy/internal/dispatch/api/issues/task_launch_placement.go
 +++ b/packages/envoy/internal/dispatch/api/issues/task_launch_placement.go
-@@ -300,7 +300,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
- 			if err != nil {
- 				return nil, err
- 			}
--			if requiresSignedAssignment && !current.SignedLaunchObservation {
-+			if requiresSignedAssignment && !current.SignedLaunchObservation && current.Repository == "" {
- 				return nil, unconfirmedAssignedTaskPull(ctx, tx, workflow.Issue, *assigned, current)
- 			}
- 			if !production {
+@@ -266,7 +266,7 @@ func confirmAssignedTaskPull(ctx context.Context, tx pgx.Tx, workflow *workflows
+ 	if current.Ambiguous || !pull.MatchesIdentity(current.RepositoryID, current.PullRequestID) {
+ 		return pull, current, conflictingReportPull(&pull, "Dispatch holds conflicting observations of the assigned pull identity")
+ 	}
+-	if !current.SignedLaunchObservation || current.InRepository == nil {
++	if !current.SignedLaunchObservation && current.Repository == "" || current.InRepository == nil {
+ 		return pull, current, unconfirmedLaunchPull(pull, "Dispatch needs a signed GitHub event for the current head and base")
+ 	}
+ 	if !*current.InRepository || !current.AttributionComplete || current.Issue != workflow.Issue ||

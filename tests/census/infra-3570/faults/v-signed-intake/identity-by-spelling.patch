@@ -1,15 +1,17 @@
 Fault: The launch looks the assigned pull up by repository name and number alone, so an event stored for an earlier repository under that name, or disagreeing events, supply its identity.
 Expect: launch (with only the earlier repository's event|without matching signed evidence|with conflicting signed pull IDs) = (200|409) \{
 diff --git a/packages/envoy/internal/dispatch/api/issues/task_launch_placement.go b/packages/envoy/internal/dispatch/api/issues/task_launch_placement.go
-index 1a3b06f64726..509af1b4dc49 100644
+index 8e485eb45777..7bce60b7f2e6 100644
 --- a/packages/envoy/internal/dispatch/api/issues/task_launch_placement.go
 +++ b/packages/envoy/internal/dispatch/api/issues/task_launch_placement.go
-@@ -165,7 +165,7 @@ func assignedTaskPullIdentity(ctx context.Context, tx pgx.Tx, issue, project str
- 		return workflowstore.ReportPullIdentity{}, core.Errorf(apicode.RunReportPullIdentityUnavailable,
- 			"Dispatch has no recorded project repository ID for %s while confirming pull #%d. Retry after Dispatch records the repository identity.", pull.Repository, pull.Number)
+@@ -185,8 +185,8 @@ func assignedTaskPullIdentity(ctx context.Context, tx pgx.Tx, workflow *workflow
+ 			pull.RepositoryID, err = workflowstore.ReadProjectRepositoryID(ctx, tx, workflow.Project, pull.Repository)
+ 		}
+ 		if err == nil && pull.RepositoryID > 0 {
+-			identity, _, err = workflowstore.ReadReportPullIdentityInRepository(ctx, tx, workflow.Issue, pull.Repository, pull.Number, pull.RepositoryID, true)
+-			pull.PullID = identity.PullID
++			identity, err = workflowstore.ReadNamedPullIdentity(ctx, tx, workflow.Issue, pull.Repository, pull.Number)
++			pull.RepositoryID, pull.PullID = identity.RepositoryID, identity.PullID
+ 		}
  	}
--	identity, _, err := workflowstore.ReadReportPullIdentityInRepository(ctx, tx, issue, pull.Repository, pull.Number, repositoryID, true)
-+	identity, err := workflowstore.ReadNamedPullIdentity(ctx, tx, issue, pull.Repository, pull.Number)
  	if errors.Is(err, workflowstore.ErrReportPullObservationsDisagree) {
- 		return identity, conflictingReportPull(&pull, "Dispatch holds observations of the assigned pull request with different IDs")
- 	}
