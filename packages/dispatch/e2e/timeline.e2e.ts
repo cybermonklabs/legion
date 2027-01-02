@@ -984,6 +984,8 @@ test("Back from the Inbox keeps the second address's two-line reply draft with t
       /\/assets\/inbox-surface-[^/]*\.js$/.test(new URL(response.url()).pathname)
     );
     if (phone) {
+      await details.getByTestId("details-close").click();
+      await expect(details, "Close does not shut the phone's Details").toBeHidden();
       await page.getByRole("button", { exact: true, name: "Open navigation" }).click();
       await page
         .getByRole("navigation", { name: "Navigation" })
@@ -999,11 +1001,24 @@ test("Back from the Inbox keeps the second address's two-line reply draft with t
       .toBeGreaterThan(0);
     await page.goBack();
     await expect(page).toHaveURL(new RegExp(`${presetPath(key, "plan")}#b-t3$`));
+    if (phone) {
+      await page.keyboard.press("Shift+M");
+      await expect(details, "Shift+M does not open Details again after Back").toBeVisible();
+    }
     await expect(field, "the first Back drops the draft's lines").toHaveValue(draft);
-    await expect(field, "the first Back takes the focus off the draft").toBeFocused();
+    if (phone) {
+      await expect(
+        field,
+        "the box took a focus it did not hold when the reader left"
+      ).not.toBeFocused();
+    } else {
+      await expect(field, "the first Back takes the focus off the draft").toBeFocused();
+    }
     inboxCode.resolve();
     await inboxLoaded;
-    await expect(field, "the Inbox's code takes the focus off the draft").toBeFocused();
+    if (!phone) {
+      await expect(field, "the Inbox's code takes the focus off the draft").toBeFocused();
+    }
     await page.goBack();
     await lands("t1", "the second Back");
   } finally {
