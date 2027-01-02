@@ -3,6 +3,7 @@
 package checks_test
 
 import (
+	"context"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -14,11 +15,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type verificationAnswer struct {
@@ -937,5 +941,88 @@ func TestTheVerificationRouteAnswersAStoredRevisionAfterThePullRequestClosesUnme
 		!sameItems(t, hidden.Counted, []verificationCounted{{Kind: "check", Commit: apitest.HeadCommit}}) ||
 		!slices.Equal(hidden.Missing, []verificationMissing{{Kind: "acceptance"}}) {
 		t.Errorf("bob, who does not see GATE, read closed #70 at revision=%d as %+v; want each item's kind, a counted item's commit, and no issue", revision, hidden)
+	}
+}
+
+func TestTheVerificationRevisionHidesTheSessionOfACrossProjectResult(t *testing.T) {
+	t.Parallel()
+	r := newVerificationRig(t, gateCheck)
+	w := newAPIWriter(t, r.served, "GATE")
+	apitest.CreateTestProject(t, r.handler, "VAULT")
+	child := apitest.CreatedIssue(t, "create the issue that records the result", apitest.DispatchRequest(t, r.handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "VAULT", "title": "Records the passing result", "parent": r.issue, "force": true}, "alice"))
+	const session = "ses-private-verification"
+	const source = "session " + session + " (implementer)"
+	testserver.HoldRole(t, r.handler, child.Key, "implementer", session)
+	result := apitest.RecordResultAsSession(t, r.handler, child.Key, session, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil))
+	if result.IssueKey != child.Key || result.CheckIssueKey != r.issue {
+		t.Fatalf("result recorded on %s against %s, want %s against %s", result.IssueKey, result.CheckIssueKey, child.Key, r.issue)
+	}
+	w.exec(`update projects set owner = 'alice', visibility = 'private' where key = 'VAULT'`)
+	recordAssigneeGateAcceptanceOf(t, r, 70, apitest.HeadCommit)
+	w.pass()
+	written := w.revision(70)
+	if written == 0 {
+		t.Fatal("the writer stored no decision for #70")
+	}
+	referenced := storeVerification(t, r, storedVerification{repo: r.repo, number: 70, head: apitest.HeadCommit, issue: r.issue, pass: true,
+		counted: []verificationCounted{{Kind: "check", ID: "k1/" + result.ID, Commit: apitest.HeadCommit, Source: source, Detail: "pass"}}})
+	w.exec(`update pull_request_heads set state = 'closed' where lower(repo) = $1 and number = 70`, r.repo)
+	for _, revision := range []int64{written, referenced} {
+		at := url.Values{"revision": {strconv.FormatInt(revision, 10)}}
+		bob := readVerificationWith(t, r.handler, "bob", r.repo, 70, at)
+		if bob.Revision != revision || !bob.Pass || bob.Issue == nil || *bob.Issue != r.issue {
+			t.Fatalf("Bob read %+v, want the passing revision %d of the public issue", bob, revision)
+		}
+		if checks := bob.counted("check"); len(checks) != 1 || !strings.HasPrefix(checks[0], "k1") ||
+			!strings.HasSuffix(checks[0], " at "+apitest.HeadCommit+" by ") {
+			t.Errorf("Bob read check provenance %q at revision %d, want the check and commit without the private session or role", checks, revision)
+		}
+	}
+	at := url.Values{"revision": {strconv.FormatInt(referenced, 10)}}
+	alice := readVerificationWith(t, r.handler, "alice", r.repo, 70, at)
+	if checks := alice.counted("check"); !slices.Equal(checks, []string{"k1/" + result.ID + " at " + apitest.HeadCommit + " by " + source}) {
+		t.Errorf("Alice read check provenance %q, want the source because she sees both projects", checks)
+	}
+}
+
+func TestTheVerificationRouteRedactsARevisionWrittenAfterAccessWasRevoked(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	gate := storetest.NewStatementGate()
+	r := newGateRigWith(t, gateCheck, nil, func(options *testserver.TestServerOptions) {
+		options.Store = apitest.TracePublicSocketStore(t, database, gate)
+		options.Verification = true
+	})
+	apitest.SeedExec(t, database, "make the deciding project private",
+		`update projects set owner = 'alice', visibility = 'private' where key = 'GATE'`)
+	apitest.SeedExec(t, database, "give Bob access to the deciding project", `
+		insert into project_access (project_key, principal_kind, principal, added_by)
+		values ('GATE', 'person', 'bob', '{"kind":"user","id":"alice"}')`)
+	row := storedVerification{repo: r.repo, number: 70, head: apitest.HeadCommit, issue: r.issue,
+		missing: []verificationMissing{{Kind: "check", Detail: "initial private details"}}}
+	initial := storeVerification(t, r, row)
+	if before := readVerification(t, r.handler, "bob", r.repo, 70); before.Revision != initial || before.Issue == nil ||
+		!slices.Equal(before.Missing, row.missing) {
+		t.Fatalf("before revocation Bob read %+v, want initial revision %d with private details", before, initial)
+	}
+	var newest int64
+	gate.Arm(func(query pgx.TraceQueryStartData) bool {
+		return strings.Contains(query.SQL, "from verification_decisions") && len(query.Args) >= 3 &&
+			query.Args[0] == r.repo && query.Args[1] == 70
+	}, func(ctx context.Context, _ *pgx.Conn) {
+		if tag, err := database.Pool.Exec(ctx, `
+			delete from project_access where project_key = 'GATE' and principal_kind = 'person' and principal = 'bob'`); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("revoke Bob's grant before the decision query: %v (%v)", tag, err)
+		}
+		row.missing[0].Detail = "written after the revocation"
+		newest = storeVerification(t, r, row)
+	})
+	got := readVerification(t, r.handler, "bob", r.repo, 70)
+	if newest <= initial || got.Revision != newest {
+		t.Fatalf("the request read revision %d, want the new revision %d committed after revocation (initial %d)", got.Revision, newest, initial)
+	}
+	if got.Issue != nil || !slices.Equal(got.Missing, []verificationMissing{{Kind: "check"}}) {
+		t.Errorf("Bob's in-flight request read revision %d with issue %v and missing items %+v, want no issue and only the missing item's kind", got.Revision, got.Issue, got.Missing)
 	}
 }
