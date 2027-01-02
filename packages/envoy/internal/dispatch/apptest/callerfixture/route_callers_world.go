@@ -486,7 +486,7 @@ func (w *CallerWorld) ForCaller(t *testing.T, mount CallerMount, kind CapturedCa
 		served := apptest.RegisterModules(mux, (*api.ServerLifetimeForTest(w.Served)), deps)
 		testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
 		copy := *w
-		copy.Handler, copy.Served, copy.Deps, copy.Registry = mux, served, deps, deps.Metrics
+		copy.Handler, copy.Served, copy.Deps, copy.Registry, copy.mounted = mux, served, deps, deps.Metrics, nil
 		selected = &copy
 		w.SignIns[name] = selected
 	}
