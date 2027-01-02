@@ -51,6 +51,7 @@ declare module "@oh-my-pi/pi-coding-agent/registry/agent-registry" {
     } | null;
     readonly sessionFile: string | null;
     readonly status?: string;
+    readonly createdAt?: number;
   }
 
   export class AgentRegistry {

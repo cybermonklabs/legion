@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -610,10 +611,15 @@ func TestATypedWriteRunsAgainAfterAConflict(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewOperationRig(t)
 	deps := rig.Deps()
+	const read = "select 7486"
 	var conflicts, runs int
 	server := served(t, deps, routing.Bind(testserver.PaintOperation(nil), func(ctx context.Context, in *testserver.PaintInput) (*testserver.PaintOutput, error) {
 		if runs++; runs <= conflicts {
-			return nil, meetConflict(t, (&http.Request{}).WithContext(ctx), deps.Store.Pool)
+			if err := store.AttemptFrom(ctx).ArmConflict(store.ConflictFault{SQLState: "40001", Place: store.BeforeStatement, Statement: read}); err != nil {
+				t.Fatal(err)
+			}
+			_, err := deps.Store.Pool.Exec(ctx, read)
+			return nil, err
 		}
 		return &testserver.PaintOutput{Status: http.StatusOK, Body: in.Body}, nil
 	}, routing.Hooks{
