@@ -58,4 +58,29 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 		FromMemory: "the drive's credential acts for a person, not for the configured read-only service, so the route refuses 403 without reading",
 		Status:     http.StatusForbidden,
 	},
+	"GET /api/internal/projects/{key}/privacy": {
+		Target:     "/api/internal/projects/$project/privacy",
+		FromMemory: "the drive's caller is not a listed privacy store, so it cannot read the privacy preparation",
+		Status:     http.StatusForbidden,
+	},
+	"GET /api/internal/access/person": {
+		Target:     "/api/internal/access/person?person=$person",
+		FromMemory: "it refuses 403 ACCESS_ACCOUNT_REQUIRED every caller but an access account, as each of the drive's is, before it reads anything",
+		Status:     http.StatusForbidden,
+	},
+	"GET /api/internal/projects/{key}/membership": {
+		Target:     "/api/internal/projects/$project/membership?person=$person",
+		FromMemory: "it refuses 403 ACCESS_ACCOUNT_REQUIRED every caller but an access account, as each of the drive's is, before it reads anything",
+		Status:     http.StatusForbidden,
+	},
+	"GET /api/internal/projects/{key}/repositories": {
+		Target:     "/api/internal/projects/$project/repositories",
+		FromMemory: "it refuses 403 PROJECT_REPOSITORY_READER_REQUIRED a credential that acts for a person, as each of the drive's does, before it reads anything",
+		Status:     http.StatusForbidden,
+	},
+	"GET /api/internal/projects/{key}/exclusion-roster": {
+		Target:     "/api/internal/projects/$project/exclusion-roster",
+		FromMemory: "the drive's credential acts for a person, not for the configured read-only service, so the route refuses 403 without reading",
+		Status:     http.StatusForbidden,
+	},
 })
