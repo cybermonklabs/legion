@@ -1,5 +1,5 @@
 import type { Actor } from "@legion/contracts";
-import { sessionMessage, worldConversations } from "../endpoints/agent-messages";
+import { directPost, worldConversations } from "../endpoints/agent-messages";
 import { agentEndpoints, agentStates } from "../endpoints/agents";
 import { issueEndpoints } from "../endpoints/issues";
 import { searchResults } from "../endpoints/search";
@@ -89,7 +89,7 @@ export function shellScenario(): Scenario {
       at: new Date(now).toISOString(),
       conversations: [
         {
-          message: sessionMessage({
+          message: directPost({
             at: minutesAgo(now, 61),
             attempts: [{}],
             author: { id: alice.login, kind: "user", proven: true },
@@ -98,13 +98,13 @@ export function shellScenario(): Scenario {
             session: RELEASE.session_id,
           }),
           replies: [
-            sessionMessage({
+            directPost({
               at: minutesAgo(now, 60),
               attempts: [],
               author: from(RELEASE),
               body: "The draft is ready in the release notes document.",
               id: "019a2c01-0000-7000-8000-000000000142",
-              inReplyTo: "019a2c01-0000-7000-8000-000000000141",
+              replyTo: "019a2c01-0000-7000-8000-000000000141",
               session: RELEASE.session_id,
             }),
           ],

@@ -717,10 +717,12 @@ test("the shell scenario's Inbox gives each item its issue's labels and the conv
   type Items = { items: { labels: string[]; thread: Thread }[] };
   const inbox = async (query: string) =>
     (await (await fetch(`${running.url}/api/v2/me/inbox${query}`)).json()) as Items;
-  const messages = async (session: string | undefined) =>
-    (await (await fetch(`${running.url}/api/v1/agents/${session}/messages`)).json()) as {
-      message: { body: string };
-    }[];
+  const comments = async (session: string | undefined) =>
+    (
+      (await (await fetch(`${running.url}/api/v2/agents/${session}/comments`)).json()) as {
+        items: { body: string }[];
+      }
+    ).items;
 
   const own = await inbox("");
   const everyone = await inbox("?waiting_on=anyone");
@@ -746,10 +748,10 @@ test("the shell scenario's Inbox gives each item its issue's labels and the conv
   expect(everyone).toEqual(own);
   expect(me).toEqual(own);
   expect(one.status).toBe(501);
-  expect((await messages(release?.session_id)).map(({ message }) => message.body)).toEqual([
+  expect((await comments(release?.session_id)).map(({ body }) => body)).toEqual([
     "Post the release notes draft here when it is ready.",
   ]);
-  expect(await messages(review?.session_id)).toEqual([]);
+  expect(await comments(review?.session_id)).toEqual([]);
   expect(await (await fetch(`${running.url}/__fake/report`)).json()).toEqual({
     checked: 5,
     hidden: [],

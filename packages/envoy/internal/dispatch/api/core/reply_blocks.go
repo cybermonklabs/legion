@@ -1,32 +1,74 @@
 package core
 
 import (
-	"context"
+	"errors"
+	"fmt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// HydrateMessageReplyBlocksForServer gives each message the block that it answers, whoever calls: an event or a frame goes to
-// more readers than the caller. The answer to an edit or a delete shows the block too, and only an issue's message takes one.
-func HydrateMessageReplyBlocksForServer(ctx context.Context, q Queryer, messages ...*model.Message) error {
-	return HydrateMessageReplyBlocks(ctx, q, EveryReader, nil, messages)
+type NamedBlock struct {
+	Kind       refs.ItemKind `json:"-" dispatch:"private"`
+	Node       string        `json:"-" dispatch:"private"`
+	Item       string        `json:"-" dispatch:"private"`
+	Id         string        `json:"-" dispatch:"private"`
+	Excerpt    string        `json:"-" dispatch:"private"`
+	quote      *string
+	occurrence *int
 }
 
-func HydrateMessageReplyBlocks(ctx context.Context, q Queryer, who model.Actor, credential []byte, messages []*model.Message) error {
-	ids := make([]string, 0, len(messages))
-	for _, message := range messages {
-		if message.RepliesToBlock != nil {
-			ids = append(ids, message.ID)
-		}
+func (block *NamedBlock) ReplyBlock(issueKey *string, project, slug string) *model.ReplyBlock {
+	if block == nil {
+		return nil
 	}
-	blocks, err := refs.MessageReplyBlocks(ctx, q, who, credential, ids)
+	return &model.ReplyBlock{
+		Node:       block.Node,
+		Ref:        refs.ItemBlockRef(block.Kind, issueKey, project, slug, block.Item, block.Id),
+		BlockID:    block.Id,
+		Text:       block.Excerpt,
+		Quote:      block.quote,
+		Occurrence: block.occurrence,
+	}
+}
+
+func (block *NamedBlock) SetQuote(text string, quote *string, occurrence *int) error {
+	if refs.ItemBodyBlock(block.Kind) {
+		text = pmdoc.PieceMarkdown(text)
+	}
+	doc, err := pmdoc.Parse(text)
 	if err != nil {
-		return err
+		return fmt.Errorf("read the text of block %s of %s %s: %w", block.Id, block.Kind, block.Item, err)
 	}
-	for _, message := range messages {
-		message.ReplyBlock = blocks[message.ID]
+	_, err = pmdoc.NewQuoteFinder(doc).FindPlain(*quote, occurrence)
+	var ambiguous *pmdoc.ErrTargetAmbiguous
+	var missing *pmdoc.ErrQuoteNotFound
+	switch {
+	case err == nil:
+		if occurrence == nil {
+			occurrence = new(0)
+		}
+		block.quote, block.occurrence = LineFeedsOf(quote), occurrence
+		return nil
+	case errors.As(err, &ambiguous):
+		return Errorf(apicode.TargetAmbiguous,
+			"quote %q matches %d places in block %s of %s %s; send occurrence, counted from 0, to name one",
+			*quote, len(ambiguous.Candidates), block.Id, block.Kind, block.Item)
+	case errors.As(err, &missing) && missing.Matches > 0:
+		return Errorf(apicode.TargetNotFound,
+			"occurrence %d is past the last of the %d matches of quote %q in block %s of %s %s, counted from 0",
+			*occurrence, missing.Matches, *quote, block.Id, block.Kind, block.Item)
+	case errors.As(err, &missing):
+		return Errorf(apicode.TargetNotFound, "quote %q is not in the text of block %s of %s %s", *quote, block.Id, block.Kind, block.Item)
 	}
-	return nil
+	return fmt.Errorf("find the quote in block %s of %s %s: %w", block.Id, block.Kind, block.Item, err)
+}
+
+func (block *NamedBlock) NodeID() *string {
+	if block == nil {
+		return nil
+	}
+	return &block.Node
 }

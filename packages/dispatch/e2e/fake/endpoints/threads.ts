@@ -23,6 +23,7 @@ import {
   type AskThread,
   canonicalLogin,
   conversationSession,
+  type DirectPost,
   replyStore,
   type ThreadReply,
   type World,
@@ -161,10 +162,18 @@ function row(
   } satisfies MyReplyRow;
 }
 
+export function unreadReplies(world: World, conversation: AgentConversation): DirectPost[] {
+  const login = canonicalLogin(world.signedInAs.login);
+  const through = conversation.readThrough;
+  return conversation.replies.filter(
+    ({ author, created_at: at }) =>
+      !isOwnWrite(author, login) && (through === null || compareTimestamps(at, through) > 0)
+  );
+}
+
 function agentRow(
   world: World,
   conversation: AgentConversation,
-  login: string,
   trees: boolean
 ): ThreadRow | undefined {
   const last = conversation.replies.at(-1);
@@ -172,11 +181,7 @@ function agentRow(
   const id = conversationSession(conversation);
   const name = world.agentSessions.find((session) => session.session_id === id)?.title ?? id;
   const firstLine = previewLine(last.body);
-  const through = conversation.readThrough;
-  const unread = conversation.replies.filter(
-    ({ author, created_at: at }) =>
-      !isOwnWrite(author, login) && (through === null || compareTimestamps(at, through) > 0)
-  );
+  const unread = unreadReplies(world, conversation);
   return {
     kind: "agent",
     priority_from: null,
@@ -220,7 +225,7 @@ function inboxThreads(world: World, trees: boolean, issue?: string): InboxThread
     });
   const agents = (issue === undefined ? world.conversations : []).flatMap(
     (conversation): InboxThread[] => {
-      const found = agentRow(world, conversation, login, trees);
+      const found = agentRow(world, conversation, trees);
       return found === undefined ? [] : [{ labels: [], row: found, type: "thread" }];
     }
   );
@@ -321,10 +326,12 @@ function reply(thread: AskThread, given: ThreadReply): CommentWithTrees {
     author: actor(given.author),
     body: given.body,
     ...(postedReplies.has(given) ? {} : { body_tree: tree(given.body) }),
+    broadcast_id: null,
     created_at: given.at,
     deleted_at: null,
     deleted_by: null,
     deliveries: [],
+    direct_session_id: null,
     edited_at: null,
     id: given.id,
     issue_key: thread.issue.key,
@@ -447,7 +454,7 @@ const THREAD_PAGE_VALUES: Record<string, string> = {
     "one position: a UTC timestamp with six fractional digits and Z, a comma, and a lower-case UUID",
   limit: "one integer from 1 to 100",
   order: "activity",
-  person: "one value: in",
+  person: "one value: in or none",
 };
 
 const POSITION =
@@ -474,7 +481,7 @@ function threadPageProblem(query: URLSearchParams): string | undefined {
   if (before !== null && !POSITION.test(before)) return invalid("before");
   if (query.get("author") === "") return invalid("author");
   const person = query.get("person");
-  if (person !== null && person !== "in") return invalid("person");
+  if (person !== null && person !== "in" && person !== "none") return invalid("person");
   return undefined;
 }
 

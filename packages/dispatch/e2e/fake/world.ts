@@ -1,11 +1,4 @@
-import type {
-  Actor,
-  Agent,
-  AgentPodRow,
-  AgentStateRow,
-  InboxRow,
-  MessageWithTrees,
-} from "@legion/contracts";
+import type { Actor, Agent, AgentPodRow, AgentStateRow, InboxRow } from "@legion/contracts";
 import type { IssueStatus } from "@legion/contracts/dispatch-tools-constants";
 import type { Result } from "../../web/src/api/paths";
 
@@ -52,14 +45,19 @@ export interface AskThread {
   readonly readThrough: string | null;
 }
 
+export type ConversationRow = NonNullable<
+  Result<"/api/v2/agents/{session_id}/comments", "get">["items"]
+>[number];
+export type DirectPost = Omit<ConversationRow, "replies" | "unread">;
+
 export interface AgentConversation {
-  readonly message: MessageWithTrees;
-  readonly replies: readonly MessageWithTrees[];
+  readonly message: DirectPost;
+  readonly replies: readonly DirectPost[];
   readonly readThrough: string | null;
 }
 
 export function conversationSession(conversation: Pick<AgentConversation, "message">): string {
-  return (conversation.message.target ?? "").replace(/^session:/u, "");
+  return conversation.message.direct_session_id ?? "";
 }
 
 type SessionAskCount = NonNullable<Result<"/api/v2/me/asks/by-session", "get">["sessions"]>[number];
