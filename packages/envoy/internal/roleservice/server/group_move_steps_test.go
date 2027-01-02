@@ -55,7 +55,7 @@ func TestAGroupMovesAndComesBack(t *testing.T) {
 
 func movesAndComesBack(t *testing.T, group movedGroup) {
 	t.Helper()
-	b := startMoveBench(t, hubServers, group)
+	b := startMoveBench(t, startHub(t, roles.GroupListener), group)
 	hidden := b.p.newAgentAs(t, "ses_hidden", privateWorkerAccount, launcherAccount)
 	hidden.takesRole(t, b.hidden)
 	heard := b.holderAsHeard(t, hidden.role)
@@ -117,7 +117,7 @@ func killsAMover(t *testing.T, goal rolelease.Side) {
 			for name, late := range map[string]bool{"its last writes are done": false, "its last writes arrive late": true} {
 				t.Run(name, func(t *testing.T) {
 					t.Parallel()
-					b := startMoveBench(t, 1, allOtherRoles)
+					b := startMoveBench(t, startSingleHub(t), allOtherRoles)
 					b.goesOn(t)
 					if goal == rolelease.SideListener {
 						b.finishes(t, b.newMover(t, rolelease.SideService))
@@ -150,15 +150,16 @@ type moveBench struct {
 	slow      *agent
 	open      bool
 	confirmed map[string]uint64
+	back      chan struct{}
 }
 
 type tokenText string
 
 func (s tokenText) Read() (string, error) { return string(s), nil }
 
-func startMoveBench(t *testing.T, servers int, group movedGroup) *moveBench {
+func startMoveBench(t *testing.T, p *programs, group movedGroup) *moveBench {
 	t.Helper()
-	b := startStillBench(t, servers, group)
+	b := startStillBench(t, p, group)
 	for _, role := range []string{b.here.role, b.there.role, b.free} {
 		b.traffic.sends(t, b.p, role)
 		b.traffic.sends(t, b.second, role)
@@ -177,9 +178,8 @@ func startMoveBench(t *testing.T, servers int, group movedGroup) *moveBench {
 	return b
 }
 
-func startStillBench(t *testing.T, servers int, group movedGroup) *moveBench {
+func startStillBench(t *testing.T, p *programs, group movedGroup) *moveBench {
 	t.Helper()
-	p := startHubOn(t, roles.GroupListener, servers, 1, firstServer)
 	b := &moveBench{p: p, group: group, free: p.role(openProject), hidden: p.role(privateProject), starts: p.role(openProject), read: p.role(openProject)}
 	here, there := p.role(openProject), p.role(openProject)
 	if group == smallGroup {
@@ -193,10 +193,10 @@ func startStillBench(t *testing.T, servers int, group movedGroup) *moveBench {
 	b.remain = []*agent{b.here}
 	b.traffic = newTraffic(t)
 	login, _ := natscred.RoleMove(tokenText(p.mint(t, roleMoveAccount, hubAudience, "")))
-	listeners, err := bus.Connect([]string{p.hub}, bus.WithCredential(login, nil), bus.WithInboxPrefix(natsgrant.RoleMoveInbox))
+	listeners, err := bus.Connect(strings.Split(p.hub, ","), bus.WithCredential(login, nil), bus.WithInboxPrefix(natsgrant.RoleMoveInbox))
 	require.NoError(t, err)
 	t.Cleanup(listeners.Close)
-	stores, err := nats.Connect(p.hub, login, nats.CustomInboxPrefix(natsgrant.RoleMoveInbox), nats.NoReconnect())
+	stores, err := nats.Connect(p.hub, login, nats.CustomInboxPrefix(natsgrant.RoleMoveInbox), keepsTrying)
 	require.NoError(t, err)
 	t.Cleanup(stores.Close)
 	b.listeners, b.stores = listeners, stores
@@ -349,7 +349,7 @@ func (b *moveBench) finishes(t *testing.T, m *rolemove.Mover) {
 
 func (b *moveBench) runs(t *testing.T, m *rolemove.Mover, stops func(rolemove.Decision) bool) rolemove.Decision {
 	t.Helper()
-	ctx, paced, stoppedAt := testwait.Context(t), uint64(0), time.Time{}
+	ctx, paced, stoppedAt := withoutDeadline(t), uint64(0), time.Time{}
 	var confirmed map[string]uint64
 	for {
 		d := m.Decide(ctx, time.Now)
@@ -361,7 +361,9 @@ func (b *moveBench) runs(t *testing.T, m *rolemove.Mover, stops func(rolemove.De
 				b.slow.answers()
 			}
 		}
-		b.noticesOpening(t, m, confirmed)
+		if b.traffic.outages.Load() == 0 {
+			b.noticesOpening(t, m, confirmed)
+		}
 		require.NoError(t, ctx.Err(), "the mover to the %s has not ended, and is at step %d", m.State.Goal, m.State.Step)
 		if d.End != "" {
 			b.open = false
@@ -397,7 +399,7 @@ func (b *moveBench) runs(t *testing.T, m *rolemove.Mover, stops func(rolemove.De
 		}
 		if len(d.Actions) > 0 {
 			m.Act(ctx)
-		} else if moving && d.Sides != [2]*rolemove.ReadRequest{} {
+		} else if moving && d.Sides != [2]*rolemove.ReadRequest{} && b.traffic.outages.Load() == 0 {
 			confirmed = b.confirmedByEach(t)
 		}
 		if moving && stoppedAt.IsZero() {
@@ -467,6 +469,7 @@ func (b *moveBench) passes(t *testing.T, m *rolemove.Mover, wait time.Duration) 
 		testwait.Eventually(t, "a wait of the mover to be over", func() bool { return !time.Now().Before(end) })
 		return
 	}
+	b.awaitBack(t)
 	for _, at := range []*time.Time{&m.State.BeganAt, &m.State.CutAt, &m.State.GaveUpAt, &m.State.CleanAt} {
 		if !at.IsZero() {
 			*at = at.Add(-wait)

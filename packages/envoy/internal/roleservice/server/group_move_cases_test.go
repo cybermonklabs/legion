@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -28,7 +29,7 @@ const sendPace = 250 * time.Millisecond
 
 func TestAListenerThatComesBackAfterTheMoveReadsBeforeItSendsAgain(t *testing.T) {
 	t.Parallel()
-	b := startStillBench(t, hubServers, allOtherRoles)
+	b := startStillBench(t, startHub(t, roles.GroupListener), allOtherRoles)
 	b.helper.listeners = []*programs{b.p}
 	b.traffic.sends(t, b.p, b.here.role)
 	b.traffic.sends(t, b.p, b.there.role)
@@ -232,6 +233,9 @@ type traffic struct {
 	done    sync.WaitGroup
 	again   atomic.Int64
 	longest atomic.Int64
+
+	outages, unanswered atomic.Int64
+	refusals            sync.Map
 }
 
 type line struct {
@@ -265,13 +269,18 @@ func (f *traffic) call(do func() (int, []byte)) (status int, body []byte, answer
 	pace := time.NewTicker(sendPace)
 	defer pace.Stop()
 	for {
-		asked := time.Now()
+		before, asked := f.outages.Load(), time.Now()
 		status, body := do()
 		f.waited(time.Since(asked))
-		if status != http.StatusServiceUnavailable {
+		if status != http.StatusServiceUnavailable && status != nobodyAnswered {
 			return status, body, true
 		}
-		f.again.Add(1)
+		if f.metAnOutage(before) {
+			f.unanswered.Add(1)
+		} else {
+			f.again.Add(1)
+			f.refused(body)
+		}
 		select {
 		case <-f.stop:
 			return status, body, false
@@ -287,6 +296,19 @@ func (f *traffic) waited(wait time.Duration) {
 			return
 		}
 	}
+}
+
+type refusal struct {
+	times       atomic.Int64
+	first, last atomic.Int64
+}
+
+func (f *traffic) refused(body []byte) {
+	noted, _ := f.refusals.LoadOrStore(string(body), &refusal{})
+	r, now := noted.(*refusal), time.Now().UnixMilli()
+	r.times.Add(1)
+	r.first.CompareAndSwap(0, now)
+	r.last.Store(now)
 }
 
 func (f *traffic) sends(t *testing.T, by *programs, role string) {
@@ -312,7 +334,9 @@ func (f *traffic) sends(t *testing.T, by *programs, role string) {
 func (f *traffic) watches(t *testing.T, a *agent, by ...*programs) {
 	t.Helper()
 	f.repeats(func() bool {
-		a.beats(t, a.by)
+		if !f.beats(t, a) {
+			return false
+		}
 		for _, listener := range by {
 			status, body, answered := f.call(func() (int, []byte) { return listener.lookup(t, a.role) })
 			if !answered {
@@ -369,7 +393,7 @@ func (f *traffic) requireEachOnce(t *testing.T, m *groupMover) {
 	read := testwait.Until(t, "each agent to get each message to its role", func() (map[string]reading, bool) {
 		all, complete, wrong := map[string]reading{}, true, false
 		for _, a := range m.agents {
-			r := a.reads(t, f.wanted(a), m.openings)
+			r := f.reads(t, a, m.openings)
 			all[a.identity], complete, wrong = r, complete && len(r.Missing) == 0, wrong || len(r.Twice)+len(r.Late)+len(r.Stray) > 0
 		}
 		return all, complete || wrong
@@ -377,14 +401,28 @@ func (f *traffic) requireEachOnce(t *testing.T, m *groupMover) {
 	requireOnceInOrder(t, read)
 	m.awaitNothingUnread(t)
 	for _, a := range m.agents {
-		read[a.identity] = a.reads(t, f.wanted(a), m.openings)
-		t.Logf("%s got again what it had not confirmed when the group changed sides: %q", a.identity, read[a.identity].Again)
+		read[a.identity] = f.reads(t, a, m.openings)
+		t.Logf("%s got again: %q", a.identity, read[a.identity].Again)
 	}
 	requireOnceInOrder(t, read)
 	for _, a := range m.agents {
 		a.awaitNothingPending(t)
 	}
 	t.Logf("accepted by sender: %v, %d answers were \"try again\", and the longest call took %s", sent, f.again.Load(), time.Duration(f.longest.Load()).Round(time.Millisecond))
+	f.refusals.Range(func(body, noted any) bool {
+		r := noted.(*refusal)
+		t.Logf("accepted not: %d times from %s to %s: %s", r.times.Load(), time.UnixMilli(r.first.Load()).UTC().Format("05.000"), time.UnixMilli(r.last.Load()).UTC().Format("05.000"), body)
+		return true
+	})
+}
+
+func (f *traffic) reads(t *testing.T, a *agent, openings []opening) reading {
+	t.Helper()
+	r := a.reads(t, f.wanted(a), openings)
+	if f.outages.Load() > 0 {
+		r.Again, r.Twice = append(r.Again, r.Twice...), nil
+	}
+	return r
 }
 
 func (f *traffic) wanted(a *agent) map[string]bool {

@@ -99,6 +99,9 @@ type programs struct {
 	serviceURL string
 	listener   *listenertest.Listener
 	roles      int
+	port       int
+	canStop    bool
+	reconnects bool
 
 	open, private    *session
 	dispatch, daemon sender
@@ -138,6 +141,11 @@ func firstServer(servers []string) string { return servers[0] }
 func startHub(t *testing.T, side roles.GroupSide) *programs {
 	t.Helper()
 	return startHubOn(t, side, hubServers, 1, firstServer)
+}
+
+func startSingleHub(t *testing.T) *programs {
+	t.Helper()
+	return startHubOn(t, roles.GroupListener, 1, 1, firstServer)
 }
 
 func startServers(t *testing.T, count int, keys testnats.CalloutKeys, static testnats.StaticUser) *testnats.Cluster {
@@ -275,7 +283,7 @@ func (p *programs) startRoleService(t *testing.T, tokenFile string) {
 func (p *programs) startListener(t *testing.T, settings ...string) {
 	t.Helper()
 	p.listener = listenertest.Start(t, listenertest.Options{
-		Binary: program(t, "envoy-listener", "listener"), NATSURL: p.hub, MachineID: listenerMachine, PublicURL: true, Unprovisioned: true,
+		Binary: program(t, "envoy-listener", "listener"), NATSURL: p.hub, MachineID: listenerMachine, PublicURL: true, Unprovisioned: true, Port: p.port,
 		Env: append([]string{
 			natscred.ServiceTokenFileEnvVar + "=" + p.tokenFile(t, listenerAccount, hubAudience, ""),
 			"ENVOY_AGENT_SECRETS_URL=" + p.broker,
@@ -412,7 +420,12 @@ func (p *programs) newDispatch(t *testing.T) sender {
 
 func (p *programs) connect(t *testing.T, credential nats.Option) *nats.Conn {
 	t.Helper()
-	conn, err := nats.Connect(p.hub, credential, nats.NoReconnect(), nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) {}))
+	conn, err := nats.Connect(p.hub, credential, func(options *nats.Options) error {
+		if p.reconnects {
+			return keepsTrying(options)
+		}
+		return nats.NoReconnect()(options)
+	}, nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) {}))
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
 	return conn
@@ -546,6 +559,9 @@ func (p *programs) call(t *testing.T, s *session, method, path string, data []by
 	}
 	request.Header.Set("Authorization", authorization)
 	status, answer, err := answerOf(client, request)
+	if err != nil && p.canStop {
+		return nobodyAnswered, []byte(err.Error())
+	}
 	require.NoError(t, err)
 	return status, answer
 }
