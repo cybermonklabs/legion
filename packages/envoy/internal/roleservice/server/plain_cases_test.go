@@ -61,10 +61,12 @@ const (
 	launcherAccount      = "system:serviceaccount:example-ns:example-launcher"
 	openWorkerAccount    = "system:serviceaccount:example-ns:example-open-worker"
 	privateWorkerAccount = "system:serviceaccount:example-ns:example-private-worker"
+	limitedWorkerAccount = "system:serviceaccount:example-ns:example-limited-worker"
 	escapedWorkerAccount = "system:serviceaccount:example-ns:example-escaped-worker"
 	roleServiceAccount   = "system:serviceaccount:example-ns:example-role-service"
 	listenerAccount      = "system:serviceaccount:example-ns:example-listener"
 	dispatchAccount      = "system:serviceaccount:example-ns:example-dispatch"
+	mailAccount          = "system:serviceaccount:example-ns:example-mail"
 	operatorAccount      = "system:serviceaccount:example-ns:example-operator"
 	besideAccount        = "system:serviceaccount:example-ns:example-dispatch-listener"
 	daemonAccount        = "system:serviceaccount:example-ns:example-daemon"
@@ -90,6 +92,8 @@ type programs struct {
 	copies     int
 	stream     nats.JetStreamContext
 	broker     string
+	issues     string
+	database   string
 	service    *cmdtest.Process
 	serviceURL string
 	listener   *listenertest.Listener
@@ -132,6 +136,14 @@ func startHub(t *testing.T, side roles.GroupSide) *programs {
 
 func startHubOn(t *testing.T, side roles.GroupSide, copies int, hub func(servers []string) string) *programs {
 	t.Helper()
+	p := newHub(t, copies, hub)
+	require.NoError(t, bustest.ProvisionPrivateProjects(p.stream, copies))
+	p.makeRoleStores(t, side)
+	return p
+}
+
+func newHub(t *testing.T, copies int, hub func(servers []string) string) *programs {
+	t.Helper()
 	p := &programs{dir: t.TempDir(), issuer: oidctest.New(t), http: &http.Client{Transport: &http.Transport{}}}
 	t.Cleanup(p.http.CloseIdleConnections)
 	p.key = p.issuer.PublishKey(t, "cluster-key")
@@ -151,12 +163,15 @@ func startHubOn(t *testing.T, side roles.GroupSide, copies int, hub func(servers
 	p.admin = admin
 	p.stream, err = admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
-	require.NoError(t, bustest.ProvisionPrivateProjects(p.stream, copies))
-	_, err = p.stream.CreateKeyValue(&nats.KeyValueConfig{Bucket: bus.LastSeenBucket, Storage: nats.FileStorage, Replicas: copies})
-	require.NoError(t, err)
-	rolestoretest.ProvisionMissing(t, cluster, admin)
-	rolestoretest.Serve(t, admin, roles.Group{Side: side}, roles.Group{Side: side})
 	return p
+}
+
+func (p *programs) makeRoleStores(t *testing.T, side roles.GroupSide) {
+	t.Helper()
+	_, err := p.stream.CreateKeyValue(&nats.KeyValueConfig{Bucket: bus.LastSeenBucket, Storage: nats.FileStorage, Replicas: p.copies})
+	require.NoError(t, err)
+	rolestoretest.ProvisionMissing(t, p.cluster, p.admin)
+	rolestoretest.Serve(t, p.admin, roles.Group{Side: side}, roles.Group{Side: side})
 }
 
 func program(t *testing.T, name, directory string) string {
@@ -190,16 +205,17 @@ func (p *programs) startAuthService(t *testing.T, database string, settings ...s
 		"BROKER_MEMORY_SECRETS_FILE=" + secrets,
 		"BROKER_K8S_OIDC_ISSUER=" + p.issuer.URL(),
 		"BROKER_K8S_OIDC_AUDIENCE=" + brokerAudience,
-		"BROKER_API_ACCOUNTS=listener=" + listenerAccount,
+		"BROKER_API_ACCOUNTS=listener=" + listenerAccount + " dispatch=" + dispatchAccount,
 		"BROKER_SERVICE_LOGINS=legion-daemon=" + daemonAccount + " example-launcher=" + launcherAccount,
 		"BROKER_POD_REGISTRARS=" + strings.Join([]string{
-			daemonAccount + "=" + openWorkerAccount, daemonAccount + "=" + escapedWorkerAccount, launcherAccount + "=" + privateWorkerAccount,
+			daemonAccount + "=" + openWorkerAccount, daemonAccount + "=" + limitedWorkerAccount, daemonAccount + "=" + escapedWorkerAccount, launcherAccount + "=" + privateWorkerAccount,
 		}, " "),
 		"BROKER_EXCHANGE_K8S_AUDIENCE=" + exchangeAudience,
 		"BROKER_EXCHANGE_ACCOUNTS=" + strings.Join([]string{
 			daemonAccount + "=" + openProject + "=ada@example.com=legion-daemon:" + openProject,
 			openWorkerAccount + "=" + openProject + "=ada@example.com",
 			privateWorkerAccount + "=" + privateProject + "=grace@example.com",
+			limitedWorkerAccount + "=" + openProject + "=eve@outside.example",
 			escapedWorkerAccount + "=" + openProject + "=a&b<c>d@example.com",
 		}, " "),
 		"BROKER_NATS_URLS=" + p.hub,
@@ -215,6 +231,10 @@ func (p *programs) startAuthService(t *testing.T, database string, settings ...s
 			"dispatch-listener/" + dispatchIdentity + "/*=" + besideAccount,
 			"daemon/-/-=" + daemonAccount,
 			"operator/-/*=" + operatorAccount,
+			"fanout/-/*=" + mailAccount,
+			"fanout-answer/-/*=" + mailAccount,
+			"catchup-store/-/*=" + mailAccount,
+			"catchup-answer/-/*=" + mailAccount,
 		}, " "),
 		"BROKER_NATS_LEGION_PROJECTS=" + openProject + " " + privateProject,
 		"BROKER_NATS_LISTENER_MACHINE_IDS=" + listenerMachine + " " + dispatchIdentity,
@@ -461,7 +481,7 @@ type session struct {
 	process string
 }
 
-func (p *programs) newSession(t *testing.T, sessionID, account, registrar string) *session {
+func (p *programs) signIn(t *testing.T, sessionID, account, registrar string, paths ...string) *cipherclient.Client {
 	t.Helper()
 	pod := "pod-of-" + sessionID
 	registration, err := json.Marshal(map[string]string{"pod_token": p.mint(t, account, brokerAudience, pod), "session": sessionID})
@@ -476,12 +496,17 @@ func (p *programs) newSession(t *testing.T, sessionID, account, registrar string
 
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	broker, err := cipherclient.New(cipherclient.Config{
-		BrokerURL: cipheraddr.New(p.broker), Key: key, Session: sessionID, HTTP: p.http,
+	client, err := cipherclient.New(cipherclient.Config{
+		BrokerURL: cipheraddr.New(p.broker), Key: key, Session: sessionID, HTTP: p.http, Paths: paths,
 		Subject: cipherclient.NewProjectedToken(p.tokenFile(t, account, exchangeAudience, pod)),
 	})
 	require.NoError(t, err)
-	s, err := p.sessionOf(t, broker, sessionID)
+	return client
+}
+
+func (p *programs) newSession(t *testing.T, sessionID, account, registrar string) *session {
+	t.Helper()
+	s, err := p.sessionOf(t, p.signIn(t, sessionID, account, registrar), sessionID)
 	require.NoError(t, err)
 	return s
 }
@@ -691,10 +716,15 @@ func notice(_ *testing.T, role string) contracts.Envelope {
 
 func comment(t *testing.T, role string) contracts.Envelope {
 	t.Helper()
+	return commentIn(t, contracts.RoleProject(role), role)
+}
+
+func commentIn(t *testing.T, project, role string) contracts.Envelope {
+	t.Helper()
 	item := envelope(role, "dispatch", "", bus.PublishDedupePrefix+id.New())
 	item.SourceEventID = bus.DispatchPostEventID(listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: commentID})
 	return withPayload(t, item, map[string]any{
-		"event":    commentCreated(t, role, item.PayloadSummary),
+		"event":    commentCreated(t, project, item.PayloadSummary),
 		"delivery": map[string]any{"attempt": 1, "mode": "btw", "comment_id": commentID, "target": "role:" + role},
 	})
 }
@@ -702,7 +732,7 @@ func comment(t *testing.T, role string) contracts.Envelope {
 func issueEvent(t *testing.T, role string) contracts.Envelope {
 	t.Helper()
 	item := envelope(role, "dispatch", "", "dispatch.event."+id.New())
-	event := commentCreated(t, role, item.PayloadSummary)
+	event := commentCreated(t, contracts.RoleProject(role), item.PayloadSummary)
 	event["quiet"] = false
 	item.SourceEventID = fmt.Sprint(event["id"])
 	return withPayload(t, item, event)
@@ -721,10 +751,9 @@ func dispatchEvent(t *testing.T, name string) (event, payload map[string]any) {
 	return event, event["payload"].(map[string]any)
 }
 
-func commentCreated(t *testing.T, role, words string) map[string]any {
+func commentCreated(t *testing.T, project, words string) map[string]any {
 	t.Helper()
 	event, post := dispatchEvent(t, "edge: PUB's issue comment event")
-	project := contracts.RoleProject(role)
 	event["project"], event["issue_key"], post["issue_key"] = project, project+"-1", project+"-1"
 	post["id"], post["body"] = commentID, words
 	return event

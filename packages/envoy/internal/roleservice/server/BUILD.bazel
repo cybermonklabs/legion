@@ -6,6 +6,12 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 PLAIN_CASES = ["TestTheBuiltProgramsPassARoleSendOn"]
 
 # keep
+ENTITLEMENT_CASES = [
+    "TestAnAgentsStreamReachesOnlyAPersonWhoMaySeeItsProject",
+    "TestAPrivateProjectsMessageReachesOnlyASessionThatMaySeeTheProject",
+]
+
+# keep
 LOST_CASES = {
     "server_lost_cases_test": [
         "TestALostProjectEndsWithItsLastToken",
@@ -76,6 +82,8 @@ go_test(
     size = "small",
     srcs = [
         "calls_test.go",
+        "entitlement_cases_test.go",
+        "entitlement_stream_cases_test.go",
         "hub_rule_test.go",
         "hub_test.go",
         "listener_calls_test.go",
@@ -91,7 +99,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(PLAIN_CASES + SHIFT_CASES + [test for tests in LOST_CASES.values() for test in tests] + SIDES_CASES.values()),
+        anchored(ENTITLEMENT_CASES + PLAIN_CASES + SHIFT_CASES + [test for tests in LOST_CASES.values() for test in tests] + SIDES_CASES.values()),
     ],  # keep
     data = glob(["testdata/**"]),
     embed = [":server"],
@@ -101,6 +109,7 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/bus/signedrecord",
+        "//packages/envoy/internal/catchup/stores",
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/enroll",
         "//packages/envoy/internal/cipher/natscallout",
@@ -136,6 +145,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/nativeclient",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",
@@ -145,6 +155,8 @@ go_test(
         "//packages/envoy/testnatscallout",
         "//packages/envoy/topology",
         "@com_github_google_uuid//:uuid",
+        "@com_github_gorilla_websocket//:websocket",
+        "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//micro",
@@ -197,6 +209,44 @@ go_test_part(
         }
         for command, label in {
             "broker": "//packages/envoy/cmd/cipherd",
+            "envoy-listener": "//packages/envoy/cmd/listener",
+            "envoy-role-service": "//packages/envoy/cmd/role-service",
+        }.items()
+    ])},
+    services = ["postgres"],
+)
+
+# keep
+go_test_part(
+    name = "server_entitlement_cases_test",
+    size = "small",
+    of = "server_test",
+    args = [
+        "-test.run",
+        anchored(ENTITLEMENT_CASES),
+    ],
+    data = [
+        "//packages/envoy/cmd/catchup",
+        "//packages/envoy/cmd/cipherd",
+        "//packages/envoy/cmd/dispatch",
+        "//packages/envoy/cmd/fanout",
+        "//packages/envoy/cmd/listener",
+        "//packages/envoy/cmd/listener:testdata/dispatch-frames.json",
+        "//packages/envoy/cmd/role-service",
+    ],
+    env = {"ENVOY_TEST_BINARIES": json.encode([
+        {
+            "command": command,
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath %s)" % label,
+            }],
+        }
+        for command, label in {
+            "broker": "//packages/envoy/cmd/cipherd",
+            "envoy-catchup": "//packages/envoy/cmd/catchup",
+            "envoy-dispatch": "//packages/envoy/cmd/dispatch",
+            "envoy-fanout": "//packages/envoy/cmd/fanout",
             "envoy-listener": "//packages/envoy/cmd/listener",
             "envoy-role-service": "//packages/envoy/cmd/role-service",
         }.items()

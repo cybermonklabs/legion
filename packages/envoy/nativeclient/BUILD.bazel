@@ -57,6 +57,7 @@ go_library(
         "//packages/envoy/cmd/envoy-follow/follow:__pkg__",
         "//packages/envoy/cmd/envoy-probe/probe:__pkg__",
         "//packages/envoy/internal/fanout/fanouttest/driver:__pkg__",
+        "//packages/envoy/internal/roleservice/server:__pkg__",
         "//packages/envoy/nativeclient:__pkg__",
     ],  # keep
     deps = [
