@@ -554,7 +554,7 @@ func TestASwitchEndsAWayBackThatDied(t *testing.T) {
 func TestASwitchThatTakesTooLongGoesBack(t *testing.T) {
 	s := startHubs(t).copied(t)
 	m := s.move(&life{})
-	m.Limit = quiet + readPause
+	m.Limit = slowWrite + readPause
 	require.ErrorContains(t, m.Switch(t.Context()), "the switch went back: the wait passed its limit")
 	require.False(t, s.toNew.Load(), "the log's name leads to the old servers")
 	pairs, err := m.look(t.Context())

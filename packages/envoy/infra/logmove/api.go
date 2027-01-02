@@ -23,6 +23,7 @@ const (
 	codeConsumerNotFound = 10014
 	codeMessageNotFound  = 10037
 	codeStreamNotFound   = 10059
+	codeInvalidReset     = 10204
 )
 
 // Asker sends a request to one set of servers and returns the answer. Fetch sends body to subject and returns
@@ -122,7 +123,7 @@ func passes(err error) bool {
 	if errors.As(err, &refused) {
 		return refused.Code == http.StatusServiceUnavailable
 	}
-	for _, lost := range []error{nats.ErrTimeout, nats.ErrNoResponders, context.DeadlineExceeded, nats.ErrDisconnected, nats.ErrConnectionReconnecting} {
+	for _, lost := range []error{nats.ErrTimeout, nats.ErrNoResponders, context.DeadlineExceeded, nats.ErrDisconnected, nats.ErrConnectionReconnecting, nats.ErrReconnectBufExceeded} {
 		if errors.Is(err, lost) {
 			return true
 		}
@@ -223,15 +224,22 @@ func (c *clusterInfo) whole(copies int) bool {
 }
 
 func readStream(ctx context.Context, at Asker, stream string) (*streamInfo, error) {
-	var info streamInfo
-	err := call(ctx, at, "STREAM.INFO."+stream, settings{}, &info)
-	if refusedWith(err, codeStreamNotFound) {
-		return nil, nil
+	for {
+		var info streamInfo
+		err := call(ctx, at, "STREAM.INFO."+stream, settings{}, &info)
+		if refusedWith(err, codeStreamNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if info.Cluster == nil || info.Cluster.Leader != "" {
+			return &info, nil
+		}
+		if err := pause(ctx, askPause); err != nil {
+			return nil, fmt.Errorf("no server leads it: %w", err)
+		}
 	}
-	if err != nil {
-		return nil, err
-	}
-	return &info, nil
 }
 
 func createStream(ctx context.Context, at Asker, config settings) error {
@@ -251,9 +259,10 @@ func deleteStream(ctx context.Context, at Asker, stream string) error {
 }
 
 type storedMessage struct {
-	Subject string `json:"subject"`
-	Seq     uint64 `json:"seq"`
-	Data    []byte `json:"data"`
+	Subject string    `json:"subject"`
+	Seq     uint64    `json:"seq"`
+	Data    []byte    `json:"data"`
+	Time    time.Time `json:"time"`
 }
 
 func readMessage(ctx context.Context, at Asker, stream string, which settings) (*storedMessage, error) {

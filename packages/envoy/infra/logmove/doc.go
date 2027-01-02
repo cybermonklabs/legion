@@ -17,6 +17,12 @@
 //     refuses each new one. The limit of one message alone lets an empty store take one. A store with one
 //     copy takes a new value of a key all the same, and one that drops its oldest messages when it is full
 //     would drop them, so neither can be held.
+//   - The server asks for the limit before it gives a message to the other copies, and not when it stores it. So a
+//     message that was on its way is stored after the hold. The longest such write in a trial with 40 GB took 2.8
+//     seconds, so the switch waits for three seconds after the hold. It looks once more at its end, and names each
+//     message that only the old store has.
+//   - While a store has no leader, any server with a copy answers for it, and its copy can lack the last message. So
+//     an answer that names no leader does not count.
 //   - A mirror starts with one copy. One that starts with three can stay behind for good, so it gets the others
 //     once it holds messages. The mirror of a store whose messages live for less than 12 hours gets them only
 //     at the switch, since its first message can be gone before the copies agree on it.
@@ -29,9 +35,14 @@
 //   - A mirror hears nothing of a last message that is gone, nor of a message that a program deletes by a
 //     call. So a mirror is complete too where the old store has no message past its last number, and at the
 //     switch the subjects that the old store has no message of any more are deleted from it. The old store's leader
-//     is asked for each of them first, and where there are more than a thousand such messages the mirror is made anew.
+//     is asked for each of them first, since a list of subjects by pages can miss one, and where there are more than a
+//     thousand such messages the mirror is made anew. Each of these purges ends at the old store's last number, so one
+//     that a server carries out late deletes nothing new.
 //   - The server sets a reader to a number, except one that started at the newest message. That one is made
 //     once the old one has read everything. What a reader acknowledged past a gap comes to it again.
+//   - The server sets a reader that starts at a time to no number below the first message since then. The last
+//     message that such a reader read can have left the store, and each one before the next. Then the number after it
+//     is below, and the server refuses it. The new reader stands at that next one already, so this is no fault.
 //   - A reader's server counts the messages still to read from its own copy of the store, which can be behind, and
 //     then says that none are left. So a reader has read everything only where it also stands at the last message
 //     that the store itself has for it.
@@ -42,7 +53,8 @@
 //   - A request whose answer nobody waits for any more can still be carried out, for instance one to hold a store.
 //     So the stores that were opened are watched for five seconds, and one that is held again is opened again. A
 //     new store that opens only after the next command has looked counts as ready for the switch, and the way back
-//     holds it again and deletes it, unless it has taken a message.
+//     holds it again and deletes it, unless it has taken a message. A new store can be held and have one, where a
+//     way back held it and died, so each of them is asked.
 //   - For some minutes after the mirrors have got all their copies, the new servers call themselves ill.
 //   - A program that connects again can be given the old address by a name server that keeps an answer for 30
 //     seconds, so the connections to the old servers are ended again and again for a minute. An agent's own

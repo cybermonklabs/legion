@@ -1407,17 +1407,25 @@ take nothing, and each sender sends again. Use it once every session is on the p
    behind for good. Make `KV_envoy_dpop_proofs` last. Its messages live for 3 minutes, so its mirror can
    stop for good when the link is away for longer. `copy --again KV_envoy_dpop_proofs` makes it anew.
 2. `compare` reads both sides and compares every message, on each of the new servers.
-3. `switch` first checks that every mirror is complete and every new server healthy. Until then nothing is
+3. Tell whoever watches the alerts. At the switch, `dispatch-ci-intake-gap` fires once, with the reason
+   `stream_recreated`. That is expected: Dispatch takes the moved `ENVOY_CI_COPIES` for a new stream, and its
+   reader goes on where it stood. A line with another reason, or a second one, is a real gap.
+4. `switch` first checks that every mirror is complete and every new server healthy. Until then nothing is
    changed. It stops the webhook listener, and holds the old stores: with the limits of one message and
    one byte they keep what they have and refuse everything new, with "maximum messages exceeded". Once the
    mirrors have everything, it makes them stores of their own, sets each reader to its place, opens them,
    turns the name, starts the listener and ends the connections to the old servers for a minute.
-4. Restart the new servers one by one. Until then they do not know the ids of the messages from before the
+5. Restart the new servers one by one. Until then they do not know the ids of the messages from before the
    switch, so a message that is sent again is stored twice.
 
 **When it does not go through:** before the first new store opens, each failure takes the switch back by
 itself, and so does a wait of more than a minute (`--limit`). After that the log is on the new servers, and
 the command says to start it again. `back` goes back by hand, until a new store has taken a message.
+
+**When it names messages at its end:** a write can be on its way for longer than the three seconds that the
+switch waits. The old servers then store it after the switch has looked at them last, its sender has an
+answer, and no program reads it. The switch does everything else, names each such message with its store,
+number and subject, and fails. Read it from the old servers and send it to the new ones.
 
 **When the command dies,** start it again: `switch` goes on and `back` goes back. A `switch` that died on its
 own way back ends that first, and then needs a new copy. What it needs to know
