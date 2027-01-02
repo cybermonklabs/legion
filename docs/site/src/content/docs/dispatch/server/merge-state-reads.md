@@ -86,8 +86,8 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   The cost: when the topic record is made again, or a release before this one drops the incarnation by writing the record, while a discovery runs, the next round lists the App's repositories once more and owes each clean record of the topic one more read.
 
 - A session subscribes to the logical topic `notifications.github.<owner>.<repo>.pr.<n>.merge_state`, which `pr.<n>.>` covers, but the listener publishes nothing on it.
-  It stores one `merge_state` envelope for each subscribed session, once for each head and session: in the session's inbox (`notifications.agent.<session>`), or, with `ENVOY_GITHUB_MERGE_STATE_FORM=on`, on `notifications.github._._.merge_state.<session>.<owner>.<repo>.<n>`.
-  Where that second subject cannot name the repository or the session, the listener stores no copy, logs `merge state copy not stored: its session's merge-state form cannot name it` at ERROR with the pull request and the session, and goes on with the next copy.
+  It stores one `merge_state` envelope for each subscribed session, once for each head and session, on `notifications.github._._.merge_state.<session>.<owner>.<repo>.<n>`, or, with `ENVOY_GITHUB_MERGE_STATE_FORM=off`, in the session's inbox (`notifications.agent.<session>`).
+  Where the first subject cannot name the repository or the session, the listener stores no copy, logs `merge state copy not stored: its session's merge-state form cannot name it` at ERROR with the pull request and the session, and goes on with the next copy.
 
 - The queries spend the installation's GraphQL points under the rate limits every process shares (`github_rate_limits`).
   The reader's App client counts its calls on the process's one counter for the rate reading, under the caller kind `merge_state`.

@@ -28,8 +28,8 @@ const BodiesEnvVar = "ENVOY_GITHUB_BODIES"
 
 const RepositoryCacheEnvVar = "ENVOY_GITHUB_REPOSITORY_CACHE"
 
-// MergeStateFormEnvVar is the switch that moves each merge-state copy from its session's agent
-// subject onto its merge-state form (native.MergeStateSubject).
+// MergeStateFormEnvVar says where each merge-state copy is stored: on its session's merge-state form
+// (native.MergeStateSubject), unless it is off, which keeps the copy on the session's agent subject.
 const MergeStateFormEnvVar = "ENVOY_GITHUB_MERGE_STATE_FORM"
 
 type WebhookConfig struct {
@@ -147,7 +147,7 @@ func loadGitHub(cfg *WebhookConfig) error {
 	if err != nil {
 		return err
 	}
-	mergeStateForm, err := onOrUnset(MergeStateFormEnvVar)
+	mergeStateForm, err := onUnlessOff(MergeStateFormEnvVar)
 	if err != nil {
 		return err
 	}
@@ -175,6 +175,17 @@ func onOrUnset(name string) (bool, error) {
 		return true, nil
 	default:
 		return false, fmt.Errorf("%s %q is neither on nor unset", name, value)
+	}
+}
+
+func onUnlessOff(name string) (bool, error) {
+	switch value := strings.TrimSpace(os.Getenv(name)); value {
+	case "", "on":
+		return true, nil
+	case "off":
+		return false, nil
+	default:
+		return false, fmt.Errorf("%s %q is not on, off or unset", name, value)
 	}
 }
 

@@ -734,6 +734,8 @@ func TestEdgeFrameVerdictReadsEachFieldByItsExactKey(t *testing.T) {
 
 		{name: "the session's merge-state copy of the token's repository passes", subject: "notifications.github._._.merge_state.ses_v.acme.pub.1",
 			data: object(field{"topic", text(own)}, field{"payload", pubRepo}), want: passed},
+		{name: "the session's merge-state copy whose topic is its agent subject of no project passes", subject: "notifications.github._._.merge_state.ses_v.acme.pub.1",
+			data: object(field{"topic", text("notifications.agent._.ses_v")}, field{"payload", pubRepo}), want: passed},
 		{name: "the session's merge-state copy whose payload names another repository than its subject is withheld", subject: "notifications.github._._.merge_state.ses_v.acme.pub.1",
 			data: object(field{"topic", text(own)}, field{"payload", secretRepo}), want: frameVerdict{action: frameDrop, reason: withheldNotInProject, answered: true}},
 		{name: "the session's merge-state copy whose payload names the token's repository and its subject another passes", subject: "notifications.github._._.merge_state.ses_v.acme.secret.1",

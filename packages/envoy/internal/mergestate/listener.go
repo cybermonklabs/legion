@@ -475,7 +475,7 @@ func (l *Listener) publishQueued(r Record) error {
 		event, session := delivery.Event, delivery.Session
 		subject, unnamed := l.copySubject(r.PullRequest, session)
 		if unnamed == nil {
-			if err := l.publishCopy(subject, Copy(r.PullRequest, event, session)); err != nil {
+			if err := l.publishCopy(subject, session, Copy(r.PullRequest, event, session)); err != nil {
 				return fmt.Errorf("copy the merge state of %s/%s#%s to %s: %w", r.Owner, r.Repo, r.Number, session, err)
 			}
 		}
@@ -507,13 +507,18 @@ func (l *Listener) copySubject(p PullRequest, session string) (string, error) {
 	return native.MergeStateSubject(p.Owner, p.Repo, p.Number, session)
 }
 
-func (l *Listener) publishCopy(subject string, item contracts.Envelope) error {
+// publishCopy stores item on subject, or on the agent subject that is its topic where subject is
+// empty. The message id is taken from that agent subject both times, so a change between the two
+// stores a copy once.
+func (l *Listener) publishCopy(subject, session string, item contracts.Envelope) error {
 	if subject == "" {
 		return l.Publisher.Publish(item)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), bus.PublishBound)
 	defer cancel()
-	return l.Forms.PublishStoredAs(ctx, subject, item, bus.StoredMsgID(item))
+	msgID := bus.StoredMsgID(item)
+	item.Topic = contracts.AgentSubject(contracts.NoProject, session)
+	return l.Forms.PublishStoredAs(ctx, subject, item, msgID)
 }
 
 func (l *Listener) Run(ctx context.Context) {

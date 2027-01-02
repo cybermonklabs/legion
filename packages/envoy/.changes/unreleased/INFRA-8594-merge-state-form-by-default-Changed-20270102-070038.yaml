@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The webhook listener stores each copy of a pull request's merge state on
+  `notifications.github._._.merge_state.<session>.<owner>.<repo>.<n>` unless
+  `ENVOY_GITHUB_MERGE_STATE_FORM` is `off`; unset meant off before. The copy's `topic` is now
+  `notifications.agent._.<session>`.
+time: 2027-01-02T07:00:38Z
+custom:
+  Issue: INFRA-8594
