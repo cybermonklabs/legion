@@ -1,4 +1,4 @@
--- 20270102115117_event_recipients_holder.up.sql
+-- 20270102140020_event_recipients_holder.up.sql
 --
 -- event_recipients.holders records every session acknowledged for a role's copy of an event:
 -- a direct role forward, the role service's answer, or a verified forward from a kept lane.
