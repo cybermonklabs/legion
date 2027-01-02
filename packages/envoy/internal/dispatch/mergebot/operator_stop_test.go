@@ -600,17 +600,10 @@ func TestMergeBotStopCommittedAfterItsGuardReadSendsNothing(t *testing.T) {
 				})
 			}
 			g.mu.Lock()
-			if row.post {
-				g.beforePost = func(post githubapp.CheckRunPost) {
-					if post.HeadSHA == fmt.Sprintf("head-%d", row.at) && post.Conclusion == "success" {
-						act()
-					}
-				}
-			} else {
-				g.beforeMerge = func(number int) {
-					if number == row.at {
-						act()
-					}
+			g.beforeGate = func(number int, post *githubapp.CheckRunPost) {
+				if (row.post && post != nil && post.HeadSHA == fmt.Sprintf("head-%d", row.at) && post.Conclusion == "success") ||
+					(!row.post && post == nil && number == row.at) {
+					act()
 				}
 			}
 			g.onPost = func(post githubapp.CheckRunPost) {

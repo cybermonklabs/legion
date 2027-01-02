@@ -47,6 +47,7 @@ type landingGitHub struct {
 	onMerge       func()
 	beforeMerge   func(number int)
 	beforePost    func(githubapp.CheckRunPost)
+	beforeGate    func(number int, post *githubapp.CheckRunPost)
 	failStack     bool
 	loseStack     bool
 	stackMessage  func(int, string) string
@@ -224,14 +225,14 @@ func (g *landingGitHub) PostCheck(ctx context.Context, _ string, post githubapp.
 			return 0, err
 		}
 	}
+	if err := g.gate(ctx, 0, &post); err != nil {
+		return 0, err
+	}
 	g.mu.Lock()
 	beforePost := g.beforePost
 	g.mu.Unlock()
 	if beforePost != nil {
 		beforePost(post)
-	}
-	if err := sendgate.Check(ctx); err != nil {
-		return 0, err
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -334,10 +335,10 @@ func (g *landingGitHub) posts() []string {
 }
 
 func (g *landingGitHub) SquashMerge(ctx context.Context, _ string, number int, head, message string, workflows bool) (string, error) {
-	g.sendingMerge(number)
-	if err := sendgate.Check(ctx); err != nil {
+	if err := g.gate(ctx, number, nil); err != nil {
 		return "", err
 	}
+	g.sendingMerge(number)
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.sent(ctx, fmt.Sprintf("merge #%d", number))
@@ -375,10 +376,10 @@ func (g *landingGitHub) SquashMerge(ctx context.Context, _ string, number int, h
 }
 
 func (g *landingGitHub) MergeStack(ctx context.Context, _ string, top int, head, message string, workflows bool) (string, error) {
-	g.sendingMerge(top)
-	if err := sendgate.Check(ctx); err != nil {
+	if err := g.gate(ctx, top, nil); err != nil {
 		return "", err
 	}
+	g.sendingMerge(top)
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.sent(ctx, fmt.Sprintf("merge-async #%d", top))
@@ -401,6 +402,16 @@ func (g *landingGitHub) MergeStack(ctx context.Context, _ string, top int, head,
 	id := fmt.Sprintf("request-%d", len(g.requests)+1)
 	g.requests[id] = &stackRequest{top: top, status: mergebot.StackMergePending, message: message}
 	return id, nil
+}
+
+func (g *landingGitHub) gate(ctx context.Context, number int, post *githubapp.CheckRunPost) error {
+	g.mu.Lock()
+	before := g.beforeGate
+	g.mu.Unlock()
+	if before != nil {
+		before(number, post)
+	}
+	return sendgate.Check(ctx)
 }
 
 func (g *landingGitHub) sendingMerge(number int) {
