@@ -226,7 +226,7 @@ func (s *Start) named() []readMessage {
 	}
 	for _, list := range s.Lists {
 		if list.Entry.StoredAt > 0 {
-			addAbove(readMessage{Known: look.Known{LogID: id, Seq: list.ownSeq(), StoredAt: list.Entry.StoredAt, Write: list.Entry.WriteID}})
+			addAbove(readMessage{Known: look.Known{LogID: id, Seq: list.Entry.Seq, StoredAt: list.Entry.StoredAt, Write: list.Entry.WriteID}})
 		}
 	}
 	return slices.Collect(maps.Values(of))

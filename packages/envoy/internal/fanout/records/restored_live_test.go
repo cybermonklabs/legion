@@ -440,7 +440,7 @@ func TestLiveAListStaysFoundUnderTheSecondNewLossValueOfTheLog(t *testing.T) {
 			t.Errorf("after %d new values the slice starts from %+v %v, want the list %d of %s", values, lists, err, list, session)
 		}
 		entries, err := oldlog.NewWalker(r.reader).At(r.ctx, session, native.FanoutBehind{LogID: r.logID, LogSeq: last})
-		if err != nil || !slices.ContainsFunc(entries, func(e route.ListEntry) bool { return e.Session == session && e.OwnSeq == list }) {
+		if err != nil || !slices.ContainsFunc(entries, func(e route.ListEntry) bool { return e.Session == session && e.Seq == list }) {
 			t.Errorf("after %d new values a mark of %s goes by %+v %v, want the list %d", values, session, entries, err, list)
 		}
 		r.renewLog(last)
