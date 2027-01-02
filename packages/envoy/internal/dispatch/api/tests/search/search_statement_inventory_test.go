@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -18,41 +17,92 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var embeddingsAlias = regexp.MustCompile(`(?i)\b(?:from|join)\s+(?:public\.)?embeddings\s+(?:as\s+)?([a-z_][a-z0-9_]*)`)
-
 func readsAVectorOfEmbeddings(statement string) bool {
 	lowered := strings.ToLower(statement)
-	if !strings.Contains(lowered, "embeddings") {
-		return false
-	}
 	if strings.Contains(lowered, "embeddings.embedding") {
 		return true
 	}
 	seen := map[string]bool{}
-	for _, named := range embeddingsAlias.FindAllStringSubmatch(lowered, -1) {
-		if seen[named[1]] {
+	for from := 0; ; {
+		at := strings.Index(lowered[from:], "embeddings")
+		if at < 0 {
+			return false
+		}
+		at += from
+		from = at + len("embeddings")
+		alias, named := embeddingsAliasAt(lowered, at)
+		if !named || seen[alias] {
 			continue
 		}
-		seen[named[1]] = true
-		needle := named[1] + ".embedding"
-		for from := 0; ; {
-			at := strings.Index(lowered[from:], needle)
-			if at < 0 {
+		seen[alias] = true
+		needle := alias + ".embedding"
+		for after := 0; ; {
+			found := strings.Index(lowered[after:], needle)
+			if found < 0 {
 				break
 			}
-			at += from
-			end := at + len(needle)
-			if (at == 0 || !identifierByte(lowered[at-1])) && (end == len(lowered) || !identifierByte(lowered[end])) {
+			found += after
+			end := found + len(needle)
+			if (found == 0 || !identifierByte(lowered[found-1])) && (end == len(lowered) || !identifierByte(lowered[end])) {
 				return true
 			}
-			from = at + 1
+			after = found + 1
 		}
 	}
-	return false
+}
+
+func embeddingsAliasAt(lowered string, at int) (string, bool) {
+	start := at
+	if strings.HasSuffix(lowered[:at], "public.") {
+		start -= len("public.")
+	}
+	gap := start
+	for gap > 0 && spaceByte(lowered[gap-1]) {
+		gap--
+	}
+	keyword := lowered[:gap]
+	if gap == start || !strings.HasSuffix(keyword, "from") && !strings.HasSuffix(keyword, "join") ||
+		len(keyword) > 4 && identifierByte(keyword[len(keyword)-5]) {
+		return "", false
+	}
+	next := at + len("embeddings")
+	name := next
+	for name < len(lowered) && spaceByte(lowered[name]) {
+		name++
+	}
+	if name == next {
+		return "", false
+	}
+	if strings.HasPrefix(lowered[name:], "as") && name+2 < len(lowered) && spaceByte(lowered[name+2]) {
+		past := name + 2
+		for past < len(lowered) && spaceByte(lowered[past]) {
+			past++
+		}
+		if alias := identifierAt(lowered, past); alias != "" {
+			return alias, true
+		}
+	}
+	alias := identifierAt(lowered, name)
+	return alias, alias != ""
+}
+
+func identifierAt(lowered string, at int) string {
+	if at >= len(lowered) || !(lowered[at] == '_' || lowered[at] >= 'a' && lowered[at] <= 'z') {
+		return ""
+	}
+	end := at
+	for end < len(lowered) && identifierByte(lowered[end]) {
+		end++
+	}
+	return lowered[at:end]
 }
 
 func identifierByte(b byte) bool {
 	return b == '_' || b >= 'a' && b <= 'z' || b >= '0' && b <= '9'
+}
+
+func spaceByte(b byte) bool {
+	return strings.IndexByte(" \t\n\f\r", b) >= 0
 }
 
 func functionsReadingAVectorOfEmbeddings(statements []string, definitions map[string][]string) (map[string]bool, []string) {
@@ -69,7 +119,7 @@ func functionsReadingAVectorOfEmbeddings(statements []string, definitions map[st
 				end++
 			}
 			next := end
-			for next < len(lowered) && strings.IndexByte(" \t\n\f\r", lowered[next]) >= 0 {
+			for next < len(lowered) && spaceByte(lowered[next]) {
 				next++
 			}
 			if next < len(lowered) && lowered[next] == '(' {
