@@ -49,8 +49,11 @@ patch (named test red at the named assertion) and without it (same test green).
   `TestNativeTaskLaunchUsesSeparateWorkingCopies`. The live pod test the words name,
   `TestFirstMessageInIssuePod`, is a test gap and a map gap: it has the shared default only (every
   role must run in the issue's shared worktree) and no case with separate placements; and it has build
-  tag `e2e`, so no Bazel target runs it (check_targets.py: NO_TARGET), and the proof job would end its
-  treatment row at `daemon_test_shard_36` `ABSENT`.
+  tag `e2e`, so no Bazel target runs it (check_targets.py: NO_TARGET). Its map row is removed: with
+  runner `none` the proof job's `plan` lists the check as "unavailable runner" and applies none of its
+  controls, and with a Bazel label it ends `ABSENT`; either way the whole check is refused for a row no
+  job can run. The gap stays here: no Bazel-run test starts real roles in one issue pod at separate
+  placements.
 - The run of `TestNativeTaskLaunchUsesSeparateWorkingCopies` under the patches for 1 and 2 is the same
   run used for the same two faults of v-launch-workspace, which maps the same test.
 - Second exception (two real pod processes, their revisions and their own files): the test that starts
