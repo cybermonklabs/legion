@@ -196,6 +196,12 @@ accounts {
 			t.Logf("member n%d whole output:\n%s", i+1, p.Output.String())
 		}
 	})
+	traceElections := stats != nil
+	switch t.Name() {
+	case "TestTopologyCommandsOnARealHub/step_10_operator_made_topology_updates_and_a_listener_cannot",
+		"TestTopologyCommandsOnARealHub/control_05_admin_delete":
+		traceElections = true
+	}
 	err = testport.RetryAddressInUse(func() error {
 		host, ports, err := testport.LoopbackPorts(9)
 		if err != nil {
@@ -240,7 +246,7 @@ cluster {
 			h.monitors = append(h.monitors, "http://"+address(ports[3*i+2]))
 			h.poolSizes = append(h.poolSizes, initialRoutePoolSize)
 			args := []string{"-c", path}
-			if stats != nil {
+			if traceElections {
 				args = append(args, "-D")
 			}
 			cmd := exec.Command(bin.server, args...)
