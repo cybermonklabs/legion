@@ -393,6 +393,24 @@ include("//bazel/moto:moto.MODULE.bazel")
 
 include("//bazel/rust:rust.MODULE.bazel")
 
+lean_release = use_repo_rule("//tools/incremental/lean:lean_release.bzl", "lean_release")
+
+# The Lean of the tests of leanplug that need a real one: release r27.2 of sjawhar/lean4, with the Lake of r27.14 laid over
+# it. No public release holds these two archives yet, so `urls` is empty and the tests that take it are manual
+# (tools/incremental/lean/BUILD.bazel); --repo_env=LEAN_RELEASE_MIRROR names a directory that holds them.
+lean_release(
+    name = "leanplug_lean",
+    archives = [
+        "lean-r27.2-f0a4c4bf-sha256-2baf1d4d0ef27f895038e5211facb2367c2f2558f8d3cecfa5d8a5392ccf9834.tar.zst",
+        "lake-1a3b2787-next-unreleased-linux.tar.zst",
+    ],
+    sha256 = {
+        "lake-1a3b2787-next-unreleased-linux.tar.zst": "4c651af7c8d02dc7e8c8b5ed8429bee7c1ac0b15d65da6ed2a41271bca010f2f",
+        "lean-r27.2-f0a4c4bf-sha256-2baf1d4d0ef27f895038e5211facb2367c2f2558f8d3cecfa5d8a5392ccf9834.tar.zst": "2baf1d4d0ef27f895038e5211facb2367c2f2558f8d3cecfa5d8a5392ccf9834",
+    },
+    urls = {},
+)
+
 wget_deb = use_repo_rule("//bazel/clickhouse:wget.bzl", "wget_deb")
 
 wget_deb(

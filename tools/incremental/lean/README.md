@@ -324,3 +324,12 @@ A file or directory that a compile makes for itself under a random name is no in
   A damage that no build came to is UNKNOWN. In the case `control`, the comparison has to find another byte in each kind of file.
 - `tests/*.rs` run with `cargo test`, and with Bazel, one target for each file: `bazel test //tools/incremental/lean:rule_test`, for example.
   There `tests/programs/stand_in.rs` stands in for `lean`, `lakeside`, Lake and the C compiler.
+- `tests/real/one_proof.rs` runs with a real Lean: r27.2 of sjawhar/lean4 with a later Lake, which `leanplug_lean` in `MODULE.bazel` holds to the SHA-256 of its two archives.
+  It builds `lakeside` with that Lean as above, then five modules of `test/garden` with `lake build` and with `leanplug`, and both have to leave the same files.
+  Then it changes one proof in `Garden.Num` and builds again: `leanplug` has to compile that module alone and keep the other four, and the files have to be the same again.
+  No public release holds that Lean, so the target is `manual` and CI does not run it.
+  It needs the two archives in one directory. On 30 CPUs it takes about 40 s the first time, as Bazel unpacks the Lean, and 14 s after that:
+
+  ```sh
+  bazel test --repo_env=LEAN_RELEASE_MIRROR=file:///path/to/dir //tools/incremental/lean:one_proof_private_lean_test
+  ```

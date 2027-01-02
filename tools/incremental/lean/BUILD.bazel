@@ -111,3 +111,36 @@ test_file(
     name = "profile",
     programs = {"leanplug": ":leanplug"},
 )
+
+# The test with a real Lean: r27.2 of sjawhar/lean4 with a later Lake, @leanplug_lean (MODULE.bazel). It builds
+# lakeside with it, as the README says, and a project of test/garden with `lake build` and with leanplug. No public
+# release holds that Lean yet, so the target is `manual` and `private-lean`: CI leaves out manual targets, and a pattern
+# such as :all or //... does too. It runs by its name, with --repo_env=LEAN_RELEASE_MIRROR=URL of a directory that
+# holds the archives that MODULE.bazel names.
+test_file(
+    name = "one_proof_private_lean",
+    src = "tests/real/one_proof.rs",
+    data = glob([
+        "LeanPlug/**/*.lean",
+        "test/garden/**",
+    ]) + [
+        "LeanPlug.lean",
+        "build.sh",
+        "lakefile.toml",
+        "lean-toolchain",
+        "programs/lakeside.lean",
+        "@leanplug_lean//:lean",
+        "@leanplug_lean//:toolchain",
+    ],
+    env = {
+        "GARDEN": "$(rootpath test/garden/lakefile.toml)",
+        "LEAN": "$(rootpath @leanplug_lean//:lean)",
+        "PLUG": "$(rootpath lakefile.toml)",
+    },
+    modules = glob(["tests/real/common/*.rs"]),
+    programs = {"leanplug": ":leanplug"},
+    tags = [
+        "manual",
+        "private-lean",
+    ],
+)
