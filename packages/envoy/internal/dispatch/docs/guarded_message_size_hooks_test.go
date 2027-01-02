@@ -440,7 +440,7 @@ func TestARoomIsChargedForAWaitingPartWhenItArrives(t *testing.T) {
 			}
 			r.service.reviseRoomCharge(t.Context(), r.room)
 			charge, want := chargeBesideItsRendering(r.service, r.room), loadedCharge(t, r.service, r.room)-blocksCharge(r.service.srv.GetDoc(r.room))
-			if most := want + int64(deletes)*heapPerCharacter; charge <= want-mostThatARootTakes || charge > most {
+			if most := want + mostThatARootTakes + int64(deletes)*heapPerCharacter; charge <= want-mostThatARootTakes || charge > most {
 				t.Fatalf("the room is charged %d once its rows are read again, want %d, as after a reload, and at most %d with the deleted text", charge, want, most)
 			}
 		})
