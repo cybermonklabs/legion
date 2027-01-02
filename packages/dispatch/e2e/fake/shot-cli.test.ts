@@ -4,11 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { TOKEN, useShotFixture } from "./shot-fixture";
+import { serveShotFixture, TOKEN } from "./shot-fixture";
 import { publishLauncher, readServer, serverFile } from "./ui-state";
 
 const PACKAGE = fileURLToPath(new URL("../..", import.meta.url));
-const fixture = useShotFixture();
+const fixture = serveShotFixture();
 
 interface Ran {
   readonly code: number;

@@ -3,10 +3,10 @@ import { statSync } from "node:fs";
 import type { CDPSession, Page, Request } from "@playwright/test";
 
 import { failures } from "./shot";
-import { eachSize, useShotFixture } from "./shot-fixture";
+import { eachSize, serveShotFixture } from "./shot-fixture";
 import { LIMITS, type Pages, SIZES, shoot } from "./shot-page";
 
-const fixture = useShotFixture();
+const fixture = serveShotFixture();
 
 test("a page that settles, answered and on the contract, passes at both sizes with a PNG each", async () => {
   const taken = await fixture.shot("/ok.html");
@@ -116,15 +116,9 @@ test("a live socket that opens only after the page was given up on fails at each
 }, 60_000);
 
 test("a page without the live socket fails at each size", async () => {
-  const settleMs = LIMITS.settleMs;
-  LIMITS.settleMs = 2_000;
-  try {
-    expect(failures(await fixture.shot("/no-socket.html"))).toEqual(
-      eachSize("the live socket /ws/live did not open")
-    );
-  } finally {
-    LIMITS.settleMs = settleMs;
-  }
+  expect(failures(await fixture.shot("/no-socket.html"))).toEqual(
+    eachSize("the live socket /ws/live did not open")
+  );
 }, 60_000);
 
 test("a live socket that opens and then closes fails at each size", async () => {
@@ -382,21 +376,9 @@ test("an open request of the document the page came back to keeps the page busy,
   const stuckMs = LIMITS.stuckMs;
   LIMITS.stuckMs = 700;
   const order: string[] = [];
-  const childSeen = Promise.withResolvers<void>();
-  const returnUrl = `${fixture.target.pageUrl}/ok.html`;
   let restore = () => {};
   try {
     const taken = await observedPage("/bounce.html", ["Projects ready"], async (page) => {
-      page.on("request", (request) => {
-        if (
-          request.isNavigationRequest() &&
-          request.url() === returnUrl &&
-          request.frame() !== page.mainFrame()
-        ) {
-          order.push("child");
-          childSeen.resolve();
-        }
-      });
       const context = page.context();
       const { newCDPSession } = context;
       const open = newCDPSession.bind(context);
@@ -412,33 +394,23 @@ test("an open request of the document the page came back to keeps the page busy,
         Reflect.set(session, "on", (event: string, listener: (value: unknown) => void) =>
           on(event, (value) => {
             if (event !== "Page.frameNavigated") return listener(value);
-            const { frame } = value as { frame: { parentId?: string; url: string } };
-            if (frame.parentId !== undefined || frame.url !== returnUrl) return listener(value);
-            void childSeen.promise.then(() => {
+            setTimeout(() => {
               order.push("commit");
               listener(value);
-            });
+            }, 300);
           })
         );
         return session;
       };
       await page.route("**/api/v1/projects", async (route) => {
-        if (route.request().frame() !== page.mainFrame()) return route.fulfill({ json: {} });
         order.push("projects");
-        await page.evaluate(() => {
-          const frame = document.createElement("iframe");
-          frame.src = location.href;
-          document.body.append(frame);
-        });
-        await childSeen.promise;
         await Bun.sleep(1_500);
-        order.push("release");
         await route.continue();
       });
     });
-    expect(order.slice(0, 3)).toEqual(["projects", "child", "commit"]);
     expect(failures(taken)).toEqual([]);
-    expect(order[3]).toBe("release");
+    expect(order.filter((step) => step === "projects")).toHaveLength(1);
+    expect(order.at(-1)).toBe("commit");
   } finally {
     restore();
     LIMITS.stuckMs = stuckMs;

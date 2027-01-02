@@ -51,6 +51,7 @@ export function useCheckInWrite(issueKey: string, done?: (act: CheckInAct) => vo
           queryKey: issueCheckInQuery(issueKey).queryKey,
         });
       }
+      return undefined;
     },
     write: (act, bounds) => writeIssueCheckIn(issueKey, act.change, bounds),
     onSuccess: (_answer, act) => {
