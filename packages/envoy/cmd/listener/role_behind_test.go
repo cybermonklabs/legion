@@ -12,9 +12,11 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -143,6 +145,25 @@ func TestAfterAWayBackANewerMessageOfARoleComesAfterTheOlderOnesThatWait(t *test
 			}
 		})
 	}
+}
+
+func TestALaneThatWasEmptyAfterOneWayBackIsReadAgainAfterTheNextOne(t *testing.T) {
+	t.Parallel()
+	came := func(number uint64) keyAnswer {
+		return keyAnswer{read: groupRead(roles.Group{Side: roles.GroupListener, Number: number, Place: rolelease.Place{Number: 40}})}
+	}
+	rig := newRouterRig(t, onSide(roles.GroupListener, 1), came(5))
+	rig.lookAll(t)
+	note, may := rig.olderMayWait(sidesRole)
+	require.True(t, may)
+	rig.emptied.Store(sidesRole, note)
+	_, may = rig.olderMayWait(sidesRole)
+	require.False(t, may)
+
+	rig.says(bus.RoleGroupRest, came(9))
+	rig.lookAll(t)
+	_, may = rig.olderMayWait(sidesRole)
+	require.True(t, may, "the log got nothing between the two ways back, so both have the same place")
 }
 
 func TestAfterAWayBackAMessageThatTheLogHoldsFromBeforeTheMoveIsStoredForItsHolderAgain(t *testing.T) {
