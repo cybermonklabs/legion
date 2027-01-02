@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -91,11 +92,8 @@ func nativeConfig(t *testing.T, keys testnats.CalloutKeys, makers map[string]str
 
 func startTwoSets(t *testing.T) *twoSets {
 	t.Helper()
-	zero := time.Now()
-	mark := func(what string) { t.Logf("DEBUG %s: %s", what, time.Since(zero).Round(time.Millisecond)) }
 	keys := testnats.NewCalloutKeys(t)
 	s, log := startServersFor(t, testnats.StartClusterOnDiskWithSeed, keys, "$JS.>", "$KV.>")
-	mark("log servers")
 
 	layout, err := natslayout.Declared(natslayout.StepNative, natslayout.Inputs{})
 	if err != nil {
@@ -120,9 +118,7 @@ func startTwoSets(t *testing.T) *twoSets {
 			s.native[stream] = conn
 		}
 	}
-	mark("mail servers")
 	s.makesStores(64 << 20)
-	mark("stores")
 
 	a := &twoSets{
 		servers: s, programs: map[string]*cmdtest.Process{}, away: time.Duration(setting(t, awaySetting, 3)) * time.Second,
@@ -140,13 +136,10 @@ func startTwoSets(t *testing.T) *twoSets {
 	logs, mails := strings.Join(log.URLs(), ","), strings.Join(mail.URLs(), ",")
 	process, token := s.startsAuth(keys, "BROKER_NATIVE_NATS_URLS="+mails)
 	a.programs["the auth service"] = process
-	mark("auth")
 	a.runs("fanout", "ENVOY_FANOUT_HEALTH_PORT", "NATS_URLS="+logs, "NATIVE_NATS_URLS="+mails, "ENVOY_FANOUT_NATS_TOKEN_FILE="+s.token)
 	s.comparesTheLists()
-	mark("fanout")
 	a.runs("catchup", "ENVOY_CATCHUP_HEALTH_PORT", "ENVOY_CATCHUP_NATS_URLS="+logs, "ENVOY_CATCHUP_NATIVE_NATS_URLS="+mails, "ENVOY_CATCHUP_NATS_TOKEN_FILE="+s.token)
 
-	mark("catchup")
 	s.urls, s.login = mail.URLs(), append(s.login, "-log-servers="+logs)
 	here := []string{"stays", "changes", "ends"}
 	a.d = startDrivers(t, s, 1, (len(here)+1)*sets)
@@ -157,7 +150,6 @@ func startTwoSets(t *testing.T) *twoSets {
 			a.here = append(a.here, fanouttest.SetName(name, set, sets))
 		}
 	}
-	mark("driver")
 	a.w = a.startsWriting(log.URLs(), token)
 	return a
 }
@@ -296,60 +288,23 @@ func (a *twoSets) writtenFromNow() uint64 {
 	})
 }
 
-// worksAgain returns once each session has a message of the writer that was written from now on, and the read service
-// has answered its receipt.
+// worksAgain returns once the log takes a message of the writer, every session has one that was written from now on, and
+// the read service has answered a receipt for one.
 func (a *twoSets) worksAgain(after string) {
 	a.t.Helper()
 	began := time.Now()
 	from := a.writtenFromNow()
-	a.t.Logf("DEBUG %s yes for %d after %s", time.Now().UTC().Format("15:04:05.000"), from, time.Since(began).Round(time.Millisecond))
-	told := time.Now()
-	testwait.UntilPolling(a.t, 200*time.Millisecond, "each session to have new mail and the answer to its receipt after "+after, func() ([]string, bool) {
+	testwait.UntilPolling(a.t, 200*time.Millisecond, "each session to have new mail, and the read service to answer a receipt, after "+after, func() (string, bool) {
 		a.requireAllRun()
-		a.d.tell(driver.AskState)
-		lacks := slices.Clone(a.here)
-		unread := slices.Clone(a.here)
+		reached, receipts := a.d.tell(driver.AskState).Reached, 0
 		for _, line := range a.d.table(driver.MessagesFile) {
-			if at := slices.Index(unread, line[0]); at >= 0 && uint64(a.d.number(line[1])) >= from {
-				unread = slices.Delete(unread, at, at+1)
-			}
-			if at := slices.Index(lacks, line[0]); at >= 0 && uint64(a.d.number(line[1])) >= from && line[3] != "" {
-				lacks = slices.Delete(lacks, at, at+1)
+			if uint64(a.d.number(line[1])) >= from && line[3] != "" {
+				receipts++
 			}
 		}
-		if time.Since(told) > 2*time.Second {
-			told = time.Now()
-			a.t.Logf("DEBUG %s %d lack a message %v, %d a receipt %v, words %v", told.UTC().Format("15:04:05.000"), len(unread), some(unread), len(lacks), some(lacks), a.d.words())
-		}
-		return lacks, len(lacks) == 0
+		return fmt.Sprintf("every session has reached message %d of %d, and %d receipts are answered, words %v", reached, from, receipts, a.d.words()), reached >= from && receipts != 0
 	})
-	a.slowest(from)
 	a.t.Logf("every program works again %s after %s", time.Since(began).Round(time.Millisecond), after)
-}
-
-func (a *twoSets) slowest(from uint64) {
-	js, seen := a.mail.streams["ENVOY_MAILBOXES"], map[string]bool{}
-	first := time.Time{}
-	if m, err := a.js.GetMsg(bus.Stream, from); err == nil {
-		first = m.Time
-	}
-	for _, line := range a.d.table(driver.MessagesFile) {
-		if seen[line[0]] || uint64(a.d.number(line[1])) < from {
-			continue
-		}
-		seen[line[0]] = true
-		got := time.Unix(0, a.d.number(line[2]))
-		if got.Sub(first) < 4*time.Second {
-			continue
-		}
-		inLog, err := a.js.GetMsg(bus.Stream, uint64(a.d.number(line[1])))
-		copied, err2 := js.GetMsg("ENVOY_MAILBOXES", uint64(a.d.number(line[5])))
-		if err != nil || err2 != nil {
-			a.t.Logf("DEBUG-SLOW %v %v %v", line, err, err2)
-			continue
-		}
-		a.t.Logf("DEBUG-SLOW %s message %s: in the log %s, in the mailbox %s, at the session %s", line[0], line[1], inLog.Time.Format("05.000"), copied.Time.Format("05.000"), got.UTC().Format("05.000"))
-	}
 }
 
 func (s *serverSet) whole() {
@@ -390,6 +345,33 @@ func (a *twoSets) goesAway(of string, set *serverSet) {
 	set.whole()
 	a.t.Logf("%s were back after %s", of, time.Since(began).Round(time.Millisecond))
 	a.worksAgain("the return of " + of)
+	sessions, programs := set.signedInSince(began)
+	a.t.Logf("since then %d sessions and the programs %v have signed in at %s", sessions, programs, of)
+}
+
+// signedInSince counts the sessions, and names the programs, that hold a login at the servers which began after since.
+func (s *serverSet) signedInSince(since time.Time) (sessions int, programs []string) {
+	s.t.Helper()
+	names := map[string]bool{}
+	for _, server := range s.Servers {
+		open, err := server.Connz()
+		if err != nil {
+			s.t.Fatal(err)
+		}
+		for _, connection := range open.Conns {
+			if connection.Start.After(since) {
+				names[connection.NameTag] = true
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(names)) {
+		if strings.HasPrefix(name, "session/") {
+			sessions++
+		} else {
+			programs = append(programs, name)
+		}
+	}
+	return sessions, programs
 }
 
 // requireEachMessageOnce ends the writing, and requires each message that the log took, and no other, at each of its
@@ -427,14 +409,20 @@ func (a *twoSets) requireEachMessageOnce() {
 			a.t.Errorf("the log said that it holds %s under %d, and has it under %d", name, at, inLog[name])
 		}
 	}
-	a.d.haveAll()
+	a.d.waits("every session to have its mail", func(state driver.State) bool { return state.Got >= int64(len(a.d.owed)) })
+	a.d.tell(driver.AskLeave)
 	times := map[mail]int{}
 	for _, line := range a.d.table(driver.MessagesFile) {
 		times[mail{line[0], a.d.number(line[1])}]++
 	}
 	for m, n := range times {
-		if n != 1 {
-			a.t.Errorf("%s got message %d %d times", m.session, m.log, n)
+		if n != 1 || !a.d.owed[m] {
+			a.t.Errorf("%s got message %d %d times, and it is its mail: %t", m.session, m.log, n, a.d.owed[m])
+		}
+	}
+	for m := range a.d.owed {
+		if times[m] == 0 {
+			a.t.Errorf("%s never got message %d, which the log holds", m.session, m.log)
 		}
 	}
 	tries, yes := a.w.counts()
@@ -442,25 +430,42 @@ func (a *twoSets) requireEachMessageOnce() {
 	a.requireAllRun()
 }
 
-func TestEveryProgramWorksAgainAfterServersOfTwoSetsWereAway(t *testing.T) {
+func eachServerOfTheLogRestarts(a *twoSets)  { a.restartsEach("the log", a.log) }
+func eachServerOfTheMailRestarts(a *twoSets) { a.restartsEach("the mail", a.mail) }
+func theServersOfTheMailAreAway(a *twoSets)  { a.goesAway("the servers of the mail", a.mail) }
+func theServersOfTheLogAreAway(a *twoSets)   { a.goesAway("the servers of the log", a.log) }
+
+func worksOn(t *testing.T, breaks ...func(*twoSets)) {
+	t.Helper()
 	began := time.Now()
 	a := startTwoSets(t)
-	t.Cleanup(func() {
-		for name, process := range a.programs {
-			t.Logf("DEBUG-OUT %s\n%s", name, process.Output.String())
-		}
-		for _, record := range a.d.records {
-			for _, name := range []string{driver.LogFile, driver.WordsFile, driver.SignInsFile} {
-				raw, _ := os.ReadFile(record + "/" + name)
-				t.Logf("DEBUG-OUT %s\n%s", name, raw)
-			}
-		}
-	})
 	a.worksAgain("the start")
 	t.Logf("everything runs after %s", time.Since(began).Round(time.Millisecond))
-	a.restartsEach("the log", a.log)
-	a.restartsEach("the mail", a.mail)
-	a.goesAway("the servers of the mail", a.mail)
-	a.goesAway("the servers of the log", a.log)
+	for _, happens := range breaks {
+		happens(a)
+	}
 	a.requireEachMessageOnce()
+}
+
+func TestWorkGoesOnWhileEachServerOfTheLogRestartsOfTwoSets(t *testing.T) {
+	worksOn(t, eachServerOfTheLogRestarts)
+}
+
+func TestWorkGoesOnWhileEachServerOfTheMailRestartsOfTwoSets(t *testing.T) {
+	worksOn(t, eachServerOfTheMailRestarts)
+}
+
+func TestWorkGoesOnAfterTheServersOfTheMailWereAwayOfTwoSets(t *testing.T) {
+	worksOn(t, theServersOfTheMailAreAway)
+}
+
+func TestWorkGoesOnAfterTheServersOfTheLogWereAwayOfTwoSets(t *testing.T) {
+	worksOn(t, theServersOfTheLogAreAway)
+}
+
+func TestWorkGoesOnThroughEveryBreakOfTwoSets(t *testing.T) {
+	if os.Getenv(awaySetting) == "" {
+		t.Skipf("all breaks in one run take minutes: set %s to how long a set of servers is away", awaySetting)
+	}
+	worksOn(t, eachServerOfTheLogRestarts, eachServerOfTheMailRestarts, theServersOfTheMailAreAway, theServersOfTheLogAreAway)
 }

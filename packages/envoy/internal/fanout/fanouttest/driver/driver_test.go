@@ -201,6 +201,34 @@ func (p *played) rows(name string) (all []map[string]string) {
 	return all
 }
 
+func TestTheAnswerNamesTheMessageThatEverySessionHasReached(t *testing.T) {
+	d, err := New(Config{Servers: []string{"nats://127.0.0.1:1"}, Sessions: 3, Out: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Come(0); err != nil {
+		t.Fatal(err)
+	}
+	d.sessions[2].leaves()
+	for _, step := range []struct {
+		session int
+		logSeq  uint64
+		reached uint64
+	}{{0, 7, 0}, {1, 5, 5}, {0, 6, 5}, {1, 9, 7}} {
+		c := native.SessionMailCopy{Session: d.sessions[step.session].name, Seq: step.logSeq, LogSeq: step.logSeq, MessageID: fmt.Sprint(step)}
+		item := nativeclient.Item{Mail: &nativeclient.SessionItem{Message: &nativeclient.SessionMessage{Mail: c}}}
+		if err := d.sessions[step.session].Give(t.Context(), item, func(nativeclient.Answer) uint64 { return 0 }); err != nil {
+			t.Fatal(err)
+		}
+		if reached := d.State().Reached; reached != step.reached {
+			t.Errorf("after session %d got message %d every session here has reached %d, want %d", step.session, step.logSeq, reached, step.reached)
+		}
+	}
+	if err := d.End(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAReceiptClosesTheMessagesOfItsOwnMailboxAlone(t *testing.T) {
 	p := returned(t)
 	p.reads("a", 0, 1, 500)
