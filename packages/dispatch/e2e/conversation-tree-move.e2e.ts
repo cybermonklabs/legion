@@ -12,6 +12,7 @@ import { baseUrl, createIssue, createProject, userHeaders } from "./api";
 import { outage } from "./keyed-writes";
 import { expect, type Locator, type Page, test } from "./test";
 import { type StillFrame, stepFaults, stillFaults, takeFrames, watchRow } from "./tree-still";
+import { pressEnd } from "./tree-words-place";
 import { signIn } from "./users";
 
 const PROJECT = "MOVES";
@@ -381,10 +382,7 @@ test.describe("with touch", () => {
   }) => {
     const { ids, key } = await fourRows(page, "Move a new row from its menu");
     const [, two, three] = ids;
-    const words = page.locator(`[data-tree-row="${three}"]`).getByText(THIRD);
-    const box = await words.boundingBox();
-    if (box === null) throw new Error("the third row's words are not drawn");
-    await page.touchscreen.tap(box.x + box.width - 2, box.y + box.height / 2);
+    await pressEnd(page, page.locator(`[data-tree-row="${three}"] [data-tree-words]`), true);
     const editor = page.locator(`[data-tree-editor="${three}"]`);
     await expect(editor).toBeFocused();
     await page.keyboard.press("End");

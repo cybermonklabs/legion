@@ -139,11 +139,15 @@ for (const { height, touch, width } of [
         { x: right + (touch ? 150 : 320), y: middle },
         "far right of the line"
       );
-      const [first, second] = await textLines(wordsOf(page, short));
-      if (first === undefined || second === undefined) throw new Error("two paragraphs expected");
+      const drawn = await textLines(wordsOf(page, short));
+      const first = drawn[0];
+      const last = drawn.at(-1);
+      if (first === undefined || last === undefined || last === first) {
+        throw new Error("two paragraphs expected");
+      }
       await takesTheRow(
         short,
-        { x: first.x + first.width - 4, y: second.y + second.height / 2 },
+        { x: first.x + first.width - 4, y: last.y + last.height / 2 },
         "below the words"
       );
       await takesTheRow(plain, { x: right + (touch ? 16 : 10), y: middle }, "just past the line");

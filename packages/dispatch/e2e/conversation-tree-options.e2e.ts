@@ -10,6 +10,7 @@ import { baseUrl, createIssue, createProject, userHeaders } from "./api";
 import { outage } from "./keyed-writes";
 import { expect, type Locator, type Page, test } from "./test";
 import { type StillFrame, stillFaults, takeFrames, watchRow } from "./tree-still";
+import { pressEnd } from "./tree-words-place";
 import { signIn } from "./users";
 
 const PROJECT = "OPTIONS";
@@ -294,7 +295,7 @@ test.describe("with a keyboard", () => {
   }) => {
     const { ask, key } = await askWithOptions(page, "Tab makes an option");
     const question = rowOf(page, `ask/${ask}`);
-    await question.locator("[data-tree-words]").click();
+    await pressEnd(page, question.locator("[data-tree-words]"));
     await expect(question.locator("textarea").first()).toBeFocused();
     await page.keyboard.press("End");
     await page.keyboard.press("Enter");

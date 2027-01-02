@@ -10,6 +10,7 @@ import { baseUrl, createIssue, createProject, userHeaders } from "./api";
 import { outage } from "./keyed-writes";
 import { expect, type Locator, type Page, test } from "./test";
 import { markStep, stepFaults, stillFaults, takeFrames, watchRow } from "./tree-still";
+import { pressEnd } from "./tree-words-place";
 import { signIn } from "./users";
 
 const PROJECT = "KEYS";
@@ -130,7 +131,7 @@ async function caretIn(page: Page, way: Way, id: string, words: string, at: numb
     if (start === null) throw new Error(`the words "${words}" are not drawn`);
     await page.touchscreen.tap(start.x + 3, start.y + start.height / 2);
   } else {
-    await row.locator("[data-tree-words]").click();
+    await pressEnd(page, row.locator("[data-tree-words]"));
   }
   const editor = page.locator(`[data-tree-editor="${id}"]`);
   await expect(editor).toBeFocused();

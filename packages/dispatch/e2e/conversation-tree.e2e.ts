@@ -23,6 +23,7 @@ import { pressChord } from "./keyboard";
 import { sessionIds } from "./session-ids";
 import { openSignOut } from "./shell";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
+import { pressEnd } from "./tree-words-place";
 import { asUser } from "./users";
 
 interface RowMove {
@@ -583,7 +584,7 @@ for (const what of ["post", "question"] as const) {
     const editor = page.locator(`[data-tree-editor="${id}"]`);
     const words = ["The first change.", "The second change.", "The third change."] as const;
     const edit = async (text: string) => {
-      await rowOf(page, id).locator("[data-tree-words]").click();
+      await pressEnd(page, rowOf(page, id).locator("[data-tree-words]"));
       await expect(editor).toBeFocused();
       await editor.fill(text);
       await page.keyboard.press("Escape");
@@ -680,7 +681,7 @@ async function goOn(page: Page, seeded: Seeded, going: GoingOn): Promise<Meant> 
       .first()
       .getAttribute("data-tree-row")) ?? "";
   if (going.way === "click") {
-    await first.locator("[data-tree-words]").getByText(WORDS.first).click();
+    await pressEnd(page, first.locator("[data-tree-words]"));
     await between();
     await page.keyboard.press("End");
     await between();
@@ -855,7 +856,7 @@ for (const what of ["post", "question"] as const) {
     const newer = "These words were stored while the page was closed.";
     const draft = "These words were typed before the page was closed.";
     await page.goto(`/issues/${seeded.key}/conversation?conversation=tree`);
-    await rowOf(page, id).locator("[data-tree-words]").click();
+    await pressEnd(page, rowOf(page, id).locator("[data-tree-words]"));
     const editor = page.locator(`[data-tree-editor="${id}"]`);
     await expect(editor).toBeFocused();
     await editor.fill(draft);
@@ -908,7 +909,7 @@ for (const what of ["post", "requirement"] as const) {
           : route.fallback()
       );
       await page.goto(`/issues/${seeded.key}/conversation?conversation=tree`);
-      await rowOf(page, id).locator("[data-tree-words]").click();
+      await pressEnd(page, rowOf(page, id).locator("[data-tree-words]"));
       const editor = page.locator(`[data-tree-editor="${id}"]`);
       await expect(editor).toBeFocused();
       await editor.fill(words);
@@ -954,7 +955,7 @@ for (const what of ["saved", "new"] as const) {
         }
       );
       await page.goto(`/issues/${seeded.key}/conversation?conversation=tree`);
-      if (what === "saved") await rowOf(page, id).locator("[data-tree-words]").click();
+      if (what === "saved") await pressEnd(page, rowOf(page, id).locator("[data-tree-words]"));
       else await rowOf(page, id).focus();
       await page.keyboard.press(what === "saved" ? "End" : "Enter");
       const field =
@@ -994,7 +995,7 @@ test("tree-edit-closed-deleted: a draft in a saved post that is deleted while th
   const id = await ownRow(seeded.key, "post", "Who reads the log last?");
   const draft = "These words were typed before the page was closed.";
   await page.goto(`/issues/${seeded.key}/conversation?conversation=tree`);
-  await rowOf(page, id).locator("[data-tree-words]").click();
+  await pressEnd(page, rowOf(page, id).locator("[data-tree-words]"));
   await expect(page.locator(`[data-tree-editor="${id}"]`)).toBeFocused();
   await page.locator(`[data-tree-editor="${id}"]`).fill(draft);
   const context = page.context();
@@ -1042,7 +1043,7 @@ async function holdSaves(
 async function leaveWith(tab: Page, id: string, words: string): Promise<void> {
   await tab.bringToFront();
   const editor = tab.locator(`[data-tree-editor="${id}"]`);
-  await rowOf(tab, id).locator("[data-tree-words]").click();
+  await pressEnd(tab, rowOf(tab, id).locator("[data-tree-words]"));
   await expect(editor).toBeFocused();
   await editor.fill(words);
   await tab.keyboard.press("Escape");
@@ -1075,7 +1076,7 @@ for (const what of ["post", "question", "requirement", "check"] as const) {
     await page.bringToFront();
     const editor = page.locator(`[data-tree-editor="${id}"]`);
     for (const words of ["The first words of one person.", "Other words, typed over them."]) {
-      await rowOf(page, id).locator("[data-tree-words]").click();
+      await pressEnd(page, rowOf(page, id).locator("[data-tree-words]"));
       await expect(editor).toBeFocused();
       await page.keyboard.press("ControlOrMeta+a");
       await page.keyboard.type(words, { delay: 14 });
@@ -1129,7 +1130,7 @@ test("tree-edit-open-tab: words typed into a saved question in a tab whose field
   });
   const editor = typing.locator(`[data-tree-editor="${id}"]`);
   const open = async () => {
-    await rowOf(typing, id).locator("[data-tree-words]").click();
+    await pressEnd(typing, rowOf(typing, id).locator("[data-tree-words]"));
     await expect(editor).toBeFocused();
   };
 
@@ -1243,7 +1244,7 @@ for (const what of ["post", "question"] as const) {
       if (isSave(request)) saves.push(new URL(request.url()).pathname);
     });
     const editor = page.locator(`[data-tree-editor="${id}"]`);
-    await rowOf(page, id).locator("[data-tree-words]").click();
+    await pressEnd(page, rowOf(page, id).locator("[data-tree-words]"));
     await expect(editor).toBeFocused();
     await editor.fill(mine);
     if (what === "post") await editComment(made, { body: theirs });
@@ -1336,7 +1337,7 @@ test("tree-edit-again-alone: one person leaves a proposal, opens it again while 
   const again = `${REFUSED} Twice.`;
   await page.keyboard.type(" Twice.", { delay: 100 });
   await page.waitForTimeout(120);
-  await rowOf(page, seeded.first).locator("[data-tree-words]").getByText(WORDS.first).click();
+  await pressEnd(page, rowOf(page, seeded.first).locator("[data-tree-words]"));
   await page.waitForTimeout(120);
   await page.keyboard.press("End");
   await page.waitForTimeout(120);
@@ -1998,7 +1999,7 @@ for (const what of ["post", "question", "requirement", "check"] as const) {
     const draft = "The draft of the newer page.";
     const earlier = "Words of the earlier build.";
     await page.goto(path);
-    await rowOf(page, id).locator("[data-tree-words]").click();
+    await pressEnd(page, rowOf(page, id).locator("[data-tree-words]"));
     const editor = page.locator(`[data-tree-editor="${id}"]`);
     await expect(editor).toBeFocused();
     await editor.fill(draft);

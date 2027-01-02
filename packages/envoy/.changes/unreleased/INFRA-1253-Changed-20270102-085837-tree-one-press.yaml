@@ -3,8 +3,9 @@ body: |-
   In an issue's conversation tree, one press on the words of a row that the reader may edit opens
   them, with the caret at the letter pressed, for the mouse as for a finger. Before, the first press
   of the mouse only took the row, the second opened only the reader's own words, and the caret stood
-  at their end. A press that selects words, one with `Shift`, `Ctrl`, `Cmd` or `Alt` held, one beside
-  the words, and one on a post or a question of another author only take the row.
+  at their end. A press that selects words, one with `Shift`, `Ctrl`, `Cmd` or `Alt` held, one in
+  the blank part beside or below the words, and one on a post or a question of another author only
+  take the row. A finger's tap counts on the words up to a few pixels from them.
 time: 2027-01-02T08:58:37Z
 custom:
     Issue: INFRA-1253
