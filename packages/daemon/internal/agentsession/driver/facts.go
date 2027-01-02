@@ -32,7 +32,7 @@ func (f facts) add(ev replayEvent, planned map[core.CallID]event.ToolPlanned) fa
 	switch ev.Kind {
 	case event.KindTurnStarted:
 		if b, err := event.Decode[event.TurnStarted](ev.Body); err == nil {
-			f.turn, f.open = event.CheckpointTurn{Turn: b.Turn}, true
+			f.turn, f.open = event.CheckpointTurn{Turn: b.Turn, Kind: b.Kind, AnswerOrigin: b.AnswerOrigin, AnswerAttempt: b.AnswerAttempt}, true
 		}
 	case event.KindTurnEnded:
 		f.open = false

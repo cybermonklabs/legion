@@ -5,15 +5,24 @@ import (
 	"slices"
 
 	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // Input is the body of KindInput. DeliveryID is unique within a session: the log keeps the first
-// input of each and answers a repeat with that input's seq.
+// input of each and answers a repeat with that input's seq. AnswerOrigin is the reply grant of a
+// message that the gateway's relay caller delivered: the original recipient, delivery, route and
+// destination, the one place a message turn may answer. Only that caller attaches one
+// (PermitsAnswerOrigin), and the input's delivery id is then AnswerDeliveryID of it.
+// AnswerAttempt is the delivery attempt that Dispatch's reply routes require; it is not part of
+// the answer key, so a later attempt of the same delivery is still the first input.
 type Input struct {
-	DeliveryID string `json:"delivery_id"`
-	Source     Source `json:"source"`
-	Wake       bool   `json:"wake"`
-	Items      []Item `json:"items"`
+	DeliveryID    string                     `json:"delivery_id"`
+	Source        Source                     `json:"source"`
+	Wake          bool                       `json:"wake"`
+	Items         []Item                     `json:"items"`
+	AnswerOrigin  *listenerwire.AnswerOrigin `json:"answer_origin,omitempty"`
+	AnswerAttempt int                        `json:"answer_attempt,omitempty"`
 }
 
 // Source is where an input came from.
@@ -27,12 +36,64 @@ const (
 	SourceChildQuarantined Source = "child_quarantined"
 	// SourceParent is the task a parent's driver gives its child.
 	SourceParent Source = "parent"
+	// SourceAssignment is Legion-assigned work, which only the session's owner gives.
+	SourceAssignment Source = "assignment"
 )
 
-// TurnStarted is the body of KindTurnStarted.
+// TurnStarted is the body of KindTurnStarted. Kind is the authority of the input that opened the
+// turn, fixed for the whole turn: an input that joins it changes neither. AnswerOrigin and
+// AnswerAttempt are the reply grant of a message turn, unset in every other turn.
 type TurnStarted struct {
-	Turn      int     `json:"turn"`
-	InputSeqs []int64 `json:"input_seqs"`
+	Turn          int                        `json:"turn"`
+	InputSeqs     []int64                    `json:"input_seqs"`
+	Kind          TurnKind                   `json:"kind,omitempty"`
+	AnswerOrigin  *listenerwire.AnswerOrigin `json:"answer_origin,omitempty"`
+	AnswerAttempt int                        `json:"answer_attempt,omitempty"`
+}
+
+// TurnKind is what the input that opened a turn permits. A message turn may only read, search and
+// answer its origin: a message is not a work assignment, even one that asks for a fix. An assigned
+// turn holds the session's working tools. An interactive turn is a person's or a client's prompt
+// to a session that is not a role session.
+type TurnKind string
+
+const (
+	TurnMessage     TurnKind = "message"
+	TurnAssigned    TurnKind = "assigned"
+	TurnInteractive TurnKind = "interactive"
+)
+
+// AnswerDeliveryID is the delivery id of the input that carries origin's message, so the same
+// delivery, however often it arrives, is one input and starts one turn.
+func AnswerDeliveryID(origin listenerwire.AnswerOrigin) string { return "answer:" + origin.Key() }
+
+// AnswerSource is the input source of a message whose reply takes route, "" for no known route.
+func AnswerSource(route string) Source {
+	switch route {
+	case listenerwire.AnswerCommentReply, listenerwire.AnswerMessageReply:
+		return SourceDispatch
+	case listenerwire.AnswerEnvoySend, listenerwire.AnswerEnvoyPublish:
+		return SourceEnvoy
+	}
+	return ""
+}
+
+// Relayed reports whether actor is the service relay itself, or acts for someone through it. A
+// relay that names no service matches no actor.
+func Relayed(actor, relay Actor) bool {
+	if relay.Kind != ActorService || relay.ID == "" || relay.Via != "" {
+		return false
+	}
+	return actor == relay || actor.Kind != ActorService && actor.Via == relay.ID
+}
+
+// PermitsAnswerOrigin reports whether in, committed as actor, holds a reply grant: relay attached
+// a valid origin whose route matches in's source, under the delivery id that the origin derives,
+// with the delivery attempt a Dispatch reply needs.
+func (in Input) PermitsAnswerOrigin(actor, relay Actor) bool {
+	o := in.AnswerOrigin
+	return o != nil && o.Valid() && Relayed(actor, relay) && AnswerSource(o.Route) == in.Source &&
+		in.DeliveryID == AnswerDeliveryID(*o) && (in.Source != SourceDispatch || in.AnswerAttempt >= 1)
 }
 
 // ModelReply is the body of KindModelReply: one complete reply. Model is the model the driver
@@ -327,13 +388,18 @@ type ToolSpec struct {
 	Schema      json.RawMessage `json:"schema"`
 }
 
-// CheckpointTurn is a checkpoint's turn: its number, the model that served it and what it spent.
+// CheckpointTurn is a checkpoint's turn: its number, the model that served it and what it spent,
+// and its turn_started's kind and reply grant, so a driver resuming from a checkpoint taken inside
+// the turn keeps what the turn permits.
 type CheckpointTurn struct {
-	Turn         int           `json:"turn"`
-	Model        string        `json:"model"`
-	Usage        Usage         `json:"usage"`
-	Refusal      RefusalStreak `json:"refusal,omitzero"`
-	FinalMessage []Item        `json:"final_message,omitempty"`
+	Turn          int                        `json:"turn"`
+	Model         string                     `json:"model"`
+	Usage         Usage                      `json:"usage"`
+	Refusal       RefusalStreak              `json:"refusal,omitzero"`
+	FinalMessage  []Item                     `json:"final_message,omitempty"`
+	Kind          TurnKind                   `json:"kind,omitempty"`
+	AnswerOrigin  *listenerwire.AnswerOrigin `json:"answer_origin,omitempty"`
+	AnswerAttempt int                        `json:"answer_attempt,omitempty"`
 }
 
 type RefusalStreak struct {

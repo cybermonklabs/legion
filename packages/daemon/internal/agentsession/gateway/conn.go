@@ -519,6 +519,9 @@ func (c *conn) Prompt(_ context.Context, params acp.PromptRequest) (_ acp.Prompt
 	if err != nil {
 		return acp.PromptResponse{}, err
 	}
+	if err := c.admit(&in, sid, actor, nil, 0); err != nil {
+		return acp.PromptResponse{}, err
+	}
 	if err := c.g.log.Permit(c.ctx, sid, actor, access.Read); err != nil {
 		return acp.PromptResponse{}, logError(sid, err)
 	}

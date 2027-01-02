@@ -8,5 +8,8 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/legionacp",
     visibility = ["//visibility:public"],
-    deps = ["@com_github_coder_acp_go_sdk//:acp-go-sdk"],
+    deps = [
+        "//packages/envoy/listenerwire",
+        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
+    ],
 )

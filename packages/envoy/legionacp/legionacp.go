@@ -18,6 +18,8 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // Namespace prefixes every Legion name.
@@ -160,6 +162,9 @@ const (
 	ErrForbidden = "forbidden"
 	// ErrDeliveryTaken means another actor or relay already used the delivery id.
 	ErrDeliveryTaken = "delivery_id_taken"
+	// ErrOwnInput refuses a relayed input that acts for the target session itself: the session's
+	// own post starts no turn of it. The relay takes it as final and does not send it again.
+	ErrOwnInput = "own_input"
 	// ErrAuthRequired refuses every request on a listener's connection until the client
 	// authenticates with AuthMethodToken.
 	ErrAuthRequired = "auth_required"
@@ -256,14 +261,22 @@ type TurnEnded struct {
 
 // SubmitParams is MethodSubmit's request: an input committed without waiting for any turn. Wake
 // defaults to true. A submit with no delivery id gets one, so only a client that names one can
-// repeat it safely. Source is acp, envoy or dispatch, acp by default.
+// repeat it safely. Source is acp, envoy or dispatch, acp by default; assignment is Legion-assigned
+// work, which only the gateway's assigning caller may send. AnswerOrigin is the reply grant of a
+// message that the gateway's relay caller delivers; from any other caller the submit is refused.
+// With an AnswerOrigin, Source must match its route and the gateway sets the delivery id to
+// "answer:" and the origin's key, so the same delivery is one input however often it is sent.
+// AnswerAttempt is the listener frame's attempt of that delivery, required (1 or more) for a reply
+// to Dispatch, which its reply routes take; it is not part of the key.
 type SubmitParams struct {
-	SessionID  string             `json:"sessionId"`
-	Prompt     []acp.ContentBlock `json:"prompt"`
-	DeliveryID string             `json:"deliveryId,omitempty"`
-	Wake       *bool              `json:"wake,omitempty"`
-	Source     string             `json:"source,omitempty"`
-	Meta       acp.Meta           `json:"_meta,omitempty"`
+	SessionID     string                     `json:"sessionId"`
+	Prompt        []acp.ContentBlock         `json:"prompt"`
+	DeliveryID    string                     `json:"deliveryId,omitempty"`
+	Wake          *bool                      `json:"wake,omitempty"`
+	Source        string                     `json:"source,omitempty"`
+	AnswerOrigin  *listenerwire.AnswerOrigin `json:"answerOrigin,omitempty"`
+	AnswerAttempt int                        `json:"answerAttempt,omitempty"`
+	Meta          acp.Meta                   `json:"_meta,omitempty"`
 }
 
 // SubmitResult answers MethodSubmit once the input is committed: its seq, whether its delivery id

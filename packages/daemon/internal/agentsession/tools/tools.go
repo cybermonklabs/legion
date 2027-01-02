@@ -19,7 +19,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolargs"
 )
 
-// Tool is one tool as the model is offered it, and where it runs.
+// Tool is one tool as the model is offered it, and where it runs. MessageTurn says which calls of a
+// compiled-in tool a message turn may run: only reads and searches, such as a Dispatch read or a
+// `gh` read, may return true. A tool without it runs in no message turn.
 type Tool struct {
 	Name, Description string
 	Schema            json.RawMessage
@@ -27,6 +29,7 @@ type Tool struct {
 	Deadline          time.Duration
 	EndsTurn          bool
 	Run               func(ctx context.Context, args json.RawMessage) (event.CallToolResult, error)
+	MessageTurn       func(args json.RawMessage) bool
 }
 
 // The built-in tools' names.
@@ -39,6 +42,7 @@ const (
 	Task       = "task"
 	Notes      = "notes"
 	History    = "history"
+	Reply      = "reply"
 )
 
 // DefaultCompiledDeadline is the deadline of a compiled-in tool that sets none: its call holds the
@@ -87,6 +91,20 @@ var builtin = []Tool{
 			"(call_id with from_chunk and to_chunk, 64 KiB a chunk). Compaction removes nothing from the log.",
 		Schema: schema(`{"from_seq":{"type":"integer","minimum":1},"to_seq":{"type":"integer","minimum":1},` +
 			`"call_id":{"type":"string"},"from_chunk":{"type":"integer","minimum":0},"to_chunk":{"type":"integer","minimum":1}}`)},
+}
+
+// ReplyTool is the reply a deployment with message turns adds beside the built-in tools. Its call
+// runs through the session (Replier), which sends it only to the message turn's granted origin,
+// never through Run, which only refuses.
+func ReplyTool() Tool {
+	return Tool{Name: Reply, Placement: event.PlacementDriver,
+		Description: "Replies to the message that started this turn, in the place it came from: its Dispatch thread or conversation. " +
+			"It goes only there, in your own name. Calling it again for the same message is safe: Dispatch keeps one answer.",
+		Schema: schema(`{"body":{"type":"string","minLength":1,"description":"The reply's text."}}`, "body"),
+		Run: func(context.Context, json.RawMessage) (event.CallToolResult, error) {
+			return event.TextResult("reply runs only in a session that a message turn holds. This call did not run.", true), nil
+		},
+	}
 }
 
 func schema(properties string, required ...string) json.RawMessage {

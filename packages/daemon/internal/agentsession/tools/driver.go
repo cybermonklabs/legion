@@ -54,6 +54,18 @@ type Session interface {
 	Chunks(ctx context.Context, callID string, from, to int) ([]byte, error)
 }
 
+// Replier is a Session that answers its message turn's origin: it checks the turn's grant, calls
+// start before the reply leaves the driver, and posts body only to the granted origin.
+type Replier interface {
+	Reply(ctx context.Context, body string, start func() error) (DriverResult, error)
+}
+
+type replyArgs struct {
+	Body string `json:"body"`
+}
+
+func (a replyArgs) Missing() string { return when(a.Body == "", "body") }
+
 // Child is a child session a task call starts: its key (the task call's id, so a driver that runs
 // the call again after a crash finds the child it created), its agent and task, its tools, already
 // narrowed to the parent's, its recursion limit, one less than the parent's, and whether it
@@ -96,6 +108,17 @@ type DriverResult struct {
 func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, start func() error, callID, name string, args json.RawMessage) (DriverResult, error) {
 	refuse := func(err error) (DriverResult, error) {
 		return DriverResult{CallToolResult: event.TextResult(fmt.Sprintf("%s: %v", name, err), true), Refused: true}, nil
+	}
+	if name == Reply {
+		a, err := toolargs.Decode[replyArgs](args)
+		if err != nil {
+			return refuse(err)
+		}
+		replier, ok := s.(Replier)
+		if !ok {
+			return refuse(fmt.Errorf("this session cannot reply"))
+		}
+		return replier.Reply(ctx, a.Body, start)
 	}
 	if t, ok := r.Lookup(name); ok && t.Run != nil {
 		if err := start(); err != nil {

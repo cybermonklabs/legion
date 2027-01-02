@@ -50,7 +50,11 @@ type Log interface {
 	InputAgent(ctx context.Context, sid uuid.UUID) (sessionlog.SessionSpec, []byte, *event.WindowHead, error)
 }
 
-// Options configure a Gateway.
+// Options configure a Gateway. RelayActor is the caller that relays Dispatch and Envoy messages
+// into sessions, Envoy's program beside the harness: only its inputs may carry a reply grant
+// (legionacp.SubmitParams.AnswerOrigin). AssignActor is the caller that gives Legion-assigned work,
+// the Legion binding: only it may send an input of source assignment. Each is a service, and unset
+// means no caller may do it.
 type Options struct {
 	Agent              string
 	Agents             func(name string) (body []byte, path string, err error)
@@ -60,6 +64,8 @@ type Options struct {
 	Executor           string
 	Version            string
 	StdioActor         event.Actor
+	RelayActor         event.Actor
+	AssignActor        event.Actor
 	Logger             *slog.Logger
 	ConnectionActivity func(delta int)
 }
@@ -87,6 +93,11 @@ var errLiveConnectionBudget = errors.New("gateway: ACP connection exceeded its 1
 func New(ctx context.Context, log Log, opts Options) (*Gateway, error) {
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
+	}
+	for name, actor := range map[string]event.Actor{"relay": opts.RelayActor, "assign": opts.AssignActor} {
+		if actor != (event.Actor{}) && (actor.Kind != event.ActorService || !directActor(actor)) {
+			return nil, fmt.Errorf("gateway: the %s actor %q is not a service", name, actor)
+		}
 	}
 	notices, err := log.Follow(ctx, "gateway")
 	if err != nil {

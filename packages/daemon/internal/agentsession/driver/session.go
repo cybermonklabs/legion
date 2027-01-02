@@ -352,6 +352,7 @@ func (s *session) restoreReplay(loaded sessionlog.Snapshot) error {
 	baseFacts.child = s.head.Spec.Parent != nil
 	s.fed = floor
 	s.origin, s.facts = snap{seq: floor, state: s.state, facts: baseFacts}, baseFacts
+	s.publishTurn()
 	s.state.Calls = slices.Clone(s.state.Calls)
 	return nil
 }
@@ -635,6 +636,10 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 	}
 	s.since = append(s.since, replay)
 	s.facts = s.facts.add(replay, s.planned)
+	switch ev.Kind {
+	case event.KindTurnStarted, event.KindTurnEnded, event.KindSessionEnded:
+		s.publishTurn()
+	}
 	switch ce.(type) {
 	case core.Reply, core.Checkpoint:
 		if act {

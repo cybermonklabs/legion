@@ -23,7 +23,11 @@ const mayHaveRunText = "This call may have run: the executor could not account f
 func (s *session) do(eff core.Effect) error {
 	switch e := eff.(type) {
 	case core.StartTurn:
-		return s.write(event.KindTurnStarted, event.TurnStarted{Turn: int(e.Turn), InputSeqs: seqs(e.Inputs)})
+		start := event.TurnStarted{Turn: int(e.Turn), InputSeqs: seqs(e.Inputs)}
+		if err := s.classify(&start); err != nil {
+			return err
+		}
+		return s.write(event.KindTurnStarted, start)
 	case core.CallModel:
 		return s.callModel(e)
 	case core.PlanTool:
@@ -148,6 +152,9 @@ func (s *session) runTool(call core.CallID) error {
 	plan, ok := s.planned[call]
 	if !ok {
 		return fmt.Errorf("run call %s: its tool_planned was not read", call)
+	}
+	if why := s.messageRefusal(plan); why != "" {
+		return s.writeDriverResult(plan, tools.DriverResult{CallToolResult: event.TextResult(why, true), Refused: true})
 	}
 	if plan.Placement == event.PlacementDriver {
 		return s.runDriverTool(plan)

@@ -30,6 +30,7 @@ import (
 	"log/slog"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -195,6 +196,7 @@ type Driver struct {
 	publisher ChildEndPublisher
 	extra     []tools.Tool
 	tools     *tools.Registry
+	messages  MessageTurns
 
 	mu        sync.Mutex
 	sessions  map[uuid.UUID]*entry
@@ -208,6 +210,7 @@ type Driver struct {
 
 type entry struct {
 	kick             chan struct{}
+	turn             atomic.Pointer[TurnGrant]
 	leaving          bool
 	again            bool
 	notified, leftAt int64
@@ -296,6 +299,15 @@ func New(cfg Config, opts ...Option) (*Driver, error) {
 	}
 	for _, opt := range opts {
 		opt(d)
+	}
+	if m := d.messages; m.Relay != (event.Actor{}) || m.RoleOwner != (event.Actor{}) {
+		if m.Relay != (event.Actor{}) && (m.Relay.Kind != event.ActorService || m.Relay.Via != "" || !m.Relay.CanAct()) {
+			return nil, fmt.Errorf("driver: the relay %s is not a service", m.Relay)
+		}
+		if m.RoleOwner != (event.Actor{}) && !m.RoleOwner.CanAct() {
+			return nil, fmt.Errorf("driver: the role owner %s cannot act", m.RoleOwner)
+		}
+		d.extra = append(d.extra, tools.ReplyTool())
 	}
 	registry, err := tools.NewRegistry(d.extra...)
 	if err != nil {

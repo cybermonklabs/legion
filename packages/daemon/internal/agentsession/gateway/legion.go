@@ -130,6 +130,9 @@ func (c *conn) submit(ctx context.Context, actor event.Actor, p legionacp.Submit
 	if err != nil {
 		return legionacp.SubmitResult{}, err
 	}
+	if err := c.admit(&in, sid, actor, p.AnswerOrigin, p.AnswerAttempt); err != nil {
+		return legionacp.SubmitResult{}, err
+	}
 	c.own(in.DeliveryID)
 	var reason string
 	opts.ObservedQuarantine = &reason
