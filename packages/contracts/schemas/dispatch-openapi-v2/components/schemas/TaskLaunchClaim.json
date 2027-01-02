@@ -1,0 +1,29 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "attempt": {
+      "type": "string"
+    },
+    "claim": {
+      "type": "string"
+    },
+    "launch": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "session": {
+      "type": "string"
+    },
+    "task": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "task",
+    "attempt",
+    "launch",
+    "session",
+    "claim"
+  ],
+  "type": "object"
+}

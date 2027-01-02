@@ -65,7 +65,8 @@ func TestRetainedWaitReaderSeparatesEmptyFromUnavailable(t *testing.T) {
 			if test.bound {
 				reader.URLs["DSP"] = daemon.URL
 			}
-			got, err := reader.RetainedWaits(t.Context(), Settings{Project: "DSP", StateURL: daemon.URL}, "DSP-4")
+			read, err := reader.RetainedWaits(t.Context(), Settings{Project: "DSP", StateURL: daemon.URL}, "DSP-4")
+			got := read.Waits
 			if test.name == "standing" || test.name == "empty" {
 				if err != nil || got == nil {
 					t.Fatalf("known waits: %v, %v", got, err)

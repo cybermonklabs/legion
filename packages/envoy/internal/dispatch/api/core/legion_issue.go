@@ -20,14 +20,15 @@ import (
 )
 
 type LegionIssueResponse struct {
-	Issue                      string                 `json:"issue"`
-	Project                    string                 `json:"project"`
-	Configured                 bool                   `json:"configured"`
-	State                      *legionIssueState      `json:"state"`
-	Read                       *legionIssueRead       `json:"read"`
-	RunsRevision               int64                  `json:"runs_revision"`
-	RetainedWaits              *[]legion.RetainedWait `json:"retained_waits,omitempty" nullable:"false"`
-	StartWait, StartHoldReason string                 `json:"-" dispatch:"private"`
+	Issue                      string                    `json:"issue"`
+	Project                    string                    `json:"project"`
+	Configured                 bool                      `json:"configured"`
+	State                      *legionIssueState         `json:"state"`
+	Read                       *legionIssueRead          `json:"read"`
+	RunsRevision               int64                     `json:"runs_revision"`
+	RetainedWaits              *[]legion.RetainedWait    `json:"retained_waits,omitempty" nullable:"false"`
+	TaskLaunchClaims           *[]legion.TaskLaunchClaim `json:"task_launch_claims,omitempty" nullable:"false"`
+	StartWait, StartHoldReason string                    `json:"-" dispatch:"private"`
 }
 
 type legionIssueState struct {
@@ -136,9 +137,10 @@ func (s *Server) ReadLegionIssue(ctx context.Context, content *store.Pool, key s
 	}
 	if answer.Configured && detail != nil {
 		reading, cancel := context.WithTimeout(ctx, 2*time.Second)
-		waits, err := s.Deps.LegionStateReaders.RetainedWaits(reading, setting, key)
+		retained, err := s.Deps.LegionStateReaders.RetainedWaits(reading, setting, key)
 		cancel()
 		if err == nil {
+			waits := retained.Waits
 			reasons := make([]*string, len(waits))
 			for i := range waits {
 				reasons[i] = &waits[i].WaitingOn
@@ -147,6 +149,7 @@ func (s *Server) ReadLegionIssue(ctx context.Context, content *store.Pool, key s
 				return LegionIssueResponse{}, err
 			}
 			answer.RetainedWaits = &waits
+			answer.TaskLaunchClaims = retained.TaskLaunchClaims
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
