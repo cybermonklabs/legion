@@ -67,15 +67,6 @@ const rootHandler: Handle = (node: Root, parent, state, info) => {
   return hardBreakHandlers.root(document, parent, state, info);
 };
 
-/**
- * What both engines write Markdown with: the live editor lays it over Milkdown's own settings and
- * the headless engine gives it to remark. A handler for one kind of node stands in a module of its
- * own and is only listed here.
- *
- * `paragraph`, which each table cell holds, and `heading` write their words in two spellings, the one
- * that leaves text before a mark as typed and the one that escapes it, and keep the plain one where
- * the engines read both alike.
- */
 export const markdownWriterSettings = {
   handlers: {
     proofMark: proofMarkHandler,

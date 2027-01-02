@@ -28,7 +28,6 @@ function footnoteDefinitions(node: TreeNode): TreeNode[] {
 
 const definitionsOfDocument = new WeakMap<State, readonly string[]>();
 
-/** Keeps the name of each footnote of the document that `state` writes, for `readInPlace`. */
 export function noteFootnotes(document: Root, state: State, info: Info): void {
   const written = footnoteDefinitions(document).map((definition) =>
     state.handle({ ...definition, children: [] }, undefined, state, info)
@@ -51,8 +50,9 @@ function namedFootnotes(written: string, state: State): string[] {
 function inItsBlock(written: string, node: TreeNode, parent: TreeNode | undefined): string {
   if (parent?.type === "tableCell") return `| ${written} |\n| - |`;
   if (parent?.type !== "listItem" || parent.children?.[0] !== node) return written;
-  const checkbox = typeof parent.checked === "boolean" ? `[${parent.checked ? "x" : " "}] ` : "";
-  return `* ${checkbox}${written.replaceAll("\n", "\n  ")}`;
+  const item = `* ${written.replaceAll("\n", "\n  ")}`;
+  if (node.type !== "paragraph" || typeof parent.checked !== "boolean") return item;
+  return item.replace(/^\* {1,3}/, `$&[${parent.checked ? "x" : " "}] `);
 }
 
 function withoutPositions(node: TreeNode): TreeNode {
@@ -70,11 +70,6 @@ function withoutPositions(node: TreeNode): TreeNode {
   return { ...own, children: joined };
 }
 
-/**
- * Reads `written`, the Markdown of the paragraph or heading `node`, as the engines read it where it
- * stands: in its list item or table cell, in a document with these footnotes. Two spellings
- * of one node read alike exactly where the answers are equal.
- */
 export function readInPlace(
   written: string,
   node: TreeNode,

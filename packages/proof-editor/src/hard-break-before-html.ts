@@ -132,7 +132,6 @@ function writesLineEnding(node: Phrasing, parent: Parent, state: State, info: In
 
 const htmlWritten = new WeakMap<State, WeakMap<Html, string>>();
 
-/** Makes the next write of each HTML node judge its lines again, under the handlers in force then. */
 export function forgetWrittenHtml(state: State): void {
   htmlWritten.delete(state);
 }
