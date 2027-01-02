@@ -4,12 +4,14 @@ package calls
 
 import (
 	"context"
+	"encoding/base64"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/catchup/stores"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -157,6 +159,38 @@ func TestTheToolHearsWhatStaysOnTheNewPath(t *testing.T) {
 	want.Messages, want.Senders = 1, []string{sentFrom}
 	left := *s.endsByMove(session, request).Left
 	require.Equal(t, want.Messages, left.Messages, "what the session has handled does not wait")
+}
+
+func TestTheToolHearsOfMailForASubagentOfAReplacedSession(t *testing.T) {
+	const session, first = "ses_s", "ses_a"
+	subagentOf := func(owner string) string {
+		return contracts.TaskSubagentPrefix + base64.RawURLEncoding.EncodeToString([]byte(owner)) + "~task"
+	}
+	for _, row := range []struct {
+		name, to string
+		want     uint64
+		of       []string
+	}{
+		{"the replaced session", first, 1, []string{first}},
+		{"a subagent of the replaced session", subagentOf(first), 1, []string{first}},
+		{"a subagent of the session, whose mail the old side brings", subagentOf(session), 0, []string{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s := startHandovers(t)
+			s.listsPrivate()
+			s.starts(session)
+			s.startsAndLeaves(first)
+			s.takes(session, first)
+			subject := contracts.LegacyAgentSubject(row.to)
+			at := s.holdsOf(session, subject, "", envelopeOn(subject, sentFrom), nil)
+			s.fanoutPasses(s.lastNumber())
+			request := native.MoveEndRequest{Entry: s.standsLast(session), OldSideFrom: placeAt(at.LogSeq), CountOnly: true}
+			left := s.endsByMove(session, request).Left
+			require.True(t, left.Known)
+			require.Equal(t, row.want, left.Messages)
+			require.Equal(t, row.of, left.Sessions)
+		})
+	}
 }
 
 func TestTheCountWaitsUntilFanoutHasPassedTheHandoverOfAReplacedSession(t *testing.T) {
