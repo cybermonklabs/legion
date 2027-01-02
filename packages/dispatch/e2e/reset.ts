@@ -121,6 +121,7 @@ const tables = [
   "person_nodes",
   "person_node_hours",
   "person_node_notes",
+  "workflow_plan_cancellation_answers",
   "search_text_versions",
   "search_text_versions_spec",
   "search_text_versions_fill",
