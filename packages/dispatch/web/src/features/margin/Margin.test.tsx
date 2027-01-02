@@ -23,7 +23,7 @@ import { lateEndings } from "../../__tests__/late-endings";
 import { answerRequests } from "../../__tests__/network";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { documentSurfaceHandlers } from "../../__tests__/proof-document";
-import { answerAskAnswers, answerCommentBodies } from "../../__tests__/send-answers";
+import { answerAskAnswers, answerCommentBodies, answerRoute } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
@@ -3692,7 +3692,10 @@ for (const name of ["Send", "Ask"] as const) {
     const sent = Promise.withResolvers<Comment>();
     const asked = Promise.withResolvers<Ask>();
     const createComment = spyOn(api, "createComment").mockReturnValue(sent.promise);
-    const createAsk = spyOn(api, "createAsk").mockReturnValue(asked.promise);
+    const createAsk = answerRoute<(...args: unknown[]) => Promise<Ask>>(
+      "POST",
+      "/api/v2/issues/*/asks"
+    ).mockReturnValue(asked.promise);
     const view = renderMarginWithBridge(fake.bridge);
     try {
       await user.click(screen.getByRole("button", { name: "Compose first" }));
@@ -3743,7 +3746,10 @@ for (const [key, press] of [
       quote: "selected",
     }));
     const asked = Promise.withResolvers<Ask>();
-    const createAsk = spyOn(api, "createAsk").mockReturnValue(asked.promise);
+    const createAsk = answerRoute<(...args: unknown[]) => Promise<Ask>>(
+      "POST",
+      "/api/v2/issues/*/asks"
+    ).mockReturnValue(asked.promise);
     const view = renderMarginWithBridge(fake.bridge);
     try {
       await user.click(screen.getByRole("button", { name: "Compose first" }));

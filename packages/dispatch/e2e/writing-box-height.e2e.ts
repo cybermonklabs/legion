@@ -31,7 +31,7 @@ function drawn(field: Locator) {
 }
 
 async function refuseDecline(page: Page): Promise<void> {
-  await page.route("**/api/v1/asks/*/decline", (route) =>
+  await page.route("**/api/v2/asks/*/state", (route) =>
     route.fulfill({ json: { code: "ASK_ANSWERED", error: REFUSAL }, status: 409 })
   );
   await untilRoutesSeeRequests(page);

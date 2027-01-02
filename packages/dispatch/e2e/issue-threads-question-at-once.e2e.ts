@@ -326,7 +326,7 @@ const HELD_SENDS: readonly HeldSend[] = [
     },
     after: async (_page, card, seeded, sends) => {
       await card.locator("[data-ask-action]").click();
-      await expect.poll(sentOnce(sends, new RegExp(`/asks/${seeded.first}/answer$`))).toBe(1);
+      await expect.poll(sentOnce(sends, new RegExp(`/asks/${seeded.first}/state$`))).toBe(1);
       await expect.poll(async () => (await getAsk(seeded.first)).ask.state).toBe("answered");
     },
   },
@@ -340,7 +340,7 @@ const HELD_SENDS: readonly HeldSend[] = [
     kept: async (page, _card, seeded) => expectBoxKeeps(page, seeded),
     after: async (page, _card, seeded, sends) => {
       await answerBoxOf(page, seeded.first).press("ControlOrMeta+Enter");
-      await expect.poll(sentOnce(sends, new RegExp(`/asks/${seeded.first}/answer$`))).toBe(1);
+      await expect.poll(sentOnce(sends, new RegExp(`/asks/${seeded.first}/state$`))).toBe(1);
       await expect.poll(async () => (await getAsk(seeded.first)).ask.state).toBe("answered");
     },
   },

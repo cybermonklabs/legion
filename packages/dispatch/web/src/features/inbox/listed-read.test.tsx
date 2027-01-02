@@ -707,7 +707,7 @@ test("Decline on a card drawn from the list sends nothing and keeps the note unt
     expect(shownWait(document.body)).toEqual([]);
     await user.click(dialog.getByRole("button", { name: "Decline to answer" }));
     await waitFor(() =>
-      expect(sent.map((request) => request.path)).toEqual(["/api/v1/asks/ask-1/decline"])
+      expect(sent.map((request) => request.path)).toEqual(["/api/v2/asks/ask-1/state"])
     );
   } finally {
     pane.unmount();
@@ -737,7 +737,7 @@ test("Hand this question to on a card drawn from the list says it waits for the 
     await user.click(await page.findByRole("menuitem", { name: /^Hand this question to/ }));
     await user.click(await page.findByRole("option", { name: /^bob/ }));
     await waitFor(() =>
-      expect(sent.map((request) => request.path)).toEqual(["/api/v1/asks/ask-1/asked-of"])
+      expect(sent.map((request) => request.path)).toEqual(["/api/v2/asks/ask-1"])
     );
   } finally {
     pane.unmount();

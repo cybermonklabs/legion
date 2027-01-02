@@ -747,7 +747,7 @@ test("on a touch screen the line of a late answer in Dashboard takes room only w
     { actor: { id: "planner-session", kind: "session" }, as: "agent" }
   );
   await touchPage(browser, async (page) => {
-    await page.route(`**/api/v1/asks/${ask.id}/answer`, (route) => route.abort());
+    await page.route(`**/api/v2/asks/${ask.id}/state`, (route) => route.abort());
     await page.clock.install();
     await gotoIssue(page, presetPath(key, "dashboard"));
     const card = itemOf(waitingOf(page.locator("main")), { id: ask.id, kind: "question" });

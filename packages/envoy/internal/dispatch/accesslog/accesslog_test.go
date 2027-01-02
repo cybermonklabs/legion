@@ -983,6 +983,7 @@ func TestBrowserTimingIDJoinsOnlyEligiblePersonRequests(t *testing.T) {
 		{"comment thread read", http.MethodGet, "/api/v1/comments/{id}", KindUser, []string{"1"}, http.StatusOK, false, true},
 		{"not modified", http.MethodGet, read, KindUser, []string{"1"}, http.StatusNotModified, false, true},
 		{"write", http.MethodPost, write, KindUser, []string{"1"}, http.StatusCreated, false, true},
+		{"question's state", http.MethodPut, "/api/v2/asks/{id}/state", KindUser, []string{"1"}, http.StatusOK, false, true},
 		{"not modified without opt-in", http.MethodGet, read, KindUser, nil, http.StatusNotModified, false, false},
 		{"not modified without a person", http.MethodGet, read, KindAnonymous, []string{"1"}, http.StatusNotModified, false, false},
 		{"not modified replay", http.MethodGet, read, KindUser, []string{"1"}, http.StatusNotModified, true, false},

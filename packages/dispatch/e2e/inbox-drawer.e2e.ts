@@ -425,8 +425,8 @@ for (const targetRows of [1, 2] as const) {
       const page = await context.newPage();
       const { before, control, row } = await focusDrawerTarget(page, seed);
       const arrived = Promise.withResolvers<void>();
-      await page.route(`**/api/v1/asks/${seed.targetId}/asked-of`, async (route) => {
-        expect(route.request().method()).toBe("PUT");
+      await page.route(`**/api/v2/asks/${seed.targetId}`, async (route) => {
+        expect(route.request().method()).toBe("PATCH");
         expect(route.request().postDataJSON()).toEqual({ asked_of: "bob" });
         arrived.resolve();
         await released.promise;

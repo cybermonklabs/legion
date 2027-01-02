@@ -365,7 +365,7 @@ test("a session picked in an Inbox ask's answer area goes out on Ask back, and a
   try {
     const page = await alice.newPage();
     const comments = postedComments(page, issue.key);
-    const answers = watchWrites(page, "POST", `/api/v1/asks/${ask.id}/answer`);
+    const answers = watchWrites(page, "PUT", `/api/v2/asks/${ask.id}/state`);
     await page.goto("/");
     const card = await askCard(page, ask.id);
     const field = card.getByLabel("Your answer");
@@ -384,7 +384,14 @@ test("a session picked in an Inbox ask's answer area goes out on Ask back, and a
     await card.getByRole("button", { exact: true, name: "Answer" }).click();
     await expect
       .poll(() => answers.map((write) => write.input))
-      .toEqual([{ expected_edited_at: null, selected: [], text: `Over to ${plannerMention}` }]);
+      .toEqual([
+        {
+          expected_edited_at: null,
+          selected: [],
+          state: "answered",
+          text: `Over to ${plannerMention}`,
+        },
+      ]);
 
     await gotoOnceAnswerSettles(page, ask.id, `/issues/${issue.key}/conversation`);
     const answered = viewPanel(page, "Conversation").getByTestId(`ask-${ask.id}`);
@@ -671,7 +678,7 @@ test("Answer, Ask back and Reply refuse an empty ask box in place, sending nothi
   try {
     const page = await alice.newPage();
     const comments = postedComments(page, issue.key);
-    const answers = watchWrites(page, "POST", `/api/v1/asks/${ask.id}/answer`);
+    const answers = watchWrites(page, "PUT", `/api/v2/asks/${ask.id}/state`);
     await page.clock.install();
     await page.goto("/");
     const card = await askCard(page, ask.id);
@@ -720,13 +727,13 @@ test("Answer, Ask back and Reply refuse an empty ask box in place, sending nothi
     await field.fill("Ship it.");
     const landed = page.waitForResponse(
       (response) =>
-        response.request().method() === "POST" &&
-        new URL(response.url()).pathname === `/api/v1/asks/${ask.id}/answer`
+        response.request().method() === "PUT" &&
+        new URL(response.url()).pathname === `/api/v2/asks/${ask.id}/state`
     );
     await field.press("ControlOrMeta+Enter");
     await expect
       .poll(() => answers.map((write) => write.input))
-      .toEqual([{ expected_edited_at: null, selected: [], text: "Ship it." }]);
+      .toEqual([{ expected_edited_at: null, selected: [], state: "answered", text: "Ship it." }]);
     await landed;
 
     await gotoOnceAnswerSettles(page, ask.id, `/issues/${issue.key}/conversation`);
@@ -779,7 +786,7 @@ test("a file pasted into an ask's answer box and into its reply box adds its lin
   try {
     const page = await alice.newPage();
     const comments = postedComments(page, issue.key);
-    const answers = watchWrites(page, "POST", `/api/v1/asks/${ask.id}/answer`);
+    const answers = watchWrites(page, "PUT", `/api/v2/asks/${ask.id}/state`);
     await page.goto("/");
     const card = await askCard(page, ask.id);
     const field = card.getByLabel("Your answer");
@@ -790,7 +797,9 @@ test("a file pasted into an ask's answer box and into its reply box adds its lin
     await field.press("ControlOrMeta+Enter");
     await expect
       .poll(() => answers.map((write) => write.input))
-      .toEqual([{ expected_edited_at: null, selected: [], text: `See ${line}` }]);
+      .toEqual([
+        { expected_edited_at: null, selected: [], state: "answered", text: `See ${line}` },
+      ]);
 
     await gotoOnceAnswerSettles(page, ask.id, `/issues/${issue.key}/conversation`);
     const turn = conversationTurn(page, decided.id);

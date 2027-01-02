@@ -212,8 +212,8 @@ test("tree-touch-answer-drawn: after Answer the button shows the press within 20
   await recordFrames(page, id);
   const stored = page.waitForResponse(
     (response) =>
-      response.request().method() === "POST" &&
-      /\/asks\/[^/]+\/answer$/.test(new URL(response.url()).pathname)
+      response.request().method() === "PUT" &&
+      /\/api\/v2\/asks\/[^/]+\/state$/.test(new URL(response.url()).pathname)
   );
   const pressedAt = await pressAnswer(page, id);
   expect((await stored).ok(), "the server stored the answer").toBe(true);
@@ -252,7 +252,7 @@ test("tree-touch-answer-still: on a touch screen an answer moves no row below th
 test("tree-touch-answer-refused: when the server refuses an answer, the question's form comes back with the chosen option, the typed words and the refusal, and the row below moves once, by the refusal's own line, in the frame that draws it; sent again and stored, the refusal goes and the row moves once back to where it stood", async ({
   page,
 }) => {
-  const answers = "**/api/v1/asks/*/answer";
+  const answers = "**/api/v2/asks/*/state";
   await page.route(answers, (route) =>
     route.fulfill({
       body: JSON.stringify({ code: "ASK_INPUT", error: "Dispatch refused the answer" }),
@@ -315,7 +315,7 @@ test("tree-touch-answer-press: Answer, drawn in the row's place outside the answ
 }) => {
   let sent = 0;
   let release = Promise.withResolvers<void>();
-  await page.route("**/api/v1/asks/*/answer", async (route) => {
+  await page.route("**/api/v2/asks/*/state", async (route) => {
     sent += 1;
     await release.promise;
     await route.continue();

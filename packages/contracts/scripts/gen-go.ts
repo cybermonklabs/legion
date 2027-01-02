@@ -175,6 +175,7 @@ import {
   DISPATCH_TIMING_HEADER,
   DISPATCH_TIMING_ID_HEADER,
   DISPATCH_TIMING_POST_ROUTES,
+  DISPATCH_TIMING_PUT_ROUTES,
   DISPATCH_UPLOAD_SOURCE_FIELD,
   DISPATCH_WEB_BROWSER_HEADER,
   DISPATCH_WEB_CAPABILITIES_HEADER,
@@ -1359,6 +1360,13 @@ func AllowsDispatchTiming(method, route string) bool {
 	case "POST":
 		switch route {
 		case ${Object.values(DISPATCH_TIMING_POST_ROUTES)
+      .map((route) => JSON.stringify(route))
+      .join(", ")}:
+			return true
+		}
+	case "PUT":
+		switch route {
+		case ${Object.values(DISPATCH_TIMING_PUT_ROUTES)
       .map((route) => JSON.stringify(route))
       .join(", ")}:
 			return true

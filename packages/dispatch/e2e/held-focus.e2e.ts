@@ -557,8 +557,8 @@ for (const label of ["Ask back instead", "answer box"] as const) {
       askBack ? button(card, label) : field,
       label,
       askBack ? /Sending/ : /Answering/,
-      "POST",
-      askBack ? issueURL(issue.key, "/comments") : new RegExp(`/api/v1/asks/${ask.id}/answer$`),
+      askBack ? "POST" : "PUT",
+      askBack ? issueURL(issue.key, "/comments") : new RegExp(`/api/v2/asks/${ask.id}/state$`),
       askBack ? {} : { busyIn: button(card, "Answering…"), key: modEnter }
     );
   });
@@ -579,8 +579,8 @@ for (const label of ["Decline", "decline note box"] as const) {
       label === "Decline" ? button(dialog, "Decline to answer") : note,
       label,
       /Declining/,
-      "POST",
-      new RegExp(`/api/v1/asks/${ask.id}/decline$`),
+      "PUT",
+      new RegExp(`/api/v2/asks/${ask.id}/state$`),
       label === "Decline" ? {} : { busyIn: button(dialog, "Declining…"), key: modEnter }
     );
   });

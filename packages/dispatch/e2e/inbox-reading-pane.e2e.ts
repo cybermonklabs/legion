@@ -459,7 +459,7 @@ test("an options-only answer the server refuses keeps its question in the column
     await page.goto(INBOX);
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.decisionAskId);
 
-    await page.route(`**/api/v1/asks/${seed.decisionAskId}/answer`, (route) =>
+    await page.route(`**/api/v2/asks/${seed.decisionAskId}/state`, (route) =>
       route.fulfill({
         body: JSON.stringify({
           code: "ASK_REVISION_REQUIRED",
@@ -1436,7 +1436,7 @@ test("an approval whose Verification changed since its request is approved from 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    const sent = watchWrites(page, "POST", `/api/v1/asks/${seed.askId}/answer`);
+    const sent = watchWrites(page, "PUT", `/api/v2/asks/${seed.askId}/state`);
     const head = await pairedHead(page, seed.askId);
     const approve = head.getByRole("button", { exact: true, name: "Approve" });
     await expect(approve).toBeVisible();
@@ -1499,7 +1499,7 @@ test("an approval whose Verification changed since its request is approved from 
       .poll(async () => (await getAsk(seed.askId, { login: "alice" })).ask.state)
       .toBe("answered");
     expect(sent.map(({ input }) => input)).toEqual([
-      { expected_edited_at: before.edited_at, selected: ["Approve"] },
+      { expected_edited_at: before.edited_at, selected: ["Approve"], state: "answered" },
     ]);
     expect((await getArtifact(seed.spec, { login: "alice" })).approval).toMatchObject({
       ask_id: seed.askId,
@@ -1718,7 +1718,7 @@ test("an approval whose spec changed since its request is approved from the Inbo
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    const sent = watchWrites(page, "POST", `/api/v1/asks/${seed.askId}/answer`);
+    const sent = watchWrites(page, "PUT", `/api/v2/asks/${seed.askId}/state`);
     const head = await pairedHead(page, seed.askId);
     await expect(requestDocuments(head)).toHaveText([
       "spec.md v2 · Awaiting approval",
@@ -1729,7 +1729,7 @@ test("an approval whose spec changed since its request is approved from the Inbo
       .poll(async () => (await getAsk(seed.askId, { login: "alice" })).ask.state)
       .toBe("answered");
     expect(sent.map(({ input }) => input)).toEqual([
-      { expected_edited_at: before.edited_at, selected: ["Approve"] },
+      { expected_edited_at: before.edited_at, selected: ["Approve"], state: "answered" },
     ]);
     expect((await getArtifact(seed.spec, { login: "alice" })).approval).toMatchObject({
       ask_id: seed.askId,
@@ -1753,8 +1753,8 @@ test("a refused approval in the Inbox writes nothing more @phone", async ({ brow
   try {
     const page = await alice.newPage();
     await page.clock.install();
-    const sent = watchWrites(page, "POST", `/api/v1/asks/${seed.askId}/answer`);
-    await page.route(`**/api/v1/asks/${seed.askId}/answer`, (route) =>
+    const sent = watchWrites(page, "PUT", `/api/v2/asks/${seed.askId}/state`);
+    await page.route(`**/api/v2/asks/${seed.askId}/state`, (route) =>
       route.fulfill({ json: { code: "FORBIDDEN", error: refusal }, status: 403 })
     );
     const head = await pairedHead(page, seed.askId);
@@ -1785,7 +1785,7 @@ test("an approval whose document changed after the Inbox drew it stores no revie
   const release = Promise.withResolvers<void>();
   try {
     const page = await alice.newPage();
-    const sent = watchWrites(page, "POST", `/api/v1/asks/${seed.askId}/answer`);
+    const sent = watchWrites(page, "PUT", `/api/v2/asks/${seed.askId}/state`);
     const head = await pairedHead(page, seed.askId);
     await expect(requestDocuments(head)).toHaveText([
       "spec.md v1 · Approved",
@@ -1814,7 +1814,7 @@ test("an approval whose document changed after the Inbox drew it stores no revie
       )
       .toEqual([1, 3]);
     const answered = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === `/api/v1/asks/${seed.askId}/answer`
+      (response) => new URL(response.url()).pathname === `/api/v2/asks/${seed.askId}/state`
     );
     await head.getByRole("button", { exact: true, name: "Approve" }).click();
     const response = await answered;

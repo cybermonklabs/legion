@@ -31,7 +31,7 @@ export type Cohort = "configured" | "all";
 export const COHORTS: readonly Cohort[] = ["configured", "all"];
 export const STEP_IDS = Object.keys(STEPS) as Step[];
 
-export const ASK_ANSWER_PARTS = { [ROUTES.askAnswer]: `Server POST ${ROUTES.askAnswer}` } as const;
+export const ASK_ANSWER_PARTS = { [ROUTES.askAnswer]: `Server PUT ${ROUTES.askAnswer}` } as const;
 const ISSUE_COMMENT_PARTS = {
   [ROUTES.issueComments]: `Server POST ${ROUTES.issueComments}`,
 } as const;

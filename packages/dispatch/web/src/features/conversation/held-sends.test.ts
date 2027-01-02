@@ -170,18 +170,18 @@ test("manual Retry after reload sends the saved issue comment POST", async () =>
 });
 
 test.each([
-  ["manual issue", { issueKey: "CORE-1", kind: "issue" }, "/api/v1/issues/CORE-1/asks", true],
+  ["manual issue", { issueKey: "CORE-1", kind: "issue" }, "/api/v2/issues/CORE-1/asks", true],
   [
     "manual artifact",
     { artifactId: "artifact-1", kind: "artifact", project: "CORE" },
-    "/api/v1/artifacts/artifact-1/asks",
+    "/api/v2/artifacts/artifact-1/asks",
     true,
   ],
-  ["automatic issue", { issueKey: "CORE-1", kind: "issue" }, "/api/v1/issues/CORE-1/asks", false],
+  ["automatic issue", { issueKey: "CORE-1", kind: "issue" }, "/api/v2/issues/CORE-1/asks", false],
   [
     "automatic artifact",
     { artifactId: "artifact-1", kind: "artifact", project: "CORE" },
-    "/api/v1/artifacts/artifact-1/asks",
+    "/api/v2/artifacts/artifact-1/asks",
     false,
   ],
 ] as const)(

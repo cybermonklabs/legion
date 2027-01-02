@@ -491,7 +491,7 @@ test("below the split width Decline to answer of the last ask keeps the focus of
         actor: { id: "alice", kind: "user" },
         at: "2026-09-11T03:00:00Z",
         kind: "declined",
-        reason: input.note ?? "",
+        reason: input.reason ?? "",
       },
       state: "resolved",
     };

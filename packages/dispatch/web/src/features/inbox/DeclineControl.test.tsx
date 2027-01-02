@@ -22,7 +22,8 @@ import { DeclineControl } from "../ask-body/DeclineControl";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { SEND_DEADLINE_MS, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { SEND_DEADLINE_MS } from "../writes/keyed-write";
+import { SAME_KEY_CHANGE_NOTE } from "../writes/write-words";
 import { AskCard } from "./AskCard";
 import { issueAsk } from "./inbox-fixture";
 
@@ -260,7 +261,7 @@ test("a decline sends the person's note and closes the question", async () => {
     await user.paste(note);
     await user.click(within(dialog).getByRole("button", { name: "Decline to answer" }));
 
-    await waitFor(() => expect(sent).toEqual([{ note }]));
+    await waitFor(() => expect(sent).toEqual([{ reason: note }]));
     const record = await card.findByTestId("ask-ask-1");
     expect(within(record).getByTestId("ask-resolution-badge").textContent).toBe("Declined");
     await waitFor(() => expect(record.textContent).toContain(note));
@@ -329,7 +330,7 @@ test("a decline sends its note trimmed, even one that opens with indented code",
     await user.paste("\n    code\n1) b  \n");
     await user.click(within(dialog).getByRole("button", { name: "Decline to answer" }));
 
-    await waitFor(() => expect(sent).toEqual([{ note: "code\n1) b" }]));
+    await waitFor(() => expect(sent).toEqual([{ reason: "code\n1) b" }]));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   } finally {
     view.unmount();
@@ -415,7 +416,7 @@ test("a note past the bound sends by neither the button nor Ctrl+Enter", async (
     await user.click(field);
     await user.keyboard("{Control>}{Enter}{/Control}");
 
-    await waitFor(() => expect(sent).toEqual([{ note: "short" }]));
+    await waitFor(() => expect(sent).toEqual([{ reason: "short" }]));
   } finally {
     view.unmount();
   }
@@ -477,7 +478,7 @@ test("Decline to answer keeps the focus inside its dialog while the decline is o
       pressHeld(user, decline, { name: "Decline to answer", sent: () => sent.length })
     );
     expect(armed).toBe(true);
-    expect(sent).toEqual([{ note: "Not ours to decide." }]);
+    expect(sent).toEqual([{ reason: "Not ours to decide." }]);
     expect(decline).toHaveAttribute("aria-busy", "true");
     const cancel = within(dialog).getByRole("button", { name: "Cancel" }) as HTMLButtonElement;
     expect(cancel).toHaveAttribute("aria-busy", "true");
@@ -540,7 +541,7 @@ test("on the new issue page Decline says why it is refused past the bound to a s
 
     fireEvent.change(field, { target: { value: "short" } });
     await pressHeld(user, decline, { name: "Decline to answer", sent: () => sent.length });
-    expect(sent).toEqual([{ note: "short" }]);
+    expect(sent).toEqual([{ reason: "short" }]);
     expect(heldNotDisabled(cancel, "Cancel")).toBe(true);
     await user.click(cancel);
     expect(closed).toEqual([]);
@@ -754,7 +755,7 @@ test("a decline on its way past its deadline offers Stop trying in its dialog, a
   const user = userOnFakeClock();
   const open = openAsk();
   answerAskDeclines().mockRejectedValue(
-    new NetworkError("/api/v1/asks/ask-1/decline", new TypeError("Failed"))
+    new NetworkError("/api/v2/asks/ask-1/state", new TypeError("Failed"))
   );
   const { queryClient, view } = renderCard(
     <AskCard ask={open} getAskThread={async () => thread(open)} initialThread={thread(open)} />
@@ -774,10 +775,7 @@ test("a decline on its way past its deadline offers Stop trying in its dialog, a
     expect(within(dialog).queryByRole("status")).toBeNull();
     expect(dialog.contains(document.activeElement)).toBe(true);
     expect(within(dialog).getByRole("alert").querySelector("p")?.textContent).toBe(
-      stoppedWriteNote("your decline", "made", {
-        method: "POST",
-        stopped: new SendStoppedError(),
-      })
+      `Dispatch has not confirmed your decline: it may have been made. ${SAME_KEY_CHANGE_NOTE}`
     );
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("dialog")).toBeNull();

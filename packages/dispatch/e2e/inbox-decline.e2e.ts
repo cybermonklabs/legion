@@ -375,7 +375,7 @@ test("a decline that cannot reach the server is stopped from its dialog, which t
     session
   );
   let tried = 0;
-  await page.route(`**/api/v1/asks/${ask.id}/decline`, (route) => {
+  await page.route(`**/api/v2/asks/${ask.id}/state`, (route) => {
     tried += 1;
     return route.abort("failed");
   });

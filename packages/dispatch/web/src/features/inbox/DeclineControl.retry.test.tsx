@@ -14,9 +14,9 @@ import { KEPT_ORDERS, walkKeptRefusals } from "../../__tests__/walk-kept-refusal
 import { ApiError, api, declineAskRequest, NetworkError } from "../../api/client";
 import { declineSubject } from "../ask-body/decline-write";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/useWrites";
+import { SAME_KEY_CHANGE_NOTE } from "../writes/write-words";
 import { AskCard } from "./AskCard";
 import { installInboxApiMocks, mockAskReads } from "./inbox-fixture";
 import {
@@ -37,10 +37,7 @@ installInboxApiMocks();
 
 const NOTE = "Not mine to say.";
 const UNSURE = "Dispatch has not confirmed your decline: it may have been made.";
-const STOPPED = stoppedWriteNote("your decline", "made", {
-  method: "POST",
-  stopped: new SendStoppedError(),
-});
+const STOPPED = `${UNSURE} ${SAME_KEY_CHANGE_NOTE}`;
 const CHANGED = `${UNSURE} Pressing Decline to answer again sends a new decline.`;
 
 const asked = inboxIssue("ask-a", "CORE-1", "Which approach?");
@@ -57,7 +54,7 @@ const declined: Ask = {
   state: "resolved",
 };
 
-const lost = () => new NetworkError("/api/v1/asks/ask-a/decline", new TypeError("Failed to fetch"));
+const lost = () => new NetworkError("/api/v2/asks/ask-a/state", new TypeError("Failed to fetch"));
 
 function threadOf(ask: Ask): AskRead {
   return {
@@ -162,7 +159,7 @@ async function keptDecline() {
   const declines = answerAskDeclines().mockImplementation(() => new Promise<never>(() => {}));
   const { key, kept } = await keptBeforeReload({
     label: "Decline of “Which approach?”",
-    request: declineAskRequest(asked.id, { note: NOTE }),
+    request: declineAskRequest(asked.id, { reason: NOTE }),
     subject: declineSubject(asked.id),
   });
   declines.mockClear();
@@ -185,7 +182,7 @@ test.each(PLACES)(
       await user.click(within(dialog).getByRole("button", { name: "Retry" }));
       await tick(0);
       expect(declines).toHaveBeenCalledTimes(before + 1);
-      expect(declines.mock.calls.at(-1)?.[1]).toEqual({ note: NOTE });
+      expect(declines.mock.calls.at(-1)?.[1]).toEqual({ reason: NOTE });
       expect(declines.mock.calls.at(-1)?.[2].key).toBe(declines.mock.calls[0]?.[2].key);
       expect(said(dialog)).toBe(STOPPED);
       expect(retryIn(dialog)).toHaveFocus();
@@ -213,7 +210,7 @@ test.each(PLACES)(
         await user.click(within(place()).getByRole("button", { name: "Retry" }));
         await tick(0);
         expect(declines).toHaveBeenCalledTimes(1);
-        expect(declines.mock.calls[0]?.[1]).toEqual({ note: NOTE });
+        expect(declines.mock.calls[0]?.[1]).toEqual({ reason: NOTE });
         expect(declines.mock.calls[0]?.[2].key).toBe(key);
         expect(retryIn(place())).toHaveFocus();
 
@@ -262,7 +259,7 @@ test("a changed note takes the decline's Retry away, and Decline to answer sends
       await page.user.click(within(dialog).getByRole("button", { name: "Decline to answer" }));
       await tick(1_000);
       expect(declines).toHaveBeenCalledTimes(1);
-      expect(declines.mock.calls[0]?.[1]).toEqual({ note: `${NOTE} Ask Bob.` });
+      expect(declines.mock.calls[0]?.[1]).toEqual({ reason: `${NOTE} Ask Bob.` });
       expect(declines.mock.calls[0]?.[2].key).not.toBe(key);
       expect(screen.queryByTestId("pending-writes")).toBeNull();
     },

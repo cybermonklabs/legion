@@ -355,13 +355,13 @@ test("an ask answer whose answer is lost lands once, under one key @webkit", asy
     { options: [{ label: "Ship" }, { label: "Hold" }], question: "Ship it?" },
     agent
   );
-  const path = `/api/v1/asks/${ask.id}/answer`;
+  const path = `/api/v2/asks/${ask.id}/state`;
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    const posts = watchWrites(page, "POST", path);
-    const first = dropFirstAnswer(page, `**${path}`, "POST");
-    const landed = replayed(page, "POST", path);
+    const posts = watchWrites(page, "PUT", path);
+    const first = dropFirstAnswer(page, `**${path}`, "PUT");
+    const landed = replayed(page, "PUT", path);
     await page.clock.install();
     await page.goto(`/issues/${issue.key}/conversation`);
     const card = page.getByRole("region", { name: "Conversation" }).getByTestId(`ask-${ask.id}`);
@@ -395,7 +395,7 @@ test("an answer whose request reached Dispatch before a reload says it may have 
     { options: [{ label: "Ship" }, { label: "Hold" }], question: "Ship it?" },
     agent
   );
-  const path = `/api/v1/asks/${ask.id}/answer`;
+  const path = `/api/v2/asks/${ask.id}/state`;
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -405,7 +405,7 @@ test("an answer whose request reached Dispatch before a reload says it may have 
     const reached = Promise.withResolvers<number>();
     await page.route(`**${path}`, async (route) => {
       const request = route.request();
-      if (request.method() !== "POST") return route.fallback();
+      if (request.method() !== "PUT") return route.fallback();
       const key = request.headers()["idempotency-key"];
       if (retrying) {
         wire.push({ fate: "retried", key });
@@ -450,7 +450,7 @@ test("an answer whose request reached Dispatch before a reload says it may have 
     await expect(page.locator("body")).not.toContainText(/Not sent|Not saved/);
 
     const beforeRetry = wire.length;
-    const landed = replayed(page, "POST", path);
+    const landed = replayed(page, "PUT", path);
     retrying = true;
     await indicator.getByRole("button", { exact: true, name: "Retry" }).click();
     expect((await landed).status()).toBe(200);
@@ -559,7 +559,7 @@ test("by touch, Discard of an unconfirmed Approve in the Inbox and the buttons u
   });
   try {
     const page = await alice.newPage();
-    await outage(page, `**/api/v1/asks/${ask.id}/answer`, "POST");
+    await outage(page, `**/api/v2/asks/${ask.id}/state`, "PUT");
     await page.clock.install();
     await page.goto("/");
     const card = await askControls(page, ask.id);
@@ -620,8 +620,8 @@ for (const { label, press, recorded, refusal, stopped } of [
         const page = await alice.newPage();
         page.on("dialog", (dialog) => void dialog.accept());
         await page.setViewportSize({ height: 900, width: 1440 });
-        const path = `/api/v1/asks/${ask.id}/answer`;
-        const network = await outage(page, `**${path}`, "POST");
+        const path = `/api/v2/asks/${ask.id}/state`;
+        const network = await outage(page, `**${path}`, "PUT");
         await page.clock.install();
         await page.goto("/");
         const card = await askControls(page, ask.id);
@@ -648,7 +648,7 @@ for (const { label, press, recorded, refusal, stopped } of [
           .toEqual([2]);
         const refused = page.waitForResponse(
           (response) =>
-            response.request().method() === "POST" && new URL(response.url()).pathname === path
+            response.request().method() === "PUT" && new URL(response.url()).pathname === path
         );
         if (way === "its Retry") {
           network.end();
@@ -772,8 +772,8 @@ for (const kind of ["answer", "approval"] as const) {
         const page = await alice.newPage();
         page.on("dialog", (dialog) => void dialog.accept());
         let blocked = true;
-        await page.route("**/api/v1/asks/*/answer", async (route) => {
-          if (blocked && route.request().method() === "POST") {
+        await page.route("**/api/v2/asks/*/state", async (route) => {
+          if (blocked && route.request().method() === "PUT") {
             return route.abort("internetdisconnected");
           }
           return route.fallback();

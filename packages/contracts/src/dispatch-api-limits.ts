@@ -65,6 +65,10 @@ export const DISPATCH_TIMING_POST_ROUTES = {
   issueComments: DISPATCH_TIMING_GET_ROUTES.issueComments,
 } as const;
 
+export const DISPATCH_TIMING_PUT_ROUTES = {
+  askState: "/api/v2/asks/{id}/state",
+} as const;
+
 export type AskTurn = (typeof ASK_TURNS)[number];
 
 export type DeliveryCapability = (typeof DELIVERY_CAPABILITIES)[number];

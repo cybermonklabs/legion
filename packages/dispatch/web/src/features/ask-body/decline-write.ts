@@ -16,8 +16,8 @@ export interface HeldDecline {
 
 function noteOf(writes: Writes, row: Write): string {
   const body = writes.requestOf(row.id)?.body;
-  const note = typeof body === "object" && body !== null && "note" in body ? body.note : "";
-  return typeof note === "string" ? note : "";
+  const reason = typeof body === "object" && body !== null && "reason" in body ? body.reason : "";
+  return typeof reason === "string" ? reason : "";
 }
 
 export function useHeldDecline(askId: string): HeldDecline | undefined {

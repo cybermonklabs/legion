@@ -67,7 +67,7 @@ export function declineFailure(refusal: Error, noteChanged = false): WriteFailur
     : undefined;
   if (doubted !== undefined) return { message: doubted, retryable: false };
   const { message, retryable } = writeFailure(
-    { error: refusal, method: "POST" },
+    { error: refusal, method: "PUT" },
     what,
     done,
     apiErrorMessage(refusal, ASK_DECLINE_WORDS.failed)
@@ -334,7 +334,7 @@ function DeclineView({
               held?.supersede();
               write.mutate({
                 ask,
-                input: note === "" ? {} : { note },
+                input: note === "" ? {} : { reason: note },
                 questionWords: question.line(),
               });
             })

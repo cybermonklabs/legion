@@ -2707,7 +2707,7 @@ test("a refused change of the reader's own answer keeps the form open with what 
   const given = server();
   given.asks = sampleAsks(given.page.nodes);
   const answer = spyOn(api, "answerAsk").mockImplementation((async () => {
-    throw new ApiError(409, { code: "ASK_CLOSED", error: "the question was closed meanwhile" });
+    throw new ApiError(409, { code: "ASK_ANSWERED", error: "the question was closed meanwhile" });
   }) as never);
   try {
     await withTree(given, async ({ row, user }) => {

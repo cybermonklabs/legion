@@ -116,11 +116,11 @@ function handOnWrite(
 
 function handOnFailure(
   error: Error | null,
-  { method, repeatActsAgain }: Pick<EndedWrite, "method" | "repeatActsAgain">
+  { method }: Pick<EndedWrite, "method">
 ): WriteFailure | undefined {
   if (error === null) return undefined;
   const { made, what } = HAND_ON_STOPPED_WORDS;
-  return writeFailure({ error, method, repeatActsAgain }, what, made, error.message);
+  return writeFailure({ error, method }, what, made, error.message);
 }
 
 export function useAskHandOn(ask: Ask, drawn = true): AskHandOnWrite {

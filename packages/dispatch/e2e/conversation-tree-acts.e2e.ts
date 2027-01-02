@@ -374,7 +374,7 @@ for (const { height, line, touch, width } of FIELD_STATES) {
       const id = await ask(key, `dispatch://${key}/comment/${post}`, "When do we meet?", OPTIONS);
       const later = await comment(key, `dispatch://${key}`, "A post after the question.");
       await ask(key, `dispatch://${key}/comment/${later}`, "And where do we meet?", OPTIONS);
-      await page.route("**/api/v1/asks/*/answer", (route) =>
+      await page.route("**/api/v2/asks/*/state", (route) =>
         route.fulfill({
           json: { code: "ASK_INPUT", error: "Dispatch refused the answer" },
           status: 400,
@@ -418,7 +418,7 @@ for (const { height, line, touch, width } of FIELD_STATES) {
         belowTop + line + 24
       );
 
-      await page.unroute("**/api/v1/asks/*/answer");
+      await page.unroute("**/api/v2/asks/*/state");
       await field.press("Control+Enter");
       const answer = rowOf(page, `ask/${id}/answer`).locator(".dispatch-markdown");
       await expect(answer).toHaveText(words);

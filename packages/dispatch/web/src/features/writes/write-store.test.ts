@@ -3195,9 +3195,9 @@ test("a write with a subject keeps it across a reload, and claim refuses a stopp
     const tab = keptTab();
     const before = new Writes(signedIn(), tab.page(), memoryFiles());
     const answerRequest: WriteRequest = {
-      body: { expected_edited_at: null, selected: ["Ship"] },
-      method: "POST",
-      path: "/api/v1/asks/ask-1/answer",
+      body: { expected_edited_at: null, selected: ["Ship"], state: "answered" },
+      method: "PUT",
+      path: "/api/v2/asks/ask-1/state",
     };
     try {
       const hang = Promise.withResolvers<never>();

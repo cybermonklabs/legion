@@ -10,7 +10,7 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
 import { answerMyInbox, asInboxAnswers } from "../../__tests__/network";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
-import { refusedBeforeKey, refusedNamingNoKey } from "../../__tests__/refused-before-key";
+import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import {
   keptBeforeReload,
   keptWriteOf,
@@ -19,13 +19,14 @@ import {
 } from "../../__tests__/reloaded-write";
 import { answerAskHandOns } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ORDERS_WITHOUT_KEY, walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
+import { KEPT_ORDERS, walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
 import { ApiError, api, askHandOnRequest, NetworkError } from "../../api/client";
 import { inboxQuery, myInboxCountQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import { AskHandOn } from "../ask-body/AskHandOn";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/useWrites";
+import { sameKeyRetryNote, secondTimeNote } from "../writes/write-words";
 import { issueAsk } from "./inbox-fixture";
 import { useAskHandOn } from "./useAskHandOn";
 
@@ -224,7 +225,8 @@ test("a settled hand-on reads the reader's ask counts again, taken or refused", 
 
 const UNSURE_HAND_ON =
   "Dispatch has not confirmed the hand-on of this question: it may have been made.";
-const S4_HAND_ON = "Not sent: this page was closed before the hand-on of this question went out.";
+const KEPT_HAND_ON = `${UNSURE_HAND_ON} ${sameKeyRetryNote("made")}`;
+const UNSENT_HAND_ON = `Not sent: this page was closed before the hand-on of this question went out. ${sameKeyRetryNote("made")}`;
 
 function handOnPage(client: QueryClient, ask: Ask): ReactNode {
   return (
@@ -245,22 +247,22 @@ async function handTo(login: string, user: UserEvent = userEvent.setup()): Promi
 test.each([
   {
     ending: "as closed",
-    refusal: refusedNamingNoKey(409, "ASK_NOT_OPEN", "the question is closed"),
+    refusal: new ApiError(409, { code: "ASK_NOT_OPEN", error: "the question is closed" }),
     retries: true,
-    said: `${UNSURE_HAND_ON} Dispatch's last answer: "the question is closed".`,
+    said: "the question is closed",
   },
   {
     ending: "before its key was read",
     refusal: refusedBeforeKey(),
     retries: true,
-    said: `${UNSURE_HAND_ON} Dispatch's last answer: "This attempt was forbidden".`,
+    said: `${UNSURE_HAND_ON} Dispatch's last answer: "This attempt was forbidden". ${secondTimeNote("made")}`,
   },
 ])(
   "a hand-on that lost its answer and was then refused $ending gives Dispatch's reason, and a Retry only where one can help",
   async ({ refusal, retries, said }) => {
     jest.useFakeTimers();
     const handedOn = answerAskHandOns()
-      .mockRejectedValueOnce(new NetworkError("/api/v1/asks/ask-1/asked-of", new TypeError()))
+      .mockRejectedValueOnce(new NetworkError("/api/v2/asks/ask-1", new TypeError()))
       .mockRejectedValueOnce(refusal);
     const listUsers = spyOn(api, "listUsers").mockResolvedValue([
       { login: "alice" },
@@ -316,7 +318,7 @@ test("nothing went out: a hand-on a reload interrupted before its request went o
     const { client, writes } = reloadWith(key, kept);
     const second = render(handOnPage(client, ask));
     try {
-      const note = await screen.findByText(S4_HAND_ON);
+      const note = await screen.findByText(UNSENT_HAND_ON);
       expect(screen.queryByRole("alert")).toBeNull();
       expect(screen.queryByRole("status")).toBeNull();
       const corner = screen.getByTestId("pending-writes");
@@ -336,7 +338,7 @@ test("nothing went out: a hand-on a reload interrupted before its request went o
       expect(handedOn).toHaveBeenCalledWith("ask-1", { asked_of: "bob" }, keyedAttempt);
       expect(handedOn.mock.calls[0]?.[2].key).toBe(key);
       await act(async () => landed.resolve({ ...ask, asked_of: "bob" }));
-      await waitFor(() => expect(screen.queryByText(S4_HAND_ON)).toBeNull());
+      await waitFor(() => expect(screen.queryByText(UNSENT_HAND_ON)).toBeNull());
       expect(screen.queryByTestId("pending-writes")).toBeNull();
     } finally {
       second.unmount();
@@ -364,7 +366,7 @@ test("unknown outcome: a hand-on a reload interrupted after its request went out
       await waitFor(() => expect(handedOn).toHaveBeenCalledTimes(1));
       key = handedOn.mock.calls[0]?.[2].key ?? "";
       kept = keptWriteOf(key);
-      expect(kept.carried).toBe("PUT");
+      expect(kept.carried).toBe("PATCH");
       expect(kept.subject).toBe("hand-on:ask-1");
     } finally {
       first.unmount();
@@ -374,7 +376,7 @@ test("unknown outcome: a hand-on a reload interrupted after its request went out
     const { client, writes } = reloadWith(key, kept);
     const second = render(handOnPage(client, ask));
     try {
-      const note = await screen.findByText(UNSURE_HAND_ON);
+      const note = await screen.findByText(KEPT_HAND_ON);
       expect(screen.queryByRole("alert")).toBeNull();
       expect(screen.queryByRole("status")).toBeNull();
       const corner = screen.getByTestId("pending-writes");
@@ -392,7 +394,7 @@ test("unknown outcome: a hand-on a reload interrupted after its request went out
       expect(handedOn.mock.calls[1]?.[1]).toEqual({ asked_of: "bob" });
       expect(handedOn.mock.calls[1]?.[2].key).toBe(key);
       await act(async () => landed.resolve({ ...ask, asked_of: "bob" }));
-      await waitFor(() => expect(screen.queryByText(UNSURE_HAND_ON)).toBeNull());
+      await waitFor(() => expect(screen.queryByText(KEPT_HAND_ON)).toBeNull());
       expect(screen.queryByTestId("pending-writes")).toBeNull();
     } finally {
       second.unmount();
@@ -438,7 +440,7 @@ test("a kept hand-on's refused own Retry is the control's one alert, in Dispatch
     );
     try {
       const control = screen.getByTestId("hand-on");
-      const note = await within(control).findByText(UNSURE_HAND_ON);
+      const note = await within(control).findByText(KEPT_HAND_ON);
       expect(screen.queryByRole("alert")).toBeNull();
       const refused = Promise.withResolvers<never>();
       handedOn.mockImplementation(() => refused.promise);
@@ -460,9 +462,7 @@ test("a kept hand-on's refused own Retry is the control's one alert, in Dispatch
       expect(corner).not.toContainElement(alert);
       expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
       expect(
-        within(corner).getByText(
-          `Not confirmed: Ask handed to bob — it may have been made. Dispatch's last answer: "${words}".`
-        )
+        within(corner).getByText(`Not saved: Ask handed to bob — ${words}`)
       ).toBeInTheDocument();
       expect(within(corner).queryByRole("alert")).toBeNull();
     } finally {
@@ -474,7 +474,7 @@ test("a kept hand-on's refused own Retry is the control's one alert, in Dispatch
   }
 });
 
-test.each([...ORDERS_WITHOUT_KEY])(
+test.each([...KEPT_ORDERS])(
   "a hand-on kept over a reload says outside the Inbox what its row in Pending changes says, sent again by $order",
   async ({ steps }) => {
     const sent = answerAskHandOns().mockImplementation(() => new Promise<never>(() => {}));

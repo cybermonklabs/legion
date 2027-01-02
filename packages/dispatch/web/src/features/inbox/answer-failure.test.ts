@@ -20,7 +20,7 @@ test.each([
   },
   {
     after: "This ask was already answered, so the last try was not saved.",
-    code: "ASK_CLOSED",
+    code: "ASK_ANSWERED",
     plain: "This ask was already answered, so your answer was not saved.",
   },
   {

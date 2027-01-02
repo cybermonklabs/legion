@@ -199,8 +199,12 @@ async function withTree(
       store.nodes = store.nodes.map((node) => (node.id === id ? { ...node, text: words } : node));
       return { id };
     }
-    const retracting = /^\/api\/v1\/asks\/([^/]+)\/resolve$/u.exec(request.path);
-    if (request.method === "POST" && retracting !== null) {
+    const retracting = /^\/api\/v2\/asks\/([^/]+)\/state$/u.exec(request.path);
+    if (
+      request.method === "PUT" &&
+      retracting !== null &&
+      (request.body as { readonly state?: unknown }).state === "retracted"
+    ) {
       const id = decodeURIComponent(retracting[1] ?? "");
       store.retracted = [...(store.retracted ?? []), id];
       store.nodes = store.nodes.map((node) =>

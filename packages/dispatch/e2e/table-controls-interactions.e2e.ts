@@ -3195,8 +3195,8 @@ test("the Inbox's Decline dialog keeps the keyboard focus inside itself while it
     as: "agent" as const,
   };
   const held: Route[] = [];
-  await page.route("**/api/v1/asks/*/decline", async (route) => {
-    if (route.request().method() !== "POST") return route.fallback();
+  await page.route("**/api/v2/asks/*/state", async (route) => {
+    if (route.request().method() !== "PUT") return route.fallback();
     held.push(route);
   });
   const inDialog = '[role="dialog"][aria-label="Decline to answer"]';

@@ -319,7 +319,7 @@ test("a failed in-document decision answer reports inside the failed block and c
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.route("**/api/v1/asks/*/answer", async (route) => {
+    await page.route("**/api/v2/asks/*/state", async (route) => {
       await route.fulfill({
         body: JSON.stringify({ code: "ASK_INPUT", error: "Dispatch refused the answer" }),
         contentType: "application/json",

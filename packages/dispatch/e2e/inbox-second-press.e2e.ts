@@ -542,8 +542,8 @@ async function changesRefusedForANewVersion(
   await expect.poll(async () => (await getAsk(asked)).ask.approval?.version).toBe(2);
   const refused = page.waitForResponse(
     (response) =>
-      response.request().method() === "POST" &&
-      new URL(response.url()).pathname === `/api/v1/asks/${asked}/answer`
+      response.request().method() === "PUT" &&
+      new URL(response.url()).pathname === `/api/v2/asks/${asked}/state`
   );
   await press(spot);
   expect((await refused).status()).toBe(409);

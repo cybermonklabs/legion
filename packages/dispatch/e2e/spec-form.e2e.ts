@@ -345,7 +345,7 @@ test("the person's Approve in the Inbox's reading column of a broken statement u
       .poll(async () => (await getArtifact(specId, { login: "alice" })).approval)
       .toMatchObject({ ask_id: askId, state: "awaiting" });
 
-    const sent = watchWrites(page, "POST", `/api/v1/asks/${askId}/answer`);
+    const sent = watchWrites(page, "PUT", `/api/v2/asks/${askId}/state`);
     await page.setViewportSize({ height: 900, width: 1440 });
     await page.goto(inboxAt(askId));
     const pane = inboxPane(page);
@@ -433,7 +433,7 @@ test("the person's Approve in the Inbox's reading column of a request whose appr
     .poll(async () => (await getArtifact(verificationId, alice)).approval)
     .toMatchObject({ ask_id: ask.id, latest_version: 2, state: "awaiting" });
 
-  const sent = watchWrites(page, "POST", `/api/v1/asks/${ask.id}/answer`);
+  const sent = watchWrites(page, "PUT", `/api/v2/asks/${ask.id}/state`);
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto(inboxAt(ask.id));
   const pane = inboxPane(page);
@@ -709,8 +709,8 @@ test("the person's refused Approve on Dashboard that comes after a live update t
     const tree = await seedTree(home);
     await page.setViewportSize({ height: 900, width: 1440 });
     await withIssuePage(page.context(), "alice");
-    const { held } = await holdFirstRequest(page, /\/api\/v1\/asks\/[^/]+\/answer$/, {
-      method: "POST",
+    const { held } = await holdFirstRequest(page, /\/api\/v2\/asks\/[^/]+\/state$/, {
+      method: "PUT",
     });
     await gotoIssue(page, presetPath(tree.card.key, "dashboard"));
     await openDetails(page);
@@ -748,8 +748,8 @@ test("the person's refused Approve in the Inbox's reading column that comes afte
     const tree = await seedTree(home);
     await page.setViewportSize({ height: 900, width: 1440 });
     await withIssuePage(page.context(), "alice");
-    const { held } = await holdFirstRequest(page, /\/api\/v1\/asks\/[^/]+\/answer$/, {
-      method: "POST",
+    const { held } = await holdFirstRequest(page, /\/api\/v2\/asks\/[^/]+\/state$/, {
+      method: "PUT",
     });
     await page.goto(inboxAt(tree.asks.card));
     const approve = inboxPane(page).locator("[data-approval-request-approve]");
@@ -800,13 +800,14 @@ async function keptAcrossReload(
   page: Page,
   write: {
     readonly label: string;
+    readonly method: "POST" | "PUT";
     readonly path: string;
     readonly shown?: { readonly note: string; readonly on: Locator };
   },
   press: () => Promise<void>
 ): Promise<{ held: Promise<Route> }> {
-  const network = await outage(page, `**${write.path}`, "POST");
-  const attempts = watchWrites(page, "POST", write.path);
+  const network = await outage(page, `**${write.path}`, write.method);
+  const attempts = watchWrites(page, write.method, write.path);
   await press();
   await expect
     .poll(() => attempts.length, `no attempt of "${write.label}" went out`)
@@ -826,7 +827,7 @@ async function keptAcrossReload(
   if (write.shown === undefined) await expect(row).toContainText(`Not confirmed: ${write.label}`);
   else await expect(write.shown.on).toContainText(write.shown.note);
   network.end();
-  return holdFirstRequest(page, new RegExp(`${write.path}$`), { method: "POST" });
+  return holdFirstRequest(page, new RegExp(`${write.path}$`), { method: write.method });
 }
 
 // SLOW(>=2s): three cold `bun` starts of the real `dispatch` command, an Approve kept through a
@@ -839,6 +840,7 @@ test("header kept Approve refused after the reader moved: body keeps the focus @
     const spec = await getArtifact(tree.header.primary_artifact_id);
     const review = {
       label: `Approval on ${spec.name}`,
+      method: "POST" as const,
       path: `/api/v1/artifacts/${spec.id}/versions/${spec.approval?.latest_version}/reviews`,
     };
     await page.setViewportSize({ height: 900, width: 1440 });
@@ -878,6 +880,7 @@ test("header kept Approve refused as the reader stays: Approve takes the focus @
     const spec = await getArtifact(tree.header.primary_artifact_id);
     const review = {
       label: `Approval on ${spec.name}`,
+      method: "POST" as const,
       path: `/api/v1/artifacts/${spec.id}/versions/${spec.approval?.latest_version}/reviews`,
     };
     await page.setViewportSize({ height: 900, width: 1440 });
@@ -908,7 +911,11 @@ test("Dashboard kept Approve refused after the reader moved: body keeps the focu
   test.setTimeout(120_000);
   await withHome(async (home) => {
     const tree = await seedTree(home);
-    const kept = { label: "Answer to", path: `/api/v1/asks/${tree.asks.card}/answer` };
+    const kept = {
+      label: "Answer to",
+      method: "PUT" as const,
+      path: `/api/v2/asks/${tree.asks.card}/state`,
+    };
     await page.setViewportSize({ height: 900, width: 1440 });
     await withIssuePage(page.context(), "alice");
     await page.clock.install();
@@ -948,7 +955,11 @@ test("Dashboard kept Approve refused as the reader stays: Answer takes the focus
   test.setTimeout(120_000);
   await withHome(async (home) => {
     const tree = await seedTree(home);
-    const kept = { label: "Answer to", path: `/api/v1/asks/${tree.asks.card}/answer` };
+    const kept = {
+      label: "Answer to",
+      method: "PUT" as const,
+      path: `/api/v2/asks/${tree.asks.card}/state`,
+    };
     await page.setViewportSize({ height: 900, width: 1440 });
     await withIssuePage(page.context(), "alice");
     await page.clock.install();
@@ -982,7 +993,11 @@ test("kept answer accepted after the reader left and returned: body keeps focus 
   test.setTimeout(120_000);
   await withHome(async (home) => {
     const tree = await seedTree(home);
-    const kept = { label: "Answer to", path: `/api/v1/asks/${tree.asks.card}/answer` };
+    const kept = {
+      label: "Answer to",
+      method: "PUT" as const,
+      path: `/api/v2/asks/${tree.asks.card}/state`,
+    };
     await page.setViewportSize({ height: 900, width: 1440 });
     await withIssuePage(page.context(), "alice");
     await page.clock.install();
@@ -1009,7 +1024,7 @@ test("kept answer accepted after the reader left and returned: body keeps focus 
     const offsets = await scrollOffsets(page);
     const before = await offsets();
 
-    const answered = answerTo(page, "POST", kept.path);
+    const answered = answerTo(page, "PUT", kept.path);
     await route.continue();
     expect((await answered).status(), "Dispatch did not accept the kept answer").toBe(200);
     await expect(card.locator("[data-ask-answer-form]")).toHaveCount(0);
@@ -1033,7 +1048,11 @@ test("kept answer accepted as the reader stays in its form: main takes the focus
   test.setTimeout(120_000);
   await withHome(async (home) => {
     const tree = await seedTree(home);
-    const kept = { label: "Answer to", path: `/api/v1/asks/${tree.asks.card}/answer` };
+    const kept = {
+      label: "Answer to",
+      method: "PUT" as const,
+      path: `/api/v2/asks/${tree.asks.card}/state`,
+    };
     await page.setViewportSize({ height: 900, width: 1440 });
     await withIssuePage(page.context(), "alice");
     await page.clock.install();
@@ -1050,7 +1069,7 @@ test("kept answer accepted as the reader stays in its form: main takes the focus
     const route = await held;
     await focusWithoutScroll(card.locator("[data-ask-answer]"), "the form's answer box");
 
-    const answered = answerTo(page, "POST", kept.path);
+    const answered = answerTo(page, "PUT", kept.path);
     await route.continue();
     expect((await answered).status(), "Dispatch did not accept the kept answer").toBe(200);
     await expect(card.locator("[data-ask-answer-form]")).toHaveCount(0);

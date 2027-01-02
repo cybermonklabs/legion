@@ -248,7 +248,7 @@ test.each([
       await user.click(within(line).getByRole("button", { name: retry ? "Retry" : "Discard" }));
       if (retry) {
         await waitFor(() => expect(list.declineAsk).toHaveBeenCalledTimes(2));
-        expect(list.declineAsk.mock.calls[1]?.[1]).toEqual({ note: NOTE });
+        expect(list.declineAsk.mock.calls[1]?.[1]).toEqual({ reason: NOTE });
         await list.land(1);
       }
       await waitFor(() => expect(screen.queryByTestId("pending-writes")).toBeNull());
@@ -271,7 +271,7 @@ test.each([
     }
     await user.click(within(dialog).getByRole("button", { name: "Decline to answer" }));
     await waitFor(() => expect(list.declineAsk).toHaveBeenCalledTimes(2));
-    expect(list.declineAsk.mock.calls[1]?.[1]).toEqual({ note: NOTE });
+    expect(list.declineAsk.mock.calls[1]?.[1]).toEqual({ reason: NOTE });
     await waitFor(() =>
       expect(screen.getByTestId("pending-writes").textContent).not.toContain(REFUSAL)
     );

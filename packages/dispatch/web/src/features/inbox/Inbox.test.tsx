@@ -69,7 +69,7 @@ import {
 } from "../../__tests__/list-picks";
 import { answerMyInbox } from "../../__tests__/network";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
-import { refusedBeforeKey, refusedNamingNoKey } from "../../__tests__/refused-before-key";
+import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { statesOf } from "../../__tests__/registry-states";
 import { keptBeforeReload, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { endWindowScroll, type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
@@ -89,11 +89,7 @@ import {
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import {
-  KEPT_ORDERS,
-  ORDERS_WITHOUT_KEY,
-  walkKeptRefusals,
-} from "../../__tests__/walk-kept-refusals";
+import { KEPT_ORDERS, walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
 import { wholeText } from "../../__tests__/whole-text";
 import {
   ApiError,
@@ -1939,7 +1935,7 @@ test.each([false, true])(
       });
       await waitFor(() => expect(getInbox).toHaveBeenCalledTimes(2));
       await act(async () => {
-        refusal.reject(new ApiError(409, { code: "ASK_CLOSED", error: "This ask is answered." }));
+        refusal.reject(new ApiError(409, { code: "ASK_ANSWERED", error: "This ask is answered." }));
         await refusal.promise.catch(() => undefined);
       });
       expect(await within(dialog).findByRole("alert")).toHaveTextContent("This ask is answered.");
@@ -3298,8 +3294,6 @@ test.each([
   }
 );
 
-// Both of Done's reads answer with no row for the filter. Where one of them failed, Done cannot
-// say that nothing matches, since the page it did not read may hold a match.
 test.each([
   {
     answers: "empty",
@@ -3481,7 +3475,6 @@ async function searchProjects(user: UserEvent, text: string): Promise<HTMLElemen
   return listbox;
 }
 
-/** That list once its search has matched nothing. */
 async function searchProjectsForNone(user: UserEvent, text: string): Promise<HTMLElement> {
   const listbox = await searchProjects(user, text);
   await waitFor(() => expect(within(listbox).queryAllByRole("option")).toEqual([]));
@@ -3626,8 +3619,6 @@ test.each(["held", "refused"] as const)(
   }
 );
 
-/** The pointer travelling on over the list while it draws rows, as its motion hold hears it
- *  (`useMotionHold`). Where the list draws no rows it has none to hold. */
 function travelOnRows(): void {
   if (screen.queryByTestId("inbox-list")?.querySelector("ul") != null) travel();
 }
@@ -12339,7 +12330,7 @@ test("a decline from the column's card keeps its row while it is out after the s
     expect(within(shortRow("ask-a")).getByText("Declining…")).toBeTruthy();
 
     await act(async () => {
-      refusal.reject(new ApiError(409, { code: "ASK_CLOSED", error: "This ask is closed." }));
+      refusal.reject(new ApiError(409, { code: "ASK_ANSWERED", error: "This ask is closed." }));
       await refusal.promise.catch(() => undefined);
     });
     await waitFor(() =>
@@ -12363,8 +12354,8 @@ test("a decline from the column's card keeps its row while it is out after the s
 
     await waitFor(() => expect(rowIds()).toEqual(["ask-b"]));
     expect(declineAsk.mock.calls.map(([askId, input]) => [askId, input])).toEqual([
-      ["ask-a", { note: "Not mine to say." }],
-      ["ask-a", { note: "Not mine to say." }],
+      ["ask-a", { reason: "Not mine to say." }],
+      ["ask-a", { reason: "Not mine to say." }],
     ]);
   } finally {
     unmount();
@@ -13088,7 +13079,6 @@ interface InboxRetrySurface {
   readonly out: string;
   readonly answered: () => KeptRetryRoute;
   readonly reads: () => () => void;
-  readonly withoutKey?: { readonly status: number; readonly said: string; readonly retry: boolean };
   readonly doubt: { readonly made: string; readonly what: string };
 }
 
@@ -13208,11 +13198,6 @@ const INBOX_RETRY_SURFACES: readonly InboxRetrySurface[] = [
     out: "Handing on…",
     reads: questionColumnReads(RETRY_QUESTIONS),
     route: "/?item=ask-a",
-    withoutKey: {
-      retry: true,
-      said: 'Dispatch has not confirmed the hand-on of this question: it may have been made. Dispatch\'s last answer: "only open asks may be handed to another person".',
-      status: 409,
-    },
     words: "only open asks may be handed to another person",
   },
   {
@@ -13306,15 +13291,11 @@ for (const surface of INBOX_RETRY_SURFACES) {
         sent.mockImplementation(() => refused.promise);
         await user.click(within(note).getByRole("button", { name: "Retry" }));
         await waitFor(() => expect(sent.mock.calls).toHaveLength(2));
-        const { code, withoutKey, words } = surface;
-        const { retry, said } = withoutKey ?? { retry: code !== "CAP_EXCEEDED", said: words };
+        const { code, words: said } = surface;
+        const retry = code !== "CAP_EXCEEDED";
         const refuse = async () => {
           await act(async () => {
-            refused.reject(
-              withoutKey === undefined
-                ? new ApiError(422, { code, error: words })
-                : refusedNamingNoKey(withoutKey.status, code, words)
-            );
+            refused.reject(new ApiError(422, { code, error: said }));
             await refused.promise.catch(() => undefined);
           });
         };
@@ -13412,7 +13393,6 @@ async function withKeptRetry(
 
 for (const surface of INBOX_RETRY_SURFACES) {
   const { doubt } = surface;
-  if (surface.withoutKey !== undefined) continue;
   test(`a Retry in the Inbox refused before its key was read: ${surface.name}, A's row and the card drawn again still say that it may have been ${doubt.made}, and once a Retry is refused for good none of them offers another`, async () => {
     await withKeptRetry(surface, async ({ refuseWith, retryOf, sent, user }) => {
       const said = (words: string) =>
@@ -13451,12 +13431,7 @@ const doubtOf = ({ doubt: { made, what } }: InboxRetrySurface) =>
   `Dispatch has not confirmed ${what}: it may have been ${made}.`;
 
 test.each(
-  INBOX_RETRY_SURFACES.flatMap((surface) =>
-    (surface.withoutKey === undefined ? KEPT_ORDERS : ORDERS_WITHOUT_KEY).map((order) => ({
-      ...order,
-      ...surface,
-    }))
-  )
+  INBOX_RETRY_SURFACES.flatMap((surface) => KEPT_ORDERS.map((order) => ({ ...order, ...surface })))
 )(
   "$name kept over a reload says in the column what its row in Pending changes says, sent again by $order",
   async ({ order: _order, steps, ...surface }) => {
@@ -13676,8 +13651,6 @@ async function renderPhoneInbox(): Promise<() => void> {
   };
 }
 
-/** Testing Library's own `asyncUtilTimeout`, which `__tests__/setup.ts` raises to the time left in
- *  the row: the phone bar's New message opens its dialog inside this wait, with no code to fetch. */
 const LIBRARY_WAIT_MS = 1000;
 
 test("New message is the last control in the phone bar and returns focus on close", async () => {

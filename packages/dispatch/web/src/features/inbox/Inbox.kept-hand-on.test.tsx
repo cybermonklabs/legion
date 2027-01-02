@@ -2,10 +2,9 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import type { InboxRow } from "@legion/contracts";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { refusedNamingNoKey } from "../../__tests__/refused-before-key";
 import { keptBeforeReload, reloadWith } from "../../__tests__/reloaded-write";
 import { answerAskHandOns } from "../../__tests__/send-answers";
-import { api, askHandOnRequest } from "../../api/client";
+import { ApiError, api, askHandOnRequest } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { installInboxApiMocks, mockAskReads } from "./inbox-fixture";
@@ -72,10 +71,9 @@ test("refused own Retry in the Inbox: a kept hand-on whose card settles while it
     await waitFor(() => expect(within(pane).queryByRole("radio", { name: "Ship" })).toBeNull());
     expect(within(pane).queryByRole("button", { name: "Discard" })).toBeNull();
 
-    const words =
-      'Dispatch has not confirmed the hand-on of this question: it may have been made. Dispatch\'s last answer: "this ask is no longer open".';
+    const words = "this ask is no longer open";
     await act(async () => {
-      refused.reject(refusedNamingNoKey(409, "ASK_NOT_OPEN", "this ask is no longer open"));
+      refused.reject(new ApiError(409, { code: "ASK_NOT_OPEN", error: words }));
       await refused.promise.catch(() => undefined);
     });
     const corner = await screen.findByTestId("pending-writes");

@@ -39,7 +39,7 @@ function cardReason(error: Error): string | undefined {
       return "Only the person who answered can change this answer.";
     case "ASK_APPROVAL_REVIEW":
       return "An approval is a review; record a new review on the document.";
-    case "ASK_CLOSED":
+    case "ASK_ANSWERED":
       return `This ask was already answered, so ${tried} was not saved.`;
     case "ASK_RESOLVED":
       return `This ask was closed, so ${tried} was not saved.`;

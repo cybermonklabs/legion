@@ -47,7 +47,7 @@ export const PENDING_ORDERS: readonly KeptOrder[] = [
   },
 ];
 
-export const ORDERS_WITHOUT_KEY: readonly KeptOrder[] = [
+export const KEPT_ORDERS: readonly KeptOrder[] = [
   {
     order: "Pending changes first",
     steps: [
@@ -72,10 +72,6 @@ export const ORDERS_WITHOUT_KEY: readonly KeptOrder[] = [
       ["pending", "final"],
     ],
   },
-];
-
-export const KEPT_ORDERS: readonly KeptOrder[] = [
-  ...ORDERS_WITHOUT_KEY,
   {
     order: "Pending changes first, with a verdict",
     steps: [

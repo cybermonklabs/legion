@@ -3,6 +3,7 @@ import type {
   Agent,
   AgentPodRow,
   AgentStateRow,
+  AnswerAskInput,
   ArtifactBlock,
   ArtifactText,
   ArtifactVersionBlob,
@@ -67,6 +68,7 @@ import {
   DISPATCH_MESSAGE_SOURCE_HEADER,
   DISPATCH_TIMING_GET_ROUTES,
   DISPATCH_TIMING_POST_ROUTES,
+  DISPATCH_TIMING_PUT_ROUTES,
   DISPATCH_UPLOAD_SOURCE_FIELD,
   DISPATCH_WEB_CAPABILITIES_HEADER,
   readGitHubSnippetMetadata,
@@ -80,6 +82,7 @@ import type {
   CheckInInput,
   CommentBodyInput,
   CommentBodyV2,
+  DeclineAskStateInput,
   MeInbox,
 } from "@legion/contracts/dispatch-api-v2";
 import { everyRow, type ListPage } from "@legion/contracts/whole-list";
@@ -603,7 +606,7 @@ export type CreateArtifactReviewInput = Body<
   "post"
 > & { readonly version: number };
 
-export type DeclineAskInput = Body<"/api/v1/asks/{id}/decline", "post">;
+export type DeclineAskInput = Omit<DeclineAskStateInput, "state">;
 
 type WriteVerb = Lowercase<WriteMethod>;
 
@@ -662,12 +665,20 @@ export function interruptRequest(
   );
 }
 
-export function answerAskRequest(id: string, input: Body<"/api/v1/asks/{id}/answer", "post">) {
-  return writeRequest("post", "/api/v1/asks/{id}/answer", { id }, input);
+function askStateRequest(id: string, input: Body<"/api/v2/asks/{id}/state", "put">) {
+  return writeRequest("put", "/api/v2/asks/{id}/state", { id }, input);
+}
+
+export function answerAskRequest(id: string, input: AnswerAskInput) {
+  return askStateRequest(id, { ...input, state: "answered" });
 }
 
 export function declineAskRequest(id: string, input: DeclineAskInput) {
-  return writeRequest("post", "/api/v1/asks/{id}/decline", { id }, input);
+  return askStateRequest(id, { ...input, state: "declined" });
+}
+
+export function retractAskRequest(id: string, reason: string) {
+  return askStateRequest(id, { reason, state: "retracted" });
 }
 
 export function createArtifactReviewRequest(
@@ -693,10 +704,7 @@ export function createArtifactCommentRequest(
 }
 
 export function askHandOnRequest(id: string, askedOf: string) {
-  return {
-    ...writeRequest("put", "/api/v1/asks/{id}/asked-of", { id }, { asked_of: askedOf }),
-    repeatActsAgain: true as const,
-  };
+  return writeRequest("patch", "/api/v2/asks/{id}", { id }, { asked_of: askedOf });
 }
 
 export function claimReleaseRequest(key: string) {
@@ -1535,16 +1543,17 @@ export class DispatchApiClient {
     const keyed = goesUnderKey(request);
     const form = body instanceof FormData ? body : undefined;
     const json = body === undefined || form !== undefined ? undefined : JSON.stringify(body);
-    const checkInPatch =
+    const patches = (resource: RegExp, field: string) =>
       method === "PATCH" &&
-      /^\/api\/v2\/issues\/[^/?#]+$/u.test(path) &&
+      resource.test(path) &&
       typeof body === "object" &&
       body !== null &&
-      Object.hasOwn(body, "check_in");
+      Object.hasOwn(body, field);
     const keepalive =
       (method === "DELETE" ||
         method === "PUT" ||
-        checkInPatch ||
+        patches(/^\/api\/v2\/issues\/[^/?#]+$/u, "check_in") ||
+        patches(/^\/api\/v2\/asks\/[^/?#]+$/u, "asked_of") ||
         path.startsWith(marksPrefix) ||
         pageGoing) &&
       (json === undefined || utf8.encode(json).byteLength < maxKeepaliveBodyBytes);
@@ -2038,8 +2047,8 @@ export class DispatchApiClient {
     return this.read("/api/v1/agents/known", {}, { id: [...sessions] });
   }
 
-  createAsk(key: string, input: Body<"/api/v1/issues/{key}/asks", "post">, bounds: WriteBounds) {
-    return this.post("/api/v1/issues/{key}/asks", { key }, input, bounds);
+  createAsk(key: string, input: Body<"/api/v2/issues/{key}/asks", "post">, bounds: WriteBounds) {
+    return this.post("/api/v2/issues/{key}/asks", { key }, input, bounds);
   }
 
   async listIssueAsks(
@@ -2090,8 +2099,8 @@ export class DispatchApiClient {
     return answer;
   }
 
-  answerAsk(id: string, input: Body<"/api/v1/asks/{id}/answer", "post">, bounds: WriteBounds) {
-    return this.send(answerAskRequest(id, input), bounds, DISPATCH_TIMING_POST_ROUTES.askAnswer);
+  answerAsk(id: string, input: AnswerAskInput, bounds: WriteBounds) {
+    return this.send(answerAskRequest(id, input), bounds, DISPATCH_TIMING_PUT_ROUTES.askState);
   }
 
   declineAsk(id: string, input: DeclineAskInput, bounds: WriteBounds) {
@@ -2563,10 +2572,10 @@ export class DispatchApiClient {
 
   createArtifactAsk(
     id: string,
-    input: Body<"/api/v1/artifacts/{id}/asks", "post">,
+    input: Body<"/api/v2/artifacts/{id}/asks", "post">,
     bounds: WriteBounds
   ) {
-    return this.post("/api/v1/artifacts/{id}/asks", { id }, input, bounds);
+    return this.post("/api/v2/artifacts/{id}/asks", { id }, input, bounds);
   }
 
   listArtifactComments(id: string, press?: NamedPress) {

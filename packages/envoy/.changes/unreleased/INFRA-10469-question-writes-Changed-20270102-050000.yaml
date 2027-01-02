@@ -1,0 +1,10 @@
+kind: Changed
+body: >-
+  In the web app, a new question goes to `POST /api/v2/issues/{key}/asks` or
+  `POST /api/v2/artifacts/{id}/asks`, an answer, a decline and a question taken back go to
+  `PUT /api/v2/asks/{id}/state`, and a question handed to another person goes to
+  `PATCH /api/v2/asks/{id}`. Each goes under an idempotency key. After a lost answer to an answer or a
+  decline, the note beside Retry names the change, as it does for each other change of this kind.
+time: 2027-01-02T05:00:00Z
+custom:
+  Issue: INFRA-10469
