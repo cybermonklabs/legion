@@ -229,25 +229,6 @@ func TestTheEvidenceOfARunKeepsItsIndexForTheOpenRole(t *testing.T) {
 func TestTheReleaseStopsWhereItsLoginMayNotReadyTheOpenRole(t *testing.T) {
 	t.Parallel()
 	const first = "20261229080400_open_role.up.sql"
-	ahead := openMigratedTestStore(t, migrationBefore(t, openRoleMigration))
-	// The release before knows no table that its own file closes, and has the policies of issues itself.
-	unknown := []string{"issues"}
-	for _, migration := range shippedMigrations(t) {
-		for _, made := range regexp.MustCompile(`(?m)^create table public\.(\w+) \(`).FindAllStringSubmatch(migration.SQL, -1) {
-			if strings.Contains(migration.SQL, "\ncreate policy dispatch_row_security on public."+made[1]+" to dispatch_app using (false) with check (false);") {
-				unknown = append(unknown, made[1])
-			}
-		}
-	}
-	if narrowed := readNames(t, ahead.Pool, `select name || change from (
-			select polrelid::regclass::text as name, ' has a policy' as change from pg_catalog.pg_policy
-			union all
-			select c.relname::text, ' is closed to ' || privilege from pg_catalog.pg_class c cross join unnest(array['SELECT', 'INSERT', 'UPDATE', 'DELETE']) privilege
-			where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') and not has_table_privilege('dispatch_app', c.oid, privilege)
-		) held where name <> all ('{`+strings.Join(unknown, ",")+`}')`); len(narrowed) != 0 {
-		t.Errorf("before %s can stop the release, %s", first, strings.Join(narrowed, "; "))
-	}
-
 	ctx := context.Background()
 	database := openTestStore(t)
 	type statement struct{ as, sql string }

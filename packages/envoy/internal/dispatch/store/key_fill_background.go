@@ -74,11 +74,6 @@ type KeyFillWait func(duty float64, walBytesPerSecond int64, elapsed time.Durati
 // take keys from each other, a row of the one that is filled first can wait for the other, so its number is counted once
 // the other one's step has ended. That count is a statement of its own, because the check of a batch lets the batch write
 // one row of key_fills.
-//
-// unnamedHolderWaits finds an answer of the command bar about an issue that an agent held. Such an answer waits for good
-// where no source names that agent, and the expected keys of its row do not know that rule. So the fill, which walks a
-// table until no row differs from its expected keys, gives the row its project, then passes over it and counts it
-// (fillRows).
 func (s *Store) FillKeysInBackground(ctx context.Context, log *slog.Logger, c clock.Clock, wait KeyFillWait) error {
 	return s.fillKeys(ctx, log, RowSecurityClasses, inBackground(rowSecurityKeyFills(), s.keyFillTurn(), s.inTurn(c, s.pausedAndPaced(c, wait))))
 }

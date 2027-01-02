@@ -15,6 +15,7 @@ export function AskOptionList({
   rowClassName,
   selected,
   source,
+  spaced = true,
 }: {
   bare?: boolean;
   options: AskOptionWithTrees[];
@@ -24,12 +25,16 @@ export function AskOptionList({
   rowClassName?: string;
   selected: readonly string[];
   source?: TextSource;
+  spaced?: boolean;
 }): ReactNode {
   if (options.length === 0) {
     return null;
   }
   return (
-    <ul aria-label={ASK_RECORD_WORDS.options} className={quiet ? "mt-1" : "mt-2 space-y-1"}>
+    <ul
+      aria-label={ASK_RECORD_WORDS.options}
+      className={quiet ? "mt-1" : spaced ? "mt-2 space-y-1" : "space-y-1"}
+    >
       {options.map((option) => (
         <AskRecordRow
           bare={bare}

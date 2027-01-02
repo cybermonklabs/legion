@@ -290,7 +290,7 @@ func requireOneInDocumentPerBlock(t *testing.T, database *store.Store) {
 	}
 	for _, block := range members {
 		held, err := graphstore.CurrentOut(context.Background(), database.Pool,
-			refs.BlockNodeKind, block.address, []string{refs.TupleInDocument})
+			refs.BlockNodeKind, block.address, []string{graphstore.TupleInDocument})
 		if err != nil {
 			t.Fatalf("read the document %s is in: %v", block.address, err)
 		}

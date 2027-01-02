@@ -2,9 +2,11 @@ import type { CursorPlace } from "@legion/proof-editor";
 import { armListTabExit, armsListTabExit } from "@legion/proof-editor/list-tab-exit";
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { type KeySend, startKeySend } from "../../lib/key-send";
+import { MODIFIER_KEYS } from "../../lib/modifier-keys";
 import { FIRST_LOAD_CAP_MS, readsAreQuiet } from "../../lib/read-observation";
 import { pageStorage, readEntry, removeEntry, type Shape, shape } from "../writes/tab-storage";
-import { appKeymap, MODIFIER_KEYS, takesText } from "./keymap";
+import { appKeymap, takesText } from "./keymap";
 
 export const DOCUMENT_PLACE = "data-document-place";
 export const HELD_KEYS_LINE = "data-held-keys";
@@ -50,10 +52,6 @@ interface Page {
 }
 
 type Phase = "typing" | "sent" | "Escape" | "Tab" | "lost" | "lost, Tab leaves";
-
-interface KeySend {
-  made: boolean;
-}
 
 interface Typing {
   readonly document: string;
@@ -115,7 +113,6 @@ let typing: Typing | undefined;
 let heldKeys: HeldKeys | undefined;
 const listeners = new Set<() => void>();
 const leavers = new Set<() => void>();
-let keySend: KeySend | undefined;
 let ownReload: ReturnType<typeof setTimeout> | undefined;
 let drawing: ReturnType<typeof setInterval> | undefined;
 let lastPlace: HTMLElement | undefined;
@@ -255,29 +252,16 @@ function theBrowsersOwn(event: KeyboardEvent): boolean {
   );
 }
 
-const NOTHING = (): void => {};
-
 function sentNothing(send: KeySend): void {
   if (typing?.phase !== "sent" || typing.send !== send) return;
   if (typing.field.isConnected || awaitsItsAnswer(typing)) typing.phase = "typing";
 }
 
 function sendOfThisKey(field: Element): KeySend {
-  const send: KeySend = { made: false };
-  keySend = send;
-  setTimeout(() => {
-    if (keySend === send) keySend = undefined;
+  return startKeySend(sentNothing, (send) => {
     const stays = field instanceof HTMLTextAreaElement && field.isConnected && !field.readOnly;
     if (stays && !send.made) sentNothing(send);
-  }, 0);
-  return send;
-}
-
-export function sendMade(): () => void {
-  const send = keySend;
-  if (send === undefined) return NOTHING;
-  send.made = true;
-  return () => sentNothing(send);
+  });
 }
 
 function readTheKey(event: KeyboardEvent, modified: boolean): void {

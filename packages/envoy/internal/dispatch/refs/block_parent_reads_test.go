@@ -58,7 +58,7 @@ func (d parentDocument) planEdit(t *testing.T, number int, doc blockDoc, stored 
 			return err
 		}
 		for _, tuple := range indexing.Stated().Tuples {
-			if tuple.Kind != graphstore.TuplePartOf {
+			if tuple.Kind != graphstore.LinkPartOf {
 				continue
 			}
 			verb := "leaves"

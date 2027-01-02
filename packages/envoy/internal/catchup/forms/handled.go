@@ -42,18 +42,16 @@ func Handled(record stores.Session) (*mailrules.Handled, error) {
 // HandledThrough is the highest number of the log logID that record's session has handled, or confirmed in its own
 // mailbox. Its LogSeq is 0 where neither counts under logID.
 func HandledThrough(record stores.Session, logID string) (mailrules.LogPosition, error) {
-	through := mailrules.LogPosition{LogID: logID}
 	handled, err := Handled(record)
 	if err != nil {
-		return through, err
+		return mailrules.LogPosition{}, err
 	}
-	if handled != nil && handled.LogID == logID {
-		through.LogSeq = handled.LogSeq
+	var last mailrules.LogPosition
+	if handled != nil {
+		last = mailrules.LogPosition{LogID: handled.LogID, LogSeq: handled.LogSeq}
 	}
-	if place := position(record.Place, record.LogID); place.LogID == logID {
-		through.LogSeq = max(through.LogSeq, place.LogSeq)
-	}
-	return through, nil
+	place := position(record.Place, record.LogID)
+	return mailrules.HigherPosition(last, mailrules.LogPosition{LogID: place.LogID, LogSeq: place.LogSeq}, logID), nil
 }
 
 // PutHandled writes handled into record with the fields that this build does not know, and takes it out where handled is

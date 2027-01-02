@@ -25,8 +25,8 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 		name     string
 		maxConns int32
 	}{
-		{"requests", int32(requests)},
-		{"system", workerSharedPoolSize},
+		{"request-role", int32(requests)},
+		{"requests", workerSharedPoolSize},
 		{"rooms", RoomsPoolSize},
 		{"document-checks", DocumentChecksPoolSize},
 		{"room-appends", roomAppendsPoolSize},

@@ -60,14 +60,14 @@ func (msg *mail) checkFirstName() error {
 	return nil
 }
 
-func (msg *mail) copyFor(id string, r recipient, cut bool, text []byte) (Copy, error) {
+func (msg *mail) copyFor(id string, r recipient, cut bool, judged Shown) (Copy, error) {
 	if err := msg.load(); err != nil {
 		return Copy{}, err
 	}
 	if err := msg.checkFirstName(); err != nil {
 		return Copy{}, err
 	}
-	b := msg.shown(r.named != "" && r.named != id, cut, text)
+	b := msg.shown(r.named != "" && r.named != id, cut, judged)
 	if b.err != nil {
 		return Copy{}, b.err
 	}
@@ -83,19 +83,19 @@ func (msg *mail) copyFor(id string, r recipient, cut bool, text []byte) (Copy, e
 	}, nil
 }
 
-func (msg *mail) shown(successor, cut bool, text []byte) built {
+func (msg *mail) shown(successor, cut bool, judged Shown) built {
 	if successor {
 		if !cut {
-			text = msg.frame.Data()
+			judged = Shown{Text: msg.frame.Data()}
 		}
 		var err error
-		if text, err = copyrules.SenderByIDAlone(text); err != nil {
+		if judged.Text, err = copyrules.SenderByIDAlone(judged.Text); err != nil {
 			return built{err: err}
 		}
 		cut = true
 	}
 	if cut {
-		c, err := msg.form.Cut(text)
+		c, err := msg.form.Cut(judged.Text, judged.SourceProjects)
 		return built{c, err}
 	}
 	if msg.whole == nil {

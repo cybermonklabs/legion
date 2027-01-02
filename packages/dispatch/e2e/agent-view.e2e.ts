@@ -1011,6 +1011,65 @@ test("the page that sent a Send says after 30 seconds that the live session has 
   }
 });
 
+// SLOW(>=2s): a Send that waits in a running turn, at a desktop and a phone width
+test("a Send that waits 10 seconds while the session's turn runs says the agent is busy, and after 30 seconds says it waits without the reason once the turn ended", async ({
+  browser,
+}) => {
+  const busy = `${NOT_YET_ACCEPTED}. The agent is busy in a turn`;
+  for (const viewport of [
+    { height: 800, width: 1280 },
+    { height: 844, width: 390 },
+  ]) {
+    await publishAgentStreamFrame(planner.session_id, replay, "replay");
+    const context = await asUser(browser, "alice");
+    const page = await context.newPage();
+    const body = `Start an agent on the cache costs ${crypto.randomUUID()}`;
+    try {
+      await page.setViewportSize(viewport);
+      await page.clock.install();
+      await page.goto(`/agents/${planner.session_id}/live`);
+      const view = frontLiveView(page);
+      await expect(view.getByTestId("agent-message-assistant").first()).toContainText(
+        "Checking the notes."
+      );
+      await publishAgentStreamFrame(planner.session_id, {
+        kind: "turn",
+        running: true,
+        seq: 50,
+        stoppable: true,
+        turnId: "turn-busy",
+        v: 1,
+      });
+      await expect(view.getByRole("button", { exact: true, name: "Stop" })).toBeVisible();
+      await view.getByTestId("agent-composer").locator("textarea").fill(body);
+      await view.getByRole("button", { exact: true, name: "Send" }).click();
+      await expect
+        .poll(async () => (await attemptOf(planner.session_id, body))?.state)
+        .toBe("sent");
+      const row = sendRow(page, body);
+      await expect(row).not.toContainText(NOT_YET_ACCEPTED);
+
+      await page.clock.runFor(10_000);
+      await expect(row).toContainText(busy);
+      await expect(row.getByRole("button", { name: "Send again" })).toHaveCount(0);
+
+      await publishAgentStreamFrame(planner.session_id, {
+        kind: "turn",
+        running: false,
+        seq: 51,
+        stoppable: true,
+        v: 1,
+      });
+      await expect(row).not.toContainText(NOT_YET_ACCEPTED);
+      await page.clock.runFor(20_000);
+      await expect(row).toContainText(NOT_YET_ACCEPTED);
+      await expect(row).not.toContainText(busy);
+    } finally {
+      await context.close();
+    }
+  }
+});
+
 // SLOW(>=2s): a Send accepted by its session, then a registry poll and a row that carries it
 test("the page that sent a Send says the session accepted it and that it is not yet confirmed, says Dispatch does not know whether the agent read it once the session leaves the live list, and drops the line when a row carries it", async ({
   browser,

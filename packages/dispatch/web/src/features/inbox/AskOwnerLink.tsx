@@ -1,9 +1,8 @@
+import type { InboxRow, MyReplyRow, OpenAskOwner } from "@legion/contracts";
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { CardHeaderIssueTitle } from "@legion/design/compositions";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-
-import type { InboxRow, MyReplyRow, OpenAskOwner } from "../../api/types";
 import {
   StripText,
   StripTitle,

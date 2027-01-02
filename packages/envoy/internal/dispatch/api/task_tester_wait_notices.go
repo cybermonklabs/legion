@@ -176,7 +176,7 @@ func (s *server) appendTesterWaitNotices(ctx context.Context, tx pgx.Tx, issue s
 			DedupeID: testerWaitNoticeKeyPrefix + a.Report.ID,
 		})
 	}
-	events, err := legionkit.AppendTaskNotices(ctx, tx, s.Deps.Events, issue, notices)
+	events, err := legionkit.AppendTaskNotices(ctx, tx, s.Deps.Events, issue, legionkit.TaskWorkflowActor, notices)
 	return len(notices), events, err
 }
 

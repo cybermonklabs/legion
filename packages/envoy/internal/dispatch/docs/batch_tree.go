@@ -516,6 +516,7 @@ type batchTree struct {
 	deferredReadBack string
 	wrote            map[string]struct{}
 	asRead           *pmdoc.Node
+	rendered         *pmdoc.RenderedDocument
 }
 
 func newBatchTree(node *pmdoc.Node) *batchTree {
@@ -676,7 +677,9 @@ func (e *ErrInsertDoesNotFit) tryPlacementRetries(start *batchTree, ops []model.
 		} else {
 			retry[index].After = "block:" + id
 		}
-		batch, err := runBatch(newBatchTree(start.node), retry, nil, blockReadBacks{}, working)
+		again := newBatchTree(start.node)
+		again.rendered = start.rendered
+		batch, err := runBatch(again, retry, nil, blockReadBacks{}, working)
 		if err != nil {
 			return nil, err
 		}
@@ -750,7 +753,7 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 	}
 	var kept *pmdoc.WrittenReadBack
 	if backs != nil {
-		kept = &pmdoc.WrittenReadBack{}
+		kept = pmdoc.ReadBacksOf(start.node, start.rendered)
 	}
 	return runBatchWithFootnotes(start, ops, validate, backs, kept, labels, nil, working)
 }

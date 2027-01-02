@@ -1,9 +1,11 @@
 package agentrun
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
@@ -17,13 +19,15 @@ type call struct {
 	title  string
 	closed bool
 	owed   bool
+	since  time.Time
+	facts  ToolCall
 }
 
 type calls []call
 
-func (c *calls) read(update acpclient.Update, turns bool) {
+func (c *calls) read(update acpclient.Update, turns bool, facts ToolCall) (ended bool) {
 	if update.Typed == nil {
-		return
+		return false
 	}
 	switch kind := update.Typed.Update; {
 	case kind.UserMessageChunk != nil && turns:
@@ -32,25 +36,37 @@ func (c *calls) read(update acpclient.Update, turns bool) {
 		i := slices.IndexFunc(*c, func(known call) bool { return known.id == kind.ToolCall.ToolCallId })
 		if i < 0 || kind.ToolCall.ToolCallId == "" {
 			i = len(*c)
-			*c = append(*c, call{id: kind.ToolCall.ToolCallId})
+			*c = append(*c, call{id: kind.ToolCall.ToolCallId, since: time.Now()})
 		}
 		(*c)[i].title, (*c)[i].closed = kind.ToolCall.Title, closes(kind.ToolCall.Status)
+		(*c)[i].facts.add(facts)
 	case kind.ToolCallUpdate != nil:
 		i := slices.IndexFunc(*c, func(known call) bool { return known.id == kind.ToolCallUpdate.ToolCallId })
 		if i < 0 {
-			return
+			return false
 		}
+		(*c)[i].facts.add(facts)
+		counted := (*c)[i].counts()
 		if title, set := kind.ToolCallUpdate.Title.Value(); set && title != "" {
 			(*c)[i].title = title
 		}
 		if status, set := kind.ToolCallUpdate.Status.Value(); set {
 			(*c)[i].closed = closes(status)
 		}
+		return counted && !(*c)[i].counts()
 	}
+	return false
 }
 
 func closes(status acp.ToolCallStatus) bool {
 	return status == acp.ToolCallStatusCompleted || status == acp.ToolCallStatusFailed
+}
+
+func owedCalls(open []journal.Call) (owed calls) {
+	for _, known := range open {
+		owed = append(owed, call{id: acp.ToolCallId(known.ID), title: known.Title, owed: true})
+	}
+	return owed
 }
 
 func (c calls) open() []journal.Call {
@@ -76,6 +92,32 @@ func interruptedPrompt(calls []journal.Call, hasTask bool) []acp.ContentBlock {
 	}
 	text += " A call from right before the end can be missing here. So before you repeat something that has an effect, for example a message that you send, check whether it was done."
 	return []acp.ContentBlock{acp.TextBlock(text + goOn(hasTask))}
+}
+
+func cancelledMessage(cancelled journal.Cancelled) []acp.ContentBlock {
+	overdue := cancelled.Overdue
+	since := overdue.Since.UTC().Format(time.RFC3339)
+	what := fmt.Sprintf("a call of the model, which began at %s, did not end within %s.", since, overdue.Limit)
+	if overdue.ID != journal.ModelCall {
+		what = fmt.Sprintf("the tool call `%s` (%s), which began at %s, did not end within %s.",
+			strings.ReplaceAll(cmp.Or(overdue.Title, overdue.Name), "\n", " "), overdue.Name, since, overdue.Limit)
+	}
+	text := "A turn of yours was cancelled, because one call in it did not end: " + what + " Nobody stopped your work on purpose."
+	if overdue.ID != journal.ModelCall {
+		text += "\n\nThe call can have had its effect or not, so check what it did. When you need it again, run it so that it ends: give it a time limit, or let it run in the background."
+	}
+	calls := slices.DeleteFunc(slices.Clone(cancelled.Calls), func(known journal.Call) bool { return known.ID == overdue.ID })
+	if len(calls) > 0 {
+		text += "\n\nThese other tool calls had no answer either, so check what they did too:\n"
+		for _, known := range calls {
+			text += "\n- `" + strings.ReplaceAll(known.Title, "\n", " ") + "`"
+		}
+	}
+	return []acp.ContentBlock{acp.TextBlock(text)}
+}
+
+func goOnPrompt(taskAgain bool) []acp.ContentBlock {
+	return []acp.ContentBlock{acp.TextBlock(strings.TrimSpace(goOn(taskAgain)))}
 }
 
 func goOn(taskAgain bool) string {

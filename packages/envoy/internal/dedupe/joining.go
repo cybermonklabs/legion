@@ -8,8 +8,8 @@ import (
 
 // Joining is the delivery ledger of a listener that started without the listener state bucket (its
 // NATS user lacked the grant) and joins its machine's delivery lease once a grant lets it open the
-// bucket: it is a Memory until Join hands it the machine's KV ledger, and the KV ledger from then
-// on, but for the pairs its Memory still holds a record of.
+// bucket (cmd/listener's joinDeliveryLease): it is a Memory until Join hands it the machine's KV
+// ledger, and the KV ledger from then on, but for the pairs its Memory still holds a record of.
 //
 // The KV ledger holds nothing of what this process delivered before the join, so a repeat of a
 // message it forwarded then - the message published again under its dedupe key - would find no
@@ -51,18 +51,18 @@ func (j *Joining) Join(kv *KV) {
 
 // Attempt is the Memory's before the join. After it, a pair the Memory still holds a record of is
 // answered from it (Delivered or InFlight), and any other pair is the KV ledger's.
-func (j *Joining) Attempt(dedupeKey, sessionID string) (Attempt, error) {
+func (j *Joining) Attempt(dedupeKey, sessionID string, intended ...Forward) (Attempt, error) {
 	j.join.RLock()
 	kv := j.kv.Load()
 	if kv == nil {
 		defer j.join.RUnlock()
-		return j.memory.Attempt(dedupeKey, sessionID)
+		return j.memory.Attempt(dedupeKey, sessionID, intended...)
 	}
 	j.join.RUnlock()
 	if attempt, held := j.memory.held(Key{DedupeKey: dedupeKey, SessionID: sessionID}); held {
 		return attempt, nil
 	}
-	return kv.Attempt(dedupeKey, sessionID)
+	return kv.Attempt(dedupeKey, sessionID, intended...)
 }
 
 // Record marks the pair of a Proceed attempt delivered, with forwards, in the ledger that made the attempt.

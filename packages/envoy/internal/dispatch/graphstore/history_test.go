@@ -283,15 +283,15 @@ func (testBlockAttributes) HasSupertag(name string) bool { return name == "block
 func writeStep(t *testing.T, ctx context.Context, pool *store.Pool, nodeKind, nodeID, attribute, relation string, written step, projectedIn string) {
 	t.Helper()
 	node := Node{
-		Kind: nodeKind, ID: nodeID, Supertag: "block",
+		Type: NodeType{kind: nodeKind, supertag: "block"}, ID: nodeID,
 		Visibility: VisibilityProject, State: StateLive,
 		Attributes: testBlockAttributes{Text: written.value},
 		MadeAt:     written.at, MadeBy: written.who, SourceEvent: written.event,
 	}
 	tuples := []Tuple{
-		{FromKind: nodeKind, FromID: nodeID, Kind: attribute, ToKind: KindValue, ToID: written.value,
+		{FromKind: nodeKind, FromID: nodeID, Attribute: attribute, ToKind: KindValue, ToID: written.value,
 			At: written.at, Who: written.who, SourceEvent: written.event, Asserted: true},
-		{FromKind: nodeKind, FromID: nodeID, Kind: relation, ToKind: "artifact", ToID: written.far,
+		{FromKind: nodeKind, FromID: nodeID, Kind: LinkKind{name: relation}, ToKind: "artifact", ToID: written.far,
 			At: written.at, Who: written.who, SourceEvent: written.event, Asserted: true},
 	}
 	what := fmt.Sprintf("the step written at %s", written.at)

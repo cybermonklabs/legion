@@ -95,7 +95,7 @@ func (rig roomConnectionTest) cut(t *testing.T) {
 	changed := rig.rooms.ConnectionChanged()
 	rig.proxy.Cut()
 	testwait.Receive(t, "the proxy cut's connection event", changed)
-	require.False(t, rig.rooms.Connected())
+	require.Equal(t, bus.RoomCut, rig.rooms.Connection())
 }
 
 func (rig roomConnectionTest) replace(t *testing.T, old *nats.Conn) {
@@ -350,7 +350,7 @@ func TestARoomLossIsSignalledAtEachConnectionEvent(t *testing.T) {
 		rig.cut(t)
 		rig.proxy.Restore()
 		testwait.Receive(t, "the reconnect run to enter the held hook", entered)
-		require.True(t, rig.rooms.Connected())
+		require.Equal(t, bus.RoomConnected, rig.rooms.Connection())
 		made := rig.subscribe(t, "dispatch.rooms.doc-1.*", 8, func(msg bus.RoomMessage) { newGot <- string(msg.Data) }, nil)
 		close(release)
 		require.Equal(t, before+1, waitRoomCoverage(t, rig.client, before))

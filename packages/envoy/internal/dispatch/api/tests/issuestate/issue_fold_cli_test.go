@@ -123,7 +123,7 @@ func newIssueFoldCLI(t *testing.T) *issueFoldCLI {
 	fixture.server = httptest.NewUnstartedServer(http.HandlerFunc(fixture.Serve))
 	t.Cleanup(fixture.server.Close)
 	origin := "http://" + fixture.server.Listener.Addr().String()
-	rig := childStatusRigOn(t, testserver.TestServerOptions{ServedOrigins: []string{origin}})
+	rig := testserver.ChildStatusRigOn(t, testserver.TestServerOptions{ServedOrigins: []string{origin}})
 	fixture.rig = rig
 	parent := newFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
 	fixture.child = rig.Issue(t, nil, parent, "testing")

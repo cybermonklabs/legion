@@ -3,6 +3,7 @@ import { type ReactNode, type Ref, type RefObject, useEffect, useRef, useState }
 import { flushSync } from "react-dom";
 
 import { StatusGlyph } from "../../components/list/status";
+import type { ReadAgainFocus } from "../../components/read-again-focus";
 import { ListMoreControl, type ListMoreValue, ShowMoreLabel } from "../../components/ShowMore";
 import { SHOW_MORE_WORDS } from "../../components/show-more-words";
 import { usePressAndFocus } from "../../hooks/usePressAndFocus";
@@ -25,10 +26,11 @@ const SECTION_ROWS: Readonly<Record<MarginSection, readonly DetailsRow[]>> = {
 
 export function IssueList({
   issues,
+  pages,
 }: {
   issues: readonly { readonly key: string; readonly title: string | undefined }[];
+  pages: ListPages<HTMLDivElement>;
 }): ReactNode {
-  const pages = useListPages<HTMLDivElement>();
   return (
     <div className="flex w-full min-w-0 flex-col gap-1" ref={pages.list}>
       {issues.slice(0, pages.drawn).map((one) => (
@@ -154,6 +156,7 @@ export function Row({
   label,
   row,
   testId,
+  valueFocus,
   valueRef,
   wide = false,
 }: {
@@ -164,6 +167,7 @@ export function Row({
   label?: string;
   row?: DetailsRow;
   testId?: string;
+  valueFocus?: ReadAgainFocus;
   valueRef?: Ref<HTMLDivElement>;
   wide?: boolean;
 }): ReactNode {
@@ -193,6 +197,9 @@ export function Row({
         </div>
       )}
       <div
+        {...(valueFocus === undefined
+          ? {}
+          : { ...valueFocus, style: { outline: "none" }, tabIndex: -1 })}
         className={`flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 [overflow-wrap:break-word] ${pageInkText}`}
         ref={valueRef}
       >

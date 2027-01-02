@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"slices"
-	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/chains"
@@ -26,10 +25,11 @@ type mailbox struct {
 	from      mailrules.Position
 	fromKnown bool
 	run       chains.Run
-	single    map[uint64]single
+	single    map[uint64]chains.Single
 	taken     int64
 
 	stop    mailrules.StretchStop
+	held    holdup
 	steps   []mailrules.PageStep
 	copies  map[uint64]native.SessionMailCopy
 	verdict lossVerdict
@@ -41,19 +41,27 @@ type mailbox struct {
 	old     fromOld
 	expired int
 
+	replayHeld holdup
+
 	move       moveRecord
 	moveJudged bool
+	moveWaits  string
 }
 
-type single struct {
-	entry copies.Entry
-	found chains.Found
+const (
+	forRight chains.Why = "right"
+	forYoung chains.Why = "young"
+)
+
+type holdup struct {
+	why chains.Why
+	at  uint64
 }
 
-type readOne func(ctx context.Context, session string, seq uint64) single
+type readOne func(ctx context.Context, session string, seq uint64) chains.Single
 
-func (one readOne) readEach(ctx context.Context, session string, numbers []uint64) []single {
-	found, _ := gather(ctx, numbers, func(ctx context.Context, number uint64) (single, error) { return one(ctx, session, number), nil })
+func (one readOne) readEach(ctx context.Context, session string, numbers []uint64) []chains.Single {
+	found, _ := gather(ctx, numbers, func(ctx context.Context, number uint64) (chains.Single, error) { return one(ctx, session, number), nil })
 	return found
 }
 
@@ -82,13 +90,9 @@ func (b *mailbox) begins(after map[string]uint64) {
 }
 
 func (b *mailbox) facts(now int64, store bus.StreamInfo) lossFacts {
-	read := make(map[uint64]*standing, len(b.single))
-	for seq, got := range b.single {
-		read[seq] = standingOf(got.entry, got.found)
-	}
 	return lossFacts{
 		Session: b.at.Session, MailboxID: b.at.Mailboxes.Name, Now: now, After: b.from.Seq, Index: b.index, Row: b.at.Row,
-		Store: store, MustAsk: b.numbers.MustAsk, Run: b.run, Read: read, Nowhere: b.old.nowhere(),
+		Store: store, MustAsk: b.numbers.MustAsk, Run: b.run, Read: b.single, Nowhere: b.old.nowhere(),
 	}
 }
 
@@ -105,7 +109,7 @@ func (b *mailbox) wants(now int64) []uint64 {
 }
 
 func (b *mailbox) reads(ctx context.Context, one readOne, now int64) {
-	b.single = map[uint64]single{}
+	b.single = map[uint64]chains.Single{}
 	for numbers := b.wants(now); len(numbers) != 0; numbers = b.wants(now) {
 		for i, got := range one.readEach(ctx, b.at.Session, numbers) {
 			b.single[numbers[i]] = got
@@ -125,8 +129,8 @@ func accessOf(judged copies.Judged) string {
 
 func (b *mailbox) judge(v copies.Viewer, now int64, store bus.StreamInfo) {
 	v.Move = valueOf(b.at.NewestList.CameBy)
-	if got := b.single[b.from.Seq]; !b.fromKnown && got.found == chains.Here {
-		b.from = b.behind(got.entry, b.from)
+	if got := b.single[b.from.Seq]; !b.fromKnown && got.Found == chains.Here {
+		b.from = b.behind(got.Entry, b.from)
 	}
 	b.judgesMove(v, now)
 	for _, number := range mailrules.UnseenLosses(b.numbers, b.at.Session, v.Reader.Session) {
@@ -143,10 +147,10 @@ func (b *mailbox) judge(v copies.Viewer, now int64, store bus.StreamInfo) {
 			b.expired++
 		}
 	}
-	b.stop = stopOf(b.run.Stop)
+	b.stop, b.held = stopOf(b.run.Stop), holdup{b.run.Why, b.run.At}
 	gone, ends := b.run.Gone, b.verdict.EndsBefore
 	if ends != 0 {
-		gone, b.stop = 0, mailrules.StretchFetching
+		gone, b.stop, b.held = 0, mailrules.StretchFetching, b.verdict.Held
 	}
 	last := b.from
 	for _, entry := range b.run.Entries {
@@ -158,7 +162,7 @@ func (b *mailbox) judge(v copies.Viewer, now int64, store bus.StreamInfo) {
 		}
 		step := mailrules.PageStep{Position: b.behind(entry, last), Before: entry.Header.MailboxBefore}
 		if !b.judges(v, entry, &step) {
-			b.stop = mailrules.StretchUnjudged
+			b.stop, b.held = mailrules.StretchUnjudged, holdup{forRight, entry.Seq}
 			return
 		}
 		b.steps = append(b.steps, step)
@@ -186,7 +190,7 @@ func (b *mailbox) judges(v copies.Viewer, entry copies.Entry, step *mailrules.Pa
 		step.Disposition = "noted_fanout_gap"
 		return true
 	}
-	if slices.ContainsFunc(b.numbers.Refused, func(refused mailrules.RefusalReservation) bool { return refused.Told && refused.Seq == entry.Seq }) {
+	if b.hasRefused(entry.Seq) {
 		step.Disposition = "hidden"
 		return true
 	}
@@ -210,6 +214,10 @@ func (b *mailbox) judges(v copies.Viewer, entry copies.Entry, step *mailrules.Pa
 		b.seen = append(b.seen, entry.Seq)
 	}
 	return judged.Disposition != ""
+}
+
+func (b *mailbox) hasRefused(seq uint64) bool {
+	return slices.ContainsFunc(b.numbers.Refused, func(refused mailrules.RefusalReservation) bool { return refused.Told && refused.Seq == seq })
 }
 
 func (b *mailbox) passes(last mailrules.Position, gone uint64) mailrules.Position {
@@ -239,25 +247,17 @@ func (b *mailbox) loses(gap mailrules.Gap, fanout *mailrules.Position) {
 }
 
 func (b *mailbox) handledElsewhere(entry copies.Entry) string {
-	word := cmp.Or(mailrules.HandledElsewhere(b.numbers, entry.Seq, b.own, entry.IsInput()), native.SessionHandledElsewhereNo)
-	at := mailrules.LogPosition{LogID: entry.Header.LogID, LogSeq: entry.Header.LogSeq}
-	if word == native.SessionHandledElsewhereNo && b.own && at.NotAbove(b.numbers.FormerHandled) && cameByTopic(entry, b.at.Session) {
-		return native.SessionHandledElsewhereMaybe
-	}
-	return word
+	at := mailrules.Position{Seq: entry.Seq, LogID: entry.Header.LogID, LogSeq: entry.Header.LogSeq}
+	byTopic := func() bool { return cameByTopic(entry, b.at.Session) }
+	return cmp.Or(mailrules.HandledElsewhere(b.numbers, at, b.own, entry.IsInput(), byTopic), native.SessionHandledElsewhereNo)
 }
 
 func cameByTopic(entry copies.Entry, session string) bool {
-	if entry.Body == nil || entry.Body.MentionDedupeKeys[session] != "" {
+	if entry.Body == nil {
 		return false
 	}
 	first, known := entry.FirstSubject(entry.Body.OriginSubject)
-	return known && isOpenTopic(entry.Body.OriginSubject) && isOpenTopic(first)
-}
-
-func isOpenTopic(subject string) bool {
-	name := contracts.PublicForm(subject)
-	return !strings.HasPrefix(name, contracts.AgentTopicPrefix) && !mailrules.ClosedLane(name)
+	return known && mailrules.CameByTopic(contracts.PublicForm(entry.Body.OriginSubject), contracts.PublicForm(first)) && !entry.Mentions(session)
 }
 
 func (b *mailbox) written(m *mailCall, now int64, first uint64) (next mailrules.MailboxNumbers, changed, full bool) {

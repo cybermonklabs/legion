@@ -161,11 +161,11 @@ test("over MCP the server offers only the Envoy tools, refuses dispatch_ask, poi
         arguments: { issue: "DSP-3", question: "Ship?" },
       }),
     ).rejects.toThrow("Unsupported Envoy tool: dispatch_ask")
-    expect(
-      dispatchRequests.filter(
-        (request) => request !== "GET /api/v2/agents/ses_mcp/unsubscribe-requests",
-      ),
-    ).toEqual([])
+    const sessionOwn = [
+      "GET /api/v2/agents/ses_mcp/unsubscribe-requests",
+      "PATCH /api/v2/agents/ses_mcp",
+    ]
+    expect(dispatchRequests.filter((request) => !sessionOwn.includes(request))).toEqual([])
   } finally {
     await client.close().catch(() => undefined)
     dispatch.stop(true)

@@ -20,10 +20,9 @@ var RoutePostV1ArtifactsIdComments = core.DeclareRoute(core.RouteDecl{
 		" " + issuekit.LimitedCommentMentionDescription + " " + core.BlockRangeAnchorDescription +
 		" This route creates comments and suggestions. The document must not belong to an issue or to an " +
 		"agent conversation.",
-	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: s}).createArtifactComment(arg0, arg1)
+	Recovery: func(s *core.Server) core.RecoveryRoute {
+		return core.RecoverableWrite[core.CommentRecovery]{Write: (&Server{Server: s}).createArtifactComment, Replay: conversationkit.Of(s).ReplayComment}.On(s)
 	},
-	Replay:     conversationkit.CommentReplay,
 	Successor:  core.SuccessorIs(http.MethodPost, "/artifacts/{id}/comments"),
 	WriteClass: routing.ScopeProject,
 	Delegation: routing.DelegationDocumentComment,

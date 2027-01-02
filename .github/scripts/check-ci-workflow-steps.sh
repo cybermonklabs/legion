@@ -12,6 +12,8 @@ root = Path(sys.argv[1])
 CI = ".github/workflows/ci.yaml"
 MAIN_CACHE = ".github/workflows/main-cache.yaml"
 OWN_BASE = "Find the comparison base"
+# A pull request's ci waits for its Daemon rollback run (ci-daemon-rollback.py); main has no such run.
+OWN_ROLLBACK_WAIT = "Wait for the daemon rollback check"
 MAIN_CACHE_JOBS = {
     "select": {OWN_BASE, "Divide the selection into parts", "Keep the selection for the parts"},
     "main-cache": {"Fetch the run's selection", "Take this part of the selection"},
@@ -76,7 +78,7 @@ def mirrors(ci_step, cache_step):
     return ci_step == cache_step or permits_ci_cache_skip(ci_step, cache_step)
 
 
-ci_timeout, ci = shared(CI, "ci", {OWN_BASE})
+ci_timeout, ci = shared(CI, "ci", {OWN_BASE, OWN_ROLLBACK_WAIT})
 problems = []
 mirrored = set()
 for job, own in MAIN_CACHE_JOBS.items():

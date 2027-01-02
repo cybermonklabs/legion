@@ -7,7 +7,7 @@ import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { until } from "@legion/test-fixtures/wait"
 import { codexInboxDirectory } from "../src/codex/codex-inbox"
 import { waitFor } from "./channel-session-harness"
-import { codexWrites, inputRows } from "./codex-record-fixture"
+import { codexWrites, inputRows, writeRollout } from "./codex-record-fixture"
 import {
   CODEX_QUEUED,
   CODEX_ROLLOUT,
@@ -61,15 +61,14 @@ test(
     await run.closeForGood()
 
     await waitFor(
-      async () =>
-        count(await waiting(), "Envoy inbound unavailable") === 1 &&
-        stderr().includes("envoy-channel: this session receives nothing ("),
-      "the outage told in the session and on stderr",
+      async () => stderr().includes("envoy-channel: this session receives nothing ("),
+      "the outage told on stderr",
       state,
     )
-    expect(await waiting()).toContain(
+    expect(stderr()).toContain(
       "because its relay subject could not be opened: Authorization Violation",
     )
+    expect(count(await waiting(), "Envoy inbound unavailable")).toBe(0)
     expect(count(await queued(), "Envoy inbound unavailable")).toBe(0)
 
     const refusedUntil = run.deliveries.length
@@ -120,14 +119,13 @@ test(
     expect(count(await queued(), "codex peer message after the reopen")).toBe(1)
 
     await waitFor(
-      async () =>
-        count(await waiting(), "Envoy inbound restored") === 1 &&
-        stderr().includes("envoy-channel: this session receives again"),
-      "the end of the outage told in the session and on stderr",
+      async () => stderr().includes("envoy-channel: this session receives again"),
+      "the end of the outage told on stderr",
       state,
     )
     expect(count(stderr(), "envoy-channel: this session receives again")).toBe(1)
-    expect(count(await waiting(), "Envoy inbound unavailable")).toBe(1)
+    expect(count(await waiting(), "Envoy inbound unavailable")).toBe(0)
+    expect(count(await waiting(), "Envoy inbound restored")).toBe(0)
     expect(count(await queued(), "Envoy inbound")).toBe(0)
     expect(stderr()).toContain(
       "envoy-channel: the NATS connection closed for good (Authorization Violation); dialing a new one",
@@ -136,21 +134,24 @@ test(
   ROW_TIMEOUT_MS,
 )
 
-test("a Codex session whose GitHub topics were withheld before its consumer failed starts a turn for their return, and none for the consumer's", async () => {
+test("Codex shows one missed GitHub warning to the affected thread on its next prompt without queuing a turn", async () => {
   useRowGuard(60_000)
   let refusal: { readonly error: string; readonly reason: string } | undefined
+  let withheld = 0
   const run = await startReopenServer({
     sessionId: SESSION,
     args: ["--host", "codex"],
     env: (stateDirectory) => ({ PLUGIN_DATA: stateDirectory }),
     prepare: codexSession,
-    onRequest: (method, path) =>
-      method === "POST" && path === "/v1/interests/subscribe" && refusal !== undefined
-        ? Response.json(refusal, { status: 503 })
-        : undefined,
+    onRequest: (method, path) => {
+      if (method !== "POST" || path !== "/v1/interests/subscribe" || refusal === undefined)
+        return undefined
+      if (refusal.reason === "repositories_unknown") withheld++
+      return Response.json(refusal, { status: 503 })
+    },
     releases,
   })
-  const { state } = run
+  const { stderr, state } = run
   const queued = (): Promise<string> =>
     readFile(join(run.stateDirectory, QUEUED), "utf8").catch(() => "")
   const waiting = async (): Promise<string> => {
@@ -162,31 +163,72 @@ test("a Codex session whose GitHub topics were withheld before its consumer fail
     return lines.join("\n")
   }
 
-  refusal = { error: "the repositories could not be read", reason: "repositories_unknown" }
-  await waitFor(
-    async () => count(await queued(), "Envoy GitHub topics withheld") === 1,
-    "the withheld GitHub topics to be queued as a turn",
-    state,
-  )
   refusal = { error: "the consumer could not be read", reason: "consumer_error" }
   await waitFor(
-    async () => count(await waiting(), "Envoy inbound unavailable") === 1,
-    "the failed consumer told as a waiting status line",
+    async () => stderr().includes("this session receives nothing"),
+    "the refused consumer",
     state,
   )
+  refusal = { error: "the repositories could not be read", reason: "repositories_unknown" }
+  await waitFor(
+    async () => withheld >= 3,
+    "three refused registrations with GitHub topics withheld",
+    state,
+  )
+  expect(await queued()).toBe("")
+  expect(count(await waiting(), "Envoy GitHub topics withheld")).toBe(1)
   refusal = undefined
   await waitFor(
-    async () => count(await waiting(), "Envoy inbound restored") === 1,
-    "the consumer's return told as a waiting status line",
+    async () => stderr().includes("the listener follows this session's GitHub topics again"),
+    "the recovery logged",
     state,
   )
-  await waitFor(
-    async () => count(await queued(), "Envoy GitHub topics followed again") === 1,
-    "the return of the GitHub topics to be queued as a turn",
-    state,
-  )
-  expect(count(await queued(), "Envoy inbound")).toBe(0)
-  expect(count(await waiting(), "Envoy GitHub topics")).toBe(0)
+  const rollout = writeRollout(run.stateDirectory, { thread: SESSION, made: 2 })
+  try {
+    const prompt = async (agent_id?: string): Promise<string> => {
+      const hook = Bun.spawn(
+        [process.execPath, join(import.meta.dir, "../hooks/codex-prompt-hook.ts")],
+        {
+          env: {
+            PLUGIN_DATA: run.stateDirectory,
+            HOME: run.stateDirectory,
+            PATH: process.env["PATH"] ?? "",
+          },
+          stdin: new TextEncoder().encode(
+            JSON.stringify({
+              session_id: SESSION,
+              turn_id: crypto.randomUUID(),
+              cwd: run.stateDirectory,
+              transcript_path: rollout.path,
+              agent_id,
+            }),
+          ),
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      )
+      const [exit, stdout, errors] = await Promise.all([
+        hook.exited,
+        new Response(hook.stdout).text(),
+        new Response(hook.stderr).text(),
+      ])
+      expect({ exit, errors }).toEqual({ exit: 0, errors: "" })
+      return stdout
+    }
+    expect(await prompt("child")).toBe("")
+    const { hookSpecificOutput } = JSON.parse(await prompt())
+    expect(hookSpecificOutput.hookEventName).toBe("UserPromptSubmit")
+    const text = hookSpecificOutput.additionalContext
+    expect(count(text, "Envoy GitHub topics withheld")).toBe(1)
+    expect(text).toContain("GitHub messages may be missing")
+    expect(text).toContain("Check GitHub")
+    expect(text).not.toContain("Envoy inbound")
+    expect(await prompt()).toBe("")
+    expect(await waiting()).toBe("")
+    expect(await queued()).toBe("")
+  } finally {
+    rollout.close()
+  }
 }, 60_000)
 
 // If this test fails because it is brittle, delete it.

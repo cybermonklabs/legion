@@ -181,7 +181,7 @@ func (st *settlement) stoppedShort(err error) settleOutcome {
 
 func (st *settlement) run() (settleStep, settleOutcome) {
 	s, room := st.service, st.room
-	ledger := &Ledger{service: s, ownTx: true, pinned: true}
+	ledger := &Ledger{service: s, ownTx: true, attempt: store.RoomAttemptFrom(st.parent), pinned: true}
 	st.ledger = ledger
 	defer func() { st.ledger.Discard() }()
 	defer st.letClose()
@@ -293,7 +293,7 @@ func (st *settlement) abandon(err error) settleOutcome {
 		return st.endOnRefusedUpdate()
 	}
 	if len(st.slots) > 0 {
-		st.service.failRoom(st.room, err)
+		st.service.failRoomOf(st.ledger.attempt, st.room, err)
 		st.service.discardSuppressedPersistence(st.room, st.slots...)
 		return settleOutcome{next: settleRoomFailed, err: err}
 	}
@@ -323,7 +323,7 @@ func (st *settlement) storeWithoutRepairs(ctx context.Context, next settleOutcom
 	}
 	s, room, tx := st.service, st.room, st.tx
 	st.ledger.Discard()
-	st.ledger = &Ledger{service: s, ownTx: true, schema: st.ledger.schema, pinned: true}
+	st.ledger = &Ledger{service: s, ownTx: true, attempt: st.ledger.attempt, schema: st.ledger.schema, pinned: true}
 	st.ledger.openQueue(tx)
 	ctx = withLedger(ctx, st.ledger)
 	if err := lockSettlementFence(ctx, tx, room); err != nil {
@@ -347,9 +347,9 @@ func (st *settlement) storeWithoutRepairs(ctx context.Context, next settleOutcom
 			return st.abandon(err)
 		}
 		if again {
-			err = s.refreshAnchorsOf(ctx, tx, room, settled, SettlementActor, anchorRefreshing{settled: &st.places, quoteStays: true, decidedAlone: true})
+			err = s.refreshAnchorsOf(ctx, tx, room, settled, st.credit.settlementActor(), anchorRefreshing{settled: &st.places, quoteStays: true, decidedAlone: true})
 		} else {
-			err = s.endWithoutVersion(ctx, tx, room, settled, SettlementActor, &st.places)
+			err = s.endWithoutVersion(ctx, tx, room, settled, st.credit.settlementActor(), &st.places)
 		}
 		if err != nil {
 			return st.abandon(err)
@@ -563,7 +563,8 @@ func (st *settlement) planRepairs(ctx context.Context) (settleStep, settleOutcom
 	}
 	if st.issueClosed {
 		for index := range reconciliation.events {
-			reconciliation.events[index].event.Actor = SettlementActor
+			event := &reconciliation.events[index].event
+			event.Actor = SettlementActor.After(event.Actor)
 		}
 	}
 	st.reconciliation = reconciliation
@@ -580,7 +581,7 @@ func (st *settlement) copyLockBusy(ctx context.Context) (settleStep, settleOutco
 }
 
 func (st *settlement) reconcileOtherBlocks(ctx context.Context, reconciliation *settlementReconciliation) error {
-	if err := reconciliation.reconcileCICheckBlocks(ctx, st.tx, st.service.log(), st.room, st.owner, st.reconciled, st.credit.actor); err != nil {
+	if err := reconciliation.reconcileCICheckBlocks(ctx, st.tx, st.service.log(), st.room, st.owner, st.reconciled, st.credit.writer()); err != nil {
 		return err
 	}
 	return reconciliation.reconcileDecisionBlocks(ctx, st.tx, st.room, st.reconciled)

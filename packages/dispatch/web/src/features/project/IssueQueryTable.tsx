@@ -1,10 +1,10 @@
+import type { IssueSummary } from "@legion/contracts";
 import { Button, SortButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ColumnDef, flexRender } from "@tanstack/react-table";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { documentIssueQuery } from "../../api/issue-query";
 import { userStateQuery } from "../../api/queries";
-import type { IssueSummary } from "../../api/types";
 import { ColumnFilter } from "../../components/ColumnFilter";
 import {
   DataTable,

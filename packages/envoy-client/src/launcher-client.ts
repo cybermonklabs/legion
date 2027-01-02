@@ -42,6 +42,13 @@ export type {
 };
 export { LAUNCHER_SOCKET_VARIABLE };
 
+export class LauncherConnectionError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "LauncherConnectionError";
+  }
+}
+
 const RECONNECT_MS = 250;
 
 export type ConversationState =
@@ -119,7 +126,7 @@ export class LauncherSocket {
       if (this.socket === socket) this.connectionLost();
     });
     socket.on("error", (error) =>
-      this.fail(new Error(`launcher socket ${this.socketPath}: ${error.message}`))
+      this.fail(new LauncherConnectionError(`launcher socket ${this.socketPath}: ${error.message}`))
     );
     socket.on("close", () => {
       if (this.socket === socket) this.connectionLost();
@@ -148,7 +155,7 @@ export class LauncherSocket {
   }
 
   send(request: Record<string, unknown>): Promise<LauncherWireLine> {
-    if (this.ended) return Promise.reject(new Error("launcher socket is closed"));
+    if (this.ended) return Promise.reject(new LauncherConnectionError("launcher socket is closed"));
     const id = request["id"] as string;
     const { promise, resolve, reject } = Promise.withResolvers<LauncherWireLine>();
     this.pending.set(id, { id, resolve, reject });
@@ -172,7 +179,7 @@ export class LauncherSocket {
     request: Record<string, unknown>,
     update: (line: LauncherWireLine) => void
   ): () => void {
-    if (this.ended) throw new Error("launcher socket is closed");
+    if (this.ended) throw new LauncherConnectionError("launcher socket is closed");
     const id = request["id"] as string;
     const reject = (error: Error): void => {
       update({ id, state: "error", error: error.message });
@@ -194,7 +201,7 @@ export class LauncherSocket {
   private connectionLost(): void {
     if (this.ended) return;
     this.socket = undefined;
-    const error = new Error(`launcher socket ${this.socketPath} closed`);
+    const error = new LauncherConnectionError(`launcher socket ${this.socketPath} closed`);
     const oldPending = [...this.pending.values()];
     const oldStreams = [...this.streams.values()];
     this.pending.clear();
@@ -241,7 +248,7 @@ export class LauncherSocket {
     this.clearReconnect();
     this.socket?.destroy();
     this.socket = undefined;
-    const error = new Error("launcher socket destroyed");
+    const error = new LauncherConnectionError("launcher socket destroyed");
     const oldPending = [...this.pending.values()];
     const oldStreams = [...this.streams.values()];
     this.pending.clear();
@@ -621,7 +628,19 @@ export function requestAgent(socket: LauncherSocket): Promise<LauncherAgentIdent
     });
 }
 
-export type DeclareWaitAnswer = { readonly state: "saved" };
+export type DeclareWaitAnswer =
+  | { readonly state: "saved" }
+  | { readonly state: "refused"; readonly code: "not-readable" };
+
+export class UnexpectedWaitReply extends Error {
+  constructor(state: string) {
+    super(
+      state === "answered"
+        ? "declare-wait refused: answered"
+        : "declare-wait refused: unexpected launcher reply"
+    );
+  }
+}
 
 export function requestDeclareWait(
   socket: LauncherSocket,
@@ -635,7 +654,10 @@ export function requestDeclareWait(
       if (s === "saved") {
         return { state: "saved" };
       }
-      throw new Error(`declare-wait refused: ${s}${line["code"] ? ` (${line["code"]})` : ""}`);
+      if (s === "refused" && line["code"] === "not-readable") {
+        return { state: "refused", code: "not-readable" };
+      }
+      throw new UnexpectedWaitReply(s);
     });
 }
 

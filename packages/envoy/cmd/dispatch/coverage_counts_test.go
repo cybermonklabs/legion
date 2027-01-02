@@ -112,7 +112,7 @@ func (p *dispatchProcess) coverage(t *testing.T) httpAnswer {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.url("/api/v1/search/coverage"), nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.url(upkeepCoveragePath), nil)
 	if err != nil {
 		t.Fatalf("build the coverage request: %v", err)
 	}
@@ -120,7 +120,7 @@ func (p *dispatchProcess) coverage(t *testing.T) httpAnswer {
 	request.Host = devSignInHost
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
-		t.Fatalf("GET /api/v1/search/coverage: %v", err)
+		t.Fatalf("GET %s: %v", upkeepCoveragePath, err)
 	}
 	defer response.Body.Close()
 	body, err := io.ReadAll(response.Body)
@@ -268,14 +268,14 @@ func takeUpkeepLaneHold(t *testing.T, database *store.Store) *duty.Hold {
 	return hold
 }
 
-var upkeepCoveragePaths = []string{"/api/v1/search/coverage", "/api/v2/search-coverage"}
+const upkeepCoveragePath = "/api/v2/search-coverage"
 
 func upkeepCoverageSource(t *testing.T) string {
 	t.Helper()
 	return readCoverageOracle(t, "head_coverage_query.sql")
 }
 
-func TestTheCoverageRoutesAreExactWhileTheUpkeepIsStopped(t *testing.T) {
+func TestTheCoverageIsExactWhileTheUpkeepIsStopped(t *testing.T) {
 	database := storetest.WithCoverageClock(t, storetest.Open(t))
 	ctx := t.Context()
 	if _, err := database.Pool.Exec(ctx, kepttriggers.DropSQL); err != nil {
@@ -318,25 +318,23 @@ func TestTheCoverageRoutesAreExactWhileTheUpkeepIsStopped(t *testing.T) {
 			if err != nil || !gate.On {
 				t.Fatalf("the stopped-upkeep comparison needs the upkeep coverage path: gate=%+v, %v", gate, err)
 			}
-			for _, path := range upkeepCoveragePaths {
-				data := process.call(t, http.MethodGet, path, "", http.StatusOK)
-				var report model.SearchCoverage
-				if err := json.Unmarshal(data, &report); err != nil {
-					t.Fatal(err)
-				}
-				if report.Identity != nil {
-					t.Fatalf("%s named identity %v, want no embedder", path, report.Identity)
-				}
-				tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer func() { _ = tx.Rollback(context.Background()) }()
-				differences := statementDifference(t, tx, "upkeep source", oracle, "", report)
-				_ = tx.Rollback(ctx)
-				if len(differences) != 0 {
-					t.Errorf("%s:\n%s", path, strings.Join(differences, "\n"))
-				}
+			data := process.call(t, http.MethodGet, upkeepCoveragePath, "", http.StatusOK)
+			var report model.SearchCoverage
+			if err := json.Unmarshal(data, &report); err != nil {
+				t.Fatal(err)
+			}
+			if report.Identity != nil {
+				t.Fatalf("%s named identity %v, want no embedder", upkeepCoveragePath, report.Identity)
+			}
+			tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(context.Background()) }()
+			differences := statementDifference(t, tx, "upkeep source", oracle, "", report)
+			_ = tx.Rollback(ctx)
+			if len(differences) != 0 {
+				t.Errorf("%s:\n%s", upkeepCoveragePath, strings.Join(differences, "\n"))
 			}
 		})
 		requireCoverageWriterLocks(t, database, true, false)
@@ -359,7 +357,7 @@ func TestTheCoverageRoutesAreExactWhileTheUpkeepIsStopped(t *testing.T) {
 	}
 }
 
-func TestTheCoverageRoutesReadTheHeldEpochAndReleaseIt(t *testing.T) {
+func TestTheCoverageReadsTheHeldEpochAndReleasesIt(t *testing.T) {
 	t.Parallel()
 	database := coverageDatabase(t)
 	process := startDispatchProcess(t, storetest.CoverageClockDSN(t, database))
@@ -403,20 +401,18 @@ func TestTheCoverageRoutesReadTheHeldEpochAndReleaseIt(t *testing.T) {
 		if !now.Equal(epoch) || schema != "public" || want <= 0 {
 			t.Fatalf("oracle clock=%s, schema=%q, age=%d; want held epoch %s, public and a nonzero age", now, schema, want, epoch)
 		}
-		for _, path := range upkeepCoveragePaths {
-			var report model.SearchCoverage
-			if err := json.Unmarshal(process.call(t, http.MethodGet, path, "", http.StatusOK), &report); err != nil {
-				t.Fatal(err)
-			}
-			if report.Identity != nil {
-				t.Fatalf("%s named identity %v, want no embedder", path, report.Identity)
-			}
-			if age := report.Total.OldestLackingSeconds; age == nil || *age != want {
-				t.Fatalf("%s oldest age=%s, want held epoch minus known pending time: %d", path, coverageAge(age), want)
-			}
-			if difference := coverageDifference(t, database, oracles, report); difference != "" {
-				t.Errorf("%s:\n%s", path, difference)
-			}
+		var report model.SearchCoverage
+		if err := json.Unmarshal(process.call(t, http.MethodGet, upkeepCoveragePath, "", http.StatusOK), &report); err != nil {
+			t.Fatal(err)
+		}
+		if report.Identity != nil {
+			t.Fatalf("%s named identity %v, want no embedder", upkeepCoveragePath, report.Identity)
+		}
+		if age := report.Total.OldestLackingSeconds; age == nil || *age != want {
+			t.Fatalf("%s oldest age=%s, want held epoch minus known pending time: %d", upkeepCoveragePath, coverageAge(age), want)
+		}
+		if difference := coverageDifference(t, database, oracles, report); difference != "" {
+			t.Errorf("%s:\n%s", upkeepCoveragePath, difference)
 		}
 	})
 	var realClock bool
@@ -569,11 +565,11 @@ func upkeepWaitNudging(t *testing.T, db *store.Store, what string, nudge func(co
 	})
 }
 
-func readUpkeepCoverage(t *testing.T, p *dispatchProcess, path string) model.SearchCoverage {
+func readUpkeepCoverage(t *testing.T, p *dispatchProcess) model.SearchCoverage {
 	t.Helper()
-	answer := p.send(t, http.MethodGet, path, "", upkeepAgent())
+	answer := p.send(t, http.MethodGet, upkeepCoveragePath, "", upkeepAgent())
 	if answer.status != http.StatusOK {
-		t.Fatalf("%s: %s", path, answer)
+		t.Fatalf("%s: %s", upkeepCoveragePath, answer)
 	}
 	var report model.SearchCoverage
 	upkeepRequire(t, json.Unmarshal(answer.body, &report))
@@ -595,15 +591,13 @@ func assertUpkeepRoutes(t *testing.T, db *store.Store, source string, ps ...*dis
 		upkeepRequire(t, err)
 		defer tx.Rollback(t.Context())
 		for _, p := range ps {
-			for _, path := range upkeepCoveragePaths {
-				report := readUpkeepCoverage(t, p, path)
-				identity := ""
-				if report.Identity != nil {
-					identity = *report.Identity
-				}
-				if difference := statementDifference(t, tx, "source", source, identity, report); len(difference) != 0 {
-					t.Errorf("%s: %s", path, strings.Join(difference, "; "))
-				}
+			report := readUpkeepCoverage(t, p)
+			identity := ""
+			if report.Identity != nil {
+				identity = *report.Identity
+			}
+			if difference := statementDifference(t, tx, "source", source, identity, report); len(difference) != 0 {
+				t.Errorf("%s: %s", upkeepCoveragePath, strings.Join(difference, "; "))
 			}
 		}
 	})

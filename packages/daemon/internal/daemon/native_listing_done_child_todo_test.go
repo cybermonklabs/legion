@@ -36,8 +36,7 @@ func (r listedProofRig) listAt(seq int64, status string, handed bool) error {
 // TestADoneChildThatDispatchMovesBackToTodoIsAdmittedAgain: writeChild finished its run in writeRoot's tree, and
 // Dispatch closed it at 2. A person moves it to backlog at 3 and to todo at 4. The roster pass that lists the todo
 // queues the child for the retained pass, and the owed pass re-enters it in its tree on that move: one more generation,
-// todo, re-admitted at 4 (INFRA-3570 R48 admits an eligible todo issue; R53 takes a status the daemon missed from
-// current facts). Each owed pass succeeds.
+// todo, re-admitted at 4. Each owed pass succeeds.
 func TestADoneChildThatDispatchMovesBackToTodoIsAdmittedAgain(t *testing.T) {
 	t.Parallel()
 	parent := writeRoot
@@ -84,9 +83,8 @@ func TestADoneChildThatDispatchMovesBackToTodoIsAdmittedAgain(t *testing.T) {
 
 // TestADoneRootThatDispatchMovesUnderALiveRootAndBackToTodoTakesTheMove: writeChild is a done root of its own tree,
 // closed at 2. One change of Dispatch at 3 puts it under writeRoot, whose tree is live, and moves it to todo. The
-// daemon missed the event, so the roster pass lists the move (INFRA-3570 R53: recovery takes current facts), and the
-// listing waits for the owed pass as retained tree work. That pass applies the new parent: the engine notes a parent
-// change only inside a fact. Before #16986 the owed pass applied the listing outside a fact, so every owed pass failed on it.
+// daemon missed the event, so the roster pass lists the move, and the listing waits for the owed pass as retained tree
+// work. That pass applies the new parent inside a fact, where the engine notes a parent change.
 func TestADoneRootThatDispatchMovesUnderALiveRootAndBackToTodoTakesTheMove(t *testing.T) {
 	t.Parallel()
 	done := record.Issue{Key: writeChild, Tree: writeChild, Project: "CAPTURE", Title: writeChild, Phase: phase.Done, Generation: 2,

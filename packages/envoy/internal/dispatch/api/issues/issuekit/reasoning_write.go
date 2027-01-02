@@ -24,7 +24,8 @@ import (
 )
 
 type ReasoningNode struct {
-	Kind, Id             string                `json:"-" dispatch:"private"`
+	Type                 graphstore.NodeType   `json:"-" dispatch:"private"`
+	Id                   string                `json:"-" dispatch:"private"`
 	Visibility           string                `json:"-" dispatch:"private"`
 	ParentKind, ParentID string                `json:"-" dispatch:"private"`
 	Attributes           graphstore.Attributes `json:"-" dispatch:"private"`
@@ -125,7 +126,7 @@ func WriteReasoningNodes(ctx context.Context, tx pgx.Tx, write ReasoningWrite) (
 	written := make([]graphstore.Node, len(write.Nodes))
 	for index, node := range write.Nodes {
 		if node.ParentKind == "" || node.ParentID == "" {
-			return nil, fmt.Errorf("the %s %s names no node to stand under", node.Kind, node.Id)
+			return nil, fmt.Errorf("the %s %s names no node to stand under", node.Type.Kind(), node.Id)
 		}
 		visibility, err := graphstore.VisibilityFor(node.Visibility, write.Proving)
 		if err != nil {
@@ -136,7 +137,7 @@ func WriteReasoningNodes(ctx context.Context, tx pgx.Tx, write ReasoningWrite) (
 			madeBy = write.Proving.Recorded()
 		}
 		written[index] = graphstore.Node{
-			Kind: node.Kind, ID: node.Id, Supertag: node.Kind,
+			Type: node.Type, ID: node.Id,
 			Visibility: visibility, State: graphstore.StateLive, Attributes: node.Attributes,
 			MadeAt: write.At, MadeBy: madeBy, SourceEvent: graphstore.NoEvent, Changed: true,
 		}
@@ -158,7 +159,7 @@ func WriteReasoningNodes(ctx context.Context, tx pgx.Tx, write ReasoningWrite) (
 		node.Project = project
 		nodes = append(nodes, *node)
 		tuples = append(tuples, graphstore.Tuple{
-			FromKind: node.Kind, FromID: node.ID, Kind: graphstore.TuplePartOf,
+			FromKind: node.Type.Kind(), FromID: node.ID, Kind: graphstore.LinkPartOf,
 			ToKind: write.Nodes[index].ParentKind, ToID: write.Nodes[index].ParentID,
 			At: write.At, Who: node.MadeBy, SourceEvent: graphstore.NoEvent, Asserted: true,
 		})
@@ -172,20 +173,20 @@ func WriteReasoningNodes(ctx context.Context, tx pgx.Tx, write ReasoningWrite) (
 			stated.At, stated.Who, stated.SourceEvent, stated.Asserted = write.At, node.MadeBy, graphstore.NoEvent, true
 			tuples = append(tuples, stated)
 		}
-		authorNodes, facts, named := graphstore.AuthorFacts(node.Kind, node.ID, node.MadeBy, write.At, graphstore.NoEvent)
+		authorNodes, facts, named := graphstore.AuthorFacts(node.Type.Kind(), node.ID, node.MadeBy, write.At, graphstore.NoEvent)
 		if !named {
 			continue
 		}
 		for _, author := range authorNodes {
-			if _, made := authors[[2]string{author.Kind, author.ID}]; !made {
-				authors[[2]string{author.Kind, author.ID}] = struct{}{}
+			if _, made := authors[[2]string{author.Type.Kind(), author.ID}]; !made {
+				authors[[2]string{author.Type.Kind(), author.ID}] = struct{}{}
 				author.Restates = true
 				nodes = append(nodes, author)
 			}
 		}
 		tuples = append(tuples, facts[0])
 		for _, alias := range facts[1:] {
-			key := [5]string{alias.FromKind, alias.FromID, alias.Kind, alias.ToKind, alias.ToID}
+			key := [5]string{alias.FromKind, alias.FromID, alias.Name(), alias.ToKind, alias.ToID}
 			if _, stated := aliases[key]; !stated {
 				aliases[key] = struct{}{}
 				tuples = append(tuples, alias)
@@ -214,7 +215,7 @@ func ReasoningWriteRefusal(ctx context.Context, q core.Queryer, write ReasoningW
 func refuseGoneParents(ctx context.Context, q core.Queryer, nodes []ReasoningNode) error {
 	read := make(map[graphkit.StoredEnd]bool, len(nodes)*2)
 	for _, node := range nodes {
-		read[graphkit.StoredEnd{Kind: node.Kind, Id: node.Id}] = true
+		read[graphkit.StoredEnd{Kind: node.Type.Kind(), Id: node.Id}] = true
 	}
 	for _, node := range nodes {
 		parent := graphkit.StoredEnd{Kind: node.ParentKind, Id: node.ParentID}.Stored()
@@ -237,7 +238,7 @@ var deletedStandingDocumentQuery = `select stood.slug, stood.name, mark.deleted_
 func refuseDeletedDocumentParents(ctx context.Context, q core.Queryer, nodes []ReasoningNode) error {
 	read := make(map[graphkit.StoredEnd]bool, len(nodes)*2)
 	for _, node := range nodes {
-		read[graphkit.StoredEnd{Kind: node.Kind, Id: node.Id}] = true
+		read[graphkit.StoredEnd{Kind: node.Type.Kind(), Id: node.Id}] = true
 	}
 	for _, node := range nodes {
 		parent := graphkit.StoredEnd{Kind: node.ParentKind, Id: node.ParentID}.Stored()
@@ -352,13 +353,13 @@ func WriteReasoningPointer(ctx context.Context, tx pgx.Tx, write ReasoningPointe
 			return err
 		}
 		if !held {
-			return core.Errorf(apicode.NotFound, "the node holds no %s tuple at that node to retract", write.Pointer.Kind)
+			return core.Errorf(apicode.NotFound, "the node holds no %s tuple at that node to retract", write.Pointer.Name())
 		}
 		retraction := write.Pointer
 		retraction.Asserted = false
 		return graphstore.Write(ctx, tx, nil, []graphstore.Tuple{retraction})
 	case PointerAppend:
-		if write.Pointer.Kind != graphstore.TupleHasKind {
+		if write.Pointer.Name() != graphstore.TupleHasKind {
 			held, err := holdsPointer(ctx, tx, write.Pointer)
 			if err != nil || held {
 				return err
@@ -370,7 +371,7 @@ func WriteReasoningPointer(ctx context.Context, tx pgx.Tx, write ReasoningPointe
 }
 
 func holdsPointer(ctx context.Context, tx pgx.Tx, pointer graphstore.Tuple) (bool, error) {
-	current, err := graphstore.CurrentOut(ctx, tx, pointer.FromKind, pointer.FromID, []string{pointer.Kind})
+	current, err := graphstore.CurrentOut(ctx, tx, pointer.FromKind, pointer.FromID, []string{pointer.Name()})
 	if err != nil {
 		return false, err
 	}
