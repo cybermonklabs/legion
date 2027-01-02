@@ -9,7 +9,12 @@ import { newQueryClient, stubLists, tab } from "../../__tests__/draft-matrix-fix
 import { jump, onFakeClock, tick } from "../../__tests__/fake-clock";
 import { ApiError, api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
-import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
+import {
+  MIN_REFETCH_INTERVAL_MS,
+  refreshQueries,
+  trackQueryFetches,
+} from "../../api/query-refresh";
+import { invalidateOwnerReads } from "../inbox/owner-reads";
 import { comment } from "../margin/margin-fixture";
 
 const at = (minute: number) => `2026-09-20T00:0${minute}:00Z`;
@@ -82,6 +87,7 @@ const listed = () => api.listAskThreads as Mock<typeof api.listAskThreads>;
 
 beforeEach(() => {
   client = newQueryClient();
+  trackQueryFetches(client);
   stub = stubLists();
   readAlone = spyOn(api, "getIssueAsk").mockImplementation(async (id) => {
     const row = questions.find((question) => question.id === id);
@@ -357,5 +363,41 @@ test("a question that could not be read has every page read by the next refresh"
     await hear(named("ask.edited", "q8"));
     await jump(MIN_REFETCH_INTERVAL_MS);
     expect(drawn()).toEqual(order());
+  });
+});
+
+test("a person's own answer reads the question that it answers, and no page", async () => {
+  await onFakeClock(async () => {
+    questions = [8, 7, 4].map((minute) => asked(minute));
+    await everyPageRead();
+    const pages = listed().mock.calls.length;
+    questions = changed("q4", (row) => answered(row, 9));
+    const [, , pressed = asked(4)] = questions;
+    await act(async () => void invalidateOwnerReads(client, { ...pressed, opened_event_id: 1 }));
+    expect(drawn()).toEqual(order());
+    expect(readAlone.mock.calls).toEqual([["q4"]]);
+    expect(listed()).toHaveBeenCalledTimes(pages);
+  });
+});
+
+test.each([
+  ["reads the questions that events named meanwhile", false],
+  ["reads every page where something else made its list stale", true],
+])("the tab opened again %s", async (_what, staleWithoutAName) => {
+  await onFakeClock(async () => {
+    questions = [8, 7, 4].map((minute) => asked(minute));
+    await everyPageRead();
+    const pages = listed().mock.calls.length;
+    await act(async () => cleanup());
+
+    questions = changed("q4", (row) => replied(row, 9));
+    if (staleWithoutAName) await client.invalidateQueries({ queryKey: ["asks", "CORE-1"] });
+    await hear(named("comment.created", "q4"));
+    expect(listed()).toHaveBeenCalledTimes(pages);
+    await everyPageRead();
+
+    expect(drawn()).toEqual(order());
+    expect(readAlone.mock.calls).toEqual(staleWithoutAName ? [] : [["q4"]]);
+    expect(listed()).toHaveBeenCalledTimes(pages + (staleWithoutAName ? 2 : 0));
   });
 });

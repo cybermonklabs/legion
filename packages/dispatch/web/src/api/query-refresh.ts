@@ -314,6 +314,7 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
       }
       return;
     }
+    if (action.type === "invalidate" && !state.owedRows.has(hash)) oweRows(state, query, "every");
     if (action.type === "setState") tellReadWatchers(state, queryClient);
     if (query.state.fetchStatus === "idle") {
       const walked = state.walks.delete(hash);
@@ -453,8 +454,8 @@ function owe(
   requestedAt: number,
   rows: OwedRows = "every"
 ): void {
-  query.invalidate();
   oweRows(state, query, rows);
+  query.invalidate();
   if (
     query.isStatic() ||
     heldAfterSearchTimeout(query) ||

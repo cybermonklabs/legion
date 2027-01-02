@@ -120,7 +120,7 @@ import {
   useOutstandingAnswerWrite,
 } from "./outstanding-answers";
 import { askSendReadKey, useInboxAskForm, useInboxSendHold } from "./own-send-forms";
-import { invalidateOwnerReads, ownerListKeys } from "./owner-reads";
+import { invalidateOwnerReads, nameAskRow, ownerListKeys } from "./owner-reads";
 import { useQuestionLabel } from "./question-label";
 import { isQuestionShapedAnswer } from "./question-shaped-answer";
 import { clearReplyDraft, useReplyDraftSelected } from "./reply-drafts";
@@ -553,6 +553,7 @@ export function useAskAnswerForm({
       if (changed || updatedAsk === null) {
         keys.push(["ask-thread", press.ask.id], ["me", "answers"]);
       }
+      nameAskRow(queryClient, press.ask);
       for (const queryKey of keys) void queryClient.invalidateQueries({ queryKey });
       const readBack = holdReadThrough(
         queryClient,

@@ -11,7 +11,7 @@ import { compareTimestamps } from "../../lib/timestamps";
 import { newerRewrite, originalWording } from "../inbox/ask-rewrite";
 import type { AskPress } from "../inbox/ask-writes";
 import { blockQuestionKey } from "../inbox/block-question";
-import { ownerReadKeys } from "../inbox/owner-reads";
+import { nameAskRow, ownerReadKeys } from "../inbox/owner-reads";
 import type { RewriteBadge } from "../inbox/RewriteBadge";
 import { doubtedNote } from "../writes/keyed-write";
 import { useCardReadHold } from "../writes/read-hold";
@@ -91,8 +91,9 @@ export function useAskRewrite({
   const readHeld = useCardReadHold();
   const [showingOriginal, setShowingOriginal] = useState(false);
   const [press, setPress] = useState<(ModelAidPress & { readonly askId: string }) | undefined>();
-  const readAgain = (rewritten: Ask): Promise<void> =>
-    Promise.all(
+  const readAgain = (rewritten: Ask): Promise<void> => {
+    nameAskRow(queryClient, rewritten);
+    return Promise.all(
       [
         ...ownerReadKeys(rewritten),
         ["ask-thread", rewritten.id],
@@ -103,6 +104,7 @@ export function useAskRewrite({
       notifyManager.schedule(resolve);
       return promise;
     });
+  };
   const [box, setBox] = useState<HeldBox>(() => closedBox(ask.id));
   const heldBox = box.askId === ask.id ? box : closedBox(ask.id);
   const changeBox = (change: (held: HeldBox) => HeldBox) =>

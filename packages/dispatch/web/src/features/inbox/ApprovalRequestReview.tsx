@@ -55,7 +55,7 @@ import type { AskPress } from "./ask-writes";
 import { drawnVersions } from "./held-press-words";
 import { AskAnswerWritesContext, useOutstandingAnswerWrite } from "./outstanding-answers";
 import { useDrawnThroughOwnAnswer } from "./own-send-forms";
-import { ownerReadKeys } from "./owner-reads";
+import { nameAskRow, ownerReadKeys } from "./owner-reads";
 import { formRefusalVersionsOf } from "./useAskAnswerForm";
 
 const APPROVAL_REQUEST_WORDS = Object.freeze({
@@ -182,6 +182,7 @@ function invalidateRequestReviewReads(
     keys.push(...reviewReadKeys(document));
   }
 
+  nameAskRow(queryClient, ask);
   const seen = new Set<string>();
   for (const queryKey of keys) {
     const key = hashKey(queryKey);
