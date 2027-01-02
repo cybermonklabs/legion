@@ -212,6 +212,7 @@ new.parties := k.key_parties;`
 			}},
 			{"from public.comments p where (p.id = t.comment_id)", projectOnly, []string{
 				"comment_block_state", "comment_block_texts", "comment_blocks", "comment_fallback_copies", "comment_mentions",
+				"comment_thread_follows",
 			}},
 			{"from public.events p where (p.id = t.event_id)", "(p.subject_project)::text, (p.owner)::text, (p.parties)::text[]", []string{"project_access_changes"}},
 		} {
@@ -279,10 +280,6 @@ func requireDirectStampProject(t *testing.T, name, migrationStamp, lookup, value
 	}
 }
 
-func stampsADroppedTable(statement string) bool {
-	return slices.ContainsFunc(stampsOfDroppedTables, func(stamp string) bool { return strings.Contains(statement, stamp) })
-}
-
 func generatedStatements(t *testing.T) []string {
 	t.Helper()
 	var texts []string
@@ -341,7 +338,9 @@ func generatedStatements(t *testing.T) []string {
 			}
 		}
 	}
-	statements = slices.DeleteFunc(statements, stampsADroppedTable)
+	statements = slices.DeleteFunc(statements, func(statement string) bool {
+		return strings.Contains(statement, "answer_agreements_row_security_stamp")
+	})
 	for _, function := range onePlanFunctions {
 		statements = append(statements, "alter function public."+function+onePlanSettings)
 	}

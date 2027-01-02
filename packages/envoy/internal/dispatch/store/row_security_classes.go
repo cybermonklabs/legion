@@ -194,6 +194,7 @@ var RowSecurityClasses = RowSecurityList{
 	"comment_fallback_copies":        {Class: RowSecurityProject, Parents: from{commentOf("comment_id")}, Unkeyed: true},
 	"comment_list_marks":             {Class: RowSecurityProject, Parents: from{issueOf("issue_key"), documentOf("artifact_id")}, JudgedTriggers: map[string]string{"comment_list_marks_guard": "it returns the row as it is, or refuses the update"}, Unkeyed: true},
 	"comment_mentions":               {Class: RowSecurityProject, Parents: from{commentOf("comment_id")}, Unkeyed: true},
+	"comment_thread_follows":         {Class: RowSecurityProject, Parents: from{commentOf("comment_id")}, Unkeyed: true, Leaving: "20270102034217_thread_follows_leave_the_key_fill"},
 	"comment_watermarks":             {Class: RowSecurityProject, Parents: from{issueOf("issue_key"), documentOf("artifact_id")}, JudgedTriggers: map[string]string{"comment_watermarks_guard": "it returns the row as it is, or refuses the update"}, Unkeyed: true},
 	"commit_holds":                   {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},
 	"commit_pull_reads":              {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},

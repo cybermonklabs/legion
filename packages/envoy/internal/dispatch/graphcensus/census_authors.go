@@ -324,8 +324,6 @@ func storedOwners(authors string) string {
 // session an ask.opened event named as the ask's author is read too, so a session that asked still
 // owes its node whatever becomes of the ask's row, and the log keeps addressing it. And every
 // session that wrote a decision, a reading or an ask the store names an author of (storedAuthors).
-// Last, every session that the migration before the drop of the table of thread follows gave a node
-// from its row alone: neither a row nor an event names such a session, and its node's writer does.
 //
 // A comment mention's attempt is read twice for the same reason: as its row, and as the
 // comment.delivery receipt its settle appends in the transaction that records the session
@@ -385,9 +383,6 @@ func recordedSessions(authors string) string {
 		   or (e.type = 'comment.delivery' and e.payload->>'state' in ` + model.DeliveryTakenStatesSQL + `)
 		union all
 		select stored.id, null, stored.at from ` + authors + ` where stored.kind = '` + graphstore.KindSession + `'
-		union all
-		select made.id, null, made.made_at from graph_nodes made
-		where made.kind = '` + graphstore.KindSession + `' and made.source_event = 0 and made.made_by->>'id' = 'dispatch-thread-follows'
 	) sessions
 	where id is not null and id <> ''
 	group by id`

@@ -13,7 +13,7 @@ import (
 var commentCopyTables = []string{"comment_block_texts_owed", "comment_parties_cursor", "moved_posts_copy"}
 
 func beforeCommentActs(classes RowSecurityList) RowSecurityList {
-	earlier := leftThrough(classes, "")
+	earlier := cloneRowSecurityClasses(classes)
 	events := earlier["events"]
 	events.EveryProjectWhen = eventsOfEveryProject(judgedBeforeCommentActs(), slices.Concat(ownerlessEventTypes, directPostEventTypes))
 	for index, target := range events.Targets {
@@ -29,7 +29,7 @@ func beforeCommentActs(classes RowSecurityList) RowSecurityList {
 }
 
 func contentBeforeCommentActs() RowSecurityList {
-	return contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeCommentActs(RowSecurityClasses))))
+	return contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeCommentActs(leftThrough(RowSecurityClasses, "")))))
 }
 
 const commentActTablesHead = `-- 20270102002800_comment_act_tables.up.sql: what became of a comment is for who reads the comment.

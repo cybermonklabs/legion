@@ -140,9 +140,7 @@ func TestInstalledStampAndPredecessorAgreeWithQuery(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				for _, stamp := range slices.DeleteFunc(statedFunctions(t, down), stampsADroppedTable) {
-					changeRow(t, database, stamp)
-				}
+				changeRow(t, database, down)
 			}
 			for _, child := range []struct{ table, insert string }{
 				{"comment_blocks", insertRacedBlock},

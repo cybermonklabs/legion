@@ -16,7 +16,7 @@ const directStamp = "direct"
 
 // tablesOfOneComment hold rows that are about one comment and name nothing else.
 var tablesOfOneComment = []string{
-	"comment_block_state", "comment_block_texts", "comment_blocks", "comment_fallback_copies", "comment_mentions",
+	"comment_block_state", "comment_block_texts", "comment_blocks", "comment_fallback_copies", "comment_mentions", "comment_thread_follows",
 }
 
 var directPostEventTypes = []string{"comment.answered", "comment.created", "comment.deleted", "comment.delivery", "comment.edited"}

@@ -1,9 +1,0 @@
-kind: Removed
-body: |-
-  A migration drops the table `comment_thread_follows`, with its triggers and its functions. Who
-  follows the thread of a comment, and who left it, stands in the graph alone, and each answer stays
-  the same. Run `RELEASE_WITHOUT_THE_TABLE` or a later release on every server before this one, and
-  do not roll back past it: an earlier one still writes the table.
-time: 2027-01-02T03:55:00Z
-custom:
-    Issue: INFRA-10513

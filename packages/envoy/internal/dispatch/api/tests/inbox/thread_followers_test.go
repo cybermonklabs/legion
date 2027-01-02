@@ -273,6 +273,9 @@ func TestEachThreadFollowChangeIsOneEventAndOneLink(t *testing.T) {
 		if !slices.Equal(links, want) {
 			t.Errorf("the links are %+v, want %+v", links, want)
 		}
+		if rows := apitest.CountRows(t, f.Database, `select count(*) from comment_thread_follows`); rows != 0 {
+			t.Errorf("the follows left %d rows in comment_thread_follows, want none", rows)
+		}
 	})
 }
 
@@ -337,39 +340,6 @@ func TestEachFollowAndLeaveOfAThreadIsALinkOfItsFirstComment(t *testing.T) {
 	})
 }
 
-func TestALeaveThatWaitsForTheThreadStandsAfterACommentThatCommitsMeanwhile(t *testing.T) {
-	t.Parallel()
-	onEachFollowVersion(t, func(t *testing.T, version string) {
-		f := testserver.NewAnswersFixture(t)
-		ctx := t.Context()
-		root := f.Comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
-		holder, err := f.Database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer holder.Rollback(context.WithoutCancel(ctx))
-		if err := store.LockOwner(ctx, holder, store.IssueOwner(f.Issue)); err != nil {
-			t.Fatal(err)
-		}
-		left := make(chan *httptest.ResponseRecorder, 1)
-		go func() {
-			left <- apitest.SessionRequest(t, f.Handler, http.MethodDelete, version+"/comments/"+root+"/followers/"+apitest.AnswersSession,
-				map[string]any{"actor": apitest.AnswersActor(apitest.AnswersSession)})
-		}()
-		storetest.WaitForLockWaiters(t, holder, 1)
-		if _, err := holder.Exec(ctx, `
-			insert into comments (issue_key, author, body, reply_to, created_at)
-			values ($1, jsonb_build_object('kind', 'session', 'id', $2::text), 'Friday.', $3, clock_timestamp())`, f.Issue, apitest.AnswersSession, root); err != nil {
-			t.Fatalf("write in the thread while the leave waits: %v", err)
-		}
-		if err := holder.Commit(ctx); err != nil {
-			t.Fatal(err)
-		}
-		apitest.WantStatus(t, "the leave that waited", <-left, http.StatusNoContent)
-		f.RequireThreadFollowers(t, root, "after a leave that waited for a comment of the same session", []conversations.CommentThreadFollowerForTest{})
-	})
-}
-
 func TestWhoAThreadReachesIsReadFromItsLinks(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewAnswersFixture(t)
@@ -399,13 +369,12 @@ func TestWhoAThreadReachesIsReadFromItsLinks(t *testing.T) {
 	}
 }
 
-func TestAFollowOfTheFixtureIsStoredAsTheCommandStoresIt(t *testing.T) {
+func TestTheLinkOfAFollowIsTheOneThatTheTriggerWrites(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewAnswersFixture(t)
 	root := f.Comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
 	written := func(t *testing.T, session string) string {
 		t.Helper()
-		writesItself := len(session) <= graphstore.MaxAddressBytes
 		var rows string
 		if err := f.Database.Pool.QueryRow(t.Context(), `
 			with link as (
@@ -415,12 +384,12 @@ func TestAFollowOfTheFixtureIsStoredAsTheCommandStoresIt(t *testing.T) {
 				select node.* from graph_nodes node where node.kind = 'session' and node.id = $2
 			)
 			select jsonb_build_object(
-				'link', (select to_jsonb(link) - array['seq', 'at', 'who', 'source_event'] || jsonb_build_object('writer', case when $3 then `+store.TupleWriterSQL("link")+` end) from link),
-				'node', (select to_jsonb(node) - array['made_at', 'source_event'] || jsonb_build_object('made with the link', node.made_at = link.at) from node, link),
-				'stated', (select jsonb_agg(to_jsonb(stated) - array['seq', 'at', 'who', 'source_event']
+				'link', (select to_jsonb(link) - array['seq', 'at', 'who'] || jsonb_build_object('writer', `+store.TupleWriterSQL("link")+`) from link),
+				'node', (select to_jsonb(node) - 'made_at' || jsonb_build_object('made with the link', node.made_at = link.at) from node, link),
+				'stated', (select jsonb_agg(to_jsonb(stated) - array['seq', 'at', 'who']
 				                            || jsonb_build_object('writer', `+store.TupleWriterSQL("stated")+`, 'stated with the link', stated.at = link.at) order by stated.kind)
 				           from link, graph_tuples stated where stated.from_kind = 'session' and stated.from_id = $2)
-			)::text`, root, session, writesItself).Scan(&rows); err != nil {
+			)::text`, root, session).Scan(&rows); err != nil {
 			t.Fatalf("read what the follow of %.40s wrote: %v", session, err)
 		}
 		return rows
@@ -445,25 +414,66 @@ func TestAFollowOfTheFixtureIsStoredAsTheCommandStoresIt(t *testing.T) {
 			}
 			t.Run(method+" of "+name, func(t *testing.T) {
 				forget(t, session)
-				if fits {
-					f.FollowThread(t, "/api/v1", method, root, session)
-				} else {
-					answer := apitest.DispatchRequest(t, f.Handler, method, "/api/v1/comments/"+root+"/followers/"+session, nil, "alice")
-					apitest.WantStatus(t, method+" of "+name, answer, http.StatusNoContent)
-				}
+				answer := apitest.DispatchRequest(t, f.Handler, method, "/api/v1/comments/"+root+"/followers/"+session, nil, "alice")
+				apitest.WantStatus(t, method+" of "+name, answer, http.StatusNoContent)
 				program := written(t, session)
 				if strings.Contains(program, `"node": null`) == fits || !strings.Contains(program, `"kind": "followed_by"`) {
 					t.Fatalf("the command wrote %.2000s, want the link, and the session's node where its id fits", program)
 				}
 
 				forget(t, session)
-				storetest.FollowThreads(t, f.Database, storetest.ThreadFollow{Root: root, Session: session, Follows: method == http.MethodPut})
-				if fixture := written(t, session); fixture != program {
-					t.Errorf("the command wrote\n%.3000s\nand the fixture\n%.3000s", program, fixture)
+				apitest.SeedExec(t, f.Database, "store the same command in the table", `
+					insert into comment_thread_follows (comment_id, session_id, follows, since) values ($1, $2, $3, clock_timestamp())
+					on conflict (comment_id, session_id) do update set follows = excluded.follows, since = excluded.since`,
+					root, session, method == http.MethodPut)
+				if trigger := written(t, session); trigger != program {
+					t.Errorf("the command wrote\n%.3000s\nand the trigger\n%.3000s", program, trigger)
 				}
 			})
 		}
 	}
+}
+
+func TestACommandCountsBesideARowThatTheReleaseBeforeWrote(t *testing.T) {
+	t.Parallel()
+	onEachFollowVersion(t, func(t *testing.T, version string) {
+		f := testserver.NewAnswersFixture(t)
+		root := f.Comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
+		before := func(follows bool) {
+			t.Helper()
+			storetest.FollowThreads(t, f.Database, storetest.ThreadFollow{Root: root, Session: apitest.AnswersSession, Follows: follows})
+		}
+		following := []conversations.CommentThreadFollowerForTest{{SessionID: apitest.AnswersSession, How: recipients.HowExplicit}}
+		for _, step := range []struct {
+			when    string
+			command func()
+			want    []conversations.CommentThreadFollowerForTest
+		}{
+			{"the release before follows", func() { before(true) }, following},
+			{"this one leaves", func() { f.FollowThread(t, version, http.MethodDelete, root, apitest.AnswersSession) }, nil},
+			{"the release before follows again, and its row said so already", func() { before(true) }, following},
+			{"this one follows what stands", func() { f.FollowThread(t, version, http.MethodPut, root, apitest.AnswersSession) }, following},
+			{"the release before leaves", func() { before(false) }, nil},
+			{"this one follows", func() { f.FollowThread(t, version, http.MethodPut, root, apitest.AnswersSession) }, following},
+			{"the release before leaves again, and its row said so already", func() { before(false) }, nil},
+		} {
+			links, _ := threadLinks(t, f, root, apitest.AnswersSession)
+			step.command()
+			got := f.ThreadFollowersOf(t, version, root)
+			if !slices.EqualFunc(got, step.want, func(a, b conversations.CommentThreadFollowerForTest) bool {
+				return a.SessionID == b.SessionID && a.How == b.How
+			}) {
+				t.Fatalf("once %s, the followers are %+v, want %+v", step.when, got, step.want)
+			}
+			added := 1
+			if strings.Contains(step.when, "what stands") {
+				added = 0
+			}
+			if now, _ := threadLinks(t, f, root, apitest.AnswersSession); len(now) != len(links)+added {
+				t.Fatalf("once %s, the thread has %d links to the session, want %d", step.when, len(now), len(links)+added)
+			}
+		}
+	})
 }
 
 func TestOnlyACopySentForFollowingTheThreadSaysSo(t *testing.T) {
