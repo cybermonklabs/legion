@@ -7,9 +7,11 @@ body: |-
   session, for 10 minutes after the answer. Where the ledger cannot be written or read, the message
   goes to the session once more and the listener logs why.
 
-  The delivery ledger now judges the age of each record by the time NATS wrote it, not by the clock
-  of the pod that wrote it, so pods whose clocks differ by minutes take a record over at the same
-  time.
+  The delivery ledger now judges the age of each record from the time NATS wrote it, on the clock of
+  the pod that reads it, not from a time the writing pod put in the record, so a writing pod whose
+  clock runs minutes ahead or behind no longer moves when other pods take its records over or stop
+  taking its answers. A reading pod whose clock runs ahead or behind still reads each record as that
+  much older or younger.
 
   The publish route answers `400` naming `dedupe_key` for a key that begins with `relay.` in a
   message whose source is a publisher's own, such as `github` or `dispatch`, whose key the ledger
