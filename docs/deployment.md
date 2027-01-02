@@ -1619,17 +1619,21 @@ A daemon with no `worker_backends` uses the Oh My Pi launcher.
 ## Implementer on Codex
 
 Set `worker_backends.implementer: codex` to select Codex for every implementer in a project.
-For a limited Kubernetes activation, keep the default Oh My Pi implementer and list fresh issue keys in the daemon's configuration.
+For a limited activation under Kubernetes or actors, keep the default Oh My Pi implementer and list fresh issue keys in the daemon's configuration.
 
 ```yaml
 codex_issues: [EXAMPLE-42]
 ```
 
 On a listed issue, the built-in implementer uses Codex. Other roles use their configured backends.
-Configure the issue before its first Legion admission and give it a microVM placement.
+Configure the issue before its first Legion admission.
+Under Kubernetes, give it a microVM placement.
 Legion retains that issue's disk from the first role launch, including in a repository that otherwise uses virtual workspaces.
 An issue explicitly named under `virtual.issues` cannot also be listed in `codex_issues`.
 Other issues use their existing volume configuration.
+Under actors, each issue's actor keeps its volume until the issue's cleanup, so a listed issue needs no setting of its own.
+Name the Responses gateway in `runtime.actors.env` by an https `LEGION_CODEX_BASE_URL`, because each actor's model token goes to it.
+The tmux runtime refuses `codex_issues`.
 Keep the key in `codex_issues` for the life of an admitted selected issue.
 Removing it blocks future launches and pod replacements until you restore the key.
 If Legion admitted the issue without the key, adding it later blocks launches and pod replacements until you remove it.
