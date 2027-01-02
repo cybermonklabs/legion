@@ -1,0 +1,243 @@
+package absent
+
+import "slices"
+
+const (
+	ReasonLiveness   = "This field shows liveness now. The route roster and the Envoy listener keep no past state."
+	ReasonGraph      = "This field comes from the reference graph now. The graph keeps no history."
+	ReasonComponents = "This field comes from the present component model. The model keeps no history."
+	// ReasonPresentCursor leaves out a cursor that a caller sends only to a read of the present.
+	ReasonPresentCursor = "This field is a cursor of the changes up to the present, which no read at a past time takes."
+	ReasonNoEvent       = "No event records this field."
+	// ReasonPullRequest applies to the pull request attributed to an issue.
+	ReasonPullRequest   = "pull_request_heads keeps only the present state of each pull request, so no record gives the pull request attributed to the issue at the cut."
+	reasonDeliveryState = "No receipt event or reply event gives the time of the state of this delivery attempt."
+	reasonReplyBlock    = "Dispatch keeps no record of the blocks of a comment or a message at the cut: the block index rewrites them with no event. " +
+		ReasonParts
+	// ReasonAnchorBlock applies to the place of an anchored block.
+	ReasonAnchorBlock = "A stored document version records the id of a typed block only. " +
+		"No record gives the place of this block in the document at the cut."
+	// ReasonNoToken applies to a document version.
+	ReasonNoToken         = "Dispatch stored this version with no document token. All such versions are from before 2026-11-03."
+	ReasonCheckRepository = "A migration filled each project's default repository with no event. " +
+		"So the records at a cut do not always give the repository that a check's issue resolved to."
+	reasonUntypedBlockID = "A stored document version records the id of a typed block only. " +
+		"The block index gives the id of an untyped block only for a version that document_indexed_versions holds, " +
+		"and only where no other block of that version has the same text. It gives no id of a table row or a table cell."
+	// ReasonUndatedBlockIndex applies at every cut, even if the index now holds the version.
+	// A write can defer indexing to reconciliation when the index of a version takes many rows
+	// (docs.indexPart), or when the version's tree does not render as the saved Markdown.
+	// Reconciliation re-indexes a version in place.
+	ReasonUndatedBlockIndex = "The block index can be written after a version is saved, and no record gives the time of that write. " +
+		"So at a cut no record gives a check's version, its digest, or whether its words moved after a result."
+	reasonAnchorOrphaned = "No record gives the time at which the mark of this anchor went out of the document. " +
+		"Only an anchor refresh event gives that time."
+	// ReasonAnchorBlockID applies when the newest event at the cut names no block and the
+	// first state event after the cut (or the current row if there is none) names one. A read
+	// of one ask or comment also omits anchor_block, which depends on the id. Otherwise the
+	// answer keeps the event's unpinned anchor or the id that event already named, never the
+	// current row's id. Event logs keep their original anchors. See
+	// asof.CommentAnchorBlocksNotGivenStatement and asof.AskAnchorBlocksNotGivenStatement.
+	ReasonAnchorBlockID = "The backfill of anchor blocks writes this field with no event. " +
+		"No record gives the time of the backfill, so no record gives whether the anchor named a block at the cut."
+	// ReasonAskWording applies when the wording of the newest event at the cut differs from
+	// the first record after it: the next edit's previous wording, the next other state
+	// event's wording, or the current row if no event follows (asof.AsksWordingUnknownStatement).
+	// This also affects derived fields: an agent answer's ask question and an ask search hit's
+	// snippet, with its tree for Dispatch-Trees: 1. Event logs keep their original wording.
+	ReasonAskWording = "The restore of a decided ask's wording changes this field with no event. " +
+		"No record gives the time of the restore, so no record gives the wording at the cut."
+	reasonReviewHashFill = "A fill in an earlier release pinned the content hash of this review with no event. " +
+		"No record gives the time of the fill, so no record gives whether the review held the hash at the cut."
+	// ReasonRewrite applies to the rewrite of an ask.
+	ReasonRewrite = "ask_rewrites keeps only the newest Rewrite of each ask, and no record gives whether it was still running at the cut. " +
+		"So no record gives the rewrite of the ask at the cut."
+	// ReasonParts applies to all asks in past-time answers and to ask events, even if the
+	// ask has not changed since the cut.
+	ReasonParts          = "No writer stores an ask's revision or part ids in its events, so at a cut no record gives them."
+	ReasonProjectDefault = "No event at the cut gives the project default, or a limited member cannot see the historical waiting person today."
+	ReasonMigrationFill  = "A migration filled this value with no event. " +
+		"The records do not give it for an ask whose newest event at the cut is older than 2026-11-04T16:42Z."
+	reasonBody = "The records at the cut do not give the body. " +
+		"Its event cut the body at 32,000 UTF-16 units and an edit after the cut replaced it before post_body_history began, " +
+		"or the author deleted the post after the cut."
+	ReasonGitHub              = "This field is a GitHub read now. A past-time answer makes no GitHub read."
+	ReasonResultQualification = "This field depends on the program's current deploy or the issue's current workflow steps, plan and role holders. " +
+		"A past-time answer reads none of that current state."
+	ReasonThreadMarks  = "user_threads and the agent conversation marks keep only the present state, so no record gives a thread entry at the cut."
+	ReasonPriorityRank = "priority_members keeps only the present membership, so no record gives the priority an issue advanced at the cut."
+)
+
+// StillRequiring is fields with why as the StillRequired of each member that pointers name. It panics
+// where fields hold no member of that pointer, so a row that names one stands for what it leaves out.
+func StillRequiring(why string, fields []Field, pointers ...string) []Field {
+	marked := slices.Clone(fields)
+	for _, pointer := range pointers {
+		at := slices.IndexFunc(marked, func(field Field) bool { return field.Pointer == pointer })
+		if at < 0 {
+			panic("absent.StillRequiring: no member " + pointer + " is left out")
+		}
+		marked[at].StillRequired = why
+	}
+	return marked
+}
+
+// IssueListingFields are the fields of an issue in the listing, each issue at prefix.
+func IssueListingFields(prefix string) []Field {
+	return []Field{
+		{Pointer: prefix + "/route_status", Reason: ReasonLiveness},
+		{Pointer: prefix + "/route_holder", Reason: ReasonLiveness},
+		{Pointer: prefix + "/route_status_reason", Reason: ReasonLiveness},
+		{Pointer: prefix + "/claim_liveness", Reason: ReasonLiveness},
+		{Pointer: prefix + "/components/ids", Reason: ReasonComponents},
+		{Pointer: prefix + "/components/unknown", Reason: ReasonComponents},
+	}
+}
+
+// EventLogFields are the fields of an event of the three event logs. A deleted post's own
+// events lose their body, as attachPostMarks marks them.
+func EventLogFields() []Field {
+	return []Field{
+		{Pointer: "/*/payload/referenced_by_count", Reason: ReasonGraph},
+		{Pointer: "/*/payload/revision", Reason: ReasonParts},
+		{Pointer: "/*/payload/options/*/id", Reason: ReasonParts},
+		{Pointer: "/*/payload/answer/id", Reason: ReasonParts},
+		{Pointer: "/*/payload/body", Reason: reasonBody},
+	}
+}
+
+func UndatedCommentAttempt() []string { return slices.Clone(undatedCommentAttempt) }
+
+func UndatedMessageAttempt() []string { return slices.Clone(undatedMessageAttempt) }
+
+var (
+	undatedCommentAttempt = []string{"state", "reply_id", "envelope_id", "resolve_error", "created_at", "delivery", "session_id"}
+	undatedMessageAttempt = []string{"state", "reply_id", "envelope_id", "created_at", "requested_by", "delivery", "session_id"}
+)
+
+// CommentFields are the fields of a comment at prefix: of a comment route's comment, and of each
+// reply of an ask's thread. Not in the plan's list: the text of the block that the reply names,
+// which the block index rewrites with no event as it rewrites whether the block is removed, and the
+// tree of that text, which an answer carries for a request with display trees; the delivery mode
+// and the session of an attempt, which a send resolves with no event, so for an attempt that no
+// event at the cut dates they are absent too (decision 5); and whether the mark of the comment's
+// anchor was gone, where a write with no event that dates it orphaned the anchor
+// (asof.CommentAnchorsOrphanedNotGivenStatement). The block id of the comment's anchor is absent where
+// an earlier release wrote it with no event that dates it
+// (asof.CommentAnchorBlocksNotGivenStatement).
+func CommentFields(prefix string) []Field {
+	return append(postFields(prefix, undatedCommentAttempt),
+		Field{Pointer: prefix + "/anchor/orphaned", Reason: reasonAnchorOrphaned},
+		Field{Pointer: prefix + "/anchor/block_id", Reason: ReasonAnchorBlockID})
+}
+
+// MessageFields are the fields of an issue message at prefix, with the block that the reply names
+// and the delivery mode and the session of an attempt for the reasons CommentFields gives.
+func MessageFields(prefix string) []Field {
+	return postFields(prefix, undatedMessageAttempt)
+}
+
+func postFields(prefix string, attempt []string) []Field {
+	fields := []Field{
+		{Pointer: prefix + "/body", Reason: reasonBody},
+		{Pointer: prefix + "/reply_block/text", Reason: reasonReplyBlock},
+		{Pointer: prefix + "/reply_block/removed", Reason: reasonReplyBlock},
+		{Pointer: prefix + "/reply_block/text_tree", Reason: reasonReplyBlock},
+	}
+	for _, member := range attempt {
+		fields = append(fields, Field{Pointer: prefix + "/deliveries/*/" + member, Reason: reasonDeliveryState})
+	}
+	return fields
+}
+
+// AskFields are the fields of an ask at prefix. The block id of the ask's anchor is absent where
+// an earlier release wrote it with no event that dates it
+// (asof.AskAnchorBlocksNotGivenStatement). The rewrite of the ask is absent at every cut
+// (ReasonRewrite).
+func AskFields(prefix string) []Field {
+	return append([]Field{
+		{Pointer: prefix + "/referenced_by_count", Reason: ReasonGraph},
+		{Pointer: prefix + "/revision", Reason: ReasonParts},
+		{Pointer: prefix + "/options/*/id", Reason: ReasonParts},
+		{Pointer: prefix + "/answer/id", Reason: ReasonParts},
+		{Pointer: prefix + "/waiting_on_person", Reason: ReasonProjectDefault},
+		{Pointer: prefix + "/approval/documents", Reason: ReasonMigrationFill},
+		{Pointer: prefix + "/anchor/block_id", Reason: ReasonAnchorBlockID},
+		{Pointer: prefix + "/rewrite", Reason: ReasonRewrite},
+	}, AskWordingFields(prefix)...)
+}
+
+// AskWordingFields are the wording of an ask at prefix, which is unknown at a cut where a write
+// with no event changed it at a time that no record gives (asof.AsksWordingUnknownStatement): the
+// question, the options, multiple and the urgency, and the question's tree, which an answer
+// carries for a request with display trees. The trees of an option's label and description are
+// members of the option, so they go out with the options. Not in the plan's list.
+func AskWordingFields(prefix string) []Field {
+	return []Field{
+		{Pointer: prefix + "/question", Reason: ReasonAskWording},
+		{Pointer: prefix + "/options", Reason: ReasonAskWording},
+		{Pointer: prefix + "/multiple", Reason: ReasonAskWording},
+		{Pointer: prefix + "/urgency", Reason: ReasonAskWording},
+		{Pointer: prefix + "/question_tree", Reason: ReasonAskWording},
+	}
+}
+
+// RouteReachFields are the reach of an ask's route at prefix, which the route roster gives now.
+// The route's status reason is not in the plan's list for an ask: it gives the reason for a
+// status, and a past-time answer gives no status.
+func RouteReachFields(prefix string) []Field {
+	return []Field{
+		{Pointer: prefix + "/route_status", Reason: ReasonLiveness},
+		{Pointer: prefix + "/route_holder", Reason: ReasonLiveness},
+		{Pointer: prefix + "/route_status_reason", Reason: ReasonLiveness},
+	}
+}
+
+// DocumentFields are the fields of a document at prefix: the documents of the approval request
+// that its approval awaits, and the content hash of its latest review and that hash's source,
+// which a review whose source is backfill took after its insert with no event and no record of
+// the time.
+func DocumentFields(prefix string) []Field {
+	return []Field{
+		{Pointer: prefix + "/approval/documents", Reason: ReasonMigrationFill},
+		{Pointer: prefix + "/approval/content_sha256", Reason: reasonReviewHashFill},
+		{Pointer: prefix + "/approval/content_sha256_source", Reason: reasonReviewHashFill},
+	}
+}
+
+// BlockFields are the fields of each block at prefix: of the two block routes' blocks, and of the
+// blocks the text route gives.
+func BlockFields(prefix string) []Field {
+	return []Field{
+		{Pointer: prefix + "/token", Reason: ReasonNoEvent},
+		{Pointer: prefix + "/embedding", Reason: ReasonNoEvent},
+		{Pointer: prefix + "/id", Reason: reasonUntypedBlockID},
+		{Pointer: prefix + "/table/rows/*/id", Reason: reasonUntypedBlockID},
+		{Pointer: prefix + "/table/rows/*/cells/*/id", Reason: reasonUntypedBlockID},
+		{Pointer: prefix + "/references", Reason: ReasonGraph},
+	}
+}
+
+// SessionAnswersFields are the fields of an answer that lists what people wrote to a session.
+func SessionAnswersFields() []Field {
+	return []Field{
+		{Pointer: "/items/*/ask/question", Reason: ReasonAskWording},
+		{Pointer: "/items/*/ask/question_tree", Reason: ReasonAskWording},
+	}
+}
+
+// SearchFields are the fields of a search answer. An ask hit's href links the ask's typed block
+// only while the block is a node of the reference graph, which is the graph now: it is left out
+// where the block's document changed after the cut. An ask hit's snippet, and its tree in an
+// answer with display trees, come from the keyword table's version of the ask at the cut, which
+// holds the wording of the ask's newest event at the cut: they are left out where the ask's
+// wording at the cut no record gives (asof.AsksWordingUnknownStatement). The plan's list names the
+// snippet tree, and not the snippet.
+func SearchFields() []Field {
+	return []Field{
+		{Pointer: "/results/*/href", Reason: ReasonGraph},
+		{Pointer: "/results/*/snippet", Reason: ReasonAskWording},
+		{Pointer: "/results/*/snippet_tree", Reason: ReasonAskWording},
+		{Pointer: "/results/*/snippet_tree_task_comments", Reason: ReasonAskWording},
+	}
+}
