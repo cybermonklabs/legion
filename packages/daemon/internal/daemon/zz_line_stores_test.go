@@ -125,7 +125,7 @@ func TestLineStores(t *testing.T) {
 }
 
 func lineStoreNames() []string {
-	return []string{"retrolive", "retroqueued", "retrostopped", "retronosource", "ownnamestep", "ownnameboth"}
+	return []string{"retromerged"}
 }
 
 func stopTask(t *testing.T, r *ownerStepsRig, architect *stepClaimant, task string) {
