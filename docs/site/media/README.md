@@ -60,6 +60,9 @@ poster frame in `<name>.jpg`: the video's first frame, or its last when the walk
 `poster: "last"`, as a cast that opens on an empty prompt does. Commit all three with the
 walkthrough file.
 
+Without `ELEVENLABS_API_KEY`, a line whose words are in the published captions keeps its voice, cut
+from the published video. A new line needs the key.
+
 Iterate on the footage without narrating it, and read the measured clip lengths it prints:
 
 ```bash

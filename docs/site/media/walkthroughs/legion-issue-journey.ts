@@ -2,14 +2,11 @@ import type { Page } from "@playwright/test";
 
 import { expect } from "../harness";
 import {
-  accept,
   admit,
-  closeOnChecks,
   DELIVERY_DATE,
   decisionAnswered,
   file,
   finish,
-  linkPullRequest,
   markRequirements,
   requestSpecApproval,
   SAVED_CART,
@@ -60,8 +57,7 @@ const legionIssueJourney: Walkthrough<Seeded> = {
       id: "done",
       narration: [
         { at: 0.3, text: "Legion took this issue to done:" },
-        { at: "signoff", text: "its architect accepted the change," },
-        { at: "merge", text: "and it closed when its checks passed." },
+        { at: "signoff", text: "its architect accepted the change." },
       ],
       open: async (page, seeded) => {
         await openConversation(page, seeded.done);
@@ -75,9 +71,6 @@ const legionIssueJourney: Walkthrough<Seeded> = {
         await linger(page, 1.2);
         await highlight(page, turns(page).getByText(/^Signed off\./));
         cue("signoff");
-        await linger(page, 2);
-        await highlight(page, statusOf(page));
-        cue("merge");
         await linger(page, 3);
       },
     },
@@ -130,7 +123,6 @@ const legionIssueJourney: Walkthrough<Seeded> = {
     {
       id: "inbox",
       narration: [
-        { at: 0.3, text: "The architect's questions come to your Inbox." },
         { at: "pick", text: "Pick an answer," },
         { at: "answered", text: "and once every one is answered," },
         { at: "approval", text: "it asks you to approve the spec." },
@@ -142,18 +134,17 @@ const legionIssueJourney: Walkthrough<Seeded> = {
         await writeDesign(seeded.next, DELIVERY_DATE);
         await page.goto("/");
         await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
-        await expect(row(page, DECISION)).toBeInViewport({ ratio: 1 });
+        const question = row(page, DECISION).getByText(DECISION).locator("..");
+        await expect(question).toBeInViewport({ ratio: 1 });
+        await question.click();
+        await expect(
+          page.getByTestId("inbox-pane").getByRole("radio", { name: /^Carrier/ })
+        ).toBeInViewport({ ratio: 1 });
       },
       act: async (page, seeded, cue) => {
         await linger(page, 0.5);
-        const question = row(page, DECISION).getByText(DECISION).locator("..");
-        await highlight(page, question);
-        cue("question");
-        await linger(page, 1.2);
-        await question.click();
         const view = page.getByTestId("inbox-pane");
         const carrier = view.getByRole("radio", { name: /^Carrier/ });
-        await expect(carrier).toBeInViewport({ ratio: 1 });
         await expect(view.getByRole("button", { exact: true, name: "Ask back" })).toBeVisible();
         await highlight(page, carrier);
         await carrier.check();
@@ -189,37 +180,6 @@ const legionIssueJourney: Walkthrough<Seeded> = {
         await linger(page, 0.4);
         cue("clear");
         await linger(page, 1.6);
-      },
-    },
-    {
-      id: "close",
-      narration: [
-        { at: "closed", text: "It closes when its checks pass, with no click from you." },
-      ],
-      open: async (page, seeded) => {
-        await linkPullRequest(seeded.next, DELIVERY_DATE);
-        await page.goto(`/issues/${seeded.next.key}`);
-        const details = header(page).getByRole("button", { exact: true, name: "Details" });
-        await expect(details).toHaveAttribute("aria-expanded", "false");
-        await details.click();
-        await expect(details).toHaveAttribute("aria-expanded", "true");
-        await expect(
-          header(page)
-            .getByTestId("issue-details")
-            .getByText(`#${DELIVERY_DATE.pullRequest.number}`)
-        ).toBeVisible();
-        await expect(page.getByRole("heading", { name: "Acceptance criteria" })).toBeVisible();
-      },
-      act: async (page, seeded, cue) => {
-        await linger(page, 0.4);
-        const pill = statusOf(page);
-        await accept(seeded.next, DELIVERY_DATE);
-        await expect(pill).toHaveAttribute("data-issue-status", "in_progress");
-        await linger(page, 0.8);
-        await closeOnChecks(seeded.next);
-        await expect(pill).toHaveAttribute("data-issue-status", "done");
-        cue("closed");
-        await linger(page, 4.2);
       },
     },
   ],

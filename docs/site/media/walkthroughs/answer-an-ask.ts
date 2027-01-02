@@ -70,6 +70,11 @@ const row = (page: Page, question: string) =>
 const retryRow = (page: Page) => row(page, "How many times should a failed delivery be retried?");
 const alertRow = (page: Page) =>
   row(page, "Where should the endpoint's owner hear about failures?");
+const retryCard = (page: Page) =>
+  page
+    .getByTestId("inbox-pane")
+    .locator("article[data-ask-card]")
+    .filter({ hasText: "How many times should a failed delivery be retried?" });
 const waitingOnYou = (page: Page, count = "\\d+") =>
   page.getByRole("button", { name: new RegExp(`^Asks waiting on you: ${count} items?\\b`) });
 const specLink = (page: Page) =>
@@ -92,7 +97,6 @@ const answerAnAsk: Walkthrough<Seeded> = {
     {
       id: "inbox",
       narration: [
-        { at: 0.4, text: "Your Inbox holds the questions agents are waiting on you to answer." },
         { at: "asker", text: "This one is the Planner's." },
         { at: "ask-back", text: "Unclear? Ask back." },
         { at: "pick", text: "Pick an option, and give your reason in a note." },
@@ -104,26 +108,18 @@ const answerAnAsk: Walkthrough<Seeded> = {
         await page.goto("/");
         await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
         await expect(waitingOnYou(page)).toBeInViewport({ ratio: 1 });
+        const question = retryRow(page).getByText(
+          "How many times should a failed delivery be retried?"
+        );
+        await expect(question).toBeInViewport({ ratio: 1 });
+        await question.click();
         await expect(
-          retryRow(page).getByText("How many times should a failed delivery be retried?")
+          retryCard(page).getByRole("radio", { name: /^Until it succeeds/ })
         ).toBeInViewport({ ratio: 1 });
       },
       act: async (page, _seeded, cue) => {
         const countBefore = await waitingOnYouCount(page);
-        await linger(page, 1.5);
-        const question = retryRow(page).getByText(
-          "How many times should a failed delivery be retried?"
-        );
-        await pointTo(page, question);
-        await linger(page, 1.7);
-        await question.click();
-        const card = page
-          .getByTestId("inbox-pane")
-          .locator("article[data-ask-card]")
-          .filter({ hasText: "How many times should a failed delivery be retried?" });
-        await expect(card.getByRole("radio", { name: /^Until it succeeds/ })).toBeInViewport({
-          ratio: 1,
-        });
+        const card = retryCard(page);
         const foot = card.locator("[data-held-foot]");
         await pointTo(
           page,

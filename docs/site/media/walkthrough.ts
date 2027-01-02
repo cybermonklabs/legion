@@ -171,6 +171,36 @@ function captionsFor(text: string, start: number, length: number): Caption[] {
   });
 }
 
+function readCaptions(vtt: string): Caption[] {
+  const seconds = (time: string) =>
+    time.split(":").reduce((total, part) => total * 60 + Number(part), 0);
+  return [...vtt.matchAll(/^([\d:.]+) --> ([\d:.]+)\n(.+)$/gm)].map(([, from, to, text]) => ({
+    from: seconds(from),
+    text,
+    to: seconds(to),
+  }));
+}
+
+function cutPublishedVoice(name: string, line: string, out: string): boolean {
+  const video = join(VIDEOS, `${name}.mp4`);
+  const captionFile = join(VIDEOS, `${name}.vtt`);
+  if (!existsSync(video) || !existsSync(captionFile)) return false;
+  const words = (text: string) => text.replace(/[.,:]$/, "");
+  const wanted = captionsFor(line, 0, 1).map(({ text }) => words(text));
+  const published = readCaptions(readFileSync(captionFile, "utf8"));
+  const first = published.findIndex((_, index) =>
+    wanted.every((text, offset) => words(published[index + offset]?.text ?? "") === text)
+  );
+  if (first === -1) return false;
+  const { from } = published[first];
+  const { to } = published[first + wanted.length - 1];
+  // biome-ignore format: a command's flags read as flag-value pairs
+  run("ffmpeg", [
+    "-y", "-v", "error", "-i", video, "-ss", from.toFixed(3), "-to", to.toFixed(3), "-vn", out,
+  ]);
+  return true;
+}
+
 function vttTime(seconds: number): string {
   const ms = Math.round(seconds * 1000);
   const pad = (value: number, width = 2) => String(value).padStart(width, "0");
@@ -314,9 +344,14 @@ for (const [index, line] of lines.entries()) {
     .digest("hex")
     .slice(0, 16);
   const mp3 = join(work, "narration", `${sections[line.section].id}-${key}.mp3`);
-  if (!existsSync(mp3)) await narrate(line.spoken, mp3, context);
   const speech = mp3.replace(/\.mp3$/, ".speech.wav");
-  if (!existsSync(speech)) {
+  const cut =
+    !existsSync(speech) &&
+    !existsSync(mp3) &&
+    !process.env.ELEVENLABS_API_KEY &&
+    cutPublishedVoice(name, line.text, speech);
+  if (!cut && !existsSync(speech)) {
+    if (!existsSync(mp3)) await narrate(line.spoken, mp3, context);
     const trim = "silenceremove=start_periods=1:start_threshold=-50dB";
     // biome-ignore format: a command's flags read as flag-value pairs
     run("ffmpeg", [
