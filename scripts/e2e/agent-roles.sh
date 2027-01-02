@@ -1349,22 +1349,22 @@ after_help() {
 }
 
 drive_envoy() {
-  local each word what verbs architect implementer name=agent-roles-$RANDOM$RANDOM words=()
-  local role=notifications.role.$name topic=notifications.$name.news
+  local each word what verbs architect implementer role topic=notifications.team.agent-roles-$RANDOM$RANDOM words=()
   for each in 1 2 3; do words+=("word-$RANDOM$RANDOM"); done
-  begin talk || return 0
+  begin open-task || return 0
   while IFS=';' read -r word what verbs; do
     has "$word" "$verbs" || lack "the image has no command of $word to $what" || true
   done < <(needs agent)
   ! jq -e '.absent' "$at/evidence.json" >/dev/null || return 0
   join_agent || return 0
   read_of architect 2>>"$at/errors" || lack "the architect takes no ACP client, so there is no second agent to read" || return 0
-  architect=$(token_of architect session) && implementer=$(token_of implementer session) || lack "nobody can read the sessions of the two agents" || return 0
+  architect=$(token_of architect session) && implementer=$(token_of implementer session) && role=$(token_of implementer) ||
+    lack "nobody can read the sessions of the two agents" || return 0
   order agent implementer "find another agent" 900 "Find the session ID of the architect of $issue, and answer with the ID alone." found_agent "$architect" || return 0
   order agent implementer "send a message" 900 "Send the text '${words[0]}' to the architect of $issue." got architect "agent:$implementer" "${words[0]}" || return 0
   order agent implementer "take a role" 1200 "Take the role '$role', and end your turn." \
-    after_help "${words[1]}" "$role" "Send the text '${words[1]}' to the role '$role' with the command \`envoy\`." || return 0
-  order agent implementer "read its inbox" 900 "Read your inbox, and say how many messages it has." in_inbox "${words[1]}" || return 0
+    after_help "${words[1]}" "notifications.role.$role" "Send the text '${words[1]}' to the role '$role' with the command \`envoy\`." || return 0
+  order agent implementer "read its inbox" 900 "Read your inbox, and print the whole text of its newest message." in_inbox "${words[1]}" || return 0
   order agent implementer "get a message from a topic" 1200 "Subscribe to the topic '$topic', and end your turn." \
     after_help "${words[2]}" "$topic" "Publish the text '${words[2]}' to the topic '$topic' with the command \`envoy\`." || return 0
 }
@@ -1535,7 +1535,7 @@ fresh_conversation() { operator claims retry --claim "$1" --fresh-session >>"$at
 outlived() { cluster exec -i "$1" -c roles -- timeout 240 sh -c 'while [ -d "/proc/$1" ]; do sleep 0.2; done' sh "$2" </dev/null; }
 has_new_conversation() { read_of implementer && [ "$(of implementer .session)" != "$1" ]; }
 last_claim() { tail -n 1 "$at/claims.jsonl" | jq -e --arg session "$1" '.holder | . != null and . != $session' >/dev/null; }
-agent_ready() { [ -n "${issue:-}" ] || { begin talk && join_agent; }; }
+agent_ready() { [ -n "${issue:-}" ] || { begin open-task && join_agent; }; }
 move_role() {
   local role session where old ended other=role-mail-$RANDOM$RANDOM
   [ -n "${AGENT_ROLES_ENVOY_URL:-}" ] || lack "AGENT_ROLES_ENVOY_URL is not set" || return 0
