@@ -178,7 +178,7 @@ func TestApplyFactSettlesAViewByWhetherItsIssueIsRecorded(t *testing.T) {
 		}
 	}
 	event := DispatchIssue{Key: "LEGION-208", Seq: 5, Status: "todo", HandedOver: true, ActorSession: "session", ResolvedRepo: "acme/widgets"}
-	reread := map[string][]string{"LEGION-214": nil}
+	reread := map[string]AncestryRead{"LEGION-214": {Seq: 3}}
 	ancestry := []string{"LEGION-169", "LEGION-168"}
 	view := DispatchIssue{Key: "LEGION-208", Seq: 7, Status: "backlog", ResolvedRepo: "acme/widgets", Ancestry: ancestry, Reread: reread, Observed: true, Delivered: &event}
 	apply("unrecorded", view)

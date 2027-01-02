@@ -310,7 +310,7 @@ func TestATodoHeldUnderAnUnreleasedChildQueuesOnceItsParentLeavesTheLiveTree(t *
 	client := &chainDispatch{issues: map[string]dispatch.Issue{
 		tree:   shownUnder(tree, "in_progress", "", true),
 		parent: shownUnder(parent, "backlog", tree, false),
-		child:  shownUnder(child, "todo", parent, true),
+		child:  observedUnder(child, "todo", parent, 2, true),
 	}}
 	log := quietLogger()
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
@@ -399,9 +399,15 @@ func (l *ancestryLine) deliver(event intake.DispatchIssue) intake.DispatchIssue 
 	return prepared
 }
 
+func observedUnder(key, status, parent string, seq int64, handed bool) dispatch.Issue {
+	issue := shownUnder(key, status, parent, handed)
+	issue.LastSeq = seq
+	return issue
+}
+
 func (l *ancestryLine) queue(key, parent string) intake.DispatchIssue {
 	l.t.Helper()
-	l.client.issues[key] = shownUnder(key, "todo", parent, true)
+	l.client.issues[key] = observedUnder(key, "todo", parent, 2, true)
 	return l.deliver(intake.DispatchIssue{Key: key, Seq: 2, Type: "issue.updated", Status: "todo", Title: key, Parent: parent, Rank: "B", HandedOver: true, ResolvedRepo: "acme/widgets"})
 }
 
@@ -613,7 +619,7 @@ func TestARereadReadsOnlyTheRootsWhoseChainHoldsTheEventsIssue(t *testing.T) {
 
 	line.client.reads = nil
 	prepared, err = line.w.prepareRepository(ctx, intake.DispatchIssue{Key: movedParent, Seq: 3, Type: "issue.updated", Status: "todo", Title: movedParent, Rank: "B", HandedOver: true, ResolvedRepo: "acme/widgets"})
-	if err != nil || len(prepared.Reread) != 1 || !slices.Equal(prepared.Reread[moved], []string{movedParent}) {
+	if err != nil || len(prepared.Reread) != 1 || !slices.Equal(prepared.Reread[moved].Chain, []string{movedParent}) {
 		t.Fatalf("%s's event prepared as %#v, %v; want only %s read again, under %s alone", movedParent, prepared, err, moved, movedParent)
 	}
 	if line.client.reads[keptParent] != 0 {
@@ -649,6 +655,50 @@ func TestAStaleEventOfAMovedAncestorBringsBackNoAncestryHold(t *testing.T) {
 	line.deliver(intake.DispatchIssue{Key: member, Seq: 4, Type: "issue.updated", Status: "backlog", Title: member, Parent: tree, Rank: "A", ResolvedRepo: "acme/widgets"})
 	if _, issue := line.slotted(child); slices.Contains(issue.Ancestry, tree) || !line.waiting(child) {
 		t.Fatalf("%s recorded %#v after %s's stale event at sequence 4; want it still waiting under no live root", child, issue, member)
+	}
+}
+
+func TestAnAncestorsEventRereadsAQueuedRootsCurrentDispatchParent(t *testing.T) {
+	t.Parallel()
+	const tree, oldParent, newParent, intermediate, child = "LEGION-168", "LEGION-169", "LEGION-170", "LEGION-171", "LEGION-214"
+	line := newAncestryLine(t, tree)
+	line.client.issues[oldParent] = shownUnder(oldParent, "backlog", tree, false)
+	line.client.issues[newParent] = shownUnder(newParent, "backlog", "", false)
+	line.client.issues[intermediate] = shownUnder(intermediate, "backlog", tree, false)
+	line.queue(child, oldParent)
+	if slotted, issue := line.slotted(child); slotted || issue == nil || !slices.Equal(issue.Ancestry, []string{oldParent, tree}) {
+		t.Fatalf("queued issue %s: slot=%v issue=%+v; want it held under %s", child, slotted, issue, tree)
+	}
+	if _, err := line.pool.Exec(t.Context(), `insert into child_release_retries
+		(issue, dispatch_seq, attempts, next_at) values ($1, 2, 2, now())`, child); err != nil {
+		t.Fatalf("retain the pending retry the old daemon left for %s: %v", child, err)
+	}
+
+	oldRead := intake.DispatchIssue{Key: oldParent, Seq: 3, Type: "issue.updated", Status: "backlog", Title: oldParent,
+		Parent: tree, Rank: "B", ResolvedRepo: "acme/widgets",
+		Reread: map[string]intake.AncestryRead{child: {Seq: 1, Chain: []string{newParent}}}}
+	if _, err := intake.ApplyFact(t.Context(), line.pool, "dispatch", "older-root-read", oldRead, line.engine, line.admit); err != nil {
+		t.Fatalf("apply the old ancestry read: %v", err)
+	}
+	if slotted, issue := line.slotted(child); slotted || issue == nil || !slices.Equal(issue.Ancestry, []string{oldParent, tree}) {
+		t.Fatalf("an older read changed the queued issue %s: slot=%v issue=%+v", child, slotted, issue)
+	}
+
+	line.client.issues[child] = observedUnder(child, "todo", newParent, 3, true)
+	line.client.issues[oldParent] = shownUnder(oldParent, "backlog", intermediate, false)
+	event := intake.DispatchIssue{Key: oldParent, Seq: 4, Type: "issue.updated", Status: "backlog",
+		Title: oldParent, Parent: intermediate, Rank: "B", ResolvedRepo: "acme/widgets"}
+	line.deliver(event)
+	line.deliver(event)
+
+	slotted, issue := line.slotted(child)
+	if issue == nil || !slices.Equal(issue.Ancestry, []string{newParent}) || !slotted && !line.waiting(child) {
+		t.Fatalf("after the old ancestor's event and replay, %s has slot=%v issue=%+v; want only current parent %s and no hold under %s",
+			child, slotted, issue, newParent, tree)
+	}
+	var attempts int
+	if err := line.pool.QueryRow(t.Context(), `select attempts from child_release_retries where issue = $1`, child).Scan(&attempts); err != nil || attempts != 2 {
+		t.Fatalf("the old daemon's retry for %s has attempts=%d, error=%v; want both attempts retained", child, attempts, err)
 	}
 }
 

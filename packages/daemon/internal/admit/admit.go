@@ -697,16 +697,18 @@ func passFact(fact intake.Fact) bool {
 	return false
 }
 
-func (a *Admission) applyReread(ctx context.Context, tx pgx.Tx, reread map[string][]string) error {
+func (a *Admission) applyReread(ctx context.Context, tx pgx.Tx, reread map[string]intake.AncestryRead) error {
 	for _, key := range slices.Sorted(maps.Keys(reread)) {
+		read := reread[key]
 		stored, err := a.store.Issue(ctx, tx, key)
 		if err != nil {
 			return fmt.Errorf("read admission issue %s: %w", key, err)
 		}
-		if stored == nil || stored.Status != "todo" || !claim.IsTreeRoot(stored.Key, stored.Tree) {
+		if stored == nil || stored.Status != "todo" || stored.StoppedBy != "" ||
+			!claim.IsTreeRoot(stored.Key, stored.Tree) || stored.Outdates(record.ReadSeq, read.Seq) {
 			continue
 		}
-		ancestry, err := a.engine.Ancestry(ctx, tx, *stored, reread[key])
+		ancestry, err := a.engine.Ancestry(ctx, tx, *stored, read.Chain)
 		if err != nil {
 			return fmt.Errorf("read whether %s ran as a tree of its own: %w", key, err)
 		}

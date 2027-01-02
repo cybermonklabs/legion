@@ -701,7 +701,7 @@ func TestADispatchIssueFactThatSetsOrChangesAParentRunsItsOwnPass(t *testing.T) 
 				Parent: "LEGION-P1", Rank: "Z", HandedOver: handed}},
 		{name: "an event with a re-read of a root's chain", recorded: new(queuedRoot(moved, "", "Z", 1)),
 			fact: intake.DispatchIssue{Key: moved, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "renamed",
-				Rank: "Z", HandedOver: handed, Reread: map[string][]string{"LEGION-ELSEWHERE": {"LEGION-P9"}}}},
+				Rank: "Z", HandedOver: handed, Reread: map[string]intake.AncestryRead{"LEGION-ELSEWHERE": {Seq: 3, Chain: []string{"LEGION-P9"}}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

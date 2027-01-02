@@ -2128,12 +2128,18 @@ func (w *workflowRuntime) withAncestry(ctx context.Context, issue intake.Dispatc
 	}); err != nil {
 		return issue, fmt.Errorf("read the queued roots whose chain holds %s: %w", issue.Key, err)
 	}
-	if len(roots) != 0 && recorded != nil {
-		walk[issue.Key] = issue.Parent
-	}
 	for i := range roots {
 		root := &roots[i]
-		chain, err := w.chainOf(ctx, walk, root.Key, intake.ParentKey(root.Parent))
+		shown, err := w.dispatch.IssueRow(ctx, root.Key)
+		if err != nil {
+			w.log.Warn("workflow: cannot read the queued root's current parent", "root", root.Key, "error", err)
+			continue
+		}
+		if shown.Key != root.Key || shown.Status != "todo" || !shown.HandedOver ||
+			root.Outdates(record.ReadSeq, shown.LastSeq) {
+			continue
+		}
+		chain, err := w.chainOf(ctx, walk, root.Key, intake.ParentKey(shown.Parent))
 		if err != nil {
 			w.log.Warn("workflow: a queued root's Dispatch chain was not read again, so its record keeps the one it has",
 				"root", root.Key, "event", issue.Key, "ancestry", root.Ancestry, "error", err)
@@ -2143,9 +2149,9 @@ func (w *workflowRuntime) withAncestry(ctx context.Context, issue intake.Dispatc
 			continue
 		}
 		if issue.Reread == nil {
-			issue.Reread = map[string][]string{}
+			issue.Reread = make(map[string]intake.AncestryRead)
 		}
-		issue.Reread[root.Key] = chain
+		issue.Reread[root.Key] = intake.AncestryRead{Seq: shown.LastSeq, Chain: chain}
 	}
 	return issue, nil
 }

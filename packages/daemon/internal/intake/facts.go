@@ -39,6 +39,11 @@ type DispatchReport struct {
 
 func (f DispatchReport) namedIssue() (string, bool) { return f.Issue, true }
 
+type AncestryRead struct {
+	Seq   int64
+	Chain []string
+}
+
 type DispatchIssue struct {
 	Key          string
 	CreatedAt    time.Time
@@ -95,7 +100,7 @@ type DispatchIssue struct {
 
 	Ancestry []string
 
-	Reread map[string][]string
+	Reread map[string]AncestryRead
 
 	ClaimedBy  string
 	ClaimKnown bool
