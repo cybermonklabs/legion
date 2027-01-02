@@ -105,8 +105,7 @@ To keep roles and their messages in the role service, add `aws:RoleService` on a
 Register both of its entries, `role-service/-/*` and `role-storage/-/*`, with its task role's ARN before you deploy it.
 The role is called `<namePrefix><component name>-task-role` under `iamPath`, so its ARN is known before the role exists.
 Make its stores with the hub's `topology` input first, because the service is not ready without them.
-On a single-server hub, set `syncAlways`.
-Without it, a power loss can take a message that the service answered as stored.
+That input needs a hub of three servers and keeps three copies of each store, so a message that the service answered as stored survives the loss of one server.
 
 On Google, give `gcp:ClusteredNatsHub` a `listener` and set `bucketProvisioning.seedSecretName` and `bucketProvisioning.seedSecretKey` to a Kubernetes Secret in the hub's namespace.
 Register that seed's public key with the same [bucket grant](docs/buckets.md#the-bucket-operators-grant).
