@@ -174,6 +174,15 @@ type shutdownServer interface {
 	WaitForShutdown()
 }
 
+// ObserveLoginFailures records the test relay close and broker auth timeout boundaries.
+func (s *Server) ObserveLoginFailures(observe func(peer, phase string)) {
+	s.relay.loginObserver.Store(&observe)
+	s.log.loginObserver.Store(&observe)
+	if srv := s.natsServer(); srv != nil {
+		srv.SetLoggerV2(s.log, true, false, false)
+	}
+}
+
 func (s *Server) URL() string { return s.url }
 
 func (s *Server) Name() string { return s.name }
@@ -1270,7 +1279,7 @@ func (s *Server) begin(t testing.TB, end waitEnd) *launching {
 		t.Fatalf("create the NATS server: %v", err)
 	}
 	failed := s.log.newRun()
-	srv.SetLoggerV2(s.log, opts.Debug, opts.Trace, false)
+	srv.SetLoggerV2(s.log, opts.Debug || s.log.loginObserver.Load() != nil, opts.Trace, false)
 	launch := &launching{
 		stop: newServerStop(s, srv), srv: srv, jetStream: opts.JetStream, routing: routeOptionsOf(opts),
 		returned: make(chan struct{}), failed: failed, began: began, starting: observeBegin(), started: time.Now(), end: end,
@@ -1502,6 +1511,7 @@ func serverOptions(path string, serverArgs []string, store, host string, options
 }
 
 type logCapture struct {
+	loginObserver              atomic.Pointer[func(string, string)]
 	mu                         sync.Mutex
 	text                       strings.Builder
 	fatal                      bool
@@ -1556,7 +1566,15 @@ func (c *logCapture) Fatalf(format string, args ...any) {
 		}
 	}
 }
-func (c *logCapture) Debugf(format string, args ...any) { c.write("DBG", format, args...) }
+func (c *logCapture) Debugf(format string, args ...any) {
+	if observe := c.loginObserver.Load(); observe != nil {
+		if strings.HasPrefix(format, "Authorization callout response not received in time") {
+			(*observe)("", "authorization reply timed out")
+		}
+		return
+	}
+	c.write("DBG", format, args...)
+}
 func (c *logCapture) Tracef(format string, args ...any) { c.write("TRC", format, args...) }
 
 func (c *logCapture) String() string {

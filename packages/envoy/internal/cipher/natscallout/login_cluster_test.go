@@ -3,11 +3,13 @@
 package natscallout
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"net/http"
 	"os"
 	"regexp"
@@ -85,6 +87,7 @@ type levelHubs struct {
 	cluster     *testnats.Cluster
 	probe       testnats.RouteProbeUsers
 	moves       atomic.Int64
+	loginTraces *loginFallbackTraces
 	signInsHeld sync.RWMutex
 	judged      []bool
 	judges      loginJudges
@@ -183,9 +186,13 @@ func (h *levelHubs) restart(t *testing.T, index, level int) {
 	h.judges.leave()
 	h.moves.Add(1)
 	h.judged[index] = h.judge
+	h.markLoginMove(index, level, "stop begins")
 	h.cluster.RestartMember(t, index, h.clusterConfig(t, level, false))
+	h.markLoginMove(index, level, "member restarted")
 	h.cluster.AwaitReady(t)
+	h.markLoginMove(index, level, "routes ready")
 	h.cluster.AwaitInterest(t, authSubject)
+	h.markLoginMove(index, level, "signer interest visible")
 	h.moves.Add(1)
 }
 
@@ -280,9 +287,20 @@ func (h *levelHubs) underSignIns(t *testing.T, when string, move func()) {
 }
 
 func (h *levelHubs) signIn(server int) error {
-	try := func(urls ...string) (settled bool, err error) {
+	try := func(trace *loginFallbackTrace, urls ...string) (settled bool, err error) {
 		before, began := h.moves.Load(), time.Now()
-		client, err := nats.Connect(strings.Join(urls, ","), levelClient("client")...)
+		options := levelClient("client")
+		if trace != nil {
+			options = append(options, trace.option)
+		}
+		client, err := nats.Connect(strings.Join(urls, ","), options...)
+		if trace != nil {
+			if err != nil {
+				trace.record("", "fallback failed", err.Error())
+			} else {
+				trace.record(client.ConnectedUrl(), "fallback admitted", "")
+			}
+		}
 		if err == nil {
 			client.Close()
 		} else {
@@ -290,17 +308,221 @@ func (h *levelHubs) signIn(server int) error {
 		}
 		return before%2 == 0 && before == h.moves.Load(), err
 	}
-	settled, err := try(h.cluster.Servers[server].URL())
+	settled, err := try(nil, h.cluster.Servers[server].URL())
 	if err == nil {
 		return nil
 	}
 	if settled {
 		return fmt.Errorf("a sign-in failed at server %d while each server ran: %w", server, err)
 	}
-	if _, err := try(h.urls(server)...); err != nil {
+	var trace *loginFallbackTrace
+	if h.loginTraces != nil {
+		trace = h.loginTraces.begin(h, h.cluster.Servers[server].URL(), err.Error())
+	}
+	if _, err := try(trace, h.urls(server)...); err != nil {
 		return fmt.Errorf("a client that a stop failed at server %d did not get in at its next try: %w", server, err)
 	}
 	return nil
+}
+
+type loginFallbackTraces struct {
+	mu       sync.Mutex
+	moves    []loginTraceMove
+	boundary []loginTraceEvent
+	calls    map[string]*loginFallbackTrace
+	closed   bool
+}
+
+type loginFallbackTrace struct {
+	mu     sync.Mutex
+	h      *levelHubs
+	name   string
+	dialer net.Dialer
+	events []loginTraceEvent
+}
+
+type loginTraceEvent struct {
+	At     time.Time
+	Move   int64
+	Server string
+	Phase  string
+	Detail string
+}
+
+func (all *loginFallbackTraces) begin(h *levelHubs, originalServer, originalError string) *loginFallbackTrace {
+	all.mu.Lock()
+	defer all.mu.Unlock()
+	if all.closed {
+		return nil
+	}
+	name := fmt.Sprintf("roll-login-%d", len(all.calls)+1)
+	call := &loginFallbackTrace{h: h, name: name}
+	all.calls[name] = call
+	call.record(originalServer, "fallback began", originalError)
+	return call
+}
+
+func (all *loginFallbackTraces) handler(signer int, name, server string, arrived time.Time) {
+	all.mu.Lock()
+	call := all.calls[name]
+	all.mu.Unlock()
+	if call != nil {
+		call.record(server, "signer decoded request", fmt.Sprintf("signer %d, received %s", signer, arrived.Format(time.RFC3339Nano)))
+	}
+}
+
+func (h *levelHubs) observeLoginBoundaries() {
+	all := h.loginTraces
+	for _, server := range h.cluster.Servers {
+		endpoint := server.URL()
+		server.ObserveLoginFailures(func(peer, phase string) {
+			event := loginTraceEvent{At: time.Now(), Move: h.moves.Load(), Server: endpoint, Phase: phase, Detail: peer}
+			all.mu.Lock()
+			if !all.closed {
+				all.boundary = append(all.boundary, event)
+			}
+			all.mu.Unlock()
+		})
+	}
+}
+
+func (all *loginFallbackTraces) print(t *testing.T) {
+	t.Helper()
+	all.mu.Lock()
+	all.closed = true
+	calls := maps.Clone(all.calls)
+	moves := slices.Clone(all.moves)
+	boundary := slices.Clone(all.boundary)
+	all.mu.Unlock()
+	raw, err := json.Marshal(boundary)
+	if err == nil {
+		t.Logf("login relay and broker events %s", raw)
+	} else {
+		t.Errorf("encode login relay and broker events: %v", err)
+	}
+	line, err := json.Marshal(moves)
+	if err == nil {
+		t.Logf("login move phases %s", line)
+	} else {
+		t.Errorf("encode login move phases: %v", err)
+	}
+	for _, name := range slices.Sorted(maps.Keys(calls)) {
+		call := calls[name]
+		call.mu.Lock()
+		events := slices.Clone(call.events)
+		call.mu.Unlock()
+		line, err := json.Marshal(events)
+		if err != nil {
+			t.Errorf("encode fallback trace %s: %v", name, err)
+			continue
+		}
+		t.Logf("login fallback %s %s", name, line)
+	}
+}
+
+func (call *loginFallbackTrace) record(server, phase, detail string) {
+	at := time.Now()
+	move := call.h.moves.Load()
+	call.mu.Lock()
+	call.events = append(call.events, loginTraceEvent{At: at, Move: move, Server: server, Phase: phase, Detail: detail})
+	call.mu.Unlock()
+}
+
+func (call *loginFallbackTrace) option(opts *nats.Options) error {
+	call.dialer = net.Dialer{Timeout: opts.Timeout}
+	opts.Name = call.name
+	opts.CustomDialer = call
+	return nil
+}
+
+func (call *loginFallbackTrace) Dial(network, address string) (net.Conn, error) {
+	call.record(address, "dial", "")
+	conn, err := call.dialer.Dial(network, address)
+	if err != nil {
+		call.record(address, "dial error", err.Error())
+		return nil, err
+	}
+	call.record(address, "TCP connected", conn.LocalAddr().String())
+	return &tracedLoginSocket{Conn: conn, call: call, address: address}, nil
+}
+
+type tracedLoginSocket struct {
+	net.Conn
+	call           *loginFallbackTrace
+	address        string
+	prefix         [40]byte
+	prefixLen      int
+	handshakeEnded bool
+}
+
+func (sock *tracedLoginSocket) Read(buf []byte) (int, error) {
+	n, err := sock.Conn.Read(buf)
+	if !sock.handshakeEnded {
+		sock.readHandshake(buf[:n])
+	}
+	if err != nil && !sock.handshakeEnded {
+		sock.call.record(sock.address, "read error", err.Error())
+	}
+	return n, err
+}
+
+func (sock *tracedLoginSocket) readHandshake(raw []byte) {
+	for _, b := range raw {
+		if b != '\n' {
+			if sock.prefixLen < len(sock.prefix) {
+				sock.prefix[sock.prefixLen] = b
+				sock.prefixLen++
+			}
+			continue
+		}
+		op := string(sock.prefix[:sock.prefixLen])
+		sock.prefixLen = 0
+		switch {
+		case strings.HasPrefix(op, "INFO "):
+			sock.call.record(sock.address, "read INFO", "")
+		case strings.HasPrefix(op, "-ERR"):
+			detail := "other rejection"
+			if strings.Contains(op, "Authorization Violation") {
+				detail = "authorization violation"
+			}
+			sock.call.record(sock.address, "read -ERR", detail)
+			sock.handshakeEnded = true
+			return
+		case strings.HasPrefix(op, "PONG"):
+			sock.call.record(sock.address, "read PONG", "")
+			sock.handshakeEnded = true
+			return
+		}
+	}
+}
+
+func (sock *tracedLoginSocket) Write(buf []byte) (int, error) {
+	if bytes.HasPrefix(buf, []byte("CONNECT ")) {
+		sock.call.record(sock.address, "write CONNECT", "")
+	}
+	n, err := sock.Conn.Write(buf)
+	if err != nil {
+		sock.call.record(sock.address, "write error", err.Error())
+	}
+	return n, err
+}
+
+type loginTraceMove struct {
+	At     time.Time
+	Epoch  int64
+	Member int
+	Level  int
+	Phase  string
+}
+
+func (h *levelHubs) markLoginMove(index, level int, phase string) {
+	if h.loginTraces == nil {
+		return
+	}
+	event := loginTraceMove{At: time.Now(), Epoch: h.moves.Load(), Member: index, Level: level, Phase: phase}
+	h.loginTraces.mu.Lock()
+	h.loginTraces.moves = append(h.loginTraces.moves, event)
+	h.loginTraces.mu.Unlock()
 }
 
 func signerAt(t *testing.T, server *testnats.Server) string {
@@ -354,12 +576,16 @@ func startLevelService(t *testing.T, urls []string, keys testnats.CalloutKeys) (
 	return startLevelServiceAs(t, "", urls, keys)
 }
 
-func startLevelServiceAs(t *testing.T, signer string, urls []string, keys testnats.CalloutKeys) (*Service, *levelDecisions) {
+func startLevelServiceAs(t *testing.T, signer string, urls []string, keys testnats.CalloutKeys, observe ...func(name, server string, received time.Time)) (*Service, *levelDecisions) {
 	t.Helper()
 	settings := serviceSettings(t, urls[0], keys)
 	settings.URLs = urls
 	decisions := &levelDecisions{signer: signer}
-	return startServiceWith(t, settings, Deps{Metrics: NewMetrics(metrics.New())}, decisions.decide), decisions
+	deps := Deps{Metrics: NewMetrics(metrics.New())}
+	if len(observe) != 0 {
+		deps.observeLoginRequest = observe[0]
+	}
+	return startServiceWith(t, settings, deps, decisions.decide), decisions
 }
 
 func requireLoginLevel(t *testing.T, service *Service, want int) {
@@ -785,12 +1011,17 @@ func TestLoginLevelHubGivesAnOlderServiceNothingBesideTheOthersOnOneServer(t *te
 func TestLoginLevelFollowARaiseAndALowering(t *testing.T) {
 	t.Parallel()
 	h := startLevelHubs(t, 0)
+	h.loginTraces = &loginFallbackTraces{calls: map[string]*loginFallbackTrace{}}
+	h.observeLoginBoundaries()
 	services := make([]*Service, 2)
 	decisions := make([]*levelDecisions, 2)
 	for index := range services {
-		services[index], decisions[index] = startLevelService(t, h.urls(index), h.keys)
+		services[index], decisions[index] = startLevelServiceAs(t, "", h.urls(index), h.keys, func(name, server string, received time.Time) {
+			h.loginTraces.handler(index, name, server, received)
+		})
 		require.Equal(t, h.cluster.URLs()[index], hubConn(t, services[index]).ConnectedUrl())
 	}
+	t.Cleanup(func() { h.loginTraces.print(t) })
 	stop := h.signIns(t)
 	for _, level := range []int{1, 0} {
 		for index := range h.cluster.Servers {

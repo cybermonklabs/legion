@@ -13,17 +13,19 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 )
 
 type relay struct {
-	listener   *net.TCPListener
-	target     func() (string, error)
-	clientPort bool
-	announce   string
-	done       chan struct{}
-	closing    sync.Once
+	listener      *net.TCPListener
+	target        func() (string, error)
+	clientPort    bool
+	announce      string
+	done          chan struct{}
+	closing       sync.Once
+	loginObserver atomic.Pointer[func(string, string)]
 
 	mu      sync.Mutex
 	gate    chan struct{}
@@ -64,14 +66,22 @@ func (r *relay) serve() {
 	}
 }
 
+func (r *relay) observeLoginClose(client net.Conn, reason string) {
+	if observe := r.loginObserver.Load(); observe != nil {
+		(*observe)(client.RemoteAddr().String(), reason)
+	}
+}
+
 func (r *relay) join(client net.Conn) {
 	address, err := r.target()
 	if err != nil {
+		r.observeLoginClose(client, "relay closed: no backend")
 		_ = client.Close()
 		return
 	}
 	upstream, err := net.Dial("tcp", address)
 	if err != nil {
+		r.observeLoginClose(client, "relay closed: backend dial failed")
 		_ = client.Close()
 		return
 	}
@@ -126,6 +136,11 @@ func (r *relay) joinClient(client, upstream net.Conn) {
 			}
 		}
 		if err != nil {
+			reason := "relay closed: backend read failed"
+			if errors.Is(err, io.EOF) {
+				reason = "relay closed: backend EOF"
+			}
+			r.observeLoginClose(client, reason)
 			return
 		}
 	}
