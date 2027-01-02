@@ -627,6 +627,19 @@ func seedContentCatalog(t *testing.T, database *Store, allocated []string) {
 	seedContentRows(t, database, allocated, contentSeedOverrides)
 }
 
+// letClosedTablesTakeRows lets a test plant the rows that the release before left in the tables that take none any more.
+func letClosedTablesTakeRows(t *testing.T, database *Store) {
+	t.Helper()
+	changeRow(t, database, `
+		do $$
+		declare closed regclass;
+		begin
+		  for closed in select tgrelid::regclass from pg_trigger where tgname = 'old_links_closed' loop
+		    execute format('alter table %s disable trigger old_links_closed', closed);
+		  end loop;
+		end $$`)
+}
+
 func seedContentRows(t *testing.T, database *Store, allocated []string, overrides func(string) map[string]string) {
 	t.Helper()
 	ctx := context.Background()
@@ -635,6 +648,7 @@ func seedContentRows(t *testing.T, database *Store, allocated []string, override
 		t.Fatal(err)
 	}
 	defer conn.Release()
+	letClosedTablesTakeRows(t, database)
 	tables, err := seedTables(ctx, conn.Conn())
 	if err != nil {
 		t.Fatal(err)

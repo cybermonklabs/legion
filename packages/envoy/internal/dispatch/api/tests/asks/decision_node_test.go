@@ -91,20 +91,20 @@ func TestATieToAnotherIssueIsRefusedOnEveryWritePath(t *testing.T) {
 		t.Fatalf("settlement refused the browser's write, want it stored")
 	}
 	address := browser.Address("b1")
-	if held := apitest.CurrentTies(t, database, address, graphstore.TupleShaped); len(held) != 1 || held[0].ToID != issue.Key+"/spec#r1" {
+	if held := apitest.StoredBlockLinks(t, database, browser.Id, "b1", graphstore.TupleShaped); len(held) != 1 || held[0].To.ID != issue.Key+"/spec#r1" {
 		t.Errorf("the browser's decision states the shaped %+v, want its tie inside %s alone", held, issue.Key)
 	}
-	if held := apitest.CurrentTies(t, database, address, graphstore.TupleFromAsk); len(held) != 0 {
+	if held := apitest.StoredBlockLinks(t, database, browser.Id, "b1", graphstore.TupleFromAsk); len(held) != 0 {
 		t.Errorf("the browser's decision states the from_ask %+v, want none to an ask of %s", held, other.Key)
 	}
 	var rows int
 	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from block_refs where artifact_id = $1 and block_id = 'b1' and (to_id = $2 or to_id like $3)
+		select count(*) from text_links where from_kind = 'artifact' and from_id = $1 and block_id = 'b1' and (to_id = $2 or to_id like $3)
 	`, browser.Id, foreignAsk, other.Key+"/%").Scan(&rows); err != nil {
-		t.Fatalf("count the browser's rows into %s: %v", other.Key, err)
+		t.Fatalf("count the browser's links into %s: %v", other.Key, err)
 	}
 	if rows != 0 {
-		t.Errorf("the browser's decision holds %d block_refs rows into %s, want none", rows, other.Key)
+		t.Errorf("the browser's decision holds %d links into %s, want none", rows, other.Key)
 	}
 	requireDecidedBy(t, database, "the browser's tied decision", address, "alice")
 }

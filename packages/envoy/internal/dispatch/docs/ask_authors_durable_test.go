@@ -553,7 +553,8 @@ func TestADecisionThatAWriteRenamesIsDecidedByItsAuthorInTheVersionOfThatWrite(t
 	}
 	var deciders []string
 	if err := pair.database.Pool.QueryRow(t.Context(), `
-		select coalesce(array_agg(to_id order by block_id), '{}') from block_refs where artifact_id = $1::uuid and kind = $2
+		select coalesce(array_agg(t.to_id order by t.from_id), '{}') from graph_ties t join artifacts a on a.id = $1::uuid
+		where t.from_kind = 'block' and starts_with(t.from_id, a.ref_key || '#') and t.kind = $2
 	`, pair.artifactID, graphstore.TupleDecidedBy).Scan(&deciders); err != nil {
 		t.Fatal(err)
 	}

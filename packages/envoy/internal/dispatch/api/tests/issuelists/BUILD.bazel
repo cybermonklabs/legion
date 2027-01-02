@@ -80,7 +80,6 @@ go_test(
         "//packages/envoy/internal/dispatch/platform/labelfold",
         "//packages/envoy/internal/dispatch/prioritystore",
         "//packages/envoy/internal/dispatch/refs",
-        "//packages/envoy/internal/dispatch/refs/refstest",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/sqlstate/sqlstatetest",
         "//packages/envoy/internal/dispatch/store/storetest",

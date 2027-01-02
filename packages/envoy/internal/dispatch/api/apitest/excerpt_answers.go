@@ -6,8 +6,12 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -37,33 +41,46 @@ func CreateExcerptTargetIssue(t *testing.T, handler http.Handler, project, title
 	return CreatedIssue(t, fmt.Sprintf("create target issue %q in %s", title, project), CreateIssueUnder(t, handler, project, title, "", nil))
 }
 
-type storedRefRow struct {
-	Seq *int64
+type StoredLink struct {
+	BlockID, Kind          string
+	To                     refs.Target
+	CreatedAt              time.Time
+	CreatedVersion         int
+	SourceSeq, SourceEvent int64
+	Transaction            string
 }
 
-func ReadArtifactRefRows(t *testing.T, database *store.Store, artifactID string) map[refs.Target]storedRefRow {
+func StoredLinks(t *testing.T, database *store.Store, artifactID string) []StoredLink {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select to_kind, to_id, source_seq
-		from refs where from_kind = 'artifact' and from_id = $1
+		select block_id, kind, to_kind, to_id, created_at, coalesce(created_version, 0), coalesce(source_seq, 0), coalesce(source_event, 0), xmin::text
+		from text_links where from_kind = 'artifact' and from_id = $1
+		order by block_id collate "C", kind, to_kind, to_id collate "C"
 	`, artifactID)
 	if err != nil {
-		t.Fatalf("read refs of %s: %v", artifactID, err)
+		t.Fatalf("read the links of %s: %v", artifactID, err)
 	}
-	defer rows.Close()
-	out := map[refs.Target]storedRefRow{}
-	for rows.Next() {
-		var target refs.Target
-		var row storedRefRow
-		if err := rows.Scan(&target.Kind, &target.ID, &row.Seq); err != nil {
-			t.Fatalf("scan ref of %s: %v", artifactID, err)
-		}
-		out[target] = row
+	links, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (StoredLink, error) {
+		var link StoredLink
+		err := row.Scan(&link.BlockID, &link.Kind, &link.To.Kind, &link.To.ID, &link.CreatedAt, &link.CreatedVersion, &link.SourceSeq, &link.SourceEvent, &link.Transaction)
+		return link, err
+	})
+	if err != nil {
+		t.Fatalf("read the links of %s: %v", artifactID, err)
 	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate refs of %s: %v", artifactID, err)
-	}
-	return out
+	return links
+}
+
+func StoredBlockLinks(t *testing.T, database *store.Store, artifactID, blockID, kind string) []StoredLink {
+	t.Helper()
+	return slices.DeleteFunc(StoredLinks(t, database, artifactID), func(link StoredLink) bool {
+		return link.BlockID != blockID || link.Kind != kind
+	})
+}
+
+func StoredLinksTo(t *testing.T, database *store.Store, artifactID string, target refs.Target) []StoredLink {
+	t.Helper()
+	return slices.DeleteFunc(StoredLinks(t, database, artifactID), func(link StoredLink) bool { return link.To != target })
 }
 
 func LatestArtifactEventID(t *testing.T, database *store.Store, issueKey, eventType, artifactID string, versionNumber int) int64 {

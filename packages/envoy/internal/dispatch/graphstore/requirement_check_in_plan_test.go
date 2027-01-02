@@ -37,7 +37,7 @@ type indexRead struct {
 
 // TestTheRequirementCheckIndexAloneServesItsReads holds the reads
 // graph_tuples_requirement_check_in serves to it under each plan-cache mode, as refs' inbound edge
-// read sends them, to_kind written as a literal and to_id as `(select $1::text)`: graph_edges'
+// read sends them, to_kind written as a literal and to_id as `(select $1::text)`: graph_ties'
 // general tuple arm reading the tuples into one requirement and into one check, and the arm for
 // requirements and checks that the next change of INFRA-1253 adds reading the tuples into one
 // issue. Each reads the log by an index-only scan of that index, fetches no heap page and sorts
@@ -52,9 +52,9 @@ func TestTheRequirementCheckIndexAloneServesItsReads(t *testing.T) {
 	seedAnIssueOfManyTuples(t, ctx, pool)
 	reads := []indexRead{
 		{name: "into requirement", arm: "edge",
-			statement: recordedStatement{sql: `select * from graph_edges where to_kind = 'requirement' and to_id = ` + refsInboundID, args: []any{armRequirementID}}},
+			statement: recordedStatement{sql: `select * from graph_ties where to_kind = 'requirement' and to_id = ` + refsInboundID, args: []any{armRequirementID}}},
 		{name: "into check", arm: "edge",
-			statement: recordedStatement{sql: `select * from graph_edges where to_kind = 'check' and to_id = ` + refsInboundID, args: []any{armCheckID}}},
+			statement: recordedStatement{sql: `select * from graph_ties where to_kind = 'check' and to_id = ` + refsInboundID, args: []any{armCheckID}}},
 		{name: "arm into issue", examined: armIssueArmTuples,
 			statement: recordedStatement{sql: requirementCheckArmIntoOneNode(t, "issue"), args: []any{armIssueID}}},
 	}
@@ -115,7 +115,7 @@ func seedAnIssueOfManyTuples(t *testing.T, ctx context.Context, pool *store.Pool
 			name: "tuples of other kinds",
 			rows: armIssueOtherKinds,
 			sql: insert + `select (array['block', 'comment', 'ask'])[n % 3 + 1], 'ARM/o' || n,
-				(array['mentions', 'anchored_to', 'owned_by'])[n % 3 + 1], 'issue', '` + armIssueID + `',
+				(array['decided_by', 'anchored_to', 'owned_by'])[n % 3 + 1], 'issue', '` + armIssueID + `',
 				` + at + `, ` + who + `, 8000000 + n, true from generate_series(0, $1::bigint) as n`,
 		},
 		{
@@ -143,7 +143,7 @@ func seedAnIssueOfManyTuples(t *testing.T, ctx context.Context, pool *store.Pool
 			name: "the general arm's tuples into the requirement and the check",
 			rows: intoTheNodeTuples,
 			sql: insert + `select case when n % 2 = 0 then 'block' else 'lens' end, 'ARM/r' || n,
-				case when n % 2 = 0 then 'mentions' else 'triggered_by' end,
+				case when n % 2 = 0 then 'decided_by' else 'triggered_by' end,
 				case when n < 20 then 'requirement' else 'check' end,
 				case when n < 20 then '` + armRequirementID + `' else '` + armCheckID + `' end,
 				` + at + `, ` + who + `, 8400000 + n, true from generate_series(0, $1::bigint) as n`,
@@ -152,7 +152,7 @@ func seedAnIssueOfManyTuples(t *testing.T, ctx context.Context, pool *store.Pool
 			name: "tuples into other requirements and checks",
 			rows: intoOtherNodesTuples,
 			sql: insert + `select case when n % 2 = 0 then 'block' else 'lens' end, 'ARM/u' || n,
-				case when n % 2 = 0 then 'mentions' else 'triggered_by' end,
+				case when n % 2 = 0 then 'decided_by' else 'triggered_by' end,
 				case when n % 3 = 0 then 'check' else 'requirement' end, 'arm-other-' || (n % 400),
 				` + at + `, ` + who + `, 8500000 + n, true from generate_series(0, $1::bigint) as n`,
 		},

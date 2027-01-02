@@ -37,12 +37,12 @@ func drainAskBlockChanges(t *testing.T, database *store.Store, service *docs.Ser
 	})
 }
 
-// askRefsTo is how many rows of refs the ask writes to the issue key: the ask's own edges.
+// askRefsTo is how many links the ask's text holds to the issue key: the ask's own edges.
 func askRefsTo(t *testing.T, database *store.Store, askID, key string) int {
 	t.Helper()
 	var edges int
 	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*)::int from refs
+		select count(*)::int from text_links
 		where from_kind = 'ask' and from_id = $1 and to_kind = 'issue' and to_id = $2
 	`, askID, key).Scan(&edges); err != nil {
 		t.Fatalf("count the edges of ask %s to %s: %v", askID, key, err)

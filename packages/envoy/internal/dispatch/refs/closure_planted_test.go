@@ -24,8 +24,6 @@ insert into comments (id, issue_key, author, body) values
   (md5('{key}-plant-hidden-comment')::uuid, 'HIDE-1', '{"kind":"user","id":"alice"}', 'A hidden comment that cites {key}');
 insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
   values (md5('{key}-plant-hidden-comment')::uuid, 'b0', 'comment/' || md5('{key}-plant-hidden-comment')::uuid || '#b0', 0, 'paragraph', 'sha', 'Planted block', 1, now());
-insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind) values
-  (md5('{key}-plant-hidden-comment')::uuid, 'b0', 'comment/' || md5('{key}-plant-hidden-comment')::uuid || '#b0', 'issue', '{key}', 'mentions');
 insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by) values
   (md5('{key}-plant-hidden-doc')::uuid, 'HIDE-1', 'HIDE', '{key}-hidden', 'A hidden document', 'doc', '{"kind":"user","id":"alice"}');
 insert into artifact_versions (artifact_id, number, authors)
@@ -33,12 +31,10 @@ insert into artifact_versions (artifact_id, number, authors)
 insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
   select a.id, 'c0', a.ref_key || '#c0', 'paragraph', 'sha', 'Planted document block', 1, now()
   from artifacts a where a.id = md5('{key}-plant-hidden-doc')::uuid;
-insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
-  select a.id, 'c0', a.ref_key || '#c0', 'block', '{key}/d1#b1', 'mentions', 1
-  from artifacts a where a.id = md5('{key}-plant-hidden-doc')::uuid;
-insert into refs (from_kind, from_id, to_kind, to_id, kind) values
-  ('comment', md5('{key}-plant-hidden-comment')::uuid::text, 'issue', '{key}', 'mentions'),
-  ('artifact', md5('{key}-plant-hidden-doc')::uuid::text, 'issue', '{key}', 'mentions');
+insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version) values
+  ('comment', md5('{key}-plant-hidden-comment')::uuid, 'b0', 'mentions', 'issue', '{key}', now(), null),
+  ('artifact', md5('{key}-plant-hidden-doc')::uuid, 'c0', 'mentions', 'block', '{key}/d1#b1', now(), 1),
+  ('artifact', md5('{key}-plant-hidden-doc')::uuid, '', 'mentions', 'issue', '{key}', now(), null);
 `
 
 type referencesPlants struct {

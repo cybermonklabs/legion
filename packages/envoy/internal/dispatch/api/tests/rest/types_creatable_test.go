@@ -55,17 +55,6 @@ func requireTypeSupertag(t *testing.T, database *store.Store, typ, address strin
 	}
 }
 
-func shapedRowNode(t *testing.T, database *store.Store, artifactID, target string) (kind, address string) {
-	t.Helper()
-	if err := database.Pool.QueryRow(context.Background(), `
-		select coalesce(node_kind, ''), coalesce(node_address, '') from block_refs
-		where artifact_id = $1::uuid and block_id = 'a1' and kind = $2 and to_kind = $3 and to_id = $4
-	`, artifactID, graphstore.TupleShaped, refs.BlockNodeKind, target).Scan(&kind, &address); err != nil {
-		t.Fatalf("read the block_refs row of a1's shaped to %s: %v", target, err)
-	}
-	return kind, address
-}
-
 func TestTheNewTypesAreWrittenWithTheirNodesInOneWrite(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
@@ -98,86 +87,8 @@ func TestTheNewTypesAreWrittenWithTheirNodesInOneWrite(t *testing.T) {
 	ties := apitest.RequireShapedFrom(t, database, "the requirement the agent's upload shaped", requirement, fromDecision, fromAsk)
 	for _, near := range []string{fromDecision, fromAsk} {
 		if tie := ties[near]; tie.SourceEvent != event {
-			t.Errorf("the shaped tuple from %s to %s carries source_event %d, want %d, the event that wrote version %d",
+			t.Errorf("the shaped link from %s to %s carries source_event %d, want %d, the event that wrote version %d",
 				near, requirement, tie.SourceEvent, event, written)
 		}
-	}
-}
-
-func TestAnEditMovesAShapedTieAnEarlierBuildHungOnTheAskBlockToTheAsk(t *testing.T) {
-	t.Parallel()
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
-	ctx := context.Background()
-	issue, spec, askID := openCreatableSpec(t, handler, database, deps.Docs.(*docs.Service))
-	askBlock, requirement := spec.Address("a1"), spec.Address("r1")
-	apitest.UploadAs(t, handler, issue.Key, "spec.md", withAskShaped(t, handler, spec.Id, ` shaped="dispatch://`+issue.Key+`/spec#b-r1"`), "alice")
-
-	seed, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the seed: %v", err)
-	}
-	defer seed.Rollback(context.Background())
-	for _, statement := range []struct {
-		what, sql string
-		args      []any
-	}{
-		{"the block_refs row of a1's shaped", `
-			update block_refs set node_kind = $1, node_address = $2
-			where artifact_id = $3::uuid and block_id = 'a1' and kind = $4 and to_kind = $1 and to_id = $5
-		`, []any{refs.BlockNodeKind, askBlock, spec.Id, graphstore.TupleShaped, requirement}},
-		{"the shaped tuple of a1", `
-			update graph_tuples set from_kind = $1, from_id = $2
-			where from_kind = $3 and from_id = $4 and kind = $5 and to_kind = $1 and to_id = $6
-		`, []any{refs.BlockNodeKind, askBlock, graphstore.KindAsk, askID, graphstore.TupleShaped, requirement}},
-	} {
-		if tag, err := seed.Exec(ctx, statement.sql, statement.args...); err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("hang %s on the ask's block node %s: %d rows (%v), want one", statement.what, askBlock, tag.RowsAffected(), err)
-		}
-	}
-	if err := seed.Commit(ctx); err != nil {
-		t.Fatalf("commit the seed: %v", err)
-	}
-	if kind, address := shapedRowNode(t, database, spec.Id, requirement); kind != refs.BlockNodeKind || address != askBlock {
-		t.Fatalf("the seeded row of a1's shaped names the node (%s, %s), want the ask's block node (%s, %s)", kind, address, refs.BlockNodeKind, askBlock)
-	}
-	if held := apitest.CurrentTies(t, database, askBlock, graphstore.TupleShaped); len(held) != 1 || held[0].ToID != requirement {
-		t.Fatalf("the seed states the shaped %s out of the ask's block node %s, want one, to %s", apitest.TuplesText(held), askBlock, requirement)
-	}
-	if history, err := graphstore.History(ctx, database.Pool, graphstore.KindAsk, askID, graphstore.TupleShaped); err != nil || len(history) != 0 {
-		t.Fatalf("the seed leaves the shaped %s (%v) on the ask's node %s, want none", apitest.TuplesText(history), err, askID)
-	}
-
-	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts/spec/edits", map[string]any{
-		"ops":   []map[string]any{{"op": "replace", "find": "The spec opens with prose.", "with": "The spec opens with words."}},
-		"actor": apitest.SessionActor(), "summary": "reword the opening",
-	})
-	apitest.RequireAgentWrite(t, "the agent's edit of the prose", edited, http.StatusOK)
-	version := apitest.DecodeBody[struct {
-		Version *model.Version `json:"version"`
-	}](t, edited).Version
-	if version == nil {
-		t.Fatalf("the agent's edit wrote no version: %s", edited.Body.String())
-	}
-	event := apitest.VersionEvent(t, database, spec.Id, version.Number)
-
-	for _, tuple := range apitest.CurrentTies(t, database, askBlock, graphstore.TupleShaped) {
-		t.Fatalf("the shaped tuple from the ask's block node %s to %s still stands after this build's edit", askBlock, tuple.ToID)
-	}
-	history, err := graphstore.History(ctx, database.Pool, refs.BlockNodeKind, askBlock, graphstore.TupleShaped)
-	if err != nil {
-		t.Fatalf("read the shaped history of the ask's block node %s: %v", askBlock, err)
-	}
-	if len(history) == 0 || history[len(history)-1].Asserted || history[len(history)-1].ToID != requirement || history[len(history)-1].SourceEvent != event {
-		t.Errorf("the ask's block node %s holds the shaped history %s, want it ending in a retraction of the tie to %s carrying the event %d that wrote version %d",
-			askBlock, apitest.TuplesText(history), requirement, event, version.Number)
-	}
-
-	if kind, address := shapedRowNode(t, database, spec.Id, requirement); kind != graphstore.KindAsk || address != askID {
-		t.Errorf("after this build's edit the block_refs row of a1's shaped names the node (%s, %s), want the ask's node (%s, %s)", kind, address, graphstore.KindAsk, askID)
-	}
-	fromAsk := graphstore.KindAsk + ":" + askID
-	if tie := apitest.RequireShapedFrom(t, database, "the requirement after this build's edit", requirement, fromAsk)[fromAsk]; tie.SourceEvent != event {
-		t.Errorf("the shaped tuple from the ask's node %s to %s carries source_event %d, want %d, the event that wrote version %d",
-			askID, requirement, tie.SourceEvent, event, version.Number)
 	}
 }

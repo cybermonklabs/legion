@@ -1,14 +1,49 @@
 package refs
 
 import (
+	"context"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const storeFormsRisk = "6f1d2c3b-4a5e-4f60-8172-93a4b5c6d7e8"
+
+func blockLinksOf(t *testing.T, q store.Queryer, fromKind, fromID string) []string {
+	t.Helper()
+	rows, err := q.Query(context.Background(), `
+		select block_id || ' ' || to_kind || ' ' || to_id from text_links
+		where from_kind = $1 and from_id = $2::uuid and block_id <> '' order by 1
+	`, fromKind, fromID)
+	if err != nil {
+		t.Fatalf("read the links of the blocks of %s %s: %v", fromKind, fromID, err)
+	}
+	links, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("scan the links of the blocks of %s %s: %v", fromKind, fromID, err)
+	}
+	return links
+}
+
+func editCommentAsABuildThatReadsNoLinkDoes(t *testing.T, tx pgx.Tx, comment string) {
+	t.Helper()
+	execAll(t, tx, []any{comment},
+		`update comments set body = body || ' Edited.' where id = $1::uuid`,
+		`delete from text_links where from_kind = 'comment' and from_id = $1::uuid`)
+	if owed := formsOwed(t, tx); !slices.Equal(owed, []string{"comment " + comment}) {
+		t.Fatalf("the release before's edit owes the forms queue %v, want the comment", owed)
+	}
+}
+
+func writeCommentAsThisBuildDoes(t *testing.T, tx pgx.Tx, comment, body string) {
+	t.Helper()
+	execAll(t, tx, []any{comment, body}, `update comments set body = $2 where id = $1::uuid`)
+	indexItemAsAWriteDoes(t, tx, ItemComment, comment, body, testOrigins, time.Now())
+}
 
 func settleAsTheReleaseBeforeDoes(t *testing.T, tx pgx.Tx, kind, id string) {
 	t.Helper()
@@ -28,7 +63,7 @@ func TestAnOlderBuildsSettleLeavesTheTextOwedInTheStoreFormsQueue(t *testing.T) 
 	if edges := edgesFrom(t, tx, "comment", comment); !slices.Equal(edges, cited) {
 		t.Fatalf("this build's index of the comment wrote the edges %v, want %v", edges, cited)
 	}
-	blocks := blockEdgesOf(t, tx, "comment_block_refs", "comment_id", comment)
+	blocks := blockLinksOf(t, tx, "comment", comment)
 	if len(blocks) != 1 {
 		t.Fatalf("this build's index of the comment wrote the block edges %v, want one", blocks)
 	}
@@ -39,12 +74,7 @@ func TestAnOlderBuildsSettleLeavesTheTextOwedInTheStoreFormsQueue(t *testing.T) 
 
 	indexAsTheReleaseBeforeDoes := func() {
 		t.Helper()
-		execAll(t, tx, []any{comment},
-			`delete from refs where from_kind = 'comment' and from_id = $1`,
-			`delete from comment_block_refs where comment_id = $1::uuid`)
-		if owed := formsOwed(t, tx); !slices.Equal(owed, []string{"comment " + comment}) {
-			t.Fatalf("the release before's deletes owe the forms queue %v, want the comment", owed)
-		}
+		editCommentAsABuildThatReadsNoLinkDoes(t, tx, comment)
 		settleAsTheReleaseBeforeDoes(t, tx, "comment", comment)
 		if edges := edgesFrom(t, tx, "comment", comment); len(edges) != 0 {
 			t.Fatalf("the comment holds the edges %v after the release before indexed it, want none", edges)
@@ -64,7 +94,7 @@ func TestAnOlderBuildsSettleLeavesTheTextOwedInTheStoreFormsQueue(t *testing.T) 
 		if edges := edgesFrom(t, tx, "comment", comment); !slices.Equal(edges, cited) {
 			t.Fatalf("%s wrote the edges %v, want %v", by, edges, cited)
 		}
-		if after := blockEdgesOf(t, tx, "comment_block_refs", "comment_id", comment); !slices.Equal(after, blocks) {
+		if after := blockLinksOf(t, tx, "comment", comment); !slices.Equal(after, blocks) {
 			t.Fatalf("%s wrote the block edges %v, want %v", by, after, blocks)
 		}
 		if owed := formsOwed(t, tx); len(owed) != 0 {
@@ -74,7 +104,7 @@ func TestAnOlderBuildsSettleLeavesTheTextOwedInTheStoreFormsQueue(t *testing.T) 
 	}
 
 	indexAsTheReleaseBeforeDoes()
-	indexItemAsAWriteDoes(t, tx, ItemComment, comment, body, testOrigins, time.Now())
+	writeCommentAsThisBuildDoes(t, tx, comment, body)
 	restored("a write of this build")
 
 	indexAsTheReleaseBeforeDoes()

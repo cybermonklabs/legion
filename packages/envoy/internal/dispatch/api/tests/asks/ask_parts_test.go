@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
@@ -26,7 +27,7 @@ import (
 func askPartRefs(t *testing.T, database *store.Store, askID string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select block_id, to_kind, to_id from ask_block_refs where ask_id = $1::uuid
+		select block_id, to_kind, to_id from text_links where from_kind = 'ask' and from_id = $1 and block_id <> ''
 		order by block_id, to_kind, to_id
 	`, askID)
 	if err != nil {
@@ -50,8 +51,10 @@ func askPartRefs(t *testing.T, database *store.Store, askID string) []string {
 func askRefs(t *testing.T, database *store.Store, askID string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select to_kind, to_id from refs where from_kind = 'ask' and from_id = $1 order by to_kind, to_id
-	`, askID)
+		select l.to_kind, l.to_id from text_links l where l.from_kind = 'ask' and l.from_id = $1
+			and (l.block_id = '' or exists (select from ask_blocks q where q.ask_id = l.from_id and q.block_id = l.block_id and q.type = $2))
+		order by l.to_kind, l.to_id
+	`, askID, refs.AskQuestionPart)
 	if err != nil {
 		t.Fatalf("read the links of ask %s: %v", askID, err)
 	}
@@ -96,7 +99,7 @@ func seedAskPartIndex(t *testing.T, database *store.Store, askID string) {
 	t.Helper()
 	ctx := context.Background()
 	for _, statement := range []string{
-		`delete from ask_block_refs where ask_id = $1::uuid`,
+		`delete from text_links where from_kind = 'ask' and from_id = $1::uuid and block_id <> ''`,
 		`delete from ask_block_texts where ask_id = $1::uuid`,
 		`delete from ask_blocks where ask_id = $1::uuid`,
 		`update ask_block_state set revision = 0, next_block = 1, body_sha256 = null, owed_at = now() where ask_id = $1::uuid`,
@@ -175,7 +178,7 @@ func TestALinkInAnOptionStartsAtThatOption(t *testing.T) {
 		t.Fatalf("the links of the option ask's parts = %#v, want one from its REST option", links)
 	}
 	if links := askRefs(t, database, option.ID); len(links) != 0 {
-		t.Fatalf("the links of the option ask's own row = %#v, want none: its question holds no link", links)
+		t.Fatalf("the links of the option ask's question = %#v, want none: its question holds no link", links)
 	}
 
 	question := apitest.CreatePartAsk(t, handler, source.Key, "Does dispatch://"+target.Key+" ship first?")
@@ -183,7 +186,7 @@ func TestALinkInAnOptionStartsAtThatOption(t *testing.T) {
 		t.Fatalf("the links of the question ask's parts = %#v, want one from its question", links)
 	}
 	if links := askRefs(t, database, question.ID); len(links) != 1 || links[0] != "issue "+target.Key {
-		t.Fatalf("the links of the question ask's own row = %#v, want its question's", links)
+		t.Fatalf("the links of the question ask's question = %#v, want its question's", links)
 	}
 	apitest.RequireIssueBacklinkCount(t, handler, target.Key, 2)
 }

@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -249,8 +248,8 @@ func seedCostShape(ctx context.Context, tx pgx.Tx, shape issueReadCostShape, spe
 			from generate_series(1, $5) n
 			returning id
 		)
-		insert into refs (from_kind, from_id, to_kind, to_id)
-		select 'comment', id::text, 'issue', $3 from citing
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+		select 'comment', id, '', 'mentions', 'issue', $3, now() from citing
 	`, hostKey, actor, issueKey, base, shape.backlinks)
 	var citerID string
 	scan("citer document", `
@@ -263,8 +262,8 @@ func seedCostShape(ctx context.Context, tx pgx.Tx, shape issueReadCostShape, spe
 		values ($1::uuid, 1, $2, 'text/markdown', jsonb_build_array($3::jsonb), 'Version 1', true, $4)
 	`, citerID, "See dispatch://"+issueKey+"/artifact/spec.\n", actor, base)
 	exec("citer outgoing ref", `
-		insert into refs (from_kind, from_id, to_kind, to_id)
-		values ('artifact', $1, 'artifact', $2)
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+		values ('artifact', $1, '', 'mentions', 'artifact', $2, now())
 	`, citerID, issueKey+"/spec")
 
 	if failed != nil {
@@ -353,7 +352,6 @@ func checkIssueReadCost(t *testing.T, shapes ...issueReadCostShape) {
 	if err := errors.Join(seedErrors...); err != nil {
 		t.Fatal(err)
 	}
-	refstest.CopyTextLinks(t, ctx, database.Pool)
 	var seeded []seededCostIssue
 	byName := map[string]seededCostIssue{}
 	for _, issue := range seededAll {

@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -43,33 +42,21 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 		{"store the blocks' nodes", `
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 			select 'block', node_id, 'paragraph', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0 from cost_blocks`},
-		{"state each block's mention twice", `
-			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-			select 'block', node_id, 'mentions', 'issue', 'COST-1', now(), '{"kind":"user","id":"alice"}', 0, true
-			from cost_blocks cross join generate_series(1, 2) version order by version, node_id`},
 		{"carry each block's mention", `
-			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
-			select artifact_id, block_id, node_id, 'issue', 'COST-1', 'mentions', 1, 'block', node_id from cost_blocks`},
-		{"mention the issue from each document", `
-			insert into refs (from_kind, from_id, to_kind, to_id)
-			select 'artifact', id::text, 'issue', 'COST-1' from artifacts where issue_key = 'COST-2'`},
-		{"state the other issues' tuples", `
-			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-			select 'block', 'COST-2/noise#b' || n || '-' || k, 'mentions', 'issue', 'OTHER-' || n, now(), '{"kind":"user","id":"alice"}', 0, true
-			from generate_series(1, 10000) n cross join generate_series(1, 2) k`},
+			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
+			select 'artifact', artifact_id, block_id, 'mentions', 'issue', 'COST-1', now(), 1 from cost_blocks`},
 		{"carry the other issues' links", `
-			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
-			select (select id from artifacts where ref_key = 'COST-2/doc-1'), 'noise-' || n || '-' || k, 'COST-2/doc-1#noise', 'issue', 'OTHER-' || n, 'mentions', 1
+			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
+			select 'artifact', (select id from artifacts where ref_key = 'COST-2/doc-1'), 'noise-' || n || '-' || k, 'mentions', 'issue', 'OTHER-' || n, now(), 1
 			from generate_series(1, 10000) n cross join generate_series(1, 2) k`},
 		{"mention the other issues", `
-			insert into refs (from_kind, from_id, to_kind, to_id)
-			select 'comment', md5(n::text || '-' || k), 'issue', 'OTHER-' || n
+			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+			select 'comment', md5(n::text || '-' || k)::uuid, '', 'mentions', 'issue', 'OTHER-' || n, now()
 			from generate_series(1, 10000) n cross join generate_series(1, 2) k`},
 	})
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze graph_tuples, block_refs, refs, graph_nodes, document_blocks, artifacts`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze text_links, graph_nodes, document_blocks, artifacts`); err != nil {
 		t.Fatalf("analyze the seeded tables: %v", err)
 	}
-	refstest.CopyTextLinks(t, ctx, database.Pool)
 
 	reader := model.Actor{Kind: "user", ID: "alice"}
 	counts, err := BacklinkCounts(ctx, database.Pool, reader, "issue", []string{"COST-1"}, nil)
@@ -77,16 +64,12 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 		t.Fatalf("count the issue's backlinks: %v", err)
 	}
 	if counts["COST-1"] != 3000 {
-		t.Fatalf("the issue's count = %d; the seed's 3,000 blocks cite it once each, and their documents' own mentions are held", counts["COST-1"])
+		t.Fatalf("the issue's count = %d; the seed's 3,000 blocks cite it once each", counts["COST-1"])
 	}
 
 	statement, args, err := backlinkCountStatement(ctx, reader, "issue", []string{"COST-1"}, nil)
 	if err != nil {
 		t.Fatalf("build the issue's count: %v", err)
-	}
-	mainStatement, ok := refstest.Main16d6d3e2BacklinkCountSQL("issue", nil, true)
-	if !ok {
-		t.Fatal("no statement of main's at 16d6d3e2 for an issue's count")
 	}
 	credential := VisibilityArg(reader)
 	seen, ok := credential.(json.RawMessage)
@@ -101,12 +84,12 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 		t.Fatalf("acquire a connection for the plans: %v", err)
 	}
 	defer connection.Release()
-	buffers := func(mode, name, text string) (float64, json.RawMessage) {
+	buffers := func(mode string) (float64, json.RawMessage) {
 		t.Helper()
 		var read float64
 		var plan json.RawMessage
 		explain := func(tx pgx.Tx) error {
-			read, plan = planBuffers(t, ctx, tx, tx, mode, name, text, types, literals, args...)
+			read, plan = planBuffers(t, ctx, tx, tx, mode, "issue_count", statement, types, literals, args...)
 			return nil
 		}
 		var err error
@@ -116,21 +99,16 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 			err = storetest.WithoutStatementTimeout(ctx, database.Pool, explain)
 		}
 		if err != nil {
-			t.Fatalf("explain %s under its %s plan with the statement_timeout off: %v", name, mode, err)
+			t.Fatalf("explain the issue's count under its %s plan with the statement_timeout off: %v", mode, err)
 		}
 		return read, plan
 	}
 	for _, mode := range []string{"custom", "generic"} {
-		read, plan := buffers(mode, "issue_count", statement)
-		atMain, atMainPlan := buffers(mode, "issue_count_main", mainStatement)
-		t.Logf("the issue's count under its %s plan reads %.0f buffers; main's statement at 16d6d3e2 reads %.0f", mode, read, atMain)
+		read, plan := buffers(mode)
+		t.Logf("the issue's count under its %s plan reads %.0f buffers", mode, read)
 		if read > issueCountBuffers[mode] {
 			t.Errorf("the issue's count under its %s plan reads %.0f buffers, more than %.0f, for 3,000 counted sources:\n%s",
 				mode, read, issueCountBuffers[mode], explaintest.Outline(t, plan))
-		}
-		if atMain <= issueCountBuffers[mode] {
-			t.Errorf("main's statement at 16d6d3e2 under its %s plan reads %.0f buffers, within the bound of %.0f, so the bound cannot tell it from this one:\n%s",
-				mode, atMain, issueCountBuffers[mode], explaintest.Outline(t, atMainPlan))
 		}
 	}
 }
@@ -189,16 +167,13 @@ func TestAskBacklinkCountStaysKeyedUnderStaleStatistics(t *testing.T) {
 			select 'block', node_id, 'in_document', 'artifact', ref_key, now(), '{"kind":"user","id":"alice"}', 0, true from stat_blocks`},
 		{"list the blocks' mentions", `
 			create temporary table stat_mentions on commit drop as
-			select b.artifact_id, b.block_id, b.node_id, 'ask' as to_kind, k.id::text as to_id
+			select b.artifact_id, b.block_id, 'ask' as to_kind, k.id::text as to_id
 			from stat_blocks b join asks k on k.question = 'question 1'
 			where b.n <= 3
 			union all
-			select b.artifact_id, b.block_id, b.node_id, 'ask_block', part.node_id
+			select b.artifact_id, b.block_id, 'ask_block', part.node_id
 			from stat_blocks b join asks k on k.question = 'question 2' join ask_blocks part on part.ask_id = k.id and part.block_id = 'b1'
 			where b.n in (4, 5)`},
-		{"state each mention", `
-			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-			select 'block', node_id, 'mentions', to_kind, to_id, now(), '{"kind":"user","id":"alice"}', 0, true from stat_mentions`},
 		{"carry each mention", `
 			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
 			select 'artifact', artifact_id, block_id, 'mentions', to_kind, to_id, now(), 1 from stat_mentions`},

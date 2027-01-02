@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -245,17 +244,16 @@ func seedLinkedIntoIssue(t *testing.T, ownDocuments, linkingDocuments int) linke
 	seeded := time.Now()
 	seedDocumentCopies(t, served, ownTemplate, ownCopies)
 	seedDocumentCopies(t, served, linkingTemplate, linkingCopies)
-	refstest.CopyTextLinks(t, ctx, served.Pool)
 	if err := testdb.ExecSetupMaintenance(ctx, served.Pool, `vacuum (analyze)`); err != nil {
 		t.Fatalf("vacuum and analyze the seeded database: %v", err)
 	}
 	var ownBlocks, linksInto int
 	if err := served.Pool.QueryRow(ctx, `
 		select (select count(*) from document_blocks d join artifacts a on a.id = d.artifact_id where a.issue_key = $1),
-		       (select count(*) from block_refs r
+		       (select count(*) from text_links r
 		        join document_blocks d on d.node_id = r.to_id
 		        join artifacts a on a.id = d.artifact_id
-		        where a.issue_key = $1 and r.to_kind = 'block' and r.kind = 'mentions')
+		        where a.issue_key = $1 and r.block_id <> '' and r.to_kind = 'block' and r.kind = 'mentions')
 	`, issue.Key).Scan(&ownBlocks, &linksInto); err != nil {
 		t.Fatalf("count the seed's blocks and links: %v", err)
 	}
@@ -357,8 +355,7 @@ func seedDocumentCopies(t *testing.T, database *store.Store, template model.Arti
 			select g.from_kind, d.ref_key, g.kind, g.to_kind, g.to_id, g.at, g.who, g.source_event, g.legacy_source_seq, g.asserted
 			from seeded_documents d join graph_tuples g on g.from_kind = 'artifact' and g.from_id = $1::text
 			union all
-			select g.from_kind, b.node_id, g.kind, g.to_kind,
-			       case when g.to_id = $1::text then b.ref_key when g.to_kind = 'block' then b.target else g.to_id end,
+			select g.from_kind, b.node_id, g.kind, g.to_kind, case when g.to_id = $1::text then b.ref_key else g.to_id end,
 			       g.at, g.who, g.source_event, g.legacy_source_seq, g.asserted
 			from seeded_blocks b join graph_tuples g on g.from_kind = 'block' and g.from_id = $1::text || '#' || b.template_block`, []any{template.RefKey}},
 		{"the versions", `
@@ -387,15 +384,9 @@ func seedDocumentCopies(t *testing.T, database *store.Store, template model.Arti
 			select b.document::uuid, b.block_id, t.version, b.text
 			from seeded_blocks b join document_block_texts t on t.artifact_id = $1 and t.block_id = b.template_block`, []any{template.ID}},
 		{"the blocks' links", `
-			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_at, created_version, source_seq, to_types, node_kind, node_address)
-			select b.document::uuid, b.block_id, b.node_id, r.to_kind, b.target, r.kind, r.created_at, r.created_version, r.source_seq, r.to_types,
-			       r.node_kind, case when r.node_kind is not null then b.node_id end
-			from seeded_blocks b join block_refs r on r.artifact_id = $1 and r.block_id = b.template_block`, []any{template.ID}},
-		{"the documents' mentions", `
-			insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at, source_seq)
-			select r.from_kind, b.document, r.to_kind, b.target, r.kind, r.created_at, r.source_seq
-			from seeded_blocks b join block_refs k on k.artifact_id = $1 and k.block_id = b.template_block
-			join refs r on r.from_kind = 'artifact' and r.from_id = $1::text and r.to_kind = k.to_kind and r.to_id = k.to_id`, []any{template.ID}},
+			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version, source_seq, source_event)
+			select l.from_kind, b.document::uuid, b.block_id, l.kind, l.to_kind, b.target, l.created_at, l.created_version, l.source_seq, l.source_event
+			from seeded_blocks b join text_links l on l.from_kind = 'artifact' and l.from_id = $1 and l.block_id = b.template_block`, []any{template.ID}},
 	}
 	err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `

@@ -41,10 +41,8 @@ func TestDecisionNodeCarriesItsTuplesAndItsCertainty(t *testing.T) {
 		"Which transport?\n\n- REST: Plain HTTP\n- gRPC: Streaming\n:::\n", "alice")
 	apitest.SettleIssue(t, documents, issue.Key)
 	askID := apitest.BlockAskID(t, handler, issue.Key, "a1")
-	askShaped, err := graphstore.CurrentOut(ctx, database.Pool, graphstore.KindAsk, askID, []string{graphstore.TupleShaped})
-	if err != nil {
-		t.Fatalf("read the shaped of the ask %s: %v", askID, err)
-	}
+	asked := apitest.ReadDecisionDocument(t, database, issue.Key, "asks-md")
+	askShaped := apitest.StoredBlockLinks(t, database, asked.Id, "a1", graphstore.TupleShaped)
 	var opened int64
 	var openedPayload model.ReferenceChangesPayload
 	if err := database.Pool.QueryRow(ctx, `select id, payload from events where type = 'ask.opened' and payload->>'id' = $1`, askID).Scan(&opened, &openedPayload); err != nil {
@@ -55,19 +53,10 @@ func TestDecisionNodeCarriesItsTuplesAndItsCertainty(t *testing.T) {
 	}) {
 		t.Errorf("the ask.opened of %s names the changed references %+v, want the block %s/spec#r1 its shaped tie reaches", askID, openedPayload.ReferencesChanged, issue.Key)
 	}
-	if len(askShaped) != 1 || askShaped[0].ToKind != refs.BlockNodeKind || askShaped[0].ToID != issue.Key+"/spec#r1" {
-		t.Fatalf("the ask %s states the shaped %+v once its settlement opened it, want one tuple to %s/spec#r1", askID, askShaped, issue.Key)
+	if len(askShaped) != 1 || askShaped[0].To != (refs.Target{Kind: refs.BlockNodeKind, ID: issue.Key + "/spec#r1"}) {
+		t.Fatalf("the ask %s states the shaped %+v once its settlement opened it, want one link to %s/spec#r1", askID, askShaped, issue.Key)
 	}
-	var marked int
-	if err := database.Pool.QueryRow(ctx, `
-		select count(*) from block_refs
-		where block_id = 'a1' and kind = 'shaped' and node_kind = $1 and node_address = $2 and to_id = $3
-	`, graphstore.KindAsk, askID, issue.Key+"/spec#r1").Scan(&marked); err != nil {
-		t.Fatalf("read the new ask's shaped row: %v", err)
-	}
-	if marked != 1 {
-		t.Fatalf("the new ask's shaped has %d block_refs rows marked ('ask', %s), want one", marked, askID)
-	}
+	apitest.RequireShapedFrom(t, database, "the requirement the new ask shaped", spec.Address("r1"), graphstore.KindAsk+":"+askID)
 	apitest.AnswerDecisionBlock(t, handler, askID, "alice", []string{"REST"}, "", nil)
 	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
 		"name": "asks.md", "content": ":::ask{#a1 urgency=\"med\" multiple=\"false\" uncertainty=\"low\"}\nWhich transport?\n\n- REST: Plain HTTP\n- gRPC: Streaming\n:::\n",
@@ -93,26 +82,26 @@ func TestDecisionNodeCarriesItsTuplesAndItsCertainty(t *testing.T) {
 	d1 := decisions.Address("d1")
 	apitest.RequireSupertag(t, database, d1, "decision")
 	apitest.RequireSupertag(t, database, decisions.Address("g1"), "reading")
-	shapedTies := apitest.CurrentTies(t, database, d1, graphstore.TupleShaped)
-	if len(shapedTies) != 3 {
-		t.Fatalf("d1 states %d shaped tuples, want one for each of the three requirements: %+v", len(shapedTies), shapedTies)
+	shapedLinks := apitest.StoredBlockLinks(t, database, decisions.Id, "d1", graphstore.TupleShaped)
+	if len(shapedLinks) != 3 {
+		t.Fatalf("d1 states %d shaped links, want one for each of the three requirements: %+v", len(shapedLinks), shapedLinks)
 	}
-	for index, tuple := range shapedTies {
-		if want := issue.Key + "/spec#r" + string(rune('1'+index)); tuple.ToKind != refs.BlockNodeKind || tuple.ToID != want {
-			t.Errorf("shaped tuple %d of d1 reaches %s/%s, want block %s", index+1, tuple.ToKind, tuple.ToID, want)
+	for index, link := range shapedLinks {
+		if want := issue.Key + "/spec#r" + string(rune('1'+index)); link.To != (refs.Target{Kind: refs.BlockNodeKind, ID: want}) {
+			t.Errorf("shaped link %d of d1 reaches %s/%s, want block %s", index+1, link.To.Kind, link.To.ID, want)
 		}
 	}
 	if parents := apitest.CurrentTies(t, database, d1, graphstore.TuplePartOf); len(parents) != 1 || parents[0].ToKind != "artifact" || parents[0].ToID != decisions.RefKey {
 		t.Errorf("d1 states the part_of %+v, want one, to its document %s: its placement and its shaped stay apart", parents, decisions.RefKey)
 	}
-	fromAsk := apitest.CurrentTies(t, database, d1, graphstore.TupleFromAsk)
-	if len(fromAsk) != 1 || fromAsk[0].ToKind != graphstore.KindAsk || fromAsk[0].ToID != askID {
+	fromAsk := apitest.StoredBlockLinks(t, database, decisions.Id, "d1", graphstore.TupleFromAsk)
+	if len(fromAsk) != 1 || fromAsk[0].To != (refs.Target{Kind: graphstore.KindAsk, ID: askID}) {
 		t.Fatalf("d1 states the from_ask %+v, want the ask %s", fromAsk, askID)
 	}
 	requireDecidedBy(t, database, "the upload", d1, "alice")
 	entries := testserver.ReadEntries(t, handler, issue.Key)
 	if entry := testserver.RequireEntry(t, entries, "d1", refs.BlockNodeKind+":"+d1); !slices.Equal(entry.FromAsk, []string{askID}) {
-		t.Errorf("d1's entry answers the from_ask %v, want the ask %s its from_ask tuple reaches", entry.FromAsk, askID)
+		t.Errorf("d1's entry answers the from_ask %v, want the ask %s its from_ask reaches", entry.FromAsk, askID)
 	}
 	if entry := testserver.RequireEntry(t, entries, "the ask d1 settles", graphstore.KindAsk+":"+askID); entry.FromAsk == nil || len(entry.FromAsk) != 0 {
 		t.Errorf("the ask's own entry answers the from_ask %v, want [] (not null)", entry.FromAsk)
@@ -142,17 +131,8 @@ func TestDecisionNodeCarriesItsTuplesAndItsCertainty(t *testing.T) {
 		t.Fatalf("choices.md reads back as\n%s\nwant d1's shaped rendered as serves is, %q, and no decided_by", markdown, `shaped="`+shaped+`"`)
 	}
 	apitest.UploadAs(t, handler, issue.Key, "choices.md", markdown, "alice")
-	history, err := graphstore.History(ctx, database.Pool, refs.BlockNodeKind, d1, graphstore.TupleShaped)
-	if err != nil {
-		t.Fatalf("read the history of d1's shaped: %v", err)
-	}
-	for _, tuple := range history {
-		if !tuple.Asserted {
-			t.Errorf("uploading choices.md's own markdown retracted d1's shaped tuple to %s", tuple.ToID)
-		}
-	}
-	if len(history) != 3 || len(apitest.CurrentTies(t, database, d1, graphstore.TupleShaped)) != 3 {
-		t.Errorf("d1's shaped history holds %d tuples, want the three its first write appended and no other", len(history))
+	if held := apitest.StoredBlockLinks(t, database, decisions.Id, "d1", graphstore.TupleShaped); !slices.Equal(held, shapedLinks) {
+		t.Errorf("uploading choices.md's own markdown left d1 with the shaped links %+v, want the three its first write stored, as they stood: %+v", held, shapedLinks)
 	}
 
 	apitest.UploadAs(t, handler, issue.Key, "choices.md", decided+":::decision{#u1 decided_by=\"carol\"}\nThe upload decides again.\n:::\n", "alice")
@@ -181,8 +161,8 @@ func TestDecisionNodeCarriesItsTuplesAndItsCertainty(t *testing.T) {
 			tick, indexed, newest)
 	}
 	t.Logf("the index pass indexed %d document, choices.md at version %d, and left %d owed", tick.Documents, indexed, tick.OwedDocuments)
-	if held := apitest.CurrentTies(t, database, d1, graphstore.TupleFromAsk); len(held) != 1 || held[0].ToID != askID {
-		t.Errorf("after an index pass d1 states the from_ask %+v, want the ask %s still standing", held, askID)
+	if held := apitest.StoredBlockLinks(t, database, decisions.Id, "d1", graphstore.TupleFromAsk); !slices.Equal(held, fromAsk) {
+		t.Errorf("after an index pass d1 states the from_ask %+v, want %+v, to the ask, still standing", held, fromAsk)
 	}
 	requireDecidedBy(t, database, "an index pass", d1, "alice")
 	requireDecidedBy(t, database, "an index pass", decisions.Address("u1"), "alice")

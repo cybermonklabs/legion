@@ -109,7 +109,7 @@ func TestTheIndexPassesAreStoreWritersAndNoRepairExists(t *testing.T) {
 
 	requireTheTickLocksTheOwnerThenTheOwedRow(t, database, service)
 	requireTheItemBlockPassWritesNoStoreRow(t, database, service)
-	requireTheRebuildWritesRefsAndNoProjectedRow(t, database, document)
+	requireTheRebuildWritesLinksAndNoProjectedRow(t, database, document)
 }
 
 func requireTheTickLocksTheOwnerThenTheOwedRow(t *testing.T, database *store.Store, service *Service) {
@@ -256,17 +256,17 @@ func requireTheItemBlockPassWritesNoStoreRow(t *testing.T, database *store.Store
 	}
 }
 
-func requireTheRebuildWritesRefsAndNoProjectedRow(t *testing.T, database *store.Store, document string) {
+func requireTheRebuildWritesLinksAndNoProjectedRow(t *testing.T, database *store.Store, document string) {
 	t.Helper()
 	ctx := context.Background()
 	written := documentRefs(t, database, document)
 	if written == "" {
-		t.Fatalf("the request wrote no refs row of %s, so the rebuild has nothing to be seen writing", document)
+		t.Fatalf("the request wrote no link of %s, so the rebuild has nothing to be seen writing", document)
 	}
-	if _, err := database.Pool.Exec(ctx, `delete from refs where from_kind = 'artifact' and from_id = $1`, document); err != nil {
-		t.Fatalf("delete the refs the request wrote of %s: %v", document, err)
+	if _, err := database.Pool.Exec(ctx, `delete from text_links where from_kind = 'artifact' and from_id = $1`, document); err != nil {
+		t.Fatalf("delete the links the request wrote of %s: %v", document, err)
 	}
-	projected := []string{"document_blocks", "block_refs", "comments"}
+	projected := []string{"document_blocks", "comments"}
 	before := map[string]string{}
 	for _, table := range projected {
 		before[table] = tableFingerprint(t, database, table)
@@ -279,17 +279,17 @@ func requireTheRebuildWritesRefsAndNoProjectedRow(t *testing.T, database *store.
 		t.Errorf("the rebuild marked %d documents owed a block index, want the ones it holds", report.BlocksOwed)
 	}
 	if rebuilt := documentRefs(t, database, document); rebuilt != written {
-		t.Errorf("the rebuild wrote the refs of %s as [%s], want the [%s] the request wrote and the test deleted before it ran",
+		t.Errorf("the rebuild wrote the links of %s as [%s], want the [%s] the request wrote and the test deleted before it ran",
 			document, rebuilt, written)
 	} else {
-		t.Logf("the rebuild wrote the refs of %s back: [%s]", document, rebuilt)
+		t.Logf("the rebuild wrote the links of %s back: [%s]", document, rebuilt)
 	}
 	if report.Edges == 0 {
 		t.Errorf("the rebuild left %d references, want the ones it wrote", report.Edges)
 	}
 	for _, table := range projected {
 		if now := tableFingerprint(t, database, table); now != before[table] {
-			t.Errorf("the rebuild wrote %s: it read %s and left %s, want it to write refs and mark work owed alone",
+			t.Errorf("the rebuild wrote %s: it read %s and left %s, want it to write links and mark work owed alone",
 				table, before[table], now)
 		}
 	}

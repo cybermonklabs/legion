@@ -270,12 +270,11 @@ func projectionCarries(table, fromKind, alias string) string {
 		where projected.node_kind = '` + fromKind + `' and projected.node_address = ` + alias + `.from_id` + session + `)`
 }
 
-// TupleKinds is every relation kind this build writes as tuples and graph_edges answers, from
-// them but for in_document, sorted: a block's in_document, which the view answers from the block's
+// TupleKinds is every relation kind that text_links or a tuple states and a graph read answers, but for
+// in_document, sorted: a block's in_document, which the view answers from the block's
 // document_blocks row, and its mentions, the pointer kinds the installed block schema
 // declares (pmdoc.LinkKinds), a comment's and an ask's anchored_to and owned_by, an ask's
-// followed_by, and a decision block's from_ask and decided_by, which the
-// arm renders through the block_refs row of the pair as it renders a block's every other link, and
+// followed_by, and a decision block's from_ask and decided_by, and
 // the kinds the view answers from the tuples alone, with no projection row behind them (its store
 // class, migration 20261126050002), which the graph read's store arm reads by the same lists
 // (keyedStoreArm): storeArmPointers out of any node, and storeArmPlacements and authored_by out of

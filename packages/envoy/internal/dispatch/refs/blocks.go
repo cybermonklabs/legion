@@ -46,19 +46,16 @@ const (
 	BlockSupertag = "block"
 )
 
-// BlockRefKindsSQL is a select of every tuple kind the block index writes into block_refs, one
-// row each, so of every kind of tuple out of a block that a block_refs row is the projection of: a
+// BlockRefKindsSQL is a select of every kind of link the block index writes into text_links, one
+// row each: a
 // block's mention (blockPairs) and the name of every `block[]` attribute the store's type nodes
 // declare, the kind of each pointer that attribute makes (pointerPairs: a pointer's kind is its
 // attribute's name as a document writes it, pmdoc.BlockPointer's Attribute, and never its
 // store_name). It reads the store's attribute nodes rather than the schema a process installed,
 // so it answers the same for every build reading one store: a build older than the store installs
 // no attribute whose `since` is above it (pmdoc.Install), and an attribute node stated gone is
-// installed by none, while the block_refs rows of its kind stand until a version re-indexes their
-// documents. So an attribute node is read at any state. A tuple of any other kind out of a block -
-// its placement, in_document and part_of, or one another writer states of it - is no part of that
-// projection, and the store census holds the block_refs rows to the tuples of these kinds alone
-// (graphcensus).
+// installed by none, while the links of its kind stand until a version re-indexes their
+// documents. So an attribute node is read at any state.
 const BlockRefKindsSQL = `select 'mentions'
 		union select attribute.attributes->>'name' from graph_nodes attribute
 		where attribute.kind = 'attribute' and attribute.attributes->>'kind' = '` + string(pmdoc.BlockAttributeBlockList) + `'`
@@ -72,7 +69,7 @@ func BlockRefKinds(ctx context.Context, q store.Queryer) ([]string, error) {
 	var kinds []string
 	if err := q.QueryRow(ctx, `select array_agg(linked.kind) from (`+BlockRefKindsSQL+`) linked (kind)
 		where linked.kind is not null`).Scan(&kinds); err != nil {
-		return nil, fmt.Errorf("read the kinds block_refs projects: %w", err)
+		return nil, fmt.Errorf("read the kinds of a block's links: %w", err)
 	}
 	return kinds, nil
 }
@@ -1101,7 +1098,7 @@ func PreventionRetractions(ctx context.Context, q store.Queryer, blocks string, 
 // and each asserted constrained_by whose near end is one of them, a requirement held to a
 // constraint. A constrained_by points at a constraint, never at a block, so the one a gone block
 // takes with it starts there. Each retraction is dated at, the version's time, and signed by
-// writer, as a dropped pair of block_refs is.
+// writer.
 //
 // The read is the plan's own (PlanBlocks), through q in the version writer's read phase, and the
 // retractions ride with the facts the pass states for the version's event (BlockIndexing.Stated),

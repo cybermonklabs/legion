@@ -92,7 +92,7 @@ func TestTheDocsReconciliationsReadServedAndFormerLinks(t *testing.T) {
 			for _, link := range links {
 				var cited bool
 				if err := database.Pool.QueryRow(ctx, `
-					select exists (select 1 from refs where from_kind = 'ask' and from_id = $1 and to_kind = 'issue' and to_id = $2)
+					select exists (select 1 from text_links where from_kind = 'ask' and from_id = $1 and to_kind = 'issue' and to_id = $2)
 				`, ask, link.issue).Scan(&cited); err != nil {
 					t.Fatalf("read the approval request's reference to %s: %v", link.issue, err)
 				}

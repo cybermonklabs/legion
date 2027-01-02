@@ -128,7 +128,7 @@ func TestALongDocumentsCitingParagraphsDeletedBeforeTheDrainLeaveNoLiveNode(t *t
 		t.Fatalf("read the document's ref key: %v", err)
 	}
 	rows, err := rig.database.Pool.Query(ctx, `
-		select block_id from block_refs where artifact_id = $1 and to_kind = 'ask' and to_id = $2 order by block_id`, rig.document, rig.ask)
+		select block_id from text_links where from_kind = 'artifact' and from_id = $1 and block_id <> '' and to_kind = 'ask' and to_id = $2 order by block_id`, rig.document, rig.ask)
 	if err != nil {
 		t.Fatalf("read the blocks citing the ask: %v", err)
 	}

@@ -20,7 +20,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -48,16 +47,16 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 	for _, statement := range []string{
 		`insert into comment_blocks (comment_id,block_id,node_id,position,type,text_sha256,excerpt,changed_revision,changed_at)
 		 select $1::uuid,'b'||n,$1::text||'#b'||n,n,'paragraph','sha','excerpt',1,now() from generate_series(1,3000) n where $2 <> ''`,
-		`insert into comment_block_refs (comment_id,block_id,from_node,to_kind,to_id,kind)
-		 select $1::uuid,'b'||n,$1::text||'#b'||n,'issue',$2,'mentions' from generate_series(1,3000) n`,
-		`insert into comment_block_refs (comment_id,block_id,from_node,to_kind,to_id,kind)
-		 select $1::uuid,'noise'||n,$1::text||'#noise'||n,'issue','NOISE-'||n,'mentions' from generate_series(1,10000) n where $2 <> ''`,
+		`insert into text_links (from_kind,from_id,block_id,kind,to_kind,to_id,created_at)
+		 select 'comment',$1::uuid,'b'||n,'mentions','issue',$2,now() from generate_series(1,3000) n`,
+		`insert into text_links (from_kind,from_id,block_id,kind,to_kind,to_id,created_at)
+		 select 'comment',$1::uuid,'noise'||n,'mentions','issue','NOISE-'||n,now() from generate_series(1,10000) n where $2 <> ''`,
 	} {
 		if _, err := database.Pool.Exec(ctx, statement, comment, fixture.Key); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze comment_blocks,comment_block_refs,graph_nodes`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze comment_blocks,text_links,graph_nodes`); err != nil {
 		t.Fatal(err)
 	}
 	plans.Take(t)
@@ -102,14 +101,11 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 	}
 	t.Logf("no-count read: checked %d client statements for generic-only planning", checked)
 
-	readCount := func(label string, requestContext context.Context) ([]byte, explainedStatement) {
+	readCount := func(label string) ([]byte, explainedStatement) {
 		t.Helper()
 		plans.Take(t)
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+fixture.Key, nil)
 		req.Header.Set("Authorization", "Bearer agent-token")
-		if requestContext != nil {
-			req = req.WithContext(requestContext)
-		}
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, req)
 		if response.Code != http.StatusOK {
@@ -133,30 +129,24 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 		}
 		return bytes.Clone(response.Body.Bytes()), count
 	}
-	controlContext := refs.WithCountStatement(ctx, refstest.Main1c54deaeStatement(t))
-	first, control := readCount("pre-change control", controlContext)
-	t.Logf("pre-change control: issue backlink count touched %.0f shared buffers", control.buffers)
-	if control.buffers <= 1500 {
-		t.Errorf("pre-change control touched %.0f shared buffers, within the 1500 bound", control.buffers)
-	}
 	const reads = 7
+	var first []byte
 	var countSQL string
 	for i := range reads {
-		body, plan := readCount("counted read", nil)
-		if !bytes.Equal(first, body) {
-			t.Fatalf("read %d changed the pre-change answer", i+1)
+		body, plan := readCount("counted read")
+		if i == 0 {
+			first, countSQL = body, plan.text
 		}
-		if countSQL != "" && countSQL != plan.text {
+		if !bytes.Equal(first, body) {
+			t.Fatalf("read %d changed the answer of the first", i+1)
+		}
+		if countSQL != plan.text {
 			t.Fatalf("read %d used a different issue count statement", i+1)
 		}
-		countSQL = plan.text
 		t.Logf("read %d: issue backlink count touched %.0f shared buffers", i+1, plan.buffers)
 		if plan.buffers > 1500 {
 			t.Errorf("read %d: issue count touched %.0f shared buffers, want at most 1500", i+1, plan.buffers)
 		}
-	}
-	if control.text == countSQL {
-		t.Fatal("pre-change control used the current issue count statement")
 	}
 	var rowGeneric, rowCustom int64
 	if err := single.Pool.QueryRow(ctx, `select generic_plans, custom_plans from pg_prepared_statements where statement = $1`, rowSQL).Scan(&rowGeneric, &rowCustom); err != nil {
@@ -168,8 +158,8 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 	t.Logf("issue row before count: %d generic plans, %d custom plans", rowGeneric, rowCustom)
 
 	if _, err := database.Pool.Exec(ctx, `insert into graph_tuples (from_kind,from_id,kind,to_kind,to_id,at,who,source_event,asserted)
-		select 'block','SORT-2/doc-'||(n/2)::text||'#b1',
-		       'mentions','issue',$1,now(),'{"kind":"user","id":"alice"}',0,true
+		select 'lens','SORT-2/lens-'||(n/2)::text||'#1',
+		       'part_of','issue',$1,now(),'{"kind":"user","id":"alice"}',0,true
 		from generate_series(1,50000) n`, fixture.Key); err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +200,7 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 		}
 	}
 
-	_, plan := readCount("tuple-history read", nil)
+	_, plan := readCount("tuple-history read")
 	if plan.text != countSQL {
 		t.Fatal("the tuple-history read used another issue count statement")
 	}

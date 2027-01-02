@@ -202,9 +202,9 @@ func TestTheSeedsParseAgreesWithTheRealIndexersStoredEdges(t *testing.T) {
 			before = append(before, ref.Kind+" "+ref.ID)
 		}
 		slices.Sort(before)
-		// A text that writes one target twice, once in code and once out of it, keeps that
-		// target's refs row whichever rule reads it while its block edges move, and the oracle
-		// compares refs rows, so it is left out: the seed owes it rightly, for its blocks.
+		// A text that writes one target twice, once in code and once out of it, keeps a link to
+		// that target whichever rule reads it while the blocks that hold one move, and the oracle
+		// compares the targets alone, so it is left out: the seed owes it rightly, for its blocks.
 		if len(slices.Compact(slices.Clone(before))) != len(before) {
 			repeated++
 			continue

@@ -172,8 +172,8 @@ func (r Ref) IsParty() bool {
 //carry:part refs_address.go
 
 // MaxBlockIDBytes bounds a block id, decoded, in UTF-8 bytes. The reference graph keys a block by
-// it in B-tree keys - document_blocks', document_block_texts' and block_refs' primary keys, and a
-// reference's refs.to_id - and a Postgres B-tree key holds at most 2704 bytes, so an unbounded id
+// it in B-tree keys - the primary keys of document_blocks, document_block_texts and text_links, and a
+// link's to_id - and a Postgres B-tree key holds at most 2704 bytes, so an unbounded id
 // fails every write that indexes it. (A block's node id `<ref_key>#<block id>` holds the
 // document's unbounded ref_key too, so it is hash indexed, never a B-tree key.) Text citing a
 // longer id cites nothing (InBound), and the index makes no node of a block carrying one
@@ -182,21 +182,18 @@ func (r Ref) IsParty() bool {
 // node. Its twin is MAX_BLOCK_ID_BYTES in @legion/contracts.
 const MaxBlockIDBytes = 256
 
-// MaxTargetBytes bounds a reference's target id in text, in bytes: TargetID, which refs.to_id and
-// block_refs.to_id store in B-tree keys (refs_pkey, refs_to, block_refs_pkey, block_refs_to_source)
-// of at most 2704 bytes. The grammar bounds no part of that id but a project key, and text no part
+// MaxTargetBytes bounds a reference's target id in text, in bytes: TargetID, which text_links.to_id
+// stores in B-tree keys of at most 2704 bytes. The grammar bounds no part of that id but a project key, and text no part
 // but a block id (MaxBlockIDBytes), so text citing a target whose id is past this cites nothing
 // (InBound): ExtractAt finds no reference there, and a live document page whose fragment names a
 // block past it names the document. The bound decides only what text indexes: data stored under
 // a longer name - a document whose ref_key is longer - is read and written all the same, and a
-// request naming it reads it (ParseRef). At the bound the widest of those keys, block_refs_pkey
-// with a citing block id of MaxBlockIDBytes, is about 2360 bytes, block_refs_to_source with the
-// citing document's uuid as text about 2130, and refs_pkey with a uuid source and a `component`
-// target about 2120. Its twin is MAX_REFERENCE_TARGET_BYTES in @legion/contracts.
+// request naming it reads it (ParseRef). At the bound the widest of those keys, text_links_pkey
+// with a citing block id of MaxBlockIDBytes, is about 2360 bytes. Its twin is MAX_REFERENCE_TARGET_BYTES in @legion/contracts.
 const MaxTargetBytes = 2048
 
-// TargetID is the durable id the reference graph stores an edge to ref under, refs.to_id and
-// block_refs.to_id: an issue's key; a document's ref_key, `<issue key or project>/<slug>` (`spec`
+// TargetID is the durable id the reference graph stores an edge to ref under, text_links.to_id:
+// an issue's key; a document's ref_key, `<issue key or project>/<slug>` (`spec`
 // for an issue's spec) or `agent/<session id>/<slug>`; a document block's `<document's
 // ref_key>#<block id>`; an ask's, a comment's or a message's block's `<item kind>/<item id>#<block
 // id>` (`comment/<uuid>#b2`, a lowercase kind no issue key, project or `agent/` can be), and a

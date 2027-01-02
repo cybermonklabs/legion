@@ -123,8 +123,9 @@ func TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange(t *testing.T) {
 	var named string
 	if err := database.Pool.QueryRow(ctx, `
 		select coalesce((select d.type from document_blocks d
-		                 join block_refs r on r.to_kind = $1 and r.to_id = d.node_id
-		                 where r.from_node = 'CORE-1/checks#c1' and r.kind = 'serves'), '')
+		                 join text_links r on r.to_kind = $1 and r.to_id = d.node_id
+		                 where r.from_kind = 'artifact' and r.from_id = (select id from artifacts where ref_key = 'CORE-1/checks')
+		                   and r.block_id = 'c1' and r.kind = 'serves'), '')
 	`, refs.BlockNodeKind).Scan(&named); err != nil {
 		t.Fatalf("read the block the pointer names: %v", err)
 	}

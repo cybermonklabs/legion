@@ -118,10 +118,10 @@ func TestEveryReadAnswersAStoreWithoutTheRowsThatAnotherRowHolds(t *testing.T) {
 			tuples("the current tuples into "+refKey, held, err)
 		}
 		var edges []string
-		for _, row := range graphEdgeRows(t, database, "graph_edges") {
+		for _, row := range graphEdgeRows(t, database, "graph_ties") {
 			edges = append(edges, row.String())
 		}
-		record("graph_edges", edges, nil)
+		record("graph_ties", edges, nil)
 		for _, reader := range []model.Actor{insider, outsider} {
 			counts, err := refs.BacklinkCounts(ctx, database.Pool, reader, graphstore.KindArtifact, documents, nil)
 			record("the documents' backlink counts for "+reader.ID, counts, err)
@@ -202,7 +202,7 @@ func TestEveryReadAnswersAStoreWithoutTheRowsThatAnotherRowHolds(t *testing.T) {
 			select count(*),
 			       count(*) filter (where edge.created_at = (select max(j.at) from graph_tuples j where j.from_kind = 'block' and j.from_id = edge.from_id and j.kind = 'in_document')),
 			       count(*) filter (where edge.created_at > (select min(p.at) from graph_tuples p where p.from_kind = 'block' and p.from_id = edge.from_id and p.kind = 'part_of'))
-			from graph_edges edge where edge.from_kind = 'block' and edge.kind = 'part_of' and edge.to_kind = 'artifact' and edge.to_id = $1
+			from graph_ties edge where edge.from_kind = 'block' and edge.kind = 'part_of' and edge.to_kind = 'artifact' and edge.to_id = $1
 		`, want.document).Scan(&placed, &atTheirJoin, &afterTheirPlacement); err != nil || placed != want.placed || atTheirJoin != placed || afterTheirPlacement != want.afterTheirPlacement {
 			t.Errorf("the view places %d blocks in %s, %d at the time of their newest join and %d after their first part_of (%v), want %d (%s), each at its newest join, and %d after its first part_of (%s)",
 				placed, want.document, atTheirJoin, afterTheirPlacement, err, want.placed, want.blocks, want.afterTheirPlacement, want.joinedLater)

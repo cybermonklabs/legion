@@ -7,9 +7,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -77,16 +77,15 @@ func TestADeferredVersionThePreviousReleaseIndexesAfterThisBuildsTickReadItReach
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	indexVersionAsThePreviousRelease(t, tx, document, deferred.number, deferred.at, deferred.event, deferred.markdown, deferred.blocks,
-		[]blockLinkRow{deferred.dropped}, []blockLinkRow{deferred.added})
+	indexVersionAsThePreviousRelease(t, tx, document, deferred.number, deferred.at, deferred.event, deferred.markdown, deferred.blocks, nil, nil)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if stands := blockIndexAt(t, database, document); stands == nil || *stands != deferred.number {
 		t.Fatalf("the previous release's index left the blocks of %s standing at %v, want version %d: this test proves nothing", document, stands, deferred.number)
 	}
-	if blocks, links := rowsNamingNoNode(t, database, document); links == 0 {
-		t.Fatalf("the previous release's link row of %s names its node (%d block row(s) name none), so this test proves nothing", document, blocks)
+	if unnamed := blocksNamingNoNode(t, database, document); unnamed != 1 {
+		t.Fatalf("the previous release left %d block row(s) of %s naming no node, want the one it added: this test proves nothing", unnamed, document)
 	}
 
 	awaitedBlockIndexTick(t, service)
@@ -95,19 +94,28 @@ func TestADeferredVersionThePreviousReleaseIndexesAfterThisBuildsTickReadItReach
 	awaitedBlockIndexTick(t, service)
 	drainBlockIndex(t, service, "after the previous release left")
 
-	requireVersionInTheStore(t, database, document, deferred.added)
-	var droppedAddress string
-	if err := database.Pool.QueryRow(ctx, `select ref_key || '#' || $2 from artifacts where id = $1`, document, deferred.dropped.blockID).Scan(&droppedAddress); err != nil {
-		t.Fatalf("read the address of the block the link moved off: %v", err)
+	if unnamed := blocksNamingNoNode(t, database, document); unnamed != 0 {
+		t.Errorf("%d block row(s) of document %s name no node after this build's tick, want none", unnamed, document)
 	}
-	var asserted bool
-	if err := database.Pool.QueryRow(ctx, `
-		select asserted from graph_tuples
-		where from_kind = $1 and from_id = $2 and kind = $3 and to_kind = $4 and to_id = $5
-		order by seq desc limit 1
-	`, refs.BlockNodeKind, droppedAddress, deferred.dropped.kind, deferred.dropped.toKind, deferred.dropped.toID).Scan(&asserted); err != nil || asserted {
-		t.Errorf("the newest tuple of %s %s %s:%s asserts=%t (%v), want the link the version moved off retracted",
-			droppedAddress, deferred.dropped.kind, deferred.dropped.toKind, deferred.dropped.toID, asserted, err)
+	if marked := markedDocuments(t, database); marked != 0 {
+		t.Errorf("%d document(s) still hold this build's mark after the tick that drained it, want none", marked)
+	}
+	var refKey string
+	if err := database.Pool.QueryRow(ctx, `select ref_key from artifacts where id = $1`, document).Scan(&refKey); err != nil {
+		t.Fatalf("read the document's ref_key: %v", err)
+	}
+	addedAddress, droppedAddress := refKey+"#"+deferred.added, refKey+"#"+deferred.dropped
+	if state := nodeState(t, database, addedAddress); state != graphstore.StateLive {
+		t.Errorf("the node of the added block %s is %q after this build's tick, want it live", addedAddress, state)
+	}
+	if parent, stated := currentBlockParent(t, database, addedAddress); !stated || parent != "" {
+		t.Errorf("the store states the parent block %q of the added block %s (stated: %t), want the document", parent, addedAddress, stated)
+	}
+	if state := nodeState(t, database, droppedAddress); state != graphstore.StateGone {
+		t.Errorf("the node of the dropped block %s is %q after this build's tick, want it gone", droppedAddress, state)
+	}
+	if held, want := storedLinksOf(t, database, document), deferred.added+" mentions issue:CORE-2"; held != want {
+		t.Errorf("document %s holds the links [%s] after this build's tick, want the added block's alone, [%s]", document, held, want)
 	}
 	requireCensusReadsZero(t, database, "after the previous release indexed a version this build's tick had read while it was owed, and this build ticked, with no second backfill")
 }
@@ -118,36 +126,27 @@ type deferredVersion struct {
 	event          int64
 	markdown       string
 	blocks         []model.ArtifactBlock
-	dropped, added blockLinkRow
+	dropped, added string
 }
 
 func deferAsThePreviousRelease(t *testing.T, database *store.Store, service *Service, document, slug string) deferredVersion {
 	t.Helper()
 	ctx := context.Background()
-	innerWords, middleWords := "Inner of "+slug, "Middle of "+slug
-	inner := holderOf(t, service, document, innerWords)
-	middle := holderOf(t, service, document, middleWords)
-	deferred := deferredVersion{dropped: blockLinkRow{blockID: inner}}
-	if err := database.Pool.QueryRow(ctx, `
-		select kind, to_kind, to_id from block_refs where artifact_id = $1 and block_id = $2
-	`, document, inner).Scan(&deferred.dropped.kind, &deferred.dropped.toKind, &deferred.dropped.toID); err != nil {
-		t.Fatalf("read the inner paragraph's link in %s: %v", slug, err)
+	innerWords, addedWords := "Inner of "+slug, "Added to "+slug
+	deferred := deferredVersion{dropped: holderOf(t, service, document, innerWords)}
+	if held, want := storedLinksOf(t, database, document), deferred.dropped+" mentions issue:CORE-2"; held != want {
+		t.Fatalf("document %s holds the links [%s] before the edit, want the inner paragraph's alone, [%s]", slug, held, want)
 	}
-	deferred.added = blockLinkRow{blockID: middle, kind: deferred.dropped.kind, toKind: deferred.dropped.toKind, toID: deferred.dropped.toID}
-	var mention string
+	cut := false
 	editLiveTree(t, service, document, func(tree *pmdoc.Node) *pmdoc.Node {
-		mention = cutEnding(tree, innerWords)
-		replaceText(tree, middleWords+".", middleWords+mention+".")
-		return tree
+		cut = cutInnermostHolding(tree, "callout", innerWords)
+		return appendBlocks(t, addedWords+", after dispatch://CORE-2.\n")(tree)
 	})
-	if mention == "" {
-		t.Fatalf("no text of %s starts with %q, so the edit moved nothing", slug, innerWords)
+	if !cut {
+		t.Fatalf("no callout of %s holds %q, so the edit dropped nothing", slug, innerWords)
 	}
 	waitForLandedAppends(t, service, document)
-	if holder := holderOf(t, service, document, mention); holder != middle {
-		t.Fatalf("the edit moved the mention of %s to block %s, want the middle paragraph %s: the room minted new ids and this test proves nothing",
-			slug, holder, middle)
-	}
+	deferred.added = holderOf(t, service, document, addedWords)
 	var err error
 	if deferred.markdown, deferred.blocks, err = service.TextWithBlocks(ctx, document); err != nil {
 		t.Fatalf("read the edited document %s: %v", slug, err)

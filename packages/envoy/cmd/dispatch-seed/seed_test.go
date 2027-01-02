@@ -150,7 +150,7 @@ func TestSeedAtASmallScale(t *testing.T) {
 	t.Run("no closed issue holds an open ask, and no open issue a withdrawn one", func(t *testing.T) {
 		assertNoClosedIssueHoldsAnOpenAsk(t, first)
 	})
-	t.Run("every arm of graph_edges holds rows", func(t *testing.T) {
+	t.Run("every arm of graph_ties holds rows, and a text mentions every kind of item", func(t *testing.T) {
 		leaveAsksUnmarked(t, first)
 		assertEveryGraphArmHoldsRows(t, first)
 	})
@@ -1646,23 +1646,22 @@ func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 	}
 }
 
-const graphArmCount = 30
+const graphArmCount = 25
 
 var (
 	armKindLiteral   = regexp.MustCompile(`'([a-z_]+)'::text AS kind`)
 	armToKindLiteral = regexp.MustCompile(`'([a-z_]+)'::text AS to_kind`)
 )
 
-var armEmptyHere = regexp.MustCompile(`(?s)\bFROM (comments|document_blocks|block_refs)\b.*\bnode_kind IS NULL\b`)
+var armEmptyHere = regexp.MustCompile(`(?s)\bFROM (comments|document_blocks)\b.*\bnode_kind IS NULL\b`)
 
 var armOfAFinding = regexp.MustCompile(`'lens_block'::text AS from_kind`)
 
 func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 	t.Helper()
-	ctx := context.Background()
-	arms := graphEdgeArms(t, database)
+	arms := graphTieArms(t, database)
 	if len(arms) != graphArmCount {
-		t.Fatalf("graph_edges has %d arms, not the %d this test knows; read the view and update the test",
+		t.Fatalf("graph_ties has %d arms, not the %d this test knows; read the view and update the test",
 			len(arms), graphArmCount)
 	}
 	pairs := map[[2]string]bool{}
@@ -1671,50 +1670,52 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 		switch {
 		case rows > 0:
 		case armEmptyHere.MatchString(arm):
-			t.Logf("arm %d of graph_edges answers no row: it answers the rows of its table that name no node, and every row the seed writes to that table names one, so the store's own arm answers them:\n%s",
+			t.Logf("arm %d of graph_ties answers no row: it answers the rows of its table that name no node, and every row the seed writes to that table names one, so the store's own arm answers them:\n%s",
 				index+1, arm)
 		case armOfAFinding.MatchString(arm):
-			t.Logf("arm %d of graph_edges answers no row: it answers the relations out of a finding of a lens, and the seed writes no lens:\n%s",
+			t.Logf("arm %d of graph_ties answers no row: it answers the relations out of a finding of a lens, and the seed writes no lens:\n%s",
 				index+1, arm)
 		default:
-			t.Errorf("arm %d of graph_edges holds no row:\n%s", index+1, arm)
+			t.Errorf("arm %d of graph_ties holds no row:\n%s", index+1, arm)
 		}
 		if kind, toKind, ok := armPair(arm); ok {
 			pairs[[2]string{kind, toKind}] = true
 		}
 	}
 	if len(pairs) == 0 {
-		t.Fatal("no arm of graph_edges names its kind and its target kind as literals")
+		t.Fatal("no arm of graph_ties names its kind and its target kind as literals")
 	}
-	rows, err := database.Pool.Query(ctx, `
-		select kind, to_kind, count(*) from graph_edges group by 1, 2
-	`)
-	if err != nil {
-		t.Fatalf("group the graph edges: %v", err)
-	}
-	counted := map[[2]string]int{}
-	for rows.Next() {
-		var kind, toKind string
-		var count int
-		if err := rows.Scan(&kind, &toKind, &count); err != nil {
-			t.Fatalf("group the graph edges: %v", err)
-		}
-		counted[[2]string{kind, toKind}] = count
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("group the graph edges: %v", err)
-	}
+	ties := countedByKind(t, database, "graph_ties")
 	for pair := range pairs {
-		if counted[pair] == 0 {
-			t.Errorf("graph_edges holds no %s edge to a %s", pair[0], pair[1])
+		if ties[pair] == 0 {
+			t.Errorf("graph_ties holds no %s edge to a %s", pair[0], pair[1])
 		}
 	}
+	links := countedByKind(t, database, "text_links")
 	for _, kind := range []string{"issue", "artifact", "ask", "comment", "message", "component",
 		"session", "block", "ask_block", "comment_block", "message_block"} {
-		if counted[[2]string{"mentions", kind}] == 0 {
+		if links[[2]string{"mentions", kind}] == 0 {
 			t.Errorf("no mention names a %s, so the backlink count of that kind reads nothing", kind)
 		}
 	}
+}
+
+func countedByKind(t *testing.T, database *store.Store, relation string) map[[2]string]int {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `select kind, to_kind, count(*) from `+relation+` group by 1, 2`)
+	if err != nil {
+		t.Fatalf("group the rows of %s: %v", relation, err)
+	}
+	counted := map[[2]string]int{}
+	var kind, toKind string
+	var count int
+	if _, err := pgx.ForEachRow(rows, []any{&kind, &toKind, &count}, func() error {
+		counted[[2]string{kind, toKind}] = count
+		return nil
+	}); err != nil {
+		t.Fatalf("group the rows of %s: %v", relation, err)
+	}
+	return counted
 }
 
 // kept for one release: asks-arms
@@ -1765,7 +1766,7 @@ func leaveAsksUnmarked(t *testing.T, database *store.Store) {
 		})
 		return err
 	}); err != nil {
-		t.Fatalf("clear the node columns of the asks graph_edges' old arms read, and of their followers: %v", err)
+		t.Fatalf("clear the node columns of the asks graph_ties' old arms read, and of their followers: %v", err)
 	}
 	t.Cleanup(func() {
 		var asksBack, followersBack int64

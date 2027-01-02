@@ -24,7 +24,7 @@ func TestACheckWhoseWordsChangedCarriesNoApprovalThoughItsServesDidNot(t *testin
 		t.Fatalf("approval = %#v", approval)
 	}
 	var edges int
-	if err := database.Pool.QueryRow(context.Background(), `select count(*) from block_refs r join artifacts a on r.from_node = a.ref_key || '#c1' join artifacts s on r.to_id = s.ref_key || '#r1' where a.id = $1 and s.id = $2 and r.to_kind = 'block' and r.kind = 'serves'`, id, issue.PrimaryArtifactID).Scan(&edges); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from text_links l join artifacts s on l.to_id = s.ref_key || '#r1' where l.from_kind = 'artifact' and l.from_id = $1 and l.block_id = 'c1' and s.id = $2 and l.to_kind = 'block' and l.kind = 'serves'`, id, issue.PrimaryArtifactID).Scan(&edges); err != nil {
 		t.Fatal(err)
 	}
 	if edges != 1 {

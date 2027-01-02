@@ -574,7 +574,7 @@ func TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument(t *testing.
 
 	ctx := context.Background()
 	if _, err := f.Database.Pool.Exec(ctx, `
-		delete from block_refs;
+		delete from text_links where from_kind = 'artifact' and block_id <> '';
 		delete from document_block_texts;
 		delete from document_indexed_versions;
 		delete from document_blocks;

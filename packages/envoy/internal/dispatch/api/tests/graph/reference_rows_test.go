@@ -286,12 +286,11 @@ func requireReferenceRowsRefused(t *testing.T, reader referenceRowsReader, targe
 //
 // The seed is one issue cited, oldest first, by a document of 25 blocks, ten comments of another
 // issue, five blocks of a second document and a third document between them, the third's blocks
-// left unindexed so that the document itself is listed with the excerpt its index stored, which
-// calls a footnote, a comment of an issue of PRIV among the ten, an issue of PRIV that is a child
-// of it, three children of ACME, an issue it blocks, the issue's own two comments, ask and
-// message, which the new page leaves out, and two messages and an ask of the other issue; the
-// issue's spec is attached to it. PRIV is made private, owned by alice, once its issue and comment
-// are written.
+// left unindexed so that the document itself is listed, a comment of an issue of PRIV among the
+// ten, an issue of PRIV that is a child of it, three children of ACME, an issue it blocks, the
+// issue's own two comments, ask and message, which the new page leaves out, and two messages and
+// an ask of the other issue; the issue's spec is attached to it. PRIV is made private, owned by
+// alice, once its issue and comment are written.
 func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 	t.Parallel()
 	counter := &testserver.RoundTrips{}
@@ -320,7 +319,8 @@ func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 		case 3:
 			old := testserver.CreateProjectDocument(t, handler, "ACME", "Old notes",
 				"# Old notes\n\nThe first draft named "+reference+" alone.[^draft]\n\n[^draft]: The draft predates the block index.\n")
-			apitest.SeedExec(t, rig.Database, "leave the old notes' blocks unindexed", `delete from block_refs where artifact_id = $1`, old.ID)
+			apitest.SeedExec(t, rig.Database, "leave the old notes' blocks unindexed",
+				`update text_links set block_id = '', created_version = null where from_kind = 'artifact' and from_id = $1`, old.ID)
 		case 5:
 			privateComment = apitest.CreateReferenceAPIComment(t, handler, privateIssue, "The private work rests on "+reference+".")
 		case 6:
@@ -345,7 +345,7 @@ func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 		statusComment, other, contracts.DispatchStatusCommentActor,
 		"Dispatch moved this issue because of its children.\n- "+privateIssue+" moved from `todo` to `done`\n\nIt rests on "+reference+".")
 	apitest.SeedExec(t, rig.Database, "the status comment's mention of "+issue,
-		`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', $1, 'issue', $2, 'mentions')`, statusComment, issue)
+		`insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at) values ('comment', $1, '', 'mentions', 'issue', $2, now())`, statusComment, issue)
 	apitest.SeedExec(t, rig.Database, "PRIV made private to alice", `update projects set owner = 'alice', visibility = 'private' where key = 'PRIV'`)
 
 	ofPrivateChild := func(edge referenceRowsEdge) bool { return edge.Node.Kind == "issue" && edge.Node.ID == privateChild }

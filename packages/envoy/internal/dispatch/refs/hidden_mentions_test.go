@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-var laterClosed = []string{"issues", "refs", "block_refs", "comment_block_refs", "graph_nodes", "graph_tuples"}
+var laterClosed = []string{"issues", "text_links", "graph_nodes", "graph_tuples"}
 
 // TestAWriterMentionsAnIssueThatTheyDoNotSee writes HID-1 in a comment and in a document, and takes it out again, by
 // a person who doesn't see its project. Each time the references change and the change names HID-1.
@@ -45,14 +45,14 @@ func TestAWriterMentionsAnIssueThatTheyDoNotSee(t *testing.T) {
 	for version, body := range []string{"See HID-1.", "See nothing."} {
 		number, at := version+1, time.Date(2027, 1, 1, 0, version, 0, 0, time.UTC)
 		for _, row := range []struct {
-			kind, id, blocks string
-			index            func(tx pgx.Tx, located []text.Located) error
+			kind, id string
+			index    func(tx pgx.Tx, located []text.Located) error
 		}{
-			{"comment", comment, "comment_block_refs where comment_id", func(tx pgx.Tx, located []text.Located) error {
+			{"comment", comment, func(tx pgx.Tx, located []text.Located) error {
 				_, err := IndexItem(ctx, tx, ItemComment, comment, body, testOrigins, at, located, nil)
 				return err
 			}},
-			{"artifact", document, "block_refs where artifact_id", func(tx pgx.Tx, located []text.Located) error {
+			{"artifact", document, func(tx pgx.Tx, located []text.Located) error {
 				if _, err := tx.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, $2, $3, $4)`, document, number, body, at); err != nil {
 					return err
 				}
@@ -67,11 +67,11 @@ func TestAWriterMentionsAnIssueThatTheyDoNotSee(t *testing.T) {
 			var changes model.ReferenceChanges
 			if err := pgx.BeginFunc(ctx, request, func(tx pgx.Tx) error {
 				located := NewReader(ctx, tx, alice, row.kind, row.id, testOrigins).Mentions(body)
-				if err := row.index(tx, located); err != nil {
-					return err
-				}
 				replacement, err := PlanReplace(ctx, tx, row.kind, row.id, text.Refs(located), &at)
 				if err != nil {
+					return err
+				}
+				if err := row.index(tx, located); err != nil {
 					return err
 				}
 				if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error { replacement.Queue(b); return nil }); err != nil {
@@ -89,11 +89,11 @@ func TestAWriterMentionsAnIssueThatTheyDoNotSee(t *testing.T) {
 			}
 			var want []string
 			if strings.Contains(body, "HID-1") {
-				want = []string{"HID-1 stamped", "HID-1 stamped"}
+				want = []string{"b1 HID-1 stamped"}
 			}
-			if held := textRows(t, database, `select to_id || case when source_seq is null then '' else ' stamped' end from refs where from_kind = $1 and from_id = $2::text
-				union all select to_id || case when source_seq is null then '' else ' stamped' end from `+row.blocks+` = $2::text::uuid`, row.kind, row.id); !slices.Equal(held, want) {
-				t.Errorf("after %q the %s and its blocks hold the references %q, want %q", body, row.kind, held, want)
+			if held := textRows(t, database, `select block_id || ' ' || to_id || case when source_seq is null then '' else ' stamped' end
+				from text_links where from_kind = $1 and from_id = $2::uuid order by 1`, row.kind, row.id); !slices.Equal(held, want) {
+				t.Errorf("after %q the %s holds the links %q, want %q", body, row.kind, held, want)
 			}
 		}
 	}
@@ -133,7 +133,7 @@ func TestAWriterRecordsADecisionByNodesThatTheyDoNotSee(t *testing.T) {
 			t.Fatalf("write version %d: %v", number, err)
 		}
 		rows := slices.DeleteFunc(typedRows(t, database.Pool, own.artifact), func(row typedRow) bool { return row.kind != graphstore.TupleShaped })
-		if ties := currentTies(t, database.Pool, BlockNodeKind, own.address("d1"), graphstore.TupleShaped); len(rows) != version.want || len(ties) != version.want {
+		if ties := currentTies(t, database.Pool, BlockNodeKind, own.address("d1"), graphstore.TupleDecidedBy); len(rows) != version.want || len(ties) != version.want {
 			t.Errorf("version %d leaves the rows %v and the ties %v of its decision, want %d of each", number, rows, ties, version.want)
 		}
 	}

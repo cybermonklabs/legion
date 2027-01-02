@@ -370,7 +370,7 @@ func TestAWritersShortIDResolvesOnlyAmongTheNodesTheWriterMaySee(t *testing.T) {
 		t.Helper()
 		comment := apitest.CreateThreadComment(t, fixture.Handler, fixture.Issue, map[string]any{"body": body}, login)
 		rows, err := fixture.Database.Pool.Query(context.Background(), `
-			select to_id from refs where from_kind = 'comment' and from_id = $1 and to_kind = 'comment' order by to_id
+			select to_id from text_links where from_kind = 'comment' and from_id = $1 and to_kind = 'comment' order by to_id
 		`, comment.ID)
 		if err != nil {
 			t.Fatalf("read the references of %s's comment: %v", login, err)
@@ -415,11 +415,11 @@ func TestAnAnswersShortIDResolvesAmongTheNodesTheAnswererMaySee(t *testing.T) {
 		t.Fatalf("the second person's answer: status=%d body=%s", answered.Code, answered.Body.String())
 	}
 	rows, err := fixture.Database.Pool.Query(context.Background(), `
-		select b.type, r.to_id
-		from ask_block_refs r
-		join ask_blocks b on b.ask_id = r.ask_id and b.block_id = r.block_id
-		where r.ask_id = $1::uuid and r.to_kind = 'comment' and b.position is not null
-		order by b.type, r.to_id
+		select b.type, l.to_id
+		from text_links l
+		join ask_blocks b on b.ask_id = l.from_id and b.block_id = l.block_id
+		where l.from_kind = 'ask' and l.from_id = $1 and l.to_kind = 'comment' and b.position is not null
+		order by b.type, l.to_id
 	`, askID)
 	if err != nil {
 		t.Fatalf("read the links of the ask's parts: %v", err)

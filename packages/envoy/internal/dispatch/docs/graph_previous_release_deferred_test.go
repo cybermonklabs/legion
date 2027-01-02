@@ -7,8 +7,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
@@ -65,35 +63,21 @@ func TestADeferredVersionThePreviousReleaseIndexesReachesTheStore(t *testing.T) 
 	`, document).Scan(&event); err != nil {
 		t.Fatalf("read the event that recorded the deferred version: %v", err)
 	}
-	link := blockLinkRow{blockID: holderOf(t, service, document, "dispatch://CORE-2"), kind: "mentions"}
-	if err := database.Pool.QueryRow(ctx, `
-		select to_kind, to_id from refs where from_kind = 'artifact' and from_id = $1
-	`, document).Scan(&link.toKind, &link.toID); err != nil {
-		t.Fatalf("read the reference the request wrote: %v", err)
+	if held, want := storedLinksOf(t, database, document), " mentions issue:CORE-2"; held != want {
+		t.Fatalf("the request left the links [%s], want the whole text's [%s] alone: this test proves nothing", held, want)
 	}
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	indexVersionAsThePreviousRelease(t, tx, document, version, versionAt, event, markdown, blocks, nil, []blockLinkRow{link})
+	indexVersionAsThePreviousRelease(t, tx, document, version, versionAt, event, markdown, blocks, nil, nil)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
 
-	unnamed := func() (blocks, links int) {
-		t.Helper()
-		if err := database.Pool.QueryRow(ctx, `
-			select (select count(*) from document_blocks where artifact_id = $1 and node_kind is null),
-			       (select count(*) from block_refs where artifact_id = $1 and node_kind is null)
-		`, document).Scan(&blocks, &links); err != nil {
-			t.Fatalf("count the rows of the document that name no node: %v", err)
-		}
-		return blocks, links
-	}
-	if blocks, links := unnamed(); blocks != deferredItems+1 || links != 1 {
-		t.Fatalf("the previous release left %d block row(s) and %d link row(s) naming no node, want all %d blocks and the one link",
-			blocks, links, deferredItems+1)
+	if unnamed := blocksNamingNoNode(t, database, document); unnamed != deferredItems+1 {
+		t.Fatalf("the previous release left %d block row(s) naming no node, want all %d blocks", unnamed, deferredItems+1)
 	}
 	if stands := blockIndexAt(t, database, document); stands == nil || *stands != version {
 		t.Fatalf("the previous release left the document's blocks standing at %v, want version %d", stands, version)
@@ -112,20 +96,11 @@ func TestADeferredVersionThePreviousReleaseIndexesReachesTheStore(t *testing.T) 
 
 	drainBlockIndex(t, service, "after the previous release indexed the deferred version")
 
-	if blocks, links := unnamed(); blocks != 0 || links != 0 {
-		t.Errorf("%d block row(s) and %d link row(s) of the document name no node after this build drained its mark, want none",
-			blocks, links)
+	if unnamed := blocksNamingNoNode(t, database, document); unnamed != 0 {
+		t.Errorf("%d block row(s) of the document name no node after this build drained its mark, want none", unnamed)
 	}
-	var address string
-	if err := database.Pool.QueryRow(ctx, `select ref_key || '#' || $2 from artifacts where id = $1`, document, link.blockID).Scan(&address); err != nil {
-		t.Fatalf("read the address of the block holding the link: %v", err)
-	}
-	held, err := graphstore.CurrentOut(ctx, database.Pool, refs.BlockNodeKind, address, []string{link.kind})
-	if err != nil {
-		t.Fatalf("read the links the store states out of %s: %v", address, err)
-	}
-	if len(held) != 1 || held[0].ToKind != link.toKind || held[0].ToID != link.toID {
-		t.Errorf("the store states %#v out of %s, want the %s %s:%s the version holds", held, address, link.kind, link.toKind, link.toID)
+	if held, want := storedLinksOf(t, database, document), holderOf(t, service, document, "dispatch://CORE-2")+" mentions issue:CORE-2"; held != want {
+		t.Errorf("this build's drain left the links [%s], want the one of the block that cites CORE-2, [%s]", held, want)
 	}
 	census := takeStoreCensus(t, database)
 	for _, kind := range census.Kinds {

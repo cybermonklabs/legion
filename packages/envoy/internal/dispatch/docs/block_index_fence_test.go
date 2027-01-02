@@ -409,7 +409,7 @@ func requireWaitingAtTheOwner(t *testing.T, writer, running string) {
 	if !strings.Contains(running, want) {
 		t.Errorf("%s waits at %q, want it waiting at %s", writer, running, at)
 	}
-	if strings.Contains(running, "document_blocks ") || strings.Contains(running, "block_refs") || strings.Contains(running, "graph_") {
+	if strings.Contains(running, "document_blocks ") || strings.Contains(running, "text_links") || strings.Contains(running, "graph_") {
 		t.Errorf("%s waits at %q, a projection or store write: the owner comes before any of them", writer, running)
 	}
 }
@@ -420,7 +420,7 @@ func requireWaitingAtTheOwedRow(t *testing.T, writer, running string) {
 	if !strings.Contains(running, "document_block_versions") {
 		t.Errorf("%s waits at %q, want it waiting at the document_block_versions row", writer, running)
 	}
-	if strings.Contains(running, "document_blocks ") || strings.Contains(running, "block_refs") || strings.Contains(running, "graph_") {
+	if strings.Contains(running, "document_blocks ") || strings.Contains(running, "text_links") || strings.Contains(running, "graph_") {
 		t.Errorf("%s waits at %q, a projection or store write: the fence must be reached before any of them", writer, running)
 	}
 }

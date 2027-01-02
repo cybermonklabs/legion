@@ -10,9 +10,9 @@ import (
 )
 
 // The check of a batch of candidates (checkRead) answers, of the whole read's rows, those whose
-// keys the batch names, whatever the source's kind: over the arms' seed, a source of each arm
-// of graph_edges that points at an issue (newReferencedByArmsFixture), and a document's
-// changed_by_run into the issue, which the view names by the document's ref_key and the batch by
+// keys the batch names, whatever the source's kind: over the arms' seed, a source of each kind
+// of edge that points at an issue (newReferencedByArmsFixture), and a document's
+// changed_by_run into the issue, which graph_ties names by the document's ref_key and the batch by
 // its uuid (edgeFrom), the check of every candidate answers the rows of the whole read, which
 // sends no batch. The check names its sources twice, on other_id and on the view's own from_id
 // (edgeRowsStatement): a document keeps the first alone, and a test of from_id for a document
@@ -42,7 +42,7 @@ func TestTheCheckOfEverySourceKindAnswersTheWholeReadsRows(t *testing.T) {
 }
 
 // A comment and an ask that stand under an issue in its conversation tree do so by a part_of that
-// graph_edges renders out of neither, so the candidate read leaves both out: a page would read each
+// graph_ties renders out of neither, so the candidate read leaves both out: a page would read each
 // one only to drop it, and an issue can hold many. The lens and the constraint that stand under the
 // issue stay candidates, since the view lists them.
 func TestAPlaceInTheConversationTreeIsNoReferencedByCandidate(t *testing.T) {

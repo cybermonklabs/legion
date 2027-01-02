@@ -1017,7 +1017,7 @@ func TestNamedVersionIndexesDocumentReferences(t *testing.T) {
 	}
 	var references int
 	if err := service.store.Pool.QueryRow(context.Background(), `
-		select count(*) from refs
+		select count(*) from text_links
 		where from_kind = 'artifact' and from_id = $1 and to_kind = 'artifact' and to_id = 'DOC-1/spec'
 	`, artifactID).Scan(&references); err != nil {
 		t.Fatalf("count document references: %v", err)
@@ -1040,7 +1040,7 @@ func TestNamedVersionIndexesServerURLDocumentReferences(t *testing.T) {
 	}
 	var references int
 	if err := service.store.Pool.QueryRow(context.Background(), `
-		select count(*) from refs
+		select count(*) from text_links
 		where from_kind = 'artifact' and from_id = $1 and to_kind = 'artifact' and to_id = 'DOC-1/spec'
 	`, artifactID).Scan(&references); err != nil {
 		t.Fatalf("count browser-url document references: %v", err)

@@ -75,7 +75,7 @@ func TestReferencedByCountOfTheOtherReadersIsTheRowsItsPagesHold(t *testing.T) {
 
 // The count of each surface's list is the rows its pages hold, as
 // TestReferencedByCountIsTheRowsItsPagesHold holds it, for each reader and each read of
-// referencedByCountDrawn, over one edge of each arm of graph_edges that can point at an issue
+// referencedByCountDrawn, over one edge of each kind that can point at an issue
 // (newReferencedByArmsFixture), and over the links whose rows a count decided from a row's ids
 // rather than from its resolved node could count otherwise than the pages
 // (newReferencedByCountFixture): a source of each kind the registry resolves that names no node,

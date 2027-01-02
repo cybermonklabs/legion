@@ -173,10 +173,8 @@ func indexOf(t *testing.T, database *store.Store, id string) string {
 			'state', (select jsonb_build_array(revision, next_block, body_sha256) from ask_block_state where ask_id = $1::text::uuid),
 			'parts', (select jsonb_agg(jsonb_build_array(block_id, position, type, excerpt, changed_revision) order by block_id)
 			          from ask_blocks where ask_id = $1::text::uuid),
-			'links of parts', (select jsonb_agg(jsonb_build_array(block_id, to_kind, to_id) order by block_id, to_kind, to_id)
-			                   from ask_block_refs where ask_id = $1::text::uuid),
-			'links', (select jsonb_agg(jsonb_build_array(to_kind, to_id) order by to_kind, to_id)
-			          from refs where from_kind = 'ask' and from_id = $1::text))::text
+			'links', (select jsonb_agg(jsonb_build_array(block_id, kind, to_kind, to_id) order by block_id, kind, to_kind, to_id)
+			          from text_links where from_kind = 'ask' and from_id = $1::text::uuid))::text
 	`, id).Scan(&index); err != nil {
 		t.Fatalf("read the index of ask %s: %v", id, err)
 	}

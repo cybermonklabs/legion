@@ -30,8 +30,7 @@ type keptRows struct{ table, where string }
 var indexRows = []keptRows{
 	{"graph_nodes", blockNodesOf},
 	{"graph_tuples", blockTuplesOf},
-	{"block_refs", `artifact_id = $1::uuid`},
-	{"refs", `from_kind = 'artifact' and from_id = $1::uuid::text`},
+	{"text_links", `from_kind = 'artifact' and from_id = $1::uuid`},
 	{"document_blocks", `artifact_id = $1::uuid`},
 	{"document_block_texts", `artifact_id = $1::uuid`},
 	{"document_indexed_versions", `artifact_id = $1::uuid`},
@@ -110,8 +109,7 @@ var comparedIndexRows = []comparedRows{
 	{what: "dates of blocks", dated: true, rows: `select block_id, changed_version, changed_at from kept_%[1]s_document_blocks`},
 	{what: "newest texts", rows: `select distinct on (block_id) block_id, ` + firstMarkerOf("text") + ` from kept_%[1]s_document_block_texts
 		where block_id in (select block_id from kept_%[1]s_document_blocks) order by block_id, version desc`},
-	{what: "links", rows: `select block_id, from_node, node_kind, node_address, to_kind, to_id, kind, to_types from kept_%[1]s_block_refs`},
-	{what: "references", rows: `select to_kind, to_id, kind from kept_%[1]s_refs`},
+	{what: "links", rows: `select block_id, to_kind, to_id, kind from kept_%[1]s_text_links`},
 	{what: "nodes", rows: `select id, supertag, visibility, state, attributes, project_key, parties from kept_%[1]s_graph_nodes where state <> 'gone'`},
 	// A block that a batch of an older version added, and a later version dropped, keeps its membership and its
 	// parent as every removed block does, and a pass alone never wrote it.

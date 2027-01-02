@@ -50,8 +50,8 @@ func TestTheAskReadsBindTheReadersCredentialAsJSON(t *testing.T) {
 		if err := graphseedtest.SeedAuthorOnly(ctx, tx, node); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `insert into refs (from_kind, from_id, kind, to_kind, to_id)
-			values ('artifact', $1, 'mentions', 'ask', $2)`, document.ID, ask.ID)
+		_, err := tx.Exec(ctx, `insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+			values ('artifact', $1, '', 'mentions', 'ask', $2, now())`, document.ID, ask.ID)
 		return err
 	}); err != nil {
 		t.Fatalf("reserve the citing document for Alice: %v", err)

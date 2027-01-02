@@ -39,7 +39,7 @@ func seedRacedChildren(t *testing.T, database *Store) {
 		($2, 'writer', 'other-file', 'Other file', 'file', '{"kind":"user","id":"carol","project":"ALPHA"}')`, racedFile, racedOtherFile)
 	changeRow(t, database, `insert into artifact_versions (artifact_id, number, authors)
 		values ($1, 1, '[{"kind":"user","id":"carol","project":"ALPHA"}]')`, racedFile)
-	changeRow(t, database, `insert into reference_excerpt_freshness (artifact_id, version) values ($1, 1)`, racedFile)
+	changeRow(t, database, `insert into document_search (artifact_id, number, created_at, search) values ($1, 1, now(), ''::tsvector)`, racedFile)
 	changeRow(t, database, `insert into asks (id, issue_key, author, question)
 		values ($1, 'ALPHA-1', '{"kind":"user","id":"carol"}', 'first')`, racedAsk)
 	changeRow(t, database, `insert into comments (id, issue_key, author, body)
@@ -50,8 +50,8 @@ type racedWrite struct{ name, table, statement, move string }
 
 var racedWrites = []racedWrite{
 	{"new content", "artifacts", `update artifacts set name = 'Renamed' where id = '` + racedFile + `'`, racedVersion},
-	{"another parent", "reference_excerpt_freshness", `update reference_excerpt_freshness set artifact_id = '` + racedOtherFile + `'`, racedOtherVersion},
-	{"no keys yet", "reference_excerpt_freshness", `update reference_excerpt_freshness set version = version + 1`, racedVersion},
+	{"another parent", "document_search", `update document_search set artifact_id = '` + racedOtherFile + `'`, racedOtherVersion},
+	{"no keys yet", "document_search", `update document_search set number = number + 1`, racedVersion},
 }
 
 func raceChildWithMove(t *testing.T, database *Store, write racedWrite, childFirst bool) (waited bool) {
@@ -89,7 +89,7 @@ func raceChildWithMove(t *testing.T, database *Store, write racedWrite, childFir
 	return !early
 }
 
-// TestAChildAndItsParentsKeyMoveAgreeInBothOrders: reference_excerpt_freshness has no foreign key to its document, so
+// TestAChildAndItsParentsKeyMoveAgreeInBothOrders: document_search has no foreign key to its document, so
 // there the stamp alone takes the lock on it.
 func TestAChildAndItsParentsKeyMoveAgreeInBothOrders(t *testing.T) {
 	t.Parallel()
@@ -193,19 +193,19 @@ func TestAStampWithoutItsParentLockKeepsAFormerKey(t *testing.T) {
 	database := openTestStore(t)
 	facts.LoadHandWrittenRows(t, database.Pool)
 	seedRacedChildren(t, database)
-	stamp, err := RowSecurityClasses.stampSQL("reference_excerpt_freshness")
+	stamp, err := RowSecurityClasses.stampSQL("document_search")
 	if err != nil {
 		t.Fatal(err)
 	}
 	unlocked := strings.ReplaceAll(stamp, "for key share", "")
 	if unlocked == stamp {
-		t.Fatal("the stamp of reference_excerpt_freshness holds no parent lock to remove")
+		t.Fatal("the stamp of document_search holds no parent lock to remove")
 	}
 	changeRow(t, database, unlocked)
 	if raceChildWithMove(t, database, racedWrites[1], true) {
 		t.Error("the move waited for a child that locked no parent")
 	}
-	requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from reference_excerpt_freshness t`), `{"artifact_id":"`+racedOtherFile+`", "project_key":"ALPHA"}`)
+	requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from document_search t`), `{"artifact_id":"`+racedOtherFile+`", "project_key":"ALPHA"}`)
 }
 
 func TestTwoParentsOfOneLinkCanMoveAtOnce(t *testing.T) {
@@ -332,7 +332,7 @@ func fillASnapshotBesideANewVersion(t *testing.T, reread string, locked bool) st
 		}
 	}
 	requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from artifacts t where id = $1`, racedFile), `{"subject_project":"GAMMA"}`)
-	requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from reference_excerpt_freshness t`), `{"project_key":"GAMMA"}`)
+	requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from document_search t`), `{"project_key":"GAMMA"}`)
 	var held string
 	if err := database.Pool.QueryRow(ctx, `select coalesce(project_key, '-') from doc_snapshots`).Scan(&held); err != nil {
 		t.Fatal(err)

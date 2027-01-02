@@ -278,4 +278,3 @@ func (w *linkWorld) saveLinks(ctx context.Context, tx pgx.Tx, random *rand.Rand,
 	}
 	return Stamp(ctx, tx, text.Kind, text.ID, event)
 }
-

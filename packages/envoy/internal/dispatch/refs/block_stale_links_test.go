@@ -2,6 +2,7 @@ package refs
 
 import (
 	"context"
+	crand "crypto/rand"
 	"fmt"
 	"slices"
 	"strings"
@@ -87,7 +88,7 @@ func TestAStaleIndexPassKeepsTheTuplesAnotherWriterStatesOutOfAKeptBlock(t *test
 
 	document.writeVersion(t, 2, later.markdown, writer)
 	for _, statement := range []string{
-		`delete from block_refs where artifact_id = $1::uuid and kind = 'mentions'`,
+		`delete from text_links where from_kind = 'artifact' and from_id = $1::uuid and kind = 'mentions'`,
 		`insert into document_indexed_versions (artifact_id, version) values ($1::uuid, 2)`,
 		`update document_block_versions set version = 2 where artifact_id = $1::uuid`,
 	} {
@@ -364,4 +365,16 @@ func TestThousandsOfLinksAreWrittenFromFewRowsEach(t *testing.T) {
 			}
 		})
 	}
+}
+
+func randText(n int) string {
+	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
+	b := make([]byte, n)
+	if _, err := crand.Read(b); err != nil {
+		panic(err)
+	}
+	for i := range b {
+		b[i] = alphabet[int(b[i])%len(alphabet)]
+	}
+	return string(b)
 }

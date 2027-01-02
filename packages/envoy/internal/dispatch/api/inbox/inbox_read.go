@@ -344,7 +344,7 @@ func (s *Server) markInboxReadUnder(
 //     build, which serialises on the row, is in the fleet, the row is taken right after the
 //     advisory lock (store.LockOwners);
 //  2. a node's graph_nodes row is written before any projection row whose foreign key names it
-//     (document_blocks, block_refs and comments, migration 20261109022248), so the write that
+//     (document_blocks and comments, migration 20261109022248), so the write that
 //     makes a node and the write that points at it never meet in the opposite order;
 //  3. the event is appended before the tuples whose cause it is, so a tuple's source_event
 //     names a row the log already holds;

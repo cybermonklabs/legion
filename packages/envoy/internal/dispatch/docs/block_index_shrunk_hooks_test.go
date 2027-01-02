@@ -229,8 +229,8 @@ func TestTheSettlementOfADocumentThatShrinksLinksTheBlocksThatCiteTheQuestionItO
 	d.requireLeft(t, "the settlement", stood)
 	var links int
 	if err := d.database.Pool.QueryRow(context.Background(), `
-		select count(*) from block_refs r join asks a on a.id::text = r.to_id
-		where r.artifact_id = $1 and r.block_id = $2 and r.kind = 'mentions' and r.to_kind = 'ask'
+		select count(*) from text_links r join asks a on a.id::text = r.to_id
+		where r.from_kind = 'artifact' and r.from_id = $1 and r.block_id = $2 and r.kind = 'mentions' and r.to_kind = 'ask'
 	`, d.id, written[len(written)-1].ID()).Scan(&links); err != nil {
 		t.Fatalf("read the links of the block that cites the question: %v", err)
 	}

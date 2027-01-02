@@ -394,9 +394,8 @@ func TestEachEndingComesFromItsStateAloneAndMarksTheLinksItWrites(t *testing.T) 
 			}
 			var links int
 			if err := database.Pool.QueryRow(ctx, `
-				with own as (update refs set source_seq = null where from_kind = 'ask' and from_id = $1::text returning 1),
-				     parts as (update ask_block_refs set source_seq = null where ask_id = $1::text::uuid returning 1)
-				select (select count(*) from own) + (select count(*) from parts)`, id).Scan(&links); err != nil {
+				with unmarked as (update text_links set source_seq = null where from_kind = 'ask' and from_id = $1::uuid returning 1)
+				select count(*) from unmarked`, id).Scan(&links); err != nil {
 				t.Fatalf("take the marks off the ask's links: %v", err)
 			}
 			x := begin(t, database)

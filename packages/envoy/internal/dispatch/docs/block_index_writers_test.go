@@ -112,6 +112,17 @@ func countRows(t *testing.T, database *store.Store, table, artifactID string) in
 	return count
 }
 
+func countBlockLinks(t *testing.T, database *store.Store, artifactID string) int {
+	t.Helper()
+	var count int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select count(*) from text_links where from_kind = 'artifact' and from_id = $1 and block_id <> ''
+	`, artifactID).Scan(&count); err != nil {
+		t.Fatalf("count the links of the blocks of %s: %v", artifactID, err)
+	}
+	return count
+}
+
 func countBlockNodes(t *testing.T, database *store.Store, artifactID string) int {
 	t.Helper()
 	var count int
@@ -130,9 +141,9 @@ func documentRefs(t *testing.T, database *store.Store, document string) string {
 	var held string
 	if err := database.Pool.QueryRow(context.Background(), `
 		select coalesce(string_agg(to_kind || ':' || to_id, ', ' order by to_kind, to_id), '')
-		from refs where from_kind = 'artifact' and from_id = $1
+		from (select distinct to_kind, to_id from text_links where from_kind = 'artifact' and from_id = $1) cited
 	`, document).Scan(&held); err != nil {
-		t.Fatalf("read the refs of %s: %v", document, err)
+		t.Fatalf("read the links of %s: %v", document, err)
 	}
 	return held
 }

@@ -54,32 +54,32 @@ func readBlockTexts(t *testing.T, database *store.Store, artifactID string, vers
 }
 
 type blockRefRow struct {
-	BlockID, FromNode, ToKind, ToID, Kind string
-	CreatedVersion                        int
-	CreatedAt                             time.Time
-	SourceSeq                             *int64
+	BlockID, ToKind, ToID, Kind string
+	CreatedVersion              int
+	CreatedAt                   time.Time
+	SourceSeq                   *int64
 }
 
 func readBlockRefs(t *testing.T, database *store.Store, artifactID string) []blockRefRow {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select block_id, from_node, to_kind, to_id, kind, created_version, created_at, source_seq
-		from block_refs where artifact_id = $1 order by block_id, to_kind, to_id, kind
+		select block_id, to_kind, to_id, kind, created_version, created_at, source_seq
+		from text_links where from_kind = 'artifact' and from_id = $1 and block_id <> '' order by block_id, to_kind, to_id, kind
 	`, artifactID)
 	if err != nil {
-		t.Fatalf("read block_refs: %v", err)
+		t.Fatalf("read the links of the blocks of %s: %v", artifactID, err)
 	}
 	defer rows.Close()
 	var result []blockRefRow
 	for rows.Next() {
 		var row blockRefRow
-		if err := rows.Scan(&row.BlockID, &row.FromNode, &row.ToKind, &row.ToID, &row.Kind, &row.CreatedVersion, &row.CreatedAt, &row.SourceSeq); err != nil {
-			t.Fatalf("scan block_refs: %v", err)
+		if err := rows.Scan(&row.BlockID, &row.ToKind, &row.ToID, &row.Kind, &row.CreatedVersion, &row.CreatedAt, &row.SourceSeq); err != nil {
+			t.Fatalf("scan a link of a block of %s: %v", artifactID, err)
 		}
 		result = append(result, row)
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate block_refs: %v", err)
+		t.Fatalf("read the links of the blocks of %s: %v", artifactID, err)
 	}
 	return result
 }
@@ -112,7 +112,7 @@ func TestAVersionIndexesItsBlocksAndTheMentionsInThem(t *testing.T) {
 		t.Fatalf("block texts of version 1 = %#v, want each block's text", texts)
 	}
 	if pairs := readBlockRefs(t, database, spec); len(pairs) != 0 {
-		t.Fatalf("block_refs of a spec citing nothing = %#v", pairs)
+		t.Fatalf("links of the blocks of a spec citing nothing = %#v", pairs)
 	}
 
 	version := testserver.EditSpec(t, handler, issue.Key, []map[string]any{
@@ -128,8 +128,8 @@ func TestAVersionIndexesItsBlocksAndTheMentionsInThem(t *testing.T) {
 	}
 	pairs := readBlockRefs(t, database, spec)
 	wantPairs := []blockRefRow{
-		{BlockID: inner, FromNode: issue.Key + "/spec#" + inner, ToKind: "issue", ToID: target.Key, Kind: "mentions"},
-		{BlockID: other, FromNode: issue.Key + "/spec#" + other, ToKind: "issue", ToID: target.Key, Kind: "mentions"},
+		{BlockID: inner, ToKind: "issue", ToID: target.Key, Kind: "mentions"},
+		{BlockID: other, ToKind: "issue", ToID: target.Key, Kind: "mentions"},
 	}
 	if inner > other {
 		wantPairs[0], wantPairs[1] = wantPairs[1], wantPairs[0]
@@ -138,16 +138,16 @@ func TestAVersionIndexesItsBlocksAndTheMentionsInThem(t *testing.T) {
 		wantPairs[index].CreatedVersion, wantPairs[index].CreatedAt, wantPairs[index].SourceSeq = version.Number, version.CreatedAt, &eventID
 	}
 	if len(pairs) != len(wantPairs) {
-		t.Fatalf("block_refs after the citing edit = %#v, want %#v", pairs, wantPairs)
+		t.Fatalf("links of the blocks after the citing edit = %#v, want %#v", pairs, wantPairs)
 	}
 	for index, pair := range pairs {
 		wanted := wantPairs[index]
 		if pair.SourceSeq == nil || *pair.SourceSeq != eventID || !pair.CreatedAt.Equal(wanted.CreatedAt) {
-			t.Fatalf("block_refs[%d] = %#v (source_seq %v), want created at %s by event %d", index, pair, pair.SourceSeq, wanted.CreatedAt, eventID)
+			t.Fatalf("link %d of the blocks = %#v (source_seq %v), want created at %s by event %d", index, pair, pair.SourceSeq, wanted.CreatedAt, eventID)
 		}
 		pair.SourceSeq, pair.CreatedAt = wanted.SourceSeq, wanted.CreatedAt
 		if pair != wanted {
-			t.Fatalf("block_refs[%d] = %#v, want %#v", index, pair, wanted)
+			t.Fatalf("link %d of the blocks = %#v, want %#v", index, pair, wanted)
 		}
 	}
 	apitest.RequireIndexedAt(t, database, spec, version.Number)
@@ -245,7 +245,7 @@ func TestAVersionWriteNamesATargetWhoseBlockCountChanged(t *testing.T) {
 		t.Helper()
 		var got int
 		if err := database.Pool.QueryRow(context.Background(), `
-			select count(*) from graph_edges where from_kind = 'block' and to_kind = 'issue' and to_id = $1
+			select count(*) from text_links where from_kind = 'artifact' and block_id <> '' and to_kind = 'issue' and to_id = $1
 		`, target.Key).Scan(&got); err != nil {
 			t.Fatalf("count block citations: %v", err)
 		}
@@ -961,13 +961,10 @@ func putBlocksBeforeTheStore(t *testing.T, database *store.Store, artifactID str
 		t.Fatalf("begin taking the store's rows of the blocks of %s away: %v", refKey, err)
 	}
 	defer tx.Rollback(ctx)
-	for _, statement := range []string{
-		`update document_blocks set node_kind = null, node_address = null, parent_block_id = null where artifact_id = $1`,
-		`update block_refs set node_kind = null, node_address = null where artifact_id = $1`,
-	} {
-		if _, err := tx.Exec(ctx, statement, artifactID); err != nil {
-			t.Fatalf("take the node columns off the rows of %s: %v", refKey, err)
-		}
+	if _, err := tx.Exec(ctx, `
+		update document_blocks set node_kind = null, node_address = null, parent_block_id = null where artifact_id = $1
+	`, artifactID); err != nil {
+		t.Fatalf("take the node columns off the rows of %s: %v", refKey, err)
 	}
 	for _, statement := range []string{
 		`delete from graph_tuples where from_kind = $1 and starts_with(from_id, $2)`,

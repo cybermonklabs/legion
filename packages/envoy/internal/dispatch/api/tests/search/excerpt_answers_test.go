@@ -5,16 +5,14 @@ package search_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -231,8 +229,8 @@ func TestTheReferencesRoutesAnswerThePassageOfTheBlockWithTheLink(t *testing.T) 
 	unrenderedText := "Unrendered line cites " + unrenderedRef + "."
 	sameDoc := apitest.UploadDocument(t, handler, owner, "same.md", "# Same\n\n"+unrenderedText+"\n").Artifact
 	sameMarkdown := apitest.VersionText(t, database, sameDoc.ID, 1)
-	if _, err := database.Pool.Exec(ctx, `delete from block_refs where artifact_id = $1`, sameDoc.ID); err != nil {
-		t.Fatalf("clear block_refs before unrendered upload: %v", err)
+	if _, err := database.Pool.Exec(ctx, `update text_links set block_id = '', created_version = null where from_kind = 'artifact' and from_id = $1`, sameDoc.ID); err != nil {
+		t.Fatalf("take the links off their blocks before unrendered upload: %v", err)
 	}
 	apitest.UploadDocument(t, handler, owner, "same.md", sameMarkdown)
 	if indexed := apitest.BlockIndexVersion(t, database, sameDoc.ID); indexed != nil {
@@ -278,7 +276,7 @@ func TestTheReferencesRoutesAnswerThePassageOfTheBlockWithTheLink(t *testing.T) 
 	})
 }
 
-func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.T) {
+func TestAMentionTakesTheSourceSeqOfTheWriteThatPublishesIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
@@ -294,13 +292,13 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 		secondLine := "Independent paragraph cites dispatch://" + second.Key + "."
 		doc := apitest.UploadDocument(t, handler, owner, "ready.md", "# Ready\n\n"+firstLine+"\n\nUncited paragraph.\n").Artifact
 		firstEvent := apitest.LatestArtifactEventID(t, database, holder.Key, "artifact.created", doc.ID, 1)
-		assertReadyArtifactMentionStamp(t, database, doc.ID, first.Key, 1, firstEvent)
+		assertReadyArtifactMentionStamp(t, database, doc.ID, first.Key, 1, firstEvent, firstEvent)
+		kept := apitest.StoredLinksTo(t, database, doc.ID, refs.Target{Kind: "issue", ID: first.Key})
 		apitest.UploadDocument(t, handler, owner, "ready.md", "# Ready\n\n"+firstLine+"\n\nUncited paragraph.\n\n"+secondLine+"\n")
 		secondEvent := apitest.LatestArtifactEventID(t, database, holder.Key, "artifact.version", doc.ID, 2)
-		assertReadyArtifactMentionStamp(t, database, doc.ID, second.Key, 2, secondEvent)
-		kept := apitest.ReadArtifactRefRows(t, database, doc.ID)[refs.Target{Kind: "issue", ID: first.Key}]
-		if kept.Seq == nil || *kept.Seq != firstEvent {
-			t.Fatalf("new citation changed the surviving mention: %+v, want creation event %d", kept, firstEvent)
+		assertReadyArtifactMentionStamp(t, database, doc.ID, second.Key, 2, secondEvent, secondEvent)
+		if after := apitest.StoredLinksTo(t, database, doc.ID, refs.Target{Kind: "issue", ID: first.Key}); !slices.Equal(after, kept) {
+			t.Fatalf("new citation changed the surviving mention: %+v, want %+v", after, kept)
 		}
 		var payload model.ReferenceChangesPayload
 		var encoded []byte
@@ -321,9 +319,8 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 		}
 	})
 
-	t.Run("rebuild-refs inserts with no source_seq and next version stamps source_seq alone", func(t *testing.T) {
-		handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Clock: clocktest.Held()})
-		service := deps.Docs.(*docs.Service)
+	t.Run("rebuild-refs writes a link of the whole text with no source_seq and the next version publishes the link of its block", func(t *testing.T) {
+		handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Clock: clocktest.Held()})
 
 		apitest.CreateReferenceAPIProject(t, handler, "CORE")
 		apitest.CreateReferenceAPIProject(t, handler, "OPS")
@@ -335,29 +332,28 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 		citedLine := "Track " + targetKey + " closely."
 		doc := apitest.UploadDocument(t, handler, owner, "notes.md",
 			"# Notes\n\n"+citedLine+"\n\nUncited paragraph one.\n").Artifact
-		if rows := apitest.ReadArtifactRefRows(t, database, doc.ID); len(rows) != 0 {
-			t.Fatalf("before %s exists, refs = %+v, want none", targetKey, rows)
+		if links := apitest.StoredLinks(t, database, doc.ID); len(links) != 0 {
+			t.Fatalf("before %s exists, links = %+v, want none", targetKey, links)
 		}
 
 		created := apitest.CreateExcerptTargetIssue(t, handler, "CORE", "Future target")
 		if created.Key != targetKey {
 			t.Fatalf("created target key = %q, want %q", created.Key, targetKey)
 		}
-		if rows := apitest.ReadArtifactRefRows(t, database, doc.ID); len(rows) != 0 {
-			t.Fatalf("after %s created and before RebuildAll, refs = %+v, want none", targetKey, rows)
+		if links := apitest.StoredLinks(t, database, doc.ID); len(links) != 0 {
+			t.Fatalf("after %s created and before RebuildAll, links = %+v, want none", targetKey, links)
 		}
 
 		if _, err := refs.RebuildAll(ctx, database.Pool, apitest.TestOrigins); err != nil {
 			t.Fatalf("refs.RebuildAll: %v", err)
 		}
-		afterRebuild := apitest.ReadArtifactRefRows(t, database, doc.ID)
-		rebuiltRow, ok := afterRebuild[refs.Target{Kind: "issue", ID: targetKey}]
-		if !ok {
-			t.Fatalf("after RebuildAll, %s mention missing from %+v", targetKey, afterRebuild)
+		target := refs.Target{Kind: "issue", ID: targetKey}
+		rebuilt := apitest.StoredLinksTo(t, database, doc.ID, target)
+		if len(rebuilt) != 1 || rebuilt[0].BlockID != "" || rebuilt[0].Kind != "mentions" {
+			t.Fatalf("after RebuildAll the links to %s = %+v, want one mention of the whole text", targetKey, rebuilt)
 		}
-
-		if rebuiltRow.Seq != nil {
-			t.Fatalf("after RebuildAll, source_seq = %d, want nil", *rebuiltRow.Seq)
+		if rebuilt[0].SourceSeq != 0 {
+			t.Fatalf("after RebuildAll, source_seq = %d, want none", rebuilt[0].SourceSeq)
 		}
 
 		inbound := readBothReferencesRoutes(t, handler, "alice", url.Values{"to": {targetRef}, "kind": {"mentions"}})
@@ -376,14 +372,12 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 		apitest.UploadDocument(t, handler, owner, "notes.md",
 			"# Notes\n\n"+citedLine+"\n\nUncited paragraph two.\n")
 		v2EventID := apitest.LatestArtifactEventID(t, database, holder.Key, "artifact.version", doc.ID, 2)
-		afterV2 := apitest.ReadArtifactRefRows(t, database, doc.ID)[refs.Target{Kind: "issue", ID: targetKey}]
-		if afterV2.Seq == nil || *afterV2.Seq != v2EventID {
-			t.Fatalf("after version 2 source_seq = %v, want %d", afterV2.Seq, v2EventID)
-		}
-
 		holdingBlock := testserver.BlockIDsByText(t, handler, doc.ID)[citedLine]
 		if holdingBlock == "" {
 			t.Fatalf("notes.md v2 missing block holding %q", citedLine)
+		}
+		if links := apitest.StoredLinksTo(t, database, doc.ID, target); len(links) != 1 || links[0].BlockID != holdingBlock || links[0].SourceSeq != v2EventID {
+			t.Fatalf("after version 2 the links to %s = %+v, want one at the block %s with the source_seq %d", targetKey, links, holdingBlock, v2EventID)
 		}
 		sinceRead := apitest.WholeSinceRead(t, "after v2 ?since=before-v2 ?to="+targetRef+", wanting block edge", handler,
 			func(bounded http.Handler) model.GraphReferences {
@@ -442,8 +436,8 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 			if created.Key != targetKey {
 				t.Fatalf("created target key = %q, want %q", created.Key, targetKey)
 			}
-			if rows := apitest.ReadArtifactRefRows(t, database, doc.ID); len(rows) != 0 {
-				t.Fatalf("after %s created and before drain, refs = %+v, want none", targetKey, rows)
+			if links := apitest.StoredLinks(t, database, doc.ID); len(links) != 0 {
+				t.Fatalf("after %s created and before drain, links = %+v, want none", targetKey, links)
 			}
 
 			if drain.formsPass {
@@ -477,35 +471,24 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 				payload.VersionEventID == nil || *payload.VersionEventID != v1EventID {
 				t.Fatalf("drain publication %d payload %+v; want document v1 and event %d", publicationID, payload, v1EventID)
 			}
-			assertReadyArtifactMentionStamp(t, database, doc.ID, targetKey, 1, publicationID)
-			afterDrain := apitest.ReadArtifactRefRows(t, database, doc.ID)
-			row, ok := afterDrain[refs.Target{Kind: "issue", ID: targetKey}]
-			if !ok {
-				t.Fatalf("after drain, %s mention missing from %+v", targetKey, afterDrain)
-			}
-			if row.Seq == nil || *row.Seq != publicationID {
-				t.Fatalf("after drain source_seq = %v, want publication %d", row.Seq, publicationID)
-			}
+			assertReadyArtifactMentionStamp(t, database, doc.ID, targetKey, 1, publicationID, v1EventID)
 		})
 	}
 }
 
-func assertReadyArtifactMentionStamp(t *testing.T, database *store.Store, document, target string, version int, event int64) {
+func assertReadyArtifactMentionStamp(t *testing.T, database *store.Store, document, target string, version int, event, cause int64) {
 	t.Helper()
-	row, ok := apitest.ReadArtifactRefRows(t, database, document)[refs.Target{Kind: "issue", ID: target}]
-	if !ok || row.Seq == nil || *row.Seq != event {
-		t.Fatalf("ready artifact mention = %+v (present=%t), want source event %d", row, ok, event)
+	links := apitest.StoredLinksTo(t, database, document, refs.Target{Kind: "issue", ID: target})
+	if len(links) != 1 || links[0].BlockID == "" || links[0].SourceSeq != event || links[0].SourceEvent != cause {
+		t.Fatalf("ready artifact mentions = %+v, want one of a block with source_seq %d and source_event %d", links, event, cause)
 	}
-	var kind string
-	var created, versionAt time.Time
+	var versionAt time.Time
 	if err := database.Pool.QueryRow(context.Background(), `
-		select r.kind, r.created_at, v.created_at from refs r
-		join artifact_versions v on v.artifact_id = r.from_id::uuid and v.number = $3
-		where r.from_kind = 'artifact' and r.from_id = $1 and r.to_kind = 'issue' and r.to_id = $2
-	`, document, target, version).Scan(&kind, &created, &versionAt); err != nil {
-		t.Fatalf("read ready artifact mention identity: %v", err)
+		select created_at from artifact_versions where artifact_id = $1 and number = $2
+	`, document, version).Scan(&versionAt); err != nil {
+		t.Fatalf("read the time of version %d of %s: %v", version, document, err)
 	}
-	if kind != "mentions" || !created.Equal(versionAt) {
-		t.Fatalf("ready artifact mention kind/time = %q/%s, want mentions/%s", kind, created, versionAt)
+	if links[0].Kind != "mentions" || !links[0].CreatedAt.Equal(versionAt) {
+		t.Fatalf("ready artifact mention kind/time = %q/%s, want mentions/%s", links[0].Kind, links[0].CreatedAt, versionAt)
 	}
 }

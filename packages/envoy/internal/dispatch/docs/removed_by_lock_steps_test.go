@@ -43,8 +43,8 @@ func (r *docsWriterRig) personsRemoval() docsWriter {
 			},
 			{
 				name: "the tie rows", order: docsProjectionStep, names: "the block nodes", fenced: true,
-				hold: holdDocsTableWrites(r, "block_refs"), at: docsTieRowDropStatement,
-				takes: []docsTableLock{{"block_refs", docsRowExclusiveMode}},
+				hold: holdDocsTableWrites(r, "text_links"), at: docsTieRowDropStatement,
+				takes: []docsTableLock{{"text_links", docsRowExclusiveMode}},
 			},
 			r.docsEventAppendStep(),
 			{

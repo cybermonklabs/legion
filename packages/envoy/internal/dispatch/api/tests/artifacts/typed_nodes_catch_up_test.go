@@ -84,7 +84,7 @@ func drainDecisionsForms(t *testing.T, database *store.Store, documents *docs.Se
 	return indexed
 }
 
-func withoutTheTypedNodePass(t *testing.T, database *store.Store, spec apitest.DecisionDocument, storeAsk, transportAsk string, event int64) {
+func withoutTheTypedNodePass(t *testing.T, database *store.Store, spec apitest.DecisionDocument, transportAsk string, event int64) {
 	t.Helper()
 	ctx := context.Background()
 	seed, err := database.Pool.Begin(ctx)
@@ -93,8 +93,7 @@ func withoutTheTypedNodePass(t *testing.T, database *store.Store, spec apitest.D
 	}
 	defer seed.Rollback(context.Background())
 	block, decision, reading := refs.BlockNodeKind, spec.Address("d2"), spec.Address("g2")
-	decisionFacts := []string{graphstore.TupleDecidedBy, graphstore.TupleFromAsk, refs.ValueUncertainty, refs.ValueUncertaintyReason}
-	ties := []string{graphstore.TupleDecidedBy, graphstore.TupleFromAsk}
+	decisionFacts := []string{graphstore.TupleDecidedBy, refs.ValueUncertainty, refs.ValueUncertaintyReason}
 	for _, statement := range []struct {
 		what, sql string
 		args      []any
@@ -102,27 +101,17 @@ func withoutTheTypedNodePass(t *testing.T, database *store.Store, spec apitest.D
 	}{
 		{"the supertags of d2 and g2", `update graph_nodes set supertag = $1 where kind = $2 and id = any($3::text[])`,
 			[]any{refs.BlockSupertag, block, []string{decision, reading}}, 2},
-		{"d2's values, decided_by and from_ask", `delete from graph_tuples where from_kind = $1 and from_id = $2 and kind = any($3::text[])`,
-			[]any{block, decision, decisionFacts}, 4},
-		{"d2's rows of its decided_by and from_ask", `delete from block_refs where artifact_id = $1::uuid and block_id = 'd2' and kind = any($2::text[])`,
-			[]any{spec.Id, ties}, 2},
+		{"d2's values and decided_by", `delete from graph_tuples where from_kind = $1 and from_id = $2 and kind = any($3::text[])`,
+			[]any{block, decision, decisionFacts}, 3},
+		{"the links of the from_ask of d1 and d2", `delete from text_links where from_kind = 'artifact' and from_id = $1 and block_id = any($2::text[]) and kind = $3`,
+			[]any{spec.Id, []string{"d1", "d2"}, graphstore.TupleFromAsk}, 2},
 		{"g2's authored_by", `delete from graph_tuples where from_kind = $1 and from_id = $2 and kind = $3`,
 			[]any{block, reading, graphstore.TupleAuthoredBy}, 1},
-		{"the block_refs row of a2's shaped", `
-			update block_refs set node_kind = $1, node_address = $2
-			where artifact_id = $3::uuid and block_id = 'a2' and kind = $4 and to_kind = $1 and to_id = $5`,
-			[]any{block, spec.Address("a2"), spec.Id, graphstore.TupleShaped, spec.Address("r2")}, 1},
-		{"the shaped tuple of a2", `
-			update graph_tuples set from_kind = $1, from_id = $2
-			where from_kind = $3 and from_id = $4 and kind = $5 and to_kind = $1 and to_id = $6`,
-			[]any{block, spec.Address("a2"), graphstore.KindAsk, storeAsk, graphstore.TupleShaped, spec.Address("r2")}, 1},
-		{"d1's rows of its decided_by and from_ask", `delete from block_refs where artifact_id = $1::uuid and block_id = 'd1' and kind = any($2::text[])`,
-			[]any{spec.Id, ties}, 2},
-		{"the retractions of d1's decided_by and from_ask", `
+		{"the retraction of d1's decided_by", `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			select from_kind, from_id, kind, to_kind, to_id, now(), ` + store.TupleWriterSQL("graph_tuples") + `, $4, false from graph_tuples
-			where from_kind = $1 and from_id = $2 and kind = any($3::text[]) and asserted`,
-			[]any{block, spec.Address("d1"), ties, event}, 2},
+			where from_kind = $1 and from_id = $2 and kind = $3 and asserted`,
+			[]any{block, spec.Address("d1"), graphstore.TupleDecidedBy, event}, 1},
 		{"g3's part_of under the block a1", `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			select from_kind, from_id, kind, to_kind, to_id, now(), ` + store.TupleWriterSQL("graph_tuples") + `, $5::bigint, false from graph_tuples
@@ -177,7 +166,7 @@ func seedTheCatchUp(t *testing.T, firstAuthors string) catchUpSeed {
 	uploadAsTheAgent(t, handler, database, issue.Key, seeded.spec.Id, catchUpMarkdown(issue.Key, seeded.transportAsk, false))
 	seeded.written = uploadAsTheAgent(t, handler, database, issue.Key, seeded.spec.Id, catchUpMarkdown(issue.Key, seeded.transportAsk, true))
 	event := apitest.VersionEvent(t, database, seeded.spec.Id, seeded.written)
-	withoutTheTypedNodePass(t, database, seeded.spec, seeded.storeAsk, seeded.transportAsk, event)
+	withoutTheTypedNodePass(t, database, seeded.spec, seeded.transportAsk, event)
 	var stands bool
 	if err := database.Pool.QueryRow(context.Background(), `
 		select store_version = $2 and version = $2 and store_owed_at is null from document_block_versions where artifact_id = $1
@@ -219,8 +208,9 @@ func TestATypedFactABuildWithoutTheTypedNodePassLeftOutIsStatedByTheDrain(t *tes
 	apitest.RequireDecidedByNode(t, database, "d2 after this build's drain", decision, graphstore.KindSession, apitest.DecidingSession)
 	apitest.RequireValue(t, database, decision, refs.ValueUncertainty, "low")
 	apitest.RequireValue(t, database, decision, refs.ValueUncertaintyReason, "A store that needs streams would change it.")
-	if held := apitest.CurrentTies(t, database, decision, graphstore.TupleFromAsk); len(held) != 1 || held[0].ToKind != graphstore.KindAsk || held[0].ToID != transportAsk {
-		t.Errorf("after this build's drain d2 states the from_ask %s, want one, to the ask %s", apitest.TuplesText(held), transportAsk)
+	fromAsk := refs.Target{Kind: graphstore.KindAsk, ID: transportAsk}
+	if held := apitest.StoredBlockLinks(t, database, spec.Id, "d2", graphstore.TupleFromAsk); len(held) != 1 || held[0].To != fromAsk {
+		t.Errorf("after this build's drain d2 states the from_ask %+v, want one, to the ask %s", held, transportAsk)
 	}
 	apitest.RequireSupertag(t, database, reading, refs.ReadingSupertag)
 	if held := apitest.CurrentTies(t, database, reading, graphstore.TupleAuthoredBy); len(held) != 1 || held[0].ToKind != graphstore.KindSession || held[0].ToID != apitest.DecidingSession {
@@ -228,22 +218,9 @@ func TestATypedFactABuildWithoutTheTypedNodePassLeftOutIsStatedByTheDrain(t *tes
 	}
 	apitest.RequireShapedFrom(t, database, "r2 after this build's drain", spec.Address("r2"),
 		refs.BlockNodeKind+":"+decision, graphstore.KindAsk+":"+storeAsk)
-	if held := apitest.CurrentTies(t, database, spec.Address("a2"), graphstore.TupleShaped); len(held) != 0 {
-		t.Errorf("after this build's drain a2's block node states the shaped %s, want none: the tie is the ask's", apitest.TuplesText(held))
-	}
-	var nodeKind, nodeAddress string
-	if err := database.Pool.QueryRow(context.Background(), `
-		select coalesce(node_kind, ''), coalesce(node_address, '') from block_refs
-		where artifact_id = $1::uuid and block_id = 'a2' and kind = $2 and to_kind = $3 and to_id = $4
-	`, spec.Id, graphstore.TupleShaped, refs.BlockNodeKind, spec.Address("r2")).Scan(&nodeKind, &nodeAddress); err != nil {
-		t.Fatalf("read the block_refs row of a2's shaped: %v", err)
-	}
-	if nodeKind != graphstore.KindAsk || nodeAddress != storeAsk {
-		t.Errorf("after this build's drain the block_refs row of a2's shaped names the node (%s, %s), want the ask's node (%s, %s)", nodeKind, nodeAddress, graphstore.KindAsk, storeAsk)
-	}
 	apitest.RequireDecidedByNode(t, database, "d1 after this build's drain", spec.Address("d1"), graphstore.KindSession, apitest.DecidingSession)
-	if held := apitest.CurrentTies(t, database, spec.Address("d1"), graphstore.TupleFromAsk); len(held) != 1 || held[0].ToID != transportAsk {
-		t.Errorf("after this build's drain d1 states the from_ask %s, want one, to the ask %s", apitest.TuplesText(held), transportAsk)
+	if held := apitest.StoredBlockLinks(t, database, spec.Id, "d1", graphstore.TupleFromAsk); len(held) != 1 || held[0].To != fromAsk {
+		t.Errorf("after this build's drain d1 states the from_ask %+v, want one, to the ask %s", held, transportAsk)
 	}
 	if held := apitest.CurrentTies(t, database, spec.Address("g3"), graphstore.TuplePartOf); len(held) != 1 || held[0].ToKind != graphstore.KindAsk || held[0].ToID != transportAsk {
 		t.Errorf("after this build's drain g3 states the part_of %s, want one, to the ask %s whose answer it reads", apitest.TuplesText(held), transportAsk)

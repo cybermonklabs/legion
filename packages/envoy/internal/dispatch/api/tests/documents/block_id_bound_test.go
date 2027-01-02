@@ -234,7 +234,7 @@ func TestACommentCitingABlockIDPastTheBoundPosts(t *testing.T) {
 	comment := apitest.DecodeBody[model.Comment](t, created)
 	var kinds []string
 	if err := database.Pool.QueryRow(context.Background(), `
-		select coalesce(array_agg(to_kind || ':' || to_id order by to_kind), '{}') from refs where from_kind = 'comment' and from_id = $1
+		select coalesce(array_agg(to_kind || ':' || to_id order by to_kind), '{}') from text_links where from_kind = 'comment' and from_id = $1
 	`, comment.ID).Scan(&kinds); err != nil {
 		t.Fatal(err)
 	}
@@ -321,7 +321,7 @@ func TestACommentCitingATargetPastTheBoundPosts(t *testing.T) {
 			comment := apitest.DecodeBody[model.Comment](t, created)
 			var targets []string
 			if err := database.Pool.QueryRow(context.Background(), `
-				select coalesce(array_agg(to_kind || ':' || to_id order by to_kind), '{}') from refs where from_kind = 'comment' and from_id = $1
+				select coalesce(array_agg(to_kind || ':' || to_id order by to_kind), '{}') from text_links where from_kind = 'comment' and from_id = $1
 			`, comment.ID).Scan(&targets); err != nil {
 				t.Fatal(err)
 			}

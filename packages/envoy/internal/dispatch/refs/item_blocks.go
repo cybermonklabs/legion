@@ -203,7 +203,7 @@ type CarriedEdit struct {
 // Every call reconciles the item's block mentions from located (text.ExtractAt(body, …)): each
 // mention to the block whose [From, To) holds its offset, one row per (block, target), so a
 // reindex with a new grammar re-reads them even when the body is unchanged. A new row takes `at`,
-// or at the item's first indexing its own refs row's created_at and source_seq for that target;
+// or at the item's first indexing the created_at and source_seq of the whole text's link to that target;
 // Stamp gives the others their event. A direct message passes no located mentions and holds none.
 // It stores the revision, the next block number and itemblocks.BodySHA256(body) and clears
 // owed_at.
@@ -1100,7 +1100,7 @@ func scanItemState(row pgx.Row, kind ItemKind, tables itemTables, itemID string)
 }
 
 // heldItemBlockLinks is the block mentions the item's blocks hold, so the index knows what it
-// moves before it writes. For an ask the same statement reads the targets of the ask's own refs rows
+// moves before it writes. For an ask the same statement reads the targets of the question's own links
 // too, with the predicate HeldTargets reads them by (refs, read true): a write of an ask's parts
 // alone reconciles its question's references after them (PlanAskParts), and plans that against
 // these rows rather than a read of its own (ItemIndex.HeldRefs).
@@ -1416,7 +1416,7 @@ func OwedItemBlocks(ctx context.Context, q store.Queryer, limit int) ([]OwedItem
 // It runs from the block-index reconciliation (docs.(*Service).ReconcileBlockIndex) and indexes
 // through IndexItemIfOwed, which indexes nothing unless the item's index is owed, so every
 // mention it records is of text an earlier write already appended an event for. A block mention
-// takes the source_seq of the item's own refs row for its target at the item's first indexing
+// takes the source_seq of the whole text's link to its target at the item's first indexing
 // (PlanItemIndex) and none otherwise, and no ?since= read lists a row with none until a later
 // write of the item stamps it (Stamp). Its index is the item's whole text - the blocks, then the
 // item's own references, an ask's question's after its parts - so it settles what the forms queue
