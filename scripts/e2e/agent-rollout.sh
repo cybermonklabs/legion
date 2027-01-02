@@ -92,7 +92,8 @@ work_of() {
     attempts: [.attempts[] | {issue: $issue, id, task, agent: ([.launches[].agent_key // empty] | last),
       launches: (.launches | length), open: ([.launches[] | select(.ended_at == null and (.retired | not))] | length),
       report: (.report.id // null), from: (.report.launch // null), counts: (.report.status // "" | IN("accepted", "applied")),
-      inputs: ([.inputs[]?.attempt] | sort), decision: (.decision // null)}]}'
+      inputs: ([.inputs[]?.attempt] | sort), decision: (.decision // null)}],
+    waits: [.people.waits[]? | .task_wait | objects | {issue: $issue, attempt, wake: .wake_at, ended: (.ended_at // null)}]}'
 }
 
 shown_twice() {
@@ -218,7 +219,9 @@ one_move='
   def named($who): [{first: ["code", "length", "tell"], second: ["wait"]}[$who][] as $key | tries($key) | .agent] as $names
     | .agents[] | select(.agent | IN($names[]));
   def between: . as $look | [busy] == [] and all("first", "second"; . as $who | any($look | named($who); .living and .way == "v1"))
-    and counts("code") and counts("length") and [tries("tell")] == [] and ([tries("wait") | [.launches > 0, .report]] == [[true, null]]);
+    and counts("code") and counts("length") and [tries("tell")] == [] and ([tries("wait") | [.launches > 0, .report]] == [[true, null]])
+    and any(tries("wait") as $try | .waits[]? | select(.attempt == $try.id); .ended == null);
+  def secs: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
   def told: . as $look | all("tell", "wait"; . as $key | $look | counts($key));
 '
 judge_old_pod() {
@@ -255,7 +258,9 @@ judge_old_pod() {
     (if $e | counts("tell") then empty else "the task tell has no report that counts" end),
     ([$e | tries("wait")] | if any(.counts) | not then "the task wait has no report that counts"
       elif length > 1 then "the task wait was tried \(length) times, want 1"
-      elif .[0].launches > 2 then "the task wait was started \(.[0].launches) times, want 2 at most" else empty end)
+      elif .[0].launches > 2 then "the task wait was started \(.[0].launches) times, want 2 at most" else empty end),
+    ($e | tries("wait") as $try | .waits[]? | select(.attempt == $try.id and .ended != null and (.ended | secs) < (.wake | secs))
+      | "the task wait came again \((.wake | secs) - (.ended | secs)) seconds before its wait ended")
   '
 }
 
@@ -298,7 +303,7 @@ look() {
   site agents "$busy_issue" ${report_issue:+"$report_issue"} >"$dir/look-agents.json" || return 1
   for issue in "$busy_issue" ${report_issue:+"$report_issue"}; do
     site work "$issue" >"$dir/look-answer.json" && work_of "$issue" <"$dir/look-answer.json" || return 1
-  done | jq -s '{merged: map(.merged) | add, tasks: map(.tasks) | add, attempts: map(.attempts) | add}' >"$dir/look-work.json" || return 1
+  done | jq -s '{merged: map(.merged) | add, tasks: map(.tasks) | add, attempts: map(.attempts) | add, waits: map(.waits) | add}' >"$dir/look-work.json" || return 1
   jq -s '.[0] + .[1]' "$dir/look-agents.json" "$dir/look-work.json" >"$1.new" && mv "$1.new" "$1"
 }
 
@@ -580,11 +585,13 @@ self_test() {
     def line($kind; $text): {$kind, $text};
     {daemon: {start: "s1", roles: []}, agents: [start("first"; "place-2"; 1; "v1"; 9), start("second"; "place-3"; 1; "v1"; 5)],
       tasks: [("code", "length", "wait", "tell") | {issue: "X-1", id: "X-1/plan#\(.)@1", key: "X-1/plan#\(.)@1"}],
-      attempts: [attempt("code"; "place-2"; 1; true), attempt("length"; "place-2"; 1; true), attempt("wait"; "place-3"; 1; false)]} as $before
+      attempts: [attempt("code"; "place-2"; 1; true), attempt("length"; "place-2"; 1; true), attempt("wait"; "place-3"; 1; false)],
+      waits: [{attempt: "a-wait", wake: "2027-01-01T00:20:00Z", ended: null}]} as $before
     | [line("call"; "echo code-$(head)"), line("result"; "code-0a1b2c3d\n")] as $first | [line("call"; "date -u")] as $second
     | {$before, during: ($before | .daemon = {start: "s2", roles: ["implementer"]}), answer: {tasks: []},
       end: ($before | .daemon = {start: "s2", roles: ["implementer"]} | .agents += [start("first"; "place-2"; 2; "v2"; 15), start("second"; "second"; 1; "v2"; 12)]
-        | .attempts = (.attempts[:2] + [attempt("wait"; "second"; 2; true), attempt("tell"; "place-2"; 1; true)])),
+        | .attempts = (.attempts[:2] + [attempt("wait"; "second"; 2; true), attempt("tell"; "place-2"; 1; true)])
+        | .waits[0].ended = "2027-01-01T00:20:00.25Z"),
       talks: {first: {before: $first, end: ($first + [line("call"; "dispatch task start"), line("call"; "dispatch report code-0a1b2c3d")])},
         second: {before: $second, end: ($second + [line("call"; "dispatch task start")])}}}' >"$work/old-pod.json"
   expect "" old-pod
@@ -611,6 +618,8 @@ self_test() {
   expect "the task wait has no report that counts" old-pod '.end.attempts[2].counts = false'
   expect "the task wait was tried 2 times, want 1" old-pod '.end.attempts += [.end.attempts[2] | .id = "a-again"]'
   expect "the task wait was started 3 times, want 2 at most" old-pod '.end.attempts[2].launches = 3'
+  expect "the task wait came again 1020 seconds before its wait ended" old-pod '.end.waits[0].ended = "2027-01-01T00:03:00.9Z"'
+  expect "UNKNOWN when the pod ended" old-pod '.before.waits = []'
 
   for look in before-1 during-1 after-1 before-2 after-3 end; do jq --arg look "$look" '.[$look]' "$work/all.json" >"$work/$look.json"; done
   says() {
