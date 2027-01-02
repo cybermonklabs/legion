@@ -4297,15 +4297,15 @@ the transaction that takes the row off, whoever does. `envoy-broker policy-addre
   whether its own clean stop or its free lock proved that it answers nothing any more. The stop of an
   earlier release and a delete by hand prove nothing.
 - `covered` is the time, on the database's clock, in which `ended` misses no end. Its `from` is when
-  migration 0088 ran, and moves up as proved ends older than 48 hours leave the list. An end that is not
+  migration 0090 ran, and moves up as proved ends older than 48 hours leave the list. An end that is not
   proved stays. `from` is empty where a trigger that writes the record is off, or on a standby.
-- An empty `pod` or `registered_at` means a process of an earlier release, or one from before 0088.
+- An empty `pod` or `registered_at` means a process of an earlier release, or one from before 0090.
 
 Two things it cannot show. A process of an earlier release can answer with no row, before it writes one
 or after it lost it: only the removal of its pod by its own node shows that it has gone. And a restore, or
 a failover that loses commits, takes ends with it.
 
-**The first roll of this release.** Migration 0088 does not run while a recorded process is silent,
+**The first roll of this release.** Migration 0090 does not run while a recorded process is silent,
 because a process of an earlier release holds no lock. The new pod then fails its start, naming the
 process, and the running pods go on unchanged. Do not retry past that: find out whether the process
 has exited. An earlier release also deletes a silent row an hour after its last beat, so a table with
