@@ -72,11 +72,7 @@ func (r *outbox) retainedTaskWaitDue(ctx context.Context, row record.OutboxRow, 
 
 func (r *outbox) retainedTaskWaitOpen(ctx context.Context, issue, id, session string) (bool, error) {
 	return store.ReadOnly(ctx, r.pool, "read whether the original wait still stands", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-		var standing bool
-		err := tx.QueryRow(ctx, `select exists (select 1 from step_starts
-			where issue = $1 and declared_wait->>'id' = $2 and declared_wait->>'session' = $3
-			and not (declared_wait ? 'endedAt'))`, issue, id, session).Scan(&standing)
-		return standing, err
+		return record.RetainedTaskWaitOpen(ctx, tx, issue, id, session)
 	})
 }
 

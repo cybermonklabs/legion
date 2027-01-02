@@ -2461,6 +2461,10 @@ Closing the terminal leaves the project without one, and the daemon logs
   legion state --config legion.yaml --json | jq '.issues["WIDGETS-12"] | {phase, status, holdReason, pullRequest, designGate, gatedSteps}'
   ```
 
+  The `waits` list of an issue, also shown by the Legion tool's `read_record`, names its standing native task and retained run waits together.
+  The plain `legion state` prints each wait with its original claim, attempt, declaration time, wake time and reason.
+  If Dispatch cannot supply the current native waits, the record sets `taskWaitsUnavailable` and the plain command prints `task waits unavailable`, without dropping any retained waits.
+
   A claim view of an agent that is coming up carries three keys while the daemon watches its
   process for registration (contract entry `20261225163406_claim-registration-view`):
 

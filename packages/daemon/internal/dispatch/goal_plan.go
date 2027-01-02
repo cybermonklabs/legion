@@ -32,7 +32,7 @@ const (
 )
 
 // GoalPlan is the plan the goal view reads for an issue. Snapshot is Dispatch's workflow of the
-// issue where Source is GoalPlanSelected or GoalPlanNone. Reason and Cause say why the plan is
+// issue when the read returned one and accepted its identity. Reason and Cause say why the plan is
 // unread: Reason is the daemon's own words, naming the issue, with no bytes of Dispatch's answer,
 // and Cause is the whole cause, which can hold them.
 type GoalPlan struct {
@@ -76,7 +76,7 @@ func ReadGoalPlan(ctx context.Context, reader WorkflowSnapshotReader, key, proje
 	}) {
 		switch {
 		case !imported:
-			return GoalPlan{Source: GoalPlanOwn}
+			return GoalPlan{Source: GoalPlanOwn, Snapshot: snapshot}
 		case plan == nil:
 			return goalPlanUnread("Dispatch selected a step-based plan for %s, an issue imported into Dispatch's task workflow", key)
 		default:

@@ -26,6 +26,7 @@ func (s *server) projectState(w http.ResponseWriter, r *http.Request) (State, bo
 	if !s.readSnapshot(w, r, reading, "api: state source failed", s.flowSnapshotVersion(), read) {
 		return State{}, false
 	}
+	s.includeStandingTaskWaits(r, reading, state.Issues)
 	if s.consumerLag != nil {
 		state.Consumers = ConsumerLagViewsOf(s.consumerLag(reading))
 	}
@@ -53,12 +54,16 @@ func (s *server) recordState(w http.ResponseWriter, r *http.Request, key string,
 		}
 		return err
 	})
-	if ok && recorded && r.URL.Query().Get("view") == goalView {
+	if ok && recorded {
 		issues := map[string]Issue{key: issue}
-		if failure := s.readNativeGoalPlans(ctx, issues); failure != nil {
-			s.logRequestFailure(r, failure.logCause, "api: record task source failed")
-			s.refuse(w, r, http.StatusBadGateway, "record task state unavailable")
-			return Issue{}, false, false
+		if r.URL.Query().Get("view") == goalView {
+			if failure := s.readNativeGoalPlans(ctx, r, issues); failure != nil {
+				s.logRequestFailure(r, failure.logCause, "api: record task source failed")
+				s.refuse(w, r, http.StatusBadGateway, "record task state unavailable")
+				return Issue{}, false, false
+			}
+		} else if named == "" {
+			s.includeStandingTaskWaits(r, ctx, issues)
 		}
 		issue = issues[key]
 	}
@@ -171,7 +176,7 @@ func (s *server) goalStateRoute(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if failure := s.readNativeGoalPlans(ctx, issues); failure != nil {
+	if failure := s.readNativeGoalPlans(ctx, r, issues); failure != nil {
 		s.logRequestFailure(r, failure.logCause, "api: goal task source failed")
 		s.writeAnswer(w, r, AnswerRefusal, http.StatusBadGateway, GoalTasksRefusal{
 			Error: goalTasksUnavailable, Reason: failure.clientReason})

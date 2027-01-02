@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -42,15 +43,24 @@ type goalTaskWorker struct {
 }
 
 // readNativeGoalPlans takes the plan and tasks of each issue from Dispatch (dispatch.ReadGoalPlan).
-func (s *server) readNativeGoalPlans(ctx context.Context, issues map[string]Issue) *goalTasksFailure {
+func (s *server) readNativeGoalPlans(ctx context.Context, r *http.Request, issues map[string]Issue) *goalTasksFailure {
 	client, _ := s.dispatch.(dispatch.WorkflowSnapshotReader)
 	snapshots := make([]dispatch.WorkflowSnapshot, 0, len(issues))
 	keys := make([]string, 0, len(issues))
+	withWaits := s.readsNativeTaskWaits(r)
 	// The members are read in key order, so where several cannot be read the refusal names the same
 	// one on every read.
 	for _, key := range slices.Sorted(maps.Keys(issues)) {
 		member := issues[key]
-		switch read := dispatch.ReadGoalPlan(ctx, client, key, s.dispatchProject, member.taskWorkflowImported); read.Source {
+		read := dispatch.ReadGoalPlan(ctx, client, key, s.dispatchProject, member.taskWorkflowImported)
+		if withWaits && read.Snapshot.Issue != "" {
+			if err := s.addNativeTaskWaits(ctx, &member, read.Snapshot); err != nil {
+				s.logRequestFailure(r, err, "api: read goal task waits failed")
+				member.TaskWaitsUnavailable = true
+			}
+			issues[key] = member
+		}
+		switch read.Source {
 		case dispatch.GoalPlanUnread:
 			return &goalTasksFailure{clientReason: read.Reason, logCause: read.Cause}
 		case dispatch.GoalPlanNone:

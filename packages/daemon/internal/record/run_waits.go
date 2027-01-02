@@ -142,12 +142,33 @@ func (s *Postgres) RunOfClaimWait(ctx context.Context, tx pgx.Tx, issue string, 
 	return run, found, nil
 }
 
+const standingStoredWait = `declared_wait is not null and not (declared_wait ? 'endedAt')`
+
+// RetainedTaskWaitOpen reads whether the wait of the original session is still standing.
+func RetainedTaskWaitOpen(ctx context.Context, tx pgx.Tx, issue, id, session string) (bool, error) {
+	var standing bool
+	err := tx.QueryRow(ctx, `select exists (select 1 from step_starts
+		where issue = $1 and declared_wait->>'id' = $2 and declared_wait->>'session' = $3
+		and `+standingStoredWait+`)`, issue, id, session).Scan(&standing)
+	return standing, err
+}
+
+// RetainedTaskWaitRuns reads standing waits on the original runs, even if the import changed their phase or session.
+func RetainedTaskWaitRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error) {
+	if len(issues) == 0 {
+		return nil, nil
+	}
+	return queryRuns(ctx, tx, `select `+string(runColumns)+` from retained_runs
+		where issue = any($1) and `+standingStoredWait+`
+		order by issue, task, kind, place, starts`, issues)
+}
+
 func (s *Postgres) WaitingRuns(ctx context.Context, tx pgx.Tx, project string) ([]Run, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
 	runs, err := queryRuns(ctx, tx, `select `+string(runColumns)+` from retained_runs
-		where declared_wait is not null and not (declared_wait ? 'endedAt')
+		where `+standingStoredWait+`
 		and issue in (select key from issues where project = $1)
 		order by issue, task, kind, place, starts`, project)
 	if err != nil {

@@ -1,0 +1,5 @@
+kind: Fixed
+body: "`dispatch read --issue <KEY>` shows all current task waits the caller can see. Each line names the task, attempt, launch and session, and shows the wait reason and deadline."
+time: 2027-01-02T02:01:43Z
+custom:
+    Issue: INFRA-3570

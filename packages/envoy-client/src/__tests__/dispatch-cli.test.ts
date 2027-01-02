@@ -3384,6 +3384,112 @@ describe("the dispatch CLI", () => {
     });
   });
 
+  test("one issue read shows both current task waits and drops only the resolved one", async () => {
+    const path = "/api/v2/issues/DSP-4/workflow";
+    const first = {
+      id: "20270101-0000-4000-8000-000000000001",
+      task_key: "DSP-4/plan-md#prepare",
+      attempt: "20270101-0000-4000-8000-000000000011",
+      launch: 1,
+      session: "shared-worker",
+      waiting_on: "checks/prepare",
+      wake_at: "2027-01-01T04:00:00Z",
+      declared_at: "2027-01-01T02:01:00Z",
+      own_job: false,
+      current: true,
+    };
+    const second = {
+      id: "20270101-0000-4000-8000-000000000002",
+      task_key: "DSP-4/plan-md#document",
+      attempt: "20270101-0000-4000-8000-000000000012",
+      launch: 2,
+      session: "shared-worker",
+      waiting_on: "checks/document",
+      wake_at: "2027-01-01T05:00:00Z",
+      declared_at: "2027-01-01T02:02:00Z",
+      own_job: true,
+      current: true,
+    };
+    const stale = {
+      ...second,
+      id: "20270101-0000-4000-8000-000000000003",
+      launch: 1,
+      waiting_on: "checks/retired",
+      current: false,
+    };
+    for (const resolved of [false, true]) {
+      const taskWaits = [
+        stale,
+        resolved ? { ...first, current: false, ended_at: "2027-01-01T03:00:00Z" } : first,
+        second,
+      ];
+      const snapshot = {
+        issue: "DSP-4",
+        people: {
+          waits: taskWaits.map((task_wait) => ({
+            id: task_wait.id,
+            current: task_wait.current,
+            task_wait,
+          })),
+        },
+      };
+      const fetchImpl = Object.assign(
+        async (input: RequestInfo | URL, init?: RequestInit) =>
+          new URL(input instanceof Request ? input.url : String(input)).pathname === path
+            ? Response.json(snapshot)
+            : fetch(input, init),
+        { preconnect: fetch.preconnect }
+      );
+      const plain = await run(["read", "--issue", "DSP-4"], omp, "", { fetchImpl });
+      expect(plain.code, plain.stdout).toBe(0);
+      const lines = plain.stdout.split("\n");
+      for (const wait of [first, second]) {
+        const matching = lines.filter((line) => line.includes(wait.id));
+        expect(matching).toHaveLength(resolved && wait === first ? 0 : 1);
+        for (const line of matching) {
+          const job = `own job: ${wait.own_job ? "yes" : "no"}`;
+          for (const part of [
+            wait.task_key,
+            wait.attempt,
+            `launch ${wait.launch}`,
+            wait.session,
+            wait.waiting_on,
+            wait.wake_at,
+            wait.declared_at,
+            job,
+          ]) {
+            expect(line).toContain(part);
+          }
+        }
+      }
+      expect(plain.stdout).not.toContain("checks/retired");
+    }
+  });
+
+  test("an unavailable task wait read does not look like no waits", async () => {
+    for (const status of [404, 503]) {
+      const fetchImpl = Object.assign(
+        async (input: RequestInfo | URL, init?: RequestInit) =>
+          new URL(input instanceof Request ? input.url : String(input)).pathname ===
+          "/api/v2/issues/DSP-4/workflow"
+            ? Response.json(
+                { code: status === 404 ? "NOT_FOUND" : "INTERNAL", error: "workflow read failed" },
+                { status }
+              )
+            : fetch(input, init),
+        { preconnect: fetch.preconnect }
+      );
+      const { code, stdout } = await run(["read", "--issue", "DSP-4"], omp, "", { fetchImpl });
+      expect(code, stdout).toBe(0);
+      const waitLine = stdout.split("\n").find((line) => line.startsWith("Task waits:"));
+      expect(waitLine).toBe(
+        status === 404
+          ? "Task waits: unavailable"
+          : "Task waits: unavailable: INTERNAL: workflow read failed"
+      );
+    }
+  });
+
   describe("read --references", () => {
     test("a server that has no mention pages refuses the page in its own words, and the read exits 1", async () => {
       const { code, stdout } = await run(["read", "--issue", "DSP-4", "--references", "in"], omp);

@@ -2419,6 +2419,26 @@ func TestPlainStateShowsAWaitsTextAsTerminalText(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // plainStateOf sets environment variables of the whole process and changes its working directory.
+func TestPlainStateNamesTheAttemptsOfBothKindsOfWait(t *testing.T) {
+	served := `{"issues":{"LEGION-208":{"key":"LEGION-208","waits":[` +
+		`{"id":"retained","issue":"LEGION-208","task":"check","kind":"step","position":2,"attempt":3,` +
+		`"claim":"legion-legion-legion-208-tester","waitingOn":"old checks",` +
+		`"declaredAt":"2026-11-27T21:30:00Z","wakeAt":"2026-11-27T22:30:00Z"},` +
+		`{"id":"native","issue":"LEGION-208","task":"check-next","kind":"task","taskAttempt":"native-attempt","taskLaunch":2,` +
+		`"claim":"legion-legion-legion-208-tester","waitingOn":"new checks",` +
+		`"declaredAt":"2026-11-27T21:40:00Z","wakeAt":"2026-11-27T22:40:00Z"}]}}}`
+	out := plainStateOf(t, served)
+	for _, want := range []string{
+		"wait retained: LEGION-208 task check step 2 attempt 3, claim legion-legion-legion-208-tester; declared 2026-11-27T21:30:00Z; wake 2026-11-27T22:30:00Z; old checks\n",
+		"wait native: LEGION-208 task check-next attempt native-attempt launch 2, claim legion-legion-legion-208-tester; declared 2026-11-27T21:40:00Z; wake 2026-11-27T22:40:00Z; new checks\n",
+	} {
+		if count := strings.Count(out, want); count != 1 {
+			t.Errorf("legion state printed %d copies of %q, want one", count, want)
+		}
+	}
+}
+
 func plainStateOf(t *testing.T, served string) string {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

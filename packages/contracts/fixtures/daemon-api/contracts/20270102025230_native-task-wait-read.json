@@ -1,0 +1,23 @@
+{
+  "answers": [
+    {
+      "answer": "issue-record",
+      "addKeyPaths": [
+        "taskWaitsUnavailable",
+        "waits.*.taskAttempt",
+        "waits.*.taskLaunch"
+      ]
+    },
+    {
+      "answer": "state",
+      "addKeyPaths": [
+        "issues.*.taskWaitsUnavailable",
+        "issues.*.waits.*.taskAttempt",
+        "issues.*.waits.*.taskLaunch"
+      ]
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": []
+}

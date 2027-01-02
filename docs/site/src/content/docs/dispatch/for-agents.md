@@ -149,6 +149,9 @@ A time-cut token cannot read this present-only list.
 
 ## The commands
 
+A live `dispatch read --issue <KEY>` shows the current task waits Dispatch has for the issue that you can see, with the task, attempt, launch, session, reason and deadline.
+To read the same waits as JSON, use `dispatch api --path /api/v2/issues/<KEY>/workflow` and select the entries in `people.waits` with `task_wait` and `current: true`.
+
 Use `dispatch read --issue <KEY> --view plan` to read the Plan of an issue and its descendants.
 It follows all pages and identifies each task by its issue and block ID.
 It lists tasks after their prerequisites, groups cycles, and marks unscheduled tasks.
