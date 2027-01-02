@@ -432,6 +432,8 @@ go_test(
         "window_first_review_test.go",
         "window_github_readiness_coverage_test.go",
         "window_github_readiness_fence_test.go",
+        "window_github_readiness_landing_census_test.go",
+        "window_github_readiness_landing_test.go",
         "window_github_readiness_repair_test.go",
         "window_github_readiness_retry_test.go",
         "window_github_readiness_scale_test.go",
