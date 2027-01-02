@@ -3630,7 +3630,7 @@ func (m *Machine) fail(ctx context.Context, cause FailureCause, why string) erro
 }
 
 func (m *Machine) exhaust(ctx context.Context, cause FailureCause, why string) error {
-	return m.endClaim(ctx, StateExhausted, cause, why)
+	return m.endClaim(ctx, StateFailed, cause, why)
 }
 
 func (m *Machine) endClaim(ctx context.Context, state ClaimState, cause FailureCause, why string) error {

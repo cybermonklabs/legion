@@ -132,7 +132,7 @@ func (m *Machine) finishTaskLaunchFailure(ctx context.Context, o runtime.Outcome
 	ended := m.claim.EndedWork
 	checkoutFailed := ended.Generation == m.claim.Generation && ended.Death == runtime.DeathMissingCheckout
 	if !checkoutFailed && Charges(o) && m.spendRelaunchBudget(o) {
-		return m.persistEndedClaim(ctx, StateExhausted, failureCause(o), LaunchFailuresRanOut)
+		return m.persistEndedClaim(ctx, StateFailed, failureCause(o), LaunchFailuresRanOut)
 	}
 	return m.queueEndedTaskProcess(ctx)
 }
