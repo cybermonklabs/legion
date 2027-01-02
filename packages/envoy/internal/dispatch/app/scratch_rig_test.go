@@ -13,8 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
@@ -23,6 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -66,20 +69,16 @@ func newScratchForms(t *testing.T) scratchForms {
 	broker, caller := ciphertokentest.NewStubBroker(t), ciphertokentest.NewCaller(t)
 	live := ciphertoken.Introspection{
 		Active: true, Session: "a-session", ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)),
-		ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
+		ClientID: cipheroauth.ExchangeClientID, Thumbprint: caller.JKT(),
 	}
 	writer, reader, daemon := live, live, live
-	writer.Person, writer.ProjectScope, writer.Projects, writer.Scope = "alice@example.com", ciphertoken.ProjectScopeNamed, []string{"ACME"}, "dispatch.write"
-	reader.Service, reader.ProjectScope, reader.Scope = "system:serviceaccount:example:reader", ciphertoken.ProjectScopeNone, ciphertoken.ScopeRead
+	writer.Person, writer.ProjectScope, writer.Projects, writer.Scope = "alice@example.com", cipheroauth.ProjectScopeNamed, []string{"ACME"}, "dispatch.write"
+	reader.Service, reader.ProjectScope, reader.Scope = "system:serviceaccount:example:reader", cipheroauth.ProjectScopeNone, cipheroauth.ScopeRead
 	broker.Says(ofACME, writer)
-	daemon.Session, daemon.Scope = ciphertoken.LegionDaemonSessionPrefix+"ACME", ciphertoken.ScopeLegionStatus
+	daemon.Session, daemon.Scope = cipheroauth.LegionDaemonSessionPrefix+"ACME", cipheroauth.ScopeLegionStatus
 	daemon.Person, daemon.ProjectScope, daemon.Projects = writer.Person, writer.ProjectScope, writer.Projects
 	broker.Says(readOnly, reader)
 	broker.Says(daemonOfACME, daemon)
-	account := filepath.Join(t.TempDir(), "token")
-	if err := os.WriteFile(account, []byte("dispatch-account-token"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	serve := func(options ...apptest.Option) http.Handler {
 		database := storetest.Open(t)
 		if _, err := database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee, visibility, owner) values
@@ -90,21 +89,30 @@ func newScratchForms(t *testing.T) scratchForms {
 			values ('ACME-1', 'ACME', 1, 'One', 'todo', '{"kind":"user","id":"bob"}', 'U')`); err != nil {
 			t.Fatal(err)
 		}
-		tokens, err := ciphertoken.New(ciphertoken.Options{
-			BrokerURL: broker.Server.URL, Account: ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", account),
-			Origins: []string{scratchOrigin}, Replay: dpopreplay.NewDPoPProofs(database.Pool), Address: auth.ForwardedAddress,
-			WaitArm: testwait.BoundArm(t), ServesReadOnly: true,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return apptest.New(t, append(options, apptest.WithDatabase(database), apptest.WithBrokerTokens(tokens))...).Mux
+		return apptest.New(t, append(options, apptest.WithDatabase(database), apptest.WithBrokerTokens(brokerTokens(t, broker, database)))...).Mux
 	}
 	return scratchForms{
 		operations: serve(apptest.WithModule(scratchModule()), apptest.WithSet(scratchops.Operations)),
 		rows:       serve(apptest.WithModule(scratchRows())),
 		caller:     caller,
 	}
+}
+
+func brokerTokens(t *testing.T, broker *ciphertokentest.StubBroker, database *store.Store) *ciphertoken.Verifier {
+	t.Helper()
+	account := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(account, []byte("dispatch-account-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tokens, err := ciphertoken.New(ciphertoken.Options{
+		BrokerURL: broker.Server.URL, Account: ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", account),
+		Origins: []string{scratchOrigin}, Replay: dpopreplay.NewDPoPProofs(database.Pool), Address: auth.ForwardedAddress,
+		WaitArm: testwait.BoundArm(t), ServesReadOnly: true, ServesDelegation: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tokens
 }
 
 type scratchRequest struct {
@@ -159,10 +167,10 @@ func (forms scratchForms) same(t *testing.T, why string, sent scratchRequest) *r
 	return row
 }
 
-// startsAs says that body starts as want states it. A refusal of /api/v2 holds the members of want behind
-// the ones that a problem adds.
+// startsAs says that body starts as want states it. A refusal of /api/v2 or /api/internal holds the
+// members of want behind the ones that a problem adds.
 func startsAs(path string, status int, body, want string) bool {
-	if status < http.StatusBadRequest || !strings.HasPrefix(path, "/api/v2/") {
+	if status < http.StatusBadRequest || !routing.UnderV2(path) {
 		return strings.HasPrefix(body, want)
 	}
 	problem, refusal, held := strings.Cut(body, `,"code":`)

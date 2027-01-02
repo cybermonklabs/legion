@@ -12,7 +12,10 @@ go_library(
     ],
     embedsrcs = ["huma-output-places.txt"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/app/humadoc",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/dispatchops/plans",
         "//packages/envoy/dispatchops/priorities",
