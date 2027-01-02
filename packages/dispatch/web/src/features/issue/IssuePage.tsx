@@ -780,6 +780,7 @@ function IssueDetail({
           <QueryError
             message="Could not refresh this issue. Showing what was last loaded."
             onRetry={readAgain}
+            retryLabel={issue.isFetching || state.isFetching ? "Retrying…" : "Retry"}
             retrying={issue.isFetching || state.isFetching}
           />
         </div>
