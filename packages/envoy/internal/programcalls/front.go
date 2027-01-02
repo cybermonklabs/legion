@@ -65,18 +65,19 @@ type Config struct {
 // Front answers the calls. Make one with New.
 type Front struct {
 	settings
-	client    *bus.Client
-	clock     clock.Clock
-	logger    *logging.Logger
-	callerOf  func(*http.Request) Caller
-	followers Followers
-	private   func() visible.PrivateList
-	senders   *senderLimit
-	counters  counters
-	roles     *roleService
-	holders   *shared[map[string][]string]
-	running   *shared[runningSessions]
-	laneTold  sync.Once
+	client       *bus.Client
+	clock        clock.Clock
+	logger       *logging.Logger
+	callerOf     func(*http.Request) Caller
+	followers    Followers
+	private      func() visible.PrivateList
+	awaitPrivate func(context.Context) visible.PrivateList
+	senders      *senderLimit
+	counters     counters
+	roles        *roleService
+	holders      *shared[map[string][]string]
+	running      *shared[runningSessions]
+	laneTold     sync.Once
 
 	dispatchAlone bool
 }
@@ -124,16 +125,17 @@ func New(ctx context.Context, config Config) (*Front, error) {
 		}
 		said = fault
 	}, nil)
-	f.private = list.NowOrAbsent
+	f.private, f.awaitPrivate = list.NowOrAbsent, list.Await
 	gaugePrivateList(met, f.private)
 	go list.Run(ctx)
 	return f, nil
 }
 
-// AwaitFirstReads waits until the lists and the presence of the sessions were read once, so that the first
-// requests are not refused for want of them. Where ctx ends first, or the hub has no such stream, it says
+// AwaitFirstReads waits until the lists and the presence of the sessions and the list of private projects were
+// read once, so that the first requests are not refused for want of them. Where ctx ends first, or the hub has no such stream, it says
 // what could not be read.
 func (f *Front) AwaitFirstReads(ctx context.Context) error {
+	f.awaitPrivate(ctx)
 	for {
 		_, err := f.followers.Lists(ctx)
 		if err == nil {

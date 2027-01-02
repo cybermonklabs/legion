@@ -247,9 +247,11 @@ func TestTheFirstReadsAreAwaited(t *testing.T) {
 	h.follows("ses_b", nil)
 	h.runs("ses_b", "the reader")
 	slow := &slowFollowers{}
+	h.knowsHidden = false
 	h.open(func(config *Config) { slow.Followers, config.Followers = config.Followers, slow })
 
 	require.NoError(t, h.front.AwaitFirstReads(testwait.Context(t)))
+	require.Equal(t, visible.ListWhole, h.front.private().State)
 	require.Greater(t, slow.reads.Load(), int32(2))
 	require.Equal(t, []string{"ses_b"}, listed(t, h.get(script, sessionsRoute)))
 

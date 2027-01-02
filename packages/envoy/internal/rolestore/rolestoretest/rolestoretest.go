@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/rolestore"
@@ -262,8 +263,8 @@ func PutGroup(t testing.TB, conn *nats.Conn, bucket, key string, group roles.Gro
 	Put(t, conn, bucket, key, value)
 }
 
-// Private writes the whole list of the private projects with its marker, as Dispatch does: each value without
-// a header, and a delete marker for a project that is public again.
+// Private writes the whole list of the private projects with its marker, and a delete marker for a project that
+// is public again.
 func Private(t testing.TB, conn *nats.Conn, projects ...string) {
 	t.Helper()
 	prefix := "$KV." + bus.PrivateProjectsBucket + "."
@@ -279,5 +280,7 @@ func Private(t testing.TB, conn *nats.Conn, projects ...string) {
 			Drop(t, conn, bus.PrivateProjectsBucket, key)
 		}
 	}
-	write(t, conn, &nats.Msg{Subject: prefix + bus.PrivateProjectsSyncedKey, Data: []byte(time.Now().UTC().Format(time.RFC3339Nano))})
+	if err := bustest.MarkPrivateProjectsSynced(jetStream(t, conn)); err != nil {
+		t.Fatal(err)
+	}
 }

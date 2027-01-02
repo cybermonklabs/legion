@@ -11,7 +11,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/topology"
@@ -47,7 +46,7 @@ func ProvisionPrivateProjects(js natsgo.JetStreamContext, replicas int) error {
 	for _, row := range topology.Declared() {
 		if row.Name() == "KV_"+topology.PrivateProjectsBucket {
 			config := row.Config()
-			config.Replicas, config.Metadata = replicas, map[string]string{bus.StreamIDMetadataKey: id.New()}
+			config.Replicas, config.Metadata = replicas, map[string]string{bus.StreamIDMetadataKey: DeployedStreamID}
 			_, err := js.AddStream(&config)
 			return err
 		}
@@ -60,8 +59,15 @@ func MarkPrivateProjectsSynced(js natsgo.JetStreamContext) error {
 	if err != nil {
 		return fmt.Errorf("open %s: %w", topology.PrivateProjectsBucket, err)
 	}
-	if _, err := kv.Put(bus.PrivateProjectsSyncedKey, []byte(time.Now().UTC().Format(time.RFC3339Nano))); err != nil {
-		return fmt.Errorf("put %s in %s: %w", bus.PrivateProjectsSyncedKey, topology.PrivateProjectsBucket, err)
+	var last uint64
+	switch before, err := kv.Get(bus.PrivateProjectsSyncedKey); {
+	case err == nil:
+		last = before.Revision()
+	case !errors.Is(err, natsgo.ErrKeyNotFound):
+		return fmt.Errorf("read %s in %s: %w", bus.PrivateProjectsSyncedKey, topology.PrivateProjectsBucket, err)
+	}
+	if _, err := kv.Update(bus.PrivateProjectsSyncedKey, []byte(time.Now().UTC().Format(time.RFC3339Nano)), last); err != nil {
+		return fmt.Errorf("write %s in %s: %w", bus.PrivateProjectsSyncedKey, topology.PrivateProjectsBucket, err)
 	}
 	return nil
 }
