@@ -327,15 +327,18 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   session's Bash first), with `ENVOY_URL` and `ENVOY_TOKEN_FILE` or `ENVOY_TOKEN` over its `envoy`
   section. With Envoy off it sends nothing and exits 1, saying why. It sends through envoy-client's
   own send (`createEnvoyClient().send`), the transport every other client uses: one idempotency key
-  on every attempt, so the listener stores the message at most once; an attempt with no answer, a
-  408 or a 5xx sent again under that key; and the listener's URL named only as `urlForText` names
-  it, never its user info. It sends the session its shell names (`ENVOY_SESSION_ID`, else
+  on every attempt, so the listener stores the message at most once; an attempt that stored nothing,
+  or that leaves open whether it did, sent again under that key for up to two minutes
+  (`ENVOY_SEND_WAIT_MS` sets another number of milliseconds); and the listener's URL named only as
+  `urlForText` names it, never its user info. Where each attempt stored nothing, it says `Not sent`
+  and exits 1. It sends the session its shell names (`ENVOY_SESSION_ID`, else
   `CLAUDE_CODE_SESSION_ID`) as `source_session`, so the listener's limit on each session's sending
   counts its messages. A send the listener stored without this machine's credential (a listener
   that asks for none takes one whose broker trade failed) prints its `Sent` line, exits 0, and
   writes one line to stderr naming why it went without the credential, and where the refusal is
   final (a revoked sign-in) that it is, with its remedy. A send that may have arrived (an attempt
-  that got no answer, a 408 or a 5xx: the listener writes no 408, and a hop in front of it can
+  that got no answer, a 408, or a 5xx whose code does not say that nothing was stored, as
+  `stream_full` does: the listener writes no 408, and a hop in front of it can
   answer one after it forwarded the send) is not a
   failure: it exits 75 (`EX_TEMPFAIL`), names the key, and prints the command that sends it again
   under that key, which the listener drops as a repeat if the first copy arrived: `cd <dir> &&
@@ -351,8 +354,8 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   stored nothing: it prints `Claude Envoy send not delivered: …`, naming that message's event id,
   and exits 1; run again without the key, it goes under a new one. Any other refusal, one for the
   sender's rate among them, prints the listener's own sentence after `Claude Envoy send failed: `,
-  exits 1 and is not sent again; so does a listener that refused the connection or whose name did
-  not resolve.
+  exits 1 and is not sent again. A listener that refuses the connection, or whose name does not
+  resolve, stored nothing: the command tries it again as above, then says `Not sent` and exits 1.
 
 ## What a delivered line carries
 
@@ -492,6 +495,7 @@ its log names the file.
   `bun ./dist/envoy-channel.js --host codex`, run in the plugin's own directory (`"cwd": "./"`;
   Codex expands no `${PLUGIN_ROOT}` in a server's arguments). Codex hands a plugin's server only
   `HOME`, `PATH` and a few more, so `env_vars` names the ones the server reads.
+  `tool_timeout_sec` gives a tool call 150 seconds, because a send goes on for up to two minutes.
 - When Codex installs a plugin version (`codex plugin add`, or the marketplace sync of a plain
   start), it deletes every other version's directory in its plugin cache, also while plugin
   servers it started from one still run (`remove_old_plugin_versions` in Codex 0.179.0's

@@ -1008,7 +1008,7 @@ the stream does not capture the role's kept lane `notifications.envoy.kept.role.
 hub move's quiesce. When a read of its subjects made for the request confirms that, the listener sends nothing and answers the `503` with `Retry-After: 1` that says the message was not
 sent and may be sent again later. When no such read confirms it, because the subjects the listener
 holds still capture the lane or the read cannot be made, and the listener is connected to NATS
-within the two seconds a keep may take, the keep goes through JetStream, where no stream answers
+within the time a keep may take, the keep goes through JetStream, where no stream answers
 it, and the listener answers the `503` with `Retry-After: 1` that says the message bus did not
 answer.
 Neither of the two answers for a lane the stream does not capture costs the sender anything or raises an exception, unless an earlier
@@ -1018,10 +1018,11 @@ so a refusal it finds then raises none. A send that Dispatch marks with a role, 
 would keep, is answered the same way. The same message sent again is kept once the stream captures
 the kept lane again. A dead letter refused so is sent
 again by a later walk, and a repeated wake report by the next sweep. A keep made while the listener
-has no connection to NATS, and gets none back within those two seconds, sends nothing whatever the
-stream captures: the role publish is the `404` above, with its exception, and a send that Dispatch
-marks with a role is the `503` with `Retry-After: 1` that says the message bus did not answer. Each
-costs the sender one, for the role's wake report. If the holder does not take
+has no connection to NATS, and gets none back within that time, sends nothing whatever the
+stream captures: the answer is the `503` with `Retry-After: 1` that says the message bus did not answer.
+A keep that the full stream still refuses when the listener's wait for it ends is the `503` with `Retry-After: 1` and code `stream_full`.
+Each of these two costs the sender one, for the role's wake report, and raises no exception.
+If the holder does not take
 the message's delivery mode, the refusal is
 `403`; and if four seconds pass and the stream can hold no forward of the message, it is
 `504` naming the holder, with the reason `delivery_failed`, and that message is not kept: send it

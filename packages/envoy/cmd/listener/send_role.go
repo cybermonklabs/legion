@@ -200,7 +200,9 @@ func keepRoleSend(w http.ResponseWriter, d *listenerDeps, record *requestRecord,
 		return
 	}
 	charge.woke()
-	kept, err := keepForNextHolder(d.delivery.keepsWhereServed(item.Role), item.Role, *item, keep)
+	cfg := d.delivery.keepsWhereServed(item.Role)
+	cfg.senderKeepWindow = roleKeepPublishWindow
+	kept, err := keepForNextHolder(cfg, item.Role, *item, keep)
 	reportRoleWake(d, d.delivery.logger, item.Role, err == nil)
 	if err != nil {
 		charge.keepFailed(err)

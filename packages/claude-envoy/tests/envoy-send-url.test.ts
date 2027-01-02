@@ -37,6 +37,7 @@ async function send(
       HOME: home,
       TMPDIR: home,
       ENVOY_CONFIG_FILE: config,
+      ENVOY_SEND_WAIT_MS: "0",
       ...NO_TRANSPILER_CACHE,
     },
     stdout: "pipe",

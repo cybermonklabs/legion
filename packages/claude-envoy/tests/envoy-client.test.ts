@@ -367,6 +367,7 @@ async function runEnvoySend(
       cwd: scratch,
       env: {
         ...NO_TRANSPILER_CACHE,
+        ENVOY_SEND_WAIT_MS: "0",
         ...(options.env ?? {
           PATH: bunFirstPath,
           HOME: scratch,
@@ -681,9 +682,32 @@ test("an envoy-send the listener did not send is refused with its sentence, exit
   }
   const refused = await runEnvoySend(["ses_receiver", "not", "yet"])
   expect(refused.code).toBe(1)
-  expect(refused.stderr).toBe(`Claude Envoy send failed: ${sentence}\n`)
+  expect(refused.stderr.replace(/ over \d+ s, /, " over some time, ")).toBe(
+    "Claude Envoy send failed: Not sent to ses_receiver: Envoy stored nothing in 2 attempts over some time, " +
+      `and none of them arrives later. The last attempt: ${sentence}\n`,
+  )
   expect(printedResend(refused.stderr)).toBeUndefined()
   expect(requests).toHaveLength(2)
+  expect(new Set(requests.map((one) => one.body["idempotency_key"])).size).toBe(1)
+}, 30_000)
+
+test("envoy-send waits out a listener that stores nothing and says it sent", async () => {
+  requests.length = 0
+  for (let n = 0; n < 3; n++) {
+    answers.push(() =>
+      Response.json({ error: "the stream is full", code: "stream_full" }, { status: 503 }),
+    )
+  }
+  const sent = await runEnvoySend(["ses_receiver", "once", "it", "has", "room"], {
+    env: {
+      PATH: bunFirstPath,
+      HOME: scratch,
+      ENVOY_CONFIG_FILE: envoyConfig(fixtureSecret("listener")),
+      ENVOY_SEND_WAIT_MS: "60000",
+    },
+  })
+  expect(sent).toMatchObject({ code: 0, stdout: "Sent Envoy message to ses_receiver.\n" })
+  expect(requests).toHaveLength(4)
   expect(new Set(requests.map((one) => one.body["idempotency_key"])).size).toBe(1)
 }, 30_000)
 

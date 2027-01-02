@@ -22,6 +22,7 @@ func TestAPublishWhoseKeepFailedSaysWhetherItMayBeStored(t *testing.T) {
 	t.Parallel()
 	denied := fmt.Errorf("%w: nats: Permissions Violation for Publish", bus.ErrPublishDenied)
 	var notKnown bus.StoredAck
+	const several = -1
 	copyEnded, noSequence := bus.StoredAck{Duplicate: true, Sequence: 1 << 40}, bus.StoredAck{Duplicate: true}
 	for _, row := range []struct {
 		name   string
@@ -49,10 +50,10 @@ func TestAPublishWhoseKeepFailedSaysWhetherItMayBeStored(t *testing.T) {
 			denied, http.StatusNotFound, ""},
 		{"control: a keep the bus refused: 404", notKnown, 1,
 			fmt.Errorf("%w: a b", bus.ErrInvalidSubject), http.StatusNotFound, ""},
-		{"control: a keep a full stream refused: 404", notKnown, 1,
-			fmt.Errorf("%w: %w", bus.ErrStreamFull, &natsgo.APIError{Code: 503, ErrorCode: 10077, Description: "maximum bytes exceeded"}), http.StatusNotFound, ""},
-		{"control: a keep that never left, without a NATS connection: 404", notKnown, 1,
-			fmt.Errorf("bus: %w", bus.ErrReconnecting), http.StatusNotFound, ""},
+		{"a keep that a full stream refused until the request's wait ended: 503 stream_full", notKnown, several,
+			fmt.Errorf("%w: %w", bus.ErrStreamFull, &natsgo.APIError{Code: 503, ErrorCode: 10077, Description: "maximum bytes exceeded"}), http.StatusServiceUnavailable, listenerwire.CodeStreamFull},
+		{"a keep that never left, without a NATS connection: 503 bus_unanswered", notKnown, 1,
+			fmt.Errorf("bus: %w", bus.ErrReconnecting), http.StatusServiceUnavailable, listenerwire.CodeBusUnanswered},
 		{"control: a role no claim can name: 404", notKnown, 1,
 			errRoleNotKeepable, http.StatusNotFound, ""},
 		{"control: an edge listener, which keeps nothing: 404", notKnown, 1,
@@ -77,7 +78,7 @@ func TestAPublishWhoseKeepFailedSaysWhetherItMayBeStored(t *testing.T) {
 			deps.delivery = &cfg
 			role := "keep-unconfirmed"
 			recorder, _ := publishThrough(deps, `{"topic":"`+contracts.RoleTopicPrefix+role+`","source":"agent","source_session":"ses_keep_unconfirmed_sender","message":"for whoever holds the role next"}`)
-			if calls != row.keeps {
+			if row.keeps == several && calls < 2 || row.keeps != several && calls != row.keeps {
 				t.Fatalf("control: the publish made %d keeps, want %d; answered %d %s", calls, row.keeps, recorder.Code, recorder.Body.String())
 			}
 			var body listenerwire.APIError

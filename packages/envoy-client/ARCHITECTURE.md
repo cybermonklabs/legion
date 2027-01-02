@@ -210,6 +210,10 @@ This package has no `AGENTS.md`.
   In token-file mode, each HTTP request and each new NATS connection takes its own snapshot of the file; no client-side renewal runs on a live connection.
   Every Dispatch and listener HTTP attempt, including the local proxy's upstream request, disables connection reuse: Bun can replay an idempotent request after a kept connection breaks, but its one-use proof is already spent.
   Only an explicit retry in the client or proxy can send another attempt, with a fresh proof and the original idempotency key where the write has one.
+  A send or publish makes two attempts.
+  One that its caller marks `patient`, as the send tools and `envoy-send` do, goes on for up to two minutes (`SEND_WAIT_MS`), the last attempt included, while each answer says that nothing was stored or leaves it open.
+  It starts no attempt that could not run its whole time, since a shortened one would leave open what a whole one answers.
+  It then ends as not sent (`EnvoyNotSentError`) only where no attempt left it open, and any other answer, such as a 4xx, ends it at once.
   A path-selecting host opts into a new trade before an admitted token could be presented again on redial.
   Until that trade answers, its dials end before CONNECT with the error code of a missing token file: a server with a fallback user admits a CONNECT that has no credential, and that user may read other sessions' mail.
   It presents the admitted token again only where the newest answer is native with another list of projects of the same person or service, the admitted token has not expired, and the hub has not refused it since: the hub takes no token of another list while it holds the session's old one.

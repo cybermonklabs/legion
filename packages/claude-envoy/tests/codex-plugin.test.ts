@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, test } from "bun:test"
 import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
+import { SEND_WAIT_MS } from "@legion/envoy-client/transport"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { pluginSkills } from "../../../scripts/plugin-skills"
 import codexHooks from "../codex/hooks/hooks.json" with { type: "json" }
@@ -206,6 +207,10 @@ describe("the built Codex plugin", () => {
     const pkg = JSON.parse(readFileSync(join(out, "package.json"), "utf8"))
     expect(pkg.name).toBe("@sjawhar/codex-envoy")
     expect(pkg.version).toBe(manifest.version)
+  })
+
+  test("gives a tool call more time than a send waits", () => {
+    expect(manifest.mcpServers.envoy.tool_timeout_sec * 1_000).toBeGreaterThan(SEND_WAIT_MS)
   })
 
   test("hands the Envoy server SLACK_POST_SECRET_NAME, without which slack_post refuses", () => {

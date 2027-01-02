@@ -6405,6 +6405,7 @@ export async function executeEnvoyTool(
   runtime: ChannelToolRuntime,
   name: string,
   input: unknown,
+  signal?: AbortSignal,
 ): Promise<unknown> {
   const { identity } = runtime
   const registry = (): SessionRegistry => runtime.session.registry?.() ?? runtime.client
@@ -6420,6 +6421,7 @@ export async function executeEnvoyTool(
         message: args.message,
         ...(args.idempotency_key === undefined ? {} : { idempotencyKey: args.idempotency_key }),
         ...toMessageMetadata(args),
+        patient: { signal },
       })
       if (result.keyTaken !== undefined) {
         return { message: keyTakenText(result, "envoy_send"), ...keyTakenDetails(result) }
@@ -6442,6 +6444,7 @@ export async function executeEnvoyTool(
         topic: args.topic,
         message: args.message,
         ...toMessageMetadata(args),
+        patient: { signal },
       })
       if (result.keyTaken !== undefined) {
         return { message: keyTakenText(result, "envoy_publish"), ...keyTakenDetails(result) }
@@ -6755,7 +6758,12 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
       throw new Error(`Envoy channel server is still starting: ${starting}`)
     try {
       return mcpResult(
-        await executeEnvoyTool(runtime, request.params.name, request.params.arguments),
+        await executeEnvoyTool(
+          runtime,
+          request.params.name,
+          request.params.arguments,
+          extra.signal,
+        ),
       )
     } catch (error) {
       if (error instanceof UnsupportedEnvoyToolError) throw error

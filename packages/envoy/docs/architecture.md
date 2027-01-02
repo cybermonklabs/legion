@@ -738,9 +738,9 @@ and otherwise names the bus's answer as a `/v1` route names it (`webhook.failure
 | `BROKER_TOKEN_NOT_ACTIVE` | 401 | The broker says the token is not live |
 | `MEMBERSHIP_HELD` | 401 | Dispatch holds the token's person |
 | `DELEGATION_ONLY_TOKEN` | 403 | A delegated token asked for more than its policy permits |
-| `bus_unanswered` | 503 | The message bus or a bucket did not answer; nothing says the message is stored |
+| `bus_unanswered` | 503 | The message bus or a bucket did not answer; a send or a publish that it answers stored nothing, and its sender reads it so |
 | `role_view_not_ready` | 503 | The listener's copy of the role claims cannot be served, since its watch ended or has not filled; the error keeps the words of a bus that did not answer, which deployed clients read |
-| `stream_full` | 503 | The stream refused the message because it holds its byte limit; nothing was stored |
+| `stream_full` | 503 | The stream refused the message because it holds its limit of bytes or of messages, and still did when the request's wait for it ended; nothing was stored |
 | `not_sent` | 503 | Nothing was sent, since the deployed stream does not capture the topic, or the lookup of a copy stored under the message's key did not answer |
 | `maybe_stored` | 503 | An earlier attempt went out unanswered or is still in process, so the stream may hold the message |
 | `stored_copy_unread` | 503 | The stream already knew the message's id, and the listener has no copy it can answer with: it could not read one, found none at the sequence named, or, on a kept role publish, found one that had ended and then failed to keep the message again. The sender sends again under the same key |
@@ -1178,7 +1178,13 @@ within one second (`shownSessionEntry`, `cmd/listener/private_projects.go`), the
 paths already make. For a caller whom the private rule or an edge's scope may hide sessions from, a hidden
 hit is read through as well, and what the cache keeps of the session after the read decides. That read and the publish share one 3.5 s budget taken from the caller's own
 request context, so a store or a bus this listener cannot reach is answered inside the caller's
-attempt:
+attempt, which lasts 5 s.
+Where the stream refuses the publish because it is full, the listener sends it again every 250 ms under the same message id, and the request then has 4 s from its arrival (`publishPastFull`): a stream that takes messages again in that time costs the sender nothing.
+No try starts in the last 500 ms, because one that the end cuts short leaves open whether the message is stored.
+The copy that a role send keeps for the role's next holder, and a hand-off to a Legion daemon, wait in the same way while a request waits for them.
+A copy that no request waits for is not sent again there.
+
+Each attempt ends in one of these outcomes:
 
 | Outcome of the attempt | Answer |
 | --- | --- |
@@ -1200,7 +1206,7 @@ attempt:
 | The message is within the max payload, and its relay frame, the envelope with the most bytes the relay's headers can take (`bus.RelayFrameHeaderBytes`: 264 bytes and the subject's length), is not: a send to a session's own subject, a publish on a topic the stream stores, and a role send's forward to a live holder's agent subject (`ownTopicTooLarge`, the one rule `bus.Client.TooLargeToPublishAs` and `publishJetStream` share, and `bus.Client.RelayFrameTooLarge`) | `413` naming `a message of <n> bytes, which reaches a session in a relay frame of <f> bytes with the relay's headers, against the server's max payload of <m> bytes`, with no `Retry-After`, recorded `too_large` |
 | The message passes the route's check and is past one of those bounds only at a later send: with the sender stamp or the epoch of the role's holder, which the listener adds after the check, with the four headers of a direct message that records its first handling or with the headers of its keep (`bus.Client.PublishEnrolledDirectSend` and `bus.Client.PublishAckAsKeptFor`, which hold a message of Dispatch to the 8 KiB too), as a role forward under its own message id and keep headers, as a role-marked send stored on its target's own subject, whose frame's room the route leaves to that store, or as a keep under its own headers | The `413` of the bound it passed, from that send's own check before it sends anything (`publishJetStream`, `bus.Client.RelayFrameTooLarge`), once the route's reads are done. Without a key, another sender's message for a role no live session holds is held to the max payload alone, since no holder's subject is known. A message of Dispatch for such a role is held to the bound that leaves 8 KiB free, which the route checks first (`bus.Client.FirstCopyTooLarge`, above). A keep that fits is the `202` kept, and its kept copy reaches the role's next holder whole or as the relay's notice ("A frame too large to publish" under "Runtime shape"). With a key, admission also checks the predictable takeover copy before accepting the keep |
 | The publish is refused for its subject or key (`bus.ErrRefused`) | `400` naming the refusal, with no `Retry-After` |
-| The stream refuses the publish because it holds its byte limit (`bus.ErrStreamFull`) | `503 {"code":"stream_full","error":"envoy: the message bus refused the message because its stream is full: <reason>"}` with `Retry-After: 1`, recorded `stream_full` |
+| The stream refuses the publish because it holds its limit of bytes or of messages (`bus.ErrStreamFull`), and still does at the last try | `503 {"code":"stream_full","error":"envoy: the message bus refused the message because its stream is full: <reason>"}` with `Retry-After: 1`, recorded `stream_full` |
 | The stream answers the publish as a duplicate of another request's copy (a repeat under the same key), and the listener reads that copy back at the sequence the verdict named | `200` as the rows above, with `duplicate: true` and an answer read from the stored copy (`publishHeld`, `cmd/listener/stored_copy.go`), which for a message to a session can lie on its agent subject or on Dispatch's form for it, since both are stored under one message id (`readCopyAt`): the copy's envelope whole (its `event_id`, `issued_at` and body) to the request's own copy and to the copy's own sender (the same `source` and the `source_session` the copy names, and, where the request presents a broker token, the session it proves) that may see that session and read the topic the copy names (a copy that names no session is whole to its own request and, of the callers that may read that topic, to three that repeat it: a Legion daemon proven by its token, under a daemon's key and with the same message, unless the copy's `sender` names another daemon (`senderOf`, `cmd/listener/stored_copy.go`); a session that names none either and whose send the role service hands over, with the same message under another key; and Dispatch, for its own message in a send that the role service hands over (`passedRepeat`, `cmd/listener/role_pass_send.go`); a copy that names the daemon's session is whole to that daemon only for the same message; and to a session whose send the role service hands over, its own copy is whole only for the same message); to the copy's own sender that may not see the session, such as one that never registered, the request's own envelope with the copy's `event_id`, times and `expects_reply`, where both have the same `payload_summary` and `payload` and the same topic, or the same role; to anyone else, and to that sender for other words or another role, where the request names `Envoy-Reads: key-taken` (`listenerwire.ReadsHeader`), only the copy's `event_id`, times, `dedupe_key` and `expects_reply` with the request's own `topic`, and otherwise the envelope the listener built for the request (`requestSender.answer`); the record line names the copy's `event_id` and the request's own sender; a verdict on a resend (`bus.StoredAck.Resent`: the bus's own after the connection's loss took the first send's answer, or one `publishPastInProcess` made after an unanswered send was refused as still in process) that names this request's first send is answered as a new copy, with no `duplicate`; a role send's repeat from a session that has since taken the role, which forwards nothing, is answered from the forward this listener's record names for the earlier holder for the same request (`settledBeforeForward`): the record is the listener's own and lasts 10 minutes; a repeat after that or on another listener answers its own new envelope |
 | The stream answers the publish as a duplicate, and the copy cannot be read back: the read fails or does not answer, the verdict names sequence 0, or that sequence no longer holds a copy with the request's dedupe key on a subject that the copy can lie on (the row above). A keep that the stream has once answered as a duplicate is refused after that only for its size (`storeKeptRoleCopy`): it ends here when the read of its copy or of the lane's cursor fails, and when that copy has ended and the keep's next publish fails for a reason other than its size | `503 {"code":"stored_copy_unread","error":"envoy: the stream already knows this message's id, and no stored copy of it was read: try the same request again"}` with `Retry-After: 1` and no envelope, recorded `stored_copy_unreadable`, and with `"code":"maybe_stored"` in place of `stored_copy_unread` where `bus.ErrUnacknowledged` records storage uncertainty (an earlier send of the same publish went unanswered, or a role forward acknowledged past its fence could not be read back) or an attempt of it is still in process. The response names no stored subject or key. The server log retains the full original cause, in the request record or a separate warning when the answer hides a holder. The same request again gets the copy once it can be read, or is kept anew where that copy has ended |
 | The server denies the publish under this listener's own grant (`bus.ErrPublishDenied`), and none of the three exceptions below holds | `403 {"error":"envoy: the message bus denied the publish under this listener's own permissions: <reason>"}` with no `Retry-After`, recorded `publish_denied` (below) |
@@ -1261,7 +1267,7 @@ publish, as the send route's does. Its role 404s
 kept nothing: the request sent `keep: false`; no session can take the role (`roles.Keepable`), since
 no claim can ever name its token, or nobody holds it and its name is longer than a new claim takes;
 or the keep itself failed with an error that proves that it stored nothing
-(`keepStoredNothing`): the bus or a full stream refused it, the grant denied it, or it never left.
+(`keepStoredNothing`) and that does not pass (`keepCanPass`): the bus refused it, or the grant denied it.
 Any other failed keep is a `503` of the table.
 The send route refuses a send marked with a role that no session can take with `400` naming `role`:
 before it looks for a holder where no claim can ever name the token, and otherwise only once it found
@@ -1275,7 +1281,7 @@ the stream answered as a duplicate and whose copy was not read back is the table
 unread copy, on both routes. It is recorded `stored_copy_unreadable` and raises no refusal exception,
 since the copy can still wait for the role's next holder, and its wake costs the sender one. A role send
 whose message the listener kept answers `202` instead, both for a role nobody claims and for a claim whose holder
-is not live. Two keeps that stored nothing are no such 404 either. A keep the bus refuses before it sends anything,
+is not live. Four keeps that stored nothing are no such 404 either. A keep the bus refuses before it sends anything,
 because the deployed stream does not capture the role's kept lane
 `notifications.envoy.kept.role.<role>` (`bus.ErrSubjectNotDeployed`), as during a hub move's
 quiesce, as a read of its subjects made for the request confirms, is the send route's not-sent
@@ -1287,14 +1293,15 @@ reaches JetStream, where no stream answers it, because the stream does not captu
 read made for the request confirms that (`keepUnanswered`), is the `503` with `Retry-After: 1`
 whose error begins `envoy: the message bus did not answer`, recorded `bus_unavailable`; its
 publish reaches JetStream when the listener holds its NATS connection, or gets it back within the
-keep's 2 s, and the subjects the listener holds still capture the lane or the read cannot be made.
+keep's time, and the subjects the listener holds still capture the lane or the read cannot be made.
 Neither keeps anything or raises a refusal exception, and neither costs the sender anything, a
 wake reported before the keep included (`roleSend.keepFailed`, `senderCharge.keepFailed`),
 unless an earlier forward of the same send failed with no refusal, which may have stored the
-message, so the send costs one (`sendToRole`). A keep made while the listener has no NATS
-connection for the whole of the keep's 2 s is neither: its publish waits for a reconnect and sends
-nothing, whatever the stream captures, and it is a keep that failed, the 404 above with its
-refusal exception, whose wake costs the sender one. A role topic's send then runs on within its own
+message, so the send costs one (`sendToRole`).
+A keep that the full stream still refuses at its last try is the `503` with `code: "stream_full"`.
+A keep made while the listener has no NATS connection for the whole of the keep's time waits for a reconnect and sends nothing, whatever the stream captures, and it is the `503` with `code: "bus_unanswered"`.
+Neither of these two raises a refusal exception, since the same message can be kept later, and the wake of each costs the sender one.
+A role topic's send then runs on within its own
 4 s and answers its 200, 202, 403 `capability` or 504 as "Role delivery and exceptions" says.
 
 A publish the server denies under this listener's own grant (`bus.ErrPublishDenied`) is the
@@ -1377,8 +1384,8 @@ and so does one whose keep reached JetStream, where no stream answered it, becau
 for the request confirmed that, though its wake has gone out (`senderCharge.keepFailed`,
 `keepUnanswered`). On the publish route either costs one after an earlier forward of the same send
 that failed with no refusal, since that forward may have stored the message (`sendToRole`). A keep
-made while the listener has no NATS connection for the whole of the keep's 2 s sends nothing and
-costs one on both routes, since the role's wake has gone out. A role send's
+made while the listener has no NATS connection for the whole of the keep's time sends nothing and
+costs one on both routes, since the role's wake has gone out, and so does a keep that the full stream refused. A role send's
 `504` costs one whether or not a forward went
 out, also when the window ended before the first forward (`roleSend.timedOut`), and so does its
 `503` for a window that ended with its forward in process (`roleSend.maybeStored`). A role send
@@ -3809,7 +3816,7 @@ forwarded to its holder, the publish does not release the claim, and an `unrespo
 the sender starts no replacement for it. It answers `404` with `reason` `unclaimed` or
 `holder_lapsed` when no live session holds the role and nothing was handed off or kept: the sender asked for
 that with `keep: false`, the publish names no `source_session`, no Dispatch post and no keep time (`keep_for`) under the source `dispatch` while `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION` is unset, or the keep failed with an
-error that proves that it stored nothing (`keepStoredNothing`), but for a `connected_only` publish, a keep too large for the bus, a failed hand-off and two
+error that proves that it stored nothing (`keepStoredNothing`) and that does not pass (`keepCanPass`), but for a `connected_only` publish, a keep too large for the bus, a failed hand-off and two
 keeps of a role's kept lane that the deployed stream does not capture. A send that asked for no keep, for a
 Legion role whose project answers hand-offs, is no `404` either when the role and session bucket
 streams' leaders do not confirm that no live session holds the role (`roleSend.missConfirmed`). It is
@@ -3824,12 +3831,13 @@ the bus refused before it sent anything, as a read of its subjects made for the 
 publish answers"), with no wake reported when the listener found the refusal before the wake
 (`keptLaneRefusal`). A keep whose publish reached JetStream, where no stream answered it, because
 no such read confirmed the narrowing while the listener held its NATS connection, or got it back
-within the keep's 2 s (`keepUnanswered`), is the `503` with `Retry-After: 1` that says the message
+within the keep's time (`keepUnanswered`), is the `503` with `Retry-After: 1` that says the message
 bus did not answer, recorded `bus_unavailable`. Neither costs the sender anything, a wake reported
 before the keep included, unless an earlier forward of the same send failed with no refusal, which
 may have stored the message. A keep made while the listener has no NATS connection for the whole of
-the keep's 2 s is neither: its publish waits for a reconnect and sends nothing, and it is the `404`,
-whose wake costs the sender one. By default a publish that names no `source_session` is not kept,
+the keep's time waits for a reconnect and sends nothing, and it is that `503` too, but its wake costs the sender one.
+A keep that the full stream refuses until the request's wait for it ends is the `503` with `code: "stream_full"`, whose wake costs the sender one.
+By default a publish that names no `source_session` is not kept,
 because the dead letter of a copy that expires goes to that session and there is none: its 404's
 `error` names the role and says that nothing was kept and why, and the listener reads that the
 role has no live holder from the role bucket stream's leader and the holder's registration from
@@ -5253,7 +5261,7 @@ publish asked: during a roll the newer build's start gives the stream back a sub
 took, and the publish's own read finds it. A read that cannot be made refuses nothing, and the
 publish goes to JetStream. The caller may send it again later: `envoy-client` sends it once more
 after a uniform random wait of 125–250 ms and then hands the caller the error, which no wait that
-short outlasts. The refusal ends with the first publish whose read finds the stream capturing the
+short outlasts, and for a caller that marks the message `patient`, as the send tools do, it goes on for up to two minutes. The refusal ends with the first publish whose read finds the stream capturing the
 topic again.
 
 The role lane, a core-NATS queue subscriber in each listener, carries a role topic a client

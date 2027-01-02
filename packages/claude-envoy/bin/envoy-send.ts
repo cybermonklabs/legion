@@ -5,7 +5,7 @@ import { messageFor } from "@legion/envoy-client/errors"
 import { sessionConfigFile, sessionEnvoySettings } from "@legion/envoy-client/session-settings"
 import { keyTakenText } from "@legion/envoy-client/tool-contract"
 import { tradeFailureReason } from "@legion/envoy-client/trade-failure"
-import { EnvoySendUnconfirmedError } from "@legion/envoy-client/transport"
+import { EnvoySendUnconfirmedError, SEND_WAIT_MS } from "@legion/envoy-client/transport"
 import { configuredSessionId } from "../src/claude-session"
 import { sendEnvoyMessage } from "../src/envoy-client"
 import {
@@ -21,6 +21,12 @@ const EXIT_UNCONFIRMED = 75
 function setting(name: string): string | undefined {
   const value = process.env[name]
   return value === undefined || value === "" ? undefined : value
+}
+
+function sendWaitMs(): number {
+  const waitMs = Number(setting("ENVOY_SEND_WAIT_MS") ?? SEND_WAIT_MS)
+  if (waitMs >= 0) return waitMs
+  throw new Error("ENVOY_SEND_WAIT_MS takes a number of milliseconds")
 }
 
 function printResend(resend: Resend): void {
@@ -88,6 +94,7 @@ try {
     message: send.message,
     ...(send.idempotencyKey === undefined ? {} : { idempotencyKey: send.idempotencyKey }),
     sourceSession: session ?? "",
+    waitMs: sendWaitMs(),
   })
   if (sent.keyTaken !== undefined) {
     process.stderr.write(`Claude Envoy send ${keyTakenText(sent, "envoy_send")}\n`)

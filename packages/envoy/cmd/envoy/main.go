@@ -41,6 +41,7 @@ type envoy struct {
 	out              io.Writer
 	json             bool
 	patience, pause  time.Duration
+	sendWait         time.Duration
 }
 
 type command struct {
@@ -71,7 +72,7 @@ func main() {
 			}
 			return cipherclient.NewTokenTransport(client, nil), nil
 		},
-		in: os.Stdin, out: os.Stdout, patience: 10 * time.Second, pause: time.Second,
+		in: os.Stdin, out: os.Stdout, patience: 10 * time.Second, pause: time.Second, sendWait: 2 * time.Minute,
 	}
 	os.Exit(e.run(context.Background(), os.Args[1:], os.Stderr))
 }

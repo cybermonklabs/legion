@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A send or publish whose caller marks it `patient` goes on for up to two minutes under one idempotency key while nothing was stored or nobody knows.
+  It then fails as `EnvoyNotSentError` where no attempt stored the message, and as `EnvoySendUnconfirmedError` or `EnvoyPublishUnconfirmedError` where one may have.
+  An answer to a send or publish whose code says that nothing was stored, such as `stream_full`, counts as not sent.
+time: 2027-01-02T07:40:04Z
+custom:
+    Issue: INFRA-7055

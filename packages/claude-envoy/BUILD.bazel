@@ -485,6 +485,7 @@ _SEPARATE_TESTS = _RETENTION_PROBES.values() + _ALONE + _ANSWERS_TESTS + _ARTIFA
 ] + _SHELL_ENTRYPOINT_TESTS + [
     "tests/codex-shared-real.test.ts",
     "tests/envoy-channel-stall.test.ts",
+    "tests/full-log-sends.test.ts",
 ]
 
 _CHANNEL_START_TESTS = glob(
@@ -1077,6 +1078,31 @@ tool_harness_test(
     ],
     tools = ["jq"],
 )
+
+[
+    bun_test(
+        name = "bun_test_full_log_sends_" + part,
+        size = "small",
+        srcs = ["tests/full-log-sends.test.ts"],
+        bun_args = [
+            "-t",
+            "'%s'" % rows,
+        ],
+        data = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"],
+        env = {
+            "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
+            "LEGION_E2E_DISPATCH_STACK": "1",
+            "LEGION_E2E_ENVOY_STACK": "1",
+        },
+        script = "test:main",
+        tmpdir_left_empty = True,
+        tools = ["envoy_stack"],
+    )
+    for part, rows in {
+        "rest": "^(?!.*refuses for 20 seconds )",
+        "wait": "refuses for 20 seconds ",
+    }.items()
+]
 
 filegroup(
     name = "reads_scripts_e2e_lib",

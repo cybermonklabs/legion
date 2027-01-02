@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -17,14 +18,16 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerclient"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
-	sendTries  = 3
-	stoppedFor = "Envoy keeps the message for it for up to 72 hours"
+	sendTries    = 3
+	sendTryLimit = 10 * time.Second
+	stoppedFor   = "Envoy keeps the message for it for up to 72 hours"
 )
 
 // at returns Envoy's listener as this agent's session sees it, and that session.
@@ -251,24 +254,70 @@ func (m *message) body(e *envoy) (listenerwire.MessageBody, error) {
 	return body, nil
 }
 
+var nothingStored = []string{
+	listenerwire.CodeStreamFull, listenerwire.CodeNotSent, listenerwire.CodeBusUnanswered, listenerwire.CodeListenerStopping,
+	listenerwire.CodeServiceStarting, listenerwire.CodeRolePassBusy, listenerwire.CodeRolePassUnavailable, listenerwire.CodeRoleViewNotReady,
+	listenerwire.CodeRefilling, listenerwire.CodePrivateProjectsUnknown, listenerwire.CodeRepositoriesUnknown, listenerwire.CodeIdentityUnchecked,
+	listenerwire.CodeBrokerUnreachable, listenerwire.CodeTokenUnchecked,
+}
+
+var storeUnknown = []string{listenerwire.CodeMaybeStored, listenerwire.CodeStoredCopyUnread, listenerwire.CodeStoreConflict}
+
+type failedTry struct{ refused, mayBeStored, passes bool }
+
+func judge(err error) failedTry {
+	if cipherclient.IsFinalRefusal(err) {
+		return failedTry{refused: true}
+	}
+	var refused *listenerclient.Refusal
+	if !errors.As(err, &refused) {
+		var login *cipherclient.RefusedError
+		var outage *cipherclient.UnavailableError
+		var network *net.OpError
+		neverLeft := errors.As(err, &login) || errors.As(err, &outage) || errors.As(err, &network) && network.Op == "dial"
+		return failedTry{mayBeStored: !neverLeft, passes: true}
+	}
+	var answer struct {
+		Code   string `json:"code"`
+		Reason string `json:"reason"`
+	}
+	_ = json.Unmarshal(refused.Body, &answer)
+	switch {
+	case refused.Status < http.StatusInternalServerError && refused.Status != http.StatusRequestTimeout:
+		return failedTry{refused: true}
+	case slices.Contains(nothingStored, answer.Code), refused.Status == http.StatusGatewayTimeout && answer.Reason == "delivery_failed":
+		return failedTry{passes: true}
+	}
+	return failedTry{mayBeStored: true, passes: slices.Contains(storeUnknown, answer.Code) ||
+		answer.Code == "" && refused.Status != http.StatusInternalServerError}
+}
+
 // post sends a message. Its key makes a second try the same message, so a try without an answer goes again. A refusal
 // of a later try does not say that the message of an earlier one did not go.
 func (e *envoy) post(ctx context.Context, client *listenerclient.Client, path, key string, request, into any) ([]byte, error) {
+	began, pause, mayBeStored := time.Now(), e.pause, false
 	for try := 1; ; try++ {
 		var raw json.RawMessage
-		_, err := client.Call(ctx, http.MethodPost, path, request, &raw)
+		called, cancel := context.WithTimeout(ctx, sendTryLimit)
+		_, err := client.Call(called, http.MethodPost, path, request, &raw)
+		cancel()
 		if err == nil {
 			return raw, json.Unmarshal(raw, into)
 		}
-		var refused *listenerclient.Refusal
-		final := errors.As(err, &refused) && refused.Status < http.StatusInternalServerError
-		if final && try == 1 {
+		end := judge(err)
+		mayBeStored = mayBeStored || end.mayBeStored
+		fits := time.Since(began)+pause+sendTryLimit <= e.sendWait
+		switch {
+		case !end.refused && (try < sendTries || end.passes && fits):
+			time.Sleep(pause)
+			pause = min(2*pause, 5*e.pause)
+		case mayBeStored:
+			return nil, &unsureError{fmt.Sprintf("the message may have been sent, and nobody knows: %v\nRun the same command again with --idempotency-key %s: then it goes once.", refusal(err), key)}
+		case end.refused:
 			return nil, refusal(err)
+		default:
+			return nil, fmt.Errorf("not sent: Envoy stored nothing in %d tries over %s, and none of them arrives later: %w", try, time.Since(began).Round(time.Second), refusal(err))
 		}
-		if final || try == sendTries {
-			return nil, &unsureError{fmt.Sprintf("nobody knows whether the message went: %v\nRun the same command again with --idempotency-key %s: then it goes once.", refusal(err), key)}
-		}
-		time.Sleep(e.pause)
 	}
 }
 

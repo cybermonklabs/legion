@@ -166,6 +166,32 @@ test("envoy_send offers three expects_reply values and also reads the spellings 
   expect(sent).toEqual(received)
 })
 
+test.each([
+  ["envoy_send", { session_id: "ses_receiver", message: "ready" }],
+  ["envoy_publish", { topic: "notifications.team.x", message: "ready" }],
+])("%s makes no further try once its caller cancels it", async (tool, args) => {
+  const cancel = new AbortController()
+  let tries = 0
+  const client = createEnvoyClient({
+    baseUrl: "http://envoy.test",
+    retryDelayMs: 0,
+    fetch: async () => {
+      tries += 1
+      cancel.abort()
+      if (tries > 5) return Response.json({ error: "it went on" }, { status: 400 })
+      return Response.json({ error: "the log is full", code: "stream_full" }, { status: 503 })
+    },
+  })
+  const runtime: ChannelToolRuntime = {
+    identity,
+    client,
+    session: sessionWith([]),
+    clientInstanceID: INSTANCE,
+  }
+  await expect(executeEnvoyTool(runtime, tool, args, cancel.signal)).rejects.toThrow("Not sent to ")
+  expect(tries).toBe(1)
+})
+
 test("a send or a publish whose key another message holds is not delivered, and says so", async () => {
   const taken = {
     event_id: "evt-alice",
@@ -451,6 +477,7 @@ test("a send that is not confirmed names its key, and a resend under that key se
   let answer: "time out" | "repeat" = "time out"
   const client = createEnvoyClient({
     baseUrl: "http://envoy.test",
+    sendWaitMs: 0,
     fetch: async (_request, init) => {
       keys.push((JSON.parse(String(init?.body)) as { idempotency_key: string }).idempotency_key)
       if (answer === "time out") throw new DOMException("The operation timed out.", "TimeoutError")

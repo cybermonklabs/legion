@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  `envoy_send` and `envoy_publish` send the same message again for up to two minutes while the listener stores nothing or leaves it open, so a message sent during a short outage needs no second call.
+  Then they say `Not sent` where no attempt stored the message, and that it may have been sent where one attempt had no clear answer.
+time: 2027-01-02T07:40:02Z
+custom:
+    Issue: INFRA-7055

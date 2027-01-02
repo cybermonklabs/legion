@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -765,7 +766,7 @@ func keptRoleIdentity(role string, item contracts.Envelope) bus.KeptCopyIdentity
 }
 
 func keepRoleMessageUnder(cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, identity bus.KeptCopyIdentity, keep bus.Keep) (keptRoleCopy, error) {
-	ctx, cancel := clock.WithShownTimeout(cfg.clk(), context.Background(), roleKeepPublishWindow)
+	ctx, cancel := clock.WithShownTimeout(cfg.clk(), context.Background(), cmp.Or(cfg.senderKeepWindow, roleKeepPublishWindow))
 	defer cancel()
 	kept, err := storeKeptRoleCopy(ctx, cfg, role, item, identity, cfg.keepPublish, keep)
 	if err != nil {
@@ -806,9 +807,14 @@ func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		msgID, keep.WriterCopy = identity.LogicalID(), &identity
 		for {
 			published = cfg.now()
-			ack, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
-				return publish(ctx, subject, item, msgID, keep)
-			})
+			send := func(ctx context.Context) (bus.StoredAck, error) { return publish(ctx, subject, item, msgID, keep) }
+			var ack bus.StoredAck
+			var err error
+			if cfg.senderKeepWindow > 0 {
+				ack, err = publishPastFull(ctx, cfg.clk(), 0, send)
+			} else {
+				ack, err = publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) { return send(ctx) })
+			}
 			ownSend = ownSend || ack.Resent || mayHaveStored(err)
 			if bus.Reconnected(ctx, err) {
 				continue
@@ -929,6 +935,10 @@ func keptLaneRefusal(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 
 func keepUnanswered(err error) bool {
 	return errors.Is(err, nats.ErrNoStreamResponse) && !leavesStoreUnsettled(err)
+}
+
+func keepCanPass(err error) bool {
+	return keepUnanswered(err) || errors.Is(err, bus.ErrStreamFull) || errors.Is(err, bus.ErrReconnecting)
 }
 
 func keepStoredNothing(err error) bool {
