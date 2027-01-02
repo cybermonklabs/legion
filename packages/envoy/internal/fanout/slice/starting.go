@@ -43,7 +43,7 @@ func (c *core) listRead(s *session, list StoredList, m route.Message, work *logW
 	st := &starting{list: list, work: work}
 	change := list.Entry.Change
 	switch {
-	case st.moved() && s.row.FromChange == change:
+	case st.moved() && !s.movesBy(list):
 		return
 	case !st.moved() && look.FirstRowAt(nil, c.logID, list.asEntry(), 0).Lost:
 		return
@@ -56,9 +56,16 @@ func (c *core) listRead(s *session, list StoredList, m route.Message, work *logW
 	c.takeStart(s)
 }
 
+// movesBy says whether list begins the session's move. Mail for its subagents from before the move went the old way, and
+// from the move's number on the start copies it. A session that comes back later can name its move again, and by then
+// nothing copies what its subagents got in between.
+func (s *session) movesBy(list StoredList) bool {
+	return list.Origin.From.LogID != "" && s.row.FromChange != list.Entry.Change
+}
+
 func (c *core) oweSubagentGap(s *session, list StoredList, m route.Message, work *logWork) {
 	note := s.row.SubagentBeforeList
-	if note == nil || list.Entry.Kind != route.EntryList && list.Entry.Kind != route.EntryOwnEnd {
+	if s.movesBy(list) || note == nil || list.Entry.Kind != route.EntryList && list.Entry.Kind != route.EntryOwnEnd {
 		return
 	}
 	gap := native.FanoutGap{Reason: native.FanoutGapSubagentMailBeforeList, Since: uint64(note.StoredAt / 1e6)}
@@ -234,6 +241,7 @@ func (c *core) noteStart(s *session, st *starting) {
 		return
 	}
 	s.row.FromChange, s.row.FromListLogSeq = st.list.Entry.Change, st.list.Entry.Seq
+	s.row.SubagentBeforeList = nil
 	c.rowOwed(s, due{then: func() { c.endStart(s) }})
 	c.send(s)
 }
