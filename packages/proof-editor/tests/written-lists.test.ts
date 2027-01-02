@@ -87,7 +87,8 @@ const LISTS = {
 test.each([
   ["> - a\n>\n> - b\n>   - c\n>\n> - d", "> * a\n>\n> * b\n>   * c\n>\n> * d\n"],
   ["> [^f]: - a\n>\n> > q", "> [^f]: * a\n>\n> > q\n"],
-])("%j asks for no further blank line", (text, written) => {
+  ["* > - a\n  >\n  p", "*\n  > * a\n\n  p\n"],
+])("%j is written as %j", (text, written) => {
   expect(write(engine.parseMarkdown(text).toJSON() as DocumentJSON)).toBe(written);
 });
 

@@ -1,0 +1,17 @@
+fix(dispatch): the page keeps the spacing of lists in quotes (INFRA-10563)
+
+In a quote, the parser counts the blank lines below a list as lines of that
+list, so they set how far apart its items stand. The page's writer did not
+know that. It spread the items of a tight list apart where a quote, another
+list or a footnote followed, and it drew spaced items together between two
+items and at the end of the quote. A paragraph below a list or a footnote in
+the same tight item ran into its last words.
+
+`src/quoted-list-spacing.ts` says how many blank lines mark which list or item
+at each place: in a quote, a footnote, a panel, and one in the other. A join
+writes them between two blocks. Where the list ends its container there is no
+join, so the handler of the list, or of the footnote that it ends, writes them.
+Blank lines that the library writes and that read back right stay, so a text
+that reads back right keeps its bytes.
+
+Fifteen documents of the shared fixtures hold the new spelling.

@@ -142,14 +142,12 @@ const needsMarking = ({ marked, inQuoteAlone }: Marking): boolean =>
 
 export const quotedListJoin: Join = (left, right, _parent, state) => {
   const place = placeOf(state);
-  if (left.type === "footnoteDefinition" && !place.quoted && !place.inFootnote) return;
   const marking =
     left.type === "listItem"
       ? markingBelowItem(left, place)
       : markingBelow(left, CONTAINERS.has(right.type) ? "container" : "block", place);
-  if (marking === undefined && left.type !== "footnoteDefinition") return;
   if (marking !== undefined && needsMarking(marking)) return marking.blanks;
-  if (left.type !== "listItem" && runsIntoTheBlockAbove(right, left)) return 1;
+  if (CONTAINERS.has(left.type) && runsIntoTheBlockAbove(right, left)) return 1;
   return marking?.blanks === 1 && !marking.marked.spread ? 0 : undefined;
 };
 
