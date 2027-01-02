@@ -1,5 +1,6 @@
 import type { WriteRequest } from "../../api/client";
 import { isTreeNodeRoute, parseDispatchReference } from "../refs/routes";
+import { descendantOf } from "./analyses/descendant-checks";
 import { type AssembledTree, isRemoved, type TreeRow } from "./assemble";
 import { type NodeOperation, nodeAddress, nodeOperationsRequest } from "./conversation-wire";
 import { keptLinesEntry, LINE_PREFIX, ROW_LINE_PREFIX, rowLineKey } from "./kept-lines";
@@ -140,7 +141,7 @@ export function kindsUnder(parent: TreeRow | undefined, parentLine?: Line): read
     case "requirement":
       return ["post", "question", "check"];
     case "check":
-      return ["post", "question"];
+      return descendantOf(parent.node) === undefined ? ["post", "question"] : [];
     case "constraint":
       return ["post", "question", "requirement"];
     case "lens":
@@ -430,8 +431,20 @@ export function placeAmong(
 ): { readonly under: string; readonly after: string } | undefined {
   const under = underAddress(issueKey, parent, tree);
   if (under === undefined) return undefined;
-  const after = above === null ? under : underAddress(issueKey, above, tree);
+  const own = above === null ? null : ownAbove(tree, above);
+  const after = own === null ? under : underAddress(issueKey, own, tree);
   return after === undefined ? undefined : { after, under };
+}
+
+function ownAbove(tree: AssembledTree, id: string): string | null {
+  const row = tree.rows.get(id);
+  if (row === undefined || descendantOf(row.node) === undefined) return id;
+  const siblings = row.parent === null ? tree.roots : (tree.rows.get(row.parent)?.children ?? []);
+  const own = siblings.slice(0, siblings.indexOf(id)).filter((each) => {
+    const sibling = tree.rows.get(each);
+    return sibling !== undefined && descendantOf(sibling.node) === undefined;
+  });
+  return own.at(-1) ?? null;
 }
 
 export function storedAddress(issueKey: string, stored: StoredNode): string {
@@ -459,7 +472,8 @@ export function afterAddress(
     after = above.after;
   }
   if (after === null || nodeRowOf(after) !== after) return under;
-  return underAddress(issueKey, after, tree);
+  const own = ownAbove(tree, after);
+  return own === null ? under : underAddress(issueKey, own, tree);
 }
 
 export function respondsToAddress(

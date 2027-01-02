@@ -1,6 +1,7 @@
 import { memo, type ReactNode, useLayoutEffect, useState } from "react";
 
 import { QueryError } from "../../components/QueryError";
+import { withDescendantChecks } from "./analyses/descendant-checks";
 import { type AssembledTree, assembleTree } from "./assemble";
 import type { ConversationNode } from "./conversation-wire";
 import { TreeRefreshLine } from "./TreeRefreshLine";
@@ -14,7 +15,7 @@ const ASSEMBLED = new WeakMap<readonly ConversationNode[], AssembledTree>();
 function assembledOnce(nodes: readonly ConversationNode[]): AssembledTree {
   const known = ASSEMBLED.get(nodes);
   if (known !== undefined) return known;
-  const tree = assembleTree(nodes);
+  const tree = assembleTree(withDescendantChecks(nodes));
   ASSEMBLED.set(nodes, tree);
   return tree;
 }

@@ -5,7 +5,13 @@ import { plainHeadlineText, useMarkdownHeadline } from "../../refs/markdown-engi
 import { WHOLE_TEXT } from "../../refs/task-comments";
 import type { TextSource } from "../../refs/text-references";
 import type { StepTaskRows } from "../../steps/steps-model";
-import { type AssembledTree, firstLineIn, isProposalKind, type TreeRow } from "../assemble";
+import {
+  type AssembledTree,
+  firstLineIn,
+  isProposalKind,
+  rowWaits,
+  type TreeRow,
+} from "../assemble";
 import { ChosenLabels } from "../ChosenLabels";
 import { BULLET, rowDomId, TreeRowMarkdown } from "../TreeRow";
 import { type PlanEntry, type PlanStep, stands } from "./tree-views";
@@ -269,7 +275,7 @@ export function WaitMark({ row }: { readonly row: TreeRow }): ReactNode {
   if (row.state !== "proposed") return null;
   return (
     <span className="text-page-waiting-text" data-view-waits="">
-      {maySettle ? VIEW_WORDS.waits : VIEW_WORDS.proposed}
+      {rowWaits(row, maySettle) ? VIEW_WORDS.waits : VIEW_WORDS.proposed}
     </span>
   );
 }

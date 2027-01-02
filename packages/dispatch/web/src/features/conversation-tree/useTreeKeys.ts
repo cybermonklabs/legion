@@ -4,7 +4,7 @@ import { focusableIn } from "../../components/focus-place";
 import { appKeymap, type KeyBinding, useKeymap } from "../../hooks/keymap";
 import { ASK_OPTION_KEYS } from "../inbox/option-digits";
 import { quotableSelection, useSelectionBarKeys } from "../threads/quote-reply";
-import { type AssembledTree, isProposalKind, isRemoved, type TreeRow } from "./assemble";
+import { type AssembledTree, isProposalKind, isRemoved, rowWaits, type TreeRow } from "./assemble";
 import { ROW_ATTRIBUTE } from "./row-name";
 import { IN_ANSWER } from "./TreeAnswer";
 import { zoomAbove } from "./tree-zoom";
@@ -114,11 +114,7 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
   };
   const waiting = (): TreeRow | undefined => {
     const row = current();
-    return row !== undefined &&
-      keys().maySettle &&
-      isProposalKind(row.kind) &&
-      row.state === "proposed" &&
-      !keys().unsaved.has(row.id)
+    return row !== undefined && rowWaits(row, keys().maySettle) && !keys().unsaved.has(row.id)
       ? row
       : undefined;
   };
@@ -184,7 +180,7 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       label: "Next proposal that waits for you",
       run: () => {
         const { maySettle } = keys();
-        goTo((row) => maySettle && isProposalKind(row.kind) && row.state === "proposed");
+        goTo((row) => rowWaits(row, maySettle));
       },
     },
     {

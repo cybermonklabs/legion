@@ -21,6 +21,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ShortcutHelp } from "../shell/ShortcutHelp";
 import { SelectedWordsBar } from "../threads/SelectedWordsBar";
 import { SendStoppedError } from "../writes/keyed-write";
+import { servingCheck } from "./analyses/analysis-fixtures";
 import ConversationTreeTab from "./ConversationTreeTab";
 import { conversationTreeKey } from "./conversation-tree-key";
 import type {
@@ -37,6 +38,7 @@ import {
   conversationPage,
   IDS,
   KEY,
+  nodeId,
   READ_MARK_ANSWERS,
   READER,
   sampleAsks,
@@ -1818,6 +1820,33 @@ test("a press on a row's bullet opens its menu: write under it, edit a proposal,
     await user.click(await screen.findByRole("menuitem", { name: /^Write under it/ }));
     await waitFor(() => expect(document.querySelector("[data-tree-line]")).not.toBeNull());
     expect(document.querySelector("[data-tree-line]")?.getAttribute("data-tree-parent")).toBe(R1);
+  });
+});
+
+test("a child issue's check under a statement is marked with its issue and takes no write here: no Accept, no Reject, no edit, and its menu holds only Copy and Zoom", async () => {
+  const page = samplePage();
+  const check = servingCheck([R1_ADDRESS], { state: "proposed" });
+  const given = server({
+    ...page,
+    nodes: page.nodes.map((node) =>
+      node.id === IDS.r1 ? { ...node, served_by_descendants: [check] } : node
+    ),
+  });
+  await withTree(given, async ({ row, user }) => {
+    const below = row(`check/${nodeId(400)}/${R1}`);
+    expect(row(R1).querySelector("[data-tree-acts]"), "the statement still waits").not.toBeNull();
+    expect(within(below).getByRole("link", { name: check.issue }).getAttribute("href")).toBe(
+      `/issues/${check.issue}`
+    );
+    expect(below.querySelector("[data-tree-acts]")).toBeNull();
+    await user.click(button(below, TREE_WORDS.menu.label));
+    await waitFor(() => expect(menuActs()).toEqual(["copy", "zoom"]));
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement).toBe(below));
+    await user.keyboard("e");
+    await user.keyboard("{Tab}");
+    expect(below.querySelector("[data-tree-editor]")).toBeNull();
+    expect(given.sent).toEqual([]);
   });
 });
 

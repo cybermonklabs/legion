@@ -12,6 +12,7 @@ import { ROW_ATTRIBUTE } from "../row-name";
 import { rowReference } from "../tree-reference";
 import { TREE_WORDS } from "../tree-words";
 import { analysisRowId } from "./analysis-nodes";
+import { descendantOf } from "./descendant-checks";
 
 const WORDS = TREE_WORDS.analyses;
 
@@ -22,18 +23,26 @@ export interface LensTarget {
   readonly on: string;
   readonly row: string;
   readonly show: (row: string) => void;
+  readonly tree: string;
 }
 
 export function lensTargetOf(
   row: TreeRow,
   issueKey: string,
   show: (row: string) => void
-): LensTarget {
+): LensTarget | undefined {
+  if (descendantOf(row.node)?.document === true) return undefined;
   const on =
     row.analysis !== undefined && row.address !== undefined
       ? row.address
       : (rowReference(row.node, issueKey) ?? nodeAddress(row.node));
-  return { issueKey, on, row: row.id, show };
+  return {
+    issueKey: descendantOf(row.node)?.issue ?? issueKey,
+    on,
+    row: row.id,
+    show,
+    tree: issueKey,
+  };
 }
 
 export function lensKindsQuery() {
@@ -115,8 +124,8 @@ export function LensMenu({
       drawn.current = false;
     };
   }, []);
-  const { issueKey, on } = target;
-  const readAgain = () => client.invalidateQueries({ queryKey: conversationTreeKey(issueKey) });
+  const { issueKey, on, tree } = target;
+  const readAgain = () => client.invalidateQueries({ queryKey: conversationTreeKey(tree) });
   const invoke = useKeyedWrite({
     inline: true,
     issue: issueKey,

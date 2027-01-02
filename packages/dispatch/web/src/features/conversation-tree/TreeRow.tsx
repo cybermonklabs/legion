@@ -23,11 +23,21 @@ import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { QuotableText } from "../threads/SelectedWordsBar";
 import { AnalysisLines, AnalysisWords } from "./analyses/AnalysisRow";
+import { DescendantIssue } from "./analyses/DescendantIssue";
+import { descendantOf } from "./analyses/descendant-checks";
 import { lensTargetOf } from "./analyses/LensMenu";
-import { closedOf, isProposalKind, isRemoved, type TreeRow as Row, type RowKind } from "./assemble";
+import { ServedElsewhere } from "./analyses/ServedElsewhere";
+import {
+  closedOf,
+  isProposalKind,
+  isRemoved,
+  type TreeRow as Row,
+  type RowKind,
+  rowWaits,
+} from "./assemble";
 import { ChosenLabels } from "./ChosenLabels";
 import { checkFields, fieldLabel } from "./check-fields";
-import type { NodePlace } from "./conversation-wire";
+import type { NodePlace, ServedStatement } from "./conversation-wire";
 import { ROW_ATTRIBUTE } from "./row-name";
 import { ANSWER_ACTIONS, TreeAnswer, TreeOptions } from "./TreeAnswer";
 import { type BulletAct, type BulletItem, TreeBulletMenu } from "./TreeBulletMenu";
@@ -56,8 +66,10 @@ export interface RowHands {
 }
 
 export interface ServedRow {
-  readonly id: string;
+  readonly id?: string;
   readonly words: string;
+  readonly address?: string;
+  readonly said?: ServedStatement;
 }
 
 function DocumentQuote({ on }: { readonly on: NodePlace }): ReactNode {
@@ -232,17 +244,25 @@ function CheckLines({
     <>
       {serves.length === 0 ? null : (
         <Field name={fieldLabel("serves")}>
-          {serves.map((served) => (
-            <span className="block" key={served.id}>
-              <a
-                className="dispatch-inline-link text-page-muted underline decoration-page-hair"
-                data-tree-select={served.id}
-                href={`#${rowDomId(served.id)}`}
-              >
-                {served.words}
-              </a>
-            </span>
-          ))}
+          {serves.map((served) =>
+            served.id === undefined ? (
+              <ServedElsewhere
+                address={served.address ?? served.words}
+                key={served.words}
+                said={served.said}
+              />
+            ) : (
+              <span className="block" key={served.id}>
+                <a
+                  className="dispatch-inline-link text-page-muted underline decoration-page-hair"
+                  data-tree-select={served.id}
+                  href={`#${rowDomId(served.id)}`}
+                >
+                  {served.words}
+                </a>
+              </span>
+            )
+          )}
         </Field>
       )}
       {lines.some((line) => line.name === "negative_control") ? null : (
@@ -501,7 +521,7 @@ function TreeRowView({
   const hasChildren = row.children.length > 0;
   const colour = bulletColour(row);
   const hollow = isProposalKind(row.kind) && row.state === "proposed";
-  const waits = hollow && maySettle;
+  const waits = rowWaits(row, maySettle);
   const decided = row.kind === "question" && row.node.answer !== undefined;
   const closed = closedOf(row);
   const acts = waits ? (
@@ -590,6 +610,7 @@ function TreeRowView({
         ref={words}
       >
         {row.node.on === undefined ? null : <DocumentQuote on={row.node.on} />}
+        <DescendantIssue row={row} />
         {editing ? (
           <Editor draft={draft} hands={hands} id={row.id} issueKey={issueKey} />
         ) : row.analysis !== undefined ? (
@@ -619,7 +640,7 @@ function TreeRowView({
           </div>
         ) : (
           <Words
-            issueKey={issueKey}
+            issueKey={descendantOf(row.node)?.issue ?? issueKey}
             near={isNear}
             onQuote={quote}
             ref={row.kind === "question" ? setQuestionWords : undefined}

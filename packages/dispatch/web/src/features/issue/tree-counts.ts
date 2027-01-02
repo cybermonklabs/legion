@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { withDescendantChecks } from "../conversation-tree/analyses/descendant-checks";
 import { assembleTree } from "../conversation-tree/assemble";
 import type { ConversationNode } from "../conversation-tree/conversation-wire";
 import type { TreeViewsDrawn } from "../conversation-tree/tree-here";
@@ -17,8 +18,12 @@ export interface TreeCounts {
 }
 
 export function treeCounts(nodes: readonly ConversationNode[]): TreeCounts {
-  const tree = assembleTree(nodes);
-  const checks = new Set(verificationEntries(tree).flatMap((entry) => entry.checks));
+  const tree = assembleTree(withDescendantChecks(nodes));
+  const checks = new Set(
+    verificationEntries(tree)
+      .flatMap((entry) => entry.checks)
+      .map((id) => tree.rows.get(id)?.address ?? id)
+  );
   return {
     spec: specGroups(tree).reduce((sum, group) => sum + group.requirements.length, 0),
     verification: checks.size,

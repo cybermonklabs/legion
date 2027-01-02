@@ -1,5 +1,5 @@
 import type { LensFindingRead, LensRead, RiskRead } from "@legion/contracts/dispatch-api-v2";
-import type { TreeReading } from "../conversation-wire";
+import type { IssueTreeServingCheck, TreeReading } from "../conversation-wire";
 import { AGENT, nodeId } from "../tree-fixtures";
 
 export const PRE_MORTEM = { id: "pre-mortem", words: "Pre-mortem: it failed; say why" } as const;
@@ -60,5 +60,30 @@ export function readingOf(made: number, text: string): TreeReading {
     created_at: `2026-12-22T${String(made).padStart(2, "0")}:00:00Z`,
     state: "live",
     text,
+  };
+}
+
+export const CHILD_KEY = "CORE-2";
+
+export const CHILD_CHECK = `dispatch://check/${nodeId(400)}`;
+
+export function servingCheck(
+  serves: readonly string[],
+  partial: Partial<IssueTreeServingCheck> = {}
+): IssueTreeServingCheck {
+  return {
+    address: CHILD_CHECK,
+    attributes: {
+      negative_control: "Draw the check under the child issue's row: the row test fails.",
+      when: "after_merge",
+    },
+    author: [AGENT],
+    issue: CHILD_KEY,
+    made_at: "2026-12-22T09:30:00Z",
+    revision: "7",
+    serves,
+    state: "settled",
+    text: "A row test reads **both** statements and finds the child's check under each one.",
+    ...partial,
   };
 }

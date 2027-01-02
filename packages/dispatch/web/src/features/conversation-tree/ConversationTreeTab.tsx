@@ -33,6 +33,7 @@ import { TreeRowWordsHeld } from "../refs/tree-row-words";
 import { theReaderCameBack } from "../shell/PlaceAfterBack";
 import { quoteBlocks } from "../threads/quote-reply";
 import { withAnalyses } from "./analyses/analysis-nodes";
+import { descendantOf } from "./analyses/descendant-checks";
 import {
   answerRowId,
   askedBy,
@@ -794,7 +795,7 @@ function ReadersTree({
 
   const mayEdit = useCallback(
     (row: TreeRow): boolean => {
-      if (!mayWrite || isRemoved(row.state)) return false;
+      if (!mayWrite || isRemoved(row.state) || descendantOf(row.node) !== undefined) return false;
       if (row.kind === "answer") return changesAnswer(row);
       if (isProposalKind(row.kind)) return row.address !== undefined;
       if (!wroteBy(row, reader)) return false;
@@ -850,7 +851,8 @@ function ReadersTree({
   const movePlaces = useCallback(
     (row: TreeRow, way: "indent" | "outdent"): MovePlaces | string => {
       const kind = row.kind;
-      const writes = kind === "requirement" || kind === "check";
+      const writes =
+        kind === "requirement" || (kind === "check" && descendantOf(row.node) === undefined);
       if (!writes && kind !== "post" && kind !== "question") {
         return TREE_WORDS.reports.writeMoveHeld;
       }
@@ -919,15 +921,19 @@ function ReadersTree({
 
   const mayDelete = useCallback(
     (row: TreeRow): boolean => {
-      if (!mayWrite || isRemoved(row.state) || row.children.length > 0) return false;
-      if (!wroteBy(row, reader)) return false;
+      const held = row.children.some((id) => {
+        const child = tree.rows.get(id);
+        return child === undefined || descendantOf(child.node) === undefined;
+      });
+      if (!mayWrite || isRemoved(row.state) || held) return false;
+      if (!wroteBy(row, reader) || descendantOf(row.node) !== undefined) return false;
       if (isProposalKind(row.kind)) return row.address !== undefined;
       if (row.node.kind === "comment") return true;
       return (
         row.node.kind === "ask" && row.node.answer === undefined && closedOf(row) === undefined
       );
     },
-    [mayWrite, reader]
+    [mayWrite, reader, tree]
   );
 
   const deleteRow = useCallback(
@@ -1002,6 +1008,7 @@ function ReadersTree({
         const row = tree.rows.get(id);
         if (row === undefined || row.address === undefined || isRemoved(row.state)) return [];
         if (row.kind !== "requirement" && row.kind !== "check") return [];
+        if (tree.byAddress.get(row.address) !== id) return [];
         return [
           {
             detail: TREE_WORDS.kinds[row.kind],
@@ -1579,7 +1586,8 @@ function ReadersTree({
       maySettle &&
       isProposalKind(row.kind) &&
       row.state === "settled" &&
-      row.address !== undefined
+      row.address !== undefined &&
+      descendantOf(row.node) === undefined
     ) {
       items.push({ act: "reopen", words: TREE_WORDS.menu.reopen });
     }

@@ -9,6 +9,7 @@ import { compareTimestamps, isTimestamp } from "../../../lib/timestamps";
 import type { ConversationNode, TreeReading } from "../conversation-wire";
 import { readNode } from "../read-node";
 import { rowIdOf } from "../row-id";
+import { withDescendantChecks } from "./descendant-checks";
 
 export type AnalysisKind = "lens" | "finding" | "risk" | "reading";
 
@@ -267,9 +268,10 @@ function byTime(
 }
 
 export function withAnalyses(
-  nodes: readonly ConversationNode[],
+  given: readonly ConversationNode[],
   issueLenses?: readonly LensRead[] | null
 ): readonly ConversationNode[] {
+  const nodes = withDescendantChecks(given);
   const held: Held = new Map();
   for (const node of nodes) if (!held.has(node.id)) held.set(node.id, node);
   const made: AnalysisNode[] = [];
