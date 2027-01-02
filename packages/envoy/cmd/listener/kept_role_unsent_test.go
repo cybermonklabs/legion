@@ -233,7 +233,7 @@ func TestAnUnsentCursorWriteIsSentAgainBeforeTheGuardIsTakenAgain(t *testing.T) 
 	})
 }
 
-func TestADeadLetterTheBusRefusedUnsentGivesItsClaimUp(t *testing.T) {
+func TestADeadLetterTheBusRefusedUnsentKeepsTheMarkOfItsEnd(t *testing.T) {
 	t.Parallel()
 	rig := newUnsentWriteRig(t, "unsent-dead-letter", func(client *bus.Client, clk *clocktest.Fake) roleForwardStart {
 		return startRoleForward(client, clk)
@@ -256,8 +256,8 @@ func TestADeadLetterTheBusRefusedUnsentGivesItsClaimUp(t *testing.T) {
 	rig.hold.Restore()
 
 	awaitHandoverPause(t, rig.clk, roleKeepDrainRetryPause)
-	if cursor := rig.cursor(t); cursor.Claiming != 0 || cursor.Kept >= rig.kept.sequence {
-		t.Fatalf("role %s's cursor once the connection was back is %+v, want the dead letter's claim of the copy at %d given up: the walk kept the claim of a copy whose dead letter the bus refused unsent",
+	if cursor := rig.cursor(t); cursor.Claiming != rig.kept.sequence || cursor.DeadLetter == "" || cursor.Kept >= rig.kept.sequence {
+		t.Fatalf("role %s's cursor once the connection was back is %+v, want the mark of the end of the copy at %d: an end that has begun is never taken back",
 			rig.role, cursor, rig.kept.sequence)
 	}
 	rig.clk.Advance(roleKeepDrainRetryPause)
