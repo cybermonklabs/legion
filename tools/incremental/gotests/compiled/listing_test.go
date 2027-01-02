@@ -32,7 +32,7 @@ type whole struct {
 	Linker   int
 	// Assembled are symbols of the assembler's files, and Alone those of packages of which the listing says nothing. Both are held against the program alone.
 	Assembled, Alone int
-	Wrong    []string
+	Wrong            []string
 }
 
 func (w *whole) wrong(format string, args ...any) {
@@ -160,6 +160,11 @@ func isBytes(b []byte) bool {
 
 // key is what two sources have to say alike of a symbol, without what it names.
 func key(name string, version uint16, kind string, size, align uint32, dupok bool, content []byte) string {
+	name = byCgo.ReplaceAllString(name, "C.")
+	if strings.HasPrefix(name, "go:string..gostring.") {
+		// The text of a file that the source embeds: the compiler does not list it. Its name is made of its size and its content.
+		content = nil
+	}
 	h := fnv.New64a()
 	_, _ = h.Write(content)
 	return fmt.Sprint(version, kind, size, align, dupok, len(content), h.Sum64(), name)
@@ -246,7 +251,8 @@ func (w *whole) compare(p *Program, from io.Reader) error {
 			same := true
 			for l, line := range s.lines {
 				got, number := o.lineOf(all[l*relocSize:])
-				want := plainLine(line)
+				got = byCgo.ReplaceAllString(got, "C.")
+				want := byCgo.ReplaceAllString(plainLine(line), "C.")
 				if number >= 0 {
 					_, name, _ := strings.Cut(line, " ")
 					_, name, _ = strings.Cut(name, " ")
@@ -314,13 +320,18 @@ func (w *whole) compare(p *Program, from io.Reader) error {
 	}
 	slices.Sort(w.Unlisted)
 	for n, why := range p.proof.against {
-		if o, i := p.at(n); o.pkg == "runtime/cgo" || byLinker[o.name(i)] {
+		if o, i := p.at(n); o.pkg == "runtime/cgo" || byLinker[o.name(i)] || byC(o.name(i)) || o.pkg == "testing" && o.name(i) == `go:string."0"` {
+			// The go command has the linker set testing.testBinary to another text.
 			w.Linker++
 			continue
 		}
 		w.wrong("the program has %s in another way: %v", p.title(n), why)
 	}
 	for _, name := range p.strangers {
+		if byC(name) {
+			w.Linker++
+			continue
+		}
 		w.wrong("the program has the function %s, and no file does", name)
 	}
 	slices.Sort(w.Wrong)
@@ -357,6 +368,12 @@ func (p *Program) uncovered() (names []string) {
 // byLinker are things of Go's own packages that the compiler leaves for the linker to fill in (cmd/link/internal/ld, symtab.go, lib.go and fips140.go).
 var byLinker = map[string]bool{"runtime.buildVersion": true, "runtime.defaultGOROOT": true, "runtime.modinfo": true, "runtime.firstmoduledata": true,
 	"runtime.lastmoduledatap": true, "runtime.runtime_inittasks": true, "go:fipsinfo": true}
+
+// byCgo is what the go command writes in another way where it shows what the compiler said (cmd/go/internal/work, cgoTypeSigRe).
+var byCgo = regexp.MustCompile(`\b_C2?(type|func|var|macro)_\B`)
+
+// byC says whether a name is one of what the C compiler makes for cgo.
+func byC(name string) bool { return strings.Contains(name, "_cgo_") }
 
 // way is a line of Wrong without what is special to one symbol.
 func way(wrong string) string {

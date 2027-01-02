@@ -565,8 +565,14 @@ func unnumbered(name []byte) []byte {
 	if at == len(name) || from == word || !bytes.HasSuffix(name[:from], []byte("..")) {
 		return name
 	}
+	if bytes.HasSuffix(name[:at], unnamedValue) {
+		// Copies of one function in several packages have such values each, under the names of their packages.
+		return unnamedValue
+	}
 	return name[:at]
 }
+
+var unnamedValue = []byte("..stmp_")
 
 // numbered is a function without a name outside of all functions.
 var numbered = regexp.MustCompile(`(\.(?:glob\.|init)\.func)\d+`)

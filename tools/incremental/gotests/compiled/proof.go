@@ -26,6 +26,8 @@ type proof struct {
 	waits []int32
 	// against says of a symbol what speaks against it.
 	against map[int]error
+	// tried are answers of fits.
+	tried map[try]bool
 	// builtins are where the functions stand that the compiler calls by a number.
 	builtins map[uint32]uint64
 	// known says which lines of the program's table of functions stand for a function of these files.
@@ -122,7 +124,7 @@ func (v *proof) find(o *object, i int) error {
 	// Functions that the compiler names by their content can differ and have one name, such as those that it makes for a defer in a generic function.
 	several := len(more) > 0 || o.hashed(i)
 	for _, one := range append([]stand{first}, more...) {
-		if !several || v.fits(n, one.at, steps) {
+		if !several || one.size == uint64(o.size(i)) && v.fits(n, one.at, steps) {
 			return v.stands(n, one.at, false)
 		}
 	}
@@ -233,11 +235,31 @@ func (v *proof) fits(n int, at uint64, deep int) bool {
 			continue
 		}
 		q, j := v.p.at(next)
-		if !q.unnamed(j) && v.named(q, j, to) != nil || (q.unnamed(j) || q.hashed(j)) && deep > 0 && !v.fits(next, to, deep-1) {
+		if !q.unnamed(j) && v.named(q, j, to) != nil || (q.unnamed(j) || q.hashed(j)) && deep > 0 && !v.fitsAgain(next, to, deep-1) {
 			return false
 		}
 	}
 	return !o.isText(i) || v.fitTables(o, i, at, deep)
+}
+
+// try is a question to fits.
+type try struct {
+	n    int
+	at   uint64
+	deep int
+}
+
+// fitsAgain remembers the answers, once nothing more becomes known.
+func (v *proof) fitsAgain(n int, at uint64, deep int) bool {
+	if v.tried == nil {
+		return v.fits(n, at, deep)
+	}
+	was, is := v.tried[try{n, at, deep}]
+	if !is {
+		was = v.fits(n, at, deep)
+		v.tried[try{n, at, deep}] = was
+	}
+	return was
 }
 
 // fitTables says the same of what stands beside a function.
@@ -286,25 +308,31 @@ func (v *proof) copyAt(name *name, at uint64, table bool) error {
 		}
 		return name.against
 	}
-	fits := name.copies
-	if len(fits) > 1 {
-		fits = slices.DeleteFunc(slices.Clone(fits), func(n int32) bool { return !v.fits(int(n), at, steps) })
+	for _, n := range name.copies {
+		if len(name.copies) > 1 && !v.fits(int(n), at, steps) {
+			continue
+		}
+		name.node = n
+		name.against = v.stands(int(n), at, table)
+		return name.against
 	}
-	if len(fits) == 0 {
-		name.against = errCopies
-		return errCopies
-	}
-	name.node, name.more = fits[0], fits[1:]
-	name.against = v.stands(int(name.node), at, table)
-	return name.against
+	name.against = errCopies
+	return errCopies
 }
 
-// several finds the copies that count together, because the program does not show which one it has. Now that all is known that can be, some are out.
+// several finds the copies that count together, because the program does not show which one it has. All is known now that can be.
 func (v *proof) several() {
-	v.p.others = map[int][]int32{}
+	v.p.others, v.tried = map[int][]int32{}, map[try]bool{}
 	for i := range v.p.names {
 		n := &v.p.names[i]
-		n.more = slices.DeleteFunc(slices.Clone(n.more), func(other int32) bool { return !v.fits(int(other), n.at, steps) })
+		if n.at == 0 || n.against != nil || len(n.copies) < 2 {
+			continue
+		}
+		for _, other := range n.copies {
+			if other != n.node && v.fits(int(other), n.at, steps) {
+				n.more = append(n.more, other)
+			}
+		}
 		if len(n.more) > 0 {
 			v.p.others[int(n.node)] = n.more
 		}
