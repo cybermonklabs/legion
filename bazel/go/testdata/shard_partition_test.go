@@ -20,6 +20,7 @@ func TestWrapperShard(t *testing.T) {
 	t.Setenv("LEGION_CASE_CAP_TARGET", "//bazel/go:shard_fixture_test")
 	t.Setenv("LEGION_CASE_CAP_CHECK", os.Getenv("SHARD_CASE_CHECKER"))
 	t.Setenv("LEGION_GO_TESTSELECT", os.Getenv("SHARD_SELECTOR"))
+	t.Setenv("LEGION_GO_TARGET_ARG_COUNT", "0")
 	t.Setenv("XML_OUTPUT_FILE", filepath.Join(outputs, "inner.xml"))
 	t.Setenv("SHARD_EXECUTED", filepath.Join(outputs, "ran"))
 	const raceOptions = "halt_on_error=1 atexit_sleep_ms=40"
@@ -103,6 +104,9 @@ touch "$SHARD_EXECUTED"
 			out, err := cmd.CombinedOutput()
 			if got := cmd.ProcessState.ExitCode(); got != tc.wantExit {
 				t.Errorf("invalid shard exit = %d, want %d: %v\n%s", got, tc.wantExit, err, out)
+			}
+			if len(tc.args) != 0 && !strings.Contains(string(out), "-test.list failed") {
+				t.Errorf("listing failure did not reach discovery:\n%s", out)
 			}
 			if _, err := os.Stat(path); !os.IsNotExist(err) {
 				t.Errorf("invalid shard ran the test: stat %s: %v", path, err)
