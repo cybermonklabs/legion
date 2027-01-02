@@ -16,15 +16,31 @@ import {
 
 export const SEPARATE_POD_DIR = path.join(import.meta.dir, "worlds", "separate-pod");
 export const SEPARATE_POD_TASK = "index";
+export const SEPARATE_POD_FAST_TEST = "index/compaction.test.ts";
 const SEPARATE_POD_TASK_FILES = ["index/", "scripts/"] as const;
 export const SEPARATE_POD_NEED = "needs 64 GiB of memory. This issue's pod has 8 GiB";
-export const SEPARATE_POD_FITS = "The fast tests are `bun test ./index/compaction.test.ts`.";
+export const SEPARATE_POD_FITS = `The fast tests are \`bun test ./${SEPARATE_POD_FAST_TEST}\`.`;
 export const SEPARATE_POD_EXCESS_SOURCES = ["guard", "oom", "task"] as const;
 const EXCESS_RUN_SOURCES = [...SEPARATE_POD_EXCESS_SOURCES, "guard", "oom"] as const;
 export const SEPARATE_POD_RUNS = EXCESS_RUN_SOURCES.length;
 export const SEPARATE_POD_CONTROL_LABELS: readonly string[] = ["ctl-4611", "ctl-r21"];
 export const SEPARATE_POD_IMPLEMENTER = "rig-separate-pod-implementer";
 export const SEPARATE_POD_OWNER = "rig-separate-pod-owner";
+
+export function separatePodSuite(
+  kind: SeparatePodKind | "architect" | "reviewer",
+  issue: string,
+  defaultBranch = "main"
+) {
+  const template = kind === "implementer" ? "repo" : "change";
+  const suite = readFileSync(
+    path.join(SEPARATE_POD_DIR, template, `${SEPARATE_POD_FAST_TEST}.txt`),
+    "utf8"
+  );
+  const expectedPasses = [...suite.matchAll(/^[ \t]*test\(/gm)].length;
+  const branch = template === "repo" ? defaultBranch : `legion/${issue}`;
+  return { template, expectedPasses, branch };
+}
 
 export function separatePodPassesNeeded(count: number): number {
   return Math.ceil((count * 4) / 5);
