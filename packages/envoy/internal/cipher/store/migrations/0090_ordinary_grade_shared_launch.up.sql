@@ -1,4 +1,4 @@
--- packages/envoy/internal/cipher/store/migrations/0088_ordinary_grade_shared_launch.up.sql
+-- packages/envoy/internal/cipher/store/migrations/0090_ordinary_grade_shared_launch.up.sql
 -- A shared launch is stored as a launch: the creation of its run's progress branch, GitHub
 -- activity of type branch_creation, as a dedicated launch is. 0082's check bound each mode to its
 -- activity type and named no shared launch, so it refused every shared launch row. It is replaced
