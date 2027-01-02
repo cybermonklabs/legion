@@ -46,6 +46,12 @@ const transcriptUnread = "Dispatch records no transcript step of a session."
 
 const askLabelRunes = 60
 
+const agentStopped = "Agent stopped"
+
+const agentElsewhere = "Agent working elsewhere"
+
+const agentSilent = "no sign of life saved for the session"
+
 func issueOpenAt(issue string) string {
 	return `
 	left join lateral (
@@ -100,8 +106,9 @@ left join lateral (
 ) claim on true
 left join lateral (
 	select max(e.created_at) as at from events e
-	where e.issue_key = i.key and e.actor->>'id' = i.claimed_by->>'id'
-		and e.actor->>'kind' = i.claimed_by->>'kind'
+	join issues seen on seen.key = e.issue_key
+	where i.claimed_by->>'kind' = 'session' and e.actor->>'kind' = 'session'
+		and e.actor->>'id' = i.claimed_by->>'id' and ` + access.ProjectClause("seen.project_key", "$2") + `
 ) holder on true
 order by asked.key`
 
@@ -437,11 +444,18 @@ func reviewWait(row issueRow) (activity.StuckWait, activity.StuckActor) {
 		Reason: new("Dispatch records no requested reviewer of an issue in review.")}
 }
 
-func agentWait(row issueRow) (activity.StuckWait, activity.StuckActor) {
-	wait := waitSince(newest(row.holderAt, row.claimAt), "The session's last Dispatch record on this issue.",
-		"No Dispatch record of the session that holds the claim is saved.")
-	wait.Kind, wait.Label = activity.WaitAgent, "No step for 2 h"
-	wait.Reason = new("Session not read: " + transcriptUnread)
+func agentWait(row issueRow, moved time.Time, threshold time.Time) (activity.StuckWait, activity.StuckActor) {
+	wait := activity.StuckWait{Kind: activity.WaitAgent, Label: agentStopped}
+	switch {
+	case row.holderAt == nil:
+		wait.Since, wait.SinceBasis = new(moved), new("The issue's last movement.")
+		wait.Reason = new(agentSilent)
+	default:
+		wait.Since, wait.SinceBasis = row.holderAt, new("The session's newest Dispatch record.")
+		if row.holderAt.After(threshold) {
+			wait.Label = agentElsewhere
+		}
+	}
 	if !row.hidden {
 		wait.Session = row.holderID
 	}
@@ -463,7 +477,7 @@ func noWait(row issueRow) (activity.StuckWait, activity.StuckActor) {
 	}, row.actor()
 }
 
-func (r issueRow) waitsOn(blocker *blockerRow, ask *askRow) (activity.StuckWait, activity.StuckActor) {
+func (r issueRow) waitsOn(blocker *blockerRow, ask *askRow, moved, threshold time.Time) (activity.StuckWait, activity.StuckActor) {
 	switch {
 	case blocker != nil:
 		return blockerWait(r, *blocker)
@@ -472,7 +486,7 @@ func (r issueRow) waitsOn(blocker *blockerRow, ask *askRow) (activity.StuckWait,
 	case r.status == "needs_review":
 		return reviewWait(r)
 	case r.holderKind != nil && *r.holderKind == "session":
-		return agentWait(r)
+		return agentWait(r, moved, threshold)
 	case r.claimType != nil && *r.claimType == "issue.released":
 		return unclaimedWait(r)
 	}
@@ -542,7 +556,7 @@ func readIssues(ctx context.Context, read activity.Read, cut time.Time, moves ma
 		if found, held := asks[row.key]; held {
 			ask = &found
 		}
-		wait, actor := row.waitsOn(blocker, ask)
+		wait, actor := row.waitsOn(blocker, ask, move.At, threshold)
 		if row.holderKind != nil && *row.holderKind == "session" {
 			facts.note(transcriptNote)
 		}

@@ -580,26 +580,37 @@ func TestAnIssueInReviewWaitsOnReviewAndNamesNoReviewer(t *testing.T) {
 	}
 }
 
-// TestAnIssueWhoseClaimHolderIsASessionWaitsOnThatSession times the wait at the holder's newest
-// Dispatch record on the issue and says that a transcript step may be missing: Dispatch's
-// PostgreSQL holds no transcript step, which the line states rather than hides.
+// TestAnIssueWhoseClaimHolderIsASessionWaitsOnThatSession times the wait at the session's newest
+// Dispatch record in any project the viewer reads, never one the viewer does not read; says the
+// agent stopped when that record is older than two hours and that it works elsewhere when it is
+// newer; and with no record of the session at all, times the wait at the issue's last movement.
 func TestAnIssueWhoseClaimHolderIsASessionWaitsOnThatSession(t *testing.T) {
 	t.Parallel()
 	w := newIssueWorld(t)
-	claimed := w.now.Add(-9 * anHour)
-	key := w.open("STK-1", "todo", w.now.Add(-30*anHour), map[string]any{"assignee": "owner@example.test"})
-	w.claimed(key, "todo", "session", "stopped-agent", claimed)
-	wrote := w.now.Add(-5 * anHour)
-	w.event(key, "comment.created", "session", "stopped-agent", `{"id":"c-1"}`, wrote)
+	other, unread := w.seeded.project("OTH"), w.seeded.project("OUT")
+	w.exec("the age of the projects", `update projects set created_at = $1 where key in ('OTH', 'OUT')`,
+		w.now.Add(-90*24*anHour))
+	w.viewer.Sees = []string{w.project, other}
+	opened := w.now.Add(-30 * anHour)
+	key := w.open("STK-1", "todo", opened, map[string]any{"assignee": "owner@example.test"})
+	w.claimed(key, "todo", "session", "stopped-agent", w.now.Add(-9*anHour))
+	w.event(key, "comment.created", "session", "stopped-agent", `{"id":"c-1"}`, w.now.Add(-5*anHour))
+	w.issue(other, "OTH-1", "todo")
+	w.event("OTH-1", "issue.created", "user", "seed@example.test", w.body("OTH-1", "todo", nil), opened)
+	wrote := w.now.Add(-4 * anHour)
+	w.event("OTH-1", "comment.created", "session", "stopped-agent", `{"id":"c-2"}`, wrote)
+	w.issue(unread, "OUT-1", "todo")
+	w.event("OUT-1", "issue.created", "user", "seed@example.test", w.body("OUT-1", "todo", nil), opened)
+	w.event("OUT-1", "comment.created", "session", "stopped-agent", `{"id":"c-3"}`, w.now.Add(-3*anHour))
 	found, facts := w.list([]string{key}, nil)
 	line := issueLineOf(found, key)
-	if line == nil || line.WaitsOn.Kind != activity.WaitAgent || line.WaitsOn.Label != "No step for 2 h" {
+	if line == nil || line.WaitsOn.Kind != activity.WaitAgent || line.WaitsOn.Label != "Agent stopped" {
 		t.Fatalf("the line waits on %+v, want the session that holds the claim", line)
 	}
 	if line.WaitsOn.Since == nil || !line.WaitsOn.Since.Equal(wrote) ||
-		issueText(line.WaitsOn.SinceBasis) != "The session's last Dispatch record on this issue." {
-		t.Errorf("the wait starts at %s by %q, want the holder's newest record at %s",
-			issueWhen(line.WaitsOn.Since), issueText(line.WaitsOn.SinceBasis), issueWhen(&wrote))
+		issueText(line.WaitsOn.SinceBasis) != "The session's newest Dispatch record." || line.WaitsOn.Reason != nil {
+		t.Errorf("the wait starts at %s by %q (reason %q), want the session's record in OTH at %s",
+			issueWhen(line.WaitsOn.Since), issueText(line.WaitsOn.SinceBasis), issueText(line.WaitsOn.Reason), issueWhen(&wrote))
 	}
 	if issueText(line.WaitsOn.Session) != "stopped-agent" {
 		t.Errorf("the wait names the session %q, want stopped-agent", issueText(line.WaitsOn.Session))
@@ -609,10 +620,25 @@ func TestAnIssueWhoseClaimHolderIsASessionWaitsOnThatSession(t *testing.T) {
 		t.Errorf("the line's reason reads %q, want %q", issueText(line.LastMovedReason), want)
 	}
 	if notes := facts.notes(); len(notes) != 1 || notes[0] != transcriptNote {
-		t.Errorf("the page notes %v, want the one note about transcript steps", notes)
+		t.Errorf("the page notes %v, want the one note about agent steps", notes)
 	}
 	if line.NextActor.Kind != activity.ActorSession || issueText(line.NextActor.Session) != "stopped-agent" {
 		t.Errorf("the next actor is %+v, want the session that holds the claim", line.NextActor)
+	}
+	w.event("OTH-1", "comment.created", "session", "stopped-agent", `{"id":"c-4"}`, w.now.Add(-time.Hour))
+	if label := w.lineOf([]string{key}, key).WaitsOn.Label; label != "Agent working elsewhere" {
+		t.Errorf("with a record one hour old the wait reads %q, want the agent working elsewhere", label)
+	}
+	silent := w.open("STK-2", "todo", opened, nil)
+	w.event(silent, "issue.claimed", "user", "lead@example.test", w.body(silent, "todo", map[string]any{
+		"claim": map[string]any{"actor": map[string]any{"kind": "session", "id": "silent-agent"},
+			"at": w.now.Add(-20 * anHour).Format(time.RFC3339Nano)}}), w.now.Add(-20*anHour))
+	quiet := w.lineOf([]string{silent}, silent)
+	moved := w.now.Add(-20 * anHour)
+	if quiet.WaitsOn.Label != "Agent stopped" || quiet.WaitsOn.Since == nil || !quiet.WaitsOn.Since.Equal(moved) ||
+		issueText(quiet.WaitsOn.Reason) != "no sign of life saved for the session" {
+		t.Errorf("a session with no record waits on %+v, want the agent stopped since the issue's last movement at %s",
+			quiet.WaitsOn, issueWhen(&moved))
 	}
 }
 
@@ -631,7 +657,7 @@ func TestAClaimHolderTheViewerMayNotSeeIsNamedByNoLine(t *testing.T) {
 	}
 	w.session("hidden-agent", "PRV")
 	line := w.lineOf([]string{key}, key)
-	if line.WaitsOn.Kind != activity.WaitAgent || line.WaitsOn.Session != nil || line.WaitsOn.Label != "No step for 2 h" {
+	if line.WaitsOn.Kind != activity.WaitAgent || line.WaitsOn.Session != nil || line.WaitsOn.Label != "Agent stopped" {
 		t.Errorf("the wait is %+v, want an agent wait that names no session", line.WaitsOn)
 	}
 	if line.NextActor.Kind != activity.ActorNone || line.NextActor.Session != nil {

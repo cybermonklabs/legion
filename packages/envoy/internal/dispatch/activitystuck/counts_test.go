@@ -32,10 +32,6 @@ func (w issueWorld) head(number int, issue, state string, opened time.Time, ende
 		number, state, issue, opened, merged, closed, checked)
 }
 
-func countText(count activity.StuckCount) string {
-	return issueText(count.Missing)
-}
-
 // TestTheIssueCountIsTheOpenIssuesOfTheScopeAtTheCut counts an open issue of the scope and
 // nothing else: not a closed one, not one outside the scope, not one created after the cut.
 func TestTheIssueCountIsTheOpenIssuesOfTheScopeAtTheCut(t *testing.T) {
@@ -48,15 +44,14 @@ func TestTheIssueCountIsTheOpenIssuesOfTheScopeAtTheCut(t *testing.T) {
 	w.closed(done, w.now.Add(-5*anHour))
 	w.open("STK-4", "todo", opened, nil)
 	later := w.open("STK-5", "todo", w.now.Add(time.Minute), nil)
-	got := w.counts([]string{one, two, done, later}).Issues
-	if got.N != 2 || !got.Complete || got.Missing != nil {
-		t.Errorf("the issue count is %d (complete %t, missing %q), want a complete 2", got.N, got.Complete, countText(got))
+	if got := w.counts([]string{one, two, done, later}).Issues; got != 2 {
+		t.Errorf("the issue count is %d, want 2", got)
 	}
 }
 
 // TestTheFinishedCountIsTheIssuesOfTheScopeWhoseStatusBecameDoneInTheWindow counts a close and a
 // status change to done inside the window, and no issue done before it, after the cut or outside
-// the scope.
+// the scope, nor an edit inside the window of an issue that was done already.
 func TestTheFinishedCountIsTheIssuesOfTheScopeWhoseStatusBecameDoneInTheWindow(t *testing.T) {
 	t.Parallel()
 	w := newIssueWorld(t)
@@ -71,16 +66,16 @@ func TestTheFinishedCountIsTheIssuesOfTheScopeWhoseStatusBecameDoneInTheWindow(t
 	w.closed(late, w.now.Add(time.Minute))
 	outside := w.open("STK-5", "todo", opened, nil)
 	w.closed(outside, w.now.Add(-time.Hour))
-	got := w.counts([]string{closed, moved, early, late}).Finished
-	if got.N != 2 || !got.Complete {
-		t.Errorf("the finished count is %d (complete %t), want a complete 2", got.N, got.Complete)
+	w.moved(early, "done", w.now.Add(-time.Hour), map[string]any{"changed": []string{"status", "closed_at"}})
+	if got := w.counts([]string{closed, moved, early, late}).Finished; got != 2 {
+		t.Errorf("the finished count is %d, want 2", got)
 	}
 }
 
-// TestThePullCountIsTheOpenPullRequestsOfTheScopeAndIsNotCompleteWhileOneIsUnread counts a pull
-// request open at the cut, one merged after the cut among them, and says what is missing once
-// Dispatch has not read one from GitHub.
-func TestThePullCountIsTheOpenPullRequestsOfTheScopeAndIsNotCompleteWhileOneIsUnread(t *testing.T) {
+// TestThePullCountIsTheOpenPullRequestsOfTheScopeAtTheCut counts a pull request open at the cut,
+// one merged after the cut among them and one Dispatch has not read from GitHub, and none merged
+// before the cut, opened after it or of an issue outside the scope.
+func TestThePullCountIsTheOpenPullRequestsOfTheScopeAtTheCut(t *testing.T) {
 	t.Parallel()
 	w := newIssueWorld(t)
 	opened := w.now.Add(-30 * anHour)
@@ -92,15 +87,9 @@ func TestThePullCountIsTheOpenPullRequestsOfTheScopeAndIsNotCompleteWhileOneIsUn
 	w.head(3, "STK-2", "open", opened, nil, read)
 	w.head(4, key, "open", w.now.Add(time.Minute), nil, read)
 	w.head(5, key, "merged", opened, new(w.now.Add(time.Minute)), read)
-	got := w.counts([]string{key}).Pulls
-	if got.N != 2 || !got.Complete || got.Missing != nil {
-		t.Fatalf("the pull count is %d (complete %t, missing %q), want a complete 2", got.N, got.Complete, countText(got))
-	}
 	w.exec("the unread pull request", `update pull_request_heads set checked_at = null where number = 1`)
-	got = w.counts([]string{key}).Pulls
-	if got.N != 2 || got.Complete || countText(got) != "pull requests not read from GitHub" {
-		t.Errorf("with one unread the pull count is %d (complete %t, missing %q), want 2 and not complete",
-			got.N, got.Complete, countText(got))
+	if got := w.counts([]string{key}).Pulls; got != 2 {
+		t.Errorf("the pull count is %d, want 2", got)
 	}
 }
 
@@ -118,18 +107,24 @@ func TestTheMergedCountIsThePullRequestsOfTheScopeMergedInTheWindow(t *testing.T
 	w.head(3, key, "merged", opened, new(w.now.Add(time.Minute)), read)
 	w.head(4, "STK-2", "merged", opened, new(w.now.Add(-time.Hour)), read)
 	w.head(5, key, "closed", opened, new(w.now.Add(-2*anHour)), read)
-	got := w.counts([]string{key}).Merged
-	if got.N != 1 || !got.Complete {
-		t.Errorf("the merged count is %d (complete %t), want a complete 1", got.N, got.Complete)
+	if got := w.counts([]string{key}).Merged; got != 1 {
+		t.Errorf("the merged count is %d, want 1", got)
 	}
 }
 
 // TestTheAgentsAtWorkAreTheSessionsThatHoldAClaimOfTheScopeAndWroteWithinTwoHours counts each such
-// session once, and never a session whose newest record is older, a person, or the holder of a
-// closed issue; the count is never complete, because agent steps outside Dispatch are not read.
+// session once, its record in any project the viewer reads included, and never a session whose
+// newest record is older or lies in a project the viewer does not read, a person, or the holder
+// of a closed issue.
 func TestTheAgentsAtWorkAreTheSessionsThatHoldAClaimOfTheScopeAndWroteWithinTwoHours(t *testing.T) {
 	t.Parallel()
 	w := newIssueWorld(t)
+	other := w.seeded.project("OTH")
+	w.exec("the private project", `insert into projects (key, name, default_assignee, visibility)
+		values ('PRV', 'Private', 'nobody@example.test', 'private') on conflict (key) do nothing`)
+	w.exec("the age of the projects", `update projects set created_at = $1 where key in ('OTH', 'PRV')`,
+		w.now.Add(-90*24*anHour))
+	w.viewer.Sees = []string{w.project, other}
 	opened := w.now.Add(-40 * anHour)
 	working := w.open("STK-1", "todo", opened, nil)
 	w.claimed(working, "todo", "session", "agent-a", w.now.Add(-20*anHour))
@@ -143,9 +138,18 @@ func TestTheAgentsAtWorkAreTheSessionsThatHoldAClaimOfTheScopeAndWroteWithinTwoH
 	closed := w.open("STK-5", "todo", opened, nil)
 	w.claimed(closed, "todo", "session", "agent-c", w.now.Add(-20*time.Minute))
 	w.closed(closed, w.now.Add(-10*time.Minute))
-	got := w.counts([]string{working, again, quiet, person, closed}).AgentsAtWork
-	if got.N != 1 || got.Complete || countText(got) != "agent steps outside Dispatch not read" {
-		t.Errorf("the agents at work are %d (complete %t, missing %q), want 1 and not complete",
-			got.N, got.Complete, countText(got))
+	elsewhere := w.open("STK-6", "todo", opened, nil)
+	w.claimed(elsewhere, "todo", "session", "agent-d", w.now.Add(-20*anHour))
+	hidden := w.open("STK-7", "todo", opened, nil)
+	w.claimed(hidden, "todo", "session", "agent-e", w.now.Add(-20*anHour))
+	w.issue(other, "OTH-1", "todo")
+	w.event("OTH-1", "issue.created", "user", "seed@example.test", w.body("OTH-1", "todo", nil), opened)
+	w.event("OTH-1", "comment.created", "session", "agent-d", `{"id":"c-2"}`, w.now.Add(-20*time.Minute))
+	w.issue("PRV", "PRV-1", "todo")
+	w.event("PRV-1", "issue.created", "user", "seed@example.test", w.body("PRV-1", "todo", nil), opened)
+	w.event("PRV-1", "comment.created", "session", "agent-e", `{"id":"c-3"}`, w.now.Add(-20*time.Minute))
+	keys := []string{working, again, quiet, person, closed, elsewhere, hidden}
+	if got := w.counts(keys).AgentsAtWork; got != 2 {
+		t.Errorf("the agents at work are %d, want 2: agent-a, and agent-d by its record in OTH", got)
 	}
 }

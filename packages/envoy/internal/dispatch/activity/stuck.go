@@ -50,25 +50,17 @@ type StuckPage struct {
 	Counts       StuckCounts   `json:"counts"`
 }
 
-// StuckCounts are the figures of the scope at the cut: Issues its open issues, Finished its
-// issues whose status became done in the window, Pulls the open pull requests of its issues,
-// Merged those merged in the window, and AgentsAtWork the sessions that hold the claim on an open
-// issue of the scope and wrote a Dispatch record within StuckInactivity before the cut.
+// StuckCounts are exact figures of the scope from Dispatch's database at the cut: Issues its open
+// issues, Finished its issues whose status changed to done in the window, Pulls the open pull
+// requests of its issues, Merged those merged in the window, and AgentsAtWork the sessions that
+// hold the claim on an open issue of the scope and wrote a Dispatch record, in a project the
+// viewer reads, within StuckInactivity before the cut.
 type StuckCounts struct {
-	Issues       StuckCount `json:"issues"`
-	Finished     StuckCount `json:"finished"`
-	Pulls        StuckCount `json:"pulls"`
-	Merged       StuckCount `json:"merged"`
-	AgentsAtWork StuckCount `json:"agents_at_work"`
-}
-
-// StuckCount is one figure of StuckCounts. N is what the records give. When Complete is false, the
-// true figure may be larger than N and Missing names in a few words what the records lack; Missing
-// is null when Complete is true.
-type StuckCount struct {
-	N        int     `json:"n"`
-	Complete bool    `json:"complete"`
-	Missing  *string `json:"missing"`
+	Issues       int `json:"issues"`
+	Finished     int `json:"finished"`
+	Pulls        int `json:"pulls"`
+	Merged       int `json:"merged"`
+	AgentsAtWork int `json:"agents_at_work"`
 }
 
 // StuckMovement is the rule of movement in words: the records that move an issue, and those that

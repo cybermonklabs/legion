@@ -2,19 +2,19 @@
   "additionalProperties": false,
   "properties": {
     "agents_at_work": {
-      "$ref": "#/components/schemas/StuckCount"
+      "type": "integer"
     },
     "finished": {
-      "$ref": "#/components/schemas/StuckCount"
+      "type": "integer"
     },
     "issues": {
-      "$ref": "#/components/schemas/StuckCount"
+      "type": "integer"
     },
     "merged": {
-      "$ref": "#/components/schemas/StuckCount"
+      "type": "integer"
     },
     "pulls": {
-      "$ref": "#/components/schemas/StuckCount"
+      "type": "integer"
     }
   },
   "required": [
