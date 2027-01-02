@@ -91,8 +91,8 @@ func TestTheStopWalkLeavesAloneAChildThatWasClosedAtTheStop(t *testing.T) {
 	if want := sortedKeys([]string{sjaEarly, sjaBefore, gcStopped, gcGrandchild}); !slices.Equal(sortedKeys(targets), want) {
 		t.Errorf("the stop of %s at event %d marks %v, want %v: it reached no child that was closed then", gcStopped, move, sortedKeys(targets), want)
 	}
-	if want := sortedKeys([]string{sjaEarly, sjaBefore, gcGrandchild}); !slices.Equal(sortedKeys(walked), want) {
-		t.Errorf("the stop of %s at event %d walks %v, want %v", gcStopped, move, sortedKeys(walked), want)
+	if want := sortedKeys([]string{sjaEarly, sjaBefore, gcMiddle, gcGrandchild}); !slices.Equal(sortedKeys(walked), want) {
+		t.Errorf("the stop of %s at event %d walks %v, want %v: the trees beneath a child it leaves alone are its to reach", gcStopped, move, sortedKeys(walked), want)
 	}
 	if want := sortedKeys([]string{gcMiddle, sjaLate, sjaLateBelow, sjaLateChild}); !slices.Equal(sortedKeys(joined), want) {
 		t.Errorf("the stop of %s at event %d leaves %v as they stand, want %v", gcStopped, move, sortedKeys(joined), want)

@@ -59,6 +59,12 @@ func (s *listedProofSnapshots) counts(issue string) (reads, applied int) {
 	return s.reads[issue], s.applied[issue]
 }
 
+func (s *listedProofSnapshots) shows(status string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.snapshot.Status = status
+}
+
 func (s *listedProofSnapshots) at(seq int64, handed bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -137,9 +143,15 @@ func (r listedProofRig) notice(seq int64) {
 
 func (r listedProofRig) listing(seq int64, handed bool) {
 	r.t.Helper()
+	r.listingShows(seq, "todo", handed)
+}
+
+func (r listedProofRig) listingShows(seq int64, status string, handed bool) {
+	r.t.Helper()
+	r.snaps.shows(status)
 	r.snaps.at(seq, handed)
 	under := writeRoot
-	summary := dispatch.IssueSummary{Key: writeChild, ResolvedRepo: "acme/widgets", Title: writeChild, Status: "todo", Rank: "B",
+	summary := dispatch.IssueSummary{Key: writeChild, ResolvedRepo: "acme/widgets", Title: writeChild, Status: status, Rank: "B",
 		Parent: &under, HandedOver: handed, LastSeq: seq}
 	if err := r.w.reconcileTaskAdmission(r.t.Context(), []dispatch.IssueSummary{summary}, false); err != nil {
 		r.t.Fatalf("the listing of %s at %d: %v", writeChild, seq, err)

@@ -20,25 +20,31 @@ func TestAStopEndsTheWorkBeneathAChildThatReadItsOwnNoticeFirst(t *testing.T) {
 		held     = "LEGION-552"
 		reopened = "LEGION-553"
 	)
-	for name, readTodo := range map[string]func(r *gcRig, notice, todo intake.IssueHint){
-		"the resumed member's notice and its todo are read in order": func(r *gcRig, notice, todo intake.IssueHint) {
-			r.read(notice)
+	inOrder := func(r *gcRig, notice, todo intake.IssueHint) {
+		r.read(notice)
+		r.read(todo)
+	}
+	for name, reading := range map[string]struct {
+		parent string
+		todo   func(r *gcRig, notice, todo intake.IssueHint)
+	}{
+		"the resumed member's notice and its todo are read in order": {parent: gcStopped, todo: inOrder},
+		"the resumed member's todo is read before its notice": {parent: gcStopped, todo: func(r *gcRig, notice, todo intake.IssueHint) {
 			r.read(todo)
-		},
-		"the resumed member's todo is read before its notice": func(r *gcRig, notice, todo intake.IssueHint) {
-			r.read(todo)
 			r.read(notice)
-		},
-		"the resumed member is read from a listing": func(r *gcRig, _, todo intake.IssueHint) {
+		}},
+		"the resumed member is read from a listing": {parent: gcStopped, todo: func(r *gcRig, _, todo intake.IssueHint) {
 			r.read(intake.IssueHint{Issue: resumed, Reload: true, Revision: todo.Revision})
-		},
+		}},
+		"an issue that is not recorded stands between the child and the stop": {parent: gcLink, todo: inOrder},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := newGCRig(t, gcLocal, gcShapes[0], gcStopped, "")
-			putOutboxIssue(t, r.pool, r.records, r.running(gcMiddle, gcMiddle, gcStopped, "X"))
+			putOutboxIssue(t, r.pool, r.records, r.running(gcMiddle, gcMiddle, reading.parent, "X"))
 			gcClaim(t, r.pool, gcMiddle, gcMiddle)
-			r.board.put(gcMiddle, "in_progress", gcStopped, true)
+			r.board.put(gcLink, "in_progress", gcStopped, false)
+			r.board.put(gcMiddle, "in_progress", reading.parent, true)
 			for key, rank := range map[string]string{working: "Y5", resumed: "Y6", held: "Y7", reopened: "Y8"} {
 				r.runningMember(key, gcMiddle, rank)
 				r.board.issues[key].taskParent = true
@@ -65,7 +71,7 @@ func TestAStopEndsTheWorkBeneathAChildThatReadItsOwnNoticeFirst(t *testing.T) {
 			later.LastDispatchSeq = r.board.revision(reopened)
 			putOutboxIssue(t, r.pool, r.records, later)
 
-			readTodo(r, notices[resumed], status(resumed, "todo"))
+			reading.todo(r, notices[resumed], status(resumed, "todo"))
 			before, requests := readIssue(t, r.pool, resumed), r.outbox(resumed)
 			if before == nil || before.StoppedBy != "" {
 				t.Fatalf("premise: %s after its own todo stands as %+v, want no stop on it", resumed, before)
