@@ -1006,6 +1006,7 @@ exports_files(
     [
         "dispatch-request-line.ts",
         "dispatch-results-rig.ts",
+        "scoped-sessions.ts",
     ],
     visibility = ["//scripts:__pkg__"],
 )

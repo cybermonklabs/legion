@@ -10,20 +10,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
-func (s *Store) WithMainFailureWriter(write func(context.Context, mergebot.Staging, int, string, map[string]string) error) *Store {
+func (s *Store) WithMainFailureWriter(write func(context.Context, string, mergebot.MainFailureBatch, map[string]string) error) *Store {
 	copy := *s
 	copy.mainFailureWriter = write
 	return &copy
 }
 
-func (s *Store) RecordMainFailures(ctx context.Context, staging mergebot.Staging, push int, commit string, failures map[string]string) error {
+// RecordMainFailures writes a batch's failures on main's failure document, or for a flaky batch
+// each flaky test of a staging's second run (R5), at the batch's commit.
+func (s *Store) RecordMainFailures(ctx context.Context, repo string, batch mergebot.MainFailureBatch, failures map[string]string) error {
 	if len(failures) == 0 {
 		return nil
 	}
 	if s.mainFailureWriter == nil {
 		return errors.New("the merge bot's main failure document is not configured")
 	}
-	return s.mainFailureWriter(ctx, staging, push, commit, failures)
+	return s.mainFailureWriter(ctx, repo, batch, failures)
 }
 
 const outsideFailureAction = `a.confirmed_at is null and a.action='failure_posted' and a.refused_kind='merged_outside_landing'`
@@ -87,27 +89,45 @@ const groupMainFailureScope = `j.kind='evidence' and j.job='' and j.payload->'Ca
 
 const acceptedMainFailure = `r.payload->>'Result'='failed' and r.payload->'Cause'->'Targets'->0->>'Label'<>''`
 
+const flakyTestFrom = `from merge_bot_staging_pushes p
+	join merge_bot_stagings s on (s.repo,s.id)=(p.repo,p.staging)
+	join lateral (
+		select r.id,r.payload from merge_bot_build_journal r
+		where (r.repo,r.staging,r.push)=(p.repo,p.staging,p.n) and r.kind='result'
+		order by r.id limit 1
+	) accepted on accepted.payload->>'Result' in ('passed','failed')`
+
+const flakyTestScope = `p.named_of is not null and s.tester='build'`
+
+// PendingMainFailureRecords lists the accepted runs whose failures, or whose flaky tests, main's
+// failure document still owes, after the journal row after.
 func (s *Store) PendingMainFailureRecords(ctx context.Context, repo string, after int64, limit int) ([]mergebot.MainFailureBatch, error) {
-	rows, err := s.pool.Query(ctx, `with owed(id,group_id,staging,push,commit,tree,main) as (
-		select j.id,s.group_id,j.staging,j.push,landed.commit,s.tree,false
+	rows, err := s.pool.Query(ctx, `with owed(id,group_id,staging,push,commit,tree,main,flaky,named_of,base_sha,named) as (
+		select j.id,s.group_id,j.staging,j.push,landed.commit,s.tree,false,false,0::bigint,''::text,null::text[]
 		`+groupMainFailureFrom+`
 		where j.repo=$1 and j.id>$2 and `+groupMainFailureScope+`
 		union all
-		select r.id,s.group_id,i.staging,i.push,landed.commit,landed.tree,true
+		select r.id,s.group_id,i.staging,i.push,landed.commit,landed.tree,true,false,0::bigint,''::text,null::text[]
 		`+mainBuildIntentFrom+` `+acceptedMainBuildResult+`
 		where i.repo=$1 and r.id>$2 and `+mainBuildIntentScope+` and `+acceptedMainFailure+`
+		union all
+		select accepted.id,s.group_id,p.staging,p.n,coalesce(s.sha,''),coalesce(s.tree,''),false,true,p.named_of,s.base_sha,p.named
+		`+flakyTestFrom+`
+		where p.repo=$1 and accepted.id>$2 and `+flakyTestScope+`
 		)
-		select o.id,o.group_id,o.staging,o.push,o.commit,o.tree,o.main from owed o
+		select o.id,o.group_id,o.staging,o.push,o.commit,o.tree,o.main,o.flaky,o.named_of,o.base_sha,o.named from owed o
 		where not exists (select 1 from merge_bot_build_journal written
 			where (written.repo,written.staging,written.push)=($1,o.staging,o.push)
-				and written.kind='evidence' and written.job='' and written.payload ? 'MainFailureWritten')
+				and written.kind='evidence' and written.job=''
+				and written.payload ? (case when o.flaky then 'FlakyWritten' else 'MainFailureWritten' end))
 		order by o.id limit $3`, repo, after, limit)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (mergebot.MainFailureBatch, error) {
 		var batch mergebot.MainFailureBatch
-		err := row.Scan(&batch.ID, &batch.Group, &batch.Run.Staging, &batch.Run.Push, &batch.Commit, &batch.Tree, &batch.Main)
+		err := row.Scan(&batch.ID, &batch.Group, &batch.Run.Staging, &batch.Run.Push, &batch.Commit, &batch.Tree, &batch.Main,
+			&batch.Flaky, &batch.FirstRun, &batch.BaseSHA, &batch.Named)
 		return batch, err
 	})
 }
@@ -133,7 +153,26 @@ func (s *Store) PendingGitHubMainFailureRecords(ctx context.Context, repo string
 	})
 }
 
-func (s *Store) AcknowledgeMainFailureRecord(ctx context.Context, repo string, run mergebot.BuildRunRef) error {
+// AcknowledgeMainFailureRecord records once that main's failure document holds a batch's failures,
+// or the flaky tests of a flaky batch.
+func (s *Store) AcknowledgeMainFailureRecord(ctx context.Context, repo string, batch mergebot.MainFailureBatch) error {
+	run := batch.Run
+	if batch.Flaky {
+		return s.acknowledgeRecord(ctx, repo, run, `select 1 `+flakyTestFrom+`
+		where (p.repo,p.staging,p.n)=($1,$2,$3) and `+flakyTestScope, mergebot.BuildEvent{FlakyWritten: true}, "FlakyWritten")
+	}
+	return s.acknowledgeRecord(ctx, repo, run, `select 1 `+groupMainFailureFrom+`
+		where (j.repo,j.staging,j.push)=($1,$2,$3) and `+groupMainFailureScope+`
+		union all
+		select 1 `+mainBuildIntentFrom+` `+acceptedMainBuildResult+`
+		where (i.repo,i.staging,i.push)=($1,$2,$3) and `+mainBuildIntentScope+` and `+acceptedMainFailure+`
+		union all
+		select 1 `+githubMainFailureFrom+`
+		where (s.repo,s.id,p.n)=($1,$2,$3) and `+githubMainFailureScope+`
+		limit 1`, mergebot.BuildEvent{MainFailureWritten: true}, "MainFailureWritten")
+}
+
+func (s *Store) acknowledgeRecord(ctx context.Context, repo string, run mergebot.BuildRunRef, pending string, e mergebot.BuildEvent, written string) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -142,27 +181,19 @@ func (s *Store) AcknowledgeMainFailureRecord(ctx context.Context, repo string, r
 	if _, err := advisorystore.LockMergeBotStagingStart(repo).Exec(ctx, tx); err != nil {
 		return err
 	}
-	var pending int
-	if err := tx.QueryRow(ctx, `select 1 `+groupMainFailureFrom+`
-		where (j.repo,j.staging,j.push)=($1,$2,$3) and `+groupMainFailureScope+`
-		union all
-		select 1 `+mainBuildIntentFrom+` `+acceptedMainBuildResult+`
-		where (i.repo,i.staging,i.push)=($1,$2,$3) and `+mainBuildIntentScope+` and `+acceptedMainFailure+`
-		union all
-		select 1 `+githubMainFailureFrom+`
-		where (s.repo,s.id,p.n)=($1,$2,$3) and `+githubMainFailureScope+`
-		limit 1`, repo, run.Staging, run.Push).Scan(&pending); err != nil {
+	var owed int
+	if err := tx.QueryRow(ctx, pending, repo, run.Staging, run.Push).Scan(&owed); err != nil {
 		return err
 	}
-	var written bool
+	var done bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from merge_bot_build_journal
-		where repo=$1 and staging=$2 and push=$3 and kind='evidence' and job='' and payload ? 'MainFailureWritten')`, repo, run.Staging, run.Push).Scan(&written); err != nil {
+		where repo=$1 and staging=$2 and push=$3 and kind='evidence' and job='' and payload ? $4)`, repo, run.Staging, run.Push, written).Scan(&done); err != nil {
 		return err
 	}
-	if written {
+	if done {
 		return nil
 	}
-	e := mergebot.BuildEvent{Repo: repo, Staging: run.Staging, Push: run.Push, Kind: mergebot.BuildEvidence, MainFailureWritten: true}
+	e.Repo, e.Staging, e.Push, e.Kind = repo, run.Staging, run.Push, mergebot.BuildEvidence
 	payload, err := json.Marshal(e)
 	if err != nil {
 		return err

@@ -444,8 +444,53 @@ The owner review is present.
 		staging := finishPostRuleBuild(t, r, finish, testerBuildFailure("//z:z_test", "z/z.go"))
 		result, _ := testerBuildResult(t, r, records, staging, "failed", "//z:z_test")
 		deliverPostRuleReports(t, r, staging, result, records)
+		deliverPostRuleRun(t, r, staging, 2, records)
 		r.landSteps(t, g, 4)
 		requireBuildTesterLanding(t, r, g, mergebot.StagingLands)
+	})
+
+	t.Run("build_retry_repairs_required_check", func(t *testing.T) {
+		r, g, records, finish := testerBuildStaging(t)
+		repaired := mergebot.GroupTargetCheck{ID: postRuleCheckID, Target: testerReachedTarget, Test: postRuleTestCase}
+		kept := mergebot.GroupTargetCheck{ID: "c-confirmation", Target: testerUnrelatedTarget, Test: postRuleTestCase}
+		postRuleIssue(t, r, 2, mergebot.IssueResults{
+			Read: true, Failing: []string{kept.ID, repaired.ID}, GroupTargets: []mergebot.GroupTargetCheck{kept, repaired},
+		})
+		r.b.GroupTargets = r.s.GroupTargetReports
+		lease := r.b.WindowLease
+		r.b.WindowLease = func(context.Context, func(context.Context) error) (bool, error) { return false, nil }
+		r.step(t)
+		first := r.first(t)
+		finish(first, testerBuildFailure(testerReachedTarget, "pkg/x.go"))
+		second := requireSecondRun(t, r, first, testerReachedTarget)
+		finish(second, nil)
+		r.step(t)
+		r.b.WindowLease = lease
+		deliverPostRuleRun(t, r, second, first.Pushes[0].N, records)
+		r.step(t)
+		requireNoTesterGitHubWrites(t, g)
+		requirePostRuleWaiting(t, r, first)
+		deliverPostRuleRun(t, r, second, second.Pushes[1].N, records)
+		for _, want := range []struct {
+			push             int
+			check            mergebot.GroupTargetCheck
+			selected, passed bool
+		}{
+			{first.Pushes[0].N, repaired, true, false},
+			{first.Pushes[0].N, kept, true, true},
+			{second.Pushes[1].N, repaired, true, true},
+			{second.Pushes[1].N, kept, false, false},
+		} {
+			evidence, err := r.s.GroupTargetReports(t.Context(), second, want.push)
+			if err != nil || evidence == nil {
+				t.Fatalf("push %d's target reports = %v, %v; want an accepted batch", want.push, evidence, err)
+			}
+			if selected, passed := evidence.Proves(2, "head-2", want.check); selected != want.selected || passed != want.passed {
+				t.Fatalf("push %d proves %s: selected %t, passed %t; want %t, %t", want.push, want.check.ID, selected, passed, want.selected, want.passed)
+			}
+		}
+		r.landSteps(t, g, 4)
+		requireBuildTesterLanding(t, r, g, mergebot.StagingPassed)
 	})
 
 	t.Run("build_base_match_reached_posts", func(t *testing.T) {
@@ -613,6 +658,10 @@ func finishPostRuleBuild(t *testing.T, r *stagingRig, finish func(mergebot.Stagi
 	staging := r.first(t)
 	finish(staging, failed)
 	r.step(t)
+	if got := r.first(t); failed != nil && got.Verdict == "" {
+		finishSecondRun(t, r, finish, staging, failed)
+		r.step(t)
+	}
 	if got := r.first(t); got.Verdict != mergebot.StagingPassed && got.Verdict != mergebot.StagingLands {
 		t.Fatalf("build staging = %+v; want accepted evidence ready for the posting rule; logs=%s", got, r.logs.String())
 	}
@@ -632,6 +681,19 @@ func deliverPostRuleReports(t *testing.T, r *stagingRig, staging mergebot.Stagin
 	t.Helper()
 	run := fmt.Sprintf("%s/%d", staging.ID, result.Push)
 	storePostRuleReports(t, r, staging, result.Push, result.TargetReportsDigest, records.targetReports[run])
+}
+
+func deliverPostRuleRun(t *testing.T, r *stagingRig, staging mergebot.Staging, push int, records *testerMainFailureStore) {
+	t.Helper()
+	events, err := r.s.BuildEvents(t.Context(), staging.Repo, staging.ID, push)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(events, func(e mergebot.BuildEvent) bool { return e.Kind == mergebot.BuildResult })
+	if i < 0 || events[i].TargetReportsDigest == "" {
+		t.Fatalf("push %d of staging %s has no result with target reports: %+v", push, staging.ID, events)
+	}
+	deliverPostRuleReports(t, r, staging, events[i], records)
 }
 
 func postRuleBatch(t *testing.T, staging mergebot.Staging, result mergebot.BuildEvent, records *testerMainFailureStore) mergebot.BuildTargetReportBatch {
@@ -886,6 +948,58 @@ func TestResumedLandingBindsThePreviouslyProvedTargetChecks(t *testing.T) {
 			}
 		})
 	}
+}
+
+type mainFailureDocument struct {
+	documents *docs.Service
+	id        string
+}
+
+func (d mainFailureDocument) text(t *testing.T) string {
+	t.Helper()
+	text, err := d.documents.Text(t.Context(), d.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return text
+}
+
+func newMainFailureDocument(t *testing.T, r *stagingRig, owner string, lastPackageCommit func(context.Context, string, string, string) (string, error)) (mainFailureDocument, func(context.Context, string, mergebot.MainFailureBatch, map[string]string) error) {
+	t.Helper()
+	ctx := t.Context()
+	const issue = "TEST-90"
+	if _, err := r.p.Exec(ctx, `insert into projects (key,name,default_assignee,visibility,owner) values('TEST','Test','alice','public','alice')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.p.Exec(ctx, `insert into issues (key,project_key,number,title,status,repo,created_by,rank,assignee)
+		values ('TEST-90','TEST',90,'Failures of main','todo','acme/widgets','{"kind":"user","id":"alice"}','U',$1)`, owner); err != nil {
+		t.Fatal(err)
+	}
+	database := &store.Store{Pool: r.p}
+	documents := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
+	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+	tx, err := r.p.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	joined, ledger := documents.Join(ctx, tx)
+	defer ledger.Discard()
+	created, _, err := docs.CreateDocument(joined, documents, docs.NewArtifact{
+		Project: new("TEST"), IssueKey: new(issue), RefPrefix: issue, Slug: "main-failures-md", Name: "main-failures.md",
+		CreatedBy: model.Actor{Kind: "user", ID: "alice"},
+	}, "# Failures of main\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := documents.SettleIssueDocuments(ctx, issue); err != nil {
+		t.Fatal(err)
+	}
+	teller := apidelivery.NewMergeBotTeller(core.Deps{Store: database, Docs: documents, Events: events.NewBroker()})
+	return mainFailureDocument{documents: documents, id: created.ID}, teller.MainFailureWriter(created.ID, lastPackageCommit)
 }
 
 // notReadyFirst records each check_not_proven departure first as the member's not-ready departure,

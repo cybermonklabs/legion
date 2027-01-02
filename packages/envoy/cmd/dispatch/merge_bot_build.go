@@ -57,5 +57,6 @@ func withBuildTester(bot *mergebot.Bot, boot bootConfig, journal *mergebotstore.
 		return
 	}
 	tester.MainRunsAt = journal.MainBuildRunsAt
+	tester.SecondRuns = boot.MergeBotSecondRun
 	bot.BuildTester = tester
 }

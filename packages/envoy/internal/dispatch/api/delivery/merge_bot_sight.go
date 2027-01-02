@@ -120,6 +120,7 @@ func (s mergeBotSight) blankStaging(staging *mergeBotStagingV2) {
 				}
 			}
 			blankMergeBotBuildRun(push.Build)
+			clear(push.Named)
 		}
 		for i := range staging.MainRuns {
 			blankMergeBotBuildRun(&staging.MainRuns[i].Build)

@@ -205,7 +205,7 @@ func TestBuildTargetReportSelectionKeepsEveryPlannedTest(t *testing.T) {
 		{Label: "//pkg:binary"},
 		{Label: "//pkg:with_report", Test: true},
 	}
-	batch := buildTargetBatch(Staging{}, 1, plan, []BuildTargetReport{{Target: "//pkg:with_report"}})
+	batch := buildTargetBatch(Staging{}, 1, plan, nil, []BuildTargetReport{{Target: "//pkg:with_report"}})
 	want := []string{"//pkg:with_report", "//pkg:without_report"}
 	if !reflect.DeepEqual(batch.Selection.Reached, want) {
 		t.Fatalf("selection reached = %v, want %v", batch.Selection.Reached, want)

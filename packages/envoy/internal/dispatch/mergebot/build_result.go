@@ -160,7 +160,7 @@ func targetsSHA256(labels []string) string {
 	return sha256Hex([]byte(b.String()))
 }
 
-func checkPlan(s Staging, settings BuildSettings, p buildPlan, all []buildTarget, parts int) string {
+func checkPlan(s Staging, settings BuildSettings, p buildPlan, all []buildTarget, parts int, named []string) string {
 	labels := make([]string, len(p.Targets))
 	for i, target := range p.Targets {
 		labels[i] = target.Label
@@ -216,7 +216,11 @@ func checkPlan(s Staging, settings BuildSettings, p buildPlan, all []buildTarget
 		delete(inventory, d.Label)
 		dropped[d.Label] = target
 	}
-	if len(inventory) != 0 {
+	if len(named) > 0 {
+		if why := checkNamedPlan(listed, named); why != "" {
+			return why
+		}
+	} else if len(inventory) != 0 {
 		return fmt.Sprintf("the plan omits targets in the inventory: %q", slices.Sorted(maps.Keys(inventory)))
 	}
 	seen := map[string]int{}
@@ -245,6 +249,9 @@ func checkPlan(s Staging, settings BuildSettings, p buildPlan, all []buildTarget
 	for l := range seen {
 		return fmt.Sprintf("the plan's parts hold target %s, which its list does not", l)
 	}
+	if len(named) > 0 {
+		return ""
+	}
 	var coverage []string
 	for _, d := range p.Dropped {
 		target := dropped[d.Label]
@@ -259,6 +266,20 @@ func checkPlan(s Staging, settings BuildSettings, p buildPlan, all []buildTarget
 		}
 	}
 	return strings.Join(coverage, "; ")
+}
+
+func checkNamedPlan(listed map[string]bool, named []string) string {
+	for _, label := range slices.Sorted(maps.Keys(listed)) {
+		if !slices.Contains(named, label) {
+			return fmt.Sprintf("the plan lists %s, which is not a named target", label)
+		}
+	}
+	for _, label := range slices.Sorted(slices.Values(named)) {
+		if _, ok := listed[label]; !ok {
+			return fmt.Sprintf("the plan leaves out the named target %s", label)
+		}
+	}
+	return ""
 }
 
 type buildTargetResult int
@@ -338,7 +359,8 @@ type bepTargetEvent struct {
 		Description string `json:"description"`
 	} `json:"aborted"`
 	TestResult *struct {
-		CachedLocally bool `json:"cachedLocally"`
+		Status        string `json:"status"`
+		CachedLocally bool   `json:"cachedLocally"`
 		ExecutionInfo struct {
 			CachedRemotely bool `json:"cachedRemotely"`
 		} `json:"executionInfo"`
@@ -379,6 +401,7 @@ type bepTarget struct {
 	status, failure             string
 	buildSetup                  bepSetupTransition
 	cached, ran                 bool
+	failedAttempt               bool
 	positions                   map[buildTestPosition]bool
 	// summaryPositions is the number of run and shard positions the test summary names
 	// (runCount times shardCount, each at least 1). A target with fewer observed positions
@@ -678,6 +701,7 @@ func bepTargetResults(data []byte) (map[string]bepTarget, bepRun, error) {
 				id := e.ID.TestResult
 				cached := e.TestResult.CachedLocally || e.TestResult.ExecutionInfo.CachedRemotely
 				t.cached, t.ran = t.cached || cached, t.ran || !cached
+				t.failedAttempt = t.failedAttempt || failedTestAttempt(e.TestResult.Status)
 				if t.positions == nil {
 					t.positions = map[buildTestPosition]bool{}
 				}
@@ -725,6 +749,8 @@ func bepTargetResults(data []byte) (map[string]bepTarget, bepRun, error) {
 
 type buildPartOutcome struct {
 	failed     []string
+	blocked    []string
+	attempted  []string
 	evidence   FailedTargetEvidence
 	reports    []BuildTargetReport
 	setupClass string
@@ -803,11 +829,17 @@ func checkPart(s Staging, p buildPlan, part buildPlanPart, tests map[string]bool
 	for _, label := range want {
 		hasTest = hasTest || tests[label]
 		target := results[label]
-		switch target.result(tests[label]) {
+		switch result := target.result(tests[label]); result {
 		case 0:
 			return buildPartOutcome{}, fmt.Sprintf("target %s of part %d has no result", label, part.Part)
 		case buildTargetFailed, buildTargetBlocked:
 			out.failed = append(out.failed, label)
+			switch {
+			case result == buildTargetBlocked:
+				out.blocked = append(out.blocked, label)
+			case tests[label] && target.failedAttempt:
+				out.attempted = append(out.attempted, label)
+			}
 			if setupOnly {
 				switch {
 				case target.buildSetup.class != "":

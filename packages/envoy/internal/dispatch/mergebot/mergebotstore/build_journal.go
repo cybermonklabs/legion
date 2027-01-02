@@ -322,52 +322,74 @@ func (s *Store) BuildJobEvents(ctx context.Context, repo, name string) ([]mergeb
  where c.repo=$1 and c.kind='job_created' and c.payload->>'Name'=$2 order by c.id limit 1), $2)) order by id`, repo, name)
 }
 
-// RecordBuildCause returns the first cause recorded for an accepted failed run, as the journal
-// keeps it, the first time too.
-func (s *Store) RecordBuildCause(ctx context.Context, e mergebot.BuildEvent) (mergebot.Cause, error) {
+// RecordBuildCause journals the cause of an accepted failed run (e.Cause), or the comparison with
+// the base that its first run journals before its second run (e.BaseComparison), and returns what
+// the journal keeps: its first cause, with interim false, or its first comparison when it keeps no
+// cause, with interim true. A cause follows a comparison only when it finalizes it with the pinned
+// base (e.FinalizesCause); it refuses that with mergebot.ErrBuildCauseSuperseded once a later push
+// of the staging exists, under the staging's row lock, which IntendPush holds when it records a
+// second run.
+func (s *Store) RecordBuildCause(ctx context.Context, e mergebot.BuildEvent) (cause mergebot.Cause, interim bool, err error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return mergebot.Cause{}, err
+		return mergebot.Cause{}, false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := advisorystore.LockMergeBotStagingStart(e.Repo).Exec(ctx, tx); err != nil {
-		return mergebot.Cause{}, err
+		return mergebot.Cause{}, false, err
 	}
 	var result string
 	var resultID int64
 	if err := tx.QueryRow(ctx, `select id,payload->>'Result' from merge_bot_build_journal
 		where repo=$1 and staging=$2 and push=$3 and kind='result' order by id limit 1`,
 		e.Repo, e.Staging, e.Push).Scan(&resultID, &result); err != nil {
-		return mergebot.Cause{}, err
+		return mergebot.Cause{}, false, err
 	}
-	if result != "failed" || e.Cause == nil {
-		return mergebot.Cause{}, errors.New("a cause needs an accepted failed build result")
+	if result != "failed" || (e.Cause == nil) == (e.BaseComparison == nil) {
+		return mergebot.Cause{}, false, errors.New("a cause or a comparison with the base needs an accepted failed build result, and an event holds one of them")
 	}
 	var data []byte
-	err = tx.QueryRow(ctx, `select payload->'Cause' from merge_bot_build_journal
- where repo=$1 and staging=$2 and push=$3 and id>$4 and kind='evidence' and job='' and payload ? 'Cause' order by id limit 1`,
-		e.Repo, e.Staging, e.Push, resultID).Scan(&data)
+	err = tx.QueryRow(ctx, `select coalesce(payload->'Cause',payload->'base_comparison'), not payload ? 'Cause' from merge_bot_build_journal
+ where repo=$1 and staging=$2 and push=$3 and id>$4 and kind='evidence' and job='' and (payload ? 'Cause' or payload ? 'base_comparison')
+ order by payload ? 'Cause' desc, id limit 1`,
+		e.Repo, e.Staging, e.Push, resultID).Scan(&data, &interim)
 	if err == nil {
-		var cause mergebot.Cause
-		err = json.Unmarshal(data, &cause)
-		return cause, err
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return mergebot.Cause{}, err
+		if err := json.Unmarshal(data, &cause); err != nil {
+			return mergebot.Cause{}, false, err
+		}
+		if !interim || !e.FinalizesCause {
+			return cause, interim, nil
+		}
+		if _, err := tx.Exec(ctx, `select 1 from merge_bot_stagings where repo=$1 and id=$2 for update`, e.Repo, e.Staging); err != nil {
+			return mergebot.Cause{}, false, err
+		}
+		var later bool
+		if err := tx.QueryRow(ctx, `select exists(select 1 from merge_bot_staging_pushes where repo=$1 and staging=$2 and n>$3)`,
+			e.Repo, e.Staging, e.Push).Scan(&later); err != nil {
+			return mergebot.Cause{}, false, err
+		}
+		if later {
+			return mergebot.Cause{}, false, mergebot.ErrBuildCauseSuperseded
+		}
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return mergebot.Cause{}, false, err
 	}
 	e.Kind, e.Job = mergebot.BuildEvidence, ""
 	payload, err := json.Marshal(e)
 	if err != nil {
-		return mergebot.Cause{}, err
+		return mergebot.Cause{}, false, err
 	}
 	if _, err := tx.Exec(ctx, appendBuildEventSQL, e.Repo, e.Staging, e.Push, e.Kind, e.Job, payload); err != nil {
-		return mergebot.Cause{}, err
+		return mergebot.Cause{}, false, err
 	}
 	var journaled mergebot.BuildEvent
 	if err := json.Unmarshal(payload, &journaled); err != nil {
-		return mergebot.Cause{}, err
+		return mergebot.Cause{}, false, err
 	}
-	return *journaled.Cause, tx.Commit(ctx)
+	if journaled.Cause == nil {
+		return *journaled.BaseComparison, true, tx.Commit(ctx)
+	}
+	return *journaled.Cause, false, tx.Commit(ctx)
 }
 
 func (s *Store) buildEvents(ctx context.Context, where string, args ...any) ([]mergebot.BuildEvent, error) {

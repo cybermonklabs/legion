@@ -1,13 +1,17 @@
 package mergebot
 
 import (
+	"bytes"
+	"compress/gzip"
 	"crypto/rand"
 	_ "embed"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -158,6 +162,9 @@ type buildJobRequest struct {
 	Ref                     string
 	TargetsSHA256           string
 	Labels                  []string
+	Named                   []string
+	SecondRun               bool
+	NamedBase               *BuildRunRef
 }
 
 type preparedBuildJob struct {
@@ -230,6 +237,30 @@ func (s BuildSettings) bindJobRequest(staging Staging, push int, req *buildJobRe
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
+func (s BuildSettings) namedListFits(named []string) bool {
+	for _, arch := range []string{BuildArchNative, BuildArchArm} {
+		for _, role := range []string{BuildRolePlan, BuildRolePart} {
+			req := buildJobRequest{Name: "mbb-kata-ffffffff-2147483647-zzzzzz-plan", Role: role, Arch: arch, Part: 999, Parts: 999,
+				Commit: strings.Repeat("f", 64), Base: strings.Repeat("f", 64), PlanJob: "mbb-kata-ffffffff-2147483647-zzzzzz-plan",
+				Named: named, SecondRun: true}
+			if len("RT_CMD=")+len(s.command(req))+1 >= 128<<10 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func packTargets(labels []string) string {
+	var packed bytes.Buffer
+	w := gzip.NewWriter(&packed)
+	for _, label := range slices.Sorted(slices.Values(labels)) {
+		_, _ = fmt.Fprintln(w, label)
+	}
+	_ = w.Close()
+	return base64.StdEncoding.EncodeToString(packed.Bytes())
+}
+
 func (s BuildSettings) command(req buildJobRequest) string {
 	vars := [][2]string{
 		{"MB_ROLE", req.Role}, {"MB_JOB", req.Name}, {"MB_COMMIT", req.Commit}, {"MB_BASE", req.Base},
@@ -244,6 +275,12 @@ func (s BuildSettings) command(req buildJobRequest) string {
 	}
 	if pin, ok := s.WriterPin[req.Arch]; ok {
 		vars = append(vars, [2]string{"MB_WRITER_URL", pin.URL}, [2]string{"MB_WRITER_SHA256", pin.SHA256})
+	}
+	if len(req.Named) > 0 {
+		vars = append(vars, [2]string{"MB_TARGETS", packTargets(req.Named)})
+	}
+	if req.SecondRun {
+		vars = append(vars, [2]string{"MB_SECOND_RUN", "1"})
 	}
 	var b strings.Builder
 	for _, v := range vars {

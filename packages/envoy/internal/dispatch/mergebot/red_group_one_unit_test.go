@@ -80,7 +80,9 @@ func TestMergeBotRedGroupOneUnit(t *testing.T) {
 		r.step(t)
 		noGraph := testerBuildFailure(testerReachedTarget, "pkg/x.go")
 		noGraph.GlobalNames = nil
-		finish(r.first(t), noGraph)
+		first := r.first(t)
+		finish(first, noGraph)
+		finishSecondRun(t, r, finish, first, noGraph)
 		r.step(t)
 		requireUnknownStaging(t, r, 1)
 		r.step(t)

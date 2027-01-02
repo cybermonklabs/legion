@@ -54,10 +54,12 @@ func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
 		logFault     string
 		noHook       bool
 		cache        bool
+		named        bool
 	}{
 		{name: "verified_archive", digest: digest, usable: true, attempts: single},
 		{name: "without_base_hook_or_tree_target", digest: digest, usable: true, attempts: single, noHook: true},
 		{name: "with_shared_cache", digest: digest, usable: true, attempts: single, cache: true},
+		{name: "named_second_run", digest: digest, usable: true, attempts: single, named: true},
 		{name: "two_failed_shards", digest: digest, usable: true, attempts: shards},
 		{name: "unreadable_shard_log", digest: digest, usable: true, attempts: shards, logFault: "missing"},
 		{name: "bytestream_single_log", digest: digest, usable: true, attempts: single, bytestream: true},
@@ -120,6 +122,9 @@ func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
 				settings.CacheCredentialHelper = helper
 			}
 			req := buildJobRequest{Name: "mbb-1-part", Role: BuildRolePart, Arch: "amd64", Part: 1, Parts: 1, Commit: specimenCommit, Base: strings.Repeat("b", 40)}
+			if tc.named {
+				req.Named = []string{"//:gazelle_test"}
+			}
 			cmd := exec.CommandContext(t.Context(), "bash", "-c", settings.command(req))
 			cmd.Dir = specimen
 			cmd.Env = append(partcommandtest.GitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+tmp, "FAKE_UPLOADS="+uploads,
@@ -138,6 +143,9 @@ func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
 				t.Fatalf("read target Bazel invocation: %v", err)
 			}
 			actual := strings.Split(string(args), "\n")
+			if slices.Contains(actual, "--nocache_test_results") != tc.named {
+				t.Fatalf("Bazel test arguments %q; want --nocache_test_results exactly in a named run", actual)
+			}
 			if tc.cache {
 				for _, want := range []string{"--remote_cache=" + cache, "--credential_helper=" + helper, "--remote_accept_cached=true", "--remote_upload_local_results=true"} {
 					if !slices.Contains(actual, want) {
@@ -201,7 +209,7 @@ func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
 			prefix := "automation/merge-bot-build/" + r.s.ID.String() + "/"
 			r.push = StagingPush{N: 1, Run: 750, Ref: prefix + "1"}
 			members := slices.Clone(r.s.Members)
-			tries := 1
+			tries := 2
 			if tc.phase != "" {
 				tries = 3
 			}
@@ -217,7 +225,7 @@ func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
 					return data
 				}
 				r.run(job, jobRun{upload: func() []byte {
-					req := buildJobRequest{Name: job, Role: BuildRolePart, Arch: BuildArchNative, Part: 1, Parts: 1, Commit: r.s.SHA, Base: r.s.BaseSHA}
+					req := buildJobRequest{Name: job, Role: BuildRolePart, Arch: BuildArchNative, Part: 1, Parts: 1, Commit: r.s.SHA, Base: r.s.BaseSHA, Named: r.push.Named}
 					cmd := exec.CommandContext(t.Context(), "bash", "-c", settings.command(req))
 					cmd.Dir = checkout
 					cmd.Env = append(partcommandtest.GitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+tmp,
@@ -265,10 +273,19 @@ func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
 				}) {
 					t.Fatalf("push %d lacks the published manifest and writer object: %+v", n, r.jr.kinds(BuildEvidence))
 				}
+				if tc.phase == "" && n == 1 {
+					if result.Result != "failed" || result.TargetReportsDigest == "" || len(stagings.ended) != 0 || len(stagings.cancels) != 0 ||
+						len(stagings.pushes) != 1 || stagings.pushes[0].Reason != PushSecondRun || !slices.Equal(stagings.pushes[0].Named, []string{label}) ||
+						stagings.pushes[0].NamedOf != n || stagings.pushes[0].Ref != fmt.Sprintf("%s%d", prefix, n+1) {
+						t.Fatalf("result %+v, pushes %v, ends %v; want one second run of %s at the same staging", result, stagings.pushes, stagings.ended, label)
+					}
+					r.push = stagings.pushes[0]
+					continue
+				}
 				if tc.phase == "" {
-					if result.Result != "failed" || result.TargetReportsDigest == "" || len(stagings.pushes) != 0 ||
+					if result.Result != "failed" || result.TargetReportsDigest == "" || len(stagings.pushes) != 1 ||
 						len(stagings.cancels) != 0 || !slices.Equal(stagings.ended, []StagingVerdict{tc.verdict}) {
-						t.Fatalf("result %+v, pushes %v, ends %v; want %s without retry", result, stagings.pushes, stagings.ended, tc.verdict)
+						t.Fatalf("result %+v, pushes %v, ends %v; want %s after the second run, without retry", result, stagings.pushes, stagings.ended, tc.verdict)
 					}
 					left := stagings.left[0]
 					if tc.verdict == StagingLeaves {

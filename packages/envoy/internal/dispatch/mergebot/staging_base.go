@@ -2,12 +2,25 @@ package mergebot
 
 import (
 	"context"
+	"fmt"
 	"slices"
 )
 
-func (t *BuildTester) buildBaseFiles(ctx context.Context, s Staging) []BaseFile {
+func (t *BuildTester) buildBaseFiles(ctx context.Context, s Staging) ([]BaseFile, *BuildRunRef, error) {
 	if s.BaseSHA == "" || t.MainRunsAt == nil {
-		return nil
+		return nil, nil, nil
+	}
+	main, err := t.MainRunsAt(ctx, s.Repo, s.BaseSHA)
+	if err != nil {
+		return nil, nil, fmt.Errorf("list the full builds on main at the base %s: %w", s.BaseSHA, err)
+	}
+	files, build, _, err := t.baseFilesAt(ctx, s, main)
+	return files, build, err
+}
+
+func (t *BuildTester) baseFilesAt(ctx context.Context, s Staging, refs []BuildRunRef) ([]BaseFile, *BuildRunRef, []BuildRunRef, error) {
+	if s.BaseSHA == "" {
+		return nil, nil, nil, nil
 	}
 	read := func(ref BuildRunRef) (BuildRead, bool, error) {
 		if !ref.valid() || ref.Staging == s.ID {
@@ -15,7 +28,6 @@ func (t *BuildTester) buildBaseFiles(ctx context.Context, s Staging) []BaseFile 
 		}
 		events, err := t.Journal.BuildEvents(ctx, s.Repo, ref.Staging, ref.Push)
 		if err != nil {
-			t.log().Warn("cannot read the base build", "repo", s.Repo, "base", s.BaseSHA, "staging", ref.Staging, "push", ref.Push, "error", err)
 			return BuildRead{}, false, err
 		}
 		i := slices.IndexFunc(events, func(e BuildEvent) bool { return e.Kind == BuildResult })
@@ -32,27 +44,27 @@ func (t *BuildTester) buildBaseFiles(ctx context.Context, s Staging) []BaseFile 
 		}
 		return result, true, nil
 	}
-	main, err := t.MainRunsAt(ctx, s.Repo, s.BaseSHA)
-	if err != nil {
-		t.log().Warn("cannot list full builds on main at the base", "repo", s.Repo, "base", s.BaseSHA, "error", err)
-		return nil
-	}
 	var accepted BuildRunRef
 	var result BuildRead
-	for _, ref := range main {
+	var unread []BuildRunRef
+	for _, ref := range refs {
 		run, ok, err := read(ref)
 		if err != nil {
-			return nil
+			return nil, nil, nil, fmt.Errorf("read the full build on main at the base %s (staging %s, push %d): %w", s.BaseSHA, ref.Staging, ref.Push, err)
 		}
 		if !ok {
+			unread = append(unread, ref)
 			continue
 		}
 		if accepted.valid() {
-			return nil
+			return nil, nil, unread, nil
 		}
 		accepted, result = ref, run
 	}
-	return buildBaseFilesOf(accepted, result)
+	if !accepted.valid() {
+		return nil, nil, unread, nil
+	}
+	return buildBaseFilesOf(accepted, result), &accepted, unread, nil
 }
 
 func mainRunAt(before []BuildEvent, result BuildEvent, commit string) bool {

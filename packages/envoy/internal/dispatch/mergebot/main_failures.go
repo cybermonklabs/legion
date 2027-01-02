@@ -13,6 +13,10 @@ import (
 )
 
 // A failed staging verdict has no group failure obligation. Its actual main build is separate.
+// A Flaky batch is a named-test run, R5's second run of a group's failed tests: each named test
+// with a first-run test attempt of status FAILED or TIMEOUT that passed there, with its output, is
+// flaky, and goes on main's failure document at the staging commit Commit, with the evidence of
+// the first run, FirstRun, and an owner read at the group's base, BaseSHA.
 // A GitHub staging's batch names its run (GitHubRun) and the failed tests that no member can have
 // caused (Tests), since its cause is recorded with the run and not in the build journal.
 type MainFailureBatch struct {
@@ -24,14 +28,18 @@ type MainFailureBatch struct {
 	Main      bool
 	GitHubRun int64
 	Tests     []string
+	Flaky     bool
+	FirstRun  int
+	BaseSHA   string
+	Named     []string
 }
 
 type mainFailureRecords interface {
 	BuildEvents(context.Context, string, uuid.UUID, int) ([]BuildEvent, error)
 	PendingMainFailureRecords(context.Context, string, int64, int) ([]MainFailureBatch, error)
 	PendingGitHubMainFailureRecords(context.Context, string, int) ([]MainFailureBatch, error)
-	RecordMainFailures(context.Context, Staging, int, string, map[string]string) error
-	AcknowledgeMainFailureRecord(context.Context, string, BuildRunRef) error
+	RecordMainFailures(context.Context, string, MainFailureBatch, map[string]string) error
+	AcknowledgeMainFailureRecord(context.Context, string, MainFailureBatch) error
 }
 
 func failedTargetObjectLink(settings BuildSettings, job string, object BuildObjectRef) string {
@@ -49,15 +57,7 @@ func mainFailureEvidence(events []BuildEvent, fromMain bool) (map[string]string,
 	if !fromMain && verdict != CauseLands {
 		return nil, errors.New("the recorded build cause does not permit landing")
 	}
-	parts := map[string]BuildEvent{}
-	for _, event := range events {
-		if event.Kind == BuildResult {
-			break
-		}
-		if event.Kind == BuildEvidence && event.Job != "" {
-			parts[event.Job] = event
-		}
-	}
+	parts := acceptedParts(events)
 	want := make(map[string]bool, len(read.Cause.Targets))
 	for _, target := range read.Cause.Targets {
 		want[target.Label] = true
@@ -91,6 +91,111 @@ func mainFailureEvidence(events []BuildEvent, fromMain bool) (map[string]string,
 		}
 	}
 	return links, nil
+}
+
+func acceptedParts(events []BuildEvent) map[string]BuildEvent {
+	parts := map[string]BuildEvent{}
+	for _, event := range events {
+		if event.Kind == BuildResult {
+			break
+		}
+		if event.Kind == BuildEvidence && event.Job != "" {
+			parts[event.Job] = event
+		}
+	}
+	return parts
+}
+
+func flakyTestEvidence(tester *BuildTester, s Staging, push StagingPush, first, second []BuildEvent) (map[string]string, error) {
+	if ForeignBuildPlan(second, s, push) != "" {
+		return nil, nil
+	}
+	again, ok := replayResult(second)
+	if !ok || again.State != BuildPassed && again.State != BuildFailed {
+		return nil, errors.New("the second run has no accepted result")
+	}
+	if again.Unlisted || !again.reportsRecorded {
+		return nil, nil
+	}
+	failedAgain := map[string]bool{}
+	for _, job := range again.Failures.Jobs {
+		if len(job.Failed) == 0 && len(job.Blocked) == 0 {
+			return nil, nil
+		}
+		for _, label := range slices.Concat(job.Failed, job.Blocked) {
+			failedAgain[label] = true
+		}
+	}
+	read, ok := replayResult(first)
+	if !ok || read.State != BuildFailed {
+		return nil, errors.New("the run that the second run follows has no accepted failure")
+	}
+	candidates := push.Named
+	if len(candidates) == 0 {
+		for _, job := range read.Failures.Jobs {
+			candidates = append(candidates, job.failedTests()...)
+		}
+		candidates = slices.Compact(slices.Sorted(slices.Values(candidates)))
+	}
+	parts := acceptedParts(first)
+	links := map[string]string{}
+	for _, label := range candidates {
+		if failedAgain[label] || slices.Contains(again.MissingTestOutputs, label) {
+			continue
+		}
+		at := slices.IndexFunc(read.Failures.Jobs, func(job FailedJob) bool { return slices.Contains(job.failedTests(), label) })
+		if at < 0 {
+			if slices.ContainsFunc(read.Failures.Jobs, func(job FailedJob) bool {
+				return slices.Contains(job.Failed, label) || slices.Contains(job.Blocked, label)
+			}) {
+				continue
+			}
+			return nil, fmt.Errorf("the first run has no failed part for %s", label)
+		}
+		job := read.Failures.Jobs[at]
+		link, err := flakyTestLink(tester, parts[job.Name], job.Evidence.File, label)
+		if err != nil {
+			return nil, err
+		}
+		links[label] = link
+	}
+	return links, nil
+}
+
+func (job FailedJob) failedTests() []string {
+	if len(job.Failed)+len(job.Blocked) > 0 {
+		return slices.DeleteFunc(slices.Clone(job.Failed), func(label string) bool { return !slices.Contains(job.Tests, label) })
+	}
+	var tests []string
+	if file := job.Evidence.File; file != nil && !file.TargetsOnly {
+		for _, target := range file.Targets {
+			if failedTestAttempt(target.Status) {
+				tests = append(tests, target.Label)
+			}
+		}
+	}
+	return tests
+}
+
+func failedTestAttempt(status string) bool {
+	return status == "FAILED" || status == "TIMEOUT"
+}
+
+func flakyTestLink(tester *BuildTester, event BuildEvent, file *FailedTargetsFile, label string) (string, error) {
+	if file != nil && event.FailedTargetsURL != "" && slices.ContainsFunc(file.Targets, func(target FailedTarget) bool {
+		return target.Label == label && failedTestAttempt(target.Status)
+	}) {
+		return acceptedFailureLink(event)
+	}
+	if event.BEPURL != "" {
+		return event.BEPURL, nil
+	}
+	for _, object := range event.Objects {
+		if object.Name == BuildBEPObject && object.Generation > 0 && tester != nil {
+			return failedTargetObjectLink(tester.Settings, event.Job, object), nil
+		}
+	}
+	return "", fmt.Errorf("the accepted evidence of Job %s has no object for a flaky test", event.Job)
 }
 
 func acceptedFailureLink(event BuildEvent) (string, error) {
@@ -176,27 +281,38 @@ func (b *Bot) recordGitHubMainFailures(ctx context.Context, store mainFailureRec
 }
 
 func (b *Bot) writeMainFailureBatch(ctx context.Context, store mainFailureRecords, repo string, batch MainFailureBatch) error {
-	var failures map[string]string
+	failures, err := b.batchFailures(ctx, store, repo, batch)
+	if err != nil {
+		return err
+	}
+	if len(failures) != 0 {
+		if err := store.RecordMainFailures(ctx, repo, batch, failures); err != nil {
+			return err
+		}
+	}
+	return store.AcknowledgeMainFailureRecord(ctx, repo, batch)
+}
+
+func (b *Bot) batchFailures(ctx context.Context, store mainFailureRecords, repo string, batch MainFailureBatch) (map[string]string, error) {
 	if batch.GitHubRun != 0 {
 		run := fmt.Sprintf("https://github.com/%s/actions/runs/%d", repo, batch.GitHubRun)
-		failures = make(map[string]string, len(batch.Tests))
+		failures := make(map[string]string, len(batch.Tests))
 		for _, test := range batch.Tests {
 			failures[test] = run
 		}
-	} else {
-		events, err := store.BuildEvents(ctx, repo, batch.Run.Staging, batch.Run.Push)
-		if err != nil {
-			return err
-		}
-		if failures, err = mainFailureEvidence(events, batch.Main); err != nil {
-			return err
-		}
+		return failures, nil
 	}
-	staging := Staging{Repo: repo, ID: batch.Run.Staging, Group: batch.Group}
-	if len(failures) != 0 {
-		if err := store.RecordMainFailures(ctx, staging, batch.Run.Push, batch.Commit, failures); err != nil {
-			return err
-		}
+	events, err := store.BuildEvents(ctx, repo, batch.Run.Staging, batch.Run.Push)
+	if err != nil {
+		return nil, err
 	}
-	return store.AcknowledgeMainFailureRecord(ctx, repo, batch.Run)
+	if !batch.Flaky {
+		return mainFailureEvidence(events, batch.Main)
+	}
+	first, err := store.BuildEvents(ctx, repo, batch.Run.Staging, batch.FirstRun)
+	if err != nil {
+		return nil, err
+	}
+	return flakyTestEvidence(b.BuildTester, Staging{Repo: repo, ID: batch.Run.Staging, SHA: batch.Commit},
+		StagingPush{N: batch.Run.Push, Named: batch.Named, NamedOf: batch.FirstRun}, first, events)
 }

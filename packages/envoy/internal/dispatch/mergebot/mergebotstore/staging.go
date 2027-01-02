@@ -32,7 +32,7 @@ const stagingSelectPrefix = `select now(), s.repo, s.id, s.group_id,
  'IntendedAt',p.intended_at,'SentAt',p.sent_at,'CompletedAt',p.completed_at,'BuildReadAt',p.build_read_at,'Run',coalesce(p.run,0),'HasRetry',p.retry <> '[]'::jsonb,'TimedOut',p.timed_out,
  'Cancelled',(select jsonb_agg(c.work order by c.work) from merge_bot_staging_cancels c where c.repo=p.repo and c.staging=p.staging and c.n=p.n),
  'CancelReason',coalesce(p.cancel_reason,(select 'outside_cancel' from merge_bot_staging_cancels c where c.repo=p.repo and c.staging=p.staging and c.n=p.n limit 1)),
- 'CancelNamed',p.cancel_named_pull_requests`
+ 'CancelNamed',p.cancel_named_pull_requests,'Named',p.named,'NamedOf',coalesce(p.named_of,0)`
 const stagingSelectSuffix = `) order by p.n)
  from merge_bot_staging_pushes p where p.repo=s.repo and p.staging=s.id),'[]'::jsonb),
  coalesce((select jsonb_object_agg(c.work,c.n) from
@@ -299,7 +299,10 @@ func (s *Store) RecordStagingBuild(ctx context.Context, repo string, id uuid.UUI
 
 // IntendPush records the intent of push n of staging id, numbered from 1 and the one after the
 // newest push, after, under the staging's tester's prefix. A stale intent answers false with no
-// error in transition, before its number is checked.
+// error in transition, before its number is checked. So does an intent after the staging's
+// verdict, and a second run after a final cause of the push it follows: under the staging's row
+// lock, a second run and the finalization of that push's comparison with the base exclude each
+// other.
 func (s *Store) IntendPush(ctx context.Context, repo string, id uuid.UUID, after int, expectRun int64, push mergebot.StagingPush) (bool, error) {
 	return s.transition(ctx, repo, id, after, expectRun, func(tx pgx.Tx) (bool, error) {
 		if push.N != after+1 {
@@ -307,19 +310,39 @@ func (s *Store) IntendPush(ctx context.Context, repo string, id uuid.UUID, after
 		}
 		var sha *string
 		var tester string
-		if err := tx.QueryRow(ctx, `select sha,tester from merge_bot_stagings where repo=$1 and id=$2`, repo, id).Scan(&sha, &tester); err != nil {
+		var judged bool
+		if err := tx.QueryRow(ctx, `select sha,tester,verdict is not null from merge_bot_stagings where repo=$1 and id=$2`, repo, id).Scan(&sha, &tester, &judged); err != nil {
 			return false, err
 		}
 		if push.Ref != conflicts.StagingRef(mergebot.StagingRefPrefix(tester), id.String(), push.N) {
 			return false, errors.New("staging push has another number or ref")
 		}
-		if sha == nil {
+		if sha == nil || judged {
 			return false, nil
+		}
+		if push.Reason == mergebot.PushSecondRun {
+			var final bool
+			if err := tx.QueryRow(ctx, `select exists(select 1 from merge_bot_build_journal where repo=$1 and staging=$2 and push=$3
+				and kind='evidence' and job='' and payload ? 'Cause')`, repo, id, push.NamedOf).Scan(&final); err != nil || final {
+				return false, err
+			}
 		}
 		if push.Reason == mergebot.PushRetry || push.HasRetry {
 			return false, errors.New("the merge bot does not start keyed retries")
 		}
-		tag, err := tx.Exec(ctx, `insert into merge_bot_staging_pushes(repo,staging,n,ref,reason) values($1,$2,$3,$4,$5) on conflict do nothing`, repo, id, push.N, push.Ref, push.Reason)
+		if push.NamedOf < 0 || push.NamedOf >= push.N || (len(push.Named) > 0 || push.Reason == mergebot.PushSecondRun) && push.NamedOf == 0 {
+			return false, errors.New("a second run and a named-test run name an earlier push of the staging")
+		}
+		var named []string
+		var namedOf *int
+		if len(push.Named) > 0 {
+			named = push.Named
+		}
+		if push.NamedOf > 0 {
+			namedOf = &push.NamedOf
+		}
+		tag, err := tx.Exec(ctx, `insert into merge_bot_staging_pushes(repo,staging,n,ref,reason,named,named_of) values($1,$2,$3,$4,$5,$6,$7) on conflict do nothing`,
+			repo, id, push.N, push.Ref, push.Reason, named, namedOf)
 		return tag.RowsAffected() == 1, err
 	})
 }

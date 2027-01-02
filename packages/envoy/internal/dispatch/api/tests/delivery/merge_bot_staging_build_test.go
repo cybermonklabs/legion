@@ -159,42 +159,72 @@ func TestMergeBotStagingNamesTheBaseBuildsInsideTheBuildResult(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"Complete":true,"BaseBuilds":[{"staging":"`+baseStaging.String()+`","push":2}]}`), &cause); err != nil {
 		t.Fatal(err)
 	}
+	for name, evidence := range map[string]mergebot.BuildEvent{
+		"cause":           {Kind: mergebot.BuildEvidence, Cause: &cause},
+		"base_comparison": {Kind: mergebot.BuildEvidence, BaseComparison: &cause},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			reads := &buildStagingReads{
+				stagings: []mergebot.Staging{{ID: uuid.New(), Tester: mergebot.TesterBuild, Pushes: []mergebot.StagingPush{{N: 1, IntendedAt: at}}}},
+				events: map[int][]mergebot.BuildEvent{1: {
+					{Kind: mergebot.BuildJobIntent, Job: "mbb-x-1-a-p1", Role: mergebot.BuildRolePart, Part: 1},
+					{Kind: mergebot.BuildResult, Result: "failed", RecordedAt: at},
+					evidence,
+				}},
+			}
+			answer, err := delivery.MergeBotStagingDayForTest(context.Background(), nil, reads, model.Viewer{All: true}, "acme/widgets", at, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pushes := answer.Stagings[0].Pushes
+			if len(pushes) != 1 || len(pushes[0].BaseRuns) != 0 {
+				t.Fatalf("a build staging's pushes %+v, want one that names no GitHub base run", pushes)
+			}
+			data, err := json.Marshal(pushes[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			var answered struct {
+				Build struct {
+					Result struct {
+						BaseRuns []struct {
+							Staging string `json:"staging"`
+							Push    int    `json:"push"`
+						} `json:"base_runs"`
+					} `json:"result"`
+				} `json:"build"`
+			}
+			if err := json.Unmarshal(data, &answered); err != nil {
+				t.Fatal(err)
+			}
+			base := answered.Build.Result.BaseRuns
+			if len(base) != 1 || base[0].Staging != baseStaging.String() || base[0].Push != 2 {
+				t.Fatalf("the push answered %s, which does not name the base build %s/2", data, baseStaging)
+			}
+		})
+	}
+}
+
+func TestMergeBotStagingShowsNoResultForAPlanOfAnotherList(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	named := []string{"//a:a_test"}
 	reads := &buildStagingReads{
-		stagings: []mergebot.Staging{{ID: uuid.New(), Tester: mergebot.TesterBuild, Pushes: []mergebot.StagingPush{{N: 1, IntendedAt: at}}}},
-		events: map[int][]mergebot.BuildEvent{1: {
-			{Kind: mergebot.BuildJobIntent, Job: "mbb-x-1-a-p1", Role: mergebot.BuildRolePart, Part: 1},
-			{Kind: mergebot.BuildResult, Result: "failed", RecordedAt: at},
-			{Kind: mergebot.BuildEvidence, Cause: &cause},
+		stagings: []mergebot.Staging{{ID: uuid.New(), SHA: strings.Repeat("c", 40), Tester: mergebot.TesterBuild, Pushes: []mergebot.StagingPush{
+			{N: 1, IntendedAt: at}, {N: 2, IntendedAt: at, Reason: mergebot.PushSecondRun, Named: named, NamedOf: 1}}}},
+		events: map[int][]mergebot.BuildEvent{2: {
+			{Kind: mergebot.BuildJobIntent, Job: "mbb-x-2-a-plan", Token: "t", Role: mergebot.BuildRolePlan, Arch: "amd64"},
+			{Kind: mergebot.BuildResult, Result: "passed", RecordedAt: at},
 		}},
 	}
 	answer, err := delivery.MergeBotStagingDayForTest(context.Background(), nil, reads, model.Viewer{All: true}, "acme/widgets", at, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	pushes := answer.Stagings[0].Pushes
-	if len(pushes) != 1 || len(pushes[0].BaseRuns) != 0 {
-		t.Fatalf("a build staging's pushes %+v, want one that names no GitHub base run", pushes)
-	}
-	data, err := json.Marshal(pushes[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	var answered struct {
-		Build struct {
-			Result struct {
-				BaseRuns []struct {
-					Staging string `json:"staging"`
-					Push    int    `json:"push"`
-				} `json:"base_runs"`
-			} `json:"result"`
-		} `json:"build"`
-	}
-	if err := json.Unmarshal(data, &answered); err != nil {
-		t.Fatal(err)
-	}
-	base := answered.Build.Result.BaseRuns
-	if len(base) != 1 || base[0].Staging != baseStaging.String() || base[0].Push != 2 {
-		t.Fatalf("the push answered %s, which does not name the base build %s/2", data, baseStaging)
+	build := answer.Stagings[0].Pushes[1].Build
+	if build == nil || build.Result == nil || build.Result.Outcome != "none" || !strings.Contains(build.Result.Reason, named[0]) {
+		t.Fatalf("the second run's build %+v; want no result, as a plan Job started for the full list gives the named push none", build)
 	}
 }
 

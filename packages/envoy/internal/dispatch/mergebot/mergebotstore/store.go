@@ -22,7 +22,7 @@ type Store struct {
 	pool   *store.Pool
 	broker *events.Broker
 
-	mainFailureWriter func(context.Context, mergebot.Staging, int, string, map[string]string) error
+	mainFailureWriter func(context.Context, string, mergebot.MainFailureBatch, map[string]string) error
 }
 
 var _ mergebot.Store = (*Store)(nil)

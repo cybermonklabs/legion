@@ -2,12 +2,15 @@ package mergebotstore_test
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -146,6 +149,248 @@ func TestIntendPushRefusesANumberOtherThanTheNext(t *testing.T) {
 	}
 	refused(1, 3)
 	refused(1, 1)
+	var n int
+	if err := p.QueryRow(t.Context(), `select count(*) from merge_bot_staging_pushes where repo=$1 and staging=$2`, g.Repo, g.ID).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("push rows = %d, %v; want the first push alone", n, err)
+	}
+}
+
+// The store refuses a second run, or a named-test push, that names no earlier push of the staging,
+// and a named-test push with targets and no such push. It keeps a second run's targets and first
+// push, and a full second run's first push with no targets.
+func TestIntendPushRefusesAMalformedNamedRun(t *testing.T) {
+	t.Parallel()
+	s, p, g := pushStaging(t)
+	push := func(g mergebot.Staging, named []string, of int) mergebot.StagingPush {
+		return mergebot.StagingPush{N: 2, Ref: "automation/merge-bot/" + g.ID.String() + "/2", Reason: mergebot.PushSecondRun, Named: named, NamedOf: of}
+	}
+	for _, bad := range []mergebot.StagingPush{
+		push(g, nil, 0),
+		push(g, nil, -1),
+		push(g, nil, 2),
+		push(g, []string{"//a:a_test"}, 0),
+		push(g, []string{"//a:a_test"}, -1),
+		push(g, []string{"//a:a_test"}, 2),
+	} {
+		if ok, err := s.IntendPush(t.Context(), g.Repo, g.ID, 1, 101, bad); ok || err == nil || !strings.Contains(err.Error(), "an earlier push of the staging") {
+			t.Fatalf("intent of %v after push %d = %t, %v; want the store's refusal", bad.Named, bad.NamedOf, ok, err)
+		}
+	}
+	kept := func(s *mergebotstore.Store, p *store.Pool, g mergebot.Staging, named []string) {
+		t.Helper()
+		if ok, err := s.IntendPush(t.Context(), g.Repo, g.ID, 1, 101, push(g, named, 1)); !ok || err != nil {
+			t.Fatalf("second run of %v after push 1 = %t, %v", named, ok, err)
+		}
+		var got []string
+		var of int
+		if err := p.QueryRow(t.Context(), `select named,named_of from merge_bot_staging_pushes where repo=$1 and staging=$2 and n=2`, g.Repo, g.ID).Scan(&got, &of); err != nil ||
+			!reflect.DeepEqual(got, named) || of != 1 {
+			t.Fatalf("push 2 keeps named %v of push %d (%v); want %v of push 1", got, of, err, named)
+		}
+	}
+	kept(s, p, g, []string{"//a:a_test"})
+	full, fullPool, fullStaging := pushStaging(t)
+	kept(full, fullPool, fullStaging, nil)
+}
+
+// TestFlakyTestsAreOwedForAFullSecondRun: main's failure document owes the flaky tests of each
+// accepted second run of a build-service staging, also of a full second run, which names no
+// targets.
+func TestFlakyTestsAreOwedForAFullSecondRun(t *testing.T) {
+	t.Parallel()
+	s, p, g := pushStaging(t)
+	if _, err := p.Exec(t.Context(), `update merge_bot_stagings set tester='build' where repo=$1 and id=$2`, g.Repo, g.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Exec(t.Context(), `insert into merge_bot_staging_pushes(repo,staging,n,ref,reason,named_of) values($1,$2,2,$3,$4,1)`,
+		g.Repo, g.ID, "automation/merge-bot-build/"+g.ID.String()+"/2", mergebot.PushSecondRun); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendBuildEvent(t.Context(), mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: 2, Kind: mergebot.BuildResult, Result: "passed"}); err != nil {
+		t.Fatal(err)
+	}
+	batches, err := s.PendingMainFailureRecords(t.Context(), g.Repo, 0, 5)
+	if err != nil || len(batches) != 1 || !batches[0].Flaky || batches[0].Run.Push != 2 || batches[0].FirstRun != 1 || len(batches[0].Named) != 0 {
+		t.Fatalf("PendingMainFailureRecords = %+v, %v; want the flaky tests of the full second run after push 1", batches, err)
+	}
+}
+
+// A run's final cause and a second run after its comparison with the base exclude each other at
+// the store, whichever of two pods comes first: once a final cause is journaled, no second run of
+// that push is intended, and once the second run is intended, the comparison is not finalized. A
+// cause that does not finalize the comparison gives the comparison back.
+func TestSecondRunAndFinalCauseExcludeEachOther(t *testing.T) {
+	t.Parallel()
+	interimAfterFailure := func(t *testing.T) (*mergebotstore.Store, *store.Pool, mergebot.Staging) {
+		t.Helper()
+		s, p, g := pushStaging(t)
+		if err := s.AppendBuildEvent(t.Context(), mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: 1, Kind: mergebot.BuildResult, Result: "failed"}); err != nil {
+			t.Fatal(err)
+		}
+		comparison := mergebot.Cause{Omitted: []mergebot.OmittedTarget{{Job: "part-1", Label: "//b:b_test"}}}
+		if got, interim, err := s.RecordBuildCause(t.Context(), mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: 1, BaseComparison: &comparison}); err != nil ||
+			!interim || len(got.Omitted) != 1 || got.Omitted[0].Label != "//b:b_test" {
+			t.Fatalf("comparison = %+v, %t, %v; want it journaled as interim", got, interim, err)
+		}
+		return s, p, g
+	}
+	final := mergebot.Cause{Complete: true, Targets: []mergebot.CauseTarget{{Label: "//a:a_test"}}}
+	finalize := func(t *testing.T, s *mergebotstore.Store, g mergebot.Staging) (mergebot.Cause, error) {
+		cause, interim, err := s.RecordBuildCause(t.Context(), mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: 1, Cause: &final, FinalizesCause: true})
+		if err == nil && interim {
+			t.Errorf("finalize = %+v; want the final cause, not the comparison", cause)
+		}
+		return cause, err
+	}
+	second := func(g mergebot.Staging) mergebot.StagingPush {
+		return mergebot.StagingPush{N: 2, Ref: "automation/merge-bot/" + g.ID.String() + "/2", Reason: mergebot.PushSecondRun, Named: []string{"//a:a_test"}, NamedOf: 1}
+	}
+	pushes := func(t *testing.T, p *store.Pool, g mergebot.Staging) int {
+		t.Helper()
+		var n int
+		if err := p.QueryRow(t.Context(), `select count(*) from merge_bot_staging_pushes where repo=$1 and staging=$2`, g.Repo, g.ID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	t.Run("final_cause_first", func(t *testing.T) {
+		t.Parallel()
+		s, p, g := interimAfterFailure(t)
+		if got, err := finalize(t, s, g); err != nil || got.Unknown != "" || !got.Complete || len(got.Targets) != 1 || got.Targets[0].Label != "//a:a_test" {
+			t.Fatalf("finalize = %+v, %v; want the final cause", got, err)
+		}
+		if ok, err := s.IntendPush(t.Context(), g.Repo, g.ID, 1, 101, second(g)); ok || err != nil {
+			t.Fatalf("second run after the final cause = %t, %v; want a stale intent", ok, err)
+		}
+		if n := pushes(t, p, g); n != 1 {
+			t.Fatalf("push rows = %d; want the first push alone", n)
+		}
+	})
+	t.Run("cause_without_the_pinned_base", func(t *testing.T) {
+		t.Parallel()
+		s, p, g := interimAfterFailure(t)
+		got, interim, err := s.RecordBuildCause(t.Context(), mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: 1, Cause: &final})
+		if err != nil || !interim || len(got.Omitted) != 1 {
+			t.Fatalf("cause without the pinned base = %+v, %t, %v; want the comparison back", got, interim, err)
+		}
+		var causes int
+		if err := p.QueryRow(t.Context(), `select count(*) from merge_bot_build_journal where repo=$1 and staging=$2 and push=1
+			and kind='evidence' and job='' and payload ? 'Cause'`, g.Repo, g.ID).Scan(&causes); err != nil || causes != 0 {
+			t.Fatalf("causes of push 1 = %d, %v; want none", causes, err)
+		}
+	})
+	t.Run("second_run_first", func(t *testing.T) {
+		t.Parallel()
+		s, p, g := interimAfterFailure(t)
+		if ok, err := s.IntendPush(t.Context(), g.Repo, g.ID, 1, 101, second(g)); !ok || err != nil {
+			t.Fatalf("second run after the interim cause = %t, %v", ok, err)
+		}
+		if got, err := finalize(t, s, g); !errors.Is(err, mergebot.ErrBuildCauseSuperseded) {
+			t.Fatalf("finalize after the second run = %+v, %v; want %v", got, err, mergebot.ErrBuildCauseSuperseded)
+		}
+		var finals int
+		if err := p.QueryRow(t.Context(), `select count(*) from merge_bot_build_journal where repo=$1 and staging=$2 and push=1
+			and kind='evidence' and job='' and payload ? 'Cause'`, g.Repo, g.ID).Scan(&finals); err != nil || finals != 0 {
+			t.Fatalf("final causes of push 1 = %d, %v; want none", finals, err)
+		}
+		if n := pushes(t, p, g); n != 2 {
+			t.Fatalf("push rows = %d; want the first push and the second run", n)
+		}
+	})
+	holdRow := func(t *testing.T, p *store.Pool, g mergebot.Staging) pgx.Tx {
+		t.Helper()
+		tx, err := p.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+		if _, err := tx.Exec(t.Context(), `select 1 from merge_bot_stagings where repo=$1 and id=$2 for update`, g.Repo, g.ID); err != nil {
+			t.Fatal(err)
+		}
+		return tx
+	}
+	waitsOnTheRow := func(t *testing.T, p *store.Pool, done <-chan error, what string) {
+		t.Helper()
+		testwait.Eventually(t, what+" waits on the staging row", func() bool {
+			if len(done) > 0 {
+				return true
+			}
+			var n int
+			return p.QueryRow(t.Context(), `select count(*) from pg_stat_activity where datname=current_database() and wait_event_type='Lock'`).Scan(&n) == nil && n > 0
+		})
+		if len(done) > 0 {
+			t.Fatalf("%s ended without waiting on the staging row: %v", what, <-done)
+		}
+	}
+	t.Run("second_run_commits_while_finalize_waits", func(t *testing.T) {
+		t.Parallel()
+		s, p, g := interimAfterFailure(t)
+		tx := holdRow(t, p, g)
+		push := second(g)
+		if _, err := tx.Exec(t.Context(), `insert into merge_bot_staging_pushes(repo,staging,n,ref,reason,named,named_of) values($1,$2,$3,$4,$5,$6,$7)`,
+			g.Repo, g.ID, push.N, push.Ref, push.Reason, push.Named, push.NamedOf); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, err := finalize(t, s, g)
+			done <- err
+		}()
+		waitsOnTheRow(t, p, done, "the finalization")
+		if err := tx.Commit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if err := testwait.Receive(t, "the finalization", done); !errors.Is(err, mergebot.ErrBuildCauseSuperseded) {
+			t.Fatalf("finalize after the second run committed = %v; want %v", err, mergebot.ErrBuildCauseSuperseded)
+		}
+	})
+	t.Run("final_cause_commits_while_intent_waits", func(t *testing.T) {
+		t.Parallel()
+		s, p, g := interimAfterFailure(t)
+		tx := holdRow(t, p, g)
+		payload, err := json.Marshal(mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: 1, Kind: mergebot.BuildEvidence, Cause: &final, FinalizesCause: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(t.Context(), `insert into merge_bot_build_journal(repo,staging,push,kind,job,payload) values($1,$2,1,$3,'',$4)`,
+			g.Repo, g.ID, mergebot.BuildEvidence, payload); err != nil {
+			t.Fatal(err)
+		}
+		type intent struct {
+			ok  bool
+			err error
+		}
+		answered := make(chan intent, 1)
+		done := make(chan error, 1)
+		go func() {
+			ok, err := s.IntendPush(t.Context(), g.Repo, g.ID, 1, 101, second(g))
+			answered <- intent{ok, err}
+			done <- err
+		}()
+		waitsOnTheRow(t, p, done, "the second run's intent")
+		if err := tx.Commit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if got := testwait.Receive(t, "the second run's intent", answered); got.ok || got.err != nil {
+			t.Fatalf("second run after the final cause committed = %t, %v; want a stale intent", got.ok, got.err)
+		}
+		if n := pushes(t, p, g); n != 1 {
+			t.Fatalf("push rows = %d; want the first push alone", n)
+		}
+	})
+}
+
+// A staging that holds a verdict records no further push intent: a land-mode pass stays in flight to land,
+// and a pod that judged the run before that verdict cannot start another run of it.
+func TestIntendPushRefusesAPushAfterAVerdict(t *testing.T) {
+	t.Parallel()
+	s, p, g := pushStaging(t)
+	if ok, err := s.EndStaging(t.Context(), g.Repo, g.ID, 1, 101, mergebot.StagingLands, nil, nil, mergebot.ModeLand); !ok || err != nil {
+		t.Fatalf("EndStaging = %t, %v", ok, err)
+	}
+	if ok, err := s.IntendPush(t.Context(), g.Repo, g.ID, 1, 101, mergebot.StagingPush{N: 2, Ref: "automation/merge-bot/" + g.ID.String() + "/2", Reason: mergebot.PushRunsAgain}); ok || err != nil {
+		t.Fatalf("push after the verdict = %t, %v; want a stale intent", ok, err)
+	}
 	var n int
 	if err := p.QueryRow(t.Context(), `select count(*) from merge_bot_staging_pushes where repo=$1 and staging=$2`, g.Repo, g.ID).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("push rows = %d, %v; want the first push alone", n, err)

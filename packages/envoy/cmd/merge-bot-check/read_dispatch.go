@@ -75,7 +75,7 @@ type dispatchStagingPush struct {
 	closedObject
 	N           int                        `json:"n"`
 	Ref         string                     `json:"ref"`
-	Reason      string                     `json:"reason" enum:"first|outside_cancel|runs_again|retry"`
+	Reason      string                     `json:"reason" enum:"first|outside_cancel|runs_again|retry|second_run"`
 	IntendedAt  time.Time                  `json:"intended_at"`
 	SentAt      *time.Time                 `json:"sent_at"`
 	CompletedAt *time.Time                 `json:"completed_at"`
@@ -86,6 +86,8 @@ type dispatchStagingPush struct {
 	TimedOut    []string                   `json:"timed_out"`
 	Cancel      *dispatchStagingPushCancel `json:"cancel"`
 	Build       *dispatchBuildRun          `json:"build,omitempty"`
+	Named       []string                   `json:"named,omitempty"`
+	NamedOf     int                        `json:"named_of,omitempty"`
 }
 
 // A dispatchStagingPushCancel is the lost work Dispatch stored for a push: the reason of the push

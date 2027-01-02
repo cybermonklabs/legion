@@ -95,7 +95,7 @@ func (f *FailedTargetsFile) noResult(members []MemberChange, staging bool) bool 
 	if f.InfrastructureExit == interruptedExit {
 		return true
 	}
-	if !slices.Contains(buildServiceExits, f.InfrastructureExit) || !f.HasGraph() || f.ExecutedFiles == nil || f.leavesOutAFailedTarget() ||
+	if !f.noResultReadsMembers() || f.leavesOutAFailedTarget() ||
 		slices.ContainsFunc(f.Targets, func(t FailedTarget) bool {
 			return slices.Contains(FailedStatuses, t.Status) && t.UnknownBuildFailure() != "" && !t.BuildServiceFailure()
 		}) {
@@ -110,6 +110,10 @@ func (f *FailedTargetsFile) noResult(members []MemberChange, staging bool) bool 
 		!slices.ContainsFunc(f.Targets, func(t FailedTarget) bool {
 			return slices.Contains(FailedStatuses, t.Status) && rule.reachedBy(members, t, f.byNamedPaths(t, staging))
 		})
+}
+
+func (f *FailedTargetsFile) noResultReadsMembers() bool {
+	return !f.TargetsOnly && f.Infrastructure != "" && slices.Contains(buildServiceExits, f.InfrastructureExit) && f.HasGraph() && f.ExecutedFiles != nil
 }
 
 func (f *FailedTargetsFile) byNamedPaths(t FailedTarget, staging bool) bool {

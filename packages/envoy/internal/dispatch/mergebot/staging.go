@@ -620,10 +620,10 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 	if push.CompletedAt.IsZero() || state == RunIncomplete {
 		return false, nil
 	}
-	var read func() (Cause, error)
+	var read func(*GroupResult) error
 	cause := Cause{Complete: true}
 	if state == RunRed {
-		read = func() (Cause, error) {
+		read = func(r *GroupResult) (err error) {
 			members := make([]QueueEntry, len(s.Members))
 			for i, m := range s.Members {
 				members[i] = QueueEntry{Number: m.Number, Head: m.Head}
@@ -635,7 +635,8 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 			} else if i := slices.IndexFunc(jobs, func(job RunJob) bool { return cievidence.Conclusion(job.Conclusion).IsExactTimeout() }); i >= 0 {
 				timedOut = jobs[i].Name
 			}
-			return stagingCauseOf(ctx, b.StagingGitHub, s.Repo, evidenceRun, members, timedOut, cache)
+			r.Cause, err = stagingCauseOf(ctx, b.StagingGitHub, s.Repo, evidenceRun, members, timedOut, cache)
+			return err
 		}
 	}
 	result := GroupResult{Push: push, Attempt: 1, At: dbNow, Passed: state == RunGreen, Cause: cause}
@@ -719,13 +720,22 @@ func (b *Bot) endMode(s Staging) string {
 	return b.Modes.Of(s.Repo)
 }
 func (b *Bot) intendStagingPush(ctx context.Context, s Staging, after int, run int64, reason string) (bool, error) {
-	return stagingCAS(b.Stagings.IntendPush(ctx, s.Repo, s.ID, after, run, StagingPush{N: after + 1, Ref: conflicts.StagingRef(StagingRefPrefix(s.Tester), s.ID.String(), after+1), Reason: reason}))
+	return b.intendPush(ctx, s, after, run, StagingPush{Reason: reason})
+}
+
+func (b *Bot) intendPush(ctx context.Context, s Staging, after int, run int64, next StagingPush) (bool, error) {
+	next.N, next.Ref = after+1, conflicts.StagingRef(StagingRefPrefix(s.Tester), s.ID.String(), after+1)
+	return stagingCAS(b.Stagings.IntendPush(ctx, s.Repo, s.ID, after, run, next))
 }
 func (b *Bot) runAgainAfterLoss(ctx context.Context, s Staging, push StagingPush, works []string, named []int, reason string) (bool, error) {
 	if noResultRuns(s, push.N) >= CancelLimit {
 		return b.endStaging(ctx, s, push.N, push.Run, StagingCancelledThrice, stagingLefts(s, memberNumbers(s.Members), LeftCancelledThrice, push.Run, strings.Join(works, ", "), named), nil)
 	}
-	return b.intendStagingPush(ctx, s, push.N, push.Run, reason)
+	return b.intendPush(ctx, s, push.N, push.Run, repeatOf(push, reason))
+}
+
+func repeatOf(push StagingPush, reason string) StagingPush {
+	return StagingPush{Reason: reason, Named: push.Named, NamedOf: push.NamedOf}
 }
 func splitStaging(members []Member) [][]int {
 	units := StagingUnits(members)

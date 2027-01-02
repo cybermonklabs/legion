@@ -154,14 +154,16 @@ query)
 cquery) echo 'compatible <target //:sample_test>' ;;
 info) exit 1 ;;
 test)
-	bep='' commit='' base=''
+	bep='' commit='' base='' nocache=0
 	for arg; do
 		case $arg in
+			--nocache_test_results) nocache=1 ;;
 			--build_event_json_file=*) bep=${arg#*=} ;;
 			--build_metadata=COMMIT_SHA=*) commit=${arg#--build_metadata=COMMIT_SHA=} ;;
 			--build_metadata=BASE_SHA=*) base=${arg#--build_metadata=BASE_SHA=} ;;
 		esac
 	done
+	printf '%s\n' "$nocache" >>"$FAKE_NOCACHE_LOG"
 	[[ ${*: -1} == //:sample_test ]]
 	jq -cn --arg commit "$commit" --arg base "$base" '
 		{"id":{"buildMetadata":{}},"buildMetadata":{"metadata":{"COMMIT_SHA":$commit,"BASE_SHA":$base}}},
@@ -174,6 +176,9 @@ test)
 esac
 `
 
+// A build-service run gives a verdict in a repository without the base hook. A part Job of a
+// second run, named or full, tests its targets with --nocache_test_results, so that a cached pass
+// of the first run cannot stand for the second run; a first run keeps the cached test results.
 func TestBuildServiceGivesVerdictWithoutBaseHook(t *testing.T) {
 	t.Parallel()
 	for _, tool := range []string{"bash", "git", "jq", "python3", "sha256sum", "stat"} {
@@ -181,71 +186,91 @@ func TestBuildServiceGivesVerdictWithoutBaseHook(t *testing.T) {
 			t.Skipf("no %s on PATH", tool)
 		}
 	}
-	checkout, bin := t.TempDir(), t.TempDir()
-	partcommandtest.Write(t, checkout, "BUILD.bazel", "sh_test(name = \"sample_test\", srcs = [\"test.sh\"])\n")
-	partcommandtest.Write(t, checkout, "test.sh", "#!/usr/bin/env bash\nexit 0\n")
-	partcommandtest.Run(t, checkout, "git", "init", "-q")
-	partcommandtest.Run(t, checkout, "git", "add", ".")
-	partcommandtest.Run(t, checkout, "git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "sample repository")
-	for name, text := range map[string]string{"bazel": bazelWithoutBaseHook, "curl": partcommandtest.Curl} {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte(text), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	r := newBuildRig(t)
-	r.s.SHA = partcommandtest.Run(t, checkout, "git", "rev-parse", "HEAD")
-	r.targets = []buildTarget{{Label: "//:sample_test", Test: true}}
-	r.baseFiles = nil
-	r.tester.Settings.Parts = 1
-	run := func(job string) jobRun {
-		return jobRun{upload: func() []byte {
-			ref, script := BuildPlanCheckoutForTest(t, r.tester, r.jobName(job))
-			if ref != r.s.SHA || script == "" {
-				t.Fatalf("submitted Job %s has ref %q and a command present %t", job, ref, script != "")
-			}
-			uploads := t.TempDir()
-			temp := t.TempDir()
-			cmd := exec.CommandContext(t.Context(), "bash", "-c", strings.ReplaceAll(script, "$$", "$"))
-			cmd.Dir = checkout
-			cmd.Env = append(partcommandtest.GitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+temp, "FAKE_UPLOADS="+uploads)
-			if out, err := cmd.CombinedOutput(); err != nil {
-				t.Fatalf("Job %s in a repository without the base hook: %v\n%s", job, err, out)
-			}
-			read := func(name string) []byte {
-				data, err := os.ReadFile(filepath.Join(uploads, name))
-				if err != nil {
+	for _, row := range []struct {
+		name    string
+		push    StagingPush
+		nocache string
+	}{
+		{name: "first_run", nocache: "0"},
+		{name: "named_second_run", push: namedSecondRun("//:sample_test"), nocache: "1"},
+		{name: "full_second_run", push: StagingPush{N: 2, Ref: "automation/merge-bot-build/x/2", Reason: PushSecondRun, NamedOf: 1}, nocache: "1"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			checkout, bin, nocacheLog := t.TempDir(), t.TempDir(), filepath.Join(t.TempDir(), "nocache")
+			partcommandtest.Write(t, checkout, "BUILD.bazel", "sh_test(name = \"sample_test\", srcs = [\"test.sh\"])\n")
+			partcommandtest.Write(t, checkout, "test.sh", "#!/usr/bin/env bash\nexit 0\n")
+			partcommandtest.Run(t, checkout, "git", "init", "-q")
+			partcommandtest.Run(t, checkout, "git", "add", ".")
+			partcommandtest.Run(t, checkout, "git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "sample repository")
+			for name, text := range map[string]string{"bazel": bazelWithoutBaseHook, "curl": partcommandtest.Curl} {
+				if err := os.WriteFile(filepath.Join(bin, name), []byte(text), 0o755); err != nil {
 					t.Fatal(err)
 				}
-				return data
 			}
-			data := read(BuildManifestObject)
-			var manifest buildManifest
-			if err := json.Unmarshal(data, &manifest); err != nil {
-				t.Fatal(err)
+
+			r := newBuildRig(t)
+			r.s.SHA = partcommandtest.Run(t, checkout, "git", "rev-parse", "HEAD")
+			r.targets = []buildTarget{{Label: "//:sample_test", Test: true}}
+			r.baseFiles = nil
+			r.tester.Settings.Parts = 1
+			if row.push.N != 0 {
+				r.push = row.push
 			}
-			for _, obj := range manifest.Objects {
-				r.bkt.writeGeneration(r.tester.Settings.object(job, obj.Name), obj.Generation, read(obj.Name))
+			run := func(job string) jobRun {
+				return jobRun{upload: func() []byte {
+					ref, script := BuildPlanCheckoutForTest(t, r.tester, r.jobName(job))
+					if ref != r.s.SHA || script == "" {
+						t.Fatalf("submitted Job %s has ref %q and a command present %t", job, ref, script != "")
+					}
+					uploads := t.TempDir()
+					temp := t.TempDir()
+					cmd := exec.CommandContext(t.Context(), "bash", "-c", strings.ReplaceAll(script, "$$", "$"))
+					cmd.Dir = checkout
+					cmd.Env = append(partcommandtest.GitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+temp, "FAKE_UPLOADS="+uploads,
+						"FAKE_NOCACHE_LOG="+nocacheLog)
+					if out, err := cmd.CombinedOutput(); err != nil {
+						t.Fatalf("Job %s in a repository without the base hook: %v\n%s", job, err, out)
+					}
+					read := func(name string) []byte {
+						data, err := os.ReadFile(filepath.Join(uploads, name))
+						if err != nil {
+							t.Fatal(err)
+						}
+						return data
+					}
+					data := read(BuildManifestObject)
+					var manifest buildManifest
+					if err := json.Unmarshal(data, &manifest); err != nil {
+						t.Fatal(err)
+					}
+					for _, obj := range manifest.Objects {
+						r.bkt.writeGeneration(r.tester.Settings.object(job, obj.Name), obj.Generation, read(obj.Name))
+					}
+					return data
+				}}
 			}
-			return data
-		}}
-	}
-	if read := r.read(); read.State != BuildPending {
-		t.Fatalf("submitted plan: state %v (%s), want pending", read.State, read.Reason)
-	}
-	plans := r.jobsOf(BuildRolePlan)
-	if len(plans) != 1 {
-		t.Fatalf("submitted %d plan Jobs, want one", len(plans))
-	}
-	r.run(plans[0], run(plans[0]))
-	read := r.read()
-	parts := r.jobsOf(BuildRolePart)
-	if read.State != BuildPending || len(parts) != 1 {
-		t.Fatalf("completed plan: state %v (%s) and %d part Jobs, want pending with one part", read.State, read.Reason, len(parts))
-	}
-	r.run(parts[0], run(parts[0]))
-	if read := r.read(); read.State != BuildPassed {
-		t.Fatalf("completed part: state %v (%s), want passed", read.State, read.Reason)
+			if read := r.read(); read.State != BuildPending {
+				t.Fatalf("submitted plan: state %v (%s), want pending", read.State, read.Reason)
+			}
+			plans := r.jobsOf(BuildRolePlan)
+			if len(plans) != 1 {
+				t.Fatalf("submitted %d plan Jobs, want one", len(plans))
+			}
+			r.run(plans[0], run(plans[0]))
+			read := r.read()
+			parts := r.jobsOf(BuildRolePart)
+			if read.State != BuildPending || len(parts) != 1 {
+				t.Fatalf("completed plan: state %v (%s) and %d part Jobs, want pending with one part", read.State, read.Reason, len(parts))
+			}
+			r.run(parts[0], run(parts[0]))
+			if given, err := os.ReadFile(nocacheLog); err != nil || strings.TrimSpace(string(given)) != row.nocache {
+				t.Fatalf("--nocache_test_results given: %q (%v), want %s", given, err, row.nocache)
+			}
+			if read := r.read(); read.State != BuildPassed {
+				t.Fatalf("completed part: state %v (%s), want passed", read.State, read.Reason)
+			}
+		})
 	}
 }
 
@@ -325,6 +350,7 @@ type planCommandCase struct {
 	wantArmPart       bool
 	wantDroppedTest   buildDropped
 	wantCoverageError string
+	named             []string
 }
 
 func TestBuildPlanSelectsTheTargetsFullSuiteRuns(t *testing.T) {
@@ -354,6 +380,7 @@ func TestBuildPlanSelectsTheTargetsFullSuiteRuns(t *testing.T) {
 			wantDroppedTest:   buildDropped{Label: "//m:manual_test", Reason: "manual"},
 			wantCoverageError: "test //m:manual_test is tagged manual; the full run would omit it",
 		},
+		{name: "named tests", fixture: "arm", wantArmPart: true, named: []string{"//r:arm_only_test", "//a:a_test"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -545,7 +572,7 @@ func planCommandOnCheckout(t *testing.T, tc planCommandCase) {
 	base := strings.Repeat("b", 40)
 	settings := BuildSettings{Bucket: "bucket", Prefix: "out/legion/", BazelOptions: []string{"--config=fast"}}.WithDefaults()
 	cmd := exec.CommandContext(t.Context(), "bash", "-c", settings.command(buildJobRequest{
-		Name: "mbb-1-plan", Role: BuildRolePlan, Arch: "amd64", Parts: nativeParts, Commit: commit, Base: base,
+		Name: "mbb-1-plan", Role: BuildRolePlan, Arch: "amd64", Parts: nativeParts, Commit: commit, Base: base, Named: tc.named,
 	}))
 	cmd.Dir = checkout
 	cmd.Env = append(partcommandtest.GitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+temp, "FAKE_UPLOADS="+uploads,
@@ -615,13 +642,22 @@ func planCommandOnCheckout(t *testing.T, tc planCommandCase) {
 			{Part: 2, Arch: "amd64", Targets: []string{"//a:lib", "//d:tools_test", "//s:suite_member"}},
 		}
 	}
+	allTargets := wantTargets
+	if tc.named != nil {
+		wantTargets = []buildTarget{{Label: "//a:a_test", Test: true}, {Label: "//r:arm_only_test", Test: true}}
+		wantParts = []buildPlanPart{
+			{Part: 1, Arch: "amd64", Targets: []string{"//a:a_test"}},
+			{Part: 2, Arch: "amd64", Targets: []string{}},
+			{Part: 3, Arch: "arm64", Targets: []string{"//r:arm_only_test"}},
+		}
+	}
 	wantInventory := append([]buildTarget{
 		{Label: "//i:incompat_lib"},
 		{Label: "//m:manual_library"},
 		{Label: "//m:inner_test", Test: true, Owners: []string{"//a:a_test"}},
 		{Label: "//m:tools_inner_test", Test: true, Owners: []string{"//d:tools_test"}},
 		{Label: "//m:db_inner_test", Test: true, Owners: []string{"//s:db_test"}},
-	}, wantTargets...)
+	}, allTargets...)
 	wantDropped := map[string]string{
 		"//i:incompat_lib": "incompatible", "//m:manual_library": "manual", "//m:inner_test": "manual",
 		"//m:tools_inner_test": "manual", "//m:db_inner_test": "manual",
@@ -666,11 +702,50 @@ func planCommandOnCheckout(t *testing.T, tc planCommandCase) {
 		t.Fatalf("plan %+v", p)
 	}
 
-	got := checkPlan(Staging{SHA: commit, BaseSHA: base}, settings, p, inventory, nativeParts)
+	got := checkPlan(Staging{SHA: commit, BaseSHA: base}, settings, p, inventory, nativeParts, tc.named)
 	if tc.wantDroppedTest.Reason == "manual" && got == "" {
 		t.Fatalf("accepted coverage without the manual test: %q", got)
 	}
 	if got != tc.wantCoverageError {
 		t.Fatalf("checkPlan() = %q, want %q", got, tc.wantCoverageError)
+	}
+}
+
+// checkPlan of a named-test run requires the plan to list exactly the named targets. The
+// inventory's other targets are neither listed nor dropped, and the full run's coverage rules do
+// not apply.
+func TestBuildCheckPlanHoldsExactlyTheNamedTargets(t *testing.T) {
+	t.Parallel()
+	settings := BuildSettings{BazelOptions: []string{"--config=ci"}}.WithDefaults()
+	s := Staging{SHA: strings.Repeat("c", 40), BaseSHA: strings.Repeat("b", 40)}
+	inventory := []buildTarget{{Label: "//a:a_test", Test: true}, {Label: "//b:b_test", Test: true}, {Label: "//c:lib"},
+		{Label: "//m:manual_test", Test: true}}
+	planOf := func(labels ...string) buildPlan {
+		p := buildPlan{Commit: s.SHA, Base: s.BaseSHA, BazelOptions: settings.BazelOptions, TargetsSHA256: targetsSHA256(labels)}
+		p.Dropped = []buildDropped{{Label: "//m:manual_test", Reason: droppedManual}}
+		p.Parts = []buildPlanPart{{Part: 1, Arch: BuildArchNative, Targets: []string{}}, {Part: 2, Arch: BuildArchNative, Targets: []string{}}}
+		for i, label := range labels {
+			p.Targets = append(p.Targets, buildTarget{Label: label, Test: true})
+			p.Parts[i%2].Targets = append(p.Parts[i%2].Targets, label)
+		}
+		return p
+	}
+	for _, tc := range []struct {
+		name  string
+		plan  buildPlan
+		named []string
+		want  string
+	}{
+		{"named_run", planOf("//a:a_test"), []string{"//a:a_test"}, ""},
+		{"full_run_omits_targets", planOf("//a:a_test"), nil, `the plan omits targets in the inventory: ["//b:b_test" "//c:lib"]`},
+		{"another_target", planOf("//a:a_test", "//b:b_test"), []string{"//a:a_test"}, "the plan lists //b:b_test, which is not a named target"},
+		{"named_target_left_out", planOf("//a:a_test"), []string{"//a:a_test", "//b:b_test"}, "the plan leaves out the named target //b:b_test"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := checkPlan(s, settings, tc.plan, inventory, 2, tc.named); got != tc.want {
+				t.Fatalf("checkPlan() = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

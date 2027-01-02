@@ -243,7 +243,7 @@ func TestBuildCauseTakesANULInATestLog(t *testing.T) {
 	}
 	for i, log := range []string{"FAIL\x00 here", "a later cause's log"} {
 		cause := mergebot.Cause{Complete: true, Targets: []mergebot.CauseTarget{{Label: "//pkg:red_test", Log: log}}}
-		got, err := s.RecordBuildCause(ctx, mergebot.BuildEvent{Repo: repo, Staging: staging, Push: 1, Cause: &cause})
+		got, _, err := s.RecordBuildCause(ctx, mergebot.BuildEvent{Repo: repo, Staging: staging, Push: 1, Cause: &cause})
 		if err != nil {
 			t.Fatalf("record %d, with log %q: %v", i+1, log, err)
 		}
@@ -570,7 +570,7 @@ func TestALandingFinishesWithoutAMemberThatLeftItAlone(t *testing.T) {
 					t.Fatal(err)
 				}
 				cause := &mergebot.Cause{Complete: true, Targets: []mergebot.CauseTarget{{Label: "//pkg:red_test"}}}
-				if _, err := s.RecordBuildCause(ctx, mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: ref.Push, Cause: cause}); err != nil {
+				if _, _, err := s.RecordBuildCause(ctx, mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: ref.Push, Cause: cause}); err != nil {
 					t.Fatal(err)
 				}
 				if ok, err := s.EndStaging(ctx, g.Repo, g.ID, ref.Push, 0, mergebot.StagingLands, nil, nil, mergebot.ModeLand); !ok || err != nil {
@@ -715,9 +715,9 @@ func TestRecordBuildCauseUsesTheFirstResult(t *testing.T) {
 				t.Fatal(err)
 			}
 			event.Cause = &mergebot.Cause{Unknown: "the cause"}
-			got, err := s.RecordBuildCause(ctx, event)
+			got, _, err := s.RecordBuildCause(ctx, event)
 			if tc.refused {
-				if err == nil || !strings.Contains(err.Error(), "a cause needs an accepted failed build result") {
+				if err == nil || !strings.Contains(err.Error(), "a cause or a comparison with the base needs an accepted failed build result") {
 					t.Fatalf("RecordBuildCause after a first pass = %+v, %v; want the refusal for no failed result", got, err)
 				}
 				return
@@ -934,7 +934,7 @@ func TestMainBuildRunsAtRequiresTheFirstTerminalResult(t *testing.T) {
 				t.Fatalf("PendingMainFailureRecords = %+v, %v; want %d", batches, err, wantRed)
 			}
 			if wantRed == 0 {
-				if err := s.AcknowledgeMainFailureRecord(ctx, g.Repo, ref); !errors.Is(err, pgx.ErrNoRows) {
+				if err := s.AcknowledgeMainFailureRecord(ctx, g.Repo, mergebot.MainFailureBatch{Run: ref}); !errors.Is(err, pgx.ErrNoRows) {
 					t.Fatalf("acknowledge run without a red result = %v", err)
 				}
 				if tc.name == "missing-intent" {
@@ -960,7 +960,7 @@ func TestMainBuildRunsAtRequiresTheFirstTerminalResult(t *testing.T) {
 				t.Fatalf("BuildEvents = %+v, %v", events, err)
 			}
 			for range 2 {
-				if err := s.AcknowledgeMainFailureRecord(ctx, g.Repo, ref); err != nil {
+				if err := s.AcknowledgeMainFailureRecord(ctx, g.Repo, mergebot.MainFailureBatch{Run: ref}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -998,7 +998,7 @@ func TestMainFailureRecordsKeepGroupAndMainRunsSeparate(t *testing.T) {
 	if err != nil || len(batches) != 1 || batches[0].Main || batches[0].Run.Push != 2 || batches[0].Tree != "tested-tree" {
 		t.Fatalf("first failure page = %+v, %v", batches, err)
 	}
-	if err := s.AcknowledgeMainFailureRecord(ctx, g.Repo, batches[0].Run); err != nil {
+	if err := s.AcknowledgeMainFailureRecord(ctx, g.Repo, batches[0]); err != nil {
 		t.Fatal(err)
 	}
 	batches, err = s.PendingMainFailureRecords(ctx, g.Repo, batches[0].ID, 1)
@@ -1096,7 +1096,7 @@ func TestGroupMainFailureRecordsRequireSuccessfulLanding(t *testing.T) {
 				t.Fatal(err)
 			}
 			cause := &mergebot.Cause{Complete: true, Targets: []mergebot.CauseTarget{{Label: tc.label}}}
-			if _, err := s.RecordBuildCause(ctx, mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: ref.Push, Cause: cause}); err != nil {
+			if _, _, err := s.RecordBuildCause(ctx, mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: ref.Push, Cause: cause}); err != nil {
 				t.Fatal(err)
 			}
 			if ok, err := s.EndStaging(ctx, g.Repo, g.ID, ref.Push, 0, mergebot.StagingLands, nil, nil, mergebot.ModeLand); !ok || err != nil {
@@ -1155,7 +1155,7 @@ func TestGroupMainFailureRecordsRequireSuccessfulLanding(t *testing.T) {
 					t.Fatalf("PendingMainFailureRecords = %+v; want no group failure batch", batches)
 				}
 				if tc.end == "discarded" || wrongTree {
-					if err := s.AcknowledgeMainFailureRecord(ctx, g.Repo, ref); !errors.Is(err, pgx.ErrNoRows) {
+					if err := s.AcknowledgeMainFailureRecord(ctx, g.Repo, mergebot.MainFailureBatch{Run: ref}); !errors.Is(err, pgx.ErrNoRows) {
 						t.Fatalf("acknowledging failure evidence from the discarded staging push = %v", err)
 					}
 					intent, found, err := s.NextMainBuild(ctx, g.Repo)
@@ -1176,7 +1176,7 @@ func TestGroupMainFailureRecordsRequireSuccessfulLanding(t *testing.T) {
 					if err != nil || len(got) != 1 || !got[0].Main || got[0].Run != main || got[0].Commit != "last-landed" || got[0].Tree != wantTree {
 						t.Fatalf("after the full main result, PendingMainFailureRecords = %+v, %v", got, err)
 					}
-					if err := s.AcknowledgeMainFailureRecord(ctx, g.Repo, main); err != nil {
+					if err := s.AcknowledgeMainFailureRecord(ctx, g.Repo, mergebot.MainFailureBatch{Run: main}); err != nil {
 						t.Fatal(err)
 					}
 				}

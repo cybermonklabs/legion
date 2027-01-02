@@ -1,7 +1,10 @@
 package mergebot
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,6 +43,7 @@ type fakeManager struct {
 	beforeDelete     func()
 	beforeWorkload   func()
 	beforeGet        func()
+	beforeCreate     func()
 	getError         error
 }
 
@@ -94,6 +98,9 @@ func buildJobsAdmission(raw json.RawMessage) error {
 }
 
 func (m *fakeManager) CreateJob(_ context.Context, raw json.RawMessage) (string, string, error) {
+	if m.beforeCreate != nil {
+		m.beforeCreate()
+	}
 	m.mu.Lock()
 	name, uid, err := m.createLocked(raw)
 	job, created := m.jobs[name]
@@ -291,6 +298,7 @@ type memJournal struct {
 	mu           sync.Mutex
 	events       []BuildEvent
 	readFail     bool
+	failReadOf   uuid.UUID
 	afterIntents func()
 	refuseAppend func(BuildEvent) error
 }
@@ -325,7 +333,7 @@ func journaled(e BuildEvent) (BuildEvent, error) {
 
 func (j *memJournal) BuildEvents(_ context.Context, repo string, staging uuid.UUID, push int) ([]BuildEvent, error) {
 	j.mu.Lock()
-	if j.readFail {
+	if j.readFail || (j.failReadOf != uuid.Nil && staging == j.failReadOf) {
 		j.mu.Unlock()
 		return nil, errors.New("the journal's database is unreachable")
 	}
@@ -605,21 +613,34 @@ func (j *memJournal) BuildJobEvents(_ context.Context, repo, job string) ([]Buil
 	return out, nil
 }
 
-func (j *memJournal) RecordBuildCause(_ context.Context, e BuildEvent) (Cause, error) {
+func (j *memJournal) RecordBuildCause(_ context.Context, e BuildEvent) (Cause, bool, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	var comparison *Cause
 	for _, recorded := range j.events {
-		if recorded.Repo == e.Repo && recorded.Staging == e.Staging && recorded.Push == e.Push && recorded.Cause != nil {
-			return *recorded.Cause, nil
+		if recorded.Repo != e.Repo || recorded.Staging != e.Staging || recorded.Push != e.Push {
+			continue
 		}
+		if recorded.Cause != nil {
+			return *recorded.Cause, false, nil
+		}
+		if comparison == nil {
+			comparison = recorded.BaseComparison
+		}
+	}
+	if comparison != nil && !e.FinalizesCause {
+		return *comparison, true, nil
 	}
 	e.Kind = BuildEvidence
 	kept, err := journaled(e)
 	if err != nil {
-		return Cause{}, err
+		return Cause{}, false, err
 	}
 	j.events = append(j.events, kept)
-	return *kept.Cause, nil
+	if kept.Cause == nil {
+		return *kept.BaseComparison, true, nil
+	}
+	return *kept.Cause, false, nil
 }
 
 func (j *memJournal) kinds(kind string) []BuildEvent {
@@ -691,7 +712,7 @@ func newBuildRig(t *testing.T) *buildRig {
 			NativeJob: rigNativeJob, ArmJob: rigNativeJob, Parts: 2,
 			RemoteCache: "grpcs://cache.example.invalid"}.WithDefaults(),
 		Manager: r.mgr, Workers: map[string]BuildWatchSource{rigWorker: r.workers, rigSecondWorker: r.second},
-		Bucket: r.bkt, Journal: r.jr, Clock: watchClock,
+		Bucket: r.bkt, Journal: r.jr, Clock: watchClock, SecondRuns: true,
 		PublishTargetReports: r.publishTargetReports,
 	}
 	r.mgr.t, r.workers.t, r.second.t = t, t, t
@@ -741,7 +762,7 @@ func (r *buildRig) restartWithoutWaiting(edit func(*BuildTester)) {
 	old := r.tester
 	r.tester = &BuildTester{Settings: old.Settings, Manager: old.Manager, Workers: old.Workers, Bucket: old.Bucket,
 		Journal: old.Journal, Log: old.Log, Clock: old.Clock, PublishTargetReports: old.PublishTargetReports,
-		MainRunsAt: old.MainRunsAt}
+		MainRunsAt: old.MainRunsAt, SecondRuns: old.SecondRuns}
 	if edit != nil {
 		edit(r.tester)
 	}
@@ -767,10 +788,17 @@ func (r *buildRig) publishTargetReports(_ context.Context, repo, run, commit str
 // NewBuildLandingRigForTest lets the landing fixtures publish build-service results.
 func NewBuildLandingRigForTest(t *testing.T, journal BuildJournal, options []string, labels ...string) (*BuildTester, func(Staging, *FailedTargetsFile)) {
 	t.Helper()
-	return newBuildLandingRig(t, journal, options, "", labels...)
+	return newBuildLandingRig(t, journal, options, "", nil, labels...)
 }
 
-func newBuildLandingRig(t *testing.T, journal BuildJournal, options []string, missingOutput string, labels ...string) (*BuildTester, func(Staging, *FailedTargetsFile)) {
+// NewBuildLandingRigWithBuildTargetsForTest is NewBuildLandingRigForTest with build targets that are
+// not tests beside the test targets.
+func NewBuildLandingRigWithBuildTargetsForTest(t *testing.T, journal BuildJournal, options, builds []string, tests ...string) (*BuildTester, func(Staging, *FailedTargetsFile)) {
+	t.Helper()
+	return newBuildLandingRig(t, journal, options, "", builds, tests...)
+}
+
+func newBuildLandingRig(t *testing.T, journal BuildJournal, options []string, missingOutput string, builds []string, labels ...string) (*BuildTester, func(Staging, *FailedTargetsFile)) {
 	t.Helper()
 	r := newBuildRig(t)
 	r.tester.Journal = journal
@@ -779,20 +807,27 @@ func newBuildLandingRig(t *testing.T, journal BuildJournal, options []string, mi
 	for _, label := range labels {
 		r.targets = append(r.targets, buildTarget{Label: label, Test: true})
 	}
+	for _, label := range builds {
+		r.targets = append(r.targets, buildTarget{Label: label})
+	}
 	landingRigs.Store(r.tester, r)
 	finish := func(s Staging, failed *FailedTargetsFile) {
 		t.Helper()
-		if s.Tester != TesterBuild || s.Verdict != "" || len(s.Pushes) != 1 || s.Pushes[0].SentAt.IsZero() {
+		if s.Tester != TesterBuild || s.Verdict != "" || len(s.Pushes) == 0 || s.Pushes[len(s.Pushes)-1].SentAt.IsZero() {
 			t.Fatalf("waiting staging = %+v; want a sent build staging with no verdict yet", s)
 		}
-		r.s, r.push = s, s.Pushes[0]
+		r.s, r.push = s, s.Pushes[len(s.Pushes)-1]
 		r.now = time.Now().UTC()
+		parts := r.plan().Parts
 		for i, name := range r.toParts(jobRun{}) {
 			results := map[string]string{}
 			if failed != nil {
 				for _, target := range failed.Targets {
-					if slices.Contains(r.plan().Parts[i].Targets, target.Label) {
+					if slices.Contains(parts[i].Targets, target.Label) {
 						results[target.Label] = "failed"
+						if slices.Contains(builds, target.Label) {
+							results[target.Label] = "build_failed"
+						}
 					}
 				}
 			}
@@ -803,12 +838,20 @@ func newBuildLandingRig(t *testing.T, journal BuildJournal, options []string, mi
 			objects := r.partObjects(i+1, exit, results)
 			delete(objects, missingOutput)
 			if exit == 3 {
-				objects[BuildFailedObject] = mustJSON(failed)
+				objects[BuildFailedObject] = mustJSON(partFailedFile(failed, parts, i))
 			}
 			r.run(name, jobRun{objects: objects})
 		}
 	}
 	return r.tester, finish
+}
+
+func partFailedFile(failed *FailedTargetsFile, parts []buildPlanPart, i int) *FailedTargetsFile {
+	file := *failed
+	file.Targets = slices.DeleteFunc(slices.Clone(failed.Targets), func(target FailedTarget) bool {
+		return !slices.Contains(parts[i].Targets, target.Label)
+	})
+	return &file
 }
 
 var landingRigs sync.Map
@@ -855,7 +898,29 @@ func RemoveBuildJobsForTest(t *testing.T, tester *BuildTester) {
 
 func NewBuildLandingRigWithoutTestOutputForTest(t *testing.T, journal BuildJournal, label, output string) (*BuildTester, func(Staging, *FailedTargetsFile)) {
 	t.Helper()
-	return newBuildLandingRig(t, journal, nil, output, label)
+	return newBuildLandingRig(t, journal, nil, output, nil, label)
+}
+
+func NamedTargetsForTest(t *testing.T, command string) []string {
+	t.Helper()
+	_, after, ok := strings.Cut(command, "\nMB_TARGETS='")
+	packed, _, closed := strings.Cut(after, "'\n")
+	if !ok || !closed {
+		return nil
+	}
+	raw, err := base64.StdEncoding.DecodeString(packed)
+	if err != nil {
+		t.Fatalf("MB_TARGETS %.80q is not base64: %v", packed, err)
+	}
+	r, err := gzip.NewReader(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("MB_TARGETS is not gzip: %v", err)
+	}
+	labels, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Fields(string(labels))
 }
 
 func BuildPlanCheckoutForTest(t *testing.T, tester *BuildTester, name string) (ref, command string) {
@@ -946,13 +1011,17 @@ func (r *buildRig) jobEvent(run, kind string) BuildEvent {
 }
 
 func (r *buildRig) plan() buildPlan {
-	labels := make([]string, len(r.targets))
-	for i, t := range r.targets {
+	targets := r.targets
+	if len(r.push.Named) > 0 {
+		targets = slices.DeleteFunc(slices.Clone(r.targets), func(t buildTarget) bool { return !slices.Contains(r.push.Named, t.Label) })
+	}
+	labels := make([]string, len(targets))
+	for i, t := range targets {
 		labels[i] = t.Label
 	}
 	p := buildPlan{Commit: r.s.SHA, Base: r.s.BaseSHA, BazelOptions: r.tester.Settings.BazelOptions,
 		BaseFiles: r.baseFiles, TargetsSHA256: targetsSHA256(labels),
-		Targets: r.targets, Dropped: []buildDropped{{Label: "//m:manual_library", Reason: droppedManual}}}
+		Targets: targets, Dropped: []buildDropped{{Label: "//m:manual_library", Reason: droppedManual}}}
 	for i := 1; i <= r.tester.Settings.Parts; i++ {
 		p.Parts = append(p.Parts, buildPlanPart{Part: i, Arch: "amd64", Targets: []string{}})
 	}
@@ -966,8 +1035,8 @@ func (r *buildRig) plan() buildPlan {
 		p.Parts[n%len(p.Parts)].Targets = append(p.Parts[n%len(p.Parts)].Targets, l)
 		n++
 	}
-	if len(r.armTargets) > 0 {
-		arm := slices.Clone(r.armTargets)
+	arm := slices.DeleteFunc(slices.Clone(r.armTargets), func(l string) bool { return !slices.Contains(labels, l) })
+	if len(arm) > 0 {
 		slices.Sort(arm)
 		arch := r.extraArch
 		if arch == "" {
@@ -1128,7 +1197,7 @@ func (r *buildRig) completeServiceJob(run string, objects map[string][]byte) {
 
 func (r *buildRig) planObjects() map[string][]byte {
 	p := r.plan()
-	inventory := slices.Clone(p.Targets)
+	inventory := slices.Clone(r.targets)
 	for _, target := range p.Dropped {
 		inventory = append(inventory, buildTarget{Label: target.Label})
 	}
@@ -1211,12 +1280,21 @@ func (r *buildRig) partObjects(i int, exit int, results map[string]string) map[s
 		pkg, name, _ := strings.Cut(strings.TrimPrefix(label, "//"), ":")
 		output := path.Join("testlogs", pkg, name, "test.xml")
 		status, testCase := "PASSED", passingRigCase
-		if result == "failed" {
+		switch result {
+		case "failed", "failed_beside_build_failed":
 			status, testCase = "FAILED", failingRigCase
+		case "timeout":
+			status, testCase = "TIMEOUT", failingRigCase
 		}
 		bep.WriteString(bepAttempt(label, config, status, output))
 		bep.WriteString(bepSummary(label, config, status))
 		objects[output] = []byte(`<testsuite name="worker">` + testCase + `</testsuite>`)
+		switch result {
+		case "halted":
+			bep.WriteString(bepCompletion(label, "halted", true) + bepHaltedTest(label, "halted"))
+		case "failed_beside_build_failed":
+			bep.WriteString(bepCompletion(label, "other", false))
+		}
 	}
 	if len(part.Targets) != 0 {
 		bep.WriteString(bepEnd(exit))

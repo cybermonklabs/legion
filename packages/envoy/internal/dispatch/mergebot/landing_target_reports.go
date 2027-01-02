@@ -61,7 +61,7 @@ func (l *landing) proveGroupTargets(ctx context.Context, members []memberGroupTa
 		return false, errors.New("the bot has no group target report reader")
 	}
 	push, run := stagingPushPosition(l.s.Pushes)
-	evidence, err := l.b.GroupTargets(ctx, l.s, push)
+	evidence, err := l.groupTargetEvidence(ctx, push)
 	if err != nil || evidence == nil {
 		return false, err
 	}
@@ -99,4 +99,29 @@ func (l *landing) proveGroupTargets(ctx context.Context, members []memberGroupTa
 	l.b.log().Info("dispatch: merge bot: members leave the landing alone; the others merge from the same staging commit with no new test",
 		"repo", l.s.Repo, "staging", l.s.ID, "reason", reason)
 	return false, errMembersLeft
+}
+
+func (l *landing) groupTargetEvidence(ctx context.Context, push int) (GroupTargetEvidence, error) {
+	evidence, err := l.b.GroupTargets(ctx, l.s, push)
+	if err != nil || evidence == nil {
+		return nil, err
+	}
+	at := slices.IndexFunc(l.s.Pushes, func(p StagingPush) bool { return p.N == push })
+	if at < 0 || len(l.s.Pushes[at].Named) == 0 {
+		return evidence, nil
+	}
+	first, err := l.b.GroupTargets(ctx, l.s, l.s.Pushes[at].NamedOf)
+	if err != nil || first == nil {
+		return nil, err
+	}
+	return namedRunEvidence{named: evidence, first: first}, nil
+}
+
+type namedRunEvidence struct{ named, first GroupTargetEvidence }
+
+func (e namedRunEvidence) Proves(number int, head string, check GroupTargetCheck) (selected, passed bool) {
+	if selected, passed := e.named.Proves(number, head, check); selected {
+		return true, passed
+	}
+	return e.first.Proves(number, head, check)
 }

@@ -356,12 +356,15 @@ const (
 	LeftFromFork = string(LeftOutFromFork)
 )
 
-// Reasons for a staging push.
+// Reasons for a staging push. PushSecondRun is the second run of a failed run's failed tests at
+// the same staging commit (R5) on the build service: a named-test run (StagingPush.Named), or a run
+// of the full list where a list cannot stand for it.
 const (
 	PushFirst         = "first"
 	PushOutsideCancel = "outside_cancel"
 	PushRunsAgain     = "runs_again"
 	PushRetry         = "retry"
+	PushSecondRun     = "second_run"
 )
 
 // Staging keeps the built chain, pushes, recovery and verdict of one selected group.
@@ -420,7 +423,10 @@ type StagingCooldown struct {
 	Active bool
 }
 
-// StagingPush is a persisted intent, written before the worker pushes its ref.
+// StagingPush is a persisted intent, written before the worker pushes its ref. Named holds the
+// targets of a named-test run, which tests only them at the staging commit; it is nil for a run of
+// the full list. NamedOf is the push whose failed tests a second run runs once more, for a second
+// run of the full list too, and for each push that repeats a second run with no result.
 type StagingPush struct {
 	N            int
 	Ref          string
@@ -446,6 +452,8 @@ type StagingPush struct {
 	// CancelWorks is each lost work stored for the push, ordered by work, with the run it was lost
 	// from and when the bot stored it. Only the reads of a day's stagings fill it.
 	CancelWorks []StagingCancelWork
+	Named       []string
+	NamedOf     int
 }
 
 // StagingCancelWork is one row of merge_bot_staging_cancels: a work the bot stored as lost from

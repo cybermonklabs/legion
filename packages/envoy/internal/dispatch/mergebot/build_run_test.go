@@ -23,12 +23,15 @@ type buildStagings struct {
 	staging              *Staging
 	ended                []StagingVerdict
 	unknown              []string
+	stalled              []string
+	stalledAt            []StagingProgress
 	pushes               []StagingPush
 	pushParents          []buildPushParent
 	cancels              map[string]int
 	left                 [][]StagingLeft
 	followers, discarded []string
 	failEnds             int
+	holdErr              error
 }
 
 type buildPushParent struct {
@@ -52,11 +55,17 @@ func (s *buildStagings) EndStaging(_ context.Context, _ string, _ uuid.UUID, _ i
 }
 
 func (s *buildStagings) StagingUnitHold(context.Context, string, []Member) (StagingHold, error) {
-	return StagingHold{}, nil
+	return StagingHold{}, s.holdErr
 }
 
 func (s *buildStagings) EndUnknownStaging(_ context.Context, _ string, _ uuid.UUID, _ int, _ int64, reason string, _ bool, _ string, _ map[int]string) (bool, error) {
 	s.unknown = append(s.unknown, reason)
+	return true, nil
+}
+
+func (s *buildStagings) EndStalledStaging(_ context.Context, _ string, _ uuid.UUID, expected StagingProgress, reason, _ string, _ map[int]string) (bool, error) {
+	s.stalled = append(s.stalled, reason)
+	s.stalledAt = append(s.stalledAt, expected)
 	return true, nil
 }
 
@@ -123,18 +132,22 @@ func (r *buildRig) draftInWindow(b *Bot, number int) {
 	b.latest[r.s.Repo] = seen
 }
 
+// TestMergeBotBuildServiceReadsReadinessAtTheRunsEnd: a member that is not ready at a run's end
+// leaves, not ready. After a failed first run it leaves at the end of the second run, which the
+// others still take.
 func TestMergeBotBuildServiceReadsReadinessAtTheRunsEnd(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		end  func(r *buildRig)
-		want StagingVerdict
+		name   string
+		end    func(r *buildRig)
+		second bool
+		want   StagingVerdict
 	}{
-		{"passed", func(r *buildRig) { r.partsRun(nil) }, StagingPassed},
+		{"passed", func(r *buildRig) { r.partsRun(nil) }, false, StagingPassed},
 		{"failed", func(r *buildRig) {
 			r.partsRun(map[int]jobRun{1: {objects: r.partObjects(1, 3, map[string]string{"//a:a_test": "failed"})}})
-		}, StagingNotReady},
-		{"no_result", func(r *buildRig) { r.lostRun(jobRun{end: "failed:DeadlineExceeded"}) }, StagingNotReady},
+		}, true, StagingPassed},
+		{"no_result", func(r *buildRig) { r.lostRun(jobRun{end: "failed:DeadlineExceeded"}) }, false, StagingNotReady},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -143,8 +156,13 @@ func TestMergeBotBuildServiceReadsReadinessAtTheRunsEnd(t *testing.T) {
 			b, stagings := r.bot()
 			r.draftInWindow(b, 1)
 			r.stepBot(b)
-			if !slices.Equal(stagings.ended, []StagingVerdict{tc.want}) || len(stagings.unknown) != 0 || len(stagings.pushes) != 0 || len(stagings.cancels) != 0 {
-				t.Fatalf("ends %v %v, pushes %v, cancels %v; want the staging to end %s with no new push", stagings.ended, stagings.unknown, stagings.pushes, stagings.cancels, tc.want)
+			pushes := 0
+			if tc.second {
+				r.finishSecondRun(b, stagings, func() { r.partsRun(nil) }, "//a:a_test")
+				pushes = 1
+			}
+			if !slices.Equal(stagings.ended, []StagingVerdict{tc.want}) || len(stagings.unknown) != 0 || len(stagings.pushes) != pushes || len(stagings.cancels) != 0 {
+				t.Fatalf("ends %v %v, pushes %v, cancels %v; want the staging to end %s after %d further pushes", stagings.ended, stagings.unknown, stagings.pushes, stagings.cancels, tc.want, pushes)
 			}
 			if left := stagings.left[0]; len(left) != 1 || left[0].Number != 1 || left[0].Reason != LeftNotReady || left[0].Test != string(LeftOutDraft) {
 				t.Fatalf("departures %+v; want #1 alone, not ready as a draft at the run's end", left)
@@ -154,6 +172,13 @@ func TestMergeBotBuildServiceReadsReadinessAtTheRunsEnd(t *testing.T) {
 }
 
 func (r *buildRig) stepBot(b *Bot) {
+	r.t.Helper()
+	if err := r.stepBotErr(b); err != nil {
+		r.t.Fatalf("step: %v", err)
+	}
+}
+
+func (r *buildRig) stepBotErr(b *Bot) error {
 	r.t.Helper()
 	r.now = r.now.Add(time.Second)
 	if b.testerOf(r.s) == nil {
@@ -167,9 +192,19 @@ func (r *buildRig) stepBot(b *Bot) {
 		}
 		r.s.Pushes = append([]StagingPush{first}, stagings.pushes...)
 	}
-	if _, err := b.stepTester(context.Background(), r.s, r.push, r.now, &causeCache{}); err != nil {
-		r.t.Fatalf("step: %v", err)
+	_, err := b.stepTester(context.Background(), r.s, r.push, r.now, &causeCache{})
+	return err
+}
+
+func (r *buildRig) finishSecondRun(b *Bot, stagings *buildStagings, end func(), named ...string) {
+	r.t.Helper()
+	if len(stagings.ended)+len(stagings.unknown) != 0 || len(stagings.pushes) != 1 || stagings.pushes[0].Reason != PushSecondRun ||
+		!slices.Equal(stagings.pushes[0].Named, named) || stagings.pushes[0].NamedOf != r.push.N {
+		r.t.Fatalf("ends %v %v, pushes %v; want one second run of %v after push %d", stagings.ended, stagings.unknown, stagings.pushes, named, r.push.N)
 	}
+	r.push = stagings.pushes[0]
+	end()
+	r.stepBot(b)
 }
 
 func (r *buildRig) lostRun(run jobRun) BuildRead {
@@ -286,14 +321,18 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 	t.Run("failed_test_exit0", func(t *testing.T) {
 		t.Parallel()
 		r := newBuildRig(t)
-		read := r.partsRun(map[int]jobRun{1: {objects: r.partObjects(1, 3, map[string]string{failedLabel: "failed"})}})
-		if read.State != BuildFailed || len(read.Failures.Jobs) != 1 {
-			t.Fatalf("state %v (%s), %d failed parts; want a failure of one part", read.State, read.Reason, len(read.Failures.Jobs))
+		end := func() {
+			read := r.partsRun(map[int]jobRun{1: {objects: r.partObjects(1, 3, map[string]string{failedLabel: "failed"})}})
+			if read.State != BuildFailed || len(read.Failures.Jobs) != 1 {
+				t.Fatalf("state %v (%s), %d failed parts; want a failure of one part", read.State, read.Reason, len(read.Failures.Jobs))
+			}
 		}
+		end()
 		b, stagings := r.bot()
 		r.stepBot(b)
-		if len(stagings.pushes) != 0 || len(stagings.cancels) != 0 || len(stagings.ended)+len(stagings.unknown) != 1 {
-			t.Fatalf("pushes %v, cancels %v, ends %v %v: want R5's one verdict, no run again", stagings.pushes, stagings.cancels, stagings.ended, stagings.unknown)
+		r.finishSecondRun(b, stagings, end, failedLabel)
+		if len(stagings.pushes) != 1 || len(stagings.cancels) != 0 || len(stagings.ended)+len(stagings.unknown) != 1 {
+			t.Fatalf("pushes %v, cancels %v, ends %v %v: want R5's one verdict after the second run, no run again", stagings.pushes, stagings.cancels, stagings.ended, stagings.unknown)
 		}
 	})
 	t.Run("failed_build_blocked_targets", func(t *testing.T) {
@@ -327,18 +366,41 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		}
 		t.Fatalf("no target report for blocked test %s", failedLabel)
 	})
+	t.Run("failed_build_blocked_targets_run_once_more", func(t *testing.T) {
+		t.Parallel()
+		r := newBuildRig(t)
+		r.targets = append(r.targets, buildTarget{Label: "//b:lib"}, buildTarget{Label: "//c:c_test", Test: true})
+		parts := r.toParts(jobRun{})
+		r.run(parts[0], jobRun{objects: r.partObjects(1, 1, map[string]string{"//b:lib": "build_failed", failedLabel: "aborted"})})
+		r.run(parts[1], jobRun{objects: r.partObjects(2, 0, nil)})
+		if read := r.read(); read.State != BuildFailed || len(read.Failures.Jobs) != 1 ||
+			!slices.Equal(read.Failures.Jobs[0].Failed, []string{"//b:lib"}) || !slices.Equal(read.Failures.Jobs[0].Blocked, []string{failedLabel}) {
+			t.Fatalf("read = %+v; want //b:lib failed and %s blocked in one part", read, failedLabel)
+		}
+		b, stagings := r.bot()
+		r.stepBot(b)
+		want := []string{failedLabel, "//b:lib"}
+		if len(stagings.ended)+len(stagings.unknown) != 0 || len(stagings.pushes) != 1 || stagings.pushes[0].Reason != PushSecondRun ||
+			!slices.Equal(stagings.pushes[0].Named, want) || stagings.pushes[0].NamedOf != r.push.N {
+			t.Fatalf("ends %v %v, pushes %+v; want one second run of %v after push %d, without the passing //b:b_test and //c:c_test",
+				stagings.ended, stagings.unknown, stagings.pushes, want, r.push.N)
+		}
+	})
 	t.Run("failed_unknown", func(t *testing.T) {
 		t.Parallel()
 		r := newBuildRig(t)
 		r.s.Members = r.s.Members[:1]
-		read := r.partsRun(map[int]jobRun{1: {objects: r.partObjects(1, 3, map[string]string{failedLabel: "failed"})}})
-		if read.State != BuildFailed {
-			t.Fatalf("state %v (%s), want a failure", read.State, read.Reason)
+		end := func() {
+			if read := r.partsRun(map[int]jobRun{1: {objects: r.partObjects(1, 3, map[string]string{failedLabel: "failed"})}}); read.State != BuildFailed {
+				t.Fatalf("state %v (%s), want a failure", read.State, read.Reason)
+			}
 		}
+		end()
 		b, stagings := r.bot()
 		r.stepBot(b)
-		if len(stagings.unknown) != 1 || len(stagings.pushes) != 0 {
-			t.Fatalf("unknown ends %v, pushes %v: want R5's unknown cause for a one-member unit", stagings.unknown, stagings.pushes)
+		r.finishSecondRun(b, stagings, end, failedLabel)
+		if len(stagings.unknown) != 1 || len(stagings.pushes) != 1 {
+			t.Fatalf("unknown ends %v, pushes %v: want R5's unknown cause for a one-member unit after its second run", stagings.unknown, stagings.pushes)
 		}
 	})
 	for _, tc := range []struct {
@@ -700,14 +762,18 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		t.Parallel()
 		r := newBuildRig(t)
 		r.s.Members = r.s.Members[:1]
-		objects := r.partObjects(1, 3, map[string]string{failedLabel: "failed"})
-		objects[BuildFailedObject] = []byte(`{"version":2,"complete":false,"targets_only":true,"oom_kills":{"machine":0,"cgroup":0},` +
-			`"global_names":[],"global_suffixes":[],"global_dirs":[],"packages":[],"targets":[{"label":"//a:a_test","status":"FAILED","inputs":[]}]}`)
-		if read := r.partsRun(map[int]jobRun{1: {objects: objects}}); read.State != BuildFailed {
-			t.Fatalf("state %v (%s), want a failure", read.State, read.Reason)
+		end := func() {
+			objects := r.partObjects(1, 3, map[string]string{failedLabel: "failed"})
+			objects[BuildFailedObject] = []byte(`{"version":2,"complete":false,"targets_only":true,"oom_kills":{"machine":0,"cgroup":0},` +
+				`"global_names":[],"global_suffixes":[],"global_dirs":[],"packages":[],"targets":[{"label":"//a:a_test","status":"FAILED","inputs":[]}]}`)
+			if read := r.partsRun(map[int]jobRun{1: {objects: objects}}); read.State != BuildFailed {
+				t.Fatalf("state %v (%s), want a failure", read.State, read.Reason)
+			}
 		}
+		end()
 		b, stagings := r.bot()
 		r.stepBot(b)
+		r.finishSecondRun(b, stagings, end, failedLabel)
 		if len(stagings.ended) != 0 || !slices.Equal(stagings.unknown, []string{"the failed targets do not identify a unique responsible member of this unit"}) {
 			t.Fatalf("ends %v, left %+v, unknown %v: want the member to run once more alone on main", stagings.ended, stagings.left, stagings.unknown)
 		}
@@ -973,6 +1039,7 @@ func TestBuildServiceDoesNotRetryNonSetupFailures(t *testing.T) {
 	for _, tc := range []struct {
 		name, events, finish, writerClass string
 		otherPartFails, attempt           bool
+		secondRunsAgain                   bool
 		verdict                           StagingVerdict
 		leftTest, leftLog                 string
 	}{
@@ -981,7 +1048,7 @@ func TestBuildServiceDoesNotRetryNonSetupFailures(t *testing.T) {
 		{name: "compile_after_eviction", events: eviction + compile, verdict: StagingSplits},
 		{name: "compile_action", events: bepFailedAction(target, "compile", 1, rigCompileDetail) + eviction,
 			writerClass: rigEvictionClass, verdict: StagingSplits},
-		{name: "later_test_failure", events: eviction, writerClass: rigEvictionClass, otherPartFails: true, verdict: StagingLeaves, leftTest: later},
+		{name: "later_test_failure", events: eviction, writerClass: rigEvictionClass, otherPartFails: true, secondRunsAgain: true},
 		{name: "after_test_progress", events: prepare + `{"id":{"testProgress":{"label":"//a:a_test"}},"testProgress":{}}` + "\n",
 			writerClass: rigPrepareClass, verdict: StagingSplits},
 		{name: "after_cached_result", events: prepare + `{"id":{"testResult":{"label":"//a:a_test"}},"testResult":{"cachedLocally":true}}` + "\n",
@@ -1019,7 +1086,7 @@ func TestBuildServiceDoesNotRetryNonSetupFailures(t *testing.T) {
 		{name: "malformed_worker_detail", events: bepBuildFailure(target, "worker", `{"worker":{"code":"PREPARE_FAILURE","spawnExitCode":null}}`),
 			writerClass: rigPrepareClass, verdict: StagingSplits},
 		{name: "writer_with_no_class", events: prepare, verdict: StagingSplits},
-		{name: "after_test_attempt", events: eviction, writerClass: rigEvictionClass, attempt: true, verdict: StagingSplits},
+		{name: "after_test_attempt", events: eviction, writerClass: rigEvictionClass, attempt: true, secondRunsAgain: true},
 		{name: "writer_hint_only", events: bepBuildFailure(target, "cache", `{"message":"spawn.REMOTE_CACHE_EVICTED"}`),
 			writerClass: rigEvictionClass, verdict: StagingSplits},
 		{name: "wrong_detail_category", events: bepBuildFailure(target, "cache", `{"spawn.REMOTE_CACHE_EVICTED":{}}`),
@@ -1034,44 +1101,69 @@ func TestBuildServiceDoesNotRetryNonSetupFailures(t *testing.T) {
 			if tc.attempt {
 				r.targets = append(r.targets, buildTarget{Label: "//c:c_test", Test: true})
 			}
-			parts := r.toParts(jobRun{})
-			objects := r.partObjects(1, 1, map[string]string{target: "missing"})
-			bep := strings.TrimSuffix(string(objects[BuildBEPObject]), bepEnd(1))
-			finish := tc.finish
-			if finish == "" {
-				finish = bepEnd(1)
-			}
-			objects[BuildBEPObject] = []byte(bep + tc.events + finish)
 			log := "cache miss"
 			if tc.writerClass == ownBuildFailureClass {
 				log = rigCompileLog
 			}
-			objects[BuildFailedObject] = rigFailedTargetFile(target, "FAILED_TO_BUILD", tc.writerClass, log,
-				tc.writerClass != "" && tc.writerClass != ownBuildFailureClass)
-			r.run(parts[0], jobRun{objects: objects})
-			other := r.partObjects(2, 0, nil)
-			if tc.otherPartFails {
-				other = r.partObjects(2, 3, map[string]string{later: "failed"})
-				other[BuildFailedObject] = rigFailedTargetFile(later, "FAILED", "", "", false)
+			fail := func() []string {
+				parts := r.toParts(jobRun{})
+				objects := r.partObjects(1, 1, map[string]string{target: "missing"})
+				bep := strings.TrimSuffix(string(objects[BuildBEPObject]), bepEnd(1))
+				finish := tc.finish
+				if finish == "" {
+					finish = bepEnd(1)
+				}
+				objects[BuildBEPObject] = []byte(bep + tc.events + finish)
+				objects[BuildFailedObject] = rigFailedTargetFile(target, "FAILED_TO_BUILD", tc.writerClass, log,
+					tc.writerClass != "" && tc.writerClass != ownBuildFailureClass)
+				r.run(parts[0], jobRun{objects: objects})
+				other := r.partObjects(2, 0, nil)
+				if tc.otherPartFails {
+					other = r.partObjects(2, 3, map[string]string{later: "failed"})
+					other[BuildFailedObject] = rigFailedTargetFile(later, "FAILED", "", "", false)
+				}
+				r.run(parts[1], jobRun{objects: other})
+				return parts
 			}
-			r.run(parts[1], jobRun{objects: other})
+			named := []string{target}
+			if tc.otherPartFails {
+				named = append(named, later)
+			}
+			runs := [][]string{fail()}
 			b, stagings := r.bot()
 			b.StagingGitHub = memberChanges{changes: map[int]MemberChange{
 				1: {Number: 1, Files: []string{"a/a.go", "b/b.go"}},
 				2: {Number: 2, Files: []string{"other.txt"}},
 			}}
 			r.stepBot(b)
-			if !slices.Equal(stagings.ended, []StagingVerdict{tc.verdict}) || len(stagings.pushes) != 0 || len(stagings.cancels) != 0 {
-				t.Fatalf("ends %v, pushes %v, cancels %v; want %s without retry", stagings.ended, stagings.pushes, stagings.cancels, tc.verdict)
+			if len(stagings.cancels) != 0 {
+				t.Fatalf("cancels %v after the first run; want no retry", stagings.cancels)
 			}
+			r.finishSecondRun(b, stagings, func() { runs = append(runs, fail()) }, named...)
 			results := r.jr.kinds(BuildResult)
-			if len(results) != 1 || results[0].Result != "failed" ||
-				!slices.ContainsFunc(results[0].FailedParts, func(part BuildFailedPart) bool {
-					return part.Job == parts[0] && part.File != nil && slices.ContainsFunc(part.File.Targets, func(f FailedTarget) bool {
-						return f.Label == target && f.Status == "FAILED_TO_BUILD" && f.Class == tc.writerClass && f.Log == log
-					})
-				}) {
-				t.Fatalf("results %+v; want the original red record for %s", results, target)
+			if len(results) != len(runs) {
+				t.Fatalf("results %+v; want one for each of the %d runs", results, len(runs))
+			}
+			judged := len(runs)
+			if tc.secondRunsAgain {
+				if len(stagings.ended) != 0 || len(stagings.pushes) != 2 || stagings.pushes[1].Reason != PushRunsAgain ||
+					!slices.Equal(stagings.pushes[1].Named, named) || stagings.pushes[1].NamedOf != 1 || results[1].Result != "none" {
+					t.Fatalf("ends %v, pushes %v, results %+v; want the second run, with no test attempt beside the eviction, to run again with the same named tests",
+						stagings.ended, stagings.pushes, results)
+				}
+				judged = 1
+			} else if !slices.Equal(stagings.ended, []StagingVerdict{tc.verdict}) || len(stagings.pushes) != 1 || len(stagings.cancels) != 0 {
+				t.Fatalf("ends %v, pushes %v, cancels %v; want %s after the second run, without retry", stagings.ended, stagings.pushes, stagings.cancels, tc.verdict)
+			}
+			for i, parts := range runs[:judged] {
+				if results[i].Result != "failed" ||
+					!slices.ContainsFunc(results[i].FailedParts, func(part BuildFailedPart) bool {
+						return part.Job == parts[0] && part.File != nil && slices.ContainsFunc(part.File.Targets, func(f FailedTarget) bool {
+							return f.Label == target && f.Status == "FAILED_TO_BUILD" && f.Class == tc.writerClass && f.Log == log
+						})
+					}) {
+					t.Fatalf("results %+v; want the original red record for %s", results, target)
+				}
 			}
 			if tc.verdict == StagingLeaves {
 				left := stagings.left[0]
@@ -1081,13 +1173,14 @@ func TestBuildServiceDoesNotRetryNonSetupFailures(t *testing.T) {
 				}
 			}
 			if tc.otherPartFails {
-				if len(results[0].FailedParts) != 2 ||
-					!slices.ContainsFunc(results[0].FailedParts, func(part BuildFailedPart) bool {
-						return part.Job == parts[1] && part.File != nil && slices.ContainsFunc(part.File.Targets, func(f FailedTarget) bool {
+				first := results[0]
+				if len(first.FailedParts) != 2 ||
+					!slices.ContainsFunc(first.FailedParts, func(part BuildFailedPart) bool {
+						return part.Job == runs[0][1] && part.File != nil && slices.ContainsFunc(part.File.Targets, func(f FailedTarget) bool {
 							return f.Label == later && f.Status == "FAILED"
 						})
 					}) {
-					t.Fatalf("results %+v; want the later part's test failure alongside the eviction", results)
+					t.Fatalf("results %+v; want the later part's test failure alongside the eviction", first)
 				}
 			}
 		})

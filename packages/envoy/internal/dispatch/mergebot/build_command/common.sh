@@ -115,6 +115,14 @@ compatible "$out/label-kinds.other" "--platforms=$MB_ARM_PLATFORM" >"$out/arm"
 cat "$out/native" "$out/arm" >"$out/compatible"
 awk 'FILENAME == ARGV[1] { ok[$0] = 1; next } !ok[$NF] { print $NF, "incompatible" }' "$out/arm" "$out/label-kinds.other" >>"$out/dropped"
 sort -u -o "$out/dropped" "$out/dropped"
+if [[ -n ${MB_TARGETS:-} ]]; then
+	base64 -d <<<"$MB_TARGETS" | gzip -d | sort -u >"$out/named"
+	for list in native arm; do
+		awk 'FILENAME == ARGV[1] { named[$0] = 1; next } named[$0]' "$out/named" "$out/$list" >"$out/$list.named"
+		mv "$out/$list.named" "$out/$list"
+	done
+	cat "$out/native" "$out/arm" >"$out/compatible"
+fi
 awk 'FILENAME == ARGV[1] { keep[$0] = 1; next } keep[$NF]' "$out/compatible" "$out/label-kinds.all" >"$out/label-kinds"
 awk '{ print $NF }' "$out/label-kinds" | sort -u >"$out/targets.txt"
 sha256sum "$out/targets.txt" | cut -d' ' -f1 >"$out/targets.sha256"

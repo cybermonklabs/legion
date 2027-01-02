@@ -103,3 +103,38 @@ func TestBuildServiceLossAtTheTestLimitDeletesAJobCreatedBeforeItsCommit(t *test
 			r.mgr.deletes, slices.Collect(maps.Keys(r.mgr.jobs)), peer)
 	}
 }
+
+// TestALostSecondRunRunsAgainAsTheSameSecondRun: a second run whose started build reaches its test
+// limit with no result runs again with its named targets and its first run, a second run of the
+// full list too, so the repeat keeps the second run's command and judgment.
+func TestALostSecondRunRunsAgainAsTheSameSecondRun(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		named []string
+	}{
+		{"named", []string{"//a:a_test"}},
+		{"full_list", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newBuildRig(t)
+			second := StagingPush{N: 2, Ref: "automation/merge-bot-build/x/2", Reason: PushSecondRun, Named: tc.named, NamedOf: 1}
+			if err := r.jr.AppendBuildEvent(t.Context(), BuildEvent{Repo: r.s.Repo, Staging: r.s.ID, Push: second.N, Kind: BuildJobIntent,
+				Job: "mbb-2-plan", Role: BuildRolePlan, Arch: "amd64", Token: "second", Named: tc.named, Commit: r.s.SHA, At: r.now}); err != nil {
+				t.Fatal(err)
+			}
+			stagings := &lossCommitStagings{buildStagings: &buildStagings{staging: &r.s}, beforeCommit: func() {}}
+			b := &Bot{Modes: Modes{r.s.Repo: ModeStage}, Stagings: stagings, BuildTester: r.tester, NewStagingTester: TesterBuild}
+			s := r.s
+			s.Pushes = []StagingPush{r.push, second}
+			if lost, err := b.loseUnendedTest(t.Context(), s, r.now.Add(48*time.Hour)); !lost || err != nil {
+				t.Fatalf("loseUnendedTest = %v, %v; want the second run lost", lost, err)
+			}
+			if len(stagings.pushes) != 1 || stagings.pushes[0].N != 3 || stagings.pushes[0].Reason != PushRunsAgain ||
+				!slices.Equal(stagings.pushes[0].Named, tc.named) || stagings.pushes[0].NamedOf != 1 {
+				t.Fatalf("pushes after the loss %+v; want push 3 to run push 1's second run again with named %v", stagings.pushes, tc.named)
+			}
+		})
+	}
+}
