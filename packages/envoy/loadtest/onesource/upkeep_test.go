@@ -49,14 +49,16 @@ func TestTheUpkeepOfTheSearchIsWaitedForUntilTheOlderOneIsGone(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = later.Close(t.Context()) })
-	begins := time.AfterFunc(100*time.Millisecond, func() {
-		if _, err := later.Exec(t.Context(), `update search_upkeep_state set activated_at = now()`); err != nil {
-			t.Error(err)
-		}
+	begun := make(chan error, 1)
+	time.AfterFunc(100*time.Millisecond, func() {
+		_, err := later.Exec(t.Context(), `update search_upkeep_state set activated_at = now()`)
+		begun <- err
 	})
-	defer begins.Stop()
 	if whole, said := upkept(time.Minute); !whole || strings.Count(said, `"has_begun":false`) != 1 || strings.Count(said, `"has_begun":true`) != 1 {
 		t.Errorf("it begins while the program waits: %v, %s", whole, said)
+	}
+	if err := <-begun; err != nil {
+		t.Error(err)
 	}
 }
 

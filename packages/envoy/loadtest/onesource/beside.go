@@ -204,24 +204,38 @@ func (b *Beside) pace(running, whole context.Context, pace Pace, first, end time
 }
 
 func (b *Beside) locks(ctx context.Context, db *pgx.Conn, seen *samples) error {
-	last := b.Now()
+	var last *time.Time
 	for pause(ctx, lockEvery) == nil {
-		waiting, err := column(ctx, db, `select a.query_id::text from pg_locks l join pg_stat_activity a using (pid) where not l.granted and a.query_id is not null and a.datname = current_database()`)
+		rows, err := db.Query(ctx, `with look as materialized (select clock_timestamp() as at)
+			select look.at, coalesce(w.id, ''), coalesce(1000 * extract(epoch from look.at - greatest(w.since, $1::timestamptz)), 0)::float8 from look left join lateral (
+				select a.query_id::text as id, coalesce(l.waitstart, look.at) as since from pg_locks l join pg_stat_activity a using (pid)
+				where not l.granted and a.query_id is not null and a.datname = current_database()) w on true`, last)
+		var waits []wait
+		if err == nil {
+			waits, err = pgx.CollectRows(rows, pgx.RowToStructByPos[wait])
+		}
 		if ctx.Err() != nil {
 			return nil
 		}
 		if err != nil {
 			return Fail("the waits for a lock", err)
 		}
-		now := b.Now()
 		seen.mu.Lock()
-		for _, id := range waiting {
-			seen.locks[id] += milliseconds(now.Sub(last))
+		for _, one := range waits {
+			if one.Statement != "" {
+				seen.locks[one.Statement] += max(one.Ms, 0)
+			}
+			last = &one.At
 		}
 		seen.mu.Unlock()
-		last = now
 	}
 	return nil
+}
+
+type wait struct {
+	At        time.Time
+	Statement string
+	Ms        float64
 }
 
 func (b *Beside) ids() (ids []int64) {
