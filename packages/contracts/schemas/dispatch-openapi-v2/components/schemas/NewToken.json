@@ -1,0 +1,49 @@
+{
+  "properties": {
+    "expires_at": {
+      "description": "When the token stops working: after now, and at most 366 days after it. Without it, 90 days after now.",
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "name": {
+      "description": "More than space alone. The space around it is not kept.",
+      "minLength": 1,
+      "type": "string"
+    },
+    "projects": {
+      "description": "The projects that the token is held to, each one that the caller sees, and at most 16 different ones. A restricted member names one or more, and so does a caller whose own token lists projects, for a token that writes. A token that only reads lists none.",
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "scopes": {
+      "description": "What the token may do: of these, each that the caller's own credential holds, and read, which every caller may give. Without it, the token gets person and approve, as far as the caller holds them. approve needs person beside it. read makes a token that only reads, and stands alone or beside person.",
+      "items": {
+        "enum": [
+          "person",
+          "approve",
+          "p0",
+          "settings",
+          "issue-create",
+          "read"
+        ],
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "name"
+  ],
+  "type": "object"
+}
