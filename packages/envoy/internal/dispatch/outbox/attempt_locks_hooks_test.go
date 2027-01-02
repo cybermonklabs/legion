@@ -169,16 +169,17 @@ func TestTheEndOfAKeptCopyWaitsForTheRelayThatRecordsTheCopy(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		recorded bool
+		failure  string
 		end      func(ctx context.Context, outbox *Outbox, post listenerwire.DispatchPost) error
 	}{
-		{"read from its notice", false, func(ctx context.Context, outbox *Outbox, post listenerwire.DispatchPost) error {
+		{"read from its notice", false, hourEndedFailure(role), func(ctx context.Context, outbox *Outbox, post listenerwire.DispatchPost) error {
 			return inHolderTransaction(ctx, outbox.deps, outbox.instance, "the notice of a kept copy",
 				func(ctx context.Context, tx pgx.Tx) (holderWrite, error) {
 					written, _, err := settleKeptDelivery(ctx, outbox.deps, tx, post, bus.KeptCopyExpiry{EventID: envelope, Role: role})
 					return written, err
 				})
 		}},
-		{"recorded before", true, func(ctx context.Context, outbox *Outbox, post listenerwire.DispatchPost) error {
+		{"recorded before", true, model.KeptDeliveryFailure(role, 0, false, "", ""), func(ctx context.Context, outbox *Outbox, post listenerwire.DispatchPost) error {
 			return settleRecordedKeptEnd(ctx, outbox.deps, outbox.instance, attempts.KeptCopy{PostID: post.ID, Role: role, EnvelopeID: envelope})
 		}},
 	} {
@@ -187,7 +188,7 @@ func TestTheEndOfAKeptCopyWaitsForTheRelayThatRecordsTheCopy(t *testing.T) {
 			rig := newRoleRig(t)
 			seedIssue(t, rig.database, "T-1", nil)
 			post := seedRolePost(t, rig.database, listenerwire.DispatchPostComment, role)
-			pending := roleAttempt{attempt: 1, delivery: "aside", session: sqlNull, envelope: sqlNull, state: model.DeliveryStatePending, failure: sqlNull}
+			pending := roleAttempt{attempt: 1, delivery: "aside", session: sqlNull, envelope: sqlNull, state: model.DeliveryStatePending, failure: sqlNull, expiryEnvelope: sqlNull}
 			seedRoleAttempts(t, rig.database, post, role, pending)
 			if tc.recorded {
 				seedExec(t, rig.database, "the end of the copy, recorded before the relay's commit", `
@@ -213,7 +214,7 @@ func TestTheEndOfAKeptCopyWaitsForTheRelayThatRecordsTheCopy(t *testing.T) {
 			}
 			queued := pending
 			queued.state, queued.envelope = model.DeliveryStateQueued, envelope
-			if got, want := roleAttempts(t, rig.database, post), []roleAttempt{expiredAttempt(queued)}; !slices.Equal(got, want) {
+			if got, want := roleAttempts(t, rig.database, post), []roleAttempt{expiredAttemptWith(queued, tc.failure)}; !slices.Equal(got, want) {
 				t.Errorf("the attempts are %+v, want %+v", got, want)
 			}
 		})
