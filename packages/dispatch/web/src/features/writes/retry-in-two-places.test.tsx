@@ -8,8 +8,8 @@ import { signedInClient } from "../../__tests__/reloaded-write";
 import { answerArtifactReviews } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { NetworkError } from "../../api/client";
+import { SEND_DEADLINE_MS } from "../../lib/send-deadline";
 import { ApprovalChip } from "../doc/ApprovalChip";
-import { SEND_DEADLINE_MS } from "./keyed-write";
 import { PendingWritesIndicator } from "./PendingWritesIndicator";
 import { writesOf } from "./useWrites";
 

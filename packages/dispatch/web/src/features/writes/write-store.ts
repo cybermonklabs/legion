@@ -14,15 +14,16 @@ import {
   type WriteRequest,
 } from "../../api/client";
 import { askSignInAgain, invalidateWaitingForPaused, signedInLogin } from "../../api/query-client";
+import { endNamedWrite } from "../../lib/browser-timings";
+import { SEND_DEADLINE_MS } from "../../lib/send-deadline";
+import { newSendKey } from "../../lib/send-key";
 import {
   holdHandOff,
   pressLive,
   pressOfWrite,
   pressWriteOut,
   type WritePress,
-} from "../../components/focus-place";
-import { endNamedWrite } from "../../lib/browser-timings";
-import { newSendKey } from "../../lib/send-key";
+} from "../../lib/write-press";
 import { isConflict } from "./conflicts";
 import { indexedDbFiles, type KeptFiles } from "./kept-files";
 import {
@@ -31,7 +32,6 @@ import {
   endingOf,
   KEYED_SEND_ATTEMPT_MS,
   retriesUnderItsKey,
-  SEND_DEADLINE_MS,
   SendStoppedError,
   type Unseen,
   unseenUnderANewKey,

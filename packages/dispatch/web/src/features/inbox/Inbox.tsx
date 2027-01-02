@@ -18,7 +18,6 @@ import { useWithdrawnItems } from "../../api/withdrawn-items";
 import { BarAction, type BarActionProps } from "../../components/BarAction";
 import { type ControlSize, controlPadding } from "../../components/control-names";
 import { EmptyState } from "../../components/EmptyState";
-import { ownStopOf, pressMadeIn } from "../../components/focus-place";
 import { useHeldThroughAnswer, useReadPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { ControlRow } from "../../components/list/ControlRow";
@@ -33,16 +32,19 @@ import { PeopleReads } from "../../components/people-read";
 import { SearchBox, type SearchBoxProps } from "../../components/SearchBox";
 import type { SegmentedControlProps } from "../../components/SegmentedControl";
 import { focusListStop, SelectionBar, type SelectionOverflow } from "../../components/SelectionBar";
-import { DIALOG_SCOPE, type KeyBinding, type KeymapScope, takesText } from "../../hooks/keymap";
+import { DIALOG_SCOPE, type KeyBinding, type KeymapScope } from "../../hooks/keymap";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../../hooks/useDialog";
 import { useFocusHandOff, useLeavingWatch } from "../../hooks/useFocusHandOff";
+import { ownStopOf } from "../../lib/focusable";
 import {
   capSearchQuery,
   useAddressNavigate,
   useNavigationState,
   usePageAddress,
 } from "../../lib/page-address";
+import { pressMadeIn } from "../../lib/reader-press";
 import { focusIsLoose } from "../../lib/roving";
+import { takesText } from "../../lib/takes-text";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   dangerText,

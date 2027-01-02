@@ -5,7 +5,6 @@ import type { QueryClient } from "@tanstack/react-query";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ApiError, api } from "../api/client";
-import { focusLost } from "../components/focus-place";
 import {
   installInboxApiMocks,
   issueAsk,
@@ -27,6 +26,7 @@ import {
 } from "../features/inbox/inbox-page-fixture";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { replyRow } from "../features/threads/replies-fixture";
+import { focusLost } from "../lib/focus-loss";
 import { afterFrameAndTasks } from "./frames";
 import { watchMoves } from "./laid-out-rows";
 import { permutations } from "./permutations";

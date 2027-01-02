@@ -8,7 +8,6 @@ import {
 import { type ReactNode, useMemo } from "react";
 import { api, isReadRefusal } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
-import { focusableIn } from "../../components/focus-place";
 import { LoadingLine } from "../../components/LoadingLine";
 import { Timestamp } from "../../components/list/age";
 import { PinButton } from "../../components/PinButton";
@@ -16,6 +15,7 @@ import { QueryError } from "../../components/QueryError";
 import { RowWindow, useWindowRow } from "../../components/RowWindow";
 import { ONE_POPULATION, queryContinuation } from "../../components/row-paging";
 import { useNextPageFocus } from "../../hooks/useNextPageFocus";
+import { focusableIn } from "../../lib/focusable";
 import { newDividerLine, textMutedOnCanvas } from "../../theme/classes";
 import { linkText } from "../../theme/shell-classes";
 import { writePin } from "../issue/pin-write";

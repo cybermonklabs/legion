@@ -1,8 +1,8 @@
 import { type RefCallback, type RefObject, useCallback, useLayoutEffect, useRef } from "react";
-
-import { focusLost, ownStopOf } from "../../components/focus-place";
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
+import { focusLost } from "../../lib/focus-loss";
+import { ownStopOf } from "../../lib/focusable";
 import { ENTRY_CONTROLS } from "../../lib/roving";
 import { bringOnScreen, inRoom } from "./identity-block";
 

@@ -32,8 +32,8 @@ import {
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { dismissedThreadsQuery, myAgreementsKey, myAnswersQuery } from "../../api/queries";
-import { pressMadeIn } from "../../components/focus-place";
 import { appKeymap } from "../../hooks/keymap";
+import { pressMadeIn } from "../../lib/reader-press";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/routes";
 import { replyRow } from "../threads/replies-fixture";

@@ -22,8 +22,9 @@ import {
   type WriteBounds,
 } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
+import { SEND_DEADLINE_MS } from "../../lib/send-deadline";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
-import { SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
+import { SendStoppedError } from "../writes/keyed-write";
 import {
   AskReaches,
   AskRecipients,

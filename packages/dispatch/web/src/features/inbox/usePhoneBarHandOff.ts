@@ -1,11 +1,9 @@
 import { type RefObject, useEffect } from "react";
-import {
-  armAtRowMarks,
-  firstFocusableIn,
-  focusLost,
-  pressMadeIn,
-} from "../../components/focus-place";
 import { PHONE_READING_STRIP } from "../../components/list-pane/useListFocus";
+import { armAtRowMarks } from "../../lib/arm-hand-off";
+import { focusLost } from "../../lib/focus-loss";
+import { firstFocusableIn } from "../../lib/focusable";
+import { pressMadeIn } from "../../lib/reader-press";
 import type { InboxListPane } from "./inbox-list-pane";
 import type { InboxSelection } from "./useInboxSelection";
 

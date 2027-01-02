@@ -1,11 +1,12 @@
 import { CHOICE, CHOICE_ROW } from "@legion/design/ui";
 import { type ReactNode, useRef } from "react";
-
-import { focusableIn, landFirstInSight, useFocusLossOwner } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { useLateLoad } from "../../components/late-parts";
 import { loadPanelParts, usePanelParts } from "../../components/panel-parts-store";
 import { QueryError } from "../../components/QueryError";
+import { useFocusLossOwner } from "../../lib/focus-loss";
+import { focusableIn } from "../../lib/focusable";
+import { landFirstInSight } from "../../lib/land-in-sight";
 import { dialogGroupLegend } from "../../theme/settings-classes";
 import { EXPIRY_CHOICES, type ExpiryChoice } from "./agent-token-expiry";
 

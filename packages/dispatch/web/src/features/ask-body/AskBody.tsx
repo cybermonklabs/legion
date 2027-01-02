@@ -19,7 +19,6 @@ import { createPortal } from "react-dom";
 import type { WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { DeclineIcon, dsGhostControl, ReplyIcon } from "../../components/design-controls";
-import { ARM_ON_PRESS } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { askUrgency } from "../../components/list/urgency-words";
@@ -28,6 +27,7 @@ import { RefusableButton, refusableLook } from "../../components/RefusableButton
 import { KindBullet } from "../../components/RowMarks";
 import { useTooltips } from "../../components/tooltips";
 import { useMediaQuery } from "../../hooks/useDialog";
+import { ARM_ON_PRESS } from "../../lib/arm-hand-off";
 import { TIMING_ACTION } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
 import {

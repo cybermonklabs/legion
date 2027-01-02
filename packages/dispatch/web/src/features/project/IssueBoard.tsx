@@ -27,7 +27,6 @@ import { type BoardReadScope, boardPageQuery, boardProjectKey } from "../../api/
 import { projectLabelsQuery, userStateQuery } from "../../api/queries";
 import { useOpenedGroups } from "../../components/CappedGroup";
 import { EmptyState } from "../../components/EmptyState";
-import { useFocusLossOwner } from "../../components/focus-place";
 import { ControlRow } from "../../components/list/ControlRow";
 import { OpenedLabelsContext } from "../../components/list/labels";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
@@ -35,6 +34,7 @@ import { useKeymap, useKeymapScope } from "../../hooks/keymap";
 import { useUserPreference } from "../../hooks/userPreference";
 import { copyText } from "../../lib/clipboard";
 import { firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
+import { useFocusLossOwner } from "../../lib/focus-loss";
 import { type IssueStatus, issueStatuses } from "../../lib/issue-status";
 import { usePageAddress } from "../../lib/page-address";
 import { whatScrolls, whereTheReaderIs } from "../../lib/readers-place";

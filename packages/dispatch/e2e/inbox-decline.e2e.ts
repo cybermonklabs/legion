@@ -3,7 +3,7 @@
 import { DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
-import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
+import { SEND_DEADLINE_MS } from "../web/src/lib/send-deadline";
 import { openAgents } from "./agents";
 import {
   answerAsk,

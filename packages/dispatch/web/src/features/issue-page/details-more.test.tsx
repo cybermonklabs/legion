@@ -62,6 +62,7 @@ import { useKeymapScope } from "../../hooks/keymap";
 import { dialogOpen } from "../../hooks/useDialog";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { focusPageMain } from "../../lib/roving";
+import { SEND_DEADLINE_MS } from "../../lib/send-deadline";
 import { momentOnPage } from "../agents/delivery-fixture";
 import { keptForRoleWait, queuedWait, retryGuidance } from "../conversation/delivery";
 import { runningAgent } from "../credentials/agent-fixture";
@@ -76,7 +77,6 @@ import {
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { stepRecord } from "../steps/step-record-fixture";
-import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { writesOf } from "../writes/useWrites";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { issueDetails } from "./decisions-filter/decisions-fixtures";

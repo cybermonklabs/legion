@@ -8,8 +8,6 @@ import {
   useRef,
   useState,
 } from "react";
-
-import { focusLost, focusOwnStop } from "../../components/focus-place";
 import {
   type RowWindow,
   useBoxWindow,
@@ -18,6 +16,8 @@ import {
 } from "../../components/list/ListFrame";
 import { WINDOW_OVERSCAN } from "../../components/list/overscan";
 import type { RowWindow as ListRowWindow } from "../../components/list-pane/list-types";
+import { focusLost } from "../../lib/focus-loss";
+import { focusOwnStop } from "../../lib/focusable";
 import { whereTheReaderIs } from "../../lib/readers-place";
 import { ROW_ATTRIBUTE } from "./inbox-row";
 import { type InboxListRow, rowId } from "./list-row";

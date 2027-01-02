@@ -2,8 +2,8 @@ import { notifyManager, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { ApiError, type WriteMethod } from "../../api/client";
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { newSendKey } from "../../lib/send-key";
+import { pressOfWrite, type WritePress } from "../../lib/write-press";
 import {
   doubtedNote,
   retriesUnderItsKey,

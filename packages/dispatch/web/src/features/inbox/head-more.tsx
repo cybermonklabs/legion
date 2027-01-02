@@ -4,10 +4,10 @@ import { createPortal } from "react-dom";
 
 import type { MoreRowProps } from "../../components/BarAction";
 import { CopyNote } from "../../components/CopyNote";
-import { firstFocusableIn } from "../../components/focus-place";
 import { type MenuSection, MoreMenu } from "../../components/MoreMenu";
 import { observeStrip } from "../../hooks/observe-strip";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
+import { firstFocusableIn } from "../../lib/focusable";
 import { pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { ReviewsDialog } from "../doc/ApprovalChip";
 import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/routes";

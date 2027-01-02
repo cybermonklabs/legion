@@ -1,7 +1,7 @@
 import { EarlyPopoverPopup } from "@legion/design/ui";
 import { type ReactNode, useEffect, useLayoutEffect, useRef } from "react";
 
-import { firstFocusableIn } from "./focus-place";
+import { firstFocusableIn } from "../lib/focusable";
 import type { PanelPopoverProps } from "./PanelPopoverBody";
 import { loadPanelParts } from "./panel-parts-store";
 import { useWaitingPanel, type WaitingPlace } from "./useWaitingPanel";

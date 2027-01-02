@@ -18,12 +18,12 @@ import {
   DIALOG_SCOPE,
   type KeyBinding,
   type KeymapScope,
-  takesText,
   useKeymap,
   useKeymapScope,
 } from "../../hooks/keymap";
 import { useAddressNavigate } from "../../lib/page-address";
 import { closestMatching } from "../../lib/roving";
+import { takesText } from "../../lib/takes-text";
 import type { PaneSelection } from "./pane-selection";
 import { INBOX_REPLY_BOX, type ReadingViewTarget } from "./ReadingView";
 import { rowPaneKeys } from "./row-pane-keys";

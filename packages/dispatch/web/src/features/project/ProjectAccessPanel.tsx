@@ -12,10 +12,10 @@ import {
 import { useAnyPendingMutation } from "../../api/pending-writes";
 import { meQuery, projectAccessQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import { focusNoScroll } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { PeoplePicker } from "../../components/PeoplePicker";
 import { QueryError } from "../../components/QueryError";
+import { focusNoScroll } from "../../lib/focusable";
 import {
   borderDefault,
   card,

@@ -12,7 +12,6 @@ import {
 } from "react";
 import { prioritiesQuery } from "../../api/queries";
 import { EmptyState } from "../../components/EmptyState";
-import { focusLost, landWhole } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { armBarFor } from "../../components/narrow-bar";
 import { PageTitle } from "../../components/PageHeader";
@@ -20,6 +19,8 @@ import { QueryError } from "../../components/QueryError";
 import { TabRow } from "../../components/Tabs";
 import { useKeymapScope } from "../../hooks/keymap";
 import { useIsHuman } from "../../hooks/useIsHuman";
+import { focusLost } from "../../lib/focus-loss";
+import { landWhole } from "../../lib/land-in-sight";
 import {
   addressWithParam,
   useAddressNavigate,

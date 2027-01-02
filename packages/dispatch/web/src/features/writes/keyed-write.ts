@@ -50,8 +50,6 @@ import {
   UNKEYED_RETRY_NOTE,
 } from "./write-words";
 
-export const SEND_DEADLINE_MS = 30_000;
-
 export const KEYED_SEND_ATTEMPT_MS = 15_000;
 
 export const FIRST_BACKOFF_MS = 1_000;

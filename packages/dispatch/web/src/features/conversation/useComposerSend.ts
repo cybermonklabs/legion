@@ -3,9 +3,9 @@ import { useEffect, useId, useMemo, useRef } from "react";
 
 import { useKeyedMutationState } from "../../api/pending-writes";
 import { useReadBound } from "../../api/read-bound";
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { useSending } from "../../hooks/useSending";
 import { sendMade } from "../../lib/key-send";
+import { pressOfWrite, type WritePress } from "../../lib/write-press";
 import { inboxThreadSentBy } from "../inbox/inbox-row";
 import { useStableMutationOptions } from "../writes/stable-mutation-options";
 import { type HeldDraft, type HeldSend, useHeldSend, useHeldSends } from "./held-sends";

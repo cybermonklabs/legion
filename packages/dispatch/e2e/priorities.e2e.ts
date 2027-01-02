@@ -9,7 +9,7 @@ import { readFileSync } from "node:fs";
 import { PRIORITY_ID_MAX } from "@legion/contracts";
 
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
-import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
+import { SEND_DEADLINE_MS } from "../web/src/lib/send-deadline";
 
 import {
   claimIssue,

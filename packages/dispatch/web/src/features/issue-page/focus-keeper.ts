@@ -1,7 +1,7 @@
 import { hearPresses } from "@legion/design/ui";
 import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 
-import { removalOf, useFocusLossOwner } from "../../components/focus-place";
+import { removalOf, useFocusLossOwner } from "../../lib/focus-loss";
 import { focusOnDocument } from "../../lib/roving";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 

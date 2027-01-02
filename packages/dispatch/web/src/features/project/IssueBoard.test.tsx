@@ -57,12 +57,12 @@ import { boardMoveMutationKey } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import { backgroundRead, readingAs } from "../../api/read-purpose";
-import { pressLive, pressOfWrite } from "../../components/focus-place";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import { appKeymap } from "../../hooks/keymap";
 import { useDialog } from "../../hooks/useDialog";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { issueStatuses } from "../../lib/issue-status";
+import { pressLive, pressOfWrite } from "../../lib/write-press";
 import { runningAgent } from "../credentials/agent-fixture";
 import { issuePriority } from "../issue/issue-priority";
 import {

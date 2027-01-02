@@ -1,7 +1,7 @@
 import { Button } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
-import { focusOwnStop } from "./focus-place";
+import { focusOwnStop } from "../lib/focusable";
 
 export function JumpToLatest({
   fresh,

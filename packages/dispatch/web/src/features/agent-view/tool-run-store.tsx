@@ -12,7 +12,7 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import { focusLost } from "../../components/focus-place";
+import { focusLost } from "../../lib/focus-loss";
 import type { ToolFields } from "./conversation";
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
 

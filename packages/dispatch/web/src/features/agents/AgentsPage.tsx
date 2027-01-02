@@ -13,14 +13,15 @@ import { Link } from "react-router-dom";
 import { userAgentStateQuery } from "../../api/queries";
 import { useOpenedGroups } from "../../components/CappedGroup";
 import { EmptyState } from "../../components/EmptyState";
-import { controlsLikeRow, focusNoScroll, inSightWhole } from "../../components/focus-place";
 import { KeptSelection } from "../../components/KeptSelection";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { PageHeader } from "../../components/PageHeader";
 import { AgentListRefilling } from "../../components/QueryError";
 import { MD_VIEWPORT_QUERY, useMediaQuery } from "../../hooks/useDialog";
+import { controlsLikeRow, focusNoScroll } from "../../lib/focusable";
 import { placeInView } from "../../lib/readers-place";
 import { closestMatching, focusOnDocument } from "../../lib/roving";
+import { inSightWhole } from "../../lib/sight";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,

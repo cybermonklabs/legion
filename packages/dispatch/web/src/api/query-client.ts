@@ -24,7 +24,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useCallback, useSyncExternalStore } from "react";
-import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
+import { SEND_DEADLINE_MS } from "../lib/send-deadline";
 import {
   ApiError,
   isEventHeadUnavailable,

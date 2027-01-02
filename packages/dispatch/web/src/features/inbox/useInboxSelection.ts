@@ -2,8 +2,8 @@ import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from "
 import { flushSync } from "react-dom";
 
 import { ApiError } from "../../api/client";
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { useMarkedKeys } from "../../hooks/useMarkedKeys";
+import { pressOfWrite, type WritePress } from "../../lib/write-press";
 import { doubtedNote } from "../writes/keyed-write";
 import type { InboxFilters } from "./grouping";
 import { type InboxListRow, rowId } from "./list-row";

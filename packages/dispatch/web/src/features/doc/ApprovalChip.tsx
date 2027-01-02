@@ -28,7 +28,6 @@ import {
 } from "../../api/client";
 import { artifactReviewsQuery } from "../../api/queries";
 import { readWithinBound } from "../../api/read-bound";
-import { pressOfWrite, useFocusLossOwner, type WritePress } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
@@ -36,7 +35,9 @@ import { PagePalette, usePageWords, useTooltips } from "../../components/tooltip
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
+import { useFocusLossOwner } from "../../lib/focus-loss";
 import { focusIsLoose } from "../../lib/roving";
+import { pressOfWrite, type WritePress } from "../../lib/write-press";
 import { pageFailedText, textPrimaryOnSurface } from "../../theme/classes";
 import {
   dangerText,

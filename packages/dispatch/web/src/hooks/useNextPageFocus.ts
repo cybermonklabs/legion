@@ -1,17 +1,11 @@
 import { type RefCallback, type RefObject, useLayoutEffect, useRef } from "react";
 
-import {
-  armAcceptedPress,
-  causedByReader,
-  focusedOutOfSight,
-  focusNoScroll,
-  inSightWhole,
-  ownStopOf,
-  pressLive,
-  pressOfWrite,
-  useFocusLossOwner,
-  type WritePress,
-} from "../components/focus-place";
+import { armAcceptedPress } from "../lib/arm-hand-off";
+import { useFocusLossOwner } from "../lib/focus-loss";
+import { focusNoScroll, ownStopOf } from "../lib/focusable";
+import { causedByReader, focusedOutOfSight } from "../lib/reader-press";
+import { inSightWhole } from "../lib/sight";
+import { pressLive, pressOfWrite, type WritePress } from "../lib/write-press";
 import { useFocusHandOff } from "./useFocusHandOff";
 
 export function useNextPageFocus({

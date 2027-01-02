@@ -1,11 +1,12 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
-
-import { focusableIn, landFirstInSight, useFocusLossOwner } from "../../components/focus-place";
 import { heldField } from "../../components/held-press";
 import { loadPanelParts, usePanelParts } from "../../components/panel-parts-store";
 import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
+import { useFocusLossOwner } from "../../lib/focus-loss";
+import { focusableIn } from "../../lib/focusable";
+import { landFirstInSight } from "../../lib/land-in-sight";
 
 export function ComposerAllowMultiple({
   multiple,

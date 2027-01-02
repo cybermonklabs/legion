@@ -6,10 +6,9 @@ import { type ReactNode, useState } from "react";
 import { disarm } from "../__tests__/armed-press";
 import { pressAsInputMethod } from "../__tests__/input-method-keys";
 import { NoTooltips } from "../features/issue-page/NoTooltips";
+import { holdHandOff } from "../lib/write-press";
 import { tableFilterActive } from "../theme/classes";
 import type { BarLook } from "./bar-look";
-
-import { holdHandOff } from "./focus-place";
 import { ControlRow } from "./list/ControlRow";
 import { MultiSelect } from "./MultiSelect";
 import { PanelTrigger, type PanelTriggerProps } from "./PanelTrigger";

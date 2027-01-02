@@ -17,9 +17,11 @@ import {
   NETWORK_ERROR_MESSAGE,
   type WriteRequest,
 } from "../../api/client";
-import { ARM_ON_PRESS, causedByReader, inSightNow, outOfSight } from "../../components/focus-place";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
+import { ARM_ON_PRESS } from "../../lib/arm-hand-off";
+import { causedByReader, outOfSight } from "../../lib/reader-press";
 import { focusOnDocument } from "../../lib/roving";
+import { inSightNow } from "../../lib/sight";
 import {
   borderDefault,
   calloutWarningBorder,

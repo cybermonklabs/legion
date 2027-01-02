@@ -4,8 +4,9 @@ import { type ReactNode, type Ref, type RefObject, useLayoutEffect, useRef, useS
 import type { BarActionProps } from "../../components/BarAction";
 import { PLUS_GLYPH } from "../../components/bar-look";
 import { barActionOrMoreIn } from "../../components/control-names";
-import { ACTION_BOUND_MS, landWhole } from "../../components/focus-place";
 import { refusedFor } from "../../components/held-press";
+import { ACTION_BOUND_MS } from "../../lib/arm-press";
+import { landWhole } from "../../lib/land-in-sight";
 import { pressClearance } from "../../theme/shell-classes";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { usePriorityWrites } from "./priority-writes";

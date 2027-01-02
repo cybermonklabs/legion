@@ -11,28 +11,22 @@ import { ASK_CHANGE_ANSWER_SELECTOR } from "../../features/ask-body/AskCompletio
 import { askMovedTo, changedAskOf } from "../../features/inbox/answer-changes";
 import { ROW_SELECTOR } from "../../features/inbox/inbox-row";
 import { landAmongRows } from "../../features/inbox/send-form-landing";
+import { ARM_ON_PRESS, armAcceptedHandOff } from "../../lib/arm-hand-off";
+import { controlBehind } from "../../lib/dialog-openers";
+import { focusLost, useFocusLossOwner } from "../../lib/focus-loss";
+import { focusNoScroll } from "../../lib/focusable";
+import { landFirstInSight, landNearest } from "../../lib/land-in-sight";
+import { causedByReader, lostInSight, pressMadeIn, pressOnRowMark } from "../../lib/reader-press";
 import { closestMatching } from "../../lib/roving";
-import { CONTROL, controlIn } from "../control-names";
+import { inSightNow } from "../../lib/sight";
 import {
-  ARM_ON_PRESS,
-  armAcceptedHandOff,
-  causedByReader,
-  controlBehind,
-  focusLost,
-  focusNoScroll,
   holdHandOff,
-  inSightNow,
   keepFocusThroughRedraw,
-  landFirstInSight,
-  landNearest,
-  lostInSight,
-  pressMadeIn,
   pressOfWrite,
-  pressOnRowMark,
-  useFocusLossOwner,
-  useFocusPlace,
   type WritePress,
-} from "../focus-place";
+} from "../../lib/write-press";
+import { CONTROL, controlIn } from "../control-names";
+import { useFocusPlace } from "../focus-place";
 import { changeEndAfterKeep, pressAfterKeep } from "./keep-start";
 import type { InboxDismissRow } from "./list-types";
 import type { PaneSelection } from "./pane-selection";

@@ -22,9 +22,10 @@ import { readAfterOwnEdit } from "../../api/corrected-post";
 import { agentCommentsQuery, inboxKey } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { holdReadThrough, pressThroughReads } from "../../api/read-bound";
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { pastDeadlineKey } from "../../hooks/useSending";
+import { SEND_DEADLINE_MS } from "../../lib/send-deadline";
 import { newSendKey } from "../../lib/send-key";
+import { pressOfWrite, type WritePress } from "../../lib/write-press";
 import { readInboxAfterSend } from "../inbox/inbox-read-back";
 import { inboxThreadSentBy } from "../inbox/inbox-row";
 import { commentQuery } from "../refs/reference-target";
@@ -33,7 +34,6 @@ import {
   keyExpired,
   refusedByDispatch,
   retriesUnderItsKey,
-  SEND_DEADLINE_MS,
   type Unseen,
 } from "../writes/keyed-write";
 import { useWriteSelection, writesOf } from "../writes/useWrites";

@@ -31,9 +31,10 @@ import {
 } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import { heldPress } from "../../components/held-press";
+import { SEND_DEADLINE_MS } from "../../lib/send-deadline";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { endedWithoutVerdict, SEND_DEADLINE_MS, SendStoppedError } from "./keyed-write";
+import { endedWithoutVerdict, SendStoppedError } from "./keyed-write";
 import { type KeyedWriteResult, useKeyedWrite } from "./useKeyedWrite";
 import { writesOf } from "./useWrites";
 import { defineWriteKind, plainWrite } from "./write-kind";

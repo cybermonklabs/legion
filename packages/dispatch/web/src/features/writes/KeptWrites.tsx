@@ -1,8 +1,7 @@
 import { Button } from "@legion/design/ui";
 import { type ReactNode, type RefCallback, useCallback } from "react";
-
-import { focusableIn } from "../../components/focus-place";
 import { useHandOn } from "../../hooks/useFocusHandOff";
+import { focusableIn } from "../../lib/focusable";
 import {
   dangerText,
   pressClearance,

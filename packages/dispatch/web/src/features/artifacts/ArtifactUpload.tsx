@@ -22,18 +22,14 @@ import {
   type WriteBounds,
   type WriteMethod,
 } from "../../api/client";
-import {
-  ARM_ON_PRESS,
-  pressOfWrite,
-  pressWriteOut,
-  useFocusPlace,
-  type WritePress,
-} from "../../components/focus-place";
+import { useFocusPlace } from "../../components/focus-place";
 import { heldField, heldPress, keepFocusOnPress } from "../../components/held-press";
 import { OutlineRefusal } from "../../components/OutlineRefusal";
 import { QueryError } from "../../components/QueryError";
 import { PagePalette } from "../../components/tooltips";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
+import { ARM_ON_PRESS } from "../../lib/arm-hand-off";
+import { pressOfWrite, pressWriteOut, type WritePress } from "../../lib/write-press";
 import { calloutInfoBg, calloutInfoBorder } from "../../theme/classes";
 import {
   dangerText,

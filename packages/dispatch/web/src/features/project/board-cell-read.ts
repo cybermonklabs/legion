@@ -7,8 +7,9 @@ import {
   type BoardPageParam,
   boardPageQuery,
 } from "../../api/board-reads";
-import { armHeldControl, pressOfWrite, pressWriteOut } from "../../components/focus-place";
 import { queryContinuation } from "../../components/row-paging";
+import { armHeldControl } from "../../lib/arm-hand-off";
+import { pressOfWrite, pressWriteOut } from "../../lib/write-press";
 
 const pageOffset = (param: BoardPageParam): string =>
   String(typeof param === "number" ? param : param.offset);

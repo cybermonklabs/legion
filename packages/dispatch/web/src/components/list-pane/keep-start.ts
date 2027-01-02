@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef } from "react";
 
 import { changedAskOf, changeEndPress } from "../../features/inbox/answer-changes";
-import { pressOfWrite, type WritePress } from "../focus-place";
+import { pressOfWrite, type WritePress } from "../../lib/write-press";
 import type { KeepBegun, ListRow } from "./selection-place";
 
 export function useKeepStart<Row extends ListRow>(

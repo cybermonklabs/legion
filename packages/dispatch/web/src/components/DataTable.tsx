@@ -32,12 +32,16 @@ import {
   useRef,
   useState,
 } from "react";
+import { ARM_ON_PRESS } from "../lib/arm-hand-off";
+import { focusableIn } from "../lib/focusable";
+import { landNearest } from "../lib/land-in-sight";
 import { putTheBoxAt } from "../lib/readers-place";
+import { inSightNow } from "../lib/sight";
 import { tableResizeActive, tableResizeHover, textMutedOnCanvas } from "../theme/classes";
 import { borderDefault, surfaceBg, textSecondaryOnCanvas } from "../theme/shell-classes";
 import { ColumnFilter } from "./ColumnFilter";
 import { CONTROL, type ControlSize } from "./control-names";
-import { ARM_ON_PRESS, focusableIn, inSightNow, landNearest, useFocusPlace } from "./focus-place";
+import { useFocusPlace } from "./focus-place";
 import {
   type FrameWindow,
   HAND_OFF_CONTAINER_ATTRIBUTE,

@@ -7,12 +7,12 @@ import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import { sameRead } from "../../api/read-purpose";
 import { floatLayer } from "../../components/float-layer";
-import { boxInSight } from "../../components/focus-place";
 import { PanelCard } from "../../components/PanelCard";
 import { whenDialogOpens } from "../../components/panel-nesting";
 import { PagePalette, useTooltips } from "../../components/tooltips";
 import { type ModelAidPress, useModelAidMark } from "../../lib/model-aid-mark";
 import { occurrenceKeys } from "../../lib/occurrence-keys";
+import { boxInSight } from "../../lib/sight";
 import { pageHairBorder } from "../../theme/classes";
 import {
   borderDefault,

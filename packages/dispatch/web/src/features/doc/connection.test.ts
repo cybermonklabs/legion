@@ -55,8 +55,8 @@ import { quietConsoleError } from "../../__tests__/act-warnings";
 import { jump, onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
 import { fixture } from "../../__tests__/pmdoc-fixtures";
 import { webRequestHeaders } from "../../api/request-context";
+import { SEND_DEADLINE_MS } from "../../lib/send-deadline";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { ConnectionDot } from "./ConnectionDot";
 import {
   type ConnectionState,

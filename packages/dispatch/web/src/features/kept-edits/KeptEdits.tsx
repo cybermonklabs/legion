@@ -15,12 +15,12 @@ import { whoAmIQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { pressThroughReads } from "../../api/read-bound";
 import { backgroundRead, readingAs, sameRead } from "../../api/read-purpose";
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { armHeldClick, useHeldThroughAnswer } from "../../components/held-press";
 import { exactTimeLabel } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { useReadAgainOnFocus } from "../../hooks/useReadAgainOnFocus";
+import { pressOfWrite, type WritePress } from "../../lib/write-press";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
   dangerText,

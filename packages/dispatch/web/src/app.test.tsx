@@ -20,15 +20,10 @@ import { ApiError, api, NetworkError } from "./api/client";
 import { liveSocketFor } from "./api/live-socket";
 import { readContext } from "./api/read-purpose";
 import { AuthGate } from "./app";
-import {
-  actionWriteBegins,
-  endPressOnLeaving,
-  pressIsArmedOwn,
-  pressOfWrite,
-  pressWriteOut,
-} from "./components/focus-place";
 import { heldPress } from "./components/held-press";
 import { CREDENTIALS_PATH, INBOX_PATH } from "./lib/app-route-paths";
+import { endPressOnLeaving, pressIsArmedOwn } from "./lib/reader-press";
+import { actionWriteBegins, pressOfWrite, pressWriteOut } from "./lib/write-press";
 import "./features/document/DocumentPage";
 import "./features/issue-page/IssuePage";
 import "./features/issue-page/IssueOutlinePage";

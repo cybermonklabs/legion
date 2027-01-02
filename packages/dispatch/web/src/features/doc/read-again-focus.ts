@@ -1,7 +1,7 @@
 import { type FocusEvent, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
-
-import { focusLost, ownStopOf } from "../../components/focus-place";
 import { abortOnReaderAct } from "../../components/reader-acts";
+import { focusLost } from "../../lib/focus-loss";
+import { ownStopOf } from "../../lib/focusable";
 import {
   holdWhereItStands,
   putTheBoxAt,

@@ -13,35 +13,32 @@ import { type WatchedScroll, watchScrolls } from "../__tests__/scroll-box";
 import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS } from "../api/client";
 import { useReadBound } from "../api/read-bound";
 import { EDITOR_BOX_ATTRIBUTE, holdEditorAtBlock } from "../features/issue-page/node-caret";
-import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import { useKeymap } from "../hooks/keymap";
 import { useDialog } from "../hooks/useDialog";
-import { moveTheBox } from "../lib/readers-place";
-import { CONTROL } from "./control-names";
+import { ARM_ON_PRESS, armHandOff, armHeldControl, armOnPress } from "../lib/arm-hand-off";
+import { returnFromPlaceOf } from "../lib/control-place";
+import { controlBehind, registerDialogOpener } from "../lib/dialog-openers";
+import { useFocusLossOwner } from "../lib/focus-loss";
+import { focusableIn } from "../lib/focusable";
+import { landNearest, scrollToNearest } from "../lib/land-in-sight";
 import {
-  ARM_ON_PRESS,
-  actionWriteBegins,
-  armHandOff,
-  armHeldControl,
-  armOnPress,
   causedByReader,
-  controlBehind,
-  focusableIn,
+  pressArmed,
+  pressMadeIn,
+  resolveHeldControlLoss,
+} from "../lib/reader-press";
+import { moveTheBox } from "../lib/readers-place";
+import { SEND_DEADLINE_MS } from "../lib/send-deadline";
+import {
+  actionWriteBegins,
   focusOnHeldControlLanding,
   holdHandOff,
-  landNearest,
-  pressArmed,
   pressLive,
-  pressMadeIn,
   pressOfWrite,
   pressWriteOut,
-  registerDialogOpener,
-  resolveHeldControlLoss,
-  returnFromPlaceOf,
-  scrollToNearest,
-  useFocusLossOwner,
-  useFocusPlace,
-} from "./focus-place";
+} from "../lib/write-press";
+import { CONTROL } from "./control-names";
+import { useFocusPlace } from "./focus-place";
 import { useHeldThroughAnswer } from "./held-press";
 import { KeymapProvider } from "./KeymapProvider";
 import { PANEL_ATTRIBUTE } from "./panel-attribute";

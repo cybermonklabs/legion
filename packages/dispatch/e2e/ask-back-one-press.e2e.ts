@@ -1,7 +1,7 @@
 /** @stack real Ask back in one press: each row's question back is a comment the server records on
  *  the ask, which stays open. */
 
-import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
+import { SEND_DEADLINE_MS } from "../web/src/lib/send-deadline";
 import { getAsk, requestApproval, withOpenedAsk } from "./api";
 import { asTester, type Seeded, type Surface, seedProject, seedSurface } from "./ask-card";
 import { nextFrames } from "./frames";

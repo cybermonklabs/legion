@@ -6,7 +6,7 @@ import { ColumnFilter } from "../../components/ColumnFilter";
 import { CONTROL } from "../../components/control-names";
 import type { RowNoun } from "../../components/DataTable";
 import { columnFilterChips, filterChips } from "../../components/filter-chips";
-import { ARM_ON_PRESS, useFocusPlace } from "../../components/focus-place";
+import { useFocusPlace } from "../../components/focus-place";
 import { ControlRow } from "../../components/list/ControlRow";
 import {
   type MarkdownTableColumn,
@@ -21,6 +21,7 @@ import {
   tableViewActive,
 } from "../../components/markdown-table-state";
 import { PageControls } from "../../components/Pager";
+import { ARM_ON_PRESS } from "../../lib/arm-hand-off";
 import { registerBodyReferences } from "../refs/copy-references";
 import { collectPictureAnchors } from "../refs/DispatchPicture";
 import { citedReferences, loadedEngine, type MarkdownEngine } from "../refs/markdown-engine";

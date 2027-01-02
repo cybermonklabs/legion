@@ -22,10 +22,9 @@ import {
   useRef,
   useState,
 } from "react";
-
-import { ARM_ON_PRESS } from "../../components/focus-place";
 import { refusedFor } from "../../components/held-press";
 import { useKeymap, useKeymapScope } from "../../hooks/keymap";
+import { ARM_ON_PRESS } from "../../lib/arm-hand-off";
 import { focusVisibleRing, workspaceDropTarget } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { ErrorBoundary } from "../shell/ErrorBoundary";

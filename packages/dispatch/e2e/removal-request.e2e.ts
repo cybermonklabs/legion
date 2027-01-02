@@ -3,7 +3,8 @@
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
 
 import { PAGE_SIZE } from "../web/src/features/issue-page/show-more-fixture";
-import { MAX_BACKOFF_MS, SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
+import { MAX_BACKOFF_MS } from "../web/src/features/writes/keyed-write";
+import { SEND_DEADLINE_MS } from "../web/src/lib/send-deadline";
 import { type FakeSession, setInterests, setLiveSessions } from "./agents";
 import {
   createAsk,

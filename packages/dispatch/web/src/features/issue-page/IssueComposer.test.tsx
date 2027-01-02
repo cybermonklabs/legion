@@ -28,6 +28,7 @@ import { test } from "../../__tests__/unmounting-test";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, commentBodyRequest, NetworkError } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
+import { SEND_DEADLINE_MS } from "../../lib/send-deadline";
 import { issueDocumentCommentKey } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
 import { heldSends } from "../conversation/held-sends";
@@ -37,7 +38,6 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { parseIssuePath } from "../refs/page-routes";
 import { refPickerFakeClockTest, settleRefPickerSearch } from "../refs/ref-picker-fixture";
 import { quoteInto } from "../threads/quote-reply";
-import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import {
   ALICE,
   answerBoxReads,

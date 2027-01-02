@@ -1,8 +1,8 @@
 import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
-
-import { holdHandOff, pressLive, pressOfWrite, useFocusLossOwner } from "../components/focus-place";
+import { useFocusLossOwner } from "../lib/focus-loss";
 import { focusEntry, staysOnControl, watchFocusLeaving } from "../lib/roving";
+import { holdHandOff, pressLive, pressOfWrite } from "../lib/write-press";
 
 export interface Press<T> {
   readonly read?: () => Promise<T>;

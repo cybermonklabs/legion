@@ -15,32 +15,20 @@ import {
   useState,
 } from "react";
 import { NavigationType, useLocation, useNavigationType } from "react-router-dom";
-
-import {
-  armHeldControl,
-  firstFocusableIn,
-  focusableIn,
-  focusLossOwnerOf,
-  focusLost,
-  focusOnPressLandingFrom,
-  forgetDialogOpener,
-  registerDialogOpener,
-  returnFromPlaceOf,
-} from "../components/focus-place";
 import { PanelShown } from "../components/KeptPanel";
 import {
   dialogOwnsFocus,
   EnclosingPanel,
   tellPanelsDialogOpens,
 } from "../components/panel-nesting";
-import {
-  DIALOG_SCOPE,
-  type KeyBinding,
-  LIST_TRIGGER,
-  takesText,
-  useKeymap,
-  useKeymapScope,
-} from "./keymap";
+import { armHeldControl } from "../lib/arm-hand-off";
+import { returnFromPlaceOf } from "../lib/control-place";
+import { forgetDialogOpener, registerDialogOpener } from "../lib/dialog-openers";
+import { focusLossOwnerOf, focusLost } from "../lib/focus-loss";
+import { firstFocusableIn, focusableIn } from "../lib/focusable";
+import { focusOnPressLandingFrom } from "../lib/reader-press";
+import { takesText } from "../lib/takes-text";
+import { DIALOG_SCOPE, type KeyBinding, LIST_TRIGGER, useKeymap, useKeymapScope } from "./keymap";
 
 export const COMPACT_VIEWPORT_QUERY = "(width < 80rem)";
 export const PHONE_VIEWPORT_QUERY = "(max-width: 767px)";

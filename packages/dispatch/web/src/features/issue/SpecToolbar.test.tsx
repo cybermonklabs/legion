@@ -16,8 +16,8 @@ import {
   documentSurfaceHandlers,
 } from "../../__tests__/proof-document";
 import { ApiError, api } from "../../api/client";
-import { pressIsArmedOwn } from "../../components/focus-place";
 import { KeymapProvider } from "../../components/KeymapProvider";
+import { pressIsArmedOwn } from "../../lib/reader-press";
 import { NameVersionDialog } from "../doc/NameVersionDialog";
 import { type DocumentToolbar, ProofDocument } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";

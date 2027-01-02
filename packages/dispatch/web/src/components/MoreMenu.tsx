@@ -10,11 +10,11 @@ import {
 } from "react";
 
 import { inputMethodKey } from "../hooks/inputMethodKey";
+import { armHandOff, armHeldControl } from "../lib/arm-hand-off";
 import { type MoreRowProps, PanelAction } from "./BarAction";
 import { CopyNote } from "./CopyNote";
 import { CONTROL, type ControlSize } from "./control-names";
 import { DisplayMenu, type DisplayMenuProps } from "./DisplayMenu";
-import { armHandOff, armHeldControl } from "./focus-place";
 import { heldPress } from "./held-press";
 import type { MenuEntry } from "./MoreMenuBody";
 import { usePanelParts } from "./panel-parts-store";

@@ -9,7 +9,7 @@ import { panelOf, pickNamed } from "../__tests__/list-picks";
 import { installResizeObserver } from "../__tests__/scroll-box";
 import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { useKeymap } from "../hooks/keymap";
-import { causedByReader } from "./focus-place";
+import { causedByReader } from "../lib/reader-press";
 import { KeymapProvider } from "./KeymapProvider";
 import { type ListMarks, MultiSelect } from "./MultiSelect";
 

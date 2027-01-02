@@ -22,9 +22,9 @@ import {
   useRef,
   useState,
 } from "react";
-
+import { focusLost } from "../lib/focus-loss";
+import { focusOwnStop } from "../lib/focusable";
 import { dangerText } from "../theme/shell-classes";
-import { focusLost, focusOwnStop } from "./focus-place";
 import { armHeldClick } from "./held-press";
 import { WINDOW_OVERSCAN } from "./list/overscan";
 import {

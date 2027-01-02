@@ -1,8 +1,7 @@
 import { Button, innermostModal, NOTICE_LAYER } from "@legion/design/ui";
 import { type ComponentProps, type ReactNode, useRef } from "react";
-
-import { focusOwnStop } from "../../components/focus-place";
 import { type FootLayer, useFootInset } from "../../hooks/useFootInset";
+import { focusOwnStop } from "../../lib/focusable";
 import { focusOnDocument } from "../../lib/roving";
 import { surfaceBg } from "../../theme/shell-classes";
 

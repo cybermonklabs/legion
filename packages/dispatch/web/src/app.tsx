@@ -30,7 +30,6 @@ import { useLiveSocketPill } from "./api/live-socket";
 import { type SignedInUser, userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain, removeReaderReads } from "./api/query-client";
 import { backgroundRead, readingAs, sameRead } from "./api/read-purpose";
-import { armHandOff, endPressOnLeaving } from "./components/focus-place";
 import { KeymapProvider } from "./components/KeymapProvider";
 import { MarkdownTableViewsProvider } from "./components/markdown-table-state";
 import { armBarFor } from "./components/narrow-bar";
@@ -132,7 +131,9 @@ import {
 import { useKeyboardFit } from "./hooks/useKeyboardFit";
 import { legacyPinnedAgentsKey, useUserPreference } from "./hooks/userPreference";
 import { AGENT_WORKSPACE_PATH } from "./lib/app-route-paths";
+import { armHandOff } from "./lib/arm-hand-off";
 import { isPlainClick } from "./lib/plain-click";
+import { endPressOnLeaving } from "./lib/reader-press";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./lib/ref-preview-card";
 import { focusPageMain } from "./lib/roving";
 import "./features/writes/kinds";

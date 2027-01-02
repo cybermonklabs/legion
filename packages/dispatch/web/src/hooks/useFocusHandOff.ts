@@ -7,8 +7,8 @@ import {
   useRef,
   useState,
 } from "react";
-
-import { causedByReader, focusNoScroll, ownStopOf } from "../components/focus-place";
+import { focusNoScroll, ownStopOf } from "../lib/focusable";
+import { causedByReader } from "../lib/reader-press";
 import { focusIsLoose, watchFocusLeaving } from "../lib/roving";
 
 export function stopUnlessPressed(

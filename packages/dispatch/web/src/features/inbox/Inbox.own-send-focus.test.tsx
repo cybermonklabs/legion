@@ -34,11 +34,12 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { askThreadQuery, inboxQuery, inboxThreadsQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import { focusLost, pressMadeIn } from "../../components/focus-place";
+import { focusLost } from "../../lib/focus-loss";
+import { pressMadeIn } from "../../lib/reader-press";
+import { SEND_DEADLINE_MS } from "../../lib/send-deadline";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { replyRow } from "../threads/replies-fixture";
-import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import {
   installInboxApiMocks,
   issueAsk,

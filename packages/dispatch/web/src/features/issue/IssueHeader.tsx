@@ -25,7 +25,7 @@ import { userStateQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import { readWithinBound } from "../../api/read-bound";
 import { CappedGroup } from "../../components/CappedGroup";
-import { ARM_ON_PRESS, useFocusPlace } from "../../components/focus-place";
+import { useFocusPlace } from "../../components/focus-place";
 import { HeadingEditor, headingBox } from "../../components/HeadingEditor";
 import { armHeldClick } from "../../components/held-press";
 import { useKeptWords } from "../../components/kept-room";
@@ -44,6 +44,7 @@ import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useKeymap } from "../../hooks/keymap";
 import { useMediaQuery } from "../../hooks/useDialog";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
+import { ARM_ON_PRESS } from "../../lib/arm-hand-off";
 import { issueStatuses, openIssueStatuses, statusText } from "../../lib/issue-status";
 import { badgePrimary, borderStrongHover, pageWaitingChip } from "../../theme/classes";
 import {

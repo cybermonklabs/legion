@@ -1,8 +1,7 @@
 import { stuckSide, uncoveredSpan } from "@legion/design/ui";
 import { type RefObject, useLayoutEffect, useRef } from "react";
-
+import { firstFocusableIn } from "../lib/focusable";
 import { moveTheBox, placeInView, whereTheReaderIs } from "../lib/readers-place";
-import { firstFocusableIn } from "./focus-place";
 
 const EDGE = 8;
 const GAP = 4;

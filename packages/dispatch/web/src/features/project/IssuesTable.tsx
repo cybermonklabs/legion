@@ -21,12 +21,7 @@ import {
   useDataTable,
 } from "../../components/DataTable";
 import type { RemoveField } from "../../components/field-menu";
-import {
-  ARM_ON_PRESS,
-  armHandOff,
-  focusedOutOfSight,
-  useFocusPlace,
-} from "../../components/focus-place";
+import { useFocusPlace } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { IssueRow } from "../../components/list/IssueRow";
 import { HAND_OFF_CONTAINER, HAND_OFF_CONTAINER_ATTRIBUTE } from "../../components/list/ListFrame";
@@ -39,12 +34,14 @@ import { useLastMarkedPlace } from "../../components/SelectionBar";
 import { TABLE_FRAME_MARK } from "../../components/table-keys";
 import { useTableLayout } from "../../components/table-layout";
 import { stopUnlessPressed, useFocusHandOff, useHandOn } from "../../hooks/useFocusHandOff";
+import { ARM_ON_PRESS, armHandOff } from "../../lib/arm-hand-off";
 import {
   addressPath,
   copyAddress,
   useAddressNavigate,
   usePageAddress,
 } from "../../lib/page-address";
+import { focusedOutOfSight } from "../../lib/reader-press";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,

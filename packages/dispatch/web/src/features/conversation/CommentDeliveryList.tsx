@@ -5,9 +5,9 @@ import { isMentionWords } from "@legion/contracts/dispatch-mentions";
 import { Button } from "@legion/design/ui";
 import { type ReactNode, useLayoutEffect, useState } from "react";
 import { api } from "../../api/client";
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { armHeldClick, heldPress } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
+import { pressOfWrite, type WritePress } from "../../lib/write-press";
 import { textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { type AgentPart, AgentParts, type AgentText } from "../refs/AgentName";
 import {

@@ -1,9 +1,8 @@
 import { type ReactNode, type RefObject, useLayoutEffect, useRef } from "react";
-
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { ListMoreControl } from "../../components/ShowMore";
 import { useLeavingWatch, useRetryHandOff } from "../../hooks/useFocusHandOff";
 import { focusIsLoose } from "../../lib/roving";
+import { pressOfWrite, type WritePress } from "../../lib/write-press";
 import { SubscribedAgents, subscriberProperty } from "../issue/SubscribedAgents";
 import { UNSUBSCRIBE_SENDING, unsubscribeFailure } from "../issue/unsubscribe-words";
 import { pressStillReaders } from "../writes/write-store";

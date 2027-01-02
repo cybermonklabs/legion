@@ -1,8 +1,8 @@
-import { firstFocusableIn } from "../../components/focus-place";
 import {
   PANE_CONTENT_SELECTOR,
   PANE_SCROLLER_SELECTOR,
 } from "../../components/list-pane/ReadingView";
+import { firstFocusableIn } from "../../lib/focusable";
 import { moveTheBox, placeInView, scrollportHeight, scrollportTop } from "../../lib/readers-place";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../../lib/readers-scroll";
 

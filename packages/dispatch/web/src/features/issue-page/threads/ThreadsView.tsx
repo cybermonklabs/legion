@@ -4,10 +4,12 @@ import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } fro
 import { useLocation, useNavigate } from "react-router-dom";
 import { primarySpec } from "../../../api/issue-cache";
 import { myRepliesOwnerQuery } from "../../../api/queries";
-import { firstFocusableIn, focusLost, landWhole } from "../../../components/focus-place";
 import { useKeymap } from "../../../hooks/keymap";
 import { useMediaQuery } from "../../../hooks/useDialog";
 import { useIsHuman } from "../../../hooks/useIsHuman";
+import { focusLost } from "../../../lib/focus-loss";
+import { firstFocusableIn } from "../../../lib/focusable";
+import { landWhole } from "../../../lib/land-in-sight";
 import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
 import { NewMessageThread } from "../../issue-threads/NewMessageThread";
 import { buildIssuePath } from "../../refs/page-routes";

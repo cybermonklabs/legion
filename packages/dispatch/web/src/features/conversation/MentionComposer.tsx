@@ -39,7 +39,6 @@ import {
   isDecisionBlockInBody,
 } from "../../api/client";
 import { dsControlBox } from "../../components/design-controls";
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { keepFocusOnPress, refusedFor, useHeldThroughAnswer } from "../../components/held-press";
 import { OutlineRefusal } from "../../components/OutlineRefusal";
 import { QueryError } from "../../components/QueryError";
@@ -53,6 +52,7 @@ import { useSettled } from "../../hooks/useSettled";
 import { beginNamedPress, registerNamedWrite } from "../../lib/browser-timings";
 import { TIMING_ACTION, TIMING_MARK } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
+import { pressOfWrite, type WritePress } from "../../lib/write-press";
 import { pageComposer, quoteAccentBorder, quoteBodyText } from "../../theme/classes";
 import {
   calloutWarningBg,

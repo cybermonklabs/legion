@@ -6,7 +6,6 @@ import { memo, type ReactNode, useContext, useRef, useState } from "react";
 import { type ArtifactOwner, apiErrorMessage, type WriteMethod } from "../../api/client";
 import { askThreadQuery } from "../../api/queries";
 import { holdReadThrough } from "../../api/read-bound";
-import { ARM_ON_PRESS } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
@@ -14,6 +13,7 @@ import { RefusableButton } from "../../components/RefusableButton";
 import { useTooltips } from "../../components/tooltips";
 import { resetTextareaHistory } from "../../hooks/textarea-history";
 import { useSending } from "../../hooks/useSending";
+import { ARM_ON_PRESS } from "../../lib/arm-hand-off";
 import { appendToDraft, appendUploadText } from "../../lib/textarea-edit";
 import { textPrimaryOnSurface, textPrimaryOnSurfaceMuted } from "../../theme/classes";
 import {

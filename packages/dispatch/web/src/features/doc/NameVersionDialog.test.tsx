@@ -5,7 +5,7 @@ import { useState } from "react";
 import { pressHeld } from "../../__tests__/held-press";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { lateEndings } from "../../__tests__/late-endings";
-import { pressIsArmedOwn } from "../../components/focus-place";
+import { pressIsArmedOwn } from "../../lib/reader-press";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { NameVersionDialog } from "./NameVersionDialog";
 

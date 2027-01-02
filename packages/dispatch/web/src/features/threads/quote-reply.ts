@@ -8,8 +8,9 @@ import {
   useRef,
   useState,
 } from "react";
-import { type KeyBinding, type KeymapScope, takesText, useKeymap } from "../../hooks/keymap";
+import { type KeyBinding, type KeymapScope, useKeymap } from "../../hooks/keymap";
 import { placeInView } from "../../lib/readers-place";
+import { takesText } from "../../lib/takes-text";
 import { markHostEdit, replaceInTextareaByOwner } from "../../lib/textarea-edit";
 import { selectionMarkdown } from "./selection-markdown";
 

@@ -10,8 +10,10 @@ import {
   useState,
 } from "react";
 import { isAnchorMissing } from "../../api/client";
-import { causedByReader, firstFocusableIn, focusLost } from "../../components/focus-place";
 import { useFocusGrant } from "../../components/reader-acts";
+import { focusLost } from "../../lib/focus-loss";
+import { firstFocusableIn } from "../../lib/focusable";
+import { causedByReader } from "../../lib/reader-press";
 import {
   type AnchorRefusal,
   type ComposerAnchor,

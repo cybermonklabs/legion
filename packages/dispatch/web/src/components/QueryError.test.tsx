@@ -10,7 +10,7 @@ import { pressHeld, pressWithoutConnection } from "../__tests__/held-press";
 import { ApiError, NetworkError, notOfferedYetError } from "../api/client";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
 import { NoTooltips } from "../features/issue-page/NoTooltips";
-import { pressArmed } from "./focus-place";
+import { pressArmed } from "../lib/reader-press";
 import { QueryError } from "./QueryError";
 
 function Read({

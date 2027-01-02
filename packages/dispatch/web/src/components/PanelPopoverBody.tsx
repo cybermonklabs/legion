@@ -7,7 +7,7 @@ import {
 import { type ReactNode, type RefObject, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { dialogOpenWithin } from "../hooks/useDialog";
-import { firstFocusableIn, focusPanelOnPress } from "./focus-place";
+import { firstFocusableIn, focusPanelOnPress } from "../lib/focusable";
 import { EnclosingPanel, usePanelNesting } from "./panel-nesting";
 import { useRoomToOpen } from "./panel-room";
 

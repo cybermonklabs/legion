@@ -10,7 +10,6 @@ import {
 } from "../../api/project-documents";
 import { refreshQueries } from "../../api/query-refresh";
 import { EmptyState } from "../../components/EmptyState";
-import { focusableIn, focusNoScroll } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
@@ -18,6 +17,7 @@ import { RowWindow, useWindowRow, WINDOW_ROW_ATTRIBUTE } from "../../components/
 import { ONE_POPULATION, queryContinuation } from "../../components/row-paging";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useNextPageFocus } from "../../hooks/useNextPageFocus";
+import { focusableIn, focusNoScroll } from "../../lib/focusable";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
