@@ -30,12 +30,16 @@
 -- stop can distinguish them from senders settling their own records.
 --
 -- merge_bot_operator_stop_sends holds one row for each merge call or merge-bot post that the bot may be
--- sending. The bot records its process instance, reads the stop, and sends only where no stop stands.
+-- sending, under an id that the sender makes, so a save whose reply was lost saves the same row. The
+-- bot records its process instance, which every row holds, reads the stop, and sends only where no
+-- stop stands; it reads the stop once more right before the call goes out, and deletes the row where
+-- that read refuses the call.
 -- A sender deletes its record if it sent nothing or the call returned before its context ended.
 -- A call that returned after the context ended is unanswered. A stop reads the records after its
 -- commit, waits for its senders to settle them, and reports any remaining, unanswered or gone
--- senders. It removes only the unanswered or gone records it reported, under the repositories' fences,
--- and counts them on the repository's latest stop row. No send row holds a time. A process records a
+-- senders; an unanswered row counts as unanswered only. It removes only the unanswered or gone
+-- records it reported, under the repositories' fences, and counts them on the repository's latest
+-- stop row. No send row holds a time. A process records a
 -- send only while the process registry holds its instance.
 --
 -- server_process_merge_bot_stop_protocols records which server builds follow this protocol. A

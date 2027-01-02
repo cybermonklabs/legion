@@ -635,6 +635,9 @@ func TestMergeBotStopCommittedAfterItsGuardReadSendsNothing(t *testing.T) {
 			if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) {
 				t.Fatalf("a stop committed after the guard's read let the bot merge %v, want only #1: calls=%v logs=%s", got, g.calls, r.logs.String())
 			}
+			if row.post && slices.Contains(g.posts(), "post #2 head-2 success") {
+				t.Fatalf("a stop committed after the guard's read let the bot post a success on head-2: posts=%v", g.posts())
+			}
 			for _, head := range row.heads {
 				if check := g.check(head); check == "success" {
 					t.Fatalf("the success on %s, which no merge holds, stands: posts=%v", head, g.posts())

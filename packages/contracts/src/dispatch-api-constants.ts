@@ -618,15 +618,6 @@ export const DISPATCH_LOGIN_CHANGED = "LOGIN_CHANGED";
  */
 export const CHECK_STATES_UNSETTLED = "CHECK_STATES_UNSETTLED";
 
-/**
- * The code of the `503` that `PATCH /api/v2/settings` answers where a change leaves an operator's
- * stop of the merge bot standing and Dispatch has no proof that no merge call or `merge-bot`
- * success post that the bot began before the stop can still begin. The change is saved all the
- * same. It is a verdict, not an outage: Dispatch stores it under the request's
- * `IDEMPOTENCY_KEY_HEADER`, so a repeat under that key is answered it again (with
- * `IDEMPOTENCY_REPLAYED_HEADER`) and does not wait again. The caller reads the settings and sends
- * a new stop under a new key.
- */
 export const MERGE_BOT_STOP_UNCONFIRMED = "MERGE_BOT_STOP_UNCONFIRMED";
 
 export const ISSUE_CHECKS_CHANGED = "ISSUE_CHECKS_CHANGED";
