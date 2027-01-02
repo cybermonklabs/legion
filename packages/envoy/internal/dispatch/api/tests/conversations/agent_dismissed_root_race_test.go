@@ -8,7 +8,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -24,7 +25,7 @@ func TestAPersonsOwnAgentReplyWaitsAtTheRootWhileAnOlderReplyHoldsItForKeyShare(
 	older := testserver.WriteAgentReply(t, held.Tx, root.ID, "session", "s1", testserver.DatabaseNow(t, held.Tx))
 
 	replied := apitest.StartOwnAgentReply(t, f.Handler, root.ID)
-	storetest.WaitForStatementBehind(t, f.Database, held.Tx, core.OwnAgentReplyLockRootForTest)
+	storetest.WaitForStatementBehind(t, f.Database, held.Tx, conversationkit.OwnAgentReplyLockRootForTest)
 	held.Commit(t)
 
 	response = testwait.Receive(t, "the own reply to answer", replied)
@@ -51,7 +52,7 @@ func TestAPersonsOwnAgentReplyLocksTheBlockParentBeforeTheRoot(t *testing.T) {
 	apitest.RequireOwnWriteStatus(t, response, http.StatusCreated)
 	parent := apitest.DecodeBody[model.Message](t, response)
 
-	const parentLock = `select 1 from messages where id = $1 for no key update`
+	const parentLock = `select 1 from comments where id = $1 for no key update`
 	held := apitest.HoldGateRow(t, f.Database, "the nested block parent", parentLock, parent.ID)
 	replied := apitest.StartOwnAgentReplyOn(t, f.Handler, parent.ID, "b1")
 	storetest.WaitForStatementBehind(t, f.Database, held.Tx, parentLock)
@@ -63,7 +64,7 @@ func TestAPersonsOwnAgentReplyLocksTheBlockParentBeforeTheRoot(t *testing.T) {
 	apitest.RequireOwnWriteStatus(t, response, http.StatusCreated)
 	written := apitest.DecodeBody[model.Message](t, response)
 	apitest.RequireReplyBlock(t, "the own reply", written.ReplyBlock, &model.ReplyBlock{
-		Node: "message/" + parent.ID + "#b1", BlockID: "b1", Text: paragraph,
+		Node: "comment/" + parent.ID + "#b1", BlockID: "b1", Text: paragraph,
 	})
 	testserver.RequireOwnReplyKeeps(t, f, apitest.OwnWrite{Person: "alice", RootID: root.ID, Agent: true})
 }

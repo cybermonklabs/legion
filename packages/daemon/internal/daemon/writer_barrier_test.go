@@ -90,7 +90,7 @@ func inPlainTransaction(ctx context.Context, rig *barrierRig, write func(context
 }
 
 var barrierClaim = supervise.Claim{Token: claim.Token("barrier-claim"), Project: testpg.Project, Tree: "TEST-1", Issue: "TEST-1",
-	Role: claim.RoleImplementer, Generation: 1, TreeEpoch: 1}
+	Role: claim.RoleImplementer, Generation: 1}
 
 func barrierConsumers(t *testing.T, pool *store.Pool) (jetstream.JetStream, *intake.Consumers) {
 	t.Helper()
@@ -154,7 +154,7 @@ func duplicateThroughTheConsumer(t *testing.T) (*store.Pool, func(context.Contex
 		handled := make(chan struct{})
 		go func() {
 			if testwait.Holds(testpg.BarrierWaitBound, testwait.Poll, func() bool {
-				position, err := consumers.DispatchPosition(ctx, 0)
+				position, err := consumers.DispatchPosition(ctx, intake.NoBarrier())
 				return err == nil && position.AckFloorStream >= int64(ack.Sequence)
 			}) {
 				close(handled)
@@ -325,7 +325,10 @@ var writerRows = []writerRow{
 	onOwner("daemon: the backfill's fill of the records' repositories", backfillOwner("fill")),
 	onOwner("daemon: the backfill's naming of the records' repositories", backfillOwner("name")),
 	onBarrierRig("boot: RetireObsoleteWorkAtBoot", nil, func(ctx context.Context, rig *barrierRig) error {
-		return rig.st.RetireObsoleteWorkAtBoot(ctx, testpg.Project)
+		return rig.st.RetireObsoleteWorkAtBoot(ctx, testpg.Project, time.Now())
+	}),
+	onBarrierRig("boot: PutTaskClaimsIntoTheirIssuesTree", nil, func(ctx context.Context, rig *barrierRig) error {
+		return rig.st.PutTaskClaimsIntoTheirIssuesTree(ctx, testpg.Project)
 	}),
 	onBarrierRig("boot: the starts that a project release held (expediteReleaseHeldStarts)", nil, func(ctx context.Context, rig *barrierRig) error {
 		rig.runner.expediteReleaseHeldStarts(ctx)
@@ -333,12 +336,6 @@ var writerRows = []writerRow{
 	}),
 	onBarrierRig("boot: OpenUncountedRuns", withWorkflowEngine, func(ctx context.Context, rig *barrierRig) error {
 		return rig.w.openUncountedRuns(ctx)
-	}),
-	onBarrierRig("boot: RepairOpenChecks", func(t *testing.T, rig *barrierRig) {
-		withWorkflowEngine(t, rig)
-		rig.w.bootRecord = recordedBoot(t, rig.pool)
-	}, func(ctx context.Context, rig *barrierRig) error {
-		return rig.w.repairOpenChecks(ctx)
 	}),
 	onBarrierRig("boot: the recovery of the late counts (recoverLateCounts)", withWorkflowEngine, func(ctx context.Context, rig *barrierRig) error {
 		return rig.w.recoverLateCounts(ctx, time.Minute)

@@ -1,0 +1,20 @@
+version: "2"
+run:
+  tests: false
+  relative-path-mode: gomod
+linters:
+  default: none
+  enable: [unused]
+  exclusions:
+    generated: strict
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  uniq-by-line: false
+output:
+  show-stats: false
+  formats:
+    text:
+      path: stdout
+      print-issued-lines: false
+      colors: false

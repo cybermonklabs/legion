@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/credentialform"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -88,7 +90,7 @@ func reportBytes(item contracts.Envelope, retained ...string) int {
 const keptFailureBytes = 256
 
 func keptFailure(err error) string {
-	text := err.Error()
+	text, _ := credentialform.Mask(err.Error())
 	if len(text) <= keptFailureBytes {
 		return strings.Clone(text)
 	}
@@ -295,9 +297,12 @@ func (k *reportKeeper) pass() (more bool) {
 		if k.lifetime.Err() != nil {
 			return false
 		}
-		if !down[report.core] {
-			down[report.core] = k.try(k.lifetime, report)
+		if down[report.core] {
+			continue
 		}
+		// A wake that waits for the list of private projects says nothing of NATS, which ends the pass.
+		err := report.send(k.lifetime)
+		down[report.core] = k.settle(report, 1, err) && !errors.Is(err, errPrivateProjectsUnknown)
 	}
 	k.mu.Lock()
 	defer k.mu.Unlock()

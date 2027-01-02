@@ -28,7 +28,7 @@ Input report input-report (attempt input, launch 1).
 ### Failure round findings
 
 Report input-report from task default/prepare at revision 0123456789abcdef0123456789abcdef01234567.
-[Report receipt](/api/v2/issues/LEGION-209/runs/input/reports/input-report)
+Report receipt input-report (attempt input, launch 1).
 
 Prepared the exact input.
 
@@ -68,7 +68,7 @@ Input report input-report (attempt input, launch 1).
 ### Failure round findings
 
 Report input-report from task default/prepare at revision 0123456789abcdef0123456789abcdef01234567.
-[Report receipt](/api/v2/issues/LEGION-209/runs/input/reports/input-report)
+Report receipt input-report (attempt input, launch 1).
 
 Prepared the exact input.
 
@@ -108,7 +108,7 @@ Input report input-report (attempt input, launch 1).
 ### Failure round findings
 
 Report input-report from task default/prepare at revision 0123456789abcdef0123456789abcdef01234567.
-[Report receipt](/api/v2/issues/LEGION-209/runs/input/reports/input-report)
+Report receipt input-report (attempt input, launch 1).
 
 Prepared the exact input.
 
@@ -148,7 +148,7 @@ Input report input-report (attempt input, launch 1).
 ### Failure round findings
 
 Report input-report from task default/prepare at revision 0123456789abcdef0123456789abcdef01234567.
-[Report receipt](/api/v2/issues/LEGION-209/runs/input/reports/input-report)
+Report receipt input-report (attempt input, launch 1).
 
 Prepared the exact input.
 
@@ -169,7 +169,7 @@ Assigned pull request: acme/widgets#17.
 
 `"$(which legion)" review-read diff` reads the recorded pull request range. If it fails, record its diagnostic and the evidence you could read. Do not substitute another comparison.
 
-Post your own GitHub review with `gh api repos/acme/widgets/pulls/17/reviews`. Set `commit_id` to `0123456789abcdef0123456789abcdef01234567` and supply the review `body` and inline `comments`. Set `event` to `APPROVE` for a passing review or `REQUEST_CHANGES` for a failing review. Check that GitHub's `base.repo.id` is `100` and pull request `id` is `200`. Verify the assigned pull request still has that head before posting. If the head or pull request identity changed, tell the architect and wait for the next assignment. Report your verdict to Dispatch through your task's completion route.
+Post your own GitHub review with `gh api repos/acme/widgets/pulls/17/reviews`. Set `commit_id` to `0123456789abcdef0123456789abcdef01234567` and supply the review `body` and inline `comments`. Set `event` to `APPROVE` for a passing review or `REQUEST_CHANGES` for a failing review. If this head only adds a merge of the base branch, GitHub's `reviewDecision` is already `APPROVED`, and that approval covers all of the pull request's own changes, set `event` to `COMMENT` for a correct merge or `REQUEST_CHANGES` for a faulty one. A merge whose hand-resolved conflicts only combine the two sides counts as such a merge; any other edit in it is a change to the pull request. Do not post a new `APPROVE` for such a merge. Check that GitHub's `base.repo.id` is `100` and pull request `id` is `200`. Verify the assigned pull request still has that head before posting. If the head or pull request identity changed, tell the architect and wait for the next assignment. Report your verdict to Dispatch through your task's completion route.
 
 ### Role prompt
 
@@ -194,7 +194,7 @@ Input report input-report (attempt input, launch 1).
 ### Failure round findings
 
 Report input-report from task default/prepare at revision 0123456789abcdef0123456789abcdef01234567.
-[Report receipt](/api/v2/issues/LEGION-209/runs/input/reports/input-report)
+Report receipt input-report (attempt input, launch 1).
 
 Prepared the exact input.
 
@@ -234,7 +234,7 @@ Input report input-report (attempt input, launch 1).
 ### Failure round findings
 
 Report input-report from task default/prepare at revision 0123456789abcdef0123456789abcdef01234567.
-[Report receipt](/api/v2/issues/LEGION-209/runs/input/reports/input-report)
+Report receipt input-report (attempt input, launch 1).
 
 Prepared the exact input.
 
@@ -242,6 +242,8 @@ Prepared the exact input.
 
 CI check retry-ci failed in acme/widgets at revision 0123456789abcdef0123456789abcdef01234567 on job retry-matrix (linux).
 [Job log](https://github.com/acme/widgets/actions/runs/304/job/519)
+
+In `handoff_complete`, give `report` as JSON text with `head` set to 0123456789abcdef0123456789abcdef01234567. Without `report`, the tool names the commit your working copy stands on, and the merge of a pull request waits until each of its checks names the pull request's head.
 
 Task report identity: {"run":"attempt-7","launch":3,"binding_id":"binding-9","phase":"step","report_write_route":"reports"}
 === merger
@@ -274,7 +276,7 @@ Input report input-report (attempt input, launch 1).
 ### Failure round findings
 
 Report input-report from task default/prepare at revision 0123456789abcdef0123456789abcdef01234567.
-[Report receipt](/api/v2/issues/LEGION-209/runs/input/reports/input-report)
+Report receipt input-report (attempt input, launch 1).
 
 Prepared the exact input.
 
@@ -314,7 +316,7 @@ Input report input-report (attempt input, launch 1).
 ### Failure round findings
 
 Report input-report from task default/prepare at revision 0123456789abcdef0123456789abcdef01234567.
-[Report receipt](/api/v2/issues/LEGION-209/runs/input/reports/input-report)
+Report receipt input-report (attempt input, launch 1).
 
 Prepared the exact input.
 
@@ -354,7 +356,7 @@ Input report input-report (attempt input, launch 1).
 ### Failure round findings
 
 Report input-report from task default/prepare at revision 0123456789abcdef0123456789abcdef01234567.
-[Report receipt](/api/v2/issues/LEGION-209/runs/input/reports/input-report)
+Report receipt input-report (attempt input, launch 1).
 
 Prepared the exact input.
 
@@ -362,5 +364,7 @@ Prepared the exact input.
 
 CI check retry-ci failed in acme/widgets at revision 0123456789abcdef0123456789abcdef01234567 on job retry-matrix (linux).
 [Job log](https://github.com/acme/widgets/actions/runs/304/job/519)
+
+In `handoff_complete`, give `report` as JSON text with `head` set to 0123456789abcdef0123456789abcdef01234567. Without `report`, the tool names the commit your working copy stands on, and the merge of a pull request waits until each of its checks names the pull request's head.
 
 Task report identity: {"run":"attempt-7","launch":3,"binding_id":"binding-9","phase":"step","report_write_route":"reports"}

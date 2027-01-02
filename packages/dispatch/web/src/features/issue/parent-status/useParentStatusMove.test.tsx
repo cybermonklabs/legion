@@ -1,19 +1,24 @@
 import { expect, jest, type Mock, mock, spyOn, test } from "bun:test";
-import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts";
+import {
+  type IssueDetails,
+  NO_ROUTE_ROLLING_RELEASE_MESSAGE,
+  type StatusChangeAnswer,
+  type StatusChangeInput,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider, skipToken, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
-
 import { realClock, settle, tick } from "../../../__tests__/fake-clock";
 import { heldNotDisabled, pressHeld, tabComesBackTo } from "../../../__tests__/held-press";
 import { keyedAttempt } from "../../../__tests__/keyed-attempt";
+import { lateEndings } from "../../../__tests__/late-endings";
 import { answerRequests } from "../../../__tests__/network";
 import { ApiError } from "../../../api/client";
-import type { IssueDetails, StatusChangeAnswer, StatusChangeInput } from "../../../api/types";
-import { KeymapProvider } from "../../shell/KeymapProvider";
+import { KeymapProvider } from "../../../components/KeymapProvider";
+import { stoppedWriteNote } from "../../writes/keyed-write";
 import { refusedNote } from "../../writes/useKeyedWrite";
 import { ParentStatusDialog } from "./ParentStatusDialog";
 import {
@@ -114,6 +119,8 @@ function closeAcme4(patch = mock(() => {})): StatusMove & { patch: typeof patch 
 }
 
 const pendingStatus = () => screen.getByRole("status", { name: "Pending status" });
+const pendingStatusBehind = () =>
+  screen.getByRole("status", { hidden: true, name: "Pending status" });
 const question = () => screen.getByRole("dialog", { name: "Move ACME-4 to Done?" });
 const choice = (name: string) => within(question()).getByRole("button", { name });
 
@@ -194,7 +201,7 @@ test("checking: the dry run answers 409 PARENT_STATUS_CONFLICT, and the dialog l
       "dry run of done with include_children",
       "dry run of done with unlink_children",
     ]);
-    expect(pendingStatus()).toHaveTextContent("done");
+    expect(pendingStatusBehind()).toHaveTextContent("done");
     expect(move.patch).not.toHaveBeenCalled();
   } finally {
     surface.unmount();
@@ -842,6 +849,37 @@ test("writing: answered another refusal, the question shows it, writes nothing m
   }
 });
 
+test.each(lateEndings)(
+  "writing: a status change %s says that it may have been made, and the issues are read again",
+  async (_ending, { stopped }) => {
+    answerBy({
+      "dry run of done with no option": refuse(fixtureRefusal("conflict")),
+      "dry run of done with include_children": async () => fixtureAnswer("dry-run"),
+      "dry run of done with unlink_children": never,
+      "write of done with include_children": () => Promise.reject(stopped),
+    });
+    const surface = renderSurface();
+    const invalidated = spyOn(surface.client, "invalidateQueries");
+    try {
+      await surface.start(closeAcme4());
+      await userEvent.setup().click(choice("Move them with it"));
+      expect((await within(question()).findByRole("alert")).textContent).toBe(
+        stoppedWriteNote("this status change", "made", {
+          anew: "The page reads the issues again.",
+          stopped,
+        })
+      );
+      expect(invalidated.mock.calls.map(([filters]) => filters?.queryKey)).toEqual([
+        ["issue"],
+        ["issues"],
+      ]);
+    } finally {
+      invalidated.mockRestore();
+      surface.unmount();
+    }
+  }
+);
+
 test("idle: a PATCH answered 409 PARENT_STATUS_CONFLICT opens the question as a 409 dry run does", async () => {
   const statusChanges = answerBy({
     "dry run of done with include_children": async () => fixtureAnswer("dry-run"),
@@ -856,7 +894,7 @@ test("idle: a PATCH answered 409 PARENT_STATUS_CONFLICT opens the question as a 
     expect(within(question()).getByText("ACME-5")).toBeInTheDocument();
     expect(choice("Move them with it")).not.toHaveAttribute("aria-disabled");
     expect(choice("Move them with it")).toBeEnabled();
-    expect(pendingStatus()).toHaveTextContent("done");
+    expect(pendingStatusBehind()).toHaveTextContent("done");
     expect(requests(statusChanges)).toEqual([
       "dry run of done with include_children",
       "dry run of done with unlink_children",
@@ -913,7 +951,7 @@ test("asking: a second move while the question is open does nothing", async () =
       "dry run of done with unlink_children",
     ]);
     expect(second.patch).not.toHaveBeenCalled();
-    expect(pendingStatus()).toHaveTextContent("done");
+    expect(pendingStatusBehind()).toHaveTextContent("done");
   } finally {
     surface.unmount();
   }

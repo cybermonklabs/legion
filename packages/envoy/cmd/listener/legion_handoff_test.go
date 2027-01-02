@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -72,6 +75,7 @@ func newHandoffRigWithClient(t *testing.T, liveWindow time.Duration, client *bus
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
+	t.Cleanup(registry.StopWatch)
 	options := []session.SessionRegistryOption{session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t))}
 	if liveWindow > 0 {
 		options = append(options, session.WithSessionLiveWindow(liveWindow), session.WithSessionGoneHorizon(time.Hour))
@@ -80,6 +84,7 @@ func newHandoffRigWithClient(t *testing.T, liveWindow time.Duration, client *bus
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
+	t.Cleanup(sessions.StopWatch)
 	if err := sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("warm the session cache: %v", err)
 	}
@@ -121,7 +126,12 @@ func envelopeFor(topic, dedupeKey, source string) contracts.Envelope {
 
 func handoffs(t *testing.T, client *bus.Client, sessionID string) (uint64, []byte) {
 	t.Helper()
-	subject := listenerwire.LegionHandoffSubject("infra", sessionID)
+	return projectHandoffs(t, client, "infra", sessionID)
+}
+
+func projectHandoffs(t *testing.T, client *bus.Client, project, sessionID string) (uint64, []byte) {
+	t.Helper()
+	subject := listenerwire.LegionHandoffSubject(project, sessionID)
 	info, err := client.JS().StreamInfo(bus.Stream, &nats.StreamInfoRequest{SubjectsFilter: subject})
 	if err != nil {
 		t.Fatalf("stream info: %v", err)
@@ -238,6 +248,71 @@ func TestHandOffToLegionHandsAStoppedAgentToItsDaemon(t *testing.T) {
 	}
 }
 
+func TestAStampedHandOffIsHeldToTheFinishedBodyAReaderReceivesOnlyWhileThatLimitIsOn(t *testing.T) {
+	t.Parallel()
+	for _, limit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("ENVOY_LISTENER_FINISHED_BODY_LIMIT on: %t", limit), func(t *testing.T) {
+			t.Parallel()
+			rig := newHandoffRig(t, 0)
+			rig.deps.finishedBodyLimit = limit
+			const sender = "ses_handoff_body_sender"
+			if err := rig.sessions.Put(sender, session.SessionEntry{MachineID: "test-machine", Dir: "/work/sender"}); err != nil {
+				t.Fatal(err)
+			}
+			ctx := fullStampContext(rig.deps)
+			stamp := senderStamp(ctx, rig.deps.clk(), rig.deps.registry, rig.sessions, sender)
+			if stamp == nil || stamp.Cwd == "" {
+				t.Fatalf("the sender's stamp is %+v, want one with its directory", stamp)
+			}
+			rig.register(t, handoffAgent, "INFRA-204", "implementer", "2026-10-26T03:00:00Z")
+			rig.beat(t, true, time.Now())
+			item := func(key, payload string) contracts.Envelope {
+				envelope := envelopeFor(contracts.LegacyAgentSubject(handoffAgent), "agent."+handoffAgent+"."+key, "agent")
+				envelope.Payload = payload
+				envelope.SourceSession = sender
+				return envelope
+			}
+			handOff := func(envelope contracts.Envelope) (*legionHandedOff, error) {
+				return rig.handoff.handOffToLegion(ctx, legionHandoffTarget{envelope: envelope, session: handoffAgent, stampSender: true, checkFinishedBody: rig.deps.stampedTooLarge})
+			}
+
+			quoted := item("quoted", strings.Repeat(`"`, 300_000))
+			if stored, read := len(marshalListenerEnvelope(t, quoted)), readersFormSize(t, marshalListenerEnvelope(t, quoted)); stored > copyrules.MaxFinishedBody || read <= copyrules.MaxFinishedBody {
+				t.Fatalf("UNKNOWN: the quoted message is stored in %d bytes and read in %d, want the first within %d and the second past it", stored, read, copyrules.MaxFinishedBody)
+			}
+			handed, err := handOff(quoted)
+			count, _ := handoffs(t, rig.client, handoffAgent)
+			if !limit {
+				if err != nil || handed == nil || count != 1 {
+					t.Fatalf("with the limit off, the hand-off of a message the server takes = %v, %v, and %d stored; want it handed off once", handed, err, count)
+				}
+				return
+			}
+			if handed != nil || !errors.Is(err, bus.ErrTooLarge) || count != 0 {
+				t.Fatalf("the hand-off of a message whose stored form fits and whose reader's form does not = %v, %v, and %d stored; want it refused as too large with nothing stored", handed, err, count)
+			}
+			stamped := func(text string) contracts.Envelope {
+				envelope := item("exact", text)
+				envelope.Sender = stamp
+				return envelope
+			}
+			exact := bandText(t, func(text string) int { return readersFormSize(t, marshalListenerEnvelope(t, stamped(text))) }, copyrules.MaxFinishedBody)
+			if size := readersFormSize(t, marshalListenerEnvelope(t, item("exact", exact+"m"))); size >= copyrules.MaxFinishedBody {
+				t.Fatalf("unstamped handoff is already too large: %d", size)
+			}
+			if handed, err := handOff(item("exact", exact+"m")); handed != nil || !errors.Is(err, bus.ErrTooLarge) {
+				t.Fatalf("handoff over the bound only with its stamp: %v, %v; want too large", handed, err)
+			}
+			if handed, err := handOff(item("exact", exact)); err != nil || handed == nil {
+				t.Fatalf("the hand-off of a message of exactly %d bytes in a reader's form = %v, %v; want it handed off", copyrules.MaxFinishedBody, handed, err)
+			}
+			if count, _ := handoffs(t, rig.client, handoffAgent); count != 1 {
+				t.Fatalf("the stream holds %d hand-offs for %s, want 1", count, handoffAgent)
+			}
+		})
+	}
+}
+
 func TestARepeatedHandOffIsAnsweredDuplicate(t *testing.T) {
 	t.Parallel()
 	rig := newHandoffRig(t, 0)
@@ -299,6 +374,66 @@ type handedRepeatAnswer struct {
 	Recipient string `json:"recipient"`
 	Duplicate bool   `json:"duplicate"`
 	raw       string
+}
+
+func TestAStoredHandOffGivesTheEnvelopeOfItsExactKey(t *testing.T) {
+	t.Parallel()
+	const topic, target, role, project = "notifications.agent.INFRA.ses_target", "ses_target", "reviewer", "INFRA"
+	const fields = `"original_topic":"` + topic + `","target_session":"` + target + `","role_token":"` + role + `","project":"` + project + `"`
+	const own = `{"topic":"` + topic + `","dedupe_key":"own"}`
+	for _, row := range []struct {
+		name, data string
+		read       bool
+	}{
+		{"one key", `{` + fields + `,"envelope":` + own + `}`, true},
+		{"a second envelope in another case", `{` + fields + `,"envelope":` + own + `,"Envelope":{"dedupe_key":"other"}}`, true},
+		{"a second project in another case", `{` + fields + `,"envelope":` + own + `,"Project":"OTHER"}`, true},
+		{"a second role token in another case", `{` + fields + `,"envelope":` + own + `,"Role_Token":"other"}`, true},
+		{"only an envelope in another case", `{` + fields + `,"Envelope":` + own + `}`, false},
+		{"a project that is no text", `{"project":7,"envelope":` + own + `}`, false},
+		{"a project that stands twice, and is no text at first", `{"project":7,` + fields + `,"envelope":` + own + `}`, false},
+		{"a hand-off cut short", `{"envelope":` + own + `,"project":`, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			stored := bus.StoredMessage{Subject: listenerwire.LegionHandoffSubject(project, target), Sequence: 1, Data: []byte(row.data)}
+			handoff, err := readStoredHandoff(stored, 1, "own")
+			if !row.read {
+				if !errors.Is(err, errStoredCopyUnread) {
+					t.Fatalf("the stored hand-off %s reads as %+v, %v, want errStoredCopyUnread", row.data, handoff, err)
+				}
+				return
+			}
+			if err != nil || handoff.Envelope.DedupeKey != "own" || handoff.Envelope.Topic != topic ||
+				handoff.OriginalTopic != topic || handoff.TargetSession != target || handoff.RoleToken != role || handoff.Project != project {
+				t.Fatalf("the stored hand-off %s reads as %+v, %v, want the fields of its exact keys", row.data, handoff, err)
+			}
+		})
+	}
+	t.Run("every field that the listener writes", func(t *testing.T) {
+		t.Parallel()
+		var written listenerwire.LegionHandoff
+		value := reflect.ValueOf(&written).Elem()
+		for i := range value.NumField() {
+			name := value.Type().Field(i).Name
+			switch field := value.Field(i).Addr().Interface().(type) {
+			case *string:
+				*field = "the " + name
+			case *contracts.Envelope:
+				*field = contracts.Envelope{Topic: topic, DedupeKey: "own"}
+			default:
+				t.Fatalf("the hand-off's field %s is a %T: give it a value here", name, field)
+			}
+		}
+		data, err := json.Marshal(written)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored := bus.StoredMessage{Subject: listenerwire.LegionHandoffSubject(project, target), Sequence: 1, Data: data}
+		if read, err := readStoredHandoff(stored, 1, "own"); err != nil || !reflect.DeepEqual(read, written) {
+			t.Fatalf("the stored hand-off reads as %+v, %v, want what was written, %+v", read, err, written)
+		}
+	})
 }
 
 func TestARepeatOfAHandOffIsAnsweredWithTheHandOffTheStreamHolds(t *testing.T) {
@@ -680,11 +815,13 @@ func answeredSessionStores(t *testing.T) (*store.Registry, *session.SessionRegis
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
+	t.Cleanup(registry.StopWatch)
 	waitForRegistry(t, registry)
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
+	t.Cleanup(sessions.StopWatch)
 	waitForSessions(t, sessions)
 	return registry, sessions
 }

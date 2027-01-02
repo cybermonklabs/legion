@@ -32,13 +32,17 @@ type New struct {
 	Urgency        string
 	AskedOf        *string
 
-	Anchor   *model.Anchor
+	// Anchor is the text that the ask quotes, as its document holds it now. AnchorBefore is that
+	// anchor before the caller wrote the version that the ask names, and may be nil.
+	Anchor, AnchorBefore *model.Anchor
+
 	Approval *model.AskApproval
 	Block    *Block
 	Under    *Under
 
 	// Project is whose people may see the ask in the graph. Without one, the ask's owner says who.
-	Project string
+	Project       string
+	everyoneReads bool
 	// Beside, where set, queues the caller's own rows about the new ask, between the ask's row
 	// and its follower and links.
 	Beside func(Ask) error
@@ -70,8 +74,8 @@ func NewFor(ctx context.Context, u *Unsent, issueKey, artifactID *string) (New, 
 	}
 	var spec *string
 	new := New{IssueKey: issueKey, ArtifactID: artifactID}
-	if err := u.writes.Tx().QueryRow(ctx, `select gen_random_uuid()::text, now(), `+refs.IssueSpec(`$1::text`), issueKey).
-		Scan(&new.ID, &new.At, &spec); err != nil {
+	if err := u.writes.Tx().QueryRow(ctx, `select gen_random_uuid()::text, now(), `+EveryoneReadsSQL+`, `+refs.IssueSpec(`$1::text`), issueKey).
+		Scan(&new.ID, &new.At, &new.everyoneReads, &spec); err != nil {
 		return New{}, fmt.Errorf("start a new ask: %w", err)
 	}
 	if spec != nil {
@@ -81,7 +85,8 @@ func NewFor(ctx context.Context, u *Unsent, issueKey, artifactID *string) (New, 
 	return new, nil
 }
 
-// Open writes a new open ask, its node, its first follower and its links.
+// Open writes a new open ask, its node, its first follower and its links. Where AnchorBefore differs
+// from Anchor, the event of that refresh is the Next of the event that opens the ask.
 func Open(ctx context.Context, u *Unsent, lock store.OwnerLock, new New) (Ask, *Event, error) {
 	if err := u.refusal(); err != nil {
 		return Ask{}, nil, err
@@ -149,7 +154,12 @@ func Open(ctx context.Context, u *Unsent, lock store.OwnerLock, new New) (Ask, *
 	}
 	node := graphstore.PlanUncaused(nodes, facts)
 	nodeKind, nodeAddress := graphstore.AskRowNode(ask.ID, marked)
-	row, err := newAskRow(ask)
+	var refresh model.AnchorRefresh
+	var moved bool
+	if ask.Anchor != nil && new.AnchorBefore != nil {
+		refresh, moved = model.AnchorRefreshOf(*new.AnchorBefore, *ask.Anchor)
+	}
+	row, err := newAskRow(ask, refresh.ClearedBlockID)
 	if err != nil {
 		return Ask{}, nil, err
 	}
@@ -183,14 +193,18 @@ func Open(ctx context.Context, u *Unsent, lock store.OwnerLock, new New) (Ask, *
 		return Ask{}, nil, fmt.Errorf("index the new ask %s: %w", ask.ID, err)
 	}
 	scope := refs.AskScopeOf(ask.Wire(), new.Spec)
-	u.open(ask, scope, marked)
+	u.open(ask, scope, project, marked)
 	payload := model.NewAskEventPayload(ask.Wire(), changes, scope)
 	if new.Under != nil {
 		payload.Under = new.Under.Address
 	}
-	return ask, u.handOut(ask, "ask.opened", ask.Author, payload, Event{
+	opened := handOut(u, ask, model.AskOpened, ask.Author, payload, Event{
 		logins: events.ThreadLoginsOf(ask.ID), stamps: true, facts: []*graphstore.Uncaused{&node, &following},
-	}), nil
+	})
+	if moved {
+		opened.Next = u.handRefresh(ask, scope, refresh, ask.Author)
+	}
+	return ask, opened, nil
 }
 
 func openingTurn(opening New) *string {
@@ -200,7 +214,7 @@ func openingTurn(opening New) *string {
 	return new("agent")
 }
 
-func newAskRow(ask Ask) ([]any, error) {
+func newAskRow(ask Ask, clearedBlockID string) ([]any, error) {
 	author, err := json.Marshal(ask.Author)
 	if err != nil {
 		return nil, fmt.Errorf("encode an ask's author: %w", err)
@@ -211,7 +225,7 @@ func newAskRow(ask Ask) ([]any, error) {
 	}
 	var anchor, approval any
 	if ask.Anchor != nil {
-		if anchor, err = json.Marshal(ask.Anchor); err != nil {
+		if anchor, err = json.Marshal(storedAnchor{Anchor: *ask.Anchor, ClearedBlockID: clearedBlockID, TornParts: json.RawMessage(ask.Anchor.TornParts)}); err != nil {
 			return nil, fmt.Errorf("encode an ask's anchor: %w", err)
 		}
 	}

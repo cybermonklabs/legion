@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
@@ -42,7 +43,7 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 			envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 			hold := testnats.StartHandshakeHold(t, url)
 			publisher, err := envoybustest.Connect([]string{hold.URL()}, envoybustest.WithConnectInBackground(),
-				envoybustest.WithSilentCutDetection(), envoybustest.WithPublishAcknowledgementClock(clocktest.Held()))
+				envoybustest.WithSilentCutDetection(), envoybustest.WithPublishAcknowledgementClock(clocktest.Held()), envoybustest.WithLogger(envoybustest.Logger(t)))
 			if err != nil {
 				t.Fatalf("connect the publisher: %v", err)
 			}
@@ -59,13 +60,12 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 			defer stop()
 			served := api.RegisterForTest(http.NewServeMux(), lifetime, core.Deps{AgentPublisher: publisher})
 
-			pending := *api.NewPendingMessageDeliveryForTest(api.PendingMessageDeliveryFieldsForTest{Resolved: *api.NewResolvedMentionForTest(api.ResolvedMentionFieldsForTest{AttemptSessionID: "ses_stalled", Delivery: "send"})})
-			queue := func(key string) (api.SendOutcomeForTest, error) {
-				return api.ServerQueueForUnknownSessionForTest(served, t.Context(), model.Message{Body: "queue this"}, pending,
-					key, contracts.ExpectsReplyOptional, "no live session ses_stalled")
+			queue := func(key string) (conversations.SendOutcomeForTest, error) {
+				return api.ServerQueueForUnknownSessionForTest(served, t.Context(), *conversations.NewQueuedSendForTest(conversations.QueuedSendFieldsForTest{SessionID: "ses_stalled", Delivery: "send", Body: "queue this"}),
+					key, contracts.ExpectsReplyOptional, "no live session ses_stalled", time.Now().Add(model.IntentSendWindow))
 			}
 			type result struct {
-				outcome api.SendOutcomeForTest
+				outcome conversations.SendOutcomeForTest
 				cutoff  error
 				at      time.Time
 			}
@@ -84,7 +84,7 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 				go run()
 			}
 			id := testwait.Receive(t, "the queued publish to start", publishing)
-			apitest.AwaitParked(t, "the queued publish", id, "select", "(*server).publishQueuedMessage", func() string {
+			apitest.AwaitParked(t, "the queued publish", id, "select", "api/conversations.(*Server).publishQueuedMessage", func() string {
 				select {
 				case got := <-published:
 					return fmt.Sprintf("the queued publish finished before shutdown: %+v, cutoff %v", got.outcome, got.cutoff)
@@ -127,8 +127,8 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 			if late := got.at.Sub(deadline); late < 0 || late > time.Second {
 				t.Fatalf("publish returned %s after the exit deadline, want between 0 and 1s", late)
 			}
-			if api.SendOutcomeQueuedForTest(&got.outcome) || api.SendOutcomeDuplicateForTest(&got.outcome) || api.SendOutcomeEnvelopeIDForTest(&got.outcome) != nil ||
-				api.SendOutcomeFailureForTest(&got.outcome) != "" || !errors.Is(got.cutoff, api.ErrQueuedPublishWaitAtExitForTest) {
+			if conversations.SendOutcomeQueuedForTest(&got.outcome) || conversations.SendOutcomeDuplicateForTest(&got.outcome) || conversations.SendOutcomeEnvelopeIDForTest(&got.outcome) != nil ||
+				conversations.SendOutcomeFailureForTest(&got.outcome) != "" || !errors.Is(got.cutoff, conversations.ErrQueuedPublishWaitAtExitForTest) {
 				t.Fatalf("cutoff recorded %+v, cutoff %v; want a recoverable unconfirmed publish with no envelope ID", got.outcome, got.cutoff)
 			}
 			testnats.RequireLockHeld(t, conn)
@@ -139,14 +139,14 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 				default:
 				}
 			} else {
-				var late api.SendOutcomeForTest
+				var late conversations.SendOutcomeForTest
 				var cutoff error
 				testnats.AnswersWithin(t, time.Second, "a publish started after the exit deadline", func() error {
 					late, cutoff = queue("msg-2:send")
 					return nil
 				})
-				if api.SendOutcomeQueuedForTest(&late) || api.SendOutcomeDuplicateForTest(&late) || api.SendOutcomeEnvelopeIDForTest(&late) != nil ||
-					api.SendOutcomeFailureForTest(&late) != "" || !errors.Is(cutoff, api.ErrQueuedPublishNotStartedAtExitForTest) {
+				if conversations.SendOutcomeQueuedForTest(&late) || conversations.SendOutcomeDuplicateForTest(&late) || conversations.SendOutcomeEnvelopeIDForTest(&late) != nil ||
+					conversations.SendOutcomeFailureForTest(&late) != "" || !errors.Is(cutoff, conversations.ErrQueuedPublishNotStartedAtExitForTest) {
 					t.Fatalf("late queue call recorded %+v, cutoff %v; want a recoverable cutoff before any publish", late, cutoff)
 				}
 			}

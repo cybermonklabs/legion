@@ -15,7 +15,8 @@ var projections = []projection{{
 	table:    "comments",
 	note: "one node per row; the digest is the row's created_at and author, the artifacts its anchor and its" +
 		" artifact_id name and the author graphstore.AuthorOf reads off it, against the node's made_at and" +
-		" made_by and the anchored_to, owned_by and authored_by tuples it states now",
+		" made_by and the anchored_to, owned_by and authored_by tuples it states now; a moved post's row that" +
+		" names no node is counted apart (moved_rows)",
 	rows: `
 		select 'comment ' || c.id::text, c.node_kind, c.node_address,
 		       md5(c.created_at::text || '|' || c.author::text || '|' || ` + statedLinks(
@@ -24,7 +25,10 @@ var projections = []projection{{
 		authoredLink("c.author"),
 	) + `)
 		from comments c` + refs.CommentStoreJoins + `
-		where ` + refs.CommentInTheStore,
+		where ` + refs.CommentInTheStore + ` and not ` + movedClass,
+	moved: `
+		select count(*) from comments c` + refs.CommentStoreJoins + `
+		where ` + refs.CommentInTheStore + ` and ` + movedClass,
 	nodes: `
 		select n.id, md5(n.made_at::text || '|' || n.made_by::text || '|' || ` + currentLinks(graphstore.KindComment,
 		kindIn("t.kind", commentLinkKinds)) + `)
@@ -40,12 +44,14 @@ var projections = []projection{{
 	table:    "document_blocks",
 	note: "one node per row, blocks past the address bound and the blocks of a lens's finding aside; the digest is" +
 		" the row's document and the block its parent_block_id names, or the document where it names none, against" +
-		" the in_document and part_of tuples the node states now, a block with no part_of telling itself from one" +
-		" the document holds directly and a part_of to an ask's node read as the ask's block in the node's own document",
+		" the in_document and part_of tuples the node states now, a block that states neither its first in_document nor its" +
+		" first live state beside a first part_of with an event read as one in its address's document, a block with no" +
+		" part_of telling itself from one the document holds directly" +
+		" and a part_of to an ask's node read as the ask's block in the node's own document",
 	rows: `
 		select 'block ' || d.node_id, d.node_kind, d.node_address,
 		       md5(d.node_id || '|' || ` + statedLinks(
-		`'`+refs.TupleInDocument+`>artifact:' || a.ref_key`,
+		`'`+graphstore.TupleInDocument+`>artifact:' || a.ref_key`,
 		`'`+graphstore.TuplePartOf+`>' || case when d.parent_block_id is null then 'artifact:' || a.ref_key
 		      else '`+refs.BlockNodeKind+`:' || a.ref_key || '#' || d.parent_block_id end`,
 	) + `)
@@ -65,7 +71,7 @@ var projections = []projection{{
 	table:    "block_refs",
 	note: "a row is one link out of a block and its node is that block's, so several rows share one node:" +
 		" the node side is every block node not gone, a lens's finding aside, that states a link now of a kind" +
-		" refs.IndexBlocks writes into block_refs (a mention, or a pointer of a block[] attribute the store's" +
+		" refs.PlanBlocks writes into block_refs (a mention, or a pointer of a block[] attribute the store's" +
 		" type nodes declare, at any state), whether a row names it or not, and the digest is every link the" +
 		" rows of that block name against every such link its node states now; a row an ask's node holds, and" +
 		" a decision's shaped, from_ask and decided_by, are no part of this kind",
@@ -158,56 +164,54 @@ var projections = []projection{{
 	name:     graphstore.KindPerson,
 	nodeKind: graphstore.KindPerson,
 	table: "comments.author, going_requests.author, asks.author, asks.answer, block_refs.decided_by," +
-		" graph_tuples.kept_by, events.payload, graph_nodes.made_by",
+		" agreements.login, events.actor, events.payload, graph_nodes.made_by",
 	note: "no table projects a person, so the row side is the people the projected tables name as authors," +
 		" the owner of each session the server proved that wrote one, the person each ask's answer names and each" +
 		" answer the store took ever named, who wrote each decision and reading and their proved owners, each" +
-		" person a decision's Keep ever named, the author of each run, and the author of each lens, finding, risk" +
+		" person who ever agreed with a decision, the author of each run, and the author of each lens, finding, risk" +
 		" and constraint, and of each run whose row is gone, that states its authored_by",
 	names:    `select p.login from (` + commentPeople(censusAuthors) + `) p`,
 	authored: true,
 	rows: `
 		select 'person ' || p.login, '` + graphstore.KindPerson + `', p.login, ''
 		from unnest($1::text[]) p (login)`,
-	nodes: `
-		select n.id, '' from graph_nodes n where n.kind = '` + graphstore.KindPerson + `'`,
+	nodes: nodesOfKind(graphstore.KindPerson),
 }, {
 	name:     graphstore.KindSession,
 	nodeKind: graphstore.KindSession,
-	table: "comments.author, going_requests.author, comment_deliveries, message_deliveries, comment_fallback_copies," +
-		" asks.author, ask_followers, block_refs.decided_by, events.payload, graph_nodes.made_by",
+	table: "comments.author, going_requests.author, comment_deliveries, comment_fallback_copies, asks.author," +
+		" ask_followers, block_refs.decided_by, events.payload, graph_nodes.made_by",
 	note: "no table projects a session, so the row side is the sessions those tables name as authors, as reached," +
 		" as askers, as followers and as who wrote a decision or a reading, the author of each run, the author of" +
 		" each lens, finding, risk and constraint, and of each run whose row is gone, that states its" +
-		" authored_by, and every session an ask.opened event named as the asker, an ask.follower_added event" +
-		" named or a comment.delivery receipt says the listener took an attempt to",
+		" authored_by, and every session an ask.opened event named as the asker, an ask.follower_added, a" +
+		" thread.follower_added or a thread.follower_removed event named, or a comment.delivery receipt says the" +
+		" listener took an attempt to",
 	names:    `select s.id from (` + recordedSessions(censusAuthors) + `) s`,
 	authored: true,
 	rows: `
 		select 'session ' || s.id, '` + graphstore.KindSession + `', s.id, ''
 		from unnest($1::text[]) s (id) where octet_length(s.id) <= ` + addressBound,
-	nodes: `
-		select n.id, '' from graph_nodes n where n.kind = '` + graphstore.KindSession + `'`,
+	nodes: nodesOfKind(graphstore.KindSession),
 	pastBound: `
 		select count(*) from unnest($1::text[]) s (id) where octet_length(s.id) > ` + addressBound,
 }, {
 	name:     graphstore.KindRole,
 	nodeKind: graphstore.KindRole,
-	table:    "comment_deliveries.target, messages.target, issues.route, events.payload",
+	table:    "comment_deliveries.target, issues.route, events.payload",
 	note: "no table projects a role, so the row side is the roles those tables address now and every role" +
 		" an issue event's route, a message event's target, a new comment's mention or an answer's text ever named",
 	rows: `
 		select 'role ' || r.name, '` + graphstore.KindRole + `', r.name, ''
 		from unnest($1::text[]) r (name) where octet_length(r.name) <= ` + addressBound,
 	names: roleNames,
-	nodes: `
-		select n.id, '' from graph_nodes n where n.kind = '` + graphstore.KindRole + `'`,
+	nodes: nodesOfKind(graphstore.KindRole),
 	pastBound: `
 		select count(*) from unnest($1::text[]) r (name) where octet_length(r.name) > ` + addressBound,
 }, {
 	name:     graphstore.KindPage,
 	nodeKind: graphstore.KindPage,
-	table:    "comment_deliveries.target, messages.target, issues.route, events.payload",
+	table:    "comment_deliveries.target, issues.route, events.payload",
 	note: "a role's page, whose id is its role's: the row side is the pages of the roles those tables address" +
 		" now and the event log ever named, and a session's own page is no part of this census",
 	rows: `
@@ -216,18 +220,16 @@ var projections = []projection{{
 		from unnest($1::text[]) r (name)
 		where octet_length('` + graphstore.KindRole + `/' || r.name) <= ` + addressBound,
 	names: roleNames,
-	nodes: `
-		select n.id, '' from graph_nodes n
-		where n.kind = '` + graphstore.KindPage + `' and n.id like '` + graphstore.KindRole + `/%'`,
+	nodes: nodesOfKind(graphstore.KindPage) + ` and n.id like '` + graphstore.KindRole + `/%'`,
 	pastBound: `
 		select count(*) from unnest($1::text[]) r (name)
 		where octet_length('` + graphstore.KindRole + `/' || r.name) > ` + addressBound,
 },
-	tieProjection(refs.TupleShaped,
+	tieProjection(graphstore.TupleShaped,
 		"a decision's shaped, and an ask's, which hangs on the ask's node: the row side is every shaped row of"+
 			" block_refs as the triple of the node it names, shaped and its block, against every shaped tuple a"+
 			" block or ask node not gone states now", refs.BlockNodeKind, graphstore.KindAsk),
-	tieProjection(refs.TupleFromAsk,
+	tieProjection(graphstore.TupleFromAsk,
 		"a decision's from_ask: the row side is every from_ask row of block_refs as the triple of the"+
 			" decision's node, from_ask and its ask, against every from_ask a block node not gone states now", refs.BlockNodeKind),
 	tieProjection(graphstore.TupleDecidedBy,
@@ -245,9 +247,8 @@ var projections = []projection{{
 		       '` + graphstore.TupleFollowedBy + `', '` + graphstore.KindSession + `', f.session_id
 		from ask_followers f
 		where f.node_kind is not null and octet_length(f.session_id) <= ` + addressBound,
-		tuples: heldTuples(`t.kind = '`+graphstore.TupleFollowedBy+`'`, graphstore.KindAsk),
-		pastBound: `
-		select count(*) from ask_followers f where octet_length(f.session_id) > ` + addressBound,
+		tuples:    heldTuples(`t.kind = '`+graphstore.TupleFollowedBy+`'`, graphstore.KindAsk),
+		pastBound: followerPastBound,
 		unmarked: `
 		select count(*) from ask_followers f where f.node_kind is null and octet_length(f.session_id) <= ` + addressBound,
 		emptyAgrees: true,
@@ -332,16 +333,16 @@ var projections = []projection{{
 		pastBound:   askPastBound,
 		emptyAgrees: true,
 	},
-	edgeProjection(refs.TupleShaped+edgeSuffix, refs.TupleShaped,
+	edgeProjection(graphstore.TupleShaped+edgeSuffix, graphstore.TupleShaped,
 		"graph_edges' shaped: the row side is every shaped edge graph_edges answers out of a block or ask node not"+
 			" gone, read node by node, as the triple of that node, shaped and its far end, against every shaped tuple"+
 			" a block or ask node not gone states now, an edge the old arm answers from a row past the bound aside",
-		tieEdgePastBound, tiePastBound(refs.TupleShaped), refs.BlockNodeKind, graphstore.KindAsk),
-	edgeProjection(refs.TupleFromAsk+edgeSuffix, refs.TupleFromAsk,
+		tieEdgePastBound, tiePastBound(graphstore.TupleShaped), refs.BlockNodeKind, graphstore.KindAsk),
+	edgeProjection(graphstore.TupleFromAsk+edgeSuffix, graphstore.TupleFromAsk,
 		"graph_edges' from_ask: the row side is every from_ask edge graph_edges answers out of a block node not"+
 			" gone, read node by node, as the triple of that node, from_ask and its ask, against every from_ask a"+
 			" block node not gone states now, an edge the old arm answers from a row past the bound aside",
-		tieEdgePastBound, tiePastBound(refs.TupleFromAsk), refs.BlockNodeKind),
+		tieEdgePastBound, tiePastBound(graphstore.TupleFromAsk), refs.BlockNodeKind),
 	edgeProjection(graphstore.TupleDecidedBy+edgeSuffix, graphstore.TupleDecidedBy,
 		"graph_edges' decided_by: the row side is every decided_by edge graph_edges answers out of a block node"+
 			" not gone, read node by node, as the triple of that node, decided_by and its person or session, against"+
@@ -351,8 +352,7 @@ var projections = []projection{{
 		"graph_edges' followed_by: the row side is every followed_by edge graph_edges answers out of an ask node"+
 			" not gone, read node by node, as the triple of that node, followed_by and its session, against every"+
 			" followed_by an ask node not gone states now, an edge the old arm answers from an unmarked row aside",
-		followerRowUnmarked, `
-		select count(*) from ask_followers f where octet_length(f.session_id) > `+addressBound, graphstore.KindAsk),
+		followerRowUnmarked, followerPastBound, graphstore.KindAsk),
 	edgeProjection("ask_parent"+edgeSuffix, graphstore.TupleOwnedBy,
 		"graph_edges' half of an ask's placement, its owned_by: the row side is every owned_by edge graph_edges"+
 			" answers out of an ask node not gone, read node by node, as the triple of that node, owned_by and the"+
@@ -370,19 +370,24 @@ var projections = []projection{{
 	baseAttributeCensus(graphstore.KindRisk, graphstore.KindRisk, nil, ""),
 	baseAttributeCensus(graphstore.KindConstraint, graphstore.KindConstraint, nil, ""),
 	baseAttributeCensus(graphstore.KindLensKind, graphstore.KindLensKind, nil, graphstore.VisibilityProject),
+	documentBlockCensus(),
 }
 
 var addressBound = strconv.Itoa(graphstore.MaxAddressBytes)
 
 var (
 	commentLinkKinds    = []string{graphstore.TupleAnchoredTo, graphstore.TupleOwnedBy, graphstore.TupleAuthoredBy}
-	blockPlacementKinds = []string{refs.TupleInDocument, graphstore.TuplePartOf}
+	blockPlacementKinds = []string{graphstore.TupleInDocument, graphstore.TuplePartOf}
 	runLinkKinds        = []string{graphstore.TupleAuthoredBy}
-	tieKinds            = []string{refs.TupleShaped, refs.TupleFromAsk, graphstore.TupleDecidedBy}
+	tieKinds            = []string{graphstore.TupleShaped, graphstore.TupleFromAsk, graphstore.TupleDecidedBy}
 )
 
 var blockRefKinds = `select linked.kind from (` + refs.BlockRefKindsSQL + `) linked (kind)
 			where not ` + kindIn("linked.kind", tieKinds)
+
+func nodesOfKind(kind string) string {
+	return `select n.id, '' from graph_nodes n where n.kind = '` + kind + `'`
+}
 
 func kindIn(column string, kinds []string) string {
 	return column + ` in (` + store.QuoteLiterals(kinds) + `)`
@@ -396,10 +401,7 @@ func baseAttributeCensus(name, nodeKind string, narrow func(id string) string, f
 		return narrow(id)
 	}
 	newest := func(attribute string) string {
-		return `(select case when v.asserted then v.to_id end from graph_tuples v
-				where v.from_kind = '` + nodeKind + `' and v.from_id = keyed.id and v.kind = '` + attribute + `'
-				  and v.to_kind = '` + graphstore.KindValue + `'
-				order by v.seq desc limit 1)`
+		return newestValue(`case when v.asserted then v.to_id end`, `'`+nodeKind+`'`, `keyed.id`, `'`+attribute+`'`)
 	}
 	digest := func(visibility, state string) string {
 		return `'` + graphstore.AttributeVisibility + `:' || coalesce(md5(` + visibility + `), 'none')
@@ -434,6 +436,55 @@ func baseAttributeCensus(name, nodeKind string, narrow func(id string) string, f
 		select n.id, ` + digest("n.visibility", "n.state") + nodeFixed + `
 		from graph_nodes n where n.kind = '` + nodeKind + `' and ` + narrowed("n.id"),
 		mayBeEmpty: true,
+	}
+}
+
+func newestValue(value, kind, id, attribute string) string {
+	return `(select ` + value + ` from graph_tuples v
+			where v.from_kind = ` + kind + ` and v.from_id = ` + id + ` and v.kind = ` + attribute + `
+			  and v.to_kind = '` + graphstore.KindValue + `'
+			order by v.seq desc limit 1)`
+}
+
+func documentBlockCensus() projection {
+	newest := func(kind, id, attribute string) string {
+		return newestValue(`case when v.asserted then md5(v.to_id) else 'none' end`, `'`+kind+`'`, id, `'`+attribute+`'`)
+	}
+	digest := func(visibility, project string) string {
+		return `'` + graphstore.AttributeVisibility + `:' || coalesce(` + visibility + `, 'none')
+		       || ' ` + graphstore.AttributeProject + `:' || coalesce(` + project + `, 'none')`
+	}
+	const (
+		blocks   = `n.kind = '` + refs.BlockNodeKind + `' and strpos(n.id, '#') > 0`
+		document = `split_part(n.id, '#', 1)`
+	)
+	return projection{
+		name:     "block_visibility_project",
+		nodeKind: refs.BlockNodeKind,
+		table:    "graph_tuples",
+		note: "a new block of a document states its visibility and its project only where its document's node does not hold" +
+			" the same value already, and an older block can state both, so the row side is, for each block node not gone" +
+			" whose id names a document's node before its #, the newest tuple of each that the block states, else the newest" +
+			" its document states, against the graph_nodes columns",
+		rows: `
+		with document as materialized (
+			select d.id, ` + newest(graphstore.KindArtifact, "d.id", graphstore.AttributeVisibility) + ` as visibility,
+			       ` + newest(graphstore.KindArtifact, "d.id", graphstore.AttributeProject) + ` as project
+			from graph_nodes d where d.kind = '` + graphstore.KindArtifact + `'
+		)
+		select 'block ' || n.id, n.kind, n.id, ` + digest(
+			newest(refs.BlockNodeKind, "n.id", graphstore.AttributeVisibility)+`, document.visibility`,
+			newest(refs.BlockNodeKind, "n.id", graphstore.AttributeProject)+`, document.project`) + `
+		from graph_nodes n
+		join document on document.id = ` + document + `
+		where ` + blocks + ` and n.state <> '` + graphstore.StateGone + `'`,
+		nodes: `
+		select n.id, ` + digest("md5(n.visibility)", "md5(n.project_key)") + `
+		from graph_nodes n
+		join graph_nodes document on document.kind = '` + graphstore.KindArtifact + `' and document.id = ` + document + `
+		where ` + blocks,
+		mayBeEmpty: true,
+		leftOut:    `select from graph_nodes n where ` + blocks + ` and n.state <> '` + graphstore.StateGone + `'`,
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
@@ -263,7 +264,7 @@ func TestSessionLockSenderLiftsBeforeColdLegacyRoomParse(t *testing.T) {
 		requireRoleDefault(t, conn)
 		boundCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
-		if _, err := conn.Conn().Prepare(boundCtx, "cold_legacy_room", sessionLegacyRoomSQL); !ReadSQLState(err).Is("57014") || boundCtx.Err() != nil {
+		if _, err := conn.Conn().Prepare(boundCtx, "cold_legacy_room", sessionLegacyRoomSQL); !ReadSQLState(err).Is(pgerrcode.QueryCanceled) || boundCtx.Err() != nil {
 			t.Fatalf("direct cold prepare answered %v, context=%v, want PostgreSQL 57014 at role default", err, boundCtx.Err())
 		}
 	})
@@ -275,7 +276,7 @@ func TestSessionLockSenderLiftsBeforeColdLegacyRoomParse(t *testing.T) {
 		batch := &pgx.Batch{}
 		batch.Queue(LiftDefaultStatementTimeout)
 		batch.Queue(sessionLegacyRoomSQL, room)
-		if err := conn.SendBatch(boundCtx, batch).Close(); !ReadSQLState(err).Is("57014") || boundCtx.Err() != nil {
+		if err := conn.SendBatch(boundCtx, batch).Close(); !ReadSQLState(err).Is(pgerrcode.QueryCanceled) || boundCtx.Err() != nil {
 			t.Fatalf("the preprepare control answered %v, context=%v, want PostgreSQL 57014 before its lift", err, boundCtx.Err())
 		}
 	})
@@ -290,7 +291,7 @@ func TestSessionLockSenderLiftsBeforeColdLegacyRoomParse(t *testing.T) {
 	exited := make(chan struct{})
 	go func() {
 		defer close(exited)
-		waited <- ExecSessionLockWait(waitCtx, conn, sessionLegacyRoomSQL, room)
+		waited <- ExecSessionLockWait(waitCtx, conn.Conn(), sessionLegacyRoomSQL, room)
 	}()
 	defer func() {
 		cancel()
@@ -395,7 +396,7 @@ func TestSessionLockSenderBindsArgumentsWithoutPreprepare(t *testing.T) {
 		text []string
 	}{
 		{"integer", `select pg_catalog.pg_advisory_lock($1::pg_catalog.int8)`, []any{int64(7287471)}, []string{"7287471"}},
-		{"decision step", `select pg_advisory_lock($1)`, []any{int64(7287479)}, []string{"7287479"}},
+		{"unqualified integer", `select pg_advisory_lock($1)`, []any{int64(7287479)}, []string{"7287479"}},
 		{"boolean", `select pg_advisory_lock(` + graphQLSlotSQLKey + `)`, []any{int64(7287472), false}, []string{"7287472", "f"}},
 		{"text", sessionLegacyRoomSQL, []any{"bound:'; select 1; --"}, []string{"bound:'; select 1; --"}},
 	} {
@@ -408,7 +409,7 @@ func TestSessionLockSenderBindsArgumentsWithoutPreprepare(t *testing.T) {
 			for range 2 {
 				*trace = sessionSenderTrace{}
 				wire.reset()
-				if err := ExecSessionLockWait(t.Context(), conn, row.sql, row.args...); err != nil {
+				if err := ExecSessionLockWait(t.Context(), conn.Conn(), row.sql, row.args...); err != nil {
 					t.Fatal(err)
 				}
 				requireSessionLockPipeline(t, wire, row.sql, row.text...)
@@ -437,7 +438,7 @@ func TestSessionLockSenderRefusesQueryRewritersWithoutCallingThem(t *testing.T) 
 	defer func() { _ = conn.Conn().Close(context.Background()) }()
 	pid := conn.Conn().PgConn().PID()
 	rewriter := &sessionLockRewriter{}
-	err := ExecSessionLockWait(t.Context(), conn, `select pg_catalog.pg_advisory_lock($1::pg_catalog.int8)`, rewriter, int64(7287473))
+	err := ExecSessionLockWait(t.Context(), conn.Conn(), `select pg_catalog.pg_advisory_lock($1::pg_catalog.int8)`, rewriter, int64(7287473))
 	if err == nil || rewriter.called || len(wire.snapshot()) != 0 || conn.Conn().IsClosed() {
 		t.Fatalf("query rewriter refusal: error=%v, called=%t, wire=%x, closed=%t", err, rewriter.called, wire.snapshot(), conn.Conn().IsClosed())
 	}
@@ -463,7 +464,7 @@ func TestSessionLockSenderEndsEncodingFailureOnceWithoutSending(t *testing.T) {
 	config.ConnConfig.Tracer = trace
 	conn, wire := openSessionSenderPool(t, config)
 	failure := errors.New("session lock argument encoding failed")
-	err := ExecSessionLockWait(t.Context(), conn, `select pg_catalog.pg_advisory_lock($1::pg_catalog.int8)`, sessionLockEncodingFailure{failure})
+	err := ExecSessionLockWait(t.Context(), conn.Conn(), `select pg_catalog.pg_advisory_lock($1::pg_catalog.int8)`, sessionLockEncodingFailure{failure})
 	if !errors.Is(err, failure) || !conn.Conn().IsClosed() {
 		t.Fatalf("encoding failure=%v, closed=%t, want the first error and retirement", err, conn.Conn().IsClosed())
 	}
@@ -482,7 +483,7 @@ func TestSessionLockSenderTracesRealServerFailures(t *testing.T) {
 	t.Parallel()
 	s := openEmptyTestStore(t)
 	if _, err := s.Pool.Exec(t.Context(), `create function session_lock_execution_failure() returns integer language plpgsql as $$
-		begin raise exception using errcode = 'P0001', message = 'first session lock failure'; end $$`); err != nil {
+		begin raise exception using errcode = 'raise_exception', message = 'first session lock failure'; end $$`); err != nil {
 		t.Fatal(err)
 	}
 	const lockSQL = `select pg_catalog.pg_advisory_lock($1::pg_catalog.int8)`
@@ -491,9 +492,9 @@ func TestSessionLockSenderTracesRealServerFailures(t *testing.T) {
 		queries               int
 		closeOnError          bool
 	}{
-		{"parse failure reports remaining failures", `select no_such_session_lock_lift()`, "42883", 2, false},
-		{"statement failure stops later events", `select session_lock_execution_failure()`, "P0001", 1, false},
-		{"first statement error survives failed drain", `select session_lock_execution_failure()`, "P0001", 1, true},
+		{"parse failure reports remaining failures", `select no_such_session_lock_lift()`, pgerrcode.UndefinedFunction, 2, false},
+		{"statement failure stops later events", `select session_lock_execution_failure()`, pgerrcode.RaiseException, 1, false},
+		{"first statement error survives failed drain", `select session_lock_execution_failure()`, pgerrcode.RaiseException, 1, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			trace := &sessionSenderTrace{change: func(batch *pgx.Batch) { batch.QueuedQueries[0].SQL = row.firstSQL }}
@@ -503,7 +504,7 @@ func TestSessionLockSenderTracesRealServerFailures(t *testing.T) {
 				config.ConnConfig.OnPgError = func(*pgconn.PgConn, *pgconn.PgError) bool { return false }
 			}
 			conn, _ := openSessionSenderPool(t, config)
-			err := ExecSessionLockWait(t.Context(), conn, lockSQL, int64(7287474))
+			err := ExecSessionLockWait(t.Context(), conn.Conn(), lockSQL, int64(7287474))
 			if !ReadSQLState(err).Is(row.state) || !conn.Conn().IsClosed() {
 				t.Fatalf("server failure=%v, closed=%t, want SQLSTATE %s and retirement", err, conn.Conn().IsClosed(), row.state)
 			}
@@ -537,7 +538,7 @@ func TestSessionLockSenderTracesTransportFailuresOnce(t *testing.T) {
 				wire.drainErr = failure
 			}
 			wire.mu.Unlock()
-			err := ExecSessionLockWait(t.Context(), conn, lockSQL, int64(7287475))
+			err := ExecSessionLockWait(t.Context(), conn.Conn(), lockSQL, int64(7287475))
 			if !errors.Is(err, failure) || !conn.Conn().IsClosed() {
 				t.Fatalf("transport failure=%v, closed=%t, want the original failure and retirement", err, conn.Conn().IsClosed())
 			}
@@ -556,7 +557,7 @@ func TestSessionLockSocketObserverDetectsAnUncheckedRawBatch(t *testing.T) {
 	conn, wire := openSessionSenderPool(t, s.Pool.Config())
 	defer func() { _ = conn.Conn().Close(context.Background()) }()
 	const unchecked = `select pg_catalog.pg_advisory_lock(k) from (values (7287476::pg_catalog.int8)) as v(k)`
-	if err := ExecSessionLockWait(t.Context(), conn, unchecked); err == nil || len(wire.snapshot()) != 0 {
+	if err := ExecSessionLockWait(t.Context(), conn.Conn(), unchecked); err == nil || len(wire.snapshot()) != 0 {
 		t.Fatalf("the unknown SQL must refuse before the observer control: error=%v, wire=%x", err, wire.snapshot())
 	}
 	batch := &pgconn.Batch{}
@@ -608,7 +609,7 @@ func TestSessionLockSenderKeepsTheCallersOwnBound(t *testing.T) {
 			waited, exited := make(chan error, 1), make(chan struct{})
 			go func() {
 				defer close(exited)
-				waited <- ExecSessionLockWait(waitCtx, conn, lockSQL, row.key)
+				waited <- ExecSessionLockWait(waitCtx, conn.Conn(), lockSQL, row.key)
 			}()
 			defer func() {
 				cancel()
@@ -625,10 +626,10 @@ func TestSessionLockSenderKeepsTheCallersOwnBound(t *testing.T) {
 			}
 			err = testwait.Receive(t, "the session wait under its caller's own bound", waited)
 			if !row.release {
-				if !ReadSQLState(err).Is("57014") || waitCtx.Err() != nil || !conn.Conn().IsClosed() {
+				if !ReadSQLState(err).Is(pgerrcode.QueryCanceled) || waitCtx.Err() != nil || !conn.Conn().IsClosed() {
 					t.Fatalf("the caller-bound wait answered %v, context=%v, closed=%t, want PostgreSQL timeout and retirement", err, waitCtx.Err(), conn.Conn().IsClosed())
 				}
-				trace.require(t, []string{LiftDefaultStatementTimeout, lockSQL}, []string{"", "57014"}, ReadSQLState(err).PgError())
+				trace.require(t, []string{LiftDefaultStatementTimeout, lockSQL}, []string{"", pgerrcode.QueryCanceled}, ReadSQLState(err).PgError())
 				return
 			}
 			if err != nil {

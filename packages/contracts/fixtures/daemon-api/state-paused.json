@@ -618,6 +618,9 @@
           "role": "implementer",
           "agent": "implementer",
           "claim": "legion-legion-legion-208-implementer",
+          "workerState": "running",
+          "workerInTurn": true,
+          "lastMovedAt": "2126-09-22T08:58:14Z",
           "phaseEntry": 4,
           "givenEntry": 4,
           "phaseEntryRole": "implementer",
@@ -625,7 +628,11 @@
             "pass": 3
           }
         }
-      ]
+      ],
+      "plan": {
+        "version": 0,
+        "source": "default"
+      }
     },
     "LEGION-209": {
       "key": "LEGION-209",
@@ -774,12 +781,19 @@
           "role": "implementer",
           "agent": "implementer",
           "claim": "legion-legion-legion-210-implementer",
+          "workerState": "failed to start",
+          "workerInTurn": false,
+          "lastMovedAt": "2126-09-22T06:00:00Z",
           "holdReason": "escalated",
           "counts": {
             "pass": 1
           }
         }
-      ]
+      ],
+      "plan": {
+        "version": 0,
+        "source": "default"
+      }
     },
     "LEGION-211": {
       "key": "LEGION-211",
@@ -877,6 +891,9 @@
           "role": "implementer",
           "agent": "implementer",
           "claim": "legion-legion-legion-211-implementer",
+          "workerState": "queued",
+          "workerInTurn": false,
+          "lastMovedAt": "2126-09-21T09:18:00Z",
           "phaseEntry": 2,
           "givenEntry": 1,
           "phaseEntryRole": "implementer",
@@ -884,7 +901,11 @@
             "pass": 0
           }
         }
-      ]
+      ],
+      "plan": {
+        "version": 0,
+        "source": "default"
+      }
     },
     "LEGION-212": {
       "key": "LEGION-212",
@@ -1234,6 +1255,9 @@
           "role": "reviewer",
           "agent": "reviewer",
           "claim": "legion-legion-legion-218-reviewer",
+          "workerState": "running",
+          "workerInTurn": false,
+          "lastMovedAt": "2126-09-22T08:58:40Z",
           "phaseEntry": 1,
           "givenEntry": 1,
           "phaseEntryRole": "reviewer",
@@ -1241,7 +1265,11 @@
             "pass": 1
           }
         }
-      ]
+      ],
+      "plan": {
+        "version": 0,
+        "source": "default"
+      }
     },
     "LEGION-219": {
       "key": "LEGION-219",
@@ -1414,6 +1442,9 @@
           "role": "reviewer",
           "agent": "reviewer",
           "claim": "legion-legion-legion-219-reviewer",
+          "workerState": "running",
+          "workerInTurn": false,
+          "lastMovedAt": "2126-09-20T14:05:33Z",
           "phaseEntry": 2,
           "givenEntry": 2,
           "phaseEntryRole": "reviewer",
@@ -1421,7 +1452,11 @@
             "pass": 2
           }
         }
-      ]
+      ],
+      "plan": {
+        "version": 0,
+        "source": "default"
+      }
     },
     "LEGION-220": {
       "key": "LEGION-220",
@@ -1469,7 +1504,11 @@
               }
             },
             "pluginContract": 193,
-            "updateState": "none"
+            "updateState": "none",
+            "pendingTask": {
+              "phase": "implementing",
+              "queuedAt": "2126-09-22T09:17:21Z"
+            }
           },
           "pass": 0
         }
@@ -1515,7 +1554,11 @@
               }
             },
             "pluginContract": 193,
-            "updateState": "none"
+            "updateState": "none",
+            "pendingTask": {
+              "phase": "implementing",
+              "queuedAt": "2126-09-22T09:17:21Z"
+            }
           }
         }
       },
@@ -1523,7 +1566,7 @@
         "index": 5,
         "admittedAt": "2126-09-22T07:52:18Z",
         "state": "working",
-        "since": "2126-09-22T09:17:40Z"
+        "since": "2126-09-22T09:17:21Z"
       },
       "memoryGroup": "memory",
       "memoryDrawMode": "random",
@@ -1570,6 +1613,9 @@
           "role": "implementer",
           "agent": "implementer",
           "claim": "legion-legion-legion-220-implementer",
+          "workerState": "running",
+          "workerInTurn": true,
+          "lastMovedAt": "2126-09-22T08:20:05Z",
           "phaseEntry": 1,
           "givenEntry": 1,
           "phaseEntryRole": "implementer",
@@ -1577,7 +1623,11 @@
             "pass": 0
           }
         }
-      ]
+      ],
+      "plan": {
+        "version": 0,
+        "source": "default"
+      }
     },
     "LEGION-240": {
       "key": "LEGION-240",
@@ -1631,13 +1681,19 @@
           "position": 2,
           "role": "checker",
           "claim": "legion-legion-legion-240-checker",
+          "lastMovedAt": "2126-09-22T08:36:09Z",
           "phaseEntry": 1,
           "phaseEntryRole": "checker",
           "counts": {
             "pass": 0
           }
         }
-      ]
+      ],
+      "plan": {
+        "document": "5e7a9c12-3b4d-4f68-a0c2-9d1e3f5b7a84",
+        "version": 1,
+        "source": "owner"
+      }
     },
     "LEGION-241": {
       "key": "LEGION-241",
@@ -1730,12 +1786,20 @@
           "position": 2,
           "role": "checker",
           "claim": "legion-legion-legion-241-checker",
+          "workerState": "failed to start",
+          "workerInTurn": false,
+          "lastMovedAt": "2126-09-22T07:58:30Z",
           "holdReason": "escalated",
           "counts": {
             "pass": 0
           }
         }
-      ]
+      ],
+      "plan": {
+        "document": "b3d5f7a9-1c2e-4d46-8f80-6a2c4e6b8d03",
+        "version": 1,
+        "source": "owner"
+      }
     }
   },
   "pendingStatusWrites": [],
@@ -1756,7 +1820,7 @@
       "dueAt": "2126-09-22T09:18:11Z"
     }
   ],
-  "claimsToRefresh": 6,
+  "claimsToRefresh": 1,
   "paused": {
     "id": 1,
     "since": "2126-09-22T09:18:00Z",
@@ -1765,56 +1829,7 @@
       "session": "ses_controller"
     },
     "reason": "the model provider is refusing every turn",
-    "waitsOn": [
-      {
-        "claim": "legion-legion-legion-207-implementer",
-        "issue": "LEGION-207",
-        "role": "implementer",
-        "askedAt": "2126-09-22T09:18:00Z"
-      },
-      {
-        "claim": "legion-legion-legion-208-architect",
-        "issue": "LEGION-208",
-        "role": "architect",
-        "askedAt": "2126-09-22T09:18:00Z"
-      },
-      {
-        "claim": "legion-legion-legion-208-implementer",
-        "issue": "LEGION-208",
-        "role": "implementer",
-        "askedAt": "2126-09-22T09:18:00Z"
-      },
-      {
-        "claim": "legion-legion-legion-218-implementer",
-        "issue": "LEGION-218",
-        "role": "implementer",
-        "askedAt": "2126-09-22T09:18:00Z"
-      },
-      {
-        "claim": "legion-legion-legion-218-reviewer",
-        "issue": "LEGION-218",
-        "role": "reviewer",
-        "askedAt": "2126-09-22T09:18:00Z"
-      },
-      {
-        "claim": "legion-legion-legion-219-implementer",
-        "issue": "LEGION-219",
-        "role": "implementer",
-        "askedAt": "2126-09-22T09:18:00Z"
-      },
-      {
-        "claim": "legion-legion-legion-219-reviewer",
-        "issue": "LEGION-219",
-        "role": "reviewer",
-        "askedAt": "2126-09-22T09:18:00Z"
-      },
-      {
-        "claim": "legion-legion-legion-220-implementer",
-        "issue": "LEGION-220",
-        "role": "implementer",
-        "askedAt": "2126-09-22T09:18:00Z"
-      }
-    ],
+    "waitsOn": [],
     "held": [
       {
         "id": 4,
@@ -2158,7 +2173,6 @@
     ],
     "instructions": "/etc/legion/deployment-instructions.md",
     "plan_guidance": "/etc/legion/plan-guidance.md",
-    "private_name_rules_file": "/etc/legion/private-names.toml",
     "worker_boot_timeout_seconds": 180,
     "worker_rpc_timeout_seconds": 8,
     "worker_stop_timeout_seconds": 30,
@@ -2229,14 +2243,14 @@
       }
     },
     "linger_hours": 1.5,
-    "production_check_hours": 240,
+    "production_check_hours": 336,
     "pod_update_grace_minutes": 30,
     "goal_check_interval_minutes": 60,
     "pod_update_max_open_rounds": 6,
     "pod_update_rounds_per_minute": 2,
     "controller": "daemon",
     "controller_session_max_age_hours": 72,
-    "consumer_names": "fresh",
+    "consumer_names": "fixed",
     "capabilities": {
       "decided": {
         "pool-capacity": "the pool is sized by hand for the admission cap"
@@ -2344,14 +2358,14 @@
       {
         "id": 1,
         "consumer": "legion-go-LEGION-dispatch",
-        "subject": "notifications.dispatch.issue.LEGION-213.issue.updated",
+        "subject": "notifications.dispatch.issue.LEGION-209.issue.updated",
         "streamSeq": 6044801,
         "storedAt": "2126-09-22T06:30:00Z",
         "eventId": "dispatch-6044801",
         "deliveries": 21,
         "gaveUpAt": "2126-09-22T07:31:04Z",
         "reason": "bound",
-        "lastError": "apply the issue event: read LEGION-213 from Dispatch: context deadline exceeded"
+        "lastError": "apply the issue event: read LEGION-209 from Dispatch: context deadline exceeded"
       }
     ]
   }

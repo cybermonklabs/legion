@@ -20,14 +20,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/agentloop"
 	_ "github.com/sjawhar/envoy/agentloop/protocols"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -91,13 +95,6 @@ func ServedAs(t *testing.T, standIn, named, served string) string {
 	server := httptest.NewServer(proxy)
 	testcleanup.Add(t, server.Close)
 	return server.URL
-}
-
-func PollUntil(t *testing.T, within time.Duration, what string, condition func() bool) {
-	t.Helper()
-	if !testwait.Holds(within, 10*time.Millisecond, condition) {
-		t.Fatalf("%s: not within %s", what, within)
-	}
 }
 
 type RewriteListener struct {
@@ -202,6 +199,9 @@ type RewriteRigOptions struct {
 	Kind            agentloop.Kind
 	TestHooks       bool
 	DocsTestOptions DocsTestOptions
+	Metrics         *metrics.Registry
+	Tracer          pgx.QueryTracer
+	EnvoyDirectory  func(*envoy.Client) envoy.Directory
 }
 
 func WaitAskRewrite(t *testing.T, database *store.Store, id, state string) string {
@@ -265,7 +265,7 @@ func RefineRule(t *testing.T) modeltest.Rule {
 
 type RewriteRun struct {
 	Run, State, Calls                  string
-	Reason, QuestionMessage            *string
+	Reason, QuestionComment            *string
 	StartedAt                          time.Time
 	FinishedAt, FirstTextAt, RefinedAt *time.Time
 }

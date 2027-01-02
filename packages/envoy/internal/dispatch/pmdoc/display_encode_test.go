@@ -2,10 +2,13 @@ package pmdoc
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/reearth/ygo/crdt"
 )
 
 func TestTheDisplayEncodingLeavesOutOnlyWhatTheSchemaFillsBack(t *testing.T) {
@@ -86,8 +89,8 @@ func TestTheDisplayWireOfAnImage(t *testing.T) {
 				t.Errorf("the display wire of %q in mode %d is\n\t%s\nwant\n\t%s", test.markdown, mode, encoded, test.want)
 			}
 		}
-		if wire := DisplayJSON(test.markdown, DisplayLatest); string(wire) != test.want {
-			t.Errorf("DisplayJSON(%q) = %s, want %s", test.markdown, wire, test.want)
+		if wire := DisplayJSONWithout(test.markdown, DisplayLatest, nil); string(wire) != test.want {
+			t.Errorf("DisplayJSONWithout(%q) = %s, want %s", test.markdown, wire, test.want)
 		}
 	}
 }
@@ -118,4 +121,134 @@ func fillSchemaDefaults(tree *Node) {
 		}
 		return true
 	})
+}
+
+func TestNodeDisplayJSONBoundedPreservesAttributeEncoding(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name string
+		node *Node
+	}{
+		{"defaults", &Node{Type: "heading", Attrs: Attrs{Core: HeadingAttrs{ID: Some(""), Level: Some(1.0)}}}},
+		{"null", &Node{Type: "image", Attrs: Attrs{BlockID: Null[string](), Core: ImageAttrs{Src: Null[string](), Title: Null[string]()}}}},
+		{"overrides", &Node{Type: "heading", Attrs: Attrs{
+			BlockID: Some("original"),
+			Core:    HeadingAttrs{ID: Some("id"), Level: Some(2.0)},
+			Block:   BlockValues{"level": 3.0, "blockId": "block"},
+			carried: carriedAttrs{"level": nil, "blockId": "carried"},
+		}}},
+		{"escaped", &Node{Type: "text", Text: "\"\\\b\f\n\r\t\x00<&>\u2028\u2029é\xff", Attrs: Attrs{carried: carriedAttrs{"\xff<&>": "\xff<&>"}}, Marks: []Mark{{
+			Type: "link",
+			Attrs: MarkAttrs{
+				Core:    LinkAttrs{Href: Some("https://example.test/?a=1&b=2"), Title: Null[string]()},
+				carried: carriedAttrs{"href": "\"<&>\xff", "title": nil},
+			},
+		}}}},
+		{"numbers", &Node{Type: "table_cell", Attrs: Attrs{Core: TableCellAttrs{
+			Colspan:   Some(math.Inf(1)),
+			Rowspan:   Some(math.NaN()),
+			Colwidth:  Some([]float64{1, math.Inf(-1), 1e-7, 1e-6, 1e20, 1e21, math.Copysign(0, -1)}),
+			Alignment: Some("none"),
+		}}}},
+		{"carried", &Node{Type: "paragraph", Attrs: Attrs{carried: carriedAttrs{
+			"values":  []any{nil, true, false, int(-7), int8(-8), int16(-16), int32(-32), int64(math.MaxInt64), uint(7), uint8(8), uint16(16), uint32(32), uint64(math.MaxUint64), float32(1e-7), float32(1e-6), float32(1e21), json.Number("12.50"), []byte("<&>")},
+			"strings": []string{"<&>", "\xff"},
+			"empty":   []any{},
+			"nil":     []string(nil),
+			"bytes":   []byte(nil),
+			"floats":  []float64(nil),
+			"object":  map[string]any(nil),
+			"nested":  map[string]any{"x": []any{math.NaN(), BlockValues{"n": math.Inf(1)}, crdt.Attributes{"n": float32(math.Inf(-1))}}},
+		}}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			want, err := json.Marshal(test.node.toDisplayJSON())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, limit := range []int{len(want), math.MaxInt} {
+				got, fits := test.node.DisplayJSONBounded(limit)
+				if !fits || string(got) != string(want) {
+					t.Fatalf("limit %d: got %s, fits %v; want %s", limit, got, fits, want)
+				}
+			}
+			if got, fits := test.node.DisplayJSONBounded(len(want) - 1); fits || got != nil {
+				t.Fatalf("one byte short: got %s, fits %v", got, fits)
+			}
+		})
+	}
+}
+
+func boundedWithWork(n *Node, maxBytes int) (tree json.RawMessage, fits bool, nodes int) {
+	before := displayWorkSoFar()
+	tree, fits = n.DisplayJSONBounded(maxBytes)
+	return tree, fits, displayWorkSoFar() - before
+}
+
+//nolint:paralleltest // boundedWithWork reads the whole process's count of display work.
+func TestNodeDisplayJSONBoundedCountsEscapedStyledLinkExactly(t *testing.T) {
+	const markdown = "[**x**](https://example.test/?a=1&b=2)"
+	const want = `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"x","marks":[{"type":"link","attrs":{"href":"https://example.test/?a=1\u0026b=2"}},{"type":"strong","attrs":{"marker":"*"}}]}]}]}`
+	const exactBytes = 25 + 31 + 35 + 69 + 1 + 40 + 6
+	doc := ReadForDisplay(markdown, DisplayLatest)
+	got, fits, nodes := boundedWithWork(doc, exactBytes)
+	if !fits || string(got) != want || len(got) != exactBytes {
+		t.Fatalf("exact fit: got %s (%d bytes), fits %v; want %s (%d bytes)", got, len(got), fits, want, exactBytes)
+	}
+	if displayWorkCounted && nodes != 3 {
+		t.Fatalf("fitting projection visited %d nodes; want 3", nodes)
+	}
+	got, fits, nodes = boundedWithWork(doc, exactBytes-1)
+	if fits || got != nil {
+		t.Fatalf("one byte short: got %s, fits %v", got, fits)
+	}
+	if nodes != 0 {
+		t.Fatalf("refusal visited %d projection nodes", nodes)
+	}
+}
+
+//nolint:paralleltest // testing.AllocsPerRun and boundedWithWork require no parallel tests.
+func TestNodeDisplayJSONBoundedRefusesBeforeExpandedConversion(t *testing.T) {
+	destination := "https://example.test/?" + strings.Repeat("x", 255) + "&"
+	fitting := ReadForDisplay("[a **b** *c* ]("+destination+")", DisplayLatest)
+	complete, err := json.Marshal(fitting.toDisplayJSON())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, fits, fitNodes := boundedWithWork(fitting, 4096)
+	if !fits || string(got) != string(complete) || displayWorkCounted && fitNodes == 0 {
+		t.Fatalf("one triplet: got %d bytes, fits %v, %d nodes visited; want complete %d bytes", len(got), fits, fitNodes, len(complete))
+	}
+	markdown := "[" + strings.Repeat("a **b** *c* ", 32) + "](" + destination + ")"
+	doc := ReadForDisplay(markdown, DisplayLatest)
+	normal, err := json.Marshal(doc.toDisplayJSON())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(normal) <= 4096 {
+		t.Fatalf("styled destination did not expand past the private budget: %d bytes", len(normal))
+	}
+	for _, limit := range []int{4096, len(normal) - 1} {
+		got, fits, nodes := boundedWithWork(doc, limit)
+		if fits || got != nil {
+			t.Fatalf("limit %d: got %d bytes, fits %v", limit, len(got), fits)
+		}
+		if nodes != 0 {
+			t.Fatalf("limit %d: refusal visited %d projection nodes", limit, nodes)
+		}
+	}
+	refusedAllocs := testing.AllocsPerRun(10, func() {
+		if got, fits := doc.DisplayJSONBounded(4096); fits || got != nil {
+			t.Fatalf("private budget: got %d bytes, fits %v", len(got), fits)
+		}
+	})
+	expandedAllocs := testing.AllocsPerRun(10, func() {
+		if _, err := json.Marshal(doc.toDisplayJSON()); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Logf("refused allocation count %.0f; full conversion allocation count %.0f", refusedAllocs, expandedAllocs)
+	if refusedAllocs >= expandedAllocs/2 {
+		t.Fatalf("refusal allocated %.0f times, full conversion %.0f; refusal must stop before expanded conversion", refusedAllocs, expandedAllocs)
+	}
 }

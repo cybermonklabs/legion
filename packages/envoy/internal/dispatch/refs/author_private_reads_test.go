@@ -26,8 +26,8 @@ var (
 
 func reserveForAuthor(t *testing.T, tx pgx.Tx, kind, id string) {
 	t.Helper()
-	if err := graphseedtest.SeedAuthorOnly(context.Background(), tx, graphstore.Node{
-		Kind: kind, ID: id, Supertag: kind, State: graphstore.StateLive,
+	if err := graphseedtest.SeedRow(context.Background(), tx, kind, kind, graphstore.Node{
+		ID: id, Visibility: graphstore.VisibilityAuthor, State: graphstore.StateLive,
 		MadeAt: time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC), MadeBy: privateAuthor, SourceEvent: graphstore.NoEvent,
 	}); err != nil {
 		t.Fatalf("write the private %s %s: %v", kind, id, err)
@@ -412,7 +412,7 @@ func TestStoredExcerptsAnswerANodeReservedForItsAuthorToThatAuthorAlone(t *testi
 
 	excerpts := func(who model.Actor) []string {
 		t.Helper()
-		stored, err := StoredExcerpts(ctx, tx, who, "issue", "CORE-1")
+		stored, err := StoredExcerptsOf(ctx, tx, who, "issue", "CORE-1", []string{privateDocument, publicDocument})
 		if err != nil {
 			t.Fatalf("read the stored excerpts as %s: %v", who.ID, err)
 		}

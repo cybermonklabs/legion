@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -51,7 +52,7 @@ func Reword(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, wor
 	next.ask.EditedAt = timestamp(&editedAt)
 	if err := u.queueOpen(ctx, "reword", id, `
 		update asks set question = $2, options = $3, multiple = $4, urgency = $5, edited_at = $6
-		where id = $1 and state = 'open'
+		where id = $1 and state = '`+rows.StateOpen+`'
 	`, wording.Question, options, wording.Multiple, wording.Urgency, editedAt); err != nil {
 		return Ask{}, nil, err
 	}
@@ -59,7 +60,7 @@ func Reword(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, wor
 	if wording.Settled {
 		inBlock = next.ask.BlockID != nil
 	}
-	changes, err := u.queueText(ctx, next.ask, &previous.Question, inBlock, editedAt)
+	changes, index, err := u.planText(ctx, next.ask, &previous.Question, inBlock, editedAt)
 	if err != nil {
 		return Ask{}, nil, fmt.Errorf("index the reworded ask %s: %w", id, err)
 	}
@@ -76,7 +77,7 @@ func Reword(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, wor
 		payload.Rewrite, payload.Quiet = wording.Rewrite, true
 	}
 	u.change(next)
-	return ask, u.handOut(ask, "ask.edited", who, payload, Event{stamps: true, facts: []*graphstore.Uncaused{&node}}), nil
+	return ask, handOut(u, ask, model.AskEdited, who, payload, Event{stamps: true, facts: []*graphstore.Uncaused{&node}, index: index}), nil
 }
 
 func (u *Unsent) planWordsForRun(ctx context.Context, previous model.AskEditPrevious, ask Ask, who model.Actor, at time.Time) (graphstore.Uncaused, error) {

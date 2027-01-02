@@ -1,13 +1,5 @@
 //go:build testhooks
 
-// post_corrections_party_references_test.go holds an edit and a delete of a post to the rule that
-// a mention is a reference (R4 of this change's spec). Who a post names is read out of its
-// body by the shared reader, so an edit changes who it names and sends nothing: the delivery
-// ledger (comment_mentions and comment_deliveries) keeps what the create delivered, and the edit
-// writes no row in it. The post's reference edges are planned again from the edited body
-// (planEditedItem, which reads the body with the shared reader and counts what the edit moves by
-// refs.EditedTargets), and a delete plans them from the empty body its clear leaves
-// (clearDeletedPostBody), so the post leaves the graph and every Referenced-by read.
 package conversations_test
 
 import (
@@ -23,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -30,7 +23,7 @@ import (
 
 func partiesNamedBy(t *testing.T, body string) []string {
 	t.Helper()
-	parties, err := core.CommentPartiesOfForTest(core.CommentInputForTest{}, text.ExtractAt(body, apitest.TestOrigins))
+	parties, err := conversationkit.CommentPartiesOfForTest(core.CommentInputForTest{}, text.ExtractAt(body, apitest.TestOrigins))
 	if err != nil {
 		t.Fatalf("read the parties %q names: %v", body, err)
 	}
@@ -98,15 +91,6 @@ func referencedBy(t *testing.T, handler http.Handler, documentID, kind, id strin
 	return false
 }
 
-func editMentionedComment(t *testing.T, handler http.Handler, id, body string) apitest.MentionedCommentRead {
-	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+id, map[string]any{"body": body}, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("edit comment %s: status=%d body=%s", id, response.Code, response.Body.String())
-	}
-	return apitest.DecodeBody[apitest.MentionedCommentRead](t, response)
-}
-
 // An edit that keeps the party reference its body wrote, and changes the words and the record
 // around it: the party is still named by the edited body, the delivery the create made stays the
 // one delivery, the edit sends nothing and writes no ledger row, and the record edge is planned
@@ -140,7 +124,7 @@ func TestACommentEditThatKeepsAPartyReferenceStillNamesItAndSendsNothing(t *test
 		t.Fatalf("the comment cites %v before the edit, want %s", cited, designRef)
 	}
 
-	edited := editMentionedComment(t, handler, created.ID,
+	edited := apitest.EditMentionedComment(t, handler, created.ID,
 		"Still for [planner](dispatch://agent/s1): read "+runbookRef+" instead of the design notes.")
 
 	if named := partiesNamedBy(t, edited.Body); !slices.Equal(named, []string{"session:s1"}) {
@@ -187,10 +171,10 @@ func TestACommentEditThatAddsAReferenceThatIsNoDeliveryTargetStoresItAndSendsNot
 	before := readMentionLedger(t, database, created.ID)
 
 	body := "Ask [w](dispatch://agent/a(b)c)tail to re-run it."
-	if _, err := core.CommentPartiesOfForTest(core.CommentInputForTest{}, text.ExtractAt(body, apitest.TestOrigins)); err == nil {
+	if _, err := conversationkit.CommentPartiesOfForTest(core.CommentInputForTest{}, text.ExtractAt(body, apitest.TestOrigins)); err == nil {
 		t.Fatalf("the body %q names only parties a delivery route takes; this row needs one no route takes", body)
 	}
-	edited := editMentionedComment(t, handler, created.ID, body)
+	edited := apitest.EditMentionedComment(t, handler, created.ID, body)
 
 	if edited.Body != body {
 		t.Fatalf("the stored body = %q, want the text the edit sent: %q", edited.Body, body)
@@ -231,16 +215,16 @@ func TestACommentEditThatRemovesAPartyReferenceNamesNobodyAndDropsTheRecordEdge(
 		t.Fatalf("sends after the create = %#v, want one", sends())
 	}
 	before := readMentionLedger(t, database, created.ID)
-	message := createSessionIssueMessage(t, handler, issue.Key, "Please read "+designRef+".")
-	messageRef := "dispatch://" + issue.Key + "/message/" + message.ID
-	for _, post := range []struct{ kind, id, ref string }{{"comment", created.ID, commentRef}, {"message", message.ID, messageRef}} {
+	message := apitest.CreateSessionIssueMessage(t, handler, issue.Key, "Please read "+designRef+".")
+	messageRef := "dispatch://" + issue.Key + "/comment/" + message.ID
+	for _, post := range []struct{ kind, id, ref string }{{"comment", created.ID, commentRef}, {"comment", message.ID, messageRef}} {
 		if cited := citedDocuments(t, handler, post.ref); !slices.Equal(cited, []string{designRef}) ||
 			!citedFrom(t, handler, designRef, post.kind, post.id) || !referencedBy(t, handler, design.ID, post.kind, post.id) {
 			t.Fatalf("the %s's edges before the edit: cites %v, want %s at both ends and in Referenced-by", post.kind, cited, designRef)
 		}
 	}
 
-	edited := editMentionedComment(t, handler, created.ID, "Never mind: nobody needs to read anything.")
+	edited := apitest.EditMentionedComment(t, handler, created.ID, "Never mind: nobody needs to read anything.")
 	apitest.EditIssueMessage(t, handler, message.ID, "Never mind.", "")
 
 	if named := partiesNamedBy(t, edited.Body); len(named) != 0 {
@@ -249,7 +233,7 @@ func TestACommentEditThatRemovesAPartyReferenceNamesNobodyAndDropsTheRecordEdge(
 	if after := readMentionLedger(t, database, created.ID); !reflect.DeepEqual(after, before) {
 		t.Fatalf("the ledger after the edit = %#v, want it as the create left it: %#v", after, before)
 	}
-	for _, post := range []struct{ kind, id, ref string }{{"comment", created.ID, commentRef}, {"message", message.ID, messageRef}} {
+	for _, post := range []struct{ kind, id, ref string }{{"comment", created.ID, commentRef}, {"comment", message.ID, messageRef}} {
 		if cited := citedDocuments(t, handler, post.ref); len(cited) != 0 {
 			t.Fatalf("the %s cites %v after the edit, want nothing", post.kind, cited)
 		}
@@ -275,10 +259,10 @@ func TestADeletedPostLeavesTheGraphAndTheReferencedByRead(t *testing.T) {
 	design := testserver.CreateProjectDocument(t, handler, "TEST", "Design notes", "# Design\n")
 	designRef := projectDocumentRef(design)
 	comment := apitest.CreateReferenceAPIComment(t, handler, issue.Key, "Please read "+designRef+".")
-	message := createSessionIssueMessage(t, handler, issue.Key, "Please read "+designRef+".")
+	message := apitest.CreateSessionIssueMessage(t, handler, issue.Key, "Please read "+designRef+".")
 	posts := []struct{ kind, id, ref string }{
 		{"comment", comment.ID, "dispatch://" + issue.Key + "/comment/" + comment.ID},
-		{"message", message.ID, "dispatch://" + issue.Key + "/message/" + message.ID},
+		{"comment", message.ID, "dispatch://" + issue.Key + "/comment/" + message.ID},
 	}
 	for _, post := range posts {
 		if cited := citedDocuments(t, handler, post.ref); !slices.Equal(cited, []string{designRef}) ||

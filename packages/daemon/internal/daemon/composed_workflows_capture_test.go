@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -35,7 +36,7 @@ func composedRig(t *testing.T, board *scratchDispatch) *personHandoverRig {
 		t.Fatal("the composed-workflows driver requires its real NATS server")
 	}
 	if board == nil {
-		board = startScratchDispatchOn(t, scratchDispatchOptions{root: liveCLICheckout(t), natsURL: nats,
+		board = startScratchDispatchOn(t, scratchDispatchOptions{root: liveCLICheckout(t), natsURL: nats, env: createsStaged,
 			log: evidenceFile(t, filepath.Join(composedEvidence(t), "dispatch.log"))})
 	}
 	rig := newProjectRigOn(t, board, nats, "ACME", "acme/widgets", 4)
@@ -74,9 +75,9 @@ func composedRig(t *testing.T, board *scratchDispatch) *personHandoverRig {
 
 func composedEvidence(t *testing.T) string {
 	t.Helper()
-	dir := os.Getenv("LEGION_E2E_COMPOSED_EVIDENCE")
+	dir := cmp.Or(os.Getenv("LEGION_E2E_COMPOSED_EVIDENCE"), os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"))
 	if dir == "" {
-		t.Fatal("LEGION_E2E_COMPOSED_EVIDENCE is required")
+		t.Fatal("LEGION_E2E_COMPOSED_EVIDENCE or TEST_UNDECLARED_OUTPUTS_DIR must name the directory of the evidence")
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)

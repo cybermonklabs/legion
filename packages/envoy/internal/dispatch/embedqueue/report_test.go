@@ -2,6 +2,7 @@ package embedqueue
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -10,8 +11,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -21,10 +24,10 @@ import (
 )
 
 var (
-	overWindowRule = regexp.MustCompile(`msg="dispatch embedqueue: search coverage of a kind" kind=(\S+) .*over_window=true`)
-	failedRule     = regexp.MustCompile(`msg="dispatch embedqueue: search coverage of a kind" kind=(\S+) .*failed=[1-9]`)
-	wholeRule      = regexp.MustCompile(`level=INFO msg="dispatch embedqueue: search coverage reported"`)
-	refusedRule    = regexp.MustCompile(`level=ERROR msg="dispatch embedqueue: search coverage not reported"`)
+	overWindowRule = regexp.MustCompile(`"message":"dispatch embedqueue: search coverage of a kind","kind":"(\w+)",.*"over_window":true`)
+	failedRule     = regexp.MustCompile(`"message":"dispatch embedqueue: search coverage of a kind","kind":"(\w+)",.*"failed":[1-9]`)
+	wholeRule      = regexp.MustCompile(`"severity":"INFO","message":"dispatch embedqueue: search coverage reported"`)
+	refusedRule    = regexp.MustCompile(`"severity":"ERROR","message":"dispatch embedqueue: search coverage not reported"`)
 )
 
 func kindsFound(rule *regexp.Regexp, logged string) []string {
@@ -125,10 +128,10 @@ func TestTheReportFindsTheKindsThatWaitTooLongAndTheFailedOnes(t *testing.T) {
 			if linesFound(wholeRule, logged) != whole || linesFound(refusedRule, logged) != refused {
 				t.Errorf("want %d lines of a whole report and %d of a refused one", whole, refused)
 			}
-			if says := `cause="` + errKindWithoutAge.Error() + `"`; strings.Contains(logged, says) != row.withoutAge {
+			if says := `"cause":"` + errKindWithoutAge.Error() + `"`; strings.Contains(logged, says) != row.withoutAge {
 				t.Errorf("the log says %s: %t, want %t", says, !row.withoutAge, row.withoutAge)
 			}
-			if windows := strings.Count(logged, " window_seconds="+row.seconds); windows != len(coverageKinds)+whole {
+			if windows := strings.Count(logged, `"window_seconds":`+row.seconds); windows != len(coverageKinds)+whole {
 				t.Errorf("%d lines give the window %s, want %d", windows, row.seconds, len(coverageKinds)+whole)
 			}
 			if t.Failed() {
@@ -197,10 +200,15 @@ func holdOnlyConnection(t *testing.T, database *store.Store) (stalled *store.Sto
 
 func startReport(t *testing.T, ticks *clocktest.Fake, leases, database *store.Store) *reportWorker {
 	t.Helper()
+	return startReportOn(t, ticks, storetest.Leases(t, leases.Pool), database)
+}
+
+func startReportOn(t *testing.T, ticks *clocktest.Fake, leases duty.Leases, database *store.Store) *reportWorker {
+	t.Helper()
 	worker := &reportWorker{}
 	ctx, cancel := context.WithCancel(context.Background())
 	deps := ReportDeps{
-		Store: database, Leases: storetest.Leases(t, leases.Pool), Identity: configuredIdentity,
+		Store: database, Leases: leases, Identity: configuredIdentity,
 		Window: DefaultCoverageWindow, Interval: ReportInterval, Clock: ticks,
 		Log: &worker.logs,
 	}
@@ -220,7 +228,7 @@ func startReport(t *testing.T, ticks *clocktest.Fake, leases, database *store.St
 func (w *reportWorker) reported() int { return linesFound(wholeRule, w.logs.String()) }
 
 func (w *reportWorker) kindLines() int {
-	return strings.Count(w.logs.String(), `msg="dispatch embedqueue: search coverage of a kind"`)
+	return strings.Count(w.logs.String(), `"message":"dispatch embedqueue: search coverage of a kind"`)
 }
 
 var reportStart = time.Date(2026, 12, 28, 12, 3, 0, 0, time.UTC)
@@ -251,7 +259,7 @@ func TestARoundCountsTheItemsOfEveryProjectAndNamesNone(t *testing.T) {
 	mustExec(t, database.Pool, `update embeddings set pending_since = now() - interval '13 hours' where kind = 'comment_block'`)
 	mustExec(t, database.Pool, `update embeddings set dead = true, confirmed_failures = 10, attempt_count = 12, dead_model = $1
 		where kind = 'message_block'`, configuredIdentity)
-	recountCounts(t, database)
+	keepReleasedRecount(t, database)
 
 	ticks := clocktest.New(reportStart)
 	worker := startReport(t, ticks, database, database)
@@ -259,14 +267,14 @@ func TestARoundCountsTheItemsOfEveryProjectAndNamesNone(t *testing.T) {
 	worker.stop()
 
 	logged := worker.logs.String()
-	got := regexp.MustCompile(`(?m)^time=\S+ `).ReplaceAllString(worker.logs.Lines(`msg="dispatch embedqueue: `), "")
-	got = regexp.MustCompile(`oldest_lacking_seconds=\d+`).ReplaceAllString(got, "oldest_lacking_seconds=AGE")
-	want := `level=INFO msg="dispatch embedqueue: search coverage of a kind" kind=issue items=2 current=0 lacking=2 failed=0 oldest_lacking_seconds=AGE window_seconds=43200 over_window=false
-level=INFO msg="dispatch embedqueue: search coverage of a kind" kind=document_block items=2 current=2 lacking=0 failed=0 window_seconds=43200 over_window=false
-level=ERROR msg="dispatch embedqueue: search coverage of a kind" kind=comment_block items=2 current=0 lacking=2 failed=0 oldest_lacking_seconds=AGE window_seconds=43200 over_window=true
-level=ERROR msg="dispatch embedqueue: search coverage of a kind" kind=message_block items=2 current=0 lacking=0 failed=2 window_seconds=43200 over_window=false
-level=INFO msg="dispatch embedqueue: search coverage of a kind" kind=ask_part items=4 current=4 lacking=0 failed=0 window_seconds=43200 over_window=false
-level=INFO msg="dispatch embedqueue: search coverage reported" items=12 current=6 lacking=4 failed=2 window_seconds=43200
+	got := regexp.MustCompile(`(?m)^\{"time":"[^"]+",`).ReplaceAllString(worker.logs.Lines(`"message":"dispatch embedqueue: `), "{")
+	got = regexp.MustCompile(`"oldest_lacking_seconds":\d+`).ReplaceAllString(got, `"oldest_lacking_seconds":AGE`)
+	want := `{"severity":"INFO","message":"dispatch embedqueue: search coverage of a kind","kind":"issue","items":2,"current":0,"lacking":2,"failed":0,"oldest_lacking_seconds":AGE,"window_seconds":43200,"over_window":false}
+{"severity":"INFO","message":"dispatch embedqueue: search coverage of a kind","kind":"document_block","items":2,"current":2,"lacking":0,"failed":0,"window_seconds":43200,"over_window":false}
+{"severity":"ERROR","message":"dispatch embedqueue: search coverage of a kind","kind":"comment_block","items":2,"current":0,"lacking":2,"failed":0,"oldest_lacking_seconds":AGE,"window_seconds":43200,"over_window":true}
+{"severity":"ERROR","message":"dispatch embedqueue: search coverage of a kind","kind":"message_block","items":2,"current":0,"lacking":0,"failed":2,"window_seconds":43200,"over_window":false}
+{"severity":"INFO","message":"dispatch embedqueue: search coverage of a kind","kind":"ask_part","items":4,"current":4,"lacking":0,"failed":0,"window_seconds":43200,"over_window":false}
+{"severity":"INFO","message":"dispatch embedqueue: search coverage reported","items":12,"current":6,"lacking":4,"failed":2,"window_seconds":43200}
 `
 	if got != want {
 		t.Errorf("the round wrote\n%s\nwant\n%s", got, want)
@@ -314,7 +322,7 @@ func TestARoundNeedsNoKeptCountsOnceTheUpkeepAnswers(t *testing.T) {
 			ticks.AwaitArmedAt(t, "the round after the first", reportStart.Add(ReportInterval))
 			worker.stop()
 			logged := worker.logs.String()
-			if worker.reported() != 1 || linesFound(refusedRule, logged) != 0 || !strings.Contains(logged, "kind=issue items=1 current=0 lacking=1 failed=0 ") {
+			if worker.reported() != 1 || linesFound(refusedRule, logged) != 0 || !strings.Contains(logged, `"kind":"issue","items":1,"current":0,"lacking":1,"failed":0,`) {
 				t.Errorf("the round wrote\n%s\nwant one whole report whose one issue lacks its vector", logged)
 			}
 		})
@@ -341,41 +349,44 @@ func (a *afterGateRead) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.Tr
 	}
 }
 
-// A process of the release before turns the search upkeep off right after a round has read which
-// counts answer. The kept counts are empty, as a restore leaves them, and no recount of them has
-// ended. The round still reports the counts it chose, and the next one says that no recount has
-// ended: neither reports the empty counts as a whole report.
+// A reset clears the activation right after a round has read which counts answer. The kept counts are
+// empty, as a restore leaves them, and no recount of them has ended. The round still reports the
+// counts it chose, and the next one says that the counts are not filled: neither reports the empty
+// counts as a whole report.
 func TestARoundChoosesAndReadsItsCountsInOneSnapshot(t *testing.T) {
 	t.Parallel()
 	database := openCoverageBesideKeptCounts(t)
 	seedIssue(t, database, "QUILLHID", "QUILLHID-1", "Marrowglass")
 	mustExec(t, database.Pool, `truncate search_coverage_counts, search_coverage_deltas`)
-	registers := &afterGateRead{do: func() {
-		if _, err := database.Pool.Exec(context.Background(), `
-			insert into server_processes (instance, signing_keys, schema_version, schema_creatable, embedder_identity, file_store, started_at, heartbeat_at, owner_lock_protocol)
-			values (gen_random_uuid(), '{older}', 1, 1, '', false, now(), now() + make_interval(secs => $1), $2)`, stagedAhead.Seconds(), store.OwnerLockProtocol); err != nil {
-			t.Errorf("register a process of the release before: %v", err)
+	resets := &afterGateRead{do: func() {
+		if _, err := database.Pool.Exec(context.Background(), `update search_upkeep_state set activated_at = null where id`); err != nil {
+			t.Errorf("clear the activation: %v", err)
 		}
 	}}
 	ticks := clocktest.New(reportStart)
-	worker := startReport(t, ticks, database, storetest.TracedStore(t, database, registers))
+	worker := startReport(t, ticks, database, storetest.TracedStore(t, database, resets))
 	ticks.AwaitArmedAt(t, "the round after the first", reportStart.Add(ReportInterval))
 	first := worker.logs.String()
-	if worker.reported() != 1 || linesFound(refusedRule, first) != 0 || !strings.Contains(first, "kind=issue items=1 current=0 lacking=1 failed=0 ") {
-		t.Errorf("the round beside the registration wrote\n%s\nwant one whole report whose one issue lacks its vector", first)
+	if worker.reported() != 1 || linesFound(refusedRule, first) != 0 || !strings.Contains(first, `"kind":"issue","items":1,"current":0,"lacking":1,"failed":0,`) {
+		t.Errorf("the round beside the reset wrote\n%s\nwant one whole report whose one issue lacks its vector", first)
 	}
 	ticks.Advance(ReportInterval)
 	ticks.AwaitArmedAt(t, "the round after the second", reportStart.Add(2*ReportInterval))
 	second := strings.TrimPrefix(worker.logs.String(), first)
-	if linesFound(wholeRule, second) != 0 || linesFound(refusedRule, second) != 1 || !strings.Contains(second, `cause="no recount of the counts has ended yet"`) {
-		t.Errorf("the round after the registration wrote\n%s\nwant one error that no recount has ended", second)
+	if linesFound(wholeRule, second) != 0 || linesFound(refusedRule, second) != 1 || !strings.Contains(second, `"cause":"the search coverage counts are not filled yet"`) {
+		t.Errorf("the round after the reset wrote\n%s\nwant one error that the counts are not filled", second)
 	}
+}
+
+func keepReleasedRecount(t *testing.T, database *store.Store) {
+	t.Helper()
+	mustExec(t, database.Pool, `insert into search_coverage_counts (kind, model, matched, dead, items) values ($1, '', false, false, 0)`, recountedKind)
 }
 
 func TestTwoWorkersWriteEachRoundOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	recountCounts(t, database)
+	keepReleasedRecount(t, database)
 	ticks := clocktest.New(reportStart)
 	const later = 5 * time.Minute
 	first := startReport(t, ticks, database, database)
@@ -401,7 +412,7 @@ func TestTwoWorkersWriteEachRoundOnce(t *testing.T) {
 func TestARoundWhoseWorkerStopsWhileItReadsIsLeftToTheNextWorker(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	recountCounts(t, database)
+	keepReleasedRecount(t, database)
 	ticks := clocktest.New(reportStart)
 	stalled, release := holdOnlyConnection(t, database)
 	defer release()
@@ -413,5 +424,26 @@ func TestARoundWhoseWorkerStopsWhileItReadsIsLeftToTheNextWorker(t *testing.T) {
 	ticks.AwaitArmedAt(t, "the other worker's next round", reportStart.Add(5*time.Minute+ReportInterval))
 	if holder.kindLines()+holder.reported()+linesFound(refusedRule, holder.logs.String()) != 0 || other.reported() != 1 {
 		t.Errorf("the stopped worker wrote\n%s\nand the other one reported %d rounds, want nothing and 1", holder.logs.String(), other.reported())
+	}
+}
+
+type refusedLeases struct{ err error }
+
+func (l refusedLeases) Acquire(context.Context) (*pgxpool.Conn, error) { return nil, l.err }
+
+func TestAFailedTakeOfTheReportsLeaseIsLoggedWithoutTheCredentialItNames(t *testing.T) {
+	t.Parallel()
+	token := "ds" + "p_" + strings.Repeat("NotA_Secret-", 4)[:43]
+	ticks := clocktest.New(reportStart)
+
+	worker := startReportOn(t, ticks, refusedLeases{fmt.Errorf("dial with token %s: connection refused", token)}, nil)
+	ticks.AwaitArmedAt(t, "the next round", reportStart.Add(ReportInterval))
+
+	logged := worker.logs.String()
+	if strings.Contains(logged, token) {
+		t.Errorf("the loop logged the token:\n%s", logged)
+	}
+	if want := `"error":"dial with token [redacted]: connection refused"`; !strings.Contains(logged, want) {
+		t.Errorf("the loop did not log the rest of the failure as %s:\n%s", want, logged)
 	}
 }

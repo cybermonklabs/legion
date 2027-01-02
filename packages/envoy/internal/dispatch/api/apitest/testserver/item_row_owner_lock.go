@@ -9,12 +9,11 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type ItemRowFixture struct {
@@ -65,36 +64,6 @@ func (f ItemRowFixture) RouteWrite(
 	}
 }
 
-func SessionReplyWrite(
-	t *testing.T,
-	answered func(t *testing.T, answer *httptest.ResponseRecorder, fixture ItemRowFixture, messageID string),
-	meanwhile func(t *testing.T, holder pgx.Tx, fixture ItemRowFixture, messageID string),
-) apitest.LockedItemWrite {
-	t.Helper()
-	listener := apitest.ItemRowSessionListener(t, "btw")
-	fixture := NewItemRowFixture(t, TestServerOptions{EnvoyURL: listener.URL}, "Session reply", "A spec.\n")
-	message := apitest.CreateIssueMessage(t, fixture.Handler, fixture.IssueKey, map[string]any{
-		"body": "Did this ship?", "target": "session:s1", "delivery": "btw",
-	}, "alice")
-	RelaySeededIntents(t, fixture.Served, fixture.Database, message.ID)
-	if state := AwaitAttemptSettled(t, fixture.Database, message.ID, "", 1); state != "sent" {
-		t.Fatalf("the message this row is answered settled %s, want one attempt sent to the listener's session", state)
-	}
-	write := fixture.RouteWrite(t, "the reply message it inserts",
-		func(handler http.Handler) *httptest.ResponseRecorder {
-			return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+message.ID+"/reply", map[string]any{
-				"actor":   map[string]any{"kind": "session", "id": "s1"},
-				"attempt": 1,
-				"body":    "The reply the held lock delays.",
-			})
-		},
-		func(t *testing.T, answer *httptest.ResponseRecorder) { answered(t, answer, fixture, message.ID) })
-	if meanwhile != nil {
-		write.Meanwhile = func(t *testing.T, holder pgx.Tx) { meanwhile(t, holder, fixture, message.ID) }
-	}
-	return write
-}
-
 func (f ItemRowFixture) CommentBody(t *testing.T, commentID string) string {
 	t.Helper()
 	var body string
@@ -113,16 +82,6 @@ func (f ItemRowFixture) CommentResolved(t *testing.T, commentID string) bool {
 		t.Fatalf("read the comment's resolution: %v", err)
 	}
 	return resolved
-}
-
-func (f ItemRowFixture) MessageBody(t *testing.T, messageID string) string {
-	t.Helper()
-	var body string
-	if err := f.Database.Pool.QueryRow(context.Background(),
-		`select body from messages where id = $1`, messageID).Scan(&body); err != nil {
-		t.Fatalf("read the message's body: %v", err)
-	}
-	return body
 }
 
 func (f ItemRowFixture) AskQuestion(t *testing.T, askID string) string {
@@ -155,20 +114,17 @@ func (f ItemRowFixture) AskIsApproval(t *testing.T, askID string) bool {
 	return approval
 }
 
-func (f ItemRowFixture) AnchorBlockID(t *testing.T, commentID string) string {
+func (f ItemRowFixture) AskAnchorArtifactID(t *testing.T, askID string) string {
 	t.Helper()
-	var blockID *string
+	var artifactID string
 	if err := f.Database.Pool.QueryRow(context.Background(),
-		`select anchor->>'block_id' from comments where id = $1`, commentID).Scan(&blockID); err != nil {
-		t.Fatalf("read the comment's anchor block: %v", err)
+		`select anchor->>'artifact_id' from asks where id = $1`, askID).Scan(&artifactID); err != nil {
+		t.Fatalf("read the document the ask's anchor names: %v", err)
 	}
-	if blockID == nil {
-		return ""
-	}
-	return *blockID
+	return artifactID
 }
 
-func OneConnectionStore(t *testing.T, deps core.Deps) (*store.Store, uint32) {
+func OneConnectionStore(t *testing.T, deps core.Deps) (*store.Store, storetest.CurrentPID) {
 	t.Helper()
 	return apitest.OneConnectionStoreOn(t, deps.Store.Pool.Config())
 }

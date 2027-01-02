@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -132,7 +134,7 @@ func TestEveryWriteOfAStoredTextStoresItsDisplayTree(t *testing.T) {
 	})
 
 	t.Run("a review with a reason", func(t *testing.T) {
-		reviewed := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/reviews",
+		reviewed := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/reviews",
 			map[string]any{"state": "changes_requested", "reason": reviewReason}, "alice")
 		if reviewed.Code != http.StatusCreated {
 			t.Fatalf("review the document: status=%d body=%s", reviewed.Code, reviewed.Body.String())
@@ -156,7 +158,7 @@ func TestDocumentWritesLeaveTheirDisplayTreeToTheFirstRead(t *testing.T) {
 	}
 
 	t.Run("a new issue's spec and a named version over it", func(t *testing.T) {
-		named := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions",
+		named := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/versions",
 			map[string]string{"summary": "the plan as it stands"}, "alice")
 		if named.Code != http.StatusCreated {
 			t.Fatalf("write a named version: status=%d body=%s", named.Code, named.Body.String())
@@ -170,7 +172,7 @@ func TestDocumentWritesLeaveTheirDisplayTreeToTheFirstRead(t *testing.T) {
 
 	t.Run("a document upload", func(t *testing.T) {
 		uploaded := testserver.UploadIssueDocument(t, handler, issue.Key, "Design notes.md", apitest.UnshownText("# Design\n\nThe **notes** are here.\n"))
-		firstReadStores(t, "an uploaded document", "/api/v1/artifacts/"+uploaded.ID+"/text", testserver.DocumentMarkdown(t, handler, uploaded.ID))
+		firstReadStores(t, "an uploaded document", "/api/v2/artifacts/"+uploaded.ID+"?include=text", testserver.DocumentMarkdown(t, handler, uploaded.ID))
 	})
 }
 
@@ -188,7 +190,7 @@ func TestABroadcastStoresTheOneTreeOfItsBody(t *testing.T) {
 	created := apitest.DecodeBody[apitest.BroadcastResponse](t, sent)
 	testserver.AwaitBroadcastDeliveries(t, handler, created.ID)
 	testserver.RequireStoredBodyTree(t, database, "a broadcast's body", body)
-	sum := pmdoc.TextSum(body)
+	sum := pmdoc.ServedSchema().DisplaySum(pmdoc.TextSum(body))
 	var rows int
 	if err := database.Pool.QueryRow(context.Background(),
 		`select count(*) from text_trees where sum = $1`, sum[:]).Scan(&rows); err != nil {
@@ -211,18 +213,15 @@ func TestThePublishPathStoresTheTreesOfAnEventsPayloadTexts(t *testing.T) {
 		answer      = "Shipping, as the event says."
 	)
 	served := testserver.DirectServer(deps)
-	api.ServerStoreEventDisplayTreesForTest(served, context.Background(), []model.Event{{
-		Type: "ask.edited",
-		Payload: map[string]any{
-			"question": question,
-			"options":  []map[string]string{{"label": label}},
-			"previous": map[string]any{
-				"question": previous,
-				"options":  []map[string]string{{"label": previousTwo}},
-			},
-			"previous_answer": map[string]string{"text": answer},
-		},
-	}})
+	api.ServerStoreEventDisplayTreesForTest(served, context.Background(), []model.Event{
+		model.AskEdited.New(model.Event{}, model.Actor{}, model.AskEditEventPayload{
+			Ask:      model.Ask{Question: question, Options: []model.AskOption{{Label: label}}},
+			Previous: model.AskEditPrevious{Question: previous, Options: []model.AskOption{{Label: previousTwo}}},
+		}),
+		model.AskAnswered.New(model.Event{}, model.Actor{}, model.AskAnsweredEventPayload{
+			PreviousAnswer: &model.AskAnswer{Text: new(answer)},
+		}),
+	})
 	api.ServerDetachedForTest(served).Wait()
 	for what, text := range map[string]string{
 		"the question an event carries":         question,
@@ -232,6 +231,38 @@ func TestThePublishPathStoresTheTreesOfAnEventsPayloadTexts(t *testing.T) {
 		"the answer a second answer superseded": answer,
 	} {
 		testserver.RequireStoredTree(t, database, what, text)
+	}
+}
+
+func TestThePublishPathReadsEachTextItsEventsCarryOnce(t *testing.T) {
+	t.Parallel()
+	_, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	const body = "The comment on a **moved** mark, which both of its events carry."
+	payload := model.CommentEventPayload{Comment: model.Comment{ID: "00000000-0000-4000-8000-0000000000c1", Body: body}}
+	events := []model.Event{
+		{ID: 7, Type: "issue.updated", Payload: model.IssueEventPayload{Issue: model.Issue{Title: "No text to read"}}},
+		{ID: 8, Type: "comment.created", Payload: payload},
+		{ID: 9, Type: "comment.anchor_refreshed", Payload: payload},
+		{ID: 10, Type: "ask.edited", Payload: model.AskEditEventPayload{Ask: model.Ask{Question: body}}},
+	}
+	texts, first := core.EventDisplayTextsForTest(events)
+	want := []texttrees.ModeText{{Mode: pmdoc.DisplayBody, Text: body}, {Mode: pmdoc.DisplayLatest, Text: body}}
+	if !slices.Equal(texts, want) || first != 1 {
+		t.Fatalf("the publish path reads %+v, first carried by event %d, want %+v, first carried by event 1", texts, first, want)
+	}
+	served := testserver.DirectServer(deps)
+	api.ServerStoreEventDisplayTreesForTest(served, context.Background(), events)
+	api.ServerDetachedForTest(served).Wait()
+	testserver.RequireStoredBodyTree(t, database, "the body a comment's two events carry", body)
+	testserver.RequireStoredTree(t, database, "an ask's question equal to that body", body)
+	reader := api.ServerReadDisplayTreesForTest(served, context.Background(), true)
+	core.AttachEventTreesForTest(events, reader)
+	reader.Resolve()
+	wantTree := pmdoc.DisplayJSONWithout(body, pmdoc.DisplayBody, nil)
+	for _, event := range events[1:3] {
+		if tree := event.Trees["payload.body"]; !bytes.Equal(tree, wantTree) {
+			t.Errorf("%s carries the body tree\n\t%s\nwant\n\t%s", event.Type, tree, wantTree)
+		}
 	}
 }
 
@@ -345,7 +376,7 @@ func TestNoReadOfADeletedPostServesTheTreeOfItsOldText(t *testing.T) {
 		{"the comment's thread", "/api/v1/comments/" + comment.ID, "comment.body_tree"},
 		{"the issue's comment list", "/api/v1/issues/" + issue.Key + "/comments", "0.body_tree"},
 		{"the message's thread", "/api/v1/messages/" + message.ID, "message.body_tree"},
-		{"the issue's message list", "/api/v1/issues/" + issue.Key + "/messages", "0.message.body_tree"},
+		{"the message in the issue's comment list", "/api/v1/issues/" + issue.Key + "/comments", "1.body_tree"},
 	}
 	for _, read := range reads {
 		if _, held := apitest.ValueAt(t, apitest.TreesRequest(t, handler, read.target, true), read.treePath); !held {

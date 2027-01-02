@@ -1,16 +1,21 @@
 package main
 
 import (
+	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -33,9 +38,9 @@ func TestObservingARequestAddsNoAllocation(t *testing.T) {
 	})
 	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
 	h := accesslog.HandlerOn("/r", ok, nil, discard, nil)
-	observer := accesslog.NewObserver(metrics.New(), []string{http.MethodGet})
-	observed := newHTTPServer(h, time.Now, observer)
-	bare := newHTTPServer(h, time.Now, nil)
+	observer := accesslog.NewObserver(metrics.New(), []accesslog.TimedRoute{{Method: http.MethodGet, Pattern: "/r"}})
+	observed := newHTTPServer(h, observer, httpanswer.Options{})
+	bare := newHTTPServer(h, nil, httpanswer.Options{})
 	observedRequest := httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(observed.BaseContext(nil))
 	bareRequest := httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(bare.BaseContext(nil))
 	allocs := func(serve func()) float64 {
@@ -70,6 +75,73 @@ func TestObservingARequestAddsNoAllocation(t *testing.T) {
 	}
 }
 
+func serverErrorSeries(method, route string) string {
+	return fmt.Sprintf(`%s{method=%q,route=%q}`, accesslog.ServerErrorsMetric, method, route)
+}
+
+func serverErrorsAtStart(t *testing.T) map[string]string {
+	t.Helper()
+	process := map[string]bool{}
+	for _, row := range routing.All() {
+		if row.Mux == routing.ProcessMux {
+			process[row.Pattern] = true
+		}
+	}
+	every, answered := map[string]bool{http.MethodHead: true, accesslog.OtherMethod: true}, map[string][]string{}
+	for _, route := range api.DeclaredRoutes() {
+		if route.Method != "" {
+			every[route.Method] = true
+		}
+		if !process[route.Pattern] {
+			answered[route.Pattern] = append(answered[route.Pattern], route.Method)
+		}
+	}
+	if len(process) == 0 || len(answered) == 0 {
+		t.Fatalf("the mount list holds %d routes of the process and %d of the router, so it shows nothing", len(process), len(answered))
+	}
+	for _, unnamed := range []string{"unmatched", "refused", "/assets/"} {
+		answered[unnamed] = []string{""}
+	}
+	answered["/assets/{chunk}.js.map"] = []string{http.MethodGet}
+	for _, tried := range []string{"/api/v2/artifacts/{id}/asks", "/api/v2/issues/{key}/asks"} {
+		answered[tried+"?dry_run=true"] = []string{http.MethodPost}
+	}
+	series := map[string]string{}
+	for route, methods := range answered {
+		if slices.Contains(methods, "") {
+			methods = slices.Collect(maps.Keys(every))
+		}
+		if slices.Contains(methods, http.MethodGet) {
+			methods = append(methods, http.MethodHead)
+		}
+		for _, method := range methods {
+			series[serverErrorSeries(method, route)] = "0"
+		}
+	}
+	return series
+}
+
+func requireServerErrors(t *testing.T, when, scrape string, want map[string]string) {
+	t.Helper()
+	got := map[string]string{}
+	for line := range strings.Lines(scrape) {
+		if strings.HasPrefix(line, accesslog.ServerErrorsMetric+"{") {
+			series, count, _ := strings.Cut(strings.TrimSuffix(line, "\n"), "} ")
+			got[series+"}"] = count
+		}
+	}
+	for _, series := range slices.Sorted(maps.Keys(want)) {
+		if count, found := got[series]; !found || count != want[series] {
+			t.Errorf("%s: %s is %q (on the scrape: %t), want %s", when, series, count, found, want[series])
+		}
+	}
+	for _, series := range slices.Sorted(maps.Keys(got)) {
+		if _, wanted := want[series]; !wanted {
+			t.Errorf("%s: the scrape holds %s %s, which no request can be counted under", when, series, got[series])
+		}
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestTheRequestSeriesIsOnMetrics(t *testing.T) {
 	t.Parallel()
@@ -80,10 +152,10 @@ func TestTheRequestSeriesIsOnMetrics(t *testing.T) {
 	serve := func(t *testing.T) *httptest.Server {
 		t.Helper()
 		registry := metrics.New()
-		observer := accesslog.NewObserver(registry, mountedMethods())
-		handler := dispatchHandler(router, registry, database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil)
+		observer := accesslog.NewObserver(registry, routes.TimedRoutes())
+		handler := dispatchHandler(router, registry, database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, issuers{}, nil)
 		server := httptest.NewUnstartedServer(nil)
-		server.Config = newHTTPServer(handler, time.Now, observer)
+		server.Config = newHTTPServer(handler, observer, httpanswer.Options{Metrics: registry})
 		server.Start()
 		t.Cleanup(server.Close)
 		return server
@@ -147,9 +219,38 @@ func TestTheRequestSeriesIsOnMetrics(t *testing.T) {
 				t.Errorf("the scrape holds a request series of %s:\n%s", untimed, text)
 			}
 		}
-		if strings.Contains(text, `method="`+accesslog.OtherMethod+`"`) {
-			t.Errorf("the scrape holds a request series of method %s:\n%s", accesslog.OtherMethod, text)
+		for line := range strings.Lines(text) {
+			if strings.Contains(line, `method="`+accesslog.OtherMethod+`"`) && !strings.HasPrefix(line, accesslog.ServerErrorsMetric) {
+				t.Errorf("the scrape holds a request series of method %s: %s", accesslog.OtherMethod, line)
+			}
 		}
+	})
+	t.Run("server errors", func(t *testing.T) {
+		t.Parallel()
+		server, want := serve(t), serverErrorsAtStart(t)
+		requireServerErrors(t, "before any request", scrape(t, server), want)
+		const failing = "/auth/start"
+		counted := map[string]string{}
+		for _, request := range []struct {
+			path, code string
+			signIn     bool
+			status     int
+		}{
+			{failing, "5xx", false, http.StatusServiceUnavailable},
+			{route, "4xx", false, http.StatusUnauthorized},
+			{route, "2xx", true, http.StatusOK},
+		} {
+			if status, body := send(t, server, http.MethodGet, request.path, request.signIn); status != request.status {
+				t.Fatalf("GET %s answered %d %.200s, want %d", request.path, status, body, request.status)
+			}
+			counted[request.code] = fmt.Sprintf("%s_count{method=\"GET\",route=%q,code=%q} 1\n", accesslog.RequestDurationMetric, request.path, request.code)
+		}
+		testwait.Until(t, "the scrape to hold each of the three answers once", func() (string, bool) {
+			text := scrape(t, server)
+			return text, strings.Contains(text, counted["5xx"]) && strings.Contains(text, counted["4xx"]) && strings.Contains(text, counted["2xx"])
+		})
+		want[serverErrorSeries(http.MethodGet, failing)] = "1"
+		requireServerErrors(t, "after a 503 of "+failing+" and a 401 and a 200 of "+route, scrape(t, server), want)
 	})
 }
 
@@ -161,6 +262,9 @@ func TestAStepOnProcessTimesItsRequestsUnderTheirMethods(t *testing.T) {
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p)
 	const route = "/api/v1/whoami"
+	if text, started := string(p.call(t, http.MethodGet, "/metrics", "", http.StatusOK)), serverErrorSeries(http.MethodGet, route)+" 0\n"; !strings.Contains(text, started) {
+		t.Errorf("once the routes are open the scrape lacks %q:\n%s", started, text)
+	}
 	p.call(t, http.MethodGet, route, "", http.StatusOK)
 	want := accesslog.RequestDurationMetric + `_count{method="GET",route="` + route + `",code="2xx"} 1`
 	testwait.Until(t, "the scrape to hold the GET of "+route, func() (string, bool) {

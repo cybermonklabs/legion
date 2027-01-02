@@ -21,6 +21,11 @@ import (
 
 const pgStatementsExtension = "pg_stat_statements"
 
+const (
+	pgStatementsFileName = "pg-statements.json"
+	pgSizeFileName       = "pg-size.json"
+)
+
 const pgLockInterval = 2 * time.Second
 
 const pgTopStatements = 50
@@ -259,7 +264,7 @@ func (d *pgxStatsDB) topStatements(ctx context.Context, cols pgStatementColumns,
 }
 
 func (d *pgxStatsDB) lockWaits(ctx context.Context, waitstart bool) ([]pgLockObservation, error) {
-	rows, err := d.conn.Query(ctx, pgLockWaitsQuery(waitstart), commitOrderLockClassID, commitOrderLockObjID)
+	rows, err := d.conn.Query(ctx, pgLockWaitsQuery(waitstart))
 	if err != nil {
 		return nil, err
 	}
@@ -391,7 +396,6 @@ w as (
 )
 select w.locktype, w.mode,
   case
-    when w.locktype = 'advisory' and w.classid = $1 and w.objid = $2 then 'commit_order_lock'
     when w.locktype = 'advisory' then w.classid::text || ':' || w.objid::text
     when w.locktype = 'object' and w.classid = 'pg_database'::regclass and w.objid = 0 then 'notify_commit_lock'
     when w.locktype in ('relation', 'tuple') and w.database in (0, (select oid from pg_database where datname = current_database())) then w.relation::regclass::text

@@ -23,6 +23,7 @@ import { readOnce } from "@legion/pi-shared/read-once";
 import { logger } from "@oh-my-pi/pi-utils";
 import { structuredPatch } from "diff";
 import { latestPlan } from "./agent-stream-work";
+import { resultEnds, runningWork } from "./omp-job-ends";
 import { fields } from "./transcript-messages";
 
 type FormReader = (html: string) => AgentStreamToolCallView | undefined;
@@ -418,6 +419,10 @@ const recordedStarts = grownFold<Map<string, number>>(
   }
 );
 
+export async function readToolStartsAhead(entries: readonly unknown[]): Promise<void> {
+  await recordedStarts.advance(entries);
+}
+
 export function ompToolDescriber(deps: {
   readonly branch: () => readonly unknown[] | undefined;
   readonly now?: () => number;
@@ -450,6 +455,10 @@ export function ompToolDescriber(deps: {
       const view = ompResultView(outcome, branch, now);
       return view === undefined ? {} : { view };
     },
+    work: ({ details, timestamp, toolName }) => ({
+      ends: resultEnds(toolName, details, timestamp),
+      work: runningWork(details),
+    }),
     started: (toolCallId) => {
       const entries = branch();
       return entries === undefined ? undefined : recordedStarts(entries).get(toolCallId);

@@ -36,7 +36,7 @@ func TestTheCopyRuleReadsAnEarlierEventsRecordInOneSnapshot(t *testing.T) {
 			alice := model.Actor{Kind: "user", ID: "alice"}
 			earlier := appendEvent(t, database, broker, model.Event{
 				IssueKey: new("T-1"), Type: "message.created", Actor: alice,
-				Payload: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0505", IssueKey: new("T-1"), Body: "earlier"},
+				Payload: model.MessageEventPayload{Message: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0505", IssueKey: new("T-1"), Body: "earlier"}},
 			})
 			body := "@session:" + session + " look"
 			commentID := seedComment(t, database, "T-1", alice, body, nil)
@@ -47,11 +47,13 @@ func TestTheCopyRuleReadsAnEarlierEventsRecordInOneSnapshot(t *testing.T) {
 					Mentions: []model.Mention{{Target: "session:" + session, Delivery: "steer"}},
 				}},
 			})
+			unmark(t, database, earlier.ID)
+			unmark(t, database, comment.ID)
 			if _, err := database.Pool.Exec(ctx, `
-				update events set published_destinations = $2, owed_keys = array[$3],
+				update event_delivery_state set published_destinations = $2, owed_keys = array[$3],
 				       owed_seq = (select last_seq from issues where key = 'T-1'), attempt_count = 1
 				where id = $1
-			`, earlier.ID, []string{"notifications.dispatch.issue.T-1.message.created", "notifications.dispatch.issue.TT.T-1.message.created"}, contracts.RoleTopicPrefix+"reviewer"); err != nil {
+			`, earlier.ID, []string{"notifications.dispatch.issue.TT.T-1.message.created"}, contracts.RoleTopicPrefix+"reviewer"); err != nil {
 				t.Fatalf("record the earlier event owing the role's topic: %v", err)
 			}
 			holds := func(_ context.Context, role string) bool { return role == "reviewer" }
@@ -76,7 +78,7 @@ func TestTheCopyRuleReadsAnEarlierEventsRecordInOneSnapshot(t *testing.T) {
 					t.Fatalf("move the route: %v", err)
 				}
 				if _, err := broker.Append(ctx, tx, model.Event{
-					IssueKey: new("T-1"), Type: "issue.updated", Actor: alice, Payload: map[string]any{"changed_fields": []string{"route"}},
+					IssueKey: new("T-1"), Type: "issue.updated", Actor: alice, Payload: model.IssueEventPayload{Changed: []string{"route"}},
 				}); err != nil {
 					t.Fatalf("append issue.updated: %v", err)
 				}

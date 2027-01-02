@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { rm } from "node:fs/promises"
 import { join } from "node:path"
-import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts"
+import { IDEMPOTENCY_KEY_COMMITTED, USER_TURN_ACCEPT_TIMEOUT_MS } from "@legion/contracts"
 import {
   type DeliveryReplyArgs,
   type DispatchDelivery,
@@ -19,7 +19,6 @@ import {
   stillRunningText,
 } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
-import { USER_TURN_ACCEPT_TIMEOUT_MS } from "@legion/pi-shared/accept-user-turn"
 import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
 import { settledInRealTime, turn } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
@@ -42,18 +41,20 @@ import {
 import type { ChannelNotifier } from "../src/envoy-channel-server"
 import { ModRequestUnansweredError, startModLink } from "../src/mod-link"
 import { type ModSession, modSession } from "../src/mod-session"
+import {
+  commandPrintedNothing,
+  commandStillRunning,
+  takeWithdrawn,
+} from "../src/recorded-user-turns"
 import type { TmuxPaneInput } from "../src/session-title"
 import { recordTakenMessage } from "../src/taken-messages"
 import {
   acceptLanded,
-  commandPrintedNothing,
-  commandStillRunning,
+  type ClaudeUserTurnRouter,
   createUserTurnRouter,
   modelNotSet,
   modelPicked,
-  takeWithdrawn,
   thinkingPicked,
-  type UserTurnRouter,
   type UserTurnRouterOptions,
 } from "../src/user-turn-router"
 import {
@@ -165,7 +166,7 @@ function fakeMod(answers: { [N in ModCallName]?: Answer<N> } = {}): FakeMod {
 }
 
 interface Harness {
-  readonly router: Pick<UserTurnRouter, "answersPosted" | "prepare" | "idle"> & {
+  readonly router: Pick<ClaudeUserTurnRouter, "answersPosted" | "prepare" | "idle"> & {
     route(rendered: RenderInboundResult): Promise<boolean | "withdrawn" | "refused" | "waits">
   }
   readonly close: () => Promise<void>
@@ -221,6 +222,7 @@ async function harness(input: {
     ...(input.commandOutputMs === undefined ? {} : { commandOutputMs: input.commandOutputMs }),
   })
   const router = createUserTurnRouter({
+    tell: () => undefined,
     taken:
       input.taken ??
       (async (take) => {
@@ -2014,6 +2016,20 @@ test("only the exact stopped prompt refusal reaches the pane guard, and a failed
     } finally {
       await session.close()
     }
+  }
+})
+
+test("a message that a Stop took back before its write is withdrawn, with no reply of its own", async () => {
+  const mod = fakeMod({
+    "session.message": () => ({ as: "row", deny: "not written yet", withdrawn: true }),
+  })
+  const session = await harness({ link: mod.link, accept: () => accepted("stop before this") })
+  try {
+    expect(await session.router.route(frame(personSends("stop before this")))).toBe("withdrawn")
+    expect(session.replies).toEqual([])
+    expect((await readUserTurnState(session.stateFile)).rows).toEqual([])
+  } finally {
+    await session.close()
   }
 })
 

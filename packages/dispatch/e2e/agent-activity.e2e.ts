@@ -18,6 +18,7 @@ import {
 import { listedSession, setLiveSessions } from "./agents";
 import { publishAgentStreamFrame, publishAgentStreamHistory } from "./api";
 import { frontLiveView } from "./live-views";
+import { faultsBesideOwnCorners, readPresses, TOUCH_PRESS } from "./press-areas";
 import { expectRunsPast } from "./scroll-box-stops";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -28,7 +29,7 @@ const PARAGRAPHS = Array.from(
     `Paragraph ${index}. ${"The importer reads each file in turn and keeps its header row, so a column that moved still lands in the right field. ".repeat(3)}`
 );
 
-const PANE_JUST_FITS_PX = 1_403;
+const PANE_JUST_FITS_PX = 1_323;
 const LINE_PX = 20;
 const CUT_ENTRY =
   "Write the parser for each of the formats that the old importer reads. Write the…";
@@ -102,14 +103,18 @@ async function publishLongTurn(sessionId: string): Promise<void> {
   );
 }
 
-async function publishPlan(sessionId: string, current = "Write the parser"): Promise<void> {
+async function publishPlan(
+  sessionId: string,
+  current = "Write the parser",
+  seq = 2
+): Promise<void> {
   await publishAgentStreamFrame(sessionId, {
     entries: [
       { content: "Read the notes", status: "completed" },
       { content: current, status: "in_progress" },
     ],
     kind: "plan",
-    seq: 2,
+    seq,
     v: 1,
   });
 }
@@ -120,9 +125,11 @@ async function expectLongTurn(view: Locator): Promise<void> {
 
 async function widthOf(page: Page, box: Locator, wanted: number): Promise<void> {
   const width = () => box.evaluate((drawn) => drawn.getBoundingClientRect().width);
-  const { height, width: windowWidth } = page.viewportSize() ?? { height: 900, width: 1_440 };
-  await page.setViewportSize({ height, width: windowWidth + wanted - (await width()) });
-  await expect.poll(width).toBe(wanted);
+  await expect(async () => {
+    const { height, width: windowWidth } = page.viewportSize() ?? { height: 900, width: 1_440 };
+    await page.setViewportSize({ height, width: windowWidth + wanted - (await width()) });
+    await expect.poll(width, { timeout: 2_000 }).toBe(wanted);
+  }).toPass({ timeout: 15_000 });
 }
 
 async function readFromTheMiddle(page: Page, view: Locator): Promise<void> {
@@ -489,7 +496,7 @@ test("two pills that wrap in a narrow pane of a wide touch screen each keep a 44
   const context = await asUser(browser, "alice", { hasTouch: true });
   const page = await context.newPage();
   try {
-    await page.setViewportSize({ height: 900, width: 1_440 });
+    await page.setViewportSize({ height: 900, width: 1_360 });
     await page.goto(liveAddress(left, right));
     await expectPaneWidths(page, 391.5, 391.5);
     const view = sidePane(page, "left");
@@ -1039,6 +1046,55 @@ test("at 390 px a Subagents list open when the only subagent leaves keeps its ro
   }
 });
 
+// SLOW(>=2s): a sign-in on a touch screen and a live view opened on a long turn at two widths
+test("by touch each subagent with a transcript takes a 44 px press over its whole row that meets no other row, in the pane and in the list a pill opens", async ({
+  browser,
+}) => {
+  const [agent] = await seedWorkspaceAgents(1);
+  if (agent === undefined) throw new Error("no agent was seeded");
+  await publishLongTurn(agent.id);
+  const startedAt = Date.now() - 60_000;
+  const subagents = ["Map the relay", "Read its tests", "Write the page"].map((title, index) => ({
+    ...(index === 1 ? { activity: "Reading relay_test.go" } : {}),
+    agent: "task",
+    id: `child-${index}`,
+    startedAt,
+    state: "running" as const,
+    title,
+    transcriptCursor: `cursor-${index}`,
+  }));
+  const context = await asUser(browser, "alice", { hasTouch: true });
+  const page = await context.newPage();
+  try {
+    for (const width of [1_440, 390]) {
+      await page.setViewportSize({ height: 900, width });
+      await page.goto(liveAddress(agent));
+      const view = frontLiveView(page);
+      await expectLongTurn(view);
+      await publishAgentStreamFrame(agent.id, { kind: "subagents", seq: 3, subagents, v: 1 });
+      if (width === 390) {
+        await view.getByRole("button", { name: "3 subagents · 3 running", exact: true }).tap();
+      }
+      const list =
+        width === 390
+          ? page.getByRole("dialog", { name: "Subagents" })
+          : view.getByRole("complementary", { name: "Activity" });
+      const rows = list.getByTestId("agent-subagent").getByRole("button");
+      await expect(rows).toHaveCount(3);
+      for (const read of await readPresses(rows, { least: TOUCH_PRESS })) {
+        const where = `"${read.name}" at ${width} px`;
+        expect.soft(read.free.height, `the free press of ${where}`).toBeGreaterThanOrEqual(43);
+        expect.soft(read.face.width, `the width of ${where}`).toBeGreaterThan(200);
+        expect
+          .soft(faultsBesideOwnCorners(read), `what the press of ${where} lies over`)
+          .toEqual([]);
+      }
+    }
+  } finally {
+    await context.close();
+  }
+});
+
 // SLOW(>=2s): two live views opened side by side, each on a long turn, and a transcript opened in one
 test("a subagent's transcript opened in one of two views leaves the other view as it was, and its own view comes back to the paragraph being read", async ({
   browser,
@@ -1076,6 +1132,48 @@ test("a subagent's transcript opened in one of two views leaves the other view a
     await expect(child).toHaveCount(0);
     await expectInPlace(first.getByTestId("agent-thread"), firstReading);
     await expectInPlace(second.getByTestId("agent-thread"), secondReading);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): two live views opened side by side, each on a long turn, and four frames waited on
+test("with two views side by side, a new current to-do and a finished subagent are each said once in the live region of their own view, with the session's name first", async ({
+  browser,
+}) => {
+  const [left, right] = await seedWorkspaceAgents(2);
+  if (left === undefined || right === undefined) throw new Error("two agents were not seeded");
+  for (const { id } of [left, right]) await publishLongTurn(id);
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ height: 900, width: 2_600 });
+    await page.goto(liveAddress(left, right));
+    const [first, second] = (["left", "right"] as const).map((side) => sidePane(page, side));
+    if (first === undefined || second === undefined) throw new Error("two views are not drawn");
+    for (const view of [first, second]) await expectLongTurn(view);
+    const name = await first.getByRole("heading", { level: 1 }).innerText();
+    const region = first.getByRole("status").and(first.getByTestId("agent-live-announcer"));
+    const other = second.getByTestId("agent-live-announcer");
+
+    await publishPlan(left.id);
+    await publishScout(left.id);
+    const pane = first.getByRole("complementary", { name: "Activity" });
+    await expect(pane.getByTestId("agent-todo")).toHaveCount(2);
+    await expect(pane.getByRole("button", { name: "Map the relay" })).toBeVisible();
+    await expect(region, "the session's first lists are not said").toHaveText("");
+
+    await publishPlan(left.id, "Write the importer", 4);
+    await expect(region).toHaveText(`${name}: Current to-do: Write the importer.`);
+    await publishAgentStreamFrame(left.id, {
+      kind: "subagents",
+      seq: 5,
+      subagents: [{ id: "Scout", state: "completed", title: "Map the relay" }],
+      v: 1,
+    });
+    await expect(region).toHaveText(`${name}: Subagent Map the relay: done.`);
+    await expect(region).toHaveAttribute("aria-live", "polite");
+    await expect(other, "the other view says nothing").toHaveText("");
   } finally {
     await context.close();
   }

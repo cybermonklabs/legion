@@ -1,8 +1,9 @@
 // Package brokertokens obtains GitHub tokens for Dispatch from the secrets broker.
 //
 // The broker serves the profiles Dispatch writes to GitHub with to one requester, dispatch-writer,
-// which it maps from the identity token of Account. Dispatch's own Kubernetes ServiceAccount may
-// mint that token at IAM Credentials and nothing else, so the token is the whole of what makes a
+// which it maps from the identity token of the Google service account that Config.Account names:
+// the deployment's own, never one written here. Dispatch's own Kubernetes ServiceAccount may mint
+// that token at IAM Credentials and nothing else, so the token is the whole of what makes a
 // session Dispatch's. Each profile is held behind the broker's airlock proxy: a release hands over
 // a placeholder, never the token, and a GitHub call or a git push reaches GitHub only through the
 // proxy, which swaps the placeholder for the token it holds.
@@ -22,12 +23,12 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
-	"github.com/sjawhar/envoy/dispatchwire/github"
 )
 
-// The broker's profiles of App 5341240 on cybermonklabs/legion that name dispatch-writer as their
-// requester, by the names its profiles file gives them. The *_WORKFLOWS profiles add workflows
-// write, which GitHub requires of a push or a merge that changes a workflow file.
+// The broker's profiles of App 5341240 that name dispatch-writer as their requester, by the names
+// its profiles file gives them. The *_WORKFLOWS profiles add workflows write, which GitHub requires
+// of a push or a merge that changes a workflow file. The four GITHUB_MERGE_BOT_* names are those of
+// a repository that MergeBotProfiles names no prefix for.
 const (
 	GITHUB_MERGE_BOT_STAGE           = "GITHUB_MERGE_BOT_STAGE"
 	GITHUB_MERGE_BOT_STAGE_WORKFLOWS = "GITHUB_MERGE_BOT_STAGE_WORKFLOWS"
@@ -37,15 +38,39 @@ const (
 	GITHUB_MERGE_WINDOW_LABEL        = "GITHUB_MERGE_WINDOW_LABEL"
 )
 
-// Profiles is every profile above: the one list of the names Dispatch asks the broker for.
+// Profiles is every profile above: the names Dispatch asks the broker for, where a repository's
+// stage and land profiles take the names MergeBotProfiles.Of gives them.
 var Profiles = []string{
 	GITHUB_MERGE_BOT_STAGE, GITHUB_MERGE_BOT_STAGE_WORKFLOWS,
 	GITHUB_MERGE_BOT_LAND, GITHUB_MERGE_BOT_LAND_WORKFLOWS,
 	GITHUB_DISPATCH_CHECKS, GITHUB_MERGE_WINDOW_LABEL,
 }
 
-// Account is the service account whose identity token Dispatch trades.
-const Account = github.BrokerAccount
+// MergeBotPrefix begins the names of the stage and land profiles of a repository that
+// MergeBotProfiles names no prefix for.
+const MergeBotPrefix = "GITHUB_MERGE_BOT"
+
+// MergeBotProfiles is the prefix of each repository's stage and land profiles, by its lowercased
+// owner/name, as DISPATCH_MERGE_BOT_PROFILES sets it: repository R with prefix P stages with
+// P_STAGE and P_STAGE_WORKFLOWS and merges with P_LAND and P_LAND_WORKFLOWS, so each repository can
+// hold its own grants. A repository it does not name takes MergeBotPrefix. GITHUB_DISPATCH_CHECKS
+// and GITHUB_MERGE_WINDOW_LABEL serve every repository.
+type MergeBotProfiles map[string]string
+
+// Of is repo's name of profile: one of the four GITHUB_MERGE_BOT_* profiles with repo's prefix in
+// place of MergeBotPrefix, and any other profile as it is.
+func (p MergeBotProfiles) Of(repo, profile string) string {
+	switch profile {
+	case GITHUB_MERGE_BOT_STAGE, GITHUB_MERGE_BOT_STAGE_WORKFLOWS, GITHUB_MERGE_BOT_LAND, GITHUB_MERGE_BOT_LAND_WORKFLOWS:
+	default:
+		return profile
+	}
+	prefix, ok := p[strings.ToLower(repo)]
+	if !ok {
+		return profile
+	}
+	return prefix + strings.TrimPrefix(profile, MergeBotPrefix)
+}
 
 // SessionName is the session every trade of Dispatch's names. The broker's entry for a VM service
 // fixes no session, and refuses a machine's trade that names none.
@@ -65,29 +90,19 @@ const (
 	WriterInstallationID int64 = 177587268
 )
 
-// requestReason is the reason each request signs, which the broker records beside the grant.
 const requestReason = "Dispatch's merge bot writes to GitHub with this profile"
 
-// grantReuse is how long a released grant answers again without asking the broker: a grant the
-// broker ended, or one whose session lapsed, is asked for again within this window.
 const grantReuse = time.Minute
 
 // Config is one Client.
 type Config struct {
-	// BrokerURL is DISPATCH_BROKER_URL, the broker's base URL.
-	BrokerURL string
-	// ProxyURL is DISPATCH_BROKER_PROXY_URL, the airlock proxy every GitHub call and git push goes
-	// through.
-	ProxyURL string
-	// CAFile is DISPATCH_BROKER_CA_FILE: the airlock authority's certificate, which the proxy's
-	// certificate for each GitHub host chains to.
-	CAFile string
-	// IAMCredentialsURL is where Account's identity token is minted: Google's own when empty.
+	BrokerURL         string
+	ProxyURL          string
+	CAFile            string
+	Account           string
 	IAMCredentialsURL string
-	// HTTP is the client the broker and IAM calls go out on; nil is http.DefaultClient.
-	HTTP *http.Client
-	// Log reports registration, failed renewal, and stale-policy retries. Nil is slog.Default().
-	Log *slog.Logger
+	HTTP              *http.Client
+	Log               *slog.Logger
 }
 
 // Client holds Dispatch's session at the broker and the grants released on it.
@@ -100,8 +115,6 @@ type Client struct {
 	now     func() time.Time
 	log     *slog.Logger
 
-	// held is a lock of one slot, taken across a Grant's request and release at the broker, so a
-	// Grant waits for it only while its own context lives.
 	held   chan struct{}
 	grants map[string]Grant
 }
@@ -127,8 +140,8 @@ func New(cfg Config) (*Client, error) {
 	}
 	broker := cipheraddr.New(cipherclient.WithoutTrailingSlashes(strings.TrimSpace(cfg.BrokerURL)))
 	session, err := cipherclient.NewAccountSession(cipherclient.AccountSessionConfig{
-		Broker: broker, Account: Account, Session: SessionName, Reason: requestReason,
-		IAMCredentialsURL: cfg.IAMCredentialsURL, HTTP: cfg.HTTP, Log: cfg.Log,
+		Broker: broker, Account: strings.TrimSpace(cfg.Account), Session: SessionName, Reason: requestReason,
+		IAMCredentialsURL: cfg.IAMCredentialsURL, HTTP: overHTTP1(cfg.HTTP), Log: cfg.Log,
 	})
 	if err != nil {
 		return nil, err
@@ -192,9 +205,6 @@ func (c *Client) Grant(ctx context.Context, profile string) (Grant, error) {
 	return grant, nil
 }
 
-// grantOf is profile's release as a Grant: the airlock proxy of Dispatch's own settings with the
-// release's password, and the authority of Dispatch's own certificate file. It answers again until
-// grantReuse has passed or the grant ends, whichever comes first.
 func (c *Client) grantOf(profile string, release cipherclient.AirlockRelease) Grant {
 	proxy := *c.proxy
 	proxy.User = url.UserPassword(cipheraddr.AirlockProxyUser, release.ProxyPassword)

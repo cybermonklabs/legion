@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -84,7 +85,7 @@ func openForwardRepairBuild(t *testing.T, variable, binary string) (forwardRepai
 	if !forwardRepairCommitPattern.MatchString(build.Commit) {
 		t.Fatalf("%s=%s has no 40-hex COMMIT", variable, dir)
 	}
-	build.executable.stamp = build.Commit
+	build.executable.stamp, build.executable.earlier = build.Commit, !isCurrentCommit(t, build.Commit)
 	build.executable.input.DirectoryCommit = build.Commit
 	if binary == "envoy-dispatch" {
 		build.web = filepath.Join(dir, "web")
@@ -124,7 +125,7 @@ func startForwardRepairCallout(t *testing.T, binary, services string) *forwardRe
 	databaseURL := storetest.Empty(t)
 	keys := testnats.NewCalloutKeys(t)
 	provisionerSeed, provisionerKey := testnats.User(t)
-	provisioner := natsgrant.Listener("forward-repair-provisioner")
+	provisioner := natsgrant.Listener("forward-repair-provisioner", natslayout.StoreAccountWords())
 	server, hub := testnats.StartWithCalloutServer(t, keys, testnats.StaticUser{
 		NKey: provisionerKey, Publish: provisioner.Publish, Subscribe: provisioner.Subscribe,
 	})
@@ -254,7 +255,7 @@ func readForwardRepairPublications(t *testing.T, conn *pgx.Conn) forwardRepairPu
 	if err := conn.QueryRow(context.Background(), `
 		select count(*) filter (where published_at is not null),
 		       count(*) filter (where `+unpublishedEventPredicate+`)
-		from events
+		from event_delivery
 	`).Scan(&state.Published, &state.Unpublished); err != nil {
 		t.Fatalf("count published and unpublished events: %v", err)
 	}

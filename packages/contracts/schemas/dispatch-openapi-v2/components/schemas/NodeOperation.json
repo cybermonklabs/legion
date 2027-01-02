@@ -69,11 +69,20 @@
     "kind": {
       "enum": [
         "requirement",
-        "check"
+        "check",
+        "supersession"
       ],
       "type": "string"
     },
     "node": {
+      "description": "In a settle, op:N names the supersession that op N of the same write made, N counting from 1.",
+      "type": "string"
+    },
+    "of": {
+      "description": "In a create of a supersession, answer supersedes the current answer of the ask under names, and not the ask.",
+      "enum": [
+        "answer"
+      ],
       "type": "string"
     },
     "op": {
@@ -93,6 +102,7 @@
       "type": "string"
     },
     "serves": {
+      "description": "In a create, op:N names the requirement that op N of the same write made, N counting from 1.",
       "items": {
         "type": "string"
       },
@@ -102,6 +112,7 @@
       "type": "string"
     },
     "under": {
+      "description": "In a create, op:N names the node that op N of the same write made, N counting from 1.",
       "type": "string"
     }
   },

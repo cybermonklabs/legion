@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // The states, the waiting_on values and the types a Request names.
@@ -26,7 +27,6 @@ const (
 	TypeQuestion = "question"
 	TypeDecision = "decision"
 	TypeApproval = "approval"
-	TypeThread   = "thread"
 )
 
 // The kinds of entry: an ask that waits on somebody, a thread the reader takes part in
@@ -58,11 +58,13 @@ type Request struct {
 	// conversation has no owner.
 	Issue    string
 	Artifact string
+	CheckIns bool
 	// CountsOnly answers the counts alone, by two statements that build no entry and answer no
 	// total; otherwise the read answers every entry the request keeps and their total.
 	CountsOnly bool
 	// Trees reads the stored display trees of the page's texts.
-	Trees bool
+	Trees  bool
+	Schema pmdoc.Schema
 	// RewriteBound is how long an ask's rewrite reads as running (package api's
 	// askRewriteBound), which an ask's rewrite is read under.
 	RewriteBound time.Duration
@@ -88,19 +90,20 @@ type AskRow struct {
 	Edits, Followers []Record
 	// Reach is its claimant and route (askrows.ReachesUnchecked), Parts its part ids
 	// (refs.AskPartRowsStatement), Rewrite its rewrite (askrows.RewordingsUnchecked) and Backlinks its
-	// reference count (refs.BacklinkCountRead); each is absent (Held false) where the read holds
+	// reference count (refs.AskBacklinkCountRead); each is absent (Held false) where the read holds
 	// none, and Parts, Rewrite and Backlinks are never read at a cut.
 	Reach, Parts, Rewrite, Backlinks Record
 }
 
 // ThreadRow is one thread entry: its row (inboxsql.MyRepliesPageRestFor), the answer of its ask
-// where its newest write by somebody else is that answer (inboxsql.MyReplyAnswers), and its
-// issue's priority rank.
+// where its newest write by somebody else is that answer (inboxsql.MyReplyAnswers), its issue's
+// priority rank, and its check-in where it has one that is not removed (inboxsql.PageCheckIns).
 type ThreadRow struct {
 	ThreadID string
 	Row      Record
 	Answer   Record
 	Rank     Record
+	CheckIn  Record
 }
 
 // AgentRow is one agent entry: its row (inboxsql.MyAgentRowColumns).
@@ -137,6 +140,7 @@ type Page struct {
 	// (delivery.ResolveSessionTitlesQuery); Trees the stored display trees of its texts
 	// (texttrees.ReadStatement), where the request asks for them.
 	Gates  Gates
+	Labels []Record
 	Titles []Record
 	Trees  []Record
 	Counts Counts
@@ -172,6 +176,14 @@ type Record struct {
 
 // Held says whether the read holds the record at all.
 func (record Record) Held() bool { return record.raw != nil }
+
+// FieldCount is how many fields the record has, and 0 for one the read does not hold.
+func (record Record) FieldCount() int {
+	if record.raw == nil {
+		return 0
+	}
+	return pgtype.NewCompositeBinaryScanner(record.types, record.raw).FieldCount()
+}
 
 // Scan reads the record's fields into dest, one destination a field.
 func (record Record) Scan(dest ...any) error {
@@ -240,10 +252,13 @@ func records(types *pgtype.Map, raw []pgtype.UndecodedBytes) []Record {
 // once.
 func ThreadRowsApart(rows []ThreadRow) []ThreadRow {
 	types := pgtype.NewMap()
-	row, answer, rank := &plans{}, &plans{}, &plans{}
+	row, answer, rank, checkIn := &plans{}, &plans{}, &plans{}, &plans{}
 	apart := make([]ThreadRow, len(rows))
 	for index, r := range rows {
-		apart[index] = ThreadRow{ThreadID: r.ThreadID, Row: r.Row.under(types, row), Answer: r.Answer.under(types, answer), Rank: r.Rank.under(types, rank)}
+		apart[index] = ThreadRow{
+			ThreadID: r.ThreadID, Row: r.Row.under(types, row), Answer: r.Answer.under(types, answer), Rank: r.Rank.under(types, rank),
+			CheckIn: r.CheckIn.under(types, checkIn),
+		}
 	}
 	return apart
 }

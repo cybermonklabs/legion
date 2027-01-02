@@ -9,7 +9,7 @@ import {
   writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export interface Cleanup {
@@ -19,6 +19,9 @@ export interface Cleanup {
   readonly start?: string;
   readonly needs?: string;
   readonly commands?: readonly (readonly string[])[];
+  // A path the commands read, such as the data directory `pg_ctl -D` stops. The harness leaves it
+  // on disk while the entry is held (keptWithin); e2e/reaper.ts does not read it.
+  readonly keeps?: string;
 }
 
 export interface ProcStat {
@@ -148,10 +151,29 @@ export function stopReaping(key: string): void {
   if (reaper.failed === undefined && existsSync(dirname(reaper.list))) writeList(reaper.list);
 }
 
+// Gives the held entry `key` new commands. The entry keeps its place in the list, so the reaper
+// still runs them after the commands of every entry registered after it (it runs the list in
+// reverse). Does nothing when `key` is not held: a new entry would run before those.
+export function replaceReaping(key: string, cleanup: Cleanup): void {
+  if (reaper === undefined || !held.has(key)) return;
+  held.set(key, cleanup);
+  if (reaper.failed === undefined && existsSync(dirname(reaper.list))) writeList(reaper.list);
+}
+
 export function groupKey(pgid: number): string {
   return `process group ${pgid}`;
 }
 
 export function directoryKey(path: string): string {
   return `directory ${path}`;
+}
+
+// Each path at or below `path` that a held entry's commands still read, with that entry's key.
+export function keptWithin(path: string): { readonly key: string; readonly path: string }[] {
+  return [...held].flatMap(([key, { keeps }]) => {
+    if (keeps === undefined) return [];
+    const below = relative(path, keeps);
+    const outside = below === ".." || below.startsWith(`..${sep}`) || isAbsolute(below);
+    return outside ? [] : [{ key, path: keeps }];
+  });
 }

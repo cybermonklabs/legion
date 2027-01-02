@@ -7,12 +7,15 @@ depends_on:
   contracts: build
   daemon: runtime
   dispatch-agents: build
+  dispatch-agreements: build
   dispatch-architecture: build
   dispatch-asks: build
   dispatch-asks-routes: build
   dispatch-asks-rows: build
   dispatch-auth: build
+  dispatch-check-ins: build
   dispatch-checks: build
+  dispatch-corpora: build
   dispatch-delivery: build
   dispatch-deploys: build
   dispatch-docs: build
@@ -43,6 +46,8 @@ depends_on:
   dispatch-store: build
   dispatch-telemetry: build
   dispatch-text: build
+  dispatch-textversions: build
+  dispatch-upkeep: build
   dispatch-usecases: build
   dispatch-versions: build
   dispatch-web: runtime
@@ -50,7 +55,8 @@ depends_on:
   envoy-ci-evidence: build
   envoy-client: runtime
   envoy-listener: build
+  pgmigrate: build
   pi-envoy: runtime
   pi-shared: runtime
-paths: [packages/envoy/internal/dispatch/api, packages/envoy/internal/dispatch/api/core, packages/envoy/internal/dispatch/api/allroutes, packages/envoy/internal/dispatch/draftstream, packages/envoy/internal/dispatch/inbox, packages/envoy/internal/dispatch/issuetree, packages/envoy/internal/dispatch/openapifiles, packages/envoy/internal/dispatch/reviewer, packages/envoy/internal/dispatch/prioritystore/prioritytest, packages/envoy/cmd/dispatch/settings_writing.go, packages/envoy/cmd/dispatch/settings_writing_test.go, packages/envoy/cmd/dispatch/boot_config_api.go]
+paths: [packages/envoy/internal/dispatch/api, packages/envoy/internal/dispatch/api/core, packages/envoy/internal/dispatch/api/allroutes, packages/envoy/internal/dispatch/draftstream, packages/envoy/internal/dispatch/inbox, packages/envoy/internal/dispatch/issuetree, packages/envoy/internal/dispatch/openapifiles, packages/envoy/internal/dispatch/reviewer, packages/envoy/internal/dispatch/prioritystore/prioritytest, packages/envoy/cmd/dispatch/settings_writing.go, packages/envoy/cmd/dispatch/settings_writing_test.go, packages/envoy/cmd/dispatch/settings_ask_compare.go, packages/envoy/cmd/dispatch/settings_ask_compare_test.go, packages/envoy/cmd/dispatch/boot_config_api.go, packages/envoy/internal/dispatch/api/apitest/module_api.go, packages/envoy/internal/dispatch/api/apitest/testserver/module_api.go, packages/envoy/internal/dispatch/api/apitest/routedrives/module_api.go, packages/envoy/internal/dispatch/api/testdata/issue_key_census/api.txt, packages/envoy/internal/dispatch/api/tests/sight/module_api_test.go, packages/envoy/internal/dispatch/api/tests/documents/module_api_test.go, packages/envoy/internal/dispatch/api/tests/issues/module_api_test.go, packages/envoy/internal/dispatch/api/tests/routes/module_api_test.go, packages/envoy/internal/dispatch/apptest/callerfixture/module_api.go]
 ---

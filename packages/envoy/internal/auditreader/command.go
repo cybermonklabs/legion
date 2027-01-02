@@ -10,11 +10,14 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natsurl"
 )
 
@@ -35,6 +38,8 @@ const (
 type arguments struct {
 	servers   []string
 	tokenFile string
+	subject   string
+	askInfo   bool
 	replica   string
 	listen    string
 	makers    Makers
@@ -56,6 +61,8 @@ func (c Command) parse(args []string) (arguments, error) {
 	flags.SetOutput(c.Stderr)
 	servers := flags.String("servers", "", "the hub's NATS URLs, comma separated")
 	flags.StringVar(&given.tokenFile, "service-token-file", "", "the file of the platform token the hub admits the reader by")
+	flags.StringVar(&given.subject, "audit-subject", natsgrant.AuditSubject, "the subject the reader hears the audit events on; a wildcard takes those of several accounts")
+	flags.BoolVar(&given.askInfo, "ask-account-info", false, "ask the hub for its account's JetStream usage every 30 seconds, so that a hub that nobody else asks publishes an audit event too")
 	flags.StringVar(&given.replica, "replica", "", "the name each line gives this reader")
 	flags.StringVar(&given.listen, "listen", ":8080", "the address that serves /readyz")
 	flags.BoolVar(&given.digest, "digest", false, "print the digest of the set of makers and exit")
@@ -80,6 +87,8 @@ func (c Command) parse(args []string) (arguments, error) {
 		return given, nil
 	case *servers == "" || given.tokenFile == "" || given.replica == "":
 		return arguments{}, errors.New("--servers, --service-token-file and --replica are required")
+	case !subscribable(given.subject):
+		return arguments{}, fmt.Errorf("--audit-subject %q is no subject that a client can subscribe to", given.subject)
 	}
 	var replicaSize byteCount
 	if err := writeTo(&replicaSize, given.replica); err != nil {
@@ -115,6 +124,12 @@ func (c Command) parse(args []string) (arguments, error) {
 	return given, nil
 }
 
+func subscribable(subject string) bool {
+	tokens := strings.Split(subject, ".")
+	return !strings.ContainsFunc(subject, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) &&
+		!slices.Contains(tokens, "") && !slices.Contains(tokens[:len(tokens)-1], ">")
+}
+
 // Run runs the program with args until ctx ends, and answers its exit code.
 func (c Command) Run(ctx context.Context, args []string) int {
 	given, err := c.parse(args)
@@ -139,8 +154,8 @@ func (c Command) Run(ctx context.Context, args []string) int {
 		return exitFailed
 	}
 	reader := New(Config{
-		Servers: given.servers, Token: natscred.ServiceFile(given.tokenFile, "--service-token-file"), Replica: given.replica,
-		Makers: given.makers, Out: c.Stdout, Log: log, Timing: c.Timing,
+		Servers: given.servers, Token: natscred.ServiceFile(given.tokenFile, "--service-token-file"), Subject: given.subject,
+		AskAccountInfo: given.askInfo, Replica: given.replica, Makers: given.makers, Out: c.Stdout, Log: log, Timing: c.Timing,
 	})
 	server := &http.Server{Handler: readyz(reader), ReadHeaderTimeout: readyTimeout}
 	defer func() { _ = server.Close() }()

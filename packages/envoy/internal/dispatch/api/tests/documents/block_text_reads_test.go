@@ -15,7 +15,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/results"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -81,8 +87,8 @@ func TestTheBlocksOfALargeDocumentAtACutArePickedOnce(t *testing.T) {
 		name, statement string
 		blocks          int
 	}{
-		{"the digests of the blocks at a cut", core.BlockDigestsAtTheCutStatementForTest, large + 1 + len(refstest.Kept(refstest.SeededVersions))},
-		{"the texts of the checks at a cut", core.CheckTextsAtTheCutStatementForTest, large / 8},
+		{"the digests of the blocks at a cut", documentkit.BlockDigestsAtTheCutStatementForTest, large + 1 + len(refstest.Kept(refstest.SeededVersions))},
+		{"the texts of the checks at a cut", documentkit.CheckTextsAtTheCutStatementForTest, large / 8},
 	} {
 		bound, err := asof.Bind(read.statement, asof.CutAt(time.Now().Add(time.Hour)))
 		if err != nil {
@@ -148,8 +154,8 @@ func blockTextReads(t *testing.T, database *store.Store, document refstest.Seede
 	if err != nil {
 		t.Fatalf("resolve what alice may read: %v", err)
 	}
-	search := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: textsWords, Limit: core.SearchDefaultLimitForTest, Who: caller.Recorded(), Viewer: viewer})
-	present := core.SearchKindsStatementsForTest(core.SearchKindsForTest(0))
+	search := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: textsWords, Limit: searchkit.SearchDefaultLimit, Who: caller.Recorded(), Viewer: viewer})
+	present := searchkit.SearchKindsStatementsForTest(searchkit.SearchKinds(0))
 	hit := func(row map[string]any) string {
 		if fmt.Sprint(row["id"]) != document.ID {
 			return ""
@@ -168,24 +174,24 @@ func blockTextReads(t *testing.T, database *store.Store, document refstest.Seede
 	return []refstest.BlockTextRead{
 		{
 			Name:  "the blocks of a document at a cut",
-			Read:  sent(func(row map[string]any) string { return fmt.Sprintf("%v: %v", row["block_id"], row["text_sha256"]) }, atTheCut(core.BlockDigestsAtTheCutStatementForTest), document.ID, pin),
+			Read:  sent(func(row map[string]any) string { return fmt.Sprintf("%v: %v", row["block_id"], row["text_sha256"]) }, atTheCut(documentkit.BlockDigestsAtTheCutStatementForTest), document.ID, pin),
 			Want:  strings.Join(digests, "\n"),
 			Takes: digestTakes,
 		},
 		{
 			Name:  "the checks of a document at a cut",
-			Read:  sent(func(row map[string]any) string { return fmt.Sprintf("%v: %v", row["block_id"], row["text"]) }, atTheCut(core.CheckTextsAtTheCutStatementForTest), document.ID, pin),
+			Read:  sent(func(row map[string]any) string { return fmt.Sprintf("%v: %v", row["block_id"], row["text"]) }, atTheCut(documentkit.CheckTextsAtTheCutStatementForTest), document.ID, pin),
 			Want:  textsCheck + ": " + textsCheckText,
 			Takes: checkTakes,
 		},
 		{
 			Name: "the covered block of a search's keyword hit",
-			Read: sent(hit, core.SearchStatementsKeywordForTest(present), testserver.PresentKeywordArguments(t, t.Context(), database, search)...),
+			Read: sent(hit, searchkit.SearchStatementsKeywordForTest(present), testserver.PresentKeywordArguments(t, t.Context(), database, search)...),
 			Want: "document <nil>",
 		},
 		{
 			Name: "the covered block of a search's meaning hit",
-			Read: sent(hit, core.SearchStatementsMeaningEveryForTest(present), testserver.PresentMeaningArguments(t, t.Context(), database, search, apitest.QueryVector(), textsModel)...),
+			Read: sent(hit, searchkit.SearchStatementsMeaningEveryForTest(present), testserver.PresentMeaningArguments(t, t.Context(), database, search, apitest.QueryVector(), textsModel)...),
 			Want: "document " + kept,
 			Takes: []string{
 				refstest.TakeText(refstest.SeededItem(1), refstest.SeededWriter(1, latest)),
@@ -206,25 +212,25 @@ func blockTextReads(t *testing.T, database *store.Store, document refstest.Seede
 					}
 				}
 				return "no reading"
-			}, api.DecisionEntriesReadForTest(), "BHP-1", refs.VisibilityArg(model.Actor{Kind: "user", ID: "alice"}), api.EntryFactKindsForTest, pmdoc.WaitingTypes()),
+			}, nodes.DecisionEntriesReadForTest(), "BHP-1", refs.VisibilityArg(model.Actor{Kind: "user", ID: "alice"}), nodes.EntryFactKindsForTest, pmdoc.WaitingTypes()),
 			Want:  kept + ": " + document.Item(3, latest),
 			Takes: takesKept,
 		},
-		{Name: "approvedCheckHistorySQL", Read: sent(approved, core.ApprovedCheckHistorySQLForTest, approvedArguments...), Want: approvedWant, Takes: approvedTakes},
-		{Name: "approvedCheckIndexSQL", Read: sent(approved, api.ApprovedCheckIndexSQLForTest, approvedArguments...), Want: approvedWant, Takes: approvedTakes},
+		{Name: "approvedCheckHistorySQL", Read: sent(approved, checkkit.ApprovedCheckHistorySQLForTest, approvedArguments...), Want: approvedWant, Takes: approvedTakes},
+		{Name: "approvedCheckIndexSQL", Read: sent(approved, results.ApprovedCheckIndexSQLForTest, approvedArguments...), Want: approvedWant, Takes: approvedTakes},
 		{
 			Name: "indexedCheckBlock of a kept block",
 			Read: func(ctx context.Context, tx *explaintest.RecordedTx) (string, error) {
-				check, err := api.IndexedCheckBlockForTest(ctx, tx, api.CheckBlockRefForTest{ArtifactID: document.ID, BlockID: kept})
-				return fmt.Sprintf("approved at %d", api.IndexedCheckApprovalCandidateForTest(&check)), err
+				check, err := results.IndexedCheckBlockForTest(ctx, tx, results.CheckBlockRefForTest{ArtifactID: document.ID, BlockID: kept})
+				return fmt.Sprintf("approved at %d", results.IndexedCheckApprovalCandidateForTest(&check)), err
 			},
 			Want: fmt.Sprintf("approved at %d", pin),
 		},
 		{
 			Name: "indexedCheckBlock of a dropped block",
 			Read: func(ctx context.Context, tx *explaintest.RecordedTx) (string, error) {
-				check, err := api.IndexedCheckBlockForTest(ctx, tx, api.CheckBlockRefForTest{ArtifactID: document.ID, BlockID: dropped})
-				return fmt.Sprintf("approved at %d", api.IndexedCheckApprovalCandidateForTest(&check)), err
+				check, err := results.IndexedCheckBlockForTest(ctx, tx, results.CheckBlockRefForTest{ArtifactID: document.ID, BlockID: dropped})
+				return fmt.Sprintf("approved at %d", results.IndexedCheckApprovalCandidateForTest(&check)), err
 			},
 			Want: "approved at 0",
 		},
@@ -232,7 +238,7 @@ func blockTextReads(t *testing.T, database *store.Store, document refstest.Seede
 			Name: "fallbackMarkedVersionsSQL",
 			Read: func(ctx context.Context, tx *explaintest.RecordedTx) (string, error) {
 				var before, now string
-				err := tx.QueryRow(ctx, core.FallbackMarkedVersionsSQLForTest, []string{document.ID}, []string{kept}, []string{"acme/widgets"}, []string{textsCommit}, []int32{3}).
+				err := tx.QueryRow(ctx, checkkit.FallbackMarkedVersionsSQLForTest, []string{document.ID}, []string{kept}, []string{"acme/widgets"}, []string{textsCommit}, []int32{3}).
 					Scan(nil, nil, nil, &before, &now, nil, nil, nil, nil)
 				return before + "\n" + now, err
 			},
@@ -244,7 +250,7 @@ func blockTextReads(t *testing.T, database *store.Store, document refstest.Seede
 			Read: sent(func(row map[string]any) string {
 				passage, _, _ := strings.Cut(fmt.Sprint(row["substr"]), "\n")
 				return passage
-			}, api.GoingItemTextQueryForTest, []string{"document"}, []string{document.ID}, []string{refstest.SeededItem(1)}, 600, access.VisibilityArgument(*model.ServerViewer)),
+			}, going.GoingItemTextQueryForTest, []string{"document"}, []string{document.ID}, []string{refstest.SeededItem(1)}, 600, access.VisibilityArgument(*model.ServerViewer)),
 			Want:  document.Item(1, latest),
 			Takes: []string{refstest.TakeText(refstest.SeededItem(1), refstest.SeededWriter(1, latest))},
 		},
@@ -294,10 +300,10 @@ func placeSeededBlocks(t *testing.T, database *store.Store, document *refstest.S
 	who := model.Actor{Kind: "user", ID: "alice", Viewer: model.ServerViewer}
 	node := graphstore.Node{Visibility: graphstore.VisibilityProject, State: graphstore.StateLive, Project: "BHP", MadeAt: at, MadeBy: who, SourceEvent: graphstore.NoEvent}
 	askNode, readingNode := node, node
-	askNode.Kind, askNode.ID, askNode.Supertag = graphstore.KindAsk, ask, graphstore.KindAsk
-	readingNode.Kind, readingNode.ID, readingNode.Supertag = refs.BlockNodeKind, reading, refs.ReadingSupertag
+	askNode.Type, askNode.ID = graphstore.TypeAsk, ask
+	readingNode.Type, readingNode.ID = graphstore.TypeReading, reading
 	if err := graphstore.Write(ctx, tx, []graphstore.Node{askNode, readingNode}, []graphstore.Tuple{{
-		FromKind: refs.BlockNodeKind, FromID: reading, Kind: graphstore.TuplePartOf, ToKind: graphstore.KindAsk, ToID: ask,
+		FromKind: refs.BlockNodeKind, FromID: reading, Kind: graphstore.LinkPartOf, ToKind: graphstore.KindAsk, ToID: ask,
 		At: at, Who: who, SourceEvent: graphstore.NoEvent, Asserted: true,
 	}}); err != nil {
 		t.Fatalf("state the reading's node: %v", err)

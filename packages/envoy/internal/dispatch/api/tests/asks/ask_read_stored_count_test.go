@@ -22,13 +22,13 @@ import (
 var askCountFill func(t *testing.T, database *store.Store)
 
 type askCountCapture struct {
-	mu     sync.Mutex
-	armed  bool
-	follow bool
-	bound  int
-	sql    string
-	args   []any
-	plan   any
+	mu       sync.Mutex
+	armed    bool
+	follow   bool
+	bound    int
+	sql      string
+	args     []any
+	restored bool
 }
 
 func (c *askCountCapture) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
@@ -48,9 +48,7 @@ func (c *askCountCapture) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data p
 		return
 	}
 	setsPlan := data.SQL == store.LocalSettingSQL && len(data.Args) > 1 && data.Args[0] == "plan_cache_mode"
-	if setsPlan {
-		c.plan = data.Args[1]
-	}
+	c.restored = data.SQL == store.RestorePlanCacheMode || c.restored && !setsPlan
 	if c.sql != "" {
 		return
 	}
@@ -86,7 +84,7 @@ func TestTheAskReadAnswersAnExactStoredCountWithoutReadingTheCountedTables(t *te
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: capture})
 	apitest.CreateReferenceAPIProject(t, handler, "STORED")
 	key := apitest.CreateSpecIssue(t, handler, "STORED", "A stored count.").Key
-	opened := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/asks", map[string]any{
+	opened := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+key+"/asks", map[string]any{
 		"question": "Which release ships first?",
 	}, "alice")
 	if opened.Code != http.StatusCreated {
@@ -108,7 +106,7 @@ func TestTheAskReadAnswersAnExactStoredCountWithoutReadingTheCountedTables(t *te
 	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+ask, nil, "alice")
 	capture.mu.Lock()
 	capture.armed = false
-	sql, args, planAfter := capture.sql, capture.args, capture.plan
+	sql, args, restored := capture.sql, capture.args, capture.restored
 	capture.mu.Unlock()
 	if read.Code != http.StatusOK {
 		t.Fatalf("read the ask: status=%d body=%s", read.Code, read.Body.String())
@@ -127,8 +125,8 @@ func TestTheAskReadAnswersAnExactStoredCountWithoutReadingTheCountedTables(t *te
 	if sql == "" {
 		t.Fatal("the ask read sent no statement after its plan setting")
 	}
-	if planAfter != "auto" {
-		t.Errorf("the ask read leaves plan_cache_mode %v to the rest of its transaction, want auto", planAfter)
+	if !restored {
+		t.Error("the ask read leaves its plan_cache_mode to the rest of its transaction, want the one before it back")
 	}
 
 	var raw []byte

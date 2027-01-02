@@ -3,10 +3,10 @@ import {
   CHECK_CI_CASES_ENDED,
   CHECK_CI_CASES_NOT_ENDED,
   DELETED_POST_DELIVERY_ERROR,
+  type DispatchEvent,
 } from "@legion/contracts";
 import { issue } from "../../__tests__/issue-picks";
-import type { DispatchEvent } from "../../api/types";
-import { activityDescription } from "../activity/activity-model";
+import { activityDescription, buildActivityItems } from "../activity/activity-model";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { eventDescription } from "./event-description";
@@ -246,6 +246,52 @@ test("both event views explain attribution moves and keep retained events readab
   }
 });
 
+test("both event views say an issue closed as cancelled, with its carrier and reason", () => {
+  const actor = { id: "session-1", kind: "session" } as const;
+  for (const [close, issueView, activityView] of [
+    [
+      {
+        disposition: "cancelled",
+        request_id: "3f9d1c52-8a4e-4b7a-9f0e-2d6c1b5a7e93",
+        actor,
+        reason: "The work was superseded.",
+      },
+      "Issue closed as cancelled: The work was superseded.",
+      "closed the issue as cancelled: The work was superseded.",
+    ],
+    [
+      {
+        disposition: "cancelled",
+        request_id: null,
+        actor,
+        folded_into: "CORE-7",
+        reason: "CORE-7 carries the work.",
+      },
+      "Issue closed as cancelled, folded into CORE-7: CORE-7 carries the work.",
+      "closed the issue as cancelled, folded into CORE-7: CORE-7 carries the work.",
+    ],
+    [
+      { disposition: "verified", request_id: "3f9d1c52-8a4e-4b7a-9f0e-2d6c1b5a7e94", actor },
+      "Issue closed",
+      "closed the issue",
+    ],
+    [undefined, "Issue closed", "closed the issue"],
+  ] as const) {
+    const closed = {
+      actor,
+      created_at: "2026-12-31T08:00:00Z",
+      id: 11,
+      issue_key: "CORE-1",
+      notify: false,
+      payload: { ...issue, status: "done", ...(close === undefined ? {} : { close }) },
+      seq: 11,
+      type: "issue.closed",
+    } as DispatchEvent;
+    expect(eventDescription(closed)).toEqual([issueView]);
+    expect(activityDescription(closed)).toEqual([activityView]);
+  }
+});
+
 test("a close line escapes its link label and keeps an unsafe URL as plain text", () => {
   const closed = {
     ...closedPullRequest,
@@ -311,6 +357,14 @@ test("eventDescription says a session or a person with no role recorded with no 
   expect(eventDescription({ ...hidden, payload: { ...visible, role: "" } })).toEqual([
     `Check k1 passed at ${payload.commit_sha}, recorded by a session with no role`,
   ]);
+  const check = { result_id: "res-1", check_issue: "CORE-1", check_block_id: "k1" };
+  const cut = (type: string, fields: object = check) =>
+    eventDescription({ ...hidden, payload: fields, type } as DispatchEvent);
+  expect(cut("result.recorded")).toEqual(["A result was recorded for check k1"]);
+  expect(cut("result.retracted")).toEqual(["A result of check k1 was retracted"]);
+  expect(cut("result.superseded", { ...check, supersedes: "res-0" })).toEqual([
+    "The result for check k1 was replaced.",
+  ]);
 });
 
 test("eventDescription labels an edited ask with its new question", () => {
@@ -371,7 +425,13 @@ test("eventDescription reads a deleted post's events as who deleted it, with no 
   expect(eventDescription(post("message.created", {}))).toEqual([
     {
       prose: "Ship it on Friday.",
-      source: { document: undefined, id: "post-1", issue: "CORE-1", kind: "message" },
+      source: {
+        authorKind: "user",
+        document: undefined,
+        id: "post-1",
+        issue: "CORE-1",
+        kind: "message",
+      },
       taskComments: WHOLE_TEXT,
       tree: undefined,
     },
@@ -1085,4 +1145,50 @@ test("a node.changed reads as one sentence: its act, its kind and its first word
   expect(eventDescription(nodeChangedEvent([{ act: "moved", address: checkAddress }]))).toEqual([
     "Moved a check",
   ]);
+  expect(activityDescription(nodeChangedEvent([]))).toEqual(["changed no requirement or check"]);
+});
+
+test("a node.changed that moved a question or a post says who moved which, as the tree names them, with its first words", () => {
+  const moved = (kind: "ask" | "comment", text: string): ChangedNode =>
+    ({
+      act: "moved",
+      address: `dispatch://CORE-1/${kind}/6f1d2c3b-4a5e-4f60-8b7c-1d2e3f4a5b6c`,
+      author: { id: "s1", kind: "session" },
+      kind,
+      state_after: "live",
+      state_before: "live",
+      text,
+      text_cut: false,
+      under: "dispatch://CORE-1",
+    }) as ChangedNode;
+  const question = nodeChangedEvent([moved("ask", "Should writes keep their order?")]);
+  expect(activityDescription(question)).toEqual([
+    'moved a question: "Should writes keep their order?"',
+  ]);
+  expect(
+    buildActivityItems({ events: [question], lastReadSeq: 0, today: "2026-09-11" }).find(
+      (item) => item.kind === "event"
+    )
+  ).toMatchObject({ author: { id: "alice", kind: "user" } });
+  expect(
+    activityDescription(
+      nodeChangedEvent([moved("comment", "Writes keep the order they were sent in.")])
+    )
+  ).toEqual(['moved a post: "Writes keep the order they were sent in."']);
+  expect(eventDescription(question)).toEqual([
+    'Moved a question: "Should writes keep their order?"',
+  ]);
+  expect(
+    activityDescription(
+      nodeChangedEvent([moved("comment", "A post."), changedNode("accepted", "requirement")])
+    )
+  ).toEqual(["moved a post and accepted a requirement"]);
+  expect(
+    eventDescription(
+      nodeChangedEvent([
+        { act: "moved", address: "dispatch://CORE-1/ask/6f1d2c3b-4a5e-4f60-8b7c-1d2e3f4a5b6c" },
+        { act: "moved", address: "dispatch://CORE-1/comment/7a2e3d4c-5b6f-4a71-9c8d-2e3f4a5b6c7d" },
+      ])
+    )
+  ).toEqual(["Moved a question and a post"]);
 });

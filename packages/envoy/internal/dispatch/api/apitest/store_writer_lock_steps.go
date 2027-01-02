@@ -75,7 +75,6 @@ const (
 	EventAppendStatement        = "with appended as ( insert into events ("
 	TupleAppendStatement        = "with written as ("
 	PlainTupleAppendStatement   = "insert into graph_tuples ("
-	FollowStatement             = "with followed as ("
 	VersionStatement            = "with head as (select "
 	BlockRowStatement           = "insert into document_blocks ("
 	FrameValueStatement         = "insert into graph_tuples ("
@@ -86,9 +85,7 @@ const (
 	PatchRowStatement           = "update issues set "
 	AskWordsStatement           = "update asks set question = $2"
 	CommentWordsStatement       = "update comments set body = $2"
-	MessageWordsStatement       = "update messages set body = $2, edited_at = $3"
 	CommentClearStatement       = "update comments set body = '', suggestion = null, deleted_at = $3"
-	MessageClearStatement       = "update messages set body = '', deleted_at = $3"
 )
 
 func OwnerLockStep(owner store.Owner) StoreStep {
@@ -115,7 +112,7 @@ func AuthorNodeStep() StoreStep {
 func FollowNodeStep(name string) StoreStep {
 	return StoreStep{
 		Name: name, Order: NodeStep,
-		Hold: HoldNewNode, At: FollowStatement,
+		Hold: HoldNewNode, At: ArmsStatement,
 		Takes: []TableLock{{"graph_nodes", RowExclusiveMode}},
 	}
 }
@@ -149,7 +146,7 @@ var GateKeys atomic.Int64
 func HoldNewNode(t *testing.T, ctx context.Context, holder pgx.Tx, run StoreWriterRun) {
 	t.Helper()
 	if err := graphstore.Write(ctx, holder, []graphstore.Node{run.Made}, nil); err != nil {
-		t.Fatalf("hold the row of node %s/%s: %v", run.Made.Kind, run.Made.ID, err)
+		t.Fatalf("hold the row of node %s/%s: %v", run.Made.Type.Kind(), run.Made.ID, err)
 	}
 }
 

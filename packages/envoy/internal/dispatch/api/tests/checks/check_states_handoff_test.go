@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -183,12 +184,8 @@ func newDrainRig(t *testing.T, issues int) *drainRig {
 	for n := 1; n <= issues; n++ {
 		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 1000+n, fmt.Sprintf("%040x", 0xabc000+n), "open", fmt.Sprintf("ACME-%d", n))
 	}
-	backfill, err := store.MigrationText(20261206090025)
-	if err != nil {
-		t.Fatalf("read the backfill migration: %v", err)
-	}
 	rig.Exec(t, `delete from check_states_owed`)
-	rig.Exec(t, backfill)
+	rig.Exec(t, `select check_states_owe(key) from issues where project_key = 'ACME' order by key`)
 	rows, err := rig.Database.Pool.Query(context.Background(), `select issue_key from check_states_owed order by id`)
 	if err != nil {
 		t.Fatalf("read the backfill's marks: %v", err)
@@ -222,7 +219,7 @@ func startTimedHandoff(t *testing.T, handler http.Handler, issue string) <-chan 
 func startSettlingProcess(t *testing.T, rig *testserver.CheckStatesRig, caller string) http.Handler {
 	t.Helper()
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: rig.Database})
-	(*api.ServerCheckStatesScheduleForTest(served)) = api.CheckStatesProductionForTest
+	(*api.ServerCheckStatesScheduleForTest(served)) = delivery.CheckStatesProductionForTest
 	leases, err := rig.Callers.For(caller)
 	if err != nil {
 		t.Fatalf("reserve a lease connection for %s: %v", caller, err)

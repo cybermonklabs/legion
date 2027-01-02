@@ -1,12 +1,13 @@
 import { ASK_URGENCIES } from "../dispatch-tools-constants";
 import {
+  ASK_BLOCK_FORM,
   ASK_BOUND_RULE,
   ASK_OPTIONS_CONTRACT,
   ASK_QUESTION_CONTRACT,
   ASK_WAITS_ON_THE_ASSIGNEE,
+  askValidation,
   CLI_ASK_QUESTION_BOUND,
   type DispatchToolSpec,
-  documentOwnerValidation,
   ISSUE_REFERENCE,
   imagesArgument,
   OWNER_REFERENCE,
@@ -27,9 +28,12 @@ export function dispatch_ask() {
     description:
       "Ask a person for an action, permission, or a choice that needs their judgment. " +
       `Ask another agent through Envoy or in an issue comment. ${ASK_WAITS_ON_THE_ASSIGNEE} ` +
-      "For a decision about a design a document records, put an ask block in its section with dispatch doc-edit, even after approval. " +
+      "For a decision about a design a document records, put an ask block in its section with dispatch doc-edit, even after approval.\n\n" +
+      `${ASK_BLOCK_FORM}\n\n` +
       "Use dispatch plan-approve to record a plan review. Use dispatch request-approval for a person's approval of another document version. " +
-      "Use dispatch message for information a person needs now. " +
+      "Use dispatch comment --mention-person <login> for information a person needs now. " +
+      "The command first compares the question with earlier answers. If a person may already have answered it, the command creates no question, shows those answers and exits 1. " +
+      "Act on an answer that settles your question. If none does, ask again with --force. " +
       `${RELATED_CHECK_RESULT} Related asks have links and show their answer state when available. ` +
       `${WRITE_REFUSAL_RETRY} ${OWNER_REFERENCE}`,
     arguments: (z) => ({
@@ -45,6 +49,24 @@ export function dispatch_ask() {
         .string()
         .describe(
           "Pass a dispatch:// reference to an issue, document, block, message, or ask. Dispatch appends it unless the question already includes it."
+        )
+        .optional(),
+      under: z
+        .string()
+        .describe(
+          "Pass the dispatch:// address of the issue, or of an ask, comment, message, requirement or check of it, to write the ask under that node of the issue's conversation tree."
+        )
+        .optional(),
+      after: z
+        .string()
+        .describe(
+          "With --under, pass the dispatch:// address of the node right above the ask's place among the nodes right under that node, or the --under address itself for the first place."
+        )
+        .optional(),
+      responds_to: z
+        .string()
+        .describe(
+          "Pass the dispatch:// address of the earlier ask or comment of the issue that the ask responds to, one that stands right under the same node: without --under the ask goes under that node too, and without --after right after that row and the rows that respond to it."
         )
         .optional(),
       question: z
@@ -89,7 +111,19 @@ export function dispatch_ask() {
         )
         .optional(),
       images: imagesArgument(z, "the issue (or the project document's project)"),
+      force: z
+        .boolean()
+        .describe(
+          "Create the question without a comparison with earlier answers. Use this flag after a refusal, only if none of its answers settles your question. Say in the question what is different."
+        )
+        .optional(),
+      refusal: z
+        .string()
+        .describe(
+          "The ID that the refusal printed. Dispatch records which earlier answers you saw. Use it only with --force."
+        )
+        .optional(),
     }),
-    validation: documentOwnerValidation(true),
+    validation: askValidation,
   } as const satisfies DispatchToolSpec;
 }

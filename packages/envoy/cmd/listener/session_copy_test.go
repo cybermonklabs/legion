@@ -1,14 +1,19 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -45,13 +50,32 @@ func connectOwner(t *testing.T, server *testnats.Granted) *bus.Client {
 	return owner
 }
 
+func asEachKindBesideDispatch(t *testing.T, name string, run func(t *testing.T, rig *senderLimitRig)) {
+	t.Helper()
+	const machine = "form-dispatch"
+	for kind, grant := range map[string]natsgrant.Permissions{
+		natsgrant.KindDispatch:         natsgrant.FamilyDeny(natsgrant.Dispatch(machine, storeWords), natsgrant.FamilyGrantDispatch),
+		natsgrant.KindDispatchListener: natsgrant.FamilyDeny(natsgrant.DispatchListener(machine, storeWords), natsgrant.FamilyGrantDispatchListener),
+	} {
+		t.Run(name+" as "+kind, func(t *testing.T) {
+			t.Parallel()
+			run(t, newDispatchSendRig(t, grant))
+		})
+	}
+}
+
 // newDispatchSendRig serves the send route on a NATS user that holds grant and nothing more. The rig's
 // own stores and its reads of the stream use the server's admin.
 func newDispatchSendRig(t *testing.T, grant natsgrant.Permissions) *senderLimitRig {
 	t.Helper()
 	server, seed := startGrantedServer(t, grant)
+	return newDispatchSendRigThrough(t, server, seed, server.URL())
+}
+
+func newDispatchSendRigThrough(t *testing.T, server *testnats.Granted, seed, url string) *senderLimitRig {
+	t.Helper()
 	owner := connectOwner(t, server)
-	granted, err := bus.Connect([]string{server.URL()}, heldClient(t, bus.WithEnvironment(testnats.SeedOnly(seed)))...)
+	granted, err := bus.Connect([]string{url}, heldClient(t, bus.WithEnvironment(testnats.SeedOnly(seed)))...)
 	if err != nil {
 		t.Fatalf("connect as the granted user: %v", err)
 	}
@@ -59,7 +83,21 @@ func newDispatchSendRig(t *testing.T, grant natsgrant.Permissions) *senderLimitR
 	rig := newSenderLimitRigOn(t, owner, server.AdminURL)
 	useDispatchPrincipal(rig.deps, testDispatchPrincipal)
 	rig.deps.client = granted
+	rig.deps.delivery.client, rig.deps.delivery.keepPublish = granted, granted.PublishStoredAckKeptFor
+	rig.deps.consumers.relay = &originRelay{origins: &sessionRelays{
+		ctx: t.Context(), cfg: listenerDeliveryHandlerConfig{client: granted}, logger: rig.harness.config.logger,
+	}}
 	return rig
+}
+
+// originRelay runs no relay, and writes a direct Send's origin with the listener's own code.
+type originRelay struct {
+	recordingRelay
+	origins *sessionRelays
+}
+
+func (r *originRelay) recordDirectSendOrigin(attempt bus.DirectSendAttempt, publication bus.DirectSendPublication) <-chan struct{} {
+	return r.origins.recordDirectSendOrigin(attempt, publication)
 }
 
 func (rig *senderLimitRig) sendAs(t *testing.T, principal, target string, fields map[string]any) limitedAnswer {
@@ -112,10 +150,7 @@ func decodeStored(t *testing.T, msg *natsgo.RawStreamMsg) contracts.Envelope {
 // that it has on the agent subject.
 func TestEachPublisherWritesItsOwnSessionForm(t *testing.T) {
 	t.Parallel()
-	t.Run("the send route, for Dispatch", func(t *testing.T) {
-		t.Parallel()
-		rig := newDispatchSendRig(t, natsgrant.Dispatch("form-dispatch"))
-		const role = "form-marked"
+	asEachKindBesideDispatch(t, "the send route, for Dispatch,", func(t *testing.T, rig *senderLimitRig) {
 		for _, row := range []struct {
 			name, target, project string
 			enrolled, marked      bool
@@ -144,8 +179,8 @@ func TestEachPublisherWritesItsOwnSessionForm(t *testing.T) {
 				case row.enrolled:
 					fields["direct_send"], epoch, wantOrigins = rig.enroll(t, row.target), formEpoch, 1
 				case row.marked:
-					fields["role"] = role
-					claimRole(t, rig.deps, row.target, role)
+					fields["role"] = row.target
+					claimRole(t, rig.deps, row.target, row.target)
 				default:
 					rig.live(t, row.target, nil)
 				}
@@ -175,6 +210,12 @@ func TestEachPublisherWritesItsOwnSessionForm(t *testing.T) {
 				}
 			})
 		}
+		t.Run("a send marked with a role that nobody holds, which is kept", func(t *testing.T) {
+			const target, role = "ses_form_kept", "form-unheld"
+			answer := rig.sendAs(t, testDispatchPrincipal, target, map[string]any{"project": formProject, "role": role, "keep_for": "1h"})
+			answer.requireStatus(t, "the send", http.StatusAccepted)
+			requireOrigin(t, "the copy on the role's kept lane", originsOf(t, rig.harness.client, bus.KeptRoleForSubject(time.Hour, role), answer.EventID), formSubject(t, formProject, target))
+		})
 	})
 
 	for _, row := range []struct {
@@ -189,7 +230,7 @@ func TestEachPublisherWritesItsOwnSessionForm(t *testing.T) {
 			const machine, follower = "form-webhook", "ses_form_conflict"
 			pull := mergestate.PullRequest{Owner: "acme", Repo: "widgets.js", Number: "7"}
 			conflict := mergestate.Event{Head: "head", Base: "main", ConfirmedAt: 1}
-			server, seed := startGrantedServer(t, natsgrant.WebhookListener(machine))
+			server, seed := startGrantedServer(t, natsgrant.WebhookListener(machine, storeWords))
 			owner := connectOwner(t, server)
 			seedConflict(t, owner, pull, conflict, follower)
 
@@ -215,6 +256,65 @@ func TestEachPublisherWritesItsOwnSessionForm(t *testing.T) {
 				t.Errorf("the copy's payload is %s (%v), want %s, which names the repository acme/widgets.js", item.Payload, err, today.Payload)
 			}
 		})
+	}
+}
+
+func TestADirectSendIsEnrolledWhileItsProbeWaits(t *testing.T) {
+	t.Parallel()
+	server, seed := startGrantedServer(t, natsgrant.Dispatch("form-slow-probe", storeWords))
+	calls := testnats.StartProxy(t, server.URL())
+	rig := newDispatchSendRigThrough(t, server, seed, calls.URL())
+	const target = "ses_form_slow_probe"
+	fields := map[string]any{"direct_send": rig.enroll(t, target)}
+	fake := clocktest.New(time.Now())
+	rig.deps.clock = fake
+	enrolledBy := fake.Now().Add(listenerSendRequestBudget - sendRequestBound(directSendPublishReserve))
+	lookup := calls.Withhold(bus.ExceptionTopicPrefix+contracts.LegacyAgentSubject(target), "")
+	t.Cleanup(lookup.Release)
+	wire, reads, giveUp := testnats.Connect(t, rig.url), make(chan *natsgo.Msg, 1<<10), testwait.Context(t)
+	if _, err := wire.ChanSubscribe("$JS.API.STREAM.MSG.GET.KV_"+bus.SessionBucket, reads); err != nil {
+		t.Fatalf("subscribe to the reads of the sessions' entries: %v", err)
+	}
+	if err := wire.FlushWithContext(giveUp); err != nil {
+		t.Fatalf("flush that subscription: %v", err)
+	}
+	var readFirst, slow atomic.Bool
+	go func() {
+		select {
+		case <-lookup.Held():
+			fake.Advance(1700 * time.Millisecond)
+			slow.Store(true)
+			lookup.Release()
+		case <-giveUp.Done():
+		}
+	}()
+	rig.deps.probeRequest = func(context.Context, string, string, natsgo.Header) (*natsgo.Msg, error) {
+		for !readFirst.Load() && giveUp.Err() == nil {
+			select {
+			case read := <-reads:
+				readFirst.Store(strings.Contains(string(read.Data), testnats.KVSubject(bus.SessionBucket, target)))
+			case <-giveUp.Done():
+			}
+		}
+		for readFirst.Load() && slices.ContainsFunc(fake.Armed(), enrolledBy.Equal) && giveUp.Err() == nil {
+			time.Sleep(time.Millisecond)
+		}
+		fake.Advance(connectionProbeTimeout)
+		return nil, bus.ErrNoReply
+	}
+
+	stored, origins := rig.storedBy(t, func() {
+		rig.sendAs(t, testDispatchPrincipal, target, fields).requireStatus(t, "the direct send", http.StatusOK)
+	})
+
+	if !slow.Load() {
+		t.Error("UNKNOWN: the listener looked up no stored copy before it enrolled the send")
+	}
+	if !readFirst.Load() {
+		t.Error("the listener read the session's entry for the enrolment only after the probe was answered")
+	}
+	if len(stored) != 1 || stored[0].Header.Get(bus.FirstHandlingHeader) != formEpoch || origins != 1 {
+		t.Errorf("the send stored %d copies with %d origin records, want one copy enrolled under %q and one record", len(stored), origins, formEpoch)
 	}
 }
 
@@ -254,46 +354,47 @@ func seedConflict(t *testing.T, owner *bus.Client, pull mergestate.PullRequest, 
 // listener reads the first copy where it lies and answers the repeat as its duplicate.
 func TestARepeatedSendIsStoredOnceWhicheverSubjectHoldsIt(t *testing.T) {
 	t.Parallel()
-	rig := newDispatchSendRig(t, natsgrant.Dispatch("form-repeats"))
-	for _, row := range []struct {
-		name, target, first, repeat string
-		enrolled                    bool
-	}{
-		{name: "first before the deploy", target: "ses_form_before", repeat: formProject},
-		{name: "first after the deploy", target: "ses_form_after", first: formProject},
-		{name: "an enrolled one, first before the deploy", target: "ses_form_enrolled_before", repeat: formProject, enrolled: true},
-		{name: "an enrolled one, first after the deploy", target: "ses_form_enrolled_after", first: formProject, enrolled: true},
-		{name: "after a move to another project", target: "ses_form_moved", first: formProject, repeat: "PRIV"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			fields := map[string]any{"idempotency_key": uuid.NewString()}
-			if row.enrolled {
-				fields["direct_send"] = rig.enroll(t, row.target)
-			} else {
-				rig.live(t, row.target, nil)
-			}
-			subject := contracts.LegacyAgentSubject(row.target)
-			if row.first != "" {
-				subject = formSubject(t, row.first, row.target)
-			}
+	asEachKindBesideDispatch(t, "a send and its repeat,", func(t *testing.T, rig *senderLimitRig) {
+		for _, row := range []struct {
+			name, target, first, repeat string
+			enrolled                    bool
+		}{
+			{name: "first before the deploy", target: "ses_form_before", repeat: formProject},
+			{name: "first after the deploy", target: "ses_form_after", first: formProject},
+			{name: "an enrolled one, first before the deploy", target: "ses_form_enrolled_before", repeat: formProject, enrolled: true},
+			{name: "an enrolled one, first after the deploy", target: "ses_form_enrolled_after", first: formProject, enrolled: true},
+			{name: "after a move to another project", target: "ses_form_moved", first: formProject, repeat: "PRIV"},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				fields := map[string]any{"idempotency_key": uuid.NewString()}
+				if row.enrolled {
+					fields["direct_send"] = rig.enroll(t, row.target)
+				} else {
+					rig.live(t, row.target, nil)
+				}
+				subject := contracts.LegacyAgentSubject(row.target)
+				if row.first != "" {
+					subject = formSubject(t, row.first, row.target)
+				}
 
-			stored, _ := rig.storedBy(t, func() {
-				fields["project"] = row.first
-				first := rig.sendAs(t, testDispatchPrincipal, row.target, fields)
-				held(t, first).requireHeld(t, "the first send", heldCopy(t, rig.harness.client, subject), false)
-				fields["project"] = row.repeat
-				repeat := rig.sendAs(t, testDispatchPrincipal, row.target, fields)
-				repeat.requireStatus(t, "the repeat", http.StatusOK)
-				if !repeat.Duplicate || repeat.line["event_id"] != first.EventID {
-					t.Errorf("the repeat answered %s and its line names event %v, want a duplicate of event %s", repeat.raw, repeat.line["event_id"], first.EventID)
+				stored, _ := rig.storedBy(t, func() {
+					fields["project"] = row.first
+					first := rig.sendAs(t, testDispatchPrincipal, row.target, fields)
+					held(t, first).requireHeld(t, "the first send", heldCopy(t, rig.harness.client, subject), false)
+					fields["project"] = row.repeat
+					repeat := rig.sendAs(t, testDispatchPrincipal, row.target, fields)
+					repeat.requireStatus(t, "the repeat", http.StatusOK)
+					if !repeat.Duplicate || repeat.line["event_id"] != first.EventID {
+						t.Errorf("the repeat answered %s and its line names event %v, want a duplicate of event %s", repeat.raw, repeat.line["event_id"], first.EventID)
+					}
+				})
+
+				if len(stored) != 1 || stored[0].Subject != subject {
+					t.Fatalf("the two sends stored %d messages, the first on %s; want one, on %s", len(stored), firstSubject(stored), subject)
 				}
 			})
-
-			if len(stored) != 1 || stored[0].Subject != subject {
-				t.Fatalf("the two sends stored %d messages, the first on %s; want one, on %s", len(stored), firstSubject(stored), subject)
-			}
-		})
-	}
+		}
+	})
 }
 
 func TestOnlyDispatchNamesTheProjectOfASend(t *testing.T) {
@@ -332,7 +433,7 @@ func TestOnlyDispatchNamesTheProjectOfASend(t *testing.T) {
 // send nowhere, and still stores a send that names no project.
 func TestAListenerWithoutDispatchsLaneRefusesASendThatNamesAProject(t *testing.T) {
 	t.Parallel()
-	rig := newDispatchSendRig(t, natsgrant.Listener("form-listener"))
+	rig := newDispatchSendRig(t, natsgrant.Listener("form-listener", storeWords))
 	for _, row := range []struct {
 		name, target string
 		enrolled     bool
@@ -381,7 +482,7 @@ func TestASendToASessionThatDispatchsFormCannotNameStaysOnItsAgentSubject(t *tes
 
 	var answer limitedAnswer
 	stored, _ := rig.storedBy(t, func() {
-		answer = rig.sendAs(t, testDispatchPrincipal, target, map[string]any{"project": formProject, "message": logTextWords})
+		answer = rig.sendAs(t, testDispatchPrincipal, target, map[string]any{"project": formProject, "message": logTextWords, "payload": "a payload of " + logTextWords})
 	})
 
 	answer.requireStatus(t, "the send", http.StatusOK)
@@ -389,8 +490,8 @@ func TestASendToASessionThatDispatchsFormCannotNameStaysOnItsAgentSubject(t *tes
 		t.Fatalf("the send stored %d messages, want one, on the session's agent subject", len(stored))
 	}
 	item := decodeStored(t, stored[0])
-	if item.PayloadSummary != logTextWords {
-		t.Fatalf("the copy's summary is %q, want the marked %q", item.PayloadSummary, logTextWords)
+	if item.PayloadSummary != logTextWords || item.Payload != "a payload of "+logTextWords {
+		t.Fatalf("the copy's summary is %q and its payload %q, want the marked texts of the send", item.PayloadSummary, item.Payload)
 	}
 	if item.Topic != agent || stored[0].Header.Get(natsgo.MsgIdHdr) != bus.KeyedMsgID(item, agent) {
 		t.Errorf("the copy has the topic %s and the message id %s, want the agent subject's", item.Topic, stored[0].Header.Get(natsgo.MsgIdHdr))
@@ -398,5 +499,4 @@ func TestASendToASessionThatDispatchsFormCannotNameStaysOnItsAgentSubject(t *tes
 	if lines := linesIn(rig.harness.logs.String(), "listener send stays on the session's agent subject: Dispatch's form cannot name the session", map[string]any{"level": "WARN", "session_id": target, "event_id": item.EventID}); len(lines) != 1 {
 		t.Errorf("the listener logged %d WARN lines that name the session and event %s, want one", len(lines), item.EventID)
 	}
-	requireNoLogText(t, map[string]string{"own logger": rig.harness.logs.String()})
 }

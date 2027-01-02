@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func writeNodeVisibility(t *testing.T, tx pgx.Tx, kind, id, visibility string) {
@@ -20,7 +21,7 @@ func writeNodeVisibility(t *testing.T, tx pgx.Tx, kind, id, visibility string) {
 		supertag = graphstore.SupertagDocument
 	}
 	node := graphstore.Node{
-		Kind: kind, ID: id, Supertag: supertag, Visibility: visibility, State: graphstore.StateLive,
+		Type: graphseedtest.Type(kind, supertag), ID: id, Visibility: visibility, State: graphstore.StateLive,
 		MadeAt: time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC), MadeBy: privateAuthor, SourceEvent: graphstore.NoEvent,
 	}
 	write := func() error { return graphstore.Write(context.Background(), tx, []graphstore.Node{node}, nil) }
@@ -69,6 +70,7 @@ func documentAddress(t *testing.T, tx pgx.Tx, id string) string {
 func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -119,7 +121,7 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 	elsewhereAddress := documentAddress(t, tx, elsewhere)
 	unrelatedAddress := documentAddress(t, tx, unrelatedDocument)
 	for _, node := range []struct{ kind, id string }{
-		{"comment", root}, {"comment", reply}, {"ask", issueAsk}, {"message", message},
+		{"comment", root}, {"comment", reply}, {"ask", issueAsk}, {"comment", message},
 		{"artifact", specAddress}, {"artifact", notesAddress}, {"artifact", elsewhereAddress},
 		{"comment", unrelatedComment}, {"artifact", unrelatedAddress},
 	} {
@@ -324,10 +326,10 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 			hidden(spec, Target{"ask", issueAsk}), true, -1},
 		{"give the ask back to its project", visibility("ask", issueAsk, graphstore.VisibilityProject),
 			shown(spec, Target{"ask", issueAsk}), true, 10},
-		{"reserve the message", visibility("message", message, graphstore.VisibilityAuthor),
-			hidden(spec, Target{"message", message}), false, -1},
-		{"give the message back to its project", visibility("message", message, graphstore.VisibilityProject),
-			shown(spec, Target{"message", message}), false, 12},
+		{"reserve the message", visibility("comment", message, graphstore.VisibilityAuthor),
+			hidden(spec, Target{"message", message}), true, -1},
+		{"give the message back to its project", visibility("comment", message, graphstore.VisibilityProject),
+			shown(spec, Target{"message", message}), true, 12},
 		{"make a document the spec of the issue that held none", primary(draft, true),
 			[]change{{Target{"comment", bareComment}, scopes("", ""), scopes(draft, draft)}}, false, -1},
 		{"take that spec away again", primary(draft, false),
@@ -422,7 +424,7 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 	for _, table := range []struct{ kind, from, alias string }{
 		{"comment", "comments", "c"},
 		{"ask", "asks", "k"},
-		{"message", "messages", "m"},
+		{"message", "comments", "c"},
 		{"artifact", "artifacts", "s"},
 	} {
 		listed := map[string]string{}

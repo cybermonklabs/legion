@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
@@ -20,28 +20,6 @@ import (
 // The prepared-pull check takes commit ids of either form, 40 lowercase hex digits in a SHA-1
 // repository and 64 in a SHA-256 one. No test here opens a database: each drives a function the
 // route calls before or beside its transaction.
-
-func TestCommitIDFormsPreparedPullCommit(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, sha string
-		want      bool
-	}{
-		{name: "sha1", sha: strings.Repeat("a", 40), want: true},
-		{name: "sha256", sha: strings.Repeat("a", 64), want: true},
-		{name: "uppercase 40", sha: strings.Repeat("A", 40)},
-		{name: "uppercase 64", sha: strings.Repeat("A", 64)},
-		{name: "39 digits", sha: strings.Repeat("a", 39)},
-		{name: "63 digits", sha: strings.Repeat("a", 63)},
-		{name: "65 digits", sha: strings.Repeat("a", 65)},
-		{name: "zero 40", sha: strings.Repeat("0", 40)},
-		{name: "zero 64", sha: strings.Repeat("0", 64)},
-	} {
-		if got := api.PreparedPullCommitForTest(tc.sha); got != tc.want {
-			t.Errorf("%s: preparedPullCommit(%d digits %q) = %t, want %t", tc.name, len(tc.sha), tc.sha, got, tc.want)
-		}
-	}
-}
 
 func TestCommitIDFormsPreparedPullCheckInputValidate(t *testing.T) {
 	t.Parallel()
@@ -66,10 +44,10 @@ func TestCommitIDFormsPreparedPullCheckInputValidate(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			head, attempt := tc.head, 1
-			input := api.PreparedPullCheckInputForTest{Repository: "acme/widgets", Branch: "legion/ACME-1.d", Head: &head, Task: "d",
+			input := legion.PreparedPullCheckInputForTest{Repository: "acme/widgets", Branch: "legion/ACME-1.d", Head: &head, Task: "d",
 				Generation: 1, Attempt: &attempt, Inputs: map[string]string{"r": tc.input}}
 			members := map[string]json.RawMessage{"head": json.RawMessage(`"` + tc.head + `"`)}
-			err := api.PreparedPullCheckInputValidateForTest(input, members)
+			err := legion.PreparedPullCheckInputValidateForTest(input, members)
 			if tc.refusal == "" {
 				if err != nil {
 					t.Fatalf("validate(head %d, input %d digits) = %v, want it taken", len(tc.head), len(tc.input), err)
@@ -123,15 +101,15 @@ func TestCommitIDFormsReadPreparedOpenPull(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, reason := api.ReadPreparedOpenPullForTest(t.Context(), client, "acme", "widgets", "ghs_forms", branch)
+			got, reason := legion.ReadPreparedOpenPullForTest(t.Context(), client, "acme", "widgets", "ghs_forms", branch)
 			if reason != tc.reason {
 				t.Fatalf("readPreparedOpenPull(head %d digits %q) = %+v, reason %q; want reason %q", len(tc.head), tc.head, got, reason, tc.reason)
 			}
 			if tc.reason != "" {
 				return
 			}
-			want := api.PreparedPullForTest{Repository: "acme/widgets", Number: 47, Branch: branch, Head: tc.head, BaseRef: "main"}
-			if api.PreparedPullObservationPreparedPullForTest(&got) != want || !api.PreparedPullObservationUpdatedAtForTest(&got).Equal(updated) {
+			want := legion.PreparedPullForTest{Repository: "acme/widgets", Number: 47, Branch: branch, Head: tc.head, BaseRef: "main"}
+			if legion.PreparedPullObservationPreparedPullForTest(&got) != want || !legion.PreparedPullObservationUpdatedAtForTest(&got).Equal(updated) {
 				t.Fatalf("readPreparedOpenPull(head %d digits) = %+v, want %+v at %s", len(tc.head), got, want, updated)
 			}
 		})
@@ -155,11 +133,11 @@ func TestCommitIDFormsPreparedPullConflictsWithRecorded(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			basis := *api.NewPreparedPullBasisForTest(api.PreparedPullBasisFieldsForTest{Heads: []delivery.AttributedHead{{Repo: "Acme/Widgets", Number: 47, HeadSHA: tc.recorded,
+			basis := *legion.NewPreparedPullBasisForTest(legion.PreparedPullBasisFieldsForTest{Heads: []delivery.AttributedHead{{Repo: "Acme/Widgets", Number: 47, HeadSHA: tc.recorded,
 				HeadRef: branch, BaseRef: "main", InRepo: true, Open: true}}})
-			observed := *api.NewPreparedPullObservationForTest(api.PreparedPullObservationFieldsForTest{PreparedPull: api.PreparedPullForTest{Repository: "acme/widgets", Number: 47, Branch: branch,
+			observed := *legion.NewPreparedPullObservationForTest(legion.PreparedPullObservationFieldsForTest{PreparedPull: legion.PreparedPullForTest{Repository: "acme/widgets", Number: 47, Branch: branch,
 				Head: tc.observed, BaseRef: "main"}})
-			if got := api.PreparedPullBasisConflictsWithRecordedForTest(basis, observed); got != tc.conflicts {
+			if got := legion.PreparedPullBasisConflictsWithRecordedForTest(basis, observed); got != tc.conflicts {
 				t.Fatalf("conflictsWithRecorded(recorded %d digits, observed %d digits) = %t, want %t", len(tc.recorded), len(tc.observed), got, tc.conflicts)
 			}
 		})

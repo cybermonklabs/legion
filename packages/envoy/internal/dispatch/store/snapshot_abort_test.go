@@ -1,8 +1,12 @@
+//go:build testhooks
+
 package store
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -96,6 +100,30 @@ func TestASnapshotReadKeepsItsConnectionWhenItsClientLeftBeforeItsCommit(t *test
 			requireNextOutsideTheSnapshot(t, pool.pool, backend, before)
 		})
 	}
+}
+
+//nolint:paralleltest // its rollback takes 1.5 s of the 3 s that AbortedStatementBound gives it, a wall-clock bound parallel tests' load could push past.
+func TestASnapshotKeepsItsConnectionWhenItsRollbackTakesLongerThanASecond(t *testing.T) {
+	database := openEmptyTestStore(t)
+	var slowed *atomic.Int64
+	pool := abortPool(t, database, func(config *pgxpool.Config) {
+		config.MaxConns = 1
+		slowed = aborttest.SlowRollbacks(t, config, 1500*time.Millisecond)
+	})
+	warmConnections(t, pool.pool, 1)
+	before := pool.pool.Stat().NewConnsCount()
+	var backend uint32
+	first := &pgx.Batch{}
+	first.Queue("select pg_backend_pid()").QueryRow(func(r pgx.Row) error { return r.Scan(&backend) })
+	snapshot, err := pool.ReadSnapshot(t.Context(), first)
+	if err != nil {
+		t.Fatalf("open the snapshot: %v", err)
+	}
+	snapshot.Rollback(t.Context())
+	if slowed.Load() == 0 {
+		t.Fatal("no rollback was held for longer than a second, so this test reads nothing")
+	}
+	requireNextOutsideTheSnapshot(t, pool.pool, backend, before)
 }
 
 func batchOf(statements ...string) *pgx.Batch {

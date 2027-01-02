@@ -5,28 +5,29 @@ package going_test
 import (
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2: a call of the /api/v2 catalogue's
+// TestTheV2ClaimFollowAndResolveCallsRunAgainstV2: a call of the /api/v2 catalogue's
 // claim action, at both its rows, of its follow and unfollow of an ask, and of the ask resolve
 // with its fixed state, made against /api/v2 of a running server, sends the row's method to the
 // path its arguments fill, is answered the status the route answers, and sends no body member its
 // route does not declare: the argument that picks the row stays out, and the state is the row's own.
-func TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2(t *testing.T) {
+func TestTheV2ClaimFollowAndResolveCallsRunAgainstV2(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)
 	contract := testserver.NewTourContract(t)
 	issue := tour.Issue(t)
 	ask := tour.Ask(t, issue)
+	comment := tour.Comment(t, issue)
 	for _, call := range []struct {
 		action    string
 		arguments map[string]any
@@ -40,6 +41,10 @@ func TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2(t *testing.T) {
 			"/api/v2/asks/" + ask + "/followers/" + apitest.TourRecipient, http.StatusOK},
 		{"dispatch_unfollow", map[string]any{"ask": ask}, "DELETE /api/v2/asks/{id}/followers/{session_id}",
 			"/api/v2/asks/" + ask + "/followers/" + apitest.TourRecipient, http.StatusNoContent},
+		{"dispatch_follow", map[string]any{"comment": comment}, "PUT /api/v2/comments/{id}/followers/{session_id}",
+			"/api/v2/comments/" + comment + "/followers/" + apitest.TourRecipient, http.StatusOK},
+		{"dispatch_unfollow", map[string]any{"comment": comment}, "DELETE /api/v2/comments/{id}/followers/{session_id}",
+			"/api/v2/comments/" + comment + "/followers/" + apitest.TourRecipient, http.StatusNoContent},
 		{"dispatch_resolve_ask", map[string]any{"ask": ask, "kind": "retracted", "reason": "The tour has its answer elsewhere."},
 			"PUT /api/v2/asks/{id}/state", "/api/v2/asks/" + ask + "/state", http.StatusOK},
 	} {
@@ -73,15 +78,8 @@ func TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2(t *testing.T) {
 
 func jsonMembersOf(body core.RequestBodyForTest) map[string]bool {
 	members := map[string]bool{}
-	types := []any{body.Type}
-	for _, arm := range body.Arms {
-		types = append(types, arm)
-	}
-	for _, value := range types {
-		if value == nil {
-			continue
-		}
-		for name := range core.MembersDeclaredByForTest(reflect.TypeOf(value)) {
+	for _, typ := range access.BodyTypesForTest(body) {
+		for name := range core.MembersDeclaredByForTest(typ) {
 			members[name] = true
 		}
 	}
@@ -99,7 +97,8 @@ func TestAGoingCallWritesWhatItsArgumentsName(t *testing.T) {
 		map[string]any{"project": project, "title": "Another issue of the board", "force": true}, "alice")
 	apitest.RequireTaken(t, "file another issue", filed, http.StatusCreated)
 	other := apitest.DecodeBody[model.Issue](t, filed).Key
-	perform := func(t *testing.T, catalogue core.GoingCatalogue, status int, action string, arguments map[string]any) *httptest.ResponseRecorder {
+	catalogue := api.ServerGoingV2ForTest(tour.Served)
+	perform := func(t *testing.T, status int, action string, arguments map[string]any) *httptest.ResponseRecorder {
 		t.Helper()
 		sent, err := testserver.GoingCallOf(catalogue, action, arguments, "")
 		if err != nil {
@@ -109,26 +108,22 @@ func TestAGoingCallWritesWhatItsArgumentsName(t *testing.T) {
 		if response.Code != status {
 			t.Fatalf("%s %v answered %d %s, want %d", action, arguments, response.Code, response.Body.String(), status)
 		}
-		if pattern, v2 := strings.CutPrefix(sent.Route.Pattern, "/api/v2"); v2 {
-			contract.Hold(t, tour.RequireMounted(t, sent.Route.Method, pattern), response)
-		}
+		contract.Hold(t, tour.RequireMounted(t, sent.Route.Method, strings.TrimPrefix(sent.Route.Pattern, "/api/v2")), response)
 		return response
 	}
-	for name, catalogue := range map[string]core.GoingCatalogue{"v1": api.ServerGoingForTest(tour.Served), "v2": api.ServerGoingV2ForTest(tour.Served)} {
-		t.Run(name+" board move", func(t *testing.T) {
-			for _, move := range [][2]string{{issue, other}, {other, issue}} {
-				perform(t, catalogue, http.StatusOK, "dispatch_issue_update", map[string]any{"issue": move[0], "before": move[1]})
-				var above bool
-				if err := tour.Database.Pool.QueryRow(t.Context(), `select moved.rank collate "C" < stays.rank collate "C"
-					from issues moved, issues stays where moved.key = $1 and stays.key = $2`, move[0], move[1]).Scan(&above); err != nil {
-					t.Fatal(err)
-				}
-				if !above {
-					t.Errorf("%s stands below %s after a move above it", move[0], move[1])
-				}
+	t.Run("v2 board move", func(t *testing.T) {
+		for _, move := range [][2]string{{issue, other}, {other, issue}} {
+			perform(t, http.StatusOK, "dispatch_issue_update", map[string]any{"issue": move[0], "before": move[1]})
+			var above bool
+			if err := tour.Database.Pool.QueryRow(t.Context(), `select moved.rank collate "C" < stays.rank collate "C"
+				from issues moved, issues stays where moved.key = $1 and stays.key = $2`, move[0], move[1]).Scan(&above); err != nil {
+				t.Fatal(err)
 			}
-		})
-	}
+			if !above {
+				t.Errorf("%s stands below %s after a move above it", move[0], move[1])
+			}
+		}
+	})
 	for _, call := range []struct {
 		name, action string
 		arguments    map[string]any
@@ -154,7 +149,7 @@ func TestAGoingCallWritesWhatItsArgumentsName(t *testing.T) {
 	} {
 		t.Run("v2 "+call.name, func(t *testing.T) {
 			call.arguments["issue"] = issue
-			response := perform(t, api.ServerGoingV2ForTest(tour.Served), http.StatusCreated, call.action, call.arguments)
+			response := perform(t, http.StatusCreated, call.action, call.arguments)
 			if stored := call.stored(apitest.DecodeBody[core.CommentWriteResponseForTest](t, response)); stored == nil || *stored != call.want {
 				t.Errorf("the stored comment holds no %q; the call answered %s", call.want, response.Body.String())
 			}

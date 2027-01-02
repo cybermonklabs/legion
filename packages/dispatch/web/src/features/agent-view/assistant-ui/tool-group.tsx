@@ -29,12 +29,13 @@
  */
 
 import type { AgentStreamToolKind } from "@legion/contracts/agent-stream-tools";
+import { DisclosureButton } from "@legion/design/ui";
 import { type ReactNode, type Ref, useId } from "react";
 
-import { DisclosureToggle } from "../../../components/DisclosureToggle";
 import { TruncatedText } from "../../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../../theme/classes";
 import { borderDefault } from "../../../theme/shell-classes";
+import { FOLD_LINE, holdUntilFound, useFoundOpens } from "../fold-line";
 import { KindMark } from "./tool-fallback";
 
 export interface GroupedToolCount {
@@ -43,9 +44,18 @@ export interface GroupedToolCount {
   readonly word: string;
 }
 
+function foundCall(found: Element, box: HTMLElement): HTMLElement | undefined {
+  const call = found instanceof HTMLElement ? found.dataset.toolCallId : undefined;
+  if (call === undefined) return undefined;
+  return [...box.querySelectorAll<HTMLElement>("[data-tool-call-id]")].find(
+    (row) => row.dataset.toolCallId === call
+  );
+}
+
 export function ToolGroup({
   children,
   counts,
+  folded,
   kind,
   label,
   onOpenChange,
@@ -54,13 +64,15 @@ export function ToolGroup({
 }: {
   children: ReactNode;
   counts: readonly GroupedToolCount[];
+  folded: readonly { readonly id: string; readonly words: string }[];
   kind: AgentStreamToolKind;
   label: string;
-  onOpenChange: (open: boolean) => void;
+  onOpenChange: (open: boolean, found?: Element) => void;
   open: boolean;
   ref?: Ref<HTMLDivElement>;
 }): ReactNode {
   const contentId = useId();
+  const box = useFoundOpens(open, onOpenChange, foundCall);
   return (
     <div
       className="my-1"
@@ -70,27 +82,35 @@ export function ToolGroup({
       data-testid="agent-tool-run"
       ref={ref}
     >
-      <DisclosureToggle
-        controls={contentId}
-        expanded={open}
-        onToggle={() => onOpenChange(!open)}
-        testId="agent-tool-run-header"
-        textClassName={textMutedOnCanvas}
-      >
-        <KindMark kind={kind} />
-        <TruncatedText className="min-w-0" title={label}>
-          {label}
-        </TruncatedText>
-        {counts.map(({ count, tone, word }) => (
-          <span className={`shrink-0 tabular-nums ${tone ?? textMutedOnCanvas}`} key={word}>
-            {count === 0 ? word : `${count} ${word}`}
-          </span>
-        ))}
-      </DisclosureToggle>
-      <div id={contentId}>
+      <div className={`${FOLD_LINE} ${textMutedOnCanvas}`}>
+        <DisclosureButton
+          aria-controls={contentId}
+          data-testid="agent-tool-run-header"
+          dense
+          onClick={() => onOpenChange(!open)}
+          open={open}
+        >
+          <KindMark kind={kind} />
+          <TruncatedText className="min-w-0" title={label}>
+            {label}
+          </TruncatedText>
+          {counts.map(({ count, tone, word }) => (
+            <span className={`shrink-0 tabular-nums ${tone ?? textMutedOnCanvas}`} key={word}>
+              {count === 0 ? word : `${count} ${word}`}
+            </span>
+          ))}
+        </DisclosureButton>
+      </div>
+      <div className={open ? undefined : "whitespace-pre-line"} id={contentId} ref={box}>
         {open ? (
           <div className={`flex flex-col border-l pl-2 ${borderDefault}`}>{children}</div>
-        ) : null}
+        ) : (
+          folded.map(({ id, words }) => (
+            <div data-tool-call-id={id} key={id} ref={holdUntilFound}>
+              {words}
+            </div>
+          ))
+        )}
       </div>
     </div>
   );

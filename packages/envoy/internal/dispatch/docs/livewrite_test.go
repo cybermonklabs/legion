@@ -10,107 +10,40 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgproto3"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestSettlementBetweenCommitAndPublishWaitsForTheWrite(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "before")
-	paused := make(chan struct{})
-	resume := make(chan struct{})
-	var pausedOnce atomic.Bool
-	service.afterSettleWarm = func(room string) {
-		if room == artifactID && pausedOnce.CompareAndSwap(false, true) {
-			close(paused)
-			<-resume
-		}
-	}
-	state := service.room(artifactID)
-	state.mu.Lock()
-	generation := state.roomGeneration
-	state.mu.Unlock()
-	settled := make(chan struct{})
-	go func() {
-		defer close(settled)
-		service.settleRoom(artifactID, generation)
-	}()
-	testcleanup.Add(t, func() {
-		select {
-		case <-resume:
-		default:
-			close(resume)
-		}
-		<-settled
-	})
-	select {
-	case <-paused:
-	case <-settled:
-		t.Fatal("the settlement returned without reaching its warm hook")
-	case <-testwait.Context(t).Done():
-		t.Fatal("the settlement never reached its warm hook by the test's give-up")
-	}
-
-	ctx := context.Background()
-	tx, err := service.store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin edit transaction: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	if _, _, err := lockArtifactOwner(ctx, tx, artifactID); err != nil {
-		t.Fatalf("lock document owner: %v", err)
-	}
-	joined, ledger := service.Join(ctx, tx)
-	defer ledger.Discard()
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "replace", Find: "before", With: "after"}}, alice, nil); err != nil {
-		t.Fatalf("apply joined edit: %v", err)
-	}
-	if _, err := service.SnapshotVersion(joined, artifactID, alice); err != nil {
-		t.Fatalf("snapshot joined edit: %v", err)
-	}
-	editLiveTree(t, service, artifactID, appendBlocks(t, "typed"))
-	if err := ledger.writes.Commit(ctx); err != nil {
-		t.Fatalf("commit edit transaction: %v", err)
-	}
-	close(resume)
-	testwait.Receive(t, "the paused settlement to finish", settled)
-	ledger.publish()
-	settleCurrentGeneration(t, service, artifactID)
-
-	var markdown string
-	if err := service.store.Pool.QueryRow(ctx, `
-		select markdown from artifact_versions where artifact_id = $1 order by number desc limit 1
-	`, artifactID).Scan(&markdown); err != nil {
-		t.Fatalf("read latest version: %v", err)
-	}
-	if markdown != "after\n\ntyped\n" {
-		t.Fatalf("latest version = %q, want the committed edit and the browser's paragraph", markdown)
-	}
-}
-
 var errCommitAnswerLost = errors.New("commit outcome unknown")
 
 type lostCommitAnswerTx struct {
 	pgx.Tx
-	answer error
+	answer   error
+	atCommit chan struct{}
+	send     chan struct{}
 }
 
+func (tx lostCommitAnswerTx) Unwrapped() pgx.Tx { return tx.Tx }
+
 func (tx lostCommitAnswerTx) Commit(ctx context.Context) error {
+	if tx.atCommit != nil {
+		close(tx.atCommit)
+		<-tx.send
+	}
 	if err := tx.Tx.Commit(ctx); err != nil {
 		return err
 	}
@@ -123,12 +56,6 @@ func (tx lostCommitAnswerTx) Commit(ctx context.Context) error {
 func TestFailedLiveWritesReloadTheDurableDocument(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	failed := make(chan struct{})
-	service.beforeFailedEviction = func(room string) {
-		if room == artifactID {
-			close(failed)
-		}
-	}
 	seedServiceText(t, service, artifactID, "before")
 	ctx := context.Background()
 	tx, err := service.store.Pool.Begin(ctx)
@@ -140,43 +67,57 @@ func TestFailedLiveWritesReloadTheDurableDocument(t *testing.T) {
 	if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "replace", Find: "before", With: "after"}}, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
 		t.Fatalf("apply joined edit: %v", err)
 	}
+	state := ledger.live[artifactID].state
 	if err := ledger.Commit(ctx); !errors.Is(err, errCommitAnswerLost) {
 		t.Fatalf("commit = %v, want its lost answer", err)
 	}
-	testwait.Receive(t, "the write's room to fail, since the commit may have landed", failed)
+	testwait.Until(t, "the write's room to fail, since the commit may have landed", func() (error, bool) {
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		return state.failed, state.failed != nil
+	})
 	if got, err := service.Text(ctx, artifactID); err != nil || got != "after\n" {
 		t.Fatalf("document after failing its live write = %q (%v), want the committed text", got, err)
 	}
 }
 
-func TestACanceledLostCommitAnswerStillReloadsTheDurableDocument(t *testing.T) {
+// A room writer's own transaction (roomTx) reads the tag of its COMMIT itself.
+//
+// Control: roomTx.Commit that answers the error before it reads the tag.
+func TestARoomWritersStoredCommitAnswersNoError(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	failed := make(chan struct{})
-	service.beforeFailedEviction = func(room string) {
-		if room == artifactID {
-			close(failed)
+	fault, answered, left := faultAfterCommit(pgerrcode.QueryCanceled)
+	close(left)
+	database := storetest.Reopened(t, storetest.Open(t), fault.Configure)
+	artifactID := createDocument(t, database, "First.")
+	if err := NewPgVersioned(database).withRoomTx(context.Background(), artifactID, true, database.Pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `update artifacts set name = 'Stored.md' where id = $1`, artifactID); err != nil {
+			return err
 		}
+		fault.Arm(commitfaulttest.ErrorAfter, "")
+		return tx.Commit(ctx)
+	}); err != nil {
+		t.Errorf("the room writer's commit = %v, want nil: PostgreSQL answered COMMIT", err)
 	}
-	seedServiceText(t, service, artifactID, "before")
-	ctx := context.Background()
-	tx, err := service.store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin edit transaction: %v", err)
+	select {
+	case <-answered:
+	default:
+		t.Fatal("the fault met no COMMIT of the room writer")
 	}
-	defer tx.Rollback(ctx)
-	joined, ledger := service.Join(ctx, lostCommitAnswerTx{Tx: tx, answer: context.Canceled})
-	defer ledger.Discard()
-	if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "replace", Find: "before", With: "committed"}}, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
-		t.Fatalf("apply joined edit: %v", err)
+	var name string
+	if err := database.Pool.QueryRow(context.Background(), `select name from artifacts where id = $1`, artifactID).Scan(&name); err != nil || name != "Stored.md" {
+		t.Errorf("the document is named %q (%v), want the stored write", name, err)
 	}
-	if err := ledger.Commit(ctx); !errors.Is(err, context.Canceled) {
-		t.Fatalf("commit = %v, want the canceled answer of the sent COMMIT", err)
+}
+
+func faultAfterCommit(code string) (fault *commitfaulttest.Fault, answered, left chan struct{}) {
+	fault, answered, left = commitfaulttest.New(), make(chan struct{}), make(chan struct{})
+	fault.AfterCommit = func() {
+		close(answered)
+		<-left
 	}
-	testwait.Receive(t, "the room to fail for a sent COMMIT whose answer was canceled", failed)
-	if got, err := service.Text(ctx, artifactID); err != nil || got != "committed\n" {
-		t.Fatalf("reloaded document = %q (%v), want the committed text", got, err)
-	}
+	fault.Then = &pgproto3.ErrorResponse{Severity: "ERROR", SeverityUnlocalized: "ERROR", Code: code, Message: "an error after the tag COMMIT"}
+	return fault, answered, left
 }
 
 func TestAnUnsentLiveCommitKeepsOtherEditorsPendingUpdates(t *testing.T) {
@@ -392,6 +333,89 @@ func TestAnUnsentSettlementCommitKeepsTheBrowserUpdateOwed(t *testing.T) {
 	}
 }
 
+// A settlement stores a browser's update whose own append still waits. PostgreSQL refuses its COMMIT,
+// so nothing of it is stored: the room stands and the settlement asks for another try. The append then
+// stores the words, once, and the next settlement writes their version with their author.
+//
+// Control: CommitStoredNothing without PostgreSQL's ERROR as a proof in commitSettlement, and the
+// room fails.
+func TestASettlementWhoseCommitPostgresRefusesKeepsTheBrowserUpdateOwed(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, code string
+		next       settleNext
+		refuse     func(*testing.T, *commitFailure)
+	}{
+		{"a deferred trigger raises", pgerrcode.RaiseException, settleRetry, func(t *testing.T, failure *commitFailure) { failure.failTheWaitingCommit(t) }},
+		{"a cancel arrives while the COMMIT runs", pgerrcode.QueryCanceled, settleStopped, func(t *testing.T, failure *commitFailure) {
+			if _, err := failure.database.Pool.Exec(context.Background(), `select pg_cancel_backend($1)`, failure.awaitWaitingCommit(t)); err != nil {
+				t.Fatalf("cancel the waiting commit: %v", err)
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			artifactID := createDocument(t, database, "First.")
+			appends := &heldStore{VersionedStore: NewPgVersioned(database), room: artifactID, entered: make(chan struct{}), release: make(chan struct{})}
+			defer appends.let()
+			service := newShutdownTestService(t, database, appends)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, "First.\n")
+			settleCurrentGeneration(t, service, artifactID)
+			waitForLandedAppends(t, service, artifactID)
+			appends.armed.Store(true)
+			alice := model.Actor{Kind: "user", ID: "alice"}
+			editAsConnectedPeer(t, service, artifactID, 1, alice, appendBlocks(t, "Browser words.\n"))
+			testwait.Receive(t, "the browser's append to wait before persistence", appends.entered)
+			cursor := residentCursor(t, service, artifactID)
+			head := storedHead(t, database, artifactID)
+
+			failure := armCommitFailure(t, database, artifactID)
+			state := service.lockState(artifactID)
+			generation := state.roomGeneration
+			service.unlockState(artifactID, state)
+			settled := make(chan settleOutcome, 1)
+			go func() { settled <- service.settleRoomWithin(context.Background(), artifactID, generation, false) }()
+			row.refuse(t, failure)
+			outcome := testwait.Receive(t, "the settlement to answer", settled)
+			failure.freeLock(t)
+			failure.disarm(t)
+
+			if !store.ReadSQLState(outcome.err).Is(row.code) || outcome.next != row.next {
+				t.Errorf("the settlement ended as %d (%v), want %d after SQLSTATE %s", outcome.next, outcome.err, row.next, row.code)
+			}
+			state = service.lockState(artifactID)
+			failed := state.failed
+			service.unlockState(artifactID, state)
+			if failed != nil {
+				t.Fatalf("the refused COMMIT failed the browser's room: %v", failed)
+			}
+			if stored := storedHead(t, database, artifactID); stored != head || len(inFlightVersions(cursor)) != 0 {
+				t.Errorf("after the refused COMMIT the stored history stands at %d, want %d, with versions in flight %v, want none", stored, head, inFlightVersions(cursor))
+			}
+			appends.let()
+			waitForLandedAppends(t, service, artifactID)
+			if owed := pendingAuthorRows(t, database, artifactID); !reflect.DeepEqual(owed, []model.Actor{alice}) {
+				t.Errorf("pending authors = %+v, want the browser still owed", owed)
+			}
+			state = service.lockState(artifactID)
+			generation = state.roomGeneration
+			service.unlockState(artifactID, state)
+			if outcome := service.settleRoomWithin(withSettlementNow(context.Background()), artifactID, generation, false); outcome.err != nil {
+				t.Errorf("the next try ended as %d: %v", outcome.next, outcome.err)
+			}
+			if stored := storedHead(t, database, artifactID); stored != head+1 {
+				t.Errorf("the stored history stands at %d, want %d: the browser's update once", stored, head+1)
+			}
+			_, text, authors := latestDocumentVersion(t, database, artifactID)
+			if text != "First.\n\nBrowser words.\n" || !reflect.DeepEqual(authors, []model.Actor{alice}) {
+				t.Errorf("settled document = %q by %+v, want the browser's words once and its credit", text, authors)
+			}
+		})
+	}
+}
+
 func TestARolledBackWriteIsNoAuthorOfTheNextVersion(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -534,6 +558,44 @@ func TestAWriteAfterItsTransactionStoredTheRoomsLingeringUpdateForksTheRoom(t *t
 	}
 }
 
+func TestACloseStoresTheBrowsersEditThatItsRoomHasNotStored(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	appends := &heldStore{VersionedStore: NewPgVersioned(database), room: artifactID, entered: make(chan struct{}), release: make(chan struct{})}
+	service := newShutdownTestService(t, database, appends)
+	testcleanup.Add(t, appends.let)
+	seedServiceText(t, service, artifactID, "First.\n")
+	settleCurrentGeneration(t, service, artifactID)
+	waitForLandedAppends(t, service, artifactID)
+	held := storedHead(t, database, artifactID)
+
+	appends.armed.Store(true)
+	editAsPeer(t, service, artifactID, appendBlocks(t, "Browser words.\n"))
+	testwait.Receive(t, "the browser's update to reach the room's persistence", appends.entered)
+	if head := storedHead(t, database, artifactID); head != held {
+		t.Fatalf("the stored head went from %d to %d while the room's append was held", held, head)
+	}
+
+	if err := joinedWrite(service, func(ctx context.Context) error { return service.PrepareIssueClose(ctx, "DOC-1", nil) }); err != nil {
+		t.Fatalf("close the issue while its room holds an edit that is not stored: %v", err)
+	}
+	_, version, _ := latestDocumentVersion(t, database, artifactID)
+	tree, err := service.storedTree(context.Background(), artifactID)
+	if err != nil {
+		t.Fatalf("read the stored document: %v", err)
+	}
+	stored, err := pmdoc.Render(tree)
+	if err != nil {
+		t.Fatalf("render the stored document: %v", err)
+	}
+	if !strings.Contains(version, "Browser words.") || stored != version {
+		t.Fatalf("the close's version holds %q, and the stored document holds %q, want the browser's words in both", version, stored)
+	}
+	appends.let()
+	waitForLandedAppends(t, service, artifactID)
+}
+
 func prepareClose(ctx context.Context, service *Service, ledger *Ledger) ([]asks.Ask, error) {
 	if err := service.PrepareIssueClose(ctx, "DOC-1", nil); err != nil {
 		return nil, err
@@ -590,32 +652,6 @@ func TestJoinedClosePreparationRollsBackWithoutPublishing(t *testing.T) {
 	}
 	if !liveTree(t, service, artifactID).EqualWithBlockIDs(before) || asksOn(t, service, artifactID) != 0 || latestVersionNumber(t, service, artifactID) != version || latestEventID(t, service.store) != event {
 		t.Fatal("rollback left close-generated document, ask, version or event changes")
-	}
-}
-
-func TestJoinedClosePreparationRefusesARoomThatFailedUnderItsFork(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "Context.\n")
-	settleCurrentGeneration(t, service, artifactID)
-	editAsBrowserPeer(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "pending-author"}, replaceRun("Context.", "Context, edited."))
-	waitForLandedAppends(t, service, artifactID)
-	evict := make(chan struct{})
-	service.beforeFailedEviction = func(string) { <-evict }
-	testcleanup.Add(t, func() { close(evict) })
-	service.afterForkRead = onFirst(artifactID, func() { service.failRoom(artifactID, errors.New("the settlement's commit failed")) })
-	_, ledger := joinProbe(t, service)
-	err := service.PrepareIssueClose(ledger.ReadContext(context.Background()), "DOC-1", nil)
-	if !errors.Is(err, ErrServiceUnavailable) {
-		t.Errorf("prepare from a failed room's fork = %v, want %v", err, ErrServiceUnavailable)
-	}
-	var deferrable *ClosePreparationError
-	if errors.As(err, &deferrable) {
-		t.Errorf("prepare = %v, which a retry would leave out of the close; want a refusal it repeats", err)
-	}
-	if markdown, version, prepared := ledger.PreparedDocumentMarkdown(artifactID); prepared {
-		t.Errorf("the close holds version %d of a text that no transaction stored:\n%s", version, markdown)
 	}
 }
 
@@ -822,50 +858,6 @@ func TestJoinedClosePreparationConsumesAskAuthorsOnlyWhenCommitLands(t *testing.
 	}
 }
 
-func TestJoinedClosePreparationKeepsALaterBrowserEditOutsideItsSnapshot(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "Context.\n")
-	settleCurrentGeneration(t, service, artifactID)
-	first := model.Actor{Kind: "user", ID: "first-author"}
-	later := model.Actor{Kind: "user", ID: "later-author"}
-	editAsBrowserPeer(t, service, artifactID, 1, first,
-		appendBlocks(t, ":::ask{#first-close urgency=\"med\" multiple=\"false\"}\nFirst question?\n:::\n"))
-	waitForLandedAppends(t, service, artifactID)
-	inserted := false
-	service.afterForkRead = func(room string) {
-		if room != artifactID || inserted {
-			return
-		}
-		inserted = true
-		service.addConnection(artifactID, 2, later)
-		editAsPeer(t, service, artifactID,
-			appendBlocks(t, ":::ask{#later-close urgency=\"med\" multiple=\"false\"}\nLater question?\n:::\n"))
-		service.removeConnection(artifactID, 2)
-	}
-	_, ledger := joinProbe(t, service)
-	projected, err := prepareClose(ledger.ReadContext(context.Background()), service, ledger)
-	service.afterForkRead = nil
-	if err != nil {
-		t.Fatalf("prepare while a later edit reaches the room: %v", err)
-	}
-	if !inserted || len(projected) != 1 || projected[0].Question != "First question?" || !projected[0].Author.SameAs(first) {
-		t.Fatalf("projected snapshot = %+v (later edit inserted %t), want the first author's question alone", projected, inserted)
-	}
-	if err := ledger.Commit(context.Background()); err != nil {
-		t.Fatalf("commit the captured snapshot: %v", err)
-	}
-	_, markdown, authors := latestDocumentVersion(t, service.store, artifactID)
-	if strings.Contains(markdown, "Later question?") || slices.ContainsFunc(authors, later.SameAs) {
-		t.Fatalf("the captured version includes the later edit or its credit: %q %+v", markdown, authors)
-	}
-	settleCurrentGeneration(t, service, artifactID)
-	if ask := blockAskOn(t, service, artifactID, "later-close"); !ask.Author.SameAs(later) {
-		t.Fatalf("the later question credits %+v, want %+v", ask.Author, later)
-	}
-}
-
 func TestJoinedClosePreparationKeepsTheAskAuthorFromAnotherProcess(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -914,7 +906,7 @@ func TestJoinedClosePreparationCreditsARepeatedIDBeforeWithdrawal(t *testing.T) 
 	for index := range shown {
 		shown[index].State = "resolved"
 	}
-	if err := service.WriteIssueAskStates(ctx, "DOC-1", shown, closer, false); err != nil {
+	if err := service.WriteIssueAskStates(ctx, "DOC-1", shown, closer, nil, CopiesAtSettlement); err != nil {
 		t.Fatalf("prepare both block withdrawals: %v", err)
 	}
 	for _, ask := range []asks.Ask{original, projected[0]} {

@@ -28,24 +28,16 @@
     "number": 1188,
     "parent": "ACME-2",
     "status": "triage",
-    "changed": [
-      "blocked_by"
-    ],
+    "changed": ["blocked_by"],
     "project": "ACME",
     "assignee": "alice@example.com",
     "last_seq": 2,
     "priority": 0,
-    "ancestors": [
-      "ACME-2"
-    ],
+    "ancestors": ["ACME-2"],
     "closed_at": null,
-    "blocked_by": [
-      "ACME-3"
-    ],
+    "blocked_by": ["ACME-3"],
     "components": {
-      "ids": [
-        "lorem"
-      ],
+      "ids": ["lorem"],
       "mode": "explicit",
       "reason": null,
       "unknown": [],

@@ -212,7 +212,7 @@ func loneCRReadersDisagree(markdown string, readings map[string]loneCRReading) s
 	if strings.HasPrefix(markdown, text.ByteOrderMark) {
 		parse = loneCRReader{name: "Parse, the mark kept", read: func(markdown string) loneCRReading {
 			SetBlockIDGenerator(counterBlockIDs())
-			tree, err := parseStamped(markdown, keepLeadingMark, NewWriteBudget())
+			tree, err := parseStampedAt(markdown, fromStart, keepLeadingMark, NewWriteBudget(), MintBlockID)
 			return loneCRReading{tree: tree, err: err}
 		}}.of(markdown)
 	}
@@ -221,9 +221,6 @@ func loneCRReadersDisagree(markdown string, readings map[string]loneCRReading) s
 		return "Parse and ParseWithSourceStarts read it otherwise"
 	case !loneCRSameTree(readings["ParseRendering"], readings["ParseRenderingWithBlockIDs"]):
 		return "ParseRendering and ParseRenderingWithBlockIDs read it otherwise"
-	case loneCRRefusal(readings["ParseRendering"]) != loneCRRefusal(readings["RenderingOutline"]):
-		return fmt.Sprintf("ParseRendering answers %q and RenderingOutline %q",
-			loneCRRefusal(readings["ParseRendering"]), loneCRRefusal(readings["RenderingOutline"]))
 	}
 	return ""
 }

@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -22,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/id"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -137,16 +135,17 @@ type causeHooks struct {
 }
 
 type causeRigConfig struct {
-	clientOptions  []bus.ConnectOption
-	storeOptions   []store.OpenOption
-	sessionOptions []session.SessionRegistryOption
-	knownOptions   []session.KnownSessionsOption
-	clientURL      string
-	interestURL    string
-	deliveryURL    string
-	relayClock     *clocktest.Fake
-	grantNow       func() time.Time
-	debugLogs      bool
+	clientOptions   []bus.ConnectOption
+	storeOptions    []store.OpenOption
+	sessionOptions  []session.SessionRegistryOption
+	knownOptions    []session.KnownSessionsOption
+	clientURL       string
+	interestURL     string
+	deliveryURL     string
+	deliveryOptions []bus.ConnectOption
+	relayClock      *clocktest.Fake
+	grantNow        func() time.Time
+	prepare         func(*sessionConsumerRig)
 }
 
 const causePullExpires = time.Hour
@@ -238,14 +237,11 @@ func newCauseRig(t *testing.T, url string, owns bool, cfg causeRigConfig) *cause
 		interests = testnats.Connect(t, cfg.interestURL)
 	}
 	harness := newListenerDeliveryHarnessOver(t, client, interests, nil, cfg.storeOptions, cfg.sessionOptions...)
-	if cfg.debugLogs {
-		harness.config.logger = logging.NewWithWriter("test", harness.logs, logging.WithLevel(slog.LevelDebug))
-	}
 	deliveryURL := url
 	if cfg.deliveryURL != "" {
 		deliveryURL = cfg.deliveryURL
 	}
-	consumers := newSessionConsumerRigOnHarness(t, harness, url, deliveryURL, nil, []bus.ConnectOption{bus.WithPullExpires(causePullExpires)})
+	consumers := newSessionConsumerRigOnHarness(t, harness, url, deliveryURL, nil, append([]bus.ConnectOption{bus.WithPullExpires(causePullExpires)}, cfg.deliveryOptions...))
 	met := metrics.New()
 	counters := newProductionCheckCounters(met)
 	consumers.deps.checkCounters = counters
@@ -272,8 +268,11 @@ func newCauseRig(t *testing.T, url string, owns bool, cfg causeRigConfig) *cause
 	if cfg.relayClock != nil {
 		relay.relays.clock = cfg.relayClock
 	}
+	if cfg.prepare != nil {
+		cfg.prepare(consumers)
+	}
 	if owns {
-		relay.relays.setOwned(true)
+		relay.relays.setOwned(endlessTerm())
 	}
 	return &causeRig{relayRig: relay, met: met, known: known, hooks: hooks}
 }
@@ -337,6 +336,13 @@ func newCauseCase(t *testing.T, cfg causeRigConfig) *causeCase {
 	return newCauseCaseOn(t, testnats.URL(t), cfg)
 }
 
+func newMovesCase(t *testing.T) (*causeCase, *moveRecords) {
+	t.Helper()
+	var records *moveRecords
+	c := newCauseCase(t, causeRigConfig{prepare: func(rig *sessionConsumerRig) { records = followMoves(t, rig) }})
+	return c, records
+}
+
 func newCauseCaseOn(t *testing.T, url string, cfg causeRigConfig, wireSubjects ...string) *causeCase {
 	t.Helper()
 	c := &causeCase{url: url, a: newCauseRig(t, url, true, cfg)}
@@ -362,7 +368,7 @@ func (c *causeCase) handOver(t *testing.T, s *causeSession, next *causeRig) {
 	t.Helper()
 	testwait.Returns(t, "the first listener's session relays to stop", func() { c.a.relays.stop(testwait.Context(t)) })
 	from := c.wire.syncRig(t, c.a.sessionConsumerRig)
-	next.relays.setOwned(true)
+	next.relays.setOwned(endlessTerm())
 	c.wire.awaitPull(t, s.consumer, from)
 	c.a = next
 }
@@ -567,11 +573,16 @@ func requireCauseLogged(t *testing.T, rig *causeRig, s *causeSession, line strin
 
 func (c *causeCase) js(t *testing.T) natsgo.JetStreamContext {
 	t.Helper()
-	conn := testnats.Connect(t, c.url)
-	js, err := conn.JetStream(testnats.MaxWait(t))
+	js, err := c.connect(t).JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the row's JetStream: %v", err)
 	}
-	c.wire.follows = append(c.wire.follows, causeWireConn{"the test's JetStream connection " + id.New(), conn.PublishMsg})
 	return js
+}
+
+func (c *causeCase) connect(t *testing.T) *natsgo.Conn {
+	t.Helper()
+	conn := testnats.Connect(t, c.url)
+	c.wire.follows = append(c.wire.follows, causeWireConn{"the test's JetStream connection " + id.New(), conn.PublishMsg})
+	return conn
 }

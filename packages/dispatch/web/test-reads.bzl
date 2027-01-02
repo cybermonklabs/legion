@@ -5,7 +5,8 @@ _API = "../envoy/internal/dispatch/api/testdata/"
 _STYLES = ["web/src/styles.css"]
 
 WEB_WIDE_READS = {
-    "web/src/features/shell/keymap.test.ts": ["web/src/", "../proof-editor/src/"],
+    "web/src/__tests__/v2-write-keys.test.ts": ["web/src/", "../contracts/schemas/dispatch-openapi-v2/paths/"],
+    "web/src/hooks/keymap.test.ts": ["web/src/", "../proof-editor/src/"],
     "web/src/theme/no-raw-colors.test.ts": ["web/src/"],
     "web/src/theme/text-on-background.test.ts": ["web/src/"],
     "web/src/theme/theme-tokens.test.ts": ["web/src/"],
@@ -22,6 +23,7 @@ WEB_READS = WEB_WIDE_READS | {
     "../test-fixtures/src/row-clock.ts": [],
     "../test-fixtures/src/temporary-directories.ts": [],
     "../test-fixtures/src/timer-record.ts": [],
+    "web/scripts/contributions/render.ts": ["web/scripts/contributions/kinds/"],
     "web/src/__tests__/pmdoc-fixtures.ts": [
         _PMDOC + "fixtures.json",
         _PMDOC + "task-form-live.json",
@@ -36,16 +38,23 @@ WEB_READS = WEB_WIDE_READS | {
     "web/src/features/going/card/useGoingAnswer.test.ts": ["../envoy/going/testdata/answer-text.json"],
     "web/src/features/inbox/AskCard.test.tsx": ["../contracts/fixtures/decision-blocks/"],
     "web/src/features/inbox/inbox-counts.test.ts": [_API + "inbox-counts.json"],
-    "web/src/features/issue-page/plan-filter/gantt-chart.test.ts": [
-        "web/src/features/issue-page/plan-filter/plan-chart-fixture.json",
-        "web/src/features/issue-page/plan-filter/steps-fixtures/",
-    ],
     "web/src/features/issue-page/words-scroll-fixtures.ts": _STYLES,
     "web/src/features/issue/parent-status/status-change-fixtures.ts": [_API + "status-change/"],
     "web/src/features/issue/useIssueDrafts.exploration.test.ts": [],
     "web/src/features/push/browser-push.ts": ["web/public/push-label.js"],
     "web/src/features/refs/code-highlighting-engines.test.ts": ["web/src/features/refs/__fixtures__/code/"],
+    "web/src/features/refs/dashboard-pages-file.test.ts": ["../contracts/src/dashboard-pages.json"],
     "web/src/features/refs/head-refs.test.ts": ["../envoy/internal/dispatch/text/testdata/head-refs.json"],
+    "web/src/features/refs/referenced-by-source-keys.test.ts": [
+        "../envoy/internal/dispatch/refs/testdata/referenced-by-source-shapes.json",
+    ],
+    "web/src/first-route.test.ts": [
+        "web/src/features/refs/markdown-engine-code.ts",
+        "web/src/first-route.ts",
+        "web/src/main.tsx",
+        "web/src/route-data.ts",
+        "web/src/route-loaders.ts",
+    ],
     "web/src/precompressed-assets.test.ts": [],
     "web/src/precompressed-assets.ts": [],
     "web/src/theme/built-css-tokens.test.ts": ["web/src/theme/fixtures/"],
@@ -55,13 +64,7 @@ WEB_READS = WEB_WIDE_READS | {
         "../design/src/ui/",
     ],
     "web/src/theme/read-app-styles.ts": ["../design/src/theme.css", "web/src/styles.css"],
-    "web/src/theme/theme-colours.test.ts": _STYLES + [
-        "web/src/features/issue-page/IssueActionsMenu.tsx",
-        "web/src/features/issue-page/IssueHeader.tsx",
-        "web/src/features/issue-page/contents-frame.tsx",
-        "web/src/features/margin/Margin.tsx",
-        "web/src/features/margin/MarginSheet.tsx",
-    ],
+    "web/src/theme/theme-colours.test.ts": _STYLES + ["../design/src/theme.css"],
     "web/src/theme/typography.test.ts": [],
 }
 
@@ -69,8 +72,8 @@ WEB_READS = WEB_WIDE_READS | {
 # get paths from their callers (the only Dispatch caller that walks the tree is the raw-colour
 # test). The test-fixture modules below read only the host or temporary paths made for the test,
 # the palette test lists the design package's controls, the typography test reads only the
-# installed tailwindcss package's stylesheets, and the app-styles reader finds the design theme
-# through the design package's exports.
+# installed tailwindcss package's stylesheets, and the app-styles reader and the theme-colours test
+# find the design theme through the design package's exports.
 WEB_DYNAMIC_READERS = sorted(WEB_WIDE_READS.keys()) + [
     "../design/checks/classes-in-build-css.ts",
     "../design/checks/design-rules.ts",
@@ -78,10 +81,12 @@ WEB_DYNAMIC_READERS = sorted(WEB_WIDE_READS.keys()) + [
     "../test-fixtures/src/host-tools.ts",
     "../test-fixtures/src/remove-trees.ts",
     "../test-fixtures/src/temporary-directories.ts",
+    "web/scripts/contributions/render.ts",
     "web/src/features/push/browser-push.ts",
     "web/src/precompressed-assets.test.ts",
     "web/src/precompressed-assets.ts",
     "web/src/theme/page-palette.test.ts",
     "web/src/theme/read-app-styles.ts",
+    "web/src/theme/theme-colours.test.ts",
     "web/src/theme/typography.test.ts",
 ]

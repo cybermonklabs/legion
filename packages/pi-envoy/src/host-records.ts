@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
   attemptKey,
@@ -18,11 +17,13 @@ import {
   createRecordProjection,
   type DurableEffect,
   type DurableReceipt,
+  decodeHostRecord,
   type FoundRow,
   type HostRead,
   type HostRecord,
-  type HostRecordKind,
-  type HostRecordPayloads,
+  type HostWrite,
+  hostRecord,
+  projectRecords,
   type RecordProjection,
   type RecordView,
   type RowReference,
@@ -37,6 +38,7 @@ import {
   hostRecordsFromEntry,
   isTargetedPost,
 } from "@legion/pi-shared/dispatch-user-turn";
+import { LoopSlice } from "@legion/pi-shared/loop-slice";
 import type { PiApi, SessionContext } from "@legion/pi-shared/pi-types";
 import { storedFacts, storedTag, stringField } from "@legion/pi-shared/read-once";
 import { confirmSessionSave } from "@legion/pi-shared/subagent-session";
@@ -54,7 +56,19 @@ export type HandledOutcome = ConfirmedOutcome;
 
 export type RecordHost = Pick<PiApi, "appendEntry">;
 
-type SessionManager = SessionContext["sessionManager"];
+export type CardIdentity = HandledIdentity & {
+  readonly endedSubagentMessages?: readonly HandledIdentity[];
+};
+
+export type JournalManager = Pick<
+  SessionContext["sessionManager"],
+  | "ensureOnDisk"
+  | "flushSyncThenConfirm"
+  | "getEntries"
+  | "getHeader"
+  | "getLeafId"
+  | "getSessionId"
+>;
 
 export interface StoredRow {
   readonly entry: object;
@@ -79,6 +93,8 @@ const ENTRIES_BEFORE_FIRST_USE: Readonly<Record<string, true>> = {
   thinking_level_change: true,
 };
 
+const START_OF_PROGRAM_ENTRY = "session_activation";
+
 type EntryLocation = Extract<RowReference["location"], { kind: "entry" }>;
 
 export function entryLocation(row: RowReference): EntryLocation {
@@ -97,6 +113,17 @@ export function entryReceipt(row: RowReference): DurableReceipt {
 
 const entryId = (entry: unknown, ordinal: number): string =>
   stringField(entry, "id") ?? `entry-${ordinal}`;
+
+/** @internal Whether the model has put out nothing since this row, and no `/clear` has hidden it. */
+export function isUnreadRow(branch: readonly unknown[], row: RowReference): boolean {
+  const { entryId: id } = entryLocation(row);
+  const last = branch.findLast((entry) => {
+    if (stringField(entry, "id") === id || stringField(entry, "type") === "reset_boundary")
+      return true;
+    return stringField(field(entry, "message"), "role") === "assistant";
+  });
+  return stringField(last, "id") === id;
+}
 
 function entryRow(binding: Binding, entry: object, ordinal: number): RowReference {
   return {
@@ -139,55 +166,47 @@ const field = (holder: unknown, key: string): unknown =>
   typeof holder === "object" && holder !== null ? Reflect.get(holder, key) : undefined;
 
 interface CardKeys {
-  readonly event?: string | undefined;
+  readonly events: readonly (string | undefined)[];
   readonly dedupe?: string | undefined;
   readonly publication?: string | undefined;
   readonly person?: string | undefined;
 }
 
-const keysOf = ({ event, dedupe, publication, person }: CardKeys): readonly string[] => [
-  ...(event === undefined ? [] : [`event:${event}`]),
+const keysOf = ({ events, dedupe, publication, person }: CardKeys): readonly string[] => [
+  ...events.flatMap((event) => (event === undefined ? [] : [`event:${event}`])),
   ...(dedupe === undefined ? [] : [`dedupe:${dedupe}`]),
   ...(publication === undefined ? [] : [`publication:${publication}`]),
   ...(person === undefined ? [] : [`person:${person}`]),
 ];
+
+const identityKeys = (identity: HandledIdentity): readonly string[] =>
+  keysOf({
+    events: [identity.eventId, ...(identity.moreEventIds ?? [])],
+    dedupe: identity.dedupeKey,
+    publication: identity.publicationDigest,
+    person: identity.person?.id,
+  });
+
+function moreEventIds(kept: unknown): readonly string[] {
+  const ids = field(kept, "moreEventIds");
+  return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [];
+}
 
 function storedCardKeys(card: object): readonly string[] {
   const { details, cardEvent } = storedFacts(card);
   const kept: unknown = details?.envoyIdentity;
   return [
     ...keysOf({
-      event: stringField(kept, "eventId") ?? stringField(details, "event_id") ?? cardEvent,
+      events: [
+        stringField(kept, "eventId") ?? stringField(details, "event_id") ?? cardEvent,
+        ...moreEventIds(kept),
+      ],
       dedupe: stringField(kept, "dedupeKey") ?? stringField(details, "dedupe_key"),
       publication: stringField(kept, "publicationDigest"),
       person: stringField(field(kept, "person"), "id"),
     }),
-    ...endedSubagentMessages(kept).flatMap(({ eventId, dedupeKey, publicationDigest, person }) =>
-      keysOf({
-        event: eventId,
-        dedupe: dedupeKey,
-        publication: publicationDigest,
-        person: person?.id,
-      })
-    ),
+    ...endedSubagentMessages(kept).flatMap(identityKeys),
   ];
-}
-
-export function hostRecord<Kind extends HostRecordKind>(
-  binding: Binding,
-  kind: Kind,
-  payload: HostRecordPayloads[Kind],
-  recordedAt: number
-): HostRecord<Kind> {
-  return {
-    format: 1,
-    required: kind !== "hand-over",
-    ...binding,
-    id: randomUUID(),
-    recordedAt,
-    kind,
-    payload,
-  } as HostRecord<Kind>;
 }
 
 function isForeign(binding: Binding, record: unknown): boolean {
@@ -215,6 +234,13 @@ interface TypedLine {
   readonly attempts: readonly HandledIdentity[];
   readonly owner: HandledIdentity | undefined;
 }
+
+const CARD_TAG_PREFIX = "envoy-card:";
+
+export const newCardTag = (): string => `${CARD_TAG_PREFIX}${crypto.randomUUID()}`;
+
+export const isCardTag = (tag: string | undefined): boolean =>
+  tag?.startsWith(CARD_TAG_PREFIX) === true;
 
 const tagHolder = (entry: object): unknown =>
   stringField(entry, "type") === "message" ? field(entry, "message") : entry;
@@ -248,6 +274,27 @@ function push<T>(index: Map<string, T[]>, key: string, value: T): void {
 
 const unavailable = (reason: string) => ({ kind: "unavailable" as const, reason });
 
+const CLOSED = "the session no longer writes the journal of these records";
+
+export interface RecordSlice {
+  readonly spent: boolean;
+  next(): Promise<void>;
+}
+
+export class RecordLoopSlice extends LoopSlice {}
+
+export interface RecordSlicing {
+  readonly slice: () => RecordSlice;
+  readonly yielded: () => void;
+  readonly stopped: () => boolean;
+}
+
+const PACED: RecordSlicing = {
+  slice: () => new RecordLoopSlice(),
+  yielded: () => undefined,
+  stopped: () => false,
+};
+
 export interface JournalSurvey {
   readonly entries: readonly unknown[];
   readonly cards: readonly StoredRow[];
@@ -270,6 +317,8 @@ export interface EntryRecords {
   took(identity: HandledIdentity): void;
   mayOwnLine(identity: HandledIdentity): Promise<HostRead<boolean>>;
   branchMoved(): void;
+  slice(): RecordSlice;
+  appendPart(records: readonly HostRecord[]): Promise<HostWrite>;
 }
 
 interface WrittenBatch {
@@ -277,9 +326,16 @@ interface WrittenBatch {
   row: RowReference | undefined;
 }
 
-export function createEntryRecords(host: RecordHost, manager: SessionManager): EntryRecords {
+export function createEntryRecords(
+  host: RecordHost,
+  manager: JournalManager,
+  slicing: RecordSlicing = PACED
+): EntryRecords {
   const sessionId = manager.getSessionId();
   const binding: Binding = { sessionId, journalId: sessionId };
+  const header = manager.getHeader?.();
+  const forkedAt =
+    header?.parentSession === undefined ? Number.NaN : Date.parse(header.timestamp ?? "");
   const saving = new Set<string>();
   const written = new Map<string, WrittenBatch>();
   const taken = new Set<string>();
@@ -319,7 +375,7 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
       for (const { text } of namesOf(identity.data)) push(into.acceptedNames, text, post);
     }
     const applied = into.projection.append(records as readonly (string | HostRecord)[]);
-    if (applied.kind === "unavailable") into.failure = applied;
+    if (applied.kind === "unavailable") into.failure = unavailable(applied.reason);
   };
 
   const stepRecords = (into: Fold, entry: object, ordinal: number): void => {
@@ -353,7 +409,8 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
       stepRecords(into, entry, ordinal);
       return;
     }
-    if (!Object.hasOwn(ENTRIES_BEFORE_FIRST_USE, type)) into.used = true;
+    if (!Object.hasOwn(ENTRIES_BEFORE_FIRST_USE, type) && customType !== START_OF_PROGRAM_ENTRY)
+      into.used = true;
     if (type === "custom") {
       const receipt = customData(entry, COMMAND_RECEIPT_ENTRY);
       if (
@@ -362,13 +419,17 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
       ) {
         into.olderEntries += 1;
         const writer = stringField(field(entry, "data"), "session_id");
-        if (writer !== undefined && writer !== binding.sessionId) into.olderCopiedThrough = ordinal;
+        const isCopied =
+          (writer !== undefined && writer !== binding.sessionId) ||
+          Date.parse(stringField(entry, "timestamp") ?? "") < forkedAt;
+        if (isCopied) into.olderCopiedThrough = ordinal;
       }
       return;
     }
     const holder = tagHolder(entry);
-    const hasTag = typeof holder === "object" && holder !== null && "tag" in holder;
+    const isTagged = typeof holder === "object" && holder !== null && "tag" in holder;
     const card = type === "custom_message" && customType === ENVOY_MESSAGE;
+    const hasTag = isTagged && !(card && isCardTag(storedTag(entry)));
     if (!hasTag && !card) return;
     const stored = { entry, row: entryRow(binding, entry, ordinal) };
     if (hasTag) into.tagged.push(stored);
@@ -379,16 +440,36 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
 
   const isOpen = (): boolean => manager.getSessionId() === binding.sessionId;
 
+  let moves = 0;
   const listAgain = (): void => {
+    moves += 1;
     if (fold !== undefined) fold.leaf = undefined;
   };
 
+  const slice = (): RecordSlice => {
+    const loop = slicing.slice();
+    return {
+      get spent() {
+        return loop.spent;
+      },
+      async next() {
+        slicing.yielded();
+        await loop.next();
+        if (!isOpen() || slicing.stopped()) throw new Error(CLOSED);
+      },
+    };
+  };
+
+  let walking: Promise<void> | undefined;
   const walk = async (address: Binding): Promise<HostRead<Fold>> => {
+    let held: PromiseWithResolvers<void> | undefined;
     try {
-      if (!sameBinding(address, binding) || !isOpen()) {
-        return unavailable("the session no longer writes the journal of these records");
+      if (!sameBinding(address, binding) || !isOpen()) return unavailable(CLOSED);
+      while (walking !== undefined) {
+        await walking;
+        if (!isOpen()) return unavailable(CLOSED);
       }
-      if (manager.isHistoryLoaded?.() === false) await manager.loadHistory?.();
+      const movedAt = moves;
       const leaf = manager.getLeafId?.();
       if (fold !== undefined && typeof leaf === "string" && leaf === fold.leaf) {
         return fold.failure ?? { kind: "found", value: fold };
@@ -400,16 +481,31 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
         fold.length <= entries.length &&
         (fold.length === 0 || entries[fold.length - 1] === fold.tip);
       const next = grown && fold !== undefined ? fold : start();
+      const pace = slice();
       while (next.length < entries.length && next.failure === undefined) {
+        if (pace.spent) {
+          if (held === undefined) {
+            held = Promise.withResolvers<void>();
+            walking = held.promise;
+          }
+          next.tip = entries[next.length - 1];
+          next.leaf = undefined;
+          await pace.next();
+        }
         step(next, entries[next.length], next.length);
         next.length += 1;
       }
       next.tip = entries[next.length - 1];
-      next.leaf = leaf;
+      next.leaf = moves === movedAt ? leaf : undefined;
       fold = next;
       return next.failure ?? { kind: "found", value: next };
     } catch (error) {
       return unavailable(messageFor(error));
+    } finally {
+      if (held !== undefined) {
+        walking = undefined;
+        held.resolve();
+      }
     }
   };
 
@@ -471,13 +567,7 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
     );
 
   const cardRows = (into: Fold, identity: HandledIdentity): readonly ShownRow[] => {
-    const keys = keysOf({
-      event: identity.eventId,
-      dedupe: identity.dedupeKey,
-      publication: identity.publicationDigest,
-      person: identity.person?.id,
-    });
-    const cards = new Set(keys.flatMap((key) => into.cardsByKey.get(key) ?? []));
+    const cards = new Set(identityKeys(identity).flatMap((key) => into.cardsByKey.get(key) ?? []));
     return [...cards].flatMap((stored): ShownRow[] =>
       cardIdentities(binding.sessionId, stored.entry).map((shown) => ({ shown, stored }))
     );
@@ -513,7 +603,8 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
   let initialized = false;
   const prepare = async (
     address: Binding,
-    records: readonly HostRecord[]
+    records: readonly HostRecord[],
+    bare: boolean
   ): Promise<Exclude<HostRead<readonly HostRecord[]>, { kind: "absent" }>> => {
     const walked = await walk(address);
     if (walked.kind !== "found") return unavailable(reasonOf(walked));
@@ -522,17 +613,18 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
     initialized ||=
       view.value.initialization !== undefined ||
       records.some(({ kind }) => kind === "initialization");
-    const batch = initialized
-      ? records
-      : [
-          hostRecord(
-            binding,
-            "initialization",
-            { firstUpgradedAt: 0, checkpoint: { sources: [] } },
-            Date.now()
-          ),
-          ...records,
-        ];
+    const batch =
+      initialized || bare
+        ? records
+        : [
+            hostRecord(
+              binding,
+              "initialization",
+              { firstUpgradedAt: 0, checkpoint: { sources: [] } },
+              Date.now()
+            ),
+            ...records,
+          ];
     const valid = walked.value.projection.prepare(batch);
     return valid.kind === "found" ? { kind: "found", value: batch } : unavailable(reasonOf(valid));
   };
@@ -567,12 +659,14 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
   const write = async (
     address: Binding,
     key: string,
-    records: readonly HostRecord[]
+    records: readonly HostRecord[],
+    bare: boolean
   ): Promise<Exclude<HostRead<WrittenBatch>, { kind: "absent" }>> => {
     const earlier = written.get(key);
     if (earlier !== undefined) return { kind: "found", value: earlier };
-    const prepared = await prepare(address, records);
+    const prepared = await prepare(address, records, bare);
     if (prepared.kind !== "found") return prepared;
+    if (!isOpen() || slicing.stopped()) return unavailable(CLOSED);
     for (const { id } of prepared.value) saving.add(id);
     try {
       host.appendEntry(HOST_RECORD_ENTRY, { records: prepared.value });
@@ -580,7 +674,7 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
       for (const { id } of prepared.value) saving.delete(id);
       return unavailable(messageFor(error));
     }
-    initialized = true;
+    initialized ||= prepared.value.some(({ kind }) => kind === "initialization");
     const batch: WrittenBatch = { records: prepared.value, row: undefined };
     written.set(key, batch);
     return { kind: "found", value: batch };
@@ -644,6 +738,40 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
       : { kind: "found", value: found };
   };
 
+  const batchKey = (records: readonly HostRecord[]): string =>
+    JSON.stringify(records.map(({ id }) => id));
+  const saveWritten = async (
+    address: Binding,
+    key: string,
+    batch: WrittenBatch
+  ): Promise<HostWrite> => {
+    const saved = await savedAs(address, (into) => {
+      if (batch.row === undefined) applyThrough(into, batch);
+      return batch.row;
+    });
+    if (saved.kind !== "found") return saved;
+    written.delete(key);
+    return { kind: "committed", receipt: entryReceipt(saved.value) };
+  };
+  const readWithUnsaved = async (address: Binding): Promise<HostRead<RecordView>> => {
+    const view = await reader.read(address);
+    const unsaved = [...written.values()].flatMap(({ records, row }) =>
+      row === undefined ? records : []
+    );
+    return view.kind === "found" && unsaved.length > 0
+      ? projectRecords(binding, [...view.value.records.map(({ raw }) => raw), ...unsaved])
+      : view;
+  };
+  const append = async (
+    address: Binding,
+    records: readonly HostRecord[],
+    bare: boolean
+  ): Promise<HostWrite> => {
+    const key = batchKey(records);
+    const entered = await inTurn(() => write(address, key, records, bare));
+    return entered.kind === "found" ? await saveWritten(address, key, entered.value) : entered;
+  };
+
   const store: ConfirmedHostRecords = {
     ...reader,
     capability: "confirmed",
@@ -651,18 +779,16 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
       const listed = await effectOf(address, row);
       return listed.kind === "found" ? await savedAs(address, () => listedEffect(row)) : listed;
     },
-    async append(address, records) {
-      const key = JSON.stringify(records.map(({ id }) => id));
-      const entered = await inTurn(() => write(address, key, records));
-      if (entered.kind !== "found") return entered;
-      const batch = entered.value;
-      const saved = await savedAs(address, (into) => {
-        if (batch.row === undefined) applyThrough(into, batch);
-        return batch.row;
+    append: (address, records) => append(address, records, false),
+    async appendIf(address, records, may) {
+      const key = batchKey(records);
+      const entered = await inTurn(async () => {
+        const view = await readWithUnsaved(address);
+        if (view.kind !== "found") return unavailable(reasonOf(view));
+        if (!may(view.value)) return { kind: "refused" } as const;
+        return await write(address, key, records, false);
       });
-      if (saved.kind !== "found") return saved;
-      written.delete(key);
-      return { kind: "committed", receipt: entryReceipt(saved.value) };
+      return entered.kind === "found" ? await saveWritten(address, key, entered.value) : entered;
     },
   };
 
@@ -677,7 +803,15 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
       const { cards, tagged, olderEntries, used, copiedThrough, olderCopiedThrough } = walked.value;
       return {
         kind: "found",
-        value: { entries, cards, tagged, olderEntries, used, copiedThrough, olderCopiedThrough },
+        value: {
+          entries,
+          cards: [...cards],
+          tagged: [...tagged],
+          olderEntries,
+          used,
+          copiedThrough,
+          olderCopiedThrough,
+        },
       };
     },
     effectOf: (row) => effectOf(binding, row),
@@ -705,11 +839,39 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
       };
     },
     branchMoved: listAgain,
+    slice,
+    appendPart: (records) => append(binding, records, true),
   };
 }
 
 function reasonOf(read: Exclude<HostRead<unknown>, { kind: "found" }>): string {
   return read.kind === "unavailable" ? read.reason : "the journal no longer lists the entry";
+}
+
+export interface SavedPosts {
+  readonly typed: readonly HandledIdentity[];
+  readonly stopped: readonly HandledIdentity[];
+}
+
+const STOP_ENDS: readonly unknown[] = ["withdrawn", "stop-not-known"];
+
+export function savedPosts(branch: readonly unknown[], sessionId: string): SavedPosts {
+  const typed: HandledIdentity[] = [];
+  const stopped: HandledIdentity[] = [];
+  for (const stored of branch.flatMap((entry) => hostRecordsFromEntry(entry) ?? [])) {
+    const isAttempt = field(stored, "kind") === "acceptance-attempt";
+    const outcome = field(field(stored, "payload"), "outcome");
+    if (!isAttempt && !STOP_ENDS.includes(field(outcome, "kind"))) continue;
+    const decoded = decodeHostRecord(stored);
+    const record = decoded.kind === "found" ? decoded.value.record : undefined;
+    if (record?.sessionId !== sessionId) continue;
+    if (record.kind === "completion") stopped.push(record.payload.identity);
+    else if (record.kind === "acceptance-attempt") {
+      const { identity, stoppedAt } = record.payload;
+      (stoppedAt === undefined ? typed : stopped).push(identity);
+    }
+  }
+  return { typed, stopped };
 }
 
 export function recordedCardTimes(entry: unknown): readonly (readonly [string, number])[] {

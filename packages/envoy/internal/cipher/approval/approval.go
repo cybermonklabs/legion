@@ -260,8 +260,11 @@ func writeMessage(w http.ResponseWriter, status int, code string, m message) {
 
 func writeUnavailable(w http.ResponseWriter, op string, err error) {
 	slog.Error("approval page: "+op, "error", err)
-	writeMessage(w, http.StatusServiceUnavailable, "", say("Unavailable",
-		"The secrets broker could not "+op+" just now. Try again shortly."))
+	writeMessage(w, http.StatusServiceUnavailable, "", unavailable(op))
+}
+
+func unavailable(op string) message {
+	return say("Unavailable", "The secrets broker could not "+op+" just now. Try again shortly.")
 }
 
 func writePage(w http.ResponseWriter, status int, name string, view any) {

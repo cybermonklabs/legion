@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 )
 
@@ -36,7 +37,7 @@ func TestTheThreeChecksParseTheSameMarkdownOnce(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			fragment, err := ParseFragment(test.with, false, NewWriteBudget())
+			fragment, err := ParseFragment(test.with, NewWriteBudget())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -75,6 +76,30 @@ func TestTheThreeChecksParseTheSameMarkdownOnce(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it counts the read-backs of the whole process (CountReadBacksForTest), which a test beside it would add to.
+func TestATextThatIsRefusedIsParsedOnceToMeasureItAndOnceToJudgeIt(t *testing.T) {
+	doc := parsedDoc(t, "Intro.\n\nfoo <div>x</div> bar\n")
+	doc.Children[1].Children = doc.Children[1].Children[1:]
+	stored := renderedMarkdown(t, doc)
+	want, err := RefuseMisreadStored(nil, "", doc, stored, nil)
+	if err != nil || !errors.Is(want.Refusal, ErrRenderingRefused) {
+		t.Fatalf("the text %q is judged %+v, %v; want it refused", stored, want, err)
+	}
+	var parsed []int
+	defer CountReadBacksForTest(func(bytes int) { parsed = append(parsed, bytes) })()
+	var kept WrittenReadBack
+
+	MeasureRendering(doc, stored, &kept)
+	got, err := RefuseMisreadStored(nil, "", doc, stored, &kept)
+
+	if err != nil || fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("the text is judged %+v, %v once it was measured; want %+v", got, err, want)
+	}
+	if !slices.Equal(parsed, []int{len(stored), len(stored)}) {
+		t.Errorf("measuring and judging the text parsed %v bytes, want its %d bytes twice", parsed, len(stored))
+	}
+}
+
 //nolint:paralleltest // it installs another block schema, which the whole process reads (useTestBlockSchema).
 func TestAKeptReadBackAnswersOnlyUnderTheSchemaItWasReadWith(t *testing.T) {
 	const before = "Intro.\n\nBody.\n"
@@ -98,5 +123,29 @@ func TestAKeptReadBackAnswersOnlyUnderTheSchemaItWasReadWith(t *testing.T) {
 	got, err := RefuseMisreadStored(doc, before, edited, stored, &kept)
 	if err != nil || fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("the kept read-back, once a schema without requirements is installed, answers %+v, %v; want the new one's %+v", got, err, want)
+	}
+}
+
+//nolint:paralleltest // it installs another block schema, which the whole process reads (useTestBlockSchema).
+func TestTheChangedBlocksDecideOnlyUnderTheSchemaTheDocumentWasReadWith(t *testing.T) {
+	doc := parsedDoc(t, "Intro.\n\nOne.\n\nTwo.\n\nThree.\n\nFour.\n\nThe last paragraph is longer than the ones before it are together.\n")
+	EnsureBlockIDs(doc)
+	before, _ := readWhole(t, "before", doc)
+	edited := cloneNode(doc)
+	edited.Children[1].Children = []*Node{{Type: "text", Text: "Changed."}}
+	after, _ := readWhole(t, "after", edited)
+	read := func() bool {
+		return before.ReadChanges(after, before.RunsTo(edited), nil).Known()
+	}
+	if !read() {
+		t.Fatal("the changed block does not decide under the schema the document was read with")
+	}
+	var older BlockSchema
+	if err := json.Unmarshal(manifestAsOf(t, 2), &older); err != nil {
+		t.Fatal(err)
+	}
+	useTestBlockSchema(t, older)
+	if read() {
+		t.Error("the changed block decides under a schema that the rest of the document was not read with")
 	}
 }

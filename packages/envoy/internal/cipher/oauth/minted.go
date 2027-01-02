@@ -12,7 +12,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
+
+// EndLost ends the tokens and the stored grants that losses name (oauthstore.Store.EndLost).
+func (p *Provider) EndLost(ctx context.Context, losses []wire.AccessLoss) error {
+	return p.store.EndLost(ctx, losses)
+}
 
 func (p *Provider) MintGrantToken(ctx context.Context, grant oauthstore.MintedGrant, jkt string) (string, error) {
 	if jkt == "" {
@@ -28,6 +34,7 @@ func (p *Provider) MintGrantToken(ctx context.Context, grant oauthstore.MintedGr
 	}
 	session := oauthstore.NewExchangeSession()
 	session.Subject, session.Username = grant.Subject, grant.Principal
+	session.Origin = oauthstore.Origin{Own: oauthstore.OwnGrant}
 	session.SetClaims(grant.Claims)
 	session.SetDPoPJWKThumbprint(jkt)
 	session.SetExpiresAt(oauth2.AccessToken, grant.ExpiresAt)
@@ -43,7 +50,18 @@ func (p *Provider) MintGrantToken(ctx context.Context, grant oauthstore.MintedGr
 	if err != nil {
 		return "", err
 	}
-	if err := p.store.CreateAccessTokenSession(ctx, signature, request); err != nil {
+	tx, err := p.store.BeginTX(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = p.store.Rollback(tx) }()
+	if err := p.store.HoldGrant(tx, grant); err != nil {
+		return "", err
+	}
+	if err := p.store.CreateAccessTokenSession(tx, signature, request); err != nil {
+		return "", err
+	}
+	if err := p.store.Commit(tx); err != nil {
 		return "", err
 	}
 	sum := sha256.Sum256([]byte(token))

@@ -6,6 +6,8 @@ import {
   ROLE_CLAIM_REFUSALS,
   ROLE_CLAIM_RESULTS,
   ROLE_END_RESULTS,
+  ROLE_GROUP_SIDES,
+  ROLE_HOLDERS_MAX_UNREADABLE,
   ROLE_HOLDERS_RESULTS,
   ROLE_PAGE_MAX_COPIES,
   ROLE_PAGE_METADATA_MAX_BYTES,
@@ -22,11 +24,13 @@ const WORDS = {
   ROLE_END_RESULTS: ["RoleEndResult", "roleEndResults", "result", ROLE_END_RESULTS],
   ROLE_RELEASE_MODES: ["RoleReleaseMode", "roleReleaseModes", "mode", ROLE_RELEASE_MODES],
   ROLE_HOLDERS_RESULTS: ["RoleHoldersResult", "roleHoldersResults", "result", ROLE_HOLDERS_RESULTS],
+  ROLE_GROUP_SIDES: ["RoleGroupSide", "roleGroupSides", "side", ROLE_GROUP_SIDES],
 } as const;
 
 const VALUES = {
   ROLE_AUTHORITY_HEADER: ["RoleAuthorityHeader", JSON.stringify(ROLE_AUTHORITY_HEADER)],
   ROLE_CALL_PROTOCOL: ["RoleCallProtocol", ROLE_CALL_PROTOCOL],
+  ROLE_HOLDERS_MAX_UNREADABLE: ["RoleHoldersMaxUnreadable", ROLE_HOLDERS_MAX_UNREADABLE],
   ROLE_PAGE_MAX_COPIES: ["RolePageMaxCopies", ROLE_PAGE_MAX_COPIES],
   ROLE_PAGE_METADATA_MAX_BYTES: ["RolePageMetadataMaxBytes", ROLE_PAGE_METADATA_MAX_BYTES],
 } as const;
@@ -48,8 +52,8 @@ export function renderEnvoyNativeRoleCallsGo(): string {
 package native
 
 // The header of every call of a role holder that states what the caller may see, the protocol of the
-// calls, the most copies of one page, and the most bytes that a page holds besides its copies and the
-// commas between them. Generated from
+// calls, the most unreadable roles that a page of holders names, the most copies of one page, and the
+// most bytes that a page holds besides its copies and the commas between them. Generated from
 // ${Object.keys(VALUES).join(", ")}.
 const (
 ${values.join("\n")}

@@ -143,14 +143,19 @@ func itemBlockSourceReadable(kind ItemKind) sourceAccessRule {
 	}
 }
 
+func movedPostBlockSourceReadable(id string, byRefKey bool, viewer func() string) string {
+	return itemBlockSourceReadable(ItemComment)(commentBlockSpelling(id), byRefKey, viewer)
+}
+
 func itemAccess(kind ItemKind, alias string, viewer func() string) string {
 	if viewer == nil {
 		return ""
 	}
-	if kind == ItemMessage {
-		return ` and ` + access.MessageClause(alias, viewer())
+	owned := access.ItemClause(alias, viewer())
+	if kind == ItemComment {
+		owned = access.CommentClause(alias, owned, viewer())
 	}
-	return ` and ` + access.ItemClause(alias, viewer())
+	return ` and ` + owned
 }
 
 func documentAccess(alias string, viewer func() string) string {
@@ -164,6 +169,9 @@ func storeSourceReadable(kind string) sourceAccessRule {
 	return func(id string, _ bool, viewer func() string) string {
 		return `exists (select 1 from graph_nodes source_node
 			where source_node.kind = '` + StoredKindOf(kind) + `' and source_node.id = ` + id + `
-			and ` + access.StoreNodeClause("source_node.project_key", "source_node.parties", viewer()) + ` offset 0)`
+			and ` + access.StoreNodeClause("source_node", viewer()) + `
+			and (source_node.project_key is not null or coalesce(cardinality(source_node.parties), 0) > 0
+				or not exists (` + CurrentFarEndSQL(`source_node.kind`, `source_node.id`, graphstore.TuplePartOf) + `)
+				or ` + access.EveryProjectClause(viewer()) + `) offset 0)`
 	}
 }

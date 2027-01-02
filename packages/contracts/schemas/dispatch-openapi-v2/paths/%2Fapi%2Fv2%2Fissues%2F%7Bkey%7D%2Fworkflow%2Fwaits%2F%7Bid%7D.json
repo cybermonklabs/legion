@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Declare a wait on the named revision of an ask of this issue. The issue's current architect, using its proven session, names the exact ask and revision. The first matching action or the optional deadline ends the wait. A person can answer before registration. A retry must match the original declaration, including its deadline. A daemon can declare a wait for an exact current task launch.",
+    "description": "Declare a wait on the named revision of an ask of this issue. The issue's current architect, using its proven session, names the exact ask and revision. The first matching action or the optional deadline ends the wait. A person can answer before registration. A retry must match the original declaration, including its deadline. A daemon or the worker whose key is bound to the launch can declare a wait for an exact current task launch. A worker supplies the wait UUID in Idempotency-Key and repeats the same body to recover the original reply. Such a wait can say with own_job whether the agent waits for a background job of its own.",
     "operationId": "putApiV2IssuesByKeyWorkflowWaitsById",
     "parameters": [
       {
@@ -70,7 +70,7 @@
     },
     "responses": {
       "default": {
-        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
@@ -81,9 +81,9 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+              "$ref": "#/components/schemas/ProblemWithInvocationSteps"
             }
           }
         }
@@ -104,6 +104,11 @@
             "schema": {
               "$ref": "#/components/schemas/WorkflowWait"
             }
+          },
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
           }
         }
       },
@@ -119,14 +124,14 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblemWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
                 }
               ]
             }
@@ -178,6 +183,7 @@
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODIES_BUSY": 503,
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
       "RESULTS_ONLY_TOKEN": 403,
@@ -185,12 +191,15 @@
       "RUN_REPORT_CONFLICT": 409,
       "RUN_REPORT_FORBIDDEN": 403,
       "RUN_REPORT_INPUT": 400,
+      "RUN_REPORT_NOT_FOUND": 404,
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,
       "STALE_EPOCH": 409,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
-      "UNAUTHORIZED": 401
+      "TRANSACTION_TIMEOUT": 503,
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "project"
   }

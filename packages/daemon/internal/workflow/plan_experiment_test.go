@@ -312,10 +312,10 @@ func TestTheGroupDefaultPassesOverEveryCopyOfItsOwnersPlanOnce(t *testing.T) {
 	}
 }
 
-func planNotTakenOfB(key string) *intake.Refusal {
-	return &intake.Refusal{Status: 409, Code: "PLAN_NOT_TAKEN", Message: inPlanningB(key) +
-		" Legion takes no plan from its owner for this issue, only a version that changes nothing but the text of its running task default. " +
-		"This plan changed nothing."}
+func defaultGroupPlanRefused() *intake.Refusal {
+	return &intake.Refusal{Status: 409, Code: "PLAN_REFUSED",
+		Message: "Legion refused this plan and recorded nothing: the recorded plan experiment allows only the default work task's text to change",
+		Reasons: []plan.Refusal{{Reason: "the recorded plan experiment allows only the default work task's text to change"}}}
 }
 
 func drawnForMemory(t *testing.T, pool *pgxpool.Pool, key string) {
@@ -377,7 +377,7 @@ func TestTheGroupDefaultTakesNoPlan(t *testing.T) {
 		id := planID(root.Key, root.Generation, 1)
 		given := ownersPlan(t, root.Key, root.Generation, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))
 
-		assertPlanRefusal(t, pool, engine, root.Key, root.Generation, id, applyFacts(t, pool, engine)(id, given), planNotTakenOfB(root.Key), before)
+		assertPlanRefusal(t, pool, engine, root.Key, root.Generation, id, applyFacts(t, pool, engine)(id, given), defaultGroupPlanRefused(), before)
 		if got := planRowsOf(t, pool, root.Key); got != [3]int{} {
 			t.Fatalf("the plan rows of %s = %v, want none: Legion records nothing when it takes no plan", root.Key, got)
 		}
@@ -393,15 +393,15 @@ func TestAPlanGivenAtGenerationZeroForAnIssueOfTheGroupDefaultIsJudgedByItsRunsP
 		want    func(root record.Issue) *intake.Refusal
 	}{
 		{"the run holds an earlier owner's plan", "LEGION-300", "",
-			func(root record.Issue) *intake.Refusal { return planNotTakenOfB(root.Key) }},
+			func(root record.Issue) *intake.Refusal { return defaultGroupPlanRefused() }},
 		{"the run holds its owner's plan", "LEGION-208", "",
 			func(root record.Issue) *intake.Refusal {
 				return intake.PlanStaleGeneration(root.Key, 0, root.Generation)
 			}},
 		{"the run holds no plan", "", "",
-			func(root record.Issue) *intake.Refusal { return planNotTakenOfB(root.Key) }},
+			func(root record.Issue) *intake.Refusal { return defaultGroupPlanRefused() }},
 		{"the same version waits at generation 0", "", "LEGION-209",
-			func(root record.Issue) *intake.Refusal { return planNotTakenOfB(root.Key) }},
+			func(root record.Issue) *intake.Refusal { return defaultGroupPlanRefused() }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -464,7 +464,7 @@ func TestAnIssueWithNoGroupRunsAsBuilt(t *testing.T) {
 			assertWalksAt(t, pool, engine, child, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
 			told := noticesOf(t, pool, child, "plan-not-taken")
 			if len(told) != 1 || !strings.Contains(told[0].Reason, "took no plan of an earlier owner") ||
-				!strings.Contains(told[0].Reason, "give it again with register_plan as your own.") {
+				!strings.Contains(told[0].Reason, "register it again as your own.") {
 				t.Fatalf("the plan-not-taken notices = %+v, want the one notice of an earlier owner's plan, as built", told)
 			}
 			stop := intake.TaskStopped{Issue: child, Task: "a", By: owner, Generation: 1}

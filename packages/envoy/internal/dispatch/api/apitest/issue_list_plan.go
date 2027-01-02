@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type AnalyzedNode struct {
@@ -55,17 +56,51 @@ func (node AnalyzedNode) EveryNode() []AnalyzedNode {
 	return nodes
 }
 
+// RowsRead is how many rows of table the plan took from the table itself, and not from an index alone.
+func (node AnalyzedNode) RowsRead(table string) (rows float64) {
+	for _, node := range node.EveryNode() {
+		switch {
+		case node.RelationName != table:
+		case node.NodeType == "Index Only Scan":
+			rows += node.HeapFetches
+		default:
+			rows += node.Loops * (node.Rows + node.RemovedByFilter + node.RemovedByRecheck)
+		}
+	}
+	return rows
+}
+
 func AnalyzePlan(t *testing.T, database *store.Store, statement string, arguments ...any) (AnalyzedNode, string) {
 	t.Helper()
 	var raw []byte
 	if err := database.Pool.QueryRow(context.Background(), "explain (analyze, format json) "+statement, arguments...).Scan(&raw); err != nil {
 		t.Fatalf("explain the statement: %v", err)
 	}
+	return onlyPlan(t, raw), string(raw)
+}
+
+// AnalyzeSent is AnalyzePlan of a statement that a server sent, with the values that it sent.
+func AnalyzeSent(t *testing.T, database *store.Store, statement storetest.SentStatement) (AnalyzedNode, string) {
+	t.Helper()
+	connection, err := database.Pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatalf("take a connection to explain on: %v", err)
+	}
+	defer connection.Release()
+	raw, err := statement.Analyze(t.Context(), connection.Conn().PgConn())
+	if err != nil {
+		t.Fatalf("explain %s: %v", statement.SQL, err)
+	}
+	return onlyPlan(t, raw), string(raw)
+}
+
+func onlyPlan(t *testing.T, raw []byte) AnalyzedNode {
+	t.Helper()
 	var plans []struct {
 		Plan AnalyzedNode `json:"Plan"`
 	}
 	if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
 		t.Fatalf("decode the explain answer (%v): %s", err, raw)
 	}
-	return plans[0].Plan, string(raw)
+	return plans[0].Plan
 }

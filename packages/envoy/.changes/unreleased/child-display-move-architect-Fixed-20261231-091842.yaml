@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Of the agent sessions, only the child's own architect can move a Legion child to `testing` or `needs_review`. Before, in a project that the parent-status rule does not list, the child's worker, the architect of its managing parent and the architect of an unrelated tree could each make that move, also in a write that put an issue under a Legion parent. In a listed project, the child's own architect was refused. Now the session must prove the architect role on the child itself. In a listed project that architect can move its active child to either stage when the parent does not change. Other agent sessions get `STATUS_WRITE_NOT_PERMITTED`, and the child and its parent do not change. A person, the status repair, the project's controller and the project's daemon keep their rights, and the controller's move records `status_role: controller`.
+time: 2026-12-31T09:18:42Z
+custom:
+  Issue: child-display-move-architect

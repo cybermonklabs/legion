@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 # gazelle:build_tags cipher_test_backoff
 # gazelle:build_tags cipher_test_time_unit
@@ -26,8 +26,13 @@ BACKEND_COUNT = [
 GITHUB_SESSION = [
     "TestGitHubSessionDoesNotStartWithoutAnAirlockGrant",
     "TestGitHubSessionFixtureRejectsUnsafeTempBase",
-    "TestGitHubSessionRenewsOrStopsAtExpiry",
+    "TestGitHubSessionRenewalDropsTheAnswerForAReplacedGrant",
+    "TestGitHubSessionRenewalStartsNoTryOnceClosed",
+    "TestGitHubSessionRenewalTakesAnUnknownGrantNearItsEndAsItsEnd",
+    "TestGitHubSessionRenewalTriesAgainThirtySecondsAfterAFailure",
+    "TestGitHubSessionRenewsOnUse",
     "TestGitHubSessionReportsUnreleasedGrantDecisions",
+    "TestGitHubSessionRequestEvidence",
     "TestGitHubSessionRequiresAPrivateRuntimeDirectory",
     "TestGitHubSessionStockCLI",
 ]
@@ -53,6 +58,8 @@ RENEWER = [
 _POD_KEY_RETRY = "TestEnrollPodAgainstTheBrokerWaitsOutAnUnreadableKeySetsRetryAfter"
 
 _AIRLOCK_TLS = "TestACommandReachesAnOriginThroughTheAirlocksTLSPort"
+
+_FILE_CAPABILITY = "TestGcloudThroughAFileCapabilityEndsWhenAgentSecretsIsKilled"
 
 _STAMPED_TAG = "legion-envoy-v9.9.9"
 
@@ -362,6 +369,7 @@ go_test(
         "enroll_draining_test.go",
         "exec_wait_retry_test.go",
         "exec_wait_test.go",
+        "github_session_renewal_test.go",
         "github_session_stock_test.go",
         "github_session_test.go",
         "grant_test.go",
@@ -492,6 +500,7 @@ go_test(
         anchored(ALONE + BACKEND_COUNT + GITHUB_SESSION + LOGIN + RENEWER + [
             _AIRLOCK_TLS,
             _POD_KEY_RETRY,
+            _FILE_CAPABILITY,
         ]),
     ],  # keep
     data = _CIPHER_TEST_DATA,  # keep
@@ -499,6 +508,7 @@ go_test(
     env = _CIPHER_TEST_ENV,  # keep
     services = ["postgres"],  # keep
     shard_count = 4,  # keep
+    shards = 1,  # keep
     shared_inner = True,  # keep
     tools = [
         "git",
@@ -550,6 +560,7 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/roundtrip",
         "//packages/envoy/testexec",
         "//packages/envoy/tlsalert/tlsalerttest",
         "//packages/envoy/tlstimeout",
@@ -747,6 +758,24 @@ go_test_part(
 
 # keep
 go_test_part(
+    name = "cipher_file_capability_test",
+    size = "small",
+    of = "cipher_test",
+    args = [
+        "-test.run",
+        anchored([_FILE_CAPABILITY]),
+    ],
+    deadline = 60,
+    services = [],
+    shared = True,
+    tags = [
+        "requires-fakeroot",
+        "requires-userns",
+    ],
+)
+
+# keep
+go_test_part(
     name = "cipher_pod_key_retry_test",
     size = "small",
     of = "cipher_test",
@@ -789,6 +818,18 @@ go_test_part(
         "git",
         "jq",
     ],
+)
+
+# keep
+go_tagged_test(
+    name = "cipher_moto_test",
+    size = "small",
+    of = "cipher_test",
+    deadline = 60,
+    local_tag = True,
+    services = ["moto"],
+    tag = "moto",
+    tags = ["x86_64"],
 )
 
 _MODULE_PLATFORMS = [

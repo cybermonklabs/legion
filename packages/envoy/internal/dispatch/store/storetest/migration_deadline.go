@@ -1,6 +1,9 @@
 package storetest
 
 import (
+	"context"
+	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/clock"
@@ -32,4 +35,58 @@ func WithTestDeadline(t testing.TB, database *store.Store) *store.Store {
 func WithBuildDeadline(database *store.Store) *store.Store {
 	setLockingDeadline(database, pgmigrate.DeadlineForTest(testwait.MainGiveUpAt()))
 	return database
+}
+
+func MigrationBefore(t testing.TB, version int) int {
+	t.Helper()
+	migrations, err := store.EmbeddedMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := slices.IndexFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version == version })
+	if at < 1 {
+		t.Fatalf("no embedded migration stands before %d", version)
+	}
+	return migrations[at-1].Version
+}
+
+// Through names the template of OpenThrough for version.
+func Through(version int) From {
+	return migratedWith(fmt.Sprintf("this tree's runner through %d", version), func(ctx context.Context, database *store.Store) error {
+		return MigrateThrough(ctx, database, version)
+	})
+}
+
+// OpenThrough gives t a database of its own that this tree's runner migrated through version alone.
+func OpenThrough(t testing.TB, version int) *store.Store {
+	t.Helper()
+	through := Through(version)
+	return OpenFrom(t, through.Key, through.Migrate)
+}
+
+// Without names the template of OpenWithout for version.
+func Without(version int) From {
+	return migratedWith(fmt.Sprintf("this tree's runner without %d", version), func(ctx context.Context, database *store.Store) error {
+		return MigrateWithout(ctx, database, version)
+	})
+}
+
+// OpenWithout gives t a database of its own that has every migration of this tree but the one of version.
+func OpenWithout(t testing.TB, version int) *store.Store {
+	t.Helper()
+	without := Without(version)
+	return OpenFrom(t, without.Key, without.Migrate)
+}
+
+func migratedWith(key string, migrate func(context.Context, *store.Store) error) From {
+	return From{Key: key, Migrate: func(databaseURL string) error {
+		ctx := context.Background()
+		database, err := store.Open(ctx, databaseURL)
+		if err != nil {
+			return err
+		}
+		WithBuildDeadline(database)
+		defer database.Pool.Close()
+		return migrate(ctx, database)
+	}}
 }

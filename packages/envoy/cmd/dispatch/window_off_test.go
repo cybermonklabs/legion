@@ -20,9 +20,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/cipherfake/accountsession"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -54,6 +54,12 @@ const (
 	windowOffReadinessRead             = "POST /graphql (readiness)"
 )
 
+// TestWindowWithNoRepositoryPostsNothing: with acme/window named, the window reads the merge
+// queue and the branch rules, asks GitHub the App of build run 1, which Dispatch's CI record holds
+// with no App id while GitHub's rollup shows App 15368's later run 7001, and posts its check. With
+// no repository named, Dispatch records the default branch and makes no window request. Fails when
+// the named window posts no check, or holds the head checks behind run 1 without asking its App,
+// or when Dispatch makes a window request with no repository named.
 func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
 		t.Fatal("the merge window test needs its declared database")
@@ -63,10 +69,12 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 		t.Parallel()
 		process, github, _ := startWindowOffRun(t, true, false)
 		rules := "GET " + windowOffRepoPath + "/rules/branches/main"
+		app := "GET " + windowOffRepoPath + "/check-runs/1"
 		post := "POST " + windowOffRepoPath + "/check-runs (" + checknames.MergeWindowCheck + ")"
-		testwait.Until(t, "the named repository's queue read, rules read and posted check", func() (withOutput[[]string], bool) {
+		testwait.Until(t, "the named repository's queue read, rules read, read of build run 1's App and posted check", func() (withOutput[[]string], bool) {
 			got := github.requests(true)
-			return readWith(got, process.Output), slices.Contains(got, windowOffQueueRead) && slices.Contains(got, rules) && slices.Contains(got, post)
+			return readWith(got, process.Output), slices.Contains(got, windowOffQueueRead) && slices.Contains(got, rules) && slices.Contains(got, app) &&
+				slices.Contains(got, post)
 		})
 		if evaluator, reconcile := windowLoops(t, process); !evaluator || !reconcile {
 			t.Fatalf("with %s named, merge-window evaluator running = %t, reconcile running = %t; want both", windowOffRepo, evaluator, reconcile)
@@ -77,6 +85,14 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 		process, github, database := startWindowOffRun(t, false, false)
 		if evaluator, _ := windowLoops(t, process); evaluator {
 			t.Fatal("the merge-window evaluator ran with no repository named")
+		}
+		testwait.Eventually(t, "the delivery reconcile to complete a pass", func() bool {
+			return strings.Contains(process.Output.String(), "dispatch delivery: delivery is not configured")
+		})
+		for _, request := range github.requests(false) {
+			if strings.Contains(request, "/actions/workflows/.github/workflows/ci-results") && strings.HasSuffix(request, "/runs") {
+				t.Errorf("delivery reconcile listed a retired CI-results workflow: %s", request)
+			}
 		}
 		testwait.Until(t, "the metadata read to record the default branch", func() (withOutput[string], bool) {
 			var branch string
@@ -101,17 +117,48 @@ func TestWindowRunsOnScopedBrokerReadsWithoutAnAppKey(t *testing.T) {
 	if evaluator, reconcile := windowLoops(t, process); !evaluator || !reconcile {
 		t.Fatalf("broker-only window evaluator running = %t, reconcile running = %t", evaluator, reconcile)
 	}
-	const settingsReadLog = "dispatch delivery: deploy_repo setting"
+	kept := windowOffPullRequestEnvelope(t, github, 9, "closed", "ACME-2", "kept", strings.Repeat("9", 40))
+	readBefore := len(github.readsOfNoWindow())
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into delivery_settings (deploy_repo, deploy_workflow_path, production_job_names, pr_checks_workflow_path, population_authors, updated_by)
+		values ('acme/window', '.github/workflows/deploy.yaml', array['deploy'], '.github/workflows/checks.yaml', array['octocat'], '{"kind":"user","id":"alice"}')`); err != nil {
+		t.Fatalf("store the delivery settings: %v", err)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into delivery_owed_envelopes (delivery_guid, subject, payload, kind, action, owed_since) values
+		('a-merge', $1, $2, 'pr', 'closed', now()),
+		('a-push', 'notifications.github.acme.window.push', $3, 'push', '', now()),
+		('an-old-push', 'notifications.github.acme.window.push', $3, 'push', '', now() - interval '28 days 1 minute')`,
+		kept.Topic, kept.Payload, `{"kind":"push","repo":"acme/window","ref":"refs/heads/gone","after":"cafef00d"}`); err != nil {
+		t.Fatalf("keep the events: %v", err)
+	}
+	testwait.Until(t, "a pass without an App key to apply or expire the kept events", func() (withOutput[int], bool) {
+		var saved int
+		err := database.Pool.QueryRow(t.Context(), `select count(*) from delivery_owed_envelopes`).Scan(&saved)
+		return readWith(saved, process.Output), err == nil && saved == 0
+	})
+	var state string
+	var timeline bool
+	if err := database.Pool.QueryRow(t.Context(), `
+		select state, exists (select from delivery_pull_requests d where d.repo = h.repo and d.number = h.number)
+		from pull_request_heads h where repo = $1 and number = 9`, windowOffRepo).Scan(&state, &timeline); err != nil || state != "merged" || !timeline {
+		t.Fatalf("the head of the kept merge is %q and its timeline row is stored %t, %v; want merged, and the row", state, timeline, err)
+	}
+	for _, read := range github.readsOfNoWindow()[readBefore:] {
+		if read != windowOffMetadataRead && !strings.HasPrefix(read, "GET "+windowOffRepoPath+"/pulls/") {
+			t.Errorf("a pass without an App key asked GitHub for %s, which no kept event needs", read)
+		}
+	}
+	settingsReadLine := logLine("dispatch delivery: deploy_repo setting")
 	process.awaitLinesQueuedSoFar(t)
-	if process.logged(settingsReadLog) {
+	if process.loggedLine(settingsReadLine) {
 		t.Fatal("Dispatch logged a delivery settings refusal before the fixture wrote the invalid repository")
 	}
 	if _, err := database.Pool.Exec(t.Context(), `
-		insert into delivery_settings (deploy_repo, deploy_workflow_path, production_job_names, pr_checks_workflow_path, updated_by)
-		values ('invalid-repository', '.github/workflows/deploy.yaml', array['deploy'], '.github/workflows/checks.yaml', '{"kind":"user","id":"alice"}')`); err != nil {
+		update delivery_settings set deploy_repo = 'invalid-repository'`); err != nil {
 		t.Fatalf("write the invalid delivery settings after the broker-backed intake started: %v", err)
 	}
-	process.awaitLog(t, settingsReadLog)
+	process.awaitLoggedLine(t, settingsReadLine)
 	process.Terminate(t)
 	process.WaitExit(t, "Dispatch to finish all GitHub activity with the scoped broker grants")
 	if got := github.refusedRequests(); len(got) != 0 {
@@ -127,8 +174,13 @@ func (g *windowOffGitHub) waitForBrokerRead(t *testing.T, database *store.Store,
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	reviewPublished := false
+	var last struct {
+		metadataBranch, windowBranch, base, readinessText, queueText string
+		complete, queue, pull, readiness                             bool
+	}
+	var lastErr error
 	for {
-		var metadataBranch, windowBranch, base string
+		var metadataBranch, windowBranch, base, readinessText, queueText string
 		var complete, queue, pull, readiness bool
 		err := database.Pool.QueryRow(ctx, `
 			select b.default_branch, w.default_branch, w.base_sha, w.complete_read_at is not null,
@@ -141,20 +193,28 @@ func (g *windowOffGitHub) waitForBrokerRead(t *testing.T, database *store.Store,
 				coalesce(subject.head_sha = $3 and subject.github_readiness @> jsonb_build_object(
 					'head', $3::text, 'base', $2::text, 'base_ref', 'main', 'review', 'APPROVED',
 					'conflict', 'MERGEABLE', 'head_approvals', 1, 'all_approvals_current', true, 'merge_commit', $7::text,
+					'repository_id', 1, 'pull_id', 9007199254740993,
 					'rules', '{"ref":"main","required":["gate"],"checks":{"CheckApps":{"gate":[15368]},"MergeQueue":true}}'::jsonb)
-					and not (subject.github_readiness ?| array['repository_id', 'pull_id'])
 					and subject.github_readiness->'head_checks' = jsonb_build_object('commit', $3::text,
 						'contexts', jsonb_build_array(
 							jsonb_build_object('name', 'gate', 'app', 15368, 'run', 7001, 'state', 'COMPLETED',
 								'conclusion', 'SUCCESS', 'at', $6::text),
-							jsonb_build_object('name', 'gate', 'state', 'SUCCESS', 'at', $6::text))), false)
+							jsonb_build_object('name', 'gate', 'state', 'SUCCESS', 'at', $6::text))), false),
+				coalesce(subject.github_readiness::text, ''), coalesce(q.entries::text, '')
 			from repository_default_branches b join merge_window_repositories w using (repo)
 			left join merge_window_queues q using (repo)
 			left join pull_request_heads h on h.repo = b.repo and h.number = 8
 			left join pull_request_window_facts peer on peer.repo = b.repo and peer.number = 8
 			left join pull_request_window_facts subject on subject.repo = b.repo and subject.number = 7
 			where b.repo = $1`, windowOffRepo, f.base, f.head, f.peer, f.group, f.at, f.merge).
-			Scan(&metadataBranch, &windowBranch, &base, &complete, &queue, &pull, &readiness)
+			Scan(&metadataBranch, &windowBranch, &base, &complete, &queue, &pull, &readiness, &readinessText, &queueText)
+		if err == nil {
+			last.metadataBranch, last.windowBranch, last.base = metadataBranch, windowBranch, base
+			last.readinessText, last.queueText = readinessText, queueText
+			last.complete, last.queue, last.pull, last.readiness = complete, queue, pull, readiness
+		} else if ctx.Err() == nil {
+			lastErr = err
+		}
 		if err == nil && complete && windowBranch == "main" && base == f.base && !readiness && !reviewPublished {
 			g.publishBrokerReview(ctx, publisher)
 			reviewPublished = true
@@ -174,9 +234,9 @@ func (g *windowOffGitHub) waitForBrokerRead(t *testing.T, database *store.Store,
 		}
 		select {
 		case <-ctx.Done():
-			last := requests[max(0, len(requests)-8):]
-			t.Fatalf("broker window: metadata branch=%q window branch=%q base=%q complete=%t queue=%t peer=%t readiness=%t missing=%q recent=%q db error=%v",
-				metadataBranch, windowBranch, base, complete, queue, pull, readiness, missing, last, err)
+			recent := requests[max(0, len(requests)-8):]
+			t.Fatalf("broker window, as last read: metadata branch=%q window branch=%q base=%q complete=%t queue=%t peer=%t readiness=%t missing=%q recent=%q review published=%t; stored queue %s; #7's stored readiness %s; last read error before the deadline: %v",
+				last.metadataBranch, last.windowBranch, last.base, last.complete, last.queue, last.pull, last.readiness, missing, recent, reviewPublished, last.queueText, last.readinessText, lastErr)
 		case <-ticker.C:
 		}
 	}
@@ -195,7 +255,7 @@ func windowTestReadBroker(t *testing.T, podToken string) string {
 		switch r.Method + " " + r.URL.Path {
 		case "POST /v1/launcher-credentials/token":
 			body := readComparisonBrokerBody(t, r)
-			claims, err := record.VerifyRequestObject(body["request"], "http://"+r.Host, time.Minute, time.Now())
+			claims, err := accountsession.ReadRequest(body["request"], "http://"+r.Host)
 			if err != nil || body["token"] != podToken || claims.Service() != comparisonTestService {
 				t.Errorf("the launch did not authenticate the configured broker service: %v", err)
 				http.Error(w, "invalid launch", http.StatusForbidden)
@@ -212,7 +272,7 @@ func windowTestReadBroker(t *testing.T, podToken string) string {
 			writeComparisonBrokerAnswer(t, w, map[string]any{"enrollment_id": "window-pod", "lease_expires_at": time.Now().Add(time.Hour)})
 		case "POST /v1/requests":
 			body := readComparisonBrokerBody(t, r)
-			claims, err := record.VerifyRequestObject(body["request"], "http://"+r.Host, time.Minute, time.Now())
+			claims, err := accountsession.ReadRequest(body["request"], "http://"+r.Host)
 			if err != nil || len(claims.Details) != 1 || r.Header.Get("Proof") == "" ||
 				!slices.Equal(claims.Details[0].Locations, []string{target}) {
 				t.Error("the window did not sign a grant for the exact repository")
@@ -243,25 +303,8 @@ func windowTestReadBroker(t *testing.T, podToken string) string {
 
 func windowLoops(t *testing.T, process *dispatchProcess) (evaluator, reconcile bool) {
 	t.Helper()
-	address, listening := pprofListeningAddress(process.Output.String())
-	if !listening {
-		t.Fatalf("Dispatch did not log its profiler's address:\n%s", process.Output.String())
-	}
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "http://"+address+"/debug/pprof/goroutine?debug=2", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatalf("read goroutine stacks: %v", err)
-	}
-	defer response.Body.Close()
-	body, err := io.ReadAll(response.Body)
-	if err != nil || response.StatusCode != http.StatusOK || !strings.HasPrefix(string(body), "goroutine ") {
-		t.Fatalf("read goroutine stacks: %d, %v: %.300s", response.StatusCode, err, body)
-	}
-	stacks := string(body)
-	return strings.Contains(stacks, "/mergewindow.Run("), strings.Contains(stacks, "/delivery.(*WindowReconcile).Run(")
+	running := process.goroutines(t)
+	return len(holding(running, "/mergewindow.Run(")) != 0, len(holding(running, "/delivery.(*WindowReconcile).Run(")) != 0
 }
 
 func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess, *windowOffGitHub, *store.Store) {
@@ -270,6 +313,7 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into projects (key, name, default_assignee, default_repo)
 		values ('ACME', 'Acme', 'alice', 'acme/window');
+		insert into project_repository_ids (project, repo, repository_id) values ('ACME', 'acme/window', 1);
 		insert into issues (key, project_key, number, title, created_by, rank)
 		values ('ACME-1', 'ACME', 1, 'Window test', '{"kind":"user","id":"alice"}', 'U');
 	`); err != nil {
@@ -283,8 +327,10 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 		subjectHead = github.broker.head
 		if _, err := database.Pool.Exec(t.Context(), `
 			insert into issues (key, project_key, number, title, created_by, rank)
-			values ('ACME-2', 'ACME', 2, 'Queued peer', '{"kind":"user","id":"alice"}', 'T')`); err != nil {
-			t.Fatalf("seed the issue for the queued peer: %v", err)
+			values ('ACME-2', 'ACME', 2, 'Queued peer', '{"kind":"user","id":"alice"}', 'T');
+			insert into projects (key, name, default_assignee, default_repo)
+			values ('UNREAD', 'Unread', 'alice', 'acme/window')`); err != nil {
+			t.Fatalf("seed the issue for the queued peer, and a project that has no repository id until Dispatch reads GET %s: %v", windowOffRepoPath, err)
 		}
 	}
 	_, natsURL := testnats.Start(t)
@@ -312,8 +358,9 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 		"DISPATCH_GITHUB_API_BASE":                  githubtest.Server(t, githubtest.Spec{Handle: handler}),
 		"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": windowOffDeliveryReconcileInterval.String(),
 		"DISPATCH_TEST_CI_RECONCILE_INTERVAL":       "1h",
-		"DISPATCH_TEST_RECONCILE_AT_START":          "1",
-		"DISPATCH_PPROF_PORT":                       "0",
+		// Run the delivery reconcile at startup to include its requests in the probe.
+		"DISPATCH_TEST_RECONCILE_AT_START": "1",
+		"DISPATCH_PPROF_PORT":              "0",
 	}
 	if brokerRead {
 		podToken := comparisonPodToken("window-reader")
@@ -407,33 +454,48 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 
 func publishWindowOffPullRequest(t *testing.T, publisher *envoybustest.Client, github *windowOffGitHub, number int, issue, ref, head string) uint64 {
 	t.Helper()
-	repo := map[string]any{"full_name": windowOffRepo, "name": windowOffName, "owner": map[string]any{"login": windowOffOwner}}
+	envelope := windowOffPullRequestEnvelope(t, github, number, "opened", issue, ref, head)
+	ack, err := publisher.PublishAckWithin(t.Context(), envelope)
+	if err != nil {
+		t.Fatalf("publish %s: %v", envelope.Topic, err)
+	}
+	return ack.Sequence
+}
+
+func windowOffPullRequestEnvelope(t *testing.T, github *windowOffGitHub, number int, action, issue, ref, head string) contracts.Envelope {
+	t.Helper()
+	state := "open"
+	merged := action == "closed"
+	if merged {
+		state = "closed"
+	}
+	repo := map[string]any{"id": float64(1), "full_name": windowOffRepo, "name": windowOffName, "owner": map[string]any{"login": windowOffOwner}}
 	suffix := ""
 	if number != 7 {
 		suffix = fmt.Sprintf("-%d", number)
 	}
 	pull := map[string]any{
 		"number": float64(number),
-		"state":  "open", "title": issue + ": Window test", "user": map[string]any{"login": "octocat"},
+		"state":  state, "title": issue + ": Window test", "user": map[string]any{"login": "octocat"},
 		"body": "Dispatch: " + issue,
 		"head": map[string]any{"sha": head, "ref": ref, "repo": repo},
 		"base": map[string]any{"ref": "main", "repo": repo},
+	}
+	if merged {
+		pull["merged"], pull["labels"] = true, []any{map[string]any{"name": "non-task"}}
+		pull["created_at"], pull["updated_at"], pull["merged_at"] = "2024-01-01T00:00:00Z", "2024-01-01T02:00:00Z", "2024-01-01T02:00:00Z"
 	}
 	github.answerPull(number, pull)
 	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
 		Event: "pull_request", Delivery: "window-off-pr" + suffix, EventID: "window-off-event" + suffix, TraceID: "window-off-trace" + suffix,
 		Body: map[string]any{
-			"action": "opened", "number": float64(number), "repository": repo, "pull_request": pull,
+			"action": action, "number": float64(number), "repository": repo, "pull_request": pull,
 		},
 	}, "@legion")
 	if len(items) != 1 || items[0].Topic != fmt.Sprintf("notifications.github.acme.window.pr.%d", number) {
 		t.Fatalf("want one pull request envelope for acme/window#%d, got %+v", number, items)
 	}
-	ack, err := publisher.PublishAckWithin(t.Context(), items[0])
-	if err != nil {
-		t.Fatalf("publish %s: %v", items[0].Topic, err)
-	}
-	return ack.Sequence
+	return items[0]
 }
 
 type windowOffRequest struct {
@@ -480,6 +542,17 @@ func (g *windowOffGitHub) requests(windowOnly bool) []string {
 		}
 	}
 	return out
+}
+
+func (g *windowOffGitHub) readsOfNoWindow() (labels []string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, request := range g.seen {
+		if !request.window {
+			labels = append(labels, request.label)
+		}
+	}
+	return labels
 }
 
 func (g *windowOffGitHub) recordRequest(label string, window bool) {
@@ -550,12 +623,6 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	switch label {
 	case "GET /app/installations", "GET /app/hook/deliveries":
 		window, answer = false, `[]`
-	case "GET " + windowOffRepoPath + "/actions/workflows/.github/workflows/ci-results-push.yaml/runs",
-		"GET " + windowOffRepoPath + "/actions/workflows/.github/workflows/ci-results.yaml/runs":
-		window, answer = false, `{"total_count":0,"workflow_runs":[]}`
-	case "GET " + windowOffRepoPath + "/actions/workflows/.github/workflows/ci-results-push.yaml",
-		"GET " + windowOffRepoPath + "/actions/workflows/.github/workflows/ci-results.yaml":
-		window, answer = false, `{"state":"active"}`
 	case "GET /app":
 		window, answer = false, `{"id":1,"slug":"window-off"}`
 	case "GET " + windowOffRepoPath + "/installation", "GET /app/installations/1":
@@ -575,6 +642,7 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		token := "ghs_window_read"
 		repositories := []map[string]any{}
+		// The merge window mints a token scoped to the repository.
 		window = len(grant.RepositoryIDs) != 0
 		if window {
 			token = "ghs_window_" + grant.Permissions["checks"] + grant.Permissions["contents"]
@@ -604,13 +672,18 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		kind, data := g.graphQL(query.Query, query.Variables)
 		label += " (" + kind + ")"
 		answer = `{"data":{` + data + `,"rateLimit":{"cost":1}}}`
-	case "GET " + windowOffRepoPath + "/pulls/7", "GET " + windowOffRepoPath + "/pulls/8":
+	// The pull request intake reads them too, so a read here says nothing of the window.
+	case "GET " + windowOffRepoPath + "/pulls/7", "GET " + windowOffRepoPath + "/pulls/8", "GET " + windowOffRepoPath + "/pulls/9":
 		window, answer = false, g.pull(r.URL.Path)
+	case "GET " + windowOffRepoPath + "/pulls/9/commits":
+		window, answer = false, `[{"sha":"`+strings.Repeat("9", 40)+`","commit":{"message":"kept","author":{"date":"2024-01-01T00:00:00Z"}}}]`
 	case "GET " + windowOffRepoPath + "/rules/branches/main":
 		answer = `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"build"}]}}]`
 		if g.broker != nil {
 			answer = `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"gate","integration_id":15368}]}},{"type":"pull_request","parameters":{"required_approving_review_count":1}},{"type":"merge_queue"}]`
 		}
+	case "GET " + windowOffRepoPath + "/check-runs/1":
+		answer = `{"id":1,"name":"build","head_sha":"` + windowOffHead + `","status":"completed","conclusion":"success","app":{"id":15368}}`
 	case "GET " + windowOffRepoPath + "/commits/" + windowOffHead + "/check-runs":
 		name := r.URL.Query().Get("check_name")
 		label += " (check_name=" + name + ")"
@@ -651,17 +724,37 @@ func (g *windowOffGitHub) graphQL(query string, variables map[string]any) (kind,
 	}
 	const page = `"pageInfo":{"hasNextPage":false}`
 	const approval = `"databaseId":701,"state":"APPROVED","submittedAt":"2026-01-01T00:00:00Z","author":{"login":"alice"},"commit":{"oid":"` + windowOffHead + `"}`
-	const pull = `{"number":7,"state":"OPEN","headRefOid":"` + windowOffHead + `","headRefName":"feature","baseRefName":"main","isCrossRepository":false,"isDraft":false,"isInMergeQueue":false,"labels":{"nodes":[]},"latestOpinionatedReviews":{` + page + `,"nodes":[{` + approval + `}]}}`
+	const merge = "cccccccccccccccccccccccccccccccccccccccc"
+	rollup := func(sha string, run int) string {
+		return fmt.Sprintf(`{"commit":{"oid":%q},"contexts":{"totalCount":1,"pageInfo":{"hasNextPage":false,"endCursor":null},
+			"nodes":[{"__typename":"CheckRun","id":"check-%d","databaseId":%d,"name":"build","status":"COMPLETED","conclusion":"SUCCESS",
+			"startedAt":"2026-01-01T00:00:00Z","completedAt":"2026-01-01T00:00:00Z","checkSuite":{"app":{"databaseId":15368}}}]}}`, sha, run, run)
+	}
+	pull := func(rollups bool) string {
+		withHead, withMerge := "", ""
+		if rollups {
+			withHead = `,"fullDatabaseId":"9007199254740993","repository":{"fullDatabaseId":"1"},"baseRefOid":"` + windowOffBase + `","readinessHead":` + rollup(windowOffHead, 7001)
+			withMerge = `,"readinessMerge":` + rollup(merge, 7002)
+		}
+		return `{"number":7,"state":"OPEN","headRefOid":"` + windowOffHead + `","headRefName":"feature","baseRefName":"main",` +
+			`"baseRef":{"target":{"oid":"` + windowOffBase + `"}},"isCrossRepository":false,"isDraft":false,"isInMergeQueue":false,` +
+			`"mergeable":"MERGEABLE","reviewDecision":"APPROVED","reviewRequests":{"totalCount":0},"stack":null,` +
+			`"labels":{"nodes":[]},"latestOpinionatedReviews":{` + page + `,"nodes":[{` + approval + `}]},` +
+			`"potentialMergeCommit":{"oid":"` + merge + `","parents":{"nodes":[{"oid":"` + windowOffBase + `"},{"oid":"` + windowOffHead + `"}]}` + withMerge + `}` + withHead + `}`
+	}
 	const repo = `"repository":{"nameWithOwner":"` + windowOffRepo + `"`
 	if variables["owner"] == windowOffOwner && variables["name"] == windowOffName {
 		if strings.Contains(query, "pullRequests(states:OPEN") {
-			return "open pull request list", repo + `,"pullRequests":{` + page + `,"nodes":[` + pull + `]}}`
+			return "open pull request list", repo + `,"pullRequests":{` + page + `,"totalCount":1,"nodes":[` + pull(false) + `]}}`
 		}
 		if strings.Contains(query, "mergeQueue") {
 			return "merge queue", repo + `,"defaultBranchRef":{"name":"main","target":{"oid":"` + windowOffBase + `"}},"mergeQueue":{"entries":{` + page + `,"nodes":[]}}}`
 		}
 		if strings.Contains(query, "p0:pullRequest(") && variables["n0"] == float64(7) {
-			return "direct pull request read", repo + `,"p0":` + pull + `}`
+			if strings.Contains(query, "readinessHead:statusCheckRollup") {
+				return "readiness", repo + `,"p0":` + pull(true) + `}`
+			}
+			return "direct pull request read", repo + `,"p0":` + pull(false) + `}`
 		}
 	}
 	g.t.Errorf("unexpected GraphQL request %q with variables %v", query, variables)

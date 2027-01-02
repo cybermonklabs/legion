@@ -26,9 +26,9 @@ func TestEveryKindOfADeletedPostsOwnEventReadsWithTheMarkAndNoBody(t *testing.T)
 		created := apitest.CreateThreadComment(t, handler, issue, input, "alice")
 		return created, func() { apitest.DeleteThreadComment(t, handler, created.ID, "alice") }
 	}
-	act := func(t *testing.T, id, action string) {
-		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+id+"/"+action, map[string]any{}, "alice"); response.Code != http.StatusOK {
-			t.Fatalf("%s comment %s: status=%d body=%s", action, id, response.Code, response.Body.String())
+	put := func(t *testing.T, id, state string) {
+		if response := apitest.PutCommentState(t, handler, id, state, "alice"); response.Code != http.StatusOK {
+			t.Fatalf("make comment %s %s: status=%d body=%s", id, state, response.Code, response.Body.String())
 		}
 	}
 
@@ -49,7 +49,7 @@ func TestEveryKindOfADeletedPostsOwnEventReadsWithTheMarkAndNoBody(t *testing.T)
 			}))
 			testserver.SettledCommentDeliveries(t, database, mentioned.ID)
 			session := map[string]any{"kind": "session", "id": "s1"}
-			answered := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+mentioned.ID+"/reply", map[string]any{
+			answered := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+mentioned.ID+"/replies", map[string]any{
 				"actor": session, "attempt": 1, "body": phrase + ", it can ship.",
 			})
 			if answered.Code != http.StatusCreated {
@@ -57,15 +57,15 @@ func TestEveryKindOfADeletedPostsOwnEventReadsWithTheMarkAndNoBody(t *testing.T)
 			}
 			reply := apitest.DecodeBody[model.Comment](t, answered)
 			return reply.ID, "s1", func() {
-				if deleted := apitest.BearerRequest(t, handler, http.MethodDelete, "/api/v1/comments/"+reply.ID, map[string]any{"actor": session}); deleted.Code != http.StatusOK {
+				if deleted := apitest.BearerRequest(t, handler, http.MethodDelete, "/api/v2/comments/"+reply.ID, map[string]any{"actor": session}); deleted.Code != http.StatusOK {
 					t.Fatalf("the session deletes its answer: status=%d body=%s", deleted.Code, deleted.Body.String())
 				}
 			}
 		}},
 		{kind: "comment.reopened", write: func(t *testing.T, issue, phrase string) (string, string, func()) {
 			created, withdraw := comment(t, issue, map[string]any{"body": phrase + " to reopen."})
-			act(t, created.ID, "resolve")
-			act(t, created.ID, "reopen")
+			put(t, created.ID, "resolved")
+			put(t, created.ID, "open")
 			return created.ID, "alice", withdraw
 		}},
 		{kind: "comment.anchor_refreshed", write: func(t *testing.T, issue, phrase string) (string, string, func()) {
@@ -76,7 +76,7 @@ func TestEveryKindOfADeletedPostsOwnEventReadsWithTheMarkAndNoBody(t *testing.T)
 				"body": "Rename the animal.", "anchor": map[string]any{"artifact": "spec", "quote": "brown fox"},
 				"suggestion": map[string]string{"replace_with": "brown dog"},
 			})
-			act(t, competing.ID, "accept")
+			put(t, competing.ID, "accepted")
 			return created.ID, "alice", withdraw
 		}},
 		{kind: "suggestion.accepted", carried: []string{"suggestion"}, keeps: 1, write: func(t *testing.T, issue, phrase string) (string, string, func()) {
@@ -84,7 +84,7 @@ func TestEveryKindOfADeletedPostsOwnEventReadsWithTheMarkAndNoBody(t *testing.T)
 				"body": "Say this instead, " + phrase + ".", "anchor": map[string]any{"artifact": "spec", "quote": "quick"},
 				"suggestion": map[string]string{"replace_with": "slow"},
 			})
-			act(t, created.ID, "accept")
+			put(t, created.ID, "accepted")
 			return created.ID, "alice", withdraw
 		}},
 		{kind: "suggestion.rejected", carried: []string{"suggestion"}, write: func(t *testing.T, issue, phrase string) (string, string, func()) {
@@ -92,10 +92,10 @@ func TestEveryKindOfADeletedPostsOwnEventReadsWithTheMarkAndNoBody(t *testing.T)
 				"body": "Say this instead, " + phrase + ".", "anchor": map[string]any{"artifact": "spec", "quote": "quick"},
 				"suggestion": map[string]string{"replace_with": "slow"},
 			})
-			act(t, created.ID, "reject")
+			put(t, created.ID, "rejected")
 			return created.ID, "alice", withdraw
 		}},
-		{kind: "message.answered", write: func(t *testing.T, issue, phrase string) (string, string, func()) {
+		{kind: "comment.created", write: func(t *testing.T, issue, phrase string) (string, string, func()) {
 			root := apitest.CreateIssueMessage(t, handler, issue, map[string]any{"body": "Is the build green?"}, "bob")
 			reply := apitest.CreateIssueMessage(t, handler, issue, map[string]any{"body": phrase + ", it is green.", "in_reply_to": root.ID}, "alice")
 			return reply.ID, "alice", func() { apitest.DeleteIssueMessage(t, handler, reply.ID, "alice") }
@@ -107,7 +107,7 @@ func TestEveryKindOfADeletedPostsOwnEventReadsWithTheMarkAndNoBody(t *testing.T)
 			phrase := "zarquonkind" + string(rune('a'+index))
 			id, by, withdraw := row.write(t, issue, phrase)
 			written := 0
-			for _, event := range decodedIssueEvents(t, handler, issue) {
+			for _, event := range apitest.DecodedIssueEvents(t, handler, issue) {
 				if event.Type != row.kind || event.Payload["id"] != id {
 					continue
 				}
@@ -178,19 +178,37 @@ func TestEveryReadOfTheEventLogGivesADeletedPostsEventsWithTheMarkAndNoBody(t *t
 		phrase: "zarquonloggedmessage",
 	}
 
-	socketReplay := func(t *testing.T, sub string, want ...string) []byte {
+	postEvents := func(t *testing.T, deleted bool) []int64 {
+		t.Helper()
+		eventType := "comment.created"
+		if deleted {
+			eventType = "comment.deleted"
+		}
+		ids := []int64{}
+		for _, post := range []logged{comment, message} {
+			var id int64
+			if err := database.Pool.QueryRow(t.Context(), `
+				select id from events where type = $1 and payload->>'id' = $2
+			`, eventType, post.post.id).Scan(&id); err != nil {
+				t.Fatalf("read the %s event of %s: %v", eventType, post.post.id, err)
+			}
+			ids = append(ids, id)
+		}
+		return ids
+	}
+	socketReplay := func(t *testing.T, sub string, want []int64) []byte {
 		t.Helper()
 		client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
 		testserver.SubscribeEvents(t, client, sub, &since)
-		missing := map[string]bool{}
-		for _, kind := range want {
-			missing[kind] = true
+		missing := map[int64]bool{}
+		for _, id := range want {
+			missing[id] = true
 		}
 		events := []json.RawMessage{}
 		for len(missing) > 0 {
 			frame, event := testserver.NextEvent(t, client, sub)
 			events = append(events, frame.Event)
-			delete(missing, event.Type)
+			delete(missing, event.ID)
 		}
 		encoded, err := json.Marshal(events)
 		if err != nil {
@@ -198,15 +216,15 @@ func TestEveryReadOfTheEventLogGivesADeletedPostsEventsWithTheMarkAndNoBody(t *t
 		}
 		return encoded
 	}
-	logRead := func(t *testing.T, want ...string) []byte {
+	logRead := func(t *testing.T, want []int64) []byte {
 		t.Helper()
-		rows, byID := apitest.ReadEventLogBehindHorizon(t, handler, database, "the event log holding "+strings.Join(want, " and "), func(rows []apitest.EventLogRow) bool {
-			seen := map[string]bool{}
+		rows, byID := apitest.ReadEventLogBehindHorizon(t, handler, database, "the event log holding both posts' events", func(rows []apitest.EventLogRow) bool {
+			seen := map[int64]bool{}
 			for _, row := range rows {
-				seen[row.Type] = true
+				seen[row.ID] = true
 			}
-			for _, kind := range want {
-				if !seen[kind] {
+			for _, id := range want {
+				if !seen[id] {
 					return false
 				}
 			}
@@ -253,16 +271,14 @@ func TestEveryReadOfTheEventLogGivesADeletedPostsEventsWithTheMarkAndNoBody(t *t
 			return response.Body.Bytes()
 		}},
 		{"1.27 GET /api/v1/events/log", []logged{comment, message}, func(t *testing.T, deleted bool) []byte {
-			if deleted {
-				return logRead(t, "comment.deleted", "message.deleted")
-			}
-			return logRead(t, "comment.created", "message.created")
+			return logRead(t, postEvents(t, deleted))
 		}},
 		{"1.28 GET /ws/live, the events view's replay", []logged{comment, message}, func(t *testing.T, deleted bool) []byte {
+			sub := "before"
 			if deleted {
-				return socketReplay(t, "after", "comment.deleted", "message.deleted")
+				sub = "after"
 			}
-			return socketReplay(t, "before", "comment.created", "message.created")
+			return socketReplay(t, sub, postEvents(t, deleted))
 		}},
 		{"2.3 GET /api/v1/issues/{key}/events under the ETag given before a message's delete", []logged{message}, feedRead},
 	}

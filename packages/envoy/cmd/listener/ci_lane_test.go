@@ -229,9 +229,7 @@ func startCalloutCILaneHub(t *testing.T, machineID string) (*ciLaneHub, []string
 		t.Fatalf("connect as the admin: %v", err)
 	}
 	t.Cleanup(conn.Close)
-	if err := bustest.Provision(conn, 1); err != nil {
-		t.Fatalf("provision the hub's buckets: %v", err)
-	}
+	bustest.ProvisionURL(t, url, 1, bus.WithEnvironment(testnats.SeedOnly(adminSeed)))
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
@@ -657,7 +655,7 @@ func TestAWebhookListenerUnderTheListenerGrantWaitsForTheCIEventsStreamsGrant(t 
 			Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
 		}}
 	}
-	server := testnats.StartGranted(t, granted(natsgrant.Listener(machineID)))
+	server := testnats.StartGranted(t, granted(natsgrant.Listener(machineID, storeWords)))
 	bustest.ProvisionURL(t, server.AdminURL, 1)
 	admin := testnats.Connect(t, server.AdminURL)
 	t.Cleanup(admin.Close)
@@ -685,7 +683,7 @@ func TestAWebhookListenerUnderTheListenerGrantWaitsForTheCIEventsStreamsGrant(t 
 		}
 	}
 	requireLiveAndStarting(t, listener, while)
-	server.Regrant(t, granted(natsgrant.WebhookListener(machineID)))
+	server.Regrant(t, granted(natsgrant.WebhookListener(machineID, storeWords)))
 	listener.waitHealthy(t)
 }
 
@@ -815,23 +813,4 @@ func TestTheListenerPublishesCICopiesOnlyWhenEnabled(t *testing.T) {
 			}
 		})
 	}
-}
-
-func expiryCIMail(t *testing.T) (contracts.Envelope, contracts.Envelope) {
-	t.Helper()
-	const body = `{"action":"completed","repository":{"full_name":"acme/widgets"},"workflow_job":{"id":51,"head_sha":"abcdef1234567890abcdef1234567890abcdef12","run_attempt":1}}`
-	input := contracts.GithubEnvelopeInput{Event: "workflow_job", Delivery: "d1", EventID: "copy", TraceID: "trace"}
-	if err := json.Unmarshal([]byte(body), &input.Body); err != nil {
-		t.Fatal(err)
-	}
-	copied, ok := contracts.GithubCICopy(input, []byte(body))
-	if !ok {
-		t.Fatal("the fixture's delivery has no CI copy")
-	}
-	input.EventID = "receipt"
-	receipt, err := contracts.GitHubCIReceiptForCopy(input, 1, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return contracts.GitHubCICopyReference(copied, receipt), receipt
 }

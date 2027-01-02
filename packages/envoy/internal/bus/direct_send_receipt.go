@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // Keep this lane outside notifications.>, which legacy Host credentials can publish to.
@@ -102,10 +103,13 @@ func (c *Client) PublishEnrolledDirectSend(ctx context.Context, subject string, 
 	header.Set(directSendAttemptHeader, strconv.Itoa(send.Attempt))
 	header.Set(directSendMessageHeader, send.MessageID)
 	header.Set(directSendEventHeader, item.EventID)
-	if err := c.sessionCopyTooLarge(item, withMsgID(header, msgID)); err != nil {
+	if err := c.sessionCopyTooLarge(item, msgID, header); err != nil {
 		return StoredAck{}, err
 	}
-	return c.publishAckOnAs(ctx, subject, item, true, header, msgID)
+	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
+		return StoredAck{}, subjectNotDeployed(subject)
+	}
+	return c.publishStoredEnvelope(ctx, subject, item, msgID, nil, header, nil, native.OriginHeaderRoomBytes)
 }
 
 func DirectSendOnFrame(sessionID, streamID string, msg SessionMessage) (DirectSendAttempt, DirectSendPublication) {
@@ -164,7 +168,7 @@ func writeDirectSendRecord[T comparable](ctx context.Context, c *Client, subject
 	}
 	writeCtx, cancel := clock.WithShownTimeout(c.ownClock(), ctx, 250*time.Millisecond)
 	header := expectLastSubjectSequence(0)
-	header.Set(nats.MsgIdHdr, subject)
+	header.Set(nats.MsgIdHdr, string(c.storageID("direct-record", subject)))
 	ack, err := c.publishStoredRaw(writeCtx, subject, data, header)
 	cancel()
 	if err == nil && !ack.Duplicate {
@@ -186,13 +190,13 @@ func writeDirectSendRecord[T comparable](ctx context.Context, c *Client, subject
 func readDirectSendRecord[T any](ctx context.Context, read func(context.Context, string) (StoredMessage, error), subject string) (T, bool, error) {
 	var value T
 	stored, err := read(ctx, subject)
-	if errors.Is(err, nats.ErrMsgNotFound) {
+	if LeaderReturnedNoMessage(err) {
 		return value, false, nil
 	}
 	if err != nil {
 		return value, false, err
 	}
-	if stored.Subject != subject || stored.MsgID != subject || stored.serverWritten || stored.Sequence == 0 || json.Unmarshal(stored.Data, &value) != nil {
+	if stored.Subject != subject || (stored.MsgID != subject && !KeyedMessageID(stored.MsgID)) || stored.serverWritten || stored.Sequence == 0 || json.Unmarshal(stored.Data, &value) != nil {
 		return value, false, fmt.Errorf("invalid direct Send record")
 	}
 	return value, true, nil
@@ -230,16 +234,23 @@ const (
 
 func awaitDirectSendRecord[T any](ctx context.Context, c *Client, subject string) (T, error) {
 	endRead := false
+	own := c.ownClock()
+	began := own.Now()
 	for {
 		read := c.lastStoredMessageOnce
-		if deadline, ok := ctx.Deadline(); ok && !endRead && time.Until(deadline) <= directSendRecordEndRead {
+		deadline, bounded := ctx.Deadline()
+		if bounded && !endRead && deadline.Sub(own.Now()) <= directSendRecordEndRead {
 			read, endRead = c.LastStoredMessage, true
 		}
 		value, found, err := readDirectSendRecord[T](ctx, read, subject)
 		if found || err != nil {
 			return value, err
 		}
-		if err := clock.Real().Sleep(ctx, directSendRecordPoll); err != nil {
+		pause := own.Now().Sub(began) / 8
+		if bounded {
+			pause = min(pause, deadline.Sub(own.Now())-directSendRecordEndRead)
+		}
+		if err := clock.Real().Sleep(ctx, max(pause, directSendRecordPoll)); err != nil {
 			return value, err
 		}
 	}

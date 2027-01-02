@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -23,4 +24,9 @@ func WriteStateAs(t *testing.T, handler http.Handler, issue, address, state, log
 func StateTupleCount(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	return CountRows(t, database, `select count(*) from graph_tuples where kind = $1`, graphstore.AttributeState)
+}
+
+func RequireGoneRefused(t *testing.T, response *httptest.ResponseRecorder, address string) {
+	t.Helper()
+	RequireRefused(t, response, http.StatusConflict, apicode.NodeGone.V1Name(), address)
 }

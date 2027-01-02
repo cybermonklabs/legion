@@ -13,6 +13,7 @@ go_library(
         "delegation.go",
         "googleaccount.go",
         "googleaccounts.go",
+        "heldtoken.go",
         "hub.go",
         "introspect.go",
         "principal.go",
@@ -36,6 +37,7 @@ go_library(
         "@com_authelia_provider_oauth2//:oauth2",
         "@com_authelia_provider_oauth2//handler/rfc9449",
         "@com_authelia_provider_oauth2//token/jose",
+        "@com_github_google_uuid//:uuid",
         "@org_golang_x_oauth2//:oauth2",
         "@org_golang_x_sync//singleflight",
     ],
@@ -55,11 +57,16 @@ go_test(
         "deploystoken_test.go",
         "dpopproof_origin_test.go",
         "export_test.go",
+        "first_side_test.go",
         "googleaccount_test.go",
         "googleaccounts_test.go",
+        "heldtoken_test.go",
         "legion_daemon_prefix_test.go",
+        "lost_projects_test.go",
+        "mail_projects_test.go",
         "membership_held_test.go",
         "principal_test.go",
+        "prior_registration_test.go",
         "resultstoken_test.go",
         "revocation_model_test.go",
         "stored_path_test.go",
@@ -69,6 +76,7 @@ go_test(
         "//:bazel_pins",  # keep
     ],
     embed = [":ciphertoken"],
+    shards = 1,  # keep
     tools = ["quint"],  # keep
     deps = [
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
@@ -78,17 +86,19 @@ go_test(
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dpopproof",
-        "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/ratelimit",
+        "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/modelreplay",
+        "//packages/envoy/roundtrip",
         "@com_authelia_provider_oauth2//handler/rfc9449",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_stretchr_testify//require",
         "@org_golang_x_oauth2//:oauth2",
+        "@org_golang_x_sync//errgroup",
     ],
 )
 
@@ -116,7 +126,7 @@ go_srcs(
     name = "formal_model_go_srcs",
     testonly = True,
     visibility = ["//tests/models:__pkg__"],
-    deps = [":ciphertoken_test"],
+    deps = [":ciphertoken_test_shard_1"],
 )
 
 # keep

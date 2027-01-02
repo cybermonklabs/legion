@@ -10,11 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-const ProjectNamesDescription = "A limited member can name only themselves, the project owner, and people who wrote, acted, or were named on items the member can read in the project. "
-const LimitedAssigneeDescription = ProjectNamesDescription + "Other emails are refused with 400 ASSIGNEE_NOT_ALLOWED. "
-const LimitedLinkMentionDescription = "A limited member's Markdown mention of anyone outside that set does not notify them or list them in people. "
-const LimitedCommentMentionDescription = ProjectNamesDescription + LimitedLinkMentionDescription + "An explicit person mention outside that set is refused with 400 MENTION_INPUT. "
-
 func RestrictedPersonViewer(ctx context.Context) (model.Viewer, bool) {
 	viewer, carried := cachedViewerFrom(ctx, false)
 	return viewer, carried && !viewer.Open
@@ -75,9 +70,6 @@ with project_issues as (
 	union all
 	select m.login from public.comments c join public.item_person_mentions m on m.comment_id = c.id
 	where c.deleted_at is null and (c.issue_key in (select key from project_issues) or c.artifact_id in (select id from project_documents))
-	union all
-	select m.login from project_issues i join public.messages p on p.issue_key = i.key
-	join public.item_person_mentions m on m.message_id = p.id where p.deleted_at is null
 )
 select distinct p.email from named join public.people p on p.email = named.email
 where ` + candidates + `::text[] is null or p.email = any(` + candidates + `)`

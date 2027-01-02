@@ -38,6 +38,7 @@ export function menuKeyDown(view: EditorView, event: KeyboardEvent): boolean {
 export interface MenuChoice {
   label: string;
   offered?(state: EditorState): boolean;
+  refusal?(): string | undefined;
   pick(): void;
 }
 
@@ -53,10 +54,10 @@ export function insertControl(box: HTMLElement, name: string, icon: IconName): H
   return button;
 }
 
-function keepEditorFocus(button: HTMLButtonElement): void {
+function keepEditorFocus(control: HTMLElement): void {
   const keep = (event: Event) => event.preventDefault();
-  button.addEventListener("pointerdown", keep);
-  button.addEventListener("mousedown", keep);
+  control.addEventListener("pointerdown", keep);
+  control.addEventListener("mousedown", keep);
 }
 
 export function onMenuControlResize(
@@ -118,8 +119,10 @@ export class EditorMenu {
       name: trigger.getAttribute("aria-label") ?? "",
     });
     this.dom.classList.add("proof-editor-menu");
+    keepEditorFocus(this.dom);
     box.append(this.dom);
     trigger.setAttribute("aria-expanded", "true");
+    box.ownerDocument.addEventListener("focusin", this.closeOnFocusElsewhere);
     menus.set(view, this);
   }
 
@@ -137,7 +140,6 @@ export class EditorMenu {
       this.choices = choices;
       this.buttons = choices.map((item, i) => {
         const button = createMenuItem(this.dom.ownerDocument, { label: item.label });
-        keepEditorFocus(button);
         button.addEventListener("click", () => {
           if (this.buttons[i] === button) this.pick(i);
         });
@@ -146,6 +148,17 @@ export class EditorMenu {
       this.dom.replaceChildren(...this.buttons);
       this.activate(Math.max(choices.indexOf(prior), 0));
     }
+    for (const [index, choice] of choices.entries()) {
+      const refusal = choice.refusal?.();
+      const button = this.buttons[index];
+      if (refusal === undefined) {
+        button.removeAttribute("aria-disabled");
+        button.removeAttribute("aria-description");
+      } else {
+        button.setAttribute("aria-disabled", "true");
+        button.setAttribute("aria-description", refusal);
+      }
+    }
     const box = this.dom.parentElement;
     if (!box) return;
     const bounds = box.getBoundingClientRect();
@@ -153,6 +166,10 @@ export class EditorMenu {
     this.dom.style.left = `${Math.max(0, Math.min(x, box.clientWidth - this.dom.offsetWidth))}px`;
     this.dom.style.top = `${bottom - bounds.top - box.clientTop + box.scrollTop + 4}px`;
   }
+
+  private readonly closeOnFocusElsewhere = ({ target }: FocusEvent): void => {
+    if (!this.dom.parentElement?.contains(target as Node)) this.close();
+  };
 
   private activate(index: number): void {
     const prior = this.buttons[this.active];
@@ -164,7 +181,7 @@ export class EditorMenu {
 
   private pick(index: number): void {
     const item = this.choices[index];
-    if (!item || !this.isOpen) return;
+    if (!item || !this.isOpen || item.refusal?.() !== undefined) return;
     this.close();
     item.pick();
   }
@@ -193,6 +210,7 @@ export class EditorMenu {
     if (!this.isOpen) return;
     menus.delete(this.view);
     this.trigger.setAttribute("aria-expanded", "false");
+    this.dom.ownerDocument.removeEventListener("focusin", this.closeOnFocusElsewhere);
     this.dom.remove();
   }
 }

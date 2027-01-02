@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -54,36 +55,29 @@ func TestDeclaredEventPayloadRejectsWrongShape(t *testing.T) {
 	}
 }
 
-func TestRoutingPayloadRecordingsKeepNamedTargetsAndQuiet(t *testing.T) {
+func TestDeployWrittenHoldsEachStoredMemberOfADeploy(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		kind  string
-		raw   string
-		value any
-	}{
-		{"ask.answered", `{"named_targets":["session:recipient","role:reviewer"]}`, &AskAnsweredEventPayload{}},
-		{"ask.resolved", `{"quiet":true}`, &AskEventPayload{}},
-	} {
-		if err := json.Unmarshal([]byte(tc.raw), tc.value); err != nil {
-			t.Fatal(err)
-		}
-		encoded, err := json.Marshal(tc.value)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var before, after map[string]json.RawMessage
-		if err := json.Unmarshal([]byte(tc.raw), &before); err != nil {
-			t.Fatal(err)
-		}
-		if err := json.Unmarshal(encoded, &after); err != nil {
-			t.Fatal(err)
-		}
-		for name, stored := range before {
-			if string(after[name]) != string(stored) {
-				t.Errorf("%s lost routing member %s: %s", tc.kind, name, encoded)
-			}
+	answerOnly := map[string]bool{"Receipt": true, "OrderOutcome": true}
+	row, payload := reflect.TypeFor[Deploy](), reflect.TypeFor[DeployWrittenEventPayload]()
+	for index := range row.NumField() {
+		field := row.Field(index)
+		held, holds := payload.FieldByName(field.Name)
+		switch {
+		case answerOnly[field.Name] && holds:
+			t.Errorf("deploy.written holds %s, which only a route's answer carries", field.Name)
+		case !answerOnly[field.Name] && (!holds || held.Type != field.Type || held.Tag != field.Tag):
+			t.Errorf("deploy.written holds Deploy.%s as %v `%s`, want %v `%s`", field.Name, held.Type, held.Tag, field.Type, field.Tag)
 		}
 	}
+	if want := row.NumField() - len(answerOnly) + 1; payload.NumField() != want {
+		t.Errorf("deploy.written has %d members, want %d: each stored member of a deploy, and current", payload.NumField(), want)
+	}
+}
+
+var retiredPayloadMembers = map[reflect.Type][]string{
+	reflect.TypeFor[CommentEventPayload]():               {"suppressed_authors"},
+	reflect.TypeFor[ProjectUpdatedEventPayload]():        {ProjectRankOrderField},
+	reflect.TypeFor[CheckResultSupersededEventPayload](): {"commit_sha"},
 }
 
 func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
@@ -96,7 +90,8 @@ func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
 	for _, kind := range contracts.DispatchEventTypes {
 		known[kind] = false
 	}
-	declaredMembers := map[string]map[string]bool{}
+	recordedMembers := map[reflect.Type]map[string]bool{}
+	shapes := map[string]reflect.Type{}
 	for _, path := range paths {
 		if strings.HasSuffix(path, "event_payloads_sources.json") {
 			continue
@@ -123,36 +118,34 @@ func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
 			t.Errorf("%s (%s): %v", path, recorded.Type, err)
 			continue
 		}
-		if stored, declared := payload.(storedEventPayload); declared {
-			var members map[string]json.RawMessage
-			if err := json.Unmarshal(recorded.Payload, &members); err != nil {
-				t.Fatal(err)
+		stored := payload.(storedEventPayload)
+		var members map[string]json.RawMessage
+		if err := json.Unmarshal(recorded.Payload, &members); err != nil {
+			t.Fatal(err)
+		}
+		shape := reflect.TypeOf(stored.value)
+		shapes[recorded.Type] = shape
+		if recordedMembers[shape] == nil {
+			recordedMembers[shape] = map[string]bool{}
+		}
+		value, err := json.Marshal(stored.value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var roundTrip map[string]json.RawMessage
+		if err := json.Unmarshal(value, &roundTrip); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(path, "-writer") && !reflect.DeepEqual(recordedJSON(t, recorded.Payload), recordedJSON(t, value)) {
+			t.Errorf("%s (%s): the declared payload stores %s, not what its writer stored", path, recorded.Type, value)
+		}
+		for name, before := range members {
+			recordedMembers[shape][name] = true
+			if slices.Contains(retiredPayloadMembers[shape], name) {
+				continue
 			}
-			if declaredMembers[recorded.Type] == nil {
-				declaredMembers[recorded.Type] = map[string]bool{}
-			}
-			value, err := json.Marshal(stored.value)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var roundTrip map[string]json.RawMessage
-			if err := json.Unmarshal(value, &roundTrip); err != nil {
-				t.Fatal(err)
-			}
-			for name, before := range members {
-				declaredMembers[recorded.Type][name] = true
-				if after, exists := roundTrip[name]; !exists || !reflect.DeepEqual(recordedJSON(t, before), recordedJSON(t, after)) {
-					t.Errorf("%s (%s): declared payload lost or changed stored member %s", path, recorded.Type, name)
-				}
-			}
-			shape := reflect.TypeOf(stored.value)
-			for index := range shape.NumField() {
-				name, _, _ := strings.Cut(shape.Field(index).Tag.Get("json"), ",")
-				if name != "" && name != "-" {
-					if _, seen := declaredMembers[recorded.Type][name]; !seen {
-						declaredMembers[recorded.Type][name] = false
-					}
-				}
+			if after, exists := roundTrip[name]; !exists || !keepsRecorded(recordedJSON(t, before), recordedJSON(t, after)) {
+				t.Errorf("%s (%s): declared payload lost or changed stored member %s", path, recorded.Type, name)
 			}
 		}
 		encoded, err := json.Marshal(payload)
@@ -164,16 +157,112 @@ func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
 			t.Errorf("%s (%s): stored value changed on round trip", path, recorded.Type)
 		}
 	}
-	for kind, members := range declaredMembers {
-		for name, seen := range members {
-			if !seen {
-				t.Errorf("%s: no recording holds declared member %s", kind, name)
+	for shape, members := range recordedMembers {
+		for _, name := range declaredMembers(shape) {
+			if !members[name] {
+				t.Errorf("%s: no recording holds member %s", shape.Name(), name)
+			}
+		}
+		for _, name := range retiredPayloadMembers[shape] {
+			if !members[name] {
+				t.Errorf("%s: no recording holds retired member %s", shape.Name(), name)
 			}
 		}
 	}
 	for kind, recorded := range known {
 		if !recorded {
 			t.Errorf("%s has no stored payload recording", kind)
+		}
+	}
+	for _, stored := range storedPayloadShapes(t) {
+		shape := shapes[stored.kind]
+		if shape == nil {
+			t.Errorf("%s: production stores a type with no declared payload", stored.kind)
+			continue
+		}
+		for _, name := range stored.members {
+			if !slices.Contains(declaredMembers(shape), name) && !slices.Contains(retiredPayloadMembers[shape], name) {
+				t.Errorf("%s: %s declares no member %s, which production stores", stored.kind, shape.Name(), name)
+			}
+		}
+	}
+}
+
+func declaredMembers(shape reflect.Type) []string {
+	var names []string
+	for _, field := range reflect.VisibleFields(shape) {
+		if name, _, _ := strings.Cut(field.Tag.Get("json"), ","); name != "" && name != "-" {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+type storedPayloadShape struct {
+	kind    string
+	members []string
+}
+
+func storedPayloadShapes(t *testing.T) []storedPayloadShape {
+	t.Helper()
+	raw, err := os.ReadFile("../asof/testdata/payload_shapes.tsv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if rows[0] != "type\tfirst_id\tfirst_at\tevents\tpayload_keys" || len(rows) == 1 {
+		t.Fatalf("payload_shapes.tsv starts with %q and holds %d rows", rows[0], len(rows)-1)
+	}
+	var shapes []storedPayloadShape
+	for _, row := range rows[1:] {
+		columns := strings.Split(row, "\t")
+		members := strings.Split(columns[4], ",")
+		shapes = append(shapes, storedPayloadShape{kind: columns[0], members: slices.DeleteFunc(members, func(name string) bool { return name == "" || name == "_broken" })})
+	}
+	return shapes
+}
+
+func keepsRecorded(before, after any) bool {
+	stored, object := before.(map[string]any)
+	read, _ := after.(map[string]any)
+	if !object || read == nil {
+		return reflect.DeepEqual(before, after)
+	}
+	for name, value := range read {
+		if was, held := stored[name]; !held && value != nil || held && !keepsRecorded(was, value) {
+			return false
+		}
+	}
+	for name := range stored {
+		if _, kept := read[name]; !kept {
+			return false
+		}
+	}
+	return true
+}
+
+func TestAProjectsStoredRankOrderIsAnOrderOrTheRetiredWord(t *testing.T) {
+	t.Parallel()
+	order := &ProjectRankOrder{Revision: 7, Keys: []string{"ACME-2", "ACME-1"}}
+	for stored, want := range map[string]*ProjectRankOrder{
+		`{"key":"ACME"}`:                                                        nil,
+		`{"key":"ACME","rank_order":null}`:                                      nil,
+		`{"key":"ACME","rank_order":"board_rank_alone"}`:                        nil,
+		`{"key":"ACME","rank_order":{"revision":7,"keys":["ACME-2","ACME-1"]}}`: order,
+	} {
+		payload, err := DecodeEventPayload("project.updated", []byte(stored))
+		if err != nil {
+			t.Errorf("%s: %v", stored, err)
+			continue
+		}
+		update, err := ProjectUpdated.Payload(Event{Type: "project.updated", Payload: payload})
+		if err != nil || update.Key != "ACME" || !reflect.DeepEqual(update.RankOrder, want) {
+			t.Errorf("%s reads as %+v with the order %+v (%v), want the order %+v", stored, update, update.RankOrder, err, want)
+		}
+	}
+	for _, stored := range []string{`{"key":"ACME","rank_order":7}`, `{"key":"ACME","rank_order":["ACME-1"]}`} {
+		if payload, err := DecodeEventPayload("project.updated", []byte(stored)); err == nil {
+			t.Errorf("%s decodes as %+v, want a refusal", stored, payload)
 		}
 	}
 }

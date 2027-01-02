@@ -38,31 +38,47 @@ depends_on:
   weborigin: build
 paths:
   - packages/envoy/internal/dispatch/accesslog
+  - packages/envoy/internal/dispatch/httpanswer
   - packages/envoy/internal/dispatch/processes
   - packages/envoy/internal/dispatch/readiness
   - packages/envoy/internal/dispatch/startup
   - packages/envoy/internal/dispatch/files
   - packages/envoy/internal/dispatch/config
+  - packages/envoy/internal/dispatch/platform/refusalform
   - packages/envoy/internal/dispatch/platform/routing
   - packages/envoy/internal/dispatch/platform/absent
   - packages/envoy/internal/dispatch/platform/writequeue
   - packages/envoy/internal/dispatch/platform/apiform
   - packages/envoy/internal/dispatch/platform/threadpage
+  - packages/envoy/internal/dispatch/platform/keyset
+  - packages/envoy/internal/dispatch/platform/ownerrule
   - packages/envoy/internal/dispatch/platform/ownhistory
+  - packages/envoy/internal/dispatch/platform/resource
+  - packages/envoy/internal/dispatch/platform/serverlog
   - packages/envoy/internal/dispatch/horizontest
+  - packages/envoy/internal/dispatch/pgchannels
   - packages/envoy/internal/dispatch/testlimits
   - packages/envoy/internal/dispatch/safedeletehooks
   - packages/envoy/internal/dispatch/webcaps
   - packages/envoy/internal/dispatch/specgraph
   - packages/envoy/internal/dispatch/specreport
   - packages/envoy/internal/dispatch/api/apicode
+  - packages/envoy/internal/dispatch/api/indexretirement
   - packages/envoy/internal/dispatch/api/continuation
   - packages/envoy/internal/dispatch/apirefusal
   - packages/envoy/internal/dispatch/model/platform_model.go
   - packages/envoy/internal/dispatch/architecture/notes
-  - packages/envoy/internal/dispatch/routefile
   - packages/envoy/cmd/dispatch-grant
+  - packages/envoy/cmd/ci-report
+  - packages/envoy/cmd/spec-check
   - packages/envoy/internal/tests3
   - packages/envoy/internal/dispatch/api/core/server_events_state.go
   - packages/envoy/internal/dispatch/api/core/server_source_maps_state.go
+  - packages/envoy/internal/dispatch/api/apitest/routedrives/module_platform.go
+  - packages/envoy/internal/dispatch/api/testdata/issue_key_census/platform.txt
+  - packages/envoy/internal/dispatch/api/tests/sight/module_platform_test.go
+  - packages/envoy/internal/dispatch/api/tests/issues/module_platform_test.go
+  - packages/envoy/internal/dispatch/api/tests/rest/module_platform_test.go
+  - packages/envoy/internal/dispatch/api/tests/routes/module_platform_test.go
+  - packages/envoy/internal/dispatch/apptest/callerfixture/module_platform.go
 ---

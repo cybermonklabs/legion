@@ -20,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -32,8 +34,8 @@ const (
 )
 
 var searchStepsOfAFullSearch = []string{
-	core.SearchStepNumnodeForTest, core.SearchStepMeaningSlotForTest, core.SearchStepEmbedForTest, core.SearchStepEmbedWaitForTest, core.SearchStepBM25ReadForTest,
-	core.SearchStepStatementForTest, core.SearchStepKeywordFallbackForTest,
+	searchkit.SearchStepNumnodeForTest, searchkit.SearchStepMeaningSlotForTest, searchkit.SearchStepEmbedForTest, searchkit.SearchStepEmbedWait, searchkit.SearchStepBM25ReadForTest,
+	searchkit.SearchStepStatementForTest, searchkit.SearchStepKeywordFallbackForTest,
 }
 
 type issueKeyAnswer struct {
@@ -60,7 +62,7 @@ func searchForIssueKey(t *testing.T, w *searchAtCutWorld, login, path string, qu
 	id := apitest.SearchIDOf(t, target+" as "+login, response)
 	var answer issueKeyAnswer
 	if path == issueKeySearchPathV2 {
-		page := apitest.DecodeBody[api.SearchResultsV2ForTest](t, response)
+		page := apitest.DecodeBody[search.SearchResultsV2ForTest](t, response)
 		answer.hits, answer.total, answer.reachable = page.Items, page.Total, page.Reachable
 		answer.capped, answer.degraded = page.TotalCapped, page.Degraded
 	} else {
@@ -102,7 +104,7 @@ func requireAnsweredByKeyAlone(t *testing.T, what string, answer issueKeyAnswer,
 		t.Errorf("%s answers query %v, want no text operator for an accepted issue key", what, answer.whole["query"])
 	}
 	steps := searchStepNames(answer.record.Steps)
-	if !slices.Contains(steps, core.SearchStepKeysForTest) || slices.ContainsFunc(steps, func(step string) bool {
+	if !slices.Contains(steps, searchkit.SearchStepKeysForTest) || slices.ContainsFunc(steps, func(step string) bool {
 		return slices.Contains(searchStepsOfAFullSearch, step)
 	}) {
 		t.Errorf("%s records the steps %v, want the key's read and no step of the full search", what, steps)
@@ -111,16 +113,16 @@ func requireAnsweredByKeyAlone(t *testing.T, what string, answer issueKeyAnswer,
 	if answer.record.Total != nil {
 		recorded = *answer.record.Total
 	}
-	if answer.record.Shape != core.SearchShapeIssueKey || answer.record.Status != core.SearchOutcomeOKForTest || recorded != total ||
+	if answer.record.Shape != searchkit.SearchShapeIssueKey || answer.record.Status != core.SearchOutcomeOK || recorded != total ||
 		!slices.Equal(answer.record.ResultIDs, ids) {
 		t.Errorf("%s records the shape %q, status %q, total %d and results %v; want %q, ok, %d and %v", what,
-			answer.record.Shape, answer.record.Status, recorded, answer.record.ResultIDs, core.SearchShapeIssueKey, total, ids)
+			answer.record.Shape, answer.record.Status, recorded, answer.record.ResultIDs, searchkit.SearchShapeIssueKey, total, ids)
 	}
 }
 
 func requireFullSearch(t *testing.T, what string, answer issueKeyAnswer) {
 	t.Helper()
-	if steps := searchStepNames(answer.record.Steps); !slices.Contains(steps, core.SearchStepStatementForTest) {
+	if steps := searchStepNames(answer.record.Steps); !slices.Contains(steps, searchkit.SearchStepStatementForTest) {
 		t.Errorf("%s records the steps %v, want the full search's statement among them", what, steps)
 	}
 }
@@ -202,7 +204,7 @@ func TestASearchOfIssuesForAKeyThatNamesNoIssueAnswersNothing(t *testing.T) {
 	}
 }
 
-func TestASearchOfIssuesAnswersAReservedIssuesKeyAsAKeyThatNamesNoIssue(t *testing.T) {
+func TestASearchOfIssuesAtAPastTimeAnswersAReservedIssuesKeyAsAKeyThatNamesNoIssue(t *testing.T) {
 	t.Parallel()
 	w, named, _ := newIssueKeyWorld(t)
 	testserver.SeedMember(t, w.database, w.served.Deps, "bob", "full", "")
@@ -215,19 +217,18 @@ func TestASearchOfIssuesAnswersAReservedIssuesKeyAsAKeyThatNamesNoIssue(t *testi
 
 	absentForms := everyIssueKeyFormOf("INFRA-999")
 	for index, form := range everyIssueKeyFormOf(named) {
-		for when, asOf := range map[string][]string{"now": nil, "at a past time": {core.AsOfParameterForTest, cut.String()}} {
-			t.Run(form+" "+when, func(t *testing.T) {
-				reserved := searchForIssueKey(t, w, "bob", issueKeySearchPath, issuesAlone(form, asOf...))
-				absent := searchForIssueKey(t, w, "bob", issueKeySearchPath, issuesAlone(absentForms[index], asOf...))
-				requireAnsweredByKeyAlone(t, "the reserved "+form, reserved, 0)
-				requireAnsweredByKeyAlone(t, "the absent "+absentForms[index], absent, 0)
-				if !reflect.DeepEqual(reserved.whole, absent.whole) {
-					t.Errorf("the reserved %s answers %v, want what the absent %s answers, %v", form, reserved.whole, absentForms[index], absent.whole)
-				}
-				author := searchForIssueKey(t, w, "alice", issueKeySearchPath, issuesAlone(form, asOf...))
-				requireAnsweredByKeyAlone(t, form+" as its author", author, 1, named)
-			})
-		}
+		t.Run(form, func(t *testing.T) {
+			pastIssues := func(key string) url.Values { return issuesAlone(key, core.AsOfParameterForTest, cut.String()) }
+			reserved := searchForIssueKey(t, w, "bob", issueKeySearchPath, pastIssues(form))
+			absent := searchForIssueKey(t, w, "bob", issueKeySearchPath, pastIssues(absentForms[index]))
+			requireAnsweredByKeyAlone(t, "the reserved "+form, reserved, 0)
+			requireAnsweredByKeyAlone(t, "the absent "+absentForms[index], absent, 0)
+			if !reflect.DeepEqual(reserved.whole, absent.whole) {
+				t.Errorf("the reserved %s answers %v, want what the absent %s answers, %v", form, reserved.whole, absentForms[index], absent.whole)
+			}
+			author := searchForIssueKey(t, w, "alice", issueKeySearchPath, pastIssues(form))
+			requireAnsweredByKeyAlone(t, form+" as its author", author, 1, named)
+		})
 	}
 }
 
@@ -445,7 +446,7 @@ func TestAnExactKeySearchKeepsItsRemainingDeadline(t *testing.T) {
 				apitest.DrainSearchItems(t, t.Context(), w.database)
 				alice := model.BrowserActor("alice")
 				ctx := core.WithRequestViewerForTest(t.Context(), alice)
-				parameters := core.SearchParameters{Text: w.issue, Kinds: core.SearchIssuesAloneForTest, Limit: core.SearchDefaultLimitForTest,
+				parameters := searchkit.SearchParameters{Text: w.issue, Kinds: searchkit.SearchIssuesAloneForTest, Limit: searchkit.SearchDefaultLimit,
 					Viewer: apitest.EveryProjectViewer, Who: alice, Clock: fake, Deadline: fake.Now().Add(row.left)}
 				sent := func(sql string) string { return sql }
 				if name == "past text" {
@@ -465,8 +466,8 @@ func TestAnExactKeySearchKeepsItsRemainingDeadline(t *testing.T) {
 						return bound
 					}
 				}
-				page, _ := core.SearchParametersIssueKeyStatementForTest(parameters, ctx)
-				projectStatement := sent(core.SearchKeyProjectReadableSQLForTest)
+				page, _ := searchkit.SearchParametersIssueKeyStatementForTest(parameters, ctx)
+				projectStatement := sent(searchkit.SearchKeyProjectReadableSQLForTest)
 				trace.observe(projectStatement, "project access")
 				trace.observe(sent(page), "key page")
 				accessHeld := trace.HoldStart(t, sent(access.VisibleProjectsSQL))

@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -64,11 +63,12 @@ func newKeptWorld(t *testing.T) *keptWorld {
 	w.workers = [2]*KeptCounts{{Pool: w.pools[0]}, {Pool: w.pools[1]}}
 	id := w.ids
 	w.replica(`
+		insert into projects (key, name, default_assignee) values ('KEPT', 'KEPT project', 'alice');
+		insert into issues (key, project_key, number, title, created_by, rank) values ('KEPT-1', 'KEPT', 1, 'Kept', '{"kind":"user","id":"alice"}', 'U');
 		insert into asks (id, issue_key, author, question) values
 			($1::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'Which way?'), ($2::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'Which other way?'),
 			($3::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'Which bare way?'), ($4::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'Which source?');
 		insert into comments (id, issue_key, author, body) values ($5::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'A comment.');
-		insert into messages (id, issue_key, author, body) values ($6::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'A message.');
 		insert into artifacts (id, slug, name, kind, created_by, ref_key, project_key) values ($8::uuid, 'doc', 'Doc', 'doc', '{}', 'KEPT/doc', 'KEPT');
 		insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
 			values ($5::uuid, 'b1', 'comment/' || $5 || '#b1', 1, 'paragraph', 's', 'e', 1, now());
@@ -76,10 +76,6 @@ func newKeptWorld(t *testing.T) *keptWorld {
 			values ($5::uuid, 'b1', 'comment/' || $5 || '#b1', 'ask', $1, 'mentions');
 		insert into refs (from_kind, from_id, to_kind, to_id, kind) values
 			('comment', $5, 'ask', $1, 'mentions'), ('comment', $5, 'ask', $2, 'mentions'), ('comment', $7, 'ask', $1, 'mentions');
-		insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
-			values ($6::uuid, 'b1', 'message/' || $6 || '#b1', 1, 'paragraph', 's', 'e', now(), now());
-		insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id, kind)
-			values ($6::uuid, 'b1', 'message/' || $6 || '#b1', 'ask_block', 'ask/' || $1 || '#p2', 'mentions');
 		insert into ask_blocks (ask_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at) values
 			($1::uuid, 'p1', 'ask/' || $1 || '#p1', 1, 'question', 's', 'e', 1, now()),
 			($1::uuid, 'p2', 'ask/' || $1 || '#p2', 2, 'option', 's', 'e', 1, now()),
@@ -96,6 +92,13 @@ func newKeptWorld(t *testing.T) *keptWorld {
 		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
 			values ($8::uuid, 'b2', 'KEPT/doc#b2', 'ask', $1, 'mentions', 1, 'block', 'KEPT/doc#b2');
 	`, id.ask, id.other, id.bare, id.source, id.comment, id.message, id.private, id.artifact)
+	w.write(`
+		insert into messages (id, issue_key, author, body) values ($1::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'A message.');
+		insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
+			values ($1::uuid, 'b1', 'message/' || $1 || '#b1', 1, 'paragraph', 's', 'e', now(), now());
+		insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id, kind)
+			values ($1::uuid, 'b1', 'message/' || $1 || '#b1', 'ask_block', 'ask/' || $2 || '#p2', 'mentions')`, id.message, id.ask)
+	w.write(`delete from comments where id = $1::uuid; select message_comments_make(array[$1::uuid])`, id.message)
 	w.settle()
 	w.requireAsLive("after the world's first counts")
 	w.requireStored(id.ask, "after the world's first counts")
@@ -401,20 +404,6 @@ func (w *keptWorld) restore(path string, args ...string) {
 	}
 }
 
-func (w *keptWorld) restoreTolerant(path string, args ...string) {
-	w.t.Helper()
-	if _, err := exec.LookPath("pg_restore"); err != nil {
-		testdb.SkipOutsideCI(w.t, "pg_restore is not on PATH, and this case restores the database with it: install PostgreSQL 18's client (postgresql-client-18)")
-	}
-	_, err := dbcompare.Client(w.t.Context(), dbcompare.Command{
-		Program:     "pg_restore",
-		Shown:       strings.Join(args, " "),
-		DatabaseURL: w.pools[0].Config().ConnString(),
-		Args:        append(slices.Clone(args), path),
-	})
-	w.t.Logf("pg_restore %v: %v", args, err)
-}
-
 func (w *keptWorld) functionDefinition(signature string) string {
 	w.t.Helper()
 	var definition string
@@ -433,54 +422,4 @@ func (w *keptWorld) exec(statement string) {
 
 func keptRetryable(err error) bool {
 	return store.ReadSQLState(err).Is(pgerrcode.SerializationFailure, pgerrcode.DeadlockDetected)
-}
-
-func (w *keptWorld) truncateAndCopy(table, keeps string) {
-	w.t.Helper()
-	tx, err := w.pools[0].Begin(w.ctx)
-	if err != nil {
-		w.t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(w.ctx) }()
-	rows, err := tx.Query(w.ctx, `select * from `+table+` where `+keeps)
-	if err != nil {
-		w.t.Fatal(err)
-	}
-	var columns []string
-	for _, field := range rows.FieldDescriptions() {
-		columns = append(columns, field.Name)
-	}
-	var kept [][]any
-	for rows.Next() {
-		values, err := rows.Values()
-		if err != nil {
-			w.t.Fatal(err)
-		}
-		kept = append(kept, values)
-	}
-	if err := rows.Err(); err != nil {
-		w.t.Fatal(err)
-	}
-	if _, err := tx.Exec(w.ctx, `truncate `+table); err != nil {
-		w.t.Fatal(err)
-	}
-	if _, err := tx.CopyFrom(w.ctx, pgx.Identifier{table}, columns, pgx.CopyFromRows(kept)); err != nil {
-		w.t.Fatalf("copy %d rows back into %s: %v", len(kept), table, err)
-	}
-	if err := tx.Commit(w.ctx); err != nil {
-		w.t.Fatal(err)
-	}
-}
-
-func (w *keptWorld) reopen() {
-	w.t.Helper()
-	for process := range w.pools {
-		reopened, err := store.Open(w.ctx, w.database.Pool.Config().ConnString())
-		if err != nil {
-			w.t.Fatalf("reopen process %d's pool: %v", process+1, err)
-		}
-		w.t.Cleanup(reopened.Pool.Close)
-		w.pools[process] = reopened.Pool
-		w.workers[process] = &KeptCounts{Pool: reopened.Pool}
-	}
 }

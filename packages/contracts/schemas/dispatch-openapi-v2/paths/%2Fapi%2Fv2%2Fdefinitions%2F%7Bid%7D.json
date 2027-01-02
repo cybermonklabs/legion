@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "One of the caller's own definitions (POST /definitions). It is defining until the model finishes, then defined or failed. The asking session's answer appears once it comes. Another person's definition or one that does not exist answers 404 DEFINITION_NOT_FOUND. It needs the person scope.",
+    "description": "One of the caller's own definitions (POST /definitions). It is defining until the model finishes, then defined or failed. The asking session's answer appears once it comes. Another person's definition or one that does not exist answers 404 DEFINITION_NOT_FOUND. It needs the person scope.\n\nA request whose Accept names text/event-stream gets the definition's draft in its place, as server-sent events. A draft frame carries the meanings so far as {\"definitions\":[{\"words\",\"meaning\"}]}, or null when a new attempt starts. The end frame carries {}: read the JSON for the completed result. The stream ends with no end frame once the credential that opened it no longer resolves, or its reader loses the project.",
     "operationId": "getApiV2DefinitionsById",
     "parameters": [
       {
@@ -22,7 +22,7 @@
     ],
     "responses": {
       "default": {
-        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
@@ -33,15 +33,15 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/ErrorBody"
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
       },
       "200": {
-        "description": "OK",
+        "description": "a request accepting text/event-stream gets the draft, as event:/data: frames and not one JSON body",
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
@@ -56,7 +56,8 @@
             "schema": {
               "$ref": "#/components/schemas/Definition"
             }
-          }
+          },
+          "text/event-stream": {}
         }
       },
       "304": {
@@ -83,14 +84,14 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblem"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBody"
+                  "$ref": "#/components/schemas/Problem"
                 }
               ]
             }
@@ -125,10 +126,13 @@
       "OIDC_TOKEN_INVALID": 401,
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
+      "REQUEST_TIMEOUT": 503,
       "RESULTS_ONLY_TOKEN": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
+      "TRANSACTION_TIMEOUT": 503,
       "UNAUTHORIZED": 401
     }
   }

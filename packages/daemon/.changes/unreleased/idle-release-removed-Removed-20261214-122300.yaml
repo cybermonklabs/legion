@@ -7,9 +7,8 @@ body: >-
   after a fixed ten minutes. `runtime.kubernetes.idle_release` (`idle_minutes`, `backstop_minutes`)
   is no setting any more: a file that still carries it loads with a warning. `POST
   /legion/v1/claims/release-records` and the `read_release_records` tool are removed. A project pause
-  now holds on every runtime: it stops each live agent keeping its session and holds no pod, and
-  `legion project resume` starts each agent it stopped whose issue is still in the workflow, never
-  one in backlog. A new image reaches an issue's pod when that pod is next made: after a backlog and
+  holds new work on every runtime and leaves running agents and their pods in place. Resume
+  releases eligible work. A new image reaches an issue's pod when that pod is next made: after a backlog and
   `todo`, a pod loss, or an update round that breaking drift opens. Migration
   `20261225235300_backstop_wakes_removed` deletes each start a backstop queued before the upgrade,
   and the daemon refuses a queued row of the idle release or its backstop.

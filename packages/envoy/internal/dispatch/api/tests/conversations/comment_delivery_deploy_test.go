@@ -55,7 +55,7 @@ func aMentionThePreviousBuildDelivered(t *testing.T, body string) deployedMentio
 	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": body, "mentions": []map[string]any{{"target": "session:s1"}},
 	}))
-	asAnOlderBuildsAttempts(t, database, comment.ID, 0)
+	apitest.AsAnOlderBuildsAttempts(t, database, comment.ID, 0)
 	if !unclaimedPending(t, database, comment.ID, "session:s1") {
 		t.Fatal("the stopping process sent the mention itself, so the frame the previous build sent is not the test's")
 	}
@@ -83,27 +83,20 @@ func TestAMentionThePreviousBuildDeliveredIsDroppedAsARepeatAfterTheDeploy(t *te
 	t.Parallel()
 	const body = "The build that sent this one is gone."
 	deployed := aMentionThePreviousBuildDelivered(t, body)
-	testserver.WaitForCommentDeliveries(t, deployed.database, deployed.comment, "no attempt pending", apitest.AttemptsSettled)
+
+	attempts := testserver.WaitForCommentDeliveries(t, deployed.database, deployed.comment, "no attempt pending", apitest.AttemptsSettled)
 
 	sends, keys, handedOver := framesOf(deployed.listener, "s1", body)
 	if handedOver != 1 {
-		t.Fatalf("s1 was handed %d frames of the comment, want the previous build's alone: this "+
-			"build's resend repeats its key and the host drops it", handedOver)
+		t.Fatalf("s1 was handed %d frames of the comment, want the previous build's alone", handedOver)
 	}
 	wantKey := model.CommentMentionIdempotencyKey(deployed.comment, "session:s1", "steer", 1)
 	if sends != 2 || !slices.Equal(keys, []string{wantKey}) {
-		t.Fatalf("the listener took %d sends of the comment under keys %v, want the previous "+
-			"build's and this build's resend, both under the attempt's key %q", sends, keys, wantKey)
+		t.Fatalf("the listener took %d sends of the comment under keys %v, want the previous build's and this "+
+			"build's resend, both under attempt 1's key %q", sends, keys, wantKey)
 	}
-	var state string
-	var duplicate bool
-	if err := deployed.database.Pool.QueryRow(context.Background(), `
-		select state, duplicate from comment_deliveries where comment_id = $1 and target = 'session:s1'
-	`, deployed.comment).Scan(&state, &duplicate); err != nil {
-		t.Fatalf("read the attempt this build sent: %v", err)
-	}
-	if state != "sent" || !duplicate {
-		t.Fatalf("the attempt this build sent = %s/duplicate=%v, want it sent and recorded a "+
-			"duplicate of the frame the previous build delivered", state, duplicate)
+	if len(attempts) != 1 || attempts[0].State != "sent" || !attempts[0].Duplicate {
+		t.Fatalf("the attempts after the deploy = %#v, want attempt 1 sent and recorded a duplicate of the "+
+			"frame the previous build delivered", attempts)
 	}
 }

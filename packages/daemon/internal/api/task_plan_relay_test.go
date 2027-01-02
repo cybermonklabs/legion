@@ -7,9 +7,11 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -271,7 +273,101 @@ func TestRegisterTaskPlanOnOriginalIssueRequiresHeldOutsidePlan(t *testing.T) {
 				t.Error("Dispatch did not get the executing project's daemon as the relay actor")
 			}
 			if tc.project == "LEGION" {
-				refused(t, stopTask(h, grant, tc.issue, "work"), http.StatusForbidden, "ISSUE_OUTSIDE_TREE")
+				response := h.request(http.MethodPost, "/legion/v1/tasks/stop", TaskStopRequest{
+					GrantID: grant, Issue: tc.issue, Task: "work",
+				}, nil)
+				refused(t, response, http.StatusGone, "ROUTE_REMOVED")
+				requireNoTaskPlanWrite(t, writes)
+			}
+		})
+	}
+}
+
+func TestAnArchitectChangesNoTaskOfAnIssueThatRunsItsOwnArchitect(t *testing.T) {
+	t.Parallel()
+	const parent, child = "LEGION-208", "LEGION-210"
+	const unheldParent, unheldChild, quietChild = "LEGION-211", "LEGION-212", "LEGION-213"
+	const selected = "291ed4bc-059e-4722-9e7a-0f2d03429c0d"
+	const teamRun = "03ca1101-5964-4b87-8973-9393106aea81"
+	attempts := map[string]string{
+		parent: "86e7a510-52ae-4016-aef3-9779bbbf02b6",
+		child:  "5d0f3b0e-8a52-4f5e-9d39-6a1d8c1f7b20",
+	}
+	// The document of each case gives one task, work, as an implementer. Against it, the parent's
+	// selected plan loses h, the child's changes work and loses f1, the unheld child's changes work,
+	// and the unheld parent's plan has no task to change.
+	selectedTasks := map[string][]dispatch.WorkflowTask{
+		parent:      {{ID: "h", Role: "implementer", Needs: []string{"work"}}},
+		child:       {{ID: "work", Role: "reviewer"}, {ID: "f1", Role: "implementer"}},
+		unheldChild: {{ID: "work", Role: "reviewer"}},
+	}
+	snapshots := make(map[string]dispatch.WorkflowSnapshot)
+	for _, issue := range []string{parent, child, unheldParent, unheldChild, quietChild} {
+		snapshot := dispatch.WorkflowSnapshot{
+			Issue: issue, Project: "LEGION", Open: true, Status: "in_progress", Revision: 42,
+			Plan: &dispatch.WorkflowPlan{ID: selected, Generation: treeGeneration, Group: "owner", Tasks: selectedTasks[issue]},
+		}
+		if attempt := attempts[issue]; attempt != "" {
+			snapshot.PlanTask = &dispatch.WorkflowTaskSlot{ID: "@plan", Key: "@plan", Attempt: attempt, TeamRun: teamRun}
+			snapshot.Attempts = []dispatch.WorkflowAttempt{{
+				ID: attempt, Task: "@plan", TaskKey: "@plan", Current: true, TeamIssue: issue, TeamProject: "LEGION", TeamRun: teamRun,
+			}}
+		}
+		snapshots[issue] = snapshot
+	}
+	faults := &workflowReadFaults{}
+	h, documents, writes := newPlanWireHarnessFailing(t, snapshots, "", faults)
+	seedTree(t, h, parent, child)
+	seedTree(t, h, unheldParent, unheldChild, quietChild)
+	architects := map[string]liveClaim{
+		parent: newLiveClaim(t, h, parent, claim.RoleArchitect), child: newLiveClaimIn(t, h, parent, child, claim.RoleArchitect),
+		unheldParent: newLiveClaim(t, h, unheldParent, claim.RoleArchitect), unheldChild: newLiveClaimIn(t, h, unheldParent, unheldChild, claim.RoleArchitect),
+	}
+	for _, tc := range []struct {
+		name, architect, issue, changes string
+		failRead, writes                bool
+	}{
+		{name: "the child's architect removes task h of the parent's held plan", architect: child, issue: parent, changes: "task h of "},
+		{name: "the parent's architect changes task work and removes task f1 of the child's held plan", architect: parent, issue: child, changes: "tasks work, f1 of "},
+		{name: "the child's architect adds a task to the parent's plan that no team holds", architect: unheldChild, issue: unheldParent},
+		{name: "the parent's architect changes task work of the child's plan that no team holds", architect: unheldParent, issue: unheldChild, changes: "task work of "},
+		{name: "a failed read of the parent's workflow names the parent's held plan alone", architect: child, issue: parent, failRead: true},
+		{name: "the parent's architect changes its own plan", architect: parent, issue: parent, writes: true},
+		{name: "the child's architect removes a task of its own plan", architect: child, issue: child, writes: true},
+		{name: "the parent's architect plans a child that runs no architect", architect: unheldParent, issue: quietChild, writes: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			documents.issues[tc.issue] = dispatch.Issue{Key: tc.issue, Status: "in_progress"}
+			documents.documents[planDoc] = tc.issue
+			documents.givePlan(planDoc, 1, dispatch.DocumentBlock{
+				ID: "work", BlockID: "54471dd0-900d-47c9-8d1b-ce4b9233a9cc", Type: plan.TaskBlockType,
+				Text: "Do the work.", Attributes: map[string]string{"role": "implementer"},
+			})
+			architect := architects[tc.architect]
+			if tc.failRead {
+				faults.failNext(tc.issue)
+			}
+			answer := registerPlan(h, architect.grant(t), tc.issue, planDoc, 1)
+			if tc.failRead && faults.pending(tc.issue) {
+				t.Fatalf("the daemon did not read the workflow of %s, so its failed read was never tried", tc.issue)
+			}
+			if !tc.writes {
+				refusedSaying(t, answer, http.StatusForbidden, "ISSUE_NOT_OWNED", "plan registration of "+tc.changes+tc.issue+" belongs to the architect of "+tc.issue+
+					", not the architect of "+tc.architect+", so nothing changed: an architect changes the tasks of its own issue and of a child that runs no architect of its own.")
+				requireNoTaskPlanWrite(t, writes)
+				return
+			}
+			if answer.Code != http.StatusOK {
+				t.Fatalf("register the architect's own plan: HTTP %d %s", answer.Code, answer.Body)
+			}
+			got := requireTaskPlanWrite(t, writes)
+			var session string
+			if attempts[tc.issue] != "" {
+				session = architect.session
+			}
+			if got.path != "/api/v2/issues/"+tc.issue+"/plans/"+selected || got.PlanAttempt != attempts[tc.issue] || got.ArchitectSession != session {
+				t.Fatalf("Dispatch got %s with plan attempt %q and session %q, want the issue's own plan attempt %q and session %q",
+					got.path, got.PlanAttempt, got.ArchitectSession, attempts[tc.issue], session)
 			}
 		})
 	}
@@ -364,6 +460,111 @@ func TestRegisterPlanRelaysDispositionOnlyForTaskForm(t *testing.T) {
 	})
 }
 
+func TestRegisterPlanRelaysCancellationOfItsLastTask(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	const selected = "291ed4bc-059e-4722-9e7a-0f2d03429c0d"
+	const key = "54471dd0-900d-47c9-8d1b-ce4b9233a9cc"
+	snapshot := dispatch.WorkflowSnapshot{
+		Issue: issue, Project: "LEGION", Open: true,
+		Plan: &dispatch.WorkflowPlan{
+			ID: selected, Generation: 1, Group: "owner", Source: "owner", ArtifactID: new(planDoc), Version: new(1),
+			Tasks: []dispatch.WorkflowTask{{ID: "obsolete", BlockID: key, Role: "implementer"}},
+		},
+	}
+	h, documents, writes := newPlanWireHarness(t, map[string]dispatch.WorkflowSnapshot{issue: snapshot}, "")
+	seedTree(t, h, issue)
+	documents.documents[planDoc] = issue
+	documents.approvals[planDoc] = dispatch.Approval{LatestVersion: 2}
+	documents.givePlan(planDoc, 1, dispatch.DocumentBlock{ID: "obsolete", BlockID: key, Type: plan.TaskBlockType,
+		Text: "Implement the obsolete guard.", Attributes: map[string]string{"role": "implementer"}})
+	documents.givePlan(planDoc, 2, dispatch.DocumentBlock{ID: "intro", Type: "paragraph", Text: "The original work is preserved."})
+	grant := newLiveClaim(t, h, issue, claim.RoleArchitect).grant(t)
+	requireTaskPlanRefusal(t, registerPlan(h, grant, issue, planDoc, 2))
+	requireNoTaskPlanWrite(t, writes)
+
+	cancellations := []report.PlanTaskCancellation{{Task: "obsolete", Reason: "Keep the last task's original work."}}
+	reply := h.request(http.MethodPost, "/legion/v1/plans/register", PlanRegisterRequest{
+		GrantID: grant, Issue: issue, ArtifactID: planDoc, Version: 2, Cancellations: cancellations,
+	}, nil)
+	if reply.Code != http.StatusOK {
+		t.Fatalf("register explicit cancellation of the only task: HTTP %d %s", reply.Code, reply.Body)
+	}
+	got := requireTaskPlanWrite(t, writes)
+	if got.path != "/api/v2/issues/"+issue+"/plans/"+selected || got.ArtifactID != planDoc || got.Version != 2 ||
+		got.Tasks == nil || len(got.Tasks) != 0 || !reflect.DeepEqual(got.Cancellations, cancellations) {
+		t.Fatalf("Dispatch received %s %s, want empty version 2 of the selected plan and its cancellation", got.path, got.body)
+	}
+}
+
+func TestRegisterPlanRelaysLastCancellationReplayAfterAnotherSelection(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	const selected = "291ed4bc-059e-4722-9e7a-0f2d03429c0d"
+	const otherDocument = "57c771fc-747c-4577-b83b-41c0c8def364"
+	h, documents, writes := newPlanWireHarness(t, map[string]dispatch.WorkflowSnapshot{
+		issue: {Issue: issue, Project: "LEGION", Open: true, Plan: &dispatch.WorkflowPlan{
+			ID: selected, Generation: 1, Group: "owner", Source: "owner", ArtifactID: new(otherDocument), Version: new(3),
+			Tasks: []dispatch.WorkflowTask{{ID: "new-work", Role: "implementer"}},
+		}},
+	}, "")
+	seedTree(t, h, issue)
+	documents.documents[planDoc] = issue
+	documents.approvals[planDoc] = dispatch.Approval{LatestVersion: 2}
+	documents.givePlan(planDoc, 2, dispatch.DocumentBlock{ID: "intro", Type: "paragraph", Text: "The original work is preserved."})
+	grant := newLiveClaim(t, h, issue, claim.RoleArchitect).grant(t)
+	cancellations := []report.PlanTaskCancellation{{Task: "obsolete", Reason: "Keep the last task's original work."}}
+	response := h.request(http.MethodPost, "/legion/v1/plans/register", PlanRegisterRequest{
+		GrantID: grant, Issue: issue, ArtifactID: planDoc, Version: 2, Cancellations: cancellations,
+	}, nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("relay the earlier exact cancellation to the saved-answer reader: HTTP %d %s", response.Code, response.Body)
+	}
+	got := requireTaskPlanWrite(t, writes)
+	if got.path != "/api/v2/issues/"+issue+"/plans/"+selected || got.ArtifactID != planDoc || got.Version != 2 ||
+		got.Tasks == nil || len(got.Tasks) != 0 || !reflect.DeepEqual(got.Cancellations, cancellations) {
+		t.Fatalf("Dispatch received %s %s, want the original empty cancellation request", got.path, got.body)
+	}
+}
+
+func TestRegisterPlanRefusesCancellationWithoutASelectedAuthoredTask(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	const selected = "291ed4bc-059e-4722-9e7a-0f2d03429c0d"
+	cases := []struct {
+		name string
+		plan *dispatch.WorkflowPlan
+	}{
+		{name: "no selection"},
+		{name: "empty selection", plan: &dispatch.WorkflowPlan{
+			ID: selected, Generation: 1, Group: "owner", Source: "owner", ArtifactID: new(planDoc), Version: new(1),
+			Tasks: []dispatch.WorkflowTask{},
+		}},
+		{name: "positional selection", plan: &dispatch.WorkflowPlan{
+			ID: selected, Generation: 1, Group: "owner", Source: "owner", ArtifactID: new(planDoc), Version: new(1),
+			Tasks: []dispatch.WorkflowTask{{ID: "obsolete"}},
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h, documents, writes := newPlanWireHarness(t, map[string]dispatch.WorkflowSnapshot{
+				issue: {Issue: issue, Project: "LEGION", Open: true, Plan: tc.plan},
+			}, "")
+			seedTree(t, h, issue)
+			documents.documents[planDoc] = issue
+			documents.approvals[planDoc] = dispatch.Approval{LatestVersion: 1}
+			documents.givePlan(planDoc, 1, dispatch.DocumentBlock{ID: "intro", Type: "paragraph", Text: "No authored work exists."})
+			grant := newLiveClaim(t, h, issue, claim.RoleArchitect).grant(t)
+			reply := h.request(http.MethodPost, "/legion/v1/plans/register", PlanRegisterRequest{
+				GrantID: grant, Issue: issue, ArtifactID: planDoc, Version: 1,
+				Cancellations: []report.PlanTaskCancellation{{Task: "obsolete", Reason: "Retire the work."}},
+			}, nil)
+			requireTaskPlanRefusal(t, reply)
+			requireNoTaskPlanWrite(t, writes)
+		})
+	}
+}
+
 type taskPlanWireWrite struct {
 	dispatch.TaskPlanWrite
 	Actor struct{ ID string } `json:"actor"`
@@ -373,6 +574,41 @@ type taskPlanWireWrite struct {
 
 func newPlanWireHarness(t *testing.T, snapshots map[string]dispatch.WorkflowSnapshot, rejectIssue string) (*harness, *statusRecorder, <-chan taskPlanWireWrite) {
 	t.Helper()
+	return newPlanWireHarnessFailing(t, snapshots, rejectIssue, &workflowReadFaults{})
+}
+
+// workflowReadFaults holds the issues whose next workflow read the board fails.
+type workflowReadFaults struct {
+	mu    sync.Mutex
+	fails map[string]bool
+}
+
+func (f *workflowReadFaults) failNext(issue string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fails == nil {
+		f.fails = make(map[string]bool)
+	}
+	f.fails[issue] = true
+}
+
+// take reports whether the read of issue fails, and makes the read after it succeed.
+func (f *workflowReadFaults) take(issue string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	failed := f.fails[issue]
+	delete(f.fails, issue)
+	return failed
+}
+
+func (f *workflowReadFaults) pending(issue string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.fails[issue]
+}
+
+func newPlanWireHarnessFailing(t *testing.T, snapshots map[string]dispatch.WorkflowSnapshot, rejectIssue string, faults *workflowReadFaults) (*harness, *statusRecorder, <-chan taskPlanWireWrite) {
+	t.Helper()
 	writes := make(chan taskPlanWireWrite, 1)
 	board := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path, _ := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
@@ -380,6 +616,9 @@ func newPlanWireHarness(t *testing.T, snapshots map[string]dispatch.WorkflowSnap
 		snapshot, found := snapshots[issue]
 		id, planPath := strings.CutPrefix(tail, "plans/")
 		switch {
+		case found && r.Method == http.MethodGet && tail == "workflow" && faults.take(issue):
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(Failure{Code: "DISPATCH_UNAVAILABLE", Error: "Dispatch is unavailable"})
 		case found && r.Method == http.MethodGet && tail == "workflow":
 			_ = json.NewEncoder(w).Encode(snapshot)
 		case found && r.Method == http.MethodPut && planPath:

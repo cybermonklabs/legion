@@ -10,7 +10,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -22,7 +23,12 @@ type namedPersonFixture struct {
 
 func NewNamedPersonFixture(t *testing.T) namedPersonFixture {
 	t.Helper()
-	f := namedPersonFixture{AccessFixture: NewAccessFixture(t, TestServerOptions{})}
+	return NewNamedPersonFixtureOn(t, TestServerOptions{})
+}
+
+func NewNamedPersonFixtureOn(t *testing.T, options TestServerOptions) namedPersonFixture {
+	t.Helper()
+	f := namedPersonFixture{AccessFixture: NewAccessFixture(t, options)}
 	f.Issue = f.Project(t, apitest.NamedPersonProject)
 	for _, login := range []string{apitest.NamedPersonAuthor, apitest.NamedPersonSilent, apitest.NamedPersonUnlisted, apitest.NamedPersonOwnerListed, apitest.NamedPersonOwnerUnlisted} {
 		SeedMember(t, f.Database, f.Deps, login, "full", "")
@@ -62,8 +68,7 @@ func (f namedPersonFixture) writtenRows(t *testing.T) map[string]string {
 			coalesce((select jsonb_agg(to_jsonb(c) order by c.id)::text from comments c), '[]'),
 			coalesce((select jsonb_agg(to_jsonb(m) order by m.id)::text from messages m), '[]'),
 			coalesce((select jsonb_agg(to_jsonb(u) order by u.login, u.thread_id)::text from user_threads u), '[]'),
-			coalesce((select jsonb_agg(to_jsonb(e) - array['published_at', 'published_destinations', 'refused_destinations',
-				'attempt_count', 'next_attempt_at', 'publish_error', 'owed_keys', 'owed_seq'] order by e.id)::text from events e), '[]')
+			coalesce((select jsonb_agg(to_jsonb(e) order by e.id)::text from events e), '[]')
 	`).Scan(&issues, &artifacts, &asks, &comments, &messages, &threads, &events); err != nil {
 		t.Fatalf("read named-person writes: %v", err)
 	}
@@ -128,7 +133,7 @@ func (f *namedPersonFixture) MarkdownMentionResponse(t *testing.T, version strin
 		document := f.Send(t, http.MethodPost, "/api/v1/projects/"+project+"/artifacts",
 			map[string]string{"name": "notes.md", "content": "# Notes\n\nA project document."}, apitest.AccessOwner)
 		apitest.NamedPersonStatus(t, "seed mention target document", document, http.StatusCreated)
-		id = apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, document).Artifact.ID
+		id = apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, document).Artifact.ID
 	case strings.HasPrefix(route.Path, "/asks/"):
 		id = f.OpenAsk(t, id)
 	}
@@ -140,10 +145,10 @@ func (f *namedPersonFixture) MarkdownMentionResponse(t *testing.T, version strin
 
 func (f namedPersonFixture) SeedTargets(t *testing.T) apitest.NamedPersonTargets {
 	t.Helper()
-	closed := apitest.CreatedIssue(t, "seed an issue to close", f.Send(t, http.MethodPost, "/api/v1/issues",
+	closed := apitest.CreatedIssue(t, "seed an issue to close", f.Send(t, http.MethodPost, "/api/v2/issues",
 		map[string]string{"project": apitest.NamedPersonProject, "title": "Finished work", "spec": "# Finished work"}, apitest.AccessOwner))
 	closedAsk := f.OpenAsk(t, closed.Key)
-	apitest.NamedPersonStatus(t, "close issue", f.Send(t, http.MethodPatch, "/api/v1/issues/"+closed.Key,
+	apitest.NamedPersonStatus(t, "close issue", f.Send(t, http.MethodPatch, "/api/v2/issues/"+closed.Key,
 		map[string]string{"status": "done"}, apitest.AccessOwner), http.StatusOK)
 	answered := f.OpenAsk(t, f.Issue)
 	apitest.NamedPersonStatus(t, "answer ask", f.Send(t, http.MethodPost, "/api/v1/asks/"+answered+"/answer",
@@ -152,7 +157,7 @@ func (f namedPersonFixture) SeedTargets(t *testing.T) apitest.NamedPersonTargets
 	document := f.Send(t, http.MethodPost, "/api/v1/projects/"+apitest.NamedPersonProject+"/artifacts",
 		map[string]string{"name": "notes.md", "content": "# Notes\n\nA project document."}, apitest.AccessOwner)
 	apitest.NamedPersonStatus(t, "create project document", document, http.StatusCreated)
-	docID := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, document).Artifact.ID
+	docID := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, document).Artifact.ID
 	var linkedID string
 	if err := f.Database.Pool.QueryRow(t.Context(), `select id::text from artifacts where issue_key = $1 and is_primary`, f.Issue).Scan(&linkedID); err != nil {
 		t.Fatalf("read the issue's linked document: %v", err)
@@ -224,7 +229,14 @@ func (f namedPersonFixture) CheckNamedPersonRoute(t *testing.T, version string, 
 		accept(apitest.AccessRestricted, apitest.NamedPersonAuthor, true)
 		accept(apitest.AccessRestricted, apitest.AccessOwner, true)
 		accept(apitest.AccessOwner, apitest.NamedPersonOwnerListed, true)
-		accept(apitest.AccessOwner, apitest.NamedPersonOwnerUnlisted, false)
+		if asks := route.MentionEvent == "" && route.Path != "/issues/{id}"; asks {
+			id := openID()
+			before := f.writtenRows(t)
+			apitest.NamedPersonError(t, apitest.NamedPersonOwnerUnlisted, send(id, apitest.AccessOwner, apitest.NamedPersonOwnerUnlisted), http.StatusBadRequest, "ASSIGNEE_NOT_ALLOWED")
+			apitest.AssertUnchanged(t, apitest.NamedPersonOwnerUnlisted, before, f.writtenRows(t))
+		} else {
+			accept(apitest.AccessOwner, apitest.NamedPersonOwnerUnlisted, false)
+		}
 
 		if route.MarkdownMention() {
 			for _, named := range outside {

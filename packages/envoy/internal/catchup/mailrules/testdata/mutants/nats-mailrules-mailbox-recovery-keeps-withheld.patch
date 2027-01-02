@@ -1,0 +1,14 @@
+# nats-mailrules-mailbox-recovery-keeps-withheld: an unproved hidden copy survives recovery.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAMailboxRecoveryCutsEveryCopyField
+--- a/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
++++ b/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
+@@ -117,7 +117,7 @@
+ 			out.MustAsk = append(out.MustAsk, question)
+ 		}
+ 	}
+-	out.Withheld = clipRanges(record.Withheld, through)
++	out.Withheld = record.Withheld
+ 	out.PassedUnseen = retainUnseenCopy(record.PassedUnseen, through)
+ 	out.OthersPassedUnseen = retainUnseenCopy(record.OthersPassedUnseen, through)
+ 	return MailboxRecoveryDecision{Record: out, Write: true}

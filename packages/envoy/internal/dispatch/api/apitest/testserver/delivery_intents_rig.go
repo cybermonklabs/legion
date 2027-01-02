@@ -16,12 +16,38 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+type IntentRig struct {
+	*ReadAsBeforeRig
+	Served   *api.ServerForTest
+	Listened *apitest.ListenerLog
+}
+
+func NewIntentRig(t *testing.T, project string, listener *apitest.ReadAsBeforeListener, fake *clocktest.Fake, options TestServerOptions) *IntentRig {
+	t.Helper()
+	listened := apitest.NewListenerLog(t, listener.Url)
+	options.EnvoyURL = listened.Url
+	if fake == nil {
+		options.EnvoyTimeout = apitest.PastAnyRun
+	} else {
+		listener.Calls.On(fake)
+		options.Clock = fake
+	}
+	handler, database, _, served := NewRegisteredTestServer(t, options)
+	issue := apitest.CreateInteractionIssue(t, handler, project, "Deliveries read as before", "before")
+	return &IntentRig{
+		ReadAsBeforeRig: &ReadAsBeforeRig{Handler: handler, Database: database, Served: served, Listener: listener, Clock: fake, Issue: issue.Key},
+		Served:          served,
+		Listened:        listened,
+	}
+}
 
 func RelayOf(deps core.Deps) model.RelayFunc {
 	return api.ServerBackgroundForTest(DirectServer(deps)).RelayIntent
@@ -36,27 +62,40 @@ func RunRelayBeside(t *testing.T, served *api.ServerForTest) *apitest.RecordingO
 
 func runRelayBesideThrough(t *testing.T, served *api.ServerForTest, publisher outbox.Publisher) {
 	t.Helper()
-	runRelayBesideUntil(served, publisher, func(f func()) { testcleanup.Add(t, f) })
+	RunRelayBesideUntil(t, served, publisher, func(f func()) { testcleanup.Add(t, f) })
 }
 
-func runRelayBesideUntil(served *api.ServerForTest, publisher outbox.Publisher, atEnd func(func())) {
-	deps := outbox.Deps{
+// RunRelayBesideUntil runs the outbox of served until atEnd's functions run, woken for each event by a
+// notice hub of its own.
+func RunRelayBesideUntil(t *testing.T, served *api.ServerForTest, publisher outbox.Publisher, atEnd func(func())) {
+	t.Helper()
+	runOutboxOnItsOwnWake(t, relayBesideDeps(served, publisher), atEnd)
+}
+
+func runOutboxOnItsOwnWake(t *testing.T, deps outbox.Deps, atEnd func(func())) {
+	t.Helper()
+	notices := apitest.NewNoticeHub(deps.Store)
+	deps.Events = notices.Hub.Wake(events.EventsChannel)
+	notices.RunUntil(t, atEnd)
+	apitest.RunOutboxUntil(deps, atEnd)
+}
+
+func runRelayOnWake(served *api.ServerForTest, publisher outbox.Publisher, wake <-chan struct{}, atEnd func(func())) {
+	deps := relayBesideDeps(served, publisher)
+	deps.Events = wake
+	apitest.RunOutboxUntil(deps, atEnd)
+}
+
+func relayBesideDeps(served *api.ServerForTest, publisher outbox.Publisher) outbox.Deps {
+	return outbox.Deps{
 		Store: api.ServerDepsForTest(served).Store, Publisher: publisher,
 		Broker:     api.ServerDepsForTest(served).Events,
 		Listen:     api.ServerDepsForTest(served).Store.Pool.Listener,
 		RoleClaims: apitest.ClaimedRole{}, Sessions: apitest.ClaimedRole{},
-		Intents: api.ServerBackgroundForTest(served).RelayIntent,
+		Intents:         api.ServerBackgroundForTest(served).RelayIntent,
+		Undelivered:     api.ServerBackgroundForTest(served).Undelivered,
+		SessionCopyForm: api.ServerDepsForTest(served).SessionCopyForm,
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		outbox.New(deps).Run(ctx)
-	}()
-	atEnd(func() {
-		cancel()
-		<-stopped
-	})
 }
 
 func RelaySeededIntents(t *testing.T, served *api.ServerForTest, database *store.Store, posts ...string) {
@@ -125,6 +164,19 @@ func AwaitIntentsSettled(t *testing.T, database *store.Store, posts ...string) [
 	})
 }
 
+func AwaitIntentOfMessage(t *testing.T, database *store.Store, body string) (string, []model.DeliveryIntent) {
+	t.Helper()
+	intents := testwait.Until(t, fmt.Sprintf("the message %q to commit its delivery intent", body), func() ([]model.DeliveryIntent, bool) {
+		intents, err := ReadDeliveryIntents(context.Background(), database.Pool,
+			`post_id in (select id from comments where body = $1)`, body)
+		if err != nil {
+			t.Fatalf("read the delivery intents of the message %q: %v (delivery_intents is the table of dispatch://INFRA-7343's W2, and the writers commit their intents in it from its W3)", body, err)
+		}
+		return intents, len(intents) > 0
+	})
+	return intents[0].PostID, intents
+}
+
 func AwaitAttemptSettled(t *testing.T, database *store.Store, post, target string, attempt int) string {
 	t.Helper()
 	return awaitAttemptSettledStepping(t, database, post, target, attempt, nil)
@@ -154,7 +206,7 @@ func awaitAttemptSettledStepping(
 			`, post, target, attempt).Scan(&state)
 		} else {
 			err = database.Pool.QueryRow(context.Background(), `
-				select state from message_deliveries where message_id = $1 and attempt = $2
+				select state from comment_deliveries where comment_id = $1 and attempt = $2
 			`, post, attempt).Scan(&state)
 		}
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -193,12 +245,13 @@ func RelayOutOfItsRetriesStepping(t *testing.T, database *store.Store, step func
 		with aged as (
 			update delivery_intents
 			set created_at = case when starts_with(last_error, $2) then created_at
-			                      else created_at - interval '25 hours' end,
-			    first_tried_at = first_tried_at - interval '25 hours',
+			                      else created_at - interval '73 hours' end,
+			    first_tried_at = first_tried_at - case when starts_with(last_error, $2) then interval '1 hour'
+			                                           else interval '73 hours' end,
 			    next_attempt_at = now()
 			where post_id = any($1::uuid[]) and state = 'pending'
 			returning event_id)
-		update events set next_attempt_at = now()
+		update event_delivery_state set next_attempt_at = now()
 		where id in (select event_id from aged) and published_at is null
 	`, posts, contracts.NoLiveSession); err != nil {
 		t.Fatalf("age the pending delivery intents of %v past the relay's retries: %v", posts, err)

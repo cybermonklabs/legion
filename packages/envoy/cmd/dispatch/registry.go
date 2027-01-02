@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -25,7 +26,7 @@ const deregisterTimeout = 5 * time.Second
 const bootProbeTimeout = 30 * time.Second
 
 func joinRegistry(ctx context.Context, database *store.Store, instance processes.Instance,
-	assets []string, gate *readinessGate) (*processes.Registration, error) {
+	assets []string, gate *readinessGate, probe time.Duration) (*processes.Registration, error) {
 	precondition := func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		return readiness.CheckAssets(ctx, tx, instance.DashboardBuild, assets)
 	}
@@ -34,7 +35,7 @@ func joinRegistry(ctx context.Context, database *store.Store, instance processes
 		var registration *processes.Registration
 		var err error
 		if first || retryingConnection {
-			if _, err = database.Pool.HealthyWithin(ctx, bootProbeTimeout); err != nil {
+			if _, err = database.Pool.HealthyWithin(ctx, cmp.Or(probe, bootProbeTimeout)); err != nil {
 				err = fmt.Errorf("probe the database: %w", err)
 			}
 		}
@@ -98,9 +99,14 @@ func refreshRegistrySchema(ctx context.Context, registration *processes.Registra
 	}
 }
 
-func deregisterAfterDrain(registration *processes.Registration) func() {
-	return func() {
-		ctx, cancel := context.WithTimeout(context.Background(), deregisterTimeout)
+func deregisterAfterDrain(c clock.Clock, registration *processes.Registration) func(by time.Time) {
+	return func(by time.Time) {
+		now := c.Now()
+		own, pastExit := now.Add(deregisterTimeout), !now.Before(by)
+		if pastExit || own.Before(by) {
+			by = own
+		}
+		ctx, cancel := c.WithDeadline(context.Background(), by)
 		defer cancel()
 		if err := registration.Deregister(ctx); err != nil {
 			slog.Warn("dispatch: deregister this server process", "instance", registration.ID, "error", err)

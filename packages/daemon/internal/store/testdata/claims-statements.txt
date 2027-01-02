@@ -20,6 +20,7 @@
 # internal/record hold each of their lines except those of the kinds migration and index-build to
 # its index and bound. The internal/platform/pg line is the migrator's send of a migration's SQL.
 internal/platform/pg Pool.applyMigration 1 migration
+internal/record LiveTaskWorkers 1 issue
 internal/record Postgres.AgentWaiters 1 token
 internal/record Postgres.AncestorsOf 1 token
 internal/record Postgres.ArchitectIssueOfSession 1 session
@@ -57,6 +58,7 @@ internal/record Postgres.SlottedIssues 1 token
 internal/record Postgres.StepAgentClaims 1 issue
 internal/record Postgres.StoppedStep 1 token
 internal/record Postgres.TaskActsOf 1 token
+internal/record Postgres.TaskActsOfIssue 1 token
 internal/record Postgres.TreeIssues 1 token
 internal/record Postgres.UnclaimedKept 1 token
 internal/record Postgres.UnfilledIssues 1 token
@@ -79,7 +81,10 @@ internal/store Store.ClaimOfProjectTx 1 token
 internal/store Store.ClaimRole 1 token
 internal/store Store.ClaimStatesIn 1 issue
 internal/store Store.ClaimStep 1 token
+internal/store Store.ClearUnstartedTaskProcess 1 token
+internal/store Store.EndLostTaskSession 1 token
 internal/store Store.EveryShownIssueTx 1 project
+internal/store Store.FollowTaskSession 1 token
 internal/store Store.GrantClaim 1 issue
 internal/store Store.HasLegacySandboxClaims 1 live
 internal/store Store.HoldPodReplacement 1 token
@@ -91,12 +96,12 @@ internal/store Store.IssuesClaimsTx 1 issues
 internal/store Store.LeftPods 1 issue-probe
 internal/store Store.LiveClaimsTx 1 live
 internal/store Store.LongClaimIssues 1 shown
-internal/store Store.MergedHeads 1 issue
 internal/store Store.PlanAgents 1 token
 internal/store Store.PutClaimActivity 1 token
 internal/store Store.PutClaimStep 1 token
+internal/store Store.PutTaskClaimsIntoTheirIssuesTree 1 token
 internal/store Store.ReadClaim 1 token
-internal/store Store.RecordClaimsTx 1 live
+internal/store Store.RecordClaimsTx 1 issues
 internal/store Store.ReleasePodReplacement 1 token
 internal/store Store.RetireObsoleteWorkAtBoot 1 issue-probe
 internal/store Store.ShownClaimsPage 1 shown

@@ -1,0 +1,16 @@
+# nats-native-role-mail-read-unlisted: no crossing lets the role service read the state of the first stream of its mail.
+# package: ./natslayout/
+# must fail: TestTheRoleServiceReadsItsMailAtNative
+--- a/packages/envoy/natslayout/native.go
++++ b/packages/envoy/natslayout/native.go
+@@ -129,7 +129,9 @@ func declareNative() (Layout, error) {
+ 
+ 	n.right(ClientsAccount, OperatorAtNative().Publish)
+ 	n.right(CatchupStoreAccount, natsgrant.CatchupStore().Publish)
+-	n.right(RoleAccount, natsgrant.RoleStorage().Publish)
++	n.right(RoleAccount, slices.DeleteFunc(natsgrant.RoleStorage().Publish, func(right string) bool {
++		return right == jsAPI+"STREAM.INFO."+topology.RoleMailStream(0).Name()
++	}))
+ 	n.right(TopologyAccount, natsgrant.Topology().Publish)
+ 	n.right(StepDownAccount, natsgrant.StepDown().Publish)
+ 	n.right(FanoutAccount, natsgrant.Fanout().Publish)

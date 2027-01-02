@@ -64,13 +64,19 @@ export async function publishRoleHolders(
   await dispatchCall(
     base,
     "PUT",
-    issuePath(key, "/role-holders"),
+    `/api/v2/issues/${encodeURIComponent(key)}/role-holder-set`,
     { Authorization: `Bearer ${agentToken}` },
     {
       actor: { id: `legion-daemon:${key.slice(0, key.indexOf("-"))}`, kind: "session" },
       holders: Object.entries(holders).map(([role, holder]) => ({ role, session: holder })),
     }
   );
+}
+
+export function repositoryIdOf(ids: Readonly<Record<string, number>>, repository: string): number {
+  const id = ids[repository];
+  if (id === undefined) throw new Error(`the fixture names no GitHub id for ${repository}`);
+  return id;
 }
 
 export async function publishPullRequestEnvelope(

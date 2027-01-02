@@ -231,7 +231,7 @@ func relayOfParked(t *testing.T, pool *pgxpool.Pool, steps []record.DesignStep, 
 		}
 		outcome, err = record.RelayParkedDecision(t.Context(), tx, record.NewStore(), issue, parked, true,
 			record.ParkedDecision{Ref: notice.Ref, Decision: decision, Actor: notice.Actor, At: notice.Review.At, Seq: notice.Review.Seq,
-				Artifact: notice.Artifact, Version: notice.Version}, notice, steps)
+				Artifact: notice.Artifact, Version: notice.Version}, steps)
 		return err
 	})
 	return outcome

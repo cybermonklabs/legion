@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "The dry run of a result's record: the body POST /api/v2/issues/{key}/results takes, refused as the record refuses it before it writes, and otherwise answered 200 line, the result line the record would answer, with nothing recorded and no event appended. The line marks each run of consecutive dropped words with one … in its place. A closed issue, a screenshot and a check reworded while the record writes are refused by the record alone. A pass of a check of any when whose negative_control is absent, empty or whitespace alone is 400 NEGATIVE_CONTROL_REQUIRED, asked once the check is resolved, so after 400 UNKNOWN_CHECK; the record asks it again after 409 ISSUE_CLOSED. 404 ISSUE_NOT_FOUND.",
+    "description": "The dry run of a result's record: the body POST /api/v2/issues/{key}/results takes, refused as the record refuses it before it writes, and otherwise answered 200 line, the result line the record would answer, with nothing recorded and no event appended. The line carries the reading's words as written, joined by single spaces, but for each word that holds part of a credential: one the detector finds by gitleaks' default rules and the rules Dispatch adds to them (internal/redact/credentials/credentials.toml), also where a mark such as , . ) or : follows it, or a token of a form that Dispatch's logs mask (internal/credentialform). It marks each run of such words with one … in its place. It reads the first 4096 bytes of the reading, leaving out the word that limit runs through, and cuts what is left at a word boundary to 80 runes with … at the cut. A first word longer than that is cut inside it, before the letters, digits, - and _ that would end the cut, so the cut shortens no issue key. If that leaves nothing of the reading, the line carries none of it and no …. A closed issue, a screenshot and a check reworded while the record writes are refused by the record alone. A pass of a check of any when whose negative_control is absent, empty or whitespace alone is 400 NEGATIVE_CONTROL_REQUIRED, asked once the check is resolved, so after 400 UNKNOWN_CHECK; the record asks it again after 409 ISSUE_CLOSED. 404 ISSUE_NOT_FOUND.",
     "operationId": "postApiV2IssuesByKeyResultsDryRun",
     "parameters": [
       {
@@ -62,7 +62,7 @@
     },
     "responses": {
       "default": {
-        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
@@ -73,9 +73,9 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+              "$ref": "#/components/schemas/ProblemWithInvocationSteps"
             }
           }
         }
@@ -96,6 +96,11 @@
             "schema": {
               "$ref": "#/components/schemas/CheckResultDryRun"
             }
+          },
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
           }
         }
       },
@@ -111,14 +116,14 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblemWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
                 }
               ]
             }
@@ -153,6 +158,7 @@
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
       "INVALID_JSON": 400,
+      "INVALID_MARKDOWN": 400,
       "INVALID_QUERY": 400,
       "INVALID_UTF8": 400,
       "ISSUE_NOT_FOUND": 404,
@@ -171,6 +177,7 @@
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODIES_BUSY": 503,
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
       "RESULTS_ONLY_TOKEN": 403,
@@ -182,8 +189,10 @@
       "STALE_EPOCH": 409,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
+      "TRANSACTION_TIMEOUT": 503,
       "UNAUTHORIZED": 401,
-      "UNKNOWN_CHECK": 400
+      "UNKNOWN_CHECK": 400,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "project"
   }

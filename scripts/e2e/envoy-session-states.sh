@@ -96,6 +96,7 @@ mkdir -p "$evidence/logs" "$evidence/answers"
 . "$root/scripts/e2e/lib/transcript.sh"
 transcript_to "$evidence/transcript.log"
 
+secrets=
 work=$(mktemp -d "${TMPDIR:-/tmp}/envoy-session-states.$$.XXXXXXXX")
 export LEGION_E2E_RUN=$work
 
@@ -263,7 +264,7 @@ cleanup() {
     psql_env pg_dsn -X -q -v ON_ERROR_STOP=1 -c "drop database if exists \"$database\"" >/dev/null 2>&1 ||
       echo "could not drop database $database; drop it by hand" >&2
   fi
-  rm -rf "$work"
+  rm -rf "$work" ${secrets:+"$secrets"}
   [ -z "$measured_kill_latency" ] ||
     echo "   measured SIGKILL-to-gone latency: ${measured_kill_latency}s"
   [ "$ran" -eq "$passed" ] || [ "$status" -ne 0 ] || status=1
@@ -507,9 +508,10 @@ PATH=$host_bin:$PATH
 )
 
 if [ -n "$needs_model" ]; then
-  (umask 077 && tr -d '[:space:]' <"$model_key_file" >"$work/model-key")
-  [ -s "$work/model-key" ] || fail "LEGION_E2E_MODEL_KEY_FILE ($model_key_file) holds no key"
-  model_key_preflight "$model_base_url" "$work/model-key" "$work/model-header" \
+  secrets=$(mktemp -d -p /dev/shm envoy-session-states.XXXXXXXX) || fail "could not make a private directory in /dev/shm for the model key"
+  (umask 077 && tr -d '[:space:]' <"$model_key_file" >"$secrets/model-key")
+  [ -s "$secrets/model-key" ] || fail "LEGION_E2E_MODEL_KEY_FILE ($model_key_file) holds no key"
+  model_key_preflight "$model_base_url" "$secrets/model-key" "$secrets/model-header" \
     "LEGION_E2E_MODEL_KEY_FILE ($model_key_file)"
   note "the model endpoint accepts the key; Oh My Pi runs $model_id, Claude Code $claude_model"
 fi
@@ -519,9 +521,9 @@ echo "ok prerequisites"
 begin build
 go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener ||
   fail "./cmd/listener did not build"
-go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
+go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
   fail "./internal/testnats/cmd/natsd did not build"
-go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
+go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
   fail "./internal/testnats/cmd/fixturebuckets did not build"
 note "built the listener, natsd and fixturebuckets from this checkout"
 if [ -n "$needs_dispatch" ]; then
@@ -693,12 +695,12 @@ dispatch_cli() {
 make_issue() {
   local session=$1 title=$2
   dispatch_person GET /api/v1/whoami || return 1
-  if ! dispatch_api POST /api/v1/projects \
+  if ! dispatch_api POST /api/v2/projects \
     "$(jq -cn --arg k "$dispatch_project" --arg s "$session" --arg a "$dispatch_person_login" \
       '{key:$k,name:$k,default_assignee:$a,actor:{id:$s,kind:"session"}}')"; then
     { [ "$api_status" = 409 ] && jq -e '.code == "PROJECT_EXISTS"' "$answer" >/dev/null; } || return 1
   fi
-  dispatch_api POST /api/v1/issues \
+  dispatch_api POST /api/v2/issues \
     "$(jq -cn --arg p "$dispatch_project" --arg t "$title" --arg s "$session" \
       '{project:$p,title:$t,force:true,spec:"A session-state proof issue.",actor:{id:$s,kind:"session"}}')" || return 1
   jq -er .key "$answer"
@@ -711,7 +713,7 @@ write_omp_profile() {
   ln -sfT "$natives" "$work/home/.omp/natives"
   url=$model_base_url
   id=${model_id#*/}
-  key="'!cat $work/model-key'"
+  key="'!cat $secrets/model-key'"
   if [ -z "$needs_model" ]; then
     url=http://127.0.0.1:1
     id=rig-unreachable-model
@@ -827,7 +829,7 @@ claude_start() {
   local session=$1 flag=--session-id url=$model_base_url model=$claude_model key
   [ "${2:-}" != --resume ] || flag=--resume
   if [ -n "$needs_model" ]; then
-    key=$(cat "$work/model-key")
+    key=$(cat "$secrets/model-key")
   else
     url=http://127.0.0.1:1
     model=rig-unreachable-model
@@ -1084,7 +1086,7 @@ role_forwards_at_least() { [ "$(role_forwards "$1")" -ge "$2" ]; }
 
 outbox_event() {
   psql_env pg_dsn -X -At -q -v ON_ERROR_STOP=1 -c "\\connect \"$database\"" -c \
-    "select $3 from events where issue_key = '$1' and type = 'comment.created'
+    "select $3 from event_delivery where issue_key = '$1' and type = 'comment.created'
        and actor ->> 'kind' = 'user' and payload::text like '%$2%'"
 }
 
@@ -1100,11 +1102,11 @@ check_role_route_reaches_its_holder() {
     refuse "the session could not take the role $role: $(head -c 200 "$answer")" || return 1
   issue=$(make_issue "$omp_session" "A role route reaches its holder") ||
     refuse "could not create the proof's issue" || return 1
-  dispatch_api PATCH "/api/v1/issues/$issue" \
+  dispatch_api PATCH "/api/v2/issues/$issue" \
     "$(jq -cn --arg s "$omp_session" --arg r "$role" '{route:("role:" + $r),actor:{id:$s,kind:"session"}}')" ||
     refuse "routing $issue to role:$role answered $api_status: $(head -c 300 "$answer")" || return 1
   watch_role_forwards "$omp_session" || return 1
-  reached="(published_at is not null)::text || ' ' || ('notifications.role.$role' = any(published_destinations))::text"
+  reached="(published_at is not null)::text || ' ' || (published_destinations && array['notifications.role.$role', 'notifications.role._.$role'])::text"
   marker=ess-roleroute-$RANDOM$RANDOM
   note "$issue is routed to role:$role, whose holder is the live $omp_session"
   dispatch_person POST "/api/v1/issues/$issue/comments" \
@@ -1478,7 +1480,7 @@ unchanged_heartbeats_window() {
       now=$(observed "$end" "$host" "${record}_revision")
       mapfile -t at < <(record_puts "$tally" "$host" "$record")
       if counted "$was" && counted "$now" && [ "$now" != "$was" ] && [ "${#at[@]}" -eq 0 ]; then
-        failed+=("the $host session $session's $(record_name "$record") moved from revision $was to $now over the window by no write the watcher saw")
+        failed+=("the $host session $session's $(record_name "$record") moved from revision $was to $now over the window by no write the watcher saw: a watcher of the session's key in the buckets envoy_sessions, envoy_interests and envoy_known_sessions, started before the window's first read, sees each write that a bucket stored, and none that it refused")
       fi
     done
     mapfile -t at < <(record_puts "$tally" "$host" known)
@@ -1488,7 +1490,7 @@ unchanged_heartbeats_window() {
       failed+=("the $host session $session's $(record_name interest) was written $puts times before the end read and its $(record_name known) ${#at[@]} times, where a full registration that writes the first writes the second too")
     fi
     if [ "${#at[@]}" -eq 0 ]; then
-      failed+=("the $host session $session took no full registration in the ${quiet_window}s window, which lasts longer than the listener trusts a kept registration at the most")
+      failed+=("the $host session $session took no full registration in the ${quiet_window}s window, which lasts longer than the listener trusts a kept registration at the most: a listener trusts a kept registration for 10 to 15 minutes from the session's last full registration, so that trust ends inside the window for both sessions, and each session must take a full registration in the window, and can take a second one, since its trust can already be some minutes old when the window starts")
       continue
     fi
     went_full=$((went_full + ${#at[@]}))
@@ -1505,7 +1507,7 @@ unchanged_heartbeats_window() {
   done
   if counted "$full_start" && counted "$full_end" &&
     { [ "$full_delta" -lt 0 ] || [ "$full_delta" -gt "$went_full" ]; }; then
-    failed+=("envoy_listener_registrations_total{path=\"full\"} read $full_start at the window's start and $full_end at its end, and the two sessions' known records were written $went_full times, where a session takes the full path only when the listener's trust in its kept registration ends, and has that record written then")
+    failed+=("envoy_listener_registrations_total{path=\"full\"} read $full_start at the window's start and $full_end at its end, and the two sessions' known records were written $went_full times, where a session takes the full path only when the listener's trust in its kept registration ends, and has that record written then: listener A's counter envoy_listener_registrations_total has no session label, so the check tells a session's full registration by the write of its known record, and the known record's writes count until the watcher stops, a moment after the end read, since the counter rises before a full registration writes that record")
   fi
   for record in interest known; do
     puts=$(jq -r --arg field "${record}_puts_at_ms" \
@@ -1526,7 +1528,7 @@ unchanged_heartbeats_window() {
       session=$(observed "$tally" "$host" session_id)
       puts=$(observed "$tally" "$host" entry_puts)
       if counted "$puts" && [ "$((puts - excess))" -lt "$unchanged_per_session" ]; then
-        failed+=("the $host session $session's entry in envoy_sessions was written $puts times over the ${quiet_window}s window, of which up to $excess may be writes other than its unchanged registrations, leaving $((puts - excess)) under the $unchanged_per_session asked of each session")
+        failed+=("the $host session $session's entry in envoy_sessions was written $puts times over the ${quiet_window}s window, of which up to $excess may be writes other than its unchanged registrations, leaving $((puts - excess)) under the $unchanged_per_session asked of each session: an unchanged registration is one compare-and-swap of the session's entry, and the writes that may be something else are the two sessions' total less the rise of {path=\"unchanged\"}, plus two, and never fewer than 0: the two are the other session's heartbeats that the rise can hold and the watcher not see inside the window, one at each read")
       fi
     done
     if counted "$total" && counted "$delta" && counted "$full_delta" &&

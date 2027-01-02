@@ -76,12 +76,18 @@ func rewriteWithout(t *testing.T, js natsgo.JetStreamContext, bucket, key string
 
 func registerScoped(t *testing.T, known *session.KnownSessions, principal string, projects []string, sessionIDs ...string) {
 	t.Helper()
+	registerScope(t, known, session.NewKnownScope(principal, session.TokenProjects{Named: projects}), sessionIDs...)
+}
+
+func registerScope(t *testing.T, known *session.KnownSessions, scope *session.KnownScope, sessionIDs ...string) {
+	t.Helper()
+	principal, projects := scope.Principal(), scope.Projects()
 	for _, sessionID := range sessionIDs {
 		admission, err := known.AdmitRegistration(testwait.Context(t), sessionID, principal, nil, nil)
 		if err != nil {
 			t.Fatalf("admit %s: %v", sessionID, err)
 		}
-		if err := known.RecordRegistrationWithin(testwait.Context(t), admission, session.KnownSession{SessionID: sessionID, Principal: principal, Scope: session.NewKnownScope(principal, projects)}, nil); err != nil {
+		if err := known.RecordRegistrationWithin(testwait.Context(t), admission, session.KnownSession{SessionID: sessionID, Principal: principal, Scope: scope}, nil); err != nil {
 			t.Fatalf("record %s: %v", sessionID, err)
 		}
 		testwait.Eventually(t, "the copy of "+sessionID+"'s record", func() bool {
@@ -132,14 +138,15 @@ func TestAPrivateFrameIsGivenBackToASessionWhoseCredentialNoWriteRecorded(t *tes
 		{"an entry with no credential mark, a frame the readers cannot place", private, "ses_unrecorded", infraEvent, ambiguous, frameGiveBack},
 		{"an entry with no credential mark, a public project's frame", private, "ses_unrecorded", infraEvent, nil, framePass},
 		{"an entry with no credential mark, no project private", public, "ses_unrecorded", privEvent, nil, framePass},
-		{"a recorded service registration (control)", private, "ses_service", privEvent, nil, framePass},
+		{"a registration without a token", private, "ses_service", privEvent, nil, frameDrop},
+		{"a registration without a token, a public project's frame", private, "ses_service", infraEvent, nil, framePass},
 	} {
 		m := &sessionRelays{sessions: rig.deps.sessions, private: row.copied}
 		if got := m.privateWithholds(row.session, bus.SessionMessage{Subject: row.subject, Data: row.data}); got.action != row.want {
 			t.Errorf("%s: action %d (%q), want %d", row.name, got.action, got.reason, row.want)
 		}
 	}
-	if err := rig.deps.sessions.Put("ses_unrecorded", session.SessionEntry{MachineID: "test-machine", Projects: []string{"INFRA"}, BrokerToken: true}); err != nil {
+	if err := rig.deps.sessions.Put("ses_unrecorded", session.SessionEntry{MachineID: "test-machine", Projects: []string{"INFRA"}, BrokerToken: true, ProjectsCheckedAt: time.Now().UnixMilli()}); err != nil {
 		t.Fatal(err)
 	}
 	testwait.Eventually(t, "the registry's copy of the next registration", func() bool {
@@ -149,6 +156,71 @@ func TestAPrivateFrameIsGivenBackToASessionWhoseCredentialNoWriteRecorded(t *tes
 	m := &sessionRelays{sessions: rig.deps.sessions, private: private}
 	if got := m.privateWithholds("ses_unrecorded", bus.SessionMessage{Subject: privEvent, Data: nil}); got.action != frameDrop {
 		t.Errorf("after a registration with a token naming INFRA: action %d (%q), want a drop", got.action, got.reason)
+	}
+}
+
+func TestMailProjectConfirmationAgeDoesNotHideARegisteredSession(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		checkedAt int64
+	}{
+		{"no confirmation", 0},
+		{"expired confirmation", time.Now().Add(-10 * time.Minute).UnixMilli()},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateRig(t)
+			rig.ownedPrivRole(t)
+			rig.makePrivate(t, "PRIV")
+			rig.makePrivate(t, "OTHER")
+			entry, err := rig.deps.sessions.Get(privOwner)
+			if err != nil {
+				t.Fatal(err)
+			}
+			entry.ProjectsCheckedAt = row.checkedAt
+			if err := rig.deps.sessions.Put(privOwner, entry); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Eventually(t, "the registry's copy of the old project confirmation", func() bool {
+				entry, err := rig.deps.sessions.Get(privOwner)
+				return err == nil && entry.ProjectsCheckedAt == row.checkedAt
+			})
+			relays := &sessionRelays{sessions: rig.deps.sessions, private: rig.private}
+			for _, frame := range []struct {
+				subject string
+				want    frameAction
+			}{
+				{privEvent, frameGiveBack},
+				{infraEvent, framePass},
+			} {
+				if verdict := relays.privateWithholds(privOwner, bus.SessionMessage{Subject: frame.subject}); verdict.action != frame.want {
+					t.Errorf("%s: action %d (%q), want %d", frame.subject, verdict.action, verdict.reason, frame.want)
+				}
+			}
+			outsider := rig.namedToken(privIntruder, "INFRA")
+			requireStatus(t, rig.sendTo(t, outsider, privOwner), http.StatusNotFound, "the outsider's send")
+			if storedOn(t, rig, privOwner) {
+				t.Error("the outsider's refused send stored a message")
+			}
+			member := rig.personToken(privIntruder, "INFRA", "PRIV")
+			call := func(method, path, body string) *httptest.ResponseRecorder {
+				return rig.call(t, method, member, path, body)
+			}
+			if _, shown := listed(t, call(http.MethodGet, "/v1/sessions", ""))[privOwner]; !shown {
+				t.Error("the member's session list hid the registered session")
+			}
+			if _, shown := readInterestRows(t, call(http.MethodGet, "/v1/interests/", ""), "/v1/interests/")[privOwner]; !shown {
+				t.Error("the member's interest list hid the registered session")
+			}
+			for _, path := range []string{"/v1/registry/" + privOwner, "/v1/interests/" + privOwner, "/v1/roles/" + privRole} {
+				requireStatus(t, call(http.MethodGet, path, ""), http.StatusOK, "the member's read of "+path)
+			}
+			requireStatus(t, rig.sendTo(t, member, privOwner), http.StatusOK, "the member's send")
+			if !storedOn(t, rig, privOwner) {
+				t.Error("the member's send stored no message")
+			}
+		})
 	}
 }
 
@@ -249,11 +321,11 @@ func TestASessionWhoseScopeNoRegistrationRecordedIsHiddenWhileAPrivateProjectIsU
 			return rig.call(t, method, token, path, body)
 		})
 	})
-	t.Run("the shared bearer (control)", func(t *testing.T) {
+	t.Run("Dispatch account (control)", func(t *testing.T) {
 		t.Parallel()
 		rig := setUp(t, true)
 		reached(t, rig, func(method, path, body string) *httptest.ResponseRecorder {
-			return rig.callShared(t, method, path, body)
+			return rig.callDispatch(t, method, path, body)
 		})
 	})
 }
@@ -294,22 +366,27 @@ func TestAReadThatNeedsAKnownRecordTheStoreDoesNotAnswerIs503(t *testing.T) {
 		rig := setUp(t, false)
 		requireStatus(t, rig.call(t, http.MethodGet, rig.namedToken(privIntruder, "INFRA"), paths[0], ""), http.StatusOK, "GET "+paths[0])
 	})
-	t.Run("the shared bearer (control)", func(t *testing.T) {
+	t.Run("the shared bearer", func(t *testing.T) {
 		t.Parallel()
 		rig := setUp(t, true)
-		requireStatus(t, rig.callShared(t, http.MethodGet, paths[0], ""), http.StatusOK, "GET "+paths[0])
+		answer := rig.callShared(t, http.MethodGet, paths[0], "")
+		requireStatus(t, answer, http.StatusServiceUnavailable, "GET "+paths[0])
+		if answer.Header().Get("Retry-After") != "1" {
+			t.Errorf("GET %s: Retry-After %q, want 1", paths[0], answer.Header().Get("Retry-After"))
+		}
+		requireStatus(t, rig.callDispatch(t, http.MethodGet, paths[0], ""), http.StatusOK, "Dispatch's read")
 	})
 }
 
 func TestAStoppedSessionIsJudgedByOneRegistrationsScope(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
-	hold := &privateHold{named: []string{"INFRA"}, source: listedCopy("PRIV")}
+	hold := &privateHold{allowed: []string{"INFRA"}, source: listedCopy("PRIV")}
 	entry := func(projects ...string) session.SessionEntry {
 		return session.SessionEntry{MachineID: "test-machine", Projects: projects, BrokerToken: true, UpdatedAt: 2_000, CredentialAt: 2_000}
 	}
 	record := func(lastSeen int64, projects ...string) session.KnownSession {
-		return session.KnownSession{Principal: "p", PrincipalRecorded: true, Scope: session.NewKnownScope("p", projects), LastSeen: lastSeen}
+		return session.KnownSession{Principal: "p", PrincipalRecorded: true, Scope: session.NewKnownScope("p", session.TokenProjects{Named: projects}), LastSeen: lastSeen}
 	}
 	for _, row := range []struct {
 		name     string
@@ -322,12 +399,14 @@ func TestAStoppedSessionIsJudgedByOneRegistrationsScope(t *testing.T) {
 		{"a record naming PUB written since an entry naming PRIV", entry("PRIV"), record(3_000, "PUB"), true, true},
 		{"an entry naming PUB after a record naming PRIV (control)", entry("PUB"), record(1_000, "PRIV"), true, false},
 		{"both naming PUB (control)", entry("PUB"), record(3_000, "PUB"), true, false},
+		{"a legacy entry with no machine naming PRIV after a record naming PUB", session.SessionEntry{Projects: []string{"PRIV"}, BrokerToken: true, UpdatedAt: 2_000, CredentialAt: 2_000}, record(1_000, "PUB"), true, true},
+		{"a legacy entry with a machine and no registration time naming PRIV under a record naming PUB", session.SessionEntry{MachineID: "other-machine", Projects: []string{"PRIV"}, BrokerToken: true}, record(1_000, "PUB"), true, true},
 		{"the entry alone naming PRIV", entry("PRIV"), session.KnownSession{}, false, true},
 		{"the record alone naming PRIV", session.SessionEntry{}, record(1_000, "PRIV"), true, true},
 		{"the record alone naming PUB (control)", session.SessionEntry{}, record(1_000, "PUB"), true, false},
 		{"a record no registration of this build scoped", session.SessionEntry{}, session.KnownSession{Principal: "p", PrincipalRecorded: true, LastSeen: 1_000}, true, true},
 	} {
-		scopes, held, err := stoppedScopes(rig.deps.known, row.entry, row.record, row.recorded)
+		scopes, held, err := stoppedScopes(rig.deps.known.Look(), row.entry, row.record, row.recorded)
 		if err != nil || !held {
 			t.Errorf("%s: stoppedScopes answered held %t, %v", row.name, held, err)
 			continue
@@ -336,10 +415,10 @@ func TestAStoppedSessionIsJudgedByOneRegistrationsScope(t *testing.T) {
 			t.Errorf("%s: hidden %t, %v; want %t", row.name, hidden, err, row.hidden)
 		}
 	}
-	if _, held, err := stoppedScopes(rig.deps.known, session.SessionEntry{}, session.KnownSession{}, false); err != nil || held {
+	if _, held, err := stoppedScopes(rig.deps.known.Look(), session.SessionEntry{}, session.KnownSession{}, false); err != nil || held {
 		t.Errorf("a session neither store holds: held %t, %v; want neither", held, err)
 	}
-	if _, _, err := stoppedScopes(nil, entry("PUB"), session.KnownSession{}, false); !errors.Is(err, session.ErrKnownSessionsUnavailable) {
+	if _, _, err := stoppedScopes((*session.KnownSessions)(nil).Look(), entry("PUB"), session.KnownSession{}, false); !errors.Is(err, session.ErrKnownSessionsUnavailable) {
 		t.Errorf("a store that does not answer: %v, want ErrKnownSessionsUnavailable", err)
 	}
 }
@@ -364,7 +443,10 @@ func TestARoleClaimWritesTheCredentialTheRelayHoldsTheSessionTo(t *testing.T) {
 		{"a broker registration claimed on the shared bearer", func(rig *privateRig) *httptest.ResponseRecorder {
 			return rig.subscribe(t, rig.namedToken(privIntruder, "INFRA"), privIntruder, issueWild)
 		}, sharedClaim, true},
-		{"a service registration claimed on the shared bearer (control)", shared, sharedClaim, false},
+		{"a registration without a token claimed with a token naming PRIV (control)", shared, func(rig *privateRig) *httptest.ResponseRecorder {
+			return rig.claimAs(t, rig.personToken(privIntruder, "INFRA", "PRIV"), privIntruder, "lead-reviewer")
+		}, false},
+		{"a registration without a token claimed on the shared bearer", shared, sharedClaim, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -377,9 +459,7 @@ func TestARoleClaimWritesTheCredentialTheRelayHoldsTheSessionTo(t *testing.T) {
 			marker, _ := rig.storeEvent(t, infraEvent)
 			if row.withheld {
 				standIn.noneBefore(t, marker)
-				if got := rig.withheld(t, withheldPrivateProject); got != 1 {
-					t.Errorf("envoy_private_frames_withheld_total{reason=%q} = %d, want 1", withheldPrivateProject, got)
-				}
+				rig.awaitWithheld(t, withheldPrivateProject, 1, "PRIV's event")
 				return
 			}
 			if first := receiveFrames(t, standIn, 1)[0]; first.item.EventID != priv.EventID {
@@ -392,9 +472,6 @@ func TestARoleClaimWritesTheCredentialTheRelayHoldsTheSessionTo(t *testing.T) {
 	}
 }
 
-// TestAFailedReadOfAPrivateIssuesAgentsReadsAsNoAgentToAnOutsider: each fault stops or changes a read
-// of the private issue's agents, as the answer to a caller of its project shows. An outsider's answer
-// stays that of an issue with no agent, and so do the requests it costs the registry.
 func TestAFailedReadOfAPrivateIssuesAgentsReadsAsNoAgentToAnOutsider(t *testing.T) {
 	t.Parallel()
 	architect := func(sessionID, issue string) legionagents.Entry {
@@ -643,10 +720,10 @@ func TestPrivateProjectsLegionAgentsAndSuccessorsAreHiddenFromATokenThatDoesNotN
 		token := rig.personToken(privIntruder, "INFRA", "PRIV")
 		shows(t, func(path string) *httptest.ResponseRecorder { return rig.call(t, http.MethodGet, token, path, "") })
 	})
-	t.Run("the shared bearer (control)", func(t *testing.T) {
+	t.Run("Dispatch account (control)", func(t *testing.T) {
 		t.Parallel()
 		rig := setUp(t, true)
-		shows(t, func(path string) *httptest.ResponseRecorder { return rig.callShared(t, http.MethodGet, path, "") })
+		shows(t, func(path string) *httptest.ResponseRecorder { return rig.callDispatch(t, http.MethodGet, path, "") })
 	})
 }
 
@@ -725,11 +802,11 @@ func TestAHolderThePrivateRuleHidesIsNamedByNoRefusalSendOrLapsedRead(t *testing
 			return rig.call(t, method, token, path, body)
 		}, rig)
 	})
-	t.Run("the shared bearer (control)", func(t *testing.T) {
+	t.Run("Dispatch account (control)", func(t *testing.T) {
 		t.Parallel()
 		rig := setUp(t, true)
 		names(t, func(method, path, body string) *httptest.ResponseRecorder {
-			return rig.callShared(t, method, path, body)
+			return rig.callDispatch(t, method, path, body)
 		}, rig)
 	})
 }
@@ -738,9 +815,11 @@ func TestAFrameTheReadersCannotPlaceIsWithheldWhileAPrivateProjectIsUnnamed(t *t
 	t.Parallel()
 	rig := newPrivateRig(t)
 	for id, entry := range map[string]session.SessionEntry{
-		payloadSession:  {MachineID: "test-machine", Projects: []string{"INFRA"}, BrokerToken: true},
-		"ses_priv_name": {MachineID: "test-machine", Projects: []string{"INFRA", "PRIV"}, BrokerToken: true},
-		"ses_service":   {MachineID: "test-machine", Projects: []string{}},
+		payloadSession:    {MachineID: "test-machine", Projects: []string{"INFRA"}, BrokerToken: true, ProjectsCheckedAt: time.Now().UnixMilli()},
+		"ses_priv_name":   {MachineID: "test-machine", Projects: []string{"INFRA", "PRIV"}, BrokerToken: true, ProjectsCheckedAt: time.Now().UnixMilli()},
+		"ses_service":     {MachineID: "test-machine", Projects: []string{}},
+		"ses_unconfirmed": {MachineID: "test-machine", Projects: []string{"INFRA", "PRIV"}, BrokerToken: true},
+		"ses_stale":       {MachineID: "test-machine", Projects: []string{"INFRA", "PRIV"}, BrokerToken: true, ProjectsCheckedAt: time.Now().Add(-10 * time.Minute).UnixMilli()},
 	} {
 		if err := rig.deps.sessions.Put(id, entry); err != nil {
 			t.Fatal(err)
@@ -771,7 +850,9 @@ func TestAFrameTheReadersCannotPlaceIsWithheldWhileAPrivateProjectIsUnnamed(t *t
 			{"a token naming only INFRA, no list", newPrivateProjects(nil, logging.New("test")), payloadSession, frameGiveBack},
 			{"a token naming only INFRA, PRIV public (control)", listedCopy(), payloadSession, framePass},
 			{"a token naming PRIV (control)", listedCopy("PRIV"), "ses_priv_name", framePass},
-			{"a service session (control)", listedCopy("PRIV"), "ses_service", framePass},
+			{"a session without a token", listedCopy("PRIV"), "ses_service", frameDrop},
+			{"a broker entry without project confirmation", listedCopy("PRIV"), "ses_unconfirmed", frameGiveBack},
+			{"a broker entry whose project confirmation expired", listedCopy("PRIV"), "ses_stale", frameGiveBack},
 		} {
 			got := (&sessionRelays{sessions: rig.deps.sessions, private: verdict.copied}).privateWithholds(verdict.session, msg)
 			if got.action != verdict.want || (verdict.want == frameDrop && got.reason != row.reason) {
@@ -793,11 +874,9 @@ func TestAFrameTheReadersCannotPlaceIsWithheldWhileAPrivateProjectIsUnnamed(t *t
 	}
 	marker, _ := rig.storeEvent(t, infraEvent)
 	standIn.noneBefore(t, marker)
-	requireCounts(t, rig.met, refused)
+	awaitCounts(t, rig.met, refused)
 	for reason, count := range withheld {
-		if got := rig.withheld(t, reason); got != count {
-			t.Errorf("envoy_private_frames_withheld_total{reason=%q} = %d, want %d", reason, got, count)
-		}
+		rig.awaitWithheld(t, reason, count, "the frames that no reader can place")
 	}
 }
 
@@ -807,10 +886,11 @@ func TestASendHeldToThePrivateRuleIsRetriedWhileTheTargetsLegionEntryCannotBeRea
 	body := fmt.Sprintf(`{"target_session":%q,"source_session":%q,"message":"for the agent"}`, target, privIntruder)
 	for _, registry := range []struct {
 		name string
+		code string
 		open func(t *testing.T, rig *privateRig) *legionAgentRegistry
 	}{
-		{"the registry is not open", func(*testing.T, *privateRig) *legionAgentRegistry { return newLegionAgentRegistry(nil) }},
-		{"the registry's read fails", func(t *testing.T, rig *privateRig) *legionAgentRegistry {
+		{"the registry is not open", listenerwire.CodeLegionRegistryUnavailable, func(*testing.T, *privateRig) *legionAgentRegistry { return newLegionAgentRegistry(nil) }},
+		{"the registry's read fails", listenerwire.CodeBusUnanswered, func(t *testing.T, rig *privateRig) *legionAgentRegistry {
 			conn := testnats.Connect(t, rig.url)
 			store, err := legionagents.Open(t.Context(), conn, legionagents.WithReplicas(1))
 			if err != nil {
@@ -819,7 +899,7 @@ func TestASendHeldToThePrivateRuleIsRetriedWhileTheTargetsLegionEntryCannotBeRea
 			conn.Close()
 			return newLegionAgentRegistry(store)
 		}},
-		{"the registry's read is refused", func(t *testing.T, _ *privateRig) *legionAgentRegistry {
+		{"the registry's read is refused", listenerwire.CodeBusUnanswered, func(t *testing.T, _ *privateRig) *legionAgentRegistry {
 			adminSeed, adminPublic := testnats.User(t)
 			readerSeed, readerPublic := testnats.User(t)
 			_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
@@ -873,8 +953,8 @@ func TestASendHeldToThePrivateRuleIsRetriedWhileTheTargetsLegionEntryCannotBeRea
 					t.Errorf("the send's Retry-After is %q, want 1", answer.Header().Get("Retry-After"))
 				}
 				var refusal listenerwire.APIError
-				if err := json.Unmarshal(answer.Body.Bytes(), &refusal); err != nil || refusal.Error != busUnansweredPrefix+": "+errLegionEntryUnread.Error() {
-					t.Errorf("the send's error is %s (%v), want the unreadable entry's alone, naming no cause", answer.Body.String(), err)
+				if err := json.Unmarshal(answer.Body.Bytes(), &refusal); err != nil || refusal.Error != busUnansweredPrefix+": "+errLegionEntryUnread.Error() || refusal.Code != registry.code {
+					t.Errorf("the send answered %s (%v), want the unreadable entry's error alone, naming no cause, and code %q", answer.Body.String(), err, registry.code)
 				}
 				if storedOn(t, rig, target) {
 					t.Errorf("the refused send stored a message on %s", contracts.LegacyAgentSubject(target))
@@ -886,10 +966,10 @@ func TestASendHeldToThePrivateRuleIsRetriedWhileTheTargetsLegionEntryCannotBeRea
 				rig := setUp(t, false)
 				fallsBack(t, rig, rig.call(t, http.MethodPost, rig.namedToken(privIntruder, "INFRA"), sendRoute, body))
 			})
-			t.Run("the shared bearer (control)", func(t *testing.T) {
+			t.Run("Dispatch account (control)", func(t *testing.T) {
 				t.Parallel()
 				rig := setUp(t, true)
-				fallsBack(t, rig, rig.callShared(t, http.MethodPost, sendRoute, body))
+				fallsBack(t, rig, rig.callDispatch(t, http.MethodPost, sendRoute, body))
 			})
 		})
 	}
@@ -985,6 +1065,77 @@ func TestARefusedReadOfThePrivateProjectsIsAskedAgainOnlyAfterAMinute(t *testing
 	}
 }
 
+func TestARecordAllowsOnlyTheTopicsOfItsOwnProjects(t *testing.T) {
+	t.Parallel()
+	const team, infra, private = "notifications.team.authorization", contracts.DispatchRecordTopicPrefix + "INFRA.>", contracts.DispatchRecordTopicPrefix + "PRIV.>"
+	const lane, two, pub = contracts.RoleTopicPrefix + "PRIV.reviewer", "notifications.github.acme.two.>", "notifications.github.acme.pub.>"
+	const principal = "person:outside@example.com"
+	topics := []string{team, infra, private, lane, two}
+	scope := func(named, refused []string, brokerToken bool) *session.KnownScope {
+		return session.NewKnownScope(principal, session.TokenProjects{Named: named, Refused: refused}).WithCredential(brokerToken)
+	}
+	both := []string{"INFRA", "PRIV"}
+	listed := func() *listenerDeps { return &listenerDeps{privateProjects: listedCopy("PRIV")} }
+	unread := func() *listenerDeps {
+		return &listenerDeps{privateProjects: newPrivateProjects(nil, logging.New("test"))}
+	}
+	answers := func(projects ...string) func() *listenerDeps {
+		return func() *listenerDeps {
+			repositories := map[string]string{"INFRA": "acme/two", "PRIV": "acme/priv"}
+			edge := &edgeRepositories{now: time.Now, answers: map[string]repositoryAnswer{}}
+			for _, project := range projects {
+				edge.answers[project] = repositoryAnswer{repositories: []string{repositories[project]}, readAt: time.Now()}
+			}
+			return &listenerDeps{repositories: edge}
+		}
+	}
+	for _, row := range []struct {
+		name         string
+		deps         func() *listenerDeps
+		scope        *session.KnownScope
+		topics, want []string
+	}{
+		{"the record's projects hold the private one", listed, scope(both, nil, true), topics, topics},
+		{"the record's projects do not", listed, scope([]string{"INFRA"}, nil, true), topics, []string{team, infra, two}},
+		{"Dispatch refused the session's person the private one", listed, scope(both, []string{"PRIV"}, true), topics, []string{team, infra, two}},
+		{"a session with no token of its own", listed, scope(nil, nil, false), topics, []string{team, infra, two}},
+		{"a record with no scope", listed, nil, topics, nil},
+		{"the private projects cannot be read", unread, scope([]string{"INFRA"}, nil, true), topics, []string{team, infra, two}},
+		{"an edge, and a project of the record holds the repository", answers(both...), scope(both, nil, true), []string{two, pub}, []string{two}},
+		{"an edge, and no project of the record holds it", answers(both...), scope([]string{"PRIV"}, nil, true), []string{two, pub}, nil},
+		{"an edge that has no answer for one project of the record", answers("INFRA"), scope(both, nil, true), []string{two, pub}, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			record := session.KnownSession{SessionID: "ses_judged_by_its_record", Principal: principal, PrincipalRecorded: true, Scope: row.scope}
+			if got := row.deps().allowedByRecord(row.topics)(record); !slices.Equal(got, row.want) {
+				t.Errorf("the record may name %v of %v, want %v", got, row.topics, row.want)
+			}
+		})
+	}
+}
+
+func TestARecordIsJudgedByTheListOfPrivateProjectsAtEachLook(t *testing.T) {
+	t.Parallel()
+	infra, priv := contracts.DispatchRecordTopicPrefix+"INFRA.>", contracts.DispatchRecordTopicPrefix+"PRIV.>"
+	const principal = "person:outside@example.com"
+	record := session.KnownSession{SessionID: "ses_judged_at_each_look", Principal: principal, PrincipalRecorded: true,
+		Scope: session.NewKnownScope(principal, session.TokenProjects{Named: []string{"INFRA"}}).WithCredential(true)}
+	private := listedCopy()
+	restored := (&listenerDeps{privateProjects: private}).restoredTopics(record.SessionID, []string{infra, priv}, session.KnownSession{}, nil, nil)
+	for _, look := range []struct {
+		private, want []string
+	}{
+		{nil, []string{infra, priv}},
+		{[]string{"PRIV"}, []string{infra}},
+	} {
+		private.recordRead(look.private, "", private.now())
+		if got := restored.Allowed(record); !slices.Equal(got, look.want) {
+			t.Errorf("with %v private, the record may name %v, want %v", look.private, got, look.want)
+		}
+	}
+}
+
 func TestAHolderWithAKnownRevisionAndNoCachedRegistrationIsStillHidden(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
@@ -1012,7 +1163,7 @@ func TestAHolderWithAKnownRevisionAndNoCachedRegistrationIsStillHidden(t *testin
 		named  []string
 		hidden bool
 	}{{[]string{"INFRA"}, true}, {[]string{"INFRA", "PRIV"}, false}} {
-		hold := &privateHold{named: row.named, source: listedCopy("PRIV")}
+		hold := &privateHold{allowed: row.named, source: listedCopy("PRIV")}
 		if hidden, err := hold.hidesHolder(rig.deps.sessions, rig.deps.known, holder, read); err != nil || hidden != row.hidden {
 			t.Errorf("a caller naming %v sees hidden %t (%v), want %t", row.named, hidden, err, row.hidden)
 		}

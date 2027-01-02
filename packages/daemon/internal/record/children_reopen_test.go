@@ -57,10 +57,11 @@ func TestAPersonsTodoOnAChildClosedOnItsChecksHoldsItsParentUntilItsRecordTakesI
 	}
 }
 
-// The reopen arm reads a person's todo, and only that, because the daemon writes every other
-// status itself: a status of the daemon's own, newer in the mirror than the one the record
-// applied, is its own echo catching up with a close, not a person taking the child back. The
-// record applies Dispatch's close before it reads such a row as a reopen.
+// The reopen arm reads a person's todo, and only that. The daemon writes in_progress itself and
+// writes no testing, needs_review or retro (INFRA-3570); those reach the mirror only as echoes of
+// writes an earlier release made. A status newer in the mirror than the one the record applied is
+// such an echo catching up with a close, not a person taking the child back. The record applies
+// Dispatch's close before it reads such a row as a reopen.
 func TestOnlyATodoReopensAChildClosedOnItsChecksBeforeItsRecordAppliesTheClose(t *testing.T) {
 	t.Parallel()
 	const parent, child = "LEGION-800", "LEGION-801"
@@ -88,8 +89,8 @@ func TestOnlyATodoReopensAChildClosedOnItsChecksBeforeItsRecordAppliesTheClose(t
 // A child the daemon closed on its checks is back in its work once its record has applied a
 // Dispatch event past the sequence that close closed at, which closeOnChecks stamps into the
 // stored wait. A person's move that the record applied is such an event, whatever status it
-// carries, so it holds the parent where a status the record has not applied cannot: the daemon
-// writes every status but todo itself, and only an applied event says the move was real.
+// carries, so it holds the parent where a status the record has not applied cannot: such a row can
+// be the late echo of a write an earlier release made, and only an applied event says the move was real.
 func TestAnAppliedMovePastTheChecksCloseHoldsTheParentOfThatChild(t *testing.T) {
 	t.Parallel()
 	const parent, child = "LEGION-810", "LEGION-811"

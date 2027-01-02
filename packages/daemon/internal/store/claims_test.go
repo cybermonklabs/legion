@@ -1719,6 +1719,8 @@ func TestIssueRunsElsewhereNamesOnlyAClaimOfAnotherTreeThatHoldsAProcess(t *test
 		implementer.State, implementer.Locator = state, nil
 		if withLocator {
 			implementer.Locator = locator
+		} else {
+			implementer.ProcessEnded = supervise.EndedProcess{}
 		}
 		if _, err := store.PutClaim(ctx, implementer); err != nil {
 			t.Fatalf("put %s %s: %v", implementer.Token, state, err)
@@ -1747,6 +1749,16 @@ func TestIssueRunsElsewhereNamesOnlyAClaimOfAnotherTreeThatHoldsAProcess(t *test
 		if got := elsewhere("LEGION-208"); got != "" {
 			t.Errorf("%s, asked by the claim's own tree: IssueRunsElsewhere = %q, want none", tc.name, got)
 		}
+	}
+	implementer.ProcessEnded = supervise.EndedProcess{At: time.Now(), Generation: implementer.Generation, Incarnation: locator.Incarnation}
+	put(supervise.StateQueued, true)
+	if got := elsewhere("LEGION-209"); got != "" {
+		t.Errorf("a queued claim whose recorded process ended: IssueRunsElsewhere = %q, want none", got)
+	}
+	implementer.Generation++
+	put(supervise.StateQueued, true)
+	if got, want := elsewhere("LEGION-209"), "legion-LEGION-209-implementer:queued"; got != want {
+		t.Errorf("a queued claim that records the end of an earlier process alone: IssueRunsElsewhere = %q, want %q", got, want)
 	}
 	other := tmuxClaim("legion-LEGION-210-implementer")
 	other.Issue = "LEGION-210"
@@ -1931,7 +1943,7 @@ func TestAnActivityReportOfAnEarlierProcessIsNoReportToAnyReader(t *testing.T) {
 	openRunningTree(t, st)
 	token := claim.Token("legion-legion-legion-208-implementer")
 	worker := supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
-		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 4, ServingGeneration: 1,
+		Role: claim.RoleImplementer, Generation: 4, ServingGeneration: 1,
 		State: supervise.StateReady, Session: "ses_implementer", SessionFile: "/sessions/implementer.jsonl"}
 	if _, err := st.PutClaim(ctx, worker); err != nil {
 		t.Fatalf("record the worker's claim: %v", err)

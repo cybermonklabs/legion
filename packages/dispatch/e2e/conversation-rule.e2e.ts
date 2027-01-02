@@ -2,35 +2,34 @@
  *  issue with no parent that is not done draws the tree and its Threads tab; a child issue or a
  *  done issue whose tree holds no requirement or check keeps today's page; `?conversation=today`
  *  keeps today's page and no Threads tab anywhere; `?conversation=tree` draws a child's tree once
- *  it holds nodes, and a child's Spec view draws its own requirements and none of its parent's.
+ *  it holds nodes, and a child's Spec tab draws its own requirements and none of its parent's.
  *  With the tree turned off, which the row answers in whoami through the page's route since the
  *  harness's one server takes no setting of its own, an issue with no parent keeps today's page
  *  unless the address asks for the tree.
  *  No tab and no panel changes after the page's first paint. */
 
-import { baseUrl, createIssue, createProject, e2eAgentToken, patchIssue, userHeaders } from "./api";
-import { sessionIds } from "./session-ids";
+import { createIssue, createProject, patchIssue } from "./api";
+import { openView, viewPanel } from "./issue-views";
 import { expect, type Page, test } from "./test";
 import { expectQueriesSettled, watchApiRequests } from "./traffic";
+import { comment, requirement } from "./tree-arrivals";
 
 const PROJECT = "RULE";
 
-const SESSION = { id: sessionIds.planner, kind: "session" as const };
-
 const TODAYS_TABS = [
   "Dashboard",
+  "Conversation",
   "Spec",
   "Verification",
-  "Plan",
-  "Conversation",
-  "Children",
-  "Artifacts",
-  "Activity",
   "Decisions",
+  "Plan",
+  "Artifacts",
+  "Children",
+  "Activity",
   "Collaborators",
 ];
 
-const TREE_TABS = [...TODAYS_TABS.slice(0, 5), "Threads", ...TODAYS_TABS.slice(5)];
+const TREE_TABS = [...TODAYS_TABS.slice(0, 6), "Threads", ...TODAYS_TABS.slice(6)];
 
 test.use({ conversation: "rule" });
 
@@ -40,32 +39,6 @@ test.beforeEach(async () => {
 
 async function newIssue(title: string, parent?: string): Promise<string> {
   return (await createIssue({ project: PROJECT, title, ...(parent ? { parent } : {}) })).key;
-}
-
-async function post(key: string, body: string): Promise<string> {
-  const response = await fetch(new URL(`/api/v2/issues/${key}/comments`, baseUrl), {
-    body: JSON.stringify({ body, under: `dispatch://${key}` }),
-    headers: { ...(await userHeaders("alice")), "Content-Type": "application/json" },
-    method: "POST",
-  });
-  expect(response.ok, `a post in ${key}'s tree: ${await response.clone().text()}`).toBe(true);
-  return ((await response.json()) as { readonly id: string }).id;
-}
-
-async function propose(key: string, under: string, text: string): Promise<string> {
-  const response = await fetch(new URL(`/api/v2/issues/${key}/node-operations`, baseUrl), {
-    body: JSON.stringify({
-      actor: SESSION,
-      ops: [{ kind: "requirement", op: "create", text, under }],
-    }),
-    headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
-    method: "POST",
-  });
-  expect(response.status, `the session's requirement: ${await response.clone().text()}`).toBe(200);
-  const answer: { readonly nodes: readonly { readonly address: string }[] } = await response.json();
-  const [written] = answer.nodes;
-  if (written === undefined) throw new Error("the operation wrote no node");
-  return written.address.replace(/^dispatch:\/\//, "");
 }
 
 interface Frame {
@@ -143,7 +116,7 @@ async function expectNothingSwapped(
   });
 }
 
-const conversationPanel = (page: Page) => page.locator("#issue-conversation-panel");
+const conversationPanel = (page: Page) => viewPanel(page, "Conversation");
 
 const todaysComposer = (page: Page) =>
   conversationPanel(page).getByRole("form", { name: "Comment composer" });
@@ -154,7 +127,7 @@ test("conversation-rule-top: with no stored choice, an issue with no parent that
 }) => {
   await page.setViewportSize({ height: 900, width: 800 });
   const key = await newIssue("An issue with no parent");
-  await post(key, "A thought written in the tree.");
+  await comment(key, `dispatch://${key}`, "A thought written in the tree.", false);
   await expectNothingSwapped(
     page,
     `/issues/${key}/conversation`,
@@ -205,7 +178,7 @@ test("conversation-rule-asked-today: ?conversation=today keeps today's page and 
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
   const key = await newIssue("An issue read as today's page");
-  await post(key, "A thought written in the tree.");
+  await comment(key, `dispatch://${key}`, "A thought written in the tree.", false);
   await expectNothingSwapped(
     page,
     `/issues/${key}/conversation?conversation=today`,
@@ -213,7 +186,7 @@ test("conversation-rule-asked-today: ?conversation=today keeps today's page and 
     { panel: "today", tabs: TODAYS_TABS },
     () => expect(todaysComposer(page)).toBeVisible()
   );
-  await page.getByRole("tab", { exact: true, name: "Spec" }).click();
+  await openView(page, "Spec");
   await expect(page).toHaveURL(new RegExp(`/issues/${key}/spec\\?conversation=today$`));
   await page.getByRole("tab", { exact: true, name: "Conversation" }).click();
   await expect(page).toHaveURL(new RegExp(`/issues/${key}/conversation\\?conversation=today$`));
@@ -229,7 +202,7 @@ test("conversation-rule-asked-tree: ?conversation=tree draws the tree of a child
   await page.setViewportSize({ height: 900, width: 800 });
   const parent = await newIssue("A parent");
   const child = await newIssue("A child with a post in its tree", parent);
-  await post(child, "A thought written in the child's tree.");
+  await comment(child, `dispatch://${child}`, "A thought written in the child's tree.", false);
   await page.goto(`/issues/${child}/conversation?conversation=tree`);
   await expect(page.getByTestId("tree-tab")).toContainText(
     "A thought written in the child's tree."
@@ -239,23 +212,23 @@ test("conversation-rule-asked-tree: ?conversation=tree draws the tree of a child
 });
 
 // SLOW(>=2s): one page load, settled.
-test("conversation-rule-views: on an issue with no parent whose tree holds no requirement, the Spec tab draws today's panel from the first paint", async ({
+test("conversation-rule-views: on an issue with no parent whose tree holds no requirement and that has no written spec or verification, the Spec tab draws the tree's view from the first paint", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 800 });
   const key = await newIssue("An issue with no spec document");
-  await post(key, "A thought written in the tree.");
+  await comment(key, `dispatch://${key}`, "A thought written in the tree.", false);
   await expectNothingSwapped(
     page,
     `/issues/${key}/spec`,
     "issue-spec-panel",
-    { panel: "today", tabs: TREE_TABS },
+    { panel: "tree", tabs: TREE_TABS },
     async () => {
-      await expect(page.locator("#issue-spec-panel")).toBeVisible();
-      await expect(page.locator("#issue-spec-panel")).not.toBeEmpty();
+      await expect(viewPanel(page, "Spec")).toBeVisible();
+      await expect(viewPanel(page, "Spec").locator('[data-tree-view="spec"]')).toBeVisible();
     }
   );
-  await expect(page.locator("[data-tree-view]")).toHaveCount(0);
+  await expect(viewPanel(page, "Spec").locator('article[aria-label="Document"]')).toHaveCount(0);
 });
 
 // SLOW(>=2s): one page load, settled, and two loads.
@@ -272,8 +245,8 @@ test("conversation-rule-off: with the tree turned off, an issue with no parent w
   });
   await page.setViewportSize({ height: 900, width: 800 });
   const key = await newIssue("An issue whose tree holds a requirement");
-  const written = await post(key, "A thought written in the tree.");
-  await propose(key, `dispatch://${key}/comment/${written}`, "The page keeps its words.");
+  const written = await comment(key, `dispatch://${key}`, "A thought written in the tree.", false);
+  await requirement(key, `dispatch://${key}/comment/${written}`, "The page keeps its words.");
   await expectNothingSwapped(
     page,
     `/issues/${key}/conversation`,
@@ -292,16 +265,26 @@ test("conversation-rule-off: with the tree turned off, an issue with no parent w
 });
 
 // SLOW(>=2s): a parent and two children; one settled load and three loads.
-test("conversation-rule-child-spec: a child whose tree holds a requirement of its own draws it in its Spec view as its own, and none of the parent's; a child with none keeps today's Spec panel and Conversation page", async ({
+test("conversation-rule-child-spec: a child whose tree holds a requirement of its own draws it in its Spec tab as its own, and none of the parent's; a child with none keeps today's Spec panel and Conversation page", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 800 });
   const parent = await newIssue("A parent with a requirement");
-  const parentPost = await post(parent, "A thought written in the parent's tree.");
-  await propose(parent, `dispatch://${parent}/comment/${parentPost}`, "The parent's own rule.");
+  const parentPost = await comment(
+    parent,
+    `dispatch://${parent}`,
+    "A thought written in the parent's tree.",
+    false
+  );
+  await requirement(parent, `dispatch://${parent}/comment/${parentPost}`, "The parent's own rule.");
   const own = await newIssue("A child with a requirement of its own", parent);
-  const ownPost = await post(own, "A thought written in the child's tree.");
-  const ownRule = await propose(
+  const ownPost = await comment(
+    own,
+    `dispatch://${own}`,
+    "A thought written in the child's tree.",
+    false
+  );
+  const ownRule = await requirement(
     own,
     `dispatch://${own}/comment/${ownPost}`,
     "The child's own rule."
@@ -316,8 +299,8 @@ test("conversation-rule-child-spec: a child whose tree holds a requirement of it
     "issue-spec-panel",
     { panel: "today", tabs: TODAYS_TABS },
     async () => {
-      await expect(page.locator("#issue-spec-panel")).toBeVisible();
-      await expect(page.locator("#issue-spec-panel")).not.toBeEmpty();
+      await expect(viewPanel(page, "Spec")).toBeVisible();
+      await expect(viewPanel(page, "Spec")).not.toBeEmpty();
     }
   );
   await expect(view, "a child with nothing in its tree draws no tree view").toHaveCount(0);
@@ -336,7 +319,7 @@ test("conversation-rule-child-spec: a child whose tree holds a requirement of it
     await page.goto(`/issues/${own}/spec`);
     await expect(
       rule,
-      "a child that works in its tree draws its own requirement in the Spec view by default"
+      "a child that works in its tree draws its own requirement in the Spec tab by default"
     ).toContainText("The child's own rule.");
     await expect(view.locator("[data-view-requirement]")).toHaveCount(1);
     await expect(view).not.toContainText("The parent's own rule.");
@@ -349,7 +332,7 @@ test("conversation-rule-outline: a stored choice of the outline page keeps it on
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
   const key = await newIssue("An issue read on the outline page");
-  await post(key, "A thought written in the tree.");
+  await comment(key, `dispatch://${key}`, "A thought written in the tree.", false);
   await page.addInitScript(() => {
     localStorage.setItem("dispatch.issue.page:alice", "outline");
   });

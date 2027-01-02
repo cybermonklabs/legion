@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -16,7 +17,7 @@ import (
 
 type keptAttempt struct {
 	Post   listenerwire.DispatchPost
-	Settle func(outcome api.SendOutcomeForTest) (string, error)
+	Settle func(outcome conversations.SendOutcomeForTest) (string, error)
 	Read   func() (state string, failure, envelope *string, receipts string)
 }
 
@@ -26,7 +27,7 @@ func SeedKeptAttempt(t *testing.T, s *api.ServerForTest, database *store.Store, 
 	actor := model.Actor{Kind: "user", ID: "alice"}
 	var id string
 	var claimed time.Time
-	relayed := func(postKind, reason string, attemptOf func(model.DeliveryIntent) api.RelayedAttemptForTest) func(api.SendOutcomeForTest) (string, error) {
+	relayed := func(postKind, reason string, attemptOf func(model.DeliveryIntent) conversations.RelayedAttemptForTest) func(conversations.SendOutcomeForTest) (string, error) {
 		intent := model.DeliveryIntent{PostKind: postKind, PostID: id, Target: target, Attempt: 1}
 		if err := database.Pool.QueryRow(ctx, `
 			insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, claimed_at)
@@ -35,11 +36,11 @@ func SeedKeptAttempt(t *testing.T, s *api.ServerForTest, database *store.Store, 
 			t.Fatalf("commit the intent of %s %s: %v", postKind, id, err)
 		}
 		attempt := attemptOf(intent)
-		return func(outcome api.SendOutcomeForTest) (string, error) {
-			in := *api.NewRelaySettleForTest(api.RelaySettleFieldsForTest{Claim: *api.NewAttemptClaimForTest(api.AttemptClaimFieldsForTest{Attempt: 1, ClaimedAt: claimed}), UpdateAttempt: true})
-			(*api.RelaySettleIntentStateForTest(&in)) = api.IntentStateForOutcomeForTest(outcome)
-			(*api.RelaySettleAttemptStateForTest(&in)), (*api.RelaySettleFailureForTest(&in)) = api.DeliveryOutcomeForTest(api.SendOutcomeFailureForTest(&outcome), api.SendOutcomeQueuedForTest(&outcome))
-			(*api.RelaySettleEnvelopeIDForTest(&in)), (*api.RelaySettleDuplicateForTest(&in)) = api.SendOutcomeEnvelopeIDForTest(&outcome), api.SendOutcomeDuplicateForTest(&outcome)
+		return func(outcome conversations.SendOutcomeForTest) (string, error) {
+			in := *conversations.NewRelaySettleForTest(conversations.RelaySettleFieldsForTest{Claim: *conversations.NewAttemptClaimForTest(conversations.AttemptClaimFieldsForTest{Attempt: 1, ClaimedAt: claimed}), UpdateAttempt: true})
+			(*conversations.RelaySettleIntentStateForTest(&in)) = conversations.IntentStateForOutcomeForTest(outcome)
+			(*conversations.RelaySettleAttemptStateForTest(&in)), (*conversations.RelaySettleFailureForTest(&in)) = conversations.DeliveryOutcomeForTest(conversations.SendOutcomeFailureForTest(&outcome), conversations.SendOutcomeQueuedForTest(&outcome))
+			(*conversations.RelaySettleEnvelopeIDForTest(&in)), (*conversations.RelaySettleDuplicateForTest(&in)) = conversations.SendOutcomeEnvelopeIDForTest(&outcome), conversations.SendOutcomeDuplicateForTest(&outcome)
 			settled, err := api.ServerSettleRelayIntentForTest(s, ctx, intent, attempt, in, model.Fence{})
 			return settled.State, err
 		}
@@ -67,7 +68,7 @@ func SeedKeptAttempt(t *testing.T, s *api.ServerForTest, database *store.Store, 
 		}
 		return keptAttempt{
 			Post: listenerwire.DispatchPost{Kind: kind, ID: id},
-			Settle: relayed(model.IntentPostComment, model.IntentReasonMention, func(intent model.DeliveryIntent) api.RelayedAttemptForTest {
+			Settle: relayed(model.IntentPostComment, model.IntentReasonMention, func(intent model.DeliveryIntent) conversations.RelayedAttemptForTest {
 				return api.NewCommentRelayForTest(api.CommentRelayFieldsForTest{S: s, Intent: intent, Comment: comment, Actor: actor})
 			}),
 			Read: func() (string, *string, *string, string) {
@@ -94,24 +95,24 @@ func SeedKeptAttempt(t *testing.T, s *api.ServerForTest, database *store.Store, 
 	`, id).Scan(&claimed); err != nil {
 		t.Fatalf("claim attempt 1 of message %s: %v", id, err)
 	}
-	message, err := api.ServerLoadMessageForTest(s, ctx, database.Pool, "", id)
+	comment, err := api.ServerLoadCommentForTest(s, ctx, database.Pool, id)
 	if err != nil {
-		t.Fatalf("load message %s: %v", id, err)
+		t.Fatalf("load the comment of message %s: %v", id, err)
 	}
 	return keptAttempt{
 		Post: listenerwire.DispatchPost{Kind: kind, ID: id},
-		Settle: relayed(model.IntentPostMessage, model.IntentReasonDirect, func(intent model.DeliveryIntent) api.RelayedAttemptForTest {
-			return api.NewMessageRelayForTest(api.MessageRelayFieldsForTest{S: s, Intent: intent, Message: message, Actor: actor})
+		Settle: relayed(model.IntentPostMessage, model.IntentReasonDirect, func(intent model.DeliveryIntent) conversations.RelayedAttemptForTest {
+			return api.NewCommentRelayForTest(api.CommentRelayFieldsForTest{S: s, Intent: intent, Comment: comment, Actor: actor})
 		}),
 		Read: func() (string, *string, *string, string) {
 			var state string
 			var failure, envelope *string
 			if err := database.Pool.QueryRow(ctx, `
-				select state, error, envelope_id from message_deliveries where message_id = $1 and attempt = 1
-			`, id).Scan(&state, &failure, &envelope); err != nil {
+				select state, error, envelope_id from comment_deliveries where comment_id = $1 and target = $2 and attempt = 1
+			`, id, target).Scan(&state, &failure, &envelope); err != nil {
 				t.Fatalf("read message %s's attempt: %v", id, err)
 			}
-			return state, failure, envelope, apitest.MessageDeliveryReceipts(t, database, id, 1)
+			return state, failure, envelope, apitest.CommentDeliveryReceipts(t, database, id, target, 1)
 		},
 	}
 }

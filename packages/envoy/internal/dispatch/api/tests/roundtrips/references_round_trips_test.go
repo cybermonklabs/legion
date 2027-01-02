@@ -30,9 +30,7 @@ var nodeLoadsBySelect = []struct{ kind, holds string }{
 	{graphstore.KindComment, "select c.id::text, c.issue_key"},
 	{refs.ItemComment.BlockKind(), "from comment_blocks b\n\t\tjoin comments t"},
 	{refs.ItemAsk.BlockKind(), "from ask_blocks b\n\t\tjoin asks t"},
-	{graphstore.KindIssue, "select i.key, i.project_key, i.title"},
-	{string(refs.ItemMessage), "select m.id::text, m.issue_key"},
-	{refs.ItemMessage.BlockKind(), "from message_blocks b\n\t\tjoin messages m"},
+	{graphstore.KindIssue, "select " + refs.IssueNodesTag},
 }
 
 func nodeLoadKind(sql string) string {
@@ -77,16 +75,11 @@ func seedReferenceSources(t *testing.T, database *store.Store, project string, n
 	statement := strings.ReplaceAll(`
 		with alice as (select '{"kind":"user","id":"alice"}'::jsonb as actor), cs as (
 			insert into comments (issue_key, author, body) select 'PROJECT-1', actor, 'A comment' from alice, generate_series(1, $1::int) returning id
-		), ms as (
-			insert into messages (issue_key, author, body) select 'PROJECT-1', actor, 'A message' from alice, generate_series(1, $1::int) returning id
 		), ks as (
 			insert into asks (issue_key, author, question) select 'PROJECT-1', actor, 'A question?' from alice, generate_series(1, $1::int) returning id
 		), cb as (
 			insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
 			select id, 'b1', 'comment/' || id || '#b1', 0, 'paragraph', 'sum', 'A comment block', 1, now() from cs returning node_id
-		), mb as (
-			insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
-			select id, 'b1', 'message/' || id || '#b1', 0, 'paragraph', 'sum', 'A message block', now(), now() from ms returning node_id
 		), doc as (
 			insert into artifacts (project_key, slug, name, kind, created_by)
 			select 'PROJECT', 'source-' || i, 'Source', 'doc', actor from alice, generate_series(1, $1::int) i returning id, ref_key
@@ -106,9 +99,9 @@ func seedReferenceSources(t *testing.T, database *store.Store, project string, n
 		insert into refs (from_kind, from_id, to_kind, to_id)
 		select kind, id, 'issue', 'RLOAD-1' from (
 			select 'artifact' as kind, id::text from doc union all select 'block', node_id from b
-			union all select 'comment', id::text from cs union all select 'message', id::text from ms
+			union all select 'comment', id::text from cs
 			union all select 'ask', id::text from ks union all select 'issue', key from src
-			union all select 'comment_block', node_id from cb union all select 'message_block', node_id from mb
+			union all select 'comment_block', node_id from cb
 		) source`, "PROJECT", project)
 	if _, err := database.Pool.Exec(t.Context(), statement, n); err != nil {
 		t.Fatalf("seed %d sources of each kind in %s: %v", n, project, err)
@@ -135,7 +128,7 @@ func seedReferenceProjects(t *testing.T, database *store.Store, private bool, n 
 
 var referenceSourceKinds = slices.Sorted(slices.Values([]string{
 	graphstore.KindArtifact, graphstore.KindAsk, refs.BlockNodeKind, graphstore.KindComment, refs.ItemComment.BlockKind(),
-	graphstore.KindIssue, graphstore.KindLens, string(refs.ItemMessage), refs.ItemMessage.BlockKind(),
+	graphstore.KindIssue, graphstore.KindLens,
 }))
 
 func TestAReferencesReadLoadsItsFarEndsInOneRoundTrip(t *testing.T) {

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -27,6 +28,9 @@ func NewFakeListener(t *testing.T, interests map[string][]string, sessions []map
 	t.Helper()
 	if interests == nil {
 		interests = map[string][]string{}
+	}
+	if sessions == nil {
+		sessions = []map[string]any{}
 	}
 	state := &apitest.FakeListener{Interests: interests, Sessions: sessions, Filters: true}
 	mux := http.NewServeMux()
@@ -131,6 +135,21 @@ func NewFakeListener(t *testing.T, interests map[string][]string, sessions []map
 		}
 		core.WriteJSON(w, http.StatusOK, rows)
 	})
+	mux.HandleFunc("GET /v1/sessions/{session}/successors", func(w http.ResponseWriter, r *http.Request) {
+		session := r.PathValue("session")
+		if state.SuccessorsPending(session) {
+			core.WriteJSON(w, http.StatusOK, listenerwire.SessionSuccessors{SessionID: session, Successors: []string{}, ReadPending: true})
+			return
+		}
+		state.Mu.Lock()
+		defer state.Mu.Unlock()
+		successors, replaced := state.Successors[session]
+		if !replaced {
+			http.NotFound(w, r)
+			return
+		}
+		core.WriteJSON(w, http.StatusOK, listenerwire.SessionSuccessors{SessionID: session, Successors: successors})
+	})
 	mux.HandleFunc("/v1/registry/", func(w http.ResponseWriter, r *http.Request) {
 		sessionID := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
 		state.Mu.Lock()
@@ -138,6 +157,12 @@ func NewFakeListener(t *testing.T, interests map[string][]string, sessions []map
 		if state.RefuseRegistry {
 			http.Error(w, "listener restarting", http.StatusServiceUnavailable)
 			return
+		}
+		for _, session := range state.Sessions {
+			if session["session_id"] == sessionID {
+				core.WriteJSON(w, http.StatusOK, session)
+				return
+			}
 		}
 		stopped, known := state.StoppedSessions[sessionID]
 		if !known || !strings.Contains(r.URL.Query().Get("include"), envoy.StateStopped) {
@@ -186,7 +211,7 @@ func SubscribersHandlerOn(t *testing.T, database *store.Store, envoyURL string, 
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	testcleanup.Add(t, api.Register(mux, t.Context(), deps).Wait)
+	testcleanup.Add(t, app.MountAPI(mux, t.Context(), deps).Wait)
 	return mux
 }
 
@@ -197,7 +222,7 @@ func CreateTestIssue(t *testing.T, handler http.Handler, project, title string) 
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
 	}
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
+	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]string{
 		"project": project, "title": title,
 	}, "alice")
 	if created.Code != http.StatusCreated {

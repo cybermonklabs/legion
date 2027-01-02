@@ -1,22 +1,23 @@
-import type { NodeStateInput, PointerInput } from "../dispatch-api.generated";
+import type { PointerInput } from "../dispatch-api.generated";
 import {
   MARKDOWN_DOCUMENT_MAX_BYTES,
   MAX_ISSUE_COMPONENTS,
   RESULT_CARRY_REASON_MAX,
 } from "../dispatch-api-constants";
 import { DISPATCH_SETTINGS, type DispatchSetting } from "../dispatch-api-core";
+import { underAsk, underMessage } from "../dispatch-api-under";
 import {
   COMMIT_ID_PATTERN,
   COMMIT_ID_RULE_WORDS,
   DISPATCH_BLOCK_UNITS,
   ISSUE_COMPONENTS_MODES,
   MAX_COMMENT_MENTIONS,
-  NODE_VISIBILITIES,
   PATH_KEEPS_BYTES,
   PRIORITY_SCHEDULING,
   PROJECT_KEY_PATTERN,
   uploadTypeFrom,
 } from "../dispatch-tools-constants";
+import { hasVisibleCharacter } from "../dispatch-verified-close";
 import { goBlankPattern, goTrimSpace } from "../go-blank";
 import { lazyList } from "../lazy-schema";
 import type { SchemaApi, SchemaNode, ToolArgumentsShape } from "../tool-schema";
@@ -87,7 +88,7 @@ const WRITE_REFUSAL_RETRY =
   "On OVERLOADED or EDIT_QUEUE_FULL with no uncertain outcome, wait for Retry-After before resending. Check any separate picture uploads before resending the whole command.";
 
 const WRITE_RECIPIENTS_RULE =
-  "The CLI prints the people, sessions and roles selected when the write ran, when the response names them. Nobody means the audience was known and empty. " +
+  "The CLI prints the people, sessions and roles selected when the write ran, when the response names them. Nobody means the audience was known and empty, among the events and recipients that you may see. " +
   "An unknown or missing audience does not mean nobody. Claims and routes may change before publication. Check the delivery record for the outcome.";
 
 const ASK_QUESTION_CONTRACT =
@@ -97,6 +98,17 @@ const ASK_QUESTION_CONTRACT =
 const ASK_OPTIONS_CONTRACT =
   "Offer only real choices within the constraints. Give each a label and consequence. Use no choices for a free-text question. " +
   "For a request for one action, you may offer Done and Can't as completion responses.";
+
+const ASK_BLOCK_FORM = `An ask block looks like this. The list at its end holds the options. Leave the list out if there are none.
+
+\`\`\`md
+:::ask{urgency="med"}
+The context, then the question.
+
+- First option: what it causes
+- Second option: what it causes
+:::
+\`\`\``;
 
 const RELEASE_ASK_OPTIONS = [
   {
@@ -216,6 +228,7 @@ function deleteCountArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
     .number({ int: true, min: 0 })
     .describe(
       "The delete count your read printed (`Delete count: <n>`, beside the document token), the count of the read your content was made at. " +
+        "It counts deletes of the whole document, not the deletes this change makes: a document never deleted has count 0. " +
         "Without it Dispatch reads the write as made at count 0, which it refuses for a document deleted at least once; the command line reads the document's text for the count just before it writes, which a write made from an older read should not rely on."
     )
     .optional();
@@ -388,10 +401,91 @@ const documentEditValidation: NonNullable<DispatchToolSpec["validation"]> = {
 
 const commentOwner = documentOwnerValidation(true);
 const COMMENT_OWNER_RULE =
-  "Use issue or a supported ref, unless reply_to alone names a comment. For a document not attached to an issue, use project and artifact.";
+  "Use issue or a supported ref, unless session names the direct-post session or reply_to alone names a comment. For a document not attached to an issue, use project and artifact.";
+const COMMENT_UNDER_RULE =
+  "under places the comment in its issue's conversation tree: name no project, artifact, quote, occurrence, reply_to or reply_to_ask with it.";
+const COMMENT_UNDER_EXCLUDES = [
+  "project",
+  "artifact",
+  "quote",
+  "occurrence",
+  "reply_to",
+  "reply_to_ask",
+] as const;
+const askOwner = documentOwnerValidation(true);
+const ASK_UNDER_RULE =
+  "under places the ask in its issue's conversation tree: name no project, artifact or anchor with it.";
+const ASK_UNDER_EXCLUDES = ["project", "artifact", "anchor"] as const;
+const ASK_RESPONDS_TO_RULE =
+  "responds_to places the ask beside an earlier ask or comment of its issue's conversation tree: name no project, artifact or anchor with it.";
+const COMMENT_RESPONDS_TO_RULE =
+  "responds_to places the comment beside an earlier ask or comment of its issue's conversation tree: name no project, artifact, quote, occurrence, reply_to or reply_to_ask with it.";
+const ASK_REFUSAL_RULE =
+  "Give refusal (--refusal) only with force (--force): it names the refusal that you read before you ask again.";
+const AFTER_RULE =
+  "after goes with under: it names the node right above the new place among the nodes right under under's node, or the under address itself for the first place.";
+
+function afterHasUnder(input: Readonly<Record<string, unknown>>): boolean {
+  return input["after"] === undefined || input["under"] !== undefined;
+}
+
+function refusalHasForce(input: Readonly<Record<string, unknown>>): boolean {
+  return input["refusal"] === undefined || input["force"] === true;
+}
+
+function standsUnderAlone(
+  input: Readonly<Record<string, unknown>>,
+  excludes: readonly string[],
+  field: "under" | "responds_to" = "under"
+): boolean {
+  return input[field] === undefined || excludes.every((name) => input[name] === undefined);
+}
+
+function askProblem(value: unknown): string | undefined {
+  return brokenParts([
+    [askOwner.check(value), askOwner.message],
+    [
+      standsUnderAlone(value as Readonly<Record<string, unknown>>, ASK_UNDER_EXCLUDES),
+      ASK_UNDER_RULE,
+    ],
+    [
+      standsUnderAlone(
+        value as Readonly<Record<string, unknown>>,
+        ASK_UNDER_EXCLUDES,
+        "responds_to"
+      ),
+      ASK_RESPONDS_TO_RULE,
+    ],
+    [afterHasUnder(value as Readonly<Record<string, unknown>>), AFTER_RULE],
+    [refusalHasForce(value as Readonly<Record<string, unknown>>), ASK_REFUSAL_RULE],
+  ]);
+}
+
+const ASK_RULE = `${askOwner.message} ${ASK_UNDER_RULE} ${ASK_RESPONDS_TO_RULE} ${AFTER_RULE} ${ASK_REFUSAL_RULE}`;
+
+const askValidation: NonNullable<DispatchToolSpec["validation"]> = {
+  check: (value) => askProblem(value) === undefined,
+  message: ASK_RULE,
+  refusal: (value) => askProblem(value) ?? ASK_RULE,
+};
 const COMMENT_BARE_REPLY_EXCLUDES = ["issue", "project", "artifact", "quote", "ref"] as const;
+const COMMENT_SESSION_RULE =
+  "Use session alone for a direct post. Omit issue, project, artifact, quote, ref, reply_to_ask, turn, under, after and responds_to.";
 const COMMENT_TURN_RULE =
-  "turn requires reply_to_ask: turn says who holds an open ask's thread after the reply. Pass reply_to_ask with the open ask's id, or drop turn.";
+  "turn requires reply_to_ask or an under that names an ask: turn says who holds an open ask's thread after the reply. Pass reply_to_ask with the open ask's id or under with its address, or drop turn. With responds_to, add under with the address of the ask that the row responds_to names stands under.";
+const COMMENT_UNDER_MESSAGE_RULE =
+  "an under that names a message makes the comment a reply to that message, and a reply to a message takes no mentions and no delivery: drop them, and reach another party with a comment on the issue.";
+const COMMENT_AFTER_MESSAGE_RULE =
+  "an under that names a message makes the comment a reply in that message's thread, which takes no after or responds_to: drop them.";
+
+const COMMENT_SESSION_EXCLUDES = [
+  ...COMMENT_BARE_REPLY_EXCLUDES,
+  "reply_to_ask",
+  "turn",
+  "under",
+  "after",
+  "responds_to",
+] as const;
 
 const COMMENT_MENTION_LIMIT_RULE = `mentions allow at most ${MAX_COMMENT_MENTIONS} targets`;
 
@@ -432,19 +526,51 @@ export function isBareCommentReply(input: Readonly<Record<string, unknown>>): bo
 
 function commentProblem(value: unknown): string | undefined {
   const input = value as Readonly<Record<string, unknown>> & {
+    readonly session?: unknown;
     readonly turn?: unknown;
     readonly reply_to_ask?: unknown;
     readonly mentions?: unknown;
+    readonly delivery?: unknown;
+    readonly under?: unknown;
+    readonly after?: unknown;
+    readonly responds_to?: unknown;
   };
   const mention = mentionProblem(input.mentions);
+  if (input.session !== undefined) {
+    return brokenParts([
+      [COMMENT_SESSION_EXCLUDES.every((name) => input[name] === undefined), COMMENT_SESSION_RULE],
+      [mention === undefined, mention ?? ""],
+    ]);
+  }
   return brokenParts([
     [isBareCommentReply(input) || commentOwner.check(value), COMMENT_OWNER_RULE],
-    [input.turn === undefined || typeof input.reply_to_ask === "string", COMMENT_TURN_RULE],
+    [
+      input.turn === undefined ||
+        typeof input.reply_to_ask === "string" ||
+        (typeof input.under === "string" && underAsk(input.under)),
+      COMMENT_TURN_RULE,
+    ],
+    [standsUnderAlone(input, COMMENT_UNDER_EXCLUDES), COMMENT_UNDER_RULE],
+    [standsUnderAlone(input, COMMENT_UNDER_EXCLUDES, "responds_to"), COMMENT_RESPONDS_TO_RULE],
+    [
+      typeof input.under !== "string" ||
+        underMessage(input.under) === undefined ||
+        (input.delivery === undefined &&
+          (!Array.isArray(input.mentions) || input.mentions.length === 0)),
+      COMMENT_UNDER_MESSAGE_RULE,
+    ],
+    [afterHasUnder(input), AFTER_RULE],
+    [
+      (input.after === undefined && input.responds_to === undefined) ||
+        typeof input.under !== "string" ||
+        underMessage(input.under) === undefined,
+      COMMENT_AFTER_MESSAGE_RULE,
+    ],
     [mention === undefined, mention ?? ""],
   ]);
 }
 
-const COMMENT_RULE = `${COMMENT_OWNER_RULE} ${COMMENT_TURN_RULE} ${COMMENT_MENTION_LIMIT_RULE} for agent delivery. Each ${COMMENT_MENTION_TARGET_RULE}, and ${COMMENT_MENTION_REPEAT_RULE}.`;
+const COMMENT_RULE = `${COMMENT_OWNER_RULE} ${COMMENT_SESSION_RULE} ${COMMENT_TURN_RULE} ${COMMENT_UNDER_RULE} ${COMMENT_RESPONDS_TO_RULE} ${COMMENT_UNDER_MESSAGE_RULE} ${AFTER_RULE} ${COMMENT_AFTER_MESSAGE_RULE} ${COMMENT_MENTION_LIMIT_RULE} for agent delivery. Each ${COMMENT_MENTION_TARGET_RULE}, and ${COMMENT_MENTION_REPEAT_RULE}.`;
 
 const commentValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => commentProblem(value) === undefined,
@@ -455,12 +581,17 @@ const commentValidation: NonNullable<DispatchToolSpec["validation"]> = {
 const ISSUE_UPDATE_FIELDS_RULE =
   "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, remove_external_link, route, parent, advances, components, repo, due_date, before, or after.";
 const ISSUE_UPDATE_DONE_RULE =
-  "status done requires a nonblank reason. An ordinary close posts it before closing; a fold records it on the event";
+  "status done requires a nonblank reason. An ordinary close posts it as a comment before closing; a fold records it on the event; an ended close sends it as the reason of Dispatch's close request";
 const ISSUE_UPDATE_REASON_RULE = "reason goes only with status done";
 const ISSUE_UPDATE_FENCE_RULE = "expected_sequence goes without reason and without status done";
 const ISSUE_UPDATE_FENCE_REFUSAL = `${ISSUE_UPDATE_FENCE_RULE}. Posting the closing reason changes the issue's sequence. Omit expected_sequence to close the issue.`;
 const ISSUE_UPDATE_FOLD_SEQUENCE_REFUSAL =
-  "A fold requires --expected-sequence. Before the first attempt, read the child's last_seq with dispatch api --path /api/v1/issues/<child> and pass it as --expected-sequence. If the reply is lost, repeat the same fold with the original value.";
+  "A fold or an ended close requires --expected-sequence. Before the first attempt, read the child's last_seq with dispatch api --path '/api/v2/issues/<child>?exclude=artifacts' and pass it as --expected-sequence. If a fold's reply is lost, repeat the same command with the original value. If an ended close's reply is lost, read the issue and run the command again only if it is not closed: each run sends a new request_id, so Dispatch answers a repeat of a close that took effect with CLOSE_REVISION_STALE.";
+const ISSUE_UPDATE_ENDED_RULE =
+  "ended goes with status done, reason and expected_sequence alone, and without folded_into";
+const ISSUE_UPDATE_ENDED_REFUSAL = `${ISSUE_UPDATE_ENDED_RULE}: an ended close sends one close request to Dispatch for work that was abandoned or superseded, and names no carrier. Use folded_into alone for a fold, and send other fields in a call of their own.`;
+const ISSUE_UPDATE_ENDED_REASON_REFUSAL =
+  "an ended close's reason needs a visible character, a letter, digit, punctuation mark or symbol: Dispatch records it on the cancelled close for the person who reads why the work ended.";
 const ISSUE_UPDATE_LABELS_RULE = "labels_add goes without labels";
 const ISSUE_UPDATE_LABELS_REFUSAL = `${ISSUE_UPDATE_LABELS_RULE}. Use labels_add to keep existing labels or labels to replace the full set.`;
 const ISSUE_UPDATE_REMOVE_LINK_RULE =
@@ -483,6 +614,7 @@ export const ISSUE_UPDATE_PATCH_FIELDS = [
   "assignee",
   "external_links",
   "folded_into",
+  "ended",
   "remove_external_link",
   "route",
   "parent",
@@ -497,7 +629,7 @@ export const ISSUE_UPDATE_PATCH_FIELDS = [
 
 const ISSUE_UPDATE_OPTIONS_RULE =
   "Use include_children or unlink_children with status. Give reason for done. For other statuses you can give expected_sequence. Omit all other update fields.";
-const ISSUE_UPDATE_RULE = `${ISSUE_UPDATE_FIELDS_RULE} ${ISSUE_UPDATE_DONE_RULE}. ${ISSUE_UPDATE_REASON_RULE}. Outside a fold, ${ISSUE_UPDATE_FENCE_RULE}. A fold requires expected_sequence. ${ISSUE_UPDATE_LABELS_RULE}. ${ISSUE_UPDATE_REMOVE_LINK_RULE}. ${ISSUE_UPDATE_OPTIONS_RULE}`;
+const ISSUE_UPDATE_RULE = `${ISSUE_UPDATE_FIELDS_RULE} ${ISSUE_UPDATE_DONE_RULE}. ${ISSUE_UPDATE_REASON_RULE}. Outside a fold or an ended close, ${ISSUE_UPDATE_FENCE_RULE}. A fold or an ended close requires expected_sequence. ${ISSUE_UPDATE_ENDED_RULE}. ${ISSUE_UPDATE_LABELS_RULE}. ${ISSUE_UPDATE_REMOVE_LINK_RULE}. ${ISSUE_UPDATE_OPTIONS_RULE}`;
 
 function issueStatusOptionsProblem(input: Readonly<Record<string, unknown>>): string | undefined {
   const options = issueStatusOptionsOf(input);
@@ -545,6 +677,7 @@ function issueUpdateProblem(value: unknown): string | undefined {
     readonly status?: unknown;
     readonly reason?: unknown;
     readonly folded_into?: unknown;
+    readonly ended?: unknown;
     readonly expected_sequence?: unknown;
     readonly title?: unknown;
     readonly labels?: unknown;
@@ -564,19 +697,30 @@ function issueUpdateProblem(value: unknown): string | undefined {
   };
   const reasonProblem = issueReasonProblem(input);
   const optionsProblem = issueStatusOptionsProblem(value as Readonly<Record<string, unknown>>);
+  const ended = input.ended === true;
+  const fields = value as Readonly<Record<string, unknown>>;
+  const endedAlone =
+    ISSUE_UPDATE_PATCH_FIELDS.every((field) => field === "ended" || fields[field] === undefined) &&
+    issueStatusOptionsOf(fields).length === 0;
   const broken = brokenParts([
     [reasonProblem === undefined, reasonProblem ?? ""],
     [
       input.folded_into === undefined || input.status === "done",
       "folded_into goes only with status done.",
     ],
+    [!ended || (input.status === "done" && endedAlone), ISSUE_UPDATE_ENDED_REFUSAL],
     [
-      input.folded_into === undefined || input.expected_sequence !== undefined,
+      !ended || typeof input.reason !== "string" || hasVisibleCharacter(input.reason),
+      ISSUE_UPDATE_ENDED_REASON_REFUSAL,
+    ],
+    [
+      (input.folded_into === undefined && !ended) || input.expected_sequence !== undefined,
       ISSUE_UPDATE_FOLD_SEQUENCE_REFUSAL,
     ],
     [
       input.expected_sequence === undefined ||
         input.folded_into !== undefined ||
+        ended ||
         (input.reason === undefined && input.status !== "done"),
       ISSUE_UPDATE_FENCE_REFUSAL,
     ],
@@ -634,10 +778,14 @@ const READ_MESSAGE_RULE =
 const READ_COMMENT_RULE =
   "Use comment without issue, project, artifact, ref or message to read a conversation.";
 const READ_HISTORY_RULE = "For history, use ref to name one comment or issue message.";
-const READ_VIEWS = ["plan"] as const;
+const READ_VIEWS = ["plan", "conversation"] as const;
 const READ_VIEW_RULE =
-  "Use view plan with issue alone. Omit project, artifact, ref, message, comment, history, events, all_events and as_of.";
-const READ_RULE = `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_COMMENT_RULE} ${READ_HISTORY_RULE} ${READ_VIEW_RULE}`;
+  "Use view plan or conversation with issue alone. Omit project, artifact, ref, message, comment, history, events, all_events and as_of.";
+const READ_REFERENCE_DIRECTIONS = ["in", "out"] as const;
+const READ_MENTIONS_PAGE_LIMIT = 100;
+const READ_REFERENCES_RULE =
+  "Use references with issue alone, and offset only with references. Omit project, artifact, ref, message, comment, history, view, events, all_events and as_of.";
+const READ_RULE = `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_COMMENT_RULE} ${READ_HISTORY_RULE} ${READ_VIEW_RULE} ${READ_REFERENCES_RULE}`;
 
 const DISPATCH_OWNER_RULES: readonly string[] = [
   DOCUMENT_OWNER_RULE,
@@ -661,20 +809,26 @@ function readProblem(value: unknown): string | undefined {
     readonly events?: unknown;
     readonly all_events?: unknown;
     readonly as_of?: unknown;
+    readonly references?: unknown;
+    readonly offset?: unknown;
   };
   const historyKept = input.history !== true || typeof input.ref === "string";
-  const viewKept =
-    input.view === undefined ||
-    (typeof input.issue === "string" &&
-      input.project === undefined &&
-      input.artifact === undefined &&
-      input.ref === undefined &&
-      input.message === undefined &&
-      input.comment === undefined &&
-      input.history === undefined &&
-      input.events === undefined &&
-      input.all_events === undefined &&
-      input.as_of === undefined);
+  const issueAlone =
+    typeof input.issue === "string" &&
+    input.project === undefined &&
+    input.artifact === undefined &&
+    input.ref === undefined &&
+    input.message === undefined &&
+    input.comment === undefined &&
+    input.history === undefined &&
+    input.events === undefined &&
+    input.all_events === undefined &&
+    input.as_of === undefined;
+  const viewKept = input.view === undefined || issueAlone;
+  const referencesKept =
+    input.references === undefined
+      ? input.offset === undefined
+      : issueAlone && input.view === undefined;
   const conversation =
     typeof input.message === "string"
       ? { other: input.comment, rule: READ_MESSAGE_RULE }
@@ -686,6 +840,7 @@ function readProblem(value: unknown): string | undefined {
       [readOwner.check(value), READ_OWNER_RULE],
       [historyKept, READ_HISTORY_RULE],
       [viewKept, READ_VIEW_RULE],
+      [referencesKept, READ_REFERENCES_RULE],
     ]);
   }
   const alone =
@@ -698,6 +853,7 @@ function readProblem(value: unknown): string | undefined {
     [alone, conversation.rule],
     [historyKept, READ_HISTORY_RULE],
     [viewKept, READ_VIEW_RULE],
+    [referencesKept, READ_REFERENCES_RULE],
   ]);
 }
 
@@ -753,8 +909,7 @@ const SPEC_WRITING_POINTER = "Follow skill://dispatch-writing-specs when writing
 
 const CI_CHECK_RULE =
   "To derive a check result from CI, set ci_check to the job that runs the check. Set when to before_merge, supply negative_control, and omit run. " +
-  "To add or change ci_check when a result already exists, write a new check with a new ID. " +
-  "You can reuse the existing block if Dispatch recorded the result for a job it treated as absent. " +
+  "A check that already holds results can take ci_check: the results recorded before stay in its history and do not stand for its new words, and CI proves it from then on. " +
   "Use a specific job name, not ci, merge-bot, merge-window, ci-ok or ci-ok (<why>). An unchanged ci-ok check can stay. " +
   "These CI rules apply only to checks with ci_check. Dispatch checks them when a write adds one or changes ci_check, ci_repo, run, when or negative_control. " +
   'Set ci_repo="<owner>/<repo>" when a check applies to only one of the issue\'s pull request repositories. ' +
@@ -792,7 +947,8 @@ function imagesArgument<E extends SchemaNode<E>>(z: SchemaApi<E>, owner: string)
       `In the CLI, attach local PNG, JPEG, GIF or WebP files, each up to 25 MiB. The command checks the bytes, not the extension. ` +
         `The CLI uploads to ${owner} and appends a Markdown image reference per file, in order after a blank line. ` +
         "A post refusal does not undo those uploads. Check the post and uploads before retrying. For an issue or project, use dispatch read to list artifact slugs. " +
-        "Listing recent conversation uploads requires the person scope: dispatch api --path /api/v1/agents/<session>/artifacts. " +
+        "Listing conversation uploads requires the person scope: dispatch api --path '/api/v2/agents/<session>/artifacts?limit=200'. " +
+        "It lists the oldest first. If total is more than 200, read the newest with &offset=<total minus 200>. " +
         "To reuse a saved picture, embed its Markdown reference and omit its --image flag. If you cannot verify the upload, do not resend the file. " +
         "If the post needs that picture, recover its reference before posting. " +
         "Catalogue calls take picture references in text, not local paths. Image references count toward the server's text limit."
@@ -864,6 +1020,8 @@ const MESSAGE_ARGUMENT =
   "Message id (uuid), or a dispatch://KEY/message/<id> reference; a reference accepts an " +
   "8+ character id prefix that is unique on its owner.";
 
+const MESSAGE_IS_A_COMMENT = "Every message is stored as a comment with the same ID.";
+
 const ASK_BOUND_RULE =
   "The server limits the question and options together. Use dispatch limits to read the bound. Ask one thing and put the reasoning in the document.";
 
@@ -913,15 +1071,26 @@ const handoffValidation: NonNullable<DispatchToolSpec["validation"]> = {
 const REVIEW_REASON_RULE =
   "verdict changes_requested requires reason, a non-empty note saying what must change before the document can be approved.";
 
-const reviewValidation: NonNullable<DispatchToolSpec["validation"]> = {
-  check: (value) => {
-    const input = value as { readonly verdict?: unknown; readonly reason?: unknown };
-    return (
+const reviewOwner = documentOwnerValidation(true);
+
+function reviewProblem(value: unknown): string | undefined {
+  const input = value as { readonly verdict?: unknown; readonly reason?: unknown };
+  return brokenParts([
+    [reviewOwner.check(value), reviewOwner.message],
+    [
       input.verdict !== "changes_requested" ||
-      (typeof input.reason === "string" && goTrimSpace(input.reason) !== "")
-    );
-  },
-  message: REVIEW_REASON_RULE,
+        (typeof input.reason === "string" && goTrimSpace(input.reason) !== ""),
+      REVIEW_REASON_RULE,
+    ],
+  ]);
+}
+
+const REVIEW_RULE = `${reviewOwner.message} ${REVIEW_REASON_RULE}`;
+
+const reviewValidation: NonNullable<DispatchToolSpec["validation"]> = {
+  check: (value) => reviewProblem(value) === undefined,
+  message: REVIEW_RULE,
+  refusal: (value) => reviewProblem(value) ?? REVIEW_RULE,
 };
 
 const ANSWER_RULE =
@@ -951,6 +1120,8 @@ const RESULT_RECORD_FIELDS = [
   "skipped",
   "excluded",
   "screenshots",
+  "request_id",
+  "ran",
 ] as const;
 const RESULT_NOT_RETRACT_FIELDS = [...RESULT_RECORD_FIELDS, "carried_from"] as const;
 
@@ -964,6 +1135,8 @@ const RESULT_CARRY_REFUSED = [
   ["failed", "--failed"],
   ["skipped", "--skipped"],
   ["excluded", "--excluded"],
+  ["request_id", "--request-id"],
+  ["ran", "--ran"],
 ] as const;
 const RESULT_CARRY_REASON = `One nonblank line of at most ${RESULT_CARRY_REASON_MAX} characters.`;
 const RESULT_CARRY_RULE =
@@ -1089,6 +1262,9 @@ function resultProblem(value: unknown): string | undefined {
   if (verdict === "could_not_run") {
     return "verdict could_not_run goes with project alone: a role's result of a check of a Verification document is pass or fail.";
   }
+  if (input["ran"] === false && verdict === "pass") {
+    return "ran false records an attempt that did not run, which proves nothing: its verdict is fail.";
+  }
   if (reason !== undefined) {
     return "Use --reason with --retract or --carried-from. Otherwise omit --reason.";
   }
@@ -1101,9 +1277,8 @@ function resultProblem(value: unknown): string | undefined {
 
 const RESULTS_OWNER_RULE =
   "Exactly one of issue and project is required. With issue, the read prints the checks of the " +
-  "issue's Verification document. With project, it prints the results that CI jobs and " +
-  "Dispatch's own reads of CI-results runs stored for checks of the spec files at commit, or " +
-  "with reads the reads Dispatch recorded of the project's CI-results runs at commit.";
+  "issue's Verification document. With project, it prints stored spec-file check results at " +
+  "the commit.";
 
 function resultsProblem(value: unknown): string | undefined {
   const input = value as Record<string, unknown>;
@@ -1114,17 +1289,14 @@ function resultsProblem(value: unknown): string | undefined {
   if (project !== undefined) {
     const issueOnly = ["at", "brief", "as_of"].filter((field) => input[field] !== undefined);
     if (issueOnly.length > 0) {
-      return `With project, the read takes commit, check, reads and json alone, and this call also carries ${issueOnly.join(", ")}.`;
+      return `With project, the read takes commit, check and json alone, and this call also carries ${issueOnly.join(", ")}.`;
     }
     if (commit === undefined) {
-      return `With project, the read needs commit, the commit (${COMMIT_ID_RULE_WORDS}) whose results, or with reads whose CI-results run reads, it prints.`;
-    }
-    if (input["reads"] === true && input["check"] !== undefined) {
-      return "reads (--reads) lists the project's CI-results run reads at commit rather than results, so it does not go with check (--check): drop --check to read the run reads, or drop --reads to read that check's results.";
+      return `With project, the read needs commit (${COMMIT_ID_RULE_WORDS}) to list results.`;
     }
     return undefined;
   }
-  const projectOnly = ["commit", "check", "reads"].filter((field) => input[field] !== undefined);
+  const projectOnly = ["commit", "check"].filter((field) => input[field] !== undefined);
   return projectOnly.length === 0
     ? undefined
     : `With issue, the read takes at, brief, as_of and json alone, and this call also carries ${projectOnly.join(", ")}.`;
@@ -1133,6 +1305,8 @@ function resultsProblem(value: unknown): string | undefined {
 export const SEARCH_QUERY_HINT = "search with a short phrase of a few words, not a passage";
 
 export const SEARCH_KIND_DEPTH = 100;
+
+export const SEARCH_RANKED_WORDS_MAX = 150;
 
 export const SEARCH_TOTAL_CAP = 1000;
 
@@ -1155,20 +1329,32 @@ const DELIVERY_RANK_INPUT_RULE =
 
 const SOURCE_REPO_PATTERN = /^[A-Za-z0-9_-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/;
 
-export const API_ROUTE_PATTERN = /^\/api\/v1(?=[/?]|$)/;
+export const API_ROUTE_PATTERN = /^\/api\/v[12](?=[/?]|$)/;
 
-export function isSessionMoveAPIPath(path: string): boolean {
-  return path === "/api/v2/session-moves";
+const SESSION_MOVE_API_PATH = "/api/v2/session-moves";
+
+const SESSION_MOVE_OF_SESSION = /^\/api\/internal\/session-moves\/[\w-]+$/;
+
+export function sessionMoveReservationMethod(path: string): "POST" | "PUT" | undefined {
+  if (path === SESSION_MOVE_API_PATH) return "POST";
+  return SESSION_MOVE_OF_SESSION.test(path) ? "PUT" : undefined;
 }
 
-const API_ROUTE_REWRITTEN = /["<>^`{}]/;
+export function isSessionMoveRoute(route: string): boolean {
+  const decoded = route
+    .replace(/%[0-9a-f]{2}/gi, (octet) => String.fromCharCode(Number.parseInt(octet.slice(1), 16)))
+    .replace(/\/+/g, "/");
+  return decoded === SESSION_MOVE_API_PATH || decoded.startsWith(`${SESSION_MOVE_API_PATH}/`);
+}
+
+const API_ROUTE_REWRITTEN = /["<>^`{|}]/;
 
 export const DISPATCH_API_METHODS = ["POST", "PUT", "PATCH", "DELETE"] as const;
 
 export type DispatchApiMethod = (typeof DISPATCH_API_METHODS)[number];
 
 const API_PATH_RULE =
-  'path begins /api/v1 or is /api/v2/session-moves with method POST. It names no scheme or host; every character is printable ASCII other than a space, a backslash and #. No character before the query is ", <, >, ^, `, { or }, and no segment before the query is . or ..';
+  'path begins /api/v1 or /api/v2, or is /api/internal/session-moves/<session_id>, sent with method PUT alone. Under /api/v2/session-moves, only that exact path is sent, with method POST. It names no scheme or host; every character is printable ASCII other than a space, a backslash and #. No character before the query is ", <, >, ^, `, {, | or }, and no segment before the query is . or ..';
 
 const API_BODY_RULE =
   "body goes only with method: a call that names no method is a GET, which sends no body.";
@@ -1179,21 +1365,25 @@ function apiPathProblem(value: unknown): string | undefined {
   const { path, method } = value as { readonly path?: unknown; readonly method?: unknown };
   if (typeof path !== "string") return undefined;
   const named = JSON.stringify(path);
-  if (isSessionMoveAPIPath(path)) {
-    return method === "POST" ? undefined : `path ${named} requires method POST.`;
+  const reserves = sessionMoveReservationMethod(path);
+  if (reserves !== undefined) {
+    return method === reserves ? undefined : `path ${named} requires method ${reserves}.`;
   }
   if (!API_ROUTE_PATTERN.test(path)) {
-    return `path ${named} is no route under /api/v1: give the route alone, beginning /api/v1, with no scheme or host (dispatch api --path /api/v1 lists every route).`;
+    return `path ${named} is no route under /api/v1 or /api/v2: give the route alone, beginning /api/v1 or /api/v2, with no scheme or host (dispatch api --path /api/v2 lists every route of /api/v2).`;
   }
   if (!/^[!-~]*$/.test(path) || /[\\#]/.test(path)) {
     return `path ${named} holds a space, a backslash, a # or a character outside printable ASCII: percent-encode it.`;
   }
   const route = path.split("?", 1)[0] ?? "";
   if (API_ROUTE_REWRITTEN.test(route)) {
-    return `path ${named} holds before its query a character a URL parser rewrites in a path (", <, >, ^, \`, { or }): percent-encode it.`;
+    return `path ${named} holds before its query a character a URL parser rewrites in a path (", <, >, ^, \`, {, | or }): percent-encode it.`;
   }
   if (route.split("/").some((segment) => /^(?:\.|%2e){1,2}$/i.test(segment))) {
     return `path ${named} holds a . or .. segment: name the route itself.`;
+  }
+  if (isSessionMoveRoute(route)) {
+    return `path ${named} is a session-move request this command does not send: it sends only ${SESSION_MOVE_API_PATH}, exactly so, with method POST.`;
   }
   return undefined;
 }
@@ -1224,31 +1414,14 @@ export const DOC_EDIT_OPS = [
 
 const RELATED_CHECK_RESULT =
   "After creating the item, Dispatch waits up to five seconds for the related-item check. " +
+  "If its search by meaning runs out of time, the dispatch command runs the check once more, for up to five seconds and writing nothing, and shows that list if it was searched by meaning. " +
   "The result lists matches, says none were found, or explains why the check could not run and suggests a dispatch search. Use dispatch related to check without writing.";
 
 const BLOCK_INDEX_OWED_RULE =
   "Dispatch first checks document access and whether the command permits references from that issue or project. " +
   "If the newest version still needs indexing, a block reference without @vN can return BLOCK_INDEX_OWED, naming the document and version. " +
   "A visible decision or reading resolves if its state is not gone. Every other block ID returns BLOCK_INDEX_OWED, including hidden and unknown IDs. " +
-  "Wait for Retry-After and start a new call. Unsaved edits can keep the index behind. " +
-  "A write retried under the same Idempotency-Key returns the same refusal";
-
-const NODE_UNDER_ISSUE =
-  "the dispatch:// address of a node of the issue you may see: the issue itself " +
-  "(dispatch://KEY-1), a document (dispatch://KEY-1/spec) or one of its blocks " +
-  "(dispatch://KEY-1/spec#b-<id>), an ask, a comment or a message or one of their blocks, or a " +
-  "lens (dispatch://lens/<uuid>), a finding (dispatch://lens/<uuid>#b-<id>), a risk " +
-  "(dispatch://risk/<uuid>) or a constraint (dispatch://constraint/<uuid>) of the issue; any " +
-  "other node is 404 NOT_FOUND, but a block of a visible document of the issue whose block " +
-  "index is owed is 409 BLOCK_INDEX_OWED";
-
-const LENS_KIND_RULE =
-  "kind is the id of a lens_kind of the catalogue, such as pre-mortem, trade-off, inversion or " +
-  "botec (GET /api/v1/schema/blocks lists every kind under lens_kinds); an id the catalogue " +
-  "does not hold is refused with 400 INVALID_POINTER";
-
-const REASONING_WRITE_RULE =
-  "The write adds no event and sends no notification. Readers see the change when they read the node. A refusal stores nothing.";
+  "Wait for Retry-After and start a new call. Unsaved edits can keep the index behind";
 
 export const POINTER_KINDS = [
   "has_kind",
@@ -1257,30 +1430,113 @@ export const POINTER_KINDS = [
   "prevented_by",
 ] as const satisfies readonly PointerInput["kind"][];
 
-export const POINTER_ACTIONS = [
-  "append",
-  "retract",
-  "retarget",
-] as const satisfies readonly PointerInput["action"][];
+const CONVERSATION_SOURCES =
+  "an ask a person answered (dispatch://KEY/ask/<id>), a comment or message a person wrote, " +
+  "an agent's comment or message a person replied to (dispatch://KEY/comment/<id>, dispatch://KEY/message/<id>), " +
+  "or a constraint (dispatch://constraint/<uuid>)";
 
-export const WRITABLE_NODE_STATES = [
-  "proposed",
-  "overtaken",
-  "live",
-  "gone",
-] as const satisfies readonly NodeStateInput["state"][];
+const CONVERSATION_NODE_ANSWER =
+  "The answer gives the node's address, state and revision. " +
+  "A session's write starts proposed and waits for a person to accept it in the issue's Conversation tab; a session's change of a settled node makes it proposed again. " +
+  "A stale --revision is refused with 409 NODE_CHANGED, and so is a change of words or a field a person wrote when the write names no --revision. A done or canceled issue takes no write.";
 
-function reasoningVisibility<E extends SchemaNode<E>>(z: SchemaApi<E>, what: string): E {
+const CHECK_WHENS = ["before_merge", "after_merge", "default_branch"] as const;
+
+const CHECK_SURFACES = ["browser", "cli", "api"] as const;
+
+const CHECK_SUBJECTS = ["code", "production", "graph"] as const;
+
+const CHECK_PROCEDURES = ["program", "query", "agent"] as const;
+
+function conversationNodeRevision<E extends SchemaNode<E>>(z: SchemaApi<E>, alsoNeeded = ""): E {
   return z
-    .enum(NODE_VISIBILITIES)
+    .string({ min: 1 })
     .describe(
-      `Who ${what} for: project or author. Left out, it is the visibility of the node it is written under or on, and project where there is none; project under or on a node reserved for its author is refused with 400 VISIBILITY_WIDER_THAN_PARENT, naming both nodes. author keeps it to you alone and is refused with 403 AUTHOR_NAMES_NOBODY under the deployment's shared agent token, which proves no author.`
+      "With --node: the node's revision, as `dispatch read --issue KEY --view conversation` or the last write of the node printed it. " +
+        "Dispatch refuses the write with 409 NODE_CHANGED when the node changed since. " +
+        `Give it when you change the words or a field a person wrote${alsoNeeded}: without it the change is refused. It may be left out otherwise.`
     )
     .optional();
 }
 
-const POINTER_FROM_RULE =
-  "from goes with action retarget, and a retarget names it: the far end the node's pointer is at now.";
+function checkArguments<E extends SchemaNode<E>>(z: SchemaApi<E>): Record<string, E> {
+  return {
+    text: z
+      .string({ min: 1 })
+      .describe("What the check does and what it shows. Required to create.")
+      .optional(),
+    negative_control: z
+      .string({ min: 1 })
+      .describe("The change to the code or data that must make the check fail.")
+      .optional(),
+    when: z
+      .enum(CHECK_WHENS)
+      .describe("When the check must pass; before_merge when absent.")
+      .optional(),
+    surface: z.enum(CHECK_SURFACES).describe("Where the check looks.").optional(),
+    run: z.string({ min: 1 }).describe("The command or steps that run the check.").optional(),
+    ci_check: z.string({ min: 1 }).describe("The CI job whose result proves the check.").optional(),
+    ci_repo: z
+      .string({ min: 1 })
+      .describe("The owner/repo whose pull requests the check applies to.")
+      .optional(),
+    branches: z
+      .string({ min: 1 })
+      .describe("The branches whose pull requests the check applies to.")
+      .optional(),
+    subject: z
+      .enum(CHECK_SUBJECTS)
+      .describe("What the check looks at: the code, or the live deploy for production and graph.")
+      .optional(),
+    procedure: z
+      .enum(CHECK_PROCEDURES)
+      .describe(
+        "What decides the check: a program runs a test; a query or an agent decides one with no test."
+      )
+      .optional(),
+    program: z
+      .string({ min: 1 })
+      .describe(
+        "For a production or graph check: the program, as dispatch deploy names it, whose live deploy the check reads."
+      )
+      .optional(),
+    runner: z.string({ min: 1 }).describe("The test runner, such as go or bun.").optional(),
+    selector: z.string({ min: 1 }).describe("The test the runner runs.").optional(),
+    job: z.string({ min: 1 }).describe("The CI job that runs the test.").optional(),
+    time_limit: z
+      .string({ min: 1 })
+      .describe(
+        "How long a result of the check counts, as a Go duration such as 720h. With none, a result does not expire."
+      )
+      .optional(),
+    statement: z
+      .string({ min: 1 })
+      .describe(
+        "Only for a check in a change request of The Spec: the statement field that request gives the check. Leave it unset otherwise."
+      )
+      .optional(),
+    base: z
+      .string({ min: 1 })
+      .describe(
+        "Only for a check in a change request of The Spec: the version of The Spec the change was written against. Leave it unset otherwise."
+      )
+      .optional(),
+    removes: z
+      .boolean()
+      .describe(
+        "Only for a check in a change request of The Spec: the removes field that request gives the check. Leave it unset otherwise."
+      )
+      .optional(),
+  };
+}
+
+export const FIRST_CHECK_PREFIX = "check_";
+
+function firstCheckArguments<E extends SchemaNode<E>>(z: SchemaApi<E>): Record<string, E> {
+  return Object.fromEntries(
+    Object.entries(checkArguments(z)).map(([name, schema]) => [FIRST_CHECK_PREFIX + name, schema])
+  );
+}
 
 function configProblem(value: unknown): string | undefined {
   const input = value as {
@@ -1336,9 +1592,7 @@ function configProblem(value: unknown): string | undefined {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
       return "Expected a JSON object.";
     const fields: readonly string[] = entry.fields;
-    const strays = Object.keys(parsed).filter(
-      (key) => !fields.includes(key) && !entry.readOnlyFields.includes(key)
-    );
+    const strays = Object.keys(parsed).filter((key) => !fields.includes(key));
     if (strays.length > 0)
       return `${strays.map((key) => JSON.stringify(key)).join(", ")} ${strays.length === 1 ? "is no field" : "are no fields"} of ${name}, which takes ${fields.join(", ")}.`;
     if (
@@ -1372,12 +1626,14 @@ export {
   ARTIFACT_DOCUMENT_BYTES_ORDER,
   ARTIFACT_OWNER_AND_SOURCE_RULE,
   ARTIFACT_SOURCE_RULE,
+  ASK_BLOCK_FORM,
   ASK_BOUND_RULE,
   ASK_OPTIONS_CONTRACT,
   ASK_QUESTION_CONTRACT,
   answerValidation,
   apiCallProblem,
   artifactProblem,
+  askValidation,
   asOfArgument,
   BLOCK_INDEX_OWED_RULE,
   BOARD_NEIGHBOUR_REFUSAL,
@@ -1386,9 +1642,13 @@ export {
   CHECK_WRITE_RULES,
   CLI_ASK_QUESTION_BOUND,
   COMMENT_ARGUMENT,
+  CONVERSATION_NODE_ANSWER,
+  CONVERSATION_SOURCES,
+  checkArguments,
   commentValidation,
   componentsArgument,
   configProblem,
+  conversationNodeRevision,
   DELIVERY_RANK_INPUT_RULE,
   DOC_EDIT_ANCHOR_PLACEMENT_RULE,
   deleteCountArgument,
@@ -1397,6 +1657,7 @@ export {
   documentEditValidation,
   documentOwnerValidation,
   FOLLOW_TARGET_RULE,
+  firstCheckArguments,
   followersTargetValidation,
   followTargetArguments,
   followTargetValidation,
@@ -1406,20 +1667,19 @@ export {
   ISSUE_UPDATE_RULE,
   imagesArgument,
   issueUpdateProblem,
-  LENS_KIND_RULE,
   lazyToolSpecs,
   MESSAGE_ARGUMENT,
+  MESSAGE_IS_A_COMMENT,
   mergeBotDayProblem,
   messageValidation,
-  NODE_UNDER_ISSUE,
   OWNER_REFERENCE,
   PLAN_TASK_WRITE_RULES,
-  POINTER_FROM_RULE,
   PRIORITY_SCHEDULING,
   preconditionArgument,
   projectKeyValidation,
+  READ_MENTIONS_PAGE_LIMIT,
+  READ_REFERENCE_DIRECTIONS,
   READ_VIEWS,
-  REASONING_WRITE_RULE,
   RELATED_CHECK_RESULT,
   RELEASE_ASK_OPTIONS,
   RESULT_CARRY_REASON,
@@ -1427,7 +1687,6 @@ export {
   RESULT_SHAPE_RULE,
   RESULTS_OWNER_RULE,
   readValidation,
-  reasoningVisibility,
   resultProblem,
   resultsProblem,
   reviewValidation,

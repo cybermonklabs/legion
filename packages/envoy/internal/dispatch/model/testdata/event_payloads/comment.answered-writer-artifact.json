@@ -4,6 +4,8 @@
     "id": "66666666-6666-4666-8666-666666666666",
     "issue_key": null,
     "artifact_id": "44444444-4444-4444-8444-444444444444",
+    "direct_session_id": null,
+    "broadcast_id": null,
     "author": {
       "kind": "session",
       "id": "session-example",
@@ -75,8 +77,6 @@
       }
     ],
     "references_changed_truncated": true,
-    "references_changed_truncated_kinds": [
-      "block"
-    ]
+    "references_changed_truncated_kinds": ["block"]
   }
 }

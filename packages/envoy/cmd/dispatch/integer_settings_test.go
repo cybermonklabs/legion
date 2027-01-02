@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"maps"
 	"slices"
@@ -10,7 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -55,11 +55,11 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 		}
 	}
 	cases := map[string]func(t *testing.T){
-		"DISPATCH_MAX_LIVE_ROOMS": func(t *testing.T) {
-			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_MAX_LIVE_ROOMS", "5")
-		},
 		"DISPATCH_MAX_DOC_CONNECTIONS": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_MAX_DOC_CONNECTIONS", "5")
+		},
+		"DISPATCH_OPEN_DOCUMENTS_LIMIT": func(t *testing.T) {
+			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_OPEN_DOCUMENTS_LIMIT", "8589934592")
 		},
 		"DISPATCH_CONNECTION_BUDGET": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(map[string]string{"DISPATCH_CONNECTION_PROCESSES": "1"}), "DISPATCH_CONNECTION_BUDGET", strconv.Itoa(store.ConnectionsPerProcess))
@@ -80,33 +80,51 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_LISTEN_FD", descriptor)
 		},
 		"ENVOY_NATS_REPLICAS": func(t *testing.T) {
-			startsThenRefusesThePlus(t, signInEnvironment(nil), bus.ReplicasEnvVar, "3")
+			startsThenRefusesThePlus(t, signInEnvironment(nil), envoybus.ReplicasEnvVar, "3")
 			database := storetest.Open(t)
 			_, url := testnats.Start(t)
 			key, pemText := githubtest.Key(t)
 			github := githubtest.NewWebhook(t, &key.PublicKey, replicasTestClientID, nil)
 			redeliver := func(value string) (int, string) {
-				var stdout, stderr bytes.Buffer
-				code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h", "--dry-run"}, envGetter(map[string]string{
+				var stdout bytes.Buffer
+				code := redeliverWebhooks(t.Context(), []string{"--since", "1h", "--dry-run"}, envGetter(map[string]string{
 					"NATS_URLS":                url,
 					"DATABASE_URL":             database.Pool.Config().ConnString(),
 					"XDG_CONFIG_HOME":          t.TempDir(),
 					"DISPATCH_APP_CLIENT_ID":   replicasTestClientID,
 					"DISPATCH_APP_PEM_B64":     pemText,
 					"DISPATCH_GITHUB_API_BASE": github.URL(),
-					bus.ReplicasEnvVar:         value,
-				}), &stdout, &stderr)
+					envoybus.ReplicasEnvVar:    value,
+				}), &stdout, envoybustest.Logger(t))
 				return code, stdout.String()
 			}
 			if code, stdout := redeliver("1"); code != 0 {
-				t.Fatalf("redeliver-webhooks with %s=1: exit %d, stdout %q; want 0, so that the plus below is the one fault", bus.ReplicasEnvVar, code, stdout)
+				t.Fatalf("redeliver-webhooks with %s=1: exit %d, stdout %q; want 0, so that the plus below is the one fault", envoybus.ReplicasEnvVar, code, stdout)
 			}
-			if code, stdout := redeliver("+1"); code != 1 || !strings.Contains(stdout, "redeliver-webhooks: "+refusal(bus.ReplicasEnvVar, "+1")) {
-				t.Errorf("redeliver-webhooks with %s=+1: exit %d, stdout %q; want 1 and a refusal holding %s", bus.ReplicasEnvVar, code, stdout, refusal(bus.ReplicasEnvVar, "+1"))
+			if code, stdout := redeliver("+1"); code != 1 || !strings.Contains(stdout, "redeliver-webhooks: "+refusal(envoybus.ReplicasEnvVar, "+1")) {
+				t.Errorf("redeliver-webhooks with %s=+1: exit %d, stdout %q; want 1 and a refusal holding %s", envoybus.ReplicasEnvVar, code, stdout, refusal(envoybus.ReplicasEnvVar, "+1"))
 			}
 		},
 		"DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND", "2097152")
+		},
+		"DISPATCH_TEXT_FILL_WAL_BYTES_PER_SECOND": func(t *testing.T) {
+			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_TEXT_FILL_WAL_BYTES_PER_SECOND", "2097152")
+		},
+		"DISPATCH_SEARCH_PAGES_WARM_BYTES": func(t *testing.T) {
+			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_SEARCH_PAGES_WARM_BYTES", "107374182400")
+		},
+		"DISPATCH_MEANING_GRAPH_BUILD_CPUS": func(t *testing.T) {
+			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_MEANING_GRAPH_BUILD_CPUS", "4")
+		},
+		"DISPATCH_MEANING_GRAPH_BUILD_WORKERS": func(t *testing.T) {
+			startsThenRefusesThePlus(t, signInEnvironment(map[string]string{"DISPATCH_MEANING_GRAPH_BUILD_CPUS": "4"}), "DISPATCH_MEANING_GRAPH_BUILD_WORKERS", "3")
+		},
+		"DISPATCH_MEANING_PREWARM_SESSIONS": func(t *testing.T) {
+			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_MEANING_PREWARM_SESSIONS", "2")
+		},
+		meaningSlotsSetting: func(t *testing.T) {
+			startsThenRefusesThePlus(t, signInEnvironment(nil), meaningSlotsSetting, "7")
 		},
 		"DISPATCH_TEXT_FILL_PAUSE_BACKENDS": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_TEXT_FILL_PAUSE_BACKENDS", "2")
@@ -116,6 +134,9 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 		},
 		"DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(azureGroup(rewriteDefineModel, nil)), rewriteDefineModel+"TOKENS_PER_MINUTE", "60000")
+		},
+		"DISPATCH_ASK_COMPARE_MODEL_TOKENS_PER_MINUTE": func(t *testing.T) {
+			startsThenRefusesThePlus(t, signInEnvironment(anthropicGroup(askCompareModel, nil)), askCompareModel+"TOKENS_PER_MINUTE", "40000")
 		},
 		"DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(anthropicGroup(commandBarModel, nil)), commandBarModel+"TOKENS_PER_MINUTE", "40000")
@@ -137,13 +158,6 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 		"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": func(t *testing.T) {
 			startsThenRefusesThePlus(t, azureEmbedEnvironment(nil), "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE", "300000")
 		},
-		"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID": func(t *testing.T) {
-			startsThenRefusesThePlus(t, signInEnvironment(map[string]string{
-				"DISPATCH_MERGE_WINDOW_REPOS":          "acme/widgets",
-				"DISPATCH_MERGE_WINDOW_WORKER_URL":     "http://merge-window.example:8780",
-				"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK": "dispatch-approval",
-			}), "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID", "123456")
-		},
 		"DISPATCH_APP_ID": func(t *testing.T) {
 			load := func(value string) (*auth.AppConfig, error) {
 				app, _, err := loadAppCredentials(envGetter(map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.env", "DISPATCH_APP_ID": value}), t.TempDir())
@@ -159,6 +173,9 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 		"DISPATCH_VERDICT_APP_ID": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_VERDICT_APP_ID", "5341240")
 		},
+		"DISPATCH_DEPLOY_RECORDER_ORIGIN": func(t *testing.T) {
+			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_DEPLOY_RECORDER_ORIGIN", "917360522")
+		},
 		"DISPATCH_OUTBOX_LANE_WINDOW": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_OUTBOX_LANE_WINDOW", "200")
 		},
@@ -169,6 +186,9 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 		}
 	}
 	for name, tagged := range taggedIntegerSettingCases {
+		if _, found := cases[name]; found {
+			t.Fatalf("duplicate integer setting case for %s", name)
+		}
 		cases[name] = func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(tagged.beside), name, tagged.digits)
 		}

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // OwnerLockNamespace is apart from the Legion fence's gate (legion.FenceGateNamespace, "FENC")
@@ -17,28 +18,6 @@ const OwnerLockNamespace int32 = 0x4F574E52
 const OwnerLockProtocol = 1
 
 const OwnerLockLegacyWindow = 10 * time.Minute
-
-const deploymentDeliveryEvidenceLock = `hashtext('dispatch-delivery-evidence-deployment'), 0`
-
-// LockDeliveryEvidenceForAdmission excludes concurrent evidence writes through the admission
-// commit. Acquire it after the existing graph lock and before taking issue owner locks.
-func LockDeliveryEvidenceForAdmission(ctx context.Context, tx pgx.Tx) error {
-	if err := ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(`+deploymentDeliveryEvidenceLock+`)`); err != nil {
-		return fmt.Errorf("lock delivery evidence for checked admission: %w", err)
-	}
-	return nil
-}
-
-// LockDeliveryEvidence lets evidence writers run together and excludes checked admission until
-// their writes commit. Take it before repository, pull request or owner locks, and before the
-// transaction's first write, so that the wait itself adds no transaction id. A transaction
-// that already takes the graph lock exclusively has the required hold.
-func LockDeliveryEvidence(ctx context.Context, tx pgx.Tx) error {
-	if err := ExecLockWait(ctx, tx, `select pg_advisory_xact_lock_shared(`+deploymentDeliveryEvidenceLock+`)`); err != nil {
-		return fmt.Errorf("lock delivery evidence for write: %w", err)
-	}
-	return nil
-}
 
 type OwnerKind string
 
@@ -73,11 +52,6 @@ func OwnerOf(issueKey, artifactID *string) *Owner {
 
 func (o Owner) LockKey() string { return string(o.Kind) + ":" + o.Key }
 
-type OwnerLocker interface {
-	Query(ctx context.Context, sql string, arguments ...any) (pgx.Rows, error)
-	SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults
-}
-
 const (
 	ownerLock        = `select pg_advisory_xact_lock($1, hashtext($2::text)) as owner_lock`
 	ownersLock       = `select locked_key from public.owner_lock('exclusive'::pg_catalog.text, $1::pg_catalog.int4, $2::pg_catalog.text[], 0::pg_catalog.float8, 0::pg_catalog.float8) as owner_lock`
@@ -87,7 +61,6 @@ const (
 
 type ownerLockLevel struct {
 	statement string
-	skips     bool
 	named     string
 	mode      turnMode
 }
@@ -95,21 +68,25 @@ type ownerLockLevel struct {
 var (
 	ownerLockExclusive = &ownerLockLevel{statement: ownersLock, mode: turnExclusive}
 	ownerLockShared    = &ownerLockLevel{statement: ownersLockShared, named: " for share", mode: turnShared}
-	ownerLockTry       = &ownerLockLevel{statement: ownersTryLock, skips: true, named: " without waiting"}
+	ownerLockTry       = &ownerLockLevel{statement: ownersTryLock, named: " without waiting"}
 )
 
-func (level *ownerLockLevel) failed(owners []Owner, err error) error {
+func (level *ownerLockLevel) name(owners []Owner, keys []string) string {
 	if len(owners) == 1 {
-		return fmt.Errorf("lock %s %s%s: %w", owners[0].Kind, owners[0].Key, level.named, err)
+		return fmt.Sprintf("lock %s %s%s", owners[0].Kind, owners[0].Key, level.named)
 	}
-	return fmt.Errorf("lock owners %v%s: %w", lockKeys(owners), level.named, err)
+	return fmt.Sprintf("lock owners %v%s", keys, level.named)
 }
 
-func (level *ownerLockLevel) scan(rows pgx.Rows, owners []Owner, keys []string) ([]Owner, error) {
-	if !level.skips {
-		rows.Close()
-		return owners, rows.Err()
+func (level *ownerLockLevel) failed(owners []Owner, err error) error {
+	var keys []string
+	if len(owners) != 1 {
+		keys = lockKeys(owners)
 	}
+	return fmt.Errorf("%s: %w", level.name(owners, keys), err)
+}
+
+func scanHeldOwners(rows pgx.Rows, owners []Owner, keys []string) ([]Owner, error) {
 	defer rows.Close()
 	byKey := make(map[string]Owner, len(owners))
 	for index, owner := range owners {
@@ -129,70 +106,44 @@ func (level *ownerLockLevel) scan(rows pgx.Rows, owners []Owner, keys []string) 
 	return held, nil
 }
 
-func LockOwner(ctx context.Context, q OwnerLocker, owner Owner) error {
-	return LockOwners(ctx, q, owner)
+func LockOwner(ctx context.Context, tx pgx.Tx, owner Owner) error {
+	return LockOwners(ctx, tx, owner)
 }
 
-func LockOwners(ctx context.Context, q OwnerLocker, owners ...Owner) error {
+func LockOwners(ctx context.Context, tx pgx.Tx, owners ...Owner) error {
 	if len(owners) == 0 {
 		return nil
 	}
-	_, err := lockOwnersAt(ctx, q, ownerLockExclusive, owners, nil)
-	return err
+	return lockOwnersAt(ctx, tx, ownerLockExclusive, owners, nil)
 }
 
-func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, owners []Owner, read *guardedRead) ([]Owner, error) {
-	if turn := openingTurn(q); turn != nil && !level.skips {
-		return owners, turn.take(ctx, q, ownerTurnLocks(owners), level.mode, read)
+func lockOwnersAt(ctx context.Context, tx pgx.Tx, level *ownerLockLevel, owners []Owner, read *guardedRead) error {
+	if turn := openingTurn(tx); turn != nil && len(owners) > 0 {
+		return turn.take(ctx, tx, ownerTurnLocks(owners), level.mode, true, read)
 	}
-	if watch := watchedTurns.Load(); watch != nil && !level.skips {
-		watch.locks(q, owners)
-	}
+	watchLocks(tx, owners)
 	keys := lockKeys(owners)
-	if level.skips {
-		rows, err := q.Query(ctx, level.statement, OwnerLockNamespace, keys)
-		var held []Owner
-		if err == nil {
-			held, err = level.scan(rows, owners, keys)
-		}
-		if err != nil {
-			return nil, level.failed(owners, err)
-		}
-		return held, nil
-	}
-	batch := &pgx.Batch{}
-	QueueLockWait(batch, "", level.statement, OwnerLockNamespace, keys)
+	batch := &LockBatch{}
+	QueueLockWait(batch, "", level.statement, OwnerLockNamespace, keys).Exec(func(pgconn.CommandTag) error { return nil })
+	readStarted := false
+	var readErr error
 	if read != nil {
-		batch.Queue(read.sql, read.args...)
+		batch.Queue(read.sql, read.args...).Query(func(rows pgx.Rows) error {
+			readStarted = true
+			readErr = (batchRow{rows: rows}).Scan(read.dest...)
+			if readErr == pgx.ErrNoRows {
+				return nil
+			}
+			return readErr
+		})
 	}
-	results := q.SendBatch(ctx, batch)
-	held, err := level.waitFor(results, owners, keys)
-	if err != nil {
-		_ = results.Close()
-		return nil, level.failed(owners, err)
+	if err := SendBatch(ctx, tx, batch); err != nil {
+		if !readStarted {
+			return level.failed(owners, err)
+		}
+		return err
 	}
-	if read != nil {
-		return held, read.scan(results)
-	}
-	return held, results.Close()
-}
-
-func (level *ownerLockLevel) waitFor(results pgx.BatchResults, owners []Owner, keys []string) ([]Owner, error) {
-	if err := readBeforeBound(results); err != nil {
-		return nil, err
-	}
-	rows, err := results.Query()
-	if err != nil {
-		return nil, err
-	}
-	held, err := level.scan(rows, owners, keys)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := results.Exec(); err != nil {
-		return nil, err
-	}
-	return held, nil
+	return readErr
 }
 
 // OwnerLock says that a transaction holds an owner's lock, alone and until it ends. HoldOwner and
@@ -235,13 +186,14 @@ func HoldOwnerAndRead(ctx context.Context, tx pgx.Tx, owner Owner, read string, 
 	return OwnerLock{tx: tx, owner: owner}, err
 }
 
+const IssueProjectAndOpenSQL = `select project_key, closed_at is null from issues where key = $1`
+
 func LockOwnerAndRead(ctx context.Context, tx pgx.Tx, owner Owner, read string, args []any, dest ...any) error {
 	return LockOwnersAndRead(ctx, tx, []Owner{owner}, read, args, dest...)
 }
 
 func LockOwnersAndRead(ctx context.Context, tx pgx.Tx, owners []Owner, read string, args []any, dest ...any) error {
-	_, err := lockOwnersAt(ctx, tx, ownerLockExclusive, owners, &guardedRead{sql: read, args: args, dest: dest})
-	return err
+	return lockOwnersAt(ctx, tx, ownerLockExclusive, owners, &guardedRead{sql: read, args: args, dest: dest})
 }
 
 type guardedRead struct {
@@ -258,12 +210,28 @@ func (read *guardedRead) scan(results pgx.BatchResults) error {
 	return err
 }
 
+// QueueLockOwners queues LockOwners' primary acquisition without changing the legacy
+// binding of QueueLockOwner. what prefixes owner-named execution errors; failures
+// before a queued result identifies its statement retain WriteBatch's raw error.
+// Sent while BeginInTurn opens its transaction, the batch first takes the locks as LockOwners does.
+func QueueLockOwners(b *WriteBatch, what string, owners ...Owner) {
+	if len(owners) == 0 {
+		return
+	}
+	b.locks.add(owners...)
+	b.owners = append(b.owners, owners...)
+	keys := lockKeys(owners)
+	name := ownerLockExclusive.name(owners, keys)
+	if what != "" {
+		name = what + ": " + name
+	}
+	b.QueueLockWait(name, ownersLock, OwnerLockNamespace, keys)
+}
+
 // QueueLockOwner waits for nothing where its transaction already holds the owner's lock exclusive,
 // because PostgreSQL grants a transaction again at once an advisory lock that it holds.
 func QueueLockOwner(b *WriteBatch, owner Owner) {
-	if watchedTurns.Load() != nil {
-		b.watched = append(b.watched, owner)
-	}
+	b.locks.add(owner)
 	b.QueueLockWait(fmt.Sprintf("lock %s %s", owner.Kind, owner.Key), ownerLock, OwnerLockNamespace, owner.LockKey())
 }
 
@@ -279,17 +247,27 @@ const OwnersLockShared = ownersLockShared
 
 const OwnerLockStatement = ownersLock
 
-func LockOwnersShared(ctx context.Context, q OwnerLocker, owners ...Owner) error {
+const OwnerLockTryStatement = ownersTryLock
+
+func LockOwnersShared(ctx context.Context, tx pgx.Tx, owners ...Owner) error {
 	if len(owners) == 0 {
 		return nil
 	}
-	_, err := lockOwnersAt(ctx, q, ownerLockShared, owners, nil)
-	return err
+	return lockOwnersAt(ctx, tx, ownerLockShared, owners, nil)
 }
 
-func TryLockOwners(ctx context.Context, q OwnerLocker, owners ...Owner) ([]Owner, error) {
+func TryLockOwners(ctx context.Context, q Queryer, owners ...Owner) ([]Owner, error) {
 	if len(owners) == 0 {
 		return nil, nil
 	}
-	return lockOwnersAt(ctx, q, ownerLockTry, owners, nil)
+	keys := lockKeys(owners)
+	rows, err := q.Query(ctx, ownerLockTry.statement, OwnerLockNamespace, keys)
+	var held []Owner
+	if err == nil {
+		held, err = scanHeldOwners(rows, owners, keys)
+	}
+	if err != nil {
+		return nil, ownerLockTry.failed(owners, err)
+	}
+	return held, nil
 }

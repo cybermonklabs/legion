@@ -12,13 +12,15 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 )
 
 const (
@@ -87,6 +89,55 @@ func TestMergeProofsJobReadsOnlyUnreadMerges(t *testing.T) {
 	h.runOK()
 	h.wantInserted(b)
 	h.wantReads([]string{b}, []string{a})
+}
+
+func TestMergeProofsJobReadsARepositoryOfEitherObjectFormat(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, origin, kept, removed string
+		digits                      int
+	}{
+		{"a SHA-1 repository", "sha1", "", "", 40},
+		{"a SHA-256 repository", "sha256", "", "", 64},
+		{"a SHA-256 repository whose kept clone is of SHA-1", "sha256", "sha1", "", 64},
+		{"a repository whose kept clone lost its objects", "sha1", "sha1", "objects", 40},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newProofJobFixture(t)
+			h.remote.empty(tc.origin)
+			h.anchor = h.remote.commit(factsAt(-30), "Bound start", map[string]string{"README.md": "Start\n"})
+			if len(h.anchor) != tc.digits {
+				t.Fatalf("control: the origin names its commit %s, want %d digits", h.anchor, tc.digits)
+			}
+			clone := filepath.Join(h.workDir, "merge-proofs-clones", strconv.Itoa(proofJobRepoID)+".git")
+			if tc.kept != "" {
+				h.remote.git(h.workDir, nil, "init", "-q", "--bare", "--object-format="+tc.kept, clone)
+			}
+			if tc.removed != "" {
+				if err := os.RemoveAll(filepath.Join(clone, tc.removed)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			a := h.commit(h.anchor, 1)
+			h.publish(a)
+			h.runOK()
+			h.wantInserted(a)
+			h.wantReads([]string{a}, []string{h.anchor})
+
+			mark := filepath.Join(clone, "of-the-first-run")
+			if err := os.WriteFile(mark, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			b := h.commit(a, 2)
+			h.publish(b)
+			h.runOK()
+			h.wantInserted(a, b)
+			if _, err := os.Stat(mark); err != nil {
+				t.Errorf("the next run did not keep the clone of the origin's format: %v", err)
+			}
+		})
+	}
 }
 
 func TestMergeProofsJobRetriesRetryableReasonsThreeTimes(t *testing.T) {
@@ -618,7 +669,7 @@ func (h *proofJobFixture) runWriter() error {
 		return err
 	}
 	ctx := h.t.Context()
-	store, err := newClickhouseGitStore(ctx, h.store.server.URL, telemetry.Login{User: "merge_proofs", Password: proofJobPassword})
+	store, err := newClickhouseGitStore(ctx, h.store.server.URL, eventstoreaccess.Login{User: "merge_proofs", Password: proofJobPassword})
 	if err != nil {
 		return err
 	}
@@ -762,7 +813,7 @@ func (h *proofJobFixture) finalRows() []proofJobWireRow {
 
 func (h *proofJobFixture) finalRowsFor(repository string) []proofJobWireRow {
 	h.t.Helper()
-	store := telemetry.NewClient(h.store.server.URL, telemetry.Login{User: "events_git", Password: proofJobPassword})
+	store := eventstoreaccess.NewClient(h.store.server.URL, eventstoreaccess.Login{User: "events_git", Password: proofJobPassword})
 	rows, err := rowsOf[proofJobWireRow](h.t.Context(), store, "SELECT * FROM events.git_merge_proofs FINAL WHERE repo = "+quote(repository)+" SETTINGS select_sequential_consistency = 1 FORMAT JSONEachRow")
 	if err != nil {
 		h.t.Fatal(err)
@@ -845,7 +896,7 @@ func proofJobDecode(line, repository string) (proofJobWireRow, error) {
 	if _, err := time.Parse(millisLayout, row.RunAt); err != nil {
 		return row, err
 	}
-	if row.Repo != repository || row.RepositoryID == nil || *row.RepositoryID != proofJobRepoID || !proofObjectID(row.SHA) || !proofObjectID(row.FirstParent) {
+	if row.Repo != repository || row.RepositoryID == nil || *row.RepositoryID != proofJobRepoID || !commitid.Valid(row.SHA) || !commitid.Valid(row.FirstParent) {
 		return row, fmt.Errorf("insert omitted the bound repository and exact comparison: %s", line)
 	}
 	if !slices.Contains([]string{"declarations_complete", "declarations_incomplete", "no_lean_or_rocq_file"}, row.Evidence) {

@@ -4,21 +4,27 @@ package testserver
 
 import (
 	"encoding/json"
+	"reflect"
 	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+func NamesApprove(route core.ApiRouteForTest) bool {
+	return slices.Contains(requestkit.CallerRuleScopesForTest(route.Caller), model.ScopeApprove) || slices.ContainsFunc(route.Authorities, func(rule core.AuthorityRuleForTest) bool {
+		return slices.Contains(rule.Scopes, model.ScopeApprove)
+	})
+}
+
 func ApproveRows(served *api.ServerForTest) []core.ApiRouteForTest {
 	var rows []core.ApiRouteForTest
-	for _, route := range api.ServerRoutesForTest(served) {
-		if slices.Contains(api.CallerRuleScopesForTest(route.Caller), model.ScopeApprove) || slices.ContainsFunc(route.Authorities, func(rule core.AuthorityRuleForTest) bool {
-			return slices.Contains(rule.Scopes, model.ScopeApprove)
-		}) {
+	for _, route := range core.RoutesAndEntries(ServedRoutes(served)) {
+		if NamesApprove(route) {
 			rows = append(rows, route)
 		}
 	}
@@ -27,14 +33,14 @@ func ApproveRows(served *api.ServerForTest) []core.ApiRouteForTest {
 
 func ApproveProbeBody(t *testing.T, route core.ApiRouteForTest) json.RawMessage {
 	t.Helper()
-	if slices.Contains(api.CallerRuleScopesForTest(route.Caller), model.ScopeApprove) {
+	if slices.Contains(requestkit.CallerRuleScopesForTest(route.Caller), model.ScopeApprove) {
 		return json.RawMessage(RouteProbeBody(route))
 	}
 	for _, rule := range route.Authorities {
 		if !slices.Contains(rule.Scopes, model.ScopeApprove) {
 			continue
 		}
-		member := api.UnionMemberForTest(route.Body)
+		member := requestkit.UnionMemberForTest(route.Body)
 		if _, named := route.Body.Arms[rule.Value]; rule.Where.In != core.PartBodyForTest || member == "" || rule.Where.Name != member || !named {
 			t.Fatalf("%s %s: its rule %s needs %s, and the walk probes only a rule on an arm of a union",
 				route.Method, route.Pattern, rule, model.ScopeApprove)
@@ -48,14 +54,14 @@ func ApproveProbeBody(t *testing.T, route core.ApiRouteForTest) json.RawMessage 
 func UnionArmBody(t *testing.T, route core.ApiRouteForTest, arm string) json.RawMessage {
 	t.Helper()
 	members := map[string]any{}
-	written, err := json.Marshal(route.Body.Arms[arm])
+	written, err := json.Marshal(reflect.Zero(route.Body.Arms[arm]).Interface())
 	if err == nil {
 		err = json.Unmarshal(written, &members)
 	}
 	if err != nil {
 		t.Fatalf("%s %s: the arm %s writes no JSON object: %v", route.Method, route.Pattern, arm, err)
 	}
-	members[api.UnionMemberForTest(route.Body)] = arm
+	members[requestkit.UnionMemberForTest(route.Body)] = arm
 	encoded, err := json.Marshal(members)
 	if err != nil {
 		t.Fatalf("%s %s: encode the arm %s: %v", route.Method, route.Pattern, arm, err)
@@ -63,8 +69,8 @@ func UnionArmBody(t *testing.T, route core.ApiRouteForTest, arm string) json.Raw
 	return encoded
 }
 
-func NewCredentialRelayRig(t *testing.T) (*apitest.FakeBrokerRig, *BrokerTokenRig) {
+func NewCredentialRelayRig(t *testing.T, register RegisterServer) (*apitest.FakeBrokerRig, *BrokerTokenRig) {
 	t.Helper()
 	credentials := apitest.NewFakeBrokerRig(t)
-	return credentials, NewBrokerTokenRigOn(t, TestServerOptions{AgentSecretsURL: credentials.Server.URL, Admins: []string{apitest.BrokerTestPerson}})
+	return credentials, NewBrokerTokenRigOn(t, TestServerOptions{AgentSecretsURL: credentials.Server.URL, Admins: []string{apitest.BrokerTestPerson}, Register: register})
 }

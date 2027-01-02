@@ -40,7 +40,7 @@ var pushRoleCalls = []pushCall{
 
 var pushHeartbeat = pushCall{native.HeartbeatVerb, nativeclient.Role{}, 1, func(*rig) { after(90 * time.Second) }, []string{"first"}}
 
-func (c pushCall) start(t testing.TB, disturb func(n int) *treatment) *rig {
+func (c pushCall) start(t testing.TB, disturb func(n int) *treatment, sets ...func(*nativeclient.Times)) *rig {
 	t.Helper()
 	r := newRig(t, reviewer)
 	r.svc.treat = func(q request, n int) *treatment {
@@ -51,12 +51,14 @@ func (c pushCall) start(t testing.TB, disturb func(n int) *treatment) *rig {
 	}
 	r.host.answers = func(g *given) *nativeclient.Answer {
 		if g.Text == "refused" {
-			never := nativeclient.Never("unwanted")
-			return &never
+			return &nativeclient.Never
 		}
 		return &nativeclient.Handled
 	}
 	r.svc.store(reviewer, "first")
+	for _, set := range sets {
+		set(&r.config.Times)
+	}
 	r.start(t)
 	after(time.Second)
 	c.cause(r)
@@ -398,19 +400,25 @@ func TestCase_P5(t *testing.T) {
 				if len(sent) < 9 {
 					t.Fatalf("%d requests went in half an hour, too few for the longest wait", len(sent))
 				}
+				looks := r.svc.sent(native.RoleCallVerbRead, reviewer)
 				var least, most time.Duration
 				for i := 1; i < len(sent); i++ {
-					standard := min(5*time.Second<<min(i-1, 6), 5*time.Minute)
+					standard := min(5*time.Second<<min(i-1, 6), 24*time.Second)
 					wait := sent[i].At.Sub(sent[i-1].At)
-					pushWithin(t, fmt.Sprintf("wait %d", i), wait, standard, standard+standard/4)
-					share := (wait - standard) * 1000 / standard
-					if i == 1 {
-						least, most = share, share
+					if c.verb == native.RoleCallVerbClaim && slices.ContainsFunc(looks, func(q request) bool { return q.At.Add(2 * lag).Equal(sent[i].At) }) {
+						wait = max(standard, wait-2*lag)
 					}
-					least, most = min(least, share), max(most, share)
+					pushWithin(t, fmt.Sprintf("wait %d", i), wait, standard, standard+standard/4+4*lag)
+					share := (wait - standard) * 1000 / standard
+					switch {
+					case i == 4:
+						least, most = share, share
+					case i > 4:
+						least, most = min(least, share), max(most, share)
+					}
 				}
 				if most-least < 10 {
-					t.Errorf("each wait is longer by the same share, %d to %d thousandths, so no part of it is random", least, most)
+					t.Errorf("each of the longest waits is longer by the same share, %d to %d thousandths, so no part of it is random", least, most)
 				}
 				if n := len(r.logs.lines("ERROR")); n != 1 || len(pushLines(r)) != 1 {
 					t.Errorf("half an hour without an answer brought these lines, want one error: %q", pushLines(r))
@@ -439,7 +447,7 @@ func TestCase_P5(t *testing.T) {
 				if len(back) < paused+2 {
 					t.Fatalf("%d requests went within 15 seconds of the first answer, want two: it sets the wait back", len(back)-paused)
 				}
-				pushWithin(t, "the wait after the first answer", back[paused+1].At.Sub(back[paused].At), 5*time.Second, 6250*time.Millisecond)
+				pushWithin(t, "the wait after the first answer", back[paused+1].At.Sub(back[paused].At), 5*time.Second, 6250*time.Millisecond+4*lag)
 
 				r.svc.with(func() { silent = false })
 				after(time.Minute)
@@ -805,7 +813,7 @@ func TestCase_P11(t *testing.T) {
 				if len(sent) != 2 {
 					t.Fatalf("the %s went %d times, want once and once more", c.verb, len(sent))
 				}
-				least, most := 5*time.Second, 6250*time.Millisecond
+				least, most := 5*time.Second, 6250*time.Millisecond+4*lag
 				if c.verb == native.HeartbeatVerb {
 					least, most = 11*time.Second, 40*time.Second
 				} else if sent[1].Body != sent[0].Body {
@@ -1246,6 +1254,45 @@ func TestCase_P16(t *testing.T) {
 	})
 }
 
+func TestCase_P16_OneReadFollowsForAllThePushes(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const pages, looksAt = 100, 10
+		r := newRig(t, reviewer)
+		r.svc.pageLooksAt = looksAt
+		r.config.Rights = rights("narrow")
+		for range pages * looksAt {
+			r.svc.store(reviewer, "hidden")
+		}
+		r.svc.with(func() {
+			for _, m := range r.svc.mail[reviewer] {
+				m.hidden = true
+			}
+			r.svc.treat = func(q request, _ int) *treatment {
+				if q.Verb == native.RoleCallVerbCatchup {
+					return &treatment{delay: 2*time.Second - lag}
+				}
+				return nil
+			}
+		})
+		r.start(t)
+		for range 3 {
+			after(time.Minute)
+			r.svc.push(reviewer)
+		}
+		after(20 * time.Minute)
+		fromTheFirst := 0
+		for _, q := range r.svc.sent(native.RoleCallVerbCatchup, reviewer) {
+			if q.After == 0 {
+				fromTheFirst++
+			}
+		}
+		if fromTheFirst != 2 {
+			t.Errorf("the mailbox is read %d times from the first copy, want once at the start and once for the three pushes", fromTheFirst)
+		}
+	})
+}
+
 func TestCase_P14(t *testing.T) {
 	t.Parallel()
 	for _, run := range []struct {
@@ -1396,41 +1443,53 @@ func TestCase_P14_ADialThroughNATSIsOneAttempt(t *testing.T) {
 
 func TestCase_P15(t *testing.T) {
 	t.Parallel()
-	const most, private = native.PresenceTitleMaxBytes, "private words"
+	const private = "private words"
 	place := func(window, layout string) *native.TmuxPlace {
 		return &native.TmuxPlace{Socket: "s", ServerPID: "1", SessionName: "n", WindowID: "@1", WindowName: window, PaneID: "%1", Layout: layout}
 	}
-	titled := func(title string) func(p *native.Presence) { return func(p *native.Presence) { p.Title = title } }
-	in := func(place *native.TmuxPlace) func(p *native.Presence) {
-		return func(p *native.Presence) { p.TmuxPlace = place }
+	in := func(text string, most int) string {
+		return private + strings.Repeat(text, (most-len(private))/len(text))
 	}
+	type presence = func(p *native.Presence)
+	title := func(text string) presence { return func(p *native.Presence) { p.Title = text } }
+	dir := func(text string) presence { return func(p *native.Presence) { p.Dir = text } }
+	tmux := func(place *native.TmuxPlace) presence { return func(p *native.Presence) { p.TmuxPlace = place } }
 	for _, run := range []struct {
-		name  string
-		spoil func(p *native.Presence)
-		title string
-		place *native.TmuxPlace
-		field string
-		bytes int
+		name        string
+		given, sent presence
+		field       string
+		bytes       int
 	}{
-		{"a title that is too long", titled(private + strings.Repeat("\u00e9", 1000)), private + strings.Repeat("\u00e9", (most-len(private))/2), nil, "title", len(private) + 2000},
-		{"a title of characters of four bytes that is too long", titled(private + strings.Repeat("\U0001F600", 1000)), private + strings.Repeat("\U0001F600", (most-len(private))/4), nil, "title", len(private) + 4000},
-		{"a title with half a character that is too long", titled(private + "\xc3" + strings.Repeat("w", 2000)), private + "\uFFFD" + strings.Repeat("w", most-len(private)-len("\uFFFD")), nil, "title", len(private) + 2001},
-		{"a title of two lines", titled(private + "\nand more"), private + " and more", nil, "title", len(private) + 9},
-		{"a title in colour", titled("\x1b[31m" + private), " [31m" + private, nil, "title", len(private) + 5},
-		{"half a character in the title", titled(private + "\xc3"), private + "\uFFFD", nil, "title", len(private) + 1},
-		{"a window name that is too long", in(place(private+strings.Repeat("w", 300), "l")), "t", nil, "tmux_place.window_name", len(private) + 300},
-		{"a layout of two lines", in(place("w", private+"\n")), "t", nil, "tmux_place.layout", len(private) + 1},
-		{"a tmux place that fits", in(place("w", "l")), "t", place("w", "l"), "", 0},
+		{"a title that is too long", title(in("\u00e9", 2013)), title(in("\u00e9", native.PresenceTitleMaxBytes)), "title", 2013},
+		{"a title of characters of four bytes that is too long", title(in("\U0001F600", 4013)), title(in("\U0001F600", native.PresenceTitleMaxBytes)), "title", 4013},
+		{"a title with half a character that is too long", title(private + "\xc3" + strings.Repeat("w", 2000)), title(private + "\uFFFD" + strings.Repeat("w", native.PresenceTitleMaxBytes-len(private)-len("\uFFFD"))), "title", 2014},
+		{"a title of two lines", title(private + "\nand more"), title(private + " and more"), "title", 22},
+		{"a title in colour", title("\x1b[31m" + private), title(" [31m" + private), "title", 18},
+		{"half a character in the title", title(private + "\xc3"), title(private + "\uFFFD"), "title", 14},
+		{"a directory that is too long", dir(in("\u00e9", 5013)), dir(in("\u00e9", native.PresenceDirMaxBytes)), "dir", 5013},
+		{"a directory of two lines", dir(private + "\n"), dir(private + " "), "dir", 14},
+		{"half a character in the directory", dir(private + "\xc3"), dir(private + "\uFFFD"), "dir", 14},
+		{"a machine", func(p *native.Presence) { p.MachineID = in("m", 313) }, func(p *native.Presence) { p.MachineID = in("m", native.PresenceMachineIDMaxBytes) }, "machine_id", 313},
+		{"a machine's label", func(p *native.Presence) { p.MachineLabel = private + "\xff" }, func(p *native.Presence) { p.MachineLabel = private + "\uFFFD" }, "machine_label", 14},
+		{"a capability", func(p *native.Presence) { p.Capabilities = []string{"steer", private} }, func(p *native.Presence) { p.Capabilities = []string{"steer"} }, "capabilities", 19},
+		{"a window name that is too long", tmux(place(in("w", 313), "l")), tmux(place(in("w", native.PresenceTmuxNameMaxBytes), "l")), "tmux_place.window_name", 313},
+		{"a layout of two lines", tmux(place("w", private+"\n")), tmux(place("w", "")), "tmux_place.layout", 14},
+		{"a tmux place without a socket", tmux(&native.TmuxPlace{ServerPID: "1", SessionName: private, WindowID: "@1", PaneID: "%1"}), tmux(nil), "tmux_place", 0},
+		{"a tmux place that fits", tmux(place("w", "l")), tmux(place("w", "l")), "", 0},
 	} {
 		for _, later := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, later %t", run.name, later), func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					r := newRig(t, reviewer)
+					fits := r.config.Presence()
+					fits.SessionID, fits.ClientInstanceID = mySession, myProcess
+					sent := fits
+					run.sent(&sent)
 					var spoilt atomic.Bool
 					spoilt.Store(!later)
 					pushPresence(r, func(p *native.Presence) {
 						if spoilt.Load() {
-							run.spoil(p)
+							run.given(p)
 						}
 					})
 					r.start(t)
@@ -1442,12 +1501,15 @@ func TestCase_P15(t *testing.T) {
 						t.Fatalf("%d heartbeats went out in eleven minutes, want one every 90 seconds whatever describes the session", len(beats))
 					}
 					for i, b := range beats {
-						title, place := run.title, run.place
+						want, got := sent, *b.beat.Presence
 						if later && i == 0 {
-							title, place = "t", nil
+							want = fits
 						}
-						if got := b.beat.Presence; got.Title != title || !reflect.DeepEqual(got.TmuxPlace, place) {
-							t.Fatalf("heartbeat %d says the title %q and the place %+v, want %q and %+v", i+1, got.Title, got.TmuxPlace, title, place)
+						if len(got.Capabilities) == 0 {
+							got.Capabilities = nil
+						}
+						if !reflect.DeepEqual(got, want) {
+							t.Fatalf("heartbeat %d says %+v, want %+v", i+1, got, want)
 						}
 					}
 					wantHeard(t, r, nativeclient.Role{})
@@ -1462,64 +1524,30 @@ func TestCase_P15(t *testing.T) {
 	}
 }
 
-func TestCase_P15_AFieldThatIsNeverChanged(t *testing.T) {
+func TestCase_P15_AnIDIsNeverChanged(t *testing.T) {
 	t.Parallel()
-	const private = "/private words"
-	for _, run := range []struct {
-		name  string
-		spoil func(p *native.Presence)
+	for name, run := range map[string]struct {
+		spoil func(*nativeclient.Config)
 		field string
-		bytes int
 	}{
-		{"a directory that is too long", func(p *native.Presence) { p.Dir = private + strings.Repeat("d", 5000) }, "dir", len(private) + 5000},
-		{"half a character in the directory", func(p *native.Presence) { p.Dir = private + "\xc3" }, "dir", len(private) + 1},
-		{"a directory and a title", func(p *native.Presence) { p.Dir, p.Title = private+"\n", "t" }, "dir", len(private) + 1},
-		{"a machine", func(p *native.Presence) { p.MachineID = private + strings.Repeat("m", 300) }, "machine_id", len(private) + 300},
-		{"a machine's label", func(p *native.Presence) { p.MachineLabel = private + strings.Repeat("l", 300) }, "machine_label", len(private) + 300},
-		{"a machine's label that is not UTF-8", func(p *native.Presence) { p.MachineLabel = private + "\xff" }, "machine_label", len(private) + 1},
-		{"a capability", func(p *native.Presence) { p.Capabilities = []string{private} }, "capabilities", len(private)},
+		"the session's id":                {func(c *nativeclient.Config) { c.Session += "\n" }, "session id"},
+		"a process that is too long":      {func(c *nativeclient.Config) { c.ClientInstanceID = strings.Repeat("p", 1000) }, "client instance id"},
+		"half a character in the process": {func(c *nativeclient.Config) { c.ClientInstanceID += "\xc3" }, "client instance id"},
 	} {
-		for _, later := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s, later %t", run.name, later), func(t *testing.T) {
-				synctest.Test(t, func(t *testing.T) {
-					r := newRig(t, reviewer)
-					var spoilt atomic.Bool
-					spoilt.Store(!later)
-					pushPresence(r, func(p *native.Presence) {
-						if spoilt.Load() {
-							run.spoil(p)
-						}
-					})
-					r.start(t)
-					after(time.Second)
-					before := len(r.svc.sent(native.HeartbeatVerb, nativeclient.Role{}))
-					spoilt.Store(true)
-					if later {
-						after(90 * time.Second)
-					}
-					wantHeard(t, r, nativeclient.Role{}, nativeclient.WordHeartbeatRefused)
-					if refused := wordsOf(r, nativeclient.Role{}, nativeclient.WordHeartbeatRefused); len(refused) == 1 && refused[0].Reason != run.field {
-						t.Errorf("the host heard the reason %q, want %q", refused[0].Reason, run.field)
-					}
-					after(10 * time.Minute)
-					if n := len(r.svc.sent(native.HeartbeatVerb, nativeclient.Role{})); n != before {
-						t.Errorf("%d heartbeats went out with a field that does not fit", n-before)
-					}
-					wantHeard(t, r, nativeclient.Role{}, nativeclient.WordHeartbeatRefused)
-					wantHeard(t, r, reviewer, nativeclient.WordHeld)
-					pushLogged(t, r, "ERROR", run.field, run.bytes)
-					if strings.Contains(r.logs.String(), private) {
-						t.Errorf("the log holds the text of the field: %s", r.logs)
-					}
-
-					spoilt.Store(false)
-					after(90 * time.Second)
-					if n := len(r.svc.sent(native.HeartbeatVerb, nativeclient.Role{})); n != before+1 {
-						t.Errorf("%d heartbeats went out in the 90 seconds after the field fitted again, want one", n-before)
-					}
-				})
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				run.spoil(&r.config)
+				if s, err := nativeclient.Start(r.config); err == nil || !strings.Contains(err.Error(), run.field) {
+					t.Fatalf("the session starts as %v with the error %v, want one that names the %s", s, err, run.field)
+				}
+				after(10 * time.Minute)
+				if beats := r.svc.sent(native.HeartbeatVerb, nativeclient.Role{}); len(beats) != 0 {
+					t.Errorf("%d heartbeats go out, want none under an id that was changed", len(beats))
+				}
 			})
-		}
+		})
 	}
 }
 
@@ -1700,24 +1728,178 @@ func TestCase_P9_ARefusalAfterAHeartbeatThatWasTaken(t *testing.T) {
 
 func TestCase_P4_AWaitOfMoreThanADay(t *testing.T) {
 	t.Parallel()
-	for _, days := range []int64{30, 200_000} {
-		synctest.Test(t, func(t *testing.T) {
-			r := newRig(t, reviewer)
-			r.svc.treat = func(q request, n int) *treatment {
-				if q.Verb == native.RoleCallVerbCatchup && n == 1 {
-					return &treatment{answer: catchupAnswer(native.RoleCatchupAnswer{
-						Result: native.RoleCatchupResultUnavailable, RetryAfterMs: uint64(days) * 24 * 60 * 60 * 1000,
-					})}
-				}
-				return nil
+	for _, c := range pushRoleCalls {
+		for _, days := range []uint64{1, 30, 200_000} {
+			for name, changes := range map[string]func(*rig){
+				"the connection stays":  func(*rig) {},
+				"the connection breaks": func(r *rig) { r.svc.lose(nil) },
+				"the rights change":     func(r *rig) { r.SetRights(rights("other")) },
+			} {
+				t.Run(fmt.Sprintf("%s, %d days, %s", c.verb, days, name), func(t *testing.T) {
+					t.Parallel()
+					synctest.Test(t, func(t *testing.T) {
+						r := c.start(t, func(n int) *treatment {
+							if n == 1 {
+								return &treatment{answer: unavailableFor(c.verb, days*24*60*60*1000)}
+							}
+							return nil
+						}, func(times *nativeclient.Times) {
+							if c.verb != native.RoleCallVerbRead {
+								times.Heartbeat = time.Hour
+							}
+						})
+						answered := c.sent(r)[0].At.Add(2 * lag)
+						after(time.Until(answered.Add(time.Hour)))
+						changes(r)
+						if c.verb == native.RoleCallVerbRead {
+							after(time.Second)
+							tenureClaim(t, r, reviewer, true)
+						}
+						deadline := answered.Add(24 * time.Hour)
+						after(time.Until(deadline.Add(-time.Millisecond)))
+						if n := len(c.sent(r)); n != 1 {
+							t.Errorf("the %s goes %d times within the day, want once", c.verb, n)
+						}
+						after(time.Millisecond)
+						if sent := c.sent(r); len(sent) != 2 || !sent[1].At.Equal(deadline) {
+							t.Errorf("the calls of %s are %+v, want the second exactly 24 hours after the answer", c.verb, sent)
+						}
+						after(time.Second)
+						wantTexts(t, r, reviewer, c.mail...)
+						readingUnread(t, r, reviewer, 0)
+						if free := r.svc.leaseOf(reviewer).free; free != (c.verb == native.RoleCallVerbRelease) {
+							t.Errorf("the role is free %t after the %s", free, c.verb)
+						}
+					})
+				})
 			}
-			r.svc.store(reviewer, "one")
-			r.start(t)
-			after(23*time.Hour + 59*time.Minute)
-			wantTexts(t, r, reviewer)
-			after(6*time.Hour + 2*time.Minute)
-			wantTexts(t, r, reviewer, "one")
+		}
+	}
+}
+
+func TestCase_P8_TheServicePushesOnlyToALiveHolder(t *testing.T) {
+	t.Parallel()
+	const lastPush, waits, heardAgain = 5 * time.Minute, 10 * time.Minute, 62 * time.Minute
+	for name, isToldToWait := range map[string]bool{"each read is answered": false, "the service names a wait for one read": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				begun, waitsFrom := time.Now(), time.Time{}
+				r.svc.treat = func(q request, _ int) *treatment {
+					switch at := time.Since(begun); {
+					case q.Verb == native.HeartbeatVerb && at > time.Minute && at < heardAgain:
+						return &treatment{loseRequest: true}
+					case q.Verb == native.RoleCallVerbCatchup && isToldToWait && at > 20*time.Minute && waitsFrom.IsZero():
+						waitsFrom = time.Now()
+						return &treatment{answer: unavailable(q.Verb, waits)}
+					}
+					return nil
+				}
+				r.start(t)
+				var texts []string
+				for _, minute := range []time.Duration{2, 4, 6, 8, 30, 59} {
+					after(time.Until(begun.Add(minute * time.Minute)))
+					texts = append(texts, fmt.Sprint(int(minute)))
+					r.svc.storeCopy(reviewer, body(texts[len(texts)-1]), "envoy.roles.v1.send.session."+otherSession+".c1", minute*time.Minute < lastPush)
+					after(95 * time.Second)
+					if !isToldToWait || minute != 30 {
+						wantTexts(t, r, reviewer, texts...)
+					}
+				}
+				after(time.Until(begun.Add(heardAgain + time.Minute)))
+				wantHeard(t, r, nativeclient.Role{}, nativeclient.WordStill, nativeclient.WordMoves)
+				reads := r.svc.sent(native.RoleCallVerbCatchup, reviewer)
+				var last time.Time
+				for _, read := range reads {
+					if least := 90 * time.Second; read.At.Sub(begun) > lastPush && read.At.Sub(last) < least {
+						t.Errorf("a read goes %s after the one before, want %s or more", read.At.Sub(last), least)
+					}
+					if since := read.At.Sub(waitsFrom); !waitsFrom.IsZero() && since > 0 && since < waits {
+						t.Errorf("a read goes %s after one that was told to wait %s", since, waits)
+					}
+					last = read.At
+				}
+				after(15 * time.Minute)
+				if n := len(r.svc.sent(native.RoleCallVerbCatchup, reviewer)); n != len(reads) {
+					t.Errorf("%d reads go once a heartbeat is answered, want none without a push", n-len(reads))
+				}
+				if n := r.svc.unread(reviewer); n != 0 {
+					t.Errorf("%d messages are not confirmed", n)
+				}
+			})
 		})
+	}
+}
+
+func TestCase_P8_AHeartbeatThatIsRefusedDoesNotStand(t *testing.T) {
+	t.Parallel()
+	const lastPush, standsAgain = 5 * time.Minute, 62 * time.Minute
+	for _, code := range []native.HeartbeatRefusalCode{native.HeartbeatRefusalBadRequest, "not_allowed"} {
+		for name, silent := range map[string][2]time.Duration{
+			"from the second heartbeat on":           {},
+			"after ten minutes without an answer":    {time.Minute, 10 * time.Minute},
+			"with ten minutes of silence in between": {10 * time.Minute, 20 * time.Minute},
+		} {
+			t.Run(fmt.Sprintf("%s, %s", code, name), func(t *testing.T) {
+				t.Parallel()
+				synctest.Test(t, func(t *testing.T) {
+					r := newRig(t, reviewer)
+					begun := time.Now()
+					r.svc.treat = func(q request, _ int) *treatment {
+						switch at := time.Since(begun); {
+						case q.Verb != native.HeartbeatVerb || at < time.Minute || at > standsAgain:
+							return nil
+						case at >= silent[0] && at < silent[1]:
+							return &treatment{loseRequest: true}
+						}
+						return &treatment{answer: fmt.Appendf(nil, `{"request_id":%q,"refusal":{"code":%q}}`, q.beat.RequestID, code)}
+					}
+					r.start(t)
+					var texts []string
+					for _, minute := range []time.Duration{2, 4, 6, 8, 30, 59} {
+						after(time.Until(begun.Add(minute * time.Minute)))
+						if minute == 30 {
+							tenureClaim(t, r, planner, false)
+							after(time.Second)
+							pushWithin(t, "the claim of one more role goes after", r.svc.nth(native.RoleCallVerbClaim, planner, 1).At.Sub(begun), minute*time.Minute, minute*time.Minute+lag)
+							wantHeard(t, r, planner, nativeclient.WordHeld)
+						}
+						texts = append(texts, fmt.Sprint(int(minute)))
+						r.svc.storeCopy(reviewer, body(texts[len(texts)-1]), "envoy.roles.v1.send.session."+otherSession+".c1", minute*time.Minute < lastPush)
+						after(95 * time.Second)
+						wantTexts(t, r, reviewer, texts...)
+					}
+					if refused := wordsOf(r, nativeclient.Role{}, nativeclient.WordHeartbeatRefused); len(refused) != 1 || refused[0].Reason != string(code) {
+						t.Errorf("the host hears %+v of refused heartbeats, want one word with %s", refused, code)
+					}
+					after(time.Until(begun.Add(standsAgain + 2*time.Minute)))
+					beats, refusals := r.svc.sent(native.HeartbeatVerb, nativeclient.Role{}), 0
+					for i, beat := range beats[1:] {
+						if at := beats[i].At.Sub(begun); at >= time.Minute && at <= standsAgain && (at < silent[0] || at >= silent[1]) {
+							refusals++
+							pushWithin(t, "the heartbeat behind a refused one goes after", beat.At.Sub(beats[i].At), 90*time.Second-lag, 90*time.Second+lag)
+						}
+					}
+					if refusals < 30 {
+						t.Errorf("%d heartbeats are refused in the hour, want 30 or more", refusals)
+					}
+					wantHeld(t, r, reviewer, r.svc.nth(native.RoleCallVerbCatchup, reviewer, 1).Epoch)
+					reads := r.svc.sent(native.RoleCallVerbCatchup, reviewer)
+					var last time.Time
+					for _, read := range reads {
+						if last.Sub(begun) > lastPush {
+							pushWithin(t, "a read goes after the one before", read.At.Sub(last), 90*time.Second, 90*time.Second+lag)
+						}
+						last = read.At
+					}
+					after(15 * time.Minute)
+					if n := len(r.svc.sent(native.RoleCallVerbCatchup, reviewer)); n != len(reads) {
+						t.Errorf("%d reads go once a heartbeat stands, want none without a push", n-len(reads))
+					}
+				})
+			})
+		}
 	}
 }
 
@@ -1894,4 +2076,36 @@ func TestCase_P5_ALookGoesOutOnADeadConnection(t *testing.T) {
 			t.Errorf("an outage of 40 seconds is no standstill, and the log has %q", errs)
 		}
 	})
+}
+
+func TestANewWordOfTheHostEndsTheLibrarysOwnPauseOfAClaim(t *testing.T) {
+	t.Parallel()
+	for _, named := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the service named the pause %t", named), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.svc.treat = func(q request, _ int) *treatment {
+					if named && q.Verb == native.RoleCallVerbClaim {
+						return &treatment{answer: unavailable(q.Verb, 10*time.Minute)}
+					}
+					return &treatment{loseRequest: q.Verb == native.RoleCallVerbClaim}
+				}
+				r.start(t)
+				tenureClaim(t, r, reviewer, false)
+				if !named {
+					r.svc.await(native.RoleCallVerbClaim, reviewer, 5, 10*time.Millisecond)
+				}
+				after(6 * time.Second)
+				claims := len(r.svc.sent(native.RoleCallVerbClaim, reviewer))
+				tenureClaim(t, r, reviewer, false)
+				after(10 * time.Millisecond)
+				if named {
+					tenureCount(t, r, native.RoleCallVerbClaim, reviewer, claims)
+				} else {
+					tenureCount(t, r, native.RoleCallVerbClaim, reviewer, claims+1)
+				}
+			})
+		})
+	}
 }

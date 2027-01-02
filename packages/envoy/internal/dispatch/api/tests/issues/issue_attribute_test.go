@@ -62,7 +62,7 @@ func TestAVersionsBlocksCarryTheIssueOfATaskBlock(t *testing.T) {
 	plain := testserver.CreateIssueDocument(t, reader, issue, "notes.md", ":::plan_task{#child}\nBuild.\n:::\n")
 	artifacts := "/api/v1/issues/" + issue + "/artifacts"
 	refused := apitest.DispatchRequest(t, reader, http.MethodPost, artifacts, map[string]any{"name": "notes.md", "content": apitest.QualifiedIssuePlan, "precondition": apitest.UploadBaseNamed(t, reader, artifacts, "notes.md")}, "alice")
-	apitest.ExpectRefusal(t, "reader introducing issue", refused, http.StatusBadRequest, "INVALID_MARKDOWN", `this Dispatch build reads attribute "issue" of typed block "plan_task" but cannot write it yet`)
+	apitest.RequireRefused(t, refused, http.StatusBadRequest, "INVALID_MARKDOWN", `this Dispatch build reads attribute "issue" of typed block "plan_task" but cannot write it yet`)
 	if version := apitest.DispatchRequest(t, reader, http.MethodGet, "/api/v1/artifacts/"+plain.ID+"/versions/2", nil, "alice"); version.Code != http.StatusNotFound {
 		t.Fatalf("refused write left a version: %d %s", version.Code, version.Body.String())
 	}
@@ -76,7 +76,7 @@ func TestAVersionsBlocksCarryTheIssueOfATaskBlock(t *testing.T) {
 	testcleanup.Add(t, restoreOlder)
 	older, _ := testserver.VersionBlocksProcess(t, database)
 	newer := apitest.DispatchRequest(t, older, http.MethodGet, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true", nil, "alice")
-	apitest.ExpectRefusal(t, "older reader", newer, http.StatusConflict, "DOC_NEWER_CONTENT",
+	apitest.RequireRefused(t, newer, http.StatusConflict, "DOC_NEWER_CONTENT",
 		fmt.Sprintf(`typed block "plan_task" does not declare attribute "issue"; the version declares schema version %d, and this build reads schema version %d and below`, versions.Since, versions.Since-1))
 	apitest.RequireCommittedFixture(t, apitest.VersionBlocksFixtures, "plan-with-issue.json", read.Body.Bytes(), apitest.SameVersionRead)
 	apitest.RequireCommittedFixture(t, apitest.VersionBlocksFixtures, "older-build-issue-newer-content.json", newer.Body.Bytes(), func(fixture, answer []byte) bool {
@@ -106,17 +106,17 @@ func TestAVersionsBlocksCarryATasksPullRequest(t *testing.T) {
 	restore()
 
 	reader, stopReader := testserver.VersionBlocksProcess(t, database)
-	versions := "/api/v1/artifacts/" + plan.ID + "/versions/"
+	versions := "/api/v2/artifacts/" + plan.ID + "/versions/"
 	want := map[string]string{"task": value}
-	apitest.RequireTaskAttribute(t, "writer's version", apitest.ReadVersionBlocks(t, reader, versions+"1?blocks=true"), "pull_request", pmdoc.BlockAttributeString, want)
+	apitest.RequireTaskAttribute(t, "writer's version", apitest.ReadVersionBlocks(t, reader, versions+"1?include=blocks"), "pull_request", pmdoc.BlockAttributeString, want)
 
 	testserver.UploadIssueDocument(t, reader, issue, "plan.md", strings.Replace(withPullRequest, "Update the dependency.", "Review the update.", 1))
-	apitest.RequireTaskAttribute(t, "reader's prose edit", apitest.ReadVersionBlocks(t, reader, versions+"2?blocks=true"), "pull_request", pmdoc.BlockAttributeString, want)
+	apitest.RequireTaskAttribute(t, "reader's prose edit", apitest.ReadVersionBlocks(t, reader, versions+"2?include=blocks"), "pull_request", pmdoc.BlockAttributeString, want)
 
 	notes := testserver.CreateIssueDocument(t, reader, issue, "notes.md", plain)
 	refused := apitest.IssueDocumentUpload(t, reader, issue, "notes.md", withPullRequest)
-	apitest.ExpectRefusal(t, "reader introducing pull_request", refused, http.StatusBadRequest, "INVALID_MARKDOWN", `this Dispatch build reads attribute "pull_request" of typed block "plan_task" but cannot write it yet`)
-	if version := apitest.DispatchRequest(t, reader, http.MethodGet, "/api/v1/artifacts/"+notes.ID+"/versions/2", nil, "alice"); version.Code != http.StatusNotFound {
+	apitest.RequireRefused(t, refused, http.StatusBadRequest, "INVALID_MARKDOWN", `this Dispatch build reads attribute "pull_request" of typed block "plan_task" but cannot write it yet`)
+	if version := apitest.DispatchRequest(t, reader, http.MethodGet, "/api/v2/artifacts/"+notes.ID+"/versions/2", nil, "alice"); version.Code != http.StatusNotFound {
 		t.Fatalf("refused write left a version: %d %s", version.Code, version.Body.String())
 	}
 
@@ -127,10 +127,10 @@ func TestAVersionsBlocksCarryATasksPullRequest(t *testing.T) {
 	}
 	testcleanup.Add(t, restoreOlder)
 	older, _ := testserver.VersionBlocksProcess(t, database)
-	apitest.ExpectRefusal(t, "earlier reader", apitest.DispatchRequest(t, older, http.MethodGet, versions+"1?blocks=true", nil, "alice"),
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, older, http.MethodGet, versions+"1?include=blocks", nil, "alice"),
 		http.StatusConflict, "DOC_NEWER_CONTENT",
 		fmt.Sprintf(`typed block "plan_task" does not declare attribute "pull_request"; the version declares schema version %d, and this build reads schema version %d and below`, attribute.Since, attribute.Since-1))
-	apitest.RequireTaskAttribute(t, "earlier reader's existing plan", apitest.ReadVersionBlocks(t, older, "/api/v1/artifacts/"+notes.ID+"/versions/1?blocks=true"),
+	apitest.RequireTaskAttribute(t, "earlier reader's existing plan", apitest.ReadVersionBlocks(t, older, "/api/v2/artifacts/"+notes.ID+"/versions/1?include=blocks"),
 		"pull_request", pmdoc.BlockAttributeString, map[string]string{"task": ""})
 }
 
@@ -155,36 +155,36 @@ func TestAVersionsBlocksCarryATasksAttestationTargets(t *testing.T) {
 	other := testserver.CreateIssueDocument(t, writer, issue, "other.md", task)
 	planRef := "dispatch://" + issue + "/artifact/plan-md"
 	theirTask := "dispatch://" + issue + "/artifact/" + other.Slug + "#b-build"
-	apitest.ExpectRefusal(t, "attests naming a task in another document", apitest.IssueDocumentUpload(t, writer, issue, "plan.md", withTarget(theirTask)),
+	apitest.RequireRefused(t, apitest.IssueDocumentUpload(t, writer, issue, "plan.md", withTarget(theirTask)),
 		http.StatusBadRequest, "INVALID_MARKDOWN", `"attests"`, theirTask, "its own document")
 	wrongKind := planRef + "#b-goal"
-	apitest.ExpectRefusal(t, "attests naming a requirement", apitest.IssueDocumentUpload(t, writer, issue, "plan.md", withTarget(wrongKind)),
+	apitest.RequireRefused(t, apitest.IssueDocumentUpload(t, writer, issue, "plan.md", withTarget(wrongKind)),
 		http.StatusBadRequest, "INVALID_MARKDOWN", `"attests"`, wrongKind, "plan_task")
 	localTask := planRef + "#b-build"
 	plan := testserver.CreateIssueDocument(t, writer, issue, "plan.md", withTarget(localTask))
 	stopWriter()
 	restore()
 
-	// The reader is the build just before attests became creatable: it reads attests but cannot
-	// write it. This build writes attests itself (creatable from 25), so it cannot be the reader.
+	// The reader is the build just before attests becomes creatable: it reads attests but cannot
+	// write it.
 	restoreReader, err := pmdoc.UseManifestForTest(apitest.ManifestAsOf(t, attribute.CreatableSince-1))
 	if err != nil {
 		t.Fatal(err)
 	}
 	testcleanup.Add(t, restoreReader)
 	reader, stopReader := testserver.VersionBlocksProcess(t, database)
-	versions := "/api/v1/artifacts/" + plan.ID + "/versions/"
+	versions := "/api/v2/artifacts/" + plan.ID + "/versions/"
 	want := map[string]string{"build": "", "verify": localTask}
-	apitest.RequireTaskAttribute(t, "writer's version", apitest.ReadVersionBlocks(t, reader, versions+"1?blocks=true"), "attests", pmdoc.BlockAttributeBlockList, want)
+	apitest.RequireTaskAttribute(t, "writer's version", apitest.ReadVersionBlocks(t, reader, versions+"1?include=blocks"), "attests", pmdoc.BlockAttributeBlockList, want)
 	testserver.UploadIssueDocument(t, reader, issue, "plan.md", strings.Replace(withTarget(localTask), "Review the parser.", "Review the parser and the tests.", 1))
-	apitest.RequireTaskAttribute(t, "reader's prose edit", apitest.ReadVersionBlocks(t, reader, versions+"2?blocks=true"), "attests", pmdoc.BlockAttributeBlockList, want)
+	apitest.RequireTaskAttribute(t, "reader's prose edit", apitest.ReadVersionBlocks(t, reader, versions+"2?include=blocks"), "attests", pmdoc.BlockAttributeBlockList, want)
 
 	notes := testserver.CreateIssueDocument(t, reader, issue, "notes.md", plain)
-	notesVersions := "/api/v1/artifacts/" + notes.ID + "/versions/"
-	apitest.RequireTaskAttribute(t, "plain plan", apitest.ReadVersionBlocks(t, reader, notesVersions+"1?blocks=true"), "attests", pmdoc.BlockAttributeBlockList,
+	notesVersions := "/api/v2/artifacts/" + notes.ID + "/versions/"
+	apitest.RequireTaskAttribute(t, "plain plan", apitest.ReadVersionBlocks(t, reader, notesVersions+"1?include=blocks"), "attests", pmdoc.BlockAttributeBlockList,
 		map[string]string{"build": "", "verify": ""})
 	refused := apitest.IssueDocumentUpload(t, reader, issue, "notes.md", withTarget("dispatch://"+issue+"/artifact/"+notes.Slug+"#b-build"))
-	apitest.ExpectRefusal(t, "reader introducing attests", refused, http.StatusBadRequest, "INVALID_MARKDOWN", `this Dispatch build reads attribute "attests" of typed block "plan_task" but cannot write it yet`)
+	apitest.RequireRefused(t, refused, http.StatusBadRequest, "INVALID_MARKDOWN", `this Dispatch build reads attribute "attests" of typed block "plan_task" but cannot write it yet`)
 	if version := apitest.DispatchRequest(t, reader, http.MethodGet, notesVersions+"2", nil, "alice"); version.Code != http.StatusNotFound {
 		t.Fatalf("refused write left a version: %d %s", version.Code, version.Body.String())
 	}
@@ -197,10 +197,10 @@ func TestAVersionsBlocksCarryATasksAttestationTargets(t *testing.T) {
 	}
 	testcleanup.Add(t, restoreOlder)
 	older, _ := testserver.VersionBlocksProcess(t, database)
-	apitest.ExpectRefusal(t, "earlier reader", apitest.DispatchRequest(t, older, http.MethodGet, versions+"1?blocks=true", nil, "alice"),
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, older, http.MethodGet, versions+"1?include=blocks", nil, "alice"),
 		http.StatusConflict, "DOC_NEWER_CONTENT",
 		fmt.Sprintf(`typed block "plan_task" does not declare attribute "attests"; the version declares schema version %d, and this build reads schema version %d and below`, attribute.Since, attribute.Since-1))
-	apitest.RequireTaskAttribute(t, "earlier reader's existing plan", apitest.ReadVersionBlocks(t, older, notesVersions+"1?blocks=true"),
+	apitest.RequireTaskAttribute(t, "earlier reader's existing plan", apitest.ReadVersionBlocks(t, older, notesVersions+"1?include=blocks"),
 		"attests", pmdoc.BlockAttributeBlockList, map[string]string{"build": "", "verify": ""})
 }
 
@@ -270,7 +270,7 @@ from graph_nodes where (kind, id) in (('attribute', 'plan_task/issue'), ('supert
 	schema.Nodes, schema.Marks = own.Nodes, own.Marks
 	pmdoctest.UseBlockSchema(t, schema)
 	handler, _ := testserver.VersionBlocksProcess(t, database)
-	_, body := testserver.ReadBlockSchemaRoute(t, handler)
+	body := testserver.ReadSchemaRoute(t, handler)
 	var served pmdoc.BlockSchema
 	if err := json.Unmarshal(body, &served); err != nil {
 		t.Fatal(err)
@@ -290,9 +290,9 @@ from graph_nodes where (kind, id) in (('attribute', 'plan_task/issue'), ('supert
 	issue := testserver.CreatePlainIssue(t, handler, "ACME")
 	artifacts := "/api/v1/issues/" + issue + "/artifacts"
 	refused := apitest.DispatchRequest(t, handler, http.MethodPost, artifacts, map[string]any{"name": "plan.md", "content": apitest.QualifiedIssuePlan}, "alice")
-	apitest.ExpectRefusal(t, "unrelated release introducing issue", refused, http.StatusBadRequest, "INVALID_MARKDOWN", `cannot write it yet`)
+	apitest.RequireRefused(t, refused, http.StatusBadRequest, "INVALID_MARKDOWN", `cannot write it yet`)
 	refusedRole := apitest.DispatchRequest(t, handler, http.MethodPost, artifacts, map[string]any{"name": "role.md", "content": ":::plan_role{#prober type=\"testing\" model=\"m\"}\nProbe it.\n:::\n"}, "alice")
-	apitest.ExpectRefusal(t, "unrelated release introducing plan_role", refusedRole, http.StatusBadRequest, "INVALID_MARKDOWN", `cannot write it yet`)
+	apitest.RequireRefused(t, refusedRole, http.StatusBadRequest, "INVALID_MARKDOWN", `cannot write it yet`)
 	testserver.CreateIssueDocument(t, handler, issue, "legacy.md", ":::plan_task{#build steps=\"implementer\"}\nBuild.\n:::\n")
 	testserver.CreateIssueDocument(t, handler, issue, "ci.md", ":::check{#ci ci_repo=\"acme/parser\" branches=\"legion/ACME-1\"}\nCI.\n:::\n")
 	testserver.CreateIssueDocument(t, handler, issue, "sized.md", ":::plan_task{#build size=\"90\"}\nBuild it.\n:::\n")

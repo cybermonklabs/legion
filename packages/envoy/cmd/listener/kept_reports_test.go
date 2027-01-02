@@ -141,27 +141,35 @@ func newKeptRig(t *testing.T, client *bus.Client) *keptRig {
 			t.Logf("listener log:\n%s", logs.String())
 		}
 	})
-	attempts := dedupe.New[bus.MsgKey](attemptCacheTTL)
-	t.Cleanup(attempts.Stop)
 	return &keptRig{
 		client: client,
 		clock:  fake,
 		keeper: keeper,
-		cfg:    listenerDeliveryHandlerConfig{client: client, logger: logging.NewWithWriter("test", logs, logging.WithLevel(slog.LevelDebug)), reports: keeper, attemptCache: attempts},
+		cfg:    listenerDeliveryHandlerConfig{client: client, logger: logging.NewWithWriter("test", logs, logging.WithLevel(slog.LevelDebug)), reports: keeper, ledger: dedupe.NewMemory(deliveryHandlingLimit + ledgerTakeoverMargin)},
 		deps:   &listenerDeps{client: client, wakes: newWakeReporter(keeper, client)},
 		logs:   logs,
 	}
 }
 
-func (r *keptRig) refuseFanout(item contracts.Envelope, sessionID string) {
-	applyDeliveryOutcome(r.cfg, item, deliveryOutcome{
-		sessionID: sessionID, exceptionReason: "delivery_failed", fanoutRefusal: true,
-		recordAttempt: true,
+func (r *keptRig) refuseFanout(item contracts.Envelope, sessionID string) dedupe.Attempt {
+	attempt, err := r.cfg.ledger.Attempt(bus.MsgIDKey(item).String(), sessionID)
+	if err != nil || attempt.Verdict != dedupe.Proceed {
+		panic(fmt.Sprintf("the rig's delivery ledger answered %s (error %v) for %s to %s, want an attempt of the refusal's own", attempt.Verdict, err, item.EventID, sessionID))
+	}
+	refuseFanoutUnder(r.cfg, item, sessionID, attempt)
+	return attempt
+}
+
+func refuseFanoutUnder(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, sessionID string, attempt dedupe.Attempt) {
+	applyDeliveryOutcome(cfg, item, deliveryOutcome{
+		sessionID: sessionID, attempt: attempt, exceptionReason: "delivery_failed", fanoutRefusal: true,
+		settle: settleKeep,
 	})
 }
 
-func (r *keptRig) attempted(item contracts.Envelope, sessionID string) bool {
-	return r.cfg.attemptCache.Seen(bus.MsgIDKey(item), sessionID)
+func (r *keptRig) attempted(t *testing.T, item contracts.Envelope, sessionID string) bool {
+	t.Helper()
+	return ledgerAttempted(t, r.cfg, bus.MsgIDKey(item).String(), sessionID)
 }
 
 func (r *keptRig) runClockUntil(t testing.TB, what string, done func() bool) {
@@ -317,7 +325,7 @@ func TestTheListenersReportsOutlastAStopOfNATS(t *testing.T) {
 	if kept := len(keptReports(rig.keeper)); kept != reportsRaisedAtOnce+1 {
 		t.Errorf("%d reports are kept after a stop of %s, want the %d made during it and one listener_ready", kept, longStop, reportsRaisedAtOnce)
 	}
-	if !rig.attempted(during.team, "ses_a") {
+	if !rig.attempted(t, during.team, "ses_a") {
 		t.Error("the attempt of a report that is kept was cleared")
 	}
 	server.Start(t)
@@ -365,7 +373,7 @@ func TestTheListenersReportsOutlastAStopOfNATS(t *testing.T) {
 		}
 		t.Run("a wake is stored, made "+when+" the stop", func(t *testing.T) {
 			requireOneWakeOnEachSubject(t, "the wake", storedWakeCopies(t, rig.client, wakeKindRole, raised.wake),
-				wakeRaised{kind: wakeKindRole, name: raised.wake, key: "legion.wake.", keyPrefix: true}, wakeRowProjectSubject)
+				wakeRaised{kind: wakeKindRole, name: raised.wake}, wakeRowProjectSubject)
 		})
 		t.Run("an agent's wake is stored, made "+when+" the stop", func(t *testing.T) {
 			requireOneWakeOnEachSubject(t, "the agent's wake", storedWakeCopies(t, rig.client, wakeKindAgent, raised.agent),
@@ -457,39 +465,52 @@ func TestAReportStoredWhileItsAnswerWasLostIsStoredOnce(t *testing.T) {
 			},
 		},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			_, url := testnats.Start(t)
-			owner := setupPublishTestClientOn(t, url)
-			hold := testnats.StartReplyHold(t, url)
-			rig := newKeptRig(t, setupPublishTestClientOn(t, hold.URL()))
-			if row.added != "" {
-				addStreamSubject(t, owner.JS(), row.added)
-				if !rig.client.UsesCoreTransport(row.lane) {
-					t.Fatalf("the listener has read the subject %s already; the row needs a report that starts on core NATS", row.added)
+		for _, keyed := range []bool{false, true} {
+			name := row.name
+			if keyed {
+				name += ", under a keyed message id"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				_, url := testnats.Start(t)
+				owner := setupPublishTestClientOn(t, url)
+				hold := testnats.StartReplyHold(t, url)
+				rig := newKeptRig(t, retainedIdentityClient(t, hold.URL(), keyed))
+				if row.added != "" {
+					addStreamSubject(t, owner.JS(), row.added)
+					if !rig.client.UsesCoreTransport(row.lane) {
+						t.Fatalf("the listener has read the subject %s already; the row needs a report that starts on core NATS", row.added)
+					}
 				}
-			}
-			held := hold.Hold(row.lane)
-			go row.raise(rig)
-			testwait.Receive(t, "the report's answer to be withheld", held.Withheld())
-			hold.Cut()
-			rig.awaitKept(t, 1)
-			if stored := row.stored(t, owner); stored != 1 {
-				t.Fatalf("the stream holds %d copies of the report whose answer was lost, want 1", stored)
-			}
-			rig.outlast(t)
-			hold.Restore()
-			rig.nextPass(t)
-			awaitNothingUnsent(t, rig.keeper)
-			if stored := row.stored(t, owner); stored != 1 {
-				t.Fatalf("the stream holds %d copies of the report after it was sent again, want 1", stored)
-			}
-			requireDropped(t, rig.keeper, map[string]int64{})
-			if lines := linesIn(rig.logs.String(), row.line, nil); len(lines) != 1 {
-				t.Errorf("the log holds %d lines %q of the report that a later try stored, want 1", len(lines), row.line)
-			}
-			requireNoLogText(t, map[string]string{"own logger": rig.logs.String()})
-		})
+				held := hold.Hold(row.lane)
+				go row.raise(rig)
+				testwait.Receive(t, "the report's answer to be withheld", held.Withheld())
+				hold.Cut()
+				rig.awaitKept(t, 1)
+				if stored := row.stored(t, owner); stored != 1 {
+					t.Fatalf("the stream holds %d copies of the report whose answer was lost, want 1", stored)
+				}
+				rig.outlast(t)
+				hold.Restore()
+				rig.nextPass(t)
+				awaitNothingUnsent(t, rig.keeper)
+				if stored := row.stored(t, owner); stored != 1 {
+					t.Fatalf("the stream holds %d copies of the report after it was sent again, want 1", stored)
+				}
+				if keyed {
+					copied, err := owner.LastStoredMessage(t.Context(), row.lane)
+					if err != nil {
+						t.Fatal(err)
+					}
+					requireOpaqueProofID(t, copied)
+				}
+				requireDropped(t, rig.keeper, map[string]int64{})
+				if lines := linesIn(rig.logs.String(), row.line, nil); len(lines) != 1 {
+					t.Errorf("the log holds %d lines %q of the report that a later try stored, want 1", len(lines), row.line)
+				}
+				requireNoLogText(t, map[string]string{"own logger": rig.logs.String()})
+			})
+		}
 	}
 }
 
@@ -521,7 +542,7 @@ func TestAReportNATSRefusesIsDroppedWithALineThatNamesIt(t *testing.T) {
 				hold.Cut()
 				go rig.refuseFanout(item, "ses_a")
 				rig.awaitKept(t, 1)
-				if !rig.attempted(item, "ses_a") {
+				if !rig.attempted(t, item, "ses_a") {
 					t.Error("the attempt of a report that is kept was cleared")
 				}
 				hold.Restore()
@@ -538,7 +559,7 @@ func TestAReportNATSRefusesIsDroppedWithALineThatNamesIt(t *testing.T) {
 				line["event_id"] != item.EventID || !strings.HasPrefix(fmt.Sprint(line["dedupe_key"]), "envoy.exception.") {
 				t.Errorf("the refused report's line is %v, want an ERROR that names %s and its key, refused after %v attempts", line, lane, row.attempts)
 			}
-			if rig.attempted(item, "ses_a") {
+			if rig.attempted(t, item, "ses_a") {
 				t.Error("the attempt of the dropped report was not cleared")
 			}
 			if stored := storedExceptions(t, owner, item.Topic); len(stored) != 0 {
@@ -604,8 +625,8 @@ func TestAFullKeeperNamesWhatItDropsAndClearsItsAttempt(t *testing.T) {
 			if line := linesIn(rig.logs.String(), exceptionPublishFailedLine, nil)[0]; line["event_id"] != second.EventID || line["report_topic"] != bus.ExceptionTopicPrefix+second.Topic {
 				t.Errorf("the line of the dropped report is %v, want one that names the second, of event %s", line, second.EventID)
 			}
-			testwait.Until(t, "the dropped report's attempt to be cleared", func() (bool, bool) { seen := rig.attempted(second, "ses_a"); return seen, !seen })
-			if !rig.attempted(first, "ses_a") {
+			testwait.Until(t, "the dropped report's attempt to be cleared", func() (bool, bool) { seen := rig.attempted(t, second, "ses_a"); return seen, !seen })
+			if !rig.attempted(t, first, "ses_a") {
 				t.Error("the attempt of the report that is kept was cleared")
 			}
 			requireDropped(t, rig.keeper, map[string]int64{reportKindDelivery + "/" + reportDroppedFull: 1})
@@ -625,6 +646,7 @@ func TestAFullKeeperNamesWhatItDropsAndClearsItsAttempt(t *testing.T) {
 	}
 }
 
+// A kept wake holds a hash for its key, so however long the sender's key is, the keeper has room for every wake.
 func TestTheKeepersBytesHoldTheKeysOfItsWakes(t *testing.T) {
 	t.Parallel()
 	server, url := testnats.Start(t)
@@ -650,9 +672,14 @@ func TestTheKeepersBytesHoldTheKeysOfItsWakes(t *testing.T) {
 	if held == 0 || held > most {
 		t.Errorf("the keeper holds keys of %d bytes, want some and at most the %d it may hold in all", held, most)
 	}
-	requireDropped(t, rig.keeper, map[string]int64{wakeKindAgent + "/" + reportDroppedFull: int64(lost())})
+	requireDropped(t, rig.keeper, map[string]int64{})
 }
 
+// A report that NATS refuses at a later try clears the delivery-ledger attempt it kept, and no other:
+// clearLedgerAttempt clears at the revision that attempt wrote. Here a second pod of the machine,
+// past the takeover age of the first pod's kept attempt, takes the pair over for a later message of
+// the same key and keeps an attempt of its own for that message's refusal; the drop of the first
+// pod's report leaves the second pod's attempt standing.
 func TestADropClearsTheAttemptOfItsOwnReportAlone(t *testing.T) {
 	t.Parallel()
 	first, second := listenerTestEnvelope("notifications.team.refused", "clears-first"), listenerTestEnvelope("notifications.team.taken", "clears-second")
@@ -667,20 +694,38 @@ func TestADropClearsTheAttemptOfItsOwnReportAlone(t *testing.T) {
 	}
 	t.Cleanup(func() { bustest.Close(t, client) })
 	rig := newKeptRig(t, client)
+	state, err := openListenerState(t.Context(), owner.Conn, 1, listenerStateRequestWait)
+	if err != nil {
+		t.Fatalf("open the listener state bucket: %v", err)
+	}
+	pod := func(boot string, takeoverAfter time.Duration) *dedupe.KV {
+		return dedupe.NewKV(func() bus.KeyValue { return state }, dedupe.KVConfig{Durable: bus.ListenerDurable("kept-drop"), Boot: boot, TakeoverAfter: takeoverAfter})
+	}
+	rig.cfg.ledger = pod("boot-pod-a", deliveryHandlingLimit+ledgerTakeoverMargin)
+	taker := rig.cfg
+	taker.ledger = pod("boot-pod-b", time.Millisecond)
 	hold.Cut()
 	go rig.refuseFanout(first, "ses_a")
 	rig.awaitKept(t, 1)
 	hold.Restore()
 	testwait.Until(t, "the client to be connected again", func() (bool, bool) { return client.Connected(), client.Connected() })
-	testwait.Returns(t, "the later report's try to end", func() { rig.refuseFanout(second, "ses_a") })
+	key := bus.MsgIDKey(second).String()
+	taken := testwait.Until(t, "the second pod to take the first pod's kept attempt over", func() (dedupe.Attempt, bool) {
+		attempt, err := taker.ledger.Attempt(key, "ses_a")
+		if err != nil {
+			t.Fatalf("the second pod's attempt of the pair: %v", err)
+		}
+		return attempt, attempt.Verdict == dedupe.Proceed
+	})
+	testwait.Returns(t, "the later report's try to end", func() { refuseFanoutUnder(taker, second, "ses_a", taken) })
 	if stored := storedExceptions(t, owner, second.Topic); len(stored) != 1 || len(rig.unsent()) != 1 {
 		t.Fatalf("%d later reports are stored and %d reports wait, want the later one stored and the first one waiting", len(stored), len(rig.unsent()))
 	}
 	rig.nextPass(t)
 	awaitNothingUnsent(t, rig.keeper)
 	requireDropped(t, rig.keeper, map[string]int64{reportKindDelivery + "/" + reportDroppedRefused: 1})
-	if !rig.attempted(second, "ses_a") {
-		t.Error("the drop of a report cleared the attempt that a later message of the same key had recorded")
+	if !ledgerAttempted(t, taker, key, "ses_a") {
+		t.Error("the drop of a report cleared the attempt that another pod had taken the pair over with for a later message of the same key")
 	}
 }
 
@@ -826,10 +871,8 @@ func TestTheListenersStopWaitsForADeliveryItsDrainDidNot(t *testing.T) {
 				rig.refuseFanout(b, "ses_a")
 				close(over)
 			}))
-			deliver := listenerDeliveryHandler(cfg)
-			if _, err := rig.client.SubscribeCore("notifications.role.late", func(msg *natsgo.Msg) {
-				deliver(deliveryMessage{data: msg.Data, mode: coreDelivery, subject: msg.Subject})
-			}); err != nil {
+			deliver := coreNATSDeliveryHandler(cfg)
+			if _, err := rig.client.SubscribeCore("notifications.role.late", deliver); err != nil {
 				t.Fatal(err)
 			}
 			if err := rig.client.Connection().Publish("notifications.role.late", []byte("no envelope")); err != nil {
@@ -871,7 +914,7 @@ func TestTheListenersStopWaitsForADeliveryItsDrainDidNot(t *testing.T) {
 			testwait.Receive(t, "the delivery's second report to end", over)
 			testwait.Receive(t, "the listener's stop", stopped)
 			rig.requireNamedAtTheStop(t, named...)
-			deliver(deliveryMessage{data: []byte("no envelope"), mode: coreDelivery, subject: "notifications.role.late"})
+			deliver(&natsgo.Msg{Subject: "notifications.role.late", Data: []byte("no envelope")})
 		})
 	}
 }
@@ -1253,7 +1296,7 @@ func TestAReportOfAnEndedKeeperIsNamedAndNotTried(t *testing.T) {
 		}
 	}
 	requireDropped(t, rig.keeper, map[string]int64{wakeKindRole + "/" + reportDroppedStopped: 2, reportKindDelivery + "/" + reportDroppedStopped: 1})
-	if !rig.keeper.unsent.none() || rig.attempted(item, "ses_a") {
+	if !rig.keeper.unsent.none() || rig.attempted(t, item, "ses_a") {
 		t.Error("the ended keeper counts a report as unsent, or the attempt of its lost exception still stands")
 	}
 	if stored := storedWakeCopies(t, rig.client, wakeKindRole, role)[bus.LegionWakeTopic]; len(stored) != 0 {
@@ -1266,7 +1309,7 @@ func TestAListenerThatEndsItselfNamesTheReportsItKeeps(t *testing.T) {
 	_, url := testnats.Start(t)
 	admin := testnats.Connect(t, url)
 	t.Cleanup(admin.Close)
-	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
+	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bustest.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
 		t.Fatalf("create the selection bucket of a store that is not converted: %v", err)
 	}
 	hold := testnats.StartReplyHold(t, url)
@@ -1293,7 +1336,7 @@ func TestAListenerThatEndsItselfNamesTheReportsItKeeps(t *testing.T) {
 		t.Fatalf("the listener ended with %d, want 1 and the line of the naming's stop; its log:\n%s", code, text)
 	}
 	lines := linesIn(text, wakeReportLostLine, map[string]any{"role": role, "report_topic": bus.LegionWakeTopic, "cause": reportDroppedStopped})
-	if len(lines) != 1 || !strings.HasPrefix(fmt.Sprint(lines[0]["dedupe_key"]), "legion.wake.") {
+	if len(lines) != 1 || len(fmt.Sprint(lines[0]["dedupe_key"])) != len(id.New()) {
 		t.Errorf("the lines that name the kept wake at the listener's end are %v, want one with its topic and its key; its log:\n%s", lines, text)
 	}
 }
@@ -1471,7 +1514,7 @@ func TestTheListenersStopWaitsForARequestThatOwesAReport(t *testing.T) {
 			goOn()
 			testwait.Receive(t, "the listener's stop", stopped)
 			lines := linesIn(rig.logs.String(), wakeReportLostLine, map[string]any{"role": role, "report_topic": bus.LegionWakeTopic, "cause": reportDroppedStopped})
-			if len(lines) != 1 || !strings.HasPrefix(fmt.Sprint(lines[0]["dedupe_key"]), "legion.wake.") {
+			if len(lines) != 1 || len(fmt.Sprint(lines[0]["dedupe_key"])) != len(id.New()) {
 				t.Errorf("the lines that name the wake which the request owed are %v, want one with its topic and its key", lines)
 			}
 			requireDropped(t, rig.keeper, map[string]int64{wakeKindRole + "/" + reportDroppedStopped: 1})
@@ -1489,8 +1532,8 @@ func TestTheListenersStopWaitsForARequestThatOwesAReport(t *testing.T) {
 				t.Fatalf("decode the answer %s: %v", answer.Body.String(), err)
 			}
 			want := contracts.MessageNotSentPrefix + ": " + errListenerStopping.Error()
-			if retry := answer.Header().Get("Retry-After"); answer.Code != http.StatusServiceUnavailable || refusal.Error != want || refusal.Code != "" || retry != "1" {
-				t.Errorf("a request after the stop's last wait began, of a sender with no message left, is answered %d %+v, Retry-After %q; want 503 %q without a code before its charge, Retry-After 1", answer.Code, refusal, retry, want)
+			if retry := answer.Header().Get("Retry-After"); answer.Code != http.StatusServiceUnavailable || refusal.Error != want || refusal.Code != listenerwire.CodeListenerStopping || retry != "1" {
+				t.Errorf("a request after the stop's last wait began, of a sender with no message left, is answered %d %+v, Retry-After %q; want 503 %q with the code %s before its charge, Retry-After 1", answer.Code, refusal, retry, want, listenerwire.CodeListenerStopping)
 			}
 			if records := linesIn(late.logs.String(), "listener "+row.name, map[string]any{"outcome": string(outcomeListenerStopping)}); len(records) != 1 {
 				t.Errorf("the request log holds %d records of the late %s with the outcome %s, want one:\n%s", len(records), row.name, outcomeListenerStopping, late.logs.String())
@@ -1591,8 +1634,7 @@ func TestTheKeepersBytesCoverWhatItsReportsHold(t *testing.T) {
 	}{
 		{"a failed fan-out", func(rig *keptRig) {
 			item, sessionID := raised(), padded(strings.Repeat("s", session))
-			rig.refuseFanout(item, sessionID)
-			rig.cfg.attemptCache.Clear(bus.MsgIDKey(item), sessionID)
+			_ = rig.cfg.ledger.Clear(rig.refuseFanout(item, sessionID))
 		}},
 		{"a refused send to a role", func(rig *keptRig) {
 			publishRefusalException(rig.cfg, raised(), roles.Resolution{State: roles.Unclaimed, Holder: padded(strings.Repeat("s", session))})
@@ -1662,7 +1704,7 @@ func TestTheListenersEndNamesTheReportsItHasNotSent(t *testing.T) {
 			t.Errorf("%s has %d lines that name it at the end, want 1", row.name, len(lines))
 		}
 	}
-	if rig.attempted(kept, "ses_a") {
+	if rig.attempted(t, kept, "ses_a") {
 		t.Error("the attempt of a report left at the end was not cleared")
 	}
 
@@ -1700,13 +1742,13 @@ func TestAReportThatKeepsFailingHoldsBackNoOther(t *testing.T) {
 	var mu sync.Mutex
 	var tried []string
 	up := false
-	keep := func(name string, core, broken bool) {
+	keep := func(name string, core bool, broken error) {
 		report := &listenerReport{kind: reportKindDelivery, key: name, core: core, logger: logging.NewWithWriter("test", io.Discard), send: func(context.Context) error {
 			mu.Lock()
 			defer mu.Unlock()
-			if !up || broken {
+			if !up || broken != nil {
 				tried = append(tried, name+" failed")
-				return errors.New("no answer")
+				return cmp.Or(broken, errors.New("no answer"))
 			}
 			tried = append(tried, name)
 			return nil
@@ -1715,13 +1757,14 @@ func TestAReportThatKeepsFailingHoldsBackNoOther(t *testing.T) {
 			t.Fatalf("the report %s is not kept", name)
 		}
 	}
-	keep("broken", false, true)
-	keep("stored", false, false)
-	keep("role", true, false)
+	keep("listless", false, errPrivateProjectsUnknown)
+	keep("broken", false, errors.New("no answer"))
+	keep("stored", false, nil)
+	keep("role", true, nil)
 	mu.Lock()
 	up, tried = true, nil
 	mu.Unlock()
-	for _, want := range []string{"broken failed, role", "stored, broken failed"} {
+	for _, want := range []string{"listless failed, broken failed, role", "stored, listless failed, broken failed"} {
 		fake.Set(testwait.Until(t, "the keeper to wait for its next pass", fake.pausing))
 		testwait.Until(t, "the pass to try "+want, func() (string, bool) {
 			mu.Lock()

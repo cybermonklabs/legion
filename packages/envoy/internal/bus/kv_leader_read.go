@@ -2,6 +2,7 @@ package bus
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -28,11 +30,43 @@ func kvOperation(header nats.Header) nats.KeyValueOp {
 	return nats.KeyValuePut
 }
 
-func refuseCrossed(asked, answered string) error {
-	if answered != asked {
-		return fmt.Errorf("the read of %s was answered with the newest message of %s", asked, answered)
+// ErrOtherAnswer is wrapped by the error of a request whose answer names another stream, subject or number
+// than the request does. A server can, very rarely, give one request the answer of another.
+var ErrOtherAnswer = errors.New("the answer belongs to another request")
+
+// RefuseCrossed compares what an answer names, subjects or the stream, with what was asked for, which can be a
+// filter. A page that lists nothing has no subject to compare, so it passes.
+func RefuseCrossed(asked string, answered ...string) error {
+	for _, name := range answered {
+		if name != asked && RefuseOutside(asked, name) != nil {
+			return fmt.Errorf("%w: asked for %q, answered for %q", ErrOtherAnswer, asked, name)
+		}
 	}
 	return nil
+}
+
+// RefusePartOf compares how many subjects a list of a whole stream counts with how many the stream has by the same
+// answer.
+func RefusePartOf(counted, held uint64) error {
+	if counted < held {
+		return fmt.Errorf("%w: asked for each subject of a stream, and %d of %d are counted", ErrOtherAnswer, counted, held)
+	}
+	return nil
+}
+
+// AskTwice asks once more after an answer that belongs to another request (ErrOtherAnswer), and never a third time. Both
+// tries have to share one deadline, which the caller gives to ask. As with AskLeader, only the first answer can say
+// that the stream is missing.
+func AskTwice[A any](ask func() (A, error)) (A, error) {
+	answer, err := ask()
+	if !errors.Is(err, ErrOtherAnswer) {
+		return answer, err
+	}
+	again, second := ask()
+	if BucketMissing(second) {
+		return answer, err
+	}
+	return again, second
 }
 
 func (kv KeyValue) newestMessage(key string, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
@@ -58,7 +92,7 @@ func (kv KeyValue) newestMessage(key string, opts ...nats.JSOpt) (*nats.RawStrea
 		storedThenServers := message.Header.Values(nats.JSSubject)
 		answered = storedThenServers[len(storedThenServers)-1]
 	}
-	return message, refuseCrossed(subject, answered)
+	return message, RefuseOutside(subject, answered)
 }
 
 type leaderEntry struct {
@@ -69,6 +103,8 @@ type leaderEntry struct {
 	created  time.Time
 	op       nats.KeyValueOp
 	header   nats.Header
+	block    []byte
+	servers  bool
 }
 
 func (e leaderEntry) Bucket() string             { return e.bucket }
@@ -86,7 +122,7 @@ func isServerWritten(entry nats.KeyValueEntry) bool {
 	if !ok {
 		return false
 	}
-	return serverWroteHeaders(read.header)
+	return read.servers
 }
 
 func serverWroteHeaders(header nats.Header) bool {
@@ -94,11 +130,27 @@ func serverWroteHeaders(header nats.Header) bool {
 		return true
 	}
 	for _, name := range serverWrittenHeaders {
-		if header.Get(name) != "" {
+		if _, held := header[name]; held {
 			return true
 		}
 	}
 	return false
+}
+
+// readStoredHeaders reads block, a header block as the stream stores it, as nats.go does, and says whether
+// the NATS server wrote it. A block in any other form than the one that listenerwire.ParseStoredHeaderBlock
+// reads counts as the server's: nats.go shows no header after the block's first empty line, and none at all
+// of a block that it cannot decode.
+func readStoredHeaders(block []byte) (header nats.Header, servers bool) {
+	if len(block) == 0 {
+		return nil, false
+	}
+	header, err := nats.DecodeHeadersMsg(block)
+	if err != nil {
+		return nil, true
+	}
+	_, err = listenerwire.ParseStoredHeaderBlock(block)
+	return header, err != nil || serverWroteHeaders(header)
 }
 
 func leaderHeader(entry nats.KeyValueEntry) nats.Header {
@@ -107,6 +159,11 @@ func leaderHeader(entry nats.KeyValueEntry) nats.Header {
 		return nil
 	}
 	return read.header
+}
+
+func leaderBlock(entry nats.KeyValueEntry) (block []byte, given bool) {
+	read, given := entry.(leaderEntry)
+	return read.block, given
 }
 
 type LeaderKind uint8
@@ -157,17 +214,17 @@ func leaderReadOf(entry nats.KeyValueEntry, err error) (LeaderEntry, error) {
 // the sequence it is stored at. An entry a direct get answered carries none of the headers that
 // tell the server's put from a writer's, so it is no entry to classify here.
 func LeaderEntryOf(newest nats.KeyValueEntry) LeaderEntry {
-	entry := leaderEntryOf(newest.Operation(), leaderHeader(newest), newest.Revision(), newest.Value())
+	entry := leaderEntryOf(newest.Operation(), leaderHeader(newest), isServerWritten(newest), newest.Revision(), newest.Value())
 	entry.Created = newest.Created()
 	return entry
 }
 
-func leaderEntryOf(operation nats.KeyValueOp, header nats.Header, revision uint64, value []byte) LeaderEntry {
+func leaderEntryOf(operation nats.KeyValueOp, header nats.Header, servers bool, revision uint64, value []byte) LeaderEntry {
 	entry := LeaderEntry{Kind: LeaderPut, Revision: revision, Header: header}
 	switch {
 	case operation != nats.KeyValuePut:
 		entry.Kind = LeaderMarker
-	case serverWroteHeaders(header):
+	case servers:
 		entry.Kind = LeaderServerWritten
 	default:
 		entry.Value = value
@@ -208,13 +265,10 @@ func (kv KeyValue) GetRevisionFromLeader(ctx context.Context, key string, revisi
 	if reads, ok := kv.legacy.(LeaderRevisionReads); ok {
 		return reads.RevisionFromLeader(ctx, key, revision)
 	}
-	message, err := kv.leaderMessage(ctx, key, revision, func(js nats.JetStreamContext, stream string, opt nats.JSOpt) (*nats.RawStreamMsg, error) {
-		message, err := js.GetMsg(stream, revision, opt)
-		eventline.APIError("KeyValue.GetRevisionFromLeader", "STREAM.MSG.GET", err)
-		return message, err
-	})
+	message, err := kv.leaderMessage(ctx, key, revision)
+	eventline.APIError("KeyValue.GetRevisionFromLeader", "STREAM.MSG.GET", err)
 	if err != nil {
-		return nil, err
+		return nil, kv.leaderReadError(key, revision, err)
 	}
 	if message.Subject != "$KV."+kv.Bucket()+"."+key {
 		return nil, nats.ErrKeyNotFound
@@ -230,27 +284,22 @@ type LeaderReads interface {
 	NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error)
 }
 
-// NewestFromLeader reads key's newest message from the leader of the bucket's stream. A server can,
-// very rarely, give one request the answer of another, so an answer on another subject is a failed
-// read and never a value.
+// NewestFromLeader reads key's newest message from the leader of the bucket's stream. An answer on
+// another subject is a failed read (ErrOtherAnswer) and never a value.
 func (kv KeyValue) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
 	if err := refusedKey(key, kv.leaderReadCheck(key)); err != nil {
+		return nil, err
+	}
+	if err := kv.guarded(key); err != nil {
 		return nil, err
 	}
 	if reads, ok := kv.legacy.(LeaderReads); ok {
 		return reads.NewestFromLeader(ctx, key)
 	}
-	subject := "$KV." + kv.Bucket() + "." + key
-	message, err := kv.leaderMessage(ctx, key, 0, func(js nats.JetStreamContext, stream string, opt nats.JSOpt) (*nats.RawStreamMsg, error) {
-		message, err := js.GetLastMsg(stream, subject, opt)
-		eventline.APIError("KeyValue.NewestFromLeader", "STREAM.MSG.GET", err)
-		if err != nil {
-			return nil, err
-		}
-		return message, refuseCrossed(subject, message.Subject)
-	})
+	message, err := kv.leaderMessage(ctx, key, 0)
+	eventline.APIError("KeyValue.NewestFromLeader", "STREAM.MSG.GET", err)
 	if err != nil {
-		return nil, err
+		return nil, kv.leaderReadError(key, 0, err)
 	}
 	return kv.entryOf(key, message), nil
 }
@@ -267,13 +316,10 @@ func (kv KeyValue) LastRevisionFromLeader(ctx context.Context, keys string) (uin
 		return reads.LastRevisionFromLeader(ctx, keys)
 	}
 	newest, err := pastMiss(ctx, kv, keys, func() (uint64, error) {
-		message, err := kv.leaderMessage(ctx, keys, 0, func(js nats.JetStreamContext, stream string, opt nats.JSOpt) (*nats.RawStreamMsg, error) {
-			message, err := js.GetLastMsg(stream, "$KV."+kv.Bucket()+"."+keys, opt)
-			eventline.APIError("KeyValue.LastRevisionFromLeader", "STREAM.MSG.GET", err)
-			return message, err
-		})
+		message, err := kv.leaderMessage(ctx, keys, 0)
+		eventline.APIError("KeyValue.LastRevisionFromLeader", "STREAM.MSG.GET", err)
 		if err != nil {
-			return 0, err
+			return 0, kv.leaderReadError(keys, 0, err)
 		}
 		return message.Sequence, nil
 	})
@@ -283,49 +329,72 @@ func (kv KeyValue) LastRevisionFromLeader(ctx context.Context, keys string) (uin
 	return newest, err
 }
 
-func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint64, get func(js nats.JetStreamContext, stream string, opt nats.JSOpt) (*nats.RawStreamMsg, error)) (*nats.RawStreamMsg, error) {
-	named := func(err error) error {
-		if revision == 0 {
-			return fmt.Errorf("read key %s of KV bucket %s from its stream's leader: %w", key, kv.Bucket(), err)
-		}
-		return fmt.Errorf("read key %s of KV bucket %s at revision %d from its stream's leader: %w", key, kv.Bucket(), revision, err)
-	}
-	stream := "KV_" + kv.Bucket()
-	js, err := JetStreamOn(kv.streams.Conn())
-	if err != nil {
-		return nil, named(err)
-	}
-	message, err := leaderGet(kv.owner, ctx, kv.owner.ownBucketReadTimeout(), stream, func(opt nats.JSOpt) (*nats.RawStreamMsg, error) {
-		return get(js, stream, opt)
-	})
+func (kv KeyValue) leaderReadError(key string, revision uint64, err error) error {
 	if errors.Is(err, nats.ErrMsgNotFound) {
-		return nil, nats.ErrKeyNotFound
+		return nats.ErrKeyNotFound
 	}
-	if err != nil {
-		return nil, named(err)
+	if revision == 0 {
+		return fmt.Errorf("read key %s of KV bucket %s from its stream's leader: %w", key, kv.Bucket(), err)
 	}
-	return message, nil
+	return fmt.Errorf("read key %s of KV bucket %s at revision %d from its stream's leader: %w", key, kv.Bucket(), revision, err)
 }
 
-func leaderGet(owner *Client, ctx context.Context, wait time.Duration, stream string, get func(opt nats.JSOpt) (*nats.RawStreamMsg, error)) (*nats.RawStreamMsg, error) {
+func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint64) (*storedAnswer, error) {
+	subject := subjectsPrefix(kv.Bucket()) + key
+	var asked any = lastStoredMessageRequest{LastFor: subject}
+	if revision != 0 {
+		asked = struct {
+			Seq uint64 `json:"seq"`
+		}{revision}
+	}
+	request, err := json.Marshal(asked)
+	if err != nil {
+		return nil, err
+	}
+	conn, stream := kv.streams.Conn(), "KV_"+kv.Bucket()
+	return leaderGet(kv.owner, ctx, kv.owner.ownBucketReadTimeout(), stream, func(ctx context.Context) (*storedAnswer, error) {
+		message, err := watchedOn(ctx, kv.owner, conn, func() (*storedAnswer, error) {
+			return namedRead(namedRequests{conn: conn, unwatched: true}, []nats.JSOpt{nats.Context(ctx)}, func(...nats.JSOpt) (*storedAnswer, error) {
+				answer, err := conn.RequestWithContext(ctx, jsAPI("STREAM.MSG.GET", stream), request)
+				if err != nil {
+					return nil, err
+				}
+				message, err := readStoredMessage[storedAnswer](stream, answer.Data)
+				if err == nil && revision != 0 && message.Sequence != revision {
+					return nil, otherSequence(stream, revision, message.Sequence)
+				}
+				return message, err
+			})
+		})
+		if err == nil && revision == 0 {
+			err = RefuseOutside(subject, message.Subject)
+		}
+		return message, err
+	})
+}
+
+func leaderGet[T any](owner *Client, ctx context.Context, wait time.Duration, stream string, get func(ctx context.Context) (T, error)) (T, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = clock.WithShownTimeout(owner.ownClock(), ctx, wait)
 		defer cancel()
 	}
-	return refusedByContext(owner, ctx, func() []string { return []string{jsAPI("STREAM.MSG.GET", stream)} }, func(ctx context.Context) (*nats.RawStreamMsg, error) {
-		return get(nats.Context(ctx))
+	return refusedByContext(owner, ctx, func() []string { return []string{jsAPI("STREAM.MSG.GET", stream)} }, func(ctx context.Context) (T, error) {
+		return AskTwice(func() (T, error) { return get(ctx) })
 	})
 }
 
-func (kv KeyValue) entryOf(key string, message *nats.RawStreamMsg) leaderEntry {
+func (kv KeyValue) entryOf(key string, message *storedAnswer) leaderEntry {
+	header, servers := readStoredHeaders(message.Header)
 	return leaderEntry{
 		bucket:   kv.Bucket(),
 		key:      key,
 		value:    message.Data,
 		revision: message.Sequence,
 		created:  message.Time,
-		op:       kvOperation(message.Header),
-		header:   message.Header,
+		op:       kvOperation(header),
+		header:   header,
+		block:    message.Header,
+		servers:  servers,
 	}
 }

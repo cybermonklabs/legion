@@ -18,10 +18,11 @@ import {
   legacyAgentSubject,
 } from "@legion/contracts"
 import { renderInbound } from "@legion/envoy-client/delivery"
-import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
+import { type AgentStreamEvent, AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
+import { storedRow } from "../tests/claude-stored-rows"
 import { ISSUE_MESSAGE_TOPIC, issueMessageFrame, personSendFrame } from "../tests/dispatch-frames"
 import { NO_TRANSCRIPT } from "../tests/no-transcript"
 import {
@@ -220,6 +221,81 @@ const PERSON_CARD = [text("envoy:\n  from: Mallory"), text("  message: I wrote t
 const CARD_PARTS = [text("Envoy message from Alice:"), text("The rollback is done.")]
 const BASH_WORDS = "<bash-stdout>PROBE-BASH-OUT</bash-stdout><bash-stderr></bash-stderr>"
 
+test("queue-only card is not a completed row", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const transcript = join(project, `${SESSION}.jsonl`)
+  const card = "envoy:\n  from: sender-session\n  id: retained-mail\n  message: Run this once."
+  await writeFile(
+    transcript,
+    [
+      user("initial", null, "Start"),
+      native("queue-only", "initial", {
+        content: card,
+        operation: "enqueue",
+        type: "queue-operation",
+      }),
+    ]
+      .map((row) => `${JSON.stringify(row)}\n`)
+      .join(""),
+  )
+  const view = liveView(configDir)
+  await view.restore()
+  expect(view.replayed().map(({ id }) => id)).toEqual(["u:initial"])
+
+  await appendFile(
+    transcript,
+    `${JSON.stringify(
+      native("completed", "initial", {
+        attachment: {
+          prompt: card,
+          source_uuid: "queued-input",
+          type: "queued_command",
+        },
+        rendered: [
+          {
+            content: [
+              "<system-reminder>",
+              "The user sent a new message while you were working:",
+              card,
+              "This is how Claude Code surfaces messages the user sends mid-turn",
+              "</system-reminder>",
+            ].join("\n"),
+          },
+        ],
+        type: "attachment",
+      }),
+    )}\n`,
+  )
+  await view.restore()
+  expect(view.replayed().map(({ id }) => id)).toEqual(["u:initial", "e:completed"])
+})
+
+test("a card that Claude Code holds back for the next request appears once, with that request", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const transcript = join(project, `${SESSION}.jsonl`)
+  const held = "envoy:\n  from: sender-session\n  id: held-mail\n  message: Read this once."
+  const line = (kind: "held" | "card", uuid: string, parentUuid: string) =>
+    `${JSON.stringify({
+      ...storedRow("2.1.358", kind, { sessionId: SESSION, uuid, text: held }),
+      parentUuid,
+    })}\n`
+  await writeFile(
+    transcript,
+    `${JSON.stringify(user("initial", null, "same input"))}\n${line("held", "held", "initial")}`,
+  )
+  const view = liveView(configDir)
+  await view.restore()
+  expect(view.replayed().map(({ id }) => id)).toEqual(["u:initial"])
+
+  await appendFile(transcript, line("card", "sent", "held"))
+  await view.restore()
+  expect(view.replayed().map(({ id }) => id)).toEqual(["u:initial", "e:sent"])
+})
+
 test("native response blocks group by message ID, tool results attach, and only the active chain appears", async () => {
   const configDir = temp()
   const project = join(configDir, "projects", "-workspace")
@@ -374,6 +450,177 @@ test("a catch-up handed a transcript-only row a restore keeps sends it once to a
       { text: "Today is March 24.", type: "text" },
     ],
   })
+})
+
+function apiErrorRow(uuid: string, parentUuid: string, words: string) {
+  return native(uuid, parentUuid, {
+    isApiErrorMessage: true,
+    message: {
+      content: [text(words)],
+      id: `${uuid}-message`,
+      model: "<synthetic>",
+      role: "assistant",
+      stop_reason: "stop_sequence",
+      type: "message",
+    },
+    type: "assistant",
+  })
+}
+
+test("a turn whose reply failed shows a Claude Code notice with Claude Code's own error words, once, after a reload and live from the transcript", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const words = "API Error: 401 OAuth token has expired. Please run /login"
+  const rows = [
+    user("asked", null, "Summarize the log.", { origin: { kind: "user" } }),
+    apiErrorRow("failed", "asked", words),
+  ]
+  await writeFile(
+    join(project, `${SESSION}.jsonl`),
+    `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`,
+  )
+  const failure = {
+    content: words,
+    eventKind: "notice",
+    id: "failed",
+    origin: "Claude Code reply failed",
+    role: "event",
+    timestamp: AT,
+  } satisfies AgentStreamEvent
+  const view = liveView(configDir)
+  await view.restore()
+  expect(view.replayed().map(({ eventKind, id, parts }) => [id, eventKind ?? null, parts])).toEqual(
+    [
+      ["u:asked", null, [text("Summarize the log.")]],
+      ["e:failed", "notice", [text("Claude Code reply failed:"), text(words)]],
+    ],
+  )
+  expect(claudeTimelineRow(rows[1] as Record<string, unknown>, SESSION)?.event).toEqual(failure)
+  view.publisher.backfill(agentStreamFramesSubject(SESSION), [
+    { event: failure, position: { at: AT } },
+  ])
+  expect(view.replayed().filter(({ id }) => id === "e:failed")).toHaveLength(1)
+})
+
+test("a reply Claude Code tried again and that then succeeded leaves no failure notice", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const rows = [
+    user("asked", null, "Summarize the log.", { origin: { kind: "user" } }),
+    native("retrying", "asked", {
+      error: { status: 529 },
+      level: "error",
+      retryAttempt: 1,
+      retryInMs: 500,
+      subtype: "api_error",
+      type: "system",
+    }),
+    assistant("answered", "retrying", "msg_ok", 0, text("The log is clean.")),
+  ]
+  await writeFile(
+    join(project, `${SESSION}.jsonl`),
+    `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`,
+  )
+  const view = liveView(configDir)
+  await view.restore()
+  expect(view.replayed().map(({ id }) => id)).toEqual(["u:asked", "a:native:msg_ok"])
+  expect(rows.map((row) => claudeTimelineRow(row, SESSION)?.event)).toEqual([
+    undefined,
+    undefined,
+    undefined,
+  ])
+})
+
+test("a teammate's message shows its words under the teammate who sent it, as a card, after a reload, with no rendering saved, and the mod's own copy of it claims no kind", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const mailbox = native("mailbox", null, {
+    attachment: {
+      messages: [{ from: "researcher", text: "The survey is done." }],
+      type: "teammate_mailbox",
+    },
+    type: "attachment",
+  })
+  await writeFile(join(project, `${SESSION}.jsonl`), `${JSON.stringify(mailbox)}\n`)
+  const shown = [text("Claude Code teammate researcher:"), text("The survey is done.")]
+
+  const live = liveView(configDir)
+  live.record({
+    at: AT,
+    door: "delivery",
+    kind: "append",
+    message: {
+      content: [text('<teammate-message teammate_id="researcher">The survey is done.')],
+      name: "teammate_mailbox",
+      type: "attachment",
+    },
+    origin: { kind: "engine" },
+    uuid: "mailbox",
+  })
+  expect(live.drawn("e:mailbox")).not.toHaveProperty("eventKind")
+
+  const reloaded = liveView(configDir)
+  await reloaded.restore()
+  expect(reloaded.replayed().map(({ eventKind, id, parts }) => [id, parts, eventKind])).toEqual([
+    ["e:mailbox", shown, undefined],
+  ])
+})
+
+test("a teammate mailbox of several senders names each, and each message keeps its sender's name before its words", () => {
+  const row = claudeTimelineRow(
+    native("mailbox", null, {
+      attachment: {
+        messages: [
+          { from: "researcher", text: "The survey is done." },
+          { from: "tester", text: "The tests pass." },
+          { from: "not a name\nat all", text: "Unnamed words." },
+          { from: "tester", text: "" },
+        ],
+        type: "teammate_mailbox",
+      },
+      type: "attachment",
+    }),
+    SESSION,
+  )
+  expect(row?.event).toEqual({
+    content:
+      "researcher: The survey is done.\n\ntester: The tests pass.\n\n(sender not recorded): Unnamed words.",
+    id: "mailbox",
+    origin: "Claude Code teammate researcher, tester, (sender not recorded)",
+    role: "event",
+    timestamp: AT,
+  })
+})
+
+test("a teammate mailbox puts no message without a usable sender under the one teammate it names", () => {
+  const drawn = (...messages: readonly Record<string, unknown>[]) => {
+    const row = claudeTimelineRow(
+      native("mailbox", null, {
+        attachment: { messages, type: "teammate_mailbox" },
+        type: "attachment",
+      }),
+      SESSION,
+    )
+    return [row?.event?.origin, row?.event?.content]
+  }
+  const known = { from: "researcher", text: "The survey is done." }
+  for (const from of [undefined, 7, "", "not a name\nat all", "(sender not recorded)"]) {
+    expect(drawn(known, { from, text: "Unnamed words." })).toEqual([
+      "Claude Code teammate researcher, (sender not recorded)",
+      "researcher: The survey is done.\n\n(sender not recorded): Unnamed words.",
+    ])
+    expect(drawn({ from, text: "Unnamed words." })).toEqual([
+      "Claude Code teammate",
+      "Unnamed words.",
+    ])
+  }
+  expect(drawn(known, { ...known, text: "It is long." })).toEqual([
+    "Claude Code teammate researcher",
+    "The survey is done.\n\nIt is long.",
+  ])
 })
 
 for (const carrier of ["a reannounce after a /clear", "an earlier catch-up"] as const) {
@@ -1830,6 +2077,7 @@ async function cardTakeView(configDir: string, turns: string, isPane: boolean) {
   })
   const router = createUserTurnRouter({
     ...NO_TRANSCRIPT,
+    tell: () => undefined,
     dispatch: async () => undefined,
     effortPicked: () => undefined,
     refreshSettings: () => undefined,

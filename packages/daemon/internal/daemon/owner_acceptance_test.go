@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -118,7 +119,7 @@ func ownerBaseBeforeRuns(t *testing.T, issues ...record.Issue) (ownerBase, *stor
 func putOwnerClaim(t *testing.T, st *store.Store, token claim.Token, tree, issue string, state supervise.ClaimState, session string) {
 	t.Helper()
 	if _, err := st.PutClaim(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: tree, Issue: issue,
-		Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, ServingGeneration: 1, State: state,
+		Role: claim.RoleArchitect, Generation: 1, ServingGeneration: 1, State: state,
 		Session: session, SessionFile: "/tmp/" + session + ".jsonl", PluginContract: api.DaemonAPIVersion()}); err != nil {
 		t.Fatalf("seed the claim of %s's own architect: %v", issue, err)
 	}
@@ -362,6 +363,62 @@ func TestATakenOwnerStepTaskRecordsWhomTheStepReached(t *testing.T) {
 	}
 }
 
+func TestALatePauseStopReplayKeepsTheNewerOwnerStepMark(t *testing.T) {
+	t.Parallel()
+	base := time.Now().UTC().Truncate(time.Second)
+	r := newOwnerRig(t, ownerAt{state: supervise.StateQueued, stepped: base.Add(-time.Minute), started: base.Add(-time.Hour)})
+	stopped, found, err := r.st.ReadClaim(r.ctx, r.token)
+	if err != nil || !found {
+		t.Fatalf("read the stopped owner's claim: found %t, %v", found, err)
+	}
+	stopped.BootRelaunchCancelled = true
+
+	step := supervise.OwnerStepRun{Task: r.task, Kind: "step", Place: 5, Starts: 1}
+	olderWork := supervise.Delivery{ID: "outbox:9", Task: "Accept the widget.", Phase: phase.Accepting, Generation: 1, OwnerStep: &step,
+		MinPluginContract: 1, QueuedAt: base.Add(-2 * time.Minute), ConfirmedAt: base.Add(-time.Minute)}
+	newer, newerWork := stopped, olderWork
+	newer.Generation, newer.State = 2, supervise.StateIdle
+	newer.Session, newer.SessionFile = "ses-fresh", "/tmp/ses-fresh.jsonl"
+	newer.BootRelaunchCancelled = false
+	newerWork.ID, newerWork.QueuedAt, newerWork.ConfirmedAt = "outbox:10", base.Add(-time.Second), base
+
+	checkOwnerTold := func(when string) {
+		t.Helper()
+		var launch int64
+		var session string
+		if err := r.pool.QueryRow(r.ctx, `select owner_told_launch, owner_told_session from retained_runs
+			where issue = $1 and generation = 1 and task = $2 and kind = 'step' and place = 5 and starts = 1 and run = 'open'`,
+			r.issue.Key, r.task).Scan(&launch, &session); err != nil {
+			t.Fatalf("%s, read whom the open owner step reached: %v", when, err)
+		}
+		if launch != 2 || session != "ses-fresh" {
+			t.Fatalf("%s, the open owner step records launch %d and session %q, want launch 2 and session %q", when, launch, session, "ses-fresh")
+		}
+	}
+	ownerStore := recordingOwnerTold(r.st, r.records)
+	if _, err := ownerStore.PutClaimAndDelivery(r.ctx, newer, newerWork); err != nil {
+		t.Fatalf("write the newer owner's confirmed delivery: %v", err)
+	}
+	checkOwnerTold("before replay")
+
+	if err := store.ReplayPauseStopWrite(r.ctx, pauseStopClaimOf(stopped), func(ctx context.Context) error {
+		_, err := ownerStore.PutClaimAndDelivery(ctx, stopped, olderWork)
+		return err
+	}); err != nil {
+		t.Fatalf("replay the late pause stop with its confirmed owner-step delivery: %v", err)
+	}
+	got, found, err := r.st.ReadClaim(r.ctx, r.token)
+	if err != nil || !found {
+		t.Fatalf("after replay, read the owner's claim: found %t, %v", found, err)
+	}
+	if got.Generation != 2 || got.Pending == nil || got.Pending.ID != "outbox:10" ||
+		got.Pending.Generation != 1 || !got.Pending.ConfirmedAt.Equal(base) {
+		t.Fatalf("after replay, claim generation %d holds delivery %+v, want generation 2 with confirmed delivery outbox:10 for issue generation 1",
+			got.Generation, got.Pending)
+	}
+	checkOwnerTold("after replay")
+}
+
 func markOwnerStepTold(ctx context.Context, tx pgx.Tx, records record.Store, issue string, notice record.NoticeStep, told record.OwnerTold) error {
 	run, found, err := records.RunOfNotice(ctx, tx, issue, notice)
 	if err != nil {
@@ -436,10 +493,17 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 		return result
 	}
 
+	for _, key := range []string{"LEGION-208", "LEGION-210"} {
+		var staged int
+		if err := pool.QueryRow(ctx, `select count(*) from task_workflow_imports where issue = $1 and project = 'LEGION'`, key).Scan(&staged); err != nil || staged != 1 {
+			t.Fatalf("the boot staged %d native imports of %s (%v), want one: the native import owns its tasks from then on", staged, key, err)
+		}
+	}
+	recordOutboxWrites(t, pool)
 	apply("owner-ready", intake.ClaimReady{Issue: "LEGION-208", Role: claim.RoleArchitect, Launch: 1})
 	var told int
-	if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = 'LEGION-208' and kind = 'notice' and payload->>'kind' = 'owner-step'`).Scan(&told); err != nil || told != 1 {
-		t.Fatalf("the owner's ready after the boot queued %d owner-steps (%v), want one", told, err)
+	if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = 'LEGION-208' and kind = 'notice' and payload->>'kind' = 'owner-step'`).Scan(&told); err != nil || told != 0 {
+		t.Fatalf("the owner's ready after the boot queued %d owner-steps (%v), want none: Dispatch gives the owner the acceptance of an issue its import owns", told, err)
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return markOwnerStepTold(ctx, tx, records, "LEGION-208",
@@ -455,17 +519,29 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("read the open step of LEGION-208: %v", err)
 	}
-	if result := apply("sign-off", intake.SignOff{Issue: "LEGION-208", By: owner, Generation: 1, Entry: entry}); result.Refusal != nil {
-		t.Fatalf("the sign-off of LEGION-208 = %+v, want it taken", result.Refusal)
+	startsOf := func(key string) []string {
+		t.Helper()
+		return slices.Concat(textRows(t, pool, `select to_jsonb(r)::text from retained_runs r where r.issue = $1 order by 1`, key),
+			textRows(t, pool, `select payload::text from outbox_written where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' order by id`, key))
 	}
-	if result := apply("move-back", intake.BackwardMove{Issue: "LEGION-210", Requester: claim.RoleImplementer, To: phase.Implementing,
-		Reason: "the retro found a missing case"}); result.Refusal != nil {
-		t.Fatalf("the move back of LEGION-210 = %+v, want it taken", result.Refusal)
+	refused := func(id, key string, fact intake.Fact) {
+		t.Helper()
+		was := startsOf(key)
+		result := apply(id, fact)
+		if got := startsOf(key); !slices.Equal(got, was) {
+			t.Fatalf("the positional %s of %s left the runs and written starts %q, want them as before it, %q: no positional start for an issue the native import owns", id, key, got, was)
+		}
+		if result.Refusal == nil || result.Refusal.Code != "TASK_WORKFLOW_OWNED_BY_DISPATCH" {
+			t.Fatalf("the positional %s = %+v, want Dispatch ownership refusal", id, result.Refusal)
+		}
 	}
-	for key, want := range map[string]phase.Phase{"LEGION-208": phase.Retro, "LEGION-210": phase.Implementing} {
+	refused("sign-off", "LEGION-208", intake.SignOff{Issue: "LEGION-208", By: owner, Generation: 1, Entry: entry})
+	refused("move-back", "LEGION-210", intake.BackwardMove{Issue: "LEGION-210", Requester: claim.RoleImplementer, To: phase.Implementing,
+		Reason: "the retro found a missing case"})
+	for key, want := range map[string]phase.Phase{"LEGION-208": phase.Accepting, "LEGION-210": phase.Retro} {
 		var at string
 		if err := pool.QueryRow(ctx, `select phase from issues where key = $1`, key).Scan(&at); err != nil || phase.Phase(at) != want {
-			t.Fatalf("%s stands at %s (%v) after the upgrade, want %s", key, at, err, want)
+			t.Fatalf("%s stands at %s (%v) after the refused positional facts, want %s", key, at, err, want)
 		}
 	}
 }

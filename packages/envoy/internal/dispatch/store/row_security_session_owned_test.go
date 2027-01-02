@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import "testing"
@@ -15,7 +17,7 @@ func TestATableWhoseRowsCanBelongToASessionSaysSo(t *testing.T) {
 		"messages":          {true, "an agent writes messages, and a reply takes the owner of another message"},
 		"events":            {true, "an agent causes events"},
 		"embeddings":        {true, "a window takes the owner of its message"},
-		"comments":          {false, "a comment always has a project"},
+		"comments":          {true, "an agent answers in a conversation, whose posts have no issue and no document"},
 		"definitions":       {true, "it takes an owner from artifacts, by the list alone: only documents with a project stand there"},
 		"going_runs":        {false, "a run is its person's"},
 		"commit_holds":      {false, "the deployment owns it"},

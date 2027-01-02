@@ -61,7 +61,8 @@ async function settlementsInFlight(): Promise<number> {
   return Number(
     await sql(
       `select count(*) from pg_stat_activity
-       where datname = current_database() and application_name = '${SETTLEMENT_APPLICATION_NAME}'`
+       where datname = current_database()
+         and split_part(application_name, ' ', 1) = '${SETTLEMENT_APPLICATION_NAME}'`
     )
   );
 }
@@ -106,6 +107,7 @@ const DUTY_LEASE_NAMESPACE = 0x4c4f4f50;
 
 const OWNER_LOCK_DUTY_LEASES = [
   "block-index",
+  "object-nodes",
   "refs-forms-one-source",
   "reference-excerpts",
   "edit-notices",

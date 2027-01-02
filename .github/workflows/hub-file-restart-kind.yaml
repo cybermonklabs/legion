@@ -1,0 +1,67 @@
+name: Hub file restart on Kubernetes
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - .github/workflows/hub-file-restart-kind.yaml
+      - bazel/archives.MODULE.bazel
+      - bazel/images/images.MODULE.bazel
+      - bazel/images/nats-hub/**
+      - packages/envoy/infra/gcp/bucket_provisioning.go
+      - packages/envoy/infra/gcp/clusteredhub*.go
+      - '!packages/envoy/infra/gcp/clusteredhub*_test.go'
+      - packages/envoy/infra/gcp/clusteredhub_config_automation_test.go
+      - packages/envoy/infra/gcp/clusteredhub_file_automation_test.go
+      - packages/envoy/infra/gcp/clusteredhub_file_kind_test.go
+      - packages/envoy/infra/gcp/natshub.go
+      - packages/envoy/infra/gcp/natshub_protected.go
+      - packages/envoy/infra/gcp/networkpolicy.go
+      - packages/envoy/infra/go.mod
+      - packages/envoy/infra/hubfile/*.go
+      - packages/envoy/infra/internal/natschart/**
+      - scripts/e2e/hub-file-restart-kind.sh
+      - scripts/e2e/lib/kind-sandbox.sh
+      - scripts/e2e/lib/run-verdict.sh
+      - scripts/e2e/lib/transcript.sh
+  workflow_dispatch:
+
+concurrency:
+  group: hub-file-restart-kind-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  hub-file-restart-kind:
+    name: a hub's file with accounts reaches a server only by a restart
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    cache-mode: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bazel
+        with:
+          restore-repository-cache: 'false'
+          host-go: 'true'
+      - name: Build the hub's image of nats-server
+        id: image
+        run: |
+          bazel build --config=ci //bazel/images/nats-hub
+          layout=$(bazel cquery --config=ci --output=files //bazel/images/nats-hub)
+          root=$(bazel info --config=ci execution_root)
+          echo "layout=$root/$layout" >> "$GITHUB_OUTPUT"
+      - name: Restart the hub's servers on a kind cluster
+        env:
+          HUB_FILE_RESTART_EVIDENCE_DIR: ${{ runner.temp }}/evidence
+          HUB_FILE_RESTART_NATS_LAYOUT: ${{ steps.image.outputs.layout }}
+        run: bash scripts/e2e/hub-file-restart-kind.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: hub-file-restart-kind
+          path: ${{ runner.temp }}/evidence

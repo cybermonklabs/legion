@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -50,11 +51,7 @@ func publishRecordStates(workflow *workflowRuntime, run string) {
 	workflow.recordStore.PublishState(run, func(ctx context.Context) { lane.wakeOnCommit(ctx, lane.stateLane()) })
 }
 
-func pacedCatchUps(ctx context.Context, tx pgx.Tx, records record.Store, project, dispatchProject string, now time.Time, pacing *catchUpPacing) ([]api.WakeWaiting, error) {
-	waiting, err := records.WaitingNotices(ctx, tx, dispatchProject, now)
-	if err != nil {
-		return nil, err
-	}
+func pacedCatchUps(waiting []record.OutboxRow, project string, now time.Time, pacing *catchUpPacing) ([]api.WakeWaiting, error) {
 	var wakes []api.WakeWaiting
 	for _, row := range waiting {
 		payload, err := record.DecodeOutboxPayload(row)
@@ -116,12 +113,14 @@ type source struct {
 	registrations   func() []supervise.RegistrationWatch
 	repositories    *repositories
 	caches          func() []sandbox.CacheStatus
+	keptVolumes     func() (sandbox.KeptVolumes, bool)
 	gatedSteps      []record.DesignStep
 	experiments     []config.Experiment
 	settings        api.Settings
 	noPluginInstall func(c supervise.Claim) bool
 	flowReasons     func(context.Context, pgx.Tx, time.Time) (map[string][]string, error)
 	flowVersion     func() [2]uint64
+	childWaits      blockers.ChildWaits
 	stateRun        string
 	standalone      bool
 }
@@ -147,6 +146,7 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 		registrations:   s.registrationWatches,
 		repositories:    p.repositories,
 		caches:          s.cacheStatuses,
+		keptVolumes:     keptVolumesOf(s.runtime),
 		gatedSteps:      cfg.Gates.Steps(),
 		experiments:     cfg.ExperimentsDeclared(),
 		settings:        api.SettingsOf(cfg),
@@ -194,7 +194,11 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	if err != nil {
 		return api.State{}, nil, err
 	}
-	paced, err := pacedCatchUps(ctx, tx, records, s.projectToken, s.project, now, s.catchUps)
+	notices, err := records.WaitingNotices(ctx, tx, s.project, now)
+	if err != nil {
+		return api.State{}, nil, err
+	}
+	paced, err := pacedCatchUps(notices, s.projectToken, now, s.catchUps)
 	if err != nil {
 		return api.State{}, nil, err
 	}
@@ -214,7 +218,7 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 		Tx: tx, Store: records, Project: s.project, Cap: s.admissionCap, Steps: s.gatedSteps,
 		Experiments: s.experiments, Claims: claims, Reports: s.reports(),
 		Wakes: api.WakesWaitingOf(held, paced), Now: now, HolderClaims: holderClaims,
-		Paused: paused != nil,
+		Paused: paused != nil, ChildWaits: s.childWaits,
 	})
 	if err != nil {
 		return api.State{}, nil, err
@@ -289,7 +293,19 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 		}
 		state.ProjectRelease = &view
 	}
+	state.KeptVolumes = s.keptVolumesView()
 	return state, claims, nil
+}
+
+func (s *source) keptVolumesView() *api.KeptVolumesView {
+	if s.keptVolumes == nil {
+		return nil
+	}
+	kept, keeps := s.keptVolumes()
+	if !keeps {
+		return nil
+	}
+	return &api.KeptVolumesView{Claims: kept.Claims, Limit: kept.Limit, Refusals: kept.Refusals}
 }
 
 func (s *source) Record(ctx context.Context, tx pgx.Tx, key string) (api.State, error) {
@@ -306,7 +322,11 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string) (api.State, 
 		return api.State{}, err
 	}
 	records := projectRecords{Store: s.records, project: s.project}
-	paced, err := pacedCatchUps(ctx, tx, records, s.projectToken, s.project, now, s.catchUps)
+	notices, err := records.WaitingNoticesOfIssue(ctx, tx, s.project, key, now)
+	if err != nil {
+		return api.State{}, err
+	}
+	paced, err := pacedCatchUps(notices, s.projectToken, now, s.catchUps)
 	if err != nil {
 		return api.State{}, err
 	}
@@ -323,16 +343,15 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string) (api.State, 
 	if err != nil {
 		return api.State{}, err
 	}
-	state, err := projection.Project(ctx, projection.Inputs{
-		Tx: tx, Store: records, Project: s.project, Issue: key, Cap: s.admissionCap, Steps: s.gatedSteps,
+	state, err := projection.ProjectIssue(ctx, projection.Inputs{
+		Tx: tx, Store: records, Project: s.project, Cap: s.admissionCap, Steps: s.gatedSteps,
 		Experiments: s.experiments, Reports: s.reports(),
 		Wakes: api.WakesWaitingOf(held, paced), Now: now, HolderClaims: holderClaims,
-		Paused: found && !pause.Ended(),
-		ClaimsOf: func(issues []record.Issue, live map[string]struct{}) ([]supervise.Claim, error) {
-			claims, err := s.store.RecordClaimsTx(ctx, tx, s.projectToken, s.project, visibleAt, s.recordIssues(key, issues, live))
-			entryClaims = claims
-			return claims, err
-		},
+		Paused: found && !pause.Ended(), ChildWaits: s.childWaits,
+	}, key, func(issues []string, workers []claim.Token) (claims []supervise.Claim, err error) {
+		claims, err = s.store.RecordClaimsTx(ctx, tx, s.projectToken, s.project, visibleAt, issues, workers)
+		entryClaims = claims
+		return claims, err
 	})
 	if err != nil {
 		return api.State{}, err
@@ -353,25 +372,6 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string) (api.State, 
 	}
 	state.Issues[key] = view
 	return state, nil
-}
-
-func (s *source) recordIssues(key string, issues []record.Issue, live map[string]struct{}) []string {
-	keys := []string{key}
-	tree := ""
-	for _, issue := range issues {
-		if issue.Key == key {
-			tree = issue.Tree
-		}
-	}
-	if _, running := live[tree]; tree == "" || !running {
-		return keys
-	}
-	for _, issue := range issues {
-		if issue.Key != key && issue.Project == s.project && issue.Tree == tree && record.TreeMember(issue) {
-			keys = append(keys, issue.Key)
-		}
-	}
-	return keys
 }
 
 func (s *source) Claim(ctx context.Context, tx pgx.Tx, token claim.Token) (supervise.Claim, bool, error) {
@@ -405,7 +405,7 @@ func (s *source) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, error
 	}
 	observed, err := projection.Observe(ctx, projection.ObservedInputs{
 		Tx: tx, Store: projectRecords{Store: s.records, project: s.project}, Project: s.project,
-		Cap: s.admissionCap, Steps: s.gatedSteps, Claims: claims, Now: now,
+		Cap: s.admissionCap, Steps: s.gatedSteps, Claims: claims, Now: now, ChildWaits: s.childWaits,
 	})
 	if err != nil {
 		return api.State{}, err
@@ -445,6 +445,13 @@ func (s *source) daemonInfo(version, boots int, firstBootAt time.Time, published
 func repositoryCachesOf(rt runtime.Runtime) func() []sandbox.CacheStatus {
 	if keeper, ok := rt.(*sandbox.Runtime); ok {
 		return keeper.RepositoryCaches
+	}
+	return nil
+}
+
+func keptVolumesOf(rt runtime.Runtime) func() (sandbox.KeptVolumes, bool) {
+	if kept, ok := rt.(*sandbox.Runtime); ok {
+		return kept.KeptVolumes
 	}
 	return nil
 }

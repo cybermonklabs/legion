@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -5,10 +7,6 @@ import (
 	"slices"
 	"strings"
 )
-
-const viewerAbsent = "nullif(current_setting('dispatch.viewer_open', true), '') is null"
-
-var recipientDecisionColumns = []RowSecurityColumn{{"recipient_person", "text"}, {"recipient_decided", "text"}}
 
 func recordsRecipientDecision(table RowSecurityTable, column string) bool {
 	return table.Recipient != "" && (column == "recipient_project" ||
@@ -23,7 +21,7 @@ func (t RowSecurityTable) recipientDecisionSQL() (string, error) {
 	decide := func(seenByViewer bool) string {
 		return fmt.Sprintf("  select named.recipient_project, named.recipient_person, named.recipient_sight, named.awaited into new.recipient_project, new.recipient_person, new.recipient_decided, recipient_awaited from public.dispatch_recipient_keys((%s)::text, %t) named;\n", t.Recipient, seenByViewer)
 	}
-	return "if tg_op = 'INSERT' or " + changedColumns(addressed) + " then\n" + decide(true) +
+	return "if tg_op = 'INSERT' or " + changedColumns(addressed) + " then\n" + decide(true) + t.unseenRecipientStep() +
 		"elsif old.recipient_decided is not null then\n  new.recipient_project := old.recipient_project;\n  new.recipient_person := old.recipient_person;\n  new.recipient_decided := old.recipient_decided;\nelse\n" + decide(false) +
 		"end if;\n", nil
 }
@@ -76,7 +74,7 @@ func (l RowSecurityList) awaitedSessionStep(name, owner string) string {
 	table := l[name]
 	empty := []string{table.KeyColumn(), "writer_decides"}
 	if l.HoldsOwner(name) {
-		empty = append(empty, "owner", table.PartiesColumn())
+		empty = append(empty, table.OwnerColumn(), table.PartiesColumn())
 	}
 	if table.Recipient != "" {
 		empty = append(empty, "recipient_project")

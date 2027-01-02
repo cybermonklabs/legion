@@ -43,8 +43,8 @@ func TestAMessageThatOutgrowsTheLimitWhenCopiedHoldsBackNoneBehindIt(t *testing.
 			func(t *testing.T, rig *sizedRig, role string) {
 				sweep := newKeptRoleSweep()
 				sweepAgain(t, rig.cfg, sweep)
-				walk := rig.cfg.roleKeepDrains.walked.Load()
-				if walk == nil || len(walk.lanes[role][0]) != 2 {
+				walk := endedKeptWalk(t, rig.cfg)
+				if len(walk.lanes[role][0]) != 2 {
 					t.Fatalf("the sweep left the drains the walk %+v, want one with both messages of role %s", walk, role)
 				}
 				sweepAgain(t, rig.cfg, sweep)
@@ -133,7 +133,7 @@ func TestATakeoversLetterForAnOutgrownCopyHidesAFormerHolder(t *testing.T) {
 	rig := newSizedRig(t)
 	registerScoped(t, rig.cfg.known, person, []string{"PRIV"}, former)
 	registerScoped(t, rig.cfg.known, person, nil, sizedHolder)
-	sender := &privateHold{named: []string{"INFRA"}, source: listedCopy("PRIV")}
+	sender := &privateHold{allowed: []string{"INFRA"}, source: listedCopy("PRIV")}
 	if hidden, err := sender.hidesSession(rig.cfg.sessions, rig.cfg.known, former); err != nil || !hidden {
 		t.Fatalf("the rule hides %s from the sender: %t (%v), want true", former, hidden, err)
 	}

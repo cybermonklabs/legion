@@ -1,0 +1,21 @@
+# nats-session-path-member-of-a-machine-under-a-name-without-an-entry: a machine that writes under the name of a machine whose entry is gone is full, though nobody can tell whom that one acts for.
+# package: ./internal/cipher/oauth/
+# must fail: TestABoxUnderAMachineOfNoPersonAsksNothingOfDispatch/no-entry-any-more
+# must fail: TestTheRightsSayWhoIsLimited/machine-under-the-name-of-a-machine-that-is-listed-no-more
+--- a/packages/envoy/internal/cipher/oauth/member_word.go
++++ b/packages/envoy/internal/cipher/oauth/member_word.go
+@@ -18,14 +18,11 @@
+ func (p *Provider) memberWord(ctx context.Context, form url.Values, decided oauthwire.Claims, keyHolder string) (word, noWord string, err error) {
+ 	values, asked := form[oauthwire.FormMember]
+ 	person := cmp.Or(decided.Person, decided.HeldFor)
+-	_, listed := p.exchange.Registry.Policy().Listed(keyHolder)
+ 	switch {
+ 	case !asked:
+ 		return "", "", nil
+ 	case len(values) != 1 || values[0] != "true":
+ 		return "", "", oauth2.ErrInvalidRequest.WithHintf("Send %s=true exactly once to ask for the word member of the token's rights.", oauthwire.FormMember)
+-	case person == "" && keyHolder != "" && !listed:
+-		return "", "the name of the session belongs to a machine that no exchange entry lists, so nobody can tell whom it acts for", nil
+ 	case person == "":
+ 		return string(rights.MemberFull), "", nil
+ 	case p.exchange.Member == nil:

@@ -56,6 +56,7 @@ type unreadableLine struct {
 	SessionID         string `json:"session_id"`
 	PreviousSessionID string `json:"previous_session_id"`
 	Read              string `json:"read"`
+	Sequence          uint64 `json:"sequence"`
 	FromSequence      uint64 `json:"from_sequence"`
 	NewestSequence    uint64 `json:"newest_sequence"`
 	Since             string `json:"since"`
@@ -201,7 +202,7 @@ func TestAConsumerFirstOwnMessageReadNamesItsKnownSessionAcrossProjects(t *testi
 			ctx := testwait.Context(t)
 			if mode == consumernames.ModeFresh {
 				conn := s.client.Connection()
-				if _, err := consumernames.CreateSessionBucket(ctx, conn, bus.ConnRequester{Conn: conn}, 1,
+				if _, err := consumernames.CreateSessionBucket(ctx, conn, bustest.ConnRequester{Conn: conn}, 1,
 					consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 					t.Fatalf("create the selection bucket: %v", err)
 				}

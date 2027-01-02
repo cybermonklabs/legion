@@ -1,6 +1,7 @@
 /** @stack real The browser opts in through Dispatch, and the server sends the resulting push. */
 import { expect } from "@playwright/test";
 import { createAsk, createIssue, createProject } from "./api";
+import { inboxRead } from "./pick-writes";
 import {
   alice,
   answer,
@@ -23,6 +24,7 @@ import {
   title,
 } from "./push-browser-fixture";
 import { pushTest } from "./push-rig";
+import { openSignOut } from "./shell";
 
 pushTest.use({ channel: "chromium" });
 
@@ -119,7 +121,8 @@ pushTest(
       let page = await context.newPage();
       const inboxReads: string[] = [];
       page.on("request", (request) => {
-        if (new URL(request.url()).pathname === "/api/v1/inbox") inboxReads.push(request.url());
+        const url = new URL(request.url());
+        if (url.pathname === "/api/v1/inbox" || inboxRead(url)) inboxReads.push(request.url());
       });
       await page.goto(`${rig.origin}${settings}`);
       const toggle = () => page.getByRole("checkbox", { name: "Notify me on this device" });
@@ -228,7 +231,7 @@ pushTest(
       try {
         const anotherPage = await second.newPage();
         await anotherPage.goto(rig.origin);
-        await anotherPage.getByRole("button", { name: "Sign out" }).click();
+        await (await openSignOut(anotherPage)).click();
         await expect(anotherPage.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
       } finally {
         await second.close();
@@ -261,7 +264,7 @@ pushTest(
         }
         if (path === "/auth/logout" && request.method() === "POST") signOutRequests.push("logout");
       });
-      await page.getByRole("button", { name: "Sign out" }).click();
+      await (await openSignOut(page)).click();
       await expect(page.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
       expect(signOutRequests).toEqual(["delete", "logout"]);
       expect(await subscriptionCount(rig)).toBe("0");

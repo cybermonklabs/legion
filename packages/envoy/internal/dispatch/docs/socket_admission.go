@@ -17,8 +17,10 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 )
@@ -51,6 +53,11 @@ func (s *Service) takePreload(room string) (guardedLoadResult, admissionRenderin
 	}
 	return loaded, rendered, true
 }
+
+const (
+	admissionBound    = 20 * time.Second
+	boundWithLoadWait = loadWait + admissionBound
+)
 
 const documentSchemaCloseCode = contracts.DocumentSchemaCloseCode
 
@@ -139,13 +146,14 @@ func socketRoom(r *http.Request) string {
 // The document's schema and delete-count fences also apply before the socket joins its room.
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	caller, checkWrite, signIn := s.resolveSocketCaller(r)
+	w = withUpgradeWriteBound(w)
 	if s.hostname != "" {
 		w.Header().Set(ProcessHeader, s.hostname)
-		w = WithUpgradeHeader(w, ProcessHeader, s.hostname)
+		w = WithUpgradeHeader(w, r, ProcessHeader, s.hostname)
 	}
 	room := socketRoom(r)
 	if signIn != nil {
-		refuseSignIn(w, signIn)
+		refuseSignIn(w, r, signIn)
 		return
 	}
 	if _, carried := model.SocketReader(r.Context()); !carried {
@@ -205,15 +213,26 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	admission.joining.Store(true)
+	if err := s.awaitRoomRetirement(r.Context(), room); err != nil {
+		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
+		return
+	}
 	if !s.reserveConnection() {
-		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
+		s.refuseBusy(w, r, room, unreadCharge)
 		return
 	}
-	if !s.reserveRoom(room) {
+	httpanswer.DeclareReadBound(w, boundWithLoadWait)
+	charge, fits, err := s.reserveRoom(r.Context(), room)
+	if !fits {
 		s.releaseConnection()
-		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
+		if err != nil {
+			http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		s.refuseBusy(w, r, room, charge)
 		return
 	}
+	httpanswer.DeclareReadBound(w, admissionBound)
 	admission.earlierPage, admission.deletes = earlier, deletes
 	defer func() {
 		s.schemaAdmissions.remove(connection.admission)
@@ -225,9 +244,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.releaseConnection()
 		}
 	}()
-	if s.afterSocketIssueRead != nil {
-		s.afterSocketIssueRead(room)
-	}
+	s.serviceSeams.runAfterSocketIssueRead(room)
 	switches := s.schemaSwitches.Load()
 	withdraw, liveSince, err := s.admitDocument(ctx, room)
 	if errors.Is(err, ErrDocNewerContent) {
@@ -245,9 +262,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer withdraw()
 	connection.admission.liveSince = liveSince
 	ctx = context.WithValue(ctx, connectionContextKey{}, connection)
-	if s.afterSocketAdmitted != nil {
-		s.afterSocketAdmitted(room)
-	}
+	s.serviceSeams.runAfterSocketAdmitted(room)
 	defer s.holdDocumentSocket(cancel)()
 	if s.schemaSwitches.Load() != switches {
 		s.refuseSwitchedAdmission(w, r, room)
@@ -265,7 +280,14 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	defer connection.page.leave()
-	s.srv.ServeHTTP(writer, r.WithContext(ctx))
+	r = r.WithContext(ctx)
+	config, admitted := s.authorize(r)
+	if !admitted {
+		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
+		return
+	}
+	connection.config = config
+	s.srv.ServeHTTP(writer, r)
 }
 
 func (s *Service) refuseRetired(w http.ResponseWriter, r *http.Request, room string) bool {
@@ -293,9 +315,9 @@ func (s *Service) RefuseHiddenDocument(w http.ResponseWriter) {
 	documentNotFound(w)
 }
 
-func refuseSignIn(w http.ResponseWriter, err error) {
+func refuseSignIn(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, identity.ErrSignInUnavailable) {
-		identity.WriteError(w, err)
+		identity.WriteError(w, r, refusalform.V1, err)
 		return
 	}
 	http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -307,11 +329,14 @@ func (s *Service) ProcessName() string {
 	return s.hostname
 }
 
-// WithUpgradeHeader is w with the header field name: value written into the 101 of a socket that a
-// handler behind it upgrades. An upgrade writes its 101 to the connection it takes over, with the
-// header it is handed and not w's header map (ygo hands none), so a field the answer names on
-// that map reaches a socket's 101 only through such a writer. Every other answer is w's own.
-func WithUpgradeHeader(w http.ResponseWriter, name, value string) http.ResponseWriter {
+// WithUpgradeHeader is w with the header field name: value written into the 101 of the socket r
+// upgrades, and w itself for any other request. An upgrade writes its 101 to the connection it
+// takes over, with the header it is handed and not w's header map (ygo hands none), so a field the
+// answer names on that map reaches a socket's 101 only through such a writer.
+func WithUpgradeHeader(w http.ResponseWriter, r *http.Request, name, value string) http.ResponseWriter {
+	if !gws.IsWebSocketUpgrade(r) {
+		return w
+	}
 	return &upgradeHeaderWriter{ResponseWriter: w, line: []byte(name + ": " + value + "\r\n")}
 }
 
@@ -361,6 +386,53 @@ func (c *upgradeHeaderConn) Write(p []byte) (int, error) {
 	return written, err
 }
 
+// UpgradeWriteWait bounds the write of a socket's 101 Switching Protocols: the document socket's,
+// through withUpgradeWriteBound, and the live socket's, whose upgrader takes it as its
+// HandshakeTimeout. An upgrade writes its 101 once it has taken the connection over, past net/http's
+// write deadline, so a page that stops reading holds its handler in that write without one.
+const UpgradeWriteWait = 10 * time.Second
+
+func withUpgradeWriteBound(w http.ResponseWriter) http.ResponseWriter {
+	return &upgradeWriteBoundWriter{ResponseWriter: w}
+}
+
+type upgradeWriteBoundWriter struct {
+	http.ResponseWriter
+}
+
+func (w *upgradeWriteBoundWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, buffered, err := http.NewResponseController(w.ResponseWriter).Hijack()
+	if err != nil {
+		return nil, nil, err
+	}
+	return &upgradeWriteBoundConn{Conn: conn}, buffered, nil
+}
+
+func (w *upgradeWriteBoundWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+type upgradeWriteBoundConn struct {
+	net.Conn
+	upgraded bool
+}
+
+// CloseWrite shuts the connection's write side alone (closeWrite).
+func (c *upgradeWriteBoundConn) CloseWrite() error { return closeWrite(c.Conn) }
+
+func (c *upgradeWriteBoundConn) Write(p []byte) (int, error) {
+	if c.upgraded {
+		return c.Conn.Write(p)
+	}
+	c.upgraded = true
+	if err := c.SetWriteDeadline(time.Now().Add(UpgradeWriteWait)); err != nil {
+		return 0, err
+	}
+	written, err := c.Conn.Write(p)
+	if cleared := c.SetWriteDeadline(time.Time{}); err == nil {
+		err = cleared
+	}
+	return written, err
+}
+
 // UpgradeLineConn is conn with line, one header line ending in "\r\n", added after the status line
 // of the websocket upgrade's answer, which is the first write made on it. It is for a writer whose
 // Hijack hands the connection to an upgrader that reads no header of the writer's
@@ -376,6 +448,9 @@ type admittedDocument struct {
 }
 
 func (s *Service) admitDocument(ctx context.Context, room string) (withdraw func(), liveSince int, err error) {
+	if err := s.catchUpForPage(ctx, room); err != nil {
+		return nil, 0, err
+	}
 	admitted, err := underOneSchema(ctx, func(ctx context.Context, schema pmdoc.Schema) (admittedDocument, error) {
 		return s.admitUnder(ctx, room, schema)
 	})
@@ -386,6 +461,30 @@ func (s *Service) admitDocument(ctx context.Context, room string) (withdraw func
 		return func() {}, admitted.liveSince, nil
 	}
 	return s.offerPreload(room, admitted.loaded, admitted.rendered), admitted.liveSince, nil
+}
+
+func (s *Service) catchUpForPage(ctx context.Context, room string) error {
+	live, stored, err := s.residentRoomAndHead(ctx, room)
+	if err != nil || live == nil || s.roomHoldsHead(live, stored) {
+		return err
+	}
+	wait, cancel := s.clock.WithTimeout(ctx, openRoomWait)
+	defer cancel()
+	rooms, err := s.store.Pool.Rooms()
+	var outcome catchUpOutcome
+	if err == nil {
+		outcome, err = s.catchUpRoomFromPool(wait, wait, rooms, room, live)
+	}
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case err != nil:
+		s.log().Warn("dispatch: a page joins its document before the document took every stored update", "room", room, "error", LoggedError(err))
+		s.catchUps.request(room, catchUpAsked)
+	case outcome == catchUpReplaced:
+		s.catchUps.closeReplaced(wait, room, live, catchUpAsked)
+	}
+	return nil
 }
 
 func (s *Service) admitUnder(ctx context.Context, room string, schema pmdoc.Schema) (admittedDocument, error) {
@@ -399,9 +498,7 @@ func (s *Service) admitUnder(ctx context.Context, room string, schema pmdoc.Sche
 	tree, loaded, err := s.loadTree(ctx, room)
 	rendered := admissionRendering{tree: tree}
 	if err == nil && tree != nil && verdict != verdictInsideSchema {
-		if s.admissionRendered != nil {
-			s.admissionRendered(room)
-		}
+		s.serviceSeams.runAdmissionRendered(room)
 		var renderErr error
 		rendered.rendering, renderErr = layoutRenderingOf(schema, tree)
 		if errors.Is(renderErr, ErrDocOutsideSchema) || errors.Is(renderErr, ErrDocNewerContent) {
@@ -429,10 +526,7 @@ func (s *Service) offerPreload(room string, loaded *guardedLoadResult, rendered 
 		_, lost = s.preloads.LoadOrStore(room, preload)
 	}
 	s.unlockState(room, state)
-	if s.afterSocketPreload != nil {
-		result := loaded.loadResult()
-		s.afterSocketPreload(room, &result)
-	}
+	s.serviceSeams.runAfterSocketPreload(room, loaded)
 	if resident || lost {
 		return func() {}
 	}
@@ -441,6 +535,14 @@ func (s *Service) offerPreload(room string, loaded *guardedLoadResult, rendered 
 			preload.release()
 		}
 	}
+}
+
+func admittedConfig(r *http.Request) (websocket.ConnectionConfig, bool) {
+	connection, _ := r.Context().Value(connectionContextKey{}).(*connectionState)
+	if connection == nil {
+		return websocket.ConnectionConfig{}, false
+	}
+	return connection.config, true
 }
 
 func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) {
@@ -480,13 +582,15 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 	state.recordIssueLocked(connection.issue)
 	open := !state.closed
 	admission := connection.admission
-	writable := connection.caller.Actor.Kind == "user" && !connection.caller.ReadOnly && open && fleet.admits(page, admission.liveSince)
+	mayWrite := connection.caller.Actor.Kind == "user" && !connection.caller.ReadOnly && open
+	admitted := fleet.admits(page, admission.liveSince)
+	writable := mayWrite && admitted
 	connection.room = room
 	connection.id = s.nextConnection.Add(1)
 	connection.added = true
 	s.registerConnectionLocked(state, connection.id, connection.caller.Actor, writable, open, admission.cancel)
 	s.unlockState(room, state)
-	s.schemaAdmissions.decide(admission, key, page, writable)
+	s.schemaAdmissions.decide(admission, key, page, writable, mayWrite && !admitted)
 	if s.liveInstance(room).deliveryFailure() != nil {
 		return websocket.ConnectionConfig{}, false
 	}

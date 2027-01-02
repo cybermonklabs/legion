@@ -6,8 +6,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"net/http"
-	"testing"
 
 	"github.com/jackc/pgx/v5"
 
@@ -33,13 +31,4 @@ type UploadOwner struct {
 	Name string
 	Path func(issue model.Issue) string
 	Hold func(ctx context.Context, tx pgx.Tx, issue model.Issue) error
-}
-
-func ReadVersions(t *testing.T, handler http.Handler, artifactID string) []model.Version {
-	t.Helper()
-	read := DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID, nil, "alice")
-	if read.Code != http.StatusOK {
-		t.Fatalf("read %s: status=%d body=%s", artifactID, read.Code, read.Body.String())
-	}
-	return DecodeBody[model.Artifact](t, read).Versions
 }

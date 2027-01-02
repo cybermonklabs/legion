@@ -2,6 +2,7 @@ import { readAgentStreamImagePiece } from "@legion/contracts/agent-stream";
 import { PICTURE_SHOWN_MAX_BYTES, type PictureType } from "@legion/contracts/dispatch-text-rules";
 
 import { api } from "../../api/client";
+import { sameRead } from "../../api/read-purpose";
 import { dataAddress } from "../artifacts/data-address";
 
 export async function readAgentStreamImage(
@@ -10,6 +11,7 @@ export async function readAgentStreamImage(
   type: PictureType,
   signal: AbortSignal
 ): Promise<string> {
+  const same = sameRead();
   const pieces: Uint8Array<ArrayBuffer>[] = [];
   const read = new Set<string>();
   let size = 0;
@@ -17,8 +19,9 @@ export async function readAgentStreamImage(
   while (next !== undefined) {
     if (read.has(next)) throw new Error("An image's pieces name a cursor twice");
     read.add(next);
+    const at = next;
     const piece = readAgentStreamImagePiece(
-      await api.getAgentStreamHistory(sessionID, next, signal),
+      await same(() => api.getAgentStreamHistory(sessionID, at, signal)),
       sessionID
     );
     if (piece === undefined) throw new Error("Invalid agent image piece");
