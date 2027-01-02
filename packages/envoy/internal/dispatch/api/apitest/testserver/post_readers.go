@@ -474,7 +474,7 @@ func (rig *ReleaseOneRig) expireKeptCopy(t *testing.T, id string) any {
 		return read, read.State != "queued"
 	})
 	if settled.State == model.DeliveryStateFailed && settled.Envelope == nil && settled.Error != nil &&
-		*settled.Error == model.KeptDeliveryExpiredError(false) && settled.Receipts == 1 {
+		*settled.Error == model.KeptDeliveryFailure(apitest.ReleaseOneRole, time.Hour, false, "", "") && settled.Receipts == 1 {
 		return map[string]any{"id": id}
 	}
 	return settled

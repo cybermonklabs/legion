@@ -933,7 +933,7 @@ test("a Send no row carries stands below the session's later rows until Dispatch
 });
 
 const QUEUED_FOR_THIS_SESSION =
-  "Queued: this session is stopped; it gets the message if it runs again within 72 hours";
+  "Queued for this session. Its agent is not running. The listener delivers the message if the agent starts within 72 hours.";
 
 const NOT_YET_ACCEPTED = "Sent to this session (Send), not yet accepted";
 

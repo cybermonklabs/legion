@@ -63,7 +63,7 @@ import { dialogOpen } from "../../hooks/useDialog";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { focusPageMain } from "../../lib/roving";
 import { momentOnPage } from "../agents/delivery-fixture";
-import { keptForRoleWait, queuedWait, retryGuidance } from "../conversation/delivery";
+import { deferredForRoleWait, queuedWait, retryGuidance } from "../conversation/delivery";
 import { runningAgent } from "../credentials/agent-fixture";
 import { conversationItemId, pinnedItemMarker } from "../issue/pins";
 import { UNSUBSCRIBE_SENDING } from "../issue/unsubscribe-words";
@@ -2025,7 +2025,7 @@ test("a delivery that could not reach its agent reads Not delivered with Retry, 
     expect(retryOf(old)).not.toBeNull();
     expect(overtaken.textContent).toEndWith("no live session merger");
     const reviewer = queued.querySelector('[data-agent-name="reviewer"]')?.textContent;
-    expect(queued.textContent).toContain(`Queued: ${reviewer} ${queuedWait}`);
+    expect(queued.textContent).toContain(`Queued for ${reviewer}. ${queuedWait}`);
     expect(queued.textContent).not.toContain(DELIVERY_STATE_WORDS.sent);
     expect(retryOf(queued)).toBeNull();
 
@@ -2221,11 +2221,13 @@ test("a delivery fact links its session only once the delivery found it or Dispa
   }
 });
 
-test("a queued mention kept for a role reads as kept for the role's next session", async () => {
+test("a queued mention deferred for a role reads as deferred for the role's next holder, by the component that keeps it", async () => {
   const facts = drawCommentFacts(
     bobsComment("comment-2", {
       deliveries: [
-        attempt("role:legion-p-core-1-reviewer", { state: "queued" }),
+        attempt("role:legion-p-core-1-reviewer", { deferred_by: "role_service", state: "queued" }),
+        attempt("role:legion-p-core-1-planner", { deferred_by: "listener", state: "queued" }),
+        attempt("role:legion-p-core-1-implementer", { state: "queued" }),
         attempt("role:legion-p-core-1-tester", { session_id: "tester-7", state: "queued" }),
       ],
     })
@@ -2233,16 +2235,27 @@ test("a queued mention kept for a role reads as kept for the role's next session
   try {
     await facts.landed();
     await waitFor(() =>
-      expect(document.querySelectorAll("[data-deliveries] > li")).toHaveLength(2)
+      expect(document.querySelectorAll("[data-deliveries] > li")).toHaveLength(4)
     );
-    const [kept, stored] = [...document.querySelectorAll<HTMLElement>("[data-deliveries] > li")];
-    expect(kept?.textContent).toContain(
-      `Kept for role:legion-p-core-1-reviewer: ${keptForRoleWait}`
+    const [atService, atListener, unrecorded, stored] = [
+      ...document.querySelectorAll<HTMLElement>("[data-deliveries] > li"),
+    ];
+    expect(atService?.textContent).toContain(
+      "Queued for role:legion-p-core-1-reviewer. No live session is its holder. The role service defers the message for its next holder, for 72 hours."
     );
-    expect(kept?.textContent).not.toContain(queuedWait);
-    expect(stored?.textContent).toContain(`Queued: `);
+    expect(atListener?.textContent).toContain(
+      `Queued for role:legion-p-core-1-planner. ${deferredForRoleWait}`
+    );
+    expect(unrecorded?.textContent).toContain(
+      "Queued for role:legion-p-core-1-implementer. No live session is its holder. The listener defers the message for its next holder."
+    );
+    expect(unrecorded?.textContent).not.toContain(deferredForRoleWait);
+    for (const deferred of [atService, atListener, unrecorded]) {
+      expect(deferred?.textContent).not.toContain(queuedWait);
+    }
+    expect(stored?.textContent).toContain("Queued for ");
     expect(stored?.textContent).toContain(queuedWait);
-    expect(stored?.textContent).not.toContain(keptForRoleWait);
+    expect(stored?.textContent).not.toContain("defers the message");
   } finally {
     facts.unmount();
   }

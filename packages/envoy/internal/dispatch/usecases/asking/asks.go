@@ -29,6 +29,12 @@ type Asks struct {
 	Events    *events.Broker
 	Origins   text.Origins
 	Server    Server
+	Reach     Reach
+}
+
+// Reach is the rule of the parties that the writer of an answer may name.
+type Reach interface {
+	Reached(ctx context.Context, askID string, who model.Actor, targets []string) []string
 }
 
 // Server is what the use cases take from the web server: the bound of its transactions, what

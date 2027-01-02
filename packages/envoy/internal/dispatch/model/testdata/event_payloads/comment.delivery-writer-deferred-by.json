@@ -1,0 +1,14 @@
+{
+  "type": "comment.delivery",
+  "payload": {
+    "comment_id": "66666666-6666-4666-8666-666666666667",
+    "ask_id": null,
+    "target": "role:acme-reviewer",
+    "attempt": 1,
+    "delivery": "steer",
+    "session_id": null,
+    "state": "queued",
+    "reply_id": null,
+    "deferred_by": "role_service"
+  }
+}

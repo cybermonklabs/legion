@@ -866,22 +866,20 @@ func TestRoleReportsOnlyTheListener404AsNoHolder(t *testing.T) {
 	}
 }
 
-func TestARoleLookupsNoHolderRefusalCarriesTheListenersAnswering(t *testing.T) {
+func TestARoleLookupsNoHolderRefusalIsNoHolderWhateverItSaysOfItsProject(t *testing.T) {
 	t.Parallel()
-	identity, _ := identityTokenFile(t)
 	for _, tc := range []struct {
-		name      string
-		body      string
-		noHolder  bool
-		answering bool
+		name     string
+		body     string
+		noHolder bool
 	}{
 		{name: "unclaimed, its project answering", body: `{"error":"no holder for role legion-planner","reason":"unclaimed","answering":true}`,
-			noHolder: true, answering: true},
+			noHolder: true},
 		{name: "a holder that lapsed, its project answering",
 			body:     `{"error":"role legion-planner holder s9 lapsed","reason":"holder_lapsed","holder":"s9","holder_state":"gone","claim_released":false,"answering":true}`,
-			noHolder: true, answering: true},
-		{name: "control: no answering, as an older listener answers", body: `{"error":"no holder for role legion-planner","reason":"unclaimed"}`, noHolder: true},
-		{name: "control: answering false", body: `{"error":"no holder for role legion-planner","reason":"unclaimed","answering":false}`, noHolder: true},
+			noHolder: true},
+		{name: "no answering, as an older listener answers", body: `{"error":"no holder for role legion-planner","reason":"unclaimed"}`, noHolder: true},
+		{name: "answering false", body: `{"error":"no holder for role legion-planner","reason":"unclaimed","answering":false}`, noHolder: true},
 		{name: "control: no no-holder reason", body: `{"error":"no holder for role legion-planner","answering":true}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -893,15 +891,8 @@ func TestARoleLookupsNoHolderRefusalCarriesTheListenersAnswering(t *testing.T) {
 			defer listener.Close()
 
 			_, err := New(listener.URL).Role(context.Background(), "legion-planner")
-			if err == nil || errors.Is(err, ErrNoRoleHolder) != tc.noHolder || RoleAnswers(err) != tc.answering {
-				t.Fatalf("role error = %v (ErrNoRoleHolder %v, RoleAnswers %v), want ErrNoRoleHolder %v and RoleAnswers %v",
-					err, errors.Is(err, ErrNoRoleHolder), RoleAnswers(err), tc.noHolder, tc.answering)
-			}
-			_, err = New(listener.URL, WithAccountTokenFile(identity)).PublishToRole(context.Background(), RolePublishInput{
-				Role: "legion-planner", Post: testPublishedPost, Message: "m", IdempotencyKey: "k",
-			})
-			if RoleAnswers(err) {
-				t.Fatalf("publish error = %v, want RoleAnswers false: only the role lookup carries answering", err)
+			if err == nil || errors.Is(err, ErrNoRoleHolder) != tc.noHolder {
+				t.Fatalf("role error = %v (ErrNoRoleHolder %v), want ErrNoRoleHolder %v", err, errors.Is(err, ErrNoRoleHolder), tc.noHolder)
 			}
 		})
 	}

@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  A refused publish of Dispatch's to a role name without a project names no topic on which a role of
+  that name is held. Dispatch sends for many writers and keeps the refusal where each of them reads it,
+  and the listener does not know which projects each writer may see. Every other sender's refusal still
+  names the topics that sender may know of.
+time: 2026-12-31T22:37:01Z
+custom:
+    Issue: INFRA-6630

@@ -161,8 +161,7 @@ func (c *Client) listSessions(ctx context.Context, ids []string) ([]listenerwire
 // than state, and a holder that is only unresponsive still holds the role: the caller delivers to
 // it and the message waits for it. Only a holder the listener has no live claim for at all is the
 // 404 whose reason is one of the listener's no-holder reasons, which matches ErrNoRoleHolder so a
-// caller can tell it from a read that failed, and carries the refusal's answering, which
-// RoleAnswers reads.
+// caller can tell it from a read that failed.
 //
 // The listener answers an unresponsive holder either way, and both are resolved here. A 200
 // naming it holder_state unresponsive is read as it stands. The 404 the lookup route writes for
@@ -216,7 +215,7 @@ func (c *Client) lapsedRoleHolder(ctx context.Context, answer *listenerclient.Re
 	}
 	err := listenerRefusal(answer, refusal.Error)
 	if roleholder.IsNoHolderReason(string(refusal.Reason)) && !errors.Is(err, ErrUnavailable) {
-		return Session{}, roleRefusalError{kind: ErrNoRoleHolder, reason: err.Error(), answering: refusal.Answering}
+		return Session{}, roleRefusalError{kind: ErrNoRoleHolder, reason: err.Error()}
 	}
 	return Session{}, err
 }

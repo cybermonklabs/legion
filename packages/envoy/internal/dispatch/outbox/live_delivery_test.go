@@ -94,7 +94,7 @@ func TestAnExpiredCopysReceiptAndCommentShareOneCommitTime(t *testing.T) {
 	post := seedRolePost(t, rig.database, kind.post, role)
 	kept := keepDelivery(t, rig, role, post)
 	seedRoleAttempts(t, rig.database, post, role, roleAttempt{
-		attempt: 1, delivery: "aside", session: kind.unpinned, envelope: envelopeOf(t, kept).EventID,
+		attempt: 1, delivery: "aside", session: sqlNull, envelope: envelopeOf(t, kept).EventID,
 		state: model.DeliveryStateQueued, failure: sqlNull,
 	})
 	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))

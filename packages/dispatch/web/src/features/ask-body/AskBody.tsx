@@ -77,7 +77,6 @@ import { ReadingViewSlotsContext } from "../inbox/reading-view-slots";
 import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
 import { type AskAnswerForm, useAnswerWords } from "../inbox/useAskAnswerForm";
 import { AgentName, Avatar, useAgentText } from "../refs/AgentName";
-import { REF_PICKER_ASK_ANSWER_WORDS } from "../refs/ref-picker";
 import type { DocumentOwner } from "../refs/routes";
 import { askTextSource } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
@@ -909,7 +908,6 @@ export function AskBody({
                 labelHidden={askBackBox || !reasonRequired}
                 look={outline ? OUTLINE_FIELD : undefined}
                 pickerFloats={outline}
-                pickerWords={REF_PICKER_ASK_ANSWER_WORDS}
                 placeholder={askBackBox ? ASK_FORM_WORDS.placeholder.ask_back : boxPlaceholder}
                 project={askDocumentProject(displayedAsk, askOwner)}
                 sharedDraft={sharedDraft}

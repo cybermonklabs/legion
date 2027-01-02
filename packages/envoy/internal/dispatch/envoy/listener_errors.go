@@ -88,24 +88,12 @@ var ErrStillRegistered = errors.New("envoy listener: the session still has a reg
 var ErrNoRoleHolder = errors.New("envoy listener: no live session holds the role")
 
 type roleRefusalError struct {
-	kind      error
-	reason    string
-	answering bool
+	kind   error
+	reason string
 }
 
 func (e roleRefusalError) Error() string        { return e.reason }
 func (e roleRefusalError) Is(target error) bool { return target == e.kind }
-
-// RoleAnswers reports whether err is Role's ErrNoRoleHolder whose refusal said that the role
-// token's project last stated its Legion daemon answers for its stopped agents
-// (listenerwire.RoleRefusal.Answering): a publish for the role is then handed to that daemon or
-// kept for the role's first holder (PublishToRole) rather than refused. It is false for every
-// other error, and for the refusal of a listener that hands nothing off - an edge listener, one
-// that predates the field - which leaves the field out.
-func RoleAnswers(err error) bool {
-	var refusal roleRefusalError
-	return errors.As(err, &refusal) && refusal.kind == ErrNoRoleHolder && refusal.answering
-}
 
 type lookupNotFoundError struct{ handoff bool }
 

@@ -18,8 +18,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -683,11 +685,17 @@ func TestATimedKeyedTakeoverPreservesItsOriginalExpiryKey(t *testing.T) {
 			}
 			dropped := started.Add(time.Hour)
 			wantNotice := bus.KeptCopyExpiry{
-				EventID: first.EventID, SourceEventID: first.SourceEventID, Role: role, Attempt: 1,
-				DedupeKey: key, Sequence: ack.Sequence, KeptAt: started.UnixMilli(), DroppedAt: dropped.UnixMilli(), KeepFor: "30m0s",
+				NoticedCopy: bus.NoticedCopy{
+					EventID: first.EventID, SourceEventID: first.SourceEventID, Role: role,
+					DedupeKey: key, Sequence: ack.Sequence, KeptAt: started.UnixMilli(),
+				},
+				Attempt: 1, DroppedAt: dropped.UnixMilli(), KeepFor: "30m0s", Cause: listenerwire.KeptExpiryCauseExpired,
 			}
-			if !stored.Keep.Since.Equal(started) || keptCopyExpiry(role, stored, copied, dropped, false) != wantNotice {
+			if !stored.Keep.Since.Equal(started) || keptCopyExpiry(role, stored, copied, dropped, rolenotice.Drop{Reason: rolenotice.Expired}) != wantNotice {
 				t.Fatal("the expiry notice changed the original timed keep's identity or exact lifetime")
+			}
+			if forwarded := noticedCopyOf(role, stored, copied); forwarded != wantNotice.NoticedCopy {
+				t.Fatalf("the forward notice of the takeover's copy names %+v, want the copy its expiry notice names, %+v", forwarded, wantNotice.NoticedCopy)
 			}
 			mark := withdrawnFrame(item, key, forward.Sequence)
 			wrongMark := withdrawnFrame(item, key, forward.Sequence+1)
@@ -769,11 +777,17 @@ func TestATimedKeyedTakeoverPreservesADistinctKeepKeyAcrossHolders(t *testing.T)
 	}
 	dropped := started.Add(time.Hour)
 	wantNotice := bus.KeptCopyExpiry{
-		EventID: first.EventID, SourceEventID: first.SourceEventID, Role: role, Attempt: 1,
-		DedupeKey: keepKey, Sequence: ack.Sequence, KeptAt: started.UnixMilli(), DroppedAt: dropped.UnixMilli(), KeepFor: "30m0s",
+		NoticedCopy: bus.NoticedCopy{
+			EventID: first.EventID, SourceEventID: first.SourceEventID, Role: role,
+			DedupeKey: keepKey, Sequence: ack.Sequence, KeptAt: started.UnixMilli(),
+		},
+		Attempt: 1, DroppedAt: dropped.UnixMilli(), KeepFor: "30m0s", Cause: listenerwire.KeptExpiryCauseExpired,
 	}
-	if !stored.Keep.Since.Equal(started) || keptCopyExpiry(role, stored, copied, dropped, false) != wantNotice {
+	if !stored.Keep.Since.Equal(started) || keptCopyExpiry(role, stored, copied, dropped, rolenotice.Drop{Reason: rolenotice.Expired}) != wantNotice {
 		t.Fatal("the expiry notice changed the original timed keep's identity or exact lifetime")
+	}
+	if forwarded := noticedCopyOf(role, stored, copied); forwarded != wantNotice.NoticedCopy {
+		t.Fatalf("the forward notice of the takeover's copy names %+v, want the copy its expiry notice names, %+v", forwarded, wantNotice.NoticedCopy)
 	}
 	mark := withdrawnFrame(item, key, forward.Sequence)
 	wrongMark := withdrawnFrame(item, key, forward.Sequence+1)
@@ -814,7 +828,8 @@ func TestATimedKeyedTakeoverPreservesADistinctKeepKeyAcrossHolders(t *testing.T)
 	if !valid || original != strings.TrimPrefix(forwarded.DedupeKey, contracts.RoleForwardDedupePrefix) || frame != next.Sequence ||
 		stored.Sequence != second.Sequence || len(headerValues) != 1 || headerValues[0] != keepKey ||
 		stored.Keep.Key != keepKey || stored.Keep.For != 30*time.Minute ||
-		!stored.Keep.Since.Equal(started) || keptCopyExpiry(role, stored, secondCopy, dropped, false) != wantNotice {
+		!stored.Keep.Since.Equal(started) || keptCopyExpiry(role, stored, secondCopy, dropped, rolenotice.Drop{Reason: rolenotice.Expired}) != wantNotice ||
+		noticedCopyOf(role, stored, secondCopy) != wantNotice.NoticedCopy {
 		t.Fatal("the second takeover lost the distinct keep header, original identity or exact expiry")
 	}
 }

@@ -612,12 +612,12 @@ func TestADeliveryWhoseStateNoEventDatesIsNamedAbsent(t *testing.T) {
 	}
 }
 
-// TestAPostKeptForARoleNamesTheAgentThatAnsweredItAtACut: a role with no holder has its mention
-// and its message kept, so each one's receipt names no agent, and the holder's reply writes the
-// agent on the attempt with no receipt of its own. Every read at a cut gives the agent the present
-// read gave at that time, none before the reply and the holder after it, and the holder's answers
-// list both posts only after it. A person's Retry opens a second attempt, kept as the first is: the
-// reply to it names the holder on that attempt alone.
+// TestAPostKeptForARoleNamesTheAgentThatAnsweredItAtACut: a role of an issue that Dispatch holds
+// and no session holds has its mention and its message kept, so each one's receipt names no agent,
+// and the holder's reply writes the agent on the attempt with no receipt of its own. Every read at
+// a cut gives the agent the present read gave at that time, none before the reply and the holder
+// after it, and the holder's answers list both posts only after it. A person's Retry opens a second
+// attempt, kept as the first is: the reply to it names the holder on that attempt alone.
 func TestAPostKeptForARoleNamesTheAgentThatAnsweredItAtACut(t *testing.T) {
 	t.Parallel()
 	for name, answered := range map[string]int{"answered on its first attempt": 1, "answered on the attempt of a retry": 2} {
@@ -633,6 +633,9 @@ func requireKeptPostsNameTheirAgentAtACut(t *testing.T, answeredAttempt int) {
 	const holder, role = "asof-role-holder", "role:" + apitest.UnstartedRole
 	listener := apitest.NewStoppedAgentListener(t)
 	world, takeCut := testserver.NewAsOfThreadWorldOn(t, "ASOK", listener.URL)
+	if key := apitest.CreateInteractionIssue(t, world.Handler, "TEST", "The issue the role names", "before").Key; key != "TEST-1" {
+		t.Fatalf("the role's issue is %s, want TEST-1, the issue of %s", key, apitest.UnstartedRole)
+	}
 	ask := apitest.DecodeBody[model.Ask](t, apitest.AsOfSessionWrite(t, world.Handler, http.MethodPost, "/api/v1/issues/"+world.Issue+"/asks",
 		map[string]any{"question": "Who reviews this?"})).ID
 	comment := world.Comment(t, map[string]any{"body": "The reviewer decides.", "ask_id": ask, "mentions": []map[string]any{{"target": role}}})

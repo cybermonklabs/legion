@@ -531,7 +531,7 @@ func TestTheClaimHoldersLivenessReadNeverAsksForStoppedSessions(t *testing.T) {
 		t.Fatalf("liveness of a stopped holder = %#v, want fetched with no holder", liveness)
 	}
 
-	found := api.ServerResolveDeliveryTargetForTest(direct, ctx, model.Route{Kind: "session", ID: "s1"}, "steer")
+	found := api.ServerResolveDeliveryTargetForTest(direct, ctx, *conversations.NewPostWriterForTest(conversations.PostWriterFieldsForTest{Author: model.Actor{Kind: "user", ID: "alice"}}), model.Route{Kind: "session", ID: "s1"}, "steer")
 	if conversations.DeliveryTargetSessionIDForTest(&found) != "s1" || conversations.DeliveryTargetResolveErrorForTest(&found) != "" {
 		t.Fatalf("a delivery resolved s1 as (%q, %q), want it resolved with no error", conversations.DeliveryTargetSessionIDForTest(&found), conversations.DeliveryTargetResolveErrorForTest(&found))
 	}

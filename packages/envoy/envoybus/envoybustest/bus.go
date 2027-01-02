@@ -26,7 +26,9 @@ type (
 	RequestOptions          = bus.RequestOptions
 	Keep                    = bus.Keep
 	KeptCopyExpiry          = bus.KeptCopyExpiry
+	KeptCopyForwarded       = bus.KeptCopyForwarded
 	KeptCopyIdentity        = bus.KeptCopyIdentity
+	NoticedCopy             = bus.NoticedCopy
 	KeptRoleCursor          = bus.KeptRoleCursor
 	KeptSearch              = bus.KeptSearch
 	StoredKeptRoleCursor    = bus.StoredKeptRoleCursor
@@ -280,6 +282,14 @@ func KeptRoleCursorSubject(role string) string {
 
 func KeptExpiredSubject(role string) string {
 	return bus.KeptExpiredSubject(role)
+}
+
+func KeptExpiryMsgID(role string, seq uint64) string {
+	return bus.KeptExpiryMsgID(role, seq)
+}
+
+func KeptForwardedSubject(role string) string {
+	return bus.KeptForwardedSubject(role)
 }
 
 func KeptMsgID(dedupeKey string, role string) string {

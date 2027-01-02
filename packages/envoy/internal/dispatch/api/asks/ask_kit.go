@@ -172,8 +172,16 @@ func (k AskKit) RewriteModel(r *http.Request) (reviewer.Model, bool, error) {
 	return chosen, k.Deps.RewriteDefine != nil, err
 }
 
+var answerReach func(*core.Server) asking.Reach
+
+func ReachAnswersWith(reach func(*core.Server) asking.Reach) { answerReach = reach }
+
 func (s *Server) AskRoutes() *askroutes.Routes {
-	return &askroutes.Routes{Kit: askKit{AskKit: AskKit{Server: s.Server}, server: s.Server}, Asks: conversationkit.Of(s.Server).AskUses(), Clock: s.Clock()}
+	uses := conversationkit.Of(s.Server).AskUses()
+	if answerReach != nil {
+		uses.Reach = answerReach(s.Server)
+	}
+	return &askroutes.Routes{Kit: askKit{AskKit: AskKit{Server: s.Server}, server: s.Server}, Asks: uses, Clock: s.Clock()}
 }
 
 func askRoute(answer func(h *askroutes.Routes, w http.ResponseWriter, r *http.Request)) func(*core.Server, http.ResponseWriter, *http.Request) {

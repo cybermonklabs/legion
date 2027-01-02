@@ -935,6 +935,13 @@ const dispatchFrameSchemaJSON = `{
                   }
                 ]
               },
+              "deferred_by": {
+                "type": "string",
+                "enum": [
+                  "listener",
+                  "role_service"
+                ]
+              },
               "first_tried_at": {
                 "type": "string"
               },

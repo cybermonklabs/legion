@@ -260,7 +260,7 @@ const directPostStampsHead = `-- 20270101140020_direct_post_stamps.up.sql: a dir
 
 // RowSecurityDirectPostStampsSQL renders the stamps and the propagations that direct posts change.
 func RowSecurityDirectPostStampsSQL() (string, error) {
-	changed, err := changedStatements(contentBeforeDirectPosts(), contentBeforeClosedRows())
+	changed, err := changedStatements(beforeKeptForwards(contentBeforeDirectPosts()), beforeKeptForwards(contentBeforeClosedRows()))
 	if err != nil {
 		return "", err
 	}

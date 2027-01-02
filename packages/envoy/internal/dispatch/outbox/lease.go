@@ -145,11 +145,9 @@ type Outbox struct {
 	// and writes it.
 	probeBeforeHold bool
 	unended         duty.ReplacedHold
-	// keptStream is the stream's identity as the expiry pass last took it (readKeptExpiries). Only
-	// the goroutine that runs the pass reads and writes it.
-	keptStream keptStreamRead
-	unsent     *oldestUnsent
-	backlog    *backlog
+	keptStream      keptStreamRead
+	unsent          *oldestUnsent
+	backlog         *backlog
 }
 
 // New returns an outbox for deps, whose instance id is deps.Instance, or one of its own where that

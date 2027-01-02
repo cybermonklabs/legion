@@ -45,18 +45,14 @@ const undeliveredSendersQuery = `
 var undeliveredTriesQuery = `
 	select min(d.send_first_tried_at) filter (where d.attempt = any($3::int[])),
 	       coalesce(bool_and(d.send_tries = 0 and d.send_last_error is null) filter (where d.attempt = any($3::int[])), false),
-	       coalesce(bool_or(` + saysPossiblyDeliveredSQL("d.send_last_error") + `
+	       coalesce(bool_or(` + rolesend.SaysPossiblyDeliveredSQL("d.send_last_error") + `
 	           or ` + attempts.WaitsSQL("d") + ` and d.send_first_tried_at is not null and d.send_last_error is null)
 	           filter (where d.attempt <> all($3::int[])), false)
 	from comment_deliveries d
 	where d.comment_id = $1 and d.target = $2 and d.send_key is not null`
 
-func saysPossiblyDeliveredSQL(text string) string {
-	return `coalesce(` + text + ` like '%` + rolesend.PossiblyDeliveredWords + `%', false)`
-}
-
 func mayHaveReachedSQL(row string) string {
-	return `(` + saysPossiblyDeliveredSQL(row+".error") + ` or coalesce(` + row + `.error_author ->> 'kind' = 'session', false))`
+	return `(` + rolesend.SaysPossiblyDeliveredSQL(row+".error") + ` or coalesce(` + row + `.error_author ->> 'kind' = 'session', false))`
 }
 
 func readUndeliveredPost(ctx context.Context, tx pgx.Tx, end rolesend.End) (sent undeliveredSend, owed bool, err error) {

@@ -11,13 +11,13 @@ import {
   acceptedAttemptFailure,
   broadcastDelivery,
   capabilitiesForTarget,
+  deferredForRole,
+  deferredForRoleParts,
   deliveryCapabilities,
   deliveryModesOf,
   deliveryOutcomeState,
   failedMentions,
   failureGuidance,
-  keptForRole,
-  keptForRoleParts,
   noDeliveryLine,
   plainDelivery,
   queuedParts,
@@ -43,26 +43,37 @@ test("every failed attempt that was tried says that a Retry is a new request, an
   }
 });
 
-test("a queued attempt reads as stored for a stopped session", () => {
+test("a queued attempt reads as queued for a session whose agent is not running", () => {
   expect(queuedParts({ sessionId: "s1", storedTitle: undefined })).toEqual([
-    "Queued: ",
+    "Queued for ",
     { sessionId: "s1", storedTitle: undefined },
-    " is stopped; it gets the message if it runs again within 72 hours",
+    ". Its agent is not running. The listener delivers the message if the agent starts within 72 hours.",
   ]);
 });
 
-test("a queued role attempt with no session reads as kept for the role's next session", () => {
+test("a queued role attempt with no session reads as deferred for the role's next holder", () => {
   const role = "role:legion-infra-infra-204-planner";
-  expect(keptForRole(role, "")).toBe(true);
-  expect(keptForRole(role, null)).toBe(true);
-  expect(keptForRole(role, "s1")).toBe(false);
-  expect(keptForRole("session:s1", "")).toBe(false);
-  expect(keptForRole(null, "")).toBe(false);
-  expect(keptForRoleParts(role)).toEqual([
-    "Kept for ",
+  expect(deferredForRole(role, "")).toBe(true);
+  expect(deferredForRole(role, null)).toBe(true);
+  expect(deferredForRole(role, "s1")).toBe(false);
+  expect(deferredForRole("session:s1", "")).toBe(false);
+  expect(deferredForRole(null, "")).toBe(false);
+  expect(deferredForRoleParts(role, "listener")).toEqual([
+    "Queued for ",
     role,
-    ": the role's next session gets it if one takes the role within one hour",
+    ". No live session is its holder. The listener defers the message for its next holder, for one hour.",
   ]);
+  expect(deferredForRoleParts(role, "role_service")).toEqual([
+    "Queued for ",
+    role,
+    ". No live session is its holder. The role service defers the message for its next holder, for 72 hours.",
+  ]);
+  expect(deferredForRoleParts(role, undefined)).toEqual([
+    "Queued for ",
+    role,
+    ". No live session is its holder. The listener defers the message for its next holder.",
+  ]);
+  expect(deferredForRoleParts(role, null)).toEqual(deferredForRoleParts(role, undefined));
 });
 
 test("an attempt's state is read as one of the four, a queued one as queued", () => {

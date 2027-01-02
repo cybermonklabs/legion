@@ -440,6 +440,7 @@ type CommentDeliveryEventPayload struct {
 	Error              string  `json:"error,omitempty"`
 	ReplyID            *string `json:"reply_id"`
 	DirectSessionID    *string `json:"direct_session_id,omitempty"`
+	DeferredBy         string  `json:"deferred_by,omitempty" enum:"listener,role_service"`
 }
 
 // RenamedVersion is a document version the delete of a comment renamed
@@ -467,6 +468,7 @@ type MessageDelivery struct {
 	AcceptedAt  *time.Time `json:"accepted_at"`
 	AcceptedAs  *string    `json:"accepted_as"`
 	WithdrawnAt *time.Time `json:"withdrawn_at,omitempty"`
+	DeferredBy  *string    `json:"deferred_by,omitempty" enum:"listener,role_service" description:"Which component keeps this attempt for the next holder of its role, which no live session held when Dispatch sent it: listener, or role_service, Envoy's role service, which keeps posts for a role where DISPATCH_ROLE_DELIVERY=service. Left out where the attempt was not kept for a role, and where it was kept before Dispatch recorded the component."`
 
 	FirstTriedAt *time.Time `json:"first_tried_at,omitempty" description:"When Dispatch first tried to send this failed attempt; a try includes looking up the session. Left out where Dispatch never tried it, and wherever stopped_at is."`
 	StoppedAt    *time.Time `json:"stopped_at,omitempty" description:"When Dispatch gave up sending this failed attempt. Left out where the attempt has not failed, where Dispatch had recorded it as sent or kept before it failed, and where Dispatch did not keep the time."`
