@@ -13,6 +13,7 @@ import {
 } from "../../api/queries";
 import { pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { pageInkText } from "../../theme/shell-classes";
+import { issueDecisionsQuery } from "../doc/spec-marks";
 import { decisionHeading } from "../issue/decision-heading";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { useWaitingWalk } from "../issue-page/waiting";
@@ -65,6 +66,7 @@ export default function DashboardTab({
     staleTime: 0,
   });
   const coverage = useQuery({ ...issueCoverageQuery(issueKey, trees), ...EVENT_FRESH });
+  const decisions = useQuery({ ...issueDecisionsQuery(issueKey, true), ...EVENT_FRESH }).data;
   const { items, loaded } = useWaitingItems(issueKey, { trees });
   const [drawn, setDrawn] = useState(WAITING_STEP);
   const walkRoot = useWaitingWalk({
@@ -126,6 +128,7 @@ export default function DashboardTab({
     [asks.data, coverage.data, issueKey, items, readableIssue, results.data]
   );
   const names = useDashboardNames(readableIssue, {
+    decisions,
     references,
     settled: loaded && results.data !== undefined && !threads.pending,
     texts,

@@ -52,12 +52,15 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
       child.title,
     ]),
   ]);
-  const questions = new Map(
-    [...(reads.issue.open_asks ?? []), ...(reads.asks ?? [])].map((ask): [string, string] => [
+  const questions = new Map([
+    ...(reads.decisions?.entries ?? []).flatMap(({ question, ref }): [string, string][] =>
+      question === null ? [] : [[ref, question]]
+    ),
+    ...[...(reads.issue.open_asks ?? []), ...(reads.asks ?? [])].map((ask): [string, string] => [
       buildDispatchReference({ id: ask.id, key, kind: "ask" }),
       ask.question,
-    ])
-  );
+    ]),
+  ]);
   const titledIssue = (issueKey: string): { readonly title: string } | undefined => {
     const reference = buildDispatchReference({ key: issueKey, kind: "issue" });
     const whole = titles.get(reference);

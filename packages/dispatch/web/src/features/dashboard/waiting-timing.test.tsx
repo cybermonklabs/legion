@@ -155,6 +155,7 @@ function Harness({ store, page }: { store: Store; page: "new" | "today" }): Reac
   const trees = page === "new";
   const { items } = useWaitingItems(KEY, { trees });
   const names = useDashboardNames(store.issue, {
+    decisions: undefined,
     references: [],
     settled: false,
     texts: items.flatMap((item) =>
