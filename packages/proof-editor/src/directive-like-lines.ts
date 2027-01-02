@@ -10,6 +10,10 @@ function blockParserRead(line: string): string {
   return line.replace(/^ {0,3}/, "");
 }
 
+export function paragraphLineReadsAsDirective(line: string, quoted: boolean): boolean {
+  return readsAsDirective(quoted ? blockParserRead(line) : line.trimStart());
+}
+
 interface BlockParent {
   readonly type: string;
   readonly checked?: boolean | null;
@@ -30,7 +34,7 @@ function refusedParagraphLines(
   return lines.map(
     (line, index) =>
       !(index === 0 && opensWithCheckbox) &&
-      readsAsDirective(index > 0 && quoted ? blockParserRead(line) : line.trimStart())
+      paragraphLineReadsAsDirective(line, index > 0 && quoted)
   );
 }
 
@@ -75,12 +79,12 @@ function escapingRefusedLines(
   };
 }
 
-const toMarkdownExtension: Options = {
-  handlers: {
-    heading: escapingRefusedLines(defaultHandlers.heading, refusedHeadingLines),
-    paragraph: escapingRefusedLines(defaultHandlers.paragraph, refusedParagraphLines),
-  },
+export const directiveLikeLineHandlers = {
+  heading: escapingRefusedLines(defaultHandlers.heading, refusedHeadingLines),
+  paragraph: escapingRefusedLines(defaultHandlers.paragraph, refusedParagraphLines),
 };
+
+const toMarkdownExtension: Options = { handlers: directiveLikeLineHandlers };
 
 export function remarkEscapeDirectiveLikeLines(this: Processor): void {
   const data = this.data();

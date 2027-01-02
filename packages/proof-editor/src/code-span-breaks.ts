@@ -1,9 +1,12 @@
-import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-to-markdown";
+import { defaultHandlers, type Handle, type State } from "mdast-util-to-markdown";
+import {
+  directiveLikeLineHandlers,
+  paragraphLineReadsAsDirective,
+} from "./directive-like-lines.js";
 import { changesParagraph } from "./hard-break-before-html.js";
 
 type Parent = NonNullable<Parameters<Handle>[1]>;
 type InlineCode = Parameters<typeof defaultHandlers.inlineCode>[0];
-type Paragraph = Parameters<typeof defaultHandlers.paragraph>[0];
 
 const UNSETTLED = "\uDC00";
 
@@ -20,6 +23,14 @@ function inlineCodeHandler(node: InlineCode, parent: Parent | undefined, state: 
 }
 inlineCodeHandler.peek = defaultHandlers.inlineCode.peek;
 
+function endsParagraph(line: string, above: string, quoted: boolean): boolean {
+  return (
+    line.trimStart().startsWith(":::") ||
+    paragraphLineReadsAsDirective(line, quoted) ||
+    changesParagraph(line, above, quoted)
+  );
+}
+
 function withCodeBreaksSettled(written: string, state: State): string {
   const [first = "", ...later] = written.split(UNSETTLED);
   const quoted = state.stack.includes("blockquote");
@@ -29,19 +40,13 @@ function withCodeBreaksSettled(written: string, state: State): string {
     const line = part.slice(lineEnding.length);
     const above = settled.slice(Math.max(settled.lastIndexOf("\n"), settled.lastIndexOf("\r")) + 1);
     const [next = ""] = line.split(/[\n\r]/, 1);
-    settled += changesParagraph(next, above, quoted) ? ` ${line}` : lineEnding + line;
+    settled += endsParagraph(next, above, quoted) ? ` ${line}` : lineEnding + line;
   }
   return settled;
 }
 
-function paragraphHandler(
-  node: Paragraph,
-  parent: Parent | undefined,
-  state: State,
-  info: Info
-): string {
-  return withCodeBreaksSettled(defaultHandlers.paragraph(node, parent, state, info), state);
-}
+const paragraphHandler: Handle = (node, parent, state, info) =>
+  withCodeBreaksSettled(directiveLikeLineHandlers.paragraph(node, parent, state, info), state);
 
 export const codeSpanHandlers = {
   inlineCode: inlineCodeHandler,

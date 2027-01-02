@@ -109,6 +109,21 @@ for (const [cause, texts] of Object.entries(TEXTS)) {
   });
 }
 
+test("code-span-break: a line that the readers refuse as a directive joins the line above it", async () => {
+  const { schema } = engine;
+  const code = (words: string) =>
+    schema.node("paragraph", null, [schema.text(words, [schema.mark("inlineCode")])]);
+  for (const line of [":0{x}", "::b", ":::", ":::note", ":::note{}", "  ::b"]) {
+    const held = code(`a\n${line}`);
+    const joined = code(`a ${line}`);
+    await expectReadsBack(schema.node("doc", null, [held]), schema.node("doc", null, [joined]));
+    await expectReadsBack(
+      schema.node("doc", null, [schema.node("blockquote", null, [held])]),
+      schema.node("doc", null, [schema.node("blockquote", null, [joined])])
+    );
+  }
+});
+
 type Cell = string | { text: string; colspan?: number; rowspan?: number; alignment?: string };
 
 function tableOf(...rows: readonly (readonly Cell[])[]): ProseMirrorNode {
