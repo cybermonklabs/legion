@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/speedcorpus"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -95,7 +96,7 @@ func (c listCorpus) String() string {
 // clone to be as settled as the write left the template, and holds its census.
 func seedListCorpus(t *testing.T) listCorpus {
 	t.Helper()
-	database := storetest.OpenFilled(t, speedcorpus.ListFilled(time.Now))
+	database := storetest.OpenFilled(t, speedcorpus.ListFilled(time.Now, testwait.InHelper))
 	written, err := speedcorpus.ReadList(context.Background(), database)
 	if err != nil {
 		t.Fatalf("read the list corpus the template holds: %v", err)
