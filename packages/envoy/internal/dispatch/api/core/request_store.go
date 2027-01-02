@@ -61,7 +61,11 @@ func withRequestPoolViewer(ctx context.Context, heldTo string) context.Context {
 }
 
 func (s *Server) readCallerAgain(ctx context.Context) (context.Context, model.Viewer, error) {
+	at := s.Clock().Now()
 	again, viewer, err := SnapshotViewerOf(ctx, s.Database())
+	if lazy, carried := again.Value(RequestViewerKey{}).(*LazyViewer); err == nil && carried && again != ctx {
+		lazy.At = at
+	}
 	if heldTo, onRequestPool := requestPoolOf(ctx); err == nil && onRequestPool && again != ctx {
 		again = withRequestPoolViewer(again, heldTo)
 	}

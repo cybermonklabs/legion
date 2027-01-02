@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -63,10 +64,11 @@ type serverTestHooks struct {
 	BeforeDeliveryCommit func(ctx context.Context, tx pgx.Tx, write DeliveryWrite) error `json:"-" dispatch:"private"`
 	AfterDeliveryCommit  func(ctx context.Context, write DeliveryWrite)                  `json:"-" dispatch:"private"`
 
-	AfterControllerAdmitted func(ctx context.Context) `json:"-" dispatch:"private"`
-	RepeatFoundInFlight     func()                    `json:"-" dispatch:"private"`
-	KeptSuccessWithheld     func(*http.Request)       `json:"-" dispatch:"private"`
-	DecodedWriteStepped     func()                    `json:"-" dispatch:"private"`
+	AfterControllerAdmitted func(ctx context.Context)         `json:"-" dispatch:"private"`
+	RepeatFoundInFlight     func()                            `json:"-" dispatch:"private"`
+	AgeOfCallerRead         func(time.Duration) time.Duration `json:"-" dispatch:"private"`
+	KeptSuccessWithheld     func(*http.Request)               `json:"-" dispatch:"private"`
+	DecodedWriteStepped     func()                            `json:"-" dispatch:"private"`
 
 	LiveChecksAwaitingUpgrade atomic.Int64 `json:"-" dispatch:"private"`
 	RoomReadsStarted          atomic.Int64 `json:"-" dispatch:"private"`
@@ -102,6 +104,14 @@ func (h *serverTestHooks) RunAfterControllerAdmitted(ctx context.Context) {
 	if h.AfterControllerAdmitted != nil {
 		h.AfterControllerAdmitted(ctx)
 	}
+}
+
+// CallerReadAge is how old the read of a write's caller counts as once the write's body has come.
+func (h *serverTestHooks) CallerReadAge(age time.Duration) time.Duration {
+	if h.AgeOfCallerRead != nil {
+		return h.AgeOfCallerRead(age)
+	}
+	return age
 }
 
 func (h *serverTestHooks) RunAfterRepeatFoundInFlight() {

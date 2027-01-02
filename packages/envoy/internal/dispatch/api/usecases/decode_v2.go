@@ -131,7 +131,9 @@ func (s *Server) ReadV2Body(decoder *V2Decoder, handler http.HandlerFunc) http.H
 			requestkit.Of(s.Server).WriteV2DecodeError(w, r, err)
 			return
 		}
-		handler(w, decoded)
+		if decoded, ok := s.CallerAfterBody(w, decoded); ok {
+			handler(w, decoded)
+		}
 	}
 }
 
@@ -158,7 +160,9 @@ func (s *Server) refuseBodyForTheSwitch(decoder *V2Decoder, handler http.Handler
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(data))
-		handler(w, r)
+		if r, ok := s.CallerAfterBody(w, r); ok {
+			handler(w, r)
+		}
 	}
 }
 
