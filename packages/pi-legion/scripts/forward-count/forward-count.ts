@@ -1210,7 +1210,7 @@ export async function collect(args: CollectArgs): Promise<void> {
       for (const task of read.tasks) {
         const steps = task.steps ?? [];
         for (const record of steps) {
-          if (record.kind !== "retro" && record.kind !== "merge") continue;
+          if (record.kind !== "merge") continue;
           if (record.session !== "")
             phaseSteps.set(record.session, { issue: read.issue, task: task.task, record });
           const ended = timeOf(record.ended_at);
