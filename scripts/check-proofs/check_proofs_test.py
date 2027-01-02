@@ -15,6 +15,26 @@ PASS = "=== RUN   TestProof\n--- PASS: TestProof (0.00s)\nPASS\n"
 FAIL = "\x16=== RUN   TestProof\n\x0f    graph_test.go:23: expected both reviewers\x0e\n\x16--- FAIL: TestProof (0.00s)\n\x16FAIL\n"
 AFTER_CHECK = ("wrapper.sh: the inner passed, and its check packages/envoy/scripts/database_skips_check failed (status 1) "
                "over /sandbox/bazel-out/k8-fastbuild/testlogs/graph/graph_test/test.outputs/inner.log\n")
+GO_HEAD = "\x16=== RUN   TestProof\n\x16=== RUN   TestProof/selected\n"
+GO_TAIL = ("\x16--- FAIL: TestProof/selected (0.00s)\n\x16=== NAME  TestProof\n\x16=== RUN   TestProof/sibling\n"
+           "\x16--- PASS: TestProof/sibling (0.00s)\n\x16=== NAME  TestProof\n\x16--- FAIL: TestProof (0.00s)\n"
+           "\x16=== NAME  \n\x16FAIL\n")
+GO_SIBLING = ("\x0f    proof_test.go:11: selected subtest failed for another reason\x0e\n"
+              "\x16--- FAIL: TestProof/selected (0.00s)\n\x16=== NAME  TestProof\n\x16=== RUN   TestProof/sibling\n"
+              "\x0f    proof_test.go:15: sibling subtest\n        expected assertion on the second line\x0e\n"
+              "\x16--- FAIL: TestProof/sibling (0.00s)\n\x16=== NAME  TestProof\n\x16--- FAIL: TestProof (0.00s)\n"
+              "\x16=== NAME  \n\x16FAIL\n")
+GO_MESSAGES = {
+    "real": GO_HEAD + "\x0f    proof_test.go:6: fixture rejected the planted fault\n"
+                      "        expected assertion on the second line\x0e\n" + GO_TAIL,
+    "log": GO_HEAD + "    proof_test.go:7: ordinary test log\n        expected assertion on the second line\n" + GO_TAIL,
+    "stdout": GO_HEAD + "ordinary stdout\nexpected assertion on the second line\n" + GO_TAIL,
+    "escapedlog": GO_HEAD + "    proof_test.go:10: \x1b\x0f    proof_test.go:8: expected assertion on the second line\x1b\x0e\n"
+                  + GO_TAIL,
+    "unclosed": GO_HEAD + "\x0f    proof_test.go:6: expected assertion on the second line\n"
+                "        expected assertion on the second line\n" + GO_TAIL,
+    "sibling": GO_HEAD + GO_SIBLING,
+}
 PATCH = ("Fault: replace the fixture behavior.\n"
          "Expect: ^(graph_test\\.go:23: expected both|AssertionError: expected both)\n\n"
          "diff --git a/graph b/graph\n--- a/graph\n+++ b/graph\n@@ -1 +1 @@\n-original\n+mutated\n")
@@ -256,6 +276,36 @@ class RunnerTest(unittest.TestCase):
         self.output("base", "PASSED", base + "PASS\n")
         self.output("fault", "FAILED", base.replace("--- PASS", "--- FAIL") + other + "FAIL\n", 3)
         self.verify("CONTROL_CRASH")
+
+    def expect(self, pattern):
+        (self.repo / "change.patch").write_text(PATCH.replace(PATCH.splitlines()[1], f"Expect: {pattern}"))
+        self.git("commit", "-qam", "expect")
+        self.head = self.git("rev-parse", "HEAD")
+
+    def selected_proof(self):
+        self.proof(subtests="selected")
+        self.expect("expected assertion on the second line")
+        self.output("base", "PASSED", "=== RUN   TestProof\n=== RUN   TestProof/selected\n--- PASS: TestProof (0.00s)\n"
+                    "    --- PASS: TestProof/selected (0.00s)\nPASS\n")
+
+    def test_control_expect_reads_the_whole_go_message(self):
+        self.selected_proof()
+        self.output("fault", "FAILED", GO_MESSAGES["real"], 3)
+        receipt = self.verify()
+        self.assertEqual(receipt["faults"][0]["first_failing_line"], "proof_test.go:6: fixture rejected the planted fault")
+        self.assertEqual(receipt["faults"][0]["expect_line"], "expected assertion on the second line")
+        summary = (self.root / "out" / "example.md").read_text()
+        self.assertIn("      expected assertion on the second line\n", summary)
+
+    def test_control_refuses_text_outside_a_whole_message_of_the_case(self):
+        self.selected_proof()
+        reasons = {"log": "CONTROL_CRASH", "stdout": "CONTROL_CRASH", "escapedlog": "CONTROL_CRASH",
+                   "unclosed": "CONTROL_CRASH", "sibling": "CONTROL_WRONG_FAILURE"}
+        for fixture, reason in reasons.items():
+            with self.subTest(fixture):
+                self.output("fault", "FAILED", GO_MESSAGES[fixture], 3)
+                receipt = self.verify(reason)
+                self.assertIsNone(receipt["faults"][0]["expect_line"])
 
     def test_bun_uses_junit_and_matches_full_case_name(self):
         self.proof(test="review > completes")

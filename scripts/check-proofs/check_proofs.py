@@ -124,9 +124,27 @@ def assert_clean(head):
         raise Refusal("CONTROL_NOT_APPLIED", "The checkout is no longer clean at the tested head")
 
 
+def go_message_line(raw):
+    text, opens, closes, index = [], False, False, 0
+    while index < len(raw):
+        char = raw[index]
+        if char == "\x1b" and index + 1 < len(raw):
+            text.append(raw[index + 1])
+            index += 2
+            continue
+        if char == "\x0f" and index == 0:
+            opens = True
+        elif char == "\x0e" and index == len(raw) - 1:
+            closes = True
+        else:
+            text.append(char)
+        index += 1
+    return "".join(text), opens, closes
+
+
 def go_cases(log):
     ran, ends = defaultdict(int), defaultdict(list)
-    assertions = defaultdict(list)
+    assertions, messages = defaultdict(list), {}
     current, package_end = None, None
     framed = "\x16=== RUN" in log
     for raw in log.split("\n"):
@@ -142,16 +160,27 @@ def go_cases(log):
         elif end:
             status, name = end.groups()
             ends[name].append(status.lower())
+            messages.pop(name, None)
             current = None
         elif runner_line and line in {"PASS", "FAIL"}:
             package_end = line
-        elif current and "\x0f" in raw and GO_DIAGNOSTIC.match(line):
-            assertions[current].append(line.strip())
+        elif current and not runner_line:
+            text, opens, closes = go_message_line(raw)
+            if opens:
+                messages[current] = [text]
+            elif current in messages:
+                messages[current].append(text)
+            else:
+                continue
+            if closes:
+                message = messages.pop(current)
+                if GO_DIAGNOSTIC.match(message[0]):
+                    assertions[current].append("\n".join(part.strip() for part in message))
     cases = {}
     for name, outcomes in ends.items():
         if ran[name] != 1 or len(outcomes) != 1:
             continue
-        cases[name] = (outcomes[0], "\n".join(assertions[name]) or None)
+        cases[name] = (outcomes[0], tuple(assertions[name]))
     return cases, package_end
 
 
@@ -171,15 +200,15 @@ def xml_cases(xml):
         name = node.get("name", "")
         failure = node.find("failure")
         if node.find("error") is not None:
-            result = ("fail", None)
+            result = ("fail", ())
         elif failure is not None:
             words = "\n".join([failure.get("message", ""), "".join(failure.itertext())])
             assertion = BUN_ASSERTION.search(words)
-            result = ("fail", words[assertion.start():].splitlines()[0] if assertion and not CRASH.search(words) else None)
+            result = ("fail", (words[assertion.start():].splitlines()[0],) if assertion and not CRASH.search(words) else ())
         elif node.find("skipped") is not None or node.get("status") in {"notrun", "skipped", "disabled"}:
-            result = ("skip", None)
+            result = ("skip", ())
         else:
-            result = ("pass", None)
+            result = ("pass", ())
         for title in {name, " > ".join([*suites, name]), " ".join([*suites, name])}:
             results[title].append(result)
 
@@ -311,8 +340,16 @@ def expected_cases(observed, names, control, expect=None):
         return "CONTROL_STAYS_GREEN"
     if "FAILED" not in observed.statuses or any(not observed.cases[name][1] for name in names):
         return "CONTROL_CRASH"
-    if expect is not None and any(not expect.search(observed.cases[name][1]) for name in names):
+    if expect is not None and any(not any(map(expect.search, observed.cases[name][1])) for name in names):
         return "CONTROL_WRONG_FAILURE"
+    return None
+
+
+def expect_line(messages, expect):
+    for message in messages:
+        found = expect.search(message)
+        if found:
+            return message.split("\n")[message.count("\n", 0, found.start())]
     return None
 
 
@@ -378,7 +415,7 @@ def run_rows(rows, report, patch_root, temporary, probe, issues):
         if row.role != "treatment":
             faults[(row.role, row.fault_id, row.patch)].append(row)
     fault_reports = {key: {"kind": key[0], "id": key[1], "patch": key[2] or None,
-                           "applied": False, "first_failing_line": None} for key in faults}
+                           "applied": False, "first_failing_line": None, "expect_line": None} for key in faults}
     report["faults"] = list(fault_reports.values())
     if not treatments:
         raise Refusal("UNMAPPED", "The map has no treatment")
@@ -425,9 +462,14 @@ def run_rows(rows, report, patch_root, temporary, probe, issues):
                 names = row.control_names
                 record(row, "fault", names, observed, expect)
                 for name in names:
-                    end, line = ("cached", None) if observed.cached else observed.cases.get(name, ("absent", None))
-                    if end == "fail" and line and not fault["first_failing_line"]:
-                        fault["first_failing_line"] = line.splitlines()[0]
+                    end, found = ("cached", ()) if observed.cached else observed.cases.get(name, ("absent", ()))
+                    if end != "fail" or not found:
+                        continue
+                    if not fault["first_failing_line"]:
+                        fault["first_failing_line"] = found[0].splitlines()[0]
+                    line = expect_line(found, expect)
+                    if line and not fault["expect_line"] and line != fault["first_failing_line"]:
+                        fault["expect_line"] = line
 
         try:
             apply_fault(group[0], patch_root, report["head"], fault, replay)
@@ -464,8 +506,9 @@ def save_report(args, report):
     lines.extend(["", f"{len(report['cases'])} case results across {len(report['commands'])} Bazel calls."])
     for fault in report["faults"]:
         lines.extend(["", f"- `{fault['id']}` {'applied' if fault['applied'] else 'did not apply'}"])
-        if fault["first_failing_line"]:
-            lines.extend(["", "      " + fault["first_failing_line"]])
+        for line in (fault["first_failing_line"], fault["expect_line"]):
+            if line:
+                lines.extend(["", "      " + line])
     summary = redact_output("\n".join(lines)) + "\n"
     (output / f"{args.check}.md").write_text(summary, encoding="utf-8")
     if destination := os.environ.get("GITHUB_STEP_SUMMARY"):
