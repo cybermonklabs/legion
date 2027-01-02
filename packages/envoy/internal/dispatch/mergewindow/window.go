@@ -823,7 +823,7 @@ func (w *window) botLeavesOut(i int) bool {
 		return false
 	}
 	take, answered := w.botTake(i)
-	return BotRefuses(w.prs[i]) != "" || answered && !take.Take && !take.Running && take.Unread == ""
+	return BotRefuses(w.prs[i]) != "" || answered && take.Declines()
 }
 
 func (w *window) botTake(i int) (BotTake, bool) {
@@ -878,7 +878,7 @@ func (w *window) lowerTake(k int) (string, lowerWait) {
 		return "", lowerNoWait
 	}
 	take, answered := w.s.Bot.Takes[p.Number]
-	if w.botExcludes(k) || BotRefuses(*p) != "" || answered && !take.Take && !take.Running && take.Unread == "" {
+	if w.botExcludes(k) || BotRefuses(*p) != "" || answered && take.Declines() {
 		if w.queueUnread(k) {
 			return queueFactName(p.Number), lowerQueue
 		}
