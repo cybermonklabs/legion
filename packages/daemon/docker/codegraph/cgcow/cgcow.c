@@ -90,7 +90,9 @@ typedef struct {
     uint8_t allocated_bitmap[BITMAP_BYTES / BLOCK / 8];
     bool readonly;
     char *mirror;
-    int mirror_fd;
+    sqlite3_int64 mirror_bytes;
+    time_t mirror_second;
+    bool mirror_after_sync;
     time_t pointer_progress_second;
 #ifdef CGCOW_TEST_HOOKS
     char *checkpoint_wal;
@@ -107,6 +109,7 @@ static void reap_orphans(const char *path);
 static size_t generation_prefix(const char *container);
 static bool has_pointer(const char *container, char *pointer, size_t capacity);
 static const char *base_reference(const Header *h, const char *container, char resolved[PATH_MAX]);
+static int mirror_size(CowFile *f, bool wrote);
 
 static uint64_t blocks_for(uint64_t size) {
     return (size + BLOCK - 1) / BLOCK;
@@ -370,7 +373,6 @@ static int wrapped_close(sqlite3_file *file) {
     if (f->base_fd >= 0) close(f->base_fd);
     int rc = f->real->pMethods->xClose(f->real);
     if (f->mapping && release_mapping(f->mapping, &rc)) reap_retired(f->path);
-    if (f->mirror_fd >= 0) close(f->mirror_fd);
     sqlite3_free(f->mirror);
 #ifdef CGCOW_TEST_HOOKS
     sqlite3_free(f->checkpoint_wal);
@@ -669,7 +671,11 @@ static int wrapped_sync(sqlite3_file *file, int flags) {
 #ifdef CGCOW_TEST_HOOKS
     if (kind && rc == SQLITE_OK) hook(kind);
 #endif
-    return rc;
+    if (rc != SQLITE_OK || !f->mirror || f->readonly) return rc;
+    /* FULL sync may split a WAL frame at a sector boundary and write
+     * the tail just after xSync. Refresh again after that write. */
+    f->mirror_after_sync = true;
+    return mirror_size(f, true);
 }
 
 static const sqlite3_io_methods main_methods = {
@@ -848,37 +854,36 @@ static const char *open_main(CowFile *f, const char *path) {
 
 static int mirror_size(CowFile *f, bool wrote) {
     if (!f->mirror || f->readonly) return SQLITE_OK;
+    char pointer[PATH_MAX];
+    const char *container = sqlite3_filename_database(f->path);
+    if (!has_pointer(container, pointer, sizeof(pointer))) {
+        sqlite3_free(f->mirror);
+        f->mirror = NULL;
+        return SQLITE_OK;
+    }
+
     sqlite3_int64 size;
     int rc = f->real->pMethods->xFileSize(f->real, &size);
     if (rc != SQLITE_OK) return rc;
+    /* Reopen by name at each refresh. A removed mirror descriptor can
+     * keep reporting a positive link count on a 9p mount. */
+    int fd = open(f->mirror, O_CREAT | O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
+    if (fd < 0) return SQLITE_IOERR_WRITE;
+    if (!has_pointer(container, pointer, sizeof(pointer))) {
+        close(fd);
+        sqlite3_free(f->mirror);
+        f->mirror = NULL;
+        return SQLITE_OK;
+    }
     struct stat st;
-    if (f->mirror_fd >= 0) {
-        if (fstat(f->mirror_fd, &st)) return SQLITE_IOERR_WRITE;
-        if (st.st_nlink == 0) {
-            close(f->mirror_fd);
-            f->mirror_fd = -1;
-        }
-    }
-    if (f->mirror_fd < 0) {
-        char pointer[PATH_MAX];
-        const char *container = sqlite3_filename_database(f->path);
-        if (!has_pointer(container, pointer, sizeof(pointer))) return SQLITE_OK;
-        f->mirror_fd = open(f->mirror, O_CREAT | O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
-        if (f->mirror_fd < 0) return SQLITE_IOERR_WRITE;
-        /* The pointer can disappear between checking it and opening the
-         * mirror. Bind the descriptor to this generation before resizing. */
-        if (!has_pointer(container, pointer, sizeof(pointer))) {
-            close(f->mirror_fd);
-            f->mirror_fd = -1;
-            return SQLITE_OK;
-        }
-        if (fstat(f->mirror_fd, &st)) return SQLITE_IOERR_WRITE;
-    }
-    if (!S_ISREG(st.st_mode) || st.st_nlink != 1) return SQLITE_IOERR_WRITE;
-    if (st.st_size != size)
-        return ftruncate(f->mirror_fd, (off_t)size) ? SQLITE_IOERR_WRITE : SQLITE_OK;
-    if (wrote && st.st_mtim.tv_sec != time(NULL))
-        return futimens(f->mirror_fd, NULL) ? SQLITE_IOERR_WRITE : SQLITE_OK;
+    time_t now = time(NULL);
+    int err = fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1;
+    if (!err && st.st_size != size) err = ftruncate(fd, (off_t)size);
+    else if (!err && wrote && st.st_mtim.tv_sec != now) err = futimens(fd, NULL);
+    close(fd);
+    if (err) return SQLITE_IOERR_WRITE;
+    f->mirror_bytes = size;
+    f->mirror_second = now;
     return SQLITE_OK;
 }
 
@@ -991,7 +996,15 @@ static int sidecar_write(sqlite3_file *file, const void *buf, int count, sqlite3
         if (log && *log) rc = shadow_write(f->real, log, offset, count);
     }
 #endif
-    return rc == SQLITE_OK ? mirror_size(f, true) : rc;
+    if (rc != SQLITE_OK || !f->mirror || f->readonly) return rc;
+    /* Stock CodeGraph uses NORMAL sync, so many commits do not call xSync.
+     * Bound how far its file-size estimate trails an unsynced writer. */
+    if (f->mirror_after_sync || offset + count - f->mirror_bytes >= (1 << 20) ||
+        time(NULL) != f->mirror_second) {
+        f->mirror_after_sync = false;
+        return mirror_size(f, true);
+    }
+    return SQLITE_OK;
 }
 
 static int sidecar_truncate(sqlite3_file *file, sqlite3_int64 length) {
@@ -1055,7 +1068,7 @@ static int cow_open(sqlite3_vfs *vfs, const char *path, sqlite3_file *file, int 
 
     CowFile *f = (CowFile *)file;
     *f = (CowFile){
-        .real = (sqlite3_file *)(f + 1), .kind = kind, .base_fd = -1, .mirror_fd = -1, .path = path,
+        .real = (sqlite3_file *)(f + 1), .kind = kind, .base_fd = -1, .path = path,
     };
     int opened_flags = flags;
     int rc = unix_vfs->xOpen(unix_vfs, path, f->real, flags, &opened_flags);

@@ -128,6 +128,25 @@ function relocatedLink(loader, attach, dir, base) {
   rejectOpen(pointer);
 }
 
+function batchedWalMirror(attach, dir, base) {
+  const pointer = join(dir, 'batched-mirror.db');
+  const receipt = JSON.parse(attach.get(pointer, base).receipt);
+  const wal = join(dir, `${receipt.container}-wal`);
+  const mirror = `${pointer}-wal`;
+  const db = new DatabaseSync(pointer);
+  db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0;
+    CREATE TABLE large_payloads(data BLOB);
+    WITH RECURSIVE ids(id) AS (VALUES(1) UNION ALL SELECT id+1 FROM ids WHERE id<600)
+    INSERT INTO large_payloads SELECT CAST(printf('%.*c', 3000, 'A') AS BLOB) FROM ids`);
+  const walBytes = fs.statSync(wal).size;
+  const lag = walBytes - fs.statSync(mirror).size;
+  assert(walBytes > 2 * 1024 * 1024);
+  assert(lag >= 0 && lag < 1024 * 1024, `WAL mirror lagged by ${lag} bytes`);
+  db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  assert.equal(fs.statSync(mirror).size, 0);
+  db.close();
+}
+
 function crossDevice(dir, extension) {
   const other = fs.mkdtempSync('/dev/shm/cgcow-smoke-');
   try {
@@ -202,6 +221,7 @@ async function main(dir, extension) {
   unsealedBase(attach, dir);
   retiredRollback(attach, dir, basePath);
   relocatedLink(loader, attach, dir, basePath);
+  batchedWalMirror(attach, dir, basePath);
   assert.throws(() => attach.get(pointer, extension), /SQLite/);
   const alias = join(dir, 'symlink.db');
   fs.symlinkSync(basePath, alias);
@@ -238,7 +258,7 @@ async function main(dir, extension) {
   assert.match(plain.stderr, /file is not a database/);
   const cow = new DatabaseSync(pointer);
   assert.equal(row(cow), 42);
-  cow.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; UPDATE t SET x=61');
+  cow.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=0; UPDATE t SET x=61');
   assert(fs.statSync(`${container}-wal`).size > 32);
   assert.equal(fs.statSync(`${pointer}-wal`).size, fs.statSync(`${container}-wal`).size);
   assert(fs.readFileSync(`${pointer}-wal`).every((byte) => byte === 0));
