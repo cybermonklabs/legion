@@ -3,7 +3,6 @@ package listenerside
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -38,40 +37,6 @@ func on(message *nats.Msg, condition bus.LastOn) *nats.Msg {
 	return message
 }
 
-func (s *Side) send(ctx context.Context, message *nats.Msg) rolemove.WriteResult {
-	if ctx.Err() != nil {
-		return refused("not sent: " + ctx.Err().Error())
-	}
-	reply, err := s.request(ctx, message)
-	switch {
-	case err == nil:
-	case errors.Is(err, nats.ErrNoResponders):
-		return refused("no stream takes " + message.Subject)
-	case bus.RequestUnsent(err), errors.Is(err, bus.ErrPublishDenied), errors.Is(err, bus.ErrTooLarge):
-		return refused("not stored: " + err.Error())
-	default:
-		return rolemove.WriteResult{State: rolemove.WriteUnknown, Cause: err.Error()}
-	}
-	var stored struct {
-		Error *nats.APIError `json:"error"`
-		Seq   uint64         `json:"seq"`
-	}
-	if err := json.Unmarshal(reply.Data, &stored); err != nil {
-		return rolemove.WriteResult{State: rolemove.WriteUnknown, Cause: "the answer to the write cannot be read: " + err.Error()}
-	}
-	switch {
-	case stored.Error == nil && stored.Seq > 0:
-		return rolemove.WriteResult{State: rolemove.WriteDone, Revision: stored.Seq}
-	case stored.Error == nil:
-		return rolemove.WriteResult{State: rolemove.WriteUnknown, Cause: "the answer to the write names no sequence"}
-	}
-	result := refused(stored.Error.Error())
-	if bus.LastOnBusy(stored.Error) {
-		result.Failure = rolemove.FailureCutoffBusy
-	}
-	return result
-}
-
 func (s *Side) cutoffSubject(at rolemove.Store) (string, bool) {
 	switch {
 	case at.Kind == rolemove.StoreLog && int(at.Number) < int(topology.RoleMailStreams):
@@ -97,7 +62,7 @@ func (s *Side) WriteCutoff(ctx context.Context, write rolemove.CutoffWrite) role
 	if write.Number > 0 {
 		value = contracts.CutoffValue(write.Number)
 	}
-	return s.send(ctx, on(&nats.Msg{Subject: subject, Data: value}, bus.LastOn{Subject: subject, Sequence: write.Over}))
+	return s.request.Write(ctx, on(&nats.Msg{Subject: subject, Data: value}, bus.LastOn{Subject: subject, Sequence: write.Over}))
 }
 
 // WriteCopy stores a copy in the default lane of its role.
@@ -117,7 +82,7 @@ func (s *Side) WriteCopy(ctx context.Context, write rolemove.CopyWrite) rolemove
 	if m.Record.Origin != "" {
 		header.Set(native.HeaderOriginSubject, m.Record.Origin)
 	}
-	return s.send(ctx, on(&nats.Msg{Subject: bus.KeptRoleSubject(m.Role.Key()), Header: header, Data: m.Frame}, condition))
+	return s.request.Write(ctx, on(&nats.Msg{Subject: bus.KeptRoleSubject(m.Role.Key()), Header: header, Data: m.Frame}, condition))
 }
 
 // WriteHolder writes the record of a role's holder, or the mark of its release.
@@ -143,7 +108,7 @@ func (s *Side) WriteHolder(ctx context.Context, write rolemove.HolderWrite) role
 		}
 		message.Data = value
 	}
-	return s.send(ctx, on(message, condition))
+	return s.request.Write(ctx, on(message, condition))
 }
 
 func millis(at time.Time) int64 {
@@ -163,7 +128,7 @@ func (s *Side) MarkLane(ctx context.Context, write rolemove.LaneWrite) rolemove.
 	if err != nil {
 		return refused(err.Error())
 	}
-	return s.send(ctx, on(&nats.Msg{Subject: mark, Data: value}, bus.LastOn{Subject: mark, Sequence: write.Revision}))
+	return s.request.Write(ctx, on(&nats.Msg{Subject: mark, Data: value}, bus.LastOn{Subject: mark, Sequence: write.Revision}))
 }
 
 // Delete refuses: nobody deletes a single message in the log.

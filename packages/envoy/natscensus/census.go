@@ -172,6 +172,31 @@ func Read(ctx context.Context, nc *nats.Conn, o Options) (Census, error) {
 	return census, nil
 }
 
+// ReadConnections is every connection of each server that o declares, in the order that Census.Connections has, read as Read
+// reads them, and no account. It sends natsgrant.HoldCensusConnz alone, so a login with that one right and an inbox is enough.
+// It does not read o.Accounts, and judges no account. It asks every server once first, and then each for its pages. It refuses,
+// as Read does, a server that does not answer, answers twice or is not declared, and a page that is missing or short.
+func ReadConnections(ctx context.Context, nc *nats.Conn, o Options) ([]Connection, error) {
+	o, err := o.withDefaults()
+	if err != nil {
+		return nil, err
+	}
+	r := reader{nc: nc, o: o, anyAccount: true, connectionsOnly: true}
+	passes, err := r.accountLists(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var all []Connection
+	for _, server := range o.Servers {
+		connections, _, err := r.server(ctx, server, passes[server])
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, connections...)
+	}
+	return all, nil
+}
+
 func (o Options) withDefaults() (Options, error) {
 	if o.PageSize == 0 {
 		o.PageSize = defaultPageSize
@@ -196,9 +221,25 @@ func (o Options) withDefaults() (Options, error) {
 }
 
 type reader struct {
-	nc         *nats.Conn
-	o          Options
-	anyAccount bool
+	nc              *nats.Conn
+	o               Options
+	anyAccount      bool
+	connectionsOnly bool
+}
+
+func (r reader) firstQuestion() string {
+	if r.connectionsOnly {
+		return natsgrant.HoldCensusConnz
+	}
+	return natsgrant.HoldCensusAccountz
+}
+
+func (r reader) accountsOf(a answer) ([]string, error) {
+	if r.connectionsOnly {
+		_, err := a.data("CONNZ")
+		return nil, err
+	}
+	return decodeAccountList(a)
 }
 
 type pass struct {
@@ -208,7 +249,7 @@ type pass struct {
 }
 
 func (r reader) accountLists(ctx context.Context) (map[string]pass, error) {
-	answers, err := r.ask(ctx, "", natsgrant.HoldCensusAccountz, struct{}{})
+	answers, err := r.ask(ctx, "", r.firstQuestion(), struct{}{})
 	passes := make(map[string]pass, len(answers))
 	answered := make([]string, 0, len(answers))
 	var problems []string
@@ -224,7 +265,7 @@ func (r reader) accountLists(ctx context.Context) (map[string]pass, error) {
 			passes[name] = pass{twice: true}
 			continue
 		}
-		accounts, malformed := decodeAccountList(a)
+		accounts, malformed := r.accountsOf(a)
 		err = cmp.Or(err, malformed)
 		passes[name] = pass{identity: a.identity(), accounts: accounts}
 	}
@@ -245,7 +286,7 @@ func (r reader) accountLists(ctx context.Context) (map[string]pass, error) {
 	}
 	if len(problems) > 0 {
 		slices.Sort(answered)
-		err := fmt.Errorf("%w: the account list was answered by %s of the declared %s: %s",
+		err := fmt.Errorf("%w: the question to every server was answered by %s of the declared %s: %s",
 			ErrPartial, quoted(answered), quoted(r.o.Servers), strings.Join(problems, "; "))
 		if loud {
 			return passes, err
@@ -283,11 +324,11 @@ func (r reader) server(ctx context.Context, server string, p pass) ([]Connection
 }
 
 func (r reader) accountList(ctx context.Context, server string) (pass, error) {
-	a, err := r.one(ctx, server, natsgrant.HoldCensusAccountz, accountzRequest{Server: server, ExactMatch: true})
+	a, err := r.one(ctx, server, r.firstQuestion(), accountzRequest{Server: server, ExactMatch: true})
 	if err != nil {
 		return pass{}, err
 	}
-	accounts, err := decodeAccountList(a)
+	accounts, err := r.accountsOf(a)
 	if err != nil {
 		return pass{}, err
 	}
@@ -322,7 +363,7 @@ func (r reader) connections(ctx context.Context, server, id string, accounts []s
 				ErrPartial, server, offset, len(p.connections), p.count, p.total)
 		}
 		for _, c := range p.connections {
-			if !slices.Contains(accounts, c.Account) {
+			if !r.anyAccount && !slices.Contains(accounts, c.Account) {
 				return nil, fmt.Errorf("%w: %q holds connection %d in the account %q, which its account list does not name", errRestarted, server, c.CID, c.Account)
 			}
 			if !seen[c.CID] {

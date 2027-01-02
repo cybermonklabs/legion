@@ -37,6 +37,7 @@ go_test(
         "leader_test.go",
         "notes_test.go",
         "side_test.go",
+        "silence_test.go",
     ],
     embed = [":serviceside"],
     deps = [
@@ -46,6 +47,7 @@ go_test(
         "//packages/envoy/internal/rolemailbox/jsstore",
         "//packages/envoy/internal/rolemove",
         "//packages/envoy/internal/rolemove/atleader",
+        "//packages/envoy/internal/rolemovetest",
         "//packages/envoy/internal/rolerecord",
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/roleservice",
