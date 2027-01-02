@@ -455,6 +455,12 @@ func (s Store) Admit(ctx context.Context, rules Rules, l Login) (Admission, *Ref
 		if err != nil {
 			return Admission{}, nil, err
 		}
+		if found {
+			stored.path = Legacy
+			if slices.Contains(programs, Native) && rules.Offers(l.Session) && rules.NewSessions == Native {
+				stored.path = Native
+			}
+		}
 		admission, refused := rules.admission(l, stored)
 		if refused != nil {
 			return Admission{}, refused, nil
@@ -486,7 +492,7 @@ func (r Rules) admission(l Login, stored storedPath) (Admission, *Refused) {
 	if path == "" {
 		path = l.firstPath()
 	}
-	return Admission{Path: path, Link: stored.link, TwoSubscribes: false}, nil
+	return Admission{Path: path, Link: stored.link, TwoSubscribes: judged.problem == ProgramTooOld}, nil
 }
 
 // WouldAdmit answers what Admit would answer now, and stores and locks nothing. Where Admit would store a new path,
