@@ -56,7 +56,7 @@ func (reader markdownReader) parse(source []byte, unclosedFrontmatter bool, budg
 		return nil, err
 	}
 	if reader.plainPastMarks {
-		plainPastMarkBound(root, source)
+		budget.elements.plainPastMarkLimits(root, source)
 	}
 	if !reader.written {
 		return root, nil

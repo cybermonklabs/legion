@@ -89,7 +89,7 @@ func inlineNesting(root ast.Node, source []byte, measured map[*ast.Image]int) (r
 
 func openMarksRefusal(root ast.Node, source []byte) (refusal nestingError, found bool) {
 	eachTextblock(root, func(block ast.Node) bool {
-		if opensPastMarkBound(block, source, 0, 0) {
+		if opensPastMarkBound(block, source) {
 			refusal, found = nestingError{line: textblockLine(block, source), inline: true}, true
 		}
 		return !found
@@ -97,9 +97,20 @@ func openMarksRefusal(root ast.Node, source []byte) (refusal nestingError, found
 	return refusal, found
 }
 
-func plainPastMarkBound(root ast.Node, source []byte) {
+func (c *elementCount) plainPastMarkLimits(root ast.Node, source []byte) {
 	eachTextblock(root, func(block ast.Node) bool {
-		if opensPastMarkBound(block, source, 0, 0) {
+		crowding, bytes := c.crowding, c.anchorBytes
+		if eachOpenMark(block, source, 0, nil, func(node ast.Node, marks, anchorBytes int) bool {
+			if isPiece(node) {
+				crowding += crowdingWeight(marks)
+				if !joinsTextBefore(node) {
+					bytes += anchorBytes
+				}
+			}
+			return marks <= maxInlineNesting && crowding <= MaxDocumentElements && bytes <= MaxDisplayLinkBytes
+		}) {
+			c.crowding, c.anchorBytes = crowding, bytes
+		} else {
 			leaveAsWritten(block, source)
 		}
 		return true
@@ -143,37 +154,65 @@ func holdsInline(node ast.Node) bool {
 	return node.Type() != ast.TypeInline && first != nil && first.Type() == ast.TypeInline
 }
 
-func opensPastMarkBound(parent ast.Node, source []byte, nesting, anchors int) bool {
+func opensPastMarkBound(textblock ast.Node, source []byte) bool {
+	return !eachOpenMark(textblock, source, 0, nil, func(_ ast.Node, marks, _ int) bool { return marks <= maxInlineNesting })
+}
+
+func eachOpenMark(parent ast.Node, source []byte, nesting int, anchorBytes []int, visit func(node ast.Node, marks, anchorBytes int) bool) bool {
 	for child := parent.FirstChild(); child != nil; child = child.NextSibling() {
 		if link, ok := child.(*ast.Link); ok {
 			if _, whole := wholeImage(link); whole {
 				continue
 			}
 		}
+		within := nesting
 		switch current := child.(type) {
 		case *ast.Image:
+			continue
 		case *ast.AutoLink:
-			if nesting+1+anchors > maxInlineNesting {
-				return true
-			}
+			within++
 		case *ast.RawHTML:
 			value := segmentsText(current.Segments, source)
 			if closesAnchor(value) {
-				anchors = max(0, anchors-1)
-			} else if _, opens := parseAnchorMark(value); opens {
-				anchors++
-			}
-			if nesting+anchors > maxInlineNesting {
-				return true
+				anchorBytes = anchorBytes[:max(0, len(anchorBytes)-1)]
+			} else if mark, opens := parseAnchorMark(value); opens {
+				anchorBytes = append(slices.Clip(anchorBytes), lastOf(anchorBytes)+attributeBytes(mark))
 			}
 		default:
-			if child.FirstChild() == nil {
-				continue
-			}
-			if nesting+1+anchors > maxInlineNesting || opensPastMarkBound(child, source, nesting+1, anchors) {
-				return true
+			if child.HasChildren() {
+				within++
 			}
 		}
+		if !visit(child, within+len(anchorBytes), lastOf(anchorBytes)) {
+			return false
+		}
+		if child.HasChildren() && !eachOpenMark(child, source, within, anchorBytes, visit) {
+			return false
+		}
+	}
+	return true
+}
+
+func lastOf(sums []int) int {
+	if len(sums) == 0 {
+		return 0
+	}
+	return sums[len(sums)-1]
+}
+
+func attributeBytes(mark Mark) int {
+	bytes := 0
+	_, _ = mark.Attrs.mapStrings(mark.Type, true, func(value string) string {
+		bytes += len(value)
+		return value
+	})
+	return bytes
+}
+
+func isPiece(node ast.Node) bool {
+	switch node.(type) {
+	case *ast.Text, *ast.String, *ast.AutoLink:
+		return true
 	}
 	return false
 }
