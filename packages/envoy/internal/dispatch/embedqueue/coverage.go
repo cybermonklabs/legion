@@ -304,7 +304,6 @@ var coverageReadStatement = func() string {
 			select kind, model, matched, dead, sum(items)::bigint as items
 			from (
 				select kind, model, matched, dead, items from search_upkeep_counts
-				union all select kind, model, matched, dead, items from mark_classes
 			) counted group by kind, model, matched, dead
 		)
 		select (select n from mark_count), counted.*
