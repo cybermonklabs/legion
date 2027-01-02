@@ -126,8 +126,9 @@ func TestTaskPlanCancellationReplaysTheFirstAnswer(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // the document writer's staged schema setting is process-wide.
 func TestAuthoredCancellationReplaysAcrossDaemonRelayVersions(t *testing.T) {
-	t.Parallel()
+	t.Cleanup(pmdoc.CreateStagedForTest())
 	for _, tc := range []struct {
 		name  string
 		hints [2]string
