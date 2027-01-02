@@ -63,6 +63,7 @@ type bootTestSettings struct {
 	MergeBotFast             bool
 	SearchFillShortHold      bool
 	ListenerRosterUncached   bool
+	SessionsAtEnvoyURL       bool
 	IndexBuildJobOff         bool
 	OpenAPIOnFirstRequest    bool
 	RoomOutageRenewalPeriod  time.Duration
@@ -126,6 +127,8 @@ var testSettingRows = []setting{
 		Description: "Set the retry budget for a test of `envoy-dispatch migrate` giving up on a held lock. The production lock timeout is unchanged."},
 	{Name: "DISPATCH_TEST_ROSTER_UNCACHED", Required: "no",
 		Description: "Set to `1` so every read of the listener's session list (an issue's `route_status`, `GET /api/v1/agents`) asks the listener rather than Dispatch's five-second copy, for an end-to-end test process whose fake listener changes between reads."},
+	{Name: "DISPATCH_TEST_SESSIONS_AT_ENVOY_URL", Required: "no",
+		Description: "Set to `1` so a test process works as at `DISPATCH_SESSION_DELIVERY=envoy` with no NATS: it asks the browser tests' stand-in for Envoy at `ENVOY_URL` about sessions and what they follow, and stores what goes to a session there."},
 	{Name: "DISPATCH_TEST_EMBEDDER_OFF", Required: "no",
 		Description: "Set to `1` so the server builds no embedder whatever `DISPATCH_EMBEDDER` and the AWS SDK's own variables would have built: meaning search answers keyword-only and says so, and the embedding queue does nothing, for an end-to-end test process whose AWS variables address a file store rather than a model service."},
 	{Name: "DISPATCH_TEST_CREATE_STAGED", Required: "no",
@@ -481,6 +484,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		target *bool
 	}{
 		{"DISPATCH_TEST_ROSTER_UNCACHED", &boot.ListenerRosterUncached},
+		{"DISPATCH_TEST_SESSIONS_AT_ENVOY_URL", &boot.SessionsAtEnvoyURL},
 		{"DISPATCH_TEST_EMBEDDER_OFF", &boot.EmbedderOff},
 		{"DISPATCH_TEST_CREATE_STAGED", &boot.CreateStaged},
 		{"DISPATCH_TEST_RECONCILE_AT_START", &boot.ReconcileAtStart},

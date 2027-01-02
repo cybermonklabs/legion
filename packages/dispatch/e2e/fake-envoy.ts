@@ -1,12 +1,10 @@
 import {
   canonicalRole,
   claimProject,
-  type ExpectsReply,
   NO_LIVE_SESSION,
   parseRoleToken,
   ROLE_TOPIC_PREFIX,
   roleClaimKey,
-  type TmuxPlace,
   topicForms,
 } from "@legion/contracts";
 import { type KV, Kvm } from "@nats-io/kv";
@@ -19,31 +17,16 @@ import {
   type PublishedMessage,
   roleHolderRefusal,
 } from "./fake-envoy-publish";
+import {
+  answerDispatch,
+  type HeldSession as FakeSession,
+  type SendOutcome,
+  type SentMessage,
+  type SessionFacts,
+  type SessionRow,
+} from "./fake-envoy-sessions";
 import { harnessPorts } from "./harness-ports";
 import { subjectMatches } from "./subject-matches";
-
-interface FakeSession {
-  readonly session_id: string;
-  readonly title: string;
-  readonly dir?: string;
-  readonly machine_id?: string;
-  readonly host?: string;
-  readonly tmux_place?: TmuxPlace;
-  readonly roles?: readonly string[];
-  readonly capabilities?: readonly string[];
-  readonly last_seen?: number;
-}
-
-interface SentMessage {
-  readonly target_session: string;
-  readonly source: string;
-  readonly message: string;
-  readonly payload: string;
-  readonly idempotency_key: string;
-  readonly urgency: string;
-  readonly expects_reply: ExpectsReply;
-  readonly connected_only?: boolean;
-}
 
 interface BusFrame {
   readonly subject: string;
@@ -225,6 +208,68 @@ function isLegionRoleToken(role: string): boolean {
   return parsed !== undefined && "issue" in parsed;
 }
 
+async function takeSend(message: SentMessage): Promise<SendOutcome> {
+  state.sentMessages.push(message);
+  const { connected_only, target_session } = message;
+  const delay = state.sendDelays.get(target_session) ?? 0;
+  if (delay > 0) await Bun.sleep(delay);
+  const sendStatus = state.sendStatuses.get(target_session);
+  if (sendStatus === 503) return "unavailable";
+  if (sendStatus === 404) return "unknown";
+  if (connected_only !== true && handsOff(target_session)) return "handed_off";
+  const seeded = state.sessions.some((session) => session.session_id === target_session);
+  if (!seeded || (!state.stoppedSessions.has(target_session) && !isLive(target_session))) {
+    return "unknown";
+  }
+  return sendConnection(target_session);
+}
+
+function sessionRow(session: FakeSession): SessionRow {
+  const { session_id } = session;
+  const record = state.records.get(session_id) ?? "present";
+  let held: SessionRow["state"] = stateOf(session_id);
+  if (state.stoppedSessions.has(session_id)) held = "stopped";
+  if (record === "absent") held = "unknown";
+  return {
+    handoff: handsOff(session_id),
+    present: isLive(session_id),
+    session: held === "stopped" ? { last_seen: STOPPED_LAST_SEEN, ...session } : session,
+    state: held,
+    unreadable: record === "unreadable",
+  };
+}
+
+function unfollow(sessionID: string, topics: readonly string[]): void {
+  state.unsubscribeCalls.push({ session_id: sessionID, topics });
+  const interest = state.interests.find((item) => item.session_id === sessionID);
+  if (interest !== undefined) {
+    interest.topics = interest.topics.filter((topic) => !topics.includes(topic));
+  }
+}
+
+function follows(subject: string): FakeInterest[] {
+  return state.interests.flatMap((interest) => {
+    const topics = matchingTopics(interest.topics, subject);
+    return topics.length === 0 ? [] : [{ ...interest, topics }];
+  });
+}
+
+const sessionFacts: SessionFacts = {
+  follows,
+  listsAway: () => {
+    if (state.lists === "ok") return undefined;
+    return state.lists === "refilling" ? state.listsRetryAfterSeconds : 0;
+  },
+  rows: () => state.sessions.map(sessionRow),
+  send: takeSend,
+  store: (publicationID) => {
+    const duplicate = state.publishedKeys.has(publicationID);
+    state.publishedKeys.add(publicationID);
+    return duplicate;
+  },
+  unfollow,
+};
+
 const busServers = (process.env.DISPATCH_E2E_NATS_URLS ?? "")
   .split(",")
   .map((server) => server.trim())
@@ -302,6 +347,10 @@ const server = Bun.serve({
   port: harnessPorts().fakeEnvoy.port,
   async fetch(request) {
     const url = new URL(request.url);
+    if (request.method === "POST" && url.pathname.startsWith("/__envoy/")) {
+      const question = url.pathname.slice("/__envoy/".length);
+      return answerDispatch(question, await request.json(), sessionFacts);
+    }
     if (request.method === "GET" && url.pathname === "/v1/sessions") {
       if (state.lists !== "ok") return listRefusal(state.lists, state.listsRetryAfterSeconds);
       const now = Date.now();
@@ -384,51 +433,40 @@ const server = Bun.serve({
     }
     if (request.method === "POST" && url.pathname === "/v1/messages/send") {
       const message = (await request.json()) as SentMessage;
-      state.sentMessages.push(message);
-      const delay = state.sendDelays.get(message.target_session) ?? 0;
-      if (delay > 0) await Bun.sleep(delay);
-      const sendStatus = state.sendStatuses.get(message.target_session);
-      if (sendStatus === 503) {
+      const outcome = await takeSend(message);
+      if (outcome === "unavailable") {
         return Response.json({ error: "service starting" }, { status: 503 });
       }
-      if (
-        sendStatus !== 404 &&
-        message.connected_only !== true &&
-        handsOff(message.target_session)
-      ) {
+      const seeded = state.sessions.find(
+        (session) => session.session_id === message.target_session
+      );
+      const event_id = `envelope-${state.sentMessages.length}`;
+      if (outcome === "handed_off") {
         return Response.json({
-          event_id: `envelope-${state.sentMessages.length}`,
+          event_id,
           recipient: message.target_session,
           recipient_state: "gone",
           ...(streamDuplicate(message) ? { duplicate: true } : {}),
         });
       }
-      const seeded = state.sessions.find(
-        (session) => session.session_id === message.target_session
-      );
-      const known = state.stoppedSessions.has(message.target_session);
-      if (
-        sendStatus === 404 ||
-        seeded === undefined ||
-        (!known && !isLive(message.target_session))
-      ) {
+      if (outcome === "unknown" || seeded === undefined) {
         return Response.json(
           { error: `${NO_LIVE_SESSION} ${message.target_session}` },
           { status: 404 }
         );
       }
-      const connection = sendConnection(message.target_session);
-      if (connection === "stopped" && message.connected_only === true) {
+      if (outcome === "stopped" && message.connected_only === true) {
         return Response.json({ error: "the session is stopped" }, { status: 409 });
       }
+      const known = state.stoppedSessions.has(message.target_session);
       const duplicate = streamDuplicate(message);
       return Response.json({
-        event_id: `envelope-${state.sentMessages.length}`,
+        event_id,
         recipient: message.target_session,
         recipient_state: known ? "gone" : stateOf(message.target_session),
-        state: connection,
+        state: outcome,
         ...(duplicate ? { duplicate: true } : {}),
-        ...(connection === "stopped"
+        ...(outcome === "stopped"
           ? {
               last_seen: known
                 ? (seeded.last_seen ?? STOPPED_LAST_SEEN)
@@ -679,12 +717,7 @@ const server = Bun.serve({
       if (state.lists !== "ok") return listRefusal(state.lists, state.listsRetryAfterSeconds);
       const subject = url.searchParams.get("subject");
       if (subject === null || subject === "") return Response.json(state.interests);
-      return Response.json(
-        state.interests.flatMap((interest) => {
-          const topics = matchingTopics(interest.topics, subject);
-          return topics.length === 0 ? [] : [{ ...interest, topics }];
-        })
-      );
+      return Response.json(follows(subject));
     }
     if (request.method === "PUT" && url.pathname === "/__fixture/interests") {
       const interests = (await request.json()) as FakeInterest[];
@@ -703,11 +736,7 @@ const server = Bun.serve({
     }
     if (request.method === "POST" && url.pathname === "/v1/interests/unsubscribe") {
       const body = (await request.json()) as { session_id: string; topics: string[] };
-      state.unsubscribeCalls.push(body);
-      const interest = state.interests.find((item) => item.session_id === body.session_id);
-      if (interest !== undefined) {
-        interest.topics = interest.topics.filter((topic) => !body.topics.includes(topic));
-      }
+      unfollow(body.session_id, body.topics);
       return Response.json({ removed: body.topics });
     }
     if (request.method === "GET" && url.pathname === "/__fixture/unsubscribe-calls") {
