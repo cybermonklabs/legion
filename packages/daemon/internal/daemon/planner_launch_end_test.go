@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -47,33 +45,19 @@ func TestAPlanWithoutThePlannerEndsThePlannerLaunchThatHadNoSession(t *testing.T
 
 func TestAPlanWithoutThePlannerEndsThePlannerLaunchWhoseProcessNeverStarted(t *testing.T) {
 	t.Parallel()
-	var hooked, refused, bySpec atomic.Int32
 	r, client := newConfiguredAttestationRig(t, func(r *tasksRig) {
-		refuse := func(ctx context.Context) error {
-			hooked.Add(1)
-			if _, task := taskLaunchFrom(ctx); task {
-				refused.Add(1)
-				bySpec.Add(1)
-				return runtime.ErrNoProcessStarted
-			}
-			spawns := r.rt.CallsOf("Spawn")
-			if strings.Contains(string(spawns[len(spawns)-1].Spec.Claim), "-task-") {
-				refused.Add(1)
-				return runtime.ErrNoProcessStarted
-			}
-			return nil
-		}
 		tune := r.tune
 		r.tune = func(o *overrides) {
 			if tune != nil {
 				tune(o)
 			}
-			r.rt.OnSpawn = refuse
+			r.rt.OnSpawn = func(ctx context.Context) error {
+				if _, task := taskLaunchFrom(ctx); task {
+					return runtime.ErrNoProcessStarted
+				}
+				return nil
+			}
 		}
-	})
-	t.Cleanup(func() {
-		t.Logf("the spawn hook ran %d times and refused %d spawns, %d of them with a launch spec; runtime calls %v",
-			hooked.Load(), refused.Load(), bySpec.Load(), r.rt.Methods())
 	})
 	approveTypedPlan(r)
 	planner := awaitPlannerLaunch(r, client, "planner", "default", false)
