@@ -4,7 +4,7 @@ set -euo pipefail
 pmdoc=$1/packages/envoy/internal/dispatch/pmdoc output=$2
 mkdir -p "$output/gen" "$output/schema" "$output/testdata"
 bundle() {
-  (cd "$pmdoc/gen" && bun build "$1" --target=bun --outfile "$output/gen/$2" >&2)
+  (cd "$pmdoc/gen" && NODE_ENV=production bun build "$1" --target=bun --outfile "$output/gen/$2" >&2)
 }
 bundle differential.ts editor.js
 bundle headless-writer.ts headless-writer.js
