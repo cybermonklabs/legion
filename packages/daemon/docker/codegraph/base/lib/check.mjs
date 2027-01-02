@@ -138,10 +138,30 @@ export function contentCheck({ db, root, engine }) {
   };
 }
 
-export function dbExists(file) {
+// CodeGraph's tables, which every index of 1.6.4 holds.
+const SCHEMA_TABLES = ["files", "schema_versions", "project_metadata"];
+
+// Whether dbPath is an index: the file exists and holds CodeGraph's schema. A database without it (an interrupted init
+// leaves one) is no index, so prepare replaces it and never hands it to stock init.
+export function indexReady(dbPath) {
   try {
-    return fs.statSync(file).size > 0;
+    if (!fs.statSync(dbPath).isFile()) return false;
+    const handle = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      const names = new Set(
+        handle
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+          .all()
+          .map((r) => r.name)
+      );
+      return SCHEMA_TABLES.every((name) => names.has(name));
+    } finally {
+      handle.close();
+    }
   } catch {
     return false;
   }
 }
+
+// The earlier name of indexReady, for its callers.
+export const dbExists = indexReady;

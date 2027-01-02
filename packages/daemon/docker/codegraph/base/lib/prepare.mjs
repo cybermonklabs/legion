@@ -2,6 +2,7 @@
 // the digest checks (R14); stock sync then parses the checkout's own differences. No local full build runs, whatever
 // happens. The content check is the check command's, not a gate here.
 import { execFileSync, spawnSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -325,11 +326,6 @@ function acquireWriteHolder(indexDir) {
   throw new Outcome("error", { reason: "cannot take rebuild.pid" });
 }
 
-function removeIndexDb(indexDir) {
-  for (const suffix of ["", "-wal", "-shm", "-journal"])
-    fs.rmSync(path.join(indexDir, `codegraph.db${suffix}`), { force: true });
-}
-
 function parseSync(stdout) {
   // biome-ignore lint/suspicious/noControlCharactersInRegex: strips the ANSI color codes (ESC [ ... m) that sync prints
   const clean = stdout.replace(/\x1b\[[0-9;]*m/g, "");
@@ -340,46 +336,76 @@ function parseSync(stdout) {
   return { added: count("Added"), modified: count("Modified"), removed: count("Removed") };
 }
 
-// Installs candidate c into the checkout and syncs it; returns the receipt fields, or throws an Outcome.
-async function install({ c, where, env, t, root, indexDir }) {
+// Moves the staged index directory into place: the old index directory (a database without CodeGraph's schema, an empty
+// directory, the write holder) goes aside first, as a directory rename cannot replace a directory that holds files.
+function publishIndex(staging, indexDir) {
+  const aside = path.join(
+    path.dirname(indexDir),
+    `.codegraph-replaced-${crypto.randomBytes(8).toString("hex")}`
+  );
+  let moved = false;
+  try {
+    fs.renameSync(indexDir, aside);
+    moved = true;
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+  try {
+    fs.renameSync(staging, indexDir);
+  } catch (error) {
+    if (moved) fs.renameSync(aside, indexDir);
+    throw error;
+  }
+  if (moved) fs.rmSync(aside, { recursive: true, force: true });
+}
+
+// Installs candidate c into the checkout: copies the base into a staging index directory beside the index directory
+// (a name of one component under .codegraph-, which CodeGraph's scan skips), aligns it, runs stock sync there through
+// CODEGRAPH_DIR, writes the receipt that finish(fields) returns, and renames the directory into place. So the index
+// directory holds no index or a ready one, never a base that sync has not finished. Returns the receipt, or throws an
+// Outcome.
+async function install({ c, where, env, t, root, indexDir, finish }) {
   const d = await t.step("differences", () => differences(root, c.entry.commit));
   fs.mkdirSync(indexDir, { recursive: true });
+  if (!fs.existsSync(path.join(indexDir, ".gitignore")))
+    fs.writeFileSync(path.join(indexDir, ".gitignore"), GITIGNORE);
   const release = acquireWriteHolder(indexDir);
+  const name = `.codegraph-staging-${crypto.randomBytes(8).toString("hex")}`;
+  const staging = path.join(path.dirname(indexDir), name);
   try {
-    const db = path.join(indexDir, "codegraph.db");
+    fs.mkdirSync(staging, { mode: 0o755 });
+    // The .gitignore first: Git then lists no file of the directory but it.
+    fs.writeFileSync(path.join(staging, ".gitignore"), GITIGNORE);
     const aligned = await t.step("install", () => {
-      removeIndexDb(indexDir);
-      const tmp = path.join(indexDir, `.codegraph.db.${process.pid}.tmp`);
-      fs.copyFileSync(where.db, tmp, fs.constants.COPYFILE_FICLONE);
-      fs.chmodSync(tmp, 0o644);
-      // The rows outside D get the checkout's sizes and mtimes, so stock sync examines only D.
-      const result = alignStats({ db: tmp, root, differences: d });
-      fs.renameSync(tmp, db);
-      const gitignore = path.join(indexDir, ".gitignore");
-      if (!fs.existsSync(gitignore)) fs.writeFileSync(gitignore, GITIGNORE);
-      return result;
+      const db = path.join(staging, "codegraph.db");
+      fs.copyFileSync(where.db, db, fs.constants.COPYFILE_FICLONE);
+      fs.chmodSync(db, 0o644);
+      return alignStats({ db, root, differences: d });
     });
     const sync = await t.step("sync", () =>
       spawnSync(codegraphCli(env), ["sync", root], {
         cwd: root,
-        env,
+        env: { ...env, CODEGRAPH_DIR: name },
         encoding: "utf8",
         stdio: ["ignore", "pipe", "pipe"],
         maxBuffer: 64 << 20,
       })
     );
-    if (sync.status !== 0) {
-      removeIndexDb(indexDir);
+    if (sync.status !== 0)
       throw new Outcome("error", { reason: `stock sync exited ${sync.status ?? sync.signal}` });
-    }
     const counts = parseSync(sync.stdout || "");
-    return {
+    const receipt = finish({
       differences: d.size,
+      hidden: aligned.hidden,
       aligned: aligned.aligned,
       parsed: counts.added + counts.modified,
       removed: counts.removed,
-    };
+    });
+    fs.writeFileSync(path.join(staging, "base-receipt.json"), `${JSON.stringify(receipt)}\n`);
+    publishIndex(staging, indexDir);
+    return receipt;
   } finally {
+    fs.rmSync(staging, { recursive: true, force: true });
     release();
   }
 }
@@ -453,41 +479,40 @@ export async function prepare(dir, env = process.env) {
                 repoDir,
               })
             ));
-          const fields = await install({
-            c,
-            where: stored,
-            env,
-            t,
-            root: where.root,
-            indexDir: where.indexDir,
-          });
-          retainNewest(repoDir, { protect: [c.entry.generation] });
           const names = objectNames(
             where.repo,
             where.repositoryId,
             engine.hash,
             c.entry.generation
           );
-          Object.assign(receipt, {
-            state: "ready",
-            source: c.stored ? "store" : "bucket",
-            bucket: c.bucket,
-            region: c.region,
-            object: names.database,
-            objectGeneration: c.entry.database.objectGeneration,
-            compressedSha256: c.entry.database.sha256,
-            rawSha256: c.entry.raw.sha256,
-            rawSize: c.entry.raw.size,
-            generation: c.entry.generation,
-            baseCommit: c.entry.commit,
-            ...fields,
+          const ready = await install({
+            c,
+            where: stored,
+            env,
+            t,
+            root: where.root,
+            indexDir: where.indexDir,
+            finish: (fields) => {
+              Object.assign(receipt, {
+                state: "ready",
+                source: c.stored ? "store" : "bucket",
+                bucket: c.bucket,
+                region: c.region,
+                object: names.database,
+                objectGeneration: c.entry.database.objectGeneration,
+                compressedSha256: c.entry.database.sha256,
+                rawSha256: c.entry.raw.sha256,
+                rawSize: c.entry.raw.size,
+                generation: c.entry.generation,
+                baseCommit: c.entry.commit,
+                ...fields,
+              });
+              receipt.timesMs = t.total();
+              return receipt;
+            },
           });
-          receipt.timesMs = t.total();
-          fs.writeFileSync(
-            path.join(where.indexDir, "base-receipt.json"),
-            `${JSON.stringify(receipt)}\n`
-          );
-          return receipt;
+          retainNewest(repoDir, { protect: [c.entry.generation] });
+          return ready;
         } catch (error) {
           if (!(error instanceof Outcome)) throw error;
           if (error.state !== "refused")
