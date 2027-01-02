@@ -30,24 +30,22 @@ var DefaultFoldLimits = FoldLimits{Documents: 16, Sections: 16, WordBytes: 16 <<
 
 // FoldReport is what one call of Fold did. Skipped counts the documents with a section that the call gave back, because
 // another transaction held one of its rows or the document's room or had changed a version, and Failed those with a section
-// that stays as it was or whose work an error ended, named in FailedArtifacts. Left counts the versions in sections that the
-// fold still has to look at.
-type FoldReport struct {
-	Documents, Sections, Versions, Skipped, Failed, Left int
-	FailedArtifacts                                      []string
-}
+// that stays as it was or whose work an error ended. Left counts the versions in sections that the fold still has to look at.
+type FoldReport struct{ Documents, Sections, Versions, Skipped, Failed, Left int }
 
-// Folded runs in the transaction that folded these versions of a document, after their rows are written. An error that says
-// that a row is locked gives the section back.
-type Folded func(ctx context.Context, tx pgx.Tx, artifactID string, numbers []int) error
+// HoldSpecs runs in the transaction that folds these versions of a document, before it writes a row, and the function that
+// it returns runs after the rows are written. An error that says that a row is locked gives the section back.
+type HoldSpecs func(ctx context.Context, tx pgx.Tx, artifactID string, numbers []int) (written func(context.Context) error, err error)
 
-// Fold moves the search words of old versions into sections of 20, each word once, in documents with at least 100 old
-// versions. It claims documents, cuts each section of them outside any transaction once all its versions have their words,
-// and writes it in a transaction of its own. That takes the document's room lock with tryRoom, then the document's row, and
-// only then the versions, as a change of the document's keys does, and it waits for neither. There each version's words are
-// joined again and compared with the stored ones. A section that fails stays as it was and is not tried again. An error of
-// the database itself ends the work on the document, whose claim then lapses after claimFor.
-func Fold(ctx context.Context, db DB, tryRoom RoomTry, folded Folded, limits FoldLimits, logger *slog.Logger) (FoldReport, error) {
+// Fold moves the search words of old versions into sections of 20, each word once, in documents of a project with at least
+// 100 old versions. A section has its document's keys, and so has each version of such a document, while each version of a
+// session's own document has the keys of its writer's project. Fold claims documents, cuts each section of them outside any
+// transaction once all its versions have their words, and writes it in a transaction of its own. That takes the document's
+// room lock with tryRoom, then the document's row, then what holdSpecs locks, and only then the versions, as a change of the
+// document's keys does. It waits for none of the first three, and at most 100 ms for a version. There each version's words
+// are joined again and compared with the stored ones. A section that fails stays as it was and is not tried again. An error
+// of the database itself ends the work on the document, whose claim then lapses after claimFor.
+func Fold(ctx context.Context, db DB, tryRoom RoomTry, holdSpecs HoldSpecs, limits FoldLimits, logger *slog.Logger) (FoldReport, error) {
 	var report FoldReport
 	claims, err := claimFolds(ctx, db, limits.Documents)
 	if err != nil {
@@ -61,7 +59,7 @@ func Fold(ctx context.Context, db DB, tryRoom RoomTry, folded Folded, limits Fol
 			continue
 		}
 		report.Documents++
-		outcome, err := foldDocument(ctx, db, tryRoom, folded, artifactID, &budget, logger)
+		outcome, err := foldDocument(ctx, db, tryRoom, holdSpecs, artifactID, &budget, logger)
 		report.Sections += outcome.sections
 		report.Versions += outcome.versions
 		if errors.Is(err, errSectionGivenBack) {
@@ -75,7 +73,6 @@ func Fold(ctx context.Context, db DB, tryRoom RoomTry, folded Folded, limits Fol
 		}
 		if ctx.Err() == nil && (err != nil || outcome.failed) {
 			report.Failed++
-			report.FailedArtifacts = append(report.FailedArtifacts, artifactID)
 		}
 	}
 	if err := releaseFolds(ctx, db, done); err != nil {
@@ -101,6 +98,7 @@ func neverFoldedFrom(document string) string {
 var foldableDocuments = `
 	select c.artifact_id, coalesce(f.folded_to, 0) as folded_to, bound.ends, f.looked_at
 	  from public.artifact_version_counts c
+	  join public.artifacts a on a.id = c.artifact_id and a.session_id is null
 	  cross join lateral (select (` + neverFoldedFrom("c.artifact_id") + ` - 1) / ` + strconv.Itoa(sectionVersions) + ` * ` + strconv.Itoa(sectionVersions) + ` as ends) bound
 	  left join public.artifact_version_folds f on f.artifact_id = c.artifact_id
 	 where c.version_count > ` + strconv.Itoa(foldedFrom) + ` and bound.ends > coalesce(f.folded_to, 0)`
@@ -144,7 +142,7 @@ type foldOutcome struct {
 	failed             bool
 }
 
-func foldDocument(ctx context.Context, db DB, tryRoom RoomTry, folded Folded, artifactID string, budget *foldBudget, logger *slog.Logger) (foldOutcome, error) {
+func foldDocument(ctx context.Context, db DB, tryRoom RoomTry, holdSpecs HoldSpecs, artifactID string, budget *foldBudget, logger *slog.Logger) (foldOutcome, error) {
 	var outcome foldOutcome
 	var foldedTo, ends int
 	if err := db.QueryRow(ctx, `select f.folded_to, coalesce((`+neverFoldedFrom("f.artifact_id")+` - 1) / $2 * $2, 0) from public.artifact_version_folds f where f.artifact_id = $1::uuid`,
@@ -164,7 +162,10 @@ func foldDocument(ctx context.Context, db DB, tryRoom RoomTry, folded Folded, ar
 		cut, err := cutSection(section)
 		if err == nil {
 			beforeFold(artifactID, first)
-			err = writeSection(ctx, db, tryRoom, folded, section, cut)
+			err = writeSection(ctx, db, tryRoom, holdSpecs, section, cut)
+		}
+		if sqlstate.Read(err).Is(pgerrcode.LockNotAvailable) {
+			err = errSectionGivenBack
 		}
 		switch {
 		case err == nil:
@@ -265,12 +266,21 @@ func readSection(ctx context.Context, q Querier, artifactID string, first int) (
 
 type cutVersion struct {
 	id             string
+	number         int
 	pieces, starts []int16
 }
 
 type foldedSection struct {
 	versions []cutVersion
 	rows     []sectionRow
+}
+
+func (s foldedSection) numbers() []int {
+	numbers := make([]int, len(s.versions))
+	for i, version := range s.versions {
+		numbers[i] = version.number
+	}
+	return numbers
 }
 
 func cutSection(section unfoldedSection) (foldedSection, error) {
@@ -285,7 +295,7 @@ func cutSection(section unfoldedSection) (foldedSection, error) {
 		if err != nil {
 			return cut, &sectionError{fmt.Errorf("cut the words of version %d: %w", version.number, err)}
 		}
-		cut.versions = append(cut.versions, cutVersion{version.id, pieces, starts})
+		cut.versions = append(cut.versions, cutVersion{version.id, version.number, pieces, starts})
 	}
 	cut.rows = held.rows()
 	return cut, nil
@@ -302,15 +312,17 @@ const insertVersionPieces = `
 const markFoldedVersions = `
 	update public.artifact_versions v set search = marker.search
 	  from (select id, array_to_tsvector(array['` + foldedMarker + `' || id::text]) as search from unnest($1::uuid[]) as folded (id)) marker
-	 where v.id = marker.id and v.search = public.artifact_version_folded_words(marker.search)
-	returning v.number`
+	 where v.id = marker.id and v.search = public.artifact_version_folded_words(marker.search)`
 
-func writeSection(ctx context.Context, db DB, tryRoom RoomTry, folded Folded, section unfoldedSection, cut foldedSection) error {
+func writeSection(ctx context.Context, db DB, tryRoom RoomTry, holdSpecs HoldSpecs, section unfoldedSection, cut foldedSection) error {
 	tx, err := db.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `set local lock_timeout = '100ms'`); err != nil {
+		return fmt.Errorf("bound the wait for a version: %w", err)
+	}
 	stands, err := holdSection(ctx, tx, tryRoom, section)
 	if err != nil {
 		return err
@@ -319,13 +331,14 @@ func writeSection(ctx context.Context, db DB, tryRoom RoomTry, folded Folded, se
 		return errSectionGivenBack
 	}
 	if len(cut.versions) > 0 {
-		numbers, err := insertSection(ctx, tx, section, cut)
+		written, err := holdSpecs(ctx, tx, section.artifactID, cut.numbers())
 		if err != nil {
 			return err
 		}
-		if err := folded(ctx, tx, section.artifactID, numbers); sqlstate.Read(err).Is(pgerrcode.LockNotAvailable) {
-			return errSectionGivenBack
-		} else if err != nil {
+		if err := insertSection(ctx, tx, section, cut); err != nil {
+			return err
+		}
+		if err := written(ctx); err != nil {
 			return err
 		}
 	}
@@ -342,7 +355,7 @@ func holdSection(ctx context.Context, tx pgx.Tx, tryRoom RoomTry, section unfold
 	}
 	var held bool
 	err = tx.QueryRow(ctx, `select true from public.artifacts where id = $1::uuid for key share nowait`, section.artifactID).Scan(&held)
-	if errors.Is(err, pgx.ErrNoRows) || sqlstate.Read(err).Is(pgerrcode.LockNotAvailable) {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
@@ -358,7 +371,7 @@ func holdSection(ctx context.Context, tx pgx.Tx, tryRoom RoomTry, section unfold
 	return slices.Equal(stood, section.stood), nil
 }
 
-func insertSection(ctx context.Context, tx pgx.Tx, section unfoldedSection, cut foldedSection) ([]int, error) {
+func insertSection(ctx context.Context, tx pgx.Tx, section unfoldedSection, cut foldedSection) error {
 	batch, ids := &pgx.Batch{}, make([]string, len(cut.versions))
 	for i, version := range cut.versions {
 		ids[i] = version.id
@@ -368,18 +381,14 @@ func insertSection(ctx context.Context, tx pgx.Tx, section unfoldedSection, cut 
 		batch.Queue(insertSectionRow, section.artifactID, section.first, row.words[0], row.words, row.spans, row.starts, row.places)
 	}
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-		return nil, fmt.Errorf("write the section: %w", err)
+		return fmt.Errorf("write the section: %w", err)
 	}
-	rows, err := tx.Query(ctx, markFoldedVersions, ids)
+	marked, err := tx.Exec(ctx, markFoldedVersions, ids)
 	if err != nil {
-		return nil, fmt.Errorf("compare the section with the words of its versions: %w", err)
+		return fmt.Errorf("compare the section with the words of its versions: %w", err)
 	}
-	numbers, err := pgx.CollectRows(rows, pgx.RowTo[int])
-	if err != nil {
-		return nil, fmt.Errorf("compare the section with the words of its versions: %w", err)
+	if marked.RowsAffected() != int64(len(ids)) {
+		return &sectionError{fmt.Errorf("the section gives the words of %d of its %d versions back", marked.RowsAffected(), len(ids))}
 	}
-	if len(numbers) != len(ids) {
-		return nil, &sectionError{fmt.Errorf("the section gives the words of %d of its %d versions back", len(numbers), len(ids))}
-	}
-	return numbers, nil
+	return nil
 }

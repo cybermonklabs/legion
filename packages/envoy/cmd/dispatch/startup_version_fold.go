@@ -31,7 +31,7 @@ func runVersionFold(ctx context.Context, pool *store.Pool, waits versionPassWait
 	wait := waits.first
 	for clock.Real().Sleep(ctx, wait) == nil {
 		wait = waits.idle
-		report, err := dispatchversions.Fold(ctx, pool, docs.TryLockDocumentRoom, textversions.StampFoldedSpecs, dispatchversions.DefaultFoldLimits, logger)
+		report, err := dispatchversions.Fold(ctx, pool, docs.TryLockDocumentRoom, textversions.HoldFoldedSpecs, dispatchversions.DefaultFoldLimits, logger)
 		if ctx.Err() != nil {
 			return
 		}

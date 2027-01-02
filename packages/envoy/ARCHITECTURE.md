@@ -2510,6 +2510,13 @@ The six share one module, which pins their dependency versions, and one image; t
   A statement that matches or ranks by one query uses `versions.SearchForQuery`, which reads only the query's words: a search at a past time would otherwise join a whole list for each document.
   Where the words are only a part of what is matched, as the spec of an issue is, it uses `versions.WordsForQuery`, because the other words may stand in the rest.
 
+- A reader gets the words of a folded version through the version's row and the rows of its section, so row security has to let the same people read both.
+  A section has the keys of its document, and only documents of a project are folded: there each version has the document's keys too.
+  In a document that a session owns, each version has the keys of its writer's project, so `versions.Fold` leaves it alone.
+
+- `select public.artifact_version_unfold(<document id>, <first version of the section>)` gives the versions of a section their own words back and deletes the section.
+  Whoever replaces the text of an old version because nobody may read the old text has to run it too, or the section keeps the old words.
+
 - `public.artifact_version_search` has to stay one expression with no sub-select and no setting, or PostgreSQL calls it for each version instead of putting it in place, also for the versions that are not folded.
   Its signature stays too, because a server of an earlier release calls it over versions that are already folded.
 

@@ -129,11 +129,6 @@ var specVectorDecisionSQL = `case
 	         else 'row'
 	       end`
 
-// specVectorLeftSQL is whether the spec version av that an issue row names is a document version
-// (versions.IsDocument) with no vector, which only a write of
-// artifact_versions.search past its trigger leaves: the pass cannot compare such a row, and leaves
-// it unmarked for a later first sweep (specVectorDecisionSQL, sweepKeysQuery). It reads whether
-// each column is null, and so no TOAST value.
 var specVectorLeftSQL = versions.IsDocument("av") + ` and av.search is null`
 
 // specVectorBoundSQL is the size guard of the join of an issue row's parts (specVectorWholeSQL),

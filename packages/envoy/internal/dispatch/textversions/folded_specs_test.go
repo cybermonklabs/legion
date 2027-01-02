@@ -45,7 +45,7 @@ func writeIssueWithOldSpecs(t *testing.T, database *store.Store, broker *events.
 func foldSpecs(t *testing.T, database *store.Store) versions.FoldReport {
 	t.Helper()
 	room := func(context.Context, pgx.Tx, string) (bool, error) { return true, nil }
-	report, err := versions.Fold(t.Context(), database.Pool, room, StampFoldedSpecs, versions.DefaultFoldLimits, slog.New(slog.DiscardHandler))
+	report, err := versions.Fold(t.Context(), database.Pool, room, HoldFoldedSpecs, versions.DefaultFoldLimits, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("versions.Fold: %v", err)
 	}
@@ -86,6 +86,10 @@ func TestAnIssueVersionWithAFoldedSpecAnswersEachQueryAsBefore(t *testing.T) {
 	}
 	if report := foldSpecs(t, database); report.Skipped != 2 || report.Versions != 0 || report.Failed != 0 {
 		t.Errorf("while the fill holds its cursor the fold did %+v, want both documents given back", report)
+	}
+	var bytes int
+	if err := database.Pool.QueryRow(t.Context(), `select pg_relation_size('artifact_version_sections')`).Scan(&bytes); err != nil || bytes != 0 {
+		t.Errorf("a fold that gives its sections back leaves %d bytes of dead rows, %v; want it to ask for the cursor before it writes", bytes, err)
 	}
 	if err := holder.Rollback(t.Context()); err != nil {
 		t.Fatal(err)

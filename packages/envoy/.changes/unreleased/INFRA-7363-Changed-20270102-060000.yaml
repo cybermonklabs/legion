@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  Dispatch stores the search words of old document versions in less than half of the space. In a document with at least 100 old versions, a worker moves the words of each 20 old versions into one section that holds each word once (`artifact_version_sections`). Every search finds the same versions in the same order, also at a past time.
+  Dispatch stores the search words of old document versions in less than half of the space. In a document of a project with at least 100 old versions, a worker moves the words of each 20 old versions into one section that holds each word once (`artifact_version_sections`). Every search finds the same versions in the same order, also at a past time.
   The work starts by itself after the update, and `DISPATCH_VERSION_FOLD=off` stops it. What is folded stays so and is read as before, also by the release before, so a rollback needs nothing.
   `envoy-dispatch versions-repack-check` now also copies these sections, and it refuses a database that has not run the migration that makes them.
 time: 2027-01-02T06:00:00Z

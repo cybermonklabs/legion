@@ -21,7 +21,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-func noSpecs(context.Context, pgx.Tx, string, []int) error { return nil }
+func noSpecs(context.Context, pgx.Tx, string, []int) (func(context.Context) error, error) {
+	return func(context.Context) error { return nil }, nil
+}
 
 func foldOnce(t *testing.T, db *store.Store, limits versions.FoldLimits) versions.FoldReport {
 	t.Helper()
@@ -37,7 +39,7 @@ func foldToTheEnd(t *testing.T, db *store.Store) {
 	for range 1000 {
 		report := foldOnce(t, db, versions.DefaultFoldLimits)
 		if report.Failed > 0 {
-			t.Fatalf("a fold failed %v", report.FailedArtifacts)
+			t.Fatalf("a fold failed: %+v", report)
 		}
 		if report.Left == 0 {
 			return
@@ -268,8 +270,8 @@ func TestASectionThatCannotFoldStaysAsItWas(t *testing.T) {
 	storetest.PastTheTriggers(t, db, "store a list without places", fmt.Sprintf(`update artifact_versions set search = strip(search) where artifact_id = '%s' and number = 47`, id))
 	before := wordsRead(t, db, id, "v.search")
 	report := foldOnce(t, db, versions.DefaultFoldLimits)
-	if !slices.Equal(report.FailedArtifacts, []string{id}) || report.Versions != 80 || report.Left != 0 {
-		t.Errorf("the fold did %+v, want the document named, the 80 versions of its other sections folded and none left", report)
+	if report.Failed != 1 || report.Versions != 80 || report.Left != 0 {
+		t.Errorf("the fold did %+v, want the document counted as failed, the 80 versions of its other sections folded and none left", report)
 	}
 	if folded := foldedNumbers(t, db, id); !slices.Equal(folded, slices.Concat(upTo(100)[:40], upTo(100)[60:])) {
 		t.Errorf("these versions are folded: %v, want all but 41 to 60", folded)
@@ -301,6 +303,38 @@ func TestASectionWithAVersionThatWaitsForItsWordsIsFoldedLater(t *testing.T) {
 	requireSameWords(t, before, wordsRead(t, db, id, versions.SearchOf("v")))
 }
 
+// TestASessionsOwnDocumentIsNotFolded: each version of such a document has the keys of its writer's project, and a section
+// would have only the document's.
+func TestASessionsOwnDocumentIsNotFolded(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	beside := seedOldVersions(t, db, "beside", 100)
+	var id string
+	if err := db.Pool.QueryRow(t.Context(), `insert into artifacts (session_id, slug, name, kind, created_by)
+		values ('conversation', 'notes', 'notes.md', 'doc', '{"kind":"user","id":"alice"}') returning id::text`).Scan(&id); err != nil {
+		t.Fatalf("store a session's document: %v", err)
+	}
+	if _, err := db.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee) values ('FLE', 'FLE', 'alice')`); err != nil {
+		t.Fatalf("store a second project: %v", err)
+	}
+	if _, err := db.Pool.Exec(t.Context(), `
+		insert into artifact_versions (artifact_id, number, markdown, authors)
+		select $1::uuid, turn, 'Turn ' || turn || ' of the rope.',
+		       jsonb_build_array(jsonb_build_object('kind', 'user', 'id', 'alice', 'project', case when turn % 2 = 0 then 'FLD' else 'FLE' end))
+		  from generate_series(1, 101) turn`, id); err != nil {
+		t.Fatalf("store the document's versions: %v", err)
+	}
+	if report, want := foldOnce(t, db, versions.DefaultFoldLimits), (versions.FoldReport{Documents: 1, Sections: 5, Versions: 100}); report != want {
+		t.Errorf("the fold did %+v, want %+v: the project's document alone", report, want)
+	}
+	if folded := foldedNumbers(t, db, id); len(folded) > 0 {
+		t.Errorf("versions %v of the session's document are folded", folded)
+	}
+	if folded := foldedNumbers(t, db, beside); len(folded) != 100 {
+		t.Errorf("%d versions of the project's document are folded, want 100", len(folded))
+	}
+}
+
 func TestAFoldWaitsForNobody(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
@@ -309,6 +343,10 @@ func TestAFoldWaitsForNobody(t *testing.T) {
 		"the document's room": func(tx pgx.Tx) error { return docs.LockDocumentRoom(t.Context(), tx, id) },
 		"the document's row": func(tx pgx.Tx) error {
 			_, err := tx.Exec(t.Context(), `select from artifacts where id = $1::uuid for update`, id)
+			return err
+		},
+		"one of its first versions": func(tx pgx.Tx) error {
+			_, err := tx.Exec(t.Context(), `select from artifact_versions where artifact_id = $1::uuid and number = 7 for update`, id)
 			return err
 		},
 	} {

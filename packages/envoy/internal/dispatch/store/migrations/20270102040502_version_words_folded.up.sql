@@ -12,7 +12,8 @@
 --
 -- artifact_version_folded_words raises XX001 where the pieces of a folded version or the rows of its section are missing, as
 -- artifact_version_text does for a missing base. Without that a search would leave the version out and nobody would see why.
--- It reads with the rights of the caller, and the rows that it reads have the keys of the version.
+-- It reads with the rights of the caller, and the rows that it reads have the keys of the version, because only documents of
+-- a project are folded.
 --
 -- artifact_version_unfold gives the folded versions of a section their own lists back and deletes the section, which the fold
 -- does not write again. It is for the down file of this one, and for a version whose text was replaced because nobody may

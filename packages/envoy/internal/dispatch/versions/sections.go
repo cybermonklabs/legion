@@ -24,8 +24,6 @@ const (
 
 var errWordWithoutPlace = errors.New("a word of the list has no place, which a section cannot hold")
 
-func sectionOf(number int) int { return (number-1)/sectionVersions*sectionVersions + 1 }
-
 type listedWord struct {
 	lexeme string
 	places []uint16

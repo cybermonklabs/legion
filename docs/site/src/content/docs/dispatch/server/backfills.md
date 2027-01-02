@@ -294,14 +294,16 @@ Postgres reuses that space for the rows written after it, so new versions fill i
 ### The version fold
 
 Each process with the `worker` role runs the version fold (`versions.Fold`, the job `version fold`, started by `startVersionFold` in `cmd/dispatch/startup_version_fold.go`), which moves the search words of old versions out of `artifact_versions.search`.
-It works on documents with at least 100 old versions.
+It works on documents of a project with at least 100 old versions.
+A document that a session owns is left alone, because each of its versions has the row security keys of its writer's project, and a section has one set of keys.
 There it writes the words of each 20 old versions, 1 to 20, 21 to 40 and so on, into one section (`artifact_version_sections`), which holds each word once.
 The newest version, a version that waits for its words, a file and a version without words keep what they have.
 A folded version holds a short marker in `search`, and every search finds it as before.
 
 A call claims up to 16 documents for 5 minutes, the one that no call looked at for the longest time first, and folds at most 16 sections or 16 MiB of words.
-Each section has a transaction of its own, which waits for no lock.
-It gives the section back where another transaction holds the document's room, the document's row or the cursor of the keyword table, and where a version changed since the call read it.
+Each section has a transaction of its own, which waits at most 100 ms for a lock.
+It gives the section back where another transaction holds the document's room, the document's row, the cursor of the keyword table or a version, and where a version changed since the call read it.
+The fold tries such a section again later.
 Before it commits, it joins each version's words again and compares them with the stored ones.
 A section that fails keeps its versions as they were, and the fold does not try it again.
 

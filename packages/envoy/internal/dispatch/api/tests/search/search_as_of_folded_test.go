@@ -47,7 +47,7 @@ func saveVersions(t *testing.T, database *store.Store, artifactID string, first,
 func foldEveryDocument(t *testing.T, database *store.Store) (folded int) {
 	t.Helper()
 	for {
-		report, err := versions.Fold(t.Context(), database.Pool, docs.TryLockDocumentRoom, textversions.StampFoldedSpecs, versions.DefaultFoldLimits, apitest.TestServerLogger(t))
+		report, err := versions.Fold(t.Context(), database.Pool, docs.TryLockDocumentRoom, textversions.HoldFoldedSpecs, versions.DefaultFoldLimits, apitest.TestServerLogger(t))
 		if err != nil || report.Failed > 0 {
 			t.Fatalf("fold: %+v, %v", report, err)
 		}

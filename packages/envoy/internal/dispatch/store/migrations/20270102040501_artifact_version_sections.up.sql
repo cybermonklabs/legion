@@ -5,6 +5,9 @@
 -- together, and never changed. The versions' places are cut into pieces in their order, and equal pieces of neighbouring
 -- versions are stored once (versions.Fold).
 --
+-- Only documents of a project have sections. There each version has the keys of its document, as a section has. In a
+-- session's own document each version has the keys of its writer's project, which one section could not hold.
+--
 --   word      the first word of the row. Words are in the byte order, and a word stands in the last row whose first word is
 --             not after it.
 --   words     the words of the row, and for each the two fields below.
