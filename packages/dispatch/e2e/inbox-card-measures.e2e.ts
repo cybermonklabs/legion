@@ -770,10 +770,6 @@ async function readControlsLine(card: Locator): Promise<ControlsLine> {
       control.checkVisibility()
     );
     const inHead = drawn.some((control) => control.matches("[data-inbox-assign]"));
-    const muteRow = [...controls.querySelectorAll("[data-ask-more-menu] [role='menuitem']")]
-      .find((item) => (item.getAttribute("aria-label") ?? "").startsWith("Mute: "))
-      ?.closest("[data-ask-more-menu] > *");
-    const muteInMenu = muteRow != null && getComputedStyle(muteRow).display !== "none";
     const muteInHead = drawn.some((control) => control.matches("[data-inbox-mute]"));
     const band = box(controls);
     const head = box(controls.closest("[data-ask-card-head]") ?? frame);
@@ -810,7 +806,7 @@ async function readControlsLine(card: Locator): Promise<ControlsLine> {
       lines: new Set(
         drawn.map((control) => Math.round((box(control).top + box(control).bottom) / 2))
       ).size,
-      mute: [...(muteInHead ? ["head"] : []), ...(muteInMenu ? ["More"] : [])],
+      mute: muteInHead ? ["head"] : [],
       names: drawn.map(
         (control) => control.getAttribute("aria-label") ?? control.textContent ?? ""
       ),
@@ -818,9 +814,14 @@ async function readControlsLine(card: Locator): Promise<ControlsLine> {
   });
   const menu = await openCardMore(card);
   const rows = await menu.getByRole("menuitem", { name: /^Assign / }).count();
+  const muteRows = await menu.getByRole("menuitem", { name: /^Mute: / }).count();
   await card.page().keyboard.press("Escape");
   await expect(menu).toBeHidden();
-  return { ...line, assign: [...line.assign, ...(rows === 0 ? [] : ["More"])] };
+  return {
+    ...line,
+    assign: [...line.assign, ...(rows === 0 ? [] : ["More"])],
+    mute: [...line.mute, ...(muteRows === 0 ? [] : ["More"])],
+  };
 }
 
 interface TitledHead {

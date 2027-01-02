@@ -375,7 +375,7 @@ test.each([
   ["the head", "button"],
   ["More", "menuitem"],
 ] as const)(
-  "the open thread's card draws Mute before Dismiss in its head and as a row of More, and Mute in %s mutes the thread",
+  "the open thread's card draws Mute before Dismiss in its head, and as a row of More where the head hides it, and Mute in %s mutes the thread",
   async (_place, role) => {
     const user = userEvent.setup();
     const mute = answerRoute<(body: unknown) => Promise<MarkV2>>(
@@ -392,18 +392,25 @@ test.each([
       await within(pane()).findByRole("button", { name: "Dismiss: Replay window" });
       const head = headOf(pane());
       expect(threadControls(head)).toEqual(["Mute: Replay window", "Dismiss: Replay window"]);
-      expect(
-        within(head)
-          .getByRole("button", { name: "Mute: Replay window" })
-          .closest("[data-head-mute]")
-      ).not.toBeNull();
-      const more = head.querySelector<HTMLElement>("[data-ask-more]");
-      if (more === null) throw new Error("the head draws no More");
+      const inHead = within(head).getByRole("button", { name: "Mute: Replay window" });
+      const place = inHead.closest<HTMLElement>("[data-head-mute]");
+      if (place === null) throw new Error("Mute in the head has no place that gives way");
+      const more = within(head).getByRole("button", { name: /^More/u });
       await user.click(more);
-      const row = within(head).getByRole("menuitem", { name: "Mute: Replay window" });
-      expect(row).not.toHaveAttribute("data-inbox-mute");
-      if (role === "button") await user.click(more);
-      await user.click(within(head).getByRole(role, { name: "Mute: Replay window" }));
+      const shown = await screen.findByRole("menu", { name: /^More/u });
+      await within(shown).findByRole("menuitem", { name: "Open page" });
+      expect(within(shown).queryByRole("menuitem", { name: /^Mute/u })).toBeNull();
+      await user.click(more);
+      if (role === "button") {
+        await user.click(inHead);
+      } else {
+        restores.push(spyOn(place, "getClientRects").mockReturnValue([] as unknown as DOMRectList));
+        await user.click(more);
+        const menu = await screen.findByRole("menu", { name: /^More/u });
+        const row = await within(menu).findByRole("menuitem", { name: "Mute: Replay window" });
+        expect(row).not.toHaveAttribute("data-inbox-mute");
+        await user.click(row);
+      }
       await waitFor(() => expect(mute).toHaveBeenCalledTimes(1));
       expect(mute.mock.calls[0]?.[0]).toEqual({ muted: true, version: thread.version });
     } finally {
@@ -431,8 +438,9 @@ test("a thread from a server that sends no muted draws nothing of Mute in its he
     const more = head.querySelector<HTMLElement>("[data-ask-more]");
     if (more === null) throw new Error("the head draws no More");
     await user.click(more);
-    expect(within(head).getAllByRole("menuitem").length).toBeGreaterThan(0);
-    expect(within(head).queryByRole("menuitem", { name: /^Mute/u })).toBeNull();
+    const menu = await screen.findByRole("menu", { name: /^More/u });
+    expect((await within(menu).findAllByRole("menuitem")).length).toBeGreaterThan(0);
+    expect(within(menu).queryByRole("menuitem", { name: /^Mute/u })).toBeNull();
   } finally {
     unmount();
     restoreViewport();
@@ -460,8 +468,9 @@ test("an Agent conversation offers no Mute: its head, its More and m leave it al
     const more = head.querySelector<HTMLElement>("[data-ask-more]");
     if (more === null) throw new Error("the head draws no More");
     await user.click(more);
-    expect(within(head).getAllByRole("menuitem").length).toBeGreaterThan(0);
-    expect(within(head).queryByRole("menuitem", { name: /^Mute/u })).toBeNull();
+    const menu = await screen.findByRole("menu", { name: /^More/u });
+    expect((await within(menu).findAllByRole("menuitem")).length).toBeGreaterThan(0);
+    expect(within(menu).queryByRole("menuitem", { name: /^Mute/u })).toBeNull();
     await user.keyboard("{Escape}");
     act(() => row(id).focus());
     await user.keyboard("m");

@@ -768,7 +768,7 @@ test("a window that narrows the card's head under 32.25 rem until Mute moves int
   await expect(more, "the focus follows Mute to More").toBeFocused();
   await page.keyboard.press("Enter");
   await expect(
-    head.getByRole("menuitem", { name: /^Mute: / }),
+    page.getByRole("menuitem", { name: /^Mute: / }),
     "Mute is a row of More"
   ).toBeVisible();
 });
