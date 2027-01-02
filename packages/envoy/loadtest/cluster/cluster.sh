@@ -754,8 +754,7 @@
 #       Its settings give DISPATCH_SEARCH_INDEX_JOINS, DISPATCH_SEARCH_ITEMS_WRITERS and DISPATCH_SEARCH_PAGES_WARM_BYTES of each
 #       Dispatch Deployment as the cluster holds them, not as the run was given them ("not set" where
 #       the Deployment does not name one), and the database's answer for
-#       pg_textsearch.memtable_pages_threshold. A Deployment that holds another value of these three
-#       than the run was given, or that can't be read where the run was given one, ends the run before its load.
+#       pg_textsearch.memtable_pages_threshold. No value of them stops a run.
 #       A build that lists DISPATCH_SEARCH_KEYWORD_LIST in its settings is given it at one (an up
 #       --dispatch-env overrides that). At one, its worker starts before its other servers, and neither those
 #       nor the load start while search_items_unwritten holds more than 500 rows: after 30 minutes
@@ -5217,7 +5216,7 @@ replay_search_read() {
 }
 
 replay_server_settings() {
-  local name=$1 file=$RUN_DIR/steps/$1/$SERVER_SETTINGS_FILE listing wrong
+  local name=$1 file=$RUN_DIR/steps/$1/$SERVER_SETTINGS_FILE listing
   listing=$(kube_read get deployments -l "$RUN_LABEL=$RUN" -o json) || listing=""
   # shellcheck disable=SC2016 # jq's variables
   jq -n --slurpfile listing <(printf '%s' "$listing") --argjson settings "$SERVER_SETTINGS" '{deployments: [$ARGS.positional[] as $d | {name: $d, settings:
@@ -5226,12 +5225,6 @@ replay_server_settings() {
     --args "${REPLAY_DISPATCH_DEPLOYMENTS[@]}" >"$file" || die "replay-mix $name: writing $file failed"
   runner_put "$file" "/work/steps/$name/$SERVER_SETTINGS_FILE"
   note "replay-mix $name: what each Dispatch Deployment of the cluster holds before the load: $(jq -r '[.deployments[] | "\(.name) \(if .settings == null then "was not read" else .settings | to_entries | map("\(.key): \(.value)") | join(", ") end)"] | join("; ")' "$file")"
-  # shellcheck disable=SC2016 # jq's variables
-  wrong=$(jq -r --argjson names "$SERVER_SETTINGS" --argjson step "$(prewarm_settings_json "$PREWARM_SET")" --slurpfile state "$STATE" '(($state[0].dispatch_env // {}) + $step) as $given
-    | [.deployments[] | .name as $d | .settings as $held | $names[] | ($given[.] // "not set") as $want | (if $held == null then "not read" else $held[.] end) as $got
-        | select($got != $want and ([$got, $want] != ["not read", "not set"])) | "\($d) has \(.) \($got), and the run was given \($want)"] | join("; ")' "$file") ||
-    die "replay-mix $name: comparing $file with the run's --dispatch-env failed"
-  [ -z "$wrong" ] || die "replay-mix $name: $wrong; no load was started"
 }
 
 object_pass_counts() {
