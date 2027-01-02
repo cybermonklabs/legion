@@ -108,13 +108,6 @@ func SessionCallSubjects() []string {
 	return []string{bus.CatchupSessionSubjects, native.RoleServicePrefix + "*.session.>"}
 }
 
-// SessionsAnswerNothingOn are the subjects that come to the sessions and that no session answers: its mail as it
-// arrives, and the answers of the services. The verifier takes every other subject that comes to them for a
-// question, whose asker names where the answer goes.
-func SessionsAnswerNothingOn() []string {
-	return []string{LiveSubjects, ReadServiceAnswers, roleServiceAnswers}
-}
-
 // StoredSends are the subjects on which a login of account stores a message of its own in the log of StepNative,
 // where its stack or its record gives it the right. Each crosses as a service, so the log's answer comes back to
 // the account that sent, and each is a pattern: NATS stores an answer of a server that somebody aims at a crossing

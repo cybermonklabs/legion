@@ -293,13 +293,19 @@ func (j *judge) askedByWritersAlone(written []string) bool {
 		if x.Stream != nil {
 			asked = x.Stream.Subject
 		}
-		if x.Account == natslayout.SessionAccount && !slices.Contains(natslayout.SessionsAnswerNothingOn(), asked) {
+		if x.Account == natslayout.SessionAccount && !asksNothing(asked) {
 			questions = append(questions, asked)
 		}
 	}
 	return !slices.ContainsFunc(j.occupants(), func(asker occupant) bool {
 		asks := slices.ContainsFunc(questions, func(question string) bool { return publishes(asker.grant, question) })
 		return asks && slices.ContainsFunc(written, func(subject string) bool { return !publishesAll(asker.grant, subject) })
+	})
+}
+
+func asksNothing(subject string) bool {
+	return subject == natslayout.LiveSubjects || slices.ContainsFunc(sessionServices, func(service sessionServiceRow) bool {
+		return subject == service.answers
 	})
 }
 
