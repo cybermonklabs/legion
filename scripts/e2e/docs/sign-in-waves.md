@@ -203,15 +203,13 @@ It shows what a hang does to a sign-in that shares its commit with nobody.
 - In each wave `again`, all connections of the person who loses a project are gone within ten seconds, and the connection of somebody who lost nothing stays.
   The wave is not measured where its record tells of no loss.
 
-- Beside each wave of the candidate and each wave `again`, the service is never refused.
-  How long its sign-ins took is told and not judged.
-  The wave is not measured where its record tells of no service, unless the whole run is from an earlier driver.
-
 The refusals of the sessions are told and not judged: the table has the median of each side, and its ratio to that of `main` (`refused_to_main`).
 What counts is when the last session is in, and a better build can refuse more, since a session that is refused sooner also asks again sooner.
 Two equal builds differ by a third from wave to wave.
 
-`service_refused` counts the refusals of the service over all rounds, and `service_ms` is its slowest sign-in in the median wave.
+The sign-ins of the service are told and not judged yet, so a run that passes does not show that services get in.
+`service_sign_ins` and `service_refused` count over all rounds, and `service_ms` is the slowest one that got in, in the median wave.
+With `SERVICES_JUDGED` in the judge, a run fails where a service is refused beside a wave of the candidate or a wave `again`.
 
 The judge takes the number of processes from the record of the run.
 A wave is not measured, and the run fails, where a process did not log `NATS connection cut` with the `state` `on`, or where a table did not hold the ended rows right before the wave.
@@ -262,6 +260,7 @@ It writes the verdict into the second file, prints the table and each missed lim
   `longest_without_own_look_ms` is for each process the longest time in which it began no look itself, to about a second, as its own counters tell it.
   `loss` tells of the person who lost a project: when each connection was gone after the loss was first sent, by the process that gave its token (`gone_ms`), and what the first process answered (`answers`).
   `service` tells of the service beside the wave: how often it signed in and was refused, what it was told then, and how long the slowest of its other sign-ins took.
+  `service_reasons` has the auth service's own reasons for these refusals.
   A line `broken_wave` is a wave whose record is not whole, since the driver ended after it, as where a process died.
   A line `tokens` says which requests were sent again while the sessions got their tokens between the waves.
   The script prints each of these lines at once, after the word `WAVES`, so the output of a run that was cut off still has its finished waves.

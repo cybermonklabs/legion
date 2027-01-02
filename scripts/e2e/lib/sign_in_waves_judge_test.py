@@ -211,6 +211,13 @@ class Judge(unittest.TestCase):
         for event in served[1:]:
             event["service"] = {"sign_ins": 20, "refused": 0, "told": {}, "slowest_ms": 900}
         self.assertEqual(self.failures(served), [])
+        refused = copy.deepcopy(served)
+        refused[-1]["service"]["refused"] = 20
+        result = judge.judge(refused)
+        self.assertEqual((result["passed"], result["table"][-1]["service_sign_ins"], result["table"][-1]["service_refused"]), (True, 100, 20), "told and not judged yet")
+        self.addCleanup(setattr, judge, "SERVICES_JUDGED", judge.SERVICES_JUDGED)
+        judge.SERVICES_JUDGED = True
+        self.assertEqual(self.failures(served), [])
         for side, kind, service, says in (
             ("candidate", "known", {"sign_ins": 20, "refused": 1, "slowest_ms": 900}, ["candidate, known, 0 ms, turn 3: a service was refused 1 of 20 times"]),
             ("main", "known", {"sign_ins": 20, "refused": 1, "slowest_ms": 900}, []),

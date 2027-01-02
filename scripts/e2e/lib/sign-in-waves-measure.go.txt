@@ -362,23 +362,40 @@ func (s *wavesSide) withoutAPath(t *testing.T) (missing int) {
 	return missing
 }
 
-// reasons counts why the auth service refused sessions since its processes began.
-func (s *wavesSide) reasons(t *testing.T) map[string]int {
+// reasons counts why the auth service refused sessions since its processes began, and why it refused services. What
+// it dropped unread counts as a session's, since it does not know whose it was.
+func (s *wavesSide) reasons(t *testing.T) (sessions, services map[string]int) {
 	t.Helper()
-	counts := map[string]int{}
+	sessions, services = map[string]int{}, map[string]int{}
 	for _, broker := range s.brokers {
 		for metric, prefix := range map[string]string{"broker_nats_callout_decisions_total": "", "broker_nats_callout_dropped_total": "dropped_"} {
 			for labels, value := range scrapeMetric(t, broker.MetricsAddr(t), metric) {
 				_, reason, found := strings.Cut(labels, `reason="`)
-				if !found || strings.Contains(labels, `outcome="admitted"`) || prefix == "" && !strings.Contains(labels, `kind="session"`) {
+				if !found || strings.Contains(labels, `outcome="admitted"`) {
 					continue
 				}
 				reason, _, _ = strings.Cut(reason, `"`)
-				counts[prefix+reason] += int(value)
+				switch {
+				case prefix != "", strings.Contains(labels, `kind="session"`):
+					sessions[prefix+reason] += int(value)
+				case strings.Contains(labels, `kind="service"`):
+					services[reason] += int(value)
+				}
 			}
 		}
 	}
-	return counts
+	return sessions, services
+}
+
+// wavesMore is by how much each count of now is over the one of before.
+func wavesMore(before, now map[string]int) map[string]int {
+	more := map[string]int{}
+	for reason, count := range now {
+		if count > before[reason] {
+			more[reason] = count - before[reason]
+		}
+	}
+	return more
 }
 
 // hubLost counts how often a process lost its connection to the hub since the last call: a wave in which one
@@ -429,7 +446,8 @@ func (s *wavesSide) measured(t *testing.T, server *wavesServer, kind string, tur
 		lose = s.loss.stand(t, turn)
 	}
 	endedRows, cutStates := s.endedRows(t), s.cutStates()
-	reasons, drops, before := s.reasons(t), wavesListenDrops(t), server.counters(t)
+	drops, before := wavesListenDrops(t), server.counters(t)
+	reasons, serviceReasons := s.reasons(t)
 	var beganAt time.Time
 	s.query(t, `select clock_timestamp()`, &beganAt)
 	s.hubLost()
@@ -446,14 +464,10 @@ func (s *wavesSide) measured(t *testing.T, server *wavesServer, kind string, tur
 		t.Fatalf("stop the commits: %v", stop.err)
 	}
 	testwait.Pause(2 * time.Second)
-	why := map[string]int{}
-	for reason, count := range s.reasons(t) {
-		if count > reasons[reason] {
-			why[reason] = count - reasons[reason]
-		}
-	}
+	reasonsNow, serviceReasonsNow := s.reasons(t)
 	after := server.counters(t)
-	row["reasons"], row["without_a_path"] = why, s.withoutAPath(t)
+	row["reasons"], row["without_a_path"] = wavesMore(reasons, reasonsNow), s.withoutAPath(t)
+	row["service_reasons"] = wavesMore(serviceReasons, serviceReasonsNow)
 	row["ended_rows"], row["connection_cut"] = endedRows, cutStates
 	if kind == wavesAgain {
 		var renewed int

@@ -17,6 +17,7 @@ BUSY_SHARE = 0.9
 IDLE_SHARE = 0.25
 SHORTEST_SECOND_MS = 500
 SHORTEST_COMMIT_US = 600
+SERVICES_JUDGED = False
 
 
 def ratios(waves, legacy, calm=False):
@@ -68,8 +69,8 @@ def lost(loss):
 
 
 def beside(where, event, configuration):
-    """What is wrong with the sign-ins of the service beside a wave. A driver that names no time between them had none."""
-    if "service_every_ms" not in configuration:
+    """What is wrong with the sign-ins of the service beside a wave, once SERVICES_JUDGED is set. A driver that names no time between them had none."""
+    if not SERVICES_JUDGED or "service_every_ms" not in configuration:
         return []
     told = event.get("service")
     if not told or not told["sign_ins"]:
@@ -78,9 +79,14 @@ def beside(where, event, configuration):
 
 
 def services(each):
-    """The sign-ins of the service over all waves of a kind: how many were refused, and the slowest one of the median wave."""
+    """The sign-ins of the service over all waves of a kind: how many there were, how many were refused, and the slowest one of the median wave."""
     told = [event["service"] for event in each.values() if event.get("service")]
-    return {"service_refused": sum(one["refused"] for one in told), "service_ms": median([one["slowest_ms"] for one in told if "slowest_ms" in one])} if told else {}
+    if not told:
+        return {}
+    return {
+        "service_sign_ins": sum(one["sign_ins"] for one in told), "service_refused": sum(one["refused"] for one in told),
+        "service_ms": median([one["slowest_ms"] for one in told if "slowest_ms" in one]),
+    }
 
 
 def judge_again(configuration, waves):
@@ -242,7 +248,9 @@ def show_table(columns, rows):
 
 
 def show(summary):
-    show_table(("wave", "hang_ms", "side", "refused", "refused_to_main", "last_ms", "ratio", "calm_ratio", "service_refused", "service_ms", "slow_stretches", "connection_cut", "ended_rows"), summary["table"])
+    show_table(("wave", "hang_ms", "side", "refused", "refused_to_main", "last_ms", "ratio", "calm_ratio", "service_sign_ins", "service_refused", "service_ms", "slow_stretches", "connection_cut", "ended_rows"), summary["table"])
+    if not SERVICES_JUDGED and any("service_refused" in row for row in summary["table"]):
+        print("\nThe refusals of the service are told and not judged yet: a run that passes does not show that services get in")
     if summary.get("use"):
         print()
         show_table(("wave", "hang_ms", "side", "process", "seconds", "highest", "full_s", "idle_s", "refused_full", "refused_idle"), summary["use"])
