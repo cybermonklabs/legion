@@ -281,11 +281,16 @@ func callerWorkflowWait(_ *testing.T, w *CallerWorld, mount CallerMount) func(*t
 		issue := w.Tour.Issue(t)
 		token := w.SessionCaller(w.Session, CallerTarget{Project: core.LegionProjectOfForTest(issue.Key)})
 		f := testserver.PeopleReviewFixtureFor(t, w.Tour, issue, w.Session, testserver.TourCaller{Token: token, Broker: w.Key})
-		if strings.HasSuffix(mount.Pattern, "/acknowledgement") {
+		ends := strings.HasSuffix(mount.Pattern, "/end")
+		if ends || strings.HasSuffix(mount.Pattern, "/acknowledgement") {
 			ask, wait := f.Wait(t)
 			f.Answer(t, ask, f.Person, "Ship the release branch.", nil)
 			answer := testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, ask.ID, "ask.answered")
-			return CallerSend{Method: mount.Method, Target: f.Path + "/workflow/waits/" + wait + "/acknowledgement",
+			target := f.Path + "/workflow/waits/" + wait + "/acknowledgement"
+			if ends {
+				target = "/api/internal/issues/" + issue.Key + "/waits/" + wait + "/end"
+			}
+			return CallerSend{Method: mount.Method, Target: target,
 				Body: legion.WorkflowWaitAcknowledgementForTest{AnswerEvent: answer.ID, Disposition: "received"}}
 		}
 		ask := f.Open(t)
