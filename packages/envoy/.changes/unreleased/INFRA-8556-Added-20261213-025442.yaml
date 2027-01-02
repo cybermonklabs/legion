@@ -27,16 +27,18 @@ body: |-
   cursor is not swept; no search finds or counts it, because each arm tests the copy's owner and
   its source.
 
-  Each arm reaches each project per kind. A project whose partition holds at most 10,000 copies of
-  the kind is read exactly, every copy by its full vector's distance (10,000 copies took 42.9 ms at
+  Each arm reaches each project per kind. A project whose partition holds at most its kind's bound
+  of copies (5,100 for issues, 6,590 for ask parts, 10,000 for document and comment blocks) is read
+  exactly, every copy by its full vector's distance (10,000 copies took 42.9 ms at
   the median and 55.6 ms at the p95 on a loaded box). A larger one is walked through the project's
   graph of its kind and re-ranked by each window's full half-precision vector, once the prewarm has
   read the graph into shared buffers with pg_prewarm and recorded it, one row for each graph, in the
   unlogged meaning_vectors_residency (migrations 20261221080933 and 20261223070100) under the epoch
   of the server's start. A larger document or comment slice whose graph is not built, or not
   recorded so - after a database restart, and until the pass after a rebuild of the graph - is left
-  out, and the search's answer is marked degraded: meaning_partial; a larger issue, ask or message
-  slice whose graph is not built is read exactly. No path walks a graph of every project's vectors
+  out, and the search's answer is marked degraded: meaning_partial; a larger issue or ask
+  slice whose graph is not built is read exactly. No arm of this build reads the message graph.
+  No path walks a graph of every project's vectors
   for documents or comments. A comment of no project is read exactly, its owner rule tested before
   any limit. A comment or document that the words found takes its place by its own nearest
   window, unless the arm's list of its kind holds it already. A search locks each searched

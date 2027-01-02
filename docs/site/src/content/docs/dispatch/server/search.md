@@ -574,6 +574,7 @@ The copies, their repairs, the graph builds and the prewarm cover every kind, co
 Until the fill is done, `meaning_vectors` lacks the vectors written before it existed, so a search that would run an arm answers by its words alone, marked `degraded: embedder_unavailable`, and so does every search at a past time.
 A search does so too while no read of the fill's record has answered: no search reads a vector from `embeddings`, whose graphs hold every project's vectors.
 A search of comments or documents alone runs no arm, so it does not read the fill's record, and it takes a meaning slot only if one is free.
+Its words find its comments and documents; until the fill is done, their own windows rank them by the copies made so far, and one with no copy yet keeps only its place in the keyword list.
 The header `Dispatch-Meaning-Vector-Arms: all` finds comments and documents through `meaning_vectors` too, for its own search of the present, and a search of them alone then waits for a slot as any other search does.
 The value `on`, or any other value, asks for nothing more than no header.
 `DISPATCH_MEANING_VECTOR_ARMS` has one value, `on`, its default.
