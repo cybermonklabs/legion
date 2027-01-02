@@ -413,7 +413,7 @@ test("tree-touch-answer-size: on a touch screen each option of the answer form i
 });
 
 // SLOW(>=2s): one page load; a whole sentence typed on a rejected requirement.
-test("tree-touch-keys: a tap at the start of a row's words takes the row, and a sentence typed there with every letter but r, whose t and g each end a word and so complete no chord, leaves the tab, the title and the tree as they were, while ? and the search key still reach the app", async ({
+test("tree-touch-keys: a tap at the start of a row's words takes the row, and a sentence typed there with every letter but f, o, r and z, whose t and g each end a word and so complete no chord, leaves the tab, the title and the tree as they were, while ? and the search key still reach the app", async ({
   page,
 }) => {
   const key = await newIssue("Letters that stay in the tree");
@@ -436,7 +436,7 @@ test("tree-touch-keys: a tap at the start of a row's words takes the row, and a 
   const rows = page.locator("[data-tree-row]");
   const before = await rows.allInnerTexts();
   await page.keyboard.type(
-    "a quick wolf jumps above a lazy fox, which is a big dog, and not a cat"
+    "a quick lynx jumps by a damp wasp, which is a big cat, and we saved it"
   );
   await expect(page, "no letter moved the reader").toHaveURL(address);
   await expect(page.getByRole("tab", { name: "Conversation", selected: true })).toBeVisible();

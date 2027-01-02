@@ -38,6 +38,7 @@ import { planView } from "./issue-page-k";
 import { composerField } from "./issue-page-l";
 import { daemonOf, focusedNodeFacts, historyPanel, putPlan } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
+import { pressChord } from "./keyboard";
 import { planFixture } from "./plan-fixture";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
@@ -1176,16 +1177,14 @@ test("t p lands on the first task row, and on an issue with no plan keeps the fo
     await gotoIssue(page, presetPath(key, "conversation"));
     await expectOpeningLanded(page);
     await focusThePage(page);
-    await page.keyboard.press("t");
-    await page.keyboard.press("p");
+    await pressChord(page, "t", "p");
     await expect(page).toHaveURL(new RegExp(`${presetPath(key, "plan")}$`));
     await expect(row(page, "t1"), "t p lands on no task row").toBeFocused();
     await expect(page.locator("[data-plan-body]").getByText(EMPTY_STATE_LINES.plan)).toHaveCount(0);
 
     await gotoIssue(page, presetPath(bare.key, "conversation"));
     await focusThePage(page);
-    await page.keyboard.press("t");
-    await page.keyboard.press("p");
+    await pressChord(page, "t", "p");
     await expect(page).toHaveURL(new RegExp(`${presetPath(bare.key, "plan")}$`));
     const body = page.locator("[data-plan-body]");
     await expect(body.getByText(EMPTY_STATE_LINES.plan)).toBeVisible();
@@ -1197,8 +1196,7 @@ test("t p lands on the first task row, and on an issue with no plan keeps the fo
       await page.evaluate(() => document.activeElement?.tagName),
       "Tab from the empty tree drops the focus"
     ).not.toBe("BODY");
-    await page.keyboard.press("t");
-    await page.keyboard.press("s");
+    await pressChord(page, "t", "s");
     await expect(page).toHaveURL(new RegExp(`${presetPath(bare.key, "spec")}$`));
   } finally {
     await context.close();

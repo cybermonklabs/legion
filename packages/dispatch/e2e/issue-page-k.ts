@@ -1,11 +1,17 @@
 import type { Locator, Page } from "@playwright/test";
 
+import { PLAN_WORDS } from "../web/src/features/issue-page/page-words";
 import { createIssue, createIssueArtifact, createProject } from "./api";
 import { specBlockRef } from "./issue-layout-seed-text";
 import { issuePage } from "./issue-page";
 
 export function planView(page: Page, view: "chart" | "steps"): Locator {
-  return issuePage(page).locator(`[data-plan-view="${view}"]`);
+  return issuePage(page)
+    .locator("[data-plan-switch]")
+    .getByRole("button", {
+      exact: true,
+      name: view === "chart" ? PLAN_WORDS.chart : PLAN_WORDS.tasks,
+    });
 }
 
 export function planBody(page: Page): Locator {
@@ -14,7 +20,7 @@ export function planBody(page: Page): Locator {
 
 export function chromeTexts(page: Page): Promise<string[]> {
   return planBody(page).evaluate((body) =>
-    [...body.querySelectorAll("[data-page-chrome]")].map((element) => {
+    [...body.querySelectorAll("[data-page-chrome], [data-plan-switch] button")].map((element) => {
       const own = element.cloneNode(true) as Element;
       for (const authored of own.querySelectorAll("[data-author-text]")) authored.remove();
       return own.textContent ?? "";

@@ -1,8 +1,9 @@
 import { afterEach, beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
 import type { Artifact, ArtifactBlock, IssueDetails, IssueSteps } from "@legion/contracts";
 import type { IssueTimeline } from "@legion/contracts/dispatch-api-v2";
+import { SegmentedControl } from "@legion/design/ui";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, type RenderResult, render, waitFor } from "@testing-library/react";
+import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, type RefObject, Suspense } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
@@ -46,6 +47,7 @@ import {
   type NodeType,
   nodeFactLabel,
   PLAN_WORDS,
+  PRESET_NAMES,
   STATE_LINES,
 } from "../page-words";
 import { blockReads, Publisher, publishedChips, publishedNames } from "../projection-fixture";
@@ -396,6 +398,27 @@ function focusedTimelineRow(): string | null {
   return document.activeElement?.getAttribute("data-timeline-task") ?? null;
 }
 
+const RUNS_CARD = '[data-testid="plan-runs"]';
+
+/** Whether a task's card of steps and runs is open, or undefined when the view draws none. */
+function runsOpen(container: HTMLElement, task: string): boolean | undefined {
+  const card = container.querySelector(`${RUNS_CARD}[data-plan-task="${task}"]`);
+  return card === null ? undefined : cardOpen(card);
+}
+
+function cardOpen(card: Element): boolean {
+  return card.querySelector("button[aria-expanded]")?.getAttribute("aria-expanded") === "true";
+}
+
+function openRunsCard(inside: Element | null | undefined): Element | undefined {
+  const card = inside?.closest(RUNS_CARD);
+  return card !== null && card !== undefined && cardOpen(card) ? card : undefined;
+}
+
+function anyRunsOpen(container: HTMLElement): boolean {
+  return [...container.querySelectorAll(RUNS_CARD)].some(cardOpen);
+}
+
 const WRITTEN = ["t1", "t2", "t3"] as const;
 
 const TIMELINE = timelineRead([
@@ -480,6 +503,40 @@ test("a words filter draws on the timeline the rows of the view's tasks alone", 
   );
   try {
     expect(timelineRows(view.container)).toEqual(["t2"]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Chart or Tasks is the package's SegmentedControl, named Plan, in the page's colours", () => {
+  setViewport(1440);
+  const probe = render(
+    <SegmentedControl
+      label="Probe"
+      onChange={() => {}}
+      parts={[
+        { label: "Chart", value: "chart" },
+        { label: "Tasks", value: "steps" },
+      ]}
+      size="page"
+      value="chart"
+    />
+  );
+  const look = [probe.getByRole("group"), ...probe.getAllByRole("button")].map(
+    (part) => part.className
+  );
+  probe.unmount();
+  const view = renderBody(issue([task("t1", { parentLine: serves("r1", "The page draws") })]));
+  try {
+    const plan = view.getByRole("group", { name: PRESET_NAMES.plan });
+    expect(
+      [plan, ...within(plan).getAllByRole("button")].map((part) => part.className),
+      "the switch and its two parts draw as the package's SegmentedControl"
+    ).toEqual(look);
+    expect(
+      [plan, ...within(plan).getAllByRole("button")].map((part) => part.dataset.palette),
+      "the switch and its two parts draw in the page's palette"
+    ).toEqual(["page", "page", "page"]);
   } finally {
     view.unmount();
   }
@@ -2215,7 +2272,7 @@ test("an address naming a plan task opens its row on the chart with no box under
     await waitFor(() => expect(focusedTimelineRow()).toBe("t2"));
     await settled();
     expect(view.queryByText("Steps and runs", { exact: true })).toBeNull();
-    expect(view.container.querySelector("details")).toBeNull();
+    expect(view.container.querySelector(RUNS_CARD)).toBeNull();
     await showSteps(view);
     await waitFor(() => expect(view.getByText("Steps and runs", { exact: true })).toBeDefined());
   } finally {
@@ -2239,7 +2296,7 @@ test("an address naming a plan task the timeline leaves out opens that task's st
     });
     try {
       await waitFor(() => expect(view.getByText("Steps and runs", { exact: true })).toBeDefined());
-      return view.container.querySelector<HTMLDetailsElement>('details[data-plan-task="t2"]')?.open;
+      return runsOpen(view.container, "t2");
     } finally {
       view.unmount();
     }
@@ -2278,9 +2335,7 @@ test("a block address of a plan task the timeline leaves out opens that task's s
       );
       await settled();
       return {
-        card:
-          view.container.querySelector<HTMLDetailsElement>('details[data-plan-task="t2"]')?.open ??
-          null,
+        card: runsOpen(view.container, "t2") ?? null,
         row: focusedTimelineRow(),
       };
     } finally {
@@ -2516,17 +2571,13 @@ test("an address of a plan task the timeline leaves out says a refused steps rea
     expect(timelineRows(view.container)).toEqual(["t1"]);
     following.abort();
     await userEvent.setup().click(retryOf(view, "steps"));
-    await waitFor(() =>
-      expect(
-        view.container.querySelector<HTMLDetailsElement>('details[data-plan-task="t2"]')?.open
-      ).toBe(true)
-    );
+    await waitFor(() => expect(runsOpen(view.container, "t2")).toBe(true));
     expect(view.container.querySelector('[data-plan-unreadable="steps"]')).toBeNull();
     await waitFor(() =>
       expect(
-        document.activeElement?.closest('details[data-plan-task="t2"]'),
+        openRunsCard(document.activeElement)?.getAttribute("data-plan-task"),
         "the focus is not in the task's steps and runs"
-      ).not.toBeNull()
+      ).toBe("t2")
     );
   } finally {
     view.unmount();
@@ -2555,16 +2606,13 @@ test.each([
     });
     try {
       await waitFor(() => expect(retryOf(view, "steps").textContent).toBe(CONTROL_LABELS.retry));
-      expect(view.container.querySelector("details[open]")).toBeNull();
+      expect(anyRunsOpen(view.container)).toBe(false);
       following.abort();
       await userEvent.setup().click(retryOf(view, "steps"));
-      await waitFor(() => expect(view.container.querySelector("details[open]")).not.toBeNull());
+      await waitFor(() => expect(anyRunsOpen(view.container)).toBe(true));
       expect(view.container.querySelector('[data-plan-unreadable="steps"]')).toBeNull();
       await waitFor(() =>
-        expect(
-          document.activeElement?.closest("details[open]"),
-          "the focus is not in the runs"
-        ).not.toBeNull()
+        expect(openRunsCard(document.activeElement), "the focus is not in the runs").toBeDefined()
       );
     } finally {
       view.unmount();
@@ -2632,11 +2680,7 @@ test("a focus moved while the steps Retry waits stays where it went when the rea
     await waitFor(() => expect(listSteps).toHaveBeenCalledTimes(2));
     act(() => elsewhere.focus());
     await act(async () => answer(NO_STEPS));
-    await waitFor(() =>
-      expect(
-        view.container.querySelector<HTMLDetailsElement>('details[data-plan-task="t2"]')?.open
-      ).toBe(true)
-    );
+    await waitFor(() => expect(runsOpen(view.container, "t2")).toBe(true));
     await new Promise((settle) => requestAnimationFrame(() => settle(undefined)));
     await new Promise((settle) => setTimeout(settle, 50));
     expect(document.activeElement, "the answer took the focus back").toBe(elsewhere);

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Where the log had lost the word that another session has replaced this one, and the older list of the
+  replaced session had already left the log by its age, the read service forgot the replacement. The new
+  session then never got the mail that waited in the old mailbox, and was not told. The word now goes back
+  into the log, the mail comes, and the new session hears that some may be missing.
+time: 2027-01-01T23:55:00Z
+custom:
+  Issue: INFRA-8632
