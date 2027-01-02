@@ -173,13 +173,9 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	if err != nil {
 		return nil, err
 	}
-	sets := settings.keySets()
-	keys, shown := make([]loginKeys, len(sets)), make([]string, len(sets))
-	for i, set := range sets {
-		if keys[i], err = set.read(deps.ClickHouseIssuer); err != nil {
-			return nil, err
-		}
-		shown[i] = keys[i].shown
+	keys, err := settings.readKeys(deps.ClickHouseIssuer)
+	if err != nil {
+		return nil, err
 	}
 	if _, err := stepLayouts(); err != nil {
 		return nil, fmt.Errorf("natscallout: the layout steps' declarations: %w", err)
@@ -188,17 +184,24 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	if err := checkAnswerSize(settings, deps, slices.Max(offered), keys[0].issuer, keys[0].xkey, account); err != nil {
 		return nil, err
 	}
-	logins, dials := make([]*hubLogin, len(sets)), make([]func() (*nats.Conn, error), len(sets))
-	for i, set := range sets {
-		login := &hubLogin{next: i > 0, keys: shown[i], hub: newNATSHub(rs.maxWaiting+rs.maxRefusing+1, clk), status: newLoginStatus(clk.Now())}
-		options := []bus.DialOption{bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithRefusedSubscriptions(), bus.WithConnectionChanges(login.hub.hear)}
+	logins := make([]*hubLogin, len(keys))
+	for i, set := range keys {
+		hub := newNATSHub(rs.maxWaiting+rs.maxRefusing+1, clk)
+		options := []bus.DialOption{bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithRefusedSubscriptions(), bus.WithConnectionChanges(hub.hear)}
+		if deps.Log != nil {
+			options = append(options, bus.WithLogger(deps.Log))
+		}
+		if len(keys) > 1 {
+			options = append(options, bus.WithCredentialRefusalsUnlogged())
+		}
 		if rs.redialWait != nil {
 			options = append(options, bus.WithRedialWait(rs.redialWait))
 		}
-		if dials[i], err = bus.PrepareDial(loginName(shown, offered), settings.URLs, set.lookup, options...); err != nil {
+		dial, err := bus.PrepareDial(loginName(keys, offered), settings.URLs, set.files.lookup, options...)
+		if err != nil {
 			return nil, connectError(settings, err)
 		}
-		logins[i] = login
+		logins[i] = &hubLogin{next: i > 0, keys: set.shown(), dial: dial, hub: hub, status: newLoginStatus(clk.Now())}
 	}
 	s := &Service{
 		logins: logins,
@@ -218,9 +221,9 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		settings:   rs,
 	}
 	s.beat.Store(s.clock.Now().UnixNano())
-	for i, login := range logins {
+	for _, login := range logins {
 		login.hub.start(func() (*nats.Conn, error) {
-			conn, err := dials[i]()
+			conn, err := login.dial()
 			if err != nil {
 				return nil, connectError(settings, err)
 			}
@@ -318,8 +321,9 @@ func (s *Service) close() {
 	case <-time.After(drainBound):
 	}
 	for _, login := range s.logins {
-		login.hub.close()
+		leaving.Go(login.hub.close)
 	}
+	leaving.Wait()
 }
 
 type answerer struct {
@@ -409,7 +413,7 @@ func (a *answerer) answer(msg *nats.Msg, received receipt, settle settle) {
 	if serverXKey != "" && slices.ContainsFunc(a.keys, func(own loginKeys) bool { return own.user == claims.ConnectOptions.Nkey }) {
 		refused := refuse(labelOwnKey, "the hub does not know this key of the auth service")
 		a.send(msg, req, nil, refused, by, serverXKey)
-		a.deps.Metrics.record(kind, refused, a.clock.Now().Sub(received.at))
+		a.deps.Metrics.count(kind, refused)
 		return
 	}
 	var decision Decision

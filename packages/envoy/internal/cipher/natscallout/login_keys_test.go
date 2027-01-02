@@ -4,9 +4,9 @@ package natscallout
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -109,6 +109,7 @@ func (a *hubAsker) answer(t *testing.T, replies *nats.Subscription, by testnats.
 	return response
 }
 
+// TestReadyWithEitherKey has the hub answer on each of two sets of keys after a second, after ten or not at all.
 func TestReadyWithEitherKey(t *testing.T) {
 	t.Parallel()
 	const firstLevel, nextLevel = 3, 5
@@ -116,64 +117,68 @@ func TestReadyWithEitherKey(t *testing.T) {
 	const (
 		accepted hears = iota
 		refused
-		silentForASecond
-		silentForTen
+		refusedLate
+		silent
 	)
 	_, url := testnats.StartConfig(t, "jetstream {}\n", []string{"-js"}, true)
 	for _, row := range []struct {
 		first, next hears
-		ready       error
+		soon, later error
 		level       int
 		refused     bool
 	}{
-		{accepted, accepted, nil, nextLevel, false},
-		{accepted, refused, nil, firstLevel, false},
-		{accepted, silentForASecond, nil, firstLevel, false},
-		{accepted, silentForTen, nil, firstLevel, false},
-		{refused, accepted, nil, nextLevel, false},
-		{refused, refused, ErrLoginRefused, noLevel, true},
-		{refused, silentForASecond, ErrLoginPending, noLevel, true},
-		{refused, silentForTen, nil, noLevel, true},
-		{silentForASecond, accepted, nil, nextLevel, false},
-		{silentForASecond, refused, ErrLoginPending, noLevel, true},
-		{silentForASecond, silentForASecond, ErrLoginPending, noLevel, false},
-		{silentForASecond, silentForTen, nil, noLevel, false},
-		{silentForTen, accepted, nil, nextLevel, false},
-		{silentForTen, refused, nil, noLevel, true},
-		{silentForTen, silentForASecond, nil, noLevel, false},
-		{silentForTen, silentForTen, nil, noLevel, false},
+		{accepted, accepted, nil, nil, nextLevel, false},
+		{accepted, refused, nil, nil, firstLevel, false},
+		{accepted, refusedLate, nil, nil, firstLevel, false},
+		{accepted, silent, nil, nil, firstLevel, false},
+		{refused, accepted, nil, nil, nextLevel, false},
+		{refused, refused, ErrLoginRefused, ErrLoginRefused, noLevel, true},
+		{refused, refusedLate, ErrLoginPending, ErrLoginRefused, noLevel, true},
+		{refused, silent, ErrLoginPending, ErrLoginPending, noLevel, false},
+		{refusedLate, accepted, nil, nil, nextLevel, false},
+		{refusedLate, refused, ErrLoginPending, ErrLoginRefused, noLevel, true},
+		{refusedLate, refusedLate, ErrLoginPending, nil, noLevel, true},
+		{refusedLate, silent, ErrLoginPending, nil, noLevel, false},
+		{silent, accepted, nil, nil, nextLevel, false},
+		{silent, refused, ErrLoginPending, ErrLoginPending, noLevel, false},
+		{silent, refusedLate, ErrLoginPending, nil, noLevel, false},
+		{silent, silent, ErrLoginPending, nil, noLevel, false},
 	} {
-		names := map[hears]string{accepted: "accepted", refused: "refused", silentForASecond: "silent for a second", silentForTen: "silent for ten"}
+		names := map[hears]string{accepted: "accepted", refused: "refused", refusedLate: "refused late", silent: "silent"}
 		t.Run("the first "+names[row.first]+", the next "+names[row.next], func(t *testing.T) {
 			t.Parallel()
 			fake, log, registry := clocktest.New(time.Unix(1_000_000, 0)), &logtest.Buffer{}, metrics.New()
 			service := &Service{clock: fake, offered: []int{firstLevel, nextLevel}, answer: &answerer{deps: Deps{
 				Log: slog.New(slog.NewTextHandler(log, nil)), Metrics: NewMetrics(registry),
 			}}}
-			answers := map[*hubLogin]loginAnswer{}
-			for _, set := range []struct {
-				hears hears
-				level int
-				next  bool
-			}{{row.first, firstLevel, false}, {row.next, nextLevel, true}} {
-				login := &hubLogin{next: set.next, hub: newNATSHub(1, fake), status: newLoginStatus(fake.Now().Add(-time.Second))}
-				switch set.hears {
-				case accepted:
-					login.hub, _ = hubOver(t, 1, func(*nats.Msg) {}, url)
-					answers[login] = loginAnswer{epoch: awaitConnected(t, login.hub), level: set.level}
-				case refused:
-					login.hub.hear(false, nats.ErrAuthorization)
-					answers[login] = loginAnswer{level: noLevel, refuse: refusedKey, at: fake.Now()}
-				case silentForTen:
-					login.status = newLoginStatus(fake.Now().Add(-10 * time.Second))
+			heard := []hears{row.first, row.next}
+			for i := range heard {
+				service.logins = append(service.logins, &hubLogin{next: i > 0, hub: newNATSHub(1, fake), status: newLoginStatus(fake.Now())})
+			}
+			answer := func(now ...hears) {
+				for i, login := range service.logins {
+					switch {
+					case !slices.Contains(now, heard[i]):
+					case heard[i] == accepted:
+						login.hub, _ = hubOver(t, 1, func(*nats.Msg) {}, url)
+						service.takeLoginAnswer(login, loginAnswer{epoch: awaitConnected(t, login.hub), level: []int{firstLevel, nextLevel}[i], at: fake.Now()})
+					default:
+						login.hub.hear(false, nats.ErrAuthorization)
+						service.takeLoginAnswer(login, loginAnswer{level: noLevel, refuse: refusedKey, at: fake.Now()})
+					}
 				}
-				service.logins = append(service.logins, login)
 			}
-			for login, answer := range answers {
-				service.takeLoginAnswer(login, answer)
-			}
+			stands := row.first == accepted || row.next == accepted
 
-			require.Equal(t, row.ready, service.LoginReady())
+			fake.Advance(time.Second)
+			answer(accepted, refused)
+			require.Equal(t, row.soon, service.LoginReady(), "after a second")
+			service.reportLogin(false)
+			require.Equal(t, row.first == refused && row.next == refused, log.Lines("level=ERROR") != "", "the other set can still be accepted:\n%s", log.String())
+
+			fake.Advance(loginPendingBound - time.Second)
+			answer(refusedLate)
+			require.Equal(t, row.later, service.LoginReady(), "after ten seconds")
 			require.Equal(t, LoginState{Level: row.level, Refused: row.refused}, service.LoginState())
 			require.Equal(t, row.first == accepted, service.HoldsQueue(false))
 			require.Equal(t, row.next == accepted, service.HoldsQueue(true))
@@ -184,16 +189,18 @@ func TestReadyWithEitherKey(t *testing.T) {
 			ended, end := context.WithCancel(t.Context())
 			end()
 			level, err := service.Answering(ended)
-			if row.first == accepted || row.next == accepted {
+			if stands {
 				require.NoError(t, err)
-				require.Contains(t, map[int]bool{firstLevel: row.first == accepted, nextLevel: row.next == accepted}, level)
+				require.True(t, map[int]bool{firstLevel: row.first == accepted, nextLevel: row.next == accepted}[level], "level %d", level)
 			} else {
 				require.ErrorIs(t, err, context.Canceled)
 			}
 
-			service.reportLogin()
-			require.Equal(t, errors.Is(row.ready, ErrLoginRefused), log.Lines("level=ERROR") != "", "a refusal is an error where no set can still hold a queue:\n%s", log.String())
-			if row.next == refused && row.first != refused {
+			fake.Advance(loginPendingBound)
+			service.reportLogin(false)
+			silence := row.first == silent && row.next == silent
+			require.Equal(t, !stands && !silence, log.Lines("level=ERROR") != "", "a refusal is an error where no set holds a queue:\n%s", log.String())
+			if row.first == accepted && (row.next == refused || row.next == refusedLate) {
 				require.Contains(t, log.Lines("level=INFO"), "the hub doesn't know the next keys yet")
 			}
 		})
@@ -251,7 +258,9 @@ func TestItsOwnRefusedTriesCostNothing(t *testing.T) {
 	require.Equal(t, len(service.logins), decisions.total(), "the decisions on another client's key")
 
 	service.Close()
-	require.Contains(t, scrape(t, registry), "\n"+`broker_nats_callout_decisions_total{kind="none",outcome="refused",reason="own_key"} 8`+"\n")
+	series := scrape(t, registry)
+	require.Contains(t, series, "\n"+`broker_nats_callout_decisions_total{kind="none",outcome="refused",reason="own_key"} 8`+"\n")
+	require.Contains(t, series, fmt.Sprintf("\nbroker_nats_callout_seconds_count %d\n", len(service.logins)), "the times of the answers to another client's key alone")
 	logged := log.String()
 	require.NotContains(t, logged, "refused NATS connections")
 	require.Equal(t, len(service.logins), strings.Count(logged, signinlog.Message), "a line for each decision on another client's key alone:\n%s", logged)
@@ -281,4 +290,12 @@ func TestNeitherSetOfKeysSignsAsClickHouse(t *testing.T) {
 		_, err := Start(t.Context(), withNextKeys(t, "nats://127.0.0.1:1", keys, next), Deps{ClickHouseIssuer: issuer})
 		require.ErrorContains(t, err, "BROKER_NATS_CLICKHOUSE_ISSUER is the public key of "+setting+"'s seed")
 	}
+}
+
+func TestTwoSetsWithOneSealingKeyDoNotStart(t *testing.T) {
+	t.Parallel()
+	keys, next := testnats.NewCalloutKeys(t), testnats.NewCalloutKeys(t)
+	next.XKeySeed, next.XKeyPublic = keys.XKeySeed, keys.XKeyPublic
+	_, err := Start(t.Context(), withNextKeys(t, "nats://127.0.0.1:1", keys, next), Deps{})
+	require.ErrorContains(t, err, "BROKER_NATS_XKEY_SEED_FILE and EXAMPLE_NEXT_XKEY_SEED_FILE hold the same key")
 }
