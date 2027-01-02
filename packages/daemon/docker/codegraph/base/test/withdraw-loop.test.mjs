@@ -67,6 +67,6 @@ test("a failing marks read in the gc loop is named by a code of its own, never b
     env: bad,
     isWithdrawn: () => false,
   });
-  assert.deepEqual(pass.hooks, [{ ok: false, error: "marks-Error" }]);
+  assert.deepEqual(pass.hooks, [{ ok: false, error: "marks-unknown-backend" }]);
   assert.ok(!JSON.stringify(pass).includes("secret"), JSON.stringify(pass));
 });

@@ -2148,7 +2148,8 @@ class TheImagesCodegraphOnAListedCheckout(unittest.TestCase):
                 command = self.in_dir(s, os.path.join(checkout, "sub") if how == "sub" else checkout, "callers", "Thing")
                 if (code := command.wait()) != 0:
                     s.error(f"codegraph callers exited {code}; stderr:\n{command.stderr()}")
-                log = s.read_log()
+                # The read's own commands: intercept's init before it (the launcher's prepare) is f1's, tested there.
+                log = [line for line in s.read_log() if not line.startswith("intercept ")]
                 if want_base:
                     if log != [f"base read {checkout} -- callers Thing"]:
                         s.error(f"codegraph callers ran {log}, want codegraph-base read {checkout} -- callers Thing alone")
