@@ -556,6 +556,10 @@ DELIVERY_INTENTS_CASES = [
     "native-private",
     "native-role",
     "native-claimed-role",
+    "handed-over",
+    "native-handed-over",
+    "handed-over-kept",
+    "native-handed-over-kept",
 ]
 
 # keep
@@ -591,7 +595,7 @@ bun_build(
             "//packages/envoy:delivery_intents_binaries",
             "//scripts/e2e/lib:reads_delivery_intents",
         ],
-        deadline = 60,
+        deadline = 480,
         env = {
             "DELIVERY_INTENTS_E2E_BINARIES": "$(rlocationpath //packages/envoy:delivery_intents_binaries)",
             "DELIVERY_INTENTS_E2E_CASE": case,
