@@ -1,5 +1,5 @@
 kind: Added
-body: Release the listed Legion command-line programs for Linux and macOS on amd64 and arm64 as GitHub assets and npm platform packages.
+body: Release the listed Legion command-line programs for Linux and macOS on amd64 and arm64 as GitHub assets and npm platform packages. The ship check verifies that both packed Envoy binaries detect an Oh My Pi parent without a session.
 time: 2026-12-30T20:03:57Z
 custom:
   Issue: INFRA-3469
