@@ -1,9 +1,13 @@
-import type { HeartbeatMailRequest, RoleReleaseMode } from "@legion/contracts/envoy-native";
+import type {
+  HeartbeatMailRequest,
+  RoleLeaseRead,
+  RoleReleaseMode,
+} from "@legion/contracts/envoy-native";
 import type { NativeClock } from "./clock";
 import type { SessionMailOptions } from "./follows";
 import type { HeartbeatAnswer } from "./heartbeat";
 import type { MailHost, MailStatus, RoleName, SessionMailHost, TopicChange } from "./host";
-import type { RoleHolder } from "./lease";
+import type { Definite } from "./lease";
 import type { TakeOrder } from "./mail-agent-stream";
 import type { RoleActorOptions } from "./role-actor";
 import type { SessionActorOptions } from "./session-actor";
@@ -42,7 +46,7 @@ export type NativeMailOptions = CommonOptions &
       }
   );
 
-export type { RoleHolder };
+export type RoleHolder = Definite<RoleLeaseRead> | "not-known";
 
 export interface Ended {
   readonly handled: readonly string[];

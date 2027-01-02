@@ -65,10 +65,7 @@ import {
   notAllowed,
   openCalls as openLeaseCalls,
   putOff,
-  type ReadPutOff,
-  type RoleHolder,
   readAnswered,
-  readPutOff,
   released,
   rightsChanged,
   sent,
@@ -160,7 +157,7 @@ export type RoleAct =
   | {
       readonly kind: "holder";
       readonly ask: number;
-      readonly answer: RoleHolder;
+      readonly answer: Definite<RoleLeaseRead> | "not-known";
     }
   | {
       readonly kind: "line";
@@ -550,15 +547,7 @@ class Step {
     const { lease } = this.#role;
     const { random } = this.#role.inputs;
     if (answer.result === "unavailable") {
-      if (verb !== "read") {
-        this.#set({ lease: putOff(lease, call, answer.retry_after_ms, now, random) });
-        return;
-      }
-      const read = answer as ReadPutOff;
-      const { holder_epoch } = read;
-      if (holder_epoch !== undefined)
-        this.#reply(({ after }) => call > after, { ...read, holder_epoch });
-      this.#set({ lease: readPutOff(lease, call, read, now, random) });
+      this.#set({ lease: putOff(lease, call, answer.retry_after_ms, now, random) });
       return;
     }
     switch (verb) {
@@ -579,7 +568,7 @@ class Step {
     }
   }
 
-  #reply(which: (question: Question) => boolean, answer: RoleHolder) {
+  #reply(which: (question: Question) => boolean, answer: Definite<RoleLeaseRead> | "not-known") {
     const { questions } = this.#role;
     for (const question of questions) {
       if (which(question)) this.#acts.push({ kind: "holder", ask: question.ask, answer });
