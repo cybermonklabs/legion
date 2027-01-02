@@ -159,7 +159,7 @@ function intervalRevisions(selected: string, scanned = "") {
   return `WITH
     (SELECT maxOrNull(epoch) FROM events.session_intervals_epochs) AS active_epoch,
     member_batches AS (
-      SELECT host, batch, session_id FROM events.session_batches
+      SELECT host, batch FROM events.session_batches
       WHERE ${scanned}(host, session_id) IN ${selected}
     ), committed AS (
       SELECT host, batch, toInt64(_block_number) AS block, toNullable(loaded_at) AS loaded_at
@@ -168,7 +168,9 @@ function intervalRevisions(selected: string, scanned = "") {
       SELECT b.host AS host, b.session_id AS session_id, max(l.block) AS latest_block,
         count() AS batch_count,
         countIf(isNull(l.loaded_at) OR l.loaded_at >= ${observed}) AS unproven_batches
-      FROM member_batches AS b LEFT JOIN committed AS l ON (b.host, b.batch) = (l.host, l.batch)
+      FROM events.session_batches AS b LEFT JOIN committed AS l ON (b.host, b.batch) = (l.host, l.batch)
+        AND (l.host, l.batch) IN (SELECT host, batch FROM member_batches)
+      WHERE (b.host, b.batch) IN (SELECT host, batch FROM member_batches)
       GROUP BY b.host, b.session_id
     ), latest_invalidation AS (
       SELECT host, session_id, maxOrNull(toInt64(_block_number)) AS latest_block,
