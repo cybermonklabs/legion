@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 func (p *reachSession) sendsToARole(t *testing.T, as string) native.RoleSendAnswer {
@@ -40,7 +42,7 @@ func (p *reachSession) sendsToARole(t *testing.T, as string) native.RoleSendAnsw
 	if err != nil {
 		t.Fatal(err)
 	}
-	said := p.asks(t, subject, replies, body)
+	said := p.asks(t, subject, replies, id.New(), body)
 	answer, err := native.DecodeRoleSendAnswer(said)
 	if err != nil {
 		t.Fatalf("read the role service's answer %q: %v", said, err)
@@ -55,7 +57,7 @@ func (p *reachSession) readsMail(t *testing.T, request native.SessionMailRequest
 	if err != nil {
 		t.Fatal(err)
 	}
-	said := p.asksReadService(t, native.SessionCallVerbMail, body)
+	said := p.asksReadService(t, native.SessionCallVerbMail, request.RequestID, body)
 	answer, err := native.DecodeSessionMailAnswer(said)
 	if err != nil || answer.Result == nil {
 		t.Fatalf("the read service answers %s %q (%v), want a page", p.name, said, err)
@@ -80,16 +82,6 @@ func (s *reachStand) lastInMailbox(t *testing.T, mailbox string) string {
 		t.Fatal(err)
 	}
 	return string(stored.Data)
-}
-
-// writerOfMail is a login whose rights reach into the mailboxes: the listener's on today's servers, and on the new
-// servers, where no program but fan-out has such a right, one in the mailboxes' own account.
-func (s *reachStand) writerOfMail(t *testing.T) *nats.Conn {
-	t.Helper()
-	if s.native != nil {
-		return s.maker(native.MailboxStream)
-	}
-	return s.requireIn(t, s.hub, program{kind: config.NATSListener, user: config.NATSService{Kind: config.NATSListener}.User(), inbox: "_INBOX_test"})
 }
 
 func addressed(t *testing.T) func(subject string, err error) string {
@@ -154,14 +146,15 @@ func (s *reachStand) requireOwnMailAlone(t *testing.T, transport, address string
 		if got := me.readsMail(t, named); slices.ContainsFunc(got.Copies, isTheirs) {
 			t.Errorf("the session gets the mail of the other: %+v", got.Copies)
 		}
+		requestID := id.New()
 		receipt, err := native.EncodeSessionReceiptRequest(native.SessionReceiptRequest{
-			RequestID: id.New(), MailboxID: page.MailboxID, LogID: page.LogID,
+			RequestID: requestID, MailboxID: page.MailboxID, LogID: page.LogID,
 			Places: map[string]native.SessionPlace{other.name: {Seq: held.Seq, LogID: held.LogID, LogSeq: held.LogSeq}},
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("the read service answers a receipt for the other session %s", me.asksReadService(t, native.SessionCallVerbReceipt, receipt))
+		t.Logf("the read service answers a receipt for the other session %s", me.asksReadService(t, native.SessionCallVerbReceipt, requestID, receipt))
 		other.requireHolds(t, theirs)
 	})
 
@@ -204,9 +197,10 @@ func (s *reachStand) requireOwnMailAlone(t *testing.T, transport, address string
 		}
 	})
 
-	t.Run("a login that reaches the mailboxes writes the same mail", func(t *testing.T) {
+	t.Run("a login with fan-out's rights writes the same mail", func(t *testing.T) {
 		const planted = "planted"
-		if err := ask(t, s.writerOfMail(t), mailbox, planted); err != nil {
+		writer := s.requireIn(t, s.sessions[0], program{kind: config.NATSFanout, user: natscred.FanoutUser, inbox: natsgrant.FanoutInbox})
+		if err := ask(t, writer, mailbox, planted); err != nil {
 			t.Fatalf("the write to the other's mailbox ends with %v, so the refusals above show nothing", err)
 		}
 		if last := s.lastInMailbox(t, mailbox); last != planted {

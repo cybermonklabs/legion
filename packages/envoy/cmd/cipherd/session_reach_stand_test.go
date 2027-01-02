@@ -469,10 +469,11 @@ func (p *reachSession) requireGets(t *testing.T, names ...string) {
 	}
 }
 
-// asks sends one request of the session's own, with the rights that it has, and answers what comes back.
-func (p *reachSession) asks(t *testing.T, subject, replies string, body []byte) []byte {
+// asks sends one request of the session's own, with the rights that it has, and answers what comes back. The read
+// service names its answer by the request's ID, and the role service takes the reply that the request names.
+func (p *reachSession) asks(t *testing.T, subject, replies, requestID string, body []byte) []byte {
 	t.Helper()
-	answers, err := p.conn.SubscribeSync(replies + "." + id.New())
+	answers, err := p.conn.SubscribeSync(replies + "." + requestID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -492,7 +493,7 @@ func (p *reachSession) asks(t *testing.T, subject, replies string, body []byte) 
 }
 
 // asksReadService sends body as the session's call of one verb to the read service.
-func (p *reachSession) asksReadService(t *testing.T, verb string, body []byte) []byte {
+func (p *reachSession) asksReadService(t *testing.T, verb, requestID string, body []byte) []byte {
 	t.Helper()
 	subject, err := native.SessionServiceSubject(verb, p.name, p.contextID)
 	if err != nil {
@@ -502,5 +503,5 @@ func (p *reachSession) asksReadService(t *testing.T, verb string, body []byte) [
 	if err != nil {
 		t.Fatal(err)
 	}
-	return p.asks(t, subject, replies, body)
+	return p.asks(t, subject, replies, requestID, body)
 }
