@@ -16,7 +16,8 @@ const registrationsRefusedMetric = "envoy_registrations_refused_total"
 const subscribeRoute = "/v1/interests/subscribe"
 
 type registrationRefusals struct {
-	refused *metrics.FixedCounter
+	refused     *metrics.FixedCounter
+	unavailable func(refusal.Cause)
 }
 
 func newRegistrationRefusals(met *metrics.Registry) *registrationRefusals {
@@ -30,13 +31,28 @@ func newRegistrationRefusals(met *metrics.Registry) *registrationRefusals {
 		metrics.Label{Name: "cause", Values: names})}
 }
 
+func (c *registrationRefusals) telling(unavailable func(refusal.Cause)) *registrationRefusals {
+	told := &registrationRefusals{unavailable: unavailable}
+	if c != nil {
+		told.refused = c.refused
+	}
+	return told
+}
+
+func (c *registrationRefusals) refuse(r *http.Request, cause refusal.Cause, status int) {
+	if c != nil && c.unavailable != nil && status == http.StatusServiceUnavailable {
+		c.unavailable(cause)
+	}
+	c.count(r, cause)
+}
+
 func isRegistration(r *http.Request) bool {
 	return r.URL.Path == subscribeRoute &&
 		(r.URL.RawPath == "" || strings.Count(r.URL.EscapedPath(), "/") == strings.Count(subscribeRoute, "/"))
 }
 
 func (c *registrationRefusals) count(r *http.Request, cause refusal.Cause) {
-	if c == nil || !isRegistration(r) {
+	if c == nil || c.refused == nil || !isRegistration(r) {
 		return
 	}
 	if answer, wrapped := r.Context().Value(registrationAnswerKey{}).(*registrationAnswer); wrapped {
@@ -97,21 +113,21 @@ func (c *registrationRefusals) countUncaused(logger *logging.Logger, next http.H
 }
 
 func (c *registrationRefusals) writeError(w http.ResponseWriter, r *http.Request, cause refusal.Cause, status int, message string, expected ...string) {
-	c.count(r, cause)
+	c.refuse(r, cause, status)
 	writeJSONError(w, status, message, expected...)
 }
 
 func (c *registrationRefusals) writeJSON(w http.ResponseWriter, r *http.Request, cause refusal.Cause, status int, value any) {
-	c.count(r, cause)
+	c.refuse(r, cause, status)
 	writeJSON(w, status, value)
 }
 
 func (c *registrationRefusals) writeStoreError(ctx context.Context, w http.ResponseWriter, r *http.Request, cause refusal.Cause, err error, status int) {
-	c.count(r, cause)
+	c.refuse(r, cause, status)
 	writeStoreError(ctx, w, err, status)
 }
 
 func (c *registrationRefusals) writeBusUnavailable(w http.ResponseWriter, r *http.Request, cause refusal.Cause, err error) {
-	c.count(r, cause)
+	c.refuse(r, cause, http.StatusServiceUnavailable)
 	writeBusUnavailable(w, err)
 }

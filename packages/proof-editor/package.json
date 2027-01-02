@@ -78,6 +78,11 @@
       "bun": "./src/pending-edits.ts",
       "default": "./src/pending-edits.ts"
     },
+    "./table-frame-dom": {
+      "types": "./src/table-frame-dom.ts",
+      "bun": "./src/table-frame-dom.ts",
+      "default": "./src/table-frame-dom.ts"
+    },
     "./table-rows": {
       "types": "./src/table-rows.ts",
       "bun": "./src/table-rows.ts",
@@ -150,12 +155,15 @@
     "lib0": "^0.2.119",
     "mdast-util-directive": "^3.1.0",
     "mdast-util-from-markdown": "2.0.3",
+    "mdast-util-gfm-autolink-literal": "^2.0.1",
+    "mdast-util-gfm-table": "^2.0.0",
     "mdast-util-gfm-task-list-item": "2.0.0",
     "mdast-util-to-markdown": "^2.1.2",
     "micromark-core-commonmark": "^2.0.3",
     "micromark-factory-space": "^2.0.1",
     "micromark-factory-whitespace": "^2.0.1",
     "micromark-util-character": "^2.1.1",
+    "micromark-util-decode-string": "^2.0.1",
     "micromark-util-html-tag-name": "^2.0.1",
     "micromark-util-symbol": "^2.0.1",
     "micromark-util-types": "^2.0.2",
@@ -166,7 +174,6 @@
     "prosemirror-state": "catalog:",
     "remark-frontmatter": "^5.0.0",
     "remark-gfm": "^4.0.1",
-    "remark-inline-links": "^7.0.0",
     "remark-parse": "^11.0.0",
     "remark-stringify": "^11.0.0",
     "unified": "^11.0.0",

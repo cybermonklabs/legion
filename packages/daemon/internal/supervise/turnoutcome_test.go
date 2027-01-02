@@ -1,6 +1,7 @@
 package supervise
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -44,6 +45,57 @@ func TestTheRefusedRunIsTheSameWhateverOrderTheReportsArriveIn(t *testing.T) {
 				t.Errorf("last refusal %q, want the provider's words", got)
 			}
 		})
+	}
+}
+
+func TestAShimTurnRefusedForCapacityCountsOnceAndOnlyAfterItsTurnIsStored(t *testing.T) {
+	t.Parallel()
+	h := workingClaim(t, pacedDeps(wakeRate))
+	pacer := h.deps.WakePace.Pacer
+	other := h.machineFor(wakeClaim(secondToken, StateIdle))
+	refused := func(m *Machine, sequence uint64, status int) error {
+		c := m.Claim()
+		err := m.Handle(h.ctx, RequestTurnOutcome{Claim: c.Token, Generation: c.Generation, Sequence: sequence,
+			Refused: true, Message: "overloaded_error: Overloaded", HTTPStatus: status})
+		h.settle(m)
+		return err
+	}
+	held := func(why string, want bool) {
+		t.Helper()
+		if hold := pacer.CapacityHold(); (hold != nil) != want {
+			t.Fatalf("%s: capacity hold %+v, want a hold %t", why, hold, want)
+		}
+	}
+
+	for _, sent := range []string{"the first report", "the same report again"} {
+		if err := refused(h.m, 1, 429); err != nil {
+			t.Fatalf("%s of the worker's refused turn: %v", sent, err)
+		}
+	}
+	h.errorTurn(StreamPromptResult{Error: "overloaded_error: Overloaded", HTTPStatus: 429, TurnSequence: 1})
+	if err := refused(other, 1, 529); err != nil {
+		t.Fatalf("the tester's refused turn: %v", err)
+	}
+	held("a turn reported twice and by its prompt's result, and one turn of another claim", false)
+
+	h.store.fail("PutClaim", errBoom)
+	_ = refused(other, 2, 429)
+	held("a third refused turn whose claim write did not land", false)
+
+	h.store.fail("PutClaim", nil)
+	if err := refused(other, 2, 429); err != nil {
+		t.Fatalf("the tester's turn reported again after the store came back: %v", err)
+	}
+	hold := pacer.CapacityHold()
+	if hold == nil || len(hold.Cause) != 3 {
+		t.Fatalf("after the owed write landed the hold is %+v, want it held by three refused turns", hold)
+	}
+	var reports []string
+	for _, cause := range hold.Cause {
+		reports = append(reports, fmt.Sprintf("%s %d", cause.Claim, cause.Status))
+	}
+	if got, want := strings.Join(reports, ", "), fmt.Sprintf("%s 429, %s 529, %s 429", testToken, secondToken, secondToken); got != want {
+		t.Fatalf("the hold's reports are %s, want %s", got, want)
 	}
 }
 

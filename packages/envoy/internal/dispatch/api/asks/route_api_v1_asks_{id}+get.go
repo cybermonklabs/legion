@@ -17,7 +17,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:   routing.SightPath,
 	Description: "Read one ask with its replies, edit history, answers and followers, plus claimant (the session holding its issue's claim) and route (its issue's route), whom a person's answer and replies also reach, and route_holder (the live session that route reaches now: the session itself or the role's holder); each is null when absent, route_holder also when nobody holds the route or the caller may not see who does or the role's project, or when the Envoy listener did not answer, and all are null on a project document's ask." +
-		" answers lists user-authored answers in write order, oldest first.",
+		" answers lists user-authored answers in write order, oldest first. followers leaves out a session that the caller may not see.",
 	Handler:   askRoute((*askroutes.Routes).Get),
 	Successor: core.SuccessorIs(http.MethodGet, "/asks/{id}"),
 	ID:        &routing.IDRoute{Kind: "ask", NotFound: apicode.NotFound},

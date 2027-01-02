@@ -1063,6 +1063,11 @@ export const restoreNotices: readonly RestoreNotice[] = [
   },
   { channel: "dispatch_github_read_attempts", from: "github_read_attempts", payload: "new.read" },
   {
+    channel: "dispatch_item_claim_marks",
+    payload: "''",
+    tables: ["pull_request_item_claim_marks"],
+  },
+  {
     channel: "dispatch_merge_window",
     payload: "''",
     tables: [
