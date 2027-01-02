@@ -255,6 +255,7 @@ go_test(
         "dispatch_web_search_test.go",
         "early_family_test.go",
         "eventstore_backup_test.go",
+        "eventstore_reader_sign_in_test.go",
         "eventstore_reader_token_test.go",
         "eventstore_test.go",
         "export_test.go",

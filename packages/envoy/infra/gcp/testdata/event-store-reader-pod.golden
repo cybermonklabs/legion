@@ -117,6 +117,49 @@
       }
     ],
     "enableServiceLinks": false,
+    "initContainers": [
+      {
+        "args": [
+          "nats-sign-in",
+          "--nats",
+          "nats://example-nats.envoy.svc.cluster.local:4222",
+          "--user",
+          "clickhouse",
+          "--token-file",
+          "/var/run/secrets/envoy/nats-token"
+        ],
+        "command": [
+          "/usr/local/bin/envoy-infra"
+        ],
+        "image": "example.invalid/envoy@sha256:5555555555555555555555555555555555555555555555555555555555555555",
+        "name": "nats-sign-in",
+        "resources": {
+          "limits": {
+            "cpu": "250m",
+            "memory": "512Mi"
+          },
+          "requests": {
+            "cpu": "250m",
+            "memory": "512Mi"
+          }
+        },
+        "securityContext": {
+          "allowPrivilegeEscalation": false,
+          "capabilities": {
+            "drop": [
+              "ALL"
+            ]
+          }
+        },
+        "volumeMounts": [
+          {
+            "mountPath": "/var/run/secrets/envoy",
+            "name": "nats-token",
+            "readOnly": true
+          }
+        ]
+      }
+    ],
     "securityContext": {
       "runAsGroup": 10001,
       "runAsNonRoot": true,

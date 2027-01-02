@@ -40,6 +40,9 @@ Set `protectedConsumers {projects, listenerMachineIds}` for a generated static l
   A gate protects only a resource that depends on it (`dependsOn`): with `--continue-on-error`, an update whose gate is refused still applies each resource that does not.
 - [`envoy-infra census readers`](#census-readers): name each reader whose deliveries a store of the hub takes, before a NATS server build refuses such readers.
 - [`envoy-infra fanout sign`](#a-lost-message-stops-fan-out): find out which NATS servers still hold a message that fan-out found lost, and let fan-out go on once all of them show it.
+- `envoy-infra nats-sign-in --nats <URL>[,<URL>...] --user <user> --token-file <path>`: sign in to NATS once as `<user>`, with the token in the file as the password, and exit 0 if NATS admits the login and 1 if it does not.
+  The command does not print the token, and it refuses a URL that holds a user name or password.
+  The reader pod of `gcp:EventStore` runs it before the reader starts.
 - <a name="envoy-infra-render"></a>`envoy-infra render`: print AWS startup scripts, listener environment or metric filters without Pulumi.
 
 ## Install
@@ -141,6 +144,12 @@ On an existing hub, the Job can retry for up to ten minutes while the auth servi
 The component refuses `natsSeedSecretName` and `natsSeedSecretKey`.
 List the output `readerServiceAccount` in the broker's `BROKER_NATS_SERVICES` as `clickhouse/-/*=<readerServiceAccount>`, with a broker release that has the `clickhouse` service kind.
 The kubelet renews the token before it ends. The reader's liveness probe then fails, and the kubelet restarts the reader, which reads the new token.
+Set `envoyImage` to an Envoy image by digest whose `envoy-infra` has the command `nats-sign-in`.
+Before the reader starts, an init container of its pod runs `envoy-infra nats-sign-in` from that image, with the reader's NATS URLs, its user and its token.
+While NATS refuses that login, the pod stays in that step, so an update whose reader NATS refuses fails when Pulumi's wait for the Deployment ends.
+The Deployment replaces its one reader with the `Recreate` strategy, so the old reader has stopped by then.
+So add the `clickhouse` entry to the broker, and let the broker roll out with it, before the update.
+When the broker admits the token, the check passes at its next try and the reader starts, with no other update.
 For in-cluster Dispatch, set `natsInCluster: true` and use the hub's `serviceUrl` as `natsUrl`.
 Pass the hub component in Dispatch's Pulumi `dependsOn` option so the bucket Job and listener finish starting first.
 Set `natsReplicas: 3` and give each listener and Dispatch its own credential.

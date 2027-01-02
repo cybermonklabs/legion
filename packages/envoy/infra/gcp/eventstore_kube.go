@@ -394,7 +394,7 @@ func newEventStoreReader(ctx *pulumi.Context, name string, natsURLs pulumi.Strin
 						"checksum/" + readerName:         secretChecksum(secret),
 					},
 				},
-				Spec: eventStoreReaderPod(s, env),
+				Spec: eventStoreReaderPod(s, env, env.ApplyT(eventStoreReaderSignInArgs).(pulumi.StringArrayOutput)),
 			},
 		},
 	}, append(opts, pulumi.DependsOn([]pulumi.Resource{account, config, secret}))...); err != nil {
@@ -410,6 +410,18 @@ const (
 	eventStoreReaderTokenPath  = natsCredentialDir + "/" + natsTokenFile
 	eventStoreReaderStartPath  = eventStoreReaderStartDir + "/token-mtime"
 )
+
+func eventStoreReaderSignInArgs(env []corev1.EnvVar) []string {
+	value := func(name string) string {
+		for _, v := range env {
+			if v.Name == name && v.Value != nil {
+				return *v.Value
+			}
+		}
+		return ""
+	}
+	return []string{"nats-sign-in", "--nats", value(eventstore.ReaderNATSURLsEnv), "--user", value(eventstore.ReaderNATSUserEnv), "--token-file", eventStoreReaderTokenPath}
+}
 
 func eventStoreReaderStartScript(executable, token, started string) string {
 	password := eventstore.ReaderNATSPasswordEnv
@@ -434,7 +446,7 @@ func eventStoreReaderLiveScript(token, started string, port int) string {
 		"exec wget -q -T 4 -O /dev/null http://127.0.0.1:" + strconv.Itoa(port) + "/ping\n"
 }
 
-func eventStoreReaderPod(s eventStoreSettings, env corev1.EnvVarArrayInput) corev1.PodSpecArgs {
+func eventStoreReaderPod(s eventStoreSettings, env corev1.EnvVarArrayInput, signIn pulumi.StringArrayInput) corev1.PodSpecArgs {
 	_, token := natsTokenCredential(s.natsAudience)
 	started := corev1.VolumeArgs{Name: pulumi.String("started"), EmptyDir: &corev1.EmptyDirVolumeSourceArgs{
 		Medium: pulumi.String("Memory"), SizeLimit: pulumi.String("1Mi"),
@@ -463,12 +475,22 @@ func eventStoreReaderPod(s eventStoreSettings, env corev1.EnvVarArrayInput) core
 		ReadinessProbe:  eventStorePing(eventstore.ReaderHTTPPort, 10, 3),
 		SecurityContext: restrictedContainerSecurity(),
 	}
+	check := corev1.ContainerArgs{
+		Name:            pulumi.String("nats-sign-in"),
+		Image:           pulumi.String(s.envoyImage),
+		Command:         pulumi.StringArray{pulumi.String(core.EnvoyInfraExecutable)},
+		Args:            signIn,
+		Resources:       resources(eventStoreReaderCPU, eventStoreReaderMemory),
+		VolumeMounts:    corev1.VolumeMountArray{natsCredentialMount(token)},
+		SecurityContext: restrictedContainerSecurity(),
+	}
 	return corev1.PodSpecArgs{
 		ServiceAccountName:            pulumi.String(eventStoreReaderName(s.name)),
 		AutomountServiceAccountToken:  pulumi.Bool(false),
 		EnableServiceLinks:            pulumi.Bool(false),
 		TerminationGracePeriodSeconds: pulumi.Int(eventStoreReaderGraceSeconds),
 		SecurityContext:               restrictedPodSecurity(eventstore.ReaderUID),
+		InitContainers:                corev1.ContainerArray{check},
 		Containers:                    corev1.ContainerArray{reader},
 		Volumes: corev1.VolumeArray{
 			corev1.VolumeArgs{Name: pulumi.String("config"), ConfigMap: &corev1.ConfigMapVolumeSourceArgs{Name: pulumi.String(eventStoreReaderName(s.name))}},

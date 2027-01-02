@@ -1161,7 +1161,11 @@
     "TestClusteredHubBucketProvisioningChecksOperatorModes/the_removed_seed_secret",
     "TestClusteredHubBucketProvisioningChecksOperatorModes/the_removed_seed_key",
     "TestClusteredHubBucketProvisioningChecksOperatorModes/a_token_listener_with_automatic_stream_creation",
-    "TestClusteredHubBucketProvisioningChecksOperatorModes/a_token_listener_of_the_hub's_own"
+    "TestClusteredHubBucketProvisioningChecksOperatorModes/a_token_listener_of_the_hub's_own",
+    "TestEventStoreReaderPodSignsInBeforeTheReaderStarts",
+    "TestEventStoreResolverRefusesInvalidInputs/no_Envoy_image",
+    "TestEventStoreResolverRefusesInvalidInputs/an_Envoy_image_without_a_digest",
+    "TestEventStoreRefusesASeedInAnyPlainInput/envoyImage"
   ],
   "//packages/envoy/infra/provider:provider_test": [
     "TestConstructRefusesAFractionInEveryIntegerInput",

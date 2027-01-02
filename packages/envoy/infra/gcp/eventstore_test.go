@@ -29,6 +29,7 @@ const (
 	eventStoreServerURL  = "nats://example-nats.envoy.svc.cluster.local:4222"
 	eventStoreImage      = "example.invalid/clickhouse-server@sha256:3333333333333333333333333333333333333333333333333333333333333333"
 	eventStoreReaderImg  = "example.invalid/connect@sha256:4444444444444444444444444444444444444444444444444444444444444444"
+	eventStoreEnvoyImg   = "example.invalid/envoy@sha256:5555555555555555555555555555555555555555555555555555555555555555"
 	eventStoreURN        = "urn:pulumi:s::p::" + eventStoreType + "::example-store"
 	eventStoreProviderOf = "urn:pulumi:s::p::" + eventStoreType + "$" + kubernetesProviderType + "::event-store-kubernetes::"
 )
@@ -48,6 +49,7 @@ func eventStoreArgs() *gcp.EventStoreArgs {
 		Namespace:        "event-store",
 		Image:            eventStoreImage,
 		ReaderImage:      eventStoreReaderImg,
+		EnvoyImage:       eventStoreEnvoyImg,
 		NatsUrls:         pulumi.ToStringArray([]string{eventStoreServerURL}),
 		NatsAudience:     eventStoreNatsAudience,
 		ClientNamespaces: []string{"dispatch"},
@@ -395,6 +397,8 @@ func TestEventStoreResolverRefusesInvalidInputs(t *testing.T) {
 
 		{"an image without a digest", func(a *A) { a.Image = "clickhouse/clickhouse-server:26.8" }, "image", []string{`image "clickhouse/clickhouse-server:26.8"`, "@sha256:"}},
 		{"a reader image without a digest", func(a *A) { a.ReaderImage = "redpandadata/connect:4.123.0" }, "readerImage", []string{"@sha256:"}},
+		{"no Envoy image", func(a *A) { a.EnvoyImage = "" }, "envoyImage", []string{"envoyImage is required", "envoy-infra nats-sign-in", "NATS refuses fails"}},
+		{"an Envoy image without a digest", func(a *A) { a.EnvoyImage = "example.invalid/envoy:latest" }, "envoyImage", []string{`envoyImage "example.invalid/envoy:latest"`, "@sha256:"}},
 
 		{"diskSizeGb 9", func(a *A) { a.DiskSizeGb = pulumi.IntRef(9) }, "diskSizeGb", []string{"diskSizeGb 9 must be at least 10", "pd-balanced"}},
 		{"diskSizeGb 0", func(a *A) { a.DiskSizeGb = pulumi.IntRef(0) }, "diskSizeGb", []string{"diskSizeGb 0 must be at least 10"}},
@@ -500,6 +504,7 @@ func eventStoreSeedRows() []struct {
 		{"name", func(a *A, s string) { a.Name = &s }},
 		{"image", func(a *A, s string) { a.Image = "example.invalid/" + s + "@sha256:" + strings.Repeat("0", 64) }},
 		{"readerImage", func(a *A, s string) { a.ReaderImage = s }},
+		{"envoyImage", func(a *A, s string) { a.EnvoyImage = s }},
 		{"storageClassName", func(a *A, s string) { a.StorageClassName = &s }},
 		{"cpu", func(a *A, s string) { a.Cpu = &s }},
 		{"memory", func(a *A, s string) { a.Memory = &s }},
@@ -592,6 +597,7 @@ func eventStoreConstructInputs() map[string]property.Value {
 		"namespace":        property.New("event-store"),
 		"image":            property.New(eventStoreImage),
 		"readerImage":      property.New(eventStoreReaderImg),
+		"envoyImage":       property.New(eventStoreEnvoyImg),
 		"natsAudience":     property.New(eventStoreNatsAudience),
 		"clientNamespaces": stringArray("dispatch"),
 	}

@@ -699,11 +699,11 @@ func TestSchemaServesTheEventStoreComponent(t *testing.T) {
 	require.True(t, ok, "the schema lists envoy-infra:gcp:EventStore")
 	require.True(t, store.IsComponent)
 	require.ElementsMatch(t, []string{
-		"kubeconfig", "namespace", "name", "image", "readerImage", "diskSizeGb", "storageClassName", "cpu", "memory",
+		"kubeconfig", "namespace", "name", "image", "readerImage", "envoyImage", "diskSizeGb", "storageClassName", "cpu", "memory",
 		"natsUrls", "natsAudience", "natsSeedSecretName", "natsSeedSecretKey", "clientNamespaces", "replicas", "backup",
 	}, slices.Collect(maps.Keys(store.InputProperties)))
 	require.ElementsMatch(t, []string{
-		"kubeconfig", "namespace", "image", "readerImage", "natsUrls", "natsAudience", "clientNamespaces",
+		"kubeconfig", "namespace", "image", "readerImage", "envoyImage", "natsUrls", "natsAudience", "clientNamespaces",
 	}, store.RequiredInputs)
 	for name, in := range store.InputProperties {
 		require.Equal(t, name == "kubeconfig", in.Secret, "only kubeconfig is a secret input, not %s", name)
@@ -713,6 +713,7 @@ func TestSchemaServesTheEventStoreComponent(t *testing.T) {
 	require.Equal(t, "array", store.InputProperties["natsUrls"].Type)
 	require.Equal(t, "string", store.InputProperties["natsUrls"].Items.Type)
 	require.True(t, store.InputProperties["image"].Plain)
+	require.True(t, store.InputProperties["envoyImage"].Plain)
 	require.Equal(t, "#/types/envoy-infra:gcp:EventStoreBackup", store.InputProperties["backup"].Ref)
 	backup := servedSchema(t).Types["envoy-infra:gcp:EventStoreBackup"]
 	require.ElementsMatch(t, []string{"schedule", "keep", "bucket", "location", "prefix", "accountId"}, slices.Collect(maps.Keys(backup.Properties)))

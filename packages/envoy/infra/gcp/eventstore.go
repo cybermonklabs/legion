@@ -35,6 +35,7 @@ type EventStoreArgs struct {
 	Name               *string                 `pulumi:"name,optional"`
 	Image              string                  `pulumi:"image"`
 	ReaderImage        string                  `pulumi:"readerImage"`
+	EnvoyImage         string                  `pulumi:"envoyImage"`
 	DiskSizeGb         *int                    `pulumi:"diskSizeGb,optional"`
 	StorageClassName   *string                 `pulumi:"storageClassName,optional"`
 	Cpu                *string                 `pulumi:"cpu,optional"`
@@ -80,18 +81,18 @@ type EventStore struct {
 }
 
 type eventStoreSettings struct {
-	name, namespace       string
-	image, readerImage    string
-	diskSizeGb            int
-	storageClassName      string
-	cpu, memory           string
-	natsAudience          string
-	clientNamespaces      []string
-	configXML, accessSync string
-	readerConfig          string
-	replicas              int
-	keeperHosts           []string
-	backup                *eventStoreBackup
+	name, namespace                string
+	image, readerImage, envoyImage string
+	diskSizeGb                     int
+	storageClassName               string
+	cpu, memory                    string
+	natsAudience                   string
+	clientNamespaces               []string
+	configXML, accessSync          string
+	readerConfig                   string
+	replicas                       int
+	keeperHosts                    []string
+	backup                         *eventStoreBackup
 }
 
 func (s eventStoreSettings) address() string {
@@ -113,7 +114,7 @@ func (s eventStoreSettings) readerServiceAccount() string {
 func eventStoreSeededInput(args *EventStoreArgs) (string, bool) {
 	type field struct{ path, value string }
 	fields := []field{
-		{"namespace", args.Namespace}, {"image", args.Image}, {"readerImage", args.ReaderImage}, {"natsAudience", args.NatsAudience},
+		{"namespace", args.Namespace}, {"image", args.Image}, {"readerImage", args.ReaderImage}, {"envoyImage", args.EnvoyImage}, {"natsAudience", args.NatsAudience},
 		{"natsSeedSecretName", args.NatsSeedSecretName}, {"natsSeedSecretKey", args.NatsSeedSecretKey},
 	}
 	for path, value := range map[string]*string{"name": args.Name, "storageClassName": args.StorageClassName, "cpu": args.Cpu, "memory": args.Memory} {
@@ -170,12 +171,16 @@ func newEventStoreSettings(args *EventStoreArgs) (eventStoreSettings, error) {
 	if !dnsLabel(s.namespace) {
 		return eventStoreSettings{}, core.InputErrorf("namespace", "namespace %q must be a DNS label", s.namespace)
 	}
-	for _, image := range []struct{ input, ref string }{{"image", args.Image}, {"readerImage", args.ReaderImage}} {
+	if args.EnvoyImage == "" {
+		return eventStoreSettings{}, core.InputErrorf("envoyImage", "envoyImage is required: before the reader starts, its pod signs in to NATS as the reader does with envoy-infra nats-sign-in from this image, "+
+			"so that an update whose reader NATS refuses fails; give an Envoy image by digest whose envoy-infra has that command")
+	}
+	for _, image := range []struct{ input, ref string }{{"image", args.Image}, {"readerImage", args.ReaderImage}, {"envoyImage", args.EnvoyImage}} {
 		if !imageRule.MatchString(image.ref) {
 			return eventStoreSettings{}, core.InputErrorf(image.input, "%s %q must be pinned by digest, as <name>@sha256:<64 lowercase hex digits>", image.input, image.ref)
 		}
 	}
-	s.image, s.readerImage = args.Image, args.ReaderImage
+	s.image, s.readerImage, s.envoyImage = args.Image, args.ReaderImage, args.EnvoyImage
 	if args.DiskSizeGb != nil {
 		if *args.DiskSizeGb < minEventStoreDiskGb {
 			return eventStoreSettings{}, core.InputErrorf("diskSizeGb", "diskSizeGb %d must be at least %d, the least size of a pd-balanced disk", *args.DiskSizeGb, minEventStoreDiskGb)
