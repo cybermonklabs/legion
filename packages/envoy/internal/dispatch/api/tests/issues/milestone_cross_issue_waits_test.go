@@ -4,11 +4,13 @@ package issues_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -139,6 +141,58 @@ func TestMilestoneCrossIssueWaitReadsTheTarget(t *testing.T) {
 	if detail = row.WaitsFor.MilestoneDetails[1]; detail.Ref != ref || !detail.Missing || detail.Name != nil || detail.ExpectedAt != nil {
 		t.Fatalf("the missing reference was dropped or kept stale fields: %+v", detail)
 	}
+}
+
+type milestoneTargetReadCount struct {
+	queries atomic.Int32
+}
+
+func (count *milestoneTargetReadCount) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "member.from_id = named.ref") {
+		count.queries.Add(1)
+	}
+	return ctx
+}
+
+func (*milestoneTargetReadCount) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestMilestoneCrossIssueWaitReadsChangedChainsOneLayerAtATime(t *testing.T) {
+	t.Parallel()
+	const milestones, depth = 30, 3
+	count := &milestoneTargetReadCount{}
+	tour := testserver.NewRouteTourTracing(t, count)
+	owner := tour.Issue(t)
+	writeLayer := func(issue, target string) *httptest.ResponseRecorder {
+		rows := make(map[string]map[string]any, milestones)
+		for i := range milestones {
+			id := fmt.Sprintf("m%02d", i)
+			row := map[string]any{"name": "Milestone " + id}
+			if target != "" {
+				row["waits_for"] = waitsForMilestones(target + "/" + id)
+			}
+			rows[id] = row
+		}
+		response := apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"milestones": rows}, "alice")
+		apitest.WantStatus(t, "write 30 milestones on "+issue, response, http.StatusOK)
+		return response
+	}
+	var target string
+	for range depth {
+		layer := tour.Issue(t).Key
+		writeLayer(layer, target)
+		target = layer
+	}
+
+	count.queries.Store(0)
+	response := writeLayer(owner.Key, target)
+	row := crossIssueMilestone(t, response, "m00")
+	if !slices.Equal(row.WaitsFor.Milestones, []string{target + "/m00"}) {
+		t.Fatalf("the first milestone lost its wait: %+v", row.WaitsFor)
+	}
+	if got := count.queries.Load(); got != depth {
+		t.Fatalf("writing %d milestone waits through %d layers read targets in %d statements, want %d", milestones, depth, got, depth)
+	}
+	t.Logf("%d independent milestone waits read %d layers in %d target statements", milestones, depth, count.queries.Load())
 }
 
 func TestMilestoneCrossIssueWaitRefusesVisibleCircleAndHidesPrivatePath(t *testing.T) {

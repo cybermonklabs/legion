@@ -155,6 +155,7 @@ func checkMilestoneWaitGraph(ctx context.Context, tx pgx.Tx, owner string, recor
 		}
 	}
 	ordered := slices.Sorted(maps.Keys(graph))
+	edited := make([]string, 0, len(changes))
 	for _, id := range ordered {
 		change := changes[id]
 		if change == nil || change.WaitsFor == nil {
@@ -184,14 +185,14 @@ func checkMilestoneWaitGraph(ctx context.Context, tx pgx.Tx, owner string, recor
 			}
 		}
 		graph[id] = replaceMilestoneWaits(owner, before[id], change.WaitsFor.Milestones, summaries.waitTargets)
+		edited = append(edited, id)
 	}
 	walk := milestoneWaitWalk{owner: owner, local: graph, targets: maps.Clone(summaries.waitTargets)}
-	for _, id := range ordered {
-		change := changes[id]
-		if change == nil || change.WaitsFor == nil {
-			continue
-		}
-		if err := walk.rejectCycle(ctx, tx, id, graph[id]); err != nil {
+	if err := walk.loadGraph(ctx, tx, edited); err != nil {
+		return nil, err
+	}
+	for _, id := range edited {
+		if err := walk.rejectCycle(ctx, tx, id); err != nil {
 			return nil, err
 		}
 	}
@@ -204,12 +205,52 @@ type milestoneWaitWalk struct {
 	targets map[string]workflowstore.MilestoneWaitTarget
 }
 
-func (walk *milestoneWaitWalk) rejectCycle(ctx context.Context, q store.Queryer, id string, waits []string) error {
+func (walk *milestoneWaitWalk) loadGraph(ctx context.Context, q store.Queryer, roots []string) error {
+	var frontier []string
+	seen := map[string]bool{}
+	enqueue := func(ref string) {
+		if !seen[ref] {
+			seen[ref] = true
+			frontier = append(frontier, ref)
+		}
+	}
+	for _, id := range roots {
+		enqueue(walk.owner + "/" + id)
+	}
+	for len(frontier) > 0 {
+		layer := frontier
+		frontier = nil
+		if err := walk.load(ctx, q, layer); err != nil {
+			return err
+		}
+		for _, ref := range layer {
+			issue, waits := walk.waitsFrom(ref)
+			for _, wait := range waits {
+				targetIssue, targetID := splitMilestoneWait(issue, wait)
+				enqueue(targetIssue + "/" + targetID)
+			}
+		}
+	}
+	return nil
+}
+
+func (walk *milestoneWaitWalk) waitsFrom(ref string) (string, []string) {
+	issue, id := splitMilestoneWait(walk.owner, ref)
+	if issue == walk.owner {
+		return issue, walk.local[id]
+	}
+	if target := walk.targets[ref].Milestone; target != nil {
+		return issue, target.WaitsFor.Milestones
+	}
+	return issue, nil
+}
+
+func (walk *milestoneWaitWalk) rejectCycle(ctx context.Context, q store.Queryer, id string) error {
 	hidden := map[string]bool{}
 	for {
-		path, err := walk.cycle(ctx, q, id, waits, hidden)
-		if err != nil || len(path) == 0 {
-			return err
+		path := walk.cycle(id, hidden)
+		if len(path) == 0 {
+			return nil
 		}
 		keys := make(map[string]bool, len(path))
 		for _, ref := range path {
@@ -237,7 +278,7 @@ func (walk *milestoneWaitWalk) rejectCycle(ctx context.Context, q store.Queryer,
 	}
 }
 
-func (walk *milestoneWaitWalk) cycle(ctx context.Context, q store.Queryer, id string, waits []string, hidden map[string]bool) ([]string, error) {
+func (walk *milestoneWaitWalk) cycle(id string, hidden map[string]bool) []string {
 	goal := walk.owner + "/" + id
 	var frontier []string
 	previous := map[string]string{}
@@ -252,7 +293,7 @@ func (walk *milestoneWaitWalk) cycle(ctx context.Context, q store.Queryer, id st
 			frontier = append(frontier, next)
 		}
 	}
-	for _, ref := range waits {
+	for _, ref := range walk.local[id] {
 		enqueue(walk.owner, ref, "")
 	}
 	for len(frontier) > 0 {
@@ -262,27 +303,18 @@ func (walk *milestoneWaitWalk) cycle(ctx context.Context, q store.Queryer, id st
 				path = append(path, node)
 			}
 			slices.Reverse(path)
-			return append([]string{goal}, path...), nil
-		}
-		if err := walk.load(ctx, q, frontier); err != nil {
-			return nil, err
+			return append([]string{goal}, path...)
 		}
 		layer := frontier
 		frontier = nil
 		for _, ref := range layer {
-			issue, id := splitMilestoneWait(walk.owner, ref)
-			if issue == walk.owner {
-				for _, next := range walk.local[id] {
-					enqueue(issue, next, ref)
-				}
-			} else if target := walk.targets[ref].Milestone; target != nil {
-				for _, next := range target.WaitsFor.Milestones {
-					enqueue(issue, next, ref)
-				}
+			issue, waits := walk.waitsFrom(ref)
+			for _, wait := range waits {
+				enqueue(issue, wait, ref)
 			}
 		}
 	}
-	return nil, nil
+	return nil
 }
 
 func (walk *milestoneWaitWalk) load(ctx context.Context, q store.Queryer, refs []string) error {
