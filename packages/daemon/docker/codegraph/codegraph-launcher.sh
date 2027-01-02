@@ -157,12 +157,13 @@ listed() {
 # reader DIR: keeps the pod store's base of a shared-page index at DIR that names its base by the store's path, after
 # the checkout moved (INFRA-6812). Its base-reader file holds the path of DIR when codegraph-base wrote the reader
 # record that keeps the base; reading it is a shell builtin, and codegraph-base rewrites the record only when the
-# path differs. Its failure does not stop the read.
+# path differs. Its failure does not stop the read; its one line on stderr, such as a pod store lock that stayed busy
+# through its wait, reaches the caller.
 reader() {
 	[ -f "$1/base-reader" ] && [ -x "$base" ] || return 0
 	recorded=
 	IFS= read -r recorded < "$1/base-reader" || :
-	[ "$recorded" = "$1" ] || "$base" reader "$1" > /dev/null 2>&1 || :
+	[ "$recorded" = "$1" ] || "$base" reader "$1" > /dev/null || :
 }
 # indexed DB: whether DB is an index as intercept reads one, a database with CodeGraph's schema (codegraph-base
 # index-ready). A file that an interrupted init left is none. Without codegraph-base it is false, and so is listed.

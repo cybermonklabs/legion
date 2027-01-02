@@ -668,21 +668,22 @@ async function publishIndex(staging, indexDir, receipt, env) {
   // place and names its container, and no rollback puts a pointer back. That container's record is rewritten at this
   // path first, under its repository's store lock (reader.mjs keepBase; PagesLead's rule A): in a checkout that moved
   // with no read since, the record still names the old path and keeps the base only for the grace period, and gc may
-  // run before the commit (PRCReview at 5ac387ad and 015d7508). The lock to take first is that of the receipt in place,
-  // else the new one's; the pointer is read only under it, also where there is none. keepBase returns the base from
-  // the container's header, since reapContainers may remove the container after the commit. When it fails (an I/O
-  // error, a lock timeout, a container whose base is gone and that the layer therefore refuses), the record stays as it
-  // was and the publish goes on, since it replaces that index: the base-reader file then names no path (markPending),
-  // so a kill before the commit leaves the launcher a refresh to run on its next read (rule B).
+  // run before the commit (PRCReview at 5ac387ad and 015d7508). The lock to take first is that of the receipt in place;
+  // where there is none, a read of the replaced container's header outside any lock only chooses it, and the header is
+  // read again under it. When the replaced index's repository is not the new one's (the checkout's origin changed), the
+  // publish holds both repositories' store locks, in keepBase's one global order (PagesLead, PRCReview at b94886c7).
+  // keepBase returns the base from the container's header, since reapContainers may remove the container after the
+  // commit. When it fails (an I/O error, a lock timeout, a container whose base is gone and that the layer therefore
+  // refuses), the records stay as they were and the publish goes on, since it replaces that index: the base-reader file
+  // then names no path (markPending), so a kill before the commit leaves the launcher a refresh to run on its next read
+  // (rule B).
+  const root = storeRoot(env);
   let replaced = null;
   let pending = false;
   try {
     replaced = await keepBase(target, env, {
-      lock: {
-        root: storeRoot(env),
-        repo: (prior ?? receipt).repo,
-        repositoryId: (prior ?? receipt).repositoryId,
-      },
+      lock: prior && { root, repo: prior.repo, repositoryId: prior.repositoryId },
+      also: { root, repo: receipt.repo, repositoryId: receipt.repositoryId },
     });
   } catch {
     pending = true;

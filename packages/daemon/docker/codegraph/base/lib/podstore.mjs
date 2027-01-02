@@ -141,19 +141,68 @@ export function baseThere(base) {
   }
 }
 
-// Writes the record of container, a path-mode container at its current path, for base (baseOfPath of its header's base
-// path), then deletes the container's records at other paths (its file name holds the layer's random id for it). The
-// caller holds the repository's store lock, which gc and every deletion of a base hold while they read the records:
-// a pass sees the old record or the new one, never neither (PRCReview at 23523518). reader.mjs keepBase calls it.
+// A reader record file's text and times, to put it back as it was: null where there is none. Any other error throws,
+// since an error never reads as "no record" (rule B).
+function recordSnapshot(file) {
+  try {
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile()) return null;
+    const text = fs.readFileSync(file, "utf8");
+    return { file, text, atime: stat.atimeMs / 1000, mtime: stat.mtimeMs / 1000 };
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+function putBack({ file, text, atime, mtime }) {
+  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.tmp`);
+  fs.writeFileSync(tmp, text);
+  fs.utimesSync(tmp, atime, mtime);
+  fs.renameSync(tmp, file);
+}
+
+// Moves the record of container, a path-mode container at its current path, for base (baseOfPath of its header's base
+// path), from the container's records at other paths (its file name holds the layer's random id for it). The move is
+// complete or absent (PagesLead's rule B; PRCReview at b94886c7): write() writes the record at the new path; the caller
+// then reads the pointer again and calls finish(), which deletes the records at other paths, or undo(), which puts every
+// record back as it was (text and times; none at the new path where there was none). After an error in write() nothing
+// changed; after one in finish(), the caller undoes. The caller holds the repository's store lock, which gc and every
+// deletion of a base hold while they read the records, so no pass sees a state between two steps (PRCReview at
+// 23523518). reader.mjs keepBase calls it.
 export function moveReader(base, container) {
-  recordReader(base.repoDir, { generation: base.generation, container });
-  for (const { file, record } of readerRecords(base.repoDir))
-    if (
-      typeof record?.container === "string" &&
-      record.container !== container &&
-      path.basename(record.container) === path.basename(container)
-    )
-      fs.rmSync(file, { force: true });
+  const file = recordFile(base.repoDir, container);
+  const before = recordSnapshot(file);
+  const removed = [];
+  let written = false;
+  return {
+    write() {
+      recordReader(base.repoDir, { generation: base.generation, container });
+      written = true;
+    },
+    finish() {
+      for (const { file: other, record } of readerRecords(base.repoDir))
+        if (
+          typeof record?.container === "string" &&
+          record.container !== container &&
+          path.basename(record.container) === path.basename(container)
+        ) {
+          const snapshot = recordSnapshot(other);
+          fs.rmSync(other, { force: true });
+          if (snapshot) removed.push(snapshot);
+        }
+    },
+    undo() {
+      while (removed.length > 0) {
+        putBack(removed.at(-1));
+        removed.pop();
+      }
+      if (!written) return;
+      if (before) putBack(before);
+      else fs.rmSync(file, { force: true });
+      written = false;
+    },
+  };
 }
 
 // Deletes the stored base of generation in repoDir unless a reader record reads it, under the repository's store lock

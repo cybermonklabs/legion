@@ -2,7 +2,8 @@
 // record names the container's old path. gc keeps the base for READER_GRACE_MS after that path went, and the next
 // codegraph read through the image's launcher rewrites the record at the new path, so gc keeps the base after the grace
 // too. With no read in that time, gc deletes the base, the index fails with "cgcow: base missing", and the next
-// prepare installs it again.
+// prepare installs it again. A read whose rewrite finds the store lock busy through its whole wait says so in one line
+// on stderr, and is the same case (PagesLead, PRCReview at b94886c7).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -20,7 +21,7 @@ import {
 import { ENGINE, HISTORY, ID, publish, REPO } from "./flow-helpers.mjs";
 import { checkoutAt, FAKE_CLI, repo, run, tmpdir } from "./helpers.mjs";
 import { REAL } from "./mutant.mjs";
-import { seedDirect } from "./store-helpers.mjs";
+import { lockStore, seedDirect } from "./store-helpers.mjs";
 import { launcherImage } from "./stub-argv/rows.mjs";
 
 // A checkout prepared in path mode from the first commit's base, with a newer base in the store, so only its record
@@ -106,4 +107,33 @@ test("with no read in the moved checkout past the grace period, gc deletes the b
   assert.match(fixed.out, /CodeGraph base: ready for /);
   assert.equal(query(moved).code, 0, "the index reads again");
   assert.equal(readerRecords(e, ENGINE, ID).length, 1, "the new index's record, and no other");
+});
+
+test("a read whose record rewrite finds the store lock busy says so; past the grace period and gc, the next read installs the index again", async () => {
+  const { e, moved, generation } = await prepared();
+  const index = path.join(moved, ".codegraph");
+  const marker = fs.readFileSync(path.join(index, "base-reader"), "utf8");
+  const held = await lockStore(e.CODEGRAPH_BASES_STORE, REPO, ID);
+  let read;
+  try {
+    read = codegraph(e)(["query", moved], moved);
+  } finally {
+    held.child.kill("SIGKILL");
+    await held.ended;
+  }
+  assert.equal(read.code, 0, read.out);
+  assert.match(read.out, /^codegraph-base reader: the pod store's lock stayed busy for 10 s/m);
+  assert.equal(
+    fs.readFileSync(path.join(index, "base-reader"), "utf8"),
+    marker,
+    "the refresh stays to do"
+  );
+  expireReaders(e);
+  await collectRepository(e.CODEGRAPH_BASES_STORE, REPO, ID);
+  assert.ok(!storedGenerations(e, ENGINE, ID).includes(generation), "control: gc deleted the base");
+  // A direct open may now fail (README.md); the read through the launcher installs the index again.
+  const fixed = codegraph(e)(["query", moved], moved);
+  assert.equal(fixed.code, 0, fixed.out);
+  assert.match(fixed.out, /CodeGraph base: ready for /);
+  assert.equal(query(moved).code, 0, "the index reads again");
 });

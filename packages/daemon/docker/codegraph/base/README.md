@@ -22,3 +22,14 @@ the new path. Until then, gc keeps the base for **24 hours** after the old path 
 reads the moved checkout's index in those 24 hours, gc deletes the base. The index then fails with
 `cgcow: base missing or unreadable` when SQLite opens it directly. The next `codegraph` read through the image's
 `codegraph` finds no usable index and installs it again, as do `codegraph init` and `codegraph-base prepare`.
+
+The rewrite waits up to 10 seconds for the pod store's lock of the base's repository. If another process holds that
+lock for the whole wait, the read goes on without the rewrite and prints one line on stderr:
+`codegraph-base reader: the pod store's lock stayed busy for 10 s, ...`. The next read tries again. If no read succeeds
+in the 24 hours, the base is deleted and the index is installed again, as above.
+
+A prepare that replaces a path-mode index also rewrites the replaced index's record at the current path before it
+commits, under the store lock of the replaced index's repository and, when the new index is for another repository
+(the checkout's origin changed), under that repository's lock too. If the index directory has no `base-receipt.json`,
+prepare first reads the container's header without a lock to learn which repository's lock to take. A gc pass that
+runs between that read and the lock is the same 24-hour case as above.

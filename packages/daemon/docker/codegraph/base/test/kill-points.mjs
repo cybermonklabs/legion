@@ -27,8 +27,8 @@ import { launcherImage } from "./stub-argv/rows.mjs";
 const COW_LIB = pathToFileURL(
   path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "lib", "cow.mjs")
 ).href;
-const MIRROR = "github.com/example/legion-mirror";
-const MIRROR_ID = 81950;
+export const MIRROR = "github.com/example/legion-mirror";
+export const MIRROR_ID = 81950;
 
 const repoDirOf = (e, repo, id) =>
   path.join(e.CODEGRAPH_BASES_STORE, ENGINE, ...repo.split("/"), String(id));
@@ -59,7 +59,7 @@ if (process.argv.slice(2).includes("prepare")) {
 
 // A world with REPO's base at commits[0] and MIRROR's at commits[1] in the buckets, and a config that lists both; for
 // "replace", REPO's base at commits[1] is published after the first checkout's first prepare (checkout).
-function world() {
+export function world() {
   const config = writeConfig(tmpdir(), {
     revision: 2,
     sources: [

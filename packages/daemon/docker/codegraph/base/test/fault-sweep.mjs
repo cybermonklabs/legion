@@ -9,11 +9,14 @@
 //   that moved and went unread for the grace period.
 // After each stop: the checkout's index answers a direct query, a read through the image's launcher runs, the records
 // age past the grace period, gc runs, and the index still answers. A refresh or publication that read an error as "no
-// container", or decided a record outside the store lock, loses the base at some N.
+// container", or decided a record outside the store lock, loses the base at some N. A refresh that failed with an I/O
+// error before its base-reader file leaves the reader records as they were, text and times: the record's move is
+// complete or absent (PagesLead's rule B; PRCReview at b94886c7, an error at the pointer's read after the new record).
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import { isDeepStrictEqual } from "node:util";
 import { collectRepository, READER_GRACE_MS } from "../lib/podstore.mjs";
 import { expireReaders, pathEnv, query, repositoryStore } from "./cow.mjs";
 import { ENGINE, HISTORY, ID, publish, REPO } from "./flow-helpers.mjs";
@@ -162,6 +165,23 @@ async function survives(env, checkout) {
 
 const MODE = { eio: "an I/O error", "gc-kill": "a gc pass and a kill" };
 
+// REPO's reader records in the store: the name, text and modification time (in whole milliseconds) of each.
+function recordsState(env) {
+  const dir = path.join(repositoryStore(env, ENGINE, ID), "readers");
+  const names = fs.existsSync(dir) ? fs.readdirSync(dir) : [];
+  return names
+    .filter((name) => name.endsWith(".json") && !name.startsWith("."))
+    .sort()
+    .map((name) => {
+      const file = path.join(dir, name);
+      return {
+        name,
+        text: fs.readFileSync(file, "utf8"),
+        mtime: Math.floor(fs.statSync(file).mtimeMs),
+      };
+    });
+}
+
 // The reader refresh of a moved checkout, stopped at each of its calls in turn: the calls of this part (part of parts,
 // every parts-th call).
 export function refreshSweep(mode, part, parts) {
@@ -205,12 +225,24 @@ export function refreshSweep(mode, part, parts) {
       );
     const failures = [];
     let rounds = 0;
+    let errors = 0;
     for (let at = part; at <= sites.length; at += parts) {
       rounds++;
+      const before = recordsState(env);
       const { result, log, moved } = stop(at, at > reads);
       const reached = lines(log).filter((line) => /^\d+ /.test(line)).length;
       assert.ok(reached >= at, `CONTROL: the refresh reached call ${at} (${sites[at - 1]})`);
-      if (mode === "eio") assert.equal(result.code, 0, result.stderr);
+      if (mode === "eio") {
+        assert.equal(result.code, 0, result.stderr);
+        if (
+          result.stderr.includes("codegraph-base reader:") &&
+          !sites[at - 1].includes("/.codegraph/base-reader")
+        ) {
+          errors++;
+          if (!isDeepStrictEqual(recordsState(env), before))
+            failures.push({ at, site: sites[at - 1], records: "changed by a refresh that failed" });
+        }
+      }
       const lost = await survives(env, moved);
       // The rounds share one world, so a lost base ends the sweep.
       if (lost) {
@@ -218,7 +250,9 @@ export function refreshSweep(mode, part, parts) {
         break;
       }
     }
-    t.diagnostic(`${rounds} stops`);
+    t.diagnostic(`${rounds} stops, ${errors} failed before the base-reader file`);
+    if (mode === "eio")
+      assert.ok(errors > 0, "CONTROL: some stop failed the refresh before its base-reader file");
     assert.deepEqual(failures, [], `of ${rounds} stops`);
   });
 }
