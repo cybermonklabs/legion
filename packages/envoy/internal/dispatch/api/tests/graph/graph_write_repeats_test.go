@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/dispatchops/nodes"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -192,6 +193,10 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 		t.Helper()
 		return apitest.DecodeBody[issues.RiskWrittenForTest](t, response).Address
 	}
+	nodeRef := func(t *testing.T, response *httptest.ResponseRecorder) string {
+		t.Helper()
+		return apitest.DecodeBody[nodes.Node](t, response).Address
+	}
 	type conversion struct {
 		Lens struct {
 			Address *string `json:"address"`
@@ -272,6 +277,23 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 				writer(t, http.MethodPost, under+apitest.NodePath(proposed, "state"), "", map[string]any{"state": graphstore.StateProposed}), http.StatusOK)
 			return routes.Settle(own.Issue, proposed)
 		}, stateAddress},
+		{"constraint at the one address", "repeat-node-constraint", http.StatusCreated, v2Only, func(*testing.T, apitest.NodeRoutes) (string, string, map[string]any) {
+			return http.MethodPost, nodesPath, map[string]any{"issue": own.Issue, "kind": nodes.KindConstraint,
+				"standard": "The lowmoor standard", "reference": "Its notes", "visibility": graphstore.VisibilityAuthor}
+		}, nodeRef},
+		{"lens at the one address", "repeat-node-lens", http.StatusCreated, v2Only, func(*testing.T, apitest.NodeRoutes) (string, string, map[string]any) {
+			return http.MethodPost, nodesPath, map[string]any{"issue": own.Issue, "kind": nodes.KindLens,
+				"on": spec, "lens_kind": "trade-off", "visibility": graphstore.VisibilityAuthor}
+		}, nodeRef},
+		{"risk at the one address", "repeat-node-risk", http.StatusCreated, v2Only, func(t *testing.T, _ apitest.NodeRoutes) (string, string, map[string]any) {
+			return http.MethodPost, nodesPath, map[string]any{"issue": own.Issue, "kind": nodes.KindRisk,
+				"lens": lens(t, graphstore.LensKindPreMortem, graphstore.VisibilityProject).Address, "heading": "The brackenridge cache fills the disk.",
+				"early_warning": "The disk alarm fires.", "prevention": "Cap the cache.", "visibility": graphstore.VisibilityAuthor}
+		}, nodeRef},
+		{"finding at the one address", "repeat-node-finding", http.StatusCreated, v2Only, func(t *testing.T, _ apitest.NodeRoutes) (string, string, map[string]any) {
+			return http.MethodPost, nodesPath, map[string]any{"issue": own.Issue, "kind": nodes.KindFinding,
+				"lens": lens(t, "botec", graphstore.VisibilityProject).Address, "text": "The quillwort index is rebuilt by hand.", "visibility": graphstore.VisibilityAuthor}
+		}, nodeRef},
 	} {
 		for _, version := range row.versions {
 			t.Run("the other session's repeat of the writer's own "+row.name+" on /api/"+version, func(t *testing.T) {
