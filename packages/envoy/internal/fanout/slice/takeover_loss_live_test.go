@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/sjawhar/envoy/internal/fanout/logread"
 	"github.com/sjawhar/envoy/internal/fanout/look"
 	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/fanout/state"
@@ -407,10 +408,15 @@ func TestALostLogKeyGoesByTheMessageThatThePlacesName(t *testing.T) {
 	}
 	kept := rig.stores.Log.Now.Loss
 	logID := rig.logID
+	session := rig.name(0)
+	mark := rig.owedMark(session, own.LogSeq)
+	mark.LogID = look.Identity{Stream: rig.stores.Log.Now.Stream, Loss: lossBefore}.String()
+	rig.standsBehind(session, mark)
+	var start Start
 	taken := 0
 	take := func() native.FanoutLoss {
 		taken++
-		rig.take(fmt.Sprintf("owner-%d", taken))
+		start = rig.take(fmt.Sprintf("owner-%d", taken))
 		loss, _ := rig.loss(native.FanoutLossStoreLog)
 		return loss
 	}
@@ -433,15 +439,30 @@ func TestALostLogKeyGoesByTheMessageThatThePlacesName(t *testing.T) {
 		before    string
 		through   uint64
 		throughAt time.Time
+		// older is the log's stream in the newest copy of the mailboxes before, where these have a new identity.
+		older string
 	}{
-		{"the_same_message", streamBefore, stands, rig.storedAt(bus.Stream, stands), true, lossBefore, stands, rig.storedAt(bus.Stream, stands)},
-		{"the_same_message_under_the_first_value", "", stands, rig.storedAt(bus.Stream, stands), true, "", stands, rig.storedAt(bus.Stream, stands)},
-		{"ended_by_its_age", streamBefore, aged, time.Now().Add(-73 * time.Hour), true, lossBefore, 0, time.Time{}},
-		{"another_message", streamBefore, stands, old, false, kept, 0, time.Time{}},
-		{"no_message", streamBefore, stands + 10, old, false, kept, 0, time.Time{}},
+		{"the_same_message", streamBefore, stands, rig.storedAt(bus.Stream, stands), true, "", stands, rig.storedAt(bus.Stream, stands), ""},
+		{"the_same_message_under_the_first_value", "", stands, rig.storedAt(bus.Stream, stands), true, "", stands, rig.storedAt(bus.Stream, stands), ""},
+		{"ended_by_its_age", streamBefore, aged, time.Now().Add(-73 * time.Hour), true, lossBefore, 0, time.Time{}, ""},
+		{"another_message", streamBefore, stands, old, false, kept, 0, time.Time{}, ""},
+		{"no_message", streamBefore, stands + 10, old, false, kept, 0, time.Time{}, ""},
+		{"the_same_message_where_both_stores_were_lost", streamBefore, stands, rig.storedAt(bus.Stream, stands), true, "", stands, rig.storedAt(bus.Stream, stands), streamBefore},
+		{"the_same_message_where_the_mailboxes_alone_were_lost", streamBefore, stands, rig.storedAt(bus.Stream, stands), true, lossBefore, stands, rig.storedAt(bus.Stream, stands), rig.stores.Log.Now.Stream},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			rig.in(t)
+			if c.older != "" {
+				recovered = rig.storedAs(rig.foreign(), native.CopyHeader{
+					MailboxID: identity, LogID: look.Identity{Stream: c.older, Loss: lossBefore}.String(), LogSeq: 1, LogTime: 1, ListSeq: 1,
+					MessageID: messageID, Kind: native.SessionMailCopyKindMessage, Change: 1,
+				})
+				mailboxes := &lossOf{info: logread.Info{LogID: rig.stores.Mailboxes.Now.Stream}}
+				kept = (&losses{mailboxes: mailboxes}).renewal(lossBefore)
+				logID = look.Identity{Stream: rig.stores.Log.Now.Stream, Loss: kept}.String()
+				own.LogID = logID
+				rig.storedAs(rig.foreign(), native.CopyHeader{MailboxID: rig.mailboxID, LogID: logID, LogSeq: 1, LogTime: 1, ListSeq: 1, MessageID: messageID, Kind: native.SessionMailCopyKindMessage, Change: 1})
+			}
 			comesFrom(c.stream)
 			rig.forget(key)
 			place := native.FanoutPlace{LogID: logID, LogSeq: c.seq, LogAt: c.at.UnixNano(), MailboxID: rig.mailboxID, MailboxSeq: rig.lastOf(native.MailboxStream), Began: &native.FanoutBegan{LogID: logID}}
@@ -457,6 +478,9 @@ func TestALostLogKeyGoesByTheMessageThatThePlacesName(t *testing.T) {
 			loss := take()
 			if (loss.Value == kept) != c.value || loss.Before != c.before || loss.Through != c.through || !c.throughAt.IsZero() && loss.At != uint64(c.throughAt.UnixMilli()) {
 				t.Fatalf("the places name message %d of %s, and the log's key is rebuilt as %+v; the copies name the value %s", c.seq, c.at, loss, kept)
+			}
+			if owed := start.Behind[session].OwesSince != 0; c.through != 0 && owed != (c.before == "") {
+				t.Fatalf("a session whose mark counts under %s is owed a gap: %v, want that where the log lost messages since", lossBefore, owed)
 			}
 			if again := take(); again != loss {
 				t.Fatalf("before the first copy under the value the next owner changed the key from %+v to %+v", loss, again)
