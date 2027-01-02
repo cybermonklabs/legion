@@ -163,7 +163,31 @@ func (c *bunCodec) call(request any) ([]byte, error) {
 	return c.out.ReadBytes('\n')
 }
 
-func (c *bunCodec) Read(_ context.Context, pieces []doctext.Piece) ([]doctext.Reading, error) {
+func (c *bunCodec) Read(ctx context.Context, pieces []doctext.Piece) ([]doctext.Reading, error) {
+	readings, err := c.read(ctx, pieces)
+	if err != nil {
+		return nil, err
+	}
+	var again []doctext.Piece
+	var of []*doctext.Writing
+	for index := range readings {
+		if written := readings[index].Written; written != nil && written.Same {
+			piece := pieces[index]
+			piece.Markdown, piece.Source, piece.WriteBack = written.Markdown, doctext.Stored, false
+			again, of = append(again, piece), append(of, written)
+		}
+	}
+	if len(again) == 0 {
+		return readings, nil
+	}
+	counted, err := c.read(ctx, again)
+	for index := range counted {
+		of[index].Counts = counted[index].Counts
+	}
+	return readings, err
+}
+
+func (c *bunCodec) read(_ context.Context, pieces []doctext.Piece) ([]doctext.Reading, error) {
 	type piece struct {
 		Markdown  string   `json:"markdown"`
 		Source    string   `json:"source"`

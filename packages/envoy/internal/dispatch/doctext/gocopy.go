@@ -59,7 +59,15 @@ func writeRun(run Run) Writing {
 	if err := run.Check(); err != nil {
 		return Writing{Refused: err}
 	}
-	return Writing(pmdoc.WritePiece(run.Blocks, run.Before, formOf(run.Place, run.Parent, run.Footnotes)))
+	form := formOf(run.Place, run.Parent, run.Footnotes)
+	written := pmdoc.WritePiece(run.Blocks, run.Before, form)
+	writing := Writing{Markdown: written.Markdown, Starts: written.Starts, Offsets: written.Offsets, Same: written.Same, Refused: written.Refused}
+	if writing.Same {
+		form.Stored = true
+		read := pmdoc.ReadPiece(writing.Markdown, form)
+		writing.Counts = Counts{Elements: read.Elements, Nodes: read.Nodes, Cells: read.Cells}
+	}
+	return writing
 }
 
 func formOf(place Place, parent string, footnotes []string) pmdoc.PieceForm {

@@ -174,9 +174,9 @@ func (a *wordsAsked) take(written []writtenWords) {
 			return
 		}
 		within := doctext.Within{From: base + cut.Text.Start, To: base + cut.Text.End}
-		words[index] = doctext.Change{Inside: &within, Written: doctext.Writing{Markdown: one.Markdown, Same: true}, Grew: grewBy(one.Counts.Before, one.Counts.After)}
+		words[index] = doctext.Change{Inside: &within, Written: &doctext.Writing{Markdown: one.Markdown, Same: true}, Grew: grewBy(one.Counts.Before, one.Counts.After)}
 	}
-	s.read, s.words, s.blocks, s.written = true, words, []*pmdoc.Node{block}, doctext.Writing{Same: true}
+	s.read, s.words, s.blocks, s.written = true, words, []*pmdoc.Node{block}, &doctext.Writing{Same: true}
 }
 
 func lineOf(encoded json.RawMessage) (*pmdoc.Node, error) {

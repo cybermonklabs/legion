@@ -40,14 +40,20 @@ type sourceList struct {
 func (l *sourceList) within(parent *Node, of ast.Node, first int, prefix []byte, enclosing int) (end int) {
 	end = -1
 	children, block := parent.Children[first:], of.FirstChild()
-	unwritten := len(children) - of.ChildCount()
-	if of.Kind() == extensionast.KindTable {
-		unwritten = 0
+	unwritten := 0
+	if of.Kind() != extensionast.KindTable {
+		unwritten = len(children)
+		for child := block; child != nil; child = child.NextSibling() {
+			unwritten--
+		}
 	}
 	for index, child := range children {
 		var own ast.Node
 		if index >= unwritten && block != nil {
 			own, block = block, block.NextSibling()
+		} else if opensEmpty(of) {
+			end = max(end, l.addEmpty(child, of, strconv.AppendInt(prefix, int64(first+index), 10)))
+			continue
 		}
 		end = max(end, l.add(child, own, strconv.AppendInt(prefix, int64(first+index), 10), enclosing))
 	}
@@ -95,6 +101,33 @@ func (l *sourceList) add(node *Node, block ast.Node, path []byte, enclosing int)
 	return end
 }
 
+func opensEmpty(block ast.Node) bool {
+	switch block.(type) {
+	case *ast.ListItem, *ast.Blockquote, *extensionast.Footnote, *typedDirective:
+		return true
+	}
+	return false
+}
+
+func (l *sourceList) addEmpty(paragraph *Node, container ast.Node, path []byte) int {
+	at := -1
+	if start := l.start(container); start >= 0 {
+		at = l.lineEnd(start)
+		if _, typed := container.(*typedDirective); typed {
+			at = l.pastMarkers(at + 1)
+		}
+		if first := container.FirstChild(); first != nil && l.start(first) >= 0 {
+			at = min(at, l.start(first))
+		}
+	}
+	place := -1
+	if at >= 0 {
+		place = l.stored(at)
+	}
+	l.blocks = append(l.blocks, SourceBlock{Path: string(path), Type: paragraph.Type, SavedID: paragraph.ID(), From: place, To: place})
+	return at
+}
+
 func (l *sourceList) start(block ast.Node) int {
 	switch block := block.(type) {
 	case *typedDirective:
@@ -120,6 +153,11 @@ func (l *sourceList) pastSpaces(at int) int {
 		at++
 	}
 	return at
+}
+
+func (l *sourceList) pastMarkers(at int) int {
+	at = min(at, len(l.source))
+	return at + len(l.source[at:]) - len(bytes.TrimLeft(l.source[at:], "> \t"))
 }
 
 func (l *sourceList) lineEnd(at int) int {

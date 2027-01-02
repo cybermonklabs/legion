@@ -144,6 +144,13 @@ func (r reader) whole(ctx context.Context, text, why string) (Reading, error) {
 	for _, ask := range held {
 		ask.putBack(whole)
 	}
+	if len(held) > 0 && whole.Written != nil {
+		counted, err := r.codec.Read(ctx, []doctext.Piece{{Markdown: whole.Written.Markdown, Source: doctext.Stored, Place: doctext.Whole}})
+		if err != nil {
+			return Reading{}, err
+		}
+		whole.Written.Counts = counted[0].Counts
+	}
 	return Reading{Whole: whole, Why: why}, nil
 }
 
@@ -221,8 +228,9 @@ type stretch struct {
 
 	lead, tail int
 	read       bool
+	at         int
 	blocks     []*pmdoc.Node
-	written    doctext.Writing
+	written    *doctext.Writing
 	words      []doctext.Change
 	grew       doctext.Counts
 }
@@ -251,7 +259,7 @@ func (s *stretch) piece(text string, notes []string) doctext.Piece {
 		before = l.text[:l.start(s.from)]
 	}
 	if s.tail >= 0 {
-		after = l.text[l.start(s.to):l.places[s.tail].Start] + l.beside(s.tail)
+		after = l.text[l.start(s.to):l.places[s.tail].Start] + l.beside(s.tail) + "\n"
 	}
 	piece := doctext.Piece{Markdown: before + text + after, Source: doctext.Sent, Place: doctext.Inside, Parent: l.parent, WriteBack: true}
 	if l.opens && (first == 0 || s.lead < 0) {
@@ -319,9 +327,12 @@ func (s *stretch) take(reading, old doctext.Reading) bool {
 			return false
 		}
 	}
-	s.grew = grewBy(old.Counts, reading.Counts)
-	s.blocks, s.read, s.written = blocks[first:last], true, doctext.Writing{Same: reading.Written != nil}
-	if first == last || reading.Written == nil {
+	s.blocks, s.read = blocks[first:last], true
+	if reading.Written == nil {
+		return true
+	}
+	s.written, s.grew = &doctext.Writing{Same: true}, grewBy(old.Counts, reading.Written.Counts)
+	if first == last {
 		return true
 	}
 	end := len(text)
@@ -331,6 +342,16 @@ func (s *stretch) take(reading, old doctext.Reading) bool {
 	s.written.Markdown = strings.TrimRight(text[starts[first]:end], "\n")
 	for _, at := range starts[first:last] {
 		s.written.Starts = append(s.written.Starts, at-starts[first])
+	}
+	if s.in.table != nil {
+		return true
+	}
+	for _, offset := range reading.Written.Offsets {
+		offset.From, offset.To = offset.From-starts[first], offset.To-starts[first]
+		if offset.From >= 0 && offset.From <= len(s.written.Markdown) {
+			offset.ID, offset.To = movedPath(offset.ID, nil, -first), min(offset.To, len(s.written.Markdown))
+			s.written.Offsets = append(s.written.Offsets, offset)
+		}
 	}
 	return true
 }
@@ -411,7 +432,7 @@ func (s *stretch) changes() []doctext.Change {
 	}
 	unwritten, grew := false, doctext.Counts{}
 	s.leaves(func(leaf *stretch) {
-		unwritten = unwritten || !leaf.written.Same
+		unwritten = unwritten || leaf.written == nil
 		grew.Elements += leaf.grew.Elements
 		grew.Nodes += leaf.grew.Nodes
 		grew.Cells += leaf.grew.Cells
@@ -424,7 +445,7 @@ func (s *stretch) changes() []doctext.Change {
 		changes := leaf.words
 		if changes == nil {
 			within, written := leaf.replacement()
-			changes = []doctext.Change{{Written: written, Inside: &within, Grew: leaf.grew}}
+			changes = []doctext.Change{{Written: &written, Inside: &within, Grew: leaf.grew}}
 		}
 		for _, change := range changes {
 			change.From, change.To, change.Blocks = s.from, s.to, block
@@ -452,6 +473,7 @@ func (s *stretch) block() *pmdoc.Node {
 	next := 0
 	for _, inner := range s.inner {
 		block.Children = append(block.Children, inner.in.blocks[next:inner.from]...)
+		inner.at = len(block.Children)
 		if inner.inner != nil {
 			block.Children = append(block.Children, inner.block())
 		} else {
@@ -464,7 +486,7 @@ func (s *stretch) block() *pmdoc.Node {
 }
 
 func (s *stretch) replacement() (doctext.Within, doctext.Writing) {
-	l, written := s.in, s.written
+	l, written := s.in, *s.written
 	from, to := 0, len(strings.TrimRight(l.text, "\n"))
 	lead, tail := "", ""
 	if s.from > 0 {
@@ -485,6 +507,13 @@ func (s *stretch) replacement() (doctext.Within, doctext.Writing) {
 	written.Starts = slices.Clone(written.Starts)
 	for index := range written.Starts {
 		written.Starts[index] += len(lead)
+	}
+	above := s.outer.path()
+	written.Offsets = slices.Clone(written.Offsets)
+	for index, offset := range written.Offsets {
+		offset.From, offset.To = offset.From+len(lead), offset.To+len(lead)
+		offset.ID = movedPath(offset.ID, above, s.at)
+		written.Offsets[index] = offset
 	}
 	return doctext.Within{From: l.base + from, To: l.base + to}, written
 }
