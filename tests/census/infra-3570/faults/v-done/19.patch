@@ -1,5 +1,5 @@
 Fault: An after-merge result at a build of the default branch that lacks the newest merge still counts at that merge, so the earlier build satisfies the new delivery.
-Expect: the pass at C0, a commit of main before the merge, stands &\{Answer:at_basis .*want other_commit
+Expect: the pass at C0, a commit of main before the merge, stands &\{Answer:at_basis .*want other_commit|after the merge [0-9a-f]+ the pass [0-9a-f-]+ at [0-9a-f]+, the base of #43 that lacks the merge, stands "at_basis" and code-on-main reads pass_stands "yes", want other_commit and no
 diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/results_commit_stands.go b/packages/envoy/internal/dispatch/api/core/checkkit/results_commit_stands.go
 index 54803398d8c6..8e76d89c1e06 100644
 --- a/packages/envoy/internal/dispatch/api/core/checkkit/results_commit_stands.go

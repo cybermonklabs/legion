@@ -1,5 +1,5 @@
 Fault: A fail recorded after the verified close reopens the closed issue.
-Expect: the fail after the close left [0-9]+ reopens, [0-9]+ closes and status in_progress, want none, one and done
+Expect: the fail after the close left [0-9]+ reopens, [0-9]+ closes and status in_progress, want none, one and done|the failure after the close of LEGION-1 left 0 reopens, 1 closes and status in_progress, want none, one and done
 diff --git a/packages/envoy/internal/dispatch/api/issues/results/results.go b/packages/envoy/internal/dispatch/api/issues/results/results.go
 index 30fa1246ce3d..23150af3db38 100644
 --- a/packages/envoy/internal/dispatch/api/issues/results/results.go

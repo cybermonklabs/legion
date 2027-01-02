@@ -1,5 +1,5 @@
 Fault: The next authorized start of a closed root leaves out the fail retained after its verified close, so the new change does not carry it.
-Expect: the new change lost the distinct request or recorded failure
+Expect: the new change lost the distinct request or recorded failure|the next start of LEGION-1 at generation 2 carries defects \[\{ID:1 Issue:LEGION-1 Generation:1 Kind:check Text:Dispatch recorded failure [0-9a-f-]+ at commit [0-9a-f]+\. Role:
 diff --git a/packages/daemon/internal/workflow/task_root_reopen.go b/packages/daemon/internal/workflow/task_root_reopen.go
 index cb6c7c41f5fb..ea4b791ede2b 100644
 --- a/packages/daemon/internal/workflow/task_root_reopen.go

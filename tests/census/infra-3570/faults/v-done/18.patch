@@ -1,5 +1,5 @@
 Fault: Dispatch keeps the failure of an after-merge check as a defect but sends the issue architect no message of it.
-Expect: after the failure: messages naming the failed result .* are \[\], want one to the architect
+Expect: after the failure: messages naming the failed result .* are \[\], want one to the architect|after the failure [0-9a-f-]+ of code-on-main at [0-9a-f]+ Dispatch's messages naming it go to \[\], want one to the architect \["session:ses_claims_1"\]
 diff --git a/packages/daemon/internal/workflow/closed_check_failed.go b/packages/daemon/internal/workflow/closed_check_failed.go
 index bbaa1f14c6a3..0a89a2930eba 100644
 --- a/packages/daemon/internal/workflow/closed_check_failed.go

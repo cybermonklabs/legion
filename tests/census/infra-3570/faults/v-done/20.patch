@@ -1,5 +1,5 @@
 Fault: A fail recorded after the verified close of a root queues an alert to the root architect instead of only keeping the fail for the next authorized start.
-Expect: the fail after the close of the root LEGION-1 wrote the outbox rows .*want none
+Expect: the fail after the close of the root LEGION-1 wrote the outbox rows .*want none|the failure after the close of the root LEGION-1 wrote outbox rows \["notice \{\\"kind\\": \\"closed-check-failed\\", \\"role\\": \\"architect\\", \\"reason\\": \\"Dispatch
 diff --git a/packages/daemon/internal/workflow/closed_check_failed.go b/packages/daemon/internal/workflow/closed_check_failed.go
 index bbaa1f14c6a3..447d93889ba4 100644
 --- a/packages/daemon/internal/workflow/closed_check_failed.go

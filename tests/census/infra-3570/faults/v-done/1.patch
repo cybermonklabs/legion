@@ -1,5 +1,5 @@
 Fault: Dispatch leaves out the blocker for a required check that has no passing result, so it accepts the verified close while that check is still missing.
-Expect: the first close answered \["closed"\], want one CLOSE_CHECK_PENDING|the close answered 200 \{[^\n]*"outcome":"closed"[\s\S]*want 409 CLOSE_CHECK_PENDING
+Expect: the first close answered \["closed"\], want one CLOSE_CHECK_PENDING|the close answered 200 \{[^\n]*"outcome":"closed"[\s\S]*want 409 CLOSE_CHECK_PENDING|the close of LEGION-1 was taken while code-on-main had no pass, want it refused
 diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
 index c7d044c19ae..d9e15591e39 100644
 --- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go

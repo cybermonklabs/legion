@@ -1,5 +1,5 @@
 Fault: When an issue requires no post-merge check, Dispatch invents one and holds the close until that check has a pass.
-Expect: the close answered 409 .*VCLA-1 stays open: its checks after-merge have no standing pass
+Expect: the close answered 409 .*VCLA-1 stays open: its checks after-merge have no standing pass|the architect's close of LEGION-4, which requires no after-merge check, answered .*code:CLOSE_CHECK_PENDING\}\], want closed
 diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
 index c7d044c19ae..3da7e2ededc 100644
 --- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go

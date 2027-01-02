@@ -1,5 +1,5 @@
 Fault: duplicate the final notice (issue.closed) when a close request is replayed with the same request_id
-Expect: the repeated close moved the event log from [0-9a-f-]+ to [0-9a-f-]+
+Expect: the repeated close moved the event log from [0-9a-f-]+ to [0-9a-f-]+|the replay of close [0-9a-f-]+ of LEGION-1 answered .* and left 2 issue\.closed events at revision [0-9]+, want the first answer
 diff --git a/packages/envoy/internal/dispatch/api/core/route_api_v2_issues_{key}_close+post.go b/packages/envoy/internal/dispatch/api/core/route_api_v2_issues_{key}_close+post.go
 index 2a7568b74596..0c370f37002f 100644
 --- a/packages/envoy/internal/dispatch/api/core/route_api_v2_issues_{key}_close+post.go
