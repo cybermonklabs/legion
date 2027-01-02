@@ -107,8 +107,8 @@ func (s *Service) VerifyQuoteSnapshot(ctx context.Context, artifactID string, en
 }
 
 // Anchored is what an anchor stores of a mark. VerifyMark's answer also names, for JoinMark, the room that it read the mark
-// in, and no room where it read the store. ReplaceWith is the new text of a suggestion that MarkQuote marked, without the
-// list and quote markers that its quote names.
+// in, and no room where it read the store. ReplaceWith is the new text of a suggestion that MarkQuote marked. A text of one
+// line is without the list and quote markers that its quote names; every other text is as it was sent.
 type Anchored struct {
 	Quote       string
 	BlockID     string
@@ -117,23 +117,21 @@ type Anchored struct {
 	room *roomCursor
 }
 
-func suggestedText(valid pmdoc.ValidDocument, quote, with string, occurrence *int) (string, error) {
-	if !pmdoc.OpensWithMarker(strings.TrimLeft(quote, " \t\n")) {
-		return with, nil
-	}
-	match, spelled, err := valid.QuoteFinder().FindSpelling(quote, occurrence)
-	if err != nil {
-		return "", err
-	}
+func suggestedText(valid pmdoc.ValidDocument, match pmdoc.Range, spelled pmdoc.Spelling, quote, with string) (string, error) {
 	at, ok := valid.ContainingTextblock(match.From)
-	if !ok || !spelled.ReadsMarkdown() || match.To > at.Content.To {
+	if _, starts := valid.MarkerAt(match.From); !ok || !starts || !spelled.ReadsMarkdown() || match.To > at.Content.To {
 		return with, nil
 	}
-	var text string
-	if at.Node.Type == "heading" {
-		_, text, _ = at.WithoutNamedMarkers(quote, with)
-	} else if text, _, err = replacementMarkdown(valid, at, match, "replace_with", quote, with, spelled, at.NamesOwnMarker(quote)); err != nil {
-		return "", err
+	taken := at.WithoutNamedMarkers(quote, with)
+	if taken.Count == 0 {
+		return with, nil
+	}
+	text := taken.Text
+	if at.Node.Type != "heading" {
+		var err error
+		if text, _, err = replacementMarkdown(valid, at, match, "replace_with", quote, with, spelled, taken.Own); err != nil {
+			return "", err
+		}
 	}
 	if ticked, task := valid.TaskCheckedAt(match.From); task {
 		if checked, found, width := pmdoc.LeadingTaskCheckbox(text); found && checked != ticked {
@@ -145,7 +143,7 @@ func suggestedText(valid pmdoc.ValidDocument, quote, with string, occurrence *in
 	if strings.TrimSpace(text) == "" {
 		return with, nil
 	}
-	return text, nil
+	return strings.TrimRight(text, "\r\n"), nil
 }
 
 func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpec, quote string, occurrence *int) (Anchored, error) {
@@ -164,8 +162,14 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 		if err := checkReviewedDocument(ctx, cmp.Or(asRead, tree), ""); err != nil {
 			return err
 		}
-		if mark.Kind == MarkSuggestion && mark.BlockRange == nil {
-			if replaceWith, err = suggestedText(valid, quote, mark.ReplaceWith, occurrence); err != nil {
+		var suggestedOn pmdoc.Range
+		suggests := mark.Kind == MarkSuggestion && mark.BlockRange == nil
+		if suggests {
+			var spelled pmdoc.Spelling
+			if suggestedOn, spelled, err = valid.QuoteFinder().FindSpelling(quote, occurrence); err != nil {
+				return err
+			}
+			if replaceWith, err = suggestedText(valid, suggestedOn, spelled, quote, mark.ReplaceWith); err != nil {
 				return err
 			}
 		}
@@ -181,6 +185,10 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 				} else if err := pmdoc.MarkRange(txn, fragment, r, mark.pmMark()); err != nil {
 					markErr = documentSchemaError(err)
 				}
+				return
+			}
+			if suggests {
+				markErr = markRangeInTxn(txn, fragment, suggestedOn, mark)
 				return
 			}
 			_, markErr = markQuoteInTxn(txn, fragment, tree, quote, occurrence, mark)
@@ -247,14 +255,21 @@ func markQuoteInTxn(txn *crdt.Transaction, fragment *crdt.YXmlFragment, doc *pmd
 	if err != nil {
 		return pmdoc.Range{}, err
 	}
+	if err := markRangeInTxn(txn, fragment, range_, spec); err != nil {
+		return pmdoc.Range{}, err
+	}
+	return range_, nil
+}
+
+func markRangeInTxn(txn *crdt.Transaction, fragment *crdt.YXmlFragment, range_ pmdoc.Range, spec MarkSpec) error {
 	if err := pmdoc.MarkRange(txn, fragment, range_, spec.pmMark()); err != nil {
 		var notAllowed *pmdoc.MarkNotAllowedError
 		if errors.As(err, &notAllowed) {
-			return pmdoc.Range{}, &ErrQuoteTakesNoMark{Kind: spec.Kind, Place: notAllowed.Place()}
+			return &ErrQuoteTakesNoMark{Kind: spec.Kind, Place: notAllowed.Place()}
 		}
-		return pmdoc.Range{}, documentSchemaError(err)
+		return documentSchemaError(err)
 	}
-	return range_, nil
+	return nil
 }
 
 func (s *Service) VerifyMark(ctx context.Context, artifactID string, kind MarkKind, id string) (Anchored, error) {

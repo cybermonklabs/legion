@@ -532,16 +532,14 @@ func replacementMarkdown(valid pmdoc.ValidDocument, at pmdoc.TextblockAt, r pmdo
 		return with, 0, nil
 	}
 	if spelled.ReadsMarkdown() {
-		quote, text, taken := at.WithoutNamedMarkers(find, with)
-		switch {
-		case !taken:
-			byMarker = byMarker && quote == find
-			find, with = quote, text
-		case own.Kind == pmdoc.MarkerNone:
-			return text, 0, nil
-		default:
-			text, err = itemText(valid, r, field, with, text)
+		switch taken := at.WithoutNamedMarkers(find, with); {
+		case taken.Own && own.Kind == pmdoc.MarkerNone:
+			return taken.Text, 0, nil
+		case taken.Own && taken.Count > 1:
+			text, err = itemText(valid, r, field, with, taken.Text)
 			return text, 0, err
+		case taken.Count > 0 && !taken.Own:
+			find, with, byMarker = taken.Quote, taken.Text, false
 		}
 	}
 	if own.Kind == pmdoc.MarkerNone {
