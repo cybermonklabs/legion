@@ -15,7 +15,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -151,7 +150,7 @@ func (r *heldMergeCloseLive) bindFoldWorker(rt *heldMergeFoldProcessRuntime, chi
 	if err := r.st.AdmitTaskClaim(ctx, supervise.Claim{
 		Token: token, Project: r.project, Tree: r.key, Issue: child.key, Role: role,
 		Generation: generation, State: supervise.StateReady, Locator: &loc, Session: session,
-		SessionFile: "/sessions/" + session + ".jsonl", PluginContract: api.DaemonAPIVersion(),
+		SessionFile: "/sessions/" + session + ".jsonl",
 	}); err != nil {
 		t.Fatalf("seed %s's initial live claim: %v", token, err)
 	}
@@ -418,7 +417,7 @@ func TestStaleTaskReleaseLeavesTheReplacementProcessAlive(t *testing.T) {
 		r.conns.Register(bound.Claim, fake.NewConn())
 		for _, event := range []supervise.Event{
 			supervise.RequestRegister{Claim: bound.Claim, Generation: spec.Generation, Session: session,
-				SessionFile: "/sessions/" + session + ".jsonl", PluginContract: r.sup.deps.PluginContract},
+				SessionFile: "/sessions/" + session + ".jsonl"},
 			supervise.RequestReady{Claim: bound.Claim, Generation: spec.Generation, Session: session},
 		} {
 			if err := m.Handle(ctx, event); err != nil {

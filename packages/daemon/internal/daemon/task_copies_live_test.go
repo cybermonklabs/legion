@@ -577,7 +577,7 @@ func (l *taskCopiesLive) receiveRecovery(previous composedWorker, replacement co
 	l.t.Cleanup(stream.end)
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: spec.BootToken, SessionID: previous.start.Session, AgentID: previous.start.Session,
-		OmpSessionFile: spec.ResumeSessionFile, PluginContract: api.DaemonAPIVersion(),
+		OmpSessionFile: spec.ResumeSessionFile, PluginContract: api.DaemonAPIVersion,
 	}, false)
 	var registered claim.RegisterResponse
 	if status != http.StatusOK || json.Unmarshal(body, &registered) != nil ||

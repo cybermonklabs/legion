@@ -674,28 +674,6 @@ tool_harness_test(
     ],
 )
 
-harness_test(
-    name = "daemon_contract_order_test",
-    size = "small",
-    src = "daemon-contract-order.test.sh",
-    data = [
-        "daemon-contract-order.sh",
-        "//bazel/go:contract-order-status.sh",
-    ],
-)
-
-harness_test(
-    name = "daemon_api_contract_checker_test",
-    size = "small",
-    src = "check-daemon-api-contract.test.sh",
-    cacheable = True,
-    data = [
-        "check-daemon-api-contract.sh",
-        "//bazel:fetch-main-history.sh",
-        "//bazel/sh:test-lib.sh",
-    ],
-)
-
 bun_test(
     name = "bun_test_third_party_notices",
     size = "small",
@@ -1111,14 +1089,6 @@ exports_files(
 exports_files(
     ["package.json"],
     visibility = ["//:__pkg__"],
-)
-
-exports_files(
-    ["daemon-contract-order.sh"],
-    visibility = [
-        "//:__pkg__",
-        "//scripts/e2e/lib:__pkg__",
-    ],
 )
 
 exports_files(

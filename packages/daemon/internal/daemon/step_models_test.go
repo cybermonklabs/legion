@@ -698,9 +698,8 @@ func newTotalsWalk(t *testing.T, read func(context.Context) (runtime.LaunchTotal
 func (walk *totalsWalk) agent(token claim.Token, state supervise.ClaimState, read func(context.Context) (runtime.LaunchTotals, error)) {
 	walk.t.Helper()
 	machine, err := supervise.NewMachine(context.Background(), supervise.Deps{Clock: &heldClock{}, Runtime: fake.NewRuntime(),
-		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
-		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
-		PluginContract: 24, RefreshGate: supervise.NewRefreshGate(0)}, supervise.Claim{Token: token, Generation: 2, State: state,
+		Limits:   supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Timeouts: supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond}}, supervise.Claim{Token: token, Generation: 2, State: state,
 		Locator: &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: "4242:2", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}})
 	if err != nil {
 		walk.t.Fatalf("build the machine of %s: %v", token, err)

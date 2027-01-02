@@ -371,7 +371,7 @@ func TestTheStartOfAnOhMyPiRunOfTheNewWayOrdersOhMyPiItself(t *testing.T) {
 	if start.Agent == nil || !reflect.DeepEqual(*start.Agent, want) {
 		t.Errorf("the order is\n%+v\nwant\n%+v", start.Agent, want)
 	}
-	argv := append(slices.Clone(r.agent), "acp", "--extension", envoyPlugin, "--extension", legionPlugin)
+	argv := append(slices.Clone(r.agent), "acp")
 	if len(start.Argv) < len(argv) || !slices.Equal(start.Argv[len(start.Argv)-len(argv):], argv) || slices.Contains(start.Argv, "worker-shim") {
 		t.Errorf("the argv is %q, want it to end with %q and to have no shim", start.Argv, argv)
 	}

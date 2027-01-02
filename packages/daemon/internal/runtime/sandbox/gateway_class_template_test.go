@@ -148,7 +148,7 @@ func TestOnlyTheControllersPodAndAP0IssuesPodCarryTheGatewayClass(t *testing.T) 
 	t.Run("image probe pod", func(t *testing.T) {
 		r := sandboxRuntime(t, SandboxConfig{})
 		r.gatewayClassBoot.Store(99)
-		p := r.probeManifest(probeSandboxName, ImageProbe{Contract: 3, Resources: probeReservation(), RoleReferences: testRoleReferences}, time.Now())
+		p := r.probeManifest(probeSandboxName, ImageProbe{Resources: probeReservation(), RoleReferences: testRoleReferences}, time.Now())
 		checkTemplate(t, "probeManifest.PodTemplate", p.Spec.PodTemplate, false, nil)
 		checkCleanMeta(t, "probe Sandbox metadata", p.Labels, p.Annotations)
 	})

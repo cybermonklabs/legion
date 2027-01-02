@@ -8,8 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
-	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/clikit"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
@@ -17,49 +15,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
-
-func applyLinkedPlugins(cfg *config.Config) {
-	k := cfg.Runtime.Kubernetes
-	if k == nil || k.Plugins != nil || piLegionVersion == "" || piEnvoyVersion == "" {
-		return
-	}
-	k.Plugins = &config.PluginsConfig{PiLegion: piLegionVersion, PiEnvoy: piEnvoyVersion}
-	k.PluginsFromBinary = true
-}
-
-func pluginsSourceWords(source string) string {
-	if source == daemon.PluginsFromBinary {
-		return "the binary"
-	}
-	return source
-}
-
-func pluginsLine(cfg config.Config) string {
-	line := "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract"
-	if pair, source := daemon.ResolvedPlugins(cfg); pair != nil {
-		line = fmt.Sprintf("plugins: @sjawhar/pi-legion %s @sjawhar/pi-envoy %s (from %s)",
-			api.PluginSourceOf(pair.PiLegion), api.PluginSourceOf(pair.PiEnvoy), pluginsSourceWords(source))
-	}
-	var claude []string
-	for _, role := range legionclaim.Roles {
-		if cfg.BackendFor(role) == runtime.BackendClaude {
-			claude = append(claude, string(role))
-		}
-	}
-	if len(claude) == 0 {
-		return line
-	}
-	return line + fmt.Sprintf(". Claude Code runs %s, whose plugin is the worker image's: a plugin-contract change for such a role is answered by a new image, not by an install.",
-		strings.Join(claude, ", "))
-}
 
 func checkConfig(configPath string, stdout, stderr io.Writer) int {
 	cfg, err := config.LoadForConfigCheck(configPath, nil)
-	if err == nil {
-		applyLinkedPlugins(&cfg)
-	}
 	var paneLegion string
 	if err == nil && cfg.Runtime.Name == "tmux" && cfg.Runtime.Tmux != nil && cfg.Runtime.Tmux.PaneUser != "" {
 		paneLegion, err = clikit.Sibling("legion")
@@ -124,7 +83,6 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stdout, "repository cache: a %s volume for each repository a live record names, fetched from GitHub every %d minutes, kept %d hours after no live record names it; its container reserves cpu %s, memory %s, ephemeral storage %s under %s\n",
 			cache.Volume, cache.RefreshMinutes, cache.RetainHours, reservedUnder(cache.Resources.CPURequest, cache.Resources.CPU),
 			reservedUnder(cache.Resources.MemoryRequest, cache.Resources.Memory), cache.Resources.EphemeralStorageRequest, cache.Resources.EphemeralStorage)
-		_, _ = fmt.Fprintln(stdout, pluginsLine(cfg))
 	}
 	return 0
 }

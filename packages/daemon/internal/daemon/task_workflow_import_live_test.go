@@ -165,9 +165,6 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, turn taskImportTu
 	}
 	r.heldTurn(claim.RoleImplementer, phase.Implementing, r.implementerCall)
 	original := r.twoTree.pane(worker)
-	if original.Claim.PluginContract != input.Server.Contract {
-		t.Fatalf("the original implementer uses contract %d, want the released writer's %d", original.Claim.PluginContract, input.Server.Contract)
-	}
 	if original.Claim.Generation != 1 {
 		t.Fatalf("the released writer started implementation at launch %d, want 1", original.Claim.Generation)
 	}

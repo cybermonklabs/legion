@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudebridge"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -1025,7 +1024,7 @@ func (r *lateCompletionLive) heldTurn(role claim.Role, p phase.Phase, call *pane
 		token = r.workerToken(role)
 		return slices.ContainsFunc(r.d.claims(), func(c api.OperatorClaim) bool { return c.Token == token })
 	})
-	expectedContract := api.DaemonAPIVersion()
+	expectedContract := api.DaemonAPIVersion
 	if r.twoTree != nil {
 		expectedContract = r.twoTree.helper.Contract
 	}
@@ -1042,13 +1041,10 @@ func (r *lateCompletionLive) heldTurn(role claim.Role, p phase.Phase, call *pane
 		if !claudelaunch.IsSessionID(held.Session) || !isTranscript || session != held.Session {
 			r.t.Fatalf("%s registered session %q with file %q; want a real Claude Code session and its own transcript", token, held.Session, held.SessionFile)
 		}
-		if held.PluginContract != expectedContract {
-			r.t.Fatalf("%s registered plugin contract %d, want declared client %d", token, held.PluginContract, expectedContract)
-		}
 		r.note("%s registered the Claude Code session %s, transcript %s", token, held.Session, held.SessionFile)
 	}
 	r.assertPaneBackend(role, token)
-	r.note("%s is %s in session %s, plugin contract %d, process %s", token, held.State, held.Session, held.PluginContract, held.Locator.Label())
+	r.note("%s is %s in session %s, process %s", token, held.State, held.Session, held.Locator.Label())
 	r.note("the %s's pane is in the turn its %s task began, held at the stand-in: %q", role, p, task)
 	return held
 }

@@ -92,7 +92,7 @@ func TestTheDaemonsSupervisionWakesThePodRoundWalkAtAMachinesAsk(t *testing.T) {
 	s, err := openSupervision(t.Context(), cfg, quietLogger(), plan{
 		project: project, stream: "unix://" + filepath.Join(cfg.StateDir, streamSocket),
 		newRuntime: fakeRuntime(fake.NewRuntime(), &built{}).runtime, clock: stillClock{}, release: &projectRelease{},
-	}, st, nil, nil, appauth.RoleApps{}, nil, nil, 0, supervise.NewRefreshGate(0), nil)
+	}, st, nil, nil, appauth.RoleApps{}, nil, nil, 0, nil)
 	if err != nil {
 		t.Fatalf("openSupervision: %v", err)
 	}

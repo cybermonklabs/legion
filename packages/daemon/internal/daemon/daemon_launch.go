@@ -88,9 +88,9 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 		models:          cfg.ListedModels(), planRole: planRole,
 		identity: p.identityAs, knownIdentity: p.knownIdentity, repository: p.launchRepository, currentRepository: p.currentRepository,
 		owner: p.owner, log: log,
-		appOwners:   p.appOwners,
-		designSteps: cfg.Gates.Steps(),
-		runtimeName: cfg.Runtime.Name, plugins: p.plugins,
+		appOwners:               p.appOwners,
+		designSteps:             cfg.Gates.Steps(),
+		runtimeName:             cfg.Runtime.Name,
 		commitIssueTrailerRepos: cfg.Projects[cfg.Project].CommitIssueTrailerRepos, same: p.repositories.same,
 		backendFor: cfg.BackendFor, hostWorkspaces: hostWorkspaces, ensureWorkspace: p.ensureWorkspace,
 		prepareReview: p.prepareReview, reviewGit: reviewGit,
@@ -104,12 +104,6 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 // configuredBackend is the setting for the role that c runs as.
 func configuredBackend(cfg config.Config, c supervise.Claim) runtime.Backend {
 	return cfg.BackendFor(cmp.Or(c.ServedRole(), c.Role))
-}
-
-func noPluginInstall(cfg config.Config) func(supervise.Claim) bool {
-	return func(c supervise.Claim) bool {
-		return stagedNoInstall(c) || cfg.Runtime.Name == "kubernetes" && runtime.Of(configuredBackend(cfg, c)) != runtime.BackendOmp
-	}
 }
 
 func paneDataDirs(rt runtime.Runtime, cfg config.Config) func(supervise.Claim) []string {

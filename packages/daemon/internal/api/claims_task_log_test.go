@@ -215,7 +215,7 @@ func TestClaimTaskEntryNamesTheAskingSession(t *testing.T) {
 		const secret = "the tester's secret"
 		hash := sha256.Sum256([]byte(secret))
 		if _, err := h.store.Pool().Exec(context.Background(), `update claims set state = 'ready', capability_hash = $2, plugin_contract = $3
-			where token = $1`, string(token), hash[:], DaemonAPIVersion()); err != nil {
+			where token = $1`, string(token), hash[:], DaemonAPIVersion); err != nil {
 			t.Fatalf("authenticate the tester's claim with no session: %v", err)
 		}
 		h.supervisor.restart(t, token)

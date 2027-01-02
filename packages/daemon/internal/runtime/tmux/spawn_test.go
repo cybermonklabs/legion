@@ -297,7 +297,6 @@ func TestTmuxRuntimeNeverReadsSpecPlugins(t *testing.T) {
 	}
 	plain := testSpec()
 	withPlugins := testSpec()
-	withPlugins.Plugins = &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: 24}
 	if got, want := panePairs(withPlugins, in, secretFiles("/state", withPlugins)), panePairs(plain, in, secretFiles("/state", plain)); !reflect.DeepEqual(got, want) {
 		t.Errorf("panePairs with Plugins set =\n%q\nwant the same as without it:\n%q", got, want)
 	}

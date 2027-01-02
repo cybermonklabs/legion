@@ -107,15 +107,14 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 			drive: func(t *testing.T) (*harness, time.Time) {
 				h := newHarness(t)
 				h.launch()
-				h.m.deps.PluginRelaunchable = true
 				register := func() {
 					t.Helper()
 					err := h.handle(RequestRegister{
 						Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-						CapabilityHash: []byte("capability"), PluginContract: 1,
+						CapabilityHash: []byte("capability"),
 					})
 					var refusal claim.Refusal
-					if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(1, h.deps.PluginContract) {
+					if !errors.As(err, &refusal) {
 						t.Fatalf("the stale registration returned %v, want the refusal naming both contracts", err)
 					}
 				}

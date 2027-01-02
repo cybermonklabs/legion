@@ -33,7 +33,7 @@ func taskOfStartRow(row int64, token claim.Token, payload record.SuperviseReques
 	if payload.RetroWake {
 		generation, id = 0, supervise.RetroWakeTaskID(id)
 	}
-	task := supervise.RequestDeliver{Claim: token, Task: payload.Task, MinPluginContract: payload.MinPluginContract,
+	task := supervise.RequestDeliver{Claim: token, Task: payload.Task,
 		Phase: payload.Phase, Generation: generation,
 		Entry: payload.Entry, Role: payload.Role, ResendEntry: payload.ResendEntry, RoundNamed: payload.RoundNamed,
 		LookID:   payload.LookID,

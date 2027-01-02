@@ -258,7 +258,7 @@ func TestNothingChangesWithoutTheKey(t *testing.T) {
 			if tc.spec.ResumeSessionFile != "" {
 				session = []string{"--resume=" + tc.spec.ResumeSessionFile, "--resume-in-cwd"}
 			}
-			want := slices.Concat(r.agent, []string{"--extension", envoyPlugin, "--extension", legionPlugin, "--model", "@default"},
+			want := slices.Concat(r.agent, []string{"--model", "@default"},
 				session, []string{"--mode", "rpc", "--append-system-prompt", systemPromptPath(tc.spec.Generation)})
 			if got := l.agentArgv(r.agent); !slices.Equal(got, want) {
 				t.Errorf("the agent command is %q, want %q", got, want)

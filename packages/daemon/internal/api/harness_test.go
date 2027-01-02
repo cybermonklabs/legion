@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,7 +19,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
-	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
@@ -336,9 +334,6 @@ func newHarnessDeps(t *testing.T, relaunchable bool) *harness {
 			Timeouts: supervise.Timeouts{
 				Boot: time.Minute, RegistrationIntervals: 3, RPC: 5 * time.Second, Probe: 30 * time.Second, Stop: 10 * time.Second, LaunchBackoff: time.Millisecond,
 			},
-			PluginContract:     DaemonAPIVersion(),
-			PluginRelaunchable: relaunchable,
-			RefreshGate:        supervise.NewRefreshGate(0),
 			TreeClosable: func(ctx context.Context, c supervise.Claim) (bool, error) {
 				var issue *record.Issue
 				if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -374,7 +369,6 @@ func newHarnessDeps(t *testing.T, relaunchable bool) *harness {
 		Supervisor: sup, BootTokens: tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: st,
 		Log:  slog.New(slog.NewTextHandler(serverLog, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		Pool: st.Pool(), Record: record.NewStore(), Releaser: rt, Trees: st,
-		PluginRelaunchable: relaunchable,
 
 		PodUpdateRounds: func() PodUpdateRounds { return *rounds },
 	})
@@ -441,8 +435,7 @@ func (h *harness) requestUnsettled(method, target string, body any, header http.
 func (h *harness) operator(method, target string, body any) *httptest.ResponseRecorder {
 	h.t.Helper()
 	return h.request(method, target, body, http.Header{
-		"Authorization":      {"Bearer " + testOperatorToken},
-		pluginContractHeader: {strconv.Itoa(DaemonAPIVersion())},
+		"Authorization": {"Bearer " + testOperatorToken},
 	})
 }
 
@@ -532,7 +525,7 @@ func (h *harness) register(bootToken, session string) *httptest.ResponseRecorder
 	h.t.Helper()
 	return h.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: bootToken, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
-		AgentID: "agent-" + session, PluginContract: DaemonAPIVersion(),
+		AgentID: "agent-" + session, PluginContract: DaemonAPIVersion,
 	}, nil)
 }
 
@@ -555,43 +548,6 @@ func (h *harness) ready(token claim.Token, session string, generation uint64) {
 	}, nil); recorder.Code != http.StatusNoContent {
 		h.t.Fatalf("ready %s at generation %d = %d; body %s", token, generation, recorder.Code, recorder.Body)
 	}
-}
-
-func (h *harness) registerContract(bootToken, session string, contract int, relaunchable bool) claim.RegisterResponse {
-	h.t.Helper()
-	recorder := h.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
-		BootToken: bootToken, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
-		AgentID: "agent-" + session, PluginContract: contract,
-	}, nil)
-	want := http.StatusOK
-	if contract != DaemonAPIVersion() && relaunchable {
-		want = http.StatusConflict
-	}
-	if recorder.Code != want {
-		h.t.Fatalf("register %s at contract %d = %d, want %d; body %s", session, contract, recorder.Code, want, recorder.Body)
-	}
-	if want != http.StatusOK {
-		return claim.RegisterResponse{}
-	}
-	var response claim.RegisterResponse
-	decodeInto(h.t, recorder, &response)
-	return response
-}
-
-func (h *harness) makeStale(t *testing.T, token claim.Token, session, secret string, contract int) {
-	t.Helper()
-	machine, ok := h.supervisor.Machine(token)
-	if !ok {
-		t.Fatalf("no machine for %s", token)
-	}
-	c := machine.Claim()
-	c.Session = session
-	c.CapabilityHash = secretHash(secret)
-	c.PluginContract = contract
-	if _, err := h.store.PutClaim(context.Background(), c); err != nil {
-		t.Fatalf("seed a stale claim for %s: %v", token, err)
-	}
-	h.supervisor.restart(t, token)
 }
 
 func decodeInto(t *testing.T, recorder *httptest.ResponseRecorder, into any) {

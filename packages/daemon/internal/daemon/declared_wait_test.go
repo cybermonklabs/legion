@@ -115,7 +115,7 @@ func (r *leftRig) registersThroughTheAPI(token claim.Token, session string) stri
 	r.must(token, supervise.StreamHello{Claim: token, Generation: launch})
 	registered := r.call(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: lastLaunch(r.t, r.rt, token).BootToken, SessionID: session, OmpSessionFile: leftSessionFile(session),
-		AgentID: session, PluginContract: api.DaemonAPIVersion(),
+		AgentID: session, PluginContract: api.DaemonAPIVersion,
 	}, "")
 	if registered.Code != http.StatusOK {
 		r.t.Fatalf("register %s on %s = %d, want 200; body %s", token, session, registered.Code, registered.Body)

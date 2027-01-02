@@ -140,6 +140,7 @@ COPY scripts/plugin-skills.ts scripts/plugin-skills.ts
 COPY scripts/third-party-notices.ts scripts/third-party-notices.ts
 COPY scripts/bundled-dependencies.ts scripts/bundled-dependencies.ts
 COPY scripts/daemon-contract.sh scripts/daemon-contract.sh
+COPY packages/daemon/internal/api/version.go packages/daemon/internal/api/version.go
 COPY scripts/codex-skill-transform.ts scripts/codex-skill-transform.ts
 RUN bun build --target=bun scripts/codex-skill-transform.ts --outfile /out/codex-skill-transform.js
 RUN bun packages/contracts/scripts/gen-api.ts
@@ -354,15 +355,13 @@ RUN mkdir -p /out \
 
 FROM go-source AS go
 ARG LEGION_REVISION
-ARG LEGION_CONTRACT_ORDER
 ARG PI_LEGION_VERSION
 ARG PI_ENVOY_VERSION
 ARG LEGION_GO_TAGS=
 RUN test -n "$LEGION_REVISION" \
-    && test -n "$LEGION_CONTRACT_ORDER" \
-    && ldflags="-X main.revision=${LEGION_REVISION} -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=${LEGION_CONTRACT_ORDER}" \
+    && ldflags="-X main.revision=${LEGION_REVISION}" \
     && if [ -n "$PI_LEGION_VERSION" ] && [ -n "$PI_ENVOY_VERSION" ]; then ldflags="$ldflags -X main.piLegionVersion=${PI_LEGION_VERSION} -X main.piEnvoyVersion=${PI_ENVOY_VERSION}"; fi \
-    && daemon_flags="-X github.com/sjawhar/legion/daemon/internal/app.revision=${LEGION_REVISION} -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=${LEGION_CONTRACT_ORDER}" \
+    && daemon_flags="-X github.com/sjawhar/legion/daemon/internal/app.revision=${LEGION_REVISION}" \
     && if [ -n "$PI_LEGION_VERSION" ] && [ -n "$PI_ENVOY_VERSION" ]; then daemon_flags="$daemon_flags -X github.com/sjawhar/legion/daemon/internal/app.piLegionVersion=${PI_LEGION_VERSION} -X github.com/sjawhar/legion/daemon/internal/app.piEnvoyVersion=${PI_ENVOY_VERSION}"; fi \
     && CGO_ENABLED=0 go build -tags "$LEGION_GO_TAGS" -ldflags "$ldflags" -o /out/legion ./cmd/legion \
     && CGO_ENABLED=0 go build -tags "$LEGION_GO_TAGS" -ldflags "$daemon_flags" -o /out/legiond ./cmd/legiond \
@@ -1335,7 +1334,6 @@ RUN --mount=type=bind,source=packages/daemon/docker/legion-carry-check/check.sh,
     sh /tmp/legion-carry-check.sh
 ARG BAZEL_VERSION
 ARG LEGION_REVISION
-ARG LEGION_CONTRACT_ORDER
 ARG ROLE_RULES=2
 LABEL org.cybermonklabs.envoy.role-rules=${ROLE_RULES}
 ARG PI_LEGION_VERSION
@@ -1348,7 +1346,6 @@ USER 1000:1000
 ARG JJ_TOOL
 RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/pi-envoy.json \
     --mount=type=bind,source=packages/pi-legion/package.json,target=/tmp/source/pi-legion.json \
-    --mount=type=bind,source=packages/contracts/fixtures/daemon-api/released-contracts.json,target=/tmp/source/released-contracts.json \
     set -eu; \
     for plugin in pi-envoy pi-legion; do \
       case "$plugin" in pi-envoy) want="${PI_ENVOY_VERSION:-}" ;; *) want="${PI_LEGION_VERSION:-}" ;; esac; \
@@ -1444,12 +1441,6 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     test "$daemon_version" = "legiond${expected#legion}"; \
     role_rules="$(legion version --role-rules)"; echo "role rules: $role_rules, the image's label $ROLE_RULES"; \
     test "$role_rules" = "$ROLE_RULES"; \
-    contracts="$(legion version --contracts)"; echo "$contracts"; \
-    last="$(jq -e max /tmp/source/released-contracts.json)"; \
-    expected="$(printf '%s\n' "${LEGION_CONTRACT_ORDER:-}" | awk -F, -v l="$last" 'sub(/^v1:/, "") { print "contract", l + NF; print "order stamped"; for (k = 1; k <= NF; k++) print $k, l + k }')"; \
-    test "$(printf '%s\n' "$contracts" | awk 'NR > 2 && NF == 3 { print $1, $2; next } 1')" = "$expected"; \
-    daemon_contracts="$(legiond version --contracts)"; echo "$daemon_contracts"; \
-    test "$(printf '%s\n' "$daemon_contracts" | awk 'NR > 2 && NF == 3 { print $1, $2; next } 1')" = "$expected"; \
     legion probe-image --plugin-root /opt/legion/pi-legion --envoy-plugin-root /opt/legion/pi-envoy --claude-root /opt/legion/claude-envoy --claude-code-pin /opt/legion/claude-code --skip-agent-models; \
     agent-secrets --help >/dev/null; \
     /opt/legion/bin/envoy-agent -h 2>/dev/null; \

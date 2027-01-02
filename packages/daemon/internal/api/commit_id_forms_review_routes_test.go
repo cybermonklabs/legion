@@ -102,7 +102,7 @@ func TestCommitIDFormsRetainedReviewRoutesTakeTheWholeHeadOfEitherWidth(t *testi
 			call := func(path string, body map[string]any) *httptest.ResponseRecorder {
 				t.Helper()
 				return h.requestUnsettled(http.MethodPost, "/legion/v1/reviews/"+path, body, http.Header{
-					"Content-Type": {"application/json"}, pluginContractHeader: {"426"},
+					"Content-Type": {"application/json"},
 				})
 			}
 			review := func(named string) *httptest.ResponseRecorder {

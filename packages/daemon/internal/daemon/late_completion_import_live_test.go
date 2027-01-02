@@ -107,19 +107,18 @@ func (r *lateCompletionLive) seedTheReleaseBeforeLeft() {
 		last_handoff, entry, entry_task, entry_raised_at, step_task, step_place)
 		values ($1, $2, $3, '', 0, '', '', '', 1, $4, now() - interval '1 hour', $5, 1)`,
 		key, string(claim.RoleImplementer), string(implementer), r.retainedEntryTask(), stepplan.DefaultTask)
-	contract := releaseBeforeContract(t)
 	write("the architect's claim on "+key, `insert into claims (token, project, tree, issue, role, generation, session,
 		session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, boot_token_hash,
 		serving_generation, tree_epoch, plugin_contract, failure)
 		values ($1, $2, $3, $3, 'architect', 1, '', '', $4, 0, 0, 0, 0, $5, 1, 1, $6, '')`,
 		string(r.token(claim.RoleArchitect)), r.project, key, string(supervise.StateLaunching),
-		supervise.HashBootToken("interrupted-"+string(r.token(claim.RoleArchitect))), contract)
+		supervise.HashBootToken("interrupted-"+string(r.token(claim.RoleArchitect))), releaseBeforeContract)
 	write("the implementer's claim on "+key, `insert into claims (token, project, tree, issue, role, generation, session,
 		session_file, state, locator, launch_failures, prompt_failures, prompt_retires, uncertain_streak, boot_token_hash,
 		serving_generation, tree_epoch, plugin_contract, failure)
 		values ($1, $2, $3, $3, 'implementer', 1, $4, $5, $6, $7::jsonb, 0, 0, 0, 0, $8, 1, 1, $9, '')`,
 		string(implementer), r.project, key, session, file, string(supervise.StateLaunching), string(held),
-		supervise.HashBootToken(boot), api.DaemonAPIVersion())
+		supervise.HashBootToken(boot), api.DaemonAPIVersion)
 	control := r.token(claim.RoleTester)
 	standingLocator := locator
 	standingLocator.Claim = control
@@ -138,7 +137,7 @@ func (r *lateCompletionLive) seedTheReleaseBeforeLeft() {
 		serving_generation, tree_epoch, plugin_contract, failure)
 		values ($1, $2, $3, $3, 'tester', 1, '', '', $4, $5::jsonb, 0, 0, 0, 0, $6, 1, 1, $7, '')`,
 		string(control), r.project, key, string(supervise.StateLaunching), string(standing),
-		supervise.HashBootToken(lateControlBoot(control)), api.DaemonAPIVersion())
+		supervise.HashBootToken(lateControlBoot(control)), api.DaemonAPIVersion)
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger, claim.RoleArchitect} {
 		writePrompt(t, r.cfg, r.token(role))
 	}
@@ -602,7 +601,7 @@ func (r *lateCompletionLive) daemonRefusesAnUnimportedClaim() {
 	session := "ses-late-control-" + strings.ToLower(string(r.project))
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: lateControlBoot(token), SessionID: session, OmpSessionFile: filepath.Join(r.cfg.StateDir, session+".jsonl"),
-		AgentID: "agent-" + session, PluginContract: api.DaemonAPIVersion(),
+		AgentID: "agent-" + session, PluginContract: api.DaemonAPIVersion,
 	}, false)
 	if status != http.StatusOK {
 		t.Fatalf("the registration of %s, the claim the release before left with no import, = %d %s; want 200", token, status, body)

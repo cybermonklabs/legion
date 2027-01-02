@@ -14,9 +14,9 @@ func TestALaunchsGateRefusalCarriesABoundedPartOfWhatThePanesHelperWrote(t *test
 	const mark = "pane-chose:"
 	wrote := mark + strings.Repeat("Q", 1<<20)
 	pane := paneUserOf(t, rigPaneUser, sayingSwitch{lines: []string{helperLine(t, paneuser.ActLine{Kind: paneuser.LineDone, Error: wrote})}})
-	gate := pluginGate{
+	gate := ompGate{
 		env: map[string]string{"PATH": "/usr/bin:/bin"}, workDir: t.TempDir(),
-		invocation: "omp", contract: 1, timeout: time.Minute, log: quietLogger(), pane: pane,
+		invocation: "omp", timeout: time.Minute, log: quietLogger(), pane: pane,
 	}
 
 	err := gate.verifyBeforeLaunch(context.Background())

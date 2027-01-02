@@ -14,7 +14,7 @@ import (
 func podlessBreakingRound(t *testing.T) *podUpdateRig {
 	t.Helper()
 	rig := newPodUpdateRig(t, podUpdateRole{role: claim.RoleImplementer, state: supervise.StateQueued, session: true,
-		contract: api.DaemonAPIVersion(), round: podUpdateRound, reasons: roundBreakingDrift, unasked: true})
+		contract: api.DaemonAPIVersion, round: podUpdateRound, reasons: roundBreakingDrift, unasked: true})
 	rig.drifts(roundBreakingDrift)
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 	return rig
@@ -87,7 +87,7 @@ func TestALaunchKeepsThePodWhileItsOwnLastRunOwesTheEndOfATurn(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newPodUpdateRig(t, podUpdateRole{role: claim.RoleImplementer, state: supervise.StateQueued, session: true, inPod: true,
-				contract: api.DaemonAPIVersion(), round: podUpdateRound, reasons: roundBreakingDrift, unasked: true})
+				contract: api.DaemonAPIVersion, round: podUpdateRound, reasons: roundBreakingDrift, unasked: true})
 			rig.drifts(roundBreakingDrift)
 			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 			launching := rig.claimOf(claim.RoleImplementer)

@@ -35,7 +35,6 @@ type Config struct {
 	Steps                []record.DesignStep
 	Linger               time.Duration
 	GoalCheckInterval    time.Duration
-	TaskPluginFloor      int
 	LaunchFailureLimit   int
 	ProductionCheckRole  claim.Role
 	DefaultSteps         []plan.Step
@@ -241,8 +240,6 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.goalCheckDue(ctx, tx, fact)
 	case intake.VolumeNearFull:
 		return e.volumeNearFull(ctx, tx, fact)
-	case intake.OlderPluginTask:
-		return e.olderPluginTask(ctx, tx, fact)
 	case intake.ChildAdoption, intake.ControllerTick, intake.DispatchClaim, intake.DispatchConsumerPosition, intake.DispatchReport,
 		intake.ForeignIssue, intake.HandoffComplete, intake.Handover, intake.KeptNotice, intake.LingerDeadline, intake.OwedPass,
 		intake.P0BoundChanged, intake.ProjectUpdated, intake.RankDecisionRead, intake.RankExpired, intake.RankOrder,

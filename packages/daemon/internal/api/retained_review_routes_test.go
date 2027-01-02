@@ -126,7 +126,7 @@ func TestAnOpenReviewerCompletesItsAssignedPullAcrossUpgrade(t *testing.T) {
 	call := func(path string, body map[string]any) *httptest.ResponseRecorder {
 		t.Helper()
 		return h.requestUnsettled(http.MethodPost, "/legion/v1/reviews/"+path, body, http.Header{
-			"Content-Type": {"application/json"}, pluginContractHeader: {"426"},
+			"Content-Type": {"application/json"},
 		})
 	}
 	for _, number := range []int{78, 77, 77} {
@@ -296,7 +296,7 @@ func TestAReviewOfAMergedPullRequestIsRefusedWhereTheMergeLeftTheAssignedHead(t 
 				request["head"] = tc.head
 			}
 			submitted := h.requestUnsettled(http.MethodPost, "/legion/v1/reviews/submit", request, http.Header{
-				"Content-Type": {"application/json"}, pluginContractHeader: {"426"},
+				"Content-Type": {"application/json"},
 			})
 			if tc.code != "" {
 				message := refused(t, submitted, http.StatusConflict, tc.code)

@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -120,7 +119,7 @@ func TestProjectReleaseStopsTheArchitectLaunchedBeforeBacklogDelivery(t *testing
 		return err == nil && (seen.Kind == runtime.Gone || seen.Kind == runtime.NotRecordedProcess)
 	})
 	rig.board.openHistory(issue.key)
-	dispatchAPI := dispatch.New(rig.board.url, api.DaemonAPIVersion(), nil)
+	dispatchAPI := dispatch.New(rig.board.url, nil)
 	page, err := dispatchAPI.EventsPage(t.Context(), issue.key, stop.seq-1)
 	if err != nil || len(page.Events) != 1 || string(page.Events[0]) != string(stop.raw) {
 		t.Fatalf("Dispatch history at revision %d: %+v, %v, want the committed Backlog event", stop.seq, page, err)

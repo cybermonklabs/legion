@@ -1,4 +1,3 @@
-load("@owner_order//:order.bzl", "OWNER_ORDER")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load(":test_parts.bzl", "PART_TESTS", "TASK_LIFECYCLE_TESTS", "composed_workflow_test_parts", "daemon_test_parts")  # keep
@@ -18,6 +17,7 @@ go_library(
     ),  # keep
     embedsrcs = [
         "agents-probe.mjs",
+        "names-probe.mjs",
         "probe.mjs",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/daemon",
@@ -573,7 +573,6 @@ go_tagged_inner(
         "//packages/daemon:__pkg__",
         "//scripts:__pkg__",
     ],
-    x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": OWNER_ORDER},
 )
 
 # keep

@@ -116,7 +116,7 @@ func (m *manager) sendAs(ctx context.Context, session string, send func(to *disp
 	if _, err := client.Token(ctx); err != nil {
 		return dispatch.ReportAnswer{}, refusedLogin(err)
 	}
-	return decided(send(dispatch.New(login.Dispatch, m.cfg.DispatchContract, cipherclient.NewTokenTransport(client, nil))))
+	return decided(send(dispatch.New(login.Dispatch, cipherclient.NewTokenTransport(client, nil))))
 }
 
 // unreadKey says that a run without a key has no login. A key that cannot be read only now is still there.

@@ -118,8 +118,8 @@ func (r *liveAgentProof) awaitReady(token claim.Token) {
 		r.note("%s was not in the operator's inventory for its first %d reads, and was listed %s after the wait began",
 			token, unlisted, appeared.Round(time.Millisecond))
 	}
-	r.note("%s is %s in session %s, plugin contract %d, process %s",
-		token, held.State, held.Session, held.PluginContract, held.Locator.Label())
+	r.note("%s is %s in session %s, process %s",
+		token, held.State, held.Session, held.Locator.Label())
 }
 
 func (r *liveAgentProof) await(what string, within time.Duration, want func() bool) {

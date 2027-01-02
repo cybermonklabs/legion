@@ -90,7 +90,6 @@ type Delivery struct {
 	ObservedTaskModel       bool
 	Task                    string
 	Reason                  string
-	MinPluginContract       int
 	OwnerStep               *OwnerStepRun
 	Branch                  string
 	WaitID                  string
@@ -528,7 +527,7 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 }
 
 func (r RequestDeliver) delivery(id string, role claim.Role, at time.Time) Delivery {
-	return Delivery{ID: id, Task: r.Task, Reason: r.Reason, MinPluginContract: r.MinPluginContract, OwnerStep: r.OwnerStep,
+	return Delivery{ID: id, Task: r.Task, Reason: r.Reason, OwnerStep: r.OwnerStep,
 		Phase: r.Phase, Generation: r.Generation, Kept: r.Kept,
 		Resume: r.Resume, News: r.News, NewsOnly: r.NewsOnly, Entry: r.Entry, Role: role,
 		PhaseAssignment: r.PhaseAssignment, PhaseAssignmentEntry: r.PhaseAssignmentEntry,
@@ -618,17 +617,6 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 	if !asking && m.asked.delivery == p.ID {
 		return nil
 	}
-	if m.gatePluginTask(*p) {
-		return nil
-	}
-	if m.staleRefusesClaim() {
-		if m.staleHeldDelivery != p.ID {
-			m.staleHeldDelivery = p.ID
-			m.log.Info("supervise: the process speaks another plugin contract, so this daemon refuses its every legion call; the task waits for the process the refresh lane's relaunch starts",
-				"delivery", p.ID, "pluginContract", m.claim.PluginContract, "daemonApiVersion", m.deps.PluginContract)
-		}
-		return nil
-	}
 	if m.waitsForProviderError(p.ID) {
 		return nil
 	}
@@ -651,14 +639,6 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 			}
 		}
 		return deliver(ctx, conn)
-	}
-	reviews, err := m.reviewsRecordedHead(ctx)
-	if err != nil {
-		m.log.Warn("supervise: the store did not answer whether this claim's role commits in its phase; the task waits", "delivery", p.ID, "error", err)
-		return nil
-	}
-	if m.deps.DeliveryWaits != nil && m.deps.DeliveryWaits(m.claim, reviews, PendingTaskHold) != nil {
-		return nil
 	}
 	if _, awaiting := m.timers[TimerTurn]; awaiting {
 		return nil
@@ -1352,9 +1332,6 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed, tu
 		m.askConfirmed = ""
 	}
 	m.claim, m.unsaved = retired, false
-	if m.deps.DeliveryHoldEnds != nil {
-		m.deps.DeliveryHoldEnds(m.claim, PendingTaskHold)
-	}
 	if err == nil {
 		m.confirmWork(writtenWork)
 	}
@@ -1560,23 +1537,6 @@ func (m *Machine) roleCommits(ctx context.Context) (bool, error) {
 	}
 	m.committing = rolePhase{generation: m.claim.Generation, entry: entry, commits: commits, read: true}
 	return commits, nil
-}
-
-func (m *Machine) reviewsRecordedHead(ctx context.Context) (bool, error) {
-	commits, err := m.roleCommits(ctx)
-	if err != nil {
-		return false, err
-	}
-	if !plan.ReviewWorker(m.claim.Role, commits) {
-		return false, nil
-	}
-	c := m.claim
-	if m.deps.TaskProcessHeld == nil || c.Locator == nil ||
-		(c.Pending != nil && c.Pending.TaskLaunch == nil && !c.Pending.Relaunch()) {
-		return true, nil
-	}
-	held, err := m.deps.TaskProcessHeld(ctx, c)
-	return !held && err == nil, err
 }
 
 func (m *Machine) confirmCarrying(ctx context.Context, news []byte) error {

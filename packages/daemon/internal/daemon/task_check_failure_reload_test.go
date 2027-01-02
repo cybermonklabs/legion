@@ -21,7 +21,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -2566,7 +2565,7 @@ func launchCIFailureBriefAs(t *testing.T, r *busRig, snapshot dispatch.WorkflowS
 	rig.conns.Register(next.Claim, conn)
 	for _, event := range []supervise.Event{
 		supervise.RequestRegister{Claim: next.Claim, Generation: c.Generation, Session: session,
-			SessionFile: "/sessions/" + session + ".jsonl", PluginContract: api.DaemonAPIVersion()},
+			SessionFile: "/sessions/" + session + ".jsonl"},
 		supervise.RequestReady{Claim: next.Claim, Generation: c.Generation, Session: session},
 	} {
 		if err := m.Handle(ctx, event); err != nil {

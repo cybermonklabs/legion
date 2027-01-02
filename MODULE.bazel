@@ -730,10 +730,6 @@ vet_tags_repository = use_repo_rule("//bazel/go:vet_tags_repository.bzl", "vet_t
 
 vet_tags_repository(name = "legion_vet_tags")
 
-owner_order = use_repo_rule("//packages/daemon/internal/daemon:owner_order.bzl", "owner_order")
-
-owner_order(name = "owner_order")
-
 pmdoc_comparison_proxy = use_repo_rule("//packages/envoy/internal/dispatch/pmdoc/gen:differential.bzl", "pmdoc_comparison_proxy")
 
 pmdoc_comparison_proxy(

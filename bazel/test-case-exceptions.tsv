@@ -2559,7 +2559,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_plugin_pack_test	go	["TestTheAgentModelCheckOnTheRealOhMyPi"]	120	-
 //packages/daemon/internal/daemon:daemon_plugin_pack_test	go	["TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName"]	120	-
 //packages/daemon/internal/daemon:daemon_plugin_pack_test	go	["TestThePromptReferenceProbeOnTheRealOhMyPi"]	120	-
-//packages/daemon/internal/daemon:daemon_plugin_pack_test	go	["TestTheRealPluginsOnTheRealOhMyPi"]	120	-
 //packages/daemon/internal/daemon:daemon_step_models_chain_test	go	["TestLateCompletionsThroughTheRealClaudeLegionToolLive"]	120	-
 //packages/daemon/internal/daemon:daemon_step_models_chain_test	go	["TestStepModelsLive"]	120	-
 //packages/daemon/internal/daemon:daemon_step_models_chain_test	go	["TestTheProofsOmpHomeWaitsForABrowserChildWithoutHome"]	120	-

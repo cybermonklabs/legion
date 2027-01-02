@@ -77,7 +77,7 @@ func TestTheListenerReceiptsOneDaemonNoticeAfterItsPublishReplyIsLostLive(t *tes
 	cfg := listenerBrokerConfig(edge.URL)
 	cfg.Project = r.cfg.Project
 	identity := broker.withDaemonIdentity(nil)
-	credentials, err := settleCredentials(t.Context(), cfg, "", "", contractDeclarationEvery, func(name string) string {
+	credentials, err := settleCredentials(t.Context(), cfg, "", "", func(name string) string {
 		value, _ := envValue(identity, name)
 		return value
 	}, quietLogger())

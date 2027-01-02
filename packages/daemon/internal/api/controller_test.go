@@ -62,7 +62,7 @@ func (h *harness) launchController() (claim.Token, string) {
 
 func (h *harness) controllerSecret(bearer string) *httptest.ResponseRecorder {
 	h.t.Helper()
-	return h.controllerSecretFor(bearer, DaemonAPIVersion())
+	return h.controllerSecretFor(bearer, DaemonAPIVersion)
 }
 
 func (h *harness) controllerSecretFor(bearer string, contract int) *httptest.ResponseRecorder {
@@ -192,12 +192,12 @@ func TestAControllerSecretForAnotherContractLeavesTheIncumbentControllerAsItWas(
 		t.Fatal(err)
 	}
 
-	wantRefusal(t, h.controllerSecretFor(testOperatorToken, DaemonAPIVersion()+1), http.StatusConflict, fmt.Sprintf(
+	wantRefusal(t, h.controllerSecretFor(testOperatorToken, DaemonAPIVersion+1), http.StatusConflict, fmt.Sprintf(
 		"legion controller start holds the controller's pi-legion to daemon API contract %d; this daemon requires %d: run legion controller start with legion and legiond from this daemon's release",
-		DaemonAPIVersion()+1, DaemonAPIVersion()))
+		DaemonAPIVersion+1, DaemonAPIVersion))
 	wantRefusal(t, h.request(http.MethodPost, "/legion/v1/controller/secret", "{}", http.Header{"Authorization": {"Bearer " + testOperatorToken}}),
 		http.StatusConflict, fmt.Sprintf(
-			"legion controller start names no daemon API contract; this daemon requires %d: run legion controller start with legion and legiond from this daemon's release", DaemonAPIVersion()))
+			"legion controller start names no daemon API contract; this daemon requires %d: run legion controller start with legion and legiond from this daemon's release", DaemonAPIVersion))
 
 	after, _, err := h.store.Controller(context.Background(), testProject)
 	if err != nil {
@@ -241,10 +241,10 @@ func TestAControllerSpeakingAnotherContractIsRefusedNamingBoth(t *testing.T) {
 	capability := h.mintedSecret()
 	recorder := h.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: capability, SessionID: "ses_controller", OmpSessionFile: "/sessions/ses_controller.jsonl",
-		AgentID: "agent-ses_controller", PluginContract: DaemonAPIVersion() + 1,
+		AgentID: "agent-ses_controller", PluginContract: DaemonAPIVersion + 1,
 	}, nil)
 	wantRefusal(t, recorder, http.StatusConflict, fmt.Sprintf(
-		"pi-legion speaks daemon API contract %d; this daemon requires %d", DaemonAPIVersion()+1, DaemonAPIVersion()))
+		"pi-legion speaks daemon API contract %d; this daemon requires %d", DaemonAPIVersion+1, DaemonAPIVersion))
 	record, found, err := h.store.Controller(context.Background(), testProject)
 	if err != nil || !found || record.Registered() {
 		t.Fatalf("controller record = %+v, %v, %v, want the capability minted and no session registered", record, found, err)
@@ -623,9 +623,9 @@ func (h *harness) controllerRegistration(launched bool, session string) []byte {
 	h.t.Helper()
 	if launched {
 		_, boot := h.launchController()
-		return h.registration(boot, session, 0)
+		return h.registration(boot, session)
 	}
-	return h.registration(h.mintedSecret(), session, 0)
+	return h.registration(h.mintedSecret(), session)
 }
 
 func TestControllerGitHubCredentialWhenTheDefaultOwnerIsRefused(t *testing.T) {

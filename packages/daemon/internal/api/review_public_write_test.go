@@ -125,7 +125,7 @@ func (rig *reviewWriteRig) request(body string, comments []ReviewComment) Review
 func (rig *reviewWriteRig) submit(req ReviewSubmitRequest) *httptest.ResponseRecorder {
 	rig.h.t.Helper()
 	return rig.h.requestUnsettled(http.MethodPost, "/legion/v1/reviews/submit", req, http.Header{
-		"Content-Type": {"application/json"}, pluginContractHeader: {"426"},
+		"Content-Type": {"application/json"},
 	})
 }
 

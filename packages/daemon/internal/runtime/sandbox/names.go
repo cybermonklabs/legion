@@ -77,8 +77,6 @@ const (
 	defaultAgent    = "/opt/omp/bin/omp"
 	claudeBun       = "/usr/local/bin/bun"
 	claudePluginDir = "/opt/legion/claude-envoy"
-	envoyPlugin     = "/opt/legion/pi-envoy"
-	legionPlugin    = launcher.PiLegionRoot
 	initTempDir     = "/tmp"
 )
 

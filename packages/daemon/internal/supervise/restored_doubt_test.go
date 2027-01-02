@@ -916,18 +916,6 @@ func TestEveryTakeBackWhoseWriteIsRefusedLeavesTheTaskToGoOutAgain(t *testing.T)
 			})
 			return h, doubt
 		}},
-		{name: "replaceNow: a stale re-registration", drive: func(t *testing.T) (*harness, string) {
-			h, s := refusingHarness(t, queuedClaim(), func(h *harness) { h.deps.PluginRelaunchable = true })
-			doubt := h.workingOnATask(deliver.Task)
-			refuseTheTakeBack(h, s, doubt, func() error {
-				return h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-					CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract - 1})
-			})
-			return h, doubt
-		}, after: func(h *harness) {
-			h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
-			h.relaunched()
-		}},
 		{name: "runWake", drive: func(t *testing.T) (*harness, string) {
 			h, s := refusingHarness(t, queuedClaim(), func(h *harness) {
 				h.pace = pacedDeps(wakeRate)

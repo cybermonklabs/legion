@@ -316,7 +316,7 @@ func (r *layoutCaptureRun) boot(name, image string, rc *rest.Config, beforeDecis
 		timers[variable] = os.Getenv(variable)
 	}
 	r.writeJSON(filepath.Join(r.dir, "boot-"+name+".json"), map[string]any{
-		"at": time.Now().UTC(), "configuredImage": image, "daemonContract": api.DaemonAPIVersion(), "stallTimers": timers,
+		"at": time.Now().UTC(), "configuredImage": image, "daemonContract": api.DaemonAPIVersion, "stallTimers": timers,
 		"defaultSteps": cfg.Projects[r.project].RunsByDefault(),
 	})
 	r.d = startDaemonLogging(r.t, cfg, overrides{
@@ -337,7 +337,7 @@ func (r *layoutCaptureRun) boot(name, image string, rc *rest.Config, beforeDecis
 			return rt, err
 		},
 	}, r.log)
-	fmt.Printf("CAPTURE boot %s: image %s, daemon contract %d, held API/stream ports %d/%d\n", name, image, api.DaemonAPIVersion(), r.apiPort, r.streamPort)
+	fmt.Printf("CAPTURE boot %s: image %s, daemon contract %d, held API/stream ports %d/%d\n", name, image, api.DaemonAPIVersion, r.apiPort, r.streamPort)
 }
 
 func (r *layoutCaptureRun) stateDir() string {
@@ -716,7 +716,7 @@ func (r *layoutCaptureRun) finish() {
 		writeErrors = append(writeErrors, err)
 	}
 	if err := layoutWriteJSON(filepath.Join(r.dir, "report.json"), map[string]any{"mode": "proof", "failed": failed || len(writeErrors) != 0, "project": r.project,
-		"daemonContract": api.DaemonAPIVersion(), "olderImage": layoutOlderImage, "headImage": r.headImage,
+		"daemonContract": api.DaemonAPIVersion, "olderImage": layoutOlderImage, "headImage": r.headImage,
 		"launches": r.launches, "verdicts": verdicts, "operator": r.operator}); err != nil {
 		writeErrors = append(writeErrors, err)
 	}

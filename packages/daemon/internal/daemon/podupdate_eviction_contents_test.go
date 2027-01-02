@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -101,7 +100,7 @@ func TestARefusedEvictionKeepsTheRoundAndEachRetryNamesTheOriginalPod(t *testing
 func TestABacklogStopEndsAnAgentAtOnceWhileTheRoundsHoldsKeepItsPod(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t,
-		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateWorking, session: true, inPod: true, contract: api.DaemonAPIVersion()},
+		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateWorking, session: true, inPod: true},
 		readyWorker(claim.RoleTester))
 	rig.drifts(podUpdateDrift)
 	rig.tick()

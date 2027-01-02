@@ -228,10 +228,6 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 	if want := []string{"wss://" + redact.URLWithCredentials, "wss://nats-2.example.com:443"}; !slices.Equal(settings.NativeNatsURLs, want) {
 		t.Errorf("native_nats_urls = %q, want %q: the first entry's authority marked, the second unchanged", settings.NativeNatsURLs, want)
 	}
-	want := PluginsSettings{PiLegion: "10.4.0", PiEnvoy: "https://" + redact.URLWithCredentials + "/pi-envoy-10.4.0.tgz"}
-	if plugins := settings.Runtime.Kubernetes.Plugins; plugins == nil || *plugins != want {
-		t.Errorf("runtime.kubernetes.plugins = %+v, want %+v", plugins, want)
-	}
 }
 
 func TestSettingsOfTheSandboxShowsEachMember(t *testing.T) {
@@ -329,24 +325,6 @@ func TestEndpointOfMasksUserinfoAndKeepsThePath(t *testing.T) {
 	} {
 		if got := endpointOf(tc.address); got != tc.want {
 			t.Errorf("endpointOf(%q) = %q, want %q", tc.address, got, tc.want)
-		}
-	}
-}
-
-func TestPluginSourceOfMasksOnlyTheURLForm(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct{ source, want string }{
-		{"10.4.0", "10.4.0"},
-		{"/opt/plugins/pi-legion-10.4.0.tgz", "/opt/plugins/pi-legion-10.4.0.tgz"},
-		{"https://plugins.internal.example/pi-legion-10.4.0.tgz", "https://plugins.internal.example/pi-legion-10.4.0.tgz"},
-		{"https://legion:secret@plugins.internal.example/pi-legion-10.4.0.tgz?X-Amz-Signature=abc#frag", "https://" + redact.URLWithCredentials + "/pi-legion-10.4.0.tgz"},
-		{"http://plugins.internal.example/x.tgz?token=t", "http://plugins.internal.example/x.tgz"},
-		{"https://registry.example/@sjawhar/pi-legion/-/pi-legion-10.4.0.tgz", "https://registry.example/@sjawhar/pi-legion/-/pi-legion-10.4.0.tgz"},
-		{"https://madeUpPluginHead0123/@registry.example/pi-legion-10.4.0.tgz", "https://" + redact.URLWithCredentials},
-		{"https://madeUpPluginHead0123?madeUpTail0123@registry.example/@sjawhar/pi-legion/-/x.tgz", "https://" + redact.URLWithCredentials},
-	} {
-		if got := PluginSourceOf(tc.source); got != tc.want {
-			t.Errorf("PluginSourceOf(%q) = %q, want %q", tc.source, got, tc.want)
 		}
 	}
 }

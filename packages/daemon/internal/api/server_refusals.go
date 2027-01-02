@@ -85,7 +85,7 @@ func (s *server) refusedForPause(w http.ResponseWriter, r *http.Request, request
 	body.Error = fmt.Sprintf("%s of %s refused: the project is paused (%s), and %s; nothing of %s changed. %s",
 		request, of, named, why, of, pauseLifts)
 	s.log.Info("api: refused a request: the project is paused", append([]any{"request", request, "pause", id}, logArgs...)...)
-	s.writeAnswer(w, r, AnswerRefusal, http.StatusConflict, body)
+	writeAnswer(w, http.StatusConflict, body)
 	return true
 }
 

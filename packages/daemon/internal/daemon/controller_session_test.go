@@ -262,7 +262,7 @@ func TestAControllerSessionReplacementIsLogged(t *testing.T) {
 	handleAll(t, m,
 		supervise.StreamHello{Claim: token, Generation: generation},
 		supervise.RequestRegister{Claim: token, Generation: generation, Session: fresh, SessionFile: "/sessions/fresh.jsonl",
-			CapabilityHash: []byte("capability"), PluginContract: sup.deps.PluginContract},
+			CapabilityHash: []byte("capability")},
 		supervise.RequestReady{Claim: token, Generation: generation, Session: fresh})
 	ready := linesOf(t, logs, "supervise: the controller's fresh session is ready in place of the session it replaced")
 	if len(ready) != 1 || ready[0]["oldSession"] != old || ready[0]["newSession"] != fresh || ready[0]["claim"] != string(token) {

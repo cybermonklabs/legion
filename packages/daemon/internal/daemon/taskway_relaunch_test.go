@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -144,7 +143,7 @@ func TestAnAgentRunBindsItsNextLaunchAfterDyingInsideATurn(t *testing.T) {
 			releaseHeld.Store(true)
 			commandEnabled.Store(!alreadyHeld)
 			for _, ev := range []supervise.Event{
-				supervise.RequestRegister{Claim: worker, Generation: c.Generation, Session: c.Session, SessionFile: c.SessionFile, PluginContract: api.DaemonAPIVersion()},
+				supervise.RequestRegister{Claim: worker, Generation: c.Generation, Session: c.Session, SessionFile: c.SessionFile},
 				supervise.RequestReady{Claim: worker, Generation: c.Generation, Session: c.Session},
 			} {
 				if err := machine.Handle(ctx, ev); err != nil {

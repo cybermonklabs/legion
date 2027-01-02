@@ -184,7 +184,7 @@ func TestTakeTaskProvesSourceAccessBeforeThePersistedTake(t *testing.T) {
 	ctx := t.Context()
 	if _, err := r.st.PutClaim(ctx, supervise.Claim{Token: token, Project: r.project, Tree: team, Issue: team,
 		Role: claim.RoleArchitect, Generation: 1, State: supervise.StateReady, Session: session,
-		CapabilityHash: hash[:], PluginContract: api.DaemonAPIVersion()}); err != nil {
+		CapabilityHash: hash[:]}); err != nil {
 		t.Fatal(err)
 	}
 	if _, unpin, found, err := sup.MachineOf(ctx, token); err != nil || !found {

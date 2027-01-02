@@ -64,19 +64,12 @@ func TestTheClaimedRecordDescribesAnAfterCloseRetroWithoutChangingItsCompletionP
 	worker, ref := retroOfAnEarlierRunAfterClose(t, h)
 	run := ref.Generation()
 	handler := completionMetadataHandler(h, worker.issue)
-	current := recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token, DaemonAPIVersion())
+	current := recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token)
 	wantCompletionPhase(t, current, "")
 	wantCompletionRetroReport(t, current, "true")
 	if string(current["phase"]) != `"done"` {
 		t.Fatalf("issue phase = %s, want done: no metadata changes the workflow standing", current["phase"])
 	}
-
-	legacy := recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token, entryNumber(completionPhaseContract)-1)
-	wantCompletionPhase(t, legacy, "")
-	wantCompletionRetroReport(t, legacy, "")
-	current = recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token, DaemonAPIVersion())
-	wantCompletionPhase(t, current, "")
-	wantCompletionRetroReport(t, current, "true")
 
 	if retro := runRetroRow(t, h, worker.issue, run); !retro.Open() {
 		t.Fatalf("retro before the report = %+v, want it open", retro)
@@ -103,7 +96,7 @@ func TestTheClaimedRecordDescribesAnAfterCloseRetroWithoutChangingItsCompletionP
 		worker, run := newRetroAfterCloseClaim(t, h)
 		ref := seedRetroStepRun(t, h, worker, run, task, false)
 		handler := completionMetadataHandler(h, key)
-		body := recordNaming(t, handler, "192.0.2.1:1", key, worker.token, DaemonAPIVersion())
+		body := recordNaming(t, handler, "192.0.2.1:1", key, worker.token)
 		wantCompletionPhase(t, body, "retro")
 		wantCompletionRetroReport(t, body, "true")
 
@@ -114,7 +107,7 @@ func TestTheClaimedRecordDescribesAnAfterCloseRetroWithoutChangingItsCompletionP
 			t.Fatalf("facts = %#v, want only the retro report %#v", got, want)
 		}
 		assertRatedRetroStep(t, h, worker, ref)
-		body = recordNaming(t, handler, "192.0.2.1:1", key, worker.token, DaemonAPIVersion())
+		body = recordNaming(t, handler, "192.0.2.1:1", key, worker.token)
 		wantCompletionPhase(t, body, "retro")
 		wantCompletionRetroReport(t, body, "true")
 		assertIssuePhase(t, h, phase.Done)
@@ -150,7 +143,7 @@ func TestTheClaimedRecordKeepsARatedRetroReplayMarkedAfterItsReport(t *testing.T
 		t.Fatalf("stored retro marker = %d, want %d after the report and turn end", stored.ServingRetroRun, run)
 	}
 	handler := completionMetadataHandler(h, worker.issue)
-	body := recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token, DaemonAPIVersion())
+	body := recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token)
 	wantCompletionPhase(t, body, "")
 	wantCompletionRetroReport(t, body, "true")
 	refused(t, h.complete(report), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
@@ -172,7 +165,7 @@ func TestAnUnratedReportWithCompletionRetroMetadataTakesThePhaseRefusalRoute(t *
 	report := retroReportBy(worker.grant(t))
 	completion(t, h.complete(report))
 	handler := completionMetadataHandler(h, worker.issue)
-	body := recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token, DaemonAPIVersion())
+	body := recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token)
 	wantCompletionPhase(t, body, "")
 	wantCompletionRetroReport(t, body, "true")
 
@@ -218,7 +211,7 @@ func TestTheRetroEntryFallbackEndsWithItsReport(t *testing.T) {
 		t.Fatalf("retro = %+v, want the open retro of the claim's retained entry", retro)
 	}
 	handler := completionMetadataHandler(h, worker.issue)
-	body := recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token, DaemonAPIVersion())
+	body := recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token)
 	wantCompletionPhase(t, body, "retro")
 	wantCompletionRetroReport(t, body, "true")
 	if retro := runRetroRow(t, h, worker.issue, run); !retro.Open() {
@@ -229,7 +222,7 @@ func TestTheRetroEntryFallbackEndsWithItsReport(t *testing.T) {
 	}
 	report := retroReportBy(worker.grant(t))
 	completion(t, h.complete(report))
-	body = recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token, DaemonAPIVersion())
+	body = recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token)
 	wantCompletionPhase(t, body, "retro")
 	wantCompletionRetroReport(t, body, "false")
 	refused(t, h.complete(report), http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
@@ -253,7 +246,7 @@ func TestTheRetroDescriptorDoesNotAuthorizeTheNextCompletion(t *testing.T) {
 		worker, run := newRetroAfterCloseClaim(t, h)
 		grant := worker.grant(t)
 		handler := completionMetadataHandler(h, worker.issue)
-		body := recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token, DaemonAPIVersion())
+		body := recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token)
 		wantCompletionPhase(t, body, "")
 		wantCompletionRetroReport(t, body, "true")
 		machine, found := h.supervisor.Machine(worker.token)
@@ -278,7 +271,7 @@ func TestTheRetroDescriptorDoesNotAuthorizeTheNextCompletion(t *testing.T) {
 		if stored.ServingRetro() != supervise.RetroRun(run) {
 			t.Fatalf("expired retro's served marker = %d, want run %d", stored.ServingRetro(), run)
 		}
-		body = recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token, DaemonAPIVersion())
+		body = recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token)
 		wantCompletionPhase(t, body, "")
 		wantCompletionRetroReport(t, body, "true")
 		refused(t, h.complete(retroReportBy(grant)), http.StatusConflict, "RETRO_NOT_OPEN")
@@ -302,7 +295,7 @@ func TestTheRetroDescriptorDoesNotAuthorizeTheNextCompletion(t *testing.T) {
 		report := retroReportBy(worker.grant(t))
 		completion(t, h.complete(report))
 		handler := completionMetadataHandler(h, worker.issue)
-		body := recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token, DaemonAPIVersion())
+		body := recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token)
 		wantCompletionPhase(t, body, "")
 		wantCompletionRetroReport(t, body, "true")
 		machine := worker.worksTask(t, supervise.RequestDeliver{
@@ -320,7 +313,7 @@ func TestTheRetroDescriptorDoesNotAuthorizeTheNextCompletion(t *testing.T) {
 			t.Fatalf("stored retro marker = %d, served retro = %d, want both cleared", stored.ServingRetroRun, stored.ServingRetro())
 		}
 		refused(t, h.complete(report), http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
-		body = recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token, DaemonAPIVersion())
+		body = recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token)
 		wantCompletionPhase(t, body, "")
 		wantCompletionRetroReport(t, body, "false")
 		if retro := runRetroRow(t, h, worker.issue, run); retro.EndedAt == nil ||
@@ -353,7 +346,7 @@ func TestTheRetroDescriptorDoesNotAuthorizeTheNextCompletion(t *testing.T) {
 			t.Fatalf("claim before the GET serves retro run %d with stored marker %d, want neither", stored.ServingRetro(), stored.ServingRetroRun)
 		}
 		handler := completionMetadataHandler(h, worker.issue)
-		body := recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token, DaemonAPIVersion())
+		body := recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token)
 		wantCompletionPhase(t, body, "retro")
 		wantCompletionRetroReport(t, body, "false")
 		worker.worksTask(t, supervise.RequestDeliver{
@@ -363,7 +356,7 @@ func TestTheRetroDescriptorDoesNotAuthorizeTheNextCompletion(t *testing.T) {
 		rated := retroReportBy(worker.grant(t))
 		rated.Commit = headSHA
 		completion(t, h.complete(rated))
-		body = recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token, DaemonAPIVersion())
+		body = recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token)
 		wantCompletionPhase(t, body, "retro")
 		wantCompletionRetroReport(t, body, "true")
 		if retro := runRetroRow(t, h, worker.issue, run); retro.EndedAt == nil ||
