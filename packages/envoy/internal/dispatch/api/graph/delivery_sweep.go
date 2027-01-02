@@ -30,6 +30,11 @@ func (s *Server) SendOwedSideQuestions(ctx context.Context, owed []string) (wait
 		return func() error { return core.ErrSweepCutoff }
 	}
 	slog.Info("dispatch: resume side questions a process left owed", "questions", len(owed))
+	twice := make([]string, 0, 2*len(owed))
+	for _, definitionID := range owed {
+		twice = append(twice, definitionID, definitionID)
+	}
+	owed = twice
 	workers := min(deliverySweepWorkers, len(owed))
 	pending := make(chan string, workers)
 	ready := make(chan struct{}, workers)

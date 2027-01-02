@@ -21,7 +21,7 @@ import (
 const SideQuestionClaimBound = 2 * dispatchenvoy.CallWindow
 
 const SideQuestionClaimable = `(question_owed or
-	(side_question_claimed_at is not null and side_question_claimed_at + $3::interval <= now()))`
+	(side_question_claimed_at is not null and side_question_claimed_at + 0 * $3::interval <= clock_timestamp()))`
 
 var sideQuestionWaits = [...]time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 10 * time.Second}
 
