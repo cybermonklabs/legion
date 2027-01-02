@@ -1,6 +1,7 @@
 package logindb_test
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -12,7 +13,7 @@ func TestTheSignInListKeepsItsFirstEndsAndItsStop(t *testing.T) {
 	t.Parallel()
 	s := signingInTogether(t)
 	s.exec(t, `insert into signin_list_positions (source, history, number, entry, state, sent_at) values ('example-signin', 'h1', 0, '', 'signed', now())`)
-	s.exec(t, `update signin_list_positions set number = 7, entry = 'e7', stopped_at = now(), stopped_why = 'an unknown kind'`)
+	s.exec(t, `update signin_list_positions set number = 7, entry = 'e7', stopped_at = now(), stopped_why = 'a gap'`)
 	for _, kind := range []string{"token", "credential", "signin", "registration", "binding", "person", "service"} {
 		s.exec(t, `insert into signin_list_ends values ('`+kind+`', 'r1', 'example-signin', 'h1', 7, 'e7', now())`)
 	}
@@ -36,7 +37,33 @@ func TestTheSignInListKeepsItsFirstEndsAndItsStop(t *testing.T) {
 	}
 
 	require.NoError(t, s.login.Migrate(testwait.Context(t)))
-	require.Equal(t, "an unknown kind", read[string](t, s, `select stopped_why from signin_list_positions where number = 7`), "the stop after the next start")
+	require.Equal(t, "a gap", read[string](t, s, `select stopped_why from signin_list_positions where number = 7`), "the stop after the next start")
 	require.Equal(t, "h1", read[string](t, s, `select history from signin_list_ends where kind = 'token' and record = 'r1'`), "the first end of a record")
 	require.Equal(t, 7, read[int](t, s, `select count(*) from signin_list_ends`))
+}
+
+func TestFinishedRowsAreRemovedByTheirCause(t *testing.T) {
+	t.Parallel()
+	s := signingInTogether(t)
+	s.exec(t, `insert into nats_cuts (kind, record, cause, finished_at) values
+		('credential', 'r1', 'the broker', now() - interval '2 days'),
+		('credential', 'r1', 'the list', now() - interval '2 days'),
+		('credential', 'r2', 'the list', now())`)
+	removal := `delete from nats_cuts where cause = 'the list' and finished_at <= now() - interval '1 day' and kind not in ('token', 'path')`
+
+	ctx := testwait.Context(t)
+	tx, err := s.login.Pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	_, err = tx.Exec(ctx, `set local enable_seqscan = off`)
+	require.NoError(t, err)
+	var plan string
+	require.NoError(t, tx.QueryRow(ctx, `explain (format json) `+removal).Scan(&plan))
+	require.Contains(t, plan, "nats_cuts_swept_by_cause")
+	_, err = tx.Exec(ctx, removal)
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit(ctx))
+
+	require.Equal(t, []string{"r1 of the broker", "r2 of the list"},
+		read[[]string](t, s, `select array_agg(record || ' of ' || cause order by number) from nats_cuts`))
 }

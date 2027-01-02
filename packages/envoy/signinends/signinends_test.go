@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,9 +30,11 @@ func (c *consumer) apply(_ context.Context, reply signinends.Reply) error {
 	c.replies = append(c.replies, reply)
 	switch reply.Step {
 	case signinends.Current, signinends.CaughtUp:
-		c.stored.Position, c.stored.Broken = reply.Position, false
+		c.stored = signinends.Start{Position: reply.Position, Asked: c.stored.Asked}
 	case signinends.Broken, signinends.Unknown:
 		c.stored.Broken = true
+	case signinends.Doubted:
+		c.stored.Broken, c.stored.Doubted = true, reply.History
 	}
 	return nil
 }
@@ -43,8 +47,7 @@ func (c *consumer) read(t *testing.T, client signinends.Client) ([]string, error
 	_, err := signinends.Reader{Client: client}.Read(t.Context(), start, c.apply)
 	var steps []string
 	for _, reply := range c.replies {
-		require.Equal(t, start.Position, reply.From)
-		require.Equal(t, start.Asked, reply.Asked)
+		require.Equal(t, start, reply.Start)
 		steps = append(steps, step(reply))
 	}
 	return steps, err
@@ -206,7 +209,7 @@ func TestAStoppedListIsReadWholeAlsoWhereItGoesOnAgain(t *testing.T) {
 	require.Equal(t, []string{"changes h1 3", "page 0", "page 2", "changes h1 4"}, since(service, before))
 }
 
-func TestAListThatLostItsLastEntriesStaysStopped(t *testing.T) {
+func TestAListThatLostItsLastEntriesStaysStoppedUntilANewHistory(t *testing.T) {
 	t.Parallel()
 	service := listOf(3)
 	c := follower(t, service)
@@ -214,19 +217,49 @@ func TestAListThatLostItsLastEntriesStaysStopped(t *testing.T) {
 	service.Rewind(1)
 	steps, err := c.read(t, service)
 	require.ErrorIs(t, err, signinends.ErrBroken)
-	require.Equal(t, []string{"broken [] at 0", "whole [1] at 0", "broken [] at 0"}, steps)
-	require.Contains(t, c.replies[2].Why, "has lost entries")
+	require.Equal(t, []string{"doubted [] at 0", "whole [1] at 0"}, steps)
+	require.Equal(t, "the list has gone back from entry 3 to entry 1", c.replies[0].Why)
+	require.Equal(t, "h1", c.replies[0].History)
 	require.Equal(t, applied, c.stored.Position)
 
-	service.End("token", "another second one")
-	steps, err = c.read(t, service)
-	require.ErrorIs(t, err, signinends.ErrBroken)
-	require.Equal(t, []string{"whole [1 2] at 0", "broken [] at 0"}, steps)
+	for _, want := range []string{"whole [1 2] at 0", "whole [1 2 3] at 0", "whole [1 2 3 4] at 0"} {
+		service.End("token", "another one")
+		steps, err = c.read(t, service)
+		require.ErrorIs(t, err, signinends.ErrBroken, "good replies of a history in doubt")
+		require.Equal(t, []string{want}, steps)
+	}
 
 	service.Restore("h2")
 	steps, err = c.read(t, service)
 	require.NoError(t, err)
-	require.Equal(t, []string{"whole [1 2] at 0", "caught_up [] at 2"}, steps)
+	require.Equal(t, []string{"whole [1 2 3 4] at 0", "caught_up [] at 4"}, steps)
+	require.Empty(t, c.stored.Doubted)
+}
+
+func TestADoubtInANewHistoryEndsWithNeitherOfTheTwo(t *testing.T) {
+	t.Parallel()
+	c := &consumer{stored: signinends.Start{Position: at(2), Asked: asked}}
+	other := func(number int64) signinends.Position {
+		return signinends.Position{History: "h2", Number: number, EntryID: fmt.Sprintf("e%d", number)}
+	}
+	steps, err := c.read(t, &scripted{restart: &signinends.RestartError{Reason: "another_history", Latest: other(3)}, pages: []signinends.Page{
+		{Position: other(3), Entries: again("e1", 2, entries(1)), Next: signinends.Cursor{At: other(3), After: 2}},
+	}})
+	require.ErrorIs(t, err, signinends.ErrBroken)
+	require.Equal(t, []string{"broken [] at 0", "doubted [] at 0"}, steps)
+	require.Equal(t, "h2", c.stored.Doubted)
+	for _, history := range []string{"h2", "h1"} {
+		service := listOf(3)
+		service.Restore(history)
+		steps, err := c.read(t, service)
+		require.ErrorIs(t, err, signinends.ErrBroken)
+		require.Equal(t, []string{"whole [1 2 3] at 0"}, steps, history)
+	}
+	service := listOf(3)
+	service.Restore("h3")
+	steps, err = c.read(t, service)
+	require.NoError(t, err)
+	require.Equal(t, []string{"whole [1 2 3] at 0", "caught_up [] at 3"}, steps)
 }
 
 type anotherEntry struct {
@@ -255,7 +288,7 @@ func TestAListWithAnotherEntryAtAnAppliedPlaceStaysStopped(t *testing.T) {
 	service.End("token", "token-4")
 	steps, err := c.read(t, anotherEntry{service, 3})
 	require.ErrorIs(t, err, signinends.ErrBroken)
-	require.Equal(t, []string{"broken [] at 0", "whole [1 2 3 4] at 0", "broken [] at 0"}, steps)
+	require.Equal(t, []string{"broken [] at 0", "whole [1 2 3 4] at 0", "doubted [] at 0"}, steps)
 }
 
 func TestAnEndOfAnUnknownKindStopsTheListUntilItIsReadWhole(t *testing.T) {
@@ -335,6 +368,8 @@ type scripted struct {
 	pages     []signinends.Page
 	changes   signinends.Changes
 	malformed string
+	restart   *signinends.RestartError
+	unknown   *signinends.UnsupportedKindError
 }
 
 func (s *scripted) Snapshot(context.Context, signinends.Cursor) (signinends.Page, error) {
@@ -349,6 +384,12 @@ func (s *scripted) Snapshot(context.Context, signinends.Cursor) (signinends.Page
 func (s *scripted) Changes(context.Context, signinends.Position) (signinends.Changes, error) {
 	if s.malformed == "the changes" {
 		return signinends.Changes{}, fmt.Errorf("read the changes: %w", signinends.ErrMalformed)
+	}
+	if s.restart != nil {
+		return signinends.Changes{}, s.restart
+	}
+	if s.unknown != nil {
+		return signinends.Changes{}, s.unknown
 	}
 	return s.changes, nil
 }
@@ -371,9 +412,10 @@ func again(id string, number int64, of []signinends.Entry) []signinends.Entry {
 	return append(of, entry)
 }
 
-func TestPagesThatMakeNoWholeListBreakIt(t *testing.T) {
+func TestPagesThatMakeNoWholeListStopIt(t *testing.T) {
 	t.Parallel()
 	first := signinends.Page{Position: at(3), Entries: entries(1, 2), Next: signinends.Cursor{At: at(3), After: 2}}
+	gaps := []string{"an entry past the position", "no entry 1", "a missing entry", "a last page too early"}
 	for name, pages := range map[string][]signinends.Page{
 		"two positions":               {first, {Position: at(4), Entries: entries(3, 4), Last: true}},
 		"a page again":                {first, {Position: at(3), Entries: entries(2, 3), Last: true}},
@@ -391,8 +433,12 @@ func TestPagesThatMakeNoWholeListBreakIt(t *testing.T) {
 			c := &consumer{stored: signinends.Start{Asked: asked}}
 			steps, err := c.read(t, &scripted{pages: pages})
 			require.ErrorIs(t, err, signinends.ErrBroken)
-			require.Equal(t, []string{"broken [] at 0"}, steps)
-			require.Contains(t, c.replies[0].Why, "the pages make no whole list")
+			want := "doubted [] at 0"
+			if slices.Contains(gaps, name) {
+				want = "broken [] at 0"
+			}
+			require.Equal(t, []string{want}, steps)
+			require.NotEmpty(t, c.replies[0].Why)
 		})
 	}
 }
@@ -421,8 +467,8 @@ func TestARepeatedEntryIDAtAPageBoundaryIsRefused(t *testing.T) {
 			c := &consumer{stored: signinends.Start{Asked: asked}}
 			steps, err := c.read(t, &scripted{pages: pages})
 			require.ErrorIs(t, err, signinends.ErrBroken)
-			require.Equal(t, []string{"broken [] at 0"}, steps)
-			require.Contains(t, c.replies[0].Why, "entry 3 has the ID of another entry")
+			require.Equal(t, []string{"doubted [] at 0"}, steps)
+			require.Equal(t, "entry 3 has the ID of another entry", c.replies[0].Why)
 		})
 	}
 }
@@ -437,27 +483,28 @@ func TestTheWholeListMayEndWithAnEmptyPage(t *testing.T) {
 	require.Equal(t, []string{"whole [1 2] at 0", "caught_up [] at 2"}, steps)
 }
 
-func TestAMalformedReplyBreaksTheList(t *testing.T) {
+func TestAMalformedReplyPutsTheListInDoubt(t *testing.T) {
 	t.Parallel()
 	for malformed, want := range map[string][]string{
-		"the changes": {"broken [] at 0", "whole [1 2] at 0", "broken [] at 0"},
-		"a page":      {"broken [] at 0", "broken [] at 0"},
+		"the changes": {"doubted [] at 0", "whole [1 2] at 0"},
+		"a page":      {"broken [] at 0", "doubted [] at 0"},
 	} {
 		t.Run(malformed, func(t *testing.T) {
 			t.Parallel()
 			c := &consumer{stored: signinends.Start{Position: at(2), Asked: asked}}
 			steps, err := c.read(t, &scripted{
-				pages: []signinends.Page{{Position: at(2), Entries: entries(1, 2), Last: true}}, changes: signinends.Changes{Position: at(1)}, malformed: malformed,
+				pages: []signinends.Page{{Position: at(2), Entries: entries(1, 2), Last: true}}, changes: signinends.Changes{Position: at(5)}, malformed: malformed,
 			})
 			require.ErrorIs(t, err, signinends.ErrBroken)
 			require.Equal(t, want, steps)
-			require.Contains(t, c.replies[len(want)-1].Why, "is malformed")
+			require.Contains(t, c.replies[slices.Index(want, "doubted [] at 0")].Why, "is malformed")
 		})
 	}
 }
 
-func TestChangesThatDoNotFollowOneByOneAreAGap(t *testing.T) {
+func TestChangesThatDoNotFollowOneByOneStopTheList(t *testing.T) {
 	t.Parallel()
+	gaps := []string{"a missing entry", "a position past the entries", "a position with no entry"}
 	for name, changes := range map[string]signinends.Changes{
 		"a missing entry":             {Position: at(5), Entries: entries(4, 5)},
 		"an entry again":              {Position: at(3), Entries: entries(2, 3)},
@@ -476,9 +523,76 @@ func TestChangesThatDoNotFollowOneByOneAreAGap(t *testing.T) {
 			_, err := c.read(t, &scripted{changes: changes, pages: []signinends.Page{{}}})
 			require.NotErrorIs(t, err, stop)
 			require.NotEmpty(t, c.replies)
-			require.Equal(t, signinends.Broken, c.replies[0].Step)
+			want := signinends.Doubted
+			if slices.Contains(gaps, name) {
+				want = signinends.Broken
+			}
+			require.Equal(t, want, c.replies[0].Step)
 			require.NotEmpty(t, c.replies[0].Why)
 		})
+	}
+}
+
+func TestAPositionThatTheServiceRefusesIsAGapOrADoubt(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		latest signinends.Position
+		want   signinends.Step
+	}{
+		"forgotten":                 {at(9), signinends.Broken},
+		"another history":           {signinends.Position{History: "h2", Number: 1, EntryID: "e1"}, signinends.Broken},
+		"no word of the latest":     {signinends.Position{}, signinends.Broken},
+		"a lower number":            {at(1), signinends.Doubted},
+		"another ID at that number": {signinends.Position{History: "h1", Number: 2, EntryID: "other"}, signinends.Doubted},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := &consumer{stored: signinends.Start{Position: at(2), Asked: asked}}
+			_, err := c.read(t, &scripted{restart: &signinends.RestartError{Reason: "refused", Latest: row.latest}, malformed: "a page"})
+			require.ErrorIs(t, err, signinends.ErrBroken)
+			require.Equal(t, row.want, c.replies[0].Step)
+		})
+	}
+}
+
+func TestAReplyWithALongerRecordIDIsRefusedWhole(t *testing.T) {
+	t.Parallel()
+	for name, most := range map[string]string{
+		"one byte each":  strings.Repeat("a", signinends.MaxRecordID),
+		"two bytes each": strings.Repeat("\u00e9", signinends.MaxRecordID/2),
+		"escapes":        signinendstest.RecordID("s", strings.Repeat(`"`, (signinends.MaxRecordID-8)/2)),
+	} {
+		for _, id := range []string{most, most + "a"} {
+			t.Run(fmt.Sprintf("%s, %d bytes", name, len(id)), func(t *testing.T) {
+				t.Parallel()
+				require.GreaterOrEqual(t, len(id), 2048)
+				long := entries(3)
+				long[0].RecordID = id
+				follows, page := at(3), signinends.Page{Position: at(3), Entries: append(entries(1, 2), long...), Last: true}
+				known := &signinends.UnsupportedKindError{Count: 1, Known: long}
+				for what, row := range map[string]struct {
+					client *scripted
+					start  signinends.Start
+					fits   string
+				}{
+					"the changes":     {&scripted{changes: signinends.Changes{Position: follows, Entries: long}, malformed: "a page"}, signinends.Start{Position: at(2)}, "current [3] at 3"},
+					"a page":          {&scripted{changes: signinends.Changes{Position: follows}, pages: []signinends.Page{page}}, signinends.Start{}, "whole [1 2 3] at 0"},
+					"the known kinds": {&scripted{unknown: known}, signinends.Start{Position: at(2)}, "unknown [3] at 0"},
+				} {
+					c := &consumer{stored: row.start}
+					steps, err := c.read(t, row.client)
+					if len(id) == 2048 {
+						require.Equal(t, row.fits, steps[0], what)
+						require.Equal(t, id, c.replies[0].Ends[len(c.replies[0].Ends)-1].RecordID)
+						continue
+					}
+					require.ErrorIs(t, err, signinends.ErrBroken, what)
+					require.Equal(t, []string{"doubted [] at 0"}, steps, what)
+					require.Equal(t, "the record of entry 3 has an ID of 2049 bytes, and the most is 2048", c.replies[0].Why)
+					require.Equal(t, row.start.Position, c.stored.Position)
+				}
+			})
+		}
 	}
 }
 

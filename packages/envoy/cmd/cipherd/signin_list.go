@@ -24,7 +24,8 @@ const (
 	connectionsOfTheList  = 1
 	signInListCounts      = "broker: the sign-in service has confirmed its list of ends, so sessions get in by it"
 	signInListUnknownKind = "broker: the sign-in service has ended records of a kind that this release does not know, so their NATS connections stay, and no session gets in until a release that knows the kind has read the whole list"
-	signInListBroken      = "broker: the sign-in service's list of ends does not go on from where it was applied, or contradicts itself, so no session gets in until the whole list is read and confirmed"
+	signInListBroken      = "broker: the sign-in service's list of ends does not go on from where it was applied, so no session gets in until the whole list is read and confirmed"
+	signInListDoubted     = "broker: the sign-in service's list of ends has gone back or contradicts itself, so no session gets in until the service begins a new history, or until somebody has looked at it and runs envoy-broker " + clearSignInDoubtCommand
 )
 
 var errNoSignInClient = errors.New(config.NATSSignInListURLVariable + " is set, and this release has no client that reads a sign-in service's list of ends: unset it until a release has one")
@@ -114,7 +115,7 @@ func newSignInListMetrics(registry *metrics.Registry) *signInListMetrics {
 		unknown: registry.NewCounter("broker_nats_signin_list_unknown_ends_total",
 			"Ends on the sign-in service's list of a kind that this release does not know, each counted once by each auth process that was running. Their NATS connections stay."),
 		breaks: registry.NewCounter("broker_nats_signin_list_breaks_total",
-			"Times that the sign-in service's list did not go on from where it was applied or contradicted itself, each reason in a row counted once. No session gets in until the whole list is read and confirmed."),
+			"Times that the sign-in service's list did not go on from where it was applied, had gone back or contradicted itself, each reason in a row counted once. The log says why, and when sessions get in again."),
 	}
 	m.unknown.Declare()
 	m.breaks.Declare()
@@ -162,7 +163,7 @@ func (l *signInList) read(ctx context.Context) (time.Duration, error) {
 		if err := l.begun(ctx); err != nil {
 			return 0, err
 		}
-		l.cut = start.Position
+		l.cut, l.broken = start.Position, ""
 		start, err = l.start(ctx)
 	}
 	if err != nil {
@@ -213,11 +214,12 @@ func (l *signInList) tell(reply signinends.Reply) {
 			slog.Info(signInListCounts, "history", reply.Position.History, "number", reply.Position.Number)
 		}
 		l.counts, l.unknown, l.broken = true, 0, ""
-	case signinends.Broken:
+	case signinends.Broken, signinends.Doubted:
 		l.counts = false
 		if reply.Why != l.broken {
 			l.metrics.breaks.Inc()
-			slog.Error(signInListBroken, "history", reply.From.History, "number", reply.From.Number, "why", reply.Why)
+			said := map[signinends.Step]string{signinends.Broken: signInListBroken, signinends.Doubted: signInListDoubted}[reply.Step]
+			slog.Error(said, "history", reply.Start.Position.History, "number", reply.Start.Position.Number, "why", reply.Why)
 		}
 		l.broken = reply.Why
 	case signinends.Unknown:
@@ -230,10 +232,18 @@ func (l *signInList) tell(reply signinends.Reply) {
 	}
 }
 
-// log leaves out what tell has logged, and a reply that is void.
+// log leaves out what tell has logged, and a reply that is void. A process that finds a stored doubt has logged
+// none.
 func (l *signInList) log(err error) {
 	var unknown *signinends.UnsupportedKindError
-	if errors.Is(err, signinlist.ErrSuperseded) || errors.Is(err, signinends.ErrBroken) || errors.As(err, &unknown) {
+	switch {
+	case errors.Is(err, signinlist.ErrSuperseded), errors.As(err, &unknown):
+		return
+	case errors.Is(err, signinends.ErrBroken):
+		if l.broken == "" {
+			slog.Error(signInListDoubted, "error", err)
+			l.broken = err.Error()
+		}
 		return
 	}
 	switch failed := err != nil; {

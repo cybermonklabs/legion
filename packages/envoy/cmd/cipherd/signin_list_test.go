@@ -219,11 +219,20 @@ func TestTheListIsCountedAndLoggedOnceForEachChange(t *testing.T) {
 
 	service.Rewind(1)
 	rounds(3)
-	lines(map[string]int{signInListBroken: 2, "unknown_entry": 1, "has lost entries": 1})
+	lines(map[string]int{signInListDoubted: 1, "has gone back from entry 2 to entry 1": 1})
+	list.broken = ""
+	rounds(3)
+	lines(map[string]int{signInListDoubted: 2})
 	service.Restore("h2")
 	rounds(2)
-	lines(map[string]int{"is read again": 1, signInListCounts: 3, "level=ERROR": 5})
-	r.requireListSeries(t, "after a restore", map[string]string{"unknown_ends_total": "2", "breaks_total": "2"})
+	lines(map[string]int{"is read again": 1, signInListCounts: 3, signInListBroken: 0, "level=ERROR": 5})
+	r.requireListSeries(t, "after a restore", map[string]string{"unknown_ends_total": "2", "breaks_total": "1"})
+
+	service.End("token", "token-4")
+	service.Forget(service.Position().Number)
+	rounds(2)
+	lines(map[string]int{signInListBroken: 1, signInListCounts: 4})
+	r.requireListSeries(t, "after a gap", map[string]string{"unknown_ends_total": "2", "breaks_total": "2"})
 }
 
 // overtaken is a service whose list another copy applies just before each of its answers.

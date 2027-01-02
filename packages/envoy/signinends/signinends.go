@@ -7,6 +7,7 @@
 package signinends
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -14,55 +15,71 @@ import (
 	"time"
 )
 
-// ErrBroken is the error of a Read whose last Reply was a Broken: the whole list gave no place to go on from
-// either.
+// MaxRecordID is the most bytes that the ID of a record has. A reply with a longer one is refused whole, since
+// an end that a program cannot store is an end that it cannot hold to.
+const MaxRecordID = 2048
+
+// ErrBroken is the error of a Read whose last Reply was a Broken or a Doubted: the whole list gave no place to
+// go on from either.
 var ErrBroken = errors.New("the list of the sign-in service does not go on")
 
 // Start is where a Read begins: what its caller has stored, and the time of its own clock just before the
 // Read. The zero Position is that of a caller that has stored none. Broken says that the stop of a Broken or
-// an Unknown is stored and that no CaughtUp came after it.
+// an Unknown is stored and that no CaughtUp came after it. Doubted is the Reply.History of a stored Doubted,
+// and empty where none is.
 type Start struct {
 	Position Position
 	Broken   bool
+	Doubted  string
 	Asked    time.Time
 }
 
 // Step is what a Reply is for its caller.
 type Step string
 
-// A caller stores what each Step brings in one transaction, and only while its stored position is still
-// Reply.From: another copy of it can have been faster, and the reply is then void, before anybody is told of it.
+// A caller stores what each Step brings in one transaction, and only while its stored position is still that of
+// Reply.Start: another copy of it can have been faster, and the reply is then void, before anybody is told of it.
 //
-// Current follows on From: its Ends, Position and Signed are stored with Asked, and from then on the list
-// counts as read at Asked. It ends the stop of a CaughtUp, and is void after a Broken and an Unknown.
+// Current follows on that position: its Ends, Position and Signed are stored with Start.Asked, and from then on
+// the list counts as read at that time. It ends the stop of a CaughtUp, and is void during each other one.
 //
-// Broken says that the list does not go on from From, or contradicts itself. Nobody may be let in by the list
-// from then on, also after a restart of the caller, so the stop is stored, and somebody has to be told. From a
-// zero Position there is nothing to stop, and somebody has to be told all the same.
+// Broken says that entries are missing after that position, or that the service cannot go on from it. Nobody may
+// be let in by the list from then on, also after a restart of the caller, so the stop is stored, and somebody
+// has to be told. The next CaughtUp ends it.
+//
+// Doubted says that the list has gone back or contradicts itself, in Reply.History. It is stored as a Broken is,
+// and no Broken and no Unknown takes its place. No number of good replies ends it: only a CaughtUp of another
+// history does, or somebody who has looked at the service and has the caller forget its position.
+//
+// A Doubted goes over once for a history: a Read that starts with it says ErrBroken alone.
+//
+// From a zero Position there is nothing that a Broken or a Doubted could stop, since nobody gets in without a
+// position, and somebody has to be told all the same.
 //
 // Whole brings each end of the list from its start. Only these are stored, and no position: nothing in the
 // Reply proves one.
 //
-// CaughtUp follows on a Whole. It is stored as a Current is, with a stop that lasts until the next Current.
+// CaughtUp follows on a Whole. It is stored as a Current is, with a stop that lasts until the next Current. It
+// is void where a Doubted is stored that Start.Doubted did not name.
 //
 // Unknown brings the ends of a reply that also had Reply.Unknown ends of kinds that the caller does not know.
 // Its Ends are stored with a stop as that of a Broken, and neither a position nor a time.
 const (
 	Current  Step = "current"
 	Broken   Step = "broken"
+	Doubted  Step = "doubted"
 	Whole    Step = "whole"
 	CaughtUp Step = "caught_up"
 	Unknown  Step = "unknown"
 )
 
-// Reply is one checked reply of the service, whole. From and Asked are those of the Start. History is the one
-// that Ends stand in, and empty where the service did not name it: a first page with an end of an unknown kind
-// tells none. Position and Signed are set for Current and CaughtUp alone, Unknown for Unknown alone, and Why
-// for Broken and Unknown.
+// Reply is one checked reply of the service, whole. Start is that of the Read. History is the one that Ends
+// stand in or that a Doubted is about, and empty where the service did not name it: a first page with an end of
+// an unknown kind tells none. Position and Signed are set for Current and CaughtUp alone, Unknown for Unknown
+// alone, and Why for Broken, Doubted and Unknown.
 type Reply struct {
 	Step     Step
-	From     Position
-	Asked    time.Time
+	Start    Start
 	History  string
 	Ends     []Entry
 	Position Position
@@ -75,26 +92,26 @@ type Reply struct {
 type Reader struct{ Client Client }
 
 // Read asks the service once for what follows on start, and for the whole list where that is no place to go on
-// from or where start is Broken. It hands each reply to apply and answers how long the service asks its caller
+// from or where start has a stop. It hands each reply to apply and answers how long the service asks its caller
 // to wait before the next Read.
 //
-// A Broken start has it ask for what follows first too: a page with an end of an unknown kind does not say
-// where the next one begins, so only that reply brings the known ends behind it.
+// During a stop it asks for what follows first too: a page with an end of an unknown kind does not say where the
+// next one begins, so only that reply brings the known ends behind it.
 //
 // The next request of a Read tells the service that the reply before it is applied. So apply returns only
 // once the ends are stored and the closing of their connections has begun, and an error of it ends the Read.
 func (r Reader) Read(ctx context.Context, start Start, apply func(context.Context, Reply) error) (time.Duration, error) {
-	t := turn{client: r.Client, start: start, apply: apply}
+	t := turn{client: r.Client, start: start, apply: apply, history: start.Position.History, doubted: start.Doubted}
 	if start.Position != (Position{}) {
-		changes, why, err := t.changes(ctx, start.Position)
+		changes, fault, err := t.changes(ctx, start.Position)
+		stopped := start.Broken || start.Doubted != ""
 		switch {
 		case err != nil:
 			return changes.Wait, err
-		case start.Broken:
-		case why == "":
+		case fault == nil && !stopped:
 			return changes.Wait, t.hand(ctx, following(Current, changes))
-		default:
-			if err := t.hand(ctx, Reply{Step: Broken, Why: why}); err != nil {
+		case fault != nil && (fault.doubt || !stopped):
+			if err := t.tell(ctx, fault); err != nil {
 				return changes.Wait, err
 			}
 		}
@@ -103,60 +120,112 @@ func (r Reader) Read(ctx context.Context, start Start, apply func(context.Contex
 	if err != nil {
 		return 0, err
 	}
-	changes, why, err := t.changes(ctx, at)
+	changes, fault, err := t.changes(ctx, at)
 	switch {
 	case err != nil:
 		return changes.Wait, err
-	case why != "":
-		return changes.Wait, t.fail(ctx, why)
+	case fault != nil:
+		return changes.Wait, t.fail(ctx, fault)
 	}
 	return changes.Wait, t.hand(ctx, following(CaughtUp, changes))
 }
 
 type turn struct {
-	client Client
-	start  Start
-	apply  func(context.Context, Reply) error
+	client           Client
+	start            Start
+	apply            func(context.Context, Reply) error
+	history, doubted string
 }
 
-func (t turn) hand(ctx context.Context, reply Reply) error {
-	reply.From, reply.Asked = t.start.Position, t.start.Asked
+type flaw struct {
+	why   string
+	doubt bool
+}
+
+func gap(format string, args ...any) *flaw { return &flaw{why: fmt.Sprintf(format, args...)} }
+
+func doubt(format string, args ...any) *flaw {
+	return gap(format, args...)
+}
+
+func (t *turn) hand(ctx context.Context, reply Reply) error {
+	reply.Start = t.start
 	return t.apply(ctx, reply)
 }
 
-func (t turn) fail(ctx context.Context, why string) error {
-	if err := t.hand(ctx, Reply{Step: Broken, Why: why}); err != nil {
+func (t *turn) tell(ctx context.Context, fault *flaw) error {
+	switch {
+	case !fault.doubt:
+		return t.hand(ctx, Reply{Step: Broken, Why: fault.why})
+	case t.doubted != "" && t.doubted == t.history:
+		return nil
+	}
+	t.doubted = t.history
+	return t.hand(ctx, Reply{Step: Doubted, History: t.history, Why: fault.why})
+}
+
+func (t *turn) fail(ctx context.Context, fault *flaw) error {
+	if err := t.tell(ctx, fault); err != nil {
 		return err
 	}
-	return fmt.Errorf("signinends: %w: %s", ErrBroken, why)
+	return fmt.Errorf("signinends: %w: %s", ErrBroken, fault.why)
 }
 
 func following(step Step, changes Changes) Reply {
 	return Reply{Step: step, History: changes.Position.History, Ends: changes.Entries, Position: changes.Position, Signed: changes.Signed}
 }
 
-func (t turn) changes(ctx context.Context, after Position) (changes Changes, broken string, err error) {
-	changes, err = t.client.Changes(ctx, after)
+func (t *turn) changes(ctx context.Context, after Position) (Changes, *flaw, error) {
+	changes, err := t.client.Changes(ctx, after)
 	var restart *RestartError
 	var unsupported *UnsupportedKindError
 	switch {
 	case errors.As(err, &restart):
-		return Changes{Wait: restart.Wait}, restart.Error(), nil
+		t.history = cmp.Or(restart.Latest.History, t.history)
+		return Changes{Wait: restart.Wait}, refusal(after, restart), nil
 	case errors.Is(err, ErrMalformed):
-		return Changes{}, err.Error(), nil
+		return Changes{}, doubt("%v", err), nil
 	case errors.As(err, &unsupported):
-		return Changes{Wait: unsupported.Wait}, "", t.unknown(ctx, after.History, nil, unsupported)
+		return Changes{Wait: unsupported.Wait}, nil, t.unknown(ctx, after.History, nil, unsupported)
 	case err != nil:
-		return Changes{}, "", fmt.Errorf("signinends: ask for the changes of the list: %w", err)
+		return Changes{}, nil, fmt.Errorf("signinends: ask for the changes of the list: %w", err)
 	}
 	last, ids := after, entryIDs{after.EntryID: true}
-	if broken = advance(&last, ids, changes.Entries); broken == "" && changes.Position != last {
-		broken = fmt.Sprintf("the entries end at %d and the reply at %d", last.Number, changes.Position.Number)
+	if fault := advance(&last, ids, changes.Entries); fault != nil {
+		return changes, fault, nil
 	}
-	return changes, broken, nil
+	return changes, short(last, changes.Position), nil
 }
 
-func (t turn) unknown(ctx context.Context, history string, before []Entry, unsupported *UnsupportedKindError) error {
+func refusal(after Position, restart *RestartError) *flaw {
+	latest := restart.Latest
+	switch {
+	case latest.History != after.History || latest.Number > after.Number:
+		return gap("%v", restart)
+	case latest.Number < after.Number:
+		return doubt("the list has gone back from entry %d to entry %d", after.Number, latest.Number)
+	case latest.EntryID != after.EntryID:
+		return doubt("entry %d, which was applied, has another ID now", after.Number)
+	}
+	return gap("%v", restart)
+}
+
+func short(last, at Position) *flaw {
+	switch {
+	case at == last:
+		return nil
+	case at.History == last.History && at.Number > last.Number:
+		return gap("the entries end at %d, and the list is at %d", last.Number, at.Number)
+	}
+	return doubt("the entries end at %d, and the reply says %d with another ID or in another history", last.Number, at.Number)
+}
+
+func (t *turn) unknown(ctx context.Context, history string, before []Entry, unsupported *UnsupportedKindError) error {
+	for _, entry := range unsupported.Known {
+		if fault := tooLong(entry); fault != nil {
+			return t.fail(ctx, fault)
+		}
+	}
 	if err := t.hand(ctx, Reply{
 		Step: Unknown, History: history, Ends: slices.Concat(before, unsupported.Known), Unknown: unsupported.Count, Why: unsupported.Error(),
 	}); err != nil {
@@ -164,6 +233,8 @@ func (t turn) unknown(ctx context.Context, history string, before []Entry, unsup
 	}
 	return fmt.Errorf("signinends: %w", unsupported)
 }
+
+func tooLong(Entry) *flaw { return nil }
 
 type entryIDs map[string]bool
 
@@ -173,20 +244,25 @@ func (ids entryIDs) repeats(entry Entry) bool {
 	return known
 }
 
-func advance(last *Position, ids entryIDs, entries []Entry) (broken string) {
+func advance(last *Position, ids entryIDs, entries []Entry) *flaw {
 	for _, entry := range entries {
-		if entry.Number != last.Number+1 {
-			return fmt.Sprintf("entry %d follows on entry %d", entry.Number, last.Number)
+		switch {
+		case entry.Number > last.Number+1:
+			return gap("entry %d follows on entry %d", entry.Number, last.Number)
+		case entry.Number <= last.Number:
+			return doubt("entry %d follows on entry %d", entry.Number, last.Number)
+		case ids.repeats(entry):
+			return doubt("entry %d has the ID of another entry", entry.Number)
 		}
-		if ids.repeats(entry) {
-			return fmt.Sprintf("entry %d has the ID of another entry", entry.Number)
+		if fault := tooLong(entry); fault != nil {
+			return fault
 		}
 		last.Number, last.EntryID = entry.Number, entry.ID
 	}
-	return ""
+	return nil
 }
 
-func (t turn) whole(ctx context.Context) (Position, error) {
+func (t *turn) whole(ctx context.Context) (Position, error) {
 	var ends []Entry
 	var at, last Position
 	ids := entryIDs{"": true}
@@ -197,36 +273,45 @@ func (t turn) whole(ctx context.Context) (Position, error) {
 		case errors.As(err, &unsupported):
 			return Position{}, t.unknown(ctx, at.History, ends, unsupported)
 		case errors.Is(err, ErrMalformed):
-			return Position{}, t.fail(ctx, err.Error())
+			return Position{}, t.fail(ctx, doubt("%v", err))
 		case err != nil:
 			return Position{}, fmt.Errorf("signinends: ask for the whole list: %w", err)
 		}
 		if from == (Cursor{}) {
-			at, last.History = page.Position, page.Position.History
+			at, last.History, t.history = page.Position, page.Position.History, page.Position.History
 		}
-		before := last.Number
-		broken := advance(&last, ids, page.Entries)
-		switch {
-		case broken != "":
-		case page.Position != at:
-			broken = fmt.Sprintf("a page at entry %d follows on one at entry %d", page.Position.Number, at.Number)
-		case page.Last && last != at:
-			broken = fmt.Sprintf("the pages end at entry %d of %d", last.Number, at.Number)
-		case !page.Last && (page.Next != Cursor{At: at, After: last.Number} || last.Number == before || last.Number > at.Number):
-			broken = fmt.Sprintf("the page after entry %d of %d begins after entry %d", last.Number, at.Number, page.Next.After)
-		}
-		if broken != "" {
-			return Position{}, t.fail(ctx, "the pages make no whole list: "+broken)
+		if fault := follow(&last, ids, at, page); fault != nil {
+			return Position{}, t.fail(ctx, fault)
 		}
 		ends, from, more = append(ends, page.Entries...), page.Next, !page.Last
 	}
 	if err := t.hand(ctx, Reply{Step: Whole, History: at.History, Ends: ends}); err != nil {
 		return Position{}, err
 	}
-	if applied := t.start.Position; applied.History == at.History && !holds(at, ends, applied) {
-		return Position{}, t.fail(ctx, fmt.Sprintf("the list has lost entries: entry %d of its history was applied, and is not in it", applied.Number))
+	applied := t.start.Position
+	switch {
+	case t.doubted != "" && (at.History == t.doubted || at.History == applied.History):
+		return Position{}, fmt.Errorf("signinends: %w: it was in doubt, and its history is not a new one", ErrBroken)
+	case applied.History == at.History && !holds(at, ends, applied):
+		return Position{}, t.fail(ctx, doubt("the list has lost entry %d, which was applied", applied.Number))
 	}
 	return at, nil
+}
+
+func follow(last *Position, ids entryIDs, at Position, page Page) *flaw {
+	before := last.Number
+	if fault := advance(last, ids, page.Entries); fault != nil {
+		return fault
+	}
+	switch {
+	case page.Position != at:
+		return doubt("a page at entry %d follows on one at entry %d", page.Position.Number, at.Number)
+	case page.Last:
+		return short(*last, at)
+	case page.Next != Cursor{At: at, After: last.Number} || last.Number == before || last.Number > at.Number:
+		return doubt("the page after entry %d of %d begins after entry %d", last.Number, at.Number, page.Next.After)
+	}
+	return nil
 }
 
 func holds(at Position, ends []Entry, applied Position) bool {

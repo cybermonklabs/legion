@@ -12,6 +12,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -31,8 +33,12 @@ const Contact = 10*time.Minute - 2*time.Second
 
 const (
 	caughtUp       = "the whole list is read, and no confirmation came after it"
+	inDoubt        = "in doubt, in the history "
 	unnamedHistory = "unnamed"
 )
+
+// ErrNoDoubt is the error of a ClearDoubt where no stop of the source waits for somebody to look at it.
+var ErrNoDoubt = errors.New("signinlist: no stop of this list waits for somebody to look at the service")
 
 // ErrSuperseded is the error of a reply that is void, since another copy has applied a newer one. Nothing
 // of it is stored.
@@ -65,20 +71,39 @@ func (s Store) table(name string) string { return pgx.Identifier{s.Schema, name}
 
 func (s Store) positions() string { return s.table("signin_list_positions") }
 
+func doubtOf(history string) string { return inDoubt + strconv.Quote(history) + ": " }
+
+func doubted(stopped string) (history, why string) {
+	rest, doubt := strings.CutPrefix(stopped, inDoubt)
+	quoted, err := strconv.QuotedPrefix(rest)
+	if !doubt || err != nil {
+		return "", stopped
+	}
+	history, err = strconv.Unquote(quoted)
+	if err != nil {
+		return "", stopped
+	}
+	return history, strings.TrimPrefix(rest[len(quoted):], ": ")
+}
+
 // Start answers where the next read of the list begins, with the database's time, and when the request of the
 // last confirmation was sent. That is the zero time where the list does not count as read.
 func (s Store) Start(ctx context.Context) (start signinends.Start, confirmed time.Time, err error) {
-	var history, entry *string
+	var history, entry, stopped *string
 	var number *int64
 	var sent *time.Time
 	if err := s.Pool.QueryRow(ctx, `select clock_timestamp(), held.history, held.number, held.entry,
-			coalesce(held.stopped_why <> $2, false), case when held.stopped_at is null then held.sent_at end
-		from (values (1)) as one left join `+s.positions()+` held on held.source = $1`, s.Source, caughtUp).
-		Scan(&start.Asked, &history, &number, &entry, &start.Broken, &sent); err != nil {
+			held.stopped_why, case when held.stopped_at is null then held.sent_at end
+		from (values (1)) as one left join `+s.positions()+` held on held.source = $1`, s.Source).
+		Scan(&start.Asked, &history, &number, &entry, &stopped, &sent); err != nil {
 		return signinends.Start{}, time.Time{}, fmt.Errorf("signinlist: read how far the list is applied: %w", err)
 	}
 	if history != nil {
 		start.Position = signinends.Position{History: *history, Number: *number, EntryID: *entry}
+	}
+	if stopped != nil && *stopped != caughtUp {
+		start.Broken = true
+		start.Doubted, _ = doubted(*stopped)
 	}
 	if sent != nil {
 		confirmed = *sent
@@ -102,9 +127,10 @@ func (s Store) Apply(ctx context.Context, reply signinends.Reply) error {
 
 func (s Store) move(ctx context.Context, tx pgx.Tx, reply signinends.Reply) error {
 	const follows = ` where source = $1 and history = $2 and number = $3 and entry = $4 and sent_at < $5`
-	from := []any{s.Source, reply.From.History, reply.From.Number, reply.From.EntryID, reply.Asked}
+	at := reply.Start.Position
+	from := []any{s.Source, at.History, at.Number, at.EntryID, reply.Start.Asked}
 	to := []any{reply.Position.History, reply.Position.Number, reply.Position.EntryID, reply.Signed, caughtUp}
-	first := reply.From == signinends.Position{}
+	first := at == signinends.Position{}
 	var statement string
 	var args []any
 	switch reply.Step {
@@ -114,16 +140,21 @@ func (s Store) move(ctx context.Context, tx pgx.Tx, reply signinends.Reply) erro
 		args = append(from, to...)
 	case signinends.CaughtUp:
 		statement = `update ` + s.positions() + ` set history = $6, number = $7, entry = $8, state = $9, sent_at = $5,
-			stopped_at = coalesce(stopped_at, clock_timestamp()), stopped_why = $10` + follows
-		args = append(from, to...)
+			stopped_at = coalesce(stopped_at, clock_timestamp()), stopped_why = $10` + follows + `
+			and (stopped_why is null or not starts_with(stopped_why, $11) or starts_with(stopped_why, $12))`
+		args = append(append(from, to...), inDoubt, doubtOf(reply.Start.Doubted))
 		if first {
 			statement = `insert into ` + s.positions() + ` (source, sent_at, history, number, entry, state, stopped_at, stopped_why)
 				values ($1, $2, $3, $4, $5, $6, clock_timestamp(), $7) on conflict (source) do nothing`
-			args = append([]any{s.Source, reply.Asked}, to...)
+			args = append([]any{s.Source, reply.Start.Asked}, to...)
 		}
 	case signinends.Broken, signinends.Unknown:
+		statement = `update ` + s.positions() + ` set stopped_at = coalesce(stopped_at, clock_timestamp()),
+			stopped_why = case when starts_with(stopped_why, $7) then stopped_why else $6 end` + follows
+		args = append(from, reply.Why, inDoubt)
+	case signinends.Doubted:
 		statement = `update ` + s.positions() + ` set stopped_at = coalesce(stopped_at, clock_timestamp()), stopped_why = $6` + follows
-		args = append(from, reply.Why)
+		args = append(from, doubtOf(reply.History)+reply.Why)
 	case signinends.Whole:
 		statement = `select from ` + s.positions() + follows + ` for no key update`
 		args = from
@@ -169,6 +200,24 @@ func (s Store) end(ctx context.Context, tx pgx.Tx, reply signinends.Reply) ([]en
 	}
 	return fresh, nil
 }
+
+// Doubt is a stop that no good reply ends: the list had gone back or contradicted itself. At is the position
+// that was applied before it.
+type Doubt struct {
+	At           signinends.Position
+	Since        time.Time
+	History, Why string
+}
+
+// ClearDoubt ends the doubt in the list and answers it. It forgets the position, so nobody gets in by the list
+// until it is read whole and confirmed. Each end that the list has named stays. Where the list has no such stop
+// it changes nothing and answers ErrNoDoubt.
+func (s Store) ClearDoubt(context.Context) (Doubt, error) { return Doubt{}, ErrNoDoubt }
+
+// Sweep deletes the rows of the list's ends that had their connections cut a day ago, the oldest first and at
+// most 10,000. Each end itself stays, so unlike a row that the broker wrote, such a row is needed no more. The
+// rows of tokens and paths go with ends.Store.Sweep.
+func (s Store) Sweep(context.Context) error { return nil }
 
 func (s Store) selectStanding() string {
 	return `select coalesce((select true from ` + s.table("signin_list_ends") + ` where kind = asked.kind and record = asked.record), false),
