@@ -385,6 +385,27 @@ func TestARoomIsChargedForPartsThatSendersKeep(t *testing.T) {
 	}
 }
 
+func TestACatchUpChargesItsRoomForPartsThatSendersKeep(t *testing.T) {
+	t.Parallel()
+	full, page := openFullRoom(t, 100, 100)
+	waitForLandedAppends(t, full.service, full.room)
+	service, live := openInAnotherProcess(t, full.sizeRoom)
+	full.saveStart(t, page)
+	if _, err := service.catchUpRoom(context.Background(), service.store.Pool, full.room, live); err != nil {
+		t.Fatal(err)
+	}
+	if text := markdownIn(live); !strings.Contains(text, "nEarlier.") {
+		t.Fatalf("the other process reads %q, want the saved start", text)
+	}
+	if stored := storedLogOf(t, service, full.room); stored.owed == (owedCost{}) {
+		t.Fatal("the document stores no part that its sender keeps")
+	}
+	want := openDocumentCharge(t, service, full.room) - blocksCharge(live)
+	if charge := chargeBesideItsRendering(service, full.room); charge < want || charge >= want+mostThatARootTakes {
+		t.Fatalf("the room that caught up is charged %d, want %d and the bytes that it has not stored yet", charge, want)
+	}
+}
+
 func TestARetryOfTheWaitingMessagesIsGivenOncePerState(t *testing.T) {
 	t.Parallel()
 	admission := &schemaAdmission{}
@@ -547,6 +568,11 @@ func (r fullRoom) saveStart(t *testing.T, page *statusFramePage) {
 	if text := r.text(t); !strings.Contains(text, "nEarlier.") || strings.Contains(text, "mbefore") {
 		t.Fatalf("the frame left %q, want its start saved and the other message still waiting", text)
 	}
+	requireUnfinishedMessage(t, r.sizeRoom)
+}
+
+func requireUnfinishedMessage(t *testing.T, r sizeRoom) {
+	t.Helper()
 	loaded, err := loadRoomHistory(context.Background(), NewPgVersioned(r.service.store), r.room)
 	if err != nil {
 		t.Fatal(err)
