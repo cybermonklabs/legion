@@ -722,3 +722,8 @@ type boundsProbe struct {
 func (p *boundsProbe) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	return p.Tx.SendBatch(ctx, storetest.ProbeRestores(batch, &p.seen))
 }
+
+func (s *Service) indexedRead(ctx context.Context, artifactID string) (markdown string, blocks []pmdoc.BlockOffset, hasState bool, err error) {
+	rendered, hasState, err := s.indexedDocument(ctx, artifactID)
+	return rendered.markdown, rendered.offsets, hasState, err
+}
