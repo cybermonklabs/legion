@@ -19,7 +19,7 @@ import {
   withoutImageLinkMarks,
 } from "./editor/schema/linked-image";
 import { proofMarkSpecs } from "./editor/schema/proof-marks";
-import { sublistOnMarkerLine } from "./empty-list-paragraph";
+import { writtenListItem } from "./empty-list-paragraph";
 import {
   type ParseRemarkOptions,
   parseRemarkSteps,
@@ -37,8 +37,8 @@ export const proofMarkPlugins: MilkdownPlugin[] = proofMarkSpecs.flatMap(([name,
 
 export const dispatchMarkPlugins = $markSchema("dispatchAsk", () => dispatchAskSpec);
 
-export const sublistOnMarkerLineSchema = extendListItemSchemaForTask.extendSchema(
-  (previous) => (ctx) => sublistOnMarkerLine(previous(ctx))
+export const writtenListItemSchema = extendListItemSchemaForTask.extendSchema(
+  (previous) => (ctx) => writtenListItem(previous(ctx))
 );
 
 export function linkedImageSchemas(nativePath?: NativeLinkPath): MilkdownPlugin[] {

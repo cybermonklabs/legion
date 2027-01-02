@@ -1,5 +1,5 @@
 diff --git a/lib/index.js b/lib/index.js
-index 80a713c56a91675a3a1fd71b275a65af2ab67d3f..8c4aa88580ddbd0dd26b884bb6fd69536ede25bd 100644
+index 80a713c56a91675a3a1fd71b275a65af2ab67d3f..eb5d5f609cc68e6dd80ad5d530ff6fdd2ca6674a 100644
 --- a/lib/index.js
 +++ b/lib/index.js
 @@ -126,7 +126,7 @@ function listItemWithTaskListItem(node, parent, state, info) {
@@ -7,7 +7,7 @@ index 80a713c56a91675a3a1fd71b275a65af2ab67d3f..8c4aa88580ddbd0dd26b884bb6fd6953
  
    if (checkable) {
 -    value = value.replace(/^(?:[*+-]|\d+\.)([\r\n]| {1,3})/, check)
-+    value = value.replace(/^(?:[*+-]|\d+[.)])([\r\n]| {1,3})/, check)
++    value = value.replace(/^(?:(?:[*+-]|\d+\.)(?:[\r\n]| {1,3})|\d+\) {1,3})/, check)
    }
  
    return value

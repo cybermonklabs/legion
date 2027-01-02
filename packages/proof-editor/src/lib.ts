@@ -129,7 +129,7 @@ import {
   setActiveHighlights,
 } from "./editor-highlights";
 import { menuKeyDown } from "./editor-menu";
-import { listSpacingJoins } from "./empty-list-paragraph";
+import { listHandlers, listSpacingJoins } from "./empty-list-paragraph";
 import {
   type EditorInsertHost,
   fileIntakePlugin,
@@ -161,7 +161,7 @@ import {
   linkedImageSchemas,
   milkdownRemarkPlugins,
   proofMarkPlugins,
-  sublistOnMarkerLineSchema,
+  writtenListItemSchema,
 } from "./milkdown-plugins";
 import { nestingRoomPlugin } from "./nesting-room";
 import { outlinerActionsPlugin, outlinerGfm } from "./outliner-actions";
@@ -605,7 +605,7 @@ async function theConstruction(
     // each transfer came before any other reads it (./transfers.ts).
     .use(transfersPlugin)
     .use(blockIdPlugins)
-    .use(sublistOnMarkerLineSchema)
+    .use(writtenListItemSchema)
     .use(liveTableCellSchemas)
     .use(noneInHeaderCells)
     .use(history)
@@ -693,6 +693,7 @@ async function theConstruction(
           dispatchMark: dispatchMarkHandler,
           ...hardBreakHandlers,
           ...autolinkHandlers,
+          ...listHandlers,
         },
         join: [...(prev.join ?? []), ...listSpacingJoins],
       }));
