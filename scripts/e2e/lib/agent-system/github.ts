@@ -20,6 +20,7 @@ export type Github = {
   url: string;
   log: string;
   repository: string;
+  trust: string;
   /** What lies over the image's files, so that every program of a pod trusts the stand-in. */
   over: Record<string, string>;
   podEnv: Record<string, string>;
@@ -29,9 +30,18 @@ export type Github = {
   secret: Record<string, string>;
 };
 
+export const trustBundle = (files: string[]): string =>
+  files.map((file) => readFileSync(file, "utf8")).join("\n");
+
 export async function startGithub(
   processes: Processes,
-  of: { directory: string; repository: string; listener: string; webhookSecret: string }
+  of: {
+    directory: string;
+    repository: string;
+    listener: string;
+    webhookSecret: string;
+    authorities?: string[];
+  }
 ): Promise<Github> {
   const own = join(of.directory, "github");
   mkdirSync(own, { recursive: true, mode: 0o700 });
@@ -41,7 +51,7 @@ export async function startGithub(
   await run([process.execPath, program, "certificate", ...authority, ...own443]);
   const bundle = keep(
     file("authorities.pem"),
-    `${readFileSync(authorities, "utf8")}\n${readFileSync(file("ca.pem"), "utf8")}`
+    trustBundle([authorities, file("ca.pem"), ...(of.authorities ?? [])])
   );
   const port = await freePort();
   const url = `http://127.0.0.1:${port}`;
@@ -72,6 +82,7 @@ export async function startGithub(
     url,
     log: words.log,
     repository: file("repository.git"),
+    trust: bundle,
     over: { [authorities]: bundle },
     podEnv: { NODE_EXTRA_CA_CERTS: authorities },
     dispatchEnv: {

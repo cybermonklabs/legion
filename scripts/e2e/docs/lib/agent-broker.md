@@ -19,6 +19,11 @@ The call returns when the broker answers `/healthz`, and fails with the path of 
 The broker gets only the settings of this file and `PATH`, nothing else of the caller's environment.
 It reads the issuer's keys without a login, so the caller lets `system:unauthenticated` read them: the cluster role `system:service-account-issuer-discovery`.
 
+The broker takes a token of a pod or a ServiceAccount for one audience, `agent-secrets` (`BROKER_K8S_OIDC_AUDIENCE`), as the daemons' broker on staging does, and refuses a login with a token of any other audience, such as `cipher`.
+The result's `audience` names it, and `daemonConfig` gives it to the daemon as `runtime.kubernetes.agent_secrets.audience`, so the tokens of the issue pods have it too.
+The daemon's own login token, which its Deployment projects, takes `audience` as well.
+The daemon's token for the exchange has the audience `legion-broker-exchange`, and Dispatch's token for the listener has `envoy-listener`.
+
 What the caller does with the result:
 
 - `tokens`: write each token to its `file`, mode 0600, before the daemon, Dispatch and the listener start, and again every 20 minutes.
@@ -40,3 +45,8 @@ So `DISPATCH_PROOF_ORIGINS` holds each address at which pods and the daemon reac
 `callers: { NAME: { namespace, account } }` adds services that ask the broker under a name of their own in `BROKER_API_ACCOUNTS`, as Dispatch and the listener do.
 The result's `callers.NAME` is the token of each, which is in `tokens` too.
 What a name can do is written in the broker.
+
+`logins: { NAME: { namespace, account } }` adds services that log in to the broker under a name of their own in `BROKER_SERVICE_LOGINS`, beside the daemon's `legion-daemon`: `agent-secrets enroll --pod --service NAME` with a token of that account bound to a pod.
+With at least one additional login, `BROKER_HARNESS_ENROLLMENT_VERIFIERS` lists the daemon and the additional ServiceAccounts.
+The broker leaves this setting unset when `logins` is absent or empty.
+No login may take the name `legion-daemon`, the daemon's own: the type of `logins` refuses it, and `startBroker` refuses it at start.

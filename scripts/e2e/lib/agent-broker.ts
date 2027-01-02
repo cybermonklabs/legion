@@ -6,7 +6,7 @@ export type Account = { namespace: string; account: string };
 
 export type Token = Account & { audience: string; file: string; pod: boolean };
 
-export type BrokerSettings = {
+export type BrokerSettings<Caller extends string = never> = {
   binary: string;
   databaseUrl: string;
   issuer: string;
@@ -18,11 +18,12 @@ export type BrokerSettings = {
   workers: Account;
   dispatch: Account;
   listener: Account;
-  callers?: Record<string, Account>;
+  callers?: Record<Caller, Account>;
+  logins?: Record<string, Account> & { "legion-daemon"?: never };
   controllerPod?: string;
 };
 
-const podAudience = "cipher";
+const podAudience = "agent-secrets";
 const exchangeAudience = "legion-broker-exchange";
 
 const subject = (of: Account) => `system:serviceaccount:${of.namespace}:${of.account}`;
@@ -34,8 +35,21 @@ function freePort(): number {
   return port;
 }
 
-export async function startBroker(settings: BrokerSettings) {
+export async function startBroker<Caller extends string = never>(settings: BrokerSettings<Caller>) {
   const { project, person } = settings;
+  const extraLogins = Object.entries(settings.logins ?? {});
+  for (const [name, of] of extraLogins) {
+    if (!name || /[\s\p{White_Space}=\0]/u.test(name) || name === "legion-daemon")
+      throw new Error(`invalid additional broker service login name ${JSON.stringify(name)}`);
+    if (
+      !of ||
+      [of.namespace, of.account].some(
+        (part) => typeof part !== "string" || !part || /[\s\p{White_Space}=:\0]/u.test(part)
+      )
+    )
+      throw new Error(`invalid ServiceAccount for broker service login ${JSON.stringify(name)}`);
+  }
+  const logins = [["legion-daemon", settings.daemon] as const, ...extraLogins];
   const directory = resolve(settings.directory);
   const memory = `${directory}/memory.json`;
   const log = `${directory}/broker.log`;
@@ -53,7 +67,7 @@ export async function startBroker(settings: BrokerSettings) {
   const parties = { ...settings.callers, dispatch: settings.dispatch, listener: settings.listener };
   const callers = Object.fromEntries(
     Object.entries(parties).map(([name, of]) => [name, token(of, podAudience, name)])
-  ) as Record<string, Token> & Record<"dispatch" | "listener", Token>;
+  ) as Record<Caller | "dispatch" | "listener", Token>;
   // The listener takes the source "dispatch" from Dispatch's own verified identity alone, so that
   // a person's message reaches an agent; the cluster is the issuer the listener verifies.
   const listenerAudience = "envoy-listener";
@@ -82,7 +96,12 @@ export async function startBroker(settings: BrokerSettings) {
     BROKER_API_ACCOUNTS: Object.entries(parties)
       .map(([name, of]) => `${name}=${subject(of)}`)
       .join(" "),
-    BROKER_SERVICE_LOGINS: `legion-daemon=${daemon}`,
+    BROKER_SERVICE_LOGINS: logins.map(([name, of]) => `${name}=${subject(of)}`).join(" "),
+    ...(extraLogins.length > 0 && {
+      BROKER_HARNESS_ENROLLMENT_VERIFIERS: [...new Set(logins.map(([, of]) => subject(of)))].join(
+        " "
+      ),
+    }),
     BROKER_POD_REGISTRARS: `${daemon}=${workers}`,
     BROKER_SERVICES: `legion-worker=${workers}`,
     BROKER_SERVICE_ENROLLERS: "legion-daemon=legion-worker",
@@ -101,7 +120,13 @@ export async function startBroker(settings: BrokerSettings) {
     if (!ending) return;
     for (const signal of ["SIGTERM", "SIGTERM", "SIGKILL"] as const) {
       ending.kill(signal);
-      if (await Promise.race([ending.exited.then(() => true), Bun.sleep(10_000)])) return;
+      const elapsed = Promise.withResolvers<boolean>();
+      const timeout = setTimeout(() => elapsed.resolve(false), 10_000);
+      try {
+        if (await Promise.race([ending.exited.then(() => true), elapsed.promise])) return;
+      } finally {
+        clearTimeout(timeout);
+      }
     }
     throw new Error(`the broker, process ${ending.pid}, outlives SIGKILL`);
   }
@@ -109,14 +134,18 @@ export async function startBroker(settings: BrokerSettings) {
   async function start() {
     if (running) throw new Error("the broker runs already");
     const output = openSync(log, "a", 0o600);
-    const started = Bun.spawn([resolve(settings.binary)], {
-      cwd: directory,
-      env,
-      stdin: "ignore",
-      stdout: output,
-      stderr: output,
-    });
-    closeSync(output);
+    let started: Bun.Subprocess;
+    try {
+      started = Bun.spawn([resolve(settings.binary)], {
+        cwd: directory,
+        env,
+        stdin: "ignore",
+        stdout: output,
+        stderr: output,
+      });
+    } finally {
+      closeSync(output);
+    }
     running = started;
     const until = Date.now() + 60_000;
     while (Date.now() < until && started.exitCode === null && started.signalCode === null) {
@@ -139,6 +168,7 @@ export async function startBroker(settings: BrokerSettings) {
   return {
     url,
     log,
+    audience: podAudience,
     tokens: [login, identity, dispatchAtListener, ...Object.values(callers)],
     callers,
     dispatchEnv: {
@@ -164,7 +194,12 @@ export async function startBroker(settings: BrokerSettings) {
       dispatch_token_broker: true,
       runtime: {
         kubernetes: {
-          agent_secrets: { url, token_file: login.file, exchange_audience: exchangeAudience },
+          agent_secrets: {
+            url,
+            token_file: login.file,
+            audience: podAudience,
+            exchange_audience: exchangeAudience,
+          },
           pod: { service_account: settings.workers.account },
         },
       },
