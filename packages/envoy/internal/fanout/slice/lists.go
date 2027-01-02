@@ -52,7 +52,10 @@ func decodeList(lists ListDecoder, m route.Message) (StoredList, error) {
 	return StoredList{Entry: entry, Raw: m.Data, Origin: origin}, err
 }
 
+// lookAtRowLists reads each entry that a row names and Entries did not give. It asks History only behind all of them,
+// so that no copy without the stored text stands for an entry that a row names.
 func (s *Start) lookAtRowLists(ctx context.Context, cfg Config, d Takeover, judge Look) (*native.FanoutSign, error) {
+	var read []route.ListEntry
 	for session, row := range s.Rows {
 		named := row.Row.List
 		if named == nil || named.LogID != s.Place.LogID || named.RecordsID != cfg.RecordsID || s.reads(session, *named) {
@@ -78,10 +81,12 @@ func (s *Start) lookAtRowLists(ctx context.Context, cfg Config, d Takeover, judg
 			if err != nil {
 				return nil, err
 			}
-			s.Lists = append(s.Lists, list)
-			if err := s.followNamed(ctx, cfg, d, list.Entry); err != nil {
-				return nil, err
-			}
+			s.Lists, read = append(s.Lists, list), append(read, list.Entry)
+		}
+	}
+	for _, entry := range read {
+		if err := s.followNamed(ctx, cfg, d, entry); err != nil {
+			return nil, err
 		}
 	}
 	return nil, nil

@@ -64,7 +64,7 @@ func (h fixtureHistory) At(_ context.Context, session string, mark native.Fanout
 		return nil, errors.New("the log cannot be read")
 	}
 	entry, err := fanouttest.FixtureLists{}.DecodeList("", map[string][]string{fanouttest.FixtureListWriteHeader: {mark.ListWriteID}}, mark.List)
-	entry.Seq = mark.ListCountFrom
+	entry.Seq, entry.CountsFrom = mark.ListLogSeq, mark.ListCountFrom
 	return []route.ListEntry{entry}, err
 }
 

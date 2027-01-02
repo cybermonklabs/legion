@@ -142,10 +142,11 @@ const (
 // ListEntry is what route reads of one entry on a session's list subject: its kind; its topics and
 // rights; the change by which the session came (came_by); the number of its first writing, which a
 // repeat keeps, 0 reading as its own number; its Envoy-List-Write and Envoy-List-Write-Before; for a
-// handover, the session that gets the direct mail; and its own number and stored time in the log,
-// which route sets from the message. An entry counts for the log's own age, 72 hours after the log
-// stored it, after which a slice that starts later would not know it; one whose stored time is 0,
-// not known, never ends by its age.
+// handover, the session that gets the direct mail; its own number and stored time in the log, which
+// route sets from the message; and the number from which it counts where that is not its own, as for
+// the first list of a session that moved, 0 reading as its own number. An entry counts for the log's
+// own age, 72 hours after the log stored it, after which a slice that starts later would not know it;
+// one whose stored time is 0, not known, never ends by its age.
 type ListEntry struct {
 	Session     string
 	Kind        string
@@ -158,8 +159,16 @@ type ListEntry struct {
 	Successor   string
 	Seq         uint64
 	StoredAt    int64
-	// OwnSeq is the number at which the log holds the entry, where Seq is only the one from which it counts.
-	OwnSeq uint64
+	CountsFrom  uint64
+}
+
+// InForceFrom is the number from which the entry counts. Another message can stand there, so it never says
+// which entry this is.
+func (e ListEntry) InForceFrom() uint64 {
+	if e.CountsFrom != 0 {
+		return e.CountsFrom
+	}
+	return e.Seq
 }
 
 // Rights is what route keeps of an entry's rights: their context id, and the projects they hold, of
@@ -323,8 +332,8 @@ func (s *State) Owns(fn func(session string) bool) { s.owns = fn }
 // Counts is what route has counted since New.
 func (s *State) Counts() Counts { return s.counts }
 
-// Load takes entries in force at a slice's start. Each counts only from its own Seq on: one above
-// the first message Apply takes waits until Apply passes its number.
+// Load takes entries in force at a slice's start. Each counts only from its InForceFrom on: where that
+// is above the first message Apply takes, the entry waits until Apply comes to it.
 func (s *State) Load(entries []ListEntry) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -374,15 +383,15 @@ func (s *State) sessionOf(id string) *session {
 	return ss
 }
 
-// promote lets each waiting entry count whose number the log has reached. The message at seq holds
-// listed's own entry itself, so the one of listed that waits at that number is dropped.
+// promote lets each waiting entry count once the log has reached the number from which it counts. The
+// message at seq holds listed's own entry itself, so the one of listed that waits for that number is dropped.
 func (s *State) promote(seq uint64, listed string) {
-	for s.pending.Len() > 0 && s.pending[0].Seq <= seq {
+	for s.pending.Len() > 0 && s.pending[0].InForceFrom() <= seq {
 		next := heap.Pop(&s.pending).(*ListEntry)
-		if next.Seq == seq && next.Session == listed {
+		if next.InForceFrom() == seq && next.Session == listed {
 			continue
 		}
-		if ss := s.sessionOf(next.Session); ss.current == nil || ss.current.Seq < next.Seq {
+		if ss := s.sessionOf(next.Session); ss.current == nil || ss.current.InForceFrom() < next.InForceFrom() {
 			s.setCurrent(next.Session, ss, next)
 		}
 	}
@@ -489,7 +498,7 @@ func (s *State) inForce(id string, at int64) *ListEntry {
 type pendingEntries []*ListEntry
 
 func (p pendingEntries) Len() int           { return len(p) }
-func (p pendingEntries) Less(i, j int) bool { return p[i].Seq < p[j].Seq }
+func (p pendingEntries) Less(i, j int) bool { return p[i].InForceFrom() < p[j].InForceFrom() }
 func (p pendingEntries) Swap(i, j int)      { p[i], p[j] = p[j], p[i] }
 func (p *pendingEntries) Push(x any)        { *p = append(*p, x.(*ListEntry)) }
 func (p *pendingEntries) Pop() any {

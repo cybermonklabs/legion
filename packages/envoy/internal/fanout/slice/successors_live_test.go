@@ -116,6 +116,40 @@ func TestATakeoverFollowsAHandoverThatOnlyTheRowNames(t *testing.T) {
 	}
 }
 
+func TestAStartTakesEachListThatARowNamesFromTheLog(t *testing.T) {
+	rig := newRig(t)
+	old, middle, next := rig.name(0), rig.name(1), rig.name(2)
+	rig.list(middle)
+	rig.handover(old, middle, nil)
+	rig.list(next)
+	rig.handover(middle, next, nil)
+	sessions := []string{old, middle, next}
+	for _, session := range sessions {
+		list := rig.newest(session).Entry
+		rig.put(rig.rowKey(session), native.FanoutRow{LogID: rig.logID, List: &native.FanoutListEntry{
+			LogSeq: list.Seq, WriteID: list.WriteID, FirstSeq: list.Seq, StoredAt: list.StoredAt, LogID: rig.logID, RecordsID: fanouttest.FixtureRecordsID,
+		}})
+	}
+	rig.putPlace(rig.placeAt(rig.mail(rig.foreign(), "behind every list")))
+	takeover := rig.takeover("the owner")
+	takeover.Entries, takeover.History = recordBefore{rig: rig, unnamed: sessions}, oldlog.NewWalker(rigStores{rig})
+	start, err := Take(rig.ctx, Config{Slice: rig.slice, RecordsID: fanouttest.FixtureRecordsID, RetryEvery: 20 * time.Millisecond}, takeover)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, session := range sessions {
+		var held []StoredList
+		for _, list := range start.Lists {
+			if list.Entry.Session == session {
+				held = append(held, list)
+			}
+		}
+		if len(held) != 1 || held[0].Raw == nil {
+			t.Errorf("the start holds the lists %+v of %s, want the one that its row names once, with its stored text, which a mark needs", held, session)
+		}
+	}
+}
+
 func TestAHandoverThatIsReadLiveFollowsTheListsBelowTheStart(t *testing.T) {
 	rig := newRig(t)
 	rig.begun()
