@@ -3561,9 +3561,6 @@ func TestAPartialCloneReadsThePreviousSourceInOneFetch(t *testing.T) {
 	}
 }
 
-// plantGitAttributes writes attributes to the caller's attributes file under $XDG_CONFIG_HOME or
-// $HOME, or to info/attributes in the git directory of the repository at dir, which it removes when
-// the test ends.
 func plantGitAttributes(t *testing.T, dir, where, attributes string) {
 	t.Helper()
 	var file string
@@ -3590,8 +3587,6 @@ func plantGitAttributes(t *testing.T, dir, where, attributes string) {
 	}
 }
 
-// requireGitAttribute fails the test unless git check-attr, run in the repository at dir with the
-// environment that the checker's git commands inherit, lists want for path.
 func requireGitAttribute(t *testing.T, dir, path, want string) {
 	t.Helper()
 	listed, err := callerGit(t).Try(dir, "git", "check-attr", "-a", "--", path)
@@ -3600,8 +3595,6 @@ func requireGitAttribute(t *testing.T, dir, path, want string) {
 	}
 }
 
-// callerGit runs commands with the test process's environment as it is now, the environment that
-// the checker's own git commands inherit, so a probe sees the attributes files and config they see.
 func callerGit(t *testing.T) fixturegit.Runner {
 	return fixturegit.Runner{TB: t, Env: os.Environ()}
 }

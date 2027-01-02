@@ -93,12 +93,6 @@ func gitOutput(cmd *exec.Cmd, command string) ([]byte, error) {
 	return nil, fmt.Errorf("git %s: %w", command, err)
 }
 
-func gitArchive(ref string, paths ...string) *exec.Cmd {
-	cmd := exec.Command("git", append([]string{"-c", "core.attributesFile=" + os.DevNull, "-c", "core.autocrlf=false", "archive", "--format=tar", ref}, paths...)...)
-	cmd.Env = append(os.Environ(), "GIT_ATTR_NOSYSTEM=1")
-	return cmd
-}
-
 func commit(ref string) (string, error) {
 	if strings.HasPrefix(ref, "refs/tags/") {
 		tag, err := git("show-ref", "--verify", "--hash", "--", ref)
@@ -260,9 +254,6 @@ func checkReferences(out io.Writer, previous string, loaded []migration, targets
 	return errors.Join(problems...)
 }
 
-// daemonSources reads the daemon's Go files at ref, other than tests, as the commit holds their bytes.
-// ls-tree and cat-file read no attributes file, info/attributes in the git directory included, so no
-// filter, encoding or export-ignore attribute changes what the check reads.
 func daemonSources(ref string) (map[string]string, error) {
 	tree, err := git("ls-tree", "-r", "-z", "--full-tree", ref, "--", daemon)
 	if err != nil {
@@ -314,10 +305,6 @@ func daemonSources(ref string) (map[string]string, error) {
 	return sources, nil
 }
 
-// fetchMissingBlobs fetches the blobs of ids that a partial clone lacks in one request, the request
-// that git's lazy fetch makes when cat-file reads a missing blob, which it makes once for each blob.
-// Unlike the lazy fetch, it starts no background maintenance in the repository. It fetches nothing
-// in a repository with no promisor remote or with each blob.
 func fetchMissingBlobs(ids []string) error {
 	promisors, err := git("config", "--type=bool", "--get-regexp", `^remote\..+\.promisor$`)
 	var exit *exec.ExitError
