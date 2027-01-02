@@ -5614,15 +5614,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A listener that alone holds a session's start, since the server has no consumer from which to read it, writes it down before it lets the session go.
   A host's listener reads no record of moves: its user has no right to them, since the host's sessions share that user, and it gives no session a consumer.
 
-- A session that began on the native path has no record of a move, and a request without a token of its own names no path.
-  For such a request the listener looks at what the native path itself shows (`session_new_path.go`): the last entry of the session's list there, or, where the log holds none, a presence that reports mail, which only the read service writes.
-  What it finds there counts like a token that names another path, and only where the record names no change, since a list can outlast the way back.
-  A program often reaches the listener before it signs in on the native path, so the listener looks before it makes anything for the session and again at a heartbeat every five minutes: both paths can serve the session for that long.
-  A look that had no answer spares only the next heartbeats theirs: a registration that would make or change anything looks again, and makes nothing while it still has none.
-  A list that cannot be read is a side that is not known.
-  A registration waits for that answer until one second of its time is left, and for at least one second, so a hub that pauses for a moment turns no new session away.
-  A presence that cannot be read counts as none, because a session there has a list, and a registration would else need one more bucket to answer.
-
 - A session that comes back from the native path begins where the record of its move says, with the topics that the record names (`bus.SessionReturn`, `sessionRelays.finishReturnOnce`).
   Its consumer, the note of a deleted one, its row of topics and its known-session record each bear the number of the stay.
   One with a lower number, or with none, is of a time before the native path served the session: its place would skip mail or repeat it, and its topics would bring back one that the agent has ended.
@@ -5641,6 +5632,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It holds the letter back while the command can still find another loss, and sends a second one only where the end of the session's list on the native path, which can come late, names a new loss.
   The record can name that loss while the session sleeps and has no consumer, so each registration compares the record with the last letter.
   The letter's identity is written down before the letter is first sent, so two listeners, or one that was cut, send the same letter, and a host shows it once.
+
+- A session that began on the native path has no record of a move, and a request without a token of its own names no path.
+  For such a request the listener looks at what the native path itself shows (`session_new_path.go`): the last entry of the session's list there, or, where the log holds none, a presence that reports mail, which only the read service writes.
+  What it finds there counts like a token that names another path, and only where the record names no change, since a list can outlast the way back.
+  A program often reaches the listener before it signs in on the native path, so the listener looks before it makes anything for the session and again at a heartbeat every five minutes: both paths can serve the session for that long.
+  A look that had no answer spares only the next heartbeats theirs: a registration that would make or change anything looks again, and makes nothing while it still has none.
+  A list that cannot be read is a side that is not known.
+  A registration waits for that answer until one second of its time is left, and for at least one second, so a hub that pauses for a moment turns no new session away.
+  A presence that cannot be read counts as none, because a session there has a list, and a registration would else need one more bucket to answer.
 
 - A listener keeps no registration of a session on the native path, so for a direct message it reads the session's last list entry in the notification stream (`nativeRecipients`).
   The record of a move counts before that entry, because a move that runs or has just ended can be newer than the last list.
