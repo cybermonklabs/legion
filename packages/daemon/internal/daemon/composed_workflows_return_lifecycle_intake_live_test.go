@@ -89,7 +89,7 @@ func observeSwapPullSnapshot(t *testing.T, f *composedOutside, issue string, tak
 	if err != nil {
 		t.Fatal(err)
 	}
-	route := "/api/v2/issues/" + issue + "/workflow"
+	route := "/api/internal/issues/" + issue + "/workflow"
 	var latest atomic.Pointer[swapPullSnapshot]
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(request *httputil.ProxyRequest) {

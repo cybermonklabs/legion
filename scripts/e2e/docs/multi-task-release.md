@@ -97,7 +97,7 @@ Each `needs` and `attests` names each task as Dispatch's block reference to it i
   Each of those issues has a tester because a merge needs a test or review that attests each task it holds.
   P's spec tells its architect to give both children their plans, to start C1 when it begins, and to leave C2's status to the person, who moves it to `todo` and labels it `legion`, in that order, once the checks of P's own task and of M have been judged, whatever they came to, so that where P's own task merged, P has no open task of its own while a child is open.
 
-The daemon keeps no plan record of a task-form plan, so every check reads M's and P's plans from Dispatch: its steps read (`dispatch_steps`, `GET /api/v2/issues/{key}/step-tasks`) gives each task with its `document` and `needs`, its workflow read (`GET /api/v2/issues/{key}/workflow`) names the tasks of the plan in force (a historical task can hold a document too), and a merge run's task is `generated/merger/<generation>/<block_id>`, which the checks map to the plan task it merges through the plan document's blocks (`GET /api/v1/artifacts/{id}/versions/{v}?blocks=true&task-identities=true`).
+The daemon keeps no plan record of a task-form plan, so every check reads M's and P's plans from Dispatch: its steps read (`dispatch_steps`, `GET /api/v2/issues/{key}/step-tasks`) gives each task with its `document` and `needs`, its workflow read (`GET /api/internal/issues/{key}/workflow`) names the tasks of the plan in force (a historical task can hold a document too), and a merge run's task is `generated/merger/<generation>/<block_id>`, which the checks map to the plan task it merges through the plan document's blocks (`GET /api/v1/artifacts/{id}/versions/{v}?blocks=true&task-identities=true`).
 
 ## The checks
 
