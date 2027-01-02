@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -512,8 +513,8 @@ func TestCancellationOfAnUnreportedBoundTaskNeedsDispositionBesideAnotherTask(t 
 			rig.ServeTaskPullIdentity(repo, pull)
 			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
 			apitest.SeedExec(t, rig.Database, "record the protected base",
-				`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-				 values ($1, 'main', $2, '{}', now())`, repo, base)
+				storetest.WindowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+				 values ($1, 'main', $2, '{}', now())`), repo, base)
 			apitest.WriteHead(t, rig.Database, repo, pull, head, "open", rig.Issue.Key)
 			apitest.VerifyFixturePullRepository(t, rig.Database, repo, pull)
 			const remaining = ":::plan_task{#keep}\nReview the other work.\n:::\n"
@@ -857,9 +858,9 @@ func TestCancellationRequiresArchiveAfterAnIntermediateBoundMerge(t *testing.T) 
 			const repo, pull, head = apitest.DispositionRepo, 73, apitest.TaskWorkflowHead
 			rig.ServeTaskPullIdentity(repo, pull)
 			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
-			apitest.SeedExec(t, rig.Database, "record the default branch", `
-				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-				values ($1, 'main', $2, '{}', now())`, repo, strings.Repeat("b", 40))
+			apitest.SeedExec(t, rig.Database, "record the default branch", storetest.WindowSeed(`
+				insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+				values ($1, 'main', $2, '{}', now())`), repo, strings.Repeat("b", 40))
 			apitest.WriteHeadOnBase(t, rig.Database, repo, pull, head, "open", rig.Issue.Key, base)
 			apitest.VerifyFixturePullRepository(t, rig.Database, repo, pull)
 			doc := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md",
@@ -871,9 +872,9 @@ func TestCancellationRequiresArchiveAfterAnIntermediateBoundMerge(t *testing.T) 
 			}), http.StatusOK)
 			mergedRepo := cmp.Or(tc.renamed, repo)
 			if tc.renamed != "" {
-				apitest.SeedExec(t, rig.Database, "record the default branch under the new provider name", `
-					insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-					values ($1, 'main', $2, '{}', now())`, mergedRepo, strings.Repeat("b", 40))
+				apitest.SeedExec(t, rig.Database, "record the default branch under the new provider name", storetest.WindowSeed(`
+					insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+					values ($1, 'main', $2, '{}', now())`), mergedRepo, strings.Repeat("b", 40))
 			}
 			joinHead := strings.Repeat("c", 40)
 			apitest.WriteKnownMergeOnBase(t, rig.Database, mergedRepo, pull, head, rig.Issue.Key, base, joinHead)
@@ -949,8 +950,8 @@ func TestCancellationQualifiesJoinedMergeByRepositoryID(t *testing.T) {
 			rig.ServeTaskPullIdentity(repo, pull)
 			testserver.SetDefaultRepository(t, rig.Handler, project, repo)
 			apitest.SeedExec(t, rig.Database, "record the protected branch",
-				`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-				 values ($1, 'main', $2, '{}', now())`, repo, strings.Repeat("b", 40))
+				storetest.WindowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+				 values ($1, 'main', $2, '{}', now())`), repo, strings.Repeat("b", 40))
 			apitest.WriteHead(t, rig.Database, repo, pull, head, "open", rig.Issue.Key)
 			apitest.VerifyFixturePullRepository(t, rig.Database, repo, pull)
 			doc := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md",
@@ -964,8 +965,8 @@ func TestCancellationQualifiesJoinedMergeByRepositoryID(t *testing.T) {
 			if tc.renamed {
 				sourceRepo = "acme/renamed-widgets"
 				apitest.SeedExec(t, rig.Database, "record the protected branch after the rename",
-					`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-					 values ($1, 'main', $2, '{}', now())`, sourceRepo, strings.Repeat("b", 40))
+					storetest.WindowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+					 values ($1, 'main', $2, '{}', now())`), sourceRepo, strings.Repeat("b", 40))
 			}
 			apitest.WriteKnownMergeOnBase(t, rig.Database, sourceRepo, pull, head, rig.Issue.Key, "main", joinHead)
 			sourceRepositoryID, sourcePullID := apitest.TestPullIDs(repo, pull)

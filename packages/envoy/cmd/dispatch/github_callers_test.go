@@ -443,9 +443,9 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			_ = window.Refresh(t.Context())
 		}},
 		{"merge_window_evaluator", "the merge window evaluator's pass (mergewindow.Evaluator.PassUnder)", "merge_window", func(t *testing.T) {
-			if _, err := database.Pool.Exec(t.Context(), `
-				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, github_readiness_complete_at)
-				values ('acme/evaluated', 'main', $1, '{}', now(), now())`, strings.Repeat("c", 40)); err != nil {
+			if _, err := database.Pool.Exec(t.Context(), storetest.WindowSeed(`
+				insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at, github_readiness_complete_at)
+				values ('acme/evaluated', 'main', $1, '{}', now(), now())`), strings.Repeat("c", 40)); err != nil {
 				t.Fatalf("record readiness coverage for the evaluator: %v", err)
 			}
 			evaluator := &mergewindow.Evaluator{

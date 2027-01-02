@@ -97,9 +97,9 @@ func TestReadWindowStopsTheChainAtTheDefaultBranch(t *testing.T) {
 			t.Fatalf("seed #%d: %v", head.Number, err)
 		}
 	}
-	if _, err := pool.Exec(ctx, `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ('acme/widgets', 'main', 'base', '{}', now())`); err != nil {
+	if _, err := pool.Exec(ctx, storetest.WindowSeed(`
+		insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ('acme/widgets', 'main', 'base', '{}', now())`)); err != nil {
 		t.Fatal(err)
 	}
 	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": "1", "head_sha": "fork", "base_ref": "release", "draft": "true", "stack_read": "true"})
@@ -120,9 +120,9 @@ func TestReadWindowStopsTheChainAtTheDefaultBranch(t *testing.T) {
 func TestReadWindowAnswersAPullRequestWhoseStackReadFailed(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	if _, err := pool.Exec(ctx, `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ('acme/widgets', 'main', 'base', '{}', now())`); err != nil {
+	if _, err := pool.Exec(ctx, storetest.WindowSeed(`
+		insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ('acme/widgets', 'main', 'base', '{}', now())`)); err != nil {
 		t.Fatal(err)
 	}
 	for n := 1; n <= 4; n++ {
@@ -187,9 +187,9 @@ func TestReadWindowStepsOntoNoForksBranch(t *testing.T) {
 			"head_sha": sha, "head_ref": pr.head, "base_ref": pr.base, "head_repo": pr.from, "draft": strconv.FormatBool(pr.number == 10), "stack_read": strconv.FormatBool(pr.number == 10)})
 	}
 	seedWindowObservation(t, ctx, pool, 30, "head-30")
-	if _, err := pool.Exec(ctx, `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ('acme/widgets', 'main', 'base', '{}', now())`); err != nil {
+	if _, err := pool.Exec(ctx, storetest.WindowSeed(`
+		insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ('acme/widgets', 'main', 'base', '{}', now())`)); err != nil {
 		t.Fatal(err)
 	}
 	read, err := readWindowOf(ctx, pool, "acme/widgets")
@@ -401,8 +401,8 @@ func seedApprovedSeven(t *testing.T, ctx context.Context, pool *store.Pool, head
 // nothing for a repository with no row (it holds that row against a ruleset wake).
 func seedRecordedRepositoryRow(t *testing.T, ctx context.Context, pool *store.Pool, base string, readAt time.Time) {
 	t.Helper()
-	if _, err := pool.Exec(ctx, `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, reviews_read)
-		values ('acme/widgets', 'main', $1, '{}', $2, false) on conflict (repo) do nothing`, base, readAt); err != nil {
+	if _, err := pool.Exec(ctx, storetest.WindowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at, reviews_read)
+		values ('acme/widgets', 'main', $1, '{}', $2, false) on conflict (repo) do nothing`), base, readAt); err != nil {
 		t.Fatalf("record the repository row: %v", err)
 	}
 }
@@ -679,9 +679,9 @@ func TestAForcePushIsRecordedAndWakesTheWindowWithNoFileListTable(t *testing.T) 
 func TestWindowSelectsOneInRepositoryLayer(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	if _, err := pool.Exec(ctx, `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ('acme/widgets', 'main', 'base', '{}', now())`); err != nil {
+	if _, err := pool.Exec(ctx, storetest.WindowSeed(`
+		insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ('acme/widgets', 'main', 'base', '{}', now())`)); err != nil {
 		t.Fatal(err)
 	}
 	checked := map[int]time.Time{10: time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC), 20: time.Date(2026, 11, 29, 11, 0, 0, 0, time.UTC), 30: time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)}

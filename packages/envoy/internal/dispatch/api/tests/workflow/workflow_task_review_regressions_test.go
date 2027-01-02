@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -124,9 +125,9 @@ func TestRetiredTaskFailureStaysHistorical(t *testing.T) {
 	apitest.WantStatus(t, "retire only the earlier review launch", f.Call(t, http.MethodDelete,
 		"/runs/"+late+"/launches/1?cancel=true", f.Daemon, nil), http.StatusOK)
 	merge := strings.Repeat("c", 40)
-	apitest.SeedExec(t, f.Database, "record the repository's protected base", `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, merge)
+	apitest.SeedExec(t, f.Database, "record the repository's protected base", storetest.WindowSeed(`
+		insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`), apitest.SettlementRepo, merge)
 	now := time.Now().UTC()
 	if err := delivery.UpsertPullRequestHead(t.Context(), f.Database.Pool, nil, apitest.WithTestPullIDs(delivery.PullRequestHead{
 		Repo: apitest.SettlementRepo, Number: apitest.SettlementPull, HeadSHA: apitest.TaskWorkflowHead, HeadRef: "legion/review-source",

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestIssueTimelineShowsRestoredDocument(t *testing.T) {
@@ -321,9 +322,9 @@ func TestIssueTimelineAwaitsFirstReviewOnlyForOpenPullsInConfiguredRepos(t *test
 	t.Parallel()
 	tour, issue, repos := timelineReviewTour(t)
 	const untracked = "example/untracked-reviews"
-	apitest.SeedExec(t, tour.Database, "a repository whose window was read before it left the config", `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', 'base', '{}', now())`, untracked)
+	apitest.SeedExec(t, tour.Database, "a repository whose window was read before it left the config", storetest.WindowSeed(`
+		insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ($1, 'main', 'base', '{}', now())`), untracked)
 	for _, test := range []struct {
 		name, repo, state string
 		number            int

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -974,8 +975,8 @@ func TestTaskTesterImportedSerialLessVerdictKeepsItsDisposition(t *testing.T) {
 func TestTaskTesterFailureDecidedByImportTellsTheArchitect(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Settler: apidelivery.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(rig.Served)), nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})}
-	apitest.SeedExec(t, f.Database, "the protected default branch", `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
+	apitest.SeedExec(t, f.Database, "the protected default branch", storetest.WindowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`), apitest.SettlementRepo, strings.Repeat("b", 40))
 	const merge = "dddddddddddddddddddddddddddddddddddddddd"
 	f.ServeTaskPullIdentity(apitest.SettlementRepo, apitest.SettlementPull)
 	mergeTaskPull(t, f, apitest.SettlementPull, apitest.TaskWorkflowHead, merge)
@@ -1036,8 +1037,8 @@ func TestTaskTesterPassFailedByALaterCheckAfterTheMergeTellsTheArchitect(t *test
 	f := testserver.NewTaskSettlementFixture(t,
 		map[string]any{"id": "work", "role": "implementer", "merges": false},
 		map[string]any{"id": "test", "role": "tester", "attests": []string{"work"}})
-	apitest.SeedExec(t, f.Database, "the protected default branch", `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
+	apitest.SeedExec(t, f.Database, "the protected default branch", storetest.WindowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`), apitest.SettlementRepo, strings.Repeat("b", 40))
 	architect := registerTaskArchitect(t, f)
 	work := publishTaskWork(t, f, f.Worker(t, "session-implementer"), "work", apitest.SettlementPull, apitest.TaskWorkflowHead).Run
 	test := f.Take(t, "test", f.Team)
@@ -1532,8 +1533,8 @@ func TestTaskTesterFailureOfMergedAndUnmergedInputsReturnsOnlyTheUnmerged(t *tes
 		map[string]any{"id": "b", "role": "implementer", "merges": false},
 		map[string]any{"id": "c", "role": "implementer", "merges": false},
 		map[string]any{"id": "test", "role": "tester", "attests": []string{"a", "b", "c"}, "pull_request": apitest.SettlementPull + 2})
-	apitest.SeedExec(t, f.Database, "the protected default branch", `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
+	apitest.SeedExec(t, f.Database, "the protected default branch", storetest.WindowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`), apitest.SettlementRepo, strings.Repeat("b", 40))
 	architect := registerTaskArchitect(t, f)
 	type input struct {
 		task, head, merge string
@@ -1618,8 +1619,8 @@ func TestTaskTesterFailureOfAnOutsideMergeLeavesItAndTheTestedWorkMerges(t *test
 		map[string]any{"id": "k", "role": "implementer", "merges": false},
 		map[string]any{"id": "f", "role": "implementer", "merges": true},
 		map[string]any{"id": "f-test", "role": "tester", "attests": []string{"k", "f"}, "pull_request": apitest.SettlementPull})
-	apitest.SeedExec(t, f.Database, "the protected default branch", `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
+	apitest.SeedExec(t, f.Database, "the protected default branch", storetest.WindowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`), apitest.SettlementRepo, strings.Repeat("b", 40))
 	architect := registerTaskArchitect(t, f)
 	implementer := f.Worker(t, "session-implementer")
 	const kPull, kMerge, fMerge = apitest.SettlementPull + 1, "dddddddddddddddddddddddddddddddddddddddd", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"

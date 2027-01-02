@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -597,8 +598,8 @@ func deliverProductionInput(t *testing.T, verification string, additionalTasks .
 			"source": "default", "generation": 1, "production_check_role": "tester",
 			"tasks": tasks,
 		}), http.StatusOK)
-	apitest.SeedExec(t, f.Database, "record the default branch", `insert into merge_window_repositories
-		(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, '{}', now())`,
+	apitest.SeedExec(t, f.Database, "record the default branch", storetest.WindowSeed(`insert into merge_window_repositories
+		(repo, followed_branch, followed_commit, required_checks, read_at) values ($1, 'main', $2, '{}', now())`),
 		apitest.SettlementRepo, strings.Repeat("b", 40))
 	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, "open", f.Issue.Key)
 	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)

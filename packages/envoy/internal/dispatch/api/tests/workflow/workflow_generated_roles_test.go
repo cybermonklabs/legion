@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -52,9 +53,9 @@ func TestAnExplicitlyMergingAttesterGetsDutiesForItsInputPull(t *testing.T) {
 				f := testserver.NewTaskSettlementFixture(t,
 					map[string]any{"id": "work", "role": "implementer", "merges": false},
 					map[string]any{"id": "check", "role": role.name, "type": role.kind, "attests": []string{"work"}, "merges": true})
-				apitest.SeedExec(t, f.Database, "record the protected branch", `
-					insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-					values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
+				apitest.SeedExec(t, f.Database, "record the protected branch", storetest.WindowSeed(`
+					insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+					values ($1, 'main', $2, '{}', now())`), apitest.SettlementRepo, strings.Repeat("b", 40))
 				apitest.SeedExec(t, f.Database, "attribute the input pull request", `
 					update pull_request_heads set attribution_complete = true where repo = $1 and number = $2`,
 					apitest.SettlementRepo, apitest.SettlementPull)
@@ -516,9 +517,9 @@ func TestTypedMergerReportRequiresExactProtectedFinalization(t *testing.T) {
 				map[string]any{"id": "work", "role": "implementer", "merges": true},
 				map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
 			testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), apitest.SettlementRepo)
-			if _, err := f.Database.Pool.Exec(t.Context(), `
-				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-				values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40)); err != nil {
+			if _, err := f.Database.Pool.Exec(t.Context(), storetest.WindowSeed(`
+				insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+				values ($1, 'main', $2, '{}', now())`), apitest.SettlementRepo, strings.Repeat("b", 40)); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := f.Database.Pool.Exec(t.Context(), `update pull_request_heads set attribution_complete = true
@@ -686,9 +687,9 @@ func checkSeparateProtectedDeliveries(t *testing.T, siblingFirst bool, fault sep
 				{"id": "follow", "role": "design", "needs": []string{"first"}},
 			},
 		}), http.StatusOK)
-	if _, err := f.Database.Pool.Exec(t.Context(), `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40)); err != nil {
+	if _, err := f.Database.Pool.Exec(t.Context(), storetest.WindowSeed(`
+		insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`), apitest.SettlementRepo, strings.Repeat("b", 40)); err != nil {
 		t.Fatal(err)
 	}
 	listAfterMergeCheck(t, f)
@@ -1495,9 +1496,9 @@ func newRecordsIssue(t *testing.T, heads map[int]string, tasks ...map[string]any
 	r := &recordsIssue{TaskSettlementFixture: testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString(),
 		Settler: apidelivery.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(rig.Served)), nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})},
 		plan: report.StepPlanDocument{ArtifactID: doc.ID, Version: 1}, trace: map[string]recordedAttempt{}}
-	if _, err := r.Database.Pool.Exec(t.Context(), `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40)); err != nil {
+	if _, err := r.Database.Pool.Exec(t.Context(), storetest.WindowSeed(`
+		insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`), apitest.SettlementRepo, strings.Repeat("b", 40)); err != nil {
 		t.Fatal(err)
 	}
 	for number, head := range heads {

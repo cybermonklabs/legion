@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -41,9 +42,9 @@ func newReopenRig(t *testing.T) reopenRig {
 	rig := testserver.NewTaskWorkflowRig(t)
 	rig.HoldSettlementRepository(t)
 	rig.ServeTaskPullIdentity(apitest.SettlementRepo, secondReopenMerge.number)
-	apitest.SeedExec(t, rig.Database, "the protected base of "+apitest.SettlementRepo, `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
+	apitest.SeedExec(t, rig.Database, "the protected base of "+apitest.SettlementRepo, storetest.WindowSeed(`
+		insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`), apitest.SettlementRepo, strings.Repeat("b", 40))
 	r := reopenRig{
 		TaskSettlementFixture: testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()},
 		close: testserver.CloseRig{RouteTour: rig.RouteTour, Project: core.LegionProjectOfForTest(rig.Issue.Key),

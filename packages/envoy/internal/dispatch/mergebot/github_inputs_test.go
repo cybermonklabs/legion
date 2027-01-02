@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -267,8 +268,8 @@ func TestLandingWaitsForGitHubInputsOnTheBaseItsFirstMergeMade(t *testing.T) {
 func TestLandingWaitsOnAReadFromBeforeAPushToTheDefaultBranch(t *testing.T) {
 	r, g := newLandingRigWithSize(t, 1)
 	s := &r.readiness.Snapshot
-	if _, err := r.p.Exec(t.Context(), `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, $2, $3, '{}', now()) on conflict (repo) do update set default_branch = excluded.default_branch, base_sha = excluded.base_sha`,
+	if _, err := r.p.Exec(t.Context(), storetest.WindowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ($1, $2, $3, '{}', now()) on conflict (repo) do update set followed_branch = excluded.followed_branch, followed_commit = excluded.followed_commit`),
 		stagingRepo, s.DefaultBranch, s.BaseSHA); err != nil {
 		t.Fatal(err)
 	}

@@ -1151,9 +1151,9 @@ Implement the dependent change.
 	r.git.Run(r.repo.Dir(), "git", "show-ref", "--verify", inputRef)
 	r.git.Run(r.repo.Dir(), "git", "update-ref", "-d", inputRef, inputHead)
 	r.hub("join", http.MethodGet, "/repos/"+liveRepo+"/git/ref/heads/"+inputBranch, nil, http.StatusNotFound, nil)
-	if _, err := provider.Exec(t.Context(), `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+	if _, err := provider.Exec(t.Context(), windowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
 		values ($1, 'main', $2, '{}', now())
-		on conflict (repo) do update set default_branch = excluded.default_branch, base_sha = excluded.base_sha, read_at = excluded.read_at`,
+		on conflict (repo) do update set followed_branch = excluded.followed_branch, followed_commit = excluded.followed_commit, read_at = excluded.read_at`),
 		liveRepo, landed); err != nil {
 		t.Fatalf("record the provider's default branch and tip: %v", err)
 	}
@@ -1328,8 +1328,8 @@ func dependencySwapKeepsAttestationTargets(t *testing.T, onA, onM string) {
 	requireTaskNotStarted(r, view(), onM)
 	stale := typedPlanSlot(t, view(), onM).ReadinessRevision
 	protected := mergeAttestationInput(r, "main", "work-m")
-	if _, err := provider.Exec(t.Context(), `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', $2, '{}', now()) on conflict (repo) do update set base_sha = excluded.base_sha`, liveRepo, protected); err != nil {
+	if _, err := provider.Exec(t.Context(), windowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now()) on conflict (repo) do update set followed_commit = excluded.followed_commit`), liveRepo, protected); err != nil {
 		t.Fatalf("record the protected tip: %v", err)
 	}
 	recordMerge("main", protected)

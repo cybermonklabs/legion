@@ -45,10 +45,10 @@ func finalizedPayloads(t *testing.T, ctx context.Context, pool *store.Pool, issu
 
 func seedDefaultBranch(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
-	if _, err := pool.Exec(ctx, `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+	if _, err := pool.Exec(ctx, storetest.WindowSeed(`
+		insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
 		values ('acme/widgets', 'main', 'base', '{}', now()) on conflict (repo) do nothing
-	`); err != nil {
+	`)); err != nil {
 		t.Fatalf("seed the default branch of acme/widgets: %v", err)
 	}
 }

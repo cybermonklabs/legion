@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -69,8 +70,8 @@ func TestAVerifiedCloseKeepsTheRepositoryIdentityFromReportAcceptance(t *testing
 				apitest.WriteKnownMergeOnBase(t, rig.Database, apitest.CloseRepo, inclusionPull+1, apitest.NearHeadCommit, rig.Issue, "main", apitest.MergeCommit)
 			} else if tc.change != "" {
 				apitest.SeedExec(t, rig.Database, "the renamed repository's default branch is still protected",
-					`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-					values ($1, 'main', 'base', '{}', now()) on conflict (repo) do nothing`, apitest.InclusionRepo)
+					storetest.WindowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+					values ($1, 'main', 'base', '{}', now()) on conflict (repo) do nothing`), apitest.InclusionRepo)
 				rig.setRepositoryID(t, apitest.InclusionRepo, apitest.InclusionRepoID)
 				apitest.SeedExec(t, rig.Database, "the same GitHub pull moves to the repository's new name",
 					`update pull_request_heads set repo = $3 where repo = $1 and number = $2`, apitest.CloseRepo, inclusionPull, apitest.InclusionRepo)
@@ -156,8 +157,8 @@ func TestAVerifiedCloseUsesARefreshedPullForAReceiptWithoutIDs(t *testing.T) {
 					`update pull_request_heads set state = 'open', merge_commit_sha = '', merged_at = null,
 					 event_at = now() - interval '1 hour' where repo = $1 and number = $2`, apitest.CloseRepo, inclusionPull)
 				apitest.SeedExec(t, rig.Database, "record the renamed repository's protected branch",
-					`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-					 values ($1, 'main', 'base', '{}', now())`, apitest.InclusionRepo)
+					storetest.WindowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+					 values ($1, 'main', 'base', '{}', now())`), apitest.InclusionRepo)
 				apitest.WriteKnownMergeOnBase(t, rig.Database, apitest.InclusionRepo, inclusionPull, tc.head, rig.Issue, "main", apitest.MergeCommit)
 				apitest.VerifyFixturePullRepository(t, rig.Database, apitest.InclusionRepo, inclusionPull)
 				rig.setRepositoryID(t, apitest.InclusionRepo, apitest.InclusionRepoID)

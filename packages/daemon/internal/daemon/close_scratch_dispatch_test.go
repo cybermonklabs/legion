@@ -1575,8 +1575,8 @@ func recordScratchProtectedMergesIn(t *testing.T, database, repository string, r
 		branchHead = merges[len(merges)-1].commit
 	}
 	if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-			values ($1, 'main', $2, '{}', now())`, repository, branchHead); err != nil {
+		if _, err := tx.Exec(ctx, windowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+			values ($1, 'main', $2, '{}', now())`), repository, branchHead); err != nil {
 			return fmt.Errorf("record the default branch of %s: %w", repository, err)
 		}
 		for i, work := range merges {

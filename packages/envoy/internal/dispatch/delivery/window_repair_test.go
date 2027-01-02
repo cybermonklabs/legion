@@ -438,7 +438,7 @@ func TestARepairRecordsABaseForcePushOnlyWhereTheBaseWasRewritten(t *testing.T) 
 			}
 			var base string
 			var records int
-			if err := r.pool.QueryRow(ctx, `select base_sha, (select count(*) from merge_window_base_force_pushes where repo = 'acme/widgets')
+			if err := r.pool.QueryRow(ctx, `select followed_commit, (select count(*) from merge_window_base_force_pushes where repo = 'acme/widgets')
 				from merge_window_repositories where repo = 'acme/widgets'`).Scan(&base, &records); err != nil {
 				t.Fatal(err)
 			}
@@ -508,7 +508,7 @@ func TestAPushMarkerMovesTheBaseByItsForceFlag(t *testing.T) {
 			var base string
 			var records int
 			var uncertain bool
-			if err := r.pool.QueryRow(ctx, `select base_sha,
+			if err := r.pool.QueryRow(ctx, `select followed_commit,
 					(select count(*) from merge_window_base_force_pushes where repo = 'acme/widgets'),
 					(select coalesce(bool_or(uncertain), false) from merge_window_base_force_pushes where repo = 'acme/widgets')
 				from merge_window_repositories where repo = 'acme/widgets'`).Scan(&base, &records, &uncertain); err != nil {
@@ -648,7 +648,7 @@ func TestAPushWithNoBodyMovesTheBaseByItsForceFlag(t *testing.T) {
 			var base string
 			var records int
 			var uncertain bool
-			if err := r.pool.QueryRow(ctx, `select base_sha,
+			if err := r.pool.QueryRow(ctx, `select followed_commit,
 					(select count(*) from merge_window_base_force_pushes where repo = 'acme/widgets'),
 					(select coalesce(bool_or(uncertain), false) from merge_window_base_force_pushes where repo = 'acme/widgets')
 				from merge_window_repositories where repo = 'acme/widgets'`).Scan(&base, &records, &uncertain); err != nil {

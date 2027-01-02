@@ -22,13 +22,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func writeMergeWindowRepository(t *testing.T, database *store.Store, defaultBranch string) {
 	t.Helper()
-	apitest.SeedExec(t, database, "the merge window's read of "+apitest.ProtectedDeliveryRepo, `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, $2, $3, '{}', now())`, apitest.ProtectedDeliveryRepo, defaultBranch, strings.Repeat("0", 40))
+	apitest.SeedExec(t, database, "the merge window's read of "+apitest.ProtectedDeliveryRepo, storetest.WindowSeed(`
+		insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ($1, $2, $3, '{}', now())`), apitest.ProtectedDeliveryRepo, defaultBranch, strings.Repeat("0", 40))
 }
 
 func setDeliveryHeadState(t *testing.T, database *store.Store, number int, baseRef, state string) {

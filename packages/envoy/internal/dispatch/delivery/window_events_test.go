@@ -86,9 +86,9 @@ func TestAQueueMoveWhoseTimeCannotBeReadIsJournalledWithItsRecordedTime(t *testi
 func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	if _, err := pool.Exec(ctx, `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, required_check_apps)
-		values ('acme/widgets', 'main', 'base', '{ci-ok,lint,e2e,merge-bot,merge-window,"Legion merge order"}', now(), '{"merge-bot":[15368,5341240]}')`); err != nil {
+	if _, err := pool.Exec(ctx, storetest.WindowSeed(`
+		insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at, required_check_apps)
+		values ('acme/widgets', 'main', 'base', '{ci-ok,lint,e2e,merge-bot,merge-window,"Legion merge order"}', now(), '{"merge-bot":[15368,5341240]}')`)); err != nil {
 		t.Fatal(err)
 	}
 	natsClient := intakeTestClient(t)
@@ -469,9 +469,9 @@ func TestMergeWindowEventsJournalTheOlderRunOfAPinnedApp(t *testing.T) {
 	const completedAt = "2026-01-01T00:18:00Z"
 	head := sha("e")
 	pool, ctx := deliveryTestPool(t)
-	if _, err := pool.Exec(ctx, `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, required_check_apps, read_at)
-		values ($1, 'main', 'base', '{lint}', '{"lint":[15368]}', now())`, repo); err != nil {
+	if _, err := pool.Exec(ctx, storetest.WindowSeed(`
+		insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, required_check_apps, read_at)
+		values ($1, 'main', 'base', '{lint}', '{"lint":[15368]}', now())`), repo); err != nil {
 		t.Fatal(err)
 	}
 	seedApprovedSeven(t, ctx, pool, head)
@@ -542,9 +542,9 @@ func TestMergeWindowEventsJournalACheckRunsTimeAfterASlowRead(t *testing.T) {
 	const repo, completedAt, bound = "acme/widgets", "2026-01-01T00:17:00Z", 500 * time.Millisecond
 	head := sha("f")
 	pool, ctx := deliveryTestPool(t)
-	if _, err := pool.Exec(ctx, `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', 'base', '{lint}', now())`, repo); err != nil {
+	if _, err := pool.Exec(ctx, storetest.WindowSeed(`
+		insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ($1, 'main', 'base', '{lint}', now())`), repo); err != nil {
 		t.Fatal(err)
 	}
 	seedApprovedSeven(t, ctx, pool, head)

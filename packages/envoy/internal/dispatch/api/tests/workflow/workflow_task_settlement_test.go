@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -153,9 +154,9 @@ func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 			}
 			ctx := t.Context()
 			testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), apitest.SettlementRepo)
-			apitest.SeedExec(t, f.Database, "record the protected branch for both merge controls", `
-				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-				values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
+			apitest.SeedExec(t, f.Database, "record the protected branch for both merge controls", storetest.WindowSeed(`
+				insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+				values ($1, 'main', $2, '{}', now())`), apitest.SettlementRepo, strings.Repeat("b", 40))
 			apitest.SeedExec(t, f.Database, "attribute the tested pull to this issue", `
 				update pull_request_heads set attribution_complete = true, head_ref = 'legion/' || issue_key
 				where repo = $1 and number = $2 and issue_key = $3`,
@@ -1137,9 +1138,9 @@ func TestTaskTesterRejectsReusedSourceSlugAfterProtectedPrune(t *testing.T) {
 	f := testserver.NewTaskSettlementFixture(t)
 	ctx := t.Context()
 	testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), apitest.SettlementRepo)
-	apitest.SeedExec(t, f.Database, "record the protected branch", `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
+	apitest.SeedExec(t, f.Database, "record the protected branch", storetest.WindowSeed(`
+		insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`), apitest.SettlementRepo, strings.Repeat("b", 40))
 	apitest.SeedExec(t, f.Database, "attribute the pull to the tested issue", `
 		update pull_request_heads set attribution_complete = true where repo = $1 and number = $2 and issue_key = $3`,
 		apitest.SettlementRepo, apitest.SettlementPull, f.Issue.Key)

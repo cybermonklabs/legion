@@ -120,7 +120,7 @@ func TestAWindowEventMovesTheStateWithNoFullRead(t *testing.T) {
 			where repo = 'acme/widgets' and number = 7 and reviewer = 'bob'`).Scan(&review); err != nil {
 			t.Fatalf("%s: read bob's opinion of #7: %v", step, err)
 		}
-		if err := r.pool.QueryRow(ctx, `select base_sha || ' code_owners_owed=' || code_owners_owed::text from merge_window_repositories
+		if err := r.pool.QueryRow(ctx, `select followed_commit || ' code_owners_owed=' || code_owners_owed::text from merge_window_repositories
 			where repo = 'acme/widgets'`).Scan(&base); err != nil {
 			t.Fatalf("%s: read the repository's base: %v", step, err)
 		}

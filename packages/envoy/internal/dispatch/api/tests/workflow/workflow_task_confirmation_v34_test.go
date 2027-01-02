@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestTaskConfirmationRetriesAtALaterReadyRevisionWithoutTakingAgain(t *testing.T) {
@@ -22,9 +23,9 @@ func TestTaskConfirmationRetriesAtALaterReadyRevisionWithoutTakingAgain(t *testi
 	const repo = "acme/widgets"
 	originalBase := strings.Repeat("b", 40)
 	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
-	if _, err := rig.Database.Pool.Exec(t.Context(), `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', $2, '{}', now())`, repo, originalBase); err != nil {
+	if _, err := rig.Database.Pool.Exec(t.Context(), storetest.WindowSeed(`
+		insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`), repo, originalBase); err != nil {
 		t.Fatal(err)
 	}
 	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer", "merges": false})
@@ -67,7 +68,7 @@ func TestTaskConfirmationRetriesAtALaterReadyRevisionWithoutTakingAgain(t *testi
 		t.Fatalf("the initial confirmation carried review base %q, want %q", launch.ReviewBase, originalBase)
 	}
 	if _, err := rig.Database.Pool.Exec(t.Context(), `
-		update merge_window_repositories set base_sha = $2, base_moved_at = clock_timestamp() where repo = $1`, repo, strings.Repeat("c", 40)); err != nil {
+		update workflow_task_readiness_base_tips set sha = $2, observed_at = clock_timestamp() where repo = $1`, repo, strings.Repeat("c", 40)); err != nil {
 		t.Fatal(err)
 	}
 	retried := confirm(team, current, http.StatusOK, "confirm the same launch after the repository base moved")

@@ -110,8 +110,8 @@ func TestARulesRecordOfAHolderThatLostTheLeaseKeepsItsSuccessorsRules(t *testing
 	requireDatabaseInCI(t)
 	ctx := t.Context()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
-	h.Exec(`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', 'base', '{}', now()) on conflict (repo) do update set default_branch = 'main'`, mergewindowtest.Repo)
+	h.Exec(storetest.WindowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ($1, 'main', 'base', '{}', now()) on conflict (repo) do update set followed_branch = 'main'`), mergewindowtest.Repo)
 	former, successor := replica(h.Evaluator), replica(h.Evaluator)
 	former.Rules, successor.Rules = fixedRules{"former-check"}, fixedRules{"successor-check"}
 	formerFence, err := duty.AdvanceGeneration(ctx, h.Store.Pool, "merge-window")
@@ -157,9 +157,9 @@ func TestARulesRecordWaitsForARulesetWakeThatHoldsTheRepository(t *testing.T) {
 	requireDatabaseInCI(t)
 	ctx := t.Context()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
-	h.Exec(`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, reviews_read)
+	h.Exec(storetest.WindowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at, reviews_read)
 		values ($1, 'main', 'base', '{ci-ok}', now(), true)
-		on conflict (repo) do update set default_branch = 'main', required_checks = '{ci-ok}', reviews_read = true`, mergewindowtest.Repo)
+		on conflict (repo) do update set followed_branch = 'main', required_checks = '{ci-ok}', reviews_read = true`), mergewindowtest.Repo)
 	e := replica(h.Evaluator)
 	e.Rules = fixedRules{"new-check"}
 	wake, err := h.Store.Pool.Begin(ctx)

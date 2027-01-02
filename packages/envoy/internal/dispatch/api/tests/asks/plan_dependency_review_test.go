@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -47,9 +48,9 @@ func TestWholeIssueDependencyRequiresTheAcceptedDeliverySubject(t *testing.T) {
 			waiter := testserver.NewDependencyPlanIssue(t, tour, "wait")
 			testserver.SetDefaultRepository(t, tour.Handler, core.LegionProjectOfForTest(source.Issue.Key), repo)
 			ctx := t.Context()
-			if _, err := tour.Database.Pool.Exec(ctx, `
-				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-				values ($1, 'main', $2, '{}', now())`, repo, base); err != nil {
+			if _, err := tour.Database.Pool.Exec(ctx, storetest.WindowSeed(`
+				insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+				values ($1, 'main', $2, '{}', now())`), repo, base); err != nil {
 				t.Fatal(err)
 			}
 			producer := apitest.GraphTask("deliver")

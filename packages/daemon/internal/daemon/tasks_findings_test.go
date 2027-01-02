@@ -92,8 +92,8 @@ func proveNativeFinding(t *testing.T, name string) {
 	base := r.repo.Head(t, "main")
 	head := r.repo.Commit(t, branch, map[string]string{"change.txt": "change\n"}, "Implement the change")
 	provider, number := attestationPull(r, branch, head, base)
-	_, err = provider.Exec(t.Context(), `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', $2, '{}', now())`, liveRepo, base)
+	_, err = provider.Exec(t.Context(), windowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`), liveRepo, base)
 	if err != nil {
 		t.Fatal(err)
 	}

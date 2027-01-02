@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -68,8 +69,8 @@ func TestVerifiedCloseRequiresBuildCoverageForEachDelivery(t *testing.T) {
 					firstRepo := apitest.CloseRepo
 					if tc.differentRepo {
 						firstRepo = "acme/second"
-						apitest.SeedExec(t, rig.Database, "the second repository's protected branch", `insert into merge_window_repositories
-							(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', 'base', '{}', now())`, firstRepo)
+						apitest.SeedExec(t, rig.Database, "the second repository's protected branch", storetest.WindowSeed(`insert into merge_window_repositories
+							(repo, followed_branch, followed_commit, required_checks, read_at) values ($1, 'main', 'base', '{}', now())`), firstRepo)
 					}
 					attributes := ""
 					if tc.live {

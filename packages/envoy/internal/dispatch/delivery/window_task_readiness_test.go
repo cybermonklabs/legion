@@ -9,13 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -299,7 +297,7 @@ func TestCommittedWindowReadinessReachesNativeTask(t *testing.T) {
 		both.Go(func() {
 			push = pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
 				if _, err := tx.Exec(ctx, `update merge_window_repositories
-					set base_sha = 'new-tip', base_moved_at = clock_timestamp() where repo = $1`, repository); err != nil {
+					set followed_commit = 'new-tip', base_moved_at = clock_timestamp() where repo = $1`, repository); err != nil {
 					return err
 				}
 				return advanceWindowTaskBase(ctx, tx, repository, "main", "base", "new-tip", nil)
@@ -696,7 +694,7 @@ func testPushOfLinkedHead(t *testing.T, formerRepo string) {
 		{number: 8, task: "second", digit: "b", baseRef: "main", baseTip: before},
 		{number: 9, task: "release", digit: "c", headRef: "main", baseRef: "release/1.0", baseTip: "release-tip"},
 	})
-	if _, err := r.pool.Exec(t.Context(), `update merge_window_repositories set base_sha = $2, base_moved_at = clock_timestamp()
+	if _, err := r.pool.Exec(t.Context(), `update merge_window_repositories set followed_commit = $2, base_moved_at = clock_timestamp()
 		where repo = $1`, taskReadinessPushRepo, before); err != nil {
 		t.Fatal(err)
 	}

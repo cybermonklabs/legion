@@ -113,7 +113,7 @@ func TestTheReleaseBeforeReadsTheRulesOverARulesetWakesFence(t *testing.T) {
 	testwait.Until(t, "the open head of #7 and the record of the default branch main", func() (string, bool) {
 		var state, branch string
 		err := pool.QueryRow(ctx, `select coalesce((select state from pull_request_heads where repo = $1 and number = 7 and head_sha = $2), ''),
-			coalesce((select default_branch from merge_window_repositories where repo = $1), '')`, windowOffRepo, windowOffHead).Scan(&state, &branch)
+			coalesce((select followed_branch from merge_window_repositories where repo = $1), '')`, windowOffRepo, windowOffHead).Scan(&state, &branch)
 		return fmt.Sprintf("head %q, default branch %q, %v", state, branch, err), err == nil && state == "open" && branch == "main"
 	})
 	if _, err := pool.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha) values ($1, 7, $2) on conflict do nothing`,

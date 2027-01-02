@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -90,9 +91,9 @@ func reviewedWorkOn(t *testing.T, more []string, launchHead, base string, tasks 
 	review := f.ReportReview(t, m.review, f.ConfirmAt(t, m.review, reviewer, apitest.TaskWorkflowHead), reviewer, "pass")
 	m.publish("yes", "", "success")
 	if launchHead != apitest.TaskWorkflowHead {
-		apitest.SeedExec(t, f.Database, "record the base whose merge carried the work and review", `
-			insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-			values ($1, 'main', $2, '{}', clock_timestamp())`, apitest.SettlementRepo, base)
+		apitest.SeedExec(t, f.Database, "record the base whose merge carried the work and review", storetest.WindowSeed(`
+			insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+			values ($1, 'main', $2, '{}', clock_timestamp())`), apitest.SettlementRepo, base)
 		for _, receipt := range []string{work.ID, review.ID} {
 			apitest.SeedExec(t, f.Database, "keep the receipt on the carried head", `
 				insert into workflow_task_carried_heads (issue_key, receipt_id, repository, pull_request, base_ref, base_sha, head_sha)
@@ -1117,9 +1118,9 @@ func TestARetryAfterAReturnedMergeStartsOnlyTheMerger(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			m := newBoundMergerFixture(t)
-			apitest.SeedExec(t, m.Database, "record the protected default branch", `
-				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-				values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
+			apitest.SeedExec(t, m.Database, "record the protected default branch", storetest.WindowSeed(`
+				insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+				values ($1, 'main', $2, '{}', now())`), apitest.SettlementRepo, strings.Repeat("b", 40))
 			generated := generatedRoleSlots(m.Workflow(t), "work", "review")
 			at := slices.IndexFunc(generated, func(slot workflowstore.TaskSlot) bool { return slot.Role == "retro" && slot.Ready })
 			if at < 0 {
@@ -1211,9 +1212,9 @@ func TestAMissingRepositoryReviewHoldsTheMergeForAnAddedReviewer(t *testing.T) {
 	const currentBase = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	f := testserver.NewTaskSettlementFixture(t)
 	testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), apitest.SettlementRepo)
-	apitest.SeedExec(t, f.Database, "record the protected branch", `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, currentBase)
+	apitest.SeedExec(t, f.Database, "record the protected branch", storetest.WindowSeed(`
+		insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`), apitest.SettlementRepo, currentBase)
 	apitest.SeedExec(t, f.Database, "attribute the pull to the issue", `
 		update pull_request_heads set attribution_complete = true where repo = $1 and number = $2 and issue_key = $3`,
 		apitest.SettlementRepo, apitest.SettlementPull, f.Issue.Key)

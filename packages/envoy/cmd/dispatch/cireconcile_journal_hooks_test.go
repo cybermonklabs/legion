@@ -61,8 +61,8 @@ func TestWindowJournalKeepsCompletionTimePastReconcileReadDeadline(t *testing.T)
 		completedAt = "2026-01-01T00:20:00Z"
 	)
 	for _, statement := range []string{
-		`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		 values ($1, 'main', $2, '{ci-ok}', now())`,
+		storetest.WindowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		 values ($1, 'main', $2, '{ci-ok}', now())`),
 		`insert into pull_request_heads (repo, number, head_sha, state)
 		 values ($1, 7, $2, 'open')`,
 		`insert into pull_request_window_facts (repo, number, head_sha)

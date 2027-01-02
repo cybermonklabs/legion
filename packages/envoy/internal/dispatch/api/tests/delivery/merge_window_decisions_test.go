@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 var mergeWindowDecisionEventFields = map[string]string{
@@ -170,10 +171,10 @@ func TestMergeWindowDecisionsNameTheTimesOfTheRepositorysReads(t *testing.T) {
 	t.Parallel()
 	handler, db := testserver.NewTestHandlerWithStore(t)
 	apitest.SeedPeople(t, db, "alice")
-	apitest.SeedExec(t, db, "two repositories the window reads", `insert into merge_window_repositories
-		(repo, default_branch, base_sha, required_checks, read_at, complete_read_at, github_readiness_complete_at) values
+	apitest.SeedExec(t, db, "two repositories the window reads", storetest.WindowSeed(`insert into merge_window_repositories
+		(repo, followed_branch, followed_commit, required_checks, read_at, complete_read_at, github_readiness_complete_at) values
 		('acme/widgets', 'main', 'm1', '{}', '2026-12-07T10:00:03Z', '2026-12-07T10:00:02Z', '2026-12-07T10:00:01Z'),
-		('acme/other', 'main', 'o1', '{}', '2026-12-07T11:00:03Z', '2026-12-07T11:00:02Z', null)`)
+		('acme/other', 'main', 'o1', '{}', '2026-12-07T11:00:03Z', '2026-12-07T11:00:02Z', null)`))
 	for repo, want := range map[string]string{
 		"ACME/Widgets": `{"read_at":"2026-12-07T10:00:03Z","complete_read_at":"2026-12-07T10:00:02Z","github_readiness_complete_at":"2026-12-07T10:00:01Z"}`,
 		"acme/other":   `{"read_at":"2026-12-07T11:00:03Z","complete_read_at":"2026-12-07T11:00:02Z","github_readiness_complete_at":null}`,

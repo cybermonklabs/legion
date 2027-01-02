@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -36,9 +37,9 @@ func TestAMergedThroughDeliveryIsHeldWhileItsDefaultBranchRowIsMissing(t *testin
 		"source": "default", "generation": 1,
 		"tasks": []map[string]any{{"id": "input", "role": "implementer", "merges": true}},
 	}), http.StatusOK)
-	if _, err := f.Database.Pool.Exec(t.Context(), `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40)); err != nil {
+	if _, err := f.Database.Pool.Exec(t.Context(), storetest.WindowSeed(`
+		insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`), apitest.SettlementRepo, strings.Repeat("b", 40)); err != nil {
 		t.Fatal(err)
 	}
 	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, "open", f.Issue.Key)
@@ -122,9 +123,9 @@ func TestFinishingAChangeWithNoMergeTaskDeliversNothingAndCloseNamesIt(t *testin
 		"tasks": []map[string]any{{"id": "work", "role": "implementer", "merges": false},
 			{"id": "review", "role": "reviewer", "needs": []string{"work"}, "attests": []string{"work"}}},
 	}), http.StatusOK)
-	apitest.SeedExec(t, f.Database, "record the protected default branch", `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
+	apitest.SeedExec(t, f.Database, "record the protected default branch", storetest.WindowSeed(`
+		insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`), apitest.SettlementRepo, strings.Repeat("b", 40))
 	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, "open", f.Issue.Key)
 	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
 	apitest.SeedExec(t, f.Database, "attribute the pull request to the issue", `update pull_request_heads set attribution_complete = true
@@ -192,9 +193,9 @@ func TestAttestedCommitWithoutAMergeTaskStaysOffTheDefaultBranch(t *testing.T) {
 	origin.Git(t, checkout, "push", "--quiet", "origin", base+":refs/heads/main")
 	head := origin.Commit(t, checkout, base, "Implement the change", map[string]string{"work.txt": "ready for review\n"})
 	origin.Git(t, checkout, "push", "--quiet", "origin", head+":refs/heads/work")
-	apitest.SeedExec(t, f.Database, "record the protected default branch", `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, base)
+	apitest.SeedExec(t, f.Database, "record the protected default branch", storetest.WindowSeed(`
+		insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`), apitest.SettlementRepo, base)
 	writer := f.Worker(t, "session-writer")
 	produced := f.Take(t, "work", f.Team)
 	written := f.ReportFor(t, produced, f.ConfirmRevision(t, produced, writer, head), writer, report.Facts{

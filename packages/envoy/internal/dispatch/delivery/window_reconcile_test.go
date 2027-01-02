@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -1128,9 +1129,9 @@ func TestWindowPassCountsEachAnswer(t *testing.T) {
 func TestAReconcileDoesNotMoveTheBaseBackOverAPush(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
-	if _, err := r.pool.Exec(t.Context(), `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ('acme/widgets', 'main', 'base', '{}', now())`); err != nil {
+	if _, err := r.pool.Exec(t.Context(), storetest.WindowSeed(`
+		insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ('acme/widgets', 'main', 'base', '{}', now())`)); err != nil {
 		t.Fatal(err)
 	}
 	fake.mu.Lock()
@@ -1678,7 +1679,7 @@ func recordWindowDecisionRules(t *testing.T, r *WindowReconcile) {
 		apps = map[string][]int64{}
 	}
 	if tag, err := r.pool.Exec(t.Context(), `update merge_window_repositories set required_checks = $2, required_check_apps = $3::jsonb, reviews_read = true
-		where repo = $1 and default_branch = 'main'`, "acme/widgets", required, apps); err != nil || tag.RowsAffected() != 1 {
+		where repo = $1 and followed_branch = 'main'`, "acme/widgets", required, apps); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("record the rules of acme/widgets's main on its row: %v (%v)", err, tag)
 	}
 }

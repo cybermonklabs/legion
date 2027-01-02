@@ -38,8 +38,8 @@ func createEventTables(t *testing.T, pool *store.Pool) {
 	if _, err := pool.Exec(t.Context(), `create table pushed_branches_test (repo text, branch text, primary key (repo, branch))`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(t.Context(), `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ('acme/widgets', 'main', 'base', '{}', now())`); err != nil {
+	if _, err := pool.Exec(t.Context(), storetest.WindowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ('acme/widgets', 'main', 'base', '{}', now())`)); err != nil {
 		t.Fatal(err)
 	}
 }

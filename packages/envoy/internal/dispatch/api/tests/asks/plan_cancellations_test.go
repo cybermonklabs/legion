@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -650,8 +651,8 @@ func TestRestoredTaskKeepsItsCancellationReason(t *testing.T) {
 				blockers[0].Rule != apicode.CloseDeliveryMissing.Name() || !slices.Equal(blockers[0].Keys, []string{"work"}) {
 				t.Fatalf("before delivery the close has blockers %+v, want the restored task to hold it", blockers)
 			}
-			apitest.SeedExec(t, f.Database, "record the default branch", `insert into merge_window_repositories
-				(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, '{}', now())`,
+			apitest.SeedExec(t, f.Database, "record the default branch", storetest.WindowSeed(`insert into merge_window_repositories
+				(repo, followed_branch, followed_commit, required_checks, read_at) values ($1, 'main', $2, '{}', now())`),
 				apitest.SettlementRepo, apitest.TaskWorkflowHead)
 			apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, "open", f.Issue.Key)
 			apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)

@@ -30,9 +30,8 @@ func runTail(env map[string]string, args ...string) (int, string, string) {
 func seedTailQueue(t *testing.T, database *store.Store) time.Time {
 	t.Helper()
 	read := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
-	if _, err := database.Pool.Exec(t.Context(), `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, github_readiness_complete_at)
-		values ('acme/widgets', 'main', 'base', $2, $1, $1);
+	if _, err := database.Pool.Exec(t.Context(), storetest.WindowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at, github_readiness_complete_at)
+		values ('acme/widgets', 'main', 'base', $2, $1, $1)`)+`;
 		`, read, []string{checknames.MergeWindowCheck}); err != nil {
 		t.Fatal(err)
 	}

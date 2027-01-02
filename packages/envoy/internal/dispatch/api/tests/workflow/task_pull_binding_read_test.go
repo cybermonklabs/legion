@@ -122,9 +122,9 @@ func TestAssignedReviewConfirmationFreezesOnlyTheObservedPullBase(t *testing.T) 
 			const repo = "acme/widgets"
 			rig.ServeRepositoryRead(repo)
 			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
-			apitest.SeedExec(t, rig.Database, "record a different repository base tip", `
-				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-				values ($1, 'main', $2, '{}', now())`, repo, strings.Repeat("d", 40))
+			apitest.SeedExec(t, rig.Database, "record a different repository base tip", storetest.WindowSeed(`
+				insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+				values ($1, 'main', $2, '{}', now())`), repo, strings.Repeat("d", 40))
 			testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
 			review := map[string]any{"id": "check", "role": "reviewer", "pull_request": 73}
 			tasks := []map[string]any{review}
@@ -254,9 +254,9 @@ func TestUnplannedWorkflowKeepsOnlyItsAttributedProtectedDelivery(t *testing.T) 
 	rig := testserver.NewTaskWorkflowRig(t)
 	const repo = "acme/widgets"
 	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
-	apitest.SeedExec(t, rig.Database, "record the repository's protected default branch", `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', $2, '{}', now())`, repo, apitest.TaskWorkflowHead)
+	apitest.SeedExec(t, rig.Database, "record the repository's protected default branch", storetest.WindowSeed(`
+		insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`), repo, apitest.TaskWorkflowHead)
 	other := rig.RouteTour.Issue(t)
 	apitest.RecordMerge(t, rig.Database, repo, 73, rig.Issue.Key, "main")
 	apitest.RecordMerge(t, rig.Database, repo, 74, other.Key, "main")
@@ -333,9 +333,9 @@ func checkImportedMergeRepositoryProof(t *testing.T, proof string) {
 	}
 	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repository)
 	if proof != "legacy" {
-		apitest.SeedExec(t, rig.Database, "record the original repository's protected default branch", `
-			insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-			values ($1, 'main', $2, '{}', now())`, currentRepository, apitest.HeadCommit)
+		apitest.SeedExec(t, rig.Database, "record the original repository's protected default branch", storetest.WindowSeed(`
+			insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+			values ($1, 'main', $2, '{}', now())`), currentRepository, apitest.HeadCommit)
 	}
 	team := testserver.ActivateTaskTeam(t, rig)
 	other := rig.RouteTour.Issue(t)
@@ -1029,7 +1029,7 @@ func TestTaskWorkflowReadsTheReportedPullInItsOwnRepository(t *testing.T) {
 		t.Fatalf("task workflow exposes %+v, want only the reported pull request in %s", got, reportRepo)
 	}
 	apitest.SeedExec(t, rig.Database, "record the second repository's protected base",
-		`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, '{}', now())`,
+		storetest.WindowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at) values ($1, 'main', $2, '{}', now())`),
 		reportRepo, strings.Repeat("c", 40))
 	apitest.SeedExec(t, rig.Database, "record the reported pull request merged from a fork", `
 		update pull_request_heads set state = 'merged', merge_commit_sha = $2,

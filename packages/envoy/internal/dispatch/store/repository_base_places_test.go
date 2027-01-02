@@ -3,11 +3,9 @@ package store
 import (
 	"strings"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
 )
 
-const repositoryBasePlaces = 20270102041000
+const repositoryBasePlaces, windowFollowed = 20270102041000, 20270102041100
 
 func basePlacesOf(repository string) string {
 	return strings.ReplaceAll(`select concat_ws(' | ',
@@ -36,7 +34,7 @@ func TestTheBaseOfARepositoryMovesToItsOnePlace(t *testing.T) {
 		insert into workflow_task_readiness_base_tips (repo, base_ref, sha, observed_at) values
 			('acme/not-known', 'main', null, '2027-01-01 12:00+00'), ('acme/moved-later', 'main', repeat('c1', 20), '2027-01-01 11:30+00'),
 			('acme/outside', 'main', repeat('c3', 20), '2027-01-01 11:00+00')`)
-	if err := database.Migrate(ctx); err != nil {
+	if err := database.MigrateThrough(ctx, windowFollowed); err != nil {
 		t.Fatal(err)
 	}
 	for repository, want := range map[string]string{
@@ -53,20 +51,9 @@ func TestTheBaseOfARepositoryMovesToItsOnePlace(t *testing.T) {
 	}
 }
 
-const (
-	olderFollowsPush = `update merge_window_repositories set base_sha = $3, base_moved_at = clock_timestamp()
-		where repo = $1 and 'refs/heads/' || default_branch = $2 and base_sha = $4 and $4 <> ''`
-	olderReadsWindow = `update merge_window_repositories set default_branch = $2, base_sha = $3, read_at = clock_timestamp() where repo = $1`
-	followsPush      = `update merge_window_repositories set followed_commit = $3, base_moved_at = clock_timestamp()
-		where repo = $1 and 'refs/heads/' || followed_branch = $2 and followed_commit = $4 and $4 <> ''`
-	namesBranch = `update repository_default_branches set default_branch = $2, read_at = clock_timestamp() where repo = $1`
-	storesTip   = `insert into workflow_task_readiness_base_tips as held (repo, base_ref, sha, observed_at) values ($1, $2, $3, clock_timestamp())
-		on conflict (repo, base_ref) do update set sha = excluded.sha, observed_at = excluded.observed_at`
-)
-
-// TestTheOlderBuildsBaseReachesItsOnePlace runs the statements of the release before, which names
-// default_branch and base_sha of the merge window's row, between those of this one.
-func TestTheOlderBuildsBaseReachesItsOnePlace(t *testing.T) {
+// TestAMoveOfTheBaseOwesTheChecksThatReadIt moves the default branch and its newest commit with the
+// statements that Dispatch uses, and reads whose checks are judged again.
+func TestAMoveOfTheBaseOwesTheChecksThatReadIt(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := openTestStore(t)
@@ -76,78 +63,35 @@ func TestTheOlderBuildsBaseReachesItsOnePlace(t *testing.T) {
 			('BASE-1', 'BASE', 1, 'To main', 'a', '{"kind":"user","id":"alice"}'), ('BASE-2', 'BASE', 2, 'To release', 'b', '{"kind":"user","id":"alice"}');
 		insert into pull_request_heads (repo, number, head_sha, state, issue_key, base_ref, attribution_complete) values
 			('acme/widgets', 1, repeat('a', 40), 'open', 'BASE-1', 'main', true), ('acme/widgets', 2, repeat('b', 40), 'open', 'BASE-2', 'release', true);
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ('acme/widgets', 'main', 'c1', '{}', now());
+		insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at) values ('acme/widgets', 'main', 'c1', '{}', now());
+		insert into repository_default_branches (repo, default_branch, read_at) values ('acme/widgets', 'main', now());
+		insert into workflow_task_readiness_base_tips (repo, base_ref, sha, observed_at) values ('acme/widgets', 'main', 'c1', now());
 		set local session_replication_role = replica;
 		insert into workflow_task_attempt_inputs (issue_key, attempt, input_attempt, attests)
 			values ('BASE-1', gen_random_uuid(), gen_random_uuid(), true), ('BASE-2', gen_random_uuid(), gen_random_uuid(), true)`)
-	type write struct {
-		statement string
-		arguments []any
-	}
+	const storesTip = `insert into workflow_task_readiness_base_tips as held (repo, base_ref, sha, observed_at) values ($1, $2, $3, clock_timestamp())
+		on conflict (repo, base_ref) do update set sha = excluded.sha, observed_at = excluded.observed_at`
 	for _, step := range []struct {
-		name      string
-		writes    []write
-		want, old string
-		owed      string
+		name, statement string
+		arguments       []any
+		want, owed      string
 	}{
-		{"the older build follows a push", []write{{olderFollowsPush, []any{"refs/heads/main", "c2", "c1"}}},
-			"main | main c2 | followed main c2", "main c2", "BASE-1"},
-		{"the older build reads a commit that no push named", []write{{olderReadsWindow, []any{"main", "c3"}}},
-			"main | main c3 | followed main c3", "main c3", "BASE-1"},
-		{"this build follows a push", []write{{followsPush, []any{"refs/heads/main", "c4", "c3"}}, {storesTip, []any{"main", "c4"}}},
-			"main | main c4 | followed main c4", "main c4", "BASE-1"},
-		{"the older build follows the push after it", []write{{olderFollowsPush, []any{"refs/heads/main", "c5", "c4"}}},
-			"main | main c5 | followed main c5", "main c5", "BASE-1"},
-		{"a push to another branch", []write{{storesTip, []any{"release", "d1"}}},
-			"main | main c5, release d1 | followed main c5", "main c5", ""},
-		{"GitHub names another default branch, and the older build still follows the one before",
-			[]write{{namesBranch, []any{"trunk"}}, {olderFollowsPush, []any{"refs/heads/main", "c6", "c5"}}},
-			"trunk | main c6, release d1 | followed main c6", "main c6", "BASE-1"},
-		{"the window reads again and finds nothing new", []write{{`update merge_window_repositories set read_at = clock_timestamp() where repo = $1`, nil}},
-			"trunk | main c6, release d1 | followed main c6", "main c6", ""},
+		{"a push to the default branch", storesTip, []any{"main", "c2"}, "main | main c2 | followed main c1", "BASE-1"},
+		{"the window follows it", `update merge_window_repositories set followed_commit = $2, base_moved_at = clock_timestamp() where repo = $1`, []any{"c2"},
+			"main | main c2 | followed main c2", ""},
+		{"a push to another branch", storesTip, []any{"release", "d1"}, "main | main c2, release d1 | followed main c2", ""},
+		{"GitHub names another default branch", `update repository_default_branches set default_branch = $2, read_at = clock_timestamp() where repo = $1`, []any{"trunk"},
+			"trunk | main c2, release d1 | followed main c2", "BASE-1"},
 	} {
 		execFixture(t, ctx, database, "clear what is owed", `delete from check_states_owed`)
-		for _, w := range step.writes {
-			if tag, err := database.Pool.Exec(ctx, w.statement, append([]any{"acme/widgets"}, w.arguments...)...); err != nil || tag.RowsAffected() != 1 {
-				t.Fatalf("%s: %d rows, %v, want one", step.name, tag.RowsAffected(), err)
-			}
+		if tag, err := database.Pool.Exec(ctx, step.statement, append([]any{"acme/widgets"}, step.arguments...)...); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("%s: %d rows, %v, want one", step.name, tag.RowsAffected(), err)
 		}
 		if got := readText(t, database, `select regexp_replace((`+basePlacesOf("acme/widgets")+`), ' \d\d:\d\d', '', 'g')`); got != step.want {
 			t.Errorf("after %q the places hold %q, want %q", step.name, got, step.want)
 		}
-		if got := readText(t, database, `select default_branch || ' ' || base_sha from merge_window_repositories`); got != step.old {
-			t.Errorf("after %q the older build reads %q, want %q", step.name, got, step.old)
-		}
 		if got := readText(t, database, `select coalesce(string_agg(distinct issue_key, ' ' order by issue_key), '') from check_states_owed`); got != step.owed {
 			t.Errorf("after %q the checks of %q are judged again, want %q", step.name, got, step.owed)
 		}
-	}
-}
-
-// TestTheOlderBuildsPushDoesNotWaitForAReadOfItsRepository holds the lock that the merge window's
-// read takes first, the row of the default branch, while the older build follows a push.
-func TestTheOlderBuildsPushDoesNotWaitForAReadOfItsRepository(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	database := openTestStore(t)
-	execFixture(t, ctx, database, "store the repository", `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ('acme/widgets', 'main', 'c1', '{}', now())`)
-	if err := pgx.BeginFunc(ctx, database.Pool, func(read pgx.Tx) error {
-		if _, err := read.Exec(ctx, namesBranch, "acme/widgets", "main"); err != nil {
-			return err
-		}
-		if err := pgx.BeginFunc(ctx, database.Pool, func(push pgx.Tx) error {
-			if _, err := push.Exec(ctx, `set local lock_timeout = '1s'`); err != nil {
-				return err
-			}
-			_, err := push.Exec(ctx, olderFollowsPush, "acme/widgets", "refs/heads/main", "c2", "c1")
-			return err
-		}); err != nil {
-			t.Errorf("the push beside the read: %v", err)
-		}
-		_, err := read.Exec(ctx, olderReadsWindow, "acme/widgets", "main", "c2")
-		return err
-	}); err != nil {
-		t.Errorf("the read beside the push: %v", err)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func init() { addTourSteps("workflow-asks", comparedAlone(workflowAskTourSteps)) }
@@ -117,8 +118,8 @@ func workflowAskTourSteps() []TourStep {
 				issue := tour.Issue(t)
 				before(t, tour, issue)
 				apitest.SeedExec(t, tour.Database, "the default branch of the toured repository",
-					`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-					values ($1, 'main', 'base', '{}', now()) on conflict (repo) do nothing`, apitest.TourCloseRepo)
+					storetest.WindowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+					values ($1, 'main', 'base', '{}', now()) on conflict (repo) do nothing`), apitest.TourCloseRepo)
 				apitest.WriteKnownMergeOnBase(t, tour.Database, apitest.TourCloseRepo, 1000+int(tour.Keys.Add(1)), apitest.HeadCommit, issue.Key, "main", apitest.MergeCommit)
 				return closeOf(t, tour, issue, alice, nil)
 			},

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestTaskCutoverResultPullRequestIsIndependentOfLaunchPlacement(t *testing.T) {
@@ -44,11 +45,11 @@ func TestTaskCutoverResultPullRequestIsIndependentOfLaunchPlacement(t *testing.T
 			t.Parallel()
 			rig := testserver.NewTaskWorkflowRig(t)
 			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
-			if _, err := rig.Database.Pool.Exec(t.Context(), `
-				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+			if _, err := rig.Database.Pool.Exec(t.Context(), storetest.WindowSeed(`
+				insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
 				values ($1, 'main', $2, '{}', now())
-				on conflict (repo) do update set default_branch = excluded.default_branch
-			`, repo, strings.Repeat("b", 40)); err != nil {
+				on conflict (repo) do update set followed_branch = excluded.followed_branch
+			`), repo, strings.Repeat("b", 40)); err != nil {
 				t.Fatal(err)
 			}
 			rig.SetPlan(t, map[string]any{"id": "source", "role": "implementer"},
@@ -153,8 +154,8 @@ func TestAResultPullAttributedAfterAcceptanceReleasesItsDependent(t *testing.T) 
 				core.WriteJSON(w, http.StatusOK, map[string]any{"id": repositoryID, "full_name": repo, "default_branch": "main"})
 			})
 			testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), repo)
-			apitest.SeedExec(t, f.Database, "record the protected default branch", `insert into merge_window_repositories
-				(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', 'base', '{}', now())`, repo)
+			apitest.SeedExec(t, f.Database, "record the protected default branch", storetest.WindowSeed(`insert into merge_window_repositories
+				(repo, followed_branch, followed_commit, required_checks, read_at) values ($1, 'main', 'base', '{}', now())`), repo)
 			f.SetPlan(t, map[string]any{"id": "source", "role": "implementer", "merges": true},
 				map[string]any{"id": "dependent", "role": "implementer", "merges": false, "needs": []string{"source"}})
 			attempt := f.Take(t, "source", f.Team)
@@ -348,9 +349,9 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 				f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
 				f.ServeTaskPullIdentity(repo, number)
 				testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), repo)
-				apitest.SeedExec(t, f.Database, "record the protected default branches", `insert into merge_window_repositories
-					(repo, default_branch, base_sha, required_checks, read_at)
-					values ($1, 'main', 'base', '{}', now()), ($2, 'main', 'base', '{}', now())`, repo, renamed)
+				apitest.SeedExec(t, f.Database, "record the protected default branches", storetest.WindowSeed(`insert into merge_window_repositories
+					(repo, followed_branch, followed_commit, required_checks, read_at)
+					values ($1, 'main', 'base', '{}', now()), ($2, 'main', 'base', '{}', now())`), repo, renamed)
 				f.SetPlan(t, map[string]any{"id": "source", "role": "implementer", "merges": true},
 					map[string]any{"id": "dependent", "role": "implementer", "merges": false, "needs": []string{"source"}})
 				attempt := f.Take(t, "source", f.Team)
@@ -490,8 +491,8 @@ func TestAPlacementReportChecksTheIdentityRecordedAtLaunch(t *testing.T) {
 			t.Parallel()
 			f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "source", "role": "implementer", "merges": true},
 				map[string]any{"id": "dependent", "role": "implementer", "needs": []string{"source"}})
-			apitest.SeedExec(t, f.Database, "record the protected default branch", `insert into merge_window_repositories
-				(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', 'base', '{}', now())`, apitest.SettlementRepo)
+			apitest.SeedExec(t, f.Database, "record the protected default branch", storetest.WindowSeed(`insert into merge_window_repositories
+				(repo, followed_branch, followed_commit, required_checks, read_at) values ($1, 'main', 'base', '{}', now())`), apitest.SettlementRepo)
 			if !tc.atLaunch {
 				apitest.SeedExec(t, f.Database, "remove the pull observation before launch", `delete from pull_request_heads
 					where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
@@ -532,8 +533,8 @@ func TestAPlacementReportChecksTheIdentityRecordedAtLaunch(t *testing.T) {
 			if tc.rename {
 				apitest.SeedExec(t, f.Database, "the pull was observed under the new repository name", `update pull_request_heads
 					set repo = 'acme/widgets-renamed' where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
-				apitest.SeedExec(t, f.Database, "record the renamed repository's protected branch", `insert into merge_window_repositories
-					(repo, default_branch, base_sha, required_checks, read_at) values ('acme/widgets-renamed', 'main', 'base', '{}', now())`)
+				apitest.SeedExec(t, f.Database, "record the renamed repository's protected branch", storetest.WindowSeed(`insert into merge_window_repositories
+					(repo, followed_branch, followed_commit, required_checks, read_at) values ('acme/widgets-renamed', 'main', 'base', '{}', now())`))
 				apitest.VerifyFixturePullRepository(t, f.Database, "acme/widgets-renamed", apitest.SettlementPull)
 			} else {
 				apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
@@ -760,8 +761,8 @@ func TestARepositoryNameReusedBeforeLaunchCannotDeliverFromThePreviousRepository
 	pullID := apitest.TestPullID(currentResultRepositoryID, number)
 	f := newResultRepositoryReuseFixture(t, map[string]any{"id": "source", "role": "implementer", "merges": true},
 		map[string]any{"id": "dependent", "role": "implementer", "needs": []string{"source"}})
-	apitest.SeedExec(t, f.Database, "record the protected default branch", `insert into merge_window_repositories
-		(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', 'base', '{}', now())`, repo)
+	apitest.SeedExec(t, f.Database, "record the protected default branch", storetest.WindowSeed(`insert into merge_window_repositories
+		(repo, followed_branch, followed_commit, required_checks, read_at) values ($1, 'main', 'base', '{}', now())`), repo)
 	earlier := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
 	recordMerge := func(repositoryID int64, at time.Time) {
 		t.Helper()

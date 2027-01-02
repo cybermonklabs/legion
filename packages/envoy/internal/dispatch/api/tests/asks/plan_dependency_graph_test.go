@@ -1016,9 +1016,9 @@ func newMergingProducer(t *testing.T, tour *testserver.RouteTour, windowBranch s
 	w.producer.ServeTaskPullIdentity(apitest.ProtectedDeliveryRepo, 70)
 	testserver.SetDefaultRepository(t, tour.Handler, core.LegionProjectOfForTest(w.producer.Issue.Key), apitest.ProtectedDeliveryRepo)
 	if windowBranch != "" {
-		if _, err := tour.Database.Pool.Exec(t.Context(), `
-			insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-			values ($1, $2, $3, '{}', now())`, apitest.ProtectedDeliveryRepo, windowBranch, strings.Repeat("b", 40)); err != nil {
+		if _, err := tour.Database.Pool.Exec(t.Context(), storetest.WindowSeed(`
+			insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+			values ($1, $2, $3, '{}', now())`), apitest.ProtectedDeliveryRepo, windowBranch, strings.Repeat("b", 40)); err != nil {
 			t.Fatal(err)
 		}
 	}

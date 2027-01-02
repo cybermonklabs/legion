@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -179,8 +180,8 @@ func importReason802RigWithoutMerge(t *testing.T, rig testserver.TaskWorkflowRig
 func seedReason802(t *testing.T, rig testserver.TaskWorkflowRig, loaded reason802Import) {
 	t.Helper()
 	apitest.SeedExec(t, rig.Database, "the default branch of "+reason802Repository,
-		`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', 'base', '{}', now()) on conflict (repo) do nothing`, reason802Repository)
+		storetest.WindowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ($1, 'main', 'base', '{}', now()) on conflict (repo) do nothing`), reason802Repository)
 	keepReason802Handoffs(t, rig, loaded)
 }
 
