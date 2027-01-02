@@ -1,0 +1,11 @@
+Fault: the skew driver gives psql the generated database password in its connection URL argument, not only through PGPASSWORD
+Expect: FAIL: [^\n]*: puts the password in no argument of any command
+diff --git a/scripts/e2e/daemon-dispatch-skew.sh b/scripts/e2e/daemon-dispatch-skew.sh
+index abc15fdb419..96c17987cfc 100755
+--- a/scripts/e2e/daemon-dispatch-skew.sh
++++ b/scripts/e2e/daemon-dispatch-skew.sh
+@@ -369,3 +369,3 @@ pg_query() {
+   PGPASSWORD=$password PGCONNECT_TIMEOUT=10 timeout --foreground -k 2 30 \
+-    psql "postgres://postgres@$address:5432/postgres?sslmode=disable" -XAtq -F ' ' -c "$1" 2>"$work/psql.stderr"
++    psql "postgres://$login@$address:5432/postgres?sslmode=disable" -XAtq -F ' ' -c "$1" 2>"$work/psql.stderr"
+ }

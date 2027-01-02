@@ -1,0 +1,1019 @@
+name: Proof container limits
+
+on:
+  push:
+    branches: [infra-3570/kind-limits]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+cache-mode: read
+
+jobs:
+  worker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ format('{0}@{1}', steps.source.outputs.repository, steps.build.outputs.digest) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Free disk space
+        run: |
+          sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: ./.github/actions/worker-notice-sources
+        id: notices
+        with:
+          source-directory: .
+          save-repository-cache: 'false'
+      - name: Read worker image inputs
+        id: source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          stamp=$(bash scripts/daemon-contract-order.sh --stamp "$GITHUB_SHA")
+          test -n "$stamp"
+          omp_pin=$(<.omp-pin)
+          printf 'stamp=%s\nomp=%s\nrepository=ghcr.io/%s-worker\n' "$stamp" "${omp_pin##*@}" "$GITHUB_REPOSITORY" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+        with:
+          driver-opts: |
+            provenance-add-gha=false
+            image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        id: build
+        env:
+          DOCKER_BUILD_SUMMARY: 'false'
+        with:
+          context: .
+          build-contexts: ${{ steps.notices.outputs.build-contexts }}
+          file: packages/daemon/docker/worker.Dockerfile
+          platforms: linux/amd64
+          provenance: false
+          push: true
+          tags: ${{ steps.source.outputs.repository }}:kind-limits-${{ github.sha }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            dev.legion.omp-version=${{ steps.source.outputs.omp }}
+          build-args: |
+            LEGION_REVISION=${{ github.sha }}
+            LEGION_CONTRACT_ORDER=${{ steps.source.outputs.stamp }}
+
+  proof:
+    needs: worker
+    name: infra-3570/v-proof-container-limits
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    env:
+      LEGION_E2E_IMAGE: ${{ needs.worker.outputs.image }}
+      TESTED_SHA: ${{ github.sha }}
+      OTHER_COMMIT: dcd29bb8857beb241b2d2edf992961956e5155d9
+      OTHER_COMMIT_IMAGE: ghcr.io/cybermonklabs/legion-worker@sha256:858d247773dcc313d1ca399d5a8fe6d132b7e24dedfce49987134e39956af087
+      SKEW_DAEMON_COMMIT: a8d1243215896292303a83ca01ebe3213e20485f
+      SKEW_DISPATCH_COMMIT: 05cdb479489f0cb6fca2362c549173e3d85161d2
+      SKEW_TEST: TestTheDaemonReadsNoVersionThatStoresNoMarkdownAsEmptyAgainstScratchDispatch
+      CENSUS: tests/census/infra-3570
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Free disk space, install tools and write the job's helpers
+        run: |
+          set -euo pipefail
+          sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends postgresql-client socat zstd auditd
+          if mountpoint -q /mnt && [ "$(df --output=avail -B1G /mnt | tail -n 1 | tr -d ' ')" -ge 40 ]; then
+            sudo mkdir -p /mnt/bazel-root
+            sudo chown "$(id -u):$(id -g)" /mnt/bazel-root
+            echo 'startup --output_user_root=/mnt/bazel-root' | sudo tee /etc/bazel.bazelrc
+          fi
+          df -h / /mnt || true
+          test -x /usr/bin/docker
+          E=$RUNNER_TEMP/evidence P=$RUNNER_TEMP/private WRAP_BIN=$RUNNER_TEMP/receipt-bin
+          mkdir -p "$E/logs" "$WRAP_BIN"
+          (umask 077 && mkdir -p "$P")
+          : > "$E/summary.txt"
+          printf 'E=%s\nP=%s\nWRAP_BIN=%s\n' "$E" "$P" "$WRAP_BIN" >> "$GITHUB_ENV"
+
+          cat > "$WRAP_BIN/docker" <<'WRAPPER'
+          #!/usr/bin/env bash
+          real=/usr/bin/docker
+          dir=${RECEIPT_DIR:-}
+          [ -n "$dir" ] || exec "$real" "$@"
+          mkdir -p "$dir/receipts"
+          { printf '%s pid=%s' "$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)" "$$"; printf ' %q' "$@"; printf '\n'; } >>"$dir/argv.log"
+          name='' volume=''
+          if [ "${1:-}" = run ]; then
+            prev=''
+            for arg in "${@:2}"; do
+              case $prev in
+                --name) name=$arg ;;
+                -v | --volume) [ -n "$volume" ] || volume=${arg%%:*} ;;
+              esac
+              case $arg in --name=*) name=${arg#--name=} ;; esac
+              prev=$arg
+            done
+          fi
+          case $name in
+            host-records-read-* | *-cleanup) ;;
+            *) exec "$real" "$@" ;;
+          esac
+          receipt=$dir/receipts/$(date +%s%N)-$name.json
+          date -u +%Y-%m-%dT%H:%M:%S >"${receipt%.json}.started"
+          uid=$(id -u)
+          owned=''
+          if [[ $name == *-cleanup && -n $volume && -d $volume ]]; then
+            owned=${receipt%.json}.ownership
+            printf 'directory=%s\nbefore_foreign=%s\nbefore_owners=%s\n' "$volume" \
+              "$(sudo -n find "$volume" ! -uid "$uid" -printf x 2>/dev/null | wc -c)" \
+              "$(sudo -n find "$volume" ! -uid "$uid" -printf '%u\n' 2>/dev/null | sort | uniq -c | awk '{printf "%s%s:%s", sep, $2, $1; sep=","}')" >"$owned"
+          fi
+          (
+            while :; do
+              if curl -fsS --unix-socket /var/run/docker.sock -o "$receipt.part" "http://localhost/containers/$name/json" 2>/dev/null; then
+                mv -f "$receipt.part" "$receipt"
+                exit 0
+              fi
+            done
+          ) &
+          poller=$!
+          status=0
+          "$real" "$@" || status=$?
+          kill "$poller" 2>/dev/null
+          wait "$poller" 2>/dev/null
+          rm -f "$receipt.part"
+          [ -s "$receipt" ] || printf '%s no receipt: the container ended before an inspect read it\n' "$name" >>"$dir/missed.log"
+          if [ -n "$owned" ]; then
+            printf 'docker_exit=%s\nafter_foreign=%s\nafter_directory=%s\n' "$status" \
+              "$(sudo -n find "$volume" ! -uid "$uid" -printf x 2>/dev/null | wc -c)" \
+              "$([ -d "$volume" ] && echo present || echo absent)" >>"$owned"
+          fi
+          exit "$status"
+          WRAPPER
+          chmod 0755 "$WRAP_BIN/docker"
+
+          cat > "$RUNNER_TEMP/lib.sh" <<'LIB'
+          # shellcheck shell=bash
+          record() {
+            printf '%s %s %s\n' "$1" "$2" "$3" >>"$E/summary.txt"
+            printf 'SUMMARY: %s %s %s\n' "$1" "$2" "$3"
+          }
+          need() {
+            local what=$1
+            shift
+            if "$@"; then
+              printf 'ok: %s\n' "$what"
+            else
+              printf 'NOT OK: %s\n' "$what"
+              problems+=("$what")
+            fi
+          }
+          matches() { [[ $1 =~ $2 ]]; }
+          finish_part() {
+            if [ "${#problems[@]}" -eq 0 ]; then
+              record PASS "$1" "$2"
+              return 0
+            fi
+            local IFS=';'
+            record FAIL "$1" "${problems[*]}"
+            return 1
+          }
+          receipt_rows() {
+            local f started
+            for f in "$1"/receipts/*.json; do
+              [ -s "$f" ] || continue
+              started=$(cat "${f%.json}.started" 2>/dev/null)
+              jq -r --arg file "${f##*/}" --arg started "$started" \
+                '[$file, .Name, .State.Status, (.HostConfig.NanoCpus|tostring), (.HostConfig.Memory|tostring), .Image, .Path,
+                  (.Args|join(" ")), .Created, (if .Created[0:19] >= $started then "fresh" else "stale" end)] | @tsv' "$f"
+            done
+          }
+          limited() { awk -F'\t' -v c="$1" -v m="$2" '$4 == c && $5 == m && $10 == "fresh"' | wc -l; }
+          hexof() { od -An -tx1 -v | tr -d ' \n'; }
+          audit_text() { sudo sh -c 'cat /var/log/audit/audit.log*'; }
+          LIB
+
+      - uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile --ignore-scripts
+
+      - name: Set up the repository's uncached Bazel and its Go
+        uses: ./.github/actions/setup-bazel
+        with:
+          host-go: 'true'
+          export-go-env: 'true'
+          restore-repository-cache: 'false'
+
+      - name: Free the Bazel server's memory for the live runs
+        run: timeout --kill-after=5s 60s bazel shutdown || true
+
+      - name: Install the worker image's kubectl
+        run: |
+          set -euo pipefail
+          [[ $LEGION_E2E_IMAGE =~ @sha256:[a-f0-9]{64}$ ]]
+          mkdir -p "$RUNNER_TEMP/worker-bin"
+          docker run --rm --network none --entrypoint /bin/cat "$LEGION_E2E_IMAGE" \
+            /usr/local/bin/kubectl > "$RUNNER_TEMP/worker-bin/kubectl"
+          chmod +x "$RUNNER_TEMP/worker-bin/kubectl"
+          printf '%s\n' "$RUNNER_TEMP/worker-bin" >> "$GITHUB_PATH"
+
+      - name: Part 1, the source commit and the worker image of it
+        if: ${{ !cancelled() }}
+        run: |
+          set +e
+          . "$RUNNER_TEMP/lib.sh"
+          main() {
+            local out=$E/p1-image problems=() head tree id rev omp digests pin
+            mkdir -p "$out"
+            head=$(git rev-parse HEAD)
+            tree=$(git rev-parse 'HEAD^{tree}')
+            printf 'source_commit=%s\ntree=%s\ngithub_sha=%s\nref=%s\nrun=%s/%s/actions/runs/%s\n' \
+              "$head" "$tree" "$GITHUB_SHA" "$GITHUB_REF" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" | tee "$out/source.txt"
+            need "the checkout is the pushed commit" test "$head" = "$GITHUB_SHA"
+            need "the worker job named its image by digest" matches "$LEGION_E2E_IMAGE" '^ghcr\.io/cybermonklabs/legion-worker@sha256:[0-9a-f]{64}$'
+            docker image inspect "$LEGION_E2E_IMAGE" >"$out/inspect.json" || { docker pull -q "$LEGION_E2E_IMAGE" && docker image inspect "$LEGION_E2E_IMAGE" >"$out/inspect.json"; }
+            id=$(jq -r '.[0].Id' "$out/inspect.json")
+            rev=$(jq -r '.[0].Config.Labels["org.opencontainers.image.revision"] // ""' "$out/inspect.json")
+            omp=$(jq -r '.[0].Config.Labels["dev.legion.omp-version"] // ""' "$out/inspect.json")
+            digests=$(jq -r '.[0].RepoDigests | join(" ")' "$out/inspect.json")
+            pin=$(<.omp-pin)
+            printf 'image=%s\nimage_id=%s\nrepo_digests=%s\norg.opencontainers.image.revision=%s\ndev.legion.omp-version=%s\n' \
+              "$LEGION_E2E_IMAGE" "$id" "$digests" "$rev" "$omp" | tee "$out/image.txt"
+            printf '%s\n' "$id" >"$out/image-id.txt"
+            need "the image has one image ID" matches "$id" '^sha256:[0-9a-f]{64}$'
+            need "the image's org.opencontainers.image.revision is the source commit" test "$rev" = "$head"
+            need "Docker holds the image under the digest the worker job pushed" matches " $digests " " ${LEGION_E2E_IMAGE//./\\.} "
+            need "the image's dev.legion.omp-version is the Oh My Pi build .omp-pin names" test "$omp" = "${pin##*@}"
+            finish_part 1-image "source commit $head (tree $tree); worker image $LEGION_E2E_IMAGE, image ID $id, org.opencontainers.image.revision $rev, dev.legion.omp-version $omp"
+          }
+          main 2>&1 | tee -a "$E/logs/p1-image.log"
+          exit "${PIPESTATUS[0]}"
+
+      - name: Part 5, the image preflight for claude and pi, and its planted faults
+        if: ${{ !cancelled() }}
+        timeout-minutes: 60
+        run: |
+          set +e
+          . "$RUNNER_TEMP/lib.sh"
+          main() {
+            local out=$E/p5-preflight problems=() head image_id dir pf rows got status script six values
+            head=$(git rev-parse HEAD)
+            image_id=$(cat "$E/p1-image/image-id.txt")
+            mkdir -p "$out"
+            six='/opt/legion/bin/legion version
+          cat /opt/legion/claude-code/package.json
+          cat /opt/legion/claude-code/package-lock.json
+          cat /opt/legion/claude-envoy/dist/build-commit
+          /opt/omp/bin/omp --version
+          cat /opt/legion/pi-envoy/dist/build-commit'
+            preflight() {
+              local name=$1 run=$out/$1
+              shift
+              mkdir -p "$run/docker"
+              env "$@" RECEIPT_DIR="$run/docker" PATH="$WRAP_BIN:$PATH" HOST_RECORDS_PREFLIGHT_ONLY=1 \
+                timeout -k 30 1800 bash scripts/e2e/host-records-pod-kind.sh --case conformance --evidence-dir "$run/preflight" \
+                >"$run/output.log" 2>&1
+              echo "$?" >"$run/exit"
+              echo "=== $name: exit $(cat "$run/exit")"
+              sed 's/^/  | /' "$run/output.log"
+              receipt_rows "$run/docker" >"$run/receipts.tsv"
+              sed 's/^/  receipt | /' "$run/receipts.tsv"
+            }
+
+            preflight treatment
+            dir=$out/treatment
+            pf=$dir/preflight/images/preflight.txt
+            rows=$(cat "$dir/receipts.tsv")
+            need "treatment: the preflight exited 0" test "$(cat "$dir/exit")" = 0
+            need "treatment: preflight.txt names the tested image" grep -Fxq "image=$LEGION_E2E_IMAGE" "$pf"
+            need "treatment: preflight.txt names its image ID" grep -Fxq "image_id=$image_id" "$pf"
+            need "treatment: preflight.txt names the source commit" grep -Fxq "commit=$head" "$pf"
+            need "treatment: preflight.txt names both hosts" grep -Fxq 'hosts=claude,pi' "$pf"
+            need "treatment: preflight.txt names all six comparisons" grep -Fxq 'compared=version.txt claude-code-package.json claude-code-package-lock.json claude-envoy-dist-build-commit omp-version.txt pi-envoy-dist-build-commit' "$pf"
+            got=$(awk -F'\t' '{print $7" "$8}' <<<"$rows")
+            need "treatment: one live start receipt for each of the six reads, in the preflight's order" test "$got" = "$six"
+            need "treatment: every read container had NanoCpus 1000000000 and Memory 536870912" test "$(limited 1000000000 536870912 <<<"$rows")" = 6
+            need "treatment: every read ran the image by its ID" test "$(awk -F'\t' -v id="$image_id" '$6 == id' <<<"$rows" | wc -l)" = 6
+            need "treatment: no read container ended before its inspect" test ! -s "$dir/docker/missed.log"
+            need "treatment: the driver's six docker run commands reached Docker with --cpus 1 --memory 512m" \
+              test "$(grep -cE " run --rm --name host-records-read-[0-9]+ --cpus 1 --memory 512m --entrypoint [^ ]+ $image_id( |\$)" "$dir/docker/argv.log")" = 6
+            need "treatment: the preflight stopped before pod creation (Docker saw only pull, image inspect and run)" \
+              test "$(awk '{print $3}' "$dir/docker/argv.log" | sort -u | paste -sd ' ')" = 'image pull run'
+            values=$(
+              printf 'version.txt: %s\n' "$(head -n 1 "$dir/preflight/images/version.txt")"
+              printf 'claude-code-package.json: @anthropic-ai/claude-code %s\n' "$(jq -r '.dependencies["@anthropic-ai/claude-code"]' "$dir/preflight/images/claude-code-package.json")"
+              printf 'claude-code-package-lock.json: @anthropic-ai/claude-code %s\n' "$(jq -r '.packages["node_modules/@anthropic-ai/claude-code"].version' "$dir/preflight/images/claude-code-package-lock.json")"
+              printf 'claude-envoy-dist-build-commit: %s\n' "$(cat "$dir/preflight/images/claude-envoy-dist-build-commit")"
+              printf 'omp-version.txt: %s\n' "$(cat "$dir/preflight/images/omp-version.txt")"
+              printf 'pi-envoy-dist-build-commit: %s\n' "$(cat "$dir/preflight/images/pi-envoy-dist-build-commit")"
+              printf 'pins: .claude-code-pin %s, .omp-pin %s\n' "$(cat .claude-code-pin)" "$(cat .omp-pin)"
+            )
+            printf '%s\n' "$values" | tee "$dir/values.txt"
+
+            script=scripts/e2e/host-records-pod-kind.sh
+            sed -i -e '/^  image_read pi-envoy-dist-build-commit /d' -e '/^  built_from_head pi-envoy-dist-build-commit /d' \
+              -e '/^  compared+=(pi-envoy-dist-build-commit)$/d' "$script"
+            local planted
+            planted=$(git diff --numstat -- "$script" | cut -f1,2 | tr '\t' ' ')
+            git diff -- "$script" >"$out/fault-omitted-read.patch"
+            preflight fault-omitted-read
+            git checkout -q -- "$script"
+            dir=$out/fault-omitted-read
+            status=$(cat "$dir/exit")
+            if [ "$planted" = '0 3' ] && git diff --quiet && [ "$status" = 2 ] &&
+              grep -Fq 'the image preflight read (version.txt claude-code-package.json claude-code-package-lock.json claude-envoy-dist-build-commit omp-version.txt) and compared' "$dir/output.log" &&
+              [ "$(limited 1000000000 536870912 <"$dir/receipts.tsv")" = 5 ] && [ ! -e "$dir/preflight/images/preflight.txt" ]; then
+              record CAUGHT live-d-omitted-read "fault 5: with the pi-envoy read, its check and its comparison removed from the actual preflight (3 lines), it exited 2: $(grep -Fm1 'the image preflight read' "$dir/output.log")"
+            else
+              record MISSED live-d-omitted-read "planted '$planted', exit $status, reverted $(git diff --quiet && echo yes || echo no); see p5-preflight/fault-omitted-read"
+            fi
+
+            preflight fault-wrong-image LEGION_E2E_IMAGE="$OTHER_COMMIT_IMAGE"
+            dir=$out/fault-wrong-image
+            status=$(cat "$dir/exit")
+            local other_rev
+            other_rev=$(jq -r '.[0].Config.Labels["org.opencontainers.image.revision"] // ""' "$dir/preflight/images/inspect.json" 2>/dev/null)
+            if [ "$status" = 2 ] && [ "$other_rev" = "$OTHER_COMMIT" ] && [ "$other_rev" != "$head" ] &&
+              grep -Fq 'the candidate OCI source revision does not equal the checkout commit' "$dir/output.log" &&
+              [ "$(awk '$3 == "run"' "$dir/docker/argv.log" | wc -l)" = 0 ] && [ ! -s "$dir/receipts.tsv" ]; then
+              record CAUGHT live-d-wrong-image "fault 7: the worker image of commit $other_rev ($OTHER_COMMIT_IMAGE) was refused before any read, exit 2: $(grep -Fm1 'OCI source revision' "$dir/output.log")"
+            else
+              record MISSED live-d-wrong-image "exit $status, image revision '$other_rev'; see p5-preflight/fault-wrong-image"
+            fi
+            docker image rm -f "$OTHER_COMMIT_IMAGE" >/dev/null 2>&1
+
+            finish_part 5-image-preflight "conformance preflight of claude,pi on image ID $image_id at $head stopped before pod creation; six reads each compared: $(paste -sd ';' <<<"$values")"
+          }
+          main 2>&1 | tee -a "$E/logs/p5-preflight.log"
+          exit "${PIPESTATUS[0]}"
+
+      - name: Part 4, the first message in the issue pod on kind, and a deliberate failure
+        if: ${{ !cancelled() }}
+        timeout-minutes: 150
+        run: |
+          set +e
+          . "$RUNNER_TEMP/lib.sh"
+          main() {
+            local out=$E/p4-first-message problems=() dir rows own status test_file planted
+            mkdir -p "$out"
+            fm_run() {
+              local run=$out/$1
+              mkdir -p "$run/docker" "$run/driver"
+              RECEIPT_DIR="$run/docker" PATH="$WRAP_BIN:$PATH" FIRST_MESSAGE_POD_EVIDENCE_DIR="$run/driver" \
+                timeout -k 120 5400 bash scripts/e2e/first-message-pod-kind.sh >"$run/output.log" 2>&1
+              echo "$?" >"$run/exit"
+              echo "=== $1: exit $(cat "$run/exit")"
+              sed 's/^/  | /' "$run/output.log"
+              receipt_rows "$run/docker" >"$run/receipts.tsv"
+              sed 's/^/  receipt | /' "$run/receipts.tsv"
+              cat "$run"/docker/receipts/*.ownership 2>/dev/null | sed 's/^/  ownership | /'
+              {
+                printf 'work_directories=%s\n' "$(find "$RUNNER_TEMP" -maxdepth 1 -name 'first-message-pod.*' -print | paste -sd ' ')"
+                printf 'containers=%s\n' "$(docker ps -a --format '{{.Names}}' | grep -E 'first-message-pod' | paste -sd ' ')"
+                printf 'kind_nodes=%s\n' "$(docker ps -a --filter label=io.x-k8s.kind.cluster --format '{{.Names}}' | paste -sd ' ')"
+                printf 'capture_files=%s\n' "$(find "${TMPDIR:-/tmp}" "$RUNNER_TEMP" -maxdepth 1 -name 'kind-sandbox-capture.*' -print 2>/dev/null | paste -sd ' ')"
+              } | tee "$run/leftovers.txt"
+            }
+            cleanup_checks() {
+              local run=$out/$1 rows own
+              rows=$(cat "$run/receipts.tsv")
+              own=$(cat "$run"/docker/receipts/*.ownership 2>/dev/null)
+              need "$1: one live start receipt, for the cleanup container" test "$(grep -c . <<<"$rows")" = 1
+              need "$1: the cleanup container is the driver's chown container of the work directory" test "$(awk -F'\t' -v args="-R $(id -u):$(id -g) $RUNNER_TEMP/first-message-pod." '$2 ~ /^\/first-message-pod-pg-[0-9]+-cleanup$/ && $7 == "chown" && index($8, args) == 1' <<<"$rows" | wc -l)" = 1
+              need "$1: the cleanup container had NanoCpus 1000000000 and Memory 536870912" test "$(limited 1000000000 536870912 <<<"$rows")" = 1
+              need "$1: the driver's cleanup command reached Docker with --cpus 1 --memory 512m --network none" \
+                grep -Eq " run --rm --name first-message-pod-pg-[0-9]+-cleanup --cpus 1 --memory 512m --network none --user 0:0 -v " "$run/docker/argv.log"
+              need "$1: the cleanup container exited 0" grep -Fxq 'docker_exit=0' <<<"$own"
+              need "$1: no entry of the work directory was owned by another user after the cleanup container" grep -Fxq 'after_foreign=0' <<<"$own"
+              need "$1: the work directory was removed" grep -Fxq 'work_directories=' "$run/leftovers.txt"
+              need "$1: no container of the run remains" grep -Fxq 'containers=' "$run/leftovers.txt"
+              need "$1: no kind node remains" grep -Fxq 'kind_nodes=' "$run/leftovers.txt"
+              need "$1: no scratch capture file remains" grep -Fxq 'capture_files=' "$run/leftovers.txt"
+            }
+
+            fm_run success
+            dir=$out/success
+            need "success: the proof exited 0" test "$(cat "$dir/exit")" = 0
+            need "success: TestFirstMessageInIssuePod passed" grep -rqsF -- '--- PASS: TestFirstMessageInIssuePod' "$dir/output.log" "$dir/driver"
+            need "success: the broker counted pod registrations" grep -Eq 'the broker wrote [1-9][0-9]* registrations' "$dir/output.log"
+            cleanup_checks success
+
+            test_file=packages/daemon/internal/daemon/first_message_pod_kind_live_test.go
+            awk '{print} $0 == "\tfirstMessagePodSessionCount(t, r, 3)" && !done {print "\tt.Fatal(\"planted fault: the first-message proof fails after the first message reached the issue pod\")"; done = 1}' \
+              "$test_file" >"$RUNNER_TEMP/planted.go" && cat "$RUNNER_TEMP/planted.go" >"$test_file"
+            planted=$(git diff --numstat -- "$test_file" | cut -f1,2 | tr '\t' ' ')
+            git diff -- "$test_file" >"$out/planted-failure.patch"
+            fm_run failure
+            git checkout -q -- "$test_file"
+            dir=$out/failure
+            status=$(cat "$dir/exit")
+            own=$(cat "$dir"/docker/receipts/*.ownership 2>/dev/null)
+            need "failure: the planted line went in and came out again" test "$planted" = '1 0'
+            need "failure: the checkout is clean again" git diff --quiet
+            need "failure: the cleanup container found entries another user owned in the work directory" matches "$own" 'before_foreign=[1-9]'
+            cleanup_checks failure
+            if [ "$planted" = '1 0' ] && [ "$status" != 0 ] && grep -rqsF 'planted fault: the first-message proof fails' "$dir/output.log" "$dir/driver"; then
+              record CAUGHT live-c-deliberate-failure "the first-message proof with a planted t.Fatal after the first message reached the issue pod exited $status; the cleanup container then gave back $(sed -n 's/^before_foreign=//p' <<<"$own") entries owned by $(sed -n 's/^before_owners=//p' <<<"$own") (after: $(sed -n 's/^after_foreign=//p' <<<"$own")), and the work directory and scratch were removed"
+            else
+              record MISSED live-c-deliberate-failure "planted '$planted', exit $status; see p4-first-message/failure"
+            fi
+
+            finish_part 4-first-message "TestFirstMessageInIssuePod passed on kind with image $LEGION_E2E_IMAGE, broker registrations $(grep -Eo 'the broker wrote [0-9]+' "$out/success/output.log" | grep -Eo '[0-9]+$'); after success and after the deliberate failure the bounded cleanup container (1 CPU, 512 MiB, no network) restored ownership (foreign entries before/after: success $(sed -n 's/^before_foreign=//p' "$out"/success/docker/receipts/*.ownership)/$(sed -n 's/^after_foreign=//p' "$out"/success/docker/receipts/*.ownership), failure $(sed -n 's/^before_foreign=//p' <<<"$own")/$(sed -n 's/^after_foreign=//p' <<<"$own")) and the work directory, containers, kind node and scratch were gone"
+          }
+          main 2>&1 | tee -a "$E/logs/p4-first-message.log"
+          exit "${PIPESTATUS[0]}"
+
+      - name: Free the Docker disk the kind runs used
+        if: ${{ !cancelled() }}
+        run: |
+          docker system prune -af --volumes >/dev/null || true
+          df -h / /mnt || true
+
+      - name: Parts 2 and 3, the skew driver in local mode against real Docker, with its live faults
+        if: ${{ !cancelled() }}
+        timeout-minutes: 150
+        run: |
+          set +e
+          . "$RUNNER_TEMP/lib.sh"
+          . scripts/e2e/daemon-dispatch-skew-live-go.sh
+          pkg=github.com/sjawhar/legion/daemon/internal/daemon
+          out=$E/p2-skew
+          audit=$E/p7-password
+          mkdir -p "$out" "$audit"
+          audit_start() {
+            sudo sed -i -E -e 's/^max_log_file = .*/max_log_file = 8192/' -e 's/^max_log_file_action = .*/max_log_file_action = keep_logs/' \
+              -e 's/^space_left = .*/space_left = 256/' -e 's/^admin_space_left = .*/admin_space_left = 128/' /etc/audit/auditd.conf
+            sudo kill -HUP "$(pidof auditd)"
+            sleep 2
+            sudo auditctl -D >/dev/null
+            sudo auditctl -b 65536 >/dev/null
+            sudo auditctl --backlog_wait_time 60000 >/dev/null 2>&1 || true
+            sudo auditctl -r 0 >/dev/null
+            sudo auditctl -a always,exit -F arch=b64 -S execve,execveat -k legion-exec
+            sudo auditctl -a always,exit -F arch=b32 -S execve,execveat -k legion-exec
+            sudo auditctl -l >"$audit/rules.txt"
+            sudo auditctl -s >"$audit/status-before.txt"
+            grep -E '^max_log_file|^max_log_file_action' /etc/audit/auditd.conf >"$audit/auditd-conf.txt"
+            local marker
+            marker=legion-audit-marker-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+            printf '%s\n' "$marker" >"$audit/marker.txt"
+            /bin/true "$marker"
+            /bin/echo "two words $marker" >/dev/null
+            printf '%s' "two words $marker" | hexof | tr a-f A-F >"$P/marker-hex"
+            local tries=0 plain=0 encoded=0
+            while [ "$tries" -lt 60 ]; do
+              plain=$(audit_text | grep -cF "$marker")
+              encoded=$(audit_text | grep -cF -f "$P/marker-hex")
+              [ "$plain" -ge 1 ] && [ "$encoded" -ge 1 ] && break
+              tries=$((tries + 1))
+              sleep 1
+            done
+            {
+              printf 'plain marker recorded: %s\n' "$plain"
+              printf 'hex-encoded marker recorded: %s\n' "$encoded"
+              systemctl is-active auditd
+            } | tee "$audit/marker-check.txt"
+          }
+          audit_stop() {
+            sudo auditctl -s >"$audit/status-after.txt"
+            sudo auditctl -D >/dev/null
+            printf 'exec records (SYSCALL with key legion-exec): %s\n' "$(audit_text | grep -c 'key="legion-exec"')" | tee "$audit/window.txt"
+            printf 'lost before: %s; lost after: %s\n' "$(awk '$1 == "lost" {print $2}' "$audit/status-before.txt")" "$(awk '$1 == "lost" {print $2}' "$audit/status-after.txt")" | tee -a "$audit/window.txt"
+          }
+          skew_watch() {
+            local watch=$1 tmp=$2 log=$3 name=$4 env_done='' inspect_done='' w pw pg
+            mkdir -p "$watch"
+            while [ ! -e "$watch/.stop" ]; do
+              if [ -z "$env_done" ]; then
+                for w in "$tmp"/daemon-dispatch-skew.*; do
+                  [ -f "$w/postgres.env" ] && [ -s "$w/password" ] || continue
+                  pw=$(cat "$w/password")
+                  [[ $pw =~ ^[0-9a-f]{32}$ ]] || continue
+                  (umask 077 && printf '%s\n' "$pw" >"$P/password-$name")
+                  {
+                    stat -c 'postgres.env: mode %a, owner %U:%G, %s bytes' "$w/postgres.env"
+                    stat -c 'password: mode %a' "$w/password"
+                    if [ "$(cat "$w/postgres.env")" = "POSTGRES_PASSWORD=$pw" ]; then
+                      echo 'postgres.env holds one line: POSTGRES_PASSWORD=<the 32 hexadecimal digits of the generated password>'
+                    else
+                      echo 'postgres.env holds something other than POSTGRES_PASSWORD=<the generated password>'
+                    fi
+                  } >"$watch/env-file.txt"
+                  env_done=1
+                done
+              fi
+              if [ -z "$inspect_done" ] && grep -q '^daemon-dispatch-skew: step wal-before-done ' "$log" 2>/dev/null; then
+                pg=$(docker ps --filter 'name=^daemon-dispatch-skew-' --format '{{.Names}}' | head -n 1)
+                if [ -n "$pg" ]; then
+                  date -u +%Y-%m-%dT%H:%M:%S.%3NZ >"$watch/inspect-time.txt"
+                  docker inspect "$pg" | jq '.[0] | {Name, Id, State: {Status: .State.Status, Running: .State.Running, StartedAt: .State.StartedAt},
+                    Image: .Config.Image, Cmd: .Config.Cmd, Mounts: [.Mounts[]? | {Type, Destination}],
+                    HostConfig: {NanoCpus: .HostConfig.NanoCpus, Memory: .HostConfig.Memory, MemorySwap: .HostConfig.MemorySwap,
+                      ShmSize: .HostConfig.ShmSize, Mounts: .HostConfig.Mounts, Tmpfs: .HostConfig.Tmpfs, NetworkMode: .HostConfig.NetworkMode}}' >"$watch/postgres-inspect.json"
+                  docker exec -u postgres "$pg" sh -c '
+                    printf "cpu.max=%s\n" "$(cat /sys/fs/cgroup/cpu.max)"
+                    printf "memory.max=%s\n" "$(cat /sys/fs/cgroup/memory.max)"
+                    set -- $(stat -f -c "%b %S" /dev/shm)
+                    printf "dev_shm_bytes=%s\n" "$(($1 * $2))"
+                    printf "var_lib_postgresql=%s\n" "$(stat -f -c %T /var/lib/postgresql)"
+                    d=$(psql -XAtc "show data_directory")
+                    printf "data_directory=%s fs=%s\n" "$d" "$(stat -f -c %T "$d")"
+                    printf "max_connections=%s\n" "$(psql -XAtc "show max_connections")"
+                  ' >"$watch/postgres-effective.txt" 2>&1
+                  inspect_done=1
+                fi
+              fi
+              sleep 0.2
+            done
+            rm -f "$watch/.stop"
+          }
+          skew_run() {
+            local name=$1 pattern=$2 run=$out/$1 tmp=$RUNNER_TEMP/skew-tmp-$1 watcher
+            mkdir -p "$run/docker" "$tmp"
+            skew_watch "$run/watch" "$tmp" "$run/driver.log" "$name" &
+            watcher=$!
+            TMPDIR=$tmp RECEIPT_DIR=$run/docker PATH=$WRAP_BIN:$PATH timeout -k 60 3600 \
+              bash scripts/e2e/daemon-dispatch-skew.sh --daemon-ref "$SKEW_DAEMON_COMMIT" --dispatch-ref "$SKEW_DISPATCH_COMMIT" \
+              --run "$pattern" --out "$run/out" >"$run/driver.log" 2>&1
+            echo "$?" >"$run/exit"
+            mkdir -p "$run/watch"
+            touch "$run/watch/.stop"
+            wait "$watcher"
+            echo "=== $name: exit $(cat "$run/exit")"
+            sed 's/^/  | /' "$run/driver.log"
+            {
+              printf 'scratch_directories=%s\n' "$(find "$tmp" -maxdepth 1 -name 'daemon-dispatch-skew.*' -print | paste -sd ' ')"
+              printf 'credential_files=%s\n' "$(find "$tmp" \( -name postgres.env -o -name password -o -name redact.sed \) -print | paste -sd ' ')"
+              printf 'registered_worktrees=%s\n' "$(git worktree list --porcelain | grep -c '^worktree ')"
+              printf 'containers=%s\n' "$(docker ps -a --filter 'name=^daemon-dispatch-skew-' --format '{{.Names}}' | paste -sd ' ')"
+            } | tee "$run/leftovers.txt"
+            cat "$run/watch/env-file.txt" "$run/watch/postgres-inspect.json" "$run/watch/postgres-effective.txt" 2>/dev/null | sed 's/^/  watch | /'
+          }
+          live_fault() {
+            local id=$1 name=$2 patch=$CENSUS/faults/v-proof-container-limits/$1.patch file=scripts/e2e/daemon-dispatch-skew.sh run=$out/$2
+            mkdir -p "$run"
+            if git apply "$patch" && [ "$(git diff --name-only)" = "$file" ]; then
+              git diff --numstat -- "$file" >"$run/patch.txt"
+              skew_run "$name" '^TestNoTestHasThisName$'
+              git apply -R "$patch" && git diff --quiet && echo 'reverted=yes' >>"$run/patch.txt"
+            else
+              echo "patch $id did not apply alone to $file" >"$run/patch.txt"
+            fi
+          }
+          cleanup_checks() {
+            local name=$1 run=$out/$1
+            need "$name: no scratch directory remains" grep -Fxq 'scratch_directories=' "$run/leftovers.txt"
+            need "$name: no credential file remains" grep -Fxq 'credential_files=' "$run/leftovers.txt"
+            need "$name: only the checkout's own worktree stays registered" grep -Fxq 'registered_worktrees=1' "$run/leftovers.txt"
+            need "$name: no skew container remains" grep -Fxq 'containers=' "$run/leftovers.txt"
+            for step in cleanup-start pg-removed worktrees-removed cleanup-done; do
+              need "$name: the driver printed step $step" grep -Eq "^daemon-dispatch-skew: step $step [0-9T:.-]+Z\$" "$run/driver.log"
+            done
+            need "$name: the generated password sat in a mode 0600 env file" grep -Eq '^postgres.env: mode 600, owner ' "$run/watch/env-file.txt"
+            need "$name: the env file held only POSTGRES_PASSWORD=<password>" grep -Fq 'postgres.env holds one line:' "$run/watch/env-file.txt"
+            need "$name: the driver ran the pinned daemon revision" grep -Fxq "daemon   $SKEW_DAEMON_COMMIT = $SKEW_DAEMON_COMMIT" "$run/driver.log"
+            need "$name: the driver ran the pinned Dispatch revision" grep -Fxq "dispatch $SKEW_DISPATCH_COMMIT = $SKEW_DISPATCH_COMMIT" "$run/driver.log"
+            need "$name: local mode, go test -race in the daemon worktree" grep -Eq '^go test  -race -count=1 in .*/daemon/packages/daemon, LEGION_E2E_REPO_ROOT=.*/dispatch$' "$run/driver.log"
+          }
+
+          git fetch -q --no-tags --depth=1 origin "$SKEW_DAEMON_COMMIT" "$SKEW_DISPATCH_COMMIT"
+          audit_start 2>&1 | tee -a "$E/logs/p2-skew.log"
+          skew_run a-named-test "^${SKEW_TEST}\$" 2>&1 | tee -a "$E/logs/p2-skew.log"
+          skew_run b-empty-selection '^TestNoTestHasThisName$' 2>&1 | tee -a "$E/logs/p2-skew.log"
+          live_fault 3 fault-3-password-argument 2>&1 | tee -a "$E/logs/p2-skew.log"
+          live_fault 6 fault-6-kept-credential-file 2>&1 | tee -a "$E/logs/p2-skew.log"
+          audit_stop 2>&1 | tee -a "$E/logs/p2-skew.log"
+
+          part2() {
+            local run=$out/a-named-test problems=() ins eff wal started tested inspected
+            need "the driver exited 0" test "$(cat "$run/exit")" = 0
+            need "the driver printed SKEW PASS" grep -Fxq 'SKEW PASS' "$run/driver.log"
+            need "the driver printed no SKEW FAIL" test "$(grep -c '^SKEW FAIL' "$run/driver.log")" = 0
+            need "a real query over the bridge network read max_connections 1039" \
+              grep -Eq '^postgres daemon-dispatch-skew-[0-9a-f]{8}-[0-9a-f]{8} on [0-9a-f.:]+:5432, max_connections 1039$' "$run/driver.log"
+            wal=$(sed -n 's/^wal_bytes_during_go_test=//p' "$run/driver.log")
+            need "the named test wrote WAL to the real server (the pass arm's floor)" wal_floor "$wal"
+            need "verdict.tsv: the named test passed once" test "$(cat "$run/out/verdict.tsv")" = "$(printf '%s\tPASS\t1\t0\t0' "$SKEW_TEST")"
+            need "go-test.exit is 0" test "$(cat "$run/out/go-test.exit")" = 0
+            need "go test's terminal event for the named test is one pass in $pkg" \
+              jq -Rrse --arg name "$SKEW_TEST" --arg package "$pkg" -f scripts/e2e/daemon-dispatch-skew-event.jq "$run/out/go-test.json"
+            ins=$run/watch/postgres-inspect.json
+            eff=$run/watch/postgres-effective.txt
+            need "docker inspect read the skew PostgreSQL container while it ran" jq -e '.State.Running == true' "$ins"
+            need "NanoCpus 2000000000" jq -e '.HostConfig.NanoCpus == 2000000000' "$ins"
+            need "Memory 2147483648" jq -e '.HostConfig.Memory == 2147483648' "$ins"
+            need "ShmSize 1073741824" jq -e '.HostConfig.ShmSize == 1073741824' "$ins"
+            need "a tmpfs mount at /var/lib/postgresql" jq -e '[.HostConfig.Mounts[]? | select(.Type == "tmpfs" and .Target == "/var/lib/postgresql")] | length == 1' "$ins"
+            need "max_connections=1039 in its command" jq -e 'any(.Cmd[]; . == "max_connections=1039")' "$ins"
+            need "effective cgroup cpu.max 200000 100000" grep -Fxq 'cpu.max=200000 100000' "$eff"
+            need "effective cgroup memory.max 2147483648" grep -Fxq 'memory.max=2147483648' "$eff"
+            need "effective /dev/shm of 1073741824 bytes" grep -Fxq 'dev_shm_bytes=1073741824' "$eff"
+            need "effective /var/lib/postgresql on tmpfs" grep -Fxq 'var_lib_postgresql=tmpfs' "$eff"
+            need "the data directory on tmpfs" grep -Eq '^data_directory=/var/lib/postgresql(/.*)? fs=tmpfs$' "$eff"
+            need "SHOW max_connections inside the container: 1039" grep -Fxq 'max_connections=1039' "$eff"
+            started=$(sed -n 's/^daemon-dispatch-skew: step pg-started //p' "$run/driver.log")
+            tested=$(sed -n 's/^daemon-dispatch-skew: step tests-done //p' "$run/driver.log")
+            inspected=$(cat "$run/watch/inspect-time.txt")
+            need "the inspect fell between pg-started and tests-done" eval '[[ -n $started && -n $tested && ! $inspected < $started && ! $inspected > $tested ]]'
+            cleanup_checks a-named-test
+            finish_part 2-skew-named-test "daemon $SKEW_DAEMON_COMMIT with Dispatch $SKEW_DISPATCH_COMMIT in local mode: $SKEW_TEST PASS (terminal go test event pass, go-test.exit 0, SKEW PASS); real query: $(grep -Em1 '^postgres daemon-dispatch-skew-' "$run/driver.log" | sed 's/ on .*,/,/'), WAL $wal bytes; docker inspect at $inspected while running: NanoCpus $(jq -r .HostConfig.NanoCpus "$ins"), Memory $(jq -r .HostConfig.Memory "$ins"), ShmSize $(jq -r .HostConfig.ShmSize "$ins"), tmpfs /var/lib/postgresql, $(paste -sd ' ' "$eff"); $(head -n 1 "$run/watch/env-file.txt"); cleanup removed the container, worktrees, scratch and credential files"
+          }
+          part3() {
+            local run=$out/b-empty-selection problems=() wal
+            need "the driver exited 1" test "$(cat "$run/exit")" = 1
+            need "the repository's failure-arm decision rejects the run" failure_arm_rejected "$(cat "$run/exit")" "$run/out" "$pkg"
+            need "the driver printed SUMMARY UNKNOWN: no test reported a result" grep -Fxq 'SUMMARY UNKNOWN: no test reported a result' "$run/driver.log"
+            need "the driver printed SKEW FAIL" grep -Fxq 'SKEW FAIL' "$run/driver.log"
+            wal=$(sed -n 's/^wal_bytes_during_go_test=//p' "$run/driver.log")
+            need "the empty selection wrote at most the failure arm's WAL" wal_ceiling "$wal"
+            cleanup_checks b-empty-selection
+            finish_part 3-skew-empty-selection "--run '^TestNoTestHasThisName\$' exited $(cat "$run/exit") with SUMMARY UNKNOWN and SKEW FAIL; $(failure_arm_rejected "$(cat "$run/exit")" "$run/out" "$pkg"); WAL $wal bytes; cleanup removed the container, worktrees, scratch and credential files"
+          }
+          fault6() {
+            local run=$out/fault-6-kept-credential-file kept
+            kept=$(sed -n 's/^credential_files=//p' "$run/leftovers.txt" 2>/dev/null)
+            if grep -Fxq 'reverted=yes' "$run/patch.txt" 2>/dev/null && [ -n "$kept" ]; then
+              record CAUGHT live-6-kept-credential-file "fault 6: with 6.patch applied to the actual driver, the job found the run's own credential file kept after its cleanup: ${kept//$RUNNER_TEMP\//}"
+            else
+              record MISSED live-6-kept-credential-file "patch: $(paste -sd ' ' "$run/patch.txt" 2>/dev/null); kept files: '${kept}'"
+            fi
+            rm -f -- $kept
+          }
+          part2 2>&1 | tee -a "$E/logs/p2-skew.log"
+          s2=${PIPESTATUS[0]}
+          part3 2>&1 | tee -a "$E/logs/p2-skew.log"
+          s3=${PIPESTATUS[0]}
+          fault6 2>&1 | tee -a "$E/logs/p2-skew.log"
+          [ "$s2" = 0 ] && [ "$s3" = 0 ]
+
+      - name: Start isolated test Docker
+        id: test-docker
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          settings=$(bash bazel/tools/test-docker.sh start)
+          if [[ -z "$settings" ]]; then
+            echo '::error::The GitHub runner did not start the isolated test Docker.' >&2
+            exit 1
+          fi
+          printf '%s\n' "$settings" >> "$GITHUB_ENV"
+          net=$(sed -n 's/^LEGION_TEST_NET_CGROUP=//p' <<< "$settings")
+          echo "build --sandbox_writable_path=/sys/fs/cgroup${net:?test-docker.sh named no LEGION_TEST_NET_CGROUP}" >> "$HOME/.bazelrc"
+
+      - name: Part 8, the check's Bazel rows at this commit with no cache, and their planted faults
+        if: ${{ !cancelled() }}
+        timeout-minutes: 170
+        run: |
+          set +e
+          . "$RUNNER_TEMP/lib.sh"
+          out=$E/p8-bazel
+          bep=$out/test-target
+          mkdir -p "$out"
+          cat > "$RUNNER_TEMP/bazel_rows.py" <<'PY'
+          import csv, json, os, re, shutil, subprocess, sys, zipfile
+          from pathlib import Path
+
+          root = Path(os.environ["GITHUB_WORKSPACE"])
+          census = root / os.environ["CENSUS"]
+          out = Path(sys.argv[1])
+          bep_dir = Path(sys.argv[2])
+          treatment_status = int(sys.argv[3])
+          collect_status = int(sys.argv[4])
+          summary = Path(os.environ["E"]) / "summary.txt"
+          logs = out / "logs"
+          logs.mkdir(parents=True, exist_ok=True)
+
+
+          def record(status, ident, text):
+              line = f"{status} {ident} {text}"
+              with summary.open("a") as stream:
+                  stream.write(line + "\n")
+              print("SUMMARY: " + line, flush=True)
+
+
+          with (census / "v-proof-container-limits.tsv").open() as stream:
+              rows = [row for row in csv.DictReader(stream, delimiter="\t", quoting=csv.QUOTE_NONE) if row["runner"] == "bazel"]
+          testlogs = Path((bep_dir / "testlogs-path").read_text().strip())
+
+
+          def log_path(label):
+              package, name = label[2:].split(":")
+              return testlogs / package / name / "test.log"
+
+
+          def read_log(label, keep):
+              path = log_path(label)
+              if not path.exists():
+                  return ""
+              shutil.copyfile(path, logs / keep)
+              return path.read_text(errors="replace")
+
+
+          def events(bep):
+              if not bep.exists():
+                  return
+              for line in bep.read_text().splitlines():
+                  try:
+                      yield json.loads(line)
+                  except ValueError:
+                      continue
+
+
+          def statuses(bep):
+              found = {}
+              for event in events(bep):
+                  ident = event.get("id", {}).get("testSummary")
+                  if ident and "testSummary" in event:
+                      found[ident["label"]] = event["testSummary"].get("overallStatus")
+              return found
+
+
+          def canonical_options(bep):
+              options = []
+              for event in events(bep):
+                  line = event.get("structuredCommandLine")
+                  if line and line.get("commandLineLabel") == "canonical":
+                      for section in line.get("sections", []):
+                          options += [option.get("combinedForm", "") for option in section.get("optionList", {}).get("option", [])]
+              return options
+
+
+          def bazel_test(labels, tag):
+              bep = out / f"bep-{tag}.json"
+              command = ["bazel", "test", "--config=ci", "--nocache_test_results", f"--build_event_json_file={bep}",
+                         "--build_event_json_file_path_conversion=false", *labels]
+              with (out / f"bazel-{tag}.log").open("w") as log:
+                  log.write(" ".join(command) + "\n")
+                  log.flush()
+                  code = subprocess.run(command, cwd=root, stdout=log, stderr=subprocess.STDOUT).returncode
+              print(f"bazel test {' '.join(labels)} ({tag}): exit {code}", flush=True)
+              return code, statuses(bep), canonical_options(bep)
+
+
+          def git(*args):
+              return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True)
+
+
+          def tracked_changes():
+              return git("status", "--porcelain", "--untracked-files=no").stdout.strip()
+
+
+          def items(subtests):
+              return [] if subtests in ("", "-") else re.split(r",(?!_)", subtests)
+
+
+          def pattern(item):
+              return "".join("[ _]" if ch == "_" else re.escape(ch) for ch in item)
+
+
+          def is_go(test):
+              return test.startswith("Test")
+
+
+          def go_result(log, test, result):
+              return re.search(rf"^[\s\x16]*--- {result}: {re.escape(test)} \(", log, re.M) is not None
+
+
+          def case_result(log, test, item, result):
+              if is_go(test):
+                  return re.search(rf"^[\s\x16]*--- {result}: {re.escape(test)}/{pattern(item)} \(", log, re.M) is not None
+              return re.search(rf"^\s*{result}: {pattern(item)}\s*$", log, re.M) is not None
+
+
+          def declared_tests(label):
+              package, name = label[2:].split(":")
+              outputs = testlogs / package / name / "test.outputs"
+              archive = outputs / "outputs.zip"
+              if archive.exists():
+                  with zipfile.ZipFile(archive) as zipped:
+                      for member in zipped.namelist():
+                          if member.endswith("declared-tests.txt"):
+                              return zipped.read(member).decode().split()
+              plain = outputs / "declared-tests.txt"
+              return plain.read_text().split() if plain.exists() else None
+
+
+          problems, notes = [], []
+          head = git("rev-parse", "HEAD").stdout.strip()
+          treated = statuses(bep_dir / "bep.json")
+          labels = sorted({row["target"] for row in rows})
+          if treatment_status != 0:
+              problems.append(f"test-target.py run exited {treatment_status}")
+          if collect_status != 0:
+              problems.append(f"test-target.py collect exited {collect_status}")
+          for label in labels:
+              if treated.get(label) != "PASSED":
+                  problems.append(f"{label} is {treated.get(label) or 'absent from the build events'} in the uncached run")
+          cached = [o for o in canonical_options(bep_dir / "bep.json") if re.match(r"--(remote_cache|disk_cache|remote_executor)=.+", o)]
+          (out / "canonical-options.txt").write_text("\n".join(canonical_options(bep_dir / "bep.json")) + "\n")
+          if cached:
+              problems.append("the run named a cache: " + " ".join(cached))
+
+          for row in rows:
+              if row["role"] != "treatment" or not is_go(row["test"]):
+                  continue
+              label, test = row["target"], row["test"]
+              log = read_log(label, label[2:].replace("/", "_").replace(":", "__") + ".log")
+              if go_result(log, test, "PASS"):
+                  notes.append(f"{test} passed in {label}")
+                  continue
+              shard = re.search(r"wrapper\.sh: shard (\d+) of (\d+):", log)
+              declared = declared_tests(label)
+              if not shard or not declared or test not in declared:
+                  problems.append(f"{test} did not pass in {label}, and its shard could not be found")
+                  continue
+              total = int(shard.group(2))
+              number = declared.index(test) % total + 1
+              moved = re.sub(r"_shard_\d+$", f"_shard_{number}", label)
+              code, found, _ = bazel_test([moved], "moved-shard")
+              log = read_log(moved, moved[2:].replace("/", "_").replace(":", "__") + ".log")
+              if code == 0 and found.get(moved) == "PASSED" and go_result(log, test, "PASS"):
+                  notes.append(f"{test} passed in {moved} (the map names {label}; at {head} the test is at place {declared.index(test)} of {len(declared)}, in shard {number} of {total})")
+              else:
+                  problems.append(f"{test} did not pass in {moved}, where it is at this commit")
+
+          for row in rows:
+              if row["role"] != "control_case":
+                  continue
+              label, test, fault = row["target"], row["test"], row["fault_id"]
+              log = read_log(label, label[2:].replace("/", "_").replace(":", "__") + ".log")
+              wanted = items(row["subtests"])
+              missing = [item for item in wanted if not case_result(log, test, item, "PASS")]
+              if treated.get(label) == "PASSED" and wanted and not missing:
+                  record("CAUGHT", f"bazel-{fault}", f"{label} {test}: the planted case passed its refusal: " + "; ".join(item.replace("_", " ") for item in wanted))
+              else:
+                  record("MISSED", f"bazel-{fault}", f"{label} {test}: status {treated.get(label)}, cases not passed: {missing}")
+
+          for row in rows:
+              if row["role"] != "control":
+                  continue
+              label, test, fault = row["target"], row["test"], row["fault_id"]
+              patch = root / row["patch"]
+              expect = next(line[len("Expect: "):] for line in patch.read_text().splitlines() if line.startswith("Expect: "))
+              applied = git("apply", str(patch))
+              changed = tracked_changes()
+              code, found, _ = bazel_test([label], f"fault-{fault}")
+              log = read_log(label, f"fault-{fault}.log")
+              match = re.search(expect, log, re.M)
+              if is_go(test):
+                  named = go_result(log, test, "FAIL")
+              else:
+                  named = all(case_result(log, test, item, "FAIL") for item in items(row["subtests"]))
+              reverted = git("apply", "-R", str(patch))
+              clean = tracked_changes() == ""
+              code2, found2, _ = bazel_test([label], f"clean-{fault}")
+              read_log(label, f"clean-{fault}.log")
+              caught = (applied.returncode == 0 and changed != "" and code == 3 and found.get(label) == "FAILED" and match is not None
+                        and named and reverted.returncode == 0 and clean and code2 == 0 and found2.get(label) == "PASSED")
+              detail = (f"{label} with {row['patch'].rsplit('/', 1)[-1]} applied: bazel exit {code}, {found.get(label)}, "
+                        f"Expect '{expect}' matched '{match.group(0).strip() if match else None}', named case failed {named}; "
+                        f"reverted {reverted.returncode == 0 and clean}, clean again: bazel exit {code2}, {found2.get(label)}")
+              record("CAUGHT" if caught else "MISSED", f"bazel-{fault}", detail)
+
+          if tracked_changes():
+              problems.append("the checkout has tracked changes after the controls")
+          text = (f"{len(labels)} targets of the map's {len(rows)} Bazel rows passed at {head} with --config=ci --nocache_test_results "
+                  f"and no remote or disk cache (test-target.py run and collect); " + "; ".join(notes))
+          if problems:
+              record("FAIL", "8-bazel-rows", "; ".join(problems))
+              sys.exit(1)
+          record("PASS", "8-bazel-rows", text)
+          PY
+          main() {
+            local labels run_status collect_status outcome
+            echo "HEAD $(git rev-parse HEAD); tracked changes: '$(git status --porcelain --untracked-files=no)'"
+            labels=$(awk -F'\t' 'NR > 1 && $2 == "bazel" {print $3}' "$CENSUS/v-proof-container-limits.tsv" | sort -u | paste -sd ' ')
+            python3 .github/scripts/test-target.py prepare --workflow-checkout "$GITHUB_WORKSPACE" --workflow-sha "$GITHUB_SHA" \
+              --tested-sha="$GITHUB_SHA" --base-sha= --labels="$labels" --request-id=infra-3570-v-proof-container-limits \
+              --evidence=target-exit --output "$bep"
+            python3 .github/scripts/test-target.py check --tested-checkout "$GITHUB_WORKSPACE" --output "$bep"
+            python3 .github/scripts/test-target.py run --tested-checkout "$GITHUB_WORKSPACE" --output "$bep"
+            run_status=$?
+            outcome=success
+            [ "$run_status" = 0 ] || outcome=failure
+            python3 .github/scripts/test-target.py collect --tested-checkout "$GITHUB_WORKSPACE" --output "$bep" --bazel-step-outcome="$outcome"
+            collect_status=$?
+            python3 "$RUNNER_TEMP/bazel_rows.py" "$out" "$bep" "$run_status" "$collect_status"
+          }
+          main 2>&1 | tee -a "$E/logs/p8-bazel.log"
+          exit "${PIPESTATUS[0]}"
+
+      - name: Stop isolated test Docker
+        if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
+        run: |
+          if ! timeout --kill-after=5s 30s bazel shutdown; then
+            echo '::warning::Bazel did not shut down; leaving the isolated test Docker intact until runner cleanup.'
+            exit 0
+          fi
+          bash bazel/tools/test-docker.sh stop
+
+      - name: Part 6, the live start receipts of the six reads and the cleanup container
+        if: ${{ !cancelled() }}
+        run: |
+          set +e
+          . "$RUNNER_TEMP/lib.sh"
+          main() {
+            local problems=() reads cleanups table
+            reads=$(cat "$E/p5-preflight/treatment/receipts.tsv" 2>/dev/null)
+            cleanups=$(cat "$E/p4-first-message/success/receipts.tsv" "$E/p4-first-message/failure/receipts.tsv" 2>/dev/null)
+            table=$(printf '%s\n%s\n' "$reads" "$cleanups" | awk -F'\t' 'NF {print $2" "$7" "$8": NanoCpus="$4" Memory="$5" State="$3" Created="$9" ("$10")"}')
+            printf '%s\n' "$table" | tee "$E/p6-receipts.txt"
+            need "six image reads, each inspected live with NanoCpus 1000000000 and Memory 536870912" test "$(limited 1000000000 536870912 <<<"$reads")" = 6
+            need "the cleanup container of the passing run and of the failing run, each inspected live with NanoCpus 1000000000 and Memory 536870912" test "$(limited 1000000000 536870912 <<<"$cleanups")" = 2
+            need "the cleanup receipts are of the chown container" test "$(awk -F'\t' '$2 ~ /^\/first-message-pod-pg-[0-9]+-cleanup$/ && $7 == "chown"' <<<"$cleanups" | wc -l)" = 2
+            finish_part 6-start-receipts "docker inspect (GET /containers/<name>/json) of each container at its start: $(paste -sd ';' <<<"$table")"
+          }
+          main 2>&1 | tee -a "$E/logs/p6-receipts.log"
+          exit "${PIPESTATUS[0]}"
+
+      - name: Part 7, no command line or recorded output holds a generated password
+        if: ${{ !cancelled() }}
+        run: |
+          set +e
+          . "$RUNNER_TEMP/lib.sh"
+          main() {
+            local problems=() audit=$E/p7-password name pw hits found treated=() lost_before lost_after marker
+            for name in a-named-test b-empty-selection fault-3-password-argument fault-6-kept-credential-file; do
+              pw=$(cat "$P/password-$name" 2>/dev/null)
+              need "captured the password that the $name run generated" matches "$pw" '^[0-9a-f]{32}$'
+              { printf '%s\n' "$pw"; printf '%s' "$pw" | hexof; printf '\n'; printf '%s' "$pw" | hexof | tr a-f A-F; printf '\n'; } >"$P/patterns-$name"
+              printf 's/%s/[redacted]/g\n' "$pw" >"$P/redact-$name.sed"
+              printf 's/%s/[redacted-hex]/g\n' "$(printf '%s' "$pw" | hexof)" "$(printf '%s' "$pw" | hexof | tr a-f A-F)" >>"$P/redact-$name.sed"
+            done
+            need "the four runs generated four different passwords" test "$(cat "$P"/password-* | sort -u | wc -l)" = 4
+            cat "$P"/patterns-* >"$P/patterns-all"
+            marker=$(cat "$audit/marker.txt")
+            need "the exec audit recorded a plain marker argument" grep -Eq '^plain marker recorded: [1-9]' "$audit/marker-check.txt"
+            need "the exec audit recorded a hex-encoded marker argument, which the scan reads too" grep -Eq '^hex-encoded marker recorded: [1-9]' "$audit/marker-check.txt"
+            need "the exec audit still holds the marker, so no log was rotated away" test "$(audit_text | grep -cF "$marker")" -ge 1
+            lost_before=$(awk '$1 == "lost" {print $2}' "$audit/status-before.txt")
+            lost_after=$(awk '$1 == "lost" {print $2}' "$audit/status-after.txt")
+            need "the kernel lost no audit record during the skew runs" test -n "$lost_before" -a "$lost_before" = "$lost_after"
+            for name in a-named-test b-empty-selection fault-6-kept-credential-file; do
+              hits=$(audit_text | grep -cF -f "$P/patterns-$name")
+              printf '%s: %s audit lines hold its password\n' "$name" "$hits" | tee -a "$audit/scan.txt"
+              need "no recorded command line of the $name run holds its password" test "$hits" = 0
+              treated+=("$name")
+            done
+            hits=$(audit_text | grep -cF -f "$P/patterns-fault-3-password-argument")
+            printf 'fault-3-password-argument: %s audit lines hold its password\n' "$hits" | tee -a "$audit/scan.txt"
+            audit_text | grep -F -f "$P/patterns-fault-3-password-argument" | grep 'type=EXECVE' | grep -F 'a0="psql"' | head -n 1 |
+              sed -f "$P/redact-fault-3-password-argument.sed" >"$audit/fault-3-records.txt"
+            if [ "$hits" -ge 1 ] && grep -Fq 'a0="psql"' "$audit/fault-3-records.txt" && grep -Fxq 'reverted=yes' "$E/p2-skew/fault-3-password-argument/patch.txt"; then
+              record CAUGHT live-3-password-argument "fault 3: with 3.patch applied to the actual driver, the exec audit holds the generated password in $hits records, psql's argument among them: $(head -n 1 "$audit/fault-3-records.txt" | grep -o 'a0="psql".*' | cut -c1-160)"
+            else
+              record MISSED live-3-password-argument "$hits audit lines; see p7-password"
+            fi
+            found=$(grep -rlF -f "$P/patterns-all" "$E")
+            printf 'evidence files that hold a generated password: %s\n' "${found:-none}" | tee -a "$audit/scan.txt"
+            need "no recorded output under the evidence holds any generated password" test -z "$found"
+            finish_part 7-no-password "captured the 4 passwords the skew runs generated (each in a mode 0600 env file); $(sed -n 1p "$audit/window.txt"), lost records $lost_before -> $lost_after; the audit holds none of ${treated[*]}'s passwords, in plain or hex form; $(find "$E" -type f | wc -l) evidence files, the step logs among them, hold none of the 4"
+          }
+          main 2>&1 | tee -a "$E/logs/p7-password.log"
+          exit "${PIPESTATUS[0]}"
+
+      - name: Verdict, every part present and every planted fault caught
+        if: always()
+        run: |
+          set +e
+          parts=(1-image 2-skew-named-test 3-skew-empty-selection 4-first-message 5-image-preflight 6-start-receipts 7-no-password 8-bazel-rows)
+          faults=(live-c-deliberate-failure live-d-omitted-read live-d-wrong-image live-3-password-argument live-6-kept-credential-file)
+          mapfile -t -O "${#faults[@]}" faults < <(awk -F'\t' 'NR > 1 && $2 == "bazel" && ($6 == "control" || $6 == "control_case") {print "bazel-" $7}' "$CENSUS/v-proof-container-limits.tsv" | sort -u)
+          summary=${E:-$RUNNER_TEMP/evidence}/summary.txt
+          touch "$summary"
+          bad=0
+          for id in "${parts[@]}"; do
+            good=$(awk -v id="$id" '$1 == "PASS" && $2 == id' "$summary" | wc -l)
+            other=$(awk -v id="$id" '$1 != "PASS" && $2 == id' "$summary" | wc -l)
+            if [ "$good" = 1 ] && [ "$other" = 0 ]; then echo "part $id: PASS"; else echo "part $id: RED ($good PASS lines, $other other lines)"; bad=1; fi
+          done
+          for id in "${faults[@]}"; do
+            good=$(awk -v id="$id" '$1 == "CAUGHT" && $2 == id' "$summary" | wc -l)
+            other=$(awk -v id="$id" '$1 != "CAUGHT" && $2 == id' "$summary" | wc -l)
+            if [ "$good" = 1 ] && [ "$other" = 0 ]; then echo "planted fault $id: CAUGHT"; else echo "planted fault $id: RED ($good CAUGHT lines, $other other lines)"; bad=1; fi
+          done
+          echo '--- summary.txt'
+          cat "$summary"
+          if [ "$bad" = 0 ]; then echo "VERDICT GREEN at $GITHUB_SHA" | tee "${summary%/*}/verdict.txt"; else echo "VERDICT RED at $GITHUB_SHA" | tee "${summary%/*}/verdict.txt"; fi
+          exit "$bad"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: infra-3570-v-proof-container-limits
+          path: ${{ runner.temp }}/evidence
+          if-no-files-found: error
+          retention-days: 14
