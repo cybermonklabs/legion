@@ -515,7 +515,7 @@ func TestATimedOutRereadRetriesWithoutAnotherNotice(t *testing.T) {
 		if err := database.Pool.QueryRow(ctx, `
 			select count(*) from pg_stat_activity
 			where $1 = any(pg_blocking_pids(pid)) and wait_event_type = 'Lock' and position($2 in query) > 0
-		`, holder.Conn().PgConn().PID(), currentRoomsStatement).Scan(&waiting); err != nil {
+		`, store.BackendPID(holder), currentRoomsStatement).Scan(&waiting); err != nil {
 			t.Fatalf("read the reread waiting on the table lock: %v", err)
 		}
 		return waiting, waiting > 0

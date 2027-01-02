@@ -104,6 +104,7 @@ func TestAnEvictionHandsOverFailureOnlyAfterTheRoomCloses(t *testing.T) {
 			service := &Service{srv: newRoomServer(websocket.NewServer())}
 			state := newRoomState()
 			state.failed = errors.New("failed room")
+			state.failedDone = make(chan struct{})
 			service.rooms.Store("room", state)
 			var closed bool
 			service.afterRoomClosed = func(string) { closed = true }
