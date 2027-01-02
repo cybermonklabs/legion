@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { dirname } from "node:path";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
@@ -86,6 +87,53 @@ function mdastText(node: MdastNode): string {
   if (node.children === undefined) return node.value ?? "";
   return node.children.map(mdastText).join("");
 }
+
+const loopOfTablePackage = /^ *(?:for|while) \(.*\) \{$/gm;
+
+async function tableReaderThatCountsItsSteps(): Promise<(markdown: string) => number> {
+  const tablePackage = [
+    "remark-gfm",
+    "micromark-extension-gfm",
+    "micromark-extension-gfm-table",
+  ].reduce((from, name) => Bun.resolveSync(name, dirname(from)), import.meta.path);
+  const counted = globalThis as { tableSteps?: number };
+  const bundle = await Bun.build({
+    entrypoints: [tablePackage],
+    target: "bun",
+    plugins: [
+      {
+        name: "count the steps of each loop",
+        setup(build) {
+          build.onLoad({ filter: /\/micromark-extension-gfm-table\/lib\// }, async ({ path }) => ({
+            loader: "js",
+            contents: (await Bun.file(path).text()).replace(
+              loopOfTablePackage,
+              "$& globalThis.tableSteps++;"
+            ),
+          }));
+        },
+      },
+    ],
+  });
+  const code = Buffer.from((await bundle.outputs[0]?.text()) ?? "").toString("base64");
+  const { gfmTable } = await import(`data:text/javascript;base64,${code}`);
+  const processor = unified().use(remarkParse).data("micromarkExtensions", [gfmTable()]);
+  return (markdown) => {
+    counted.tableSteps = 0;
+    processor.parse(markdown);
+    return counted.tableSteps;
+  };
+}
+
+test("micromark-extension-gfm-table: a table of twice the rows takes about twice the steps", async () => {
+  const stepsOf = await tableReaderThatCountsItsSteps();
+  const table = (rows: number) => `| a | b |\n| - | - |\n${"| c | d |\n".repeat(rows)}`;
+  const half = stepsOf(table(200));
+  const whole = stepsOf(table(400));
+  console.log(`[table-steps] 200 rows -> ${half}, 400 rows -> ${whole}`);
+  expect(half).toBeGreaterThan(200);
+  expect(whole / half).toBeLessThan(2.1);
+});
 
 function splicedElementsOf(run: () => unknown): number {
   const splice = Array.prototype.splice;
