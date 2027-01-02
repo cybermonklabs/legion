@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The owed-mark tests write the inputs of a decision by hand, as their writers do, and read which
-// issues the write marks owed. Each case names its own repository, so the pull requests of another
-// case mark nothing in it.
 const (
 	owedHeadA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	owedHeadB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -31,7 +28,6 @@ type owedRig struct {
 	db *store.Store
 }
 
-// newOwedRig opens a database with the issues OWE-1 to OWE-4 of the project OWE.
 func newOwedRig(t *testing.T) *owedRig {
 	t.Helper()
 	r := &owedRig{db: storetest.Open(t)}
@@ -44,8 +40,6 @@ func newOwedRig(t *testing.T) *owedRig {
 
 var owedCaseName = regexp.MustCompile(`[^a-z0-9]+`)
 
-// forCase gives the words of sql with {repo} the case's own repository, {branch} a name of the
-// case's own, and {a}, {b}, {c} and {at} two heads, a third and an event time.
 func forCase(t *testing.T, sql string) string {
 	slug := strings.Trim(owedCaseName.ReplaceAllString(strings.ToLower(t.Name()), "-"), "-")
 	slug = slug[max(0, len(slug)-60):]
@@ -60,7 +54,6 @@ func (r *owedRig) exec(t *testing.T, sql string) {
 	}
 }
 
-// owedBy clears every mark, runs write and answers the issues that it marked, each once, in order.
 func (r *owedRig) owedBy(t *testing.T, write string) []string {
 	t.Helper()
 	r.exec(t, `delete from verification_owed`)
@@ -234,8 +227,6 @@ func (r *owedRig) inRepo(t *testing.T, number int) bool {
 	return in
 }
 
-// An owedCase is one input write: the rows that stand before it, a check of them, the write, and
-// the issues it marks.
 type owedCase struct {
 	name   string
 	given  []string
@@ -261,8 +252,6 @@ func (r *owedRig) run(t *testing.T, cases []owedCase) {
 	}
 }
 
-// owedProofStands fails the case unless the stored repository proof of pull request 10's head
-// (workflowstore's task-pull rule, as the trigger functions read it) is positive.
 func owedProofStands(t *testing.T, r *owedRig) {
 	t.Helper()
 	var proof *bool

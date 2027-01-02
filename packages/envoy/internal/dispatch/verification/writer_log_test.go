@@ -13,7 +13,6 @@ import (
 
 const postedMsg = "dispatch: verification: posted the check run"
 
-// decisionRevision is the newest stored revision of number's decision at head, or 0.
 func (r *writerRig) decisionRevision(number int, head string) int64 {
 	r.t.Helper()
 	var revision int64
@@ -30,6 +29,7 @@ func (r *writerRig) decisionRevision(number int, head string) int64 {
 // finds: #1 has no decision of #2's revision. When only #2's decision changes, the new run's lines
 // name #2's new revision and #1's unchanged one.
 func TestASharedHeadLogsEachPullRequestWithItsOwnRevision(t *testing.T) {
+	t.Parallel()
 	r := newWriterRig(t)
 	r.pull(1, head1, issue1)
 	r.pull(2, head1, issue2)
@@ -73,6 +73,7 @@ func TestASharedHeadLogsEachPullRequestWithItsOwnRevision(t *testing.T) {
 // head keeps its mark, and the retry, which hands the publisher nothing since the run is posted,
 // logs the run's line. A later round logs it no more.
 func TestAFailedReadAfterAPostLogsTheRunOnceOnTheRetry(t *testing.T) {
+	t.Parallel()
 	r := newWriterRig(t)
 	r.pull(1, head1, issue1)
 	r.reader.pass(issue1, 1, head1)
@@ -115,6 +116,7 @@ func TestAFailedReadAfterAPostLogsTheRunOnceOnTheRetry(t *testing.T) {
 // head, and one of a writer started afresh on the same database, as after a restart. Neither logs
 // the first run again: the writer keeps the run it logged last at each head in the database.
 func TestAnUnchangedRunLogsNothingAgain(t *testing.T) {
+	t.Parallel()
 	r := newWriterRig(t)
 	r.pull(1, head1, issue1)
 	r.pull(2, head1, issue1)
@@ -125,7 +127,6 @@ func TestAnUnchangedRunLogsNothingAgain(t *testing.T) {
 	r.clearMarks()
 	r.owe(issue1)
 	r.round()
-	// logged is each posted line as the first digit of its head, '#' and its pull request.
 	logged := func() []string {
 		var got []string
 		for _, line := range r.postedLines() {
@@ -142,7 +143,7 @@ func TestAnUnchangedRunLogsNothingAgain(t *testing.T) {
 	if got, want := logged(), []string{"1#1", "1#2", "2#3", "2#3"}; !slices.Equal(got, want) {
 		t.Fatalf("a round that posted only at the second head logged head#pr %v, want %v", got, want)
 	}
-	restarted := &Writer{AppID: r.writer.AppID, Pool: r.writer.Pool, Reader: r.writer.Reader, Publisher: r.writer.Publisher,
+	restarted := &Writer{AppID: r.writer.AppID, Reader: r.writer.Reader, Publisher: r.writer.Publisher,
 		Repos: r.writer.Repos, Log: r.writer.Log, Clock: r.writer.Clock}
 	r.owe(issue1)
 	r.roundOf(restarted)
@@ -155,6 +156,7 @@ func TestAnUnchangedRunLogsNothingAgain(t *testing.T) {
 }
 
 func TestARefusedLogReceiptLeavesNoDuplicatePostedLines(t *testing.T) {
+	t.Parallel()
 	r := newWriterRig(t)
 	r.pull(1, head1, issue1)
 	r.pull(2, head1, issue2)
@@ -180,6 +182,7 @@ func TestARefusedLogReceiptLeavesNoDuplicatePostedLines(t *testing.T) {
 }
 
 func TestAnUnreadPostIsLoggedBeforeAChangedDecisionPosts(t *testing.T) {
+	t.Parallel()
 	r := newWriterRig(t)
 	r.pull(1, head1, issue1)
 	r.reader.pass(issue1, 1, head1)
@@ -204,6 +207,7 @@ func TestAnUnreadPostIsLoggedBeforeAChangedDecisionPosts(t *testing.T) {
 }
 
 func TestACompletePublisherWithoutAMatchingRunLeavesTheHeadOwed(t *testing.T) {
+	t.Parallel()
 	r := newWriterRig(t)
 	r.pull(1, head1, issue1)
 	r.reader.pass(issue1, 1, head1)

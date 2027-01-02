@@ -7,7 +7,6 @@ import (
 
 const publishedRepo = "acme/widgets"
 
-// postRun stores a Dispatch verification run at head as the check publisher records it.
 func (r *owedRig) postRun(t *testing.T, repo, head, check, conclusion string, revision int64, confirmed bool) {
 	t.Helper()
 	if _, err := r.db.Pool.Exec(t.Context(), `insert into check_run_verdicts
@@ -18,8 +17,6 @@ func (r *owedRig) postRun(t *testing.T, repo, head, check, conclusion string, re
 	}
 }
 
-// writerScope records the scope of a writer of App 42, the App postRun posts as, on publishedRepo:
-// Published answers posted only for a run that writer keeps.
 func (r *owedRig) writerScope(t *testing.T) {
 	t.Helper()
 	r.exec(t, `insert into verification_writer_scope (app_id, repos) values (42, '{acme/widgets}')`)
@@ -45,6 +42,7 @@ func (r *owedRig) published(t *testing.T, repo, head string) publishedAnswer {
 // lower-case name, and nothing where the run is unconfirmed, of another check, or absent. The
 // writer's scope names the run's App and repository.
 func TestPublishedAnswersTheConfirmedConclusion(t *testing.T) {
+	t.Parallel()
 	r := newOwedRig(t)
 	r.writerScope(t)
 	if got := r.published(t, publishedRepo, owedHeadA); got != (publishedAnswer{}) {
@@ -74,6 +72,7 @@ func TestPublishedAnswersTheConfirmedConclusion(t *testing.T) {
 // another issue, or of an issue whose pull request at the head is closed, leaves it posted. The
 // writer's scope names the run's App and repository.
 func TestPublishedAnswersNotPostedWhileTheIssueIsOwed(t *testing.T) {
+	t.Parallel()
 	r := newOwedRig(t)
 	r.writerScope(t)
 	for _, sql := range []string{
@@ -116,6 +115,7 @@ func TestPublishedAnswersNotPostedWhileTheIssueIsOwed(t *testing.T) {
 // the conclusion, the decision revision, the GitHub App and the time the run was posted, beside
 // posted. The writer's scope names the run's App and repository.
 func TestVerificationPublishedGivesTheRunIdAppAndCompletionTime(t *testing.T) {
+	t.Parallel()
 	r := newOwedRig(t)
 	r.writerScope(t)
 	r.postRun(t, publishedRepo, owedHeadA, "Dispatch verification", "success", 9, true)

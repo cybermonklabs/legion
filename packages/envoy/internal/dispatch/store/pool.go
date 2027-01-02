@@ -755,8 +755,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     one PassRetry after a pass that failed and one soon after a pass that ended holding an input
 //     back.
 //   - verification-writer: the verification writer (verification.Writer.Run), a pass at its start,
-//     on each wake of its owed channel and when its earliest kept mark falls due. Its catch-up at
-//     boot runs on the shared pool before the loop starts, and takes no lease.
+//     on each wake of its owed channel and when its earliest kept mark falls due. Each pass
+//     catches up on the lease connection before serving due marks.
 //
 // The other leased names are:
 //   - ci-verify: every CI verify pass (cireconcile.VerifyLease), apart from a reconcile pass

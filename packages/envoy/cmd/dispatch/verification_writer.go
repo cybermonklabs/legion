@@ -40,7 +40,6 @@ func (state *startupState) verificationWriter(gitHub *githubapp.Client) (*verifi
 	deps := state.appCtx.APIDeps()
 	return &verification.Writer{
 		AppID:  gitHub.AppID(),
-		Pool:   pool,
 		Reader: apidelivery.NewVerificationReader(deps),
 		// No LogPrefix: the publisher logs each post under its own prefix, and the writer logs the
 		// post with its repository and pull request; the writer's prefix there would log it twice.

@@ -21,8 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// OwedChannel is the channel on which the owed marks of verification_owed, and the publisher's
-// receipts of a post, wake the writer.
+// OwedChannel wakes the writer when an input transaction commits verification marks.
 const OwedChannel = "dispatch_verification_owed"
 
 const (
@@ -38,25 +37,17 @@ type Publisher interface {
 	Publish(ctx context.Context, lease *pgxpool.Conn, repo string, posts []mergewindow.HeadPost) (mergewindow.PublishOutcome, error)
 }
 
-// Writer decides each owed issue's open pull requests in its repositories again, stores each
-// changed decision in verification_decisions with its revision, and posts one finished run of
-// Dispatch verification per head through Publisher (spec R23, R27, R29, R31). AppID is the GitHub
-// App the publisher posts as (DISPATCH_APP_ID). Each pass first brings the owed marks up to the
-// writer's App and repositories (catchUp), then serves the due marks.
+// Writer decides owed pull request heads, stores changed decisions, and posts one finished
+// Dispatch verification check run per head through its Publisher.
 type Writer struct {
 	AppID     int64
-	Pool      *store.Pool
 	Reader    Reader
 	Publisher Publisher
 	Repos     RepoEntries
 	Log       *slog.Logger
 	Clock     clock.Clock
-	// Origin is Dispatch's canonical origin (DISPATCH_SERVER_URL), on which each run's summary links
-	// the stored decision of each pull request it names (CheckRunText); "" links none.
-	Origin string
+	Origin    string
 
-	// caughtUp is true once a catch-up of this writer committed: from then on a pass whose scope
-	// stands as recorded marks nothing.
 	caughtUp bool
 }
 
@@ -82,8 +73,6 @@ func (w *Writer) repos() []string {
 	return repos
 }
 
-// scopeRepos is the writer's repositories as verification_writer_scope records them: lower-case,
-// sorted, each once.
 func (w *Writer) scopeRepos() []string {
 	repos := w.repos()
 	slices.Sort(repos)
@@ -193,9 +182,6 @@ func (w *Writer) Run(ctx context.Context, leases duty.Leases, wake <-chan struct
 	duty.RunWoken(ctx, loop)
 }
 
-// pass catches up and serves the due marks. A catch-up that fails serves no mark, and the next
-// pass, after writerRetry, catches up again: a mark is never served under a scope it was not
-// prepared for.
 func (w *Writer) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 	if err := w.catchUp(ctx, lease); err != nil {
 		if ctx.Err() == nil {
@@ -223,7 +209,6 @@ func (w *Writer) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 	return next
 }
 
-// nextDue is the due time of the earliest owed mark, or the zero time.
 func (w *Writer) nextDue(ctx context.Context, q store.Queryer) (time.Time, error) {
 	var next *time.Time
 	if err := q.QueryRow(ctx, `select min(due_at) from verification_owed`).Scan(&next); err != nil {
@@ -235,8 +220,6 @@ func (w *Writer) nextDue(ctx context.Context, q store.Queryer) (time.Time, error
 	return *next, nil
 }
 
-// issueWork is the mark of one issue a round read, as verification_owed held it (its identity and
-// generation name the version of the mark the round serves), and how the round served it.
 type issueWork struct {
 	issue    string
 	id, gen  int64
@@ -246,9 +229,6 @@ type issueWork struct {
 	again    bool
 }
 
-// round serves one round of due marks. more is true where the round read a full round, so more may
-// be due. It holds no lock on a mark while it decides and posts: an input write during the round
-// moves the mark's generation, and settleMarks leaves a mark whose generation moved.
 func (w *Writer) round(ctx context.Context, lease *pgxpool.Conn) (more bool, err error) {
 	if len(w.Repos) == 0 {
 		return false, nil
@@ -289,7 +269,6 @@ func (w *Writer) round(ctx context.Context, lease *pgxpool.Conn) (more bool, err
 	return len(works) == marksPerRound, nil
 }
 
-// headPlan is one head's run: the deciding pull requests and the issues whose marks it serves.
 type headPlan struct {
 	repo, head string
 	prs        []DecidedPR
@@ -373,10 +352,6 @@ type openPull struct {
 	private bool
 }
 
-// openPullsAt reads every open pull request at one head of repo in number order, with whether its
-// head branch is in the repository itself (pull_request_head_in_repo), the issue that owns it
-// (verification_pr_issue) and whether that issue's project is private. planHead decides what it
-// reads, and current reads it again just before a success is posted.
 func openPullsAt(ctx context.Context, q store.Queryer, repo, head string) ([]openPull, error) {
 	rows, err := q.Query(ctx, `
 		select h.number, h.head_ref, pull_request_head_in_repo(h.repo, h.number), verification_pr_issue(h.repo, h.number),
@@ -398,10 +373,6 @@ func openPullsAt(ctx context.Context, q store.Queryer, repo, head string) ([]ope
 	return pulls, nil
 }
 
-// planHead decides every pull request that decides at one head (decidingPulls). The claim and
-// window-fact triggers mark a change of which pull requests decide there. Each deciding pull request
-// is decided twice, in separate reads, and the head is stable only where both reads agree: Decide's
-// reads are separate statements, so one read can join records of two moments.
 func (w *Writer) planHead(ctx context.Context, q store.Queryer, key openHead) (*headPlan, error) {
 	pulls, err := openPullsAt(ctx, q, key.repo, key.head)
 	if err != nil {
@@ -439,15 +410,10 @@ func (w *Writer) planHead(ctx context.Context, q store.Queryer, key openHead) (*
 	return plan, nil
 }
 
-// pr is pull, open at head h, as Decide names it.
 func (h openHead) pr(pull openPull) PR {
 	return PR{Repo: h.repo, Number: pull.number, Head: h.head, HeadRef: pull.headRef}
 }
 
-// decidingPulls is the pull requests of pulls, the open ones at one head, that decide there. Where
-// any has its head branch in the repository itself (pull_request_head_in_repo, the rule the merge
-// gate and the results route read, which takes a head Dispatch holds no fact of as in the
-// repository), those decide; where none does, all decide.
 func decidingPulls(pulls []openPull) []openPull {
 	var own []openPull
 	for _, pull := range pulls {

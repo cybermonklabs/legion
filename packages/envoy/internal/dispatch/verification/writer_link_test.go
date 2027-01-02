@@ -6,7 +6,6 @@ import (
 	"testing"
 )
 
-// linkOrigin is the canonical origin of the Dispatch the link tests give the check run.
 const linkOrigin = "https://dispatch.example.test"
 
 // TestTheCheckRunLinksEachStoredDecisionAtItsRevision: on Dispatch's canonical origin, the line
@@ -65,6 +64,7 @@ func TestTheCheckRunNamesOnlyTheCommandWhereDispatchHasNoOrigin(t *testing.T) {
 // whose summary links each deciding pull request's decision at the revision the writer stored,
 // and names nothing of the issue of a private project.
 func TestTheWriterLinksEachPostedDecisionOnItsOrigin(t *testing.T) {
+	t.Parallel()
 	r := newWriterRig(t)
 	r.writer.Origin = linkOrigin
 	r.pull(1, head1, issue1)
@@ -99,6 +99,7 @@ func TestTheWriterLinksEachPostedDecisionOnItsOrigin(t *testing.T) {
 }
 
 func TestRemovingTheLastOwnerReplacesTheFormerSuccess(t *testing.T) {
+	t.Parallel()
 	r := newWriterRig(t)
 	r.pull(1, head1, "")
 	r.exec(`insert into issue_external_links (issue_key, url, kind)
@@ -115,6 +116,7 @@ func TestRemovingTheLastOwnerReplacesTheFormerSuccess(t *testing.T) {
 }
 
 func TestAChangedOriginRepostsTheLinksOnce(t *testing.T) {
+	t.Parallel()
 	r := newWriterRig(t)
 	r.pull(1, head1, issue1)
 	r.reader.pass(issue1, 1, head1)

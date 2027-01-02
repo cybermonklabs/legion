@@ -14,6 +14,7 @@ import (
 // round's decision is no longer of the issue that owns #1, so its success is not posted, and the new
 // owner is owed, so a later round posts the decision of the new owner.
 func TestAnIssueChangeOfTheDecidingPullRequestDuringTheRoundGetsNoSuccess(t *testing.T) {
+	t.Parallel()
 	r := newWriterRig(t)
 	r.pull(1, head1, issue1)
 	r.reader.pass(issue1, 1, head1)
@@ -47,6 +48,7 @@ func TestAnIssueChangeOfTheDecidingPullRequestDuringTheRoundGetsNoSuccess(t *tes
 // too, and no decision of it is in the run, so #1's success is not posted, and #1's issue is owed,
 // so a later round posts the failure that names #2.
 func TestAPullRequestOfNoIssueOpeningAtTheHeadDuringTheRoundGetsNoSuccess(t *testing.T) {
+	t.Parallel()
 	r := newWriterRig(t)
 	r.pull(1, head1, issue1)
 	r.reader.pass(issue1, 1, head1)
@@ -78,6 +80,7 @@ func TestAPullRequestOfNoIssueOpeningAtTheHeadDuringTheRoundGetsNoSuccess(t *tes
 // publisher posts: #3 alone decides the head now, so the forks' success is not posted, and their
 // issue is owed, so a later round posts #3's failure.
 func TestAPullRequestOfTheRepositoryOpeningWhereForksDecidedDuringTheRoundGetsNoSuccess(t *testing.T) {
+	t.Parallel()
 	r := newWriterRig(t)
 	r.pull(1, head1, issue1)
 	r.pull(2, head1, issue2)
@@ -118,6 +121,7 @@ func TestAPullRequestOfTheRepositoryOpeningWhereForksDecidedDuringTheRoundGetsNo
 // pull requests of the same issue decide there as before, but #2's decision is not in the run, so
 // #1's success is not posted, and the issue is owed, so a later round posts #2's failure.
 func TestAnotherPullRequestOfTheIssueTakingTheHeadDuringTheRoundGetsNoSuccess(t *testing.T) {
+	t.Parallel()
 	r := newWriterRig(t)
 	r.pull(1, head1, issue1)
 	r.reader.pass(issue1, 1, head1)
@@ -149,6 +153,7 @@ func TestAnotherPullRequestOfTheIssueTakingTheHeadDuringTheRoundGetsNoSuccess(t 
 }
 
 func TestAnInputOfAnotherDecidingOwnerInvalidatesTheQueuedSuccess(t *testing.T) {
+	t.Parallel()
 	r := newWriterRig(t)
 	r.pull(1, head1, issue1)
 	r.pull(2, head1, issue2)
@@ -168,6 +173,7 @@ func TestAnInputOfAnotherDecidingOwnerInvalidatesTheQueuedSuccess(t *testing.T) 
 }
 
 func TestVisibilityChangeBeforeRenderingKeepsTheHeadOwed(t *testing.T) {
+	t.Parallel()
 	r := newWriterRig(t)
 	r.pull(1, head1, issue1)
 	r.reader.pass(issue1, 1, head1)
