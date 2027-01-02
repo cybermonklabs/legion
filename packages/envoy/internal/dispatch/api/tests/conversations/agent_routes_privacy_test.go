@@ -51,8 +51,8 @@ type agentRoutesFixture struct {
 func newAgentRoutesFixture(t *testing.T) *agentRoutesFixture {
 	t.Helper()
 	roster := fmt.Sprintf(`[
-		{"session_id":%q,"title":"%s title","dir":"/w/%[2]s","machine_id":"example-listener","host":"private-pod","machine_label":"example-devpods","roles":[],"capabilities":[],"last_seen":300},
-		{"session_id":%q,"title":"%s title","dir":"/w/public","machine_id":"example-listener","host":"public-pod","machine_label":"example-devpods","roles":["legion-hidden-tester","legion-seen-tester"],"capabilities":["aside","btw","steer"],"last_seen":200}
+		{"session_id":%q,"title":"%s title","dir":"/w/%[2]s","machine_id":"example-listener","host":"private-pod","machine_label":"example-devpods","projects":["`+apitest.SightHidden+`"],"roles":[],"capabilities":[],"last_seen":300},
+		{"session_id":%q,"title":"%s title","dir":"/w/public","machine_id":"example-listener","host":"public-pod","machine_label":"example-devpods","projects":["`+apitest.SightSeen+`"],"roles":["legion-hidden-tester","legion-seen-tester"],"capabilities":["aside","btw","steer"],"last_seen":200}
 	]`, privateAgent, plantedWord, publicAgent, openWord)
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {

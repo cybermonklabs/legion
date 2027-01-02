@@ -761,7 +761,7 @@ func TestTheAgentsListBringsAPersonsAskCountsOnRequest(t *testing.T) {
 func TestTheAgentsListCountsNoAskOfAHiddenProject(t *testing.T) {
 	t.Parallel()
 	const session = "session-of-SEEN-0001"
-	listener, _ := apitest.SessionsListener(t, `[{"session_id":"`+session+`","title":"seen","machine_id":"example-listener","last_seen":200}]`)
+	listener, _ := apitest.SessionsListener(t, `[{"session_id":"`+session+`","title":"seen","machine_id":"example-listener","projects":["`+apitest.SightSeen+`"],"last_seen":200}]`)
 	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener}), func(f *routedrives.SightFixture) {
 		apitest.SeedExec(t, f.Rig.Database, "place the session in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, session, apitest.SightSeen)
 	})
@@ -781,7 +781,7 @@ func TestTheAgentsListCountsNoAskOfAHiddenProject(t *testing.T) {
 func TestOpenAsksOfTheAgentsReadsCountAsTheOtherCountsOfAsksDo(t *testing.T) {
 	t.Parallel()
 	const session = "session-of-SEEN-0001"
-	listener, _ := apitest.SessionsListener(t, `[{"session_id":"`+session+`","title":"seen","machine_id":"example-listener","last_seen":200}]`)
+	listener, _ := apitest.SessionsListener(t, `[{"session_id":"`+session+`","title":"seen","machine_id":"example-listener","projects":["`+apitest.SightSeen+`"],"last_seen":200}]`)
 	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener}), func(f *routedrives.SightFixture) {
 		apitest.SeedExec(t, f.Rig.Database, "place the session in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, session, apitest.SightSeen)
 	})

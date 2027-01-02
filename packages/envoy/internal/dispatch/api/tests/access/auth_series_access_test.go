@@ -323,7 +323,7 @@ func TestTheWaitForThePodsBindingsIsObservedWhereItOnlyDecidesWhatItsCallerSees(
 	t.Parallel()
 	const bindingsHeld = time.Second
 	envoy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`[{"session_id":"ses-of-a-pod","title":"Hidden","last_seen":100},{"session_id":"ses-seen","title":"Seen","last_seen":100}]`))
+		_, _ = w.Write([]byte(`[{"session_id":"ses-of-a-pod","title":"Hidden","last_seen":100},{"session_id":"ses-seen","title":"Seen","projects":["ROST"],"last_seen":100}]`))
 	}))
 	testcleanup.Add(t, envoy.Close)
 	registry := metrics.New()
