@@ -386,34 +386,37 @@ func TestSignOnAHubWithADamagedServer(t *testing.T) {
 		})
 		r.endNote(t, 0)
 	})
+}
 
-	t.Run("one-is-away", func(t *testing.T) {
-		r.kube.set(map[string]string{})
-		r.note(t, 0, r.message(t, "away"))
-		hub.Servers[2].Stop(t)
-		r.awaitLead(t, bus.Stream)
-		r.awaitLead(t, native.MailboxStream)
-		got := r.run(t, byDay)
-		require.Equal(t, 1, got.code)
-		require.Contains(t, got.stderr, "sign.0 stays: nothing is known of hub-2")
+func TestSignOnAHubWithAServerAway(t *testing.T) {
+	t.Parallel()
+	r := startRig(t, "hub")
+	hub := r.clusters[0]
+	r.kube.set(map[string]string{})
+	r.note(t, 0, r.message(t, "away"))
+	hub.Servers[2].Stop(t)
+	r.awaitLead(t, bus.Stream)
+	r.awaitLead(t, native.MailboxStream)
+	got := r.run(t, byDay)
+	require.Equal(t, 1, got.code)
+	require.Contains(t, got.stderr, "sign.0 stays: nothing is known of hub-2")
 
-		for _, server := range hub.Servers[:2] {
-			server.Stop(t)
-		}
-		for _, server := range hub.Servers[:2] {
-			server.Start(t)
-		}
-		r.awaitLead(t, bus.Stream)
-		r.awaitLead(t, native.MailboxStream)
-		r.kube.set(map[string]string{})
-		got = r.run(t, byDay)
-		require.Equal(t, 1, got.code)
-		require.Contains(t, got.stderr, "sign.0 stays: nothing is known of hub-2", "the servers that are back were not asked, since they cannot name the one that is away")
-		got = r.outsideKubernetes(hubServersNamed...).run(t, byDay)
-		require.Equal(t, 1, got.code)
-		require.Contains(t, got.stderr, "every note stays: the log also stands on Server name unknown at this time")
-		require.Contains(t, got.stderr, "so correct the names in --servers, or bring back the server that is away")
-	})
+	for _, server := range hub.Servers[:2] {
+		server.Stop(t)
+	}
+	for _, server := range hub.Servers[:2] {
+		server.Start(t)
+	}
+	r.awaitLead(t, bus.Stream)
+	r.awaitLead(t, native.MailboxStream)
+	r.kube.set(map[string]string{})
+	got = r.run(t, byDay)
+	require.Equal(t, 1, got.code)
+	require.Contains(t, got.stderr, "sign.0 stays: nothing is known of hub-2", "the servers that are back were not asked, since they cannot name the one that is away")
+	got = r.outsideKubernetes(hubServersNamed...).run(t, byDay)
+	require.Equal(t, 1, got.code)
+	require.Contains(t, got.stderr, "every note stays: the log also stands on Server name unknown at this time")
+	require.Contains(t, got.stderr, "so correct the names in --servers, or bring back the server that is away")
 }
 
 func TestSignOnAHubOfOneServer(t *testing.T) {
