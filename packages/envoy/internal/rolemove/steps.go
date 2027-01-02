@@ -674,6 +674,14 @@ func (m *mover) opened(diff difference) roles.Group {
 	record := m.Own
 	record.Side, record.From, record.Number, record.Read = roles.GroupSide(m.receiving()), "", m.Number+2, nil
 	positions := m.side(m.Leaving).Positions
+	if m.Leaving == rolelease.SideListener {
+		last := positions[0]
+		record.Read = []uint64{last.Sequence}
+		if last.Sequence > 0 {
+			record.Place = rolelease.Place{Number: last.Sequence, At: last.At}
+		}
+		return record
+	}
 	for _, store := range mailStores(m.Leaving) {
 		for _, p := range positions {
 			if p.Store == store {
@@ -681,14 +689,8 @@ func (m *mover) opened(diff difference) roles.Group {
 			}
 		}
 	}
-	if m.Leaving == rolelease.SideService {
-		record.Place = m.firstCutoff()
-		record.Place.Void = diff.void
-		return record
-	}
-	if last := positions[0]; last.Sequence > 0 {
-		record.Place = rolelease.Place{Number: last.Sequence, At: last.At}
-	}
+	record.Place = m.firstCutoff()
+	record.Place.Void = diff.void
 	return record
 }
 
