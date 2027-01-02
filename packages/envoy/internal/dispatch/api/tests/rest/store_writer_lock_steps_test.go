@@ -52,6 +52,11 @@ import (
 //     (graphstore.PlanChangedForRun) and queues that node's write after its own row and
 //     document writes (graphstore.QueueNodes) and what the node states, with its
 //     changed_by_run, right after its event (graphstore.QueueCaused);
+//   - a person's unsettle of a requirement through the node-operations route
+//     (conversationnodes.Apply), which takes the issue's node row (graphstore.TakeIssueNodes)
+//     before the row of the requirement it reads, so every writer of an issue's requirements and
+//     checks takes the issue's node first; the register does not list it, since graphcensus's
+//     sizing holds no term for the two kinds;
 //   - three writes of a document version, each of which runs the block index (refs'
 //     BlockIndexing.Queue) under the revision fence and appends what it stated under the event
 //     that recorded the version: an upload creating an issue's document (storeArtifact), an edit
@@ -96,7 +101,7 @@ func TestEveryApiStoreWriterTakesTheStoreLockOrder(t *testing.T) {
 			apitest.OwnerLockStep(store.ArtifactOwner(rig.Document))),
 		rig.MentionReply(), rig.RelayIntentSettle(),
 		rig.GoingRecord(), rig.GoingFrame(), rig.GoingFrameOfARunWithNoNode(), rig.GoingRunGone(),
-		rig.IssuePatchForRun(), rig.AskEditForRun(), rig.CommentEditForRun(),
+		rig.IssuePatchForRun(), rig.NodeOperationUnsettle(), rig.AskEditForRun(), rig.CommentEditForRun(),
 		rig.CommentDeleteForRun(),
 		rig.AskFollow(), rig.AskCreate(), rig.ApprovalRetry(), rig.ApprovalFollowerRetry(), rig.ApprovalHandBack(),
 		rig.DocumentUpload(), rig.DocumentEdit(), rig.IssueCreate(),

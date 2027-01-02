@@ -390,6 +390,7 @@ go_test(
         "//packages/envoy/testtransport",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
+        "//packages/envoy/topology",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",

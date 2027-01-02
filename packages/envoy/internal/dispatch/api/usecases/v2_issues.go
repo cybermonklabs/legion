@@ -26,7 +26,6 @@ func (s *Server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	if !core.DeclareReadBoundAtCut(w, r, apiissues.IssueReadAtCutReadBound) {
 		httpanswer.DeclareReadBound(w, apiissues.IssueReadReadBound)
 	}
-	key := r.PathValue("key")
 	query := core.V2Query[apiissues.IssueReadV2Query](r)
 	if apiissues.RefuseIssueReadAtCut(w, r, query.Include) {
 		return
@@ -35,6 +34,22 @@ func (s *Server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	shape.List("exclude", query.Exclude)
 	shape.List("include", query.Include)
 	core.NoteReadShape(r.Context(), shape)
+	answer, err := s.issueReadV2(r, r.PathValue("key"), query)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if slices.Contains(query.Include, "timeline") {
+		httpanswer.DeclareReadBound(w, apiissues.IssueTimelineReadBound)
+		if err := (&apiissues.Server{Server: s.Server}).ReadIssueTimeline(r, &answer); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
+	routing.WriteJSON(w, http.StatusOK, answer)
+}
+
+func (s *Server) issueReadV2(r *http.Request, key string, query apiissues.IssueReadV2Query) (apiissues.IssueReadV2, error) {
 	wants := func(member string) bool { return slices.Contains(query.Include, member) }
 	readsArtifacts := !slices.Contains(query.Exclude, "artifacts")
 	artifacts := apiissues.IssueArtifactsUnread
@@ -48,18 +63,16 @@ func (s *Server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		ConversationNodes: wants("conversation_nodes"),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		s.WriteHandlerError(w, r, core.Errorf(apicode.IssueNotFound, "no issue %s", key))
-		return
+		return apiissues.IssueReadV2{}, core.Errorf(apicode.IssueNotFound, "no issue %s", key)
 	}
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return apiissues.IssueReadV2{}, err
 	}
-	answer := apiissues.IssueReadV2{Issue: parts.Issue, PullRequest: parts.PullRequest, ConversationNodes: parts.ConversationNodes}
+	answer := apiissues.IssueReadV2{Issue: parts.Issue, PullRequest: parts.PullRequest, ConversationNodes: parts.ConversationNodes,
+		RequirementsAsNodes: parts.RequirementsAsNodes}
 	if readsArtifacts {
 		if answer.Artifacts, err = documentkit.Of(s.Server).ArtifactRowsV2(r.Context(), r, parts.Artifacts, parts.Heads, documentkit.ArtifactV2Include{}, asof.ElementsOf("/artifacts")); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return apiissues.IssueReadV2{}, err
 		}
 	}
 	if wants("blocks") {
@@ -87,8 +100,7 @@ func (s *Server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	if wants("open_asks") {
 		asks, err := s.openIssueAsksV2(r.Context(), r, key, "")
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return apiissues.IssueReadV2{}, err
 		}
 		answer.OpenAsks = &asks
 	}
@@ -104,8 +116,7 @@ func (s *Server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	if wants("legion") {
 		state, err := s.ReadLegionIssue(r.Context(), s.Deps.Store.Pool, key, &parts.Issue)
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return apiissues.IssueReadV2{}, err
 		}
 		answer.Legion = &state
 		answer.StartWait = state.StartWait
@@ -114,22 +125,19 @@ func (s *Server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	if wants("blocker_evidence") {
 		answer.BlockerEvidence, err = (&apiissues.Server{Server: s.Server}).ReadIssueBlockerEvidence(r.Context(), key, parts.Issue.LastSeq, parts.Issue.CreatedAt)
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return apiissues.IssueReadV2{}, err
 		}
 	}
 	if wants("check_in") || wants("check_in_reminders") {
 		answer.CheckIn, answer.CheckInReminders, err = (&apiissues.Server{Server: s.Server}).IssueCheckInParts(r.Context(), key, wants("check_in"), wants("check_in_reminders"))
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return apiissues.IssueReadV2{}, err
 		}
 	}
 	if wants("milestones") {
 		milestones, err := (&apiissues.Server{Server: s.Server}).IssueMilestoneMembers(r.Context(), key)
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return apiissues.IssueReadV2{}, err
 		}
 		answer.Milestones = &milestones
 	}
@@ -144,19 +152,11 @@ func (s *Server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, atCut := asof.CutFrom(r.Context()); atCut {
 		if err := (&apiissues.Server{Server: s.Server}).IssueReadV2AtTheCut(r.Context(), &answer, texttrees.Wanted(r)); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return apiissues.IssueReadV2{}, err
 		}
 	}
 	reader.Resolve()
-	if wants("timeline") {
-		httpanswer.DeclareReadBound(w, apiissues.IssueTimelineReadBound)
-		if err := (&apiissues.Server{Server: s.Server}).ReadIssueTimeline(r, &answer); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-	}
-	routing.WriteJSON(w, http.StatusOK, answer)
+	return answer, nil
 }
 
 func (s *Server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDocument string) ([]displaymodel.AskV2, error) {

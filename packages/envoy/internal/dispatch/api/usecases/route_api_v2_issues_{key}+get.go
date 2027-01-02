@@ -110,9 +110,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"capacity (in the daemon's waiting line), approval (the design gate is closed), held, or awaiting_daemon " +
 			"(no start or wait reported yet). start_hold_reason gives the daemon's reason when it reported a hold." +
 			apiissues.IssueTimelineText +
+			" requirements_as_nodes is true when the issue is marked to hold its requirements and checks as nodes alone " +
+			"(POST /api/v2/issues/{key}/requirements-as-nodes), and false otherwise; at a cut it is left out." +
 			" With exclude=artifacts and no include, the response has the issue fields from PATCH " +
-			"/api/v2/issues/{key}, without artifacts or write advice. With exclude=artifacts and no includes, the " +
-			"handler batches two statements in one round trip: the issue row and its external links. A cancelled issue " +
+			"/api/v2/issues/{key} and requirements_as_nodes, without artifacts or write advice. With exclude=artifacts and no includes, the " +
+			"handler batches two statements in one round trip: the issue row, and its external links with requirements_as_nodes. A cancelled issue " +
 			"includes cancelled_close_seq from its latest close event. This read does not query documents, versions, asks, " +
 			"comments or children. If Dispatch-Trees: 1 is set " +
 			"and the components attachment has mode none, the response also has the stored reason tree in " +

@@ -310,6 +310,7 @@ export interface RecordedHostOptions {
   readonly dropsCardTags?: boolean;
   readonly tellsSaves?: boolean;
   readonly cwd?: string;
+  readonly database?: ReadonlyMap<string, string>;
   readonly dispatch?: RecordedDispatch;
   readonly followedAtListener?: readonly string[];
   readonly leaving?: Promise<void>;
@@ -383,7 +384,7 @@ export async function bootRecordedHost(
   process.env.DISPATCH_URL = "http://dispatch.test";
   process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
   const tellsSaves = options.tellsSaves !== false;
-  const { sessionDirectory = "/sessions" } = options;
+  const { database, sessionDirectory = "/sessions" } = options;
   const dispatch = options.dispatch ?? new RecordedDispatch();
   const listed = new Map([[first.sessionId, new Set(options.followedAtListener)]]);
   const registrations: {
@@ -501,6 +502,15 @@ export async function bootRecordedHost(
       return journal.branch().at(-1)?.id ?? null;
     },
     getSessionFile: () => join(sessionDirectory, `${journal.sessionId}.jsonl`),
+    ...(database !== undefined && {
+      getStorage: () => ({
+        readText: async (path: string) => {
+          const text = database.get(path);
+          if (text === undefined) throw new Error(`the database has no ${path}`);
+          return text;
+        },
+      }),
+    }),
     getSessionId: () => journal.sessionId,
     ensureOnDisk: async () => {
       onDisk.add(journal.sessionId);
@@ -608,6 +618,12 @@ export async function bootRecordedHost(
   await envoyExtension(
     {
       ...fixture.pi,
+      ...(database !== undefined && {
+        pi: {
+          findSessionFiles: async (id: string) =>
+            [...database.keys()].filter((path) => path.endsWith(`${id}.jsonl`)),
+        },
+      }),
       ...(options.pendingWork !== undefined && { agents: { list: () => [] } }),
       appendEntry: (customType: string, data: unknown) => {
         if (!tellsSaves) journal.refuse({ customType });

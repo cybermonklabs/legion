@@ -50,7 +50,7 @@ func writeArms(first int, nodes []Node, tuples []Tuple, claims []Claim, conditio
 	if err := refusePointersInArms(stated, claims); err != nil {
 		return "", nil, Uncaused{}, err
 	}
-	if err := refuseConversationInArms(nodes, tuples, claims); err != nil {
+	if err := refuseConversation("the arms of a caller's statement", nodes, tuples, claims); err != nil {
 		return "", nil, Uncaused{}, err
 	}
 	relations, values := splitTuples(tuples)
@@ -134,8 +134,7 @@ func writeArms(first int, nodes []Node, tuples []Tuple, claims []Claim, conditio
 	return strings.Join(arms, ",\n"), params, held, nil
 }
 
-func refuseConversationInArms(nodes []Node, tuples []Tuple, claims []Claim) error {
-	const how = "the arms of a caller's statement"
+func refuseConversation(how string, nodes []Node, tuples []Tuple, claims []Claim) error {
 	for index := range nodes {
 		if node := &nodes[index]; IsConversationKind(node.Type.Kind()) {
 			return conversationOutsideWrite(node.Type.Kind(), node.ID, how)

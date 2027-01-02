@@ -34,6 +34,8 @@ const IssueCommentCountStatementForTest = issueCommentCountStatement
 
 const IssueGatedStepsStatementForTest = issueGatedStepsStatement
 
+var IssueLinksAndMarkStatementForTest = issueLinksAndMarkStatement
+
 const IssueMapWalkBoundForTest = IssueMapWalkBound
 
 type IssuePageFieldsForTest struct {

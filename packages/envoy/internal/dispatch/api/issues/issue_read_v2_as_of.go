@@ -56,6 +56,7 @@ func IssueReadAbsentFields() []asof.AbsentField {
 		{Pointer: "/components/unknown", Reason: asof.ReasonComponents, StillRequired: requiredByComponentsLine},
 		{Pointer: "/plan_needed_by", Reason: selectedPlanNeedsAtTheCut},
 		{Pointer: "/children/*/plan_needs", Reason: selectedPlanNeedsAtTheCut},
+		{Pointer: "/requirements_as_nodes", Reason: asof.ReasonGraph},
 	}, asof.StillRequiring(sharedWithInboxRow, asof.AskFields("/open_asks/*"),
 		"/open_asks/*/anchor/block_id", "/open_asks/*/approval/documents",
 	), asof.DocumentFields("/artifacts/*"), asof.DocumentFields("/approval_gate/*"))
@@ -68,6 +69,7 @@ const requiredByComponentsLine = "The web app draws the components of an issue f
 // IssueReadV2AtTheCut finishes the /api/v2 answer of one issue read at a past time: it counts the task
 // items of the primary document then, and leaves out what no record of that time gives.
 func (s *Server) IssueReadV2AtTheCut(ctx context.Context, answer *IssueReadV2, trees bool) error {
+	asof.LeaveOut(ctx, "/requirements_as_nodes")
 	if answer.Components.Mode == "explicit" {
 		asof.LeaveOut(ctx, "/components/ids", "/components/unknown")
 	}

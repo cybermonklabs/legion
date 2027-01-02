@@ -37,7 +37,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.DocumentServiceDownRefusal, core.DocumentNewerContentRefusal,
 			core.PointerIndexOwedRefusal,
 			apicode.Refusal{Condition: apicode.DocumentOpenInRoom, Code: apicode.DocumentLive},
-			apicode.Refusal{Condition: apicode.DocumentHistoryLoads, Code: apicode.DocumentLoads},
+			apicode.Refusal{Condition: apicode.DocumentHistoryLoads, Code: apicode.DocumentLoads}, core.RequirementIsANodeRefusal,
 		)...)...)...),
 	}
 })

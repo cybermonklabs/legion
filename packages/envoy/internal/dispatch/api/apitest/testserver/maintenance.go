@@ -23,7 +23,7 @@ func OneTickOfMaintenance(t *testing.T, ticks *clocktest.Fake, pool *store.Pool,
 	first := ticks.Now().Add(usecases.MaintenanceSweepInterval)
 	go func() {
 		defer close(done)
-		usecases.RunMaintenanceSweepOnForTest(ctx, ticks, pool, usecases.MaintenanceSweepInterval, &apitest.StopAfterSweep{Leases: leases, Stop: stop})
+		usecases.RunMaintenanceSweepOnForTest(ctx, ticks, pool, usecases.MaintenanceSweepInterval, &apitest.StopAfterSweep{Leases: leases, Stop: stop}, "")
 	}()
 	ticks.AwaitArmedAt(t, "the maintenance loop's first tick", first)
 	ticks.Set(first)

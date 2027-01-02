@@ -15,7 +15,7 @@ import (
 )
 
 func (s *Server) issueAtTheCut(ctx context.Context, read *IssueDetail, trees bool) error {
-	asof.LeaveOut(ctx, "/design_gates", "/"+model.ReferencedByCountKey, "/conversation_nodes")
+	asof.LeaveOut(ctx, "/design_gates", "/"+model.ReferencedByCountKey, "/conversation_nodes", "/requirements_as_nodes")
 	asof.LeaveOut(ctx, "/pull_request")
 	asof.LeaveOut(ctx, "/plan_needs", "/plan_needed_by")
 	child := asof.ElementsOf("/children")

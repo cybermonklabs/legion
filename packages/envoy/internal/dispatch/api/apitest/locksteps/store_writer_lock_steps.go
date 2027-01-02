@@ -428,6 +428,64 @@ func (r *StoreWriterRig) IssuePatchForRun() apitest.StoreWriter {
 	}
 }
 
+// NodeOperationUnsettle is a person's unsettle of a settled requirement through the node-operations
+// route (conversationnodes.Apply): the issue's owner lock, then the issue's node row and the tuple
+// append that states a node it makes (graphstore.TakeIssueNodes), then the requirement's row,
+// which the op reads the node under (NodeRowLockSQL), then the write itself, whose node statement
+// takes the issue's row again, beside the requirement's. The issue's node is written
+// (RowExclusiveLock on graph_nodes) and the requirement's row only locked (RowShareLock), so the
+// table locks show the order of the two rows.
+func (r *StoreWriterRig) NodeOperationUnsettle() apitest.StoreWriter {
+	var requirement string
+	return apitest.StoreWriter{
+		Name: "conversationnodes.Apply, an unsettle",
+		Steps: []apitest.StoreStep{
+			apitest.OwnerLockStep(store.IssueOwner(r.Issue)),
+			{
+				Name: "the issue's node", Order: apitest.NodeStep,
+				Hold: apitest.HoldNodeRow(graphstore.KindIssue, &r.Issue), At: apitest.NodeWriteStatement,
+				Takes: []apitest.TableLock{{Table: "graph_nodes", Mode: apitest.RowExclusiveMode}},
+			},
+			{
+				Name: "the tuple append", Order: apitest.TupleStep,
+				Hold: holdTableWrites(r, "graph_tuples"), At: apitest.TupleAppendStatement,
+				Takes: []apitest.TableLock{{Table: "graph_tuples", Mode: apitest.RowExclusiveMode}},
+			},
+			{
+				Name: "the requirement's node", Order: apitest.NodeStep,
+				Hold: apitest.HoldNodeRow(graphstore.KindRequirement, &requirement), At: graphstore.NodeRowLockSQL,
+				Takes: []apitest.TableLock{{Table: "graph_nodes", Mode: apitest.RowShareMode}},
+			},
+		},
+		Ready: func(t *testing.T, ctx context.Context) apitest.StoreWriterRun {
+			posted := apitest.DispatchRequest(t, r.Handler, http.MethodPost, "/api/v1/issues/"+r.Issue+"/comments",
+				map[string]any{"body": r.fresh("What the requirement stands under")}, "alice")
+			if posted.Code != http.StatusCreated {
+				t.Fatalf("post the requirement's source: status=%d body=%s", posted.Code, posted.Body.String())
+			}
+			under := "dispatch://" + r.Issue + "/comment/" + apitest.DecodeBody[struct {
+				ID string `json:"id"`
+			}](t, posted).ID
+			created := apitest.DispatchRequest(t, r.Handler, http.MethodPost, "/api/v2/issues/"+r.Issue+"/node-operations", map[string]any{
+				"ops": []map[string]any{{"op": "create", "kind": "requirement", "text": r.fresh("Writes keep their order"), "under": under}},
+			}, "alice")
+			if created.Code != http.StatusOK {
+				t.Fatalf("write the settled requirement: status=%d body=%s", created.Code, created.Body.String())
+			}
+			address := apitest.DecodeBody[struct {
+				Nodes []struct {
+					Address string `json:"address"`
+				} `json:"nodes"`
+			}](t, created).Nodes[0].Address
+			requirement = strings.TrimPrefix(address, "dispatch://requirement/")
+			return apitest.StoreWriterRun{Write: func() error {
+				return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodPost, "/api/v2/issues/"+r.Issue+"/node-operations",
+					map[string]any{"ops": []map[string]any{{"op": "unsettle", "node": address}}}, "alice"), http.StatusOK)
+			}}
+		},
+	}
+}
+
 func (r *StoreWriterRig) AskEditForRun() apitest.StoreWriter {
 	return apitest.StoreWriter{
 		Name: "editAsk under a run",
@@ -912,7 +970,7 @@ func RequireEachStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *Sto
 						t.Errorf("%s held at %s already holds %s, which %s takes, a later step: it took %s before %s (it holds %v)",
 							writer.Name, step.Name, lock, other.Name, other.Name, step.Name, held)
 					}
-					if locked := rig.rowsLocked(t, ctx, backend, lock.Table); len(locked) > 0 {
+					if locked := rig.rowsLocked(t, ctx, backend, lock.Table); len(locked) > 0 && !takesTable(writer.Steps[:index+1], lock.Table) {
 						t.Errorf("%s held at %s has locked rows %v of %s, which %s takes, a later step: it took %s before %s",
 							writer.Name, step.Name, locked, lock.Table, other.Name, other.Name, step.Name)
 					}
@@ -931,6 +989,12 @@ func RequireEachStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *Sto
 		}
 		storetest.RequireNoMarkedCause(t, rig.Database, writer.Name+" let go at "+step.Name)
 	}
+}
+
+func takesTable(steps []apitest.StoreStep, table string) bool {
+	return slices.ContainsFunc(steps, func(step apitest.StoreStep) bool {
+		return slices.ContainsFunc(step.Takes, func(lock apitest.TableLock) bool { return lock.Table == table })
+	})
 }
 
 func (r *StoreWriterRig) rowsLocked(t *testing.T, ctx context.Context, backend uint32, table string) []string {

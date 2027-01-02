@@ -33,12 +33,11 @@ func causeOf(column string) string {
 // (queueConversationEnd). A caller that writes either kind holds the owner lock of the node's
 // issue (store.IssueOwner) for its whole transaction, as the node-operations route and the v1
 // state and settle routes do: the rules read the node without a row lock, so two writers of one
-// node never judge it at once.
+// node never judge it at once. A write of either kind also writes the node of each issue it is of,
+// in its own node statement (conversationIssues.take), so it holds the issue's row before any
+// requirement row, and then runs the hook OnConversationWritten set for those issues in tx.
 func Write(ctx context.Context, tx pgx.Tx, nodes []Node, tuples []Tuple) error {
-	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		QueueWrite(b, nodes, tuples)
-		return nil
-	})
+	return writeHooked(ctx, tx, nodes, tuples, nil)
 }
 
 // WriteCounted is Write, and answers how many rows its tuples and its nodes' base attributes added to
@@ -46,11 +45,25 @@ func Write(ctx context.Context, tx pgx.Tx, nodes []Node, tuples []Tuple) error {
 // lens's document are written by statements of their own, which it does not count.
 func WriteCounted(ctx context.Context, tx pgx.Tx, nodes []Node, tuples []Tuple) (int64, error) {
 	var appended int64
-	err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		queueConversationEnd(b, queueWrite(b, nodes, tuples, &appended))
-		return nil
-	})
+	err := writeHooked(ctx, tx, nodes, tuples, &appended)
 	return appended, err
+}
+
+func writeHooked(ctx context.Context, tx pgx.Tx, nodes []Node, tuples []Tuple, appended *int64) error {
+	taken := conversationIssues{}
+	issues, err := taken.take(ctx, tx, nodes, tuples)
+	if err != nil {
+		return err
+	}
+	var changed []conversationChange
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		changed = queueWrite(b, withIssues(issues, nodes), tuples, appended)
+		queueConversationEnd(b, changed)
+		return nil
+	}); err != nil {
+		return err
+	}
+	return conversationWrote(ctx, tx, changed, taken)
 }
 
 // WriteFunc is one write of WriteEach: a Write but for the end, which WriteEach judges once.
@@ -60,12 +73,19 @@ type WriteFunc func(nodes []Node, tuples []Tuple) error
 // judges the end of one: every check they change stands under no requirement it does not serve,
 // and every check of an issue they change serves a requirement that is not gone. A batch passes
 // through states one Write refuses, a requirement gone before the checks that serve it alone, and
-// is refused only for the state it ends in.
+// is refused only for the state it ends in. Each write writes the node of each issue it is of that
+// no write before it took, as Write does, and WriteEach then runs the hook OnConversationWritten
+// set once, for every issue they took.
 func WriteEach(ctx context.Context, tx pgx.Tx, writes func(write WriteFunc) error) error {
+	taken := conversationIssues{}
 	var changed []conversationChange
 	if err := writes(func(nodes []Node, tuples []Tuple) error {
+		issues, err := taken.take(ctx, tx, nodes, tuples)
+		if err != nil {
+			return err
+		}
 		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-			changed = append(changed, queueWrite(b, nodes, tuples, nil)...)
+			changed = append(changed, queueWrite(b, withIssues(issues, nodes), tuples, nil)...)
 			return nil
 		})
 	}); err != nil {
@@ -74,10 +94,58 @@ func WriteEach(ctx context.Context, tx pgx.Tx, writes func(write WriteFunc) erro
 	if len(changed) == 0 {
 		return nil
 	}
-	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		queueConversationEnd(b, changed)
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	return conversationWrote(ctx, tx, changed, taken)
+}
+
+// WrittenIssue is an issue whose requirements or checks a write changed. Settled is whether one of
+// them was settled before the write or is after it: a write that changes no such node leaves the
+// issue's settled nodes as they were.
+type WrittenIssue struct {
+	Key     string
+	Settled bool
+}
+
+// ConversationWritten runs in the transaction tx of a write of requirements and checks, once the
+// write is sent, for the issues they are of, whose node rows tx holds, in key order.
+type ConversationWritten func(ctx context.Context, tx pgx.Tx, issues []WrittenIssue) error
+
+var conversationWritten atomic.Pointer[ConversationWritten]
+
+// OnConversationWritten sets what Write and WriteEach run after a write of a requirement or a
+// check: specquery sets it when it is imported, so the spec revision of each node's issue moves
+// in the transaction of the write, while the store imports nothing above it. Unset, they run
+// nothing.
+func OnConversationWritten(hook ConversationWritten) { conversationWritten.Store(&hook) }
+
+func conversationWrote(ctx context.Context, tx pgx.Tx, changed []conversationChange, taken conversationIssues) error {
+	hook := conversationWritten.Load()
+	if len(changed) == 0 || len(taken) == 0 || hook == nil {
+		return nil
+	}
+	return (*hook)(ctx, tx, writtenIssues(changed, taken))
+}
+
+func writtenIssues(changed []conversationChange, taken conversationIssues) []WrittenIssue {
+	settled := map[string]bool{}
+	for _, change := range changed {
+		if change.touch != nil && change.touch.settled {
+			for _, issue := range change.touch.issues {
+				settled[issue] = true
+			}
+		}
+	}
+	keys := taken.keys()
+	issues := make([]WrittenIssue, len(keys))
+	for index, key := range keys {
+		issues[index] = WrittenIssue{Key: key, Settled: settled[key]}
+	}
+	return issues
 }
 
 func WriteState(ctx context.Context, tx pgx.Tx, roots []Node, state string, at time.Time, who model.Actor) ([]Node, error) {
@@ -104,8 +172,15 @@ func WriteState(ctx context.Context, tx pgx.Tx, roots []Node, state string, at t
 	return nodes, nil
 }
 
+// QueueWrite queues a write of nodes and tuples on b, a batch its caller sends. It refuses a
+// requirement or a check: Write and WriteEach run OnConversationWritten's hook once their batch is
+// sent, which a write in its caller's batch cannot.
 func QueueWrite(b *store.WriteBatch, nodes []Node, tuples []Tuple) {
-	queueConversationEnd(b, queueWrite(b, nodes, tuples, nil))
+	if err := refuseConversation("a write queued on its caller's batch", nodes, tuples, nil); err != nil {
+		queueRefusal(b, err)
+		return
+	}
+	queueWrite(b, nodes, tuples, nil)
 }
 
 func queueWrite(b *store.WriteBatch, nodes []Node, tuples []Tuple, appended *int64) []conversationChange {
