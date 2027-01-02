@@ -124,6 +124,7 @@ func (w *issuePatchWorld) stored(t *testing.T, key string) string {
 			'claimed_by', i.claimed_by, 'claimed', i.claimed_at is not null, 'closed', i.closed_at is not null,
 			'closes', (select coalesce(jsonb_agg(to_jsonb(c) order by c.answered_at), '[]') from issue_close_requests c where c.issue_key = i.key),
 			'messages', (select coalesce(jsonb_agg(m.body order by m.created_at), '[]') from messages m where m.issue_key = i.key),
+			'comments', (select coalesce(jsonb_agg(c.body order by c.created_at, c.body), '[]') from comments c where c.issue_key = i.key),
 			'events', (select jsonb_agg(jsonb_build_object('type', e.type, 'actor', e.actor, 'payload', e.payload, 'notify', e.notify) order by e.seq)
 				from events e where e.issue_key = i.key and e.type <> 'issue.created'))::text
 		from issues i where i.key = $1`, key).Scan(&held); err != nil {

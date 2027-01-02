@@ -95,7 +95,7 @@ func (s *server) judgesStoredSuccess(
 func (s *server) withRecovery(keyed core.KeyedRoute, route core.ApiRoute, recovery *routing.Recovery, judged bool) core.KeyedRoute {
 	if recovery != nil {
 		keyed.NeedsPoint = recovery.Replays == routing.ReplaysEach && !judged
-		keyed.Resumes, keyed.Refuse = recovery.Resumes, recovery.Refuse
+		keyed.Refuse = recovery.Refuse
 		keyed.Replay = s.recoveryReplay(route, recovery)
 	}
 	return keyed
