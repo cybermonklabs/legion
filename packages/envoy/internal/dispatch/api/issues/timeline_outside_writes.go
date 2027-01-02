@@ -67,13 +67,13 @@ var timelineOutsideWritesSQL = `/* timeline outside writes */
 		select e.created_at, e.type, e.actor from events e
 		where e.issue_key = p.issue_key and e.actor->>'kind' = 'session' and e.actor->>'id' = p.session_id
 		offset 0) e
-	where e.type <> all($2::text[])
+	where e.type = any($2::text[])
 	order by 1, 2, 3`
 
 // readTimelineOutsideWrites leaves out a write whose actor the issue's event feed shows viewer as
 // Dispatch's, so no span, count or title tells of it.
 func readTimelineOutsideWrites(ctx context.Context, q store.Queryer, keys, runSessions []string, viewer model.Viewer) ([]timelineOutsideWrite, error) {
-	rows, err := q.Query(ctx, timelineOutsideWritesSQL, keys, timelineNoWriteTypes, runSessions, contracts.LegionDaemonSessionPrefix)
+	rows, err := q.Query(ctx, timelineOutsideWritesSQL, keys, timelineWriteTypes, runSessions, contracts.LegionDaemonSessionPrefix)
 	if err != nil {
 		return nil, fmt.Errorf("read the sessions' writes on the timeline's issues: %w", err)
 	}
