@@ -4714,7 +4714,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The listener and the role service ask the same functions of `rolelease` (`group.go` and `move.go`) what to do while a group of roles can move: with two rules both could serve a role, or both could leave a message to the other.
   A caller hands in what it has read: the record as `roles.Group.Note` gives it, and the last cutoff of the group in its own store.
   `MayGoOn` says whether a side may go on with an act, `RouteCall` what it does with a call, and `Look` whether a claim, a renewal or a release counts once it is written.
-  `Place.Done` says which message of the listeners' log is done, `MayEndForAge` whether a message may end, and `GiveUpStop` which record ends a stop that has lasted for a second.
+  `Place.Done` says which message of the listeners' log is done, `MayEndForAge` whether a message may end, `GiveUpStop` which record ends a stop that has lasted for a second, and `MoveDied` (`dead_move.go`) whether a start time belongs to a move that has died.
   What nobody can tell is an answer of its own and the zero value: a caller hears "try again" then, and an act without a caller holds still.
   A side that does not serve a group gives a call that was passed on to it back as `unavailable`, with the header `native.RoleSideChangedHeader`: a release that does not know the header tries again, and could not read a new reason in the answer.
   Each copy that a mover writes names the number of its move, by the header `native.RoleMoveHeader` in the listeners' log and in `rolelease.CopyRecord` in a mailbox.
@@ -4748,13 +4748,18 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - While the record of a group says `moving`, a call for one of its roles waits up to four seconds, and is then served or passed on by the side that the record names (`roleservice.StopWait`).
   The calls that wait share one read of the record every 200 milliseconds.
   A group without a record is no stop, and its calls are `unavailable` at once.
+  The list of holders waits too, and after the four seconds it names the holders on the side that the group leaves, since nobody else can hold a role in a stop.
 
 - Each process reads the groups' records every five seconds also without a call, and every 200 milliseconds while a move is under way (`Engine.follow`).
   It gives up a stop that has had one number for a second, and the group goes back to the side that it was leaving.
   That write and the one with which a mover opens the other side replace the same revision in the first store, so only one of them counts.
+  A move that began an hour ago by the clock of the records' store, and that has not opened its goal, has died: a replica takes its start time and its goal out of the record under the next number.
+  Until then no message of the group ends by its age.
+  A move that has opened its goal keeps its start time at any age, because only a mover can finish it.
 
 - A call that a listener passed on goes to no listener again.
   If a listener serves the role by then, the answer is `unavailable` and names the number of the record in `Envoy-Role-Side-Changed`, and the listener reads the record again.
+  The list of holders never carries that header, since a listener asks for it in its own name and each page says who serves each group.
 
 - Role mail lies in four streams, and all mail of one role in one of them, by a number that `topology.RoleMailStreamOf` makes from the project and the role.
   Each stands and fails alone: while one has no leader, its own roles hear `unavailable`, and a pass does the work of the others and is not whole.
@@ -4768,6 +4773,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   When a project turns private, an answer that was judged before can still wait in a replica that stands still, so everybody else waits until the last older login of each service that hands out mail has ended.
 
 - The stores of the role service ask a stream's leader again where nobody answers, and send a write once.
+  The engine repeats one write, the put of a message: where the store did not confirm it, `Engine.Send` looks for the message at the leader and then puts it again under the same id, which stores it once.
+  It does so while its caller waits, and where that look gets no answer either the send is `maybe_stored`.
   A read of the leases, the groups, the presences or the private projects (`internal/rolestore`) asks three times in five seconds.
   A read of the mailbox (`internal/rolemailbox/jsstore`) asks five times, one second each.
   Its list of all mail begins with such a read of each stream, and then asks once for the list, with five seconds for the answer.
@@ -5068,6 +5075,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The dead letter of a role message that Envoy kept is built only by `internal/rolenotice`, for the listener and for a role service.
   The package imports only `internal/contracts`, `internal/id` and `listenerwire`, so it links no NATS.
   Where the role lane, the relay, a takeover or a hand-over ends a message because its next copy does not fit, the listener writes the letter itself (`cmd/listener/origin_copy.go`).
+  The role service's letter of an expiry names the 72 hours only if they lie between its two times, since a message that no server can read ends before them where the operator of a move says so.
   `internal/rolenotice` cuts a long field and refuses none, because a letter the bus refuses would end a message in silence.
   The role service builds each notice from what `native.StatedEnvelope` reads of the stored text, and from the text itself where that refuses it, because an older release can have stored a text that this one does not take.
   No dead letter gives the id of a session other than its reader and the session that its reader addressed, because the session that holds or held a role can be in a private project that the reader may not see.

@@ -129,6 +129,8 @@ Move in this order, so that each program finds what it uses:
    The service is ready without a group's record, but then each send to a role of that group hears `unavailable`.
    `envoy_role_service_group_stores_differ` is 1 until both buckets have both records, because nobody serves a group without a record, and an empty bucket counts like a lost one.
    Wait until `/readyz` answers 200.
+   Move no group before each replica runs a release that gives up a stop whose mover has died, as this one does.
+   Under an older one such a stop ends only once somebody starts the mover again, and until then every send and every call about a role of the group hears `unavailable`.
 
 5. The programs that send to it.
 
@@ -139,7 +141,8 @@ Go back in the other order:
 2. The role service: stop it.
    A release that does not know unnamed senders cannot read a message that one of them left for a role, and counts it in `envoy_role_service_unreadable_copies`.
    A release that does not know the fields `words`, `event_id` and `sent` of an outcome cannot read an outcome that has one of them, and holds its message back for up to 72 hours.
-   So once a group has moved to the role service, move the group back before you start such a release.
+   So once a group has moved to the role service, move the group back before you start such a release, or any other from before the program that moves a group.
+   Write a group's record with `envoy-role-service change-group` alone, also on the way back.
    Leave its stores where they are.
 
 3. The listeners.
@@ -249,8 +252,12 @@ Each group's record (`roles.Group`) names a side:
 - `listener`: this service passes a send and a `read` on to a listener, and every other call about a role hears `unavailable`.
   What a listener passed on goes to no second listener: a send, a claim, a release or a `read` of one hears `unavailable`, and nothing is stored or changed.
 
-- `moving`, or no record that counts: neither side takes anything, and each send and each call about a role hears `unavailable`.
+- `moving`: neither side takes anything, and each send and each call about a role waits up to 4 seconds until the record names a side again.
+  After that it hears `unavailable`.
+  A send that waits keeps one of the 32 places for running sends, so while 32 of them wait, a send to a role of the other group hears `unavailable` with `too_many_sends`, and its caller repeats it.
   A receipt or a refusal is still taken while the group leaves this service, since it ends a message that lies here.
+
+- No record that counts: neither side takes anything, and each send and each call about a role hears `unavailable` at once.
 
 - `service`: this service serves the group.
 
@@ -270,12 +277,14 @@ Nobody deletes a cutoff: without one each late write would count again.
 A message that nobody confirmed for 72 hours ends, and its sender is told, also where a listener serves its role: what this service keeps for a role stays here when the group of the role goes back.
 While a group moves, has no record or still has `started_at`, no message of its roles ends by its age, because a copy can lie on the other side too.
 It ends with the first pass after that.
+If a move dies before it opens the other side, a replica takes its `started_at` out of the record after an hour, and the log says `a move has died before it opened the other side`.
 A message whose end was written already, by its receipt, its refusal or its age, is still deleted while its group moves, and its sender is told of a refusal or an end by age.
 Where the group has no record, that waits too.
 
 Two calls are about no single role.
 `successors` gets its answer whatever the records say.
-`holders` lists the roles of the groups that this service serves and of a group that moves away from it, and hears `unavailable` while one of the two records is missing.
+`holders` lists the roles of the groups that this service serves, and hears `unavailable` while one of the two records is missing.
+While a group is `moving`, `holders` waits up to 4 seconds too, and after that it also lists the roles of a group that moves away from this service.
 Each page of `holders` names in `unreadable` every role of these whose lease the service cannot read or decode: that role can have a holder, so a reader keeps what it last knew of it and never takes it for free.
 With more than 100 of them, `holders` hears `unavailable`.
 
@@ -532,7 +541,8 @@ Four sends are kept only for a holder that runs: a `connected_only` one, a daemo
 To anyone else they are `refused`, as a listener refuses them.
 
 If a store fails while the service serves a send, the answer is `unavailable`, and its reason says whether the message can be stored.
-`maybe_stored` stands from the moment that the service hands the message to its stream of role mail: the caller sends the same words again under the same id, and hears what became of them.
+If the stream of role mail does not confirm the message, the service looks for it there and hands it over again under the same id, for up to 4 seconds.
+`maybe_stored` stands where that look gets no answer either, where those seconds are over, or where a store fails after the message was handed over: the caller sends the same words again under the same id, and hears what became of them.
 Without that reason, this call stored nothing.
 A caller that heard `maybe_stored` for an earlier try keeps its id whatever a later try answers, since a store that does not answer cannot say what the earlier one left.
 
@@ -718,7 +728,7 @@ One line has none: a listener that answers `role_pass_unavailable` has not prove
 | `unavailable`, `too_many_sends` | 32 sends ran in this process already. | With `no_answer` beside it, repair the slow listener. Alone, run more processes of this service. |
 | `unavailable`, `unreadable_answer` | A listener's answer, a refusal among them, is one that this release cannot read or pass on. | Compare the releases of the two. |
 | `unavailable`, `stores_unavailable` | The service could not read what the send needs, its stream of role mail is full, the role moves, or the service's clock and the stores' are more than 10 seconds apart. Nothing was stored. | Read the warning or the error of the same time in this service's log, and check NATS. The callers repeat the send under the same id. |
-| `unavailable`, `stores_maybe_stored` | The service handed the message to its stream of role mail, and then a store did not confirm a write or did not answer. The caller hears `maybe_stored`. | The same. A repeat under the same id finds the message and hears what became of it. |
+| `unavailable`, `stores_maybe_stored` | The service handed the message to its stream of role mail, and then a store did not answer, also not where the service looked for the message. The caller hears `maybe_stored`. | The same. A repeat under the same id finds the message and hears what became of it. |
 | `unavailable`, `listener_serves` | A listener passed the send on, and the record of the role's group names the listener. | A few in the seconds after a group has moved are normal. Else that listener reads another record than this service: find `through_listener` in the log, and compare `envoy_role_service_group_side`. |
 | `unavailable`, `sender_rate_limited` | One sender spent its limit, here or at the listener. | Find the `caller` in the log. The service itself needs nothing. |
 | `unavailable`, `listener_unavailable` | The listener answered `503`: it is at its own bound, it stops, it takes no role send now because its NATS connection was replaced or asks for no credential, NATS did not answer it, the stream does not store the role's kept lane, or it is full and refused to keep a message of Dispatch. | Read which in the listener's log line: its `outcome` is `role_pass_busy`, `listener_stopping`, `role_pass_unavailable`, `bus_unavailable`, `subject_not_deployed` or `stream_full`. A `role_pass_unavailable` line has no `publication_id`: find it by its time. A few at a listener's restart are normal. |
