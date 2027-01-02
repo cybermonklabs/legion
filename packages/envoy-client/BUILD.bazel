@@ -346,6 +346,46 @@ envoy_bun_test(
     tools = ["nats_servers"],
 )
 
+[
+    envoy_bun_test(
+        name = "en1_whole_%d" % index,
+        size = "small",
+        srcs = _NATIVE_SESSION_HUB_LIVE,
+        bun_args = [
+            "--timeout",
+            "45000",
+        ] + _NATIVE_SESSION_HUB_LIVE,
+        candidates = _TEST_SUPPORT,
+        data = _TEST_DATA,
+        env = {"LEGION_E2E": "1"},
+        reads = _RUNTIME_READS,
+        script = None,
+        tmpdir_left_empty = True,
+        tools = ["nats_servers"],
+    )
+    for index in range(70)
+]
+
+[
+    envoy_bun_test(
+        name = "en1_alone_%d" % index,
+        size = "small",
+        srcs = _NATIVE_SESSION_HUB_LIVE,
+        bun_args = [
+            "--timeout",
+            "45000",
+        ] + _NATIVE_SESSION_HUB_LIVE + ["-t", "EN1", "--rerun-each", "8"],
+        candidates = _TEST_SUPPORT,
+        data = _TEST_DATA,
+        env = {"LEGION_E2E": "1"},
+        reads = _RUNTIME_READS,
+        script = None,
+        tmpdir_left_empty = True,
+        tools = ["nats_servers"],
+    )
+    for index in range(30)
+]
+
 envoy_bun_test_shares(
     name = "bun_test_native_session_events",
     size = "small",
