@@ -5,9 +5,10 @@ what it refuses. A test that holds the excerpt, and not the manifest, keys on th
 an edit to another row, or to a comment on a line of its own, leaves the excerpt's bytes and the
 test's key as they were.
 
-That is a cache key and not a selection: on a pull request, bazel-diff still selects every test
-that holds an excerpt of a manifest the change edits, since it hashes the excerpt's inputs and not
-its output. Bazel then answers each such test from its cache wherever its excerpt came out the same.
+That is a cache key and not a selection: where CI selects with bazel-diff, on pushes to main and on
+the merge bot's staging pushes, bazel-diff still selects every test that holds an excerpt of a
+manifest the change edits, since it hashes the excerpt's inputs and not its output. Bazel then
+answers each such test from its cache wherever its excerpt came out the same.
 
 The rule lives apart from bazel/ci_tools.bzl, whose repository rules every tool fetch runs: an edit
 here re-runs no fetch.

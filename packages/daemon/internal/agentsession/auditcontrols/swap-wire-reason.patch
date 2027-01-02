@@ -1,0 +1,11 @@
+--- a/packages/envoy/legionacp/legionacp.go
++++ b/packages/envoy/legionacp/legionacp.go
+@@ -163,7 +163,7 @@ var stopReasons = map[string]acp.StopReason{
+ 	"done":             acp.StopReasonEndTurn,
+ 	"cancelled":        acp.StopReasonCancelled,
+ 	"context_overflow": acp.StopReasonMaxTokens,
+-	"output_limit":     acp.StopReasonMaxTokens,
++	"output_limit":     acp.StopReasonEndTurn,
+ 	"cost_limit":       acp.StopReasonMaxTurnRequests,
+ 	"step_limit":       acp.StopReasonMaxTurnRequests,
+ 	"refused_loop":     acp.StopReasonMaxTurnRequests,

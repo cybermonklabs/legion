@@ -14,4 +14,4 @@
 +	}
  	next, writing := r.Copy, *r.Copy.Writing
  	if Why(writing.Why) != Lost || writing.Noted {
- 		send, err := k.sending(c, r, true)
+ 		send, err := k.sending(c, r, !c.holds(r))

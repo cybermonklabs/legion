@@ -1,5 +1,6 @@
-import type { LegionIssueResponse, LegionIssueState } from "@legion/contracts";
 import type { LegionPhase } from "@legion/contracts/legion-api";
+
+import type { LegionIssueResponse, LegionIssueState } from "../../api/types";
 import { PHASE_WORDS } from "../issue-page/page-words";
 
 export const TRACK_STEPS = [

@@ -475,21 +475,14 @@ func LogStream(made nats.StreamConfig) nats.StreamConfig {
 	return cfg
 }
 
-// MailboxStream is the rig's ENVOY_MAILBOXES under identity: every native mailbox subject, three
-// copies on file, its oldest copies discarded beyond maxBytes so that a whole day's copies fit the
-// run's disk.
+// MailboxStream is the rig's ENVOY_MAILBOXES under identity: the stream that topology declares, but with its
+// oldest copies discarded beyond maxBytes, so that a whole day's copies fit the run's disk.
 func MailboxStream(maxBytes int64, identity string) nats.StreamConfig {
-	return nats.StreamConfig{
-		Name:      native.MailboxStream,
-		Subjects:  []string{native.SessionMailboxPrefix + ">", native.RoleMailboxPrefix + ">", native.MailboxFencePrefix + ">"},
-		Retention: nats.LimitsPolicy,
-		Storage:   nats.FileStorage,
-		Replicas:  3,
-		Discard:   nats.DiscardOld,
-		MaxBytes:  maxBytes,
-		MaxMsgs:   -1,
-		Metadata:  map[string]string{bus.StreamIDMetadataKey: identity},
-	}
+	stores := topology.Declared()
+	cfg := stores[slices.IndexFunc(stores, func(s topology.Store) bool { return s.Name() == native.MailboxStream })].Config()
+	cfg.Discard, cfg.MaxBytes = nats.DiscardOld, maxBytes
+	cfg.Metadata = map[string]string{bus.StreamIDMetadataKey: identity}
+	return cfg
 }
 
 // FanoutMaxBytes caps the rig's envoy_fanout, as production's.

@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"fmt"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -119,7 +118,7 @@ func newIdleTaskRig(t *testing.T, previous bool) *idleTaskRig {
 	runs := newTaskwayRuns()
 	runs.serve(taskway.NewAgents(), registry, r.sup.post, st, time.Now, quietLogger())
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, life: ctx, dispatch: client, dispatchProject: "LEGION", projectID: r.project,
-		outbox: &outbox{supervisor: r.sup}, agentRuns: runs, agentProgramRole: func(claim.Role) bool { return true }, log: quietLogger(), now: time.Now}
+		outbox: &outbox{supervisor: r.sup}, agentRuns: runs, agentProgramOf: everyRoleOnClaudeCode, log: quietLogger(), now: time.Now}
 	passes := make(chan error, 8)
 	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 		err := w.launchSelectedTask(ctx, snapshot, snapshot.Tasks[0])
@@ -131,7 +130,7 @@ func newIdleTaskRig(t *testing.T, previous bool) *idleTaskRig {
 	}
 	queue.life, w.taskIssues = ctx, queue
 	idles := countIdleReports(r.sup, w)
-	runs.decide(st, func(claim.Token) (supervise.Claim, bool) { return machine.Claim(), true }, givesWork, &startTaskAuthority{eligible: true})
+	runs.decide(st)
 	return &idleTaskRig{t: t, st: st, r: r, w: w, registry: registry, runs: runs, worker: worker, machine: machine, conn: conn, launch: launch, passes: passes, idles: idles}
 }
 
@@ -265,38 +264,6 @@ func TestANewAgentTurnBeforeTheTaskPassBindsAtItsIdleObservation(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.wantBoundAfterTurn()
-}
-
-func TestStartTaskWaitsForItsReservedLaunchBeforeTheSessionBinds(t *testing.T) {
-	t.Parallel()
-	r := newIdleTaskRig(t, false)
-	r.passWhileWorking("")
-	c := r.machine.Claim()
-	answer := r.runs.StartTask(t.Context(), r.worker, "pod-1", shimwire.LauncherStartTask{ID: "reserved", Generation: c.Generation, Session: c.Session})
-	if answer.State != shimwire.StartTaskWait || answer.Reason == "" || answer.Launch != nil {
-		t.Fatalf("reserved launch answer %+v, want wait with no launch", answer)
-	}
-	if !strings.Contains(answer.Reason, "End your turn now.") || strings.Contains(strings.ToLower(answer.Reason), "ask again") {
-		t.Fatalf("reserved launch reason %q must tell the agent to end its turn without asking again", answer.Reason)
-	}
-	for _, ask := range []shimwire.LauncherStartTask{
-		{ID: "earlier-run", Generation: c.Generation - 1, Session: c.Session},
-		{ID: "other-session", Generation: c.Generation, Session: "someone-else"},
-	} {
-		if answer := r.runs.StartTask(t.Context(), r.worker, "pod-1", ask); answer.State != shimwire.StartTaskNone {
-			t.Fatalf("a foreign run found the reserved launch: %+v", answer)
-		}
-	}
-	other, err := claim.AgentToken(r.r.project, custodyTestIssue, "other-agent")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.st.Pool().Exec(t.Context(), `update task_agent_launches set claim_token = $1 where binding_id = $2::uuid`, other, r.launch.BindingID); err != nil {
-		t.Fatal(err)
-	}
-	if answer := r.runs.StartTask(t.Context(), r.worker, "pod-1", shimwire.LauncherStartTask{ID: "other-claim", Generation: c.Generation, Session: c.Session}); answer.State != shimwire.StartTaskNone {
-		t.Fatalf("another claim's reservation kept this run waiting: %+v", answer)
-	}
 }
 
 func TestARestartThatFindsTheAgentTurnEndedBindsAtTheIdleObservation(t *testing.T) {

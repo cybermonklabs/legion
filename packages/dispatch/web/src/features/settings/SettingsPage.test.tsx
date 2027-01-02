@@ -1,5 +1,4 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import type { CredentialPendingResponse } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -13,6 +12,7 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import { stubUnrelatedQueries } from "../../__tests__/settings-page-queries";
 import { api } from "../../api/client";
+import type { CredentialPendingResponse } from "../../api/types";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { ADD_SOURCE_PATH } from "../issue/IssueComponentsLine";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

@@ -72,17 +72,21 @@ func TestASessionListKeepsItsOrderAndTakesTheOrderOfTheIDs(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET /api/v1%s: status=%d body=%s", path, response.Code, response.Body.String())
 		}
-		if page, _ := lists.page(t, "/api/v2"+path); !reflect.DeepEqual(page.Items, apitest.DecodeBody[[]map[string]any](t, response)) {
-			t.Errorf("GET /api/v2%s holds %v, want the rows of GET /api/v1%s: %s", path, page.Items, path, response.Body.String())
+		byDefault := newestFirst
+		if resource == "agents" {
+			byDefault = byID
+		}
+		if page, _ := lists.page(t, "/api/v2"+path+"?sort=-last_seen"); !reflect.DeepEqual(page.Items, apitest.DecodeBody[[]map[string]any](t, response)) {
+			t.Errorf("GET /api/v2%s?sort=-last_seen holds %v, want the rows of GET /api/v1%s: %s", path, page.Items, path, response.Body.String())
 		}
 		for _, read := range []struct {
 			name, query string
 			want        []string
 		}{
-			{"no sort", "", newestFirst},
-			{"no sort, a second page", "limit=2&offset=2", newestFirst[2:4]},
-			{"the default by its name", "sort=-last_seen", newestFirst},
-			{"the default reversed", "sort=last_seen", reversed(newestFirst)},
+			{"no sort", "", byDefault},
+			{"no sort, a second page", "limit=2&offset=2", byDefault[2:4]},
+			{"newest heartbeat first", "sort=-last_seen", newestFirst},
+			{"oldest heartbeat first", "sort=last_seen", reversed(newestFirst)},
 			{"by id", "sort=session_id", byID},
 			{"by id reversed", "sort=-session_id", reversed(byID)},
 			{"by id, a second page", "sort=session_id&limit=2&offset=2", byID[2:4]},
@@ -114,9 +118,7 @@ func TestASessionListKeepsItsOrderAndTakesTheOrderOfTheIDs(t *testing.T) {
 				}
 			})
 		}
-		for query, code := range map[string]apicode.Code{
-			"after=ses_a":                             apicode.InvalidQuery,
-			"after=":                                  apicode.InvalidQuery,
+		refusals := map[string]apicode.Code{
 			"sort=-last_seen&after=ses_a":             apicode.InvalidQuery,
 			"sort=last_seen&after=ses_a":              apicode.InvalidQuery,
 			"sort=-session_id&after=ses_a":            apicode.InvalidQuery,
@@ -124,7 +126,20 @@ func TestASessionListKeepsItsOrderAndTakesTheOrderOfTheIDs(t *testing.T) {
 			"sort=session_id&after=ses_a&offset=1":    apicode.InvalidQuery,
 			"sort=title":                              apicode.InvalidQuery,
 			"sort=session_id&before=ses_a":            apicode.QueryKeyUnknown,
-		} {
+		}
+		if resource == "agents" {
+			for _, query := range []string{"sort=-last_seen&after=ses_a", "sort=last_seen&after=ses_a", "sort=-session_id&after=ses_a", "sort=session_id&after=ses_a&offset=1"} {
+				refusals[query] = apicode.InvalidInput
+			}
+			t.Run("agents, after in the order that no sort names", func(t *testing.T) {
+				if _, ids := lists.page(t, "/api/v2/agents?after=ses_a"); !slices.Equal(ids, byID[2:]) {
+					t.Errorf("GET /api/v2/agents?after=ses_a holds %v, want %v", ids, byID[2:])
+				}
+			})
+		} else {
+			refusals["after=ses_a"], refusals["after="] = apicode.InvalidQuery, apicode.InvalidQuery
+		}
+		for query, code := range refusals {
 			t.Run(resource+" refuses "+query, func(t *testing.T) {
 				target := "/api/v2" + path + "?" + query
 				response := apitest.DispatchRequest(t, lists.handler, http.MethodGet, target, nil, "alice")
@@ -145,7 +160,7 @@ func TestAHeartbeatBetweenTwoPagesHidesNoSessionInTheOrderOfTheIDs(t *testing.T)
 			want        []string
 		}{
 			{"newest heartbeat first by offset", "ses_a", func(offset int, _ string) string {
-				return fmt.Sprintf("?limit=2&offset=%d", offset)
+				return fmt.Sprintf("?sort=-last_seen&limit=2&offset=%d", offset)
 			}, []string{"ses_e", "ses_d", "ses_d", "ses_c", "ses_b"}},
 			{"session_id by offset", "ses_e", func(offset int, _ string) string {
 				return fmt.Sprintf("?sort=session_id&limit=2&offset=%d", offset)

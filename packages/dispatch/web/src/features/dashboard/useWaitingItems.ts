@@ -1,3 +1,8 @@
+import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
+import { useMemo } from "react";
+
+import { api } from "../../api/client";
+import { issueCoverageQuery, issueOpenAsksQuery, issueQuery, whoAmIQuery } from "../../api/queries";
 import type {
   AskApprovalDocument,
   Comment,
@@ -8,13 +13,8 @@ import type {
   IssueDetails,
   MyRepliesResponse,
   MyReplyRow,
-} from "@legion/contracts";
-import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
-import { api } from "../../api/client";
-import { issueCoverageQuery, issueOpenAsksQuery, issueQuery, whoAmIQuery } from "../../api/queries";
+} from "../../api/types";
 import { compareTimestamps, isTimestamp, newestTimeFirst } from "../../lib/timestamps";
-import { decisionBlockId } from "../decision-card/change-anchor";
 import { approvalDocuments } from "../doc/approval-documents";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
@@ -33,12 +33,6 @@ export type WaitingIssue = Pick<
   "artifacts" | "key" | "primary_artifact_id" | "project" | "verification_artifact_id"
 >;
 
-export interface NodeStateRead {
-  readonly id: string;
-  readonly block_id?: string;
-  readonly state: string;
-}
-
 export interface WaitingReads {
   readonly viewer: string | undefined;
   readonly issue: WaitingIssue | undefined;
@@ -47,7 +41,6 @@ export interface WaitingReads {
   readonly changes: readonly ChangeComment[] | undefined;
   readonly coverage: IssueCoverage | undefined;
   readonly replies: Pick<MyRepliesResponse, "rows"> | undefined;
-  readonly nodes?: readonly NodeStateRead[];
 }
 
 type IssueDocument = NonNullable<IssueDetails["artifacts"]>[number];
@@ -100,14 +93,8 @@ export function readersTurn(
 export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
   const { viewer, issue } = reads;
   if (viewer === undefined) return [];
-  const overtaken = new Set(
-    (reads.nodes ?? [])
-      .filter((node) => node.state === "overtaken")
-      .flatMap((node) => (node.block_id === undefined ? [node.id] : [node.id, node.block_id]))
-  );
-
   const readersAsks = readersTurn(
-    (reads.asks ?? []).filter((ask) => ask.state === "open" && !overtaken.has(ask.id)),
+    (reads.asks ?? []).filter((ask) => ask.state === "open"),
     viewer
   );
   const askTime = (ask: IssueAskRow) =>
@@ -161,9 +148,9 @@ export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
   const isStatement = issue === undefined ? () => false : coverageStatements(issue, reads.coverage);
   const decisions: WaitingItem[] = changesRead
     ? (reads.decisions?.entries ?? []).flatMap((decision) => {
-        const block = decisionBlockId(decision) ?? decision.node.id;
+        const node = decision.node.id;
         return inReviewList(decision, isStatement, changed.has(decision.ref)) &&
-          !overtaken.has(block)
+          decision.state !== "overtaken"
           ? [
               {
                 at: newest([
@@ -171,7 +158,7 @@ export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
                   ...(decision.shaped ?? []).map((link) => link.created_at),
                 ]),
                 decision,
-                id: block,
+                id: node,
                 kind: "decision" as const,
               },
             ]

@@ -3,12 +3,12 @@
 # must fail: TestANewSessionWaitsOnlyForTheSessionsWithoutACopy
 --- a/packages/envoy/internal/catchup/duties/comparison.go
 +++ b/packages/envoy/internal/catchup/duties/comparison.go
-@@ -337,7 +337,7 @@
- 	if len(r.uncopied) > stores.DutyMaxOpen {
- 		return nil
+@@ -398,7 +398,7 @@
+ 	if of, err := stores.DecodeCompared(duty.UncopiedFor); err != nil || of.SameStores(r.stores) {
+ 		return err
  	}
 -	open := slices.Clone(r.uncopied)
 +	open := []string{}
- 	marked, err := naming(duty.UncopiedFor, stores.Compared{LogID: r.stores.LogID, RecordsID: r.stores.RecordsID})
- 	if err != nil {
- 		return err
+ 	for _, session := range duty.Open {
+ 		if slices.Contains(r.unnamed, session) && !slices.Contains(open, session) {
+ 			open = append(open, session)

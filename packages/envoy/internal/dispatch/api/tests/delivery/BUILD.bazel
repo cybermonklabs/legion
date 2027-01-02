@@ -30,6 +30,9 @@ go_test(
     ],  # keep
     deps = [
         "//packages/envoy/checknames",
+        "//packages/envoy/cipheroauth",
+        "//packages/envoy/ciphertoken",
+        "//packages/envoy/ciphertoken/ciphertokentest",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/commitid",
@@ -37,8 +40,6 @@ go_test(
         "//packages/envoy/dispatchwire/issues",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
@@ -76,6 +77,7 @@ go_test(
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/goingrun",
         "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/graphstore/graphseedtest",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
         "//packages/envoy/internal/dispatch/httpanswer",
         "//packages/envoy/internal/dispatch/itemblocks",

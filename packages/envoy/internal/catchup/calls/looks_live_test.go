@@ -338,6 +338,27 @@ func TestALookNeverNamesAnotherPersonsSession(t *testing.T) {
 		require.Equal(t, []string{native.SessionMailGapKindLost, reader, ""}, []string{gaps[0].Kind, gaps[0].Session, gaps[0].To}, row.name)
 		require.Equal(t, look.Since, gaps[0].Since, row.name)
 	}
+
+	const asker, reader, replaced = "ses_a", "ses_r", "ses_t"
+	s.starts(asker, reader, replaced)
+	s.hearsLater(asker, replaced)
+	look := s.isLookedFor(replaced, asker)
+	s.handsOver(replaced, reader)
+	s.changeRecord(asker, func(record *stores.Session) { record.Gaps = nil })
+	network := testnats.StartProxy(t, s.cluster.URLs()[0])
+	p := s.equips(s.startReplica(network.URL()))
+	held := network.Withhold(recordsBucket+"replaced."+reader, "")
+	ended := make(chan error, 1)
+	go func() { ended <- p.goesThrough(replaced) }()
+	testwait.Receive(t, "the end of the look to have compared the persons", held.Held())
+	s.belongsToAnother(asker)
+	held.Release()
+	require.NoError(t, testwait.Receive(t, "the end of the look", ended))
+	s.isNotLookedFor(replaced)
+	gaps := s.gaps(asker)
+	require.Len(t, gaps, 1)
+	require.Equal(t, []string{native.SessionMailGapKindLost, asker, ""}, []string{gaps[0].Kind, gaps[0].Session, gaps[0].To})
+	require.Equal(t, look.Since, gaps[0].Since)
 }
 
 func TestASessionThatWentBackIsToldOnce(t *testing.T) {

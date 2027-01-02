@@ -115,7 +115,7 @@ test("attributes on a wrapper strictly between an anchored block's root and cont
         attrs: { blockId: { default: null } },
         content: "inline*",
         group: "block",
-        toDOM: (node) => ["div", { "data-block-id": node.attrs.blockId }, ["p", 0]],
+        toDOM: (node) => ["div", { "data-block-id": node.attrs.blockId }, ["section", ["p", 0]]],
       },
       text: { group: "inline" },
     },
@@ -127,12 +127,11 @@ test("attributes on a wrapper strictly between an anchored block's root and cont
     new Map<number, AnchoredBlockHost>(),
     () => {}
   );
-  const wrapper = view.dom.firstElementChild;
+  const wrapper = view.dom.querySelector("section");
   const content = view.contentDOM;
   if (wrapper === null || content === undefined) {
     throw new Error("the anchored view has no wrapper or content hole");
   }
-  expect(wrapper).not.toBe(view.dom);
   expect(wrapper).not.toBe(content);
   expect(view.dom.contains(wrapper)).toBe(true);
   expect(wrapper.contains(content)).toBe(true);

@@ -659,6 +659,38 @@ func TestThePassLeavesADocumentWhoseRoomIsHeld(t *testing.T) {
 	}
 }
 
+func TestThePassLeavesADocumentWhoseOlderVersionWaitsForItsWords(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := storetest.Open(t)
+	id := seedDocument(t, db, "WRD", "WRD-1", 1, "words")
+	texts := distinctTexts("words", 3)
+	writeVersions(t, db, id, texts)
+	if _, err := db.Pool.Exec(ctx, `update artifact_versions set search = null where artifact_id = $1::uuid and number = 1`, id); err != nil {
+		t.Fatalf("take the words of version 1 out: %v", err)
+	}
+	if report := passOnce(t, db, versions.DefaultPassLimits); report.Skipped != 1 || report.Changed != 0 || report.Failed != 0 {
+		t.Errorf("while version 1 waits for its words, the call reported %+v; want the document skipped and no change", report)
+	}
+	if owed, claimed := markOf(t, db, id); !owed || claimed {
+		t.Errorf("the document's mark is owed %t, claimed %t; want owed and unclaimed", owed, claimed)
+	}
+	if filled, err := db.FillVersionWords(ctx); err != nil || filled.Number != 1 {
+		t.Fatalf("FillVersionWords: version %d, %v; want version 1", filled.Number, err)
+	}
+	passToTheEnd(t, db, versions.DefaultPassLimits)
+	requireTheRule(t, db.Pool, id, texts)
+	requireTexts(t, db.Pool, id, texts)
+	var words bool
+	if err := db.Pool.QueryRow(ctx, `select bool_and(search = document_version_words(artifact_version_text(artifact_id, number)))
+		from artifact_versions where artifact_id = $1::uuid`, id).Scan(&words); err != nil {
+		t.Fatalf("read the versions' words: %v", err)
+	}
+	if !words {
+		t.Error("a version does not hold the words of its text once the pass is done")
+	}
+}
+
 func TestThePassRepacksWhileALockHoldsItsSweep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

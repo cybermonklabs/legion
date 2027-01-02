@@ -14,13 +14,15 @@ var searchRecordKeyColumns = []RowSecurityColumn{
 	{Name: "maker_project_key", Type: "text"},
 }
 
+const milestoneRecordType = "milestone.recorded"
+
 var ownerlessEventTypes = []string{
 	"access_group.changed", "check_in.reminded", "github_repository.invalidated", "message.accepted", "message.answered",
-	"message.created", "message.deleted", "message.delivery", "message.edited", "message.withdrawn", "plan.recorded",
+	"message.created", "message.deleted", "message.delivery", "message.edited", "message.withdrawn", milestoneRecordType, "plan.recorded",
 	"priority.updated", "references.published", "step.recorded", "user_agent_state.updated",
 }
 
-var recordEventTypes = []string{"step.recorded", "plan.recorded", "check_in.reminded"}
+var recordEventTypes = []string{"step.recorded", "plan.recorded", "check_in.reminded", milestoneRecordType}
 
 func recordParent(types []string) RowSecurityParent {
 	return rowOf("issues", "t.type in ("+QuoteLiterals(types)+")"+recordIssueOn)
@@ -42,7 +44,7 @@ var judgedEventTypes = []string{
 	"issue.pull_request_attribution_changed", "issue.pull_request_closed", "issue.released", "issue.role_failed",
 	"issue.role_holders_changed", "issue.stopped", "issue.updated", "merge_bot.group_recorded",
 	"merge_window.stack_lending_changed", "message.accepted", "message.answered", "message.created", "message.deleted",
-	"message.delivery", "message.edited", "message.withdrawn", "node.changed", "plan.recorded", "priority.updated",
+	"message.delivery", "message.edited", "message.withdrawn", milestoneRecordType, "node.changed", "plan.recorded", "priority.updated",
 	"project.access_changed", "project.controller_changed", "project.created", "project.updated",
 	"references.published", "result.recorded", "result.retracted", "result.superseded", "role.undelivered",
 	"settings.architecture_source.updated", "settings.project_default_assignee.updated",
@@ -53,7 +55,7 @@ var judgedEventTypes = []string{
 }
 
 var contentRelations = []string{
-	"agent_sessions", "answer_agreements", "architecture_snapshots", "architecture_sources",
+	"agent_sessions", "agreements", "architecture_snapshots", "architecture_sources",
 	"artifact_deletions", "artifact_retirements", "artifact_reviews", "artifact_version_counts",
 	"artifact_version_forms", "artifact_versions", "artifacts", "ask_block_state", "ask_block_texts",
 	"ask_blocks", "ask_followers", "ask_rewrites", "asks", "broadcasts", "check_result_retractions",
@@ -116,14 +118,10 @@ func claimantOf() from {
 	}
 }
 
-const unnamedHolderWaits = `t.kind = 'issue' and t.target_project_keys is null and t.copied_project_keys is not null
-  and (t.project_key is not null or t.owner is not null)
-  and not exists (select from public.going_request_sources agent where agent.request_id = t.request_id and agent.kind = 'session')`
-
 // GoingRunShapeWithSources is the first shape of a stored run (goingrun.Shape) whose run row names the projects of
 // everything that the run has read, before the run stores what it made from it. Nothing says where the steps, frames and
-// plans of an earlier shape come from, so their keys stay unfinished. No server works on a run of a later shape than its
-// own, so none adds such rows to a run of this shape.
+// plans of an earlier shape come from, so they are closed. No server works on a run of a later shape than its own, so none
+// adds such rows to a run of this shape.
 const GoingRunShapeWithSources = 2
 
 var goingRunRecords = []string{"going_run_steps", "going_run_events", "going_plans"}
@@ -295,6 +293,9 @@ func init() {
 	event.EveryProjectReader = true
 	RowSecurityClasses["events"] = event
 	documentRevisionSources(RowSecurityClasses)
+	placeDirectPosts(RowSecurityClasses)
+	closeUnplacedRows(RowSecurityClasses)
+	judgeReplyPreviews(RowSecurityClasses)
 	addressed := RowSecurityClasses["messages"]
 	addressed.reachesUnseen = true
 	RowSecurityClasses["messages"] = addressed
@@ -315,14 +316,7 @@ func goingEvidenceSourcePresent(classes RowSecurityList, name string, read stamp
 		if parent.Table == "agent_sessions" {
 			placed = "p.project_key is not null"
 		}
-		exists := "exists (select from public." + parent.Table + " p where " + parent.On + ")"
-		if placed != "" {
-			exists = "exists (select from public." + parent.Table + " p where (" + parent.On + ") and " + placed + ")"
-		}
-		if read != nil {
-			exists = read.exists(parent, placed)
-		}
-		sources = append(sources, exists)
+		sources = append(sources, read.exists(parent, placed))
 	}
 	present := "(" + strings.Join(sources, " or ") + ")"
 	if name == "going_events" {

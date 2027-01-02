@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
@@ -98,4 +99,18 @@ func testRewriteOfTheVectors(t *testing.T, version int, laidOutSQL string) {
 			}
 		})
 	}
+}
+
+func awaitMigrationLockWait(t *testing.T, store *Store, writer uint32) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("the runner's backend to wait on the writer's lock (backend %d)", writer), func() (bool, bool) {
+		var waiting bool
+		if err := store.Pool.QueryRow(context.Background(), `
+			select exists (select 1 from pg_stat_activity
+			where pid in (`+runnerBackend+`) and $2 = any(pg_blocking_pids(pid)))
+		`, migrationLockKey, int32(writer)).Scan(&waiting); err != nil {
+			t.Fatalf("read pg_stat_activity and pg_locks: %v", err)
+		}
+		return waiting, waiting
+	})
 }

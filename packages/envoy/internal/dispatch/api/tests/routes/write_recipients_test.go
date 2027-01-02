@@ -762,6 +762,76 @@ func TestWriteRecipientsLeaveOutTheEventsOfAHiddenProject(t *testing.T) {
 	named("bob", map[string]any{"status": "todo", "reason": "The work waits."})
 }
 
+func TestWriteRecipientsLeaveOutASessionThatGetsNoCopyOfALimitedMembersWrite(t *testing.T) {
+	t.Parallel()
+	f := newRecipientFixture(t)
+	const withLogin, withoutLogin = "with-login", "without-login"
+	apitest.SeedExec(t, f.db, "make bob a limited member", `insert into people (email, member_kind) values ('bob', 'restricted') on conflict (email) do update set member_kind = excluded.member_kind`)
+	apitest.SeedExec(t, f.db, "let bob see RECIP", `insert into project_access (project_key, principal_kind, principal, added_by) values ('RECIP', 'person', 'bob', '{"kind":"user","id":"alice"}')`)
+	apitest.SeedExec(t, f.db, "say where each session worked", `insert into session_projects (session_id, project_key) select unnest($1::text[]), 'RECIP' on conflict do nothing`,
+		[]string{"recipient", withLogin, withoutLogin})
+	apitest.SeedExec(t, f.db, "make two sessions bob's own and record what their logins named", `insert into agent_sessions (id, person, target_project_keys) values ($1, 'bob', '{RECIP}'), ($2, 'bob', '{OTHER}')`,
+		withLogin, withoutLogin)
+	apitest.SeedExec(t, f.db, "sign both in for bob", `insert into session_owners (session_id, login) values ($1, 'bob'), ($2, 'bob')`, withLogin, withoutLogin)
+	f.mu.Lock()
+	f.interests = map[string][]string{
+		withLogin:    {"notifications.dispatch.issue." + f.issue + ".>"},
+		withoutLogin: {"notifications.dispatch.issue." + f.issue + ".>"},
+	}
+	f.mu.Unlock()
+	for login, want := range map[string][]string{"alice": {"recipient", withLogin, withoutLogin}, "bob": {withLogin}} {
+		answer := audienceOf(t, f.request(t, http.MethodPost, "/api/v1/issues/"+f.issue+"/comments",
+			map[string]any{"body": "Who gets this?"}, false, uuid.NewString(), false, login))
+		var sessions []string
+		for _, item := range answer.Items {
+			if item.Kind == "session" {
+				sessions = append(sessions, item.ID)
+			}
+		}
+		slices.Sort(sessions)
+		if !slices.Equal(sessions, want) {
+			t.Errorf("the answer to %s names the sessions %q, want %q", login, sessions, want)
+		}
+	}
+}
+
+func TestWriteRecipientsLeaveOutAFollowerWhosePersonMayNotSeeTheProject(t *testing.T) {
+	t.Parallel()
+	f := newRecipientFixture(t)
+	const ofMember, ofOutsider = "of-a-member", "of-an-outsider"
+	apitest.SeedExec(t, f.db, "say where each session worked", `insert into session_projects (session_id, project_key) select unnest($1::text[]), 'RECIP' on conflict do nothing`,
+		[]string{"recipient", ofMember, ofOutsider})
+	apitest.SeedExec(t, f.db, "tie two sessions to their people", `insert into session_owners (session_id, login) values ($1, 'alice'), ($2, 'bob')`, ofMember, ofOutsider)
+	f.mu.Lock()
+	f.interests = map[string][]string{
+		ofMember:   {"notifications.dispatch.issue." + f.issue + ".>"},
+		ofOutsider: {"notifications.dispatch.issue." + f.issue + ".>"},
+	}
+	f.mu.Unlock()
+	for _, row := range []struct {
+		name, change string
+		want         []string
+	}{
+		{"while everybody sees the project", `select 1`, []string{ofMember, ofOutsider, "recipient"}},
+		{"once it is private", `update projects set visibility = 'private', owner = 'alice' where key = 'RECIP'`, []string{ofMember, "recipient"}},
+		{"once bob is on its list", `insert into project_access (project_key, principal_kind, principal, added_by) values ('RECIP', 'person', 'bob', '{"kind":"user","id":"alice"}')`,
+			[]string{ofMember, ofOutsider, "recipient"}},
+	} {
+		apitest.SeedExec(t, f.db, row.name, row.change)
+		answer := audienceOf(t, f.request(t, http.MethodPost, "/api/v1/issues/"+f.issue+"/comments", map[string]any{"body": "Who gets this?"}, false, uuid.NewString(), false))
+		var sessions []string
+		for _, item := range answer.Items {
+			if item.Kind == "session" {
+				sessions = append(sessions, item.ID)
+			}
+		}
+		slices.Sort(sessions)
+		if !slices.Equal(sessions, row.want) {
+			t.Errorf("%s the answer names the sessions %q, want %q", row.name, sessions, row.want)
+		}
+	}
+}
+
 // Unmarked events use the current route on replay, not the route at commit.
 func TestWriteRecipientsReplayUsesStoredEventAndCurrentRoute(t *testing.T) {
 	t.Parallel()
@@ -929,15 +999,20 @@ func TestWriteRecipientsNameOnlyPeopleWhoCanReadTheAsk(t *testing.T) {
 	assigned := f.write(t, "/api/v1/issues", map[string]any{
 		"project": "RECIP", "title": "Check the delivery", "assignee": "bob",
 	}, false)["key"].(string)
+	question := map[string]any{"question": "Is the delivery on time?"}
+	asked := f.write(t, "/api/v1/issues/"+assigned+"/asks", question, false)["id"]
 	if _, err := f.db.Pool.Exec(t.Context(), `update projects set visibility = 'private', owner = 'alice' where key = 'RECIP'`); err != nil {
 		t.Fatalf("make the project private: %v", err)
 	}
 	for _, tc := range []struct {
-		issue string
-		want  []string
-	}{{assigned, nil}, {f.issue, []string{"alice"}}} {
-		answer := audienceOf(t, f.request(t, http.MethodPost, "/api/v1/issues/"+tc.issue+"/asks",
-			map[string]any{"question": "Is the delivery on time?"}, false, uuid.NewString(), true))
+		path string
+		body map[string]any
+		want []string
+	}{
+		{assigned + "/comments", map[string]any{"body": "It is late.", "ask_id": asked}, nil},
+		{f.issue + "/asks", question, []string{"alice"}},
+	} {
+		answer := audienceOf(t, f.request(t, http.MethodPost, "/api/v1/issues/"+tc.path, tc.body, false, uuid.NewString(), true))
 		var people []string
 		for _, item := range answer.Items {
 			if item.Kind == "person" && item.State == "inbox" {
@@ -945,7 +1020,7 @@ func TestWriteRecipientsNameOnlyPeopleWhoCanReadTheAsk(t *testing.T) {
 			}
 		}
 		if !answer.Known || !slices.Equal(people, tc.want) {
-			t.Errorf("Inbox recipients of the ask on %s: %v (known=%t), want %v", tc.issue, people, answer.Known, tc.want)
+			t.Errorf("Inbox recipients of the write to %s: %v (known=%t), want %v", tc.path, people, answer.Known, tc.want)
 		}
 	}
 }
@@ -1115,38 +1190,34 @@ func TestWriteRecipientsUnresolvedRoleMentionsRemainUnknown(t *testing.T) {
 
 func TestWriteRecipientsPreserveBroadcastRecipientArrays(t *testing.T) {
 	t.Parallel()
-	for _, version := range []string{"v1", "v2"} {
-		t.Run(version, func(t *testing.T) {
-			f := newRecipientFixture(t)
-			response := f.request(t, http.MethodPost, "/api/"+version+"/broadcasts", map[string]any{
-				"body": "A compatible broadcast.", "delivery": "btw", "session_ids": []string{"recipient"},
-			}, false, uuid.NewString(), false)
-			if response.Code != http.StatusCreated {
-				t.Fatalf("broadcast: %d %s", response.Code, response.Body.String())
-			}
-			var oldReader struct {
-				Recipients []struct {
-					SessionID string `json:"session_id"`
-				} `json:"recipients"`
-			}
-			if err := json.Unmarshal(response.Body.Bytes(), &oldReader); err != nil {
-				t.Fatal(err)
-			}
-			if len(oldReader.Recipients) != 1 || oldReader.Recipients[0].SessionID != "recipient" {
-				t.Fatalf("broadcast copies changed: %s", response.Body.String())
-			}
-			var newReader struct {
-				Audience *model.WriteRecipients `json:"write_recipients"`
-			}
-			if err := json.Unmarshal(response.Body.Bytes(), &newReader); err != nil {
-				t.Fatal(err)
-			}
-			if newReader.Audience == nil || !newReader.Audience.Known {
-				t.Fatalf("broadcast audience absent: %s", response.Body.String())
-			}
-			if !slices.ContainsFunc(newReader.Audience.Items, func(item model.WriteRecipient) bool { return item.Kind == "session" && item.ID == "recipient" }) {
-				t.Fatalf("broadcast omitted its receiving session: %#v", newReader.Audience)
-			}
-		})
+	f := newRecipientFixture(t)
+	response := f.request(t, http.MethodPost, "/api/v2/broadcasts", map[string]any{
+		"body": "A compatible broadcast.", "delivery": "btw", "session_ids": []string{"recipient"},
+	}, false, uuid.NewString(), false)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("broadcast: %d %s", response.Code, response.Body.String())
+	}
+	var oldReader struct {
+		Recipients []struct {
+			SessionID string `json:"session_id"`
+		} `json:"recipients"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &oldReader); err != nil {
+		t.Fatal(err)
+	}
+	if len(oldReader.Recipients) != 1 || oldReader.Recipients[0].SessionID != "recipient" {
+		t.Fatalf("broadcast copies changed: %s", response.Body.String())
+	}
+	var newReader struct {
+		Audience *model.WriteRecipients `json:"write_recipients"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &newReader); err != nil {
+		t.Fatal(err)
+	}
+	if newReader.Audience == nil || !newReader.Audience.Known {
+		t.Fatalf("broadcast audience absent: %s", response.Body.String())
+	}
+	if !slices.ContainsFunc(newReader.Audience.Items, func(item model.WriteRecipient) bool { return item.Kind == "session" && item.ID == "recipient" }) {
+		t.Fatalf("broadcast omitted its receiving session: %#v", newReader.Audience)
 	}
 }

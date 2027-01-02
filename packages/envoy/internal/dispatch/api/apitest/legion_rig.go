@@ -4,8 +4,9 @@ package apitest
 
 import (
 	"net/http/httptest"
-	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 )
 
 const (
@@ -42,7 +43,7 @@ func RequireRefused(t *testing.T, response *httptest.ResponseRecorder, status in
 		t.Fatalf("status=%d body=%s, want %d %s", response.Code, response.Body.String(), status, code)
 	}
 	for _, name := range names {
-		if !strings.Contains(refusal.Error, name) {
+		if !graphstoretest.NamesAsAWord(refusal.Error, name) {
 			t.Errorf("the refusal %q does not name %q", refusal.Error, name)
 		}
 	}

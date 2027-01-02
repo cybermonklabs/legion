@@ -26,10 +26,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"document that does not exist or is of a project the caller does not see.",
 		Handler:  (&Server{Server: s}).listArtifactSubscribersV2,
 		Resource: "subscribers", Kind: routing.KindCollection, Key: "{session_id}",
-		Query:       artifactSubscribersV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[conversationkit.Subscriber]{}},
-		IDs:         documentkit.V2DocumentIDs(),
-		Refusals:    core.ListRefusals(core.ProjectDocumentRefusals(core.EnvoyListenerRefusals(core.DocumentDeletedRefusal, core.SessionPositionRefusal)...)...),
-		RefusalForm: routing.RefusalProblem,
+		Query:    artifactSubscribersV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[conversationkit.Subscriber]{}},
+		IDs:      documentkit.V2DocumentIDs(),
+		Refusals: core.ListRefusals(core.ProjectDocumentRefusals(core.EnvoyListenerRefusals(core.DocumentDeletedRefusal, core.SessionPositionRefusal)...)...),
 	}
 })

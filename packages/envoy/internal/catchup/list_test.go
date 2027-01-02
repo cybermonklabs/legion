@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/calls"
 	"github.com/sjawhar/envoy/internal/catchup/duties"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
+	"github.com/sjawhar/envoy/internal/catchup/search"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -56,8 +57,15 @@ type fakeCalls struct {
 	mail    func(caller calls.Caller, request native.SessionMailRequest) (native.SessionMailPage, error)
 	receipt func(caller calls.Caller, request native.SessionReceiptRequest) (native.SessionPlaces, error)
 	refuse  func(caller calls.Caller, request native.SessionRefuseRequest) (native.SessionRefuseResult, error)
+	page    func(ctx context.Context, request native.SessionReadRequest) (calls.StoredPage, search.Cleanup, error)
+	one     func(asked native.SessionReadOneRequest) (calls.StoredOne, error)
 	stands  func(session string) (native.HeartbeatMail, error)
 	follows func()
+	owed    func(session string, programs []map[string]uint64) (*calls.Owed, error)
+	report  func(session string, stopped lists.Case) (calls.Report, error)
+	again   func(request calls.GiveAgainRequest) (calls.Given, error)
+	place   func(session string) (calls.PlaceSet, error)
+	ends    func(session string, request native.MoveEndRequest) (native.MoveEndResult, error)
 	asked   atomic.Int64
 }
 
@@ -88,6 +96,16 @@ func (f *fakeCalls) Refuse(_ context.Context, _ stores.Conns, caller calls.Calle
 	return f.refuse(caller, request)
 }
 
+func (f *fakeCalls) ReadPage(ctx context.Context, _ stores.Conns, _ calls.Searcher, _ calls.Caller, request native.SessionReadRequest) (calls.StoredPage, search.Cleanup, error) {
+	f.asked.Add(1)
+	return f.page(ctx, request)
+}
+
+func (f *fakeCalls) ReadOne(_ context.Context, _ stores.Conns, _ calls.Caller, asked native.SessionReadOneRequest) (calls.StoredOne, error) {
+	f.asked.Add(1)
+	return f.one(asked)
+}
+
 func (f *fakeCalls) MailStands(_ context.Context, _ stores.Conns, session string) (native.HeartbeatMail, *calls.Followed, error) {
 	f.asked.Add(1)
 	mail, err := f.stands(session)
@@ -105,6 +123,30 @@ func (f *fakeCalls) FollowUp(context.Context, stores.Conns, *calls.Followed) err
 func (f *fakeCalls) NamesStand(context.Context, *stores.Store, string) error { return nil }
 
 func (f *fakeCalls) GoThrough(context.Context, *stores.Store, string) error { return nil }
+
+func (f *fakeCalls) OldestOwed(_ context.Context, _ stores.Conns, session string, programs []map[string]uint64) (*calls.Owed, error) {
+	return f.owed(session, programs)
+}
+
+func (f *fakeCalls) Report(_ context.Context, _ stores.Conns, session string, stopped lists.Case) (calls.Report, error) {
+	f.asked.Add(1)
+	return f.report(session, stopped)
+}
+
+func (f *fakeCalls) GiveAgain(_ context.Context, _ stores.Conns, request calls.GiveAgainRequest) (calls.Given, error) {
+	f.asked.Add(1)
+	return f.again(request)
+}
+
+func (f *fakeCalls) SetPlace(_ context.Context, _ stores.Conns, session string) (calls.PlaceSet, error) {
+	f.asked.Add(1)
+	return f.place(session)
+}
+
+func (f *fakeCalls) EndByMove(_ context.Context, _ stores.Conns, session string, request native.MoveEndRequest) (native.MoveEndResult, error) {
+	f.asked.Add(1)
+	return f.ends(session, request)
+}
 
 type waveClock struct{ *clocktest.Fake }
 

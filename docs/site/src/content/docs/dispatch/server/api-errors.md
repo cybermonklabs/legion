@@ -5,18 +5,18 @@ title: API errors
 A Dispatch API refusal holds `code`, which identifies it, and `error`, which describes it for a person.
 Under `/api/v2`, and under `/api/internal`, which holds the calls of Dispatch's own programs, it is a problem (RFC 9457), served as `application/problem+json`: `type`, `title`, `status` and `detail` come before its `code`, its `error` and its other members.
 Its `detail` equals its `error`, and its `type` names the code's entry in [Problem types](/legion/dispatch/reference/problems/).
-Some refusals keep `{code, error}` under `application/json`: each refusal outside these two, and those that [What a route keeps](/legion/dispatch/reference/api/#what-a-route-keeps) names.
+Some refusals keep `{code, error}` under `application/json`: most refusals outside these two, and the others that [What a route keeps](/legion/dispatch/reference/api/#what-a-route-keeps) names.
 
 Clients should branch on `code`, not the message in `error`, except for `DOCUMENT_LIVE` and `INSERT_DOES_NOT_FIT` (below) and at a path outside `/api/v1`, `/api/v2` and `/api/internal`, whose missing route answers `404 NOT_FOUND` with the message prefix `no route for `.
 A missing route answers `404 NO_ROUTE` under `/api/v2` and `/api/internal`, and `410 API_V1_ENDED` under `/api/v1`.
 A route that `/api/v2` had and has no longer answers `410 API_ROUTE_ENDED`: its `hint` is the route that took its place, or `GET /api/v2` where none did.
 For a request of the web app, `hint` holds the whole text that `error` holds for every other caller, and `error` tells the person to reload the page.
-The `/api/v1` addresses that [`routes.AwaitedAPIV1Routes`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/routes/router.go) names, which a released client calls before any build serves them, keep `404 NOT_FOUND` with that prefix.
+The `/api/v1` addresses that [`routes.AwaitedAPIV1Routes`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/routes/api_v1_ended.go) names, which a released client calls before any build serves them, keep `404 NOT_FOUND` with that prefix.
 A `404` can also stand for an item that the caller cannot see, and a short ID never lists a candidate from a project the caller cannot see.
 
 For the API's refusal codes and their comments, read [`apicode`](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/api/apicode) or, from `packages/envoy`, run `go doc -all ./internal/dispatch/api/apicode`.
 [Problem types](/legion/dispatch/reference/problems/) lists each code that `/api/v2` answers, with its status, its meaning and the conditions the routes declare for it.
-For a v2 operation's declared refusal codes and statuses, read `x-refusal-codes`, or where it has none its description, in its file under [`dispatch-openapi-v2/paths/`](https://github.com/cybermonklabs/legion/tree/main/packages/contracts/schemas/dispatch-openapi-v2/paths).
+For a v2 operation's declared refusal codes and statuses, read `x-refusal-codes` in its file under [`dispatch-openapi-v2/paths/`](https://github.com/cybermonklabs/legion/tree/main/packages/contracts/schemas/dispatch-openapi-v2/paths).
 
 Never change the name or the status that a code answers under `/api/v1`, because clients of that version read both.
 The Legion daemon ends some outbox rows by status and code together, for example on `STEP_WRITER` at 403 and on `STEP_OTHER_ISSUE` or `PLAN_OTHER_ISSUE` at 409 (`recordRefused` in `packages/daemon/internal/daemon/outbox.go`).
@@ -68,7 +68,7 @@ Retry the close after `503 ISSUE_CHECKS_UNREADABLE` or `503 ISSUE_CHECKS_CHANGED
 If the refusal asks you to save the issue's links, repository, or parent separately, save that change before you retry.
 `409 PARENT_CONTENDED` means that the issues the close would change moved at every attempt, and that nothing was written.
 Read the issue and retry; with an `Idempotency-Key`, keep the same key.
-`503 WRITE_CONFLICT` means that other writes changed the parents or the dependencies that the close reads at every attempt, or that the database ended the close because it and another write waited for each other.
+`503 WRITE_CONFLICT` means that other writes changed the parents or the dependencies that the close reads at every attempt, or that the close met another write in the database and Dispatch could not finish it in a new run.
 Wait for the seconds of `Retry-After` and send the same request again.
 A close of one issue wrote nothing.
 A status change with `include_children` goes issue by issue: the changes that its answer lists stand, and the same request goes on after them.

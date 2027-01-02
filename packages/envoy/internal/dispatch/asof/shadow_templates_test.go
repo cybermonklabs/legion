@@ -21,6 +21,12 @@ func TestEachShadowsTemplateWritesItsDefinition(t *testing.T) {
 				t.Errorf("Shadows(%s, %s) differs from its Definition's member %s", raw, table, difference(got, members[index]))
 			}
 		}
+		for _, recorded := range workflowRecordShadows {
+			want := recorded.Table + " as not materialized (" + recorded.Definition(literal) + ")"
+			if got := Shadows(cut.WithWorkflowRecords(), recorded.Table); got != want {
+				t.Errorf("Shadows(%s with workflow records, %s) differs from its Definition's member %s", raw, recorded.Table, difference(got, want))
+			}
+		}
 		if got, want := Shadows(cut, ShadowedTables()...), strings.Join(members, ",\n"); got != want {
 			t.Errorf("Shadows(%s, every shadowed table) differs from every Definition's member %s", raw, difference(got, want))
 		}

@@ -8,7 +8,7 @@ import (
 
 var (
 	ActorKind            = both("ACTOR_KIND", http.StatusBadRequest, "A bearer caller's body names no actor of kind session with an id, or the id of a session that writes in its own name is over 1,024 bytes.")
-	ActorSessionMismatch = both("ACTOR_SESSION_MISMATCH", http.StatusForbidden, "The session or actor the request names does not match its authority: for example a credential or request already acting for one session names another writer or session, a notice actor does not equal the credential-proven session, or a credential acting for a person names a session another person's credential proved theirs.")
+	ActorSessionMismatch = both("ACTOR_SESSION_MISMATCH", http.StatusForbidden, "The session or actor the request names does not match its authority: for example a credential or request already acting for one session names another writer or session, a notice actor does not equal the credential-proven session, or a credential acting for a person names a Legion daemon's session or one that another person's credential proved theirs.")
 )
 
 var (

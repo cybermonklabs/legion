@@ -11,17 +11,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // A world with test hooks writes its documents through a document service of its own
-// (callerHookedDocuments), which appends a hook's update and settles it a moment after the hook
+// (callerfixture.CallerHookedDocuments), which appends a hook's update and settles it a moment after the hook
 // answers. The settle after a request waits for that service too, so the settlement is charged to
 // the hook's request on every side and not raced into the next request.
 func TestTheSettleAfterAHookWaitsForTheHookedDocumentService(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true})
-	callerHookedDocuments(t, served, &deps, database)
+	callerfixture.CallerHookedDocuments(t, served, &deps, database)
 	watched := slices.ContainsFunc(testserver.QuietServersOn(database.Pool.Config().ConnConfig.Database), func(quiet *testserver.QuietServer) bool {
 		return quiet.Documents != nil && api.ServerDepsForTest(served).Docs == quiet.Documents
 	})

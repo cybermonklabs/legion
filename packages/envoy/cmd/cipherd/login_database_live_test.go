@@ -87,7 +87,8 @@ func TestEveryUseOfTheLoginsTablesIsInTheDatabaseThatItsSettingNames(t *testing.
 
 	for table, want := range map[string]int{
 		"nats_hold": 1, "nats_hold_log": 3, "connection_label_key": 1,
-		"session_paths": 1, "session_path_changes": 1, "session_path_refusals": 1, "session_lists": 1, "nats_cuts": 1, "nats_login_schema_migrations": 5,
+		"session_paths": 1, "session_path_changes": 1, "session_path_refusals": 1, "session_lists": 1, "nats_cuts": 1, "nats_login_schema_migrations": 7,
+		"login_database": 1, "login_contacts": 0,
 	} {
 		if got := rowsOf(t, login, table); got != want {
 			t.Errorf("the login's database holds %d rows of %s, want %d", got, table, want)
@@ -461,7 +462,7 @@ func TestACopyOpensThePoolsOfASignInWholeOnlyForAHub(t *testing.T) {
 
 		s.start(t, settings(slowToOpen))
 		var readEnds int
-		if err := connectTo(t, loginURL).QueryRow(t.Context(), `select count(*) from pg_stat_activity where datname = current_database() and query ~ 'nats_(ended|cuts)'
+		if err := connectTo(t, loginURL).QueryRow(t.Context(), `select count(*) from pg_stat_activity where datname = current_database() and query ~ 'nats_(ended|cuts|cut_looks)|^(select generation|update|delete from).*session_list_looks'
 			and pid <> pg_backend_pid()`).Scan(&readEnds); err != nil {
 			t.Fatal(err)
 		}

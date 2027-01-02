@@ -1,5 +1,4 @@
-import type { DecisionEntry, DisplayTree, IssueAskRow, IssueDetails } from "@legion/contracts";
-import { CLEARANCE_FOR_28 } from "@legion/design/ui";
+import { XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import {
   type FocusEvent,
   type ReactNode,
@@ -9,7 +8,9 @@ import {
   useRef,
   useState,
 } from "react";
+
 import { primarySpec } from "../../api/issue-cache";
+import type { DecisionEntry, DisplayTree, IssueAskRow, IssueDetails } from "../../api/types";
 import { ownStopOf } from "../../components/focus-place";
 import { useHeldThroughPress } from "../../hooks/useHeldThroughPress";
 import { pageHairBorder } from "../../theme/classes";
@@ -102,7 +103,7 @@ function StaleItem({
   issue: IssueDetails;
 }): ReactNode {
   return (
-    <div className={`flex flex-wrap items-center gap-2 ${CLEARANCE_FOR_28}`}>
+    <div className={`flex flex-wrap items-center gap-2 ${XL_CLEARANCE_FOR_28}`}>
       <span className={`text-sm font-medium ${pageInkText}`} {...pageChrome}>
         {document.id === issue.primary_artifact_id ? PRESET_NAMES.spec : PRESET_NAMES.verification}
       </span>

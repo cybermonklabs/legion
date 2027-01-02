@@ -1,5 +1,4 @@
 import { beforeAll, expect, jest, spyOn } from "bun:test";
-import type { DispatchEvent } from "@legion/contracts";
 import { createProofEditor, type ProofEditorHandle } from "@legion/proof-editor";
 import { TextSelection, Y } from "@legion/proof-editor/testing";
 import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -17,6 +16,7 @@ import { documentIssueQuery } from "../../api/issue-query";
 import { liveSocketFor } from "../../api/live-socket";
 import { APP_QUERY_DEFAULTS } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS } from "../../api/query-refresh";
+import type { DispatchEvent } from "../../api/types";
 import { classifyIssueQueryParagraph, DocumentParagraphs } from "../doc/document-paragraphs";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

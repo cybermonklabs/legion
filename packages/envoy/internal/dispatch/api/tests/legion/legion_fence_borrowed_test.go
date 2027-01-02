@@ -21,10 +21,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
-	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -40,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -150,7 +152,7 @@ func borrowedRouteInventory(t *testing.T) {
 	t.Helper()
 	mounted, covered := map[string]bool{}, map[string]bool{}
 	mux := http.NewServeMux()
-	for _, route := range apptest.ReadOnlyTable() {
+	for _, route := range core.RoutesAndEntries(apptest.ReadOnlyTable()) {
 		if route.Method == http.MethodGet || !core.AdmitsDelegationForTest(core.ApiRoutePolicyForTest(route), route.Method) {
 			continue
 		}
@@ -562,7 +564,7 @@ func TestARaiseOvertakesABorrowedTokensWrite(t *testing.T) {
 					t.Fatal(err)
 				}
 				if point.name == beforeTie {
-					_, err = hold.Exec(t.Context(), `select pg_advisory_xact_lock(hashtext($1), hashtext($2::text))`, store.SessionOwnerLock, rig.Person)
+					_, err = advisorystore.LockSessionOwners([]string{rig.Person}).Exec(t.Context(), hold)
 				} else {
 					err = rig.Deps.Events.LockOwners(t.Context(), hold, model.Event{IssueKey: &project.Issue})
 				}
@@ -746,8 +748,7 @@ func TestABorrowedTokenRevokedWhileTheSessionsRecordWaits(t *testing.T) {
 				if err := hold.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&holder); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := hold.Exec(t.Context(), `select pg_advisory_xact_lock(hashtext($1), hashtext($2::text))`,
-					store.SessionOwnerLock, rig.Person); err != nil {
+				if _, err := advisorystore.LockSessionOwners([]string{rig.Person}).Exec(t.Context(), hold); err != nil {
 					t.Fatal(err)
 				}
 				observed, spent := testserver.AuthCounts(t, registry), testserver.AuthSum(t, registry, core.AuthBrokerTokenForTest)
@@ -760,7 +761,7 @@ func TestABorrowedTokenRevokedWhileTheSessionsRecordWaits(t *testing.T) {
 				waits := time.Now()
 				switch change {
 				case "revoked":
-					form := url.Values{"token": {rig.Token}, "client_id": {ciphertoken.ExchangeClientID}}
+					form := url.Values{"token": {rig.Token}, "client_id": {cipheroauth.ExchangeClientID}}
 					request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, fixture.URL+"/v1/oauth/revoke", strings.NewReader(form.Encode()))
 					if err != nil {
 						t.Fatal(err)

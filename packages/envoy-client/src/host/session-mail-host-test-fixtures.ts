@@ -3,9 +3,10 @@ import { keyedLayer } from "../../test/keyed-layer";
 import { Timeline } from "../../test/native/role-mail-runs/timeline";
 import { bearerCredential } from "../bearer";
 import { type DeliveryReplyArgs, type DispatchDelivery, postDeliveryReply } from "../delivery";
-import { DispatchServiceError } from "../dispatch-http";
+import { DispatchServiceError, type UnsubscribeRequest } from "../dispatch-http";
 import type { HostWord, RoleGiven, RoleName } from "../native/host";
-import type { SessionGap } from "../native/session-news";
+import type { SessionGap, TopicChange } from "../native/session-news";
+import { FollowedTopics } from "./followed-topics";
 import { digestOfWords, type HandledIdentity } from "./identity";
 import { createStoreHold } from "./record-delivery";
 import { createRecordRuntime, type RecordRuntime } from "./record-runtime";
@@ -19,6 +20,7 @@ import type {
   Unavailable,
 } from "./records";
 import { BINDING, deterministicStore, found, T0 } from "./records-test-fixtures";
+import { createTopicTurns } from "./removals";
 import type { SessionGiven, SessionItem, SessionNews } from "./session-mail";
 import {
   type Acceptance,
@@ -34,6 +36,7 @@ import {
   type StopEnd,
   unsavedLines,
 } from "./session-mail-host";
+import { recordLost } from "./session-mail-news";
 import { createSessionOutage, type SessionOutage } from "./session-outage";
 
 const SETTLE_TURNS = 10_000;
@@ -216,6 +219,91 @@ export const list = (...topics: readonly string[]): NonNullable<SessionNews["lis
 
 export type NewRecord = Pick<HostRecord, "kind" | "payload">;
 
+const ISSUE_TOPIC = "notifications.dispatch.issue.ACME-7";
+const TEAM_TOPIC = "notifications.team.alpha";
+
+export const REMOVED = {
+  eventId: "dispatch-7",
+  named: `${ISSUE_TOPIC}.>`,
+  topics: [ISSUE_TOPIC, `${ISSUE_TOPIC}.>`],
+  team: TEAM_TOPIC,
+  seed: {
+    kind: "follow-change",
+    payload: {
+      operation: "replace",
+      topics: [ISSUE_TOPIC, `${ISSUE_TOPIC}.>`, TEAM_TOPIC],
+      native: {
+        list: {
+          topics: [ISSUE_TOPIC, `${ISSUE_TOPIC}.>`, TEAM_TOPIC],
+          leavesOut: [],
+          at: SAVED_AT,
+        },
+      },
+    },
+  } satisfies NewRecord,
+};
+
+export function removalMessage(id = "removal"): MessageItem {
+  const by = { kind: "user", id: "alice" };
+  const notice = {
+    ...message(id).envelope,
+    event_id: REMOVED.eventId,
+    source: "dispatch",
+    payload: JSON.stringify({
+      issue_key: "ACME-7",
+      type: "subscription.removed",
+      created_at: new Date(T0).toISOString(),
+      actor: by,
+      notify: true,
+      payload: { session_id: SESSION, by, topics: [REMOVED.named] },
+    }),
+  };
+  return itemOf(id, notice, {});
+}
+
+export class RemovalAgent {
+  readonly followed: FollowedTopics;
+  readonly handed: TopicChange[] = [];
+  readonly steps: string[] = [];
+  readonly removals: NonNullable<SessionMailHostSetup["removals"]>;
+  open: readonly UnsubscribeRequest[] = [];
+  readonly #turns = createTopicTurns(() => T0);
+
+  constructor(...topics: readonly string[]) {
+    this.followed = new FollowedTopics(topics);
+    this.removals = {
+      dispatch: async () => ({
+        unsubscribeRequests: async () => {
+          this.steps.push("list");
+          return this.open;
+        },
+        reportUnsubscribeRequest: async (_session, eventId) => {
+          this.steps.push(`report ${eventId}`);
+        },
+      }),
+      followed: this.followed,
+      turns: this.#turns,
+      isFollowed: (topic) => this.followed.has(topic),
+      isFollowedAfter: (topic, askedAt) => this.#turns.isFollowedAfter(topic, askedAt),
+      inTurn: (_topics, ask) => ask(),
+      takeOut: async (ended) => {
+        for (const topic of ended) this.followed.delete(topic);
+      },
+      log: () => undefined,
+      handOn: (changes) => this.handed.push(...changes),
+    };
+  }
+
+  get asks(): readonly string[] {
+    return this.handed.map(({ kind, topic }) => `${kind} ${topic}`);
+  }
+
+  follow(...topics: readonly string[]): void {
+    for (const topic of topics) this.followed.add(topic);
+    this.#turns.follow(topics);
+  }
+}
+
 export const STOP_WORDS = { "not-run": "it did not run", "not-known": "it may have run" };
 
 export class ReplyRoute {
@@ -301,12 +389,15 @@ export class World {
   replyRoute: ReplyRoute | undefined;
   onPlace: () => void = () => undefined;
   isNeverShown = false;
+  readonly rejects = new Set<string>();
   readonly rejectsOnce = new Set<string>();
   readonly drops = new Map<string, Promise<void>>();
   mayHaveSeen: boolean | Promise<boolean> = false;
   knowsHandOver = false;
   savesHandOver = false;
   stillHandling: SessionMailHarness["stillHandling"] = () => undefined;
+  takeOver: NonNullable<SessionMailHarness["takeOver"]> = () => undefined;
+  readonly owes = new Map<string, () => Promise<void>>();
   takesBack: "as it is" | "not-known" | "seen" = "as it is";
   readonly askedBackForStop: boolean[] = [];
   takingBack: Promise<void> | undefined;
@@ -422,9 +513,14 @@ export class World {
     return process;
   }
 
-  async openBeside(): Promise<Process> {
+  async startWithLostRecord(options: Partial<SessionMailHostSetup> = {}): Promise<Process> {
+    this.seed({ kind: "native-session", payload: recordLost(this.timeline.now()) });
+    return this.start(options);
+  }
+
+  async openBeside(options: Partial<SessionMailHostSetup> = {}): Promise<Process> {
     const process = this.#next();
-    await process.open({});
+    await process.open(options);
     return process;
   }
 
@@ -523,7 +619,6 @@ export class Process {
       log: (line) => logged.push(line),
       newId: this.#newId,
       startsFirst: false,
-      record: "kept",
       recordOf: async (session) => this.#world.earlier.get(session)?.openRecord(),
     };
   }
@@ -657,7 +752,7 @@ export class Process {
         effect.reject(new NeverShownError("the harness cannot show it"));
         return;
       }
-      if (world.rejectsOnce.delete(text)) {
+      if (world.rejects.has(text) || world.rejectsOnce.delete(text)) {
         const error = new Error("the harness takes nothing now");
         admitted.reject(error);
         effect.reject(error);
@@ -697,11 +792,12 @@ export class Process {
       [...lines, words].join("\n");
     return {
       stopWords: STOP_WORDS,
-      show: (message, begin) => {
+      show: (message, begin, owe) => {
         const { identity, rendered, lines, startsTurn } = message;
         world.shown.push(message);
         const words =
           rendered.delivery?.body ?? rendered.envelope?.payload_summary ?? rendered.content;
+        if (owe !== undefined) world.owes.set(words, owe);
         const text = wordsOf(lines, startsTurn ? words : `(card) ${words}`);
         return this.#place(identity, text, undefined, world.savesHandOver ? begin : undefined);
       },
@@ -784,6 +880,7 @@ export class Process {
       knowsHandOver: () => world.knowsHandOver,
       mayHaveSeen: async () => world.mayHaveSeen,
       stillHandling: (identity) => world.stillHandling(identity),
+      takeOver: (identity) => world.takeOver(identity),
     };
   }
 }

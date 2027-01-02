@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://legion.dev/schemas/launcher.schema.json",
-  "description": "The launcher's local connection, and the requests that the dispatch command saves on the disk.\n\nThe launcher is the program that starts an agent and holds its conversation over ACP. It serves one Unix socket for each agent, so the socket says which agent asks. An Envoy plugin asks for turn, conversation and stop, and so does Envoy's tool server for a program without a plugin. The dispatch command asks for agent, start-task and declare-wait. A session that no launcher started has no socket, and works without it.\n\nThe connection carries one JSON object on each line, in UTF-8. A line has no limit: an image is part of its line. Each request has a new id, each line of an answer repeats it, and answers can come in any order. Each side ignores a field that it does not know. A line that the launcher cannot read gets no answer. A version goes up when one side could no longer read the other: a new request, a new answer, a new value or a new required field. A new optional field does not raise it.",
+  "description": "The launcher's local connection, and the requests that the dispatch command saves on the disk.\n\nThe launcher is the program that starts an agent and holds its conversation over ACP. It serves one Unix socket for each agent, so the socket says which agent asks. An Envoy plugin asks for turn, conversation and stop, and so does Envoy's tool server for a program without a plugin. The dispatch command asks for agent and declare-wait, and takes the agent's task from Dispatch itself. A session that no launcher started has no socket, and works without it.\n\nThe connection carries one JSON object on each line, in UTF-8. A line has no limit: an image is part of its line. Each request has a new id, each line of an answer repeats it, and answers can come in any order. Each side ignores a field that it does not know. A line that the launcher cannot read gets no answer. A version goes up when one side could no longer read the other: a new request, a new answer, a new value or a new required field. A new optional field does not raise it.",
   "$defs": {
     "Version": {
       "description": "The version of the connection, in the v of each request.",
@@ -19,10 +19,6 @@
       "description": "How long the launcher waits for the agent program to say that a turn stopped, before it answers not-known.",
       "const": 3500
     },
-    "DaemonTimeoutMs": {
-      "description": "How long the launcher waits for the daemon, before it answers start-task with wait. The dispatch command waits a little longer than this.",
-      "const": 30000
-    },
     "Request": {
       "description": "One request on the connection.",
       "oneOf": [
@@ -30,7 +26,6 @@
         { "$ref": "#/$defs/ConversationRequest" },
         { "$ref": "#/$defs/StopRequest" },
         { "$ref": "#/$defs/AgentRequest" },
-        { "$ref": "#/$defs/StartTaskRequest" },
         { "$ref": "#/$defs/DeclareWaitRequest" }
       ]
     },
@@ -103,16 +98,6 @@
         "v": { "$ref": "#/$defs/Version" },
         "id": { "description": "New for each request.", "type": "string" },
         "kind": { "const": "agent" }
-      }
-    },
-    "StartTaskRequest": {
-      "description": "Asks whether the agent may start the task that waits for it. A repeat by the same launch of the agent gives the same task. While a saved report has no final answer, the launcher first sends it to Dispatch, and answers wait when it still has none. Otherwise the agent would get the same task again and repeat its work.",
-      "type": "object",
-      "required": ["v", "id", "kind"],
-      "properties": {
-        "v": { "$ref": "#/$defs/Version" },
-        "id": { "description": "New for each request.", "type": "string" },
-        "kind": { "const": "start-task" }
       }
     },
     "DeclareWaitRequest": {
@@ -261,7 +246,7 @@
       "oneOf": [{ "$ref": "#/$defs/AgentIdentity" }, { "$ref": "#/$defs/VersionRefused" }]
     },
     "AgentIdentity": {
-      "description": "Which agent this is. The task_issue, task_key, team_run, attempt, launch and binding_id come together, and are absent while the agent has no launch of a task. They are those of the last may-start that the agent got since it was started, so a late report on older work cannot end a newer attempt.",
+      "description": "Which agent this is. Which task it has is in the file that TaskFile names, in the directory of saved.",
       "type": "object",
       "required": ["id", "state", "role", "session", "saved"],
       "properties": {
@@ -273,92 +258,10 @@
         },
         "role": { "description": "The agent's role.", "type": "string" },
         "session": { "description": "The ID of the agent's session.", "type": "string" },
-        "task_issue": {
-          "description": "The key of the issue of the task. It can be another one than issue, because a team can take a task of another issue. It is the issue of a saved request, and the one in the path of a report.",
-          "type": "string"
-        },
-        "task_key": {
-          "description": "The key of the task in the plan of its issue. Dispatch wants it for a wait. A launcher that does not know it leaves it out.",
-          "type": "string"
-        },
-        "team_run": {
-          "description": "The ID of the run of the team that took the task, a UUID. Dispatch wants it for a wait. A launcher that does not know it leaves it out.",
-          "type": "string"
-        },
-        "attempt": {
-          "description": "The ID of this try at the task, a UUID. It is the run in the path of a report to Dispatch.",
-          "type": "string"
-        },
-        "launch": {
-          "description": "The number of this start of the agent for the attempt, from 1.",
-          "type": "integer",
-          "minimum": 1
-        },
-        "binding_id": {
-          "description": "The ID by which Dispatch ties the launch to the session, a UUID.",
-          "type": "string"
-        },
         "saved": {
           "description": "The directory of the saved requests and their answers.",
           "type": "string"
         }
-      }
-    },
-    "StartTaskAnswer": {
-      "description": "An answer to start-task.",
-      "oneOf": [
-        { "$ref": "#/$defs/MayStart" },
-        { "$ref": "#/$defs/MustWait" },
-        { "$ref": "#/$defs/NoTask" },
-        { "$ref": "#/$defs/VersionRefused" }
-      ]
-    },
-    "MayStart": {
-      "description": "The agent may start this task. The daemon has checked that the project is not paused, Dispatch has checked that the task and this launch of the agent are the current ones, and the daemon has looked at the pause once more. The command now reads the task from Dispatch for this attempt and launch, with the agent's login, and not for the ones of an earlier answer to agent. With that read, Dispatch records that it gave the task to this launch. may-start alone is no such record: until Dispatch has the read, the daemon sends its message again. The record does not prove that the text arrived. When the answer to the read is lost, the command reads again and gets the same text. When the command is gone too, the turn ends without a report, the daemon asks for it, and the agent asks for start-task again. The read is POST /api/v2/issues/{task_issue}/runs/{attempt}/launches/{launch}/task-text, with no body.",
-      "type": "object",
-      "required": ["id", "state", "issue", "task", "attempt", "launch", "binding_id"],
-      "properties": {
-        "id": { "description": "The request that this answers.", "type": "string" },
-        "state": { "const": "may-start" },
-        "issue": { "description": "The key of the task's issue.", "type": "string" },
-        "task": { "description": "The key of the task in the issue's plan.", "type": "string" },
-        "attempt": {
-          "description": "The attempt that the daemon and Dispatch have just checked.",
-          "type": "string"
-        },
-        "launch": {
-          "description": "The launch that they have just checked, from 1.",
-          "type": "integer",
-          "minimum": 1
-        },
-        "binding_id": { "description": "The binding of that launch.", "type": "string" },
-        "earlier_report": {
-          "description": "The path of the newest saved report of this attempt that an earlier launch made and that does not count: it came too late, or Dispatch refused it, or it has no final answer and nobody sends it any more. The answer of Dispatch lies beside it if there is one. Absent when there is none. The command names it before the text of the task, so that the agent checks the work that is there and does not do it again.",
-          "type": "string"
-        },
-        "earlier_wait": {
-          "description": "The path of the newest saved wait of this attempt that an earlier launch made. That wait does not hold for this launch, also when Dispatch had accepted it. Absent when there is none. The command names it before the text of the task, so that the agent checks whether it still has to wait, and then declares the wait again.",
-          "type": "string"
-        }
-      }
-    },
-    "MustWait": {
-      "description": "The agent has nothing to do now: the daemon is down or did not answer in time, the project is paused, or a check could not be made. The daemon sends its message again.",
-      "type": "object",
-      "required": ["id", "state", "reason"],
-      "properties": {
-        "id": { "description": "The request that this answers.", "type": "string" },
-        "state": { "const": "wait" },
-        "reason": { "description": "The reason, as a sentence for the agent.", "type": "string" }
-      }
-    },
-    "NoTask": {
-      "description": "No task waits for the agent.",
-      "type": "object",
-      "required": ["id", "state"],
-      "properties": {
-        "id": { "description": "The request that this answers.", "type": "string" },
-        "state": { "const": "none" }
       }
     },
     "DeclareWaitAnswer": {
@@ -378,6 +281,88 @@
         "state": { "const": "saved" }
       }
     },
+    "TaskFile": {
+      "description": "The name of the file with the agent's task, in the directory that agent names in saved. It holds a TaskState. The dispatch command alone writes it, to a temporary name that it syncs and renames. The launcher reads it at the end of each turn, and removes it before it starts the agent program again, because a new start of the agent is a new launch. The file gives no right: Dispatch checks each report and each wait.",
+      "const": "task.json"
+    },
+    "TaskState": {
+      "description": "What came of the last dispatch task start, which asks Dispatch for the task with GET /api/internal/agents/{session_id}/task. When Dispatch had no task, the command leaves the file as it is.",
+      "oneOf": [{ "$ref": "#/$defs/TaskStarted" }, { "$ref": "#/$defs/TaskFailed" }]
+    },
+    "TaskStarted": {
+      "description": "The task that Dispatch gave the agent. The command takes from here whose report or wait it saves. When the agent ends a turn of itself and has saved no report for this launch, and no wait in that turn, the launcher asks it for one.",
+      "type": "object",
+      "required": [
+        "state",
+        "issue",
+        "task_key",
+        "attempt",
+        "launch",
+        "binding_id",
+        "team_run",
+        "session",
+        "at"
+      ],
+      "properties": {
+        "state": { "const": "started" },
+        "issue": {
+          "description": "The key of the issue of the task. It can be another one than the agent's own, because a team can take a task of another issue.",
+          "type": "string"
+        },
+        "task_key": {
+          "description": "The key of the task in the plan of its issue.",
+          "type": "string"
+        },
+        "attempt": {
+          "description": "The ID of this try at the task, a UUID. It is the run in the path of a report to Dispatch.",
+          "type": "string"
+        },
+        "launch": {
+          "description": "The number of this start of the agent for the attempt, from 1.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "binding_id": {
+          "description": "The ID by which Dispatch ties the launch to the session, a UUID.",
+          "type": "string"
+        },
+        "team_run": {
+          "description": "The ID of the run of the team that took the task, a UUID.",
+          "type": "string"
+        },
+        "session": { "description": "The session that asked.", "type": "string" },
+        "at": {
+          "description": "The clock when the command wrote the file, in UTC.",
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "TaskFailed": {
+      "description": "Dispatch gave the agent no task, and not because none was ready. Over a TaskStarted the command writes this only when Dispatch says that this launch was taken from the agent. It then keeps what the TaskStarted said, and else the fields of the task are absent. The launcher asks the agent once to try again.",
+      "type": "object",
+      "required": ["state", "reason", "session", "at"],
+      "properties": {
+        "state": { "const": "failed" },
+        "reason": { "description": "Why, in one sentence.", "type": "string" },
+        "issue": { "description": "As in the TaskStarted that stood here.", "type": "string" },
+        "task_key": { "description": "As in the TaskStarted that stood here.", "type": "string" },
+        "attempt": { "description": "As in the TaskStarted that stood here.", "type": "string" },
+        "launch": {
+          "description": "As in the TaskStarted that stood here.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "binding_id": { "description": "As in the TaskStarted that stood here.", "type": "string" },
+        "team_run": { "description": "As in the TaskStarted that stood here.", "type": "string" },
+        "session": { "description": "The session that asked.", "type": "string" },
+        "at": {
+          "description": "The clock when the command wrote the file, in UTC.",
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
     "SavedVersion": {
       "description": "The version of a saved request, in its v.",
       "const": 1
@@ -395,11 +380,11 @@
       "const": 983040
     },
     "SavedRequest": {
-      "description": "A report or a declared wait, as the dispatch command saves it before it sends it to Dispatch. What has no final answer after that, the launcher sends again, to Dispatch, with the same login, the same key and the same bytes. Dispatch gives an identical report the same receipt and an identical wait the first declaration at any time, so two sends at the same moment do no harm, and nobody locks the file. The file holds no credential.\n\nThe launcher deletes a report that counts, with its answer, when the daemon has saved the end of the turn that carries its key. It deletes no request without a final answer at the end of a turn. Each wait, and each report that does not count, stays until a report of the attempt counts, or start-task gives another attempt.",
+      "description": "A report or a declared wait, as the dispatch command saves it before it sends it to Dispatch. What has no final answer after that, the launcher sends again, to Dispatch, with the same login, the same key and the same bytes. Dispatch gives an identical report the same receipt and an identical wait the first declaration at any time, so two sends at the same moment do no harm, and nobody locks the file. The file holds no credential.\n\nThe launcher deletes a report that counts, with its answer, when the daemon has saved the end of the turn that carries its key. It deletes no request without a final answer at the end of a turn. Each wait, and each report that does not count, stays until a report of the attempt counts, or TaskFile names another attempt. What counts for the launch that TaskFile names stays as long as it does.",
       "oneOf": [{ "$ref": "#/$defs/SavedReport" }, { "$ref": "#/$defs/SavedWait" }]
     },
     "SavedReport": {
-      "description": "A saved report. The dispatch command sends it to Dispatch once, with the worker's own login, after it saved the file. What has no final answer after that, the launcher sends again to Dispatch, with the same login, the same key and the same bytes: when the launcher starts, at each end of a turn and before that end goes to the daemon, before it passes start-task on, when an agent ends, and again after a growing delay, also in the middle of a turn and when no agent runs. The daemon has no part in it. To correct a saved report, write a new file with a new key and leave the original file as it was saved.\n\nA report counts only for its own launch, and no later launch sends it. A report that comes after its launch is over gets a receipt too, with the status historical. That is final for the launcher, and does not close the task.",
+      "description": "A saved report. The dispatch command sends it to Dispatch once, with the worker's own login, after it saved the file. What has no final answer after that, the launcher sends again to Dispatch, with the same login, the same key and the same bytes: when the launcher starts, at each end of a turn and before that end goes to the daemon, when an agent ends, and again after a growing delay, also in the middle of a turn and when no agent runs. The daemon has no part in it. To correct a saved report, write a new file with a new key and leave the original file as it was saved.\n\nA report counts only for its own launch, and no later launch sends it. A report that comes after its launch is over gets a receipt too, with the status historical. That is final for the launcher, and does not close the task.",
       "type": "object",
       "required": [
         "v",
@@ -435,7 +420,7 @@
           "type": "string"
         },
         "issue": {
-          "description": "The key of the issue of the task, as task_issue in the answer to agent.",
+          "description": "The key of the issue of the task, as in TaskStarted.",
           "type": "string"
         },
         "attempt": { "description": "The attempt that the report is for.", "type": "string" },
@@ -492,7 +477,7 @@
           "type": "string"
         },
         "body": {
-          "description": "The exact text of the request's body, so a repeat has the same bytes. It is a WorkflowWaitRequest of Dispatch's API with task_wait alone, which has the task_key and the team_run of the answer to agent.",
+          "description": "The exact text of the request's body, so a repeat has the same bytes. It is a WorkflowWaitRequest of Dispatch's API with task_wait alone, which has the task_key and the team_run of TaskStarted.",
           "type": "string"
         },
         "own_job": {
@@ -500,7 +485,7 @@
           "type": "boolean"
         },
         "issue": {
-          "description": "The key of the issue of the task, as task_issue in the answer to agent.",
+          "description": "The key of the issue of the task, as in TaskStarted.",
           "type": "string"
         },
         "attempt": { "description": "The attempt that waits.", "type": "string" },

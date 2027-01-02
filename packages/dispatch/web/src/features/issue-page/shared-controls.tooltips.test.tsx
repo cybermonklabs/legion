@@ -8,7 +8,7 @@ import {
   type Subscriber,
 } from "@legion/contracts";
 import type { PrioritiesV2 } from "@legion/contracts/dispatch-api-v2";
-import { Button, IconButton } from "@legion/design/ui";
+import { Button, Chip, IconButton } from "@legion/design/ui";
 import { type RenderResult, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -16,7 +16,6 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { artifact as specDocument } from "../../__tests__/proof-document";
 import { statesOf } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
-import { Chip } from "../../components/Chip";
 import { CopyButton } from "../../components/CopyButton";
 import { Timestamp } from "../../components/list/age";
 import { ClaimChip } from "../../components/list/holder";
@@ -244,7 +243,7 @@ function answerDefaults(stalledSeen?: number): void {
     entries: [],
     open_questions: [],
   });
-  stubs.getIssueSubscribers.mockResolvedValue([]);
+  stubs.getIssueSubscribers.mockResolvedValue({ rows: [] });
   stubs.getProjectLabels.mockResolvedValue({ labels: [] });
   stubs.getReferences.mockResolvedValue({
     edges: [],
@@ -1395,12 +1394,8 @@ const chips: Mount = {
   name: "Chip, at rest and selected",
   node: () => (
     <>
-      <Chip onClick={() => undefined} selected={false} title="Mine">
-        Mine
-      </Chip>
-      <Chip onClick={() => undefined} selected title="All">
-        All
-      </Chip>
+      <Chip label="Mine" selected={false} title="Mine" />
+      <Chip label="All" selected title="All" />
     </>
   ),
   settle: () => Promise.resolve(),
@@ -1612,17 +1607,12 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
     ),
     [
       "acme/api",
-      "acme/api",
-      "Inherited or the project's default",
       "acme/web, inherited or the project's default",
-      "",
       "acme/app",
-      "acme/app",
-      "Inherited or the project's default",
       "acme/site, inherited or the project's default",
     ],
   ],
-  [repoNothingResolved, [""]],
+  [repoNothingResolved, []],
   [componentsWithPicker, []],
   [componentPickerSaving, []],
   [
@@ -1979,7 +1969,7 @@ test("inside NoTooltips a fact that only a title held is drawn", async () => {
         ["Original", "Show the rewrite (w)"],
         ["Rewrite failed", `${REWRITE_FAILED_REASON} Try again (r)`],
       ] as const) {
-        expect(scope.getByRole("button", { description, name })).toBeTruthy();
+        expect(scope.getByRole("button", { name })).toHaveAccessibleDescription(description);
       }
     }
   );

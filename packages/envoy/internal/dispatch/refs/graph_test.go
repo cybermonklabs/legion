@@ -1402,8 +1402,8 @@ func (w *edgesFixtureWriter) shapedTie(document edgesDocument, blockID string, t
 	ask := w.uuid()
 	w.storeNode(graphstore.KindAsk, ask, graphstore.KindAsk, graphstore.StateLive)
 	at := w.at()
-	w.add("block_refs", document.id, blockID, document.refKey+"#"+blockID, to.Kind, to.ID, TupleShaped, nil, 1, at, graphstore.KindAsk, ask)
-	w.storeTuple(graphstore.KindAsk, ask, TupleShaped, to, at, true)
+	w.add("block_refs", document.id, blockID, document.refKey+"#"+blockID, to.Kind, to.ID, graphstore.TupleShaped, nil, 1, at, graphstore.KindAsk, ask)
+	w.storeTuple(graphstore.KindAsk, ask, graphstore.TupleShaped, to, at, true)
 	return ask, at
 }
 
@@ -1419,16 +1419,17 @@ func (w *edgesFixtureWriter) itemBlockRef(kind ItemKind, itemID, blockID string,
 // outsideGraph writes edgesOutsideNodes issues of OUT, and under them as many documents, asks,
 // comments and messages, each with one current block, b1, whose links no read of the test
 // lists: a mention in the text of one item for each issue, and one from each block, each to a
-// block of another of them or to an issue. The targets turn through the block kinds, so every
-// link table holds thousands of links into blocks of each kind, as Dispatch's database does, and
-// a read of a link table by to_kind alone reads all of them. Replies name blocks too: a third of
-// the comments reply to a block of the comment before them, a third answer a part of an ask in its
-// thread, and every other message replies to a block of the message before it. Each issue is also
-// blocked by the next, has a component that is part of the one before and depends on the next,
-// and a session follows each ask, so the arms an issue's, a component's and a session's in read
-// reads hold as many rows. A document's block's link is one this build's block index writes, its
-// row naming the block's node beside the node and its tuple (tupleLink), so graph_nodes and
-// graph_tuples, which the reads' predicates and graph_edges' tuple arm read, hold as many rows.
+// block of another of them, to a document, comment, message or ask whole, or to an issue. The
+// targets turn through these kinds, so every link table holds about a thousand links into nodes
+// of each, and a read of a link table by to_kind alone reads all of them. Replies name blocks
+// too: a third of the comments reply to a block of the comment before them, a third answer a
+// part of an ask in its thread, and every other message replies to a block of the message
+// before it. Each issue is also blocked by the next, has a component that is part of the one
+// before and depends on the next, and a session follows each ask, so the arms an issue's, a
+// component's and a session's in read reads hold as many rows. A document's block's link is one
+// this build's block index writes, its row naming the block's node beside the node and its
+// tuple (tupleLink), so graph_nodes and graph_tuples, which the reads' predicates and
+// graph_edges' tuple arm read, hold as many rows.
 func (w *edgesFixtureWriter) outsideGraph() {
 	const n = edgesOutsideNodes
 	documents := make([]edgesDocument, n)
@@ -1474,7 +1475,7 @@ func (w *edgesFixtureWriter) outsideGraph() {
 	}
 	target := func(index int) Target {
 		other := (index*7 + 3) % n
-		switch index % 5 {
+		switch index % 9 {
 		case 0:
 			return Target{Kind: "block", ID: documents[other].refKey + "#b1"}
 		case 1:
@@ -1483,6 +1484,14 @@ func (w *edgesFixtureWriter) outsideGraph() {
 			return Target{Kind: ItemMessage.BlockKind(), ID: "message/" + messages[other] + "#b1"}
 		case 3:
 			return Target{Kind: ItemAsk.BlockKind(), ID: "ask/" + asks[other] + "#b1"}
+		case 4:
+			return Target{Kind: "artifact", ID: documents[other].refKey}
+		case 5:
+			return Target{Kind: string(ItemComment), ID: comments[other]}
+		case 6:
+			return Target{Kind: string(ItemMessage), ID: messages[other]}
+		case 7:
+			return Target{Kind: string(ItemAsk), ID: asks[other]}
 		}
 		return Target{Kind: "issue", ID: "OUT-" + strconv.Itoa(other+1)}
 	}
@@ -1699,8 +1708,8 @@ func (w *edgesFixtureWriter) subjectDocument() (edgesSubject, edgesSubject) {
 
 	decisions := w.document(new("CORE-2"), "CORE", w.slug("decisions"))
 	ask, at := w.shapedTie(decisions, "q1", subject.block(0))
-	subject.listed = append(subject.listed, edgeAt(TupleShaped, "ask", ask, subject.blocks[0], at))
-	whole.listed = append(whole.listed, edgeAt(TupleShaped, "ask", ask, subject.blocks[0], at))
+	subject.listed = append(subject.listed, edgeAt(graphstore.TupleShaped, "ask", ask, subject.blocks[0], at))
+	whole.listed = append(whole.listed, edgeAt(graphstore.TupleShaped, "ask", ask, subject.blocks[0], at))
 
 	anchor := new(`{"artifact_id":"` + document.id + `","version":1}`)
 	for _, item := range []struct {

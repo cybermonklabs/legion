@@ -23,8 +23,8 @@ type termEndRig struct {
 	standIn   *sessionStandIn
 }
 
-// newTermEndRig relays an idle session under a term whose hand-over of the session's pull runs
-// atHandOver first. Each later change of the term first forgets the ended runs that it may forget.
+// newTermEndRig relays an idle session under a term whose end runs atHandOver before the session's
+// pull is first detached. Each later change of the term first forgets the ended runs it may forget.
 func newTermEndRig(t *testing.T, atHandOver func(rig *termEndRig)) *termEndRig {
 	t.Helper()
 	url := testnats.URL(t)
@@ -36,9 +36,15 @@ func newTermEndRig(t *testing.T, atHandOver func(rig *termEndRig)) *termEndRig {
 	})}
 	rig.relayRig = relayRigOver(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, url), url, link.URL(), nil, dial), url, relayPauseFirst, relayPauseMax, nil)
 	var once sync.Once
-	rig.relays.handOverBegins = func(handed string, reason relayCancelReason) {
-		if handed == rig.sessionID && reason == relayCancelTermEnded {
+	beforeDetach := func(handed string) {
+		if handed == rig.sessionID {
 			once.Do(func() { atHandOver(rig) })
+		}
+	}
+	rig.relays.pastTermBegins = beforeDetach
+	rig.relays.handOverBegins = func(handed string, reason relayCancelReason) {
+		if reason == relayCancelTermEnded {
+			beforeDetach(handed)
 		}
 	}
 	rig.relays.beforeOwnershipDrain = rig.relays.pruneStopped

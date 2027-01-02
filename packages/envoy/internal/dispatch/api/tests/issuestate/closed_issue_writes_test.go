@@ -363,7 +363,7 @@ func TestClosedIssueAllowsOnlyLabelRemoval(t *testing.T) {
 	}
 
 	t.Run("remove a label after cancellation", func(t *testing.T) {
-		rig := childStatusRig(t)
+		rig := testserver.ChildStatusRig(t)
 		parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
 		rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
 		managing := rig.ProvenSession(t, apitest.ChildStatusArchitect)

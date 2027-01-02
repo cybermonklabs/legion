@@ -24,6 +24,7 @@ func TestATaskClaimWhosePodEndedRunsNothingAndOnlyAnUnreportedTaskStartsAgain(t 
 		obs  runtime.Observation
 	}{
 		{"the daemon replaced the pod", runtime.Observation{Kind: runtime.Gone, Displaced: true}},
+		{"the launcher froze", runtime.Observation{Kind: runtime.Gone, Cause: runtime.DeathCause{Kind: runtime.DeathPodFroze}}},
 		{"something outside ended the pod", runtime.Observation{Kind: runtime.Gone, EndReading: runtime.PodEndNotOurs}},
 	} {
 		for _, reported := range []bool{true, false} {
@@ -123,7 +124,7 @@ func podEndedTask(t *testing.T, ended runtime.Observation, reported bool) {
 		t.Fatalf("pending=%+v, want the bound task", task)
 	}
 	handle(supervise.StreamTurnStart{Claim: first.Claim, DeliveryID: task.ID})
-	sessionFile := persisted().SessionFile
+	session := persisted()
 	if reported {
 		handle(supervise.StreamTurnEnd{Claim: first.Claim, Generation: first.ProcessGeneration})
 	}
@@ -149,8 +150,10 @@ func podEndedTask(t *testing.T, ended runtime.Observation, reported bool) {
 		t.Fatalf("after the pod ended mid-task: launch=%+v starts=%d, want one new process of the same claim", second, starts())
 	}
 	resume := r.rt.CallsOf("Resume")
-	if len(resume) != 1 || sessionFile == "" || resume[0].Spec.ResumeSessionFile != sessionFile || resume[0].Spec.Generation != second.ProcessGeneration {
-		t.Fatalf("restart calls %+v, want one resume of the session file %q at generation %d", resume, sessionFile, second.ProcessGeneration)
+	if len(resume) != 1 || session.SessionFile == "" || resume[0].Spec.ResumeSessionFile != session.SessionFile ||
+		resume[0].Spec.ResumeSessionID != session.Session || resume[0].Spec.Generation != second.ProcessGeneration {
+		t.Fatalf("restart calls %+v, want one resume of session %q and file %q at generation %d",
+			resume, session.Session, session.SessionFile, second.ProcessGeneration)
 	}
 	r.conns.Register(second.Claim, fake.NewConn())
 	r.sayReady(second.Claim, m)

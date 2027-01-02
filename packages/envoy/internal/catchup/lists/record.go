@@ -96,6 +96,24 @@ func (r *reading) openLoss() (bool, error) {
 	}), err
 }
 
+func (k *Keeper) lossSince(c *call, r *reading, before stores.Session) (*mailrules.Gap, error) {
+	known, err := stores.DecodeGaps(before.Gaps)
+	if err != nil {
+		return nil, k.failed(r.Session, "the session's record is not readable", err)
+	}
+	now, err := forms.Numbers(r.Session, r.Record)
+	if err != nil {
+		return nil, k.failed(r.Session, "the session's record is not readable", err)
+	}
+	for _, gap := range slices.Backward(now.Gaps) {
+		if gap.Kind == native.SessionMailGapKindLost && gap.Session == r.Session && gap.MailboxID == r.Mailboxes.Name &&
+			!slices.ContainsFunc(known, func(old stores.StoredGap) bool { return old.ID == gap.ID }) {
+			return &gap, nil
+		}
+	}
+	return c.gap, nil
+}
+
 func (r *reading) begun() stores.Session {
 	if !stands(r.RecordAt) {
 		return stores.Session{MailboxID: r.Mailboxes.Name, LogID: r.Log.Name, RecordsID: r.RecordAt.StoreID, FanoutID: r.FanoutID}
@@ -116,35 +134,42 @@ func (k *Keeper) tell(ctx context.Context, c *call, r *reading, gap *mailrules.G
 	}
 	noted := c.gap
 	if gap != nil {
-		numbers, err := forms.Numbers(r.Session, record)
-		if err != nil {
-			return k.failed(r.Session, "the session's record is not readable", err)
+		var err error
+		if record, noted, err = k.withGap(r, record, *gap); err != nil {
+			return err
 		}
-		next, joined := *gap, newID()
-		next.ID = newID()
-		switch next.Kind {
-		case native.SessionMailGapKindLost:
-			numbers.Gaps = mailrules.AddListBaseGap(numbers.Gaps, next, joined)
-		case native.SessionMailGapKindWentBack:
-			numbers.Gaps = mailrules.AddWentBack(numbers.Gaps, next, joined)
-		default:
-			added := mailrules.AddGap(numbers.Gaps, next, joined)
-			if !added.Write {
-				return &TryAgain{Why: "the session's record has no room for a gap", GapsFull: added.GapsFull}
-			}
-			numbers.Gaps = added.Gaps
-		}
-		if err := forms.PutNumbers(&record, numbers); err != nil {
-			return k.failed(r.Session, "the session's record was not changed", err)
-		}
-		noted = named(numbers.Gaps, next.ID, joined)
-		record.NotedListLost, record.NotedListAgain = max(record.NotedListLost, r.notedListLost), max(record.NotedListAgain, r.notedListAgain)
 	}
 	if err := k.record(ctx, c, r, record, anew); err != nil {
 		return err
 	}
 	c.gap = noted
 	return nil
+}
+
+func (k *Keeper) withGap(r *reading, record stores.Session, gap mailrules.Gap) (stores.Session, *mailrules.Gap, error) {
+	numbers, err := forms.Numbers(r.Session, record)
+	if err != nil {
+		return record, nil, k.failed(r.Session, "the session's record is not readable", err)
+	}
+	next, joined := gap, newID()
+	next.ID = newID()
+	switch next.Kind {
+	case native.SessionMailGapKindLost:
+		numbers.Gaps = mailrules.AddListBaseGap(numbers.Gaps, next, joined)
+	case native.SessionMailGapKindWentBack:
+		numbers.Gaps = mailrules.AddWentBack(numbers.Gaps, next, joined)
+	default:
+		added := mailrules.AddGap(numbers.Gaps, next, joined)
+		if !added.Write {
+			return record, nil, &TryAgain{Why: "the session's record has no room for a gap", GapsFull: added.GapsFull}
+		}
+		numbers.Gaps = added.Gaps
+	}
+	if err := forms.PutNumbers(&record, numbers); err != nil {
+		return record, nil, k.failed(r.Session, "the session's record was not changed", err)
+	}
+	record.NotedListLost, record.NotedListAgain = max(record.NotedListLost, r.notedListLost), max(record.NotedListAgain, r.notedListAgain)
+	return record, named(numbers.Gaps, next.ID, joined), nil
 }
 
 func named(gaps []mailrules.Gap, id, joined string) *mailrules.Gap {
@@ -164,11 +189,27 @@ func (k *Keeper) record(ctx context.Context, c *call, r *reading, next stores.Se
 	if !anew && stands(r.RecordAt) && bytes.Equal(body, r.RecordAt.Value.Data) {
 		return nil
 	}
+	if r.recordMayBeNewer {
+		if err := k.copyStands(ctx, c.store, r.Session, r.CopyAt); err != nil {
+			return err
+		}
+	}
 	at, err := k.put(ctx, c, r.Session, r.RecordAt, body)
 	if err != nil {
 		return err
 	}
-	r.RecordAt, r.Record = at, next
+	r.RecordAt, r.Record, r.recordMayBeNewer = at, next, !c.wrote
+	return nil
+}
+
+func (k *Keeper) copyStands(ctx context.Context, store *stores.Store, session string, read stores.Record) error {
+	now, _, err := store.ReadListCopyAgain(ctx, session)
+	if err != nil {
+		return k.failed(session, "the copy of the list was not read again", err)
+	}
+	if now.StoreID != read.StoreID || now.Value.Seq != read.Value.Seq {
+		return ErrChanged
+	}
 	return nil
 }
 
@@ -188,8 +229,7 @@ func (k *Keeper) put(ctx context.Context, c *call, session string, at stores.Rec
 }
 
 func (k *Keeper) identities(ctx context.Context, c *call, r *reading) (bool, error) {
-	stated := [4]string{r.Record.MailboxID, r.Record.RecordsID, r.Record.LogID, r.Record.FanoutID}
-	if !stands(r.RecordAt) || stated == [4]string{r.Mailboxes.Name, r.RecordAt.StoreID, r.Log.Name, r.FanoutID} {
+	if !stands(r.RecordAt) || r.stated() {
 		return false, nil
 	}
 	next, gap, err := k.present(c, r, r.begun())
@@ -201,6 +241,18 @@ func (k *Keeper) identities(ctx context.Context, c *call, r *reading) (bool, err
 	}
 	c.gap = gap
 	return true, nil
+}
+
+func (r *reading) stated() bool {
+	return [4]string{r.Record.MailboxID, r.Record.RecordsID, r.Record.LogID, r.Record.FanoutID} ==
+		[4]string{r.Mailboxes.Name, r.RecordAt.StoreID, r.Log.Name, r.FanoutID}
+}
+
+func (k *Keeper) counting(c *call, r *reading, record stores.Session) (stores.Session, *mailrules.Gap, error) {
+	if record.MailboxID == r.Mailboxes.Name {
+		return record, c.gap, nil
+	}
+	return k.present(c, r, record)
 }
 
 func (k *Keeper) present(c *call, r *reading, old stores.Session) (stores.Session, *mailrules.Gap, error) {
@@ -217,8 +269,11 @@ func (k *Keeper) present(c *call, r *reading, old stores.Session) (stores.Sessio
 		since, open := c.start(named && previous == old.LogID, r.Log)
 		finds = append(finds, *r.lost(since, open || mailrules.LostNewest(r.Newest, previous, through)))
 	}
-	if records || fanout {
-		finds = append(finds, *r.lost(mailrules.LostGapStart(c.now, nil)))
+	if records {
+		finds = append(finds, *r.lost(c.recovered(old.RecordsID, r.RecordAt.Recovery)))
+	}
+	if fanout {
+		finds = append(finds, *r.lost(c.recovered(old.FanoutID, r.FanoutRecovery)))
 	}
 	numbers, err := forms.Numbers(r.Session, old)
 	if err != nil {
@@ -246,6 +301,13 @@ func (k *Keeper) present(c *call, r *reading, old stores.Session) (stores.Sessio
 func (c *call) start(known bool, now stores.Identity) (since int64, openStart bool) {
 	if known {
 		return int64(now.Loss.At), false
+	}
+	return mailrules.LostGapStart(c.now, nil)
+}
+
+func (c *call) recovered(before string, now stores.Recovery) (since int64, openStart bool) {
+	if before != "" && before == now.Before {
+		return now.At.UnixMilli(), false
 	}
 	return mailrules.LostGapStart(c.now, nil)
 }
