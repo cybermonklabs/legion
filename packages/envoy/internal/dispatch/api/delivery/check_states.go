@@ -310,8 +310,8 @@ func (c *checkStatesSettler) settleRoundUnderSchema(ctx, outsideSchema context.C
 			if err != nil {
 				slog.Warn("dispatch: return a task delivery whose head moved", "issue", issue, "error", err)
 			}
-			computed.retry = computed.retry || retry || err != nil
-			computed.baseWaits = waits
+			computed.retry = computed.retry || retry || err != nil || len(waits) != 0
+			computed.baseWaits = nil
 		}
 		if computed.ciReadErr != nil && ctx.Err() == nil {
 			slog.Warn("dispatch: check states CI read failed", "issue", issue, "error", computed.ciReadErr)
