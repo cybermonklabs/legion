@@ -108,7 +108,7 @@ func TestAHeadWithAWorkflowRunLeftInProgressGetsItsVerifyAnswer(t *testing.T) {
 		requests[i] = h.waitForRequestOf(pull.sha, 0)
 	}
 	movedOn := head(7797)
-	h.seedHead(gitHubRepository, moved.number, movedOn.sha, "open", h.databaseTime(0))
+	h.writeHead(gitHubRepository, moved.number, movedOn.sha, "open", h.databaseTime(0), true)
 	var rowSHA string
 	var former bool
 	if err := h.pool.QueryRow(h.ctx, `
