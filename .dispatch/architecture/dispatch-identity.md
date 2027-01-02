@@ -25,6 +25,7 @@ paths:
   - packages/envoy/cmd/dispatch/settings_auth_test.go
   - packages/envoy/internal/dispatch/api/access/deps_identity.go
   - packages/envoy/internal/dispatch/api/core/deps_identity.go
+  - packages/envoy/dispatchops/tokens
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_identity.go
   - packages/envoy/cmd/dispatch/signin.go
   - packages/envoy/internal/dispatch/api/apitest/routedrives/module_identity.go
