@@ -5,9 +5,15 @@ on:
       infra_version:
         type: string
         default: ''
+      infra_tag_object:
+        type: string
+        default: ''
       infra_notes:
         type: boolean
         default: false
+      notes_attempt:
+        type: string
+        default: ''
       provider_version:
         type: string
         default: ''
@@ -24,8 +30,18 @@ on:
 permissions: {}
 
 jobs:
+  freshness:
+    if: github.event_name == 'push' && inputs.infra_version != ''
+    uses: ./.github/workflows/release-sibling-freshness.yaml
+    permissions:
+      contents: read
+
   publish:
-    if: inputs.nats_digest != '' || inputs.infra_version != '' || inputs.provider_identity != ''
+    needs: freshness
+    if: >-
+      always() && !cancelled() &&
+      (inputs.nats_digest != '' || inputs.provider_identity != '' ||
+       (inputs.infra_version != '' && needs.freshness.result == 'success'))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     concurrency:
@@ -42,7 +58,8 @@ jobs:
       attestations: write
       id-token: write
     env:
-      VERSION: ${{ inputs.infra_version }}
+      VERSION: ${{ needs.freshness.result == 'success' && inputs.infra_version || '' }}
+      FRESHNESS_RESULT: ${{ needs.freshness.result }}
       AWS_VERSION: ${{ inputs.provider_version }}
       AWS_IDENTITY: ${{ inputs.provider_identity }}
       NATS_IMAGE: ghcr.io/cybermonklabs/legion/ci
@@ -62,7 +79,9 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 1
           persist-credentials: false
-          sparse-checkout: .github
+          sparse-checkout: |
+            .github
+            tools/worker-release
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         if: inputs.nats_digest != ''
         with:
@@ -117,23 +136,8 @@ jobs:
         with:
           subject-name: ${{ env.NATS_IMAGE }}
           subject-digest: ${{ inputs.nats_digest }}
-      - name: Check the release source before publishing
-        id: source
-        if: inputs.infra_version != '' || inputs.provider_identity != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if [ -n "$VERSION" ]; then
-            result=$("$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" envoy-infra-v --tag "envoy-infra-v$VERSION")
-          else
-            result=$("$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" envoy-infra-aws-v --tag "envoy-infra-aws-v$AWS_VERSION")
-          fi
-          case "$result" in
-            current=true|current=false) printf '%s\n' "$result" >> "$GITHUB_OUTPUT" ;;
-            *) exit 1 ;;
-          esac
       - name: Check that the pinned AWS provider was published
-        if: inputs.infra_version != ''
+        if: env.VERSION != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -142,6 +146,23 @@ jobs:
             printf '%s is not published. Re-run this job after aws-provider.yaml publishes it.\n' "$tag" >&2
             exit 1
           fi
+      - name: Check the release source before publishing
+        id: source
+        if: env.VERSION != '' || inputs.provider_identity != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_TAG_OBJECT: ${{ inputs.infra_tag_object }}
+        run: |
+          if [ -n "$VERSION" ]; then
+            result=$("$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" envoy-infra-v \
+              --tag "envoy-infra-v$VERSION" --tag-object "$PACKAGE_TAG_OBJECT" --shared-freshness)
+          else
+            result=$("$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" envoy-infra-aws-v --tag "envoy-infra-aws-v$AWS_VERSION")
+          fi
+          case "$result" in
+            current=true|current=false) printf '%s\n' "$result" >> "$GITHUB_OUTPUT" ;;
+            *) exit 1 ;;
+          esac
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.infra_version != ''
         with:
@@ -158,19 +179,20 @@ jobs:
             exit 1
           fi
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        if: inputs.infra_version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
+        if: env.VERSION != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
         with:
           subject-path: infra-assets/*.tar.gz
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: inputs.infra_version != '' && inputs.infra_notes
+        if: env.VERSION != '' && inputs.infra_notes
         with:
-          name: envoy-infra-notes
+          name: envoy-infra-notes-${{ inputs.notes_attempt }}
           path: ${{ runner.temp }}/infra-notes
       - name: Publish the Pulumi component
-        if: inputs.infra_version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
+        if: env.VERSION != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           HAS_NOTES: ${{ inputs.infra_notes }}
+          PACKAGE_TAG_OBJECT: ${{ inputs.infra_tag_object }}
         run: |
           (cd infra-assets && sha256sum -- *.tar.gz > SHA256SUMS)
           notes="$RUNNER_TEMP/envoy-infra-release-notes.md"

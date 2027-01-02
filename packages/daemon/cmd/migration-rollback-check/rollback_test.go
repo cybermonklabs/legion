@@ -3,6 +3,7 @@
 package main
 
 import (
+	"archive/tar"
 	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
@@ -3967,6 +3968,174 @@ func TestTheReplayRunsForACandidateWhoseOnlyNewMigrationIsAnAcceptedCheck(t *tes
 	t.Setenv("LEGION_TEST_PG_DSN", "")
 	if err, want := check(io.Discard, "HEAD~1", "HEAD", runWithReplay), "rollback replay requires an isolated PostgreSQL server"; err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("check -replay = %v, want it to reach the replay, which stops with %q", err, want)
+	}
+}
+
+func TestReplayRequiresThePublishedBaseOnBothStoreRuns(t *testing.T) {
+	const pkg = replayModule + "internal/store"
+	const name = "TestADatabaseMainMigratedTakesThisBranchsMigrationsLast"
+	tree, build := t.TempDir(), t.TempDir()
+	store := filepath.Join(tree, "internal/store")
+	base := filepath.Join(build, "migration-base")
+	for _, dir := range []string{store, base} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(store, "migration_deployed_order_test.go"), []byte("package store\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "state"), []byte("base\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("RUNFILES_DIR", t.TempDir())
+	t.Setenv("DAEMON_MIGRATION_BASE_STATE", "foreign/state")
+	t.Setenv("WANT_REPLAY_ROOT", build)
+	// Read the state in the child, including the environment left by the parent.
+	const child = "#!/bin/sh\n" + `
+case "$REPORT" in
+    missing) name=TestSomethingElse ;;
+    *) name=` + name + ` ;;
+esac
+printf '=== RUN   %s\n' "$name"
+if [ "$REPORT" = skip ]; then
+    printf '%s\n' "--- SKIP: $name (0.00s)" PASS
+elif [ "$REPORT" = fail ] || [ "$RUNFILES_DIR" != "$WANT_REPLAY_ROOT" ] ||
+    ! read -r state < "$RUNFILES_DIR/$DAEMON_MIGRATION_BASE_STATE" || [ "$state" != base ]; then
+    printf '%s\n' "--- FAIL: $name (0.00s)" FAIL
+    exit 1
+else
+    printf '%s\n' "--- PASS: $name (0.00s)" PASS
+fi
+`
+	if err := testexec.WriteFile(filepath.Join(build, "store.test"), []byte(child), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{"", t.TempDir()} {
+		for _, report := range []string{"pass", "fail", "skip", "missing"} {
+			t.Setenv("REPORT", report)
+			var output strings.Builder
+			suite, err := runReplayPackage(&output, tree, build, "", dir, pkg, 2, nil)
+			if report == "pass" {
+				if got := suite.cases[pkg+"/"+name]; err != nil || got == nil || got.result != "pass" {
+					t.Errorf("migrated=%t, cannot read previous base: %v\n%s", dir != "", err, output.String())
+				}
+			} else if err == nil || !strings.Contains(err.Error(), name) {
+				t.Errorf("migrated=%t, order test %s: %v, want the missing proof named", dir != "", report, err)
+			}
+		}
+	}
+}
+
+func TestReplayBaseCarriesThePreviousSQLAndChecksTheCandidateOrder(t *testing.T) {
+	t.Parallel()
+	all, err := migrations.All()
+	if err != nil || len(all) < 2 {
+		t.Fatalf("need a previous catalog and an addition, got %d migrations: %v", len(all), err)
+	}
+	previous := slices.Clone(all[:len(all)-1])
+	previous[0].SQL = "-- previous header\n" + previous[0].SQL
+	build := t.TempDir()
+	if err := stageReplayBase(build, previous, all, 1); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(build, "migration-base")
+	state, err := os.ReadFile(filepath.Join(dir, "state"))
+	if err != nil || string(state) != "base\n" {
+		t.Fatalf("migration state = %q, %v", state, err)
+	}
+	file, err := os.Open(filepath.Join(dir, "files.tar"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	r := tar.NewReader(file)
+	for _, old := range previous {
+		h, err := r.Next()
+		if err != nil || h.Typeflag != tar.TypeReg || h.Name != "packages/daemon/internal/store/migrations/"+old.Name {
+			t.Fatalf("archive entry = %v, %v, want %s at its repository path", h, err, old.Name)
+		}
+		body, err := io.ReadAll(r)
+		if err != nil || string(body) != old.SQL {
+			t.Fatalf("archive changed previous migration %s: %v", old.Name, err)
+		}
+	}
+	if h, err := r.Next(); !errors.Is(err, io.EOF) {
+		t.Fatalf("unexpected migration after the previous catalog: %v, %v", h, err)
+	}
+	// Both catalogs are sorted. Only the candidate includes the second-to-last version.
+	late := append(slices.Clone(previous[:len(previous)-1]), all[len(all)-1])
+	if err := stageReplayBase(t.TempDir(), late, all, 1); err == nil {
+		t.Fatal("accepted a new migration below the published maximum")
+	}
+	if err := stageReplayBase(t.TempDir(), previous, all, 2); err == nil {
+		t.Fatal("accepted a missing addition")
+	}
+	if err := stageReplayBase(t.TempDir(), nil, all, len(all)); err == nil {
+		t.Fatal("accepted an empty base")
+	}
+}
+
+func TestReplayOrderNeedsOneRunThenOnePass(t *testing.T) {
+	t.Parallel()
+	const store = replayModule + "internal/store"
+	const name = "TestADatabaseMainMigratedTakesThisBranchsMigrationsLast"
+	for _, tc := range []struct {
+		actions string
+		wantOK  bool
+	}{
+		{"run fail pass", false},
+		{"run skip pass", false},
+		{"run pass pass", false},
+		{"pass", false},
+		{"pass run", false},
+		{"pass run pass", false},
+		{"run run pass", false},
+		{"run pass run pass", false},
+		{"run fail", false},
+		{"run skip", false},
+		{"run", false},
+		{"output", false},
+		{"run pass fail", false},
+		{"run output pause cont output pass", true},
+		{"run pass", true},
+	} {
+		t.Run(tc.actions, func(t *testing.T) {
+			var events strings.Builder
+			emit := func(pkg, test, action string) {
+				fmt.Fprintf(&events, `{"Package":%q,"Test":%q,"Action":%q}`+"\n", pkg, test, action)
+			}
+			// A run from another package or a similarly named case cannot supply this run.
+			emit(replayModule+"internal/record", name, "run")
+			emit(store, name+"AfterRollback", "run")
+			for _, action := range strings.Fields(tc.actions) {
+				emit(store, name, action)
+			}
+			emit(store, name+"AfterRollback", "pass")
+			emit(replayModule+"internal/record", name, "pass")
+			suite, err := readReplayOutput(io.Discard, strings.NewReader(events.String()))
+			if !tc.wantOK {
+				if err == nil || !strings.Contains(err.Error(), name) {
+					t.Errorf("order actions %q: %v, want refusal naming the test", tc.actions, err)
+				}
+				return
+			}
+			if order := suite.cases[store+"/"+name]; err != nil || order == nil || order.result != "pass" {
+				t.Errorf("order actions %q lost the successful test: %v", tc.actions, err)
+			}
+		})
+	}
+}
+
+func TestReplayOrderCannotPassAfterAPanic(t *testing.T) {
+	t.Parallel()
+	const name = "TestADatabaseMainMigratedTakesThisBranchsMigrationsLast"
+	const event = `{"Package":"` + replayModule + `internal/store","Test":"` + name + `","Action":`
+	stream := event + `"run"}` + "\n" + event + `"output","Output":"panic: order failed\n"}` + "\n" + event + `"pass"}` + "\n"
+	var log strings.Builder
+	_, err := readReplayOutput(&log, strings.NewReader(stream))
+	if err == nil || !strings.Contains(err.Error(), name) || !strings.Contains(log.String(), "panic: order failed") {
+		t.Errorf("order panic: %v, log %q, want refusal naming the test and original output", err, log.String())
 	}
 }
 

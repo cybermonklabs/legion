@@ -107,12 +107,7 @@ runs:
             chmod +x "$bazel"
           fi
         fi
-        prefix="$RUNNER_TEMP/worker-notice-bazel-"
-        "$bazel" build --symlink_prefix="$prefix" --repository_cache="$RUNNER_TEMP/worker-notice-repository-cache" \
-          //bazel/images:worker_notice_sources
-        mkdir "$RUNNER_TEMP/worker-notice-sources"
-        tar -xf "${prefix}bin/bazel/images/worker-notice-sources.tar" -C "$RUNNER_TEMP/worker-notice-sources"
-        printf 'build-contexts=worker-notice-sources=%s\n' "$RUNNER_TEMP/worker-notice-sources" >> "$GITHUB_OUTPUT"
+        "$GITHUB_WORKSPACE/.github/scripts/release-worker-notices.sh" stage "$RUNNER_TEMP" "$bazel"
     - name: Save the worker notice repository cache on main
       if: >-
         steps.recipe.outputs.mode == 'staged' && inputs.save-repository-cache == 'true' &&

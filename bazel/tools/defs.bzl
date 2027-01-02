@@ -49,6 +49,10 @@ load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_test", "docker_
 
 TOOLS = {
     "actionlint": struct(path = ["//bazel/tools:actionlint"]),
+    "actions_expressions": struct(
+        files = {"LEGION_ACTIONS_EXPRESSIONS": "@actions_expressions_test//:dist/index.js"},
+        data = ["@actions_expressions_test//:runtime"],
+    ),
     "bazel": struct(path = ["//bazel/tools:bazel"]),
     "bubblewrap": struct(path = ["@bubblewrap//:bwrap"], files = {"LEGION_TEST_BWRAP": "@bubblewrap//:bwrap"}),
     "bun": struct(path = ["@bun//:bun"], data = ["@bun//:bunx"]),
@@ -275,6 +279,7 @@ TOOLS = {
     "watchman": struct(path = ["//bazel/tools:watchman"]),
     "weed": struct(path = ["//bazel/seaweedfs:weed"]),
     "wget": struct(path = ["@wget//:wget"]),
+    "worker_release": struct(path = ["//tools/worker-release"]),
     "yq": struct(path = ["//bazel/tools:yq"], data = ["//bazel/tools:yq_row"]),
     "zsh": struct(files = {"LEGION_TEST_ZSH": "@zsh//:zsh"}),
     "zstd": struct(path = ["@zstd//:zstd"]),

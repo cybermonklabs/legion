@@ -117,10 +117,7 @@ esac
 SH
 cat > "$work/gh" <<'SH'
 #!/usr/bin/env bash
-if [ "${8:-}" = --cert-oidc-issuer ]; then
-  set -- "${@:1:7}" "${@:10}"
-fi
-[ "$*" = "attestation verify oci://${REF%:*}@$DIGEST --repo example/project --cert-identity https://github.com/example/project/.github/workflows/worker-image.yaml@refs/heads/main --source-ref refs/heads/main --source-digest $GITHUB_SHA --deny-self-hosted-runners" ] || exit 2
+[ "$*" = "attestation verify oci://${REF%:*}@$DIGEST --repo example/project --cert-identity https://github.com/example/project/.github/workflows/worker-image.yaml@refs/heads/main --cert-oidc-issuer https://token.actions.githubusercontent.com --source-ref refs/heads/main --source-digest $GITHUB_SHA --deny-self-hosted-runners" ] || exit 2
 [ "$STATE" = signed ] || exit 1
 printf called > "$VERIFIED"
 SH
@@ -515,3 +512,376 @@ result=$(FLAKY=index-write-busy publish_index missing "$expected")
 [ "$(<"$work/index-writes.tries-tag")" = 2 ]
 echo 'PASS: a Buildx HTTP 503 retries even when a second line says unknown'
 retry_corpus
+
+worker=ghcr.io/example/worker
+published_body=$(printf "Release notes\n\n## Worker image\n\n\`%s@%s\`" "$worker" "$actual")
+archives=(legion-darwin-amd64.tar.gz legion-darwin-arm64.tar.gz legion-linux-amd64.tar.gz legion-linux-arm64.tar.gz)
+mkdir "$work/release-assets"
+for name in "${archives[@]}"; do printf 'Archive fixture %s\n' "$name" > "$work/release-assets/$name"; done
+release_fixture() (
+  cd "$work/release-assets"
+  sha256sum -- "$@" > SHA256SUMS
+  local name sum id=100
+  for name in SHA256SUMS "$@"; do
+    sum=$(sha256sum < "$name")
+    jq -cn --arg name "$name" --arg digest "sha256:${sum%% *}" --argjson id "$((id += 1))" \
+      --argjson size "$(wc -c < "$name")" '{id:$id,name:$name,digest:$digest,size:$size,state:"uploaded"}'
+  done | jq -cs --arg body "$published_body" '{
+    id: 41, tag_name:"legion-v1.2.3", draft:false, prerelease:false, published_at:"2024-01-01T00:00:00Z", body:$body, assets:.
+  }'
+)
+release_fixture "${archives[@]}" > "$work/published"
+printf '%s\n' '{"legion":["linux/amd64","linux/arm64","darwin/amd64","darwin/arm64"]}' > "$work/platforms"
+cat > "$work/docker" <<'SH'
+#!/usr/bin/env bash
+ref=${!#}
+[ "$*" = "buildx imagetools inspect --format {{.Manifest.Digest}} $ref" ] || exit 2
+case "$ref" in
+  "$IMAGE:1.2.3") path="$WORK/alias" ;;
+  "$IMAGE@$DIGEST") path="$WORK/source" ;;
+  *) exit 2 ;;
+esac
+if [ -f "$path" ]; then
+  cat "$path"
+else
+  printf 'ERROR: %s: not found\n' "$ref" >&2
+  exit 1
+fi
+SH
+cat > "$work/gh" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  'api repos/example/project/releases/tags/legion-v1.2.3')
+    printf 'release\n' >> "$WORK/github-calls"
+    if [ ! -f "$WORK/release" ]; then
+      echo 'gh: Not Found (HTTP 404)' >&2
+      exit 1
+    fi
+    cat "$WORK/release" ;;
+  'api --method GET -H Accept: application/octet-stream repos/example/project/releases/assets/'*)
+    asset=${!#}
+    name=$(jq -er --argjson id "${asset##*/}" '.assets[] | select(.id == $id) | .name' "$WORK/release") || exit 1
+    cat "$WORK/release-assets/$name" ;;
+  "attestation verify oci://$IMAGE@$DIGEST --repo example/project --cert-identity https://github.com/example/project/.github/workflows/worker-image.yaml@refs/heads/main --cert-oidc-issuer https://token.actions.githubusercontent.com --source-ref refs/heads/main --source-digest $TAG_COMMIT --deny-self-hosted-runners")
+    printf 'attestation\n' >> "$WORK/github-calls"
+    [ "$SOURCE_SIGNED" = true ] || exit 1
+    if [[ ${TAG_RACE:-no} == yes ]]; then touch "$WORK/tag-race"; fi
+    if [[ ${RELEASE_RACE:-no} == yes ]]; then
+      jq '.draft = true' "$WORK/release" > "$WORK/draft"
+      mv "$WORK/draft" "$WORK/release"
+    fi
+    case "${RACE_WITH:-}" in
+      push) env -u RACE_WITH "$REGISTRY_SCRIPT" --complete-worker "$IMAGE" 1.2.3 "$DIGEST" ;;
+      repair) env -u RACE_WITH "$REGISTRY_SCRIPT" --complete-worker --verify-existing "$IMAGE" 1.2.3 ;;
+      conflict) printf '%s\n' "$CONFLICT_DIGEST" > "$WORK/alias" ;;
+    esac ;;
+  'attestation verify '*' --format json')
+    name=${3##*/}
+    [[ $name == legion-*.tar.gz && $SIGNED_ARCHIVES != false &&
+       ${*:4} == "--repo example/project --cert-identity https://github.com/example/project/.github/workflows/worker-image.yaml@refs/heads/main --cert-oidc-issuer https://token.actions.githubusercontent.com --source-ref refs/heads/main --source-digest $TAG_COMMIT --deny-self-hosted-runners --signer-digest $TAG_COMMIT --format json" ]] || exit 2
+    cmp -s "$3" <(printf 'Archive fixture %s\n' "$name") || exit 1
+    sum=$(sha256sum < "$3")
+    jq -cn --arg name "${ARCHIVE_SUBJECT:-$name}" --arg sha "${sum%% *}" \
+      '[{verificationResult:{statement:{subject:[{name:$name,digest:{sha256:$sha}}]}}}]'
+    if [[ ${ASSET_RACE:-no} == yes ]]; then
+      jq '.assets[0].id += 1000' "$WORK/release" > "$WORK/release.next"
+      mv "$WORK/release.next" "$WORK/release"
+    fi ;;
+  'attestation verify '*)
+    [[ -f $3 && ${*:4} == "--repo example/project --cert-identity https://github.com/example/project/.github/workflows/worker-image.yaml@refs/heads/main --cert-oidc-issuer https://token.actions.githubusercontent.com --source-ref refs/heads/main --source-digest $TAG_COMMIT --deny-self-hosted-runners --signer-digest $TAG_COMMIT" ]] || exit 2
+    printf 'release binding\n' >> "$WORK/github-calls"
+    [[ ${BINDING_SIGNED:-yes} == yes ]] || exit 1
+    expected_object=$TAG_COMMIT
+    if [[ $TAG_COMMIT != "$GITHUB_SHA" ]]; then expected_object=$(printf '%040d' 1); fi
+    jq -e --arg image "$IMAGE" --arg digest "${BINDING_DIGEST:-$DIGEST}" \
+      --arg source "${BINDING_SOURCE:-$TAG_COMMIT}" --arg ref "${BINDING_REF:-refs/tags/legion-v1.2.3}" \
+      --arg object "$expected_object" \
+      '. == {kind:"legion-worker-release/v1",ref:$ref,tag_object:$object,source:$source,image:$image,digest:$digest}' "$3" >/dev/null ;;
+  *) exit 2 ;;
+esac
+SH
+cat > "$work/git" <<'SH'
+#!/usr/bin/env bash
+if [[ $* == "merge-base --is-ancestor $TAG_COMMIT $GITHUB_SHA" ]]; then
+  test "${ANCESTOR:-yes}" = yes
+  exit
+fi
+if [[ "$*" == "--no-replace-objects cat-file -e $TAG_COMMIT^{commit}" ]]; then
+  exit 0
+fi
+if [[ "$*" == "--no-replace-objects cat-file blob $TAG_COMMIT:.github/go-release-targets.json" ]]; then
+  cat "$WORK/platforms"
+  exit
+fi
+if [[ $* == "--no-replace-objects ls-tree $TAG_COMMIT -- .github/workflows/worker-image.yaml" ]]; then
+  printf '100644 blob %040d\t.github/workflows/worker-image.yaml\n' 1
+  exit
+fi
+if [[ $* == "--no-replace-objects cat-file blob $TAG_COMMIT:.github/workflows/worker-image.yaml" ]]; then
+  if [[ ${LEGACY_SOURCE:-no} == yes ]]; then
+    echo '      - id: worker_version'
+  else
+    echo '      - id: worker_release_attest'
+  fi
+  exit
+fi
+[[ "$*" == 'ls-remote origin refs/tags/legion-v1.2.3 refs/tags/legion-v1.2.3^{}' ]] || exit 2
+printf 'tag\n' >> "$WORK/github-calls"
+[ "$TAG_COMMIT" != missing ] || exit 0
+if [[ -f $WORK/tag-race ]]; then
+  printf '%040d\trefs/tags/legion-v1.2.3\n' 2
+  exit
+fi
+if [ "$TAG_COMMIT" != "$GITHUB_SHA" ]; then
+  printf '%040d\trefs/tags/legion-v1.2.3\n' "${TAG_OBJECT_NUMBER:-1}"
+  printf '%s\trefs/tags/legion-v1.2.3^{}\n' "$TAG_COMMIT"
+else
+  printf '%s\t%s\n' "$TAG_COMMIT" "${TAG_REF:-refs/tags/legion-v1.2.3}"
+fi
+SH
+cat > "$work/skopeo" <<'SH'
+#!/usr/bin/env bash
+[ "$*" = "copy --all --preserve-digests docker://$IMAGE@$DIGEST docker://$IMAGE:1.2.3" ] || exit 2
+printf 'copy\n' >> "$WORK/copies"
+printf '%s\n' "$DIGEST" > "$WORK/alias"
+SH
+chmod +x "$work/git"
+run_complete() {
+  local -a options=()
+  if [[ ${1:-} == --verify-existing ]]; then options+=("$1"); shift; fi
+  env PATH="$work:$PATH" GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=example/project \
+    GITHUB_SHA="$sha" WORK="$work" IMAGE="$worker" DIGEST="$actual" \
+    TAG_COMMIT="${TAG_COMMIT:-$sha}" SOURCE_SIGNED="${SOURCE_SIGNED:-true}" \
+    SIGNED_ARCHIVES="${SIGNED_ARCHIVES:-true}" \
+    REGISTRY_SCRIPT="$root/release-registry-image.sh" CONFLICT_DIGEST="$wrong" \
+    "$root/release-registry-image.sh" "${REGISTRY_MODE:---complete-worker}" "${options[@]}" "$worker" 1.2.3 "$@"
+}
+require_complete_failure() {
+  if run_complete "$@"; then
+    echo 'FAIL: worker completion accepted an invalid release or image' >&2
+    exit 1
+  fi
+}
+
+cp "$work/published" "$work/release"
+run_cache() {
+  env PATH="$work:$PATH" GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=example/project \
+    GITHUB_SHA="$sha" WORK="$work" IMAGE="$worker" DIGEST="${CACHE_DIGEST:-$actual}" \
+    TAG_COMMIT=9999999999999999999999999999999999999999 SOURCE_SIGNED="${SOURCE_SIGNED:-true}" \
+    ANCESTOR="${ANCESTOR:-yes}" "$root/release-registry-image.sh" --worker-cache "$worker" 1.2.3
+}
+printf '%s\n' "$actual" > "$work/alias"
+test "$(run_cache)" = "type=registry,ref=$worker@$actual"
+grep -Fxq attestation "$work/github-calls"
+test -z "$(SOURCE_SIGNED=false run_cache)"
+test -z "$(ANCESTOR=no run_cache)"
+printf '%s\n' "$wrong" > "$work/alias"
+test -z "$(run_cache)"
+printf '%s\n' "$actual" > "$work/alias"
+jq --arg wrong "$wrong" '.body |= sub("sha256:[0-9a-f]+";$wrong)' "$work/published" > "$work/release"
+test -z "$(run_cache)"
+rm "$work/alias" "$work/release"
+test -z "$(run_cache)"
+test ! -s "$work/copies"
+echo 'PASS: only the attested public release digest supplies cache, and failed reads remain cold'
+
+validation_failed=0
+jq --arg wrong "$wrong" '.body |= sub("sha256:[0-9a-f]+";$wrong)' "$work/published" > "$work/release"
+printf '%s\n' "$wrong" > "$work/alias"
+cache=$(CACHE_DIGEST="$wrong" BINDING_DIGEST="$actual" run_cache)
+printf 'Same-source digest without exact release binding: %s\n' "${cache:-cold}"
+[[ -z $cache ]] || validation_failed=1
+cp "$work/published" "$work/release"
+printf '%s\n' "$actual" > "$work/alias"
+[[ -z $(BINDING_SIGNED=no run_cache) ]] || validation_failed=1
+[[ $(LEGACY_SOURCE=yes BINDING_SIGNED=no run_cache) == "type=registry,ref=$worker@$actual" ]] || validation_failed=1
+rm "$work/alias"
+jq '.body = "Release notes without a worker record"' "$work/published" > "$work/release"
+probe=$(REGISTRY_MODE=--worker-missing run_complete)
+printf 'Probe without a worker record: %s\n' "$probe"
+[[ $probe == missing=false ]] || validation_failed=1
+test "$validation_failed" = 0
+rm "$work/release"
+
+printf '## Changelog\n\n  ## Worker image\n\n`%s@%s`\n\n# WORKER IMAGE #\n' "$worker" "$wrong" > "$work/notes"
+"$root/release-registry-image.sh" --worker-notes "$worker" "$actual" "$work/notes" > "$work/prepared"
+grep -Fq "$wrong" "$work/prepared"
+jq --rawfile body "$work/prepared" '.body = $body' "$work/published" > "$work/release"
+if "$root/release-registry-image.sh" --worker-notes "$worker" 'sha256:short' "$work/notes" > "$work/rejected"; then exit 1; fi
+test ! -s "$work/rejected"
+printf '%s\n' "$actual" > "$work/source"
+run_complete "$actual"
+[ "$(<"$work/alias")" = "$actual" ]
+run_complete "$actual"
+[ "$(<"$work/copies")" = copy ]
+printf '%s\n' "$wrong" > "$work/alias"
+: > "$work/github-calls"
+require_complete_failure "$actual"
+[ "$(<"$work/alias")" = "$wrong" ]
+[ ! -s "$work/github-calls" ]
+printf '%s\n' "$actual" > "$work/alias"
+[ "$(<"$work/copies")" = copy ]
+echo 'PASS: publishing a version alias preserves the digest and is idempotent'
+echo 'PASS: changelog headings and a decoy digest cannot replace the validated worker record'
+
+rm "$work/release"
+run_complete
+[ ! -s "$work/github-calls" ]
+[ "$(<"$work/copies")" = copy ]
+rm "$work/alias"
+require_complete_failure
+[ ! -e "$work/alias" ]
+for filter in '.draft = true' '.prerelease = true' '.published_at = null' '.tag_name = "legion-v1.2.4"' \
+    '.assets |= map(select(.name != "legion-linux-arm64.tar.gz"))' '.assets[0].state = "starter"'; do
+  jq "$filter" "$work/published" > "$work/release"
+  require_complete_failure "$actual"
+  [ ! -e "$work/alias" ]
+done
+
+for body in '## Worker image' "## Worker image"$'\n'"\`$worker@$actual\`" \
+    "## Worker image"$'\n\n'"$worker@$actual" \
+    "## Worker image"$'\n\n'"\`ghcr.io/example/other@$actual\`" \
+    "$published_body"$'\n'"\`$worker@$wrong\`" \
+    "$published_body"$'\n\n'"$published_body"; do
+  jq --arg body "$body" '.body = $body' "$work/published" > "$work/release"
+  require_complete_failure
+  [ ! -e "$work/alias" ]
+done
+jq '.body = "Legacy release notes"' "$work/published" > "$work/release"
+run_complete
+[ ! -e "$work/alias" ]
+require_complete_failure "$actual"
+echo 'PASS: a missing, unpublished, incomplete, or malformed release cannot create an alias'
+
+cp "$work/published" "$work/release"
+require_complete_failure "$wrong"
+TAG_COMMIT=9999999999999999999999999999999999999999 require_complete_failure "$actual"
+TAG_COMMIT=missing require_complete_failure
+TAG_REF=refs/heads/refs/tags/legion-v1.2.3 require_complete_failure
+mv "$work/source" "$work/source-held"
+require_complete_failure
+printf '%s\n' "$wrong" > "$work/source"
+require_complete_failure
+mv "$work/source-held" "$work/source"
+SOURCE_SIGNED=false require_complete_failure
+[ ! -e "$work/alias" ]
+[ "$(<"$work/copies")" = copy ]
+
+: > "$work/github-calls"
+TAG_COMMIT=9999999999999999999999999999999999999999 run_complete
+[ "$(<"$work/alias")" = "$actual" ]
+[ "$(<"$work/copies")" = $'copy\ncopy' ]
+[[ $(<"$work/github-calls") == $'release\ntag\nrelease binding\nattestation\nrelease\ntag' ]]
+echo 'PASS: recovery copies the immutable digest verified against the released commit'
+
+rm "$work/alias"
+release_fixture legion-darwin-amd64.tar.gz legion-linux-amd64.tar.gz legion-linux-arm64.tar.gz > "$work/release"
+printf '%s\n' '{"legion":["linux/amd64","linux/arm64","darwin/amd64"]}' > "$work/platforms"
+TAG_COMMIT=9999999999999999999999999999999999999999 run_complete
+[ "$(<"$work/alias")" = "$actual" ]
+[ "$(<"$work/copies")" = $'copy\ncopy\ncopy' ]
+rm "$work/alias"
+printf '%s\n' '{"legion":["linux/amd64","linux/ppc64le"]}' > "$work/platforms"
+TAG_COMMIT=9999999999999999999999999999999999999999 require_complete_failure
+[ ! -e "$work/alias" ]
+[ "$(<"$work/copies")" = $'copy\ncopy\ncopy' ]
+echo 'PASS: recovery checks each archive required by the released commit'
+
+for manifest in '{"legion":[]}' '{"legion":["linux/amd64\n"]}' '{"legion":["linux/amd64"]} {"legion":["linux/arm64"]}'; do
+  printf '%s\n' "$manifest" > "$work/platforms"
+  TAG_COMMIT=9999999999999999999999999999999999999999 require_complete_failure
+  [ ! -e "$work/alias" ]
+  [ "$(<"$work/copies")" = $'copy\ncopy\ncopy' ]
+done
+echo 'PASS: recovery refuses a malformed released platform list'
+
+printf '{"legion":["linux/am\0d64"]}\n' > "$work/platforms"
+TAG_COMMIT=9999999999999999999999999999999999999999 require_complete_failure
+[ ! -e "$work/alias" ]
+[ "$(<"$work/copies")" = $'copy\ncopy\ncopy' ]
+rm "$work/platforms"
+TAG_COMMIT=9999999999999999999999999999999999999999 require_complete_failure
+[ ! -e "$work/alias" ]
+[ "$(<"$work/copies")" = $'copy\ncopy\ncopy' ]
+echo 'PASS: recovery refuses an unreadable or invalid raw platform manifest'
+
+release_fixture legion-linux-amd64.tar.gz > "$work/release"
+printf '%s\n' '{"legion":["linux/amd64"]}' > "$work/platforms"
+printf '%s\n' "$wrong" > "$work/successor-alias"
+for first_to_copy in push repair; do
+  : > "$work/copies"
+  if [[ $first_to_copy == push ]]; then
+    RACE_WITH=push run_complete --verify-existing
+  else
+    RACE_WITH=repair run_complete "$actual"
+  fi
+  [[ $(<"$work/copies") == copy && $(<"$work/alias") == "$actual" ]]
+  run_complete --verify-existing
+  [[ $(<"$work/copies") == copy ]]
+  rm "$work/alias"
+done
+: > "$work/copies"
+RACE_WITH=conflict require_complete_failure --verify-existing
+[[ $(<"$work/alias") == "$wrong" && ! -s $work/copies ]]
+require_complete_failure --verify-existing
+[[ $(<"$work/alias") == "$wrong" && $(<"$work/successor-alias") == "$wrong" && ! -s $work/copies ]]
+echo 'PASS: the push signer and exact repair race to the same digest, and exact repair refuses a conflicting alias'
+
+release_fixture legion-linux-amd64.tar.gz | jq --arg published "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  '.published_at = $published' > "$work/release"
+legacy_failed=0
+for mode in automatic manual; do
+  rm -f "$work/alias"
+  : > "$work/copies"
+  options=()
+  expected=0
+  if [[ $mode == manual ]]; then options=(--verify-existing); expected=1; fi
+  status=0
+  LEGACY_SOURCE=yes run_complete "${options[@]}" || status=$?
+  printf 'Legacy %s repair exit=%s copies=%s\n' "$mode" "$status" "$(wc -l < "$work/copies")"
+  if [[ $status != "$expected" || -e $work/alias || -s $work/copies ]]; then legacy_failed=1; fi
+done
+test "$legacy_failed" = 0
+echo 'PASS: a legacy release published after cutover stays ineligible at both repair entry points'
+[[ $(LEGACY_SOURCE=yes REGISTRY_MODE=--worker-missing run_complete) == missing=false ]]
+[[ $(REGISTRY_MODE=--worker-missing run_complete) == missing=true ]]
+echo 'PASS: the read-only probe declines a legacy alias and selects an eligible missing alias'
+
+for evidence in missing wrong-tag wrong-source wrong-digest original-tag-object; do
+  case "$evidence" in
+    missing) BINDING_SIGNED=no require_complete_failure --verify-existing ;;
+    wrong-tag) BINDING_REF=refs/tags/legion-v1.2.4 require_complete_failure --verify-existing ;;
+    wrong-source) BINDING_SOURCE=9999999999999999999999999999999999999999 require_complete_failure --verify-existing ;;
+    wrong-digest) BINDING_DIGEST=$wrong require_complete_failure --verify-existing ;;
+    original-tag-object) TAG_COMMIT=9999999999999999999999999999999999999999 TAG_OBJECT_NUMBER=2 require_complete_failure --verify-existing ;;
+  esac
+  [[ ! -s $work/copies && ! -e $work/alias ]]
+  printf 'PASS: %s evidence cannot authorize repair\n' "$evidence"
+done
+cp "$work/release" "$work/exact-release"
+jq --arg wrong "$wrong" '.assets[0].digest = $wrong' "$work/exact-release" > "$work/release"
+require_complete_failure --verify-existing 2> "$work/checksum-refusal"
+grep -Fq 'SHA256SUMS differs from its published digest or size' "$work/checksum-refusal"
+cp "$work/release-assets/SHA256SUMS" "$work/exact-sums"
+printf '%s  legion-linux-amd64.tar.gz\n' "${wrong#sha256:}" > "$work/release-assets/SHA256SUMS"
+sum=$(sha256sum < "$work/release-assets/SHA256SUMS")
+jq --arg digest "sha256:${sum%% *}" '.assets[0].digest = $digest' "$work/exact-release" > "$work/release"
+require_complete_failure --verify-existing 2> "$work/manifest-refusal"
+grep -Fq 'SHA256SUMS does not match its required archives' "$work/manifest-refusal"
+cp "$work/exact-sums" "$work/release-assets/SHA256SUMS"
+cp "$work/exact-release" "$work/release"
+SIGNED_ARCHIVES=false require_complete_failure --verify-existing
+ARCHIVE_SUBJECT=legion-linux-arm64.tar.gz require_complete_failure --verify-existing
+ASSET_RACE=yes require_complete_failure --verify-existing 2> "$work/asset-refusal"
+grep -Fq 'assets changed during worker alias verification' "$work/asset-refusal"
+cp "$work/exact-release" "$work/release"
+[[ ! -s $work/copies && ! -e $work/alias ]]
+echo 'PASS: invalid checksum bytes, missing or wrong archive provenance and late asset changes cannot create a version tag'
+TAG_RACE=yes require_complete_failure --verify-existing 2> "$work/tag-refusal"
+grep -Fq 'changed during worker alias verification' "$work/tag-refusal"
+[[ ! -s $work/copies && ! -e $work/alias ]]
+rm "$work/tag-race"
+RELEASE_RACE=yes require_complete_failure --verify-existing 2> "$work/release-refusal"
+grep -Fq 'is not a published regular release' "$work/release-refusal"
+[[ ! -s $work/copies && ! -e $work/alias ]]
+echo 'PASS: a changed tag or unpublished release cannot authorize the final copy'

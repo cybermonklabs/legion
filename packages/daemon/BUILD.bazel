@@ -256,6 +256,7 @@ exports_files(
         "docker/worker.Dockerfile",
     ],
     visibility = [
+        "//:__pkg__",
         "//bazel/go:__pkg__",
         "//bazel/images:__pkg__",
         "//packages/daemon/internal/ghroute:__pkg__",
@@ -268,6 +269,15 @@ exports_files(
         "//scripts:__pkg__",
         "//scripts/e2e/lib:__pkg__",
     ],
+)
+
+filegroup(
+    name = "worker_docker_context_inputs",
+    srcs = ["docker/worker.Dockerfile"] + glob(
+        ["docker/worker.Dockerfile.dockerignore"],
+        allow_empty = True,
+    ),
+    visibility = ["//:__pkg__"],
 )
 
 # keep

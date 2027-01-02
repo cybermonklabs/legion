@@ -1,6 +1,6 @@
 name: Backfill the Dispatch grant
-# A dispatch's request_id, which `legion gh` sends and finds this run by after a lost answer;
-# a run of any other start keeps GitHub's own title.
+# A dispatch's request_id, which `legion gh` sends and finds this run by after a lost answer
+# (docs/deployment.md); a run of any other start keeps GitHub's own title.
 run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
 
 # Someone runs it on main, naming the oldest release to fill: each published legion-envoy-v*
@@ -8,8 +8,8 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 # commit.
 # A release-envoy-listener.yaml run that started before its dispatch_grant job existed, or a
 # re-run of one, published its release without the document. A person runs this, since which
-# releases can be filled is a choice: the first renderer compiles only against a release whose
-# natsgrant exports Dispatch and Permissions as it did then, and a release whose render fails
+# releases can be filled is a choice: main's renderer compiles only against a release whose
+# natsgrant exports Dispatch and Permissions as main's does, and a release whose render fails
 # names itself and puts nothing on any release.
 on:
   workflow_dispatch:
@@ -24,9 +24,63 @@ on:
         required: false
         default: ""
   workflow_call:
+    inputs:
+      notices:
+        type: string
+        required: true
     outputs:
+      planned:
+        value: ${{ jobs.plan_releases.outputs.planned }}
+      artifact_attempt:
+        value: ${{ jobs.plan_releases.outputs.artifact_attempt }}
+      legion_notes_id:
+        value: ${{ jobs.plan_releases.outputs.legion_notes_id }}
+      legion_notes_digest:
+        value: ${{ jobs.plan_releases.outputs.legion_notes_digest }}
+      pi_dispatch_notes_id:
+        value: ${{ jobs.plan_releases.outputs.pi_dispatch_notes_id }}
+      pi_dispatch_notes_digest:
+        value: ${{ jobs.plan_releases.outputs.pi_dispatch_notes_digest }}
+      pi_envoy_notes_id:
+        value: ${{ jobs.plan_releases.outputs.pi_envoy_notes_id }}
+      pi_envoy_notes_digest:
+        value: ${{ jobs.plan_releases.outputs.pi_envoy_notes_digest }}
+      pi_legion_notes_id:
+        value: ${{ jobs.plan_releases.outputs.pi_legion_notes_id }}
+      pi_legion_notes_digest:
+        value: ${{ jobs.plan_releases.outputs.pi_legion_notes_digest }}
+      claude_envoy_notes_id:
+        value: ${{ jobs.plan_releases.outputs.claude_envoy_notes_id }}
+      claude_envoy_notes_digest:
+        value: ${{ jobs.plan_releases.outputs.claude_envoy_notes_digest }}
+      codex_envoy_notes_id:
+        value: ${{ jobs.plan_releases.outputs.codex_envoy_notes_id }}
+      codex_envoy_notes_digest:
+        value: ${{ jobs.plan_releases.outputs.codex_envoy_notes_digest }}
+      pi_cipher_notes_id:
+        value: ${{ jobs.plan_releases.outputs.pi_cipher_notes_id }}
+      pi_cipher_notes_digest:
+        value: ${{ jobs.plan_releases.outputs.pi_cipher_notes_digest }}
+      claude_code_cipher_notes_id:
+        value: ${{ jobs.plan_releases.outputs.claude_code_cipher_notes_id }}
+      claude_code_cipher_notes_digest:
+        value: ${{ jobs.plan_releases.outputs.claude_code_cipher_notes_digest }}
+      codex_cipher_notes_id:
+        value: ${{ jobs.plan_releases.outputs.codex_cipher_notes_id }}
+      codex_cipher_notes_digest:
+        value: ${{ jobs.plan_releases.outputs.codex_cipher_notes_digest }}
+      claude_code_dispatch_notes_id:
+        value: ${{ jobs.plan_releases.outputs.claude_code_dispatch_notes_id }}
+      claude_code_dispatch_notes_digest:
+        value: ${{ jobs.plan_releases.outputs.claude_code_dispatch_notes_digest }}
+      codex_dispatch_notes_id:
+        value: ${{ jobs.plan_releases.outputs.codex_dispatch_notes_id }}
+      codex_dispatch_notes_digest:
+        value: ${{ jobs.plan_releases.outputs.codex_dispatch_notes_digest }}
       plan:
         value: ${{ jobs.reserve_releases.outputs.plan }}
+      reservation_attempt:
+        value: ${{ jobs.reserve_releases.outputs.reservation_attempt }}
       legion_state:
         value: ${{ jobs.reserve_releases.outputs.legion_state }}
       legion_envoy_state:
@@ -211,7 +265,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: .github/scripts
+          sparse-checkout: .github
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -251,7 +305,7 @@ jobs:
               echo "::error::render handed over $shown, a release before $FIRST; nothing was put on any release"
               exit 1
             fi
-            # Bound the size before jq reads the whole file at once.
+            # 65536 bytes, about ten times the document of 2026-12-06, before jq or the leak guard reads it.
             if [ "$(stat -c %s "$file")" -gt 65536 ] ||
               ! jq -s -e "length == 1 and (.[0] | $SHAPE)" "$file" > /dev/null 2>&1; then
               echo "::error::render handed over a dispatch-grant.json for $shown that is not one JSON document of at most 65536 bytes in the document's shape; nothing was put on any release"
@@ -297,24 +351,56 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     cache-mode: read
+    env:
+      WORKER_RELEASE_SECONDS: '540'
     permissions:
       contents: read
     outputs:
+      planned: ${{ steps.plan.outcome == 'success' }}
+      artifact_attempt: ${{ github.run_attempt }}
       plan: ${{ steps.plan.outputs.plan }}
+      worker_tip: ${{ steps.proof.outputs.tip }}
+      worker_release_key: ${{ steps.proof.outputs.worker_release_key }}
       legion_notes: ${{ steps.plan.outputs.legion_notes }}
+      legion_notes_id: ${{ steps.upload_legion_notes.outputs.artifact-id }}
+      legion_notes_digest: ${{ steps.legion_notes_payload.outputs.digest }}
       legion_envoy_notes: ${{ steps.plan.outputs.legion_envoy_notes }}
       pi_envoy_notes: ${{ steps.plan.outputs.pi_envoy_notes }}
+      pi_envoy_notes_id: ${{ steps.upload_pi_envoy_notes.outputs.artifact-id }}
+      pi_envoy_notes_digest: ${{ steps.package_notes_payload.outputs.pi_envoy }}
       pi_legion_notes: ${{ steps.plan.outputs.pi_legion_notes }}
+      pi_legion_notes_id: ${{ steps.upload_pi_legion_notes.outputs.artifact-id }}
+      pi_legion_notes_digest: ${{ steps.package_notes_payload.outputs.pi_legion }}
       pi_dispatch_notes: ${{ steps.plan.outputs.pi_dispatch_notes }}
+      pi_dispatch_notes_id: ${{ steps.upload_pi_dispatch_notes.outputs.artifact-id }}
+      pi_dispatch_notes_digest: ${{ steps.pi_dispatch_notes_payload.outputs.digest }}
       claude_envoy_notes: ${{ steps.plan.outputs.claude_envoy_notes }}
+      claude_envoy_notes_id: ${{ steps.upload_claude_envoy_notes.outputs.artifact-id }}
+      claude_envoy_notes_digest: ${{ steps.package_notes_payload.outputs.claude_envoy }}
       codex_envoy_notes: ${{ steps.plan.outputs.codex_envoy_notes }}
+      codex_envoy_notes_id: ${{ steps.upload_codex_envoy_notes.outputs.artifact-id }}
+      codex_envoy_notes_digest: ${{ steps.package_notes_payload.outputs.codex_envoy }}
       envoy_infra_notes: ${{ steps.plan.outputs.envoy_infra_notes }}
       pi_cipher_notes: ${{ steps.plan.outputs.pi_cipher_notes }}
+      pi_cipher_notes_id: ${{ steps.upload_pi_cipher_notes.outputs.artifact-id }}
+      pi_cipher_notes_digest: ${{ steps.package_notes_payload.outputs.pi_cipher }}
       claude_code_cipher_notes: ${{ steps.plan.outputs.claude_code_cipher_notes }}
+      claude_code_cipher_notes_id: ${{ steps.upload_claude_code_cipher_notes.outputs.artifact-id }}
+      claude_code_cipher_notes_digest: ${{ steps.package_notes_payload.outputs.claude_code_cipher }}
       codex_cipher_notes: ${{ steps.plan.outputs.codex_cipher_notes }}
+      codex_cipher_notes_id: ${{ steps.upload_codex_cipher_notes.outputs.artifact-id }}
+      codex_cipher_notes_digest: ${{ steps.package_notes_payload.outputs.codex_cipher }}
       claude_code_dispatch_notes: ${{ steps.plan.outputs.claude_code_dispatch_notes }}
+      claude_code_dispatch_notes_id: ${{ steps.upload_claude_code_dispatch_notes.outputs.artifact-id }}
+      claude_code_dispatch_notes_digest: ${{ steps.package_notes_payload.outputs.claude_code_dispatch }}
       codex_dispatch_notes: ${{ steps.plan.outputs.codex_dispatch_notes }}
+      codex_dispatch_notes_id: ${{ steps.upload_codex_dispatch_notes.outputs.artifact-id }}
+      codex_dispatch_notes_digest: ${{ steps.package_notes_payload.outputs.codex_dispatch }}
     steps:
+      - name: Start the release planning budget
+        run: |
+          IFS=. read -r started _ < /proc/uptime
+          printf '%s\n' "$started" > "$RUNNER_TEMP/worker-release-start"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -335,6 +421,9 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      - uses: ./.github/actions/setup-worker-release
+        id: worker_setup
+        continue-on-error: true
       - uses: ./.github/actions/setup-bun
       - name: Install dependencies
         run: bun install --frozen-lockfile --ignore-scripts
@@ -343,6 +432,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CONTRACT_ORDER: ${{ steps.contract_order.outputs.stamp }}
+          NOTICE_JOBS: ${{ inputs.notices }}
+          WORKER_SETUP: ${{ steps.worker_setup.outcome }}
+          RECORD_NPM_PLAN_FAILURE: 'true'
         run: |
           test "$GITHUB_EVENT_NAME" = push
           test "$GITHUB_REF" = refs/heads/main
@@ -351,12 +443,45 @@ jobs:
           targets=$(.github/scripts/release-push.sh legion-targets)
           infra_targets=$(.github/scripts/release-push.sh infra-targets)
           plans=$(jq -cn --arg targets "$targets" --arg infra "$infra_targets" '{legion_targets: ($targets | split("\n")), infra_targets: ($infra | split("\n"))}')
+          notice_evidence=
+          notice_context=
+          base=$(jq -r '.notice_baseline.outputs.baseline // ""' <<< "$NOTICE_JOBS")
+          if jq -e --arg sha "$GITHUB_SHA" '
+            .notice_baseline | .result == "success" and .outputs.source == $sha
+          ' <<< "$NOTICE_JOBS" >/dev/null; then
+            case "$(jq -r '.notice_baseline.outputs.comparison' <<< "$NOTICE_JOBS")" in
+              same) notice_evidence="$GITHUB_SHA:$base:same" ;;
+              measure)
+                observed=$(jq -r '
+                  def context: type == "string" and (. == "inline" or test("\\Asha256:[0-9a-f]{64}\\z"));
+                  [.notice_previous, .notice_current] |
+                  if all(.[]; .result == "success" and (.outputs.context | context))
+                  then [(if .[0].outputs.context == .[1].outputs.context then "same" else "different" end),
+                        .[1].outputs.context] | @tsv
+                  else "" end
+                ' <<< "$NOTICE_JOBS")
+                IFS=$'\t' read -r comparison notice_context <<< "$observed"
+                if [ -n "$comparison" ]; then notice_evidence="$GITHUB_SHA:$base:$comparison"; fi
+                ;;
+            esac
+          fi
           record_plan() {
-            local family=$1 result entry
+            local family=$1 result entry status=0
             shift
             mkdir -p "$notes/$family"
-            result=$("$@")
+            result=$("$@") || status=$?
+            case "$status:$family" in
+              0:*) ;;
+              6:pi_envoy|6:pi_legion|6:pi_dispatch|6:claude_envoy|6:codex_envoy|6:pi_cipher|6:claude_code_cipher|6:codex_cipher|6:claude_code_dispatch|6:codex_dispatch) ;;
+              *) return "$status" ;;
+            esac
             entry=$(jq -Rn '[inputs | select(length > 0) | split("=") | {key: .[0], value: .[1]}] | from_entries | .tag //= ""' <<< "$result")
+            jq -e --argjson status "$status" '
+              if $status == 6 then
+                .planning_error == "npm-version" and .skip == "true" and .superseded == "false" and
+                .tag == "" and .version == "" and .resolved_version == "" and .notes == "false"
+              else has("planning_error") | not end
+            ' <<< "$entry" >/dev/null
             jq -e '.skip == "true" or .skip == "false"' <<< "$entry" >/dev/null
             jq -e '.superseded == "true" or .superseded == "false"' <<< "$entry" >/dev/null
             plans=$(jq -c --arg family "$family" --argjson entry "$entry" '. + {($family): $entry}' <<< "$plans")
@@ -367,6 +492,10 @@ jobs:
             local -a args=()
             raw=$(jq -er --arg family "$family" -f "$GITHUB_WORKSPACE/.github/scripts/release-version-args.jq" "$GITHUB_WORKSPACE/.github/release-version-args.json")
             mapfile -t args <<< "$raw"
+            if [ "$family" = legion ]; then
+              args=(--worker-inputs --notice-evidence "$notice_evidence" "${args[@]}")
+              if [ -n "$notice_context" ]; then args=(--notice-context "$notice_context" "${args[@]}"); fi
+            fi
             record_plan "$family" .github/scripts/release-plan.sh "$prefix" "$package" "$notes/$family/release-notes.md" "${args[@]}"
           }
           plan_family legion legion-v packages/daemon
@@ -384,82 +513,134 @@ jobs:
           record_plan envoy_infra env RUNNER_TEMP="$notes/envoy_infra" .github/scripts/release-plan-envoy-infra.sh
           plans=$(jq -c --arg order "$CONTRACT_ORDER" '. + {contract_order: $order}' <<< "$plans")
           printf 'plan=%s\n' "$plans" >> "$GITHUB_OUTPUT"
+      - id: proof
+        shell: bash
+        env:
+          PLAN: ${{ steps.plan.outputs.plan }}
+          WORKER_SETUP: ${{ steps.worker_setup.outcome }}
+        run: |
+          proof=$(.github/scripts/release-worker-notices.sh proof "$GITHUB_SHA" --release-key)
+          if [ "$(jq -r .legion.notice_ready <<< "$PLAN")" = false ]; then
+            proof=tip=unavailable
+          fi
+          printf '%s\n' "$proof" >> "$GITHUB_OUTPUT"
+      - id: legion_notes_payload
+        env:
+          HAS_NOTES: ${{ steps.plan.outputs.legion_notes }}
+        run: |
+          if [[ $HAS_NOTES != true ]]; then exit 0; fi
+          notes="$RUNNER_TEMP/release-notes/legion/release-notes.md"
+          [[ -f $notes && ! -L $notes && -s $notes ]]
+          sum=$(sha256sum < "$notes")
+          printf 'digest=%s\n' "${sum%% *}" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload_legion_notes
         if: steps.plan.outputs.legion_notes == 'true'
         with:
-          name: legion-notes
+          name: legion-notes-${{ github.run_attempt }}
           path: ${{ runner.temp }}/release-notes/legion/release-notes.md
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.plan.outputs.legion_envoy_notes == 'true'
         with:
-          name: envoy-release-notes
+          name: envoy-release-notes-${{ github.run_attempt }}
           path: ${{ runner.temp }}/release-notes/legion_envoy/release-notes.md
           if-no-files-found: error
+      - id: package_notes_payload
+        env:
+          PLAN: ${{ steps.plan.outputs.plan }}
+        run: |
+          for family in pi_envoy pi_legion claude_envoy codex_envoy pi_cipher claude_code_cipher codex_cipher claude_code_dispatch codex_dispatch; do
+            planned=$(jq -er --arg family "$family" '.[$family].notes | select(IN("true", "false"))' <<< "$PLAN")
+            if [[ $planned == false ]]; then continue; fi
+            notes="$RUNNER_TEMP/release-notes/$family/release-notes.md"
+            [[ -f $notes && ! -L $notes && -s $notes ]]
+            sum=$(sha256sum < "$notes")
+            printf '%s=%s\n' "$family" "${sum%% *}" >> "$GITHUB_OUTPUT"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload_pi_envoy_notes
         if: steps.plan.outputs.pi_envoy_notes == 'true'
         with:
-          name: pi-envoy-notes
+          name: pi-envoy-notes-${{ github.run_attempt }}
           path: ${{ runner.temp }}/release-notes/pi_envoy/release-notes.md
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload_pi_legion_notes
         if: steps.plan.outputs.pi_legion_notes == 'true'
         with:
-          name: pi-legion-notes
+          name: pi-legion-notes-${{ github.run_attempt }}
           path: ${{ runner.temp }}/release-notes/pi_legion/release-notes.md
           if-no-files-found: error
+      - id: pi_dispatch_notes_payload
+        env:
+          HAS_NOTES: ${{ steps.plan.outputs.pi_dispatch_notes }}
+        run: |
+          if [[ $HAS_NOTES != true ]]; then exit 0; fi
+          notes="$RUNNER_TEMP/release-notes/pi_dispatch/release-notes.md"
+          [[ -f $notes && ! -L $notes && -s $notes ]]
+          sum=$(sha256sum < "$notes")
+          printf 'digest=%s\n' "${sum%% *}" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload_pi_dispatch_notes
         if: steps.plan.outputs.pi_dispatch_notes == 'true'
         with:
-          name: pi-dispatch-notes
+          name: pi-dispatch-notes-${{ github.run_attempt }}
           path: ${{ runner.temp }}/release-notes/pi_dispatch/release-notes.md
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload_claude_envoy_notes
         if: steps.plan.outputs.claude_envoy_notes == 'true'
         with:
-          name: claude-envoy-notes
+          name: claude-envoy-notes-${{ github.run_attempt }}
           path: ${{ runner.temp }}/release-notes/claude_envoy/release-notes.md
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload_codex_envoy_notes
         if: steps.plan.outputs.codex_envoy_notes == 'true'
         with:
-          name: codex-envoy-notes
+          name: codex-envoy-notes-${{ github.run_attempt }}
           path: ${{ runner.temp }}/release-notes/codex_envoy/release-notes.md
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload_pi_cipher_notes
         if: steps.plan.outputs.pi_cipher_notes == 'true'
         with:
-          name: pi-cipher-notes
+          name: pi-cipher-notes-${{ github.run_attempt }}
           path: ${{ runner.temp }}/release-notes/pi_cipher/release-notes.md
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload_claude_code_cipher_notes
         if: steps.plan.outputs.claude_code_cipher_notes == 'true'
         with:
-          name: claude-code-cipher-notes
+          name: claude-code-cipher-notes-${{ github.run_attempt }}
           path: ${{ runner.temp }}/release-notes/claude_code_cipher/release-notes.md
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload_codex_cipher_notes
         if: steps.plan.outputs.codex_cipher_notes == 'true'
         with:
-          name: codex-cipher-notes
+          name: codex-cipher-notes-${{ github.run_attempt }}
           path: ${{ runner.temp }}/release-notes/codex_cipher/release-notes.md
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload_claude_code_dispatch_notes
         if: steps.plan.outputs.claude_code_dispatch_notes == 'true'
         with:
-          name: claude-code-dispatch-notes
+          name: claude-code-dispatch-notes-${{ github.run_attempt }}
           path: ${{ runner.temp }}/release-notes/claude_code_dispatch/release-notes.md
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload_codex_dispatch_notes
         if: steps.plan.outputs.codex_dispatch_notes == 'true'
         with:
-          name: codex-dispatch-notes
+          name: codex-dispatch-notes-${{ github.run_attempt }}
           path: ${{ runner.temp }}/release-notes/codex_dispatch/release-notes.md
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.plan.outputs.envoy_infra_notes == 'true'
         with:
-          name: envoy-infra-notes
+          name: envoy-infra-notes-${{ github.run_attempt }}
           path: ${{ runner.temp }}/release-notes/envoy_infra/release-notes.md
           if-no-files-found: error
       - name: Check this job holds no credential (tripwire)
@@ -475,6 +656,7 @@ jobs:
       contents: write
     outputs:
       plan: ${{ steps.reserve.outputs.plan }}
+      reservation_attempt: ${{ github.run_attempt }}
       legion_state: ${{ steps.reserve.outputs.legion_state }}
       legion_envoy_state: ${{ steps.reserve.outputs.legion_envoy_state }}
       pi_envoy_state: ${{ steps.reserve.outputs.pi_envoy_state }}
@@ -501,35 +683,178 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PLAN: ${{ needs.plan_releases.outputs.plan }}
+          PLAN_ATTEMPT: ${{ needs.plan_releases.outputs.artifact_attempt }}
+          CHECKED_TIP: ${{ needs.plan_releases.outputs.worker_tip }}
+          WORKER_RELEASE_KEY: ${{ needs.plan_releases.outputs.worker_release_key }}
         run: |
           test "$GITHUB_EVENT_NAME" = push
           test "$GITHUB_REF" = refs/heads/main
-          plan=$PLAN
+          # Check every family before reserving any tag.
+          plan=$(jq -ces '
+            def semver: type == "string" and test("\\A(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\z");
+            def valid_family($prefix):
+              type == "object" and (.previous | semver) and
+              (if .skip == "true" then
+                (.superseded | IN("true", "false")) and .tag == "" and .version == "" and .notes == "false"
+               else .skip == "false" and .superseded == "false" and
+                (.version | semver) and .tag == ($prefix + .version) and (.notes | IN("true", "false"))
+               end);
+            def ordinary($prefix): valid_family($prefix) and (has("planning_error") | not);
+            def npm($prefix):
+              valid_family($prefix) and
+              (if has("planning_error") then
+                .planning_error == "npm-version" and .skip == "true" and .superseded == "false" and .resolved_version == ""
+               else
+                .resolved_version == (if .superseded == "true" then "" elif .skip == "true" then .previous else .version end)
+               end);
+            def valid_plan:
+              type == "object" and
+              (.legion_targets | type == "array" and length > 0 and
+                all(.[]; type == "string" and test("\\A[a-z0-9]+/[a-z0-9]+\\z"))) and
+              (.legion | ordinary("legion-v")) and (.legion_envoy | ordinary("legion-envoy-v")) and
+              (.pi_envoy | npm("pi-envoy-v")) and (.pi_legion | npm("pi-legion-v")) and
+              (.pi_dispatch | npm("pi-dispatch-v")) and (.claude_envoy | npm("claude-envoy-v")) and
+              (.codex_envoy | npm("codex-envoy-v")) and
+              (.pi_cipher | npm("pi-cipher-v")) and
+              (.claude_code_cipher | npm("claude-code-cipher-v")) and
+              (.codex_cipher | npm("codex-cipher-v")) and
+              (.claude_code_dispatch | npm("claude-code-dispatch-v")) and
+              (.codex_dispatch | npm("codex-dispatch-v")) and
+              (.envoy_infra | ordinary("envoy-infra-v"));
+            if length == 1 and (.[0] | valid_plan) then .[0] else error("invalid frozen release plan") end
+          ' <<< "$PLAN")
+          [[ $PLAN_ATTEMPT =~ ^[1-9][0-9]{0,14}$ && $GITHUB_RUN_ATTEMPT =~ ^[1-9][0-9]{0,14}$ ]]
+          (( PLAN_ATTEMPT <= GITHUB_RUN_ATTEMPT ))
+          if [[ $PLAN_ATTEMPT != "$GITHUB_RUN_ATTEMPT" ]]; then
+            # A reservation-only retry reacquires the lock after the original plan was made.
+            newer=$(env -u GH_TOKEN -u GITHUB_TOKEN "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" --newer-reservations)
+            plan=$(jq -ce --arg newer "$newer" '
+              reduce ($newer | split("\n")[] | select(length > 0)) as $family (.;
+                .[$family] |= (if has("planning_error") then . else
+                  .skip="true" | .superseded="true" | .version="" | .tag="" | .notes="false" |
+                  if has("resolved_version") then .resolved_version="" else . end end))
+            ' <<< "$plan")
+          fi
+          eligible=true
+          proof_failed=false
+          if [[ $CHECKED_TIP == superseded && -z $WORKER_RELEASE_KEY ]]; then
+            eligible=false
+          elif [[ ! $CHECKED_TIP =~ ^[0-9a-f]{40}$ || ! $WORKER_RELEASE_KEY =~ ^[0-9a-f]{40}$ ]]; then
+            eligible=false
+            proof_failed=true
+          fi
+          tag_record=$(mktemp)
+          trap 'rm -f -- "$tag_record"' EXIT
+          package_reservation_failed() {
+            [[ $family == pi_envoy || $family == pi_legion || $family == pi_dispatch || $family == claude_envoy ||
+               $family == codex_envoy || $family == pi_cipher || $family == claude_code_cipher || $family == codex_cipher || $family == claude_code_dispatch || $family == codex_dispatch ]] || return 1
+            state=failed
+            printf '::error::Could not reserve package tag %s.\n' "$tag" >&2
+            printf 'Could not reserve `%s`. Its package publication was skipped.\n' "$tag" >> "$GITHUB_STEP_SUMMARY"
+          }
+          check_legion_release() {
+            local release guide
+            release=$("$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" --legion-release-state "$tag" --draft-id) || return 1
+            guide="${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY/blob/${GITHUB_WORKFLOW_SHA:-$GITHUB_SHA}/docs/kubernetes/worker-image.md#release-run-recovery"
+            case "$release" in
+              missing) return 0 ;;
+              public)
+                printf 'Release %s became public during planning. See release run recovery in %s.\n' "$tag" "$guide" >&2
+                printf '### Legion became public during planning\n\nRelease `%s` is public. See [Release run recovery](%s) to choose the next action.\n' \
+                  "$tag" "$guide" >> "$GITHUB_STEP_SUMMARY" ;;
+              draft:*)
+                printf '### Legion draft prevents a new plan\n\nRelease ID `%s` for `%s` is still a draft. Resume the original signer only with a matching attested receipt and an eligible source proof. Otherwise ask the release owner to resolve this exact draft and retain the tag. Then [choose the release run for a fresh plan](%s).\n' \
+                  "${release#draft:}" "$tag" "$guide" >> "$GITHUB_STEP_SUMMARY"
+                printf 'Release %s is still draft ID %s.\n' "$tag" "${release#draft:}" >&2 ;;
+            esac
+            return 1
+          }
           for family in legion legion_envoy pi_envoy pi_legion pi_dispatch claude_envoy codex_envoy pi_cipher claude_code_cipher codex_cipher claude_code_dispatch codex_dispatch envoy_infra; do
             superseded=$(jq -er --arg family "$family" '.[$family].superseded' <<< "$plan")
             skip=$(jq -er --arg family "$family" '.[$family].skip' <<< "$plan")
             tag=$(jq -r --arg family "$family" '.[$family].tag' <<< "$plan")
-            if [ "$superseded" = true ] && [ "$skip" = true ] && [ -z "$tag" ]; then
+            planning_error=$(jq -r --arg family "$family" '.[$family].planning_error // ""' <<< "$plan")
+            tag_object=
+            : > "$tag_record"
+            if [ "$planning_error" = npm-version ]; then
+              state=failed
+              printf '::error::Could not plan %s because npm version lookup failed.\n' "$family" >&2
+              printf 'Could not read the npm version for `%s`. Its package release was not planned or reserved.\n' "$family" >> "$GITHUB_STEP_SUMMARY"
+            elif [ "$superseded" = true ]; then
               state=superseded
-            elif [ "$superseded" = false ] && [ "$skip" = true ] && [ -z "$tag" ]; then
+            elif [ "$skip" = true ]; then
               state=skipped
-            elif [ "$superseded" = false ] && [ "$skip" = false ] && [ -n "$tag" ]; then
-              reservation=$("$GITHUB_WORKSPACE/.github/scripts/release-create.sh" --reserve "$tag" < /dev/null)
-              case "$reservation" in
-                state=reserved|state=deferred) state=${reservation#state=} ;;
-                *) printf '::error::%s has no recognized reservation state.\n' "$family" >&2; exit 1 ;;
-              esac
             else
-              printf '::error::%s has an invalid frozen plan.\n' "$family" >&2
-              exit 1
+              if [[ $family == legion && $eligible == true ]]; then
+                if ! eligible=$("$GITHUB_WORKSPACE/.github/scripts/release-worker-tip.sh"); then
+                  eligible=false
+                  proof_failed=true
+                fi
+              fi
+              if [ "$family" = legion ] && [ "$eligible" = false ]; then
+                state=deferred
+              elif [ "$family" = legion ] && ! check_legion_release; then
+                state=failed
+                eligible=false
+                proof_failed=true
+              elif reservation=$("$GITHUB_WORKSPACE/.github/scripts/release-create.sh" --reserve "$tag" --object-file "$tag_record" < /dev/null); then
+                case "$reservation" in
+                  state=reserved)
+                    tag_object=$(<"$tag_record")
+                    if [[ $tag_object =~ ^[0-9a-f]{40}$ ]]; then
+                      state=reserved
+                    elif ! package_reservation_failed; then
+                      printf '::error::Could not identify the reserved object of %s.\n' "$tag" >&2
+                      exit 1
+                    fi ;;
+                  state=deferred) state=deferred ;;
+                  state=worker-deferred)
+                    [[ $family == legion ]] || exit 1
+                    state=deferred
+                    eligible=false ;;
+                  *)
+                    if ! package_reservation_failed; then
+                      printf '::error::%s has no recognized reservation state.\n' "$family" >&2
+                      exit 1
+                    fi ;;
+                esac
+              else
+                refusal=$?
+                case "$family:$refusal:$reservation" in
+                  legion:4:)
+                    state=failed
+                    printf '::error::Could not reserve Legion tag %s.\n' "$tag" >&2
+                    printf '### Legion release\n\nCould not reserve `%s`. Legion and its worker were skipped.\n' "$tag" >> "$GITHUB_STEP_SUMMARY" ;;
+                  legion_envoy:3:)
+                    state=failed
+                    printf '::error::Could not reserve Listener tag %s.\n' "$tag" >&2
+                    printf '### Listener release\n\nCould not reserve `%s`. Listener publication was skipped.\n' "$tag" >> "$GITHUB_STEP_SUMMARY" ;;
+                  legion:5:)
+                    state=deferred
+                    eligible=false
+                    proof_failed=true ;;
+                  *) package_reservation_failed || exit 1 ;;
+                esac
+              fi
             fi
-            plan=$(jq -c --arg family "$family" --arg state "$state" '.[$family].state = $state' <<< "$plan")
+            plan=$(jq -c --arg family "$family" --arg state "$state" --arg object "$tag_object" '
+              .[$family].state = $state |
+              if $state == "reserved" then .[$family].tag_object = $object else del(.[$family].tag_object) end
+            ' <<< "$plan")
             printf '%s_state=%s\n' "$family" "$state" >> "$GITHUB_OUTPUT"
-            if [ "$state" = deferred ]; then
+            if [ "$family" = legion ] && [ "$state" = deferred ] && [ "$eligible" = false ]; then
+              if [ "$proof_failed" = true ]; then
+                echo 'The worker proof is unavailable. Check the proof failure and re-run all jobs at the current tip of main.' >> "$GITHUB_STEP_SUMMARY"
+              else
+                echo 'Main advanced beyond the worker source proof. Re-run all jobs of the release run for the current tip of main to plan from that commit.' >> "$GITHUB_STEP_SUMMARY"
+              fi
+            elif [ "$state" = deferred ]; then
               printf '### %s\n\n%s\n\n' "${tag%-v*}" 'Release deferred: workflow files on main changed before tag reservation. No package or version image was published for this family. Its changes remain unreleased for the next eligible main push.' >> "$GITHUB_STEP_SUMMARY"
             fi
           done
-          plan=$(jq -c '
+          plan=$(jq -c --argjson eligible "$eligible" --argjson proof_failed "$proof_failed" '
+            .worker_eligible = $eligible |
+            .worker_proof_failed = $proof_failed |
             .legion_embed_ready = ([.pi_envoy, .pi_legion, .pi_dispatch, .claude_envoy] |
               all((.state == "reserved" or .state == "skipped") and
                 (.resolved_version | type == "string" and length > 0))) |
@@ -538,4 +863,31 @@ jobs:
                 .pi_cipher.state, .claude_code_cipher.state, .codex_cipher.state,
                 .claude_code_dispatch.state, .codex_dispatch.state] | any(. == "reserved")))
           ' <<< "$plan")
+          if jq -e '.legion.state == "reserved" and .legion_embed_ready' <<< "$plan" >/dev/null; then
+            archive_key=$(jq -ce --arg source "$GITHUB_SHA" '
+              [$source, .legion.version, .pi_envoy.resolved_version, .pi_legion.resolved_version]
+            ' <<< "$plan" | sha256sum)
+            plan=$(jq -c --arg key "${archive_key%% *}" '.legion_archive_key = $key' <<< "$plan")
+          fi
           printf 'plan=%s\nworker_any_reserved=%s\n' "$plan" "$(jq -r .worker_any_reserved <<< "$plan")" >> "$GITHUB_OUTPUT"
+      - name: Describe the original worker reservation for recovery
+        id: worker_receipt
+        if: steps.reserve.outputs.legion_state == 'reserved'
+        continue-on-error: true
+        env:
+          PLAN: ${{ steps.reserve.outputs.plan }}
+        run: |
+          jq -e --arg source "$GITHUB_SHA" --argjson run "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" '
+            .legion | select(.state == "reserved" and (.tag_object | test("^[0-9a-f]{40}$")) and
+              (.notice_baseline == "initial" or (.notice_baseline | test("^[0-9a-f]{40}$")))) |
+            {schema:"legion-worker-reservation/v1", run_id:$run, attempt:$attempt, source:$source,
+             tag, tag_object, previous, notice_baseline}
+          ' <<< "$PLAN" > "$RUNNER_TEMP/worker-reservation.json"
+      - name: Keep the worker reservation receipt for exact-job recovery
+        if: steps.worker_receipt.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: worker-reservation-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/worker-reservation.json
+          if-no-files-found: error

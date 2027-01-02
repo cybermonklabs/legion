@@ -271,13 +271,45 @@ only_public_releases_bound_the_notes() {
   expect_release 0.1.0 0.0.0 older newer
 }
 
-only_a_public_release_ships_an_older_source() {
+a_newer_reservation_blocks_an_older_plan_without_moving_the_notes_boundary() {
   local state
   for state in bare draft prerelease; do
     remote "1.0.1:$older:public" "1.1.0:$next:$state"
     plan_at "$newer"
-    expect_release 1.1.1 1.0.1 newer
+    expect_superseded 1.0.1
+    plan_at "$newer" --npm example
+    outputs skip=true superseded=true 'version=' 'previous=1.0.1' notes=false 'resolved_version=' ||
+      fail 'a stale plan used a newer reservation as an npm version or a notes boundary'
+    [ ! -s "$work/npm-calls" ] || fail 'a stale plan consulted npm before refusing the reservation'
   done
+  # A public release can be higher than a descendant's unfinished reservation.
+  for state in bare draft prerelease public; do
+    remote "2.0.0:$older:public" "1.9.0:$next:$state"
+    plan_at "$newer" --npm example
+    outputs skip=true superseded=true 'version=' 'previous=2.0.0' notes=false 'resolved_version=' ||
+      fail 'the public ancestor hid a lower tag on a later commit'
+    [ ! -s "$work/npm-calls" ] && [ ! -e "$work/notes.md" ] || fail 'a stale plan started publication work'
+    expect_requests 'graphql widget-v2.0.0 widget-v1.9.0'
+    expect_counted 1 2 1
+    annotate 1.9.0
+    plan_at "$newer"
+    expect_superseded 2.0.0
+  done
+  remote "2.0.0:$older:public" "1.9.0:$next^{tree}:bare"
+  plan_at "$newer"
+  expect_failure
+  remote "2.0.0:$older:public" "1.9.0:$side:bare" "1.8.0:$initial:bare" "2.1.0:$newer:bare"
+  plan_at "$newer"
+  expect_release 2.1.0 2.0.0 newer
+  remote "2.0.0:$older:public" "1.9.0:$next:bare" "2.1.0:$newer:bare"
+  plan_at "$newer"
+  expect_superseded 2.0.0
+  remote "1.0.1:$older:public" "1.1.0:$newer:bare" "1.1.1:$next:bare"
+  annotate 1.1.1
+  plan_at "$newer"
+  expect_superseded 1.0.1
+  plan_at "$next"
+  expect_release 1.1.1 1.0.1 newer next
   remote "1.0.1:$older:public" "1.1.0:$newer:bare" "1.1.1:$next:public"
   plan_at "$newer"
   expect_superseded 1.0.1
@@ -639,6 +671,12 @@ a_far_behind_source_asks_a_hundred_tags_a_request() {
   expect_superseded 1.0.1
   expect_requests "$first" "$second"
   expect_counted 2 122 121
+  specs=()
+  for ((i = 0; i < 100; i++)); do specs+=("2.0.$i:$older:public"); done
+  remote "${specs[@]}" "1.9.0:$next:bare"
+  plan_at "$newer"
+  expect_superseded 2.0.99
+  expect_counted 1 100 1
 }
 
 a_refused_request_plans_nothing() {
@@ -805,6 +843,12 @@ npm_malformed_refuses_to_plan() {
   plan_at "$newer" --npm example
   expect_failure
   grep -q 'npm returned no valid version' "$work/error" || fail 'expected string-null multi-doc to be caught'
+  for npm_latest in null pair nul '["1.0.0","2.0.0-rc..1"]' '[invalid'; do
+    RECORD_NPM_PLAN_FAILURE=true plan_at "$newer" --npm example
+    [ "$status" -eq 6 ] && [ "$result" = $'planning_error=npm-version\nskip=true\nsuperseded=false\nversion=\nprevious=1.0.0\nnotes=false\nresolved_version=' ] ||
+      fail 'a malformed registry response must isolate this family in the batch planner'
+    grep -q 'npm returned no valid version' "$work/error" || fail 'missing malformed registry diagnostic'
+  done
   npm_latest=1.1.0
 }
 
@@ -1109,7 +1153,7 @@ if [ "$#" -eq 0 ]; then
     a_source_with_a_newer_release_is_compared_with_the_workflow_release
     no_published_release_gives_the_rollback_check_none
     the_rollback_target_check_compares_versions_by_number
-    only_a_public_release_ships_an_older_source
+    a_newer_reservation_blocks_an_older_plan_without_moving_the_notes_boundary
     superseded_plugin_has_no_resolved_version
     unrelated_release_reads_are_required
     coalesced_and_reordered_pushes_lose_no_change

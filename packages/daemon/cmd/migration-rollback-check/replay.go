@@ -3,6 +3,7 @@
 package main
 
 import (
+	"archive/tar"
 	"bufio"
 	"bytes"
 	"cmp"
@@ -36,6 +37,7 @@ const replayDatabases = "LEGION_ROLLBACK_DATABASES"
 const exactCatalogTest = "TestMigrateAppliesNothingASecondTime"
 const catalogEquivalenceTest = "TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase"
 const replayTestSkip = "^(" + exactCatalogTest + "|" + catalogEquivalenceTest + ")$"
+const replayOrderTest = "TestADatabaseMainMigratedTakesThisBranchsMigrationsLast"
 const replayIndexManifest = ".rollback-indexes.json"
 const replayWaysBack = ".rollback-ways-back.json"
 
@@ -185,6 +187,41 @@ func checkReplayIndex(ctx context.Context, tx pg.Tx, index indexCheck, limit int
 	return nil
 }
 
+// The previous suite runs as standalone Go binaries. Recreate its migration
+// runfiles from the previous SQL, including comments. Its deployed-order test
+// uses the old embedded catalog, so check the candidate's order here as well.
+// migrations.Load returns unique versions in increasing order.
+func stageReplayBase(build string, previous, candidate []migrations.Migration, pending int) error {
+	if len(previous) == 0 || pending < 1 || len(candidate) != len(previous)+pending {
+		return fmt.Errorf("rollback catalogs have %d previous and %d candidate migrations, expected %d additions", len(previous), len(candidate), pending)
+	}
+	var archive bytes.Buffer
+	w := tar.NewWriter(&archive)
+	for i, old := range previous {
+		if next := candidate[i]; next.Version != old.Version || next.Name != old.Name {
+			return fmt.Errorf("rollback migration order differs at %s in the previous release and %s in the candidate", old.Name, next.Name)
+		}
+		h := &tar.Header{Name: daemon + "/internal/store/migrations/" + old.Name, Typeflag: tar.TypeReg, Mode: 0o644, Size: int64(len(old.SQL))}
+		if err := w.WriteHeader(h); err != nil {
+			return err
+		}
+		if _, err := io.WriteString(w, old.SQL); err != nil {
+			return err
+		}
+	}
+	if err := w.Close(); err != nil {
+		return err
+	}
+	dir := filepath.Join(build, "migration-base")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "files.tar"), archive.Bytes(), 0o600); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, "state"), []byte("base\n"), 0o600)
+}
+
 func replayMigrations(out io.Writer, previous, release, candidate string, pending int, indexes []indexCheck, added []string) error {
 	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
 		return errors.New("rollback replay requires an isolated PostgreSQL server in LEGION_TEST_PG_DSN")
@@ -221,6 +258,17 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 	}
 	if err := extractTree(previous, previousTree); err != nil {
 		return err
+	}
+	oldCatalog, err := migrations.Load(os.DirFS(filepath.Join(previousTree, migrationPath)))
+	if err != nil {
+		return fmt.Errorf("load previous rollback catalog: %w", err)
+	}
+	nextCatalog, err := migrations.Load(os.DirFS(migrationsDir))
+	if err != nil {
+		return fmt.Errorf("load candidate rollback catalog: %w", err)
+	}
+	if err := stageReplayBase(base, oldCatalog, nextCatalog, pending); err != nil {
+		return fmt.Errorf("prepare rollback migration base: %w", err)
 	}
 	if err := writeReplayWaysBack(migrationsDir, filepath.Join(previousTree, migrationPath)); err != nil {
 		return err
@@ -450,6 +498,14 @@ func runReplayPackage(out io.Writer, tree, buildDir, binary, migrationsDir, pkg 
 	test.Dir = filepath.Join(tree, strings.TrimPrefix(pkg, replayModule))
 	test.Env = append(test.Environ(), "LEGION_ROLLBACK_APPLIER="+binary, "LEGION_ROLLBACK_MIGRATIONS="+migrationsDir,
 		"LEGION_ROLLBACK_EXPECTED="+strconv.Itoa(pending), replayDatabases+"="+databases.Name())
+	store := pkg == replayModule+"internal/store"
+	if store {
+		root, err := filepath.Abs(buildDir)
+		if err != nil {
+			return replaySuite{}, err
+		}
+		test.Env = append(test.Env, "RUNFILES_DIR="+root, "DAEMON_MIGRATION_BASE_STATE=migration-base/state")
+	}
 	test.WaitDelay = waitDelay
 	var raw bytes.Buffer
 	test.Stdout, test.Stderr = &raw, &raw
@@ -495,6 +551,17 @@ func runReplayPackage(out io.Writer, tree, buildDir, binary, migrationsDir, pkg 
 			schema = "candidate-migrated"
 		}
 		namesErr = errors.Join(suite.unnamed(schema)...)
+	}
+	// Identical failures on the two schemas normally count as uncovered. A
+	// missing base must not turn the order check into an uncovered case.
+	if store {
+		order := suite.cases[pkg+"/"+replayOrderTest]
+		_, err := os.Stat(filepath.Join(test.Dir, "migration_deployed_order_test.go"))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			testErr = errors.Join(testErr, err)
+		} else if (err == nil || order != nil) && (order == nil || order.result != "pass") {
+			testErr = errors.Join(testErr, fmt.Errorf("%s did not pass with the published migration base", replayOrderTest))
+		}
 	}
 	return suite, errors.Join(readErr, waitErr, logErr, testErr, namesErr)
 }
@@ -1002,6 +1069,8 @@ func newReplaySuite() replaySuite {
 }
 
 func readReplayOutput(out io.Writer, stream io.Reader) (replaySuite, error) {
+	const orderKey = replayModule + "internal/store/" + replayOrderTest
+	var orderActions []string
 	suite := newReplaySuite()
 	var problems []error
 	scan := bufio.NewScanner(stream)
@@ -1033,6 +1102,14 @@ func readReplayOutput(out io.Writer, stream io.Reader) (replaySuite, error) {
 			test = &replayCase{name: event.Test, pkg: event.Package}
 			cases[key] = test
 		}
+		// The last result alone loses a failure followed by a pass. Each stream
+		// comes from one package in one phase of a single-count run.
+		if event.Package == replayModule+"internal/store" && event.Test == replayOrderTest {
+			switch event.Action {
+			case "run", "pass", "fail", "skip":
+				orderActions = append(orderActions, event.Action)
+			}
+		}
 		switch event.Action {
 		case "pass", "fail", "skip":
 			test.result = event.Action
@@ -1049,6 +1126,9 @@ func readReplayOutput(out io.Writer, stream io.Reader) (replaySuite, error) {
 	}
 	for _, test := range suite.cases {
 		test.finish()
+	}
+	if order := suite.cases[orderKey]; order != nil && (order.crashed || !slices.Equal(orderActions, []string{"run", "pass"})) {
+		problems = append(problems, fmt.Errorf("%s: actions %q, crashed=%t, want one run then one clean pass", orderKey, orderActions, order.crashed))
 	}
 	for _, pkg := range suite.packages {
 		pkg.finish()

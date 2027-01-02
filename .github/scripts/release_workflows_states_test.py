@@ -1,4 +1,5 @@
 import json
+import subprocess
 
 from release_workflows_test import (
     CLAUDE_GROUPS,
@@ -8,6 +9,7 @@ from release_workflows_test import (
     LEGION_GROUPS,
     PLUGIN_GROUPS,
     POSTGRES_INDEX,
+    STOCK_FIXTURE,
     WORKFLOWS,
     ReleaseWorkflowTestCase,
     WorkflowRun,
@@ -88,6 +90,19 @@ class ReleaseWorkflowSupersededStatesTest(_StatesMixin, ReleaseWorkflowTestCase)
                     self.assertEqual(run.job_results["legion_build"]["result"], "skipped")
                     self.assertEqual(run.job_results["worker_image"]["result"], "skipped")
 
+        def first_release(run):
+            run.base["FIXTURE_DISPATCH_EXISTS"] = "false"
+        run = WorkflowRun("dispatch-first-version", self.world("dispatch-first-version"),
+                          on_before_job={"publish/publish_dispatch": first_release})
+        self.assertEqual(run.job_results["publish/publish_dispatch"],
+                         {"result": "success", "outputs": {"published": "false"}})
+        self.assertEqual(run.job_results["publish/publish"]["result"], "success")
+        self.assertNotEqual(run.job_results["publish/publish"]["outputs"].get("worker"), "true")
+        self.assertEqual(run.job_results["publish/publish_worker"]["result"], "skipped")
+        self.assertIn(("dispatch-exists", "false"), run.ledger("dispatch-exists"))
+        run.assert_published("pi_envoy", "pi_legion", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CLAUDE_GROUPS, *CODEX_GROUPS, *ENVOY_GROUPS, "infra", "nats", "postgres")
+
+
 class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):
     def test_rollback_refusal_withholds_applyable_daemon_images(self):
         for event in ("push", "workflow_dispatch"):
@@ -100,7 +115,7 @@ class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):
                 reserved = "" if event == "workflow_dispatch" else "legion-v11.2.3"
                 self.assertEqual(run.ledger("daemon-rollback"), [("daemon-rollback", "10.1.2", selected, reserved)])
                 self.assertNotIn("worker-oci", run.artifacts)
-                self.assertNotIn("legion-dist-oci", run.artifacts)
+                self.assertTrue({"legion-dist-100-1.tar", "legion-dist-100-1.txt"}.isdisjoint(run.artifacts))
                 self.assertEqual(run.job_results["daemon_rollback"]["result"], "failure")
 
     def test_a_failed_rollback_target_step_gives_no_template_error(self):
@@ -151,6 +166,19 @@ class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):
 
     def test_failed_build_attestation_or_digest_withholds_only_dependents(self):
         rest = (*ENVOY_GROUPS, "infra", "nats", "postgres")
+        for name, job, step, groups in (
+            ("pi-legion-package", "publish", "pi_legion_package", ("pi_envoy", "pi_dispatch", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CLAUDE_GROUPS, *CODEX_GROUPS, *rest)),
+            ("pi-dispatch-package", "publish_dispatch", "pi_dispatch_package", ("pi_envoy", "pi_legion", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CLAUDE_GROUPS, *CODEX_GROUPS, *rest)),
+            ("pi-dispatch-notes", "publish_dispatch", "download_pi_dispatch_notes", ("pi_envoy", "pi_legion", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CLAUDE_GROUPS, *CODEX_GROUPS, *rest)),
+            ("pi-dispatch-publish", "publish_dispatch", "pi_dispatch", ("pi_envoy", "pi_legion", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CLAUDE_GROUPS, *CODEX_GROUPS, *rest)),
+        ):
+            with self.subTest(name=name):
+                run = WorkflowRun(name, self.world(name), failures=[f"{job}:{step}"])
+                self.assertEqual(run.job_results[f"publish/{job}"]["result"], "failure")
+                run.assert_published(*groups)
+
+    def test_failed_build_scan_attestation_or_digest_withholds_only_dependents(self):
+        rest = (*ENVOY_GROUPS, "infra", "nats", "postgres")
         without_infra = (*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS)
         without_dist = (*PLUGIN_GROUPS, "worker", "worker_version", "legion_release", *rest)
 
@@ -171,14 +199,11 @@ class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):
 
         for name, options, groups in (
             ("pi-envoy-build", dict(failures=["pi_envoy_build"]), ("pi_legion", "pi_dispatch", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CLAUDE_GROUPS, *CODEX_GROUPS, *rest)),
-            ("pi-legion-package", dict(failures=["publish:pi_legion_package"]), ("pi_envoy", "pi_dispatch", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CLAUDE_GROUPS, *CODEX_GROUPS, *rest)),
             ("claude-build", dict(failures=["claude_envoy_build"]), ("pi_envoy", "pi_legion", "pi_dispatch", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CODEX_GROUPS, *rest)),
             ("codex-build", dict(failures=["codex_envoy_build"]), ("pi_envoy", "pi_legion", "pi_dispatch", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CLAUDE_GROUPS, "worker", *LEGION_GROUPS, *rest)),
             ("pi-dispatch-build", dict(failures=["pi_dispatch_build"]), ("pi_envoy", "pi_legion", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CLAUDE_GROUPS, *CODEX_GROUPS, *rest)),
-            ("pi-dispatch-package", dict(failures=["publish:pi_dispatch_package"]), ("pi_envoy", "pi_legion", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CLAUDE_GROUPS, *CODEX_GROUPS, *rest)),
-            ("pi-dispatch-notes", dict(failures=["publish:download_pi_dispatch_notes"]), ("pi_envoy", "pi_legion", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CLAUDE_GROUPS, *CODEX_GROUPS, *rest)),
             ("worker-and-archives", dict(failures=["worker_image", "envoy_archive_build"]), (*PLUGIN_GROUPS, "infra", "nats", "postgres")),
-            ("legion-and-receiver", dict(failures=["legion_build.1:Build legion", "intake_receiver_docker"]), (*PLUGIN_GROUPS, "worker", "infra", "nats", "postgres")),
+            ("legion-and-receiver", dict(failures=["legion_build.1:archive", "intake_receiver_docker"]), (*PLUGIN_GROUPS, "infra", "nats", "postgres")),
             ("infra-build", dict(failures=["infra_build"]), (*without_infra, "nats", "postgres")),
             # One leg of the matrix fails, before or after it uploads its archives, or the unit test fails after
             # infra_check has read the provider pin.
@@ -189,17 +214,16 @@ class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):
             ("nats-build", dict(failures=["nats_hub_build"]), (*without_infra, "infra", "postgres")),
             ("postgres-build", dict(failures=["postgres_fixture_build"]), (*without_infra, "infra", "nats")),
             ("postgres-only", dict(failures=["infra_build", "nats_hub_build"]), (*without_infra, "postgres")),
-            ("claude-npm", dict(failures=["publish:claude"]), ("pi_envoy", "pi_legion", "pi_dispatch", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CODEX_GROUPS, "worker", *LEGION_GROUPS, *rest)),
+            ("claude-npm", dict(failures=["publish_claude:claude"]), ("pi_envoy", "pi_legion", "pi_dispatch", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CODEX_GROUPS, *rest)),
+            ("pi-legion-notes-origin", dict(failures=["publish:pi_legion_notes_origin"]), ("pi_envoy", "pi_dispatch", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CLAUDE_GROUPS, *CODEX_GROUPS, *rest)),
             ("worker-attest", dict(failures=["publish_worker:worker_attest"]), (*PLUGIN_GROUPS, *rest)),
-            ("worker-digest", dict(plant={"worker-oci": lambda _: {"worker.oci.tar": oci_bytes("sha256:" + "0" * 64)}}), (*PLUGIN_GROUPS, *rest)),
-            ("legion-archive", dict(plant={"legion-assets-1": lambda _: {}}), (*PLUGIN_GROUPS, "worker", *rest)),
-            ("legion-extra-artifact", dict(on_before_job={"publish/publish_worker": extra_artifact("legion-assets-extra", "legion-linux-amd64.tar.gz")}),
-             (*PLUGIN_GROUPS, "worker", *rest)),
-            ("legion-attest", dict(failures=["publish_worker:legion_attest"]), (*PLUGIN_GROUPS, "worker", "worker_version", *rest)),
+            ("worker-digest", dict(plant={"worker-oci-1": lambda _: {"worker.oci.tar": oci_bytes("sha256:" + "0" * 64)}}), (*PLUGIN_GROUPS, *rest)),
+            ("legion-archive", {}, (*PLUGIN_GROUPS, *rest)),
+            ("legion-extra-artifact", {}, (*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, *rest)),
+            ("legion-attest", dict(failures=["publish_worker:legion_attest"]), (*PLUGIN_GROUPS, "worker", *rest)),
             ("distribution-build", dict(failures=["dist_build"]), without_dist),
             ("distribution-attest", dict(failures=["publish_worker:dist_attest"]), without_dist),
-            ("distribution-digest", dict(plant={"legion-dist": lambda _: {"dist.oci.tar": oci_bytes("sha256:" + "0" * 64)}}), without_dist),
-            ("pi-dispatch-publish", dict(failures=["publish:pi_dispatch"]), ("pi_envoy", "pi_legion", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CLAUDE_GROUPS, *CODEX_GROUPS, *rest)),
+            ("distribution-digest", dict(plant={"legion-dist-100-1.tar": lambda _: {"legion-dist-100-1.tar": oci_bytes("sha256:" + "0" * 64)}}), without_dist),
             ("nats-readback", dict(on_before_job={"infra_publish/publish": wrong_nats_readback}), (*without_infra, "nats", "postgres")),
             ("postgres-digest", dict(plant={"postgres-fixture-oci": wrong_index}), (*without_infra, "infra", "nats")),
             ("postgres-missing", dict(plant={"postgres-fixture-oci": lambda _: {}}), (*without_infra, "infra", "nats")),
@@ -213,10 +237,10 @@ class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):
             with self.subTest(name=name):
                 run = WorkflowRun(name, self.world(name), **options)
                 run.assert_published(*groups)
+                subprocess.run([*STOCK_FIXTURE, "worker-fault-contract", name,
+                                json.dumps(run.ledger("failure"))], check=True)
                 self.assertEqual(("attest", "assets/*.tar.gz") in run.ledger("attest"), "legion_release" in groups)
                 self.assertEqual(("attest", "infra-assets/*.tar.gz") in run.ledger("attest"), "infra" in groups or name == "infra-notes")
-                if name == "pi-dispatch-publish":
-                    self.assertEqual(run.results["publish"]["result"], "failure")
                 if name == "nats-readback":
                     self.assertEqual(run.job_results["infra_publish/publish"]["result"], "failure")
                 if name in ("postgres-digest", "postgres-missing", "postgres-attest"):

@@ -397,6 +397,28 @@ a fresh pod still loads the image's own copies of `@sjawhar/pi-envoy` and `@sjaw
 — what the image does take from npm is pinned:
 the CodeGraph CLI, the CodeGraph plugin, TypeScript and the two npm language servers all by the committed lockfiles under `packages/daemon/docker/` (`codegraph`, `omp-plugins`, `language-servers`), and `agent-browser`'s skill files by the sha512 the registry gives its package (`ARG AGENT_BROWSER_PACKAGE_SHA512`).
 
+## Release run recovery
+
+To resume a draft with a matching attested receipt, use the original signer through worker recovery.
+The signer still needs an eligible source proof.
+Otherwise ask the release owner to resolve the exact draft and retain its Git tag.
+
+When you need a fresh plan, check the current tip of `main`.
+After resolving a draft, use the current tip when the effective worker inputs may have changed.
+Rerunning the original source requires a fresh proof that the worker inputs and notices still match and that no newer public release already covers that source.
+A retry keeps its original source and run.
+Its worker publication waits in the same queue as other worker writers.
+
+If Legion is already public and only distribution failed, use `release-retry.sh` for the failed job in the original push run while its source is exactly the tip of `main`.
+Publication requires the original verified reservation and the exact source, artifact IDs and digests for the archive and inventory from the same successful distribution build attempt in that run.
+A later publication attempt in the same run can use that exact pair.
+
+If `main` has moved, leave the published release and tags in place and report the missing distribution image to the release owner.
+Even a docs-only advance blocks the guarded retry, and a signer-only rerun retains the stale checked tip.
+A fresh plan can skip distribution for the already-public version.
+
+The [exact version-tag repair](../deployment.md) restores only a missing worker version tag.
+
 ## Distribution image
 
 To keep the operating-system and toolchain layers cached across Legion releases, copy Legion's files after installing the base and toolchain:
@@ -419,8 +441,7 @@ gh attestation verify "oci://ghcr.io/cybermonklabs/legion-dist@$DIST_DIGEST" \
   --source-ref refs/heads/main --source-digest "$RELEASE_COMMIT" \
   --deny-self-hosted-runners
 ```
-If an infrastructure failure interrupts publication, re-run the failed jobs from that release so they use the same reservation.
-A new plan can skip the distribution if the Legion version is already public.
+
 GitHub creates the package as private on the first upload.
 Package visibility is separate from publication.
 The distribution image has no operating system or entry point and cannot run by itself.
@@ -461,7 +482,8 @@ USER=legion
 Copy `LEGION_LEAK_CHECK_TAG` from the distribution image's configuration and install the matching Gitleaks binary at `PUBLIC_LEAK_CHECK_GITLEAKS`.
 `legion probe-image` reads `LEGION_OMP_PATH` from the probe container's environment.
 
-The `legion-dist-inventory` artifact on the release run lists every packaged file and link in `dist-files.txt`.
+The `legion-dist-<run-id>-<attempt>.txt` artifact lists every packaged file and link.
+Its run ID and attempt match the distribution archive that produced the signed image.
 The distribution does not carry cloud SDKs, build toolchains, browsers, CodeGraph, or a home directory.
 Run the image build's probe as the Legion user on the completed image, with the base tools installed.
 

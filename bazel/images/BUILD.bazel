@@ -10,6 +10,11 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+exports_files(
+    ["worker_notice_sources.bzl"],
+    visibility = ["//:__pkg__"],
+)
+
 all_files()
 
 ci_image_loaders()

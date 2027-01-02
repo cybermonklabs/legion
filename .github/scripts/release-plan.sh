@@ -22,9 +22,17 @@ fi
 content_decision=''
 pre_build_script=''
 bump_args=()
+worker_inputs=false
+notice_baseline=false
+notice_evidence=()
+notice_context=''
 npm_packages=()
 while [ "$#" -gt 0 ]; do
   case $1 in
+    --worker-inputs) worker_inputs=true; shift ;;
+    --notice-baseline) notice_baseline=true; shift ;;
+    --notice-evidence) notice_evidence=("$2"); shift 2 ;;
+    --notice-context) notice_context=${2:?measured notice context}; shift 2 ;;
     --npm) npm_packages+=("${2:?npm package name}"); shift 2 ;;
     --patch-path) bump_args+=("$1" "${2:?patch path}"); shift 2 ;;
     --content-decision) content_decision=${2:?changed or unchanged}; shift 2 ;;
@@ -37,6 +45,14 @@ if $paths_only; then
   if [ "$#" -gt 0 ]; then printf '%s\0' "$@"; fi
   exit 0
 fi
+if { $notice_baseline || ((${#notice_evidence[@]})); } && { ! $worker_inputs || [[ $prefix != legion-v ]]; }; then
+  printf 'Notice comparison is available only for Legion worker planning.\n' >&2
+  exit 2
+fi
+if [[ -n $notice_context ]] && ((${#notice_evidence[@]} == 0)); then
+  printf 'A staged notice context requires comparison evidence.\n' >&2
+  exit 2
+fi
 plugin_count=${#npm_packages[@]}
 repo=${GITHUB_REPOSITORY:?repository}
 root=$(dirname -- "${BASH_SOURCE[0]}")
@@ -48,6 +64,14 @@ is_ancestor() {
   git merge-base --is-ancestor "$1" "$2" || status=$?
   [ "$status" -le 1 ] || exit "$status"
   return "$status"
+}
+
+tag_source() {
+  local object=$1
+  [[ $object =~ ^[0-9a-f]{40}$ ]] || return 1
+  git rev-parse --quiet --verify "$object^{commit}" && return
+  git fetch -q --no-tags --no-write-fetch-head origin "$object" || return
+  git rev-parse --verify "$object^{commit}"
 }
 
 read_releases() {
@@ -110,16 +134,21 @@ skip_release() {
 
 declare -A _npm_versions=()
 declare -A _npm_stable=()
+_npm_version_failure() {
+  if [[ ${RECORD_NPM_PLAN_FAILURE:-false} == true ]]; then
+    printf 'planning_error=npm-version\nskip=true\nsuperseded=false\nversion=\nprevious=%s\nnotes=false\nresolved_version=\n' "$previous"
+    exit 6
+  fi
+  exit 1
+}
 _npm_read() {
   local name=$1
   [ -z "${_npm_versions[$name]+set}" ] || return 0
   local raw both ver stable
   if raw=$(npm view --json --prefer-online "$name" versions); then
-    both=$(jq -ers '
-      if length != 1 then empty else
-        (if (.[0] | type) == "array" then .[0]
-         elif (.[0] | type) == "string" then [.[0]]
-         else null end) as $list
+    both=$(jq -Rrs '
+      (try fromjson catch null) |
+      (if type == "array" then . elif type == "string" then [.] else null end) as $list
         | if $list == null or ($list | length) == 0 then empty
           elif ($list | all(
               type == "string" and
@@ -142,26 +171,30 @@ _npm_read() {
                  end) as $stable
             | "\($base) \($stable)"
           end
-      end
-    ' <<< "$raw") || both=''
+    ' <<< "$raw") || exit 1
     ver=${both%% *}
     stable=${both##* }
     if [ -z "$ver" ]; then
       printf 'release-plan.sh: npm returned no valid version for %s; refusing to plan\n' "$name" >&2
-      exit 1
+      _npm_version_failure
     fi
     if ! [[ $ver =~ $semver ]]; then
       printf 'release-plan.sh: npm returned invalid version %s for %s; refusing to plan\n' "$ver" "$name" >&2
-      exit 1
+      _npm_version_failure
     fi
     _npm_versions[$name]=$ver
     _npm_stable[$name]=$stable
-  elif jq -es 'length == 1 and .[0].error.code == "E404"' >/dev/null <<< "$raw"; then
-    _npm_versions[$name]=E404
-    _npm_stable[$name]=E404
   else
-    printf 'release-plan.sh: npm lookup failed for %s; refusing to plan without registry state\n' "$name" >&2
-    exit 1
+    local status=$? missing
+    if (( status == 126 || status == 127 || status >= 128 )); then exit 1; fi
+    missing=$(jq -Rr -s '(try fromjson catch null) | (.error?.code? == "E404")' <<< "$raw") || exit 1
+    if [[ $missing == true ]]; then
+      _npm_versions[$name]=E404
+      _npm_stable[$name]=E404
+    else
+      printf 'release-plan.sh: npm lookup failed for %s; refusing to plan without registry state\n' "$name" >&2
+      _npm_version_failure
+    fi
   fi
 }
 
@@ -201,17 +234,18 @@ fi
 sorted=$(printf '%s\n' "${!tag_objects[@]}" | sort -rV)
 versions=() states=() requests=0 asked=0 reached=0
 [ -z "$sorted" ] || mapfile -t versions <<< "$sorted"
-base='' previous=0.0.0 published_at='' reservation='' highest_merged='' shipped=false
+base='' previous=0.0.0 published_at='' reservation='' highest_merged='' shipped=false newer_reservation=false
 for ((index = 0; index < ${#versions[@]}; index++)); do
   reached=$((index + 1))
   candidate=${versions[index]}
   tag=$prefix$candidate object=${tag_objects[$candidate]}
-  if ! tag_commit=$(git rev-parse --quiet --verify "$object^{commit}"); then
-    git fetch -q --no-tags --no-write-fetch-head origin "$object"
-    tag_commit=$(git rev-parse --verify "$object^{commit}")
-  fi
+  tag_commit=$(tag_source "$object")
   ((index < asked)) || read_releases "$index"
   [ "${states[index]}" != draft ] || read_release "$index" "$tag"
+  # A descendant can hold this family while it builds. Leave the public notes boundary alone.
+  if [[ ${states[index]} != public:* && $tag_commit != "$commit" ]] && is_ancestor "$commit" "$tag_commit"; then
+    newer_reservation=true
+  fi
   case ${states[index]} in
     public:*)
       if is_ancestor "$tag_commit" "$commit"; then
@@ -219,6 +253,9 @@ for ((index = 0; index < ${#versions[@]}; index++)); do
         break
       elif is_ancestor "$commit" "$tag_commit"; then
         shipped=true
+      elif $worker_inputs; then
+        printf 'Public worker release %s and source %s diverge.\n' "$tag" "$commit" >&2
+        exit 1
       fi
       ;;
     unpublished)
@@ -243,8 +280,64 @@ if $previous_only; then
   printf '%s\n' "$previous"
   exit 0
 fi
-if $shipped; then skip_release true; fi
+if $notice_baseline; then
+  if $shipped; then base=superseded; fi
+  printf 'baseline=%s\n' "${base:-initial}"
+  exit 0
+fi
+if $shipped || $newer_reservation; then skip_release true; fi
 unset GH_TOKEN GITHUB_TOKEN
+
+# The first public ancestor ends the notes search. A lower version can still
+# belong to a descendant. Discard known ancestors in one walk, then peel and
+# check the remaining objects without asking GitHub for any more releases.
+if (( reached < ${#versions[@]} )); then
+  git rev-list "$commit" > "$work/ancestors"
+  [[ -s $work/ancestors ]]
+  for candidate in "${versions[@]:reached}"; do
+    printf '%s\n' "${tag_objects[$candidate]}"
+  done > "$work/lower"
+  awk 'NR == FNR { seen[$1] = 1; next } !($1 in seen)' "$work/ancestors" "$work/lower" > "$work/remaining"
+  mapfile -t remaining < "$work/remaining"
+  for object in "${remaining[@]}"; do
+    tag_commit=$(tag_source "$object")
+    if [[ $tag_commit != "$commit" ]] && is_ancestor "$commit" "$tag_commit"; then skip_release true; fi
+  done
+fi
+
+compared=()
+notice_changed=false
+if ((${#notice_evidence[@]})); then
+  evidence=${notice_evidence[0]}
+  bound_context=
+  case "$evidence" in
+    "$commit:${base:-initial}:same"|"$commit:${base:-initial}:different")
+      if [[ -n $base && ( $notice_context == inline || $notice_context =~ ^sha256:[0-9a-f]{64}$ ) ]]; then
+        bound_context=$notice_context
+      elif [[ -z $notice_context && $evidence == *:same ]]; then
+        if [[ -z $base ]]; then
+          bound_context=initial
+        else
+          status=0
+          "$root/release-worker-notices.sh" same-workspace "$base" "$commit" || status=$?
+          case $status in
+            0) bound_context=identical ;;
+            1) ;;
+            *) echo '::warning::Could not verify the worker notice workspace.' >&2 ;;
+          esac
+        fi
+      fi
+      ;;
+  esac
+  if [[ -z $bound_context ]]; then
+    printf 'notice_ready=false\n'
+    notice_changed=true
+  else
+    compared=(--compared-notices)
+    printf 'notice_baseline=%s\nnotice_context=%s\n' "${base:-initial}" "$bound_context"
+    if [[ $evidence == *:different ]]; then notice_changed=true; fi
+  fi
+fi
 
 unreleased="$package/.changes/unreleased"
 mkdir -p "$work/.changes/unreleased"
@@ -333,6 +426,21 @@ if [ "$content_decision" = unchanged ] && (( plugin_count )); then
   done
 fi
 if [ "$content_decision" = unchanged ]; then skip_release false; fi
+if $worker_inputs && [ ! -s "$work/fragments" ] && [ -n "$base" ]; then
+  if $notice_changed; then
+    changed=changed=true
+  elif [[ ${WORKER_SETUP-success} != success ]] ||
+       ! changed=$("$root/release-worker-notices.sh" within-budget 90 worker-release changed "$base" HEAD "${compared[@]}"); then
+    echo '::warning::Could not establish that worker inputs are unchanged. A worker proof is still required before reservation.' >&2
+    changed=changed=true
+  fi
+  case "$changed" in
+    changed=false) skip_release false ;;
+    changed=true) ;;
+    *) echo 'Unknown worker input selection.' >&2; exit 1 ;;
+  esac
+fi
+
 version=''
 if [ "$fragment_count" -gt 0 ] || [ "$#" -gt 0 ]; then
   if [ "$fragment_count" -gt 0 ]; then
@@ -351,7 +459,7 @@ if [ "$fragment_count" -gt 0 ] || [ "$#" -gt 0 ]; then
     fi
   fi
 fi
-if [ -z "$version" ] && [ "$content_decision" = changed ]; then
+if [ -z "$version" ] && { $worker_inputs || [ "$content_decision" = changed ]; }; then
   version=${previous%.*}.$((${previous##*.} + 1))
 fi
 if [ -z "$version" ]; then skip_release false; fi

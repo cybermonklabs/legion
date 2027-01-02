@@ -1,0 +1,78 @@
+name: Measure a worker notice context
+on:
+  workflow_call:
+    inputs:
+      commit:
+        type: string
+        required: true
+    outputs:
+      context:
+        value: ${{ jobs.measure.outputs.context }}
+
+permissions: {}
+env:
+  GOPROXY: https://proxy.golang.org|direct
+
+jobs:
+  measure:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 7
+    permissions:
+      contents: read
+    outputs:
+      context: ${{ steps.context.outputs.context }}
+    steps:
+      - name: Check the caller and measurement source
+        env:
+          SOURCE: ${{ inputs.commit }}
+        run: |
+          test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/release.yaml@refs/heads/main"
+          [[ $SOURCE =~ ^[0-9a-f]{40}$ ]]
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - name: Identify the notice source
+        id: recipe
+        env:
+          SOURCE: ${{ inputs.commit }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          recipe=packages/daemon/docker/worker.Dockerfile
+          if grep -Fq 'worker-notice-sources' "$recipe"; then
+            printf 'staged=true\n' >> "$GITHUB_OUTPUT"
+          elif grep -Fq 'assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES' "$recipe"; then
+            printf 'staged=false\n' >> "$GITHUB_OUTPUT"
+          else
+            echo '::error::The selected worker recipe has an unknown notice source.'
+            exit 1
+          fi
+      - id: staged
+        if: steps.recipe.outputs.staged == 'true'
+        uses: ./.github/actions/worker-notice-sources
+        timeout-minutes: 5
+        with:
+          source-directory: .
+      - if: steps.recipe.outputs.staged == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .notice-check
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Identify the exact staged files
+        id: context
+        env:
+          STAGED: ${{ steps.recipe.outputs.staged }}
+          CONTEXT: ${{ steps.staged.outputs.build-contexts }}
+        run: |
+          if [[ $STAGED == false ]]; then
+            digest=inline
+          else
+            test "$CONTEXT" = "worker-notice-sources=$RUNNER_TEMP/worker-notice-sources"
+            digest=$(.notice-check/.github/scripts/release-worker-notices.sh digest "$RUNNER_TEMP/worker-notice-sources")
+          fi
+          printf 'context=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+      - run: .github/scripts/release-push.sh no-credential
