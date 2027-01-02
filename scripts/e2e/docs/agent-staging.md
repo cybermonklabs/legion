@@ -106,7 +106,7 @@ Times are in Unix seconds.
   Claude Code's conversation is a file on the disk of the pod.
   Oh My Pi's is in the database of the project's sessions, which the program reads from inside the pod.
   The workflow names the sessions, and for an agent that has no task, such as the architect, the daemon does.
-  Where an agent had several sessions, their lines stand in the order of their times.
+  Where an agent had several sessions of Oh My Pi, their lines stand in the order of their times.
   Oh My Pi can write a row again as a copy of an earlier one, and each row counts once, also when only its copy is there.
   The `name` of a message is empty when it came from outside, and for Oh My Pi it says what else the message is: `agent`, `developer` or the type of an extension's message.
   An answer of Oh My Pi's model that failed is an `answer` with the text `API Error:` and the reason, in the form that Claude Code writes by itself.
