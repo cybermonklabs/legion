@@ -422,7 +422,7 @@ func TestAServedRouteRefusesInTheCodesOfItsOwnAddress(t *testing.T) {
 	const pathText = "path parameter id holds a NUL character (U+0000) at character 1, which Dispatch cannot store"
 	const sessionText = "session is given 2 times; it names one session"
 	for _, row := range []struct{ target, want string }{
-		{"/api/v2/comments/%00", problemText(t, apicode.InvalidInput, pathText, "input", "id")},
+		{"/api/v2/broadcasts/%00", problemText(t, apicode.InvalidInput, pathText, "input", "id")},
 		{"/api/v2/comments/%00/followers", problemText(t, apicode.NULCharacter, pathText)},
 		{"/api/v2/issues/NONE-1?session=a&session=b", problemText(t, apicode.InvalidInput, sessionText, "input", "session")},
 		{"/api/v2/asks?session=a&session=b", problemText(t, apicode.InvalidQuery, sessionText)},
