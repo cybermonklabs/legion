@@ -15,7 +15,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 )
 
-var rulesVersion1 = newRuleSet(1, rulesBefore(2), postBodyReadOf("comment.edited"), false)
+var rulesVersion1 = newRuleSet(1, rulesBefore(2), withoutHistory(postBodyReadOf("comment.edited")))
+
+func withoutHistory(read postBodyRead) postBodyRead {
+	read.history = `
+		select ''::text
+		  from (select $1::text, $2::text, $3::uuid, $4::integer, $5::text[], $6::integer) asked
+		 where false`
+	return read
+}
 
 func rulesBefore(version int) map[string]rule {
 	rules := maps.Clone(versionRules)

@@ -631,20 +631,3 @@ func TestTheProofWaitsForEachTransactionThatWasOpenBeforeTheLastStep(t *testing.
 		t.Errorf("the copy waits for a transaction that began after its last step (%v)", err)
 	}
 }
-
-func TestTheCopyKnowsEachKindOfAWorkRecord(t *testing.T) {
-	t.Parallel()
-	var kinds []string
-	for _, old := range oldStores {
-		kinds = append(kinds, old.kinds...)
-	}
-	slices.Sort(kinds)
-	var want []string
-	for _, each := range workRecordTypes {
-		want = append(want, each.Kind())
-	}
-	slices.Sort(want)
-	if !slices.Equal(kinds, want) {
-		t.Errorf("the copy reads the kinds %v, and the work records have %v", kinds, want)
-	}
-}

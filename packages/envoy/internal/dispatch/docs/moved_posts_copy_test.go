@@ -46,13 +46,15 @@ func TestTheCopyIsDoneOnlyAfterItsLastBatch(t *testing.T) {
 	var last store.MovedPostsCopyStep
 	if _, err := store.CopyMovedPosts(ctx, database.Pool, store.MovedPostsCopy{
 		BatchRows: 1,
-		AfterBatch: func(_ context.Context, step store.MovedPostsCopyStep, _, _ int) error {
-			batches++
-			last = step
-			if done() {
-				t.Errorf("after batch %d of the run, of step %s, the copy reads done, want not done before the pass marks it", batches, step)
-			}
-			return nil
+		Hooks: store.MovedPostsCopyHooks{
+			AfterBatch: func(_ context.Context, step store.MovedPostsCopyStep, _, _ int) error {
+				batches++
+				last = step
+				if done() {
+					t.Errorf("after batch %d of the run, of step %s, the copy reads done, want not done before the pass marks it", batches, step)
+				}
+				return nil
+			},
 		},
 	}); err != nil {
 		t.Fatalf("run the copy one source row to a batch: %v", err)

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package graphstore
 
 import (
@@ -201,5 +203,22 @@ func TestTheSecondChangeOfANodeReadsWhatTheFirstWrote(t *testing.T) {
 	}
 	if held := <-judged; held.Made || string(held.Attributes) != `{"issue": "CORE-1"}` {
 		t.Errorf("the second change reads %+v (%s), want the node that the first made", held, held.Attributes)
+	}
+}
+
+func TestTheCopyKnowsEachKindOfAWorkRecord(t *testing.T) {
+	t.Parallel()
+	var kinds []string
+	for _, old := range oldStores {
+		kinds = append(kinds, old.kinds...)
+	}
+	slices.Sort(kinds)
+	var want []string
+	for _, each := range workRecordTypes {
+		want = append(want, each.Kind())
+	}
+	slices.Sort(want)
+	if !slices.Equal(kinds, want) {
+		t.Errorf("the copy reads the kinds %v, and the work records have %v", kinds, want)
 	}
 }

@@ -404,7 +404,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		Events:                 broker,
 		DeliveryDepsInput:      deliveryTestInput(options.DeliveryTestOptions),
 		GitHubDepsInput:        githubTestInput(options.GithubTestOptions),
-		TestHooks:              core.TestHooks{Enabled: options.TestHooks, Models: options.TestModels, SafeDelete: safeDeleteHooks, ProcessID: options.TestHookProcessID, ListenerRosterUncached: options.ListenerRosterUncached},
+		TestHooks:              core.TestHooks{Enabled: options.TestHooks, Models: options.TestModels, SafeDelete: safeDeleteHooks, ProcessID: options.TestHookProcessID, ListenerRosterUncached: options.ListenerRosterUncached, SearchItemsWorkerRuns: options.SearchItemsWorkerRuns},
 		CredentialCheck:        options.CredentialCheck,
 		EnvoyURL:               options.EnvoyURL,
 		EnvoyDirectory:         options.EnvoyDirectory,
@@ -441,7 +441,6 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		deps.IdentityCache = nil
 	}
 	deps.LiveSocketAge = options.LiveSocketAge
-	searchTestDeps(options.SearchTestOptions, &deps)
 	deps.LiveSocketClock = options.LiveSocketClock
 	deps.LiveSocketPingClock = options.LiveSocketPingClock
 	deps.SocketAccessClock = options.SocketAccessClock

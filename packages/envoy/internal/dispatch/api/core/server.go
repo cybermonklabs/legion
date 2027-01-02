@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
@@ -778,7 +777,7 @@ func (s *Server) ServiceTokenActor(r *http.Request, token string) (model.Actor, 
 			"service-account token rejected (%s)", reason)
 	}
 	accesslog.NoteToken(r.Context(), accesslog.KindService, serviceCaller(issuer, claims.Subject), extra.tokenID())
-	if !s.mountServesServiceToken(r.Context(), issuer, claims.Subject) {
+	if !servesServiceToken(MountedServiceList(r.Context()), s.ServiceSubjectLists(), issuer, claims.Subject) {
 		return model.Actor{}, false, ErrServiceTokenOffItsRoute
 	}
 	// A credential that holds no scope, not the absence of one: a pod's projected token proves a
@@ -790,46 +789,12 @@ func (s *Server) ServiceTokenActor(r *http.Request, token string) (model.Actor, 
 	return model.Actor{Service: &claims.Subject, Credential: credential}, false, nil
 }
 
-func mountedServiceLists(ctx context.Context) []ServiceList {
+func MountedServiceList(ctx context.Context) ServiceList {
 	route, mounted := MountedRoute(ctx)
 	if !mounted {
-		return []ServiceList{serviceListNone}
+		return serviceListNone
 	}
-	if !route.HasCases() {
-		return []ServiceList{CallerKindFactsOf(route.Caller.Kind).Services}
-	}
-	var lists []ServiceList
-	for _, entry := range route.Entries {
-		lists = append(lists, CallerKindFactsOf(entry.Route.Caller.Kind).Services)
-	}
-	return lists
-}
-
-// DecidesServiceTokens reports whether the mounted route decides a service account's token before
-// any of its layers: where the deployment names any account, and where a list of the route refuses
-// every account while it is empty.
-func (s *Server) DecidesServiceTokens(ctx context.Context) bool {
-	lists := s.ServiceSubjectLists()
-	return lists.AnySubject() || slices.ContainsFunc(mountedServiceLists(ctx), func(served ServiceList) bool { return lists[served].HeldWhenEmpty })
-}
-
-func (s *Server) mountServesServiceToken(ctx context.Context, issuer, subject string) bool {
-	lists := s.ServiceSubjectLists()
-	return slices.ContainsFunc(mountedServiceLists(ctx), func(served ServiceList) bool { return servesServiceToken(served, lists, issuer, subject) })
-}
-
-// HoldServiceAccountToEntry refuses a service account that the address of a route with cases
-// admitted for another of them, as the entry's own address refuses it.
-func (s *Server) HoldServiceAccountToEntry(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		caller, decided := r.Context().Value(ResolvedCallerKey{}).(ResolvedCaller)
-		if decided && caller.Err == nil && caller.Actor.Service != nil && caller.Actor.Credential != nil && caller.Actor.Credential.ServiceAccount &&
-			!s.mountServesServiceToken(r.Context(), caller.Actor.Credential.ServiceAccountIssuer, *caller.Actor.Service) {
-			s.WriteAuthenticationError(w, r, ErrServiceTokenOffItsRoute)
-			return
-		}
-		next(w, r)
-	}
+	return CallerKindFactsOf(route.Caller.Kind).Services
 }
 
 // serviceCaller is the caller the access-log line names for a verified service-account token: its
@@ -1214,8 +1179,7 @@ type limitedTokenFacts struct {
 
 func LimitedTokenFactsOf(route *ApiRoute) limitedTokenFacts {
 	facts := PolicyTokenFacts(route.Policy(), route.Method)
-	method, pattern := route.CalledAddress()
-	facts.name = method + " " + pattern
+	facts.name = route.Method + " " + route.Pattern
 	return facts
 }
 

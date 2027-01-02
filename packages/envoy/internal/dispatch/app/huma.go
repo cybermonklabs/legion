@@ -15,10 +15,10 @@ type registeringMux struct {
 	http.Handler
 }
 
-func mountOperations(background api.Background, testHooks bool, operations []routing.Binding) error {
+func mountOperations(background api.Background, operations []routing.Binding) error {
 	return routing.Compose(
 		humaconfig.API(registeringMux{RouteMux: background.Mux}, humaconfig.New(routing.NewRegistry(api.SchemaNames()))),
-		routing.Layer{Chain: background.Chain, Request: background.Request, Needs: api.OperationNeeds, TestHooks: testHooks},
+		routing.Layer{Chain: background.Chain, Request: background.Request, Needs: api.OperationNeeds},
 		operations,
 	)
 }
