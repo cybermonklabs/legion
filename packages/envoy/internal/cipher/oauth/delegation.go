@@ -367,7 +367,8 @@ func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
 	expectProjects(ctx, session.Decided.Projects)
 	if err := p.heldRefusal(ctx, session.Decided.Person); err != nil {
 		if refused := oauth2.ErrorToRFC6749Error(err); refused.ErrorField == oauthwire.MembershipHeld {
-			err = delegationRefusal(oauthwire.DelegationSubjectHeld, refused.GetDescription())
+			err = delegationRefusal(oauthwire.DelegationSubjectHeld,
+				fmt.Sprintf("The subject's person is %s. %s", session.Decided.Person, refused.GetDescription()))
 		}
 		p.writeDelegationError(w, r, request, actor, true, err)
 		return
