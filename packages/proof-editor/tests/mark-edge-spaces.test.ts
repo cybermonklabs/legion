@@ -121,6 +121,9 @@ test.each([
   })
 );
 
+test("an emoji after a bold letter that is written as a reference is one too", () =>
+  expectWritten("*a.***&#98;**&#128512;", "*a.***&#98;**&#128512;"));
+
 test("a space made bold on the page between two letters is read back bold", async () => {
   await onThePage("a b", ({ view, handle }) => {
     const bold = view.state.schema.marks.strong.create();

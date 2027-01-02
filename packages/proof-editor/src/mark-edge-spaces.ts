@@ -101,8 +101,8 @@ function spellBoundary(left: Leaf | undefined, right: Leaf | undefined): boolean
   for (const { inside, edge, outside, across } of ending) {
     const beside = writtenAt(outside, across);
     if (kindOf(writtenAt(inside, edge)) !== "punctuation" || kindOf(beside) !== "letter") continue;
-    if (holdsSpaceAt(inside?.node, edge) || !isSymbolOfTwoUnits(beside))
-      spelled = spell(outside, across) && spelled;
+    const spelledInside = inside?.[edge] || holdsSpaceAt(inside?.node, edge);
+    if (spelledInside || !isSymbolOfTwoUnits(beside)) spelled = spell(outside, across) && spelled;
   }
   return spelled;
 }
