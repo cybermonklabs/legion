@@ -468,8 +468,8 @@ func (m *Machine) releaseFacts(ctx context.Context, set *policy.Set, grantID, ow
 		if err != nil {
 			return releaseReads{}, err
 		}
-		if tagged && !channelLimited {
-			ctx = projectaccess.OrKept(ctx)
+		if owner != "" && tagged && !channelLimited {
+			ctx = context.WithValue(ctx, keptReleaseProjectStatusKey{}, true)
 		}
 		if read.facts, err = m.projectFacts(ctx, *enr, names, set); err != nil {
 			return releaseReads{}, err
