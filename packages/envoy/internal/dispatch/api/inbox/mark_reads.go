@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"slices"
 	"time"
 
@@ -68,38 +67,53 @@ func defaultMark(kind, id string) MarkV2 {
 	return MarkV2{Kind: kind, ID: id}
 }
 
-type storedMarks struct{ rows, seen, order string }
-
 type pagedMarks struct {
 	id, idType, columns, from string
-	seen                      func(viewer string) string
+	seen                      func(id, listed, viewer string) string
+}
+
+func seenWhere(clause func(id, viewer string) string) func(id, listed, viewer string) string {
+	return func(id, listed, viewer string) string {
+		return `seen as materialized (select ` + id + ` as id ` + listed + ` and ` + clause(id, viewer) + `)`
+	}
 }
 
 var pagedMarksOf = map[string]pagedMarks{
 	"issue": {
 		id: "issue_key", idType: "text", columns: "pinned, last_read_seq, dismissed, seq",
 		from: `from user_issue_state where login = $1`,
-		seen: func(viewer string) string { return access.ProjectClause(access.KeyProjectSQL("issue_key"), viewer) },
+		seen: seenWhere(func(id, viewer string) string { return access.ProjectClause(access.KeyProjectSQL(id), viewer) }),
 	},
 	"document": {
 		id: "r.artifact_id", idType: "uuid", columns: "version, read_at",
 		from: `from user_document_reads r where r.login = $1
 		  and not exists (select 1 from artifact_deletions d where d.artifact_id = r.artifact_id and d.deleted_at is not null)`,
-		seen: func(viewer string) string {
-			return `exists (select 1 from artifacts marked where marked.id = r.artifact_id and ` + access.DocumentClause("marked", viewer) + ` offset 0)`
-		},
+		seen: seenWhere(func(id, viewer string) string {
+			return `exists (select 1 from artifacts marked where marked.id = ` + id + ` and ` + access.DocumentClause("marked", viewer) + ` offset 0)`
+		}),
 	},
 	"thread": {
 		id: "thread_id", idType: "uuid", columns: "read_through, dismissed_at, version",
 		from: `from user_threads where login = $1 and ` + store.ProjectThreadPartSQL("user_threads"),
-		seen: func(viewer string) string { return access.ProjectClause("project_key", viewer) },
+		seen: seenWhere(func(_, viewer string) string { return access.ProjectClause("project_key", viewer) }),
+	},
+	"message": {
+		id: "r.comment_id", idType: "uuid", columns: "dismissed_at",
+		from: `from user_agent_comment_thread_dismissed r where r.login = $1`,
+		seen: func(id, listed, viewer string) string {
+			return `marked as materialized (
+		` + access.FirstPostsSQL(`select `+id+` `+listed) + `
+	),
+	` + access.AskedSessions(access.FirstPostSessions("marked"), viewer) + `,
+	seen as materialized (select id from marked where ` + access.ConversationClauseAmongAsked("marked", viewer) + `)`
+		},
 	},
 	"ask": {
 		id: "s.ask_id", idType: "uuid", columns: "snoozed_until",
 		from: `from ` + askrows.SnoozedUnchecked + ` s where s.login = $1`,
-		seen: func(viewer string) string {
-			return `exists (select 1 from ` + askrows.Seen(viewer, askrows.ID) + ` marked where marked.id = s.ask_id offset 0)`
-		},
+		seen: seenWhere(func(id, viewer string) string {
+			return `exists (select 1 from ` + askrows.Seen(viewer, askrows.ID) + ` marked where marked.id = ` + id + ` offset 0)`
+		}),
 	},
 }
 
@@ -112,33 +126,26 @@ func (marks pagedMarks) pageOf(list, id string) string {
 	order by page.id`
 }
 
-func (marks pagedMarks) pageOfSeen(list string) string {
+func (marks pagedMarks) pageOfSeen(list, viewer string) string {
 	return `
-	with seen as materialized (select ` + marks.id + ` as id ` + list + `)` + marks.pageOf(`from seen`, `id`)
-}
-
-type totalledRow struct {
-	pgx.CollectableRow
-	total *int
-}
-
-func (row totalledRow) Scan(columns ...any) error {
-	return row.CollectableRow.Scan(append([]any{row.total}, columns...)...)
+	with ` + marks.seen(marks.id, list, viewer) + marks.pageOf(`from seen`, `id`)
 }
 
 func (s *Server) marksPage(ctx context.Context, actor model.Actor, kind string, ids []string, limit, offset int) ([]MarkV2, int, error) {
-	stored, paged := pagedMarksOf[kind]
-	if !paged {
-		marks, err := s.marksOf(ctx, actor, kind, nil)
-		if ids != nil {
-			wanted := map[string]bool{}
-			for _, id := range ids {
-				wanted[id] = true
-			}
-			marks = slices.DeleteFunc(marks, func(mark MarkV2) bool { return !wanted[mark.ID] })
+	if kind == "agent" {
+		states, total, err := s.agentStates(ctx, actor.ID, ids, &limit, offset)
+		if err != nil {
+			return nil, 0, err
 		}
-		start := min(offset, len(marks))
-		return marks[start:min(start+limit, len(marks))], len(marks), err
+		marks := make([]MarkV2, 0, len(states))
+		for _, agent := range states {
+			marks = append(marks, agentMark(agent.session, agent.state))
+		}
+		return marks, total, nil
+	}
+	stored, ok := pagedMarksOf[kind]
+	if !ok {
+		return nil, 0, fmt.Errorf("no mark has the kind %q", kind)
 	}
 	login := model.CanonicalLogin(actor.ID)
 	if kind == "issue" {
@@ -151,61 +158,16 @@ func (s *Server) marksPage(ctx context.Context, actor model.Actor, kind string, 
 		}))
 		list += ` and ` + stored.id + ` = any($4::` + stored.idType + `[])`
 	}
-	seen := list + ` and ` + stored.seen(fmt.Sprintf("$%d", len(args)+1))
-	statement, args := core.HeldStatement(ctx, stored.pageOf(list, stored.id), stored.pageOfSeen(seen), args...)
+	statement, args := core.HeldStatement(ctx, stored.pageOf(list, stored.id), stored.pageOfSeen(list, fmt.Sprintf("$%d", len(args)+1)), args...)
 	rows, err := s.Deps.Store.Pool.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("read a page of the %s marks: %w", kind, err)
 	}
-	total := 0
-	marks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (MarkV2, error) {
-		if values := row.RawValues(); values[1] == nil {
-			return MarkV2{}, row.Scan(append([]any{&total}, make([]any, len(values)-1)...)...)
-		}
-		return scanMark(kind, totalledRow{row, &total})
-	})
+	marks, total, err := core.CollectPage(rows, func(row pgx.CollectableRow) (MarkV2, error) { return scanMark(kind, row) })
 	if err != nil {
 		return nil, 0, fmt.Errorf("read a page of the %s marks: %w", kind, err)
 	}
-	return slices.DeleteFunc(marks, func(mark MarkV2) bool { return mark.Kind == "" }), total, nil
-}
-
-var storedMarksOf = map[string]storedMarks{
-	"message": {
-		rows: `select r.comment_id::text, r.dismissed_at from user_agent_comment_thread_dismissed r
-		where r.login = $1 and ($2::text is null or r.comment_id::text = $2)`,
-		seen:  `exists (select 1 from comments marked where marked.id = r.comment_id and ` + access.ConversationClause("marked", "$3") + ` offset 0)`,
-		order: ` order by r.comment_id`,
-	},
-}
-
-func (s *Server) marksOf(ctx context.Context, actor model.Actor, kind string, only *string) ([]MarkV2, error) {
-	if kind == "agent" {
-		states, err := s.LoadUserAgentStates(ctx, actor.ID, only)
-		if err != nil {
-			return nil, err
-		}
-		marks := make([]MarkV2, 0, len(states))
-		for _, session := range slices.Sorted(maps.Keys(states)) {
-			marks = append(marks, agentMark(session, states[session]))
-		}
-		return marks, nil
-	}
-	stored, ok := storedMarksOf[kind]
-	if !ok {
-		return nil, fmt.Errorf("no mark has the kind %q", kind)
-	}
-	statement, args := core.HeldStatement(ctx, stored.rows+stored.order, stored.rows+" and "+stored.seen+stored.order,
-		model.CanonicalLogin(actor.ID), only)
-	rows, err := s.Deps.Store.Pool.Query(ctx, statement, args...)
-	if err != nil {
-		return nil, fmt.Errorf("read the %s marks: %w", kind, err)
-	}
-	marks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (MarkV2, error) { return scanMark(kind, row) })
-	if err != nil {
-		return nil, fmt.Errorf("read the %s marks: %w", kind, err)
-	}
-	return marks, nil
+	return marks, total, nil
 }
 
 func scanMark(kind string, row pgx.CollectableRow) (MarkV2, error) {
@@ -254,13 +216,7 @@ func scanMark(kind string, row pgx.CollectableRow) (MarkV2, error) {
 }
 
 func (s *Server) MarkOf(ctx context.Context, actor model.Actor, kind, id string) (MarkV2, error) {
-	var marks []MarkV2
-	var err error
-	if _, paged := pagedMarksOf[kind]; paged {
-		marks, _, err = s.marksPage(ctx, actor, kind, []string{id}, 1, 0)
-	} else {
-		marks, err = s.marksOf(ctx, actor, kind, &id)
-	}
+	marks, _, err := s.marksPage(ctx, actor, kind, []string{id}, 1, 0)
 	switch {
 	case err != nil:
 		return MarkV2{}, err
