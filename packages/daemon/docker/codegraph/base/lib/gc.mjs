@@ -13,6 +13,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { engineRoot, readEngine } from "./engine.mjs";
 import { isHeld, processAlive, procStat } from "./holds.mjs";
 import { collectRepository, storeRepositories, storeRoot } from "./podstore.mjs";
 
@@ -40,19 +41,29 @@ export function withdrawalMarks(_env) {
   return () => false;
 }
 
+// gc's own engine (spec v46 R5's exception): the engine of the pod's CodeGraph under this environment, as the pod step
+// reads it. null when it cannot be read; gc then applies R5 alone.
+function ownEngine(env) {
+  try {
+    return readEngine(engineRoot(env), env).hash;
+  } catch {
+    return null;
+  }
+}
+
 function lockWaitSeconds(env) {
   return Number(env?.CODEGRAPH_BASES_STORE_LOCK_WAIT_SECONDS) || undefined;
 }
 
 // One gc pass over every repository of the store at root. A repository whose pass fails (its lock, the filesystem) is
-// listed in failed, and the pass goes on to the next one.
-export async function collectStore(root, { isWithdrawn, waitSeconds } = {}) {
+// listed in failed, and the pass goes on to the next one. engineHash: gc's own engine.
+export async function collectStore(root, { isWithdrawn, waitSeconds, engineHash } = {}) {
   const repositories = [];
   const failed = [];
   for (const { repo, repositoryId } of storeRepositories(root))
     try {
       repositories.push(
-        await collectRepository(root, repo, repositoryId, { isWithdrawn, waitSeconds })
+        await collectRepository(root, repo, repositoryId, { isWithdrawn, waitSeconds, engineHash })
       );
     } catch (error) {
       failed.push({ repo, repositoryId, error: String(error?.message ?? error) });
@@ -83,7 +94,11 @@ export async function loopPass({
     }
   }
   return {
-    ...(await collectStore(root, { isWithdrawn, waitSeconds: lockWaitSeconds(env) })),
+    ...(await collectStore(root, {
+      isWithdrawn,
+      waitSeconds: lockWaitSeconds(env),
+      engineHash: ownEngine(env),
+    })),
     hooks: hookResults,
   };
 }
@@ -195,6 +210,7 @@ export async function main(args, env) {
     const result = await collectStore(storeRoot(env), {
       isWithdrawn: withdrawalMarks(env),
       waitSeconds: lockWaitSeconds(env),
+      engineHash: ownEngine(env),
     });
     process.stdout.write(`${JSON.stringify(result)}\n`);
     return result.failed.length > 0 ? 1 : 0;

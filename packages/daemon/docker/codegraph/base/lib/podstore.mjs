@@ -272,9 +272,15 @@ function notWithdrawn() {
 }
 
 // One gc pass over a repository; the caller holds its store lock. Deletes each base that is neither the newest of its
-// engine that is not withdrawn nor held, and each staging directory whose writer died, with their lock files. It keeps
-// the repository's directories and every file of the store root (the withdrawal marks among them).
-export function collectLocked(root, repo, repositoryId, { isWithdrawn = notWithdrawn } = {}) {
+// engine that is not withdrawn nor held, and each staging directory whose writer died, with their lock files. With
+// engineHash, gc's own engine, it then applies spec v46 R5's exception. It keeps the repository's directories and every
+// file of the store root (the withdrawal marks among them).
+export function collectLocked(
+  root,
+  repo,
+  repositoryId,
+  { isWithdrawn = notWithdrawn, engineHash = null } = {}
+) {
   const state = repositoryState(root, repo, repositoryId, { isWithdrawn });
   const deleted = [];
   let kept = 0;
@@ -297,6 +303,33 @@ export function collectLocked(root, repo, repositoryId, { isWithdrawn = notWithd
     removeTree(s.dir);
     fs.rmSync(s.lock, { force: true });
     stagingDeleted++;
+  }
+  // Spec v46 R5's exception: while the store is over R19's limit, the bases of engines other than gc's own that no
+  // checkout index or running command reads (held, the same test as above) go, oldest first, until the store is within
+  // the limit, twice the largest raw base left. Only other engines' bases go, so gc's own engine keeps its newest.
+  if (engineHash) {
+    const over = repositoryState(root, repo, repositoryId, { isWithdrawn });
+    const left = new Set(over.bases);
+    const limit = () =>
+      2 * Math.max(0, ...[...left].map((b) => Math.max(b.raw, b.entry?.raw?.size ?? 0)));
+    let usage = over.bytes;
+    const others = over.bases
+      .filter((b) => b.engineHash !== engineHash && !b.held)
+      .sort((x, y) => newerFirst(y.entry, x.entry));
+    for (const base of others) {
+      if (usage <= limit()) break;
+      removeTree(base.dir);
+      fs.rmSync(holdPath(base.repoDir, base.generation), { force: true });
+      deleted.push({
+        engineHash: base.engineHash,
+        generation: base.generation,
+        bytes: base.bytes,
+        overLimit: true,
+      });
+      kept--;
+      usage -= base.bytes;
+      left.delete(base);
+    }
   }
   // The hold files of generations that are gone and that nobody holds.
   for (const engineHash of engineHashes(root)) {
@@ -326,16 +359,16 @@ export function collectLocked(root, repo, repositoryId, { isWithdrawn = notWithd
   };
 }
 
-// One gc pass over a repository, under its store lock.
+// One gc pass over a repository, under its store lock. engineHash: gc's own engine, for spec v46 R5's exception.
 export async function collectRepository(
   root,
   repo,
   repositoryId,
-  { waitSeconds, isWithdrawn } = {}
+  { waitSeconds, isWithdrawn, engineHash } = {}
 ) {
   return withLockFile(
     storeLockPath(root, repo, repositoryId),
-    () => collectLocked(root, repo, repositoryId, { isWithdrawn }),
+    () => collectLocked(root, repo, repositoryId, { isWithdrawn, engineHash }),
     { waitSeconds: waitSeconds ?? STORE_LOCK_WAIT_SECONDS }
   );
 }
