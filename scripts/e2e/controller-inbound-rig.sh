@@ -50,6 +50,12 @@ run_control() (
   controller_rig_scratch_copy "$kit/source"
   local control_dir="$root/scripts/e2e/controls/controller-inbound-s7"
   cp "$control_dir/$control.patch" "$evidence_dir/mutation.diff"
+  local refused
+  if ! refused=$(GIT_CEILING_DIRECTORIES="$kit" git -C "$kit/source" apply --check "$evidence_dir/mutation.diff" 2>&1); then
+    printf '%s\n' "$refused" >&2
+    say "control could not be applied: $control.patch does not apply to this checkout, so the control ran nothing (evidence: $evidence_dir)" >&2
+    exit 2
+  fi
   GIT_CEILING_DIRECTORIES="$kit" git -C "$kit/source" apply "$evidence_dir/mutation.diff"
   (cd "$kit/source" && bun install --frozen-lockfile) >"$evidence_dir/install.log" 2>&1
 
@@ -93,9 +99,17 @@ case "$selection" in
   control) run_control "$2" "$evidence_dir" ;;
   both)
     evidence_dir=${evidence_dir:-$(mktemp -d "${TMPDIR:-/tmp}/controller-inbound-evidence.XXXXXXXX")}
-    failed=0
-    CONTROLLER_INBOUND_EVIDENCE_DIR="$evidence_dir/messages" bash "$0" --case messages || failed=1
-    CONTROLLER_INBOUND_EVIDENCE_DIR="$evidence_dir/pause-resume" bash "$0" --case pause-resume || failed=1
-    exit "$failed"
+    # Keep each case's verdict: a failure (1, or any status but 0 and 2) outranks a refusal (2), which outranks a pass.
+    worst=0
+    for scenario in messages pause-resume; do
+      status=0
+      CONTROLLER_INBOUND_EVIDENCE_DIR="$evidence_dir/$scenario" bash "$0" --case "$scenario" || status=$?
+      case $status in
+        0) ;;
+        2) [ "$worst" -eq 1 ] || worst=2 ;;
+        *) worst=1 ;;
+      esac
+    done
+    exit "$worst"
     ;;
 esac

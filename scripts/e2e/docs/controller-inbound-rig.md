@@ -16,7 +16,7 @@ bash scripts/e2e/controller-inbound-rig.sh --case messages
 bash scripts/e2e/controller-inbound-rig.sh --case pause-resume
 ```
 
-With no arguments the script runs both cases and reports failure if either fails.
+With no arguments the script runs both cases and keeps their verdicts: it exits 1 if either case failed, else 2 if either case refused to run (a missing input, for example), else 0.
 Set `CONTROLLER_INBOUND_EVIDENCE_DIR` to keep evidence in a chosen directory.
 A run of both cases uses `messages` and `pause-resume` subdirectories.
 The selected test must start and print its own Go pass line.
@@ -44,6 +44,7 @@ bash scripts/e2e/controller-inbound-rig.sh --control resume
 
 Each control restores one old automatic notice in a separate source copy.
 It succeeds only if the proof sees one copy in the listener and one transcript card for that notice, both audience assertions complete, and teardown succeeds.
+A patch that does not apply to the checkout runs nothing: the control prints `control could not be applied` and exits 2, not 1, so a stale patch never reads as a blind proof.
 Give each control a fresh evidence directory and leave `LIVE_RIG_PREBUILT` unset, so it builds the mutated sources.
 Its directory includes `mutation.diff`, `install.log`, `control.log` and `proof.log`.
 
