@@ -39,6 +39,7 @@ type routerRig struct {
 	logs    *logtest.Buffer
 	answers map[string]keyAnswer
 	others  bool
+	asking  sync.Mutex
 	asked   []string
 }
 
@@ -70,6 +71,8 @@ func newRouterRig(t *testing.T, small, rest keyAnswer) *routerRig {
 	}
 	rig.roleSides = &roleSides{
 		read: func(_ context.Context, key string) (rolestore.GroupRead, error) {
+			rig.asking.Lock()
+			defer rig.asking.Unlock()
 			rig.asked = append(rig.asked, key)
 			return rig.answers[key].read, rig.answers[key].err
 		},
