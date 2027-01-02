@@ -250,7 +250,7 @@ test("the Inbox's Labels field keeps the items whose issue carries every picked 
   await expect(page).toHaveURL(/[?&]label=frontend&label=ops(&|$)/i);
   await page.keyboard.press("Escape");
   await expect(options).toHaveCount(0);
-  await openByKey(panel.getByRole("button", { exact: true, name: "Filter by priority" }));
+  await openByKey(panel.getByRole("button", { exact: true, name: "Filter by priority level" }));
   await pickByKey(page, /^P3,/);
   await expect.poll(() => shown(page), "1440 px: two labels and P3").toEqual(ids(audit));
   await expect(filter, "1440 px: Everyone, two labels and P3").toHaveAccessibleName("Filter · 4");
