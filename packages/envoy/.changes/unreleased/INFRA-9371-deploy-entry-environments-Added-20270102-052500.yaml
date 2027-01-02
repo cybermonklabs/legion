@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  A `BROKER_EXCHANGE_DEPLOY_WORKFLOWS` entry can now bind its recorder to the GitHub environments
+  it runs in, and can name a job of the caller workflow itself. The recorder field takes
+  `<recorder path>` or `-`, either one optionally followed by `:` and a comma-separated list of
+  environments: `-` means the run's `job_workflow_ref` is its `workflow_ref`, and a listed
+  environment means the run's `environment` claim must be present and equal one of them exactly.
+  A `-` recorder without environments is refused at load, because a workflow runs many jobs and
+  only the environment tells its deploying job from the others. The six fields and their order
+  are unchanged, the session is still everything after the fifth `=`, and an entry that loads
+  today keeps its meaning.
+time: 2027-01-02T05:25:00Z
+custom:
+  Issue: INFRA-9371
