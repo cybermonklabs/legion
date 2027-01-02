@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/sjawhar/envoy/dispatchops/accessreads"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
@@ -231,5 +232,5 @@ func SightClassRefusal(route core.ApiRoute, viewer model.Viewer) error {
 }
 
 var (
-	PrivacyStoresReachRows = map[string]string{ProjectPrivacyStatePattern: http.MethodGet, ProjectPrivacyAckPattern: http.MethodPut}
+	PrivacyStoresReachRows = map[string]string{ProjectPrivacyStatePattern: http.MethodGet, accessreads.Privacy.Huma.Path: http.MethodGet, ProjectPrivacyAckPattern: http.MethodPut}
 )

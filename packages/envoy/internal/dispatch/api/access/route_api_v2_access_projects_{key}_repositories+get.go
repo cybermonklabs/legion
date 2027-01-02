@@ -12,7 +12,6 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/access/projects/{key}/repositories", Caller: routing.Caller{Kind: routing.CallerProjectRepositoryReader}, Versions: routing.OnlyV2,
-		Internal: core.InternalAddress{Programs: []core.Program{core.SecretsBroker}, Pattern: "/projects/{key}/repositories"},
 		Sight:    routing.SightOpenOnly,
 		Read:     core.ReadNoHistory,
 		Description: "The repositories of the project, which the secrets broker holds a GitHub credential's " +

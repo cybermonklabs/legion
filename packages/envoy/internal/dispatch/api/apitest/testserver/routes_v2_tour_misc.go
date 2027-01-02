@@ -440,7 +440,30 @@ func miscTourSteps() []TourStep {
 			Missing: []TourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
 		},
 		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/repositories", Internal: true, Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{
+					Path: map[string]string{"key": tour.Project(t)},
+					As:   TourBearer(tour.ServiceTokens.MintAs(t, apitest.ProjectRepositoryReader)),
+				}
+			},
+			Missing: []TourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/projects/{key}/exclusion-roster", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				apitest.CreateTestProject(t, tour.Handler, apitest.TourExclusionProject)
+				caller := NewBrokerCaller(t)
+				token := "a-tour-roster-token-" + uuid.NewString()
+				answer := apitest.ReadOnlyToken(caller.Jkt)
+				answer.Service, answer.Session = apitest.TourExclusionService, apitest.TourExclusionService
+				tour.BrokerSays(token, answer)
+				return TourRequest{Path: map[string]string{"key": apitest.TourExclusionProject}, As: TourCaller{Token: token, Broker: caller}}
+			},
+			Missing: []TourMissing{{Param: "key", Value: "NOROSTER", Code: apicode.ProjectNotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/exclusion-roster", Internal: true, Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				apitest.CreateTestProject(t, tour.Handler, apitest.TourExclusionProject)
 				caller := NewBrokerCaller(t)

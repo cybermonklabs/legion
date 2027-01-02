@@ -1074,10 +1074,12 @@ func TestTheAccessAnswersAdmitOnlyTheAccessAccounts(t *testing.T) {
 		"a full member's personal token, which does not see PRIV": {tokenOf(fulls),
 			refusal{http.StatusNotFound, apicode.ProjectNotFound}, refusal{http.StatusForbidden, apicode.AccessAccountRequired}},
 	}
-	for _, version := range []string{"/api/v1", "/api/v2"} {
+	memberships := map[string]string{}
+	for version, nameless := range map[string]apicode.Code{"/api/v1": apicode.InvalidQuery, "/api/v2": apicode.InvalidQuery, core.InternalPrefix: apicode.InvalidInput} {
 		answer := func(person string) model.AccessAnswer {
 			response := apitest.AgentRequest(t, f.Handler, http.MethodGet, version+"/projects/PRIV/membership?person="+person, nil, account)
 			apitest.WantAccess(t, version+" PRIV's answer for "+person, response, http.StatusOK, apicode.Code{})
+			memberships[version] += response.Body.String()
 			return apitest.DecodeBody[model.AccessAnswer](t, response)
 		}
 		if got := answer(apitest.AccessRestricted); !got.Visible || got.MemberKind != "restricted" || got.Visibility != model.ProjectPrivate || got.Owner != apitest.AccessOwner {
@@ -1094,8 +1096,10 @@ func TestTheAccessAnswersAdmitOnlyTheAccessAccounts(t *testing.T) {
 		if got := apitest.DecodeBody[model.PersonAnswer](t, person); got.MemberKind != "restricted" || got.Held == nil || *got.Held {
 			t.Errorf("%s: the restricted member's answer = %+v, want restricted and held false", version, got)
 		}
-		apitest.WantAccess(t, version+" a person answer naming nobody", apitest.AgentRequest(t, f.Handler, http.MethodGet, version+"/access/person", nil, account),
-			http.StatusBadRequest, apicode.InvalidQuery)
+		for _, nobody := range []string{"", "?person=%20"} {
+			apitest.WantAccess(t, version+" a person answer naming nobody in "+nobody, apitest.AgentRequest(t, f.Handler, http.MethodGet, version+"/access/person"+nobody, nil, account),
+				http.StatusBadRequest, nameless)
+		}
 
 		apitest.WantAccess(t, version+" a key no project holds", apitest.AgentRequest(t, f.Handler, http.MethodGet, version+"/projects/NOPE/membership", nil, account),
 			http.StatusNotFound, apicode.ProjectNotFound)
@@ -1107,9 +1111,12 @@ func TestTheAccessAnswersAdmitOnlyTheAccessAccounts(t *testing.T) {
 				version+"/access/person?person="+apitest.AccessRestricted, nil, caller.token), caller.person.status, caller.person.code)
 		}
 	}
+	if internal, public := memberships[core.InternalPrefix], memberships["/api/v2"]; internal != public {
+		t.Errorf("the membership answers at the internal address are %s, want those of the public address: %s", internal, public)
+	}
 	unlisted := testserver.NewAccessFixture(t, testserver.TestServerOptions{Oidc: issuer.Verifier(t)})
 	unlisted.Project(t, "OPEN")
-	for _, version := range []string{"/api/v1", "/api/v2"} {
+	for _, version := range []string{"/api/v1", "/api/v2", core.InternalPrefix} {
 		apitest.WantAccess(t, version+" the person answer on a server that lists no access account", apitest.AgentRequest(t, unlisted.Handler,
 			http.MethodGet, version+"/access/person?person="+apitest.AccessRestricted, nil, account), http.StatusForbidden, apicode.AccessAccountRequired)
 		apitest.WantAccess(t, version+" OPEN's membership on a server that lists no access account", apitest.AgentRequest(t, unlisted.Handler,
