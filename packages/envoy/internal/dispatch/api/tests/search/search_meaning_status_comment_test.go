@@ -21,9 +21,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// TestAStatusCommentFoundByItsWordsKeepsItsOwnWindow holds a status comment that a person who sees
-// every project finds by its words to the block of its own nearest window.
-func TestAStatusCommentFoundByItsWordsKeepsItsOwnWindow(t *testing.T) {
+// TestAStatusCommentFoundByItsWordsNamesNoPassage holds a status comment, which has no copy in
+// meaning_vectors, to its place by its words with its excerpt and no passage, for a person who sees
+// every project. The control plants a copy of it, and then its nearest passage is named.
+func TestAStatusCommentFoundByItsWordsNamesNoPassage(t *testing.T) {
 	t.Parallel()
 	const word = "moved"
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{word: apitest.QueryVector()}}
@@ -35,14 +36,22 @@ func TestAStatusCommentFoundByItsWordsKeepsItsOwnWindow(t *testing.T) {
 	apitest.EmbedWindowsAs(t, rig.Database, embedder, "comment_block", "comment/"+status, apitest.AngledVector(0.97, 3))
 	apitest.ProcessAllPending(t, rig.Database, embedder)
 	apitest.DrainSearchItems(t, t.Context(), rig.Database)
-	response := rig.AsPerson(t, http.MethodGet, "/api/v1/search/results?kind=comment&q="+word, nil)
-	apitest.RequireTaken(t, "search comments by a word", response, http.StatusOK)
-	answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
-	if len(answer.Results) != 1 || answer.Results[0].ID != status || answer.Degraded != "" {
-		t.Fatalf("the search answers %+v, marked %q; want the status comment %s alone", answer.Results, answer.Degraded, status)
+	found := func(when string) displaymodel.SearchResult {
+		t.Helper()
+		response := rig.AsPerson(t, http.MethodGet, "/api/v1/search/results?kind=comment&q="+word, nil)
+		apitest.RequireTaken(t, "search comments by a word", response, http.StatusOK)
+		answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
+		if len(answer.Results) != 1 || answer.Results[0].ID != status || answer.Degraded != "" {
+			t.Fatalf("%s the search answers %+v, marked %q; want the status comment %s alone", when, answer.Results, answer.Degraded, status)
+		}
+		return answer.Results[0]
 	}
-	if answer.Results[0].BlockID == nil {
-		t.Errorf("the status comment names no block, so its own window was not read")
+	if hit := found("with no copy"); hit.BlockID != nil || !strings.Contains(hit.Snippet, word) {
+		t.Errorf("with no copy the status comment names a passage: %t, and has the excerpt %q; want no passage and an excerpt with %q", hit.BlockID != nil, hit.Snippet, word)
+	}
+	plantStatusCopy(t, rig.Database, status)
+	if hit := found("control: beside a copy"); hit.BlockID == nil {
+		t.Errorf("control: beside a copy the status comment names no passage, so the check cannot see one")
 	}
 }
 
@@ -214,11 +223,11 @@ func TestAStatusCommentsCopyOfTheReleaseBeforeIsFoundByNoMeaningArm(t *testing.T
 	}
 }
 
-// TestAStatusCommentFoundByItsWordsKeepsItsOwnWindowBesideItsOldCopy holds a status comment that a
-// person who sees every project finds by its words to the block of its own nearest window while the
-// release before's copy of it stands: the meaning arm passes over the copy, so the own-window read
-// must not leave the comment to that arm.
-func TestAStatusCommentFoundByItsWordsKeepsItsOwnWindowBesideItsOldCopy(t *testing.T) {
+// TestAStatusCommentFoundByItsWordsKeepsItsPlaceBesideItsOldCopy holds a status comment that a person
+// who sees every project finds by its words to its place while the release before's copy of it
+// stands: the meaning arm passes over the copy, so the own-window read must not leave the comment to
+// that arm. With no copy the comment names no passage; beside the copy it names its nearest one.
+func TestAStatusCommentFoundByItsWordsKeepsItsPlaceBesideItsOldCopy(t *testing.T) {
 	t.Parallel()
 	const word = "moved"
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{word: apitest.QueryVector()}}
@@ -231,7 +240,7 @@ func TestAStatusCommentFoundByItsWordsKeepsItsOwnWindowBesideItsOldCopy(t *testi
 	apitest.ProcessAllPending(t, rig.Database, embedder)
 	graphs(t, rig.Database)
 	apitest.DrainSearchItems(t, t.Context(), rig.Database)
-	namesABlock := func(when string) {
+	namesABlock := func(when string, want bool) {
 		t.Helper()
 		response := rig.AsPerson(t, http.MethodGet, "/api/v1/search/results?kind=comment&q="+word, nil)
 		apitest.RequireTaken(t, "search comments by a word", response, http.StatusOK)
@@ -239,13 +248,13 @@ func TestAStatusCommentFoundByItsWordsKeepsItsOwnWindowBesideItsOldCopy(t *testi
 		if len(answer.Results) != 1 || answer.Results[0].ID != status || answer.Degraded != "" {
 			t.Fatalf("%s the search answers %+v, marked %q; want the status comment %s alone", when, answer.Results, answer.Degraded, status)
 		}
-		if answer.Results[0].BlockID == nil {
-			t.Errorf("%s the status comment names no block, so its own window was not read", when)
+		if named := answer.Results[0].BlockID != nil; named != want {
+			t.Errorf("%s the status comment names a block: %t, want %t", when, named, want)
 		}
 	}
-	namesABlock("control: with no copy")
+	namesABlock("with no copy", false)
 	plantStatusCopy(t, rig.Database, status)
-	namesABlock("beside the release before's copy")
+	namesABlock("beside the release before's copy", true)
 }
 
 // TestATotalCountsOnlyTheCommentsItsReaderCanPageTo holds the total and the reach of a search to the
