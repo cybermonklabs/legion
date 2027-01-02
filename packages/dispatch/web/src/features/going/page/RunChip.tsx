@@ -1,6 +1,7 @@
 import { Button, IconButton, TextButton } from "@legion/design/ui";
-import type { ReactNode } from "react";
+import type { ReactNode, RefObject } from "react";
 
+import { ARM_ON_PRESS } from "../../../components/focus-place";
 import { badgeHigh, textPrimaryOnSurface, unreadDotBg } from "../../../theme/classes";
 import {
   borderDefault,
@@ -39,6 +40,7 @@ export function RunChip({
   notice,
   onDismiss,
   onOpen,
+  place,
   title,
   word,
 }: {
@@ -48,6 +50,7 @@ export function RunChip({
   readonly notice?: string | undefined;
   readonly onDismiss: (() => void) | undefined;
   readonly onOpen: () => void;
+  readonly place?: RefObject<HTMLParagraphElement | null>;
   readonly title: string;
   readonly word: string;
 }): ReactNode {
@@ -61,6 +64,8 @@ export function RunChip({
       data-state={kind}
       data-testid="going-chip"
       {...hold}
+      {...ARM_ON_PRESS}
+      ref={place}
       role="status"
     >
       <TextButton

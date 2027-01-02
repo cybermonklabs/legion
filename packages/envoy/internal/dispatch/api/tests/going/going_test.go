@@ -44,6 +44,21 @@ func TestAGoingRequestRecordsItsWindowAndReadsBack(t *testing.T) {
 		t.Fatalf("the run's lease is %v (created_at %v, ends_at %v), want %v",
 			lease, recorded.CreatedAt, recorded.EndsAt, apigoing.GoingRunLeaseForTest)
 	}
+	const earlierWindow = 20 * time.Minute
+	var stored string
+	var holds bool
+	if err := rig.Database.Pool.QueryRow(context.Background(), `
+		select format('row %s, node %s, lease %s', r.ends_at - r.created_at, n.ends_at - r.created_at, coalesce((r.lease_ends_at - r.created_at)::text, 'none')),
+		       coalesce(r.ends_at - r.created_at = make_interval(secs => $2) and n.ends_at - r.created_at = make_interval(secs => $2)
+		                and r.lease_ends_at - r.created_at = make_interval(secs => $3), false)
+		from going_requests r join going_request_facts n on n.id = r.id::text where r.id = $1::uuid`,
+		recorded.ID, earlierWindow.Seconds(), apigoing.GoingRunLeaseForTest.Seconds()).Scan(&stored, &holds); err != nil {
+		t.Fatalf("read the stored ends of run %s: %v", recorded.ID, err)
+	}
+	if !holds {
+		t.Fatalf("the start stores %s after created_at, want the row's and the node's ends_at %v, the window a server of the earlier build reads, and lease_ends_at %v",
+			stored, earlierWindow, apigoing.GoingRunLeaseForTest)
+	}
 	read, err := api.ServerReadGoingRequestForTest(rig.Server, context.Background(), recorded.ID, signedInAsker)
 	if err != nil {
 		t.Fatalf("read the run back: %v", err)

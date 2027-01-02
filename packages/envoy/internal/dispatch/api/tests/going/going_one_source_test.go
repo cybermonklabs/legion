@@ -240,7 +240,8 @@ func TestAHiddenProjectHidesASavedAnswer(t *testing.T) {
 
 // TestAShortAnswerReadsNoOldColumn puts wrong values into each column that a short answer and its
 // parts have on their own tables, and expects the same answers of the API and the same work of the
-// background pass. Its control is the pass: a read of the old times finds neither run.
+// background pass. Its control is the pass: a read of the old times finds neither run. The overdue
+// answer holds no lease, as an answer of the earlier build, so its node's ends_at is its end.
 func TestAShortAnswerReadsNoOldColumn(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRoutesRig(t, nil)
@@ -295,6 +296,7 @@ func TestAShortAnswerReadsNoOldColumn(t *testing.T) {
 		`alter table graph_nodes disable trigger interaction_guard_update`,
 		`update graph_nodes set made_at = now() - interval '61 minutes' where kind = 'interaction' and id = '` + pastTheHour + `'`,
 		`update graph_nodes set attributes = jsonb_set(attributes, '{ends_at}', to_jsonb(now() - interval '1 minute')) where kind = 'interaction' and id = '` + overdue + `'`,
+		`update going_requests set lease_ends_at = null where id = '` + overdue + `'`,
 		`update going_requests set author = '{"kind":"user","id":"mallory"}', project = 'WRONG', words = 'wrong', card_person = 'mallory',
 			created_at = now() + interval '1 day', ends_at = case when id = '` + live + `' then now() - interval '1 day' else now() + interval '1 day' end`,
 		`drop index going_events_terminal`,

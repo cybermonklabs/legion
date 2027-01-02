@@ -165,8 +165,16 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
 	}
 	nameValues(&shown, lookups, operation, pattern, record)
 	nameMembers(ctx, &shown, lookups, operation, values, row.Needs, pattern)
-	if err == nil && record != nil && pattern == operation.Pattern {
-		shown.Before, err = shownMembers(lookups, pattern, call, record)
+	if changes := operation.Method != http.MethodPost; err == nil && (changes || record != nil && pattern == operation.Pattern) {
+		if changes {
+			pattern, record, err = changedRecord(ctx, lookups, operation, values, pattern, record)
+			if errors.Is(err, errPastPages) {
+				shown.Also, err = pastPagesWords, nil
+			}
+		}
+		if err == nil && record != nil {
+			shown.Before, err = shownMembers(lookups, operation, pattern, call, record)
+		}
 	}
 	if err == nil && lookups.Was != nil {
 		shown.Was = lookups.Was(ctx, call)
@@ -174,19 +182,127 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
 	return shown, err
 }
 
-// shownMembers is what a call row shows of the record its own path reads and its call writes: the
-// member the record is called by and each member the call writes, as the record holds them. An
-// approval and the write compare it with the record again.
-func shownMembers(lookups Lookups, pattern string, call goingapi.Call, record json.RawMessage) (json.RawMessage, error) {
+// changedRecord is the record whose members the row of a change to a record (a PUT, a PATCH or a
+// DELETE) shows where the record callTarget read is not at the change's own path: the read of its
+// own path, where nothing there yet is no record, else the record of the longest path above it that
+// a list names, else, for a change to a member of the record of the placeholder before its last
+// segment, that record in the read its Records declares for the placeholder, else the record
+// callTarget read.
+func changedRecord(ctx context.Context, lookups Lookups, operation goingapi.Operation, values map[string]string, pattern string, record json.RawMessage) (string, json.RawMessage, error) {
+	if pattern == operation.Pattern {
+		return pattern, record, nil
+	}
+	if read, held := lookups.Catalogue.Named(http.MethodGet + " " + operation.Pattern); held {
+		path, err := goingapi.Path(read.Pattern, values)
+		if err != nil {
+			return "", nil, nil
+		}
+		record, _, err := readTarget(ctx, lookups, path)
+		if errors.As(err, new(Refusal)) {
+			return "", nil, nil
+		}
+		return read.Pattern, record, err
+	}
+	for above := operation.Pattern; len(above) > len(pattern); {
+		above = above[:strings.LastIndex(above, "/")]
+		if lists := lookups.Catalogue.Lists(above); len(lists) != 0 && len(above) > len(pattern) {
+			at, listed, err := listedTarget(ctx, lookups, lists[0], above, values)
+			if errors.As(err, new(Refusal)) {
+				return "", nil, nil
+			}
+			return at, listed, err
+		}
+	}
+	segments := strings.Split(operation.Pattern, "/")
+	name, placeholder := strings.CutPrefix(strings.TrimSuffix(segments[len(segments)-2], "}"), "{")
+	named, sent := goingapi.RecordRead(operation.Records[name])
+	list, declared := lookups.Catalogue.Named(named)
+	query, known := goingapi.FillQuery(sent, values)
+	path, err := goingapi.Path(list.Pattern, values)
+	if !placeholder || strings.HasSuffix(operation.Pattern, "}") || !declared || !known || err != nil {
+		return pattern, record, nil
+	}
+	id, err := url.PathUnescape(values[name])
+	if err != nil {
+		id = values[name]
+	}
+	records, _, whole, err := listedRecords(ctx, lookups, list, path, query, id)
+	listed, held := goingapi.RecordOf(list, records, id)
+	switch {
+	case errors.As(err, new(Refusal)):
+		return "", nil, nil
+	case err != nil:
+		return "", nil, err
+	case held:
+		shown, err := json.Marshal(listed)
+		return strings.Join(segments[:len(segments)-1], "/"), shown, err
+	case whole:
+		return "", nil, nil
+	}
+	return "", nil, errPastPages
+}
+
+// shownMembers is what a call row shows of the record it changes, as the record holds them: each
+// member its call writes, other than one the write copies from the record, and where the record
+// holds no member of that name and Same names another write that makes the change, the member of
+// that write whose values hold the one written; each member its list names as the record's own
+// words (Content); the label the record is called by, where a call that is no PUT or PATCH names
+// the record by its own path; and for a DELETE of a record that no label calls, each member the PUT
+// or PATCH of its path sets. An approval and the write compare it with the record again.
+func shownMembers(lookups Lookups, operation goingapi.Operation, pattern string, call goingapi.Call, record json.RawMessage) (json.RawMessage, error) {
 	var members map[string]json.RawMessage
 	var item map[string]any
 	if json.Unmarshal(record, &members) != nil || json.Unmarshal(record, &item) != nil {
 		return json.RawMessage("null"), nil
 	}
-	names := slices.Collect(maps.Keys(call.Body))
+	properties := func(name string) map[string]any {
+		var schema map[string]any
+		if write, held := lookups.Catalogue.Named(name); held && json.Unmarshal(write.Body, &schema) == nil {
+			held, _ := lookups.Catalogue.Schema(schema)["properties"].(map[string]any)
+			return held
+		}
+		return nil
+	}
+	names := make([]string, 0, len(call.Body)+1)
+	for name, value := range call.Body {
+		if _, copied := operation.Copied.Members[name]; copied {
+			continue
+		}
+		if _, held := members[name]; !held && operation.Same != "" {
+			var takes []string
+			for other, inner := range properties(operation.Same) {
+				schema, _ := inner.(map[string]any)
+				options := []any{schema}
+				for _, key := range []string{"anyOf", "oneOf"} {
+					listed, _ := lookups.Catalogue.Schema(schema)[key].([]any)
+					options = append(options, listed...)
+				}
+				if slices.ContainsFunc(options, func(option any) bool {
+					schema, _ := option.(map[string]any)
+					values, _ := lookups.Catalogue.Schema(schema)["enum"].([]any)
+					return slices.Contains(values, value)
+				}) {
+					takes = append(takes, other)
+				}
+			}
+			if len(takes) == 1 {
+				name = takes[0]
+			}
+		}
+		names = append(names, name)
+	}
+	own, label := pattern == operation.Pattern, ""
 	if lists := lookups.Catalogue.Lists(pattern); len(lists) != 0 {
-		label, _, _ := strings.Cut(goingapi.LabelOf(lists[0], item), ".")
-		names = append(names, label)
+		label, _, _ = strings.Cut(goingapi.LabelOf(lists[0], item), ".")
+		names = append(names, lists[0].Content...)
+		if own && operation.Method != http.MethodPut && operation.Method != http.MethodPatch {
+			names = append(names, label)
+		}
+	}
+	if own && operation.Method == http.MethodDelete && label == "" {
+		for _, method := range []string{http.MethodPut, http.MethodPatch} {
+			names = append(names, slices.Collect(maps.Keys(properties(method+" "+operation.Pattern)))...)
+		}
 	}
 	shown := make(map[string]json.RawMessage, len(names))
 	for _, name := range names {
@@ -889,8 +1005,11 @@ var ErrUnseen = errors.New("the record this change names was not read before its
 
 // Sight is what the person's reads of a call row's record answered before a transaction opened:
 // whether the record may be seen, and the row as it shows it. A read runs through the router, which
-// takes a pooled connection of its own, so a review or an approved row reads each call row's
-// record before it holds one, and inside its transaction answers the row from its sight.
+// takes a pooled connection of its own, so a review reads each call row's record before it holds
+// one, and an approved row reads it while it holds only its run's write lock, whose connection
+// stays held for the whole row: at most the planner's 16 call slots (GoingCallSlots) hold such a
+// connection of the shared pool of 48 (42 in a worker process), and each reads with one more at a
+// time. Inside its transaction a row is answered from its sight.
 type Sight struct {
 	Visible     error
 	Observation Observation
