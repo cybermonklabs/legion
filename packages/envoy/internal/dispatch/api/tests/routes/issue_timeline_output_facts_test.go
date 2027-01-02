@@ -254,8 +254,8 @@ func TestTheTimelineShowsFirstReviewsAsTheRoleOfARequest(t *testing.T) {
 		recordTimelineOpened(t, tour, deps.MergeWindowRepos, number)
 	}
 	apitest.SeedExec(t, database, "a record of an earlier delivery", `
-		insert into delivery_pull_requests (repo, number, title, url, created_at, merged_at, issue_key)
-		values ($1, $2, 'An earlier delivery', '', now(), now(), $3)`, timelineReviewHeadRepo, recorded, issue)
+		insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at, issue_key)
+		values ($1, $2, 'An earlier delivery', '', 'alice', now(), now(), $3)`, timelineReviewHeadRepo, recorded, issue)
 	for _, number := range []int{reviewed, recorded} {
 		recordTimelineReview(t, tour, deps.MergeWindowRepos, number, "alice", 100*number, "approved", first)
 	}
