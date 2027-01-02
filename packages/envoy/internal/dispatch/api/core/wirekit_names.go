@@ -341,6 +341,10 @@ func EditPreconditionBody(failed *docs.ErrPreconditionFailed) wirekit.EditPrecon
 	return wirekit.EditPreconditionBody(failed)
 }
 
+func AtTransactionBound(ctx context.Context, err error) error {
+	return wirekit.AtTransactionBound(ctx, err)
+}
+
 func EndedAtBound(ctx context.Context, err error) bool {
 	return wirekit.EndedAtBound(ctx, err)
 }
@@ -684,9 +688,6 @@ func tooLongToIndex(err error) bool {
 	return wirekit.TooLongToIndex(err)
 }
 
-func transactionTimeoutError(r *http.Request, err error) error {
-	return wirekit.TransactionTimeoutError(r, err)
-}
 
 func v2AsOf(entry routing.Read) routing.Read {
 	return wirekit.V2AsOf(entry)
