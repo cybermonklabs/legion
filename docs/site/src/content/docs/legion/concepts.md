@@ -351,22 +351,19 @@ An issue a person parked is in none of `admission.active`, `admission.waiting` a
 Dispatch decides the order of the waiting line.
 Dispatch ranks the issues of every project in one board order: an issue's own rank is its place on the board, then its creation time, then its key, and no priority and no project orders it.
 An unfinished start prerequisite takes the rank of each issue it blocks, through every unfinished `blocked_by` link of a chain, in any project.
-The line is one band, and in it the issues whose work came back stand first, oldest first.
-Dispatch orders the new starts after them by delivery rank, not by the board rank of their tree roots.
-A Dispatch release before the one board order answers priority bands instead, P0, P1, P2, P3, then no priority, and the daemon follows them.
-Dispatch's decision carries revisions of its rank inputs.
-An unrelated issue update leaves the decision current; a changed rank input makes the daemon read again.
-When a decision or event carries no revision, the daemon compares the issue or project event sequence instead.
-The last decision Dispatch answered orders the line whether or not it is current, and the daemon starts the issues it ranks in its order.
-A decision stays current while it ranks every waiting issue and no rank input changed since Dispatch read it: an issue that leaves the line, one the daemon starts among them, and a slot an issue gives back change no order, so they leave it current.
-An issue new to the line, or one that moved from one part to the other, waits behind the ranked issues until Dispatch's next decision ranks it.
-A change of a rank input, an issue's board rank among them, leaves the line in the last decision's order until that next decision, which the daemon asks for at once; so does a priority change of an issue the decision read, whose revision Dispatch still advances for the release before the one board order.
-Where Dispatch serves no delivery-rank route, a release before the reader release, the daemon instead starts the line in the order it used before that release.
+In the line, the issues whose work came back stand first, oldest first.
+The new starts come after them in Dispatch's order, not by the board rank of their tree roots.
+The daemon reads that order at its start and before its admission passes, and Dispatch sends it with each change.
+A new order takes the place of the old one in one step, so the daemon always goes by the last order that it read.
+An issue without a place in that order, such as one that came into the line after the read, waits behind the others.
+Where Dispatch does not answer or gives no order, the last order still counts, and the `rank:` line of `legion state` says why there is no newer one.
+Where Dispatch can read no order of the project, it answers with the code and the reason, and with the board rank of each issue that it could read.
+These ranks then order the line, and an issue whose rank Dispatch could not read stays behind the issue that it followed in the order before.
+After its own start the daemon starts nothing from the line until Dispatch has answered its first read.
+Where the daemon has no order and Dispatch has no route for it, a release before the reader release, the daemon starts the line in the order it used before that release.
 That order puts priority first: the priority Dispatch resolves, else the issue's own, else its tree root's, then no priority.
 Within each priority, the issues whose work came back stand first, oldest first, then the new starts by the board rank of their tree root and then their own.
-The daemon goes on asking Dispatch for a decision, and once Dispatch serves the route, its decision orders the line again.
-Where Dispatch can read no order of the project, it answers with the code and the reason, and with the board rank of each issue.
-The daemon then starts the line by these ranks, also right after its own start, until Dispatch gives an order again.
+The daemon goes on asking Dispatch for the order, and once Dispatch gives one, it orders the line again.
 A P0 start needs no free regular slot.
 Delivery rank takes no slot back from work that runs.
 The daemon passes over an issue while it waits on another issue.
@@ -377,13 +374,11 @@ priority (0 for P0 to 3 for P3, or null for none).
 It also carries `resolvedPriority` (the priority Dispatch resolves for it, 0 to 3 or null, absent
 when Dispatch sent none) and `priorityFrom` (the issue key it inherits from, absent when the
 priority is its own or none).
-`admission.rank` shows the last decision's setting and ordered keys.
-For the project order Dispatch committed, it gives that order's `revision`, absent while that is 0, and no read time.
-For a decision the daemon asked for, it gives the read time.
-When the daemon cannot use the decision now, it says why.
+`admission.rank` shows the keys of the order in force, with its `revision` in Dispatch, absent while that is 0.
+An order of ranks also gives `readAt`, the time of the read, and `noOrder`, why Dispatch has no order.
+`unread` says why the daemon has read no newer order, or why it has none.
 Each waiting issue carries `waitingLine`: `place`, `length`, `part` (`returned` or `starting`), and `kind`.
-When the decision is current, `partPlace` and `partLength` count within the same band and part.
-`priority` gives the band only in a decision of a Dispatch release before the one board order (0 for P0 through 3 for P3, or null for none), and is absent from a decision of one band.
+While the daemon has an order, `partPlace` and `partLength` count within the same part.
 `holdsSlot` says whether the issue already holds a slot.
 The entry also carries `since` for returned work, or `ownRank` and `rootKey` for a new start.
 `reason` explains the wait.
@@ -434,7 +429,7 @@ resolution, or reply that hands an open ask back to the agent; so does your appr
 request of the root's spec, and so does the spec's design gate standing open. The wait also ends
 when nothing is asked of you any more: Dispatch retracts the question because its ask block
 left the spec, a session closes it, or a session hands it back to the agent's turn. The answered
-root goes into the waiting line within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first.
+root goes into the waiting line among the issues whose work came back, oldest first.
 When the daemon promotes the root, it gives the same architect session a task that says what answered it and what is still with you.
 The root needs no further slot, even when the cap is full or the design gate is closed. Until the
 pass that reads your answer resumes it, the root stands in the admission line as well, where
@@ -504,8 +499,8 @@ The daemon moves no issue and stops no turn itself, and an issue whose pull requ
 The daemon only reads approvals and Dispatch's verdict on them, and nothing in Legion approves a spec on a person's behalf.
 The approval Dispatch records at your answer is Dispatch's carry of your approval, in your name.
 The daemon reads each Dispatch event that it takes from the message bus back from Dispatch, by the event's id, before it acts on it, so an event that Dispatch does not store changes nothing ([A Dispatch event that Dispatch does not store](/legion/legion/troubleshooting/#a-dispatch-event-that-dispatch-does-not-store)).
-This includes delivery-rank cues: a project update is read on Dispatch's global event log, and a watched foreign issue's event on that issue's feed.
-An empty global-log page cannot confirm a missing event beyond its safe horizon, so the daemon retries without recording the cue as processed.
+It reads a project update, which carries the project's order, on Dispatch's global event log.
+An empty global-log page cannot confirm a missing event beyond its safe horizon, so the daemon retries without recording the event as processed.
 A gate opens only on an approval that Dispatch records as a person's, or on Dispatch's carry of one.
 Dispatch records an approval as a person's when a `user` with an id gives it as a review of kind `person`: a person who approves at the browser, or an agent session that approves with that person's credential.
 An approval by an agent session with its own credential, by a GitHub App or by nobody, and a plan review's approval open no gate, end no step's wait on an ancestor's approval and queue no parked root, and the daemon logs each one ([An approval that opened no gate](/legion/legion/troubleshooting/#an-approval-that-opened-no-gate)).

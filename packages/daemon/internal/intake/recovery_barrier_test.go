@@ -125,7 +125,7 @@ func TestATargetOfAnEarlierStreamCoversNothingOfTheOneThatReplacesIt(t *testing.
 				t.Fatalf("control: the quiet consumer's position = %+v, %v, want coverage through %s", position, err, old)
 			}
 
-			config := dispatchConsumerConfig(spec, nil)
+			config := dispatchConsumerConfig(spec)
 			if err := remakeStream(ctx, served, stream, config); err != nil {
 				t.Fatal(err)
 			}

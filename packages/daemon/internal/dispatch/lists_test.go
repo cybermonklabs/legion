@@ -68,7 +68,8 @@ func TestAWholeListThatMovesBetweenItsPagesMissesNoRow(t *testing.T) {
 				writeJSON(t, w, dispatchtest.Page(r.URL.Query(), held))
 			}))
 			defer server.Close()
-			read, err := wholeList(context.Background(), New(server.URL, dispatchtest.Contract, nil), "/api/v2/rows", func(row string) string { return row })
+			client := New(server.URL, dispatchtest.Contract, nil)
+			read, err := wholeList(context.Background(), client, client.httpClient, "/api/v2/rows", func(row string) string { return row })
 			if requests != tc.requests {
 				t.Errorf("the client sent %d requests, want %d", requests, tc.requests)
 			}

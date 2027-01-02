@@ -152,7 +152,7 @@ func TestDecodeTheListenerWakeReport(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			decoded, err := decodeMessage(legionWakeSubject, "CAPTURE", envelopeJSON(t, "wake-1", tc.source, tc.payload), nil)
+			decoded, err := decodeMessage(legionWakeSubject, "CAPTURE", envelopeJSON(t, "wake-1", tc.source, tc.payload))
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("decode = %v, want poison naming %q", err, tc.wantErr)

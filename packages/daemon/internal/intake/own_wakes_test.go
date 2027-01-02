@@ -748,7 +748,7 @@ func TestTheProjectsOwnWakeSubjectsDecodeAsItsWakes(t *testing.T) {
 		{"private.OTHER.notifications.legion.wake", false},
 		{"private.CAPTURE.notifications.legion.other.wake", false},
 	} {
-		decoded, err := decodeMessage(row.subject, "CAPTURE", data, nil)
+		decoded, err := decodeMessage(row.subject, "CAPTURE", data)
 		_, wake := decoded.Fact.(ListenerWake)
 		if wake != row.wake || (err == nil) != row.wake {
 			t.Errorf("a wake on %s decodes as %#v, %v; want a wake of CAPTURE %t", row.subject, decoded.Fact, err, row.wake)

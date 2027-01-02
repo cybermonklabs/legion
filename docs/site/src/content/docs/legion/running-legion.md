@@ -2070,10 +2070,10 @@ Closing the terminal leaves the project without one, and the daemon logs
   admission: 3 issues hold a slot, cap 4, 2 waiting; 2 live trees; 9 issues
   slots: 3 of 4 in use (0 P0): 1 working (oldest 2026-10-03T10:12Z), 0 stopped, 1 person (oldest 2026-10-02T16:20Z), 0 issue, 1 idle (oldest 2026-10-03T09:30Z). Started work without a slot: 1 wait only for a slot (oldest 2026-10-03T09:58Z), 1 in all (oldest 2026-10-03T09:58Z). 2 holders rank below WIDGETS-14, which waits for a slot.
   P0: 0 of the 3 issues holding a slot are P0 and hold it outside the cap of 4; P0 bound none in force, none in legion.yaml; none set while the daemon runs
-  rank: priority first, read 2026-10-03T10:00:00Z
+  rank: board rank alone, committed revision 318
   waiting line: 2
-    WIDGETS-14 1 of 2, returned: Its work came back at 2026-10-03T09:58:11Z. It waits at P1, its own priority. It is 1st of 1 issue at P1 whose work came back, and it takes the free slots before the issues at P1 that have not started.
-    WIDGETS-15 2 of 2, starting: It has not started. It waits at P1, its own priority. It is 1st of 1 issue at P1 that has not started, in Dispatch's delivery rank, and 1 issue at P1 whose work came back stands ahead of all of them.
+    WIDGETS-14 1 of 2, returned: Its work came back at 2026-10-03T09:58:11Z. It is 1st of 1 issue whose work came back, and it takes the free slots before the issues that have not started.
+    WIDGETS-15 2 of 2, starting: It has not started. It is 1st of 1 issue that has not started, in Dispatch's delivery rank, and 1 issue whose work came back stands ahead of all of them.
   blocked on Dispatch links: none
   admission.held: none
   memory: 6 issues — 3 memory (random), 2 none (off), 1 none (random)
@@ -2143,12 +2143,11 @@ Closing the terminal leaves the project without one, and the daemon logs
   It also counts each started parent in `awaiting_children` that holds no slot, from the moment its wait on its children began.
   `wait only for a slot` counts no such parent, since its next start waits on its open children.
 
-  The last sentence names the first issue of the waiting line that waits for a slot and for nothing else, as Dispatch's current delivery rank decision names it.
-  A holder counts when that decision says that this issue ranks above the holder.
-  A holder with no order against that issue does not count.
-  It reads `The count of holders below the first waiting issue waits for Dispatch's delivery rank decision.` while no current decision orders the line, and `--json` then carries no `belowFirstWaiting`.
+  The last sentence names the first issue of the waiting line that waits for a slot and for nothing else.
+  A holder counts when the order the daemon goes by puts it below this issue.
+  A holder without a place in that order does not count.
+  It reads `The count of holders below the first waiting issue waits for Dispatch's delivery rank decision.` while the daemon has no order, and `--json` then carries no `belowFirstWaiting`.
   Otherwise it reads `No issue waits for a slot.` when no issue of the line waits for a slot alone.
-  When an issue starts or stops waiting for a slot alone, the decision is no longer current, and the daemon reads it again.
   `--json` carries the same reading as `admission.slots`, with the number of P0 holders as `p0`, and each holder's state and the moment it entered it on its slot (`state`, `since`).
   Each controller tick logs the reading as `slots` on an `admission: slots reading` line, or logs `admission: slots reading failed` when the read fails.
   The tick queues no `tick` notice for the controller.
@@ -2190,21 +2189,20 @@ Closing the terminal leaves the project without one, and the daemon logs
   When admission by signals is on, an admission pass that is not the controller tick's starts an issue below P0 while each signal that has a limit is under it and the holders below P0 are fewer than the cap, which is then a ceiling only (`signals.Decide`); the tick's pass starts no issue below P0.
   A P0 issue starts outside the cap as it does now, and no pass takes a slot from a holder because a signal is over its limit.
 
-  The `rank:` line reports the setting and when the daemon last read the decision from Dispatch.
-  While a fresh read is due, the line adds `; unread:` and the reason, such as a rank input that changed since the read or the restart of the daemon.
+  The `rank:` line gives the order of the waiting line: its revision in Dispatch, or the time of the read where Dispatch gave board ranks and no order.
+  It adds `; no newer order:` and the reason where the daemon's last read gave no order, such as one that Dispatch did not answer; the order before it still counts.
+  It is `rank: not read yet:` and the reason while the daemon has no order.
   The `waiting line` block lists `admission.waiting`.
-  Dispatch decides its bands: one band, `rank: board rank alone`, in one board order across projects, where no priority and no project orders an issue.
-  A Dispatch release before that order decides priority bands instead, as the sample above shows with `rank: priority first` and reasons that name a band.
-  Within each band, returned work stands before new starts, oldest first.
-  Dispatch orders new starts within the band.
-  The daemon passes over an issue that still waits on another issue.
-  The daemon starts the issues of the line in the order of the last decision it read, current or not, and reads Dispatch again where a fresh read is due.
-  An issue that the last decision does not rank waits behind the issues it ranks until the next decision, and its reason says so: an issue new to the line, or one that moved from one part to the other.
-  The daemon starts no issue from a line that no decision ranks, such as before its first read of Dispatch.
-  The one exception is a Dispatch with no delivery-rank route, a release before the reader release.
-  There the `rank:` line gives `Dispatch has no delivery-rank route: it runs a release before the reader release`, and the daemon starts the line in the order it used before the reader release, priority first.
-  Each such read logs `delivery rank fallback` with the project, and each issue's reason says that Dispatch serves no delivery-rank route, so the line takes the order before the reader release.
-  A Dispatch that can read no order of the project orders nothing itself: the daemon then takes the line from the board ranks in the same answer, and adds `; Dispatch can read no order:` with Dispatch's code and reason to the `rank:` line (`admission.rank.noOrder`).
+  Returned work stands before new starts, oldest first, and Dispatch's order places the new starts.
+  That is one board order across projects, where no priority and no project orders an issue.
+  The daemon starts the issues of the line in this order, and passes over an issue that still waits on another issue.
+  An issue without a place in the order waits behind the others.
+  The daemon starts no issue from the line while it has no order, such as before its first read of Dispatch.
+  The one exception is a Dispatch with no route for the order, a release before the reader release.
+  There the `rank:` line gives `Dispatch has no route for the order that the daemon reads: it runs an older release.`, and the daemon starts the line in the order it used before the reader release, priority first.
+  It logs `admission: Dispatch has no route for the order of the project` once, and each issue's reason says so.
+  Where Dispatch can read no order of the project, the daemon takes the line from the board ranks in the same answer, and adds `; Dispatch can read no order:` with Dispatch's code and reason to the `rank:` line (`admission.rank.noOrder`).
+  An issue whose rank is not in that answer stays behind the issue that it followed in the order before.
   Each line gives the issue's key, place in the list, part and reason.
   The block names ten issues at most and then `and <N> more`, because a busy deployment
   queues hundreds of them; `--json` carries the sentence of every waiting issue. It reads
@@ -2270,7 +2268,7 @@ Closing the terminal leaves the project without one, and the daemon logs
 
   The `roots waiting on a person` line counts the roots in phase `awaiting_person`, each holding
   the slot it took when the daemon started it, how many of them a person
-  answered and the published line still names — each standing within its band of Dispatch's delivery rank,
+  answered and the published line still names — each standing
   among the issues whose work came back, oldest first, until the pass that resumes it — and each by key
   with what it waits on (`none` when no root waits). A daemon older than contract 58 serves no
   `waitingLine`, so that count reads 0 against one, which is the true answer for a caller that
@@ -2408,9 +2406,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   issue that gave its slot back outside the task path for a declared wait, which `waitingOn` names, or for a wait on another issue;
   or an issue that holds no slot, is owed a start and has a standing wait,
   [Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
-  `priority` gives the band of a decision of a Dispatch release before the one board order: 0 for P0 through 3 for P3, or null for none.
-  A decision of one band, `board_rank_alone`, as Dispatch decides now, gives no `priority`.
-  `partPlace` and `partLength` count within the same band and part.
+  `partPlace` and `partLength` count within the same part.
   `holdsSlot` is true when the issue already holds an admission slot.
   Returned work carries `since`, when it came back.
   A new start carries `ownRank`, its own board rank, and `rootKey`, its tree root.

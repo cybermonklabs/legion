@@ -465,8 +465,7 @@ Check, in order:
    ([Concepts](/legion/legion/concepts/#trees-and-the-architect)).
 
    Each waiting issue's `waitingLine` says where it stands and why.
-   `priority` gives the decision's band, not the issue's own priority, and only in a decision of a Dispatch release before the one board order.
-   `partPlace` and `partLength` count within the same band and part.
+   `partPlace` and `partLength` count within the same part.
    `holdsSlot` is true when the issue already holds a slot.
    The entry carries `since` for returned work, or `ownRank` and `rootKey` for a new start.
    The entry also carries `reason`, the daemon's
@@ -477,15 +476,11 @@ Check, in order:
    sentence.
    Dispatch's delivery rank decides the order: one board order across projects, where no
    priority and no project orders an issue.
-   Within each band, returned work stands before new starts, oldest first.
-   Dispatch decides one band, `board_rank_alone`, and `waitingLine.priority` is then absent; only
-   a Dispatch release before the one board order decides priority bands.
+   Returned work stands before new starts, oldest first.
    Check `admission.rank.unread` or the `rank:` line if the daemon starts nothing from the line.
-   While Dispatch's decision is not current, the daemon asks Dispatch for a new decision.
-   It still starts the issues that the last decision ranks, in that decision's order.
-   It starts no issue that the last decision does not rank.
-   Where `admission.rank.unread` says `Dispatch has no delivery-rank route: it runs a release before the reader release`, the daemon still starts the line, in the order it used before the reader release, priority first.
-   It logs `delivery rank fallback` at each such read.
+   Where the line has an order, `unread` only says why the daemon has read no newer one: the daemon goes by the order it has and reads again.
+   Where it has none, the daemon starts nothing from the line until Dispatch gives one.
+   Where `admission.rank.unread` says `Dispatch has no route for the order that the daemon reads: it runs an older release.` and the line has no order, the daemon still starts the line, in the order it used before the reader release, priority first.
    Where `admission.rank.noOrder` has a code and a reason, Dispatch can read no order of the project, and the daemon starts the line by the board ranks that Dispatch gave instead.
 
 5. **Someone else holds it.** A root's architect's first act is to claim the root in Dispatch.
@@ -528,19 +523,15 @@ approval on a deployment that gates no step, or when the last gated step was tak
 issue in `awaiting_person` keeps its admission slot
 ([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label));
 once it is answered it stands in `admission.waiting` too,
-within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first, until the pass that resumes it. That resume
+among the issues whose work came back, oldest first, until the pass that resumes it. That resume
 takes no further slot, so it happens however full the cap is, whether or not the design gate has
 opened. While the root stands in the line, `waitingLine` on the
 issue gives its place in the line and the line's length, its `part` `returned`,
 its `kind` `answered`, its `holdsSlot` true and a `reason` saying a person answered it and that it holds
 its slot already, and its `why.state` is `waiting`.
-`waitingLine.priority` gives the decision's band only in a decision of a Dispatch release before the one board order.
-If the last decision does not rank the root, such as when it was answered after that decision's read, the root waits behind the issues the decision ranks until the daemon reads the next decision,
-and the root's `reason` says that Dispatch's last delivery rank decision does not rank it, so it waits behind the issues that decision ranks.
-If no decision ranks the line, the daemon lists the waiting issues but starts none of them from the line, this resume included,
-and the root's `reason` says that the daemon starts no issue from the line until it reads Dispatch's delivery rank decision.
-Where Dispatch serves no delivery-rank route, the daemon resumes the root in the order it used before the reader release,
-and the `reason` says that Dispatch serves no delivery-rank route, so the line takes the order before the reader release.
+While the daemon has read no order of the project since its start, it lists the waiting issues but starts none of them from the line, this resume included,
+and the root's `reason` says that the daemon starts no issue from the line until it reads the project's order in Dispatch.
+Where Dispatch has no route for that order, the daemon resumes the root in the order it used before the reader release, and the `reason` says so.
 Nothing is sent to its architect about
 the wait, and the daemon resumes the root by itself on that pass, so neither the
 place nor the wait is anything to act on.
@@ -656,10 +647,9 @@ approval question in their Dispatch Inbox.
 store.** Before the daemon acts on a Dispatch event from the `ENVOY_NOTIFICATIONS` stream, it
 reads that event back by the number in the envelope's `event_id` (`dispatch-<id>`).
 It reads an issue event on the issue feed named by the message's subject.
-This includes a watched foreign issue's event that can invalidate the delivery rank decision.
 It reads a project update on Dispatch's global event log, which includes events of every owner.
 The daemon applies the stored event, not the delivered payload.
-A rank cue's `processed_events` id is `rank:<project>:dispatch-<n>`, where `<project>` is the daemon's own project.
+A project update's `processed_events` id is `rank:<project>:dispatch-<n>`, where `<project>` is the daemon's own project.
 The envelope's id is still `dispatch-<n>`.
 
 An empty issue-feed answer (`[]`) confirms that Dispatch stores no event of that id on that issue.

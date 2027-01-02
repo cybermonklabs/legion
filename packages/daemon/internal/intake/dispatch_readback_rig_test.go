@@ -315,7 +315,7 @@ func (r *readBack) openFailure(seq uint64) (record.IntakeFailure, bool) {
 
 func (r *readBack) givenUp(subject string, data []byte, seq uint64) record.IntakeFailure {
 	r.t.Helper()
-	decoded, err := decodeMessage(subject, "ACME", data, nil)
+	decoded, err := decodeMessage(subject, "ACME", data)
 	if err != nil {
 		r.t.Fatalf("decode the message to give up: %v", err)
 	}
@@ -664,7 +664,7 @@ func sessionActor(id string) map[string]any {
 
 func decodedEnvelope(t *testing.T, subject string, envelope []byte) Fact {
 	t.Helper()
-	decoded, err := decodeMessage(subject, "ACME", envelope, nil)
+	decoded, err := decodeMessage(subject, "ACME", envelope)
 	if err != nil {
 		t.Fatalf("decode the envelope on %s: %v", subject, err)
 	}

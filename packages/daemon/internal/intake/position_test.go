@@ -370,7 +370,7 @@ func TestDispatchPositionRejectsADurableRecreatedDuringCoverage(t *testing.T) {
 				if err := tc.lose(ctx, js, stream, name); err != nil {
 					t.Fatal(err)
 				}
-				config := dispatchConsumerConfig(spec, nil)
+				config := dispatchConsumerConfig(spec)
 				config.DeliverPolicy = jetstream.DeliverAllPolicy
 				if _, err := stream.CreateConsumer(ctx, config); err != nil {
 					t.Fatal(err)

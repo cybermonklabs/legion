@@ -277,7 +277,7 @@ func TestAnAckTheServerDoesNotGetLeavesTheMessageInTheLag(t *testing.T) {
 			testwait.Receive(t, "the ack of the redelivery", acks)
 			wantOldest(t, wakeLag(t, consumers), 2, sent, "with the message delivered again")
 			release()
-			awaitLeft(t, stream, wake, 1)
+			awaitLeft(t, stream, wake.progress.name, 1)
 			awaitHeld(t, wakeProgress(t, consumers), "the ack that the server got", later.Sequence)
 			wantOldest(t, wakeLag(t, consumers), 1, later, "with the redelivery acknowledged")
 		})
@@ -465,7 +465,7 @@ func TestTheOldestWaitingMessageIsReadOnlyWhereTheRecordCannotTell(t *testing.T)
 
 func TestAFilterTakesTheSubjectsTheServersFilterTakes(t *testing.T) {
 	t.Parallel()
-	filters := append(dispatchConsumerConfig(ConsumerSpec{Project: "CAPTURE"}, nil).FilterSubjects,
+	filters := append(dispatchConsumerConfig(ConsumerSpec{Project: "CAPTURE"}).FilterSubjects,
 		legionWakeSubject, ">", "a", "a.*", "a.*.c", "*.b", "a.b.>", "a.*.>")
 	subjects := []string{"a", "b", "a.b", "a.c", "a.b.c", "a.b.d", "a.b.c.d", "ab", legionWakeSubject, legionWakeSubject + ".more", unrelatedLagSubject,
 		"notifications.dispatch.issue", "notifications.dispatch.issue.CAPTURE-3.issue.updated",

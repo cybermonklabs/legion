@@ -312,18 +312,27 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Two passes read the waiting issues, the owed pass and the pass over a listing.
   Each also reads the project's order there, last and right before its transaction (`readOrderForPass`), because the event that carries the order can come after the event that freed the slot.
   So the order is never older than what the pass knows of the issues, and no transaction waits for Dispatch.
-  The pass over the listing at the daemon's start reads the order after its transaction, because that transaction marks the stored order as unread.
+  The pass over the listing at the daemon's start reads the order after its transaction, because that transaction sets the stored order aside until Dispatch has answered.
   For a session's `todo` of a child, a pass reads the child's parent alone, and it can give the parent a slot by the order the daemon has.
 
-- A read of the order that fails or takes too long holds no slot back: the daemon writes a warning, and the pass goes by the order it has.
-  The owed pass waits for the order at most `owedPassOrderLimit`, and a listing at most `listingOrderLimit`.
+- The daemon orders the line by one list of keys, and it takes the next list only by replacing the one it has, in one transaction (`applyOrderRead`).
+  A read that gives no list, whether Dispatch fails, takes too long, has no route or can read no order, holds no slot back: it leaves the list in force and records why there is no newer one.
+  So no state exists in which a running daemon that once had an order waits for Dispatch, and a fault of Dispatch costs at most places, never starts.
+  A daemon that starts has no order until Dispatch answers, because the project's order can have changed while it was down.
+  Its start stops at a read that fails, and where the answer gives no list, the stored one counts again.
+
+- One function makes the list from an answer (`record.StartOrder`): the order of the project, or the ranks that Dispatch gives where it can read no order.
+  An issue whose rank Dispatch could not read stands behind the nearest issue before it in the list in force that the new one has too.
+  What the line does with an issue that has no place, and with returned work, stands in `record.OrderLine` alone.
+
+- The owed pass waits for the order at most `owedPassOrderLimit`, and a listing at most `listingOrderLimit`.
   The listing's limit is shorter, because an issue is in the line only after its listing and the listings run one after another.
   No issue that is new to the daemon waits behind the owed pass, but a changed status of an issue it has can wait for it.
-  A Dispatch without the route has no order to give, so there the daemon writes no warning.
+  After a read that gave no list, one reader in the background asks again with a growing wait until Dispatch gives one (`rereadRankOrder`).
+  It waits as long as the client allows, so it also brings an answer that is too slow for every pass.
 
-- An answer that Dispatch can read no order is no failed read: the order that the daemon has then counts no longer, and the board ranks of such an answer order the line (`applyRankOrder`).
-  The daemon marks its order as unread before it asks for the ranks, and no issue starts from the line between the two, because the project's order can have changed since.
-  The daemon's start goes on with this answer, and stops at a read that fails or that it cannot use.
+- A list with a lower revision than the one in force changes nothing, because reads and events arrive in any order.
+  At the same revision a read still replaces the list, because ranks can change while the project's revision does not.
 
 - Three cases can cost an issue its place for one slot.
   Nothing else is lost, but the issue can then wait long, because a slot is held for the whole run of a tree.
@@ -380,16 +389,13 @@ Where the disk lacks entries of that list and the transcript there holds no word
 
 - The intake runs without the notification stream's own metadata, so its NATS user needs no right to read it.
   It does not look for messages that the stream lost.
-  Instead the daemon reads the current Dispatch roster at each start, at each NATS connect and whenever it makes a missing Dispatch consumer again, without waiting for a read of the stream.
-  An attempt to open that consumer that fails can have made it all the same, so the next one that succeeds has the roster read too.
+  Instead the daemon reads the current Dispatch roster at each start and at each NATS connect, without waiting for a read of the stream.
   That read repairs the state of issues; a wake report, a stored notice or a hand-off that the stream lost stays lost.
   It takes the stream's age to be `subjectforms.NotificationRetention`, which Envoy makes the stream with; a deployed stream with another age is not noticed.
   What a reconcile must know of the stream, it asks through a probe consumer on the Dispatch consumer's own subjects.
   A probe with no answer is unknown: it never reads as idle or caught up, and the reconcile keeps its hold.
-  A stream that is made again takes its consumers with it and starts at sequence 1, so a sequence means something only together with the Dispatch consumers it was read through: their names, creation times and filters, and the rank projects that the daemon selected last (`intake.DispatchSource`).
+  A stream that is made again takes its consumers with it and starts at sequence 1, so a sequence means something only together with the Dispatch consumers it was read through: their names, creation times and filters (`intake.DispatchSource`).
   Those are compared for equality alone, since a creation time comes from the clock of whichever server led.
-  A failed attempt to change the rank projects moves no source by itself; it only refuses the reads that it overlaps.
-  A read takes the count of attempts before the count of the changes that took effect (`fenceDispatch`): the other way round, it could pair an old selection with a fence that holds.
   A target and a position of two sources release nothing.
   What a read infers, that a consumer is idle or covers more than it acknowledged, releases only the hold it was read for, at the target the hold had then.
   An acknowledgement stays true, so one that reaches the target also releases a hold that began, or took its target, after the read.

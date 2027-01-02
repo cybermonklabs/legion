@@ -1,7 +1,9 @@
 kind: Changed
 body: |-
   The daemon reads the work of its project, and the tasks of other projects' issues that its teams hold, at their addresses under `/api/internal` of Dispatch, and `legion rank-readers` reads the admission block of each project there. Each needs a Dispatch that serves them.
-  A daemon goes on while Dispatch can read no order of its project: it orders the line by the board ranks that Dispatch gives in the same answer, and the `rank:` line of `legion state` names the code and the reason of Dispatch.
+  The daemon orders the line of waiting issues by the last order of its project that it read, and a fault of Dispatch no longer stops it: where Dispatch does not answer, or can read no order, that order counts until Dispatch gives the next one, and the `rank:` line of `legion state` says why there is no newer one.
+  Where Dispatch can read no order of the project, the daemon orders the line by the board ranks that Dispatch gives in the same answer. An issue whose rank Dispatch could not read stays behind the issue that it followed before.
+  The daemon no longer asks Dispatch for a delivery rank of its own line, and `waitingLine.priority` in `legion state --json` is absent.
 time: 2027-01-02T05:15:00Z
 custom:
   Issue: INFRA-10582

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -501,7 +502,7 @@ func TestScopedDaemonPrivateDispatchLanesStartAfterTheDispatchFloor(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	old, err := stream.CreateConsumer(ctx, dispatchConsumerConfig(spec, []string{spec.Project}))
+	old, err := stream.CreateConsumer(ctx, dispatchConsumerConfig(spec))
 	if err != nil {
 		t.Fatal(err)
 	}
