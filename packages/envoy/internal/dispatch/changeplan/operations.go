@@ -145,7 +145,7 @@ func (c chooser) nearEven(answer agentloop.Decision, changes []string) string {
 		}
 	}
 	nothing := answer.Probabilities[none]
-	if writes == 0 || nothing == 0 || max(writes, nothing) >= nearEven*min(writes, nothing) {
+	if nothing >= nearEven*writes {
 		return ""
 	}
 	ranked := slices.SortedFunc(maps.Keys(fresh), func(a, b string) int { return cmp.Or(cmp.Compare(fresh[b], fresh[a]), strings.Compare(a, b)) })

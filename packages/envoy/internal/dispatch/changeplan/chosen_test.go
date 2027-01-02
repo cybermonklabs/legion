@@ -294,6 +294,16 @@ func TestANearEvenFurtherChangeIsAskedBesideTheRowsThePlanHas(t *testing.T) {
 			[]string{commentRow, `PATCH DEMO-1 {"status":"done"}`}, "Should I also review an issue, or is that all?"},
 		{"a pick beside an earlier write's share", postComment, map[string]float64{none: 0.3, postComment: 0.3, changeIssue: 0.35}, nil,
 			[]string{commentRow, `PATCH DEMO-1 {"status":"done"}`}, ""},
+		{"as likely as nothing more", postComment, map[string]float64{none: 0.5, changeIssue: 0.5}, nil, []string{commentRow},
+			"Should I also change an issue, or is that all?"},
+		{"1.38 times as likely as nothing more", postComment, map[string]float64{none: 0.42, changeIssue: 0.58}, nil, []string{commentRow},
+			"Should I also change an issue, or is that all?"},
+		{"1.47 times as likely as nothing more", postComment, map[string]float64{none: 0.405, changeIssue: 0.595}, nil, []string{commentRow},
+			"Should I also change an issue, or is that all?"},
+		{"1.56 times as likely as nothing more", postComment, map[string]float64{none: 0.39, changeIssue: 0.61}, nil,
+			[]string{commentRow, `PATCH DEMO-1 {"status":"done"}`}, ""},
+		{"three times as likely as nothing more beside a write the plan has", postComment, map[string]float64{none: 0.1, postComment: 0.6, changeIssue: 0.3}, nil,
+			[]string{commentRow}, "Should I also change an issue, or is that all?"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -317,6 +327,36 @@ func TestANearEvenFurtherChangeIsAskedBesideTheRowsThePlanHas(t *testing.T) {
 				t.Errorf("asked %q beside the plan and %q as its question; want %q beside it: a further change and nothing more near even is asked, not guessed", noted, outcome.Question, want)
 			}
 		})
+	}
+}
+
+func TestEveryShareOfAFurtherChangeLikelierThanNothingMoreIsARowOrAQuestion(t *testing.T) {
+	t.Parallel()
+	for _, earlier := range []float64{0, 0.5} {
+		for step := 0; step <= 100; step++ {
+			change := float64(step) / 100
+			nothing := 1 - change
+			odds := map[string]float64{none: nothing * (1 - earlier), changeIssue: change * (1 - earlier)}
+			if earlier != 0 {
+				odds[postComment] = earlier
+			}
+			source := hearing(commenting("op:status"), `{"body":"`+commentSaid+`"}`)
+			source.choices["route"], source.choices["status:DEMO-1"] = postComment, "done"
+			source.odds = map[string]map[string]float64{"change:2": odds}
+			outcome, got := plannedChosen(t, source, Request{Words: "comment that it shipped on Monday", Page: going.Page{Issue: "DEMO-1", Project: "DEMO"}})
+			row := len(got) == 2
+			asked := outcome.Question != "" || slices.ContainsFunc(*source.notes, func(note string) bool { return strings.HasPrefix(note, "Left out: a further change") })
+			want := "a row or a question"
+			switch {
+			case change <= nothing && nothing >= nearEven*change:
+				want = "neither"
+			case change <= nothing:
+				want = "a question"
+			}
+			if row && asked || want == "neither" && (row || asked) || want == "a question" && (row || !asked) || !row && !asked && want != "neither" {
+				t.Errorf("a further change at %.2f, nothing more at %.2f and %.2f for a write the plan has: row %v, asked %v; want %s", change, nothing, earlier, row, asked, want)
+			}
+		}
 	}
 }
 
