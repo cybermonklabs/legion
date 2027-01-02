@@ -288,7 +288,7 @@ func Publish(ctx context.Context, pool *store.Pool, c ReadClaim, result Publicat
 func storeVisibility(ctx context.Context, tx pgx.Tx, c ReadClaim, result Publication, current bool) (bool, error) {
 	learned := result.Decision
 	var passed, contradicted bool
-	err := tx.QueryRow(ctx, `select $3::bigint <> 0 and coalesce(v.repository_id <> $3, exists (select from github_snippet_files where repository = $1)),
+	err := tx.QueryRow(ctx, `select $3::bigint <> 0 and coalesce(nullif(v.repository_id, 0) <> $3, exists (select from github_snippet_files where repository = $1)),
 		coalesce(v.validated_at is distinct from $2::timestamptz and v.visibility <> $4, false)
 		from (values ($1::text)) as named (repository) left join github_repository_visibility v using (repository)`,
 		c.Repository, c.stored, result.RepositoryID, string(learned.Visibility)).Scan(&passed, &contradicted)

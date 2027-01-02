@@ -168,7 +168,6 @@ func TestARequestReadsAnswersWhereASessionsPlaceIsClosedToIt(t *testing.T) {
 	f := privateProjectFixture(t)
 	f.writeEvent(recipientsEvent{owner: f.hiddenSessionFile(), eventType: "comment.created", actor: alice,
 		payload: map[string]any{"id": uuid.NewString()}, at: f.now.Add(-10 * time.Minute)})
-	f.exec(`insert into session_projects_filled default values`)
 	f.send()
 	newest, floor := f.newest(t), f.now.Add(-7*24*time.Hour)
 	requests := storetest.Request(t, f.database)

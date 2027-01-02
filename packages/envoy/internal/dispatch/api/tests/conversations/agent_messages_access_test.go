@@ -24,7 +24,6 @@ func makeVaultPrivateBesideItsAgent(t *testing.T, handler http.Handler, deps cor
 	t.Helper()
 	testserver.MakeMessageProjectPrivate(t, deps)
 	apitest.CreateInteractionIssue(t, handler, "OPEN", "Public review", "Review in the open.")
-	apitest.SeedExec(t, deps.Store, "the marker of the filled session projects", `insert into session_projects_filled default values`)
 	apitest.SeedExec(t, deps.Store, "take s1 out of VAULT", `delete from session_projects where session_id = 's1'`)
 	apitest.SeedExec(t, deps.Store, "place s1 in OPEN", `insert into session_projects (session_id, project_key) values ('s1', 'OPEN')`)
 }
@@ -119,7 +118,6 @@ func TestAgentUnreadCountsOnlyDirectRepliesWithPrivateProjects(t *testing.T) {
 	apitest.CreateInteractionIssue(t, handler, "YARD", "Yard review", "Review the yard.")
 	apitest.SeedExec(t, deps.Store, "a session that works for the public project", `insert into session_projects (session_id, project_key) values ('s1', 'YARD')`)
 	apitest.SeedExec(t, deps.Store, "its person, who reads no private project", `insert into session_owners (session_id, login) values ('s1', 'carol')`)
-	apitest.SeedExec(t, deps.Store, "the filled session pairs", `insert into session_projects_filled default values on conflict do nothing`)
 	var issueRoots []string
 	for _, login := range []string{"bob", "alice"} {
 		root := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{

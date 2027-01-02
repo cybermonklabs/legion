@@ -66,7 +66,6 @@ func newBroadcastAccessRigOn(t *testing.T, database *store.Store, intercepts ...
 		apitest.SeedExec(t, database, "tie "+session.id+" to "+session.person,
 			`insert into session_owners (session_id, login) values ($1, $2)`, session.id, session.person)
 	}
-	apitest.SeedExec(t, database, "mark the session pairs filled", `insert into session_projects_filled default values`)
 	return rig
 }
 

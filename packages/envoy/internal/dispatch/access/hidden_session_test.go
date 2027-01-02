@@ -31,9 +31,6 @@ func judgeEachPlacement(t *testing.T, database, requests *store.Store) {
 	t.Helper()
 	ctx := t.Context()
 	const tie = `insert into session_owners (session_id, login) values ($1, $2)`
-	if _, err := database.Pool.Exec(ctx, `insert into session_projects_filled default values`); err != nil {
-		t.Fatalf("fill session_projects: %v", err)
-	}
 	type answers struct{ alice, carol bool }
 	const gone = `insert into agent_sessions (id, person, target_project_keys) values `
 	for _, test := range []struct {
@@ -177,9 +174,7 @@ func TestTheHiddenSessionFunctionStoresTheRuleOfTheClause(t *testing.T) {
 			select
 				viewer.*,
 				not viewer.open and not public.session_clause_visible(
-					$1, jsonb_build_object('session', viewer.session, 'person', viewer.person, 'sees', to_jsonb(viewer.sees), 'private', viewer.private),
-					exists (select from public.session_projects_filled offset 0)
-				) as unseen
+					$1, jsonb_build_object('session', viewer.session, 'person', viewer.person, 'sees', to_jsonb(viewer.sees), 'private', viewer.private), true) as unseen
 			from (
 				select
 					role.request and nullif(current_setting('dispatch.viewer_open', true), '') is null as blind,

@@ -129,12 +129,10 @@ func TestTheCoveragePassQueuesAnIssueOnlyTheOlderUpkeepRecorded(t *testing.T) {
 	f.api(t)
 	edited := f.create(t, "Queued before the edit", "")
 	exec(t, f.Pool, queueOldItem, "issue", edited.Key)
-	older := registerOlder(t, f)
 	w, _ := f.worker(t)
 	must(t, w.GateOff(t.Context()))
-	f.title(t, edited.Key, "Edited beside the older process")
-	created := f.create(t, "Created beside the older process", "")
-	olderGone(t, f, older)
+	f.title(t, edited.Key, "Edited while marking is off")
+	created := f.create(t, "Created while marking is off", "")
 	must(t, w.Activate(t.Context()))
 	drain(t, w, f)
 	if got := textAt(t, f, `select string_agg(text_snapshot, ',') from embedding_queue where kind = 'issue'`); got != "Queued before the edit" {
@@ -142,8 +140,8 @@ func TestTheCoveragePassQueuesAnIssueOnlyTheOlderUpkeepRecorded(t *testing.T) {
 	}
 
 	f.cover(t)
-	requireQueue(t, f, edited.Key, "Edited beside the older process")
-	requireQueue(t, f, created.Key, "Created beside the older process")
+	requireQueue(t, f, edited.Key, "Edited while marking is off")
+	requireQueue(t, f, created.Key, "Created while marking is off")
 	drain(t, w, f)
 	requireHeadCounts(t, f)
 }

@@ -30,8 +30,7 @@ import (
 // (403), the copy reaches s-d4's subject once, after the intent settled failed - the intent's
 // state as the copy was published is written beside it (lanePublisher.note) - under the failed
 // mention's key, contracts.AgentSendDedupeKey(s-d4, the mention's idempotency key), so a host that
-// holds the mention drops it; and no comment_fallback_copies row is written for the comment, whose
-// copy waits on the intent's chain instead. Where the stand-in takes the mention, s-d4's subject
+// holds the mention drops it. Where the stand-in takes the mention, s-d4's subject
 // holds the mention once and no copy of the comment's event.
 //
 // The last two rows are the ones the rules that leave a session out decide: the credits filter
@@ -226,14 +225,6 @@ func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 				if !slices.Contains(recorded, subject) {
 					t.Fatalf("the comment's event %d recorded %v, want the copy to %s it published once the mention failed",
 						created, recorded, subject)
-				}
-				var held int
-				if err := rig.database.Pool.QueryRow(context.Background(),
-					`select count(*) from comment_fallback_copies where comment_id = $1`, comment).Scan(&held); err != nil {
-					t.Fatalf("count the comment's fallback copies: %v", err)
-				}
-				if held != 0 {
-					t.Fatalf("the outbox wrote %d comment_fallback_copies rows for a comment whose mention has an intent, want none", held)
 				}
 			})
 		}

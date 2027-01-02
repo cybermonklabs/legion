@@ -33,7 +33,6 @@ func TestARunFromTheCommandBarReadsWhatItsPersonSees(t *testing.T) {
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.ListedPerson, "full", apitest.PrivateTestProject)
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
 	apitest.SeedExec(t, rig.Database, "a session in each project, and a claim and an architecture source of the private one", `
-		insert into session_projects_filled default values on conflict do nothing;
 		insert into session_projects (session_id, project_key) values
 			('ses-private', '`+apitest.PrivateTestProject+`'), ('ses-public', '`+apitest.BrokerTestProject+`');
 		update issues set claimed_by = '{"kind":"session","id":"ses-private"}', claimed_at = now()

@@ -76,7 +76,6 @@ func TestARowThatOnlyAMigrationMadeShowsNoAgent(t *testing.T) {
 	if err := database.FillKeys(ctx, slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatalf("fill the keys: %v", err)
 	}
-	exec(`insert into session_projects_filled default values on conflict do nothing`)
 
 	agents := append([]string{"listed-late", "unlisted-wrote", "unknown"}, early...)
 	var rows int
@@ -176,7 +175,6 @@ func TestALimitedMemberReadsWholeOnlyAnAgentThatTheyAloneUsed(t *testing.T) {
 	ctx := t.Context()
 	database := seedAccess(t)
 	if _, err := database.Pool.Exec(ctx, `
-		insert into session_projects_filled default values;
 		insert into agent_sessions (id, person, seen_before) values ('used before its row', '`+bob+`', true);
 		insert into session_owners (session_id, login) values ('used before its row', '`+bob+`'), ('without a row', '`+bob+`')`); err != nil {
 		t.Fatalf("seed the agents of older releases: %v", err)

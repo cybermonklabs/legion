@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -295,10 +294,6 @@ func TestTheEmbedderAndTheWriteOfTheSameWindowsBothFinish(t *testing.T) {
 					t.Parallel()
 					database := storetest.Open(t)
 					deps := Deps{Store: database, Embedder: &fakeEmbedder{}}
-					if embedder.older {
-						mustExec(t, database.Pool, `insert into server_processes (instance, commit, owner_lock_protocol)
-							values ($1, 'earlier', 1)`, uuid.New())
-					}
 					rows, write := windows.seed(t, database)
 					if !embedder.older {
 						activateTestQueue(t, database)

@@ -206,7 +206,6 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutesThroughIt
 	scoped.Projects = []string{"HUB"}
 	rig.Broker.Says(agentToken, scoped)
 	apitest.SeedExec(t, rig.Database, "the project that the writing session works for", `insert into session_projects (session_id, project_key) values ($1, 'VAULT')`, writer)
-	apitest.SeedExec(t, rig.Database, "the mark that every session's projects are recorded", `insert into session_projects_filled default values on conflict do nothing`)
 	if response := apitest.AgentRequest(t, rig.Handler, http.MethodPut, "/api/v2/settings/delivery", map[string]any{
 		"deploy_repo": "acme/widgets", "deploy_workflow_path": "deploy.yml", "production_job_names": []string{"release"},
 		"pr_checks_workflow_path": ".github/workflows/pr-checks.yml", "population_authors": []string{"octocat"},

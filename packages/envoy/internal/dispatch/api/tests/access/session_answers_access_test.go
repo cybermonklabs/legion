@@ -198,7 +198,6 @@ func TestARequestReadsAnAgentsAnswersByItsPlace(t *testing.T) {
 		map[string]any{"body": "Review the private transfer.", "delivery": "btw"}, "alice")
 	f.PublishOutbox(t)
 	makeAnswersProjectPrivate(t, f)
-	apitest.SeedExec(t, f.Database, "mark the session pairs filled", `insert into session_projects_filled default values on conflict do nothing`)
 	apitest.SeedExec(t, f.Database, "place the session in ANS",
 		`insert into session_projects (session_id, project_key) values ($1, 'ANS') on conflict do nothing`, apitest.AnswersSession)
 	const route = "/agents/{session_id}/answers"
@@ -345,7 +344,6 @@ func TestSessionAnswersAtACutHideAFilePostOfASessionPlacedLater(t *testing.T) {
 		testserver.SeedMember(t, f.Database, f.Deps, login, "full", "")
 	}
 	apitest.SeedExec(t, f.Database, "record the session that reads its answers", `insert into agent_sessions (id) values ($1)`, apitest.AnswersSession)
-	apitest.SeedExec(t, f.Database, "mark the session pairs filled", `insert into session_projects_filled default values on conflict do nothing`)
 	comment := apitest.SeedConversationFileComment(t, f.Database)
 	apitest.SeedExec(t, f.Database, "a comment on one session's file, delivered to another session", `
 		with written as (
@@ -385,7 +383,6 @@ func TestATokenWithoutAPersonFindsAHiddenAgentsAnswersAsThoseOfAnAgentWithoutARe
 	issue := apitest.CreateInteractionIssue(t, rig.Handler, "ANS", "Public deploys", "The issue's spec.")
 	f := &testserver.AnswersFixture{Handler: rig.Handler, Database: rig.Database, Deps: rig.Deps, Served: rig.Served, Issue: issue.Key}
 	apitest.CreateInteractionIssue(t, f.Handler, "LATER", "The hidden agent's project", "The issue's spec.")
-	apitest.SeedExec(t, f.Database, "mark the session pairs filled", `insert into session_projects_filled default values on conflict do nothing`)
 	cursor := f.List(t, unknown, "").Cursor
 	comment := f.Comment(t, map[string]any{"body": "The deploy is done."}, "alice")
 	apitest.SeedExec(t, f.Database, "the comment, delivered to both agents", `
@@ -623,7 +620,6 @@ func recordAnswersSession(t *testing.T, f *testserver.AnswersFixture) {
 	t.Helper()
 	apitest.SeedExec(t, f.Database, "record the session that reads its answers",
 		`insert into agent_sessions (id) values ($1) on conflict do nothing`, apitest.AnswersSession)
-	apitest.SeedExec(t, f.Database, "mark the session pairs filled", `insert into session_projects_filled default values on conflict do nothing`)
 }
 
 func commentAfterBobsCursor(t *testing.T, f *testserver.AnswersFixture, bobs func(query string) *httptest.ResponseRecorder) (cursor, comment string) {

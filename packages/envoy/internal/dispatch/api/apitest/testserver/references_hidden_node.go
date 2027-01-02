@@ -18,5 +18,4 @@ func HideProject(t *testing.T, database *store.Store, deps core.Deps, project st
 	apitest.SeedExec(t, database, "place the session in "+project, `insert into session_projects (session_id, project_key) values ($1, $2)`,
 		apitest.HiddenNodeSession, project)
 	apitest.SeedExec(t, database, "tie the session to alice alone", `insert into session_owners (session_id, login) values ($1, 'alice')`, apitest.HiddenNodeSession)
-	apitest.SeedExec(t, database, "mark the session pairs filled", `insert into session_projects_filled default values`)
 }

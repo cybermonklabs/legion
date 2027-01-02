@@ -218,8 +218,6 @@ func newHiddenPairRig(t *testing.T, fixture storetest.Filled, className string) 
 	options.EnvoyURL = apitest.LiveSessionListener(t).URL
 	rig := testserver.NewWriteRigOn(t, fixture, options)
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
-	apitest.SeedExec(t, rig.Database, "mark session pairs filled",
-		`insert into session_projects_filled default values on conflict do nothing`)
 	apitest.SeedExec(t, rig.Database, "place the hidden session in the private project",
 		`insert into session_projects (session_id, project_key) values ($1, $2) on conflict do nothing`,
 		writePairHiddenSession, apitest.PrivateTestProject)

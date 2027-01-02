@@ -345,11 +345,6 @@ func (w *issueWrite) queueChange(ctx context.Context) (*IssueWriteResult, error)
 	if err != nil {
 		return nil, err
 	}
-	if call.WriteID != "" {
-		if err := queueWriteID(ledger, call.WriteID, key); err != nil {
-			return nil, err
-		}
-	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		graphstore.QueueCaused(b, issueNode, graphstore.LatestEvent)
 		return nil

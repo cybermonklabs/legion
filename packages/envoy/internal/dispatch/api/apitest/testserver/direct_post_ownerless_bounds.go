@@ -51,7 +51,6 @@ func (rig *DirectPostRig) PrivateConversations(t *testing.T) string {
 	ctx := context.Background()
 	private := rig.PrivateProject(t, "PRSG")
 	for _, statement := range []string{
-		`insert into session_projects_filled default values`,
 		`insert into session_projects (session_id, project_key) values ('` + apitest.DirectSession + `', 'PRSG')`,
 	} {
 		if _, err := rig.Database.Pool.Exec(ctx, statement); err != nil {

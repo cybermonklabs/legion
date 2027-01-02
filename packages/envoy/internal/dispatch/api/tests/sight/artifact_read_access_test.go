@@ -337,7 +337,6 @@ func TestAnArtifactReadNamesTheAuthorsThatItsReaderMaySee(t *testing.T) {
 					with version as (update artifact_versions set authors = jsonb_build_array($2::jsonb) where artifact_id = $1::uuid)
 					update artifacts set created_by = $2::jsonb where id = $1::uuid`, id, actor)
 					if agent == "of both projects" {
-						c.seed("the agents' projects marked filled", `insert into session_projects_filled default values on conflict do nothing`)
 						c.seed("the projects that it worked in", `insert into session_projects (session_id, project_key) select $1, unnest($2::text[]) on conflict do nothing`,
 							author, []string{firstProject, secondProject})
 					}

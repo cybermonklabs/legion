@@ -93,7 +93,6 @@ const matrixUnreadSession = "ses_matrix_unread"
 
 func (fill writeMatrixFill) readableSession(session, project string) error {
 	for what, statement := range map[string]string{
-		"the session pairs' marker": `insert into session_projects_filled default values on conflict do nothing`,
 		"the project of " + session: `insert into session_projects (session_id, project_key) values ('` + session + `', '` + project + `')`,
 		"the person of " + session:  `insert into session_owners (session_id, login) values ('` + session + `', '` + apitest.UnlistedPerson + `')`,
 	} {

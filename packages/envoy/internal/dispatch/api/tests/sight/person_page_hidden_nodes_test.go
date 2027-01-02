@@ -73,7 +73,6 @@ func TestAPersonPageSaysNothingOfAPersonWhoseEveryNodeIsClosedToTheReader(t *tes
 
 	apitest.SeedExec(t, database, "a session that worked in the private project", `insert into agent_sessions (id, project_key, target_project_keys) values ('ses_closed', 'HIDE', array['HIDE'])`)
 	apitest.SeedExec(t, database, "its project", `insert into session_projects (session_id, project_key) values ('ses_closed', 'HIDE')`)
-	apitest.SeedExec(t, database, "the filled session pairs", `insert into session_projects_filled default values on conflict do nothing`)
 	question, message := uuid.NewString(), uuid.NewString()
 	node("interaction", question, "", "{person:kate,session:ses_closed}")
 	wrote("kate", "interaction", question)

@@ -294,7 +294,6 @@ func TestADirectPostCountsTowardNoReferencedByCount(t *testing.T) {
 	requireLists("with no private project")
 
 	rig.PrivateProject(t, "PRBC")
-	apitest.SeedExec(t, rig.Database, "the filled session pairs", `insert into session_projects_filled default values`)
 	apitest.SeedExec(t, rig.Database, "S's act in the private project", `insert into session_projects (session_id, project_key) values ($1, 'PRBC')`, apitest.DirectSession)
 	if _, err := access.TieSession(ctx, rig.Database.Pool, apitest.DirectSession, apitest.BrokerTestPerson, access.ProofHeld); err != nil {
 		t.Fatalf("tie S to alice: %v", err)

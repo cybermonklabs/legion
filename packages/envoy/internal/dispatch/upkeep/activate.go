@@ -40,7 +40,7 @@ func (r *runner) tryActivation(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if g.On || !g.canStart {
+		if g.On {
 			return errGateChanged
 		}
 		if err := store.RequireOlderUpkeepSettled(ctx, tx); err != nil {

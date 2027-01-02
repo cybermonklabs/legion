@@ -285,8 +285,6 @@ func TestPublicIssueHandoffsHideIdentitiesFromAnUnreadableExecutingTeam(t *testi
 		`insert into session_projects (session_id, project_key) values ($1, $3), ($2, $3)`, privateStep, foreignAuthor, apitest.PrivateTestProject)
 	apitest.SeedExec(t, rig.Database, "tie the step to the private project owner",
 		`insert into session_owners (session_id, login) values ($1, $2)`, privateStep, apitest.BrokerTestPerson)
-	apitest.SeedExec(t, rig.Database, "mark session projects complete",
-		`insert into session_projects_filled default values on conflict do nothing`)
 
 	plant := func(owner, phase, content, author, project string, title, step *string) string {
 		t.Helper()

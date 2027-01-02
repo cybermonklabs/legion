@@ -268,7 +268,6 @@ func TestARostersVisibilityReadIsObservedForItsRequestAndNotForAnAgentsRun(t *te
 	apitest.CreateReferenceAPIProject(t, handler, "ROST")
 	apitest.CreateReferenceAPIProject(t, handler, "HIDE")
 	apitest.SeedExec(t, database, "a project of another person's made private", `update projects set owner = 'bob', visibility = 'private' where key = 'HIDE'`)
-	apitest.SeedExec(t, database, "the sessions' projects marked filled", `insert into session_projects_filled default values on conflict do nothing`)
 	apitest.SeedExec(t, database, "the session's project", `insert into session_projects (session_id, project_key) values ('ses-first', 'ROST')`)
 	run := apitest.StartCommandBarRun(t, handler, "alice")
 	client := agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
@@ -335,7 +334,6 @@ func TestTheWaitForThePodsBindingsIsObservedWhereItOnlyDecidesWhatItsCallerSees(
 	apitest.CreateReferenceAPIProject(t, handler, "ROST")
 	apitest.CreateReferenceAPIProject(t, handler, "HIDE")
 	apitest.SeedExec(t, database, "a project of another person's made private", `update projects set owner = 'bob', visibility = 'private' where key = 'HIDE'`)
-	apitest.SeedExec(t, database, "the sessions' projects marked filled", `insert into session_projects_filled default values on conflict do nothing`)
 	apitest.SeedExec(t, database, "the seen session's project", `insert into session_projects (session_id, project_key) values ('ses-seen', 'ROST')`)
 	for _, row := range []struct {
 		name, target string

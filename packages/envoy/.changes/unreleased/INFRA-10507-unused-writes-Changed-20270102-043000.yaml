@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  Dispatch writes four of its tables no longer, because nothing needs them now: `event_write_ids`,
+  `outbox_role_undelivered_notes`, `server_process_search_upkeep` and
+  `server_process_session_recording`. It also reads `comment_fallback_copies` and
+  `session_projects_filled` no longer. Each table stays for one more release, and a database trigger
+  writes the two `server_process_*` tables, so the release before this one can serve beside it and can
+  come back.
+
+  The unique index `events_write_id` alone refuses a second event with one `write_id`. Before you
+  deploy this release, run `select indisvalid from pg_index where indexrelid =
+  to_regclass('public.events_write_id')`. Where it does not answer `true`, first let the release that
+  added the index build it: until then nothing refuses a repeated `write_id`.
+time: 2027-01-02T04:30:00Z
+custom:
+    Issue: INFRA-10507

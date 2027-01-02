@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -16,9 +17,14 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -26,6 +32,32 @@ import (
 )
 
 var everyKeepFrom = time.Now().Add(-maxRoleKeeps * time.Hour).Truncate(time.Millisecond)
+
+func (r *roleRig) withIssueMessages(t *testing.T, deps Deps) Deps {
+	t.Helper()
+	documents := docs.New(docs.Deps{Store: r.database, Events: r.broker, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
+	t.Cleanup(func() {
+		if err := documents.Shutdown(context.Background()); err != nil {
+			t.Errorf("shut down the document service: %v", err)
+		}
+	})
+	tokens, err := auth.ParseSharedAgentTokens("agent-token")
+	if err != nil {
+		t.Fatalf("parse agent token: %v", err)
+	}
+	people := peoplestore.NewPgPeopleStore(r.database.Pool, auth.SingleSigningKey("signing-key"), nil)
+	apiDeps, err := api.NewDeps(api.DepsInput{
+		Store: r.database, Identity: identity.HeaderIdentity{People: people},
+		AgentTokens: tokens, ServerURL: "https://dispatch.example", Docs: documents, Events: r.broker,
+	})
+	if err != nil {
+		t.Fatalf("API dependencies: %v", err)
+	}
+	background := api.Register(http.NewServeMux(), t.Context(), apiDeps)
+	t.Cleanup(background.Wait)
+	deps.Undelivered = background.Undelivered
+	return deps
+}
 
 type undeliveredComment struct {
 	id        string
@@ -62,14 +94,12 @@ func undeliveredComments(t *testing.T, database *store.Store) []undeliveredComme
 	return found
 }
 
-func olderRecords(t *testing.T, database *store.Store) (events, notes int) {
+func undeliveredEvents(t *testing.T, database *store.Store) (events int) {
 	t.Helper()
-	if err := database.Pool.QueryRow(context.Background(), `
-		select (select count(*) from events where type = $1), (select count(*) from outbox_role_undelivered_notes)
-	`, model.RoleUndeliveredEventType).Scan(&events, &notes); err != nil {
-		t.Fatalf("count the role.undelivered events and notes: %v", err)
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from events where type = $1`, model.RoleUndeliveredEventType).Scan(&events); err != nil {
+		t.Fatalf("count the role.undelivered events: %v", err)
 	}
-	return events, notes
+	return events
 }
 
 func lastExpiry(t *testing.T, database *store.Store, eventID int64, role string) (outcome string) {
@@ -203,8 +233,8 @@ func TestARoleNobodyTakesGetsOneCommentAfterThreeKeeps(t *testing.T) {
 	if comments := undeliveredComments(t, rig.database); len(comments) != 1 {
 		t.Fatalf("the outbox's comments are %+v after a repeated notice and further passes, want the one", comments)
 	}
-	if events, notes := olderRecords(t, rig.database); events != 0 || notes != 0 {
-		t.Fatalf("the outbox wrote %d role.undelivered events and %d notes beside the comment, want none", events, notes)
+	if events := undeliveredEvents(t, rig.database); events != 0 {
+		t.Fatalf("the outbox wrote %d role.undelivered events beside the comment, want none", events)
 	}
 	if publishedAt(t, rig.database, comment.eventID) == nil {
 		t.Fatal("the scan left the comment's own event unpublished")
@@ -689,5 +719,52 @@ func TestAnExpiredCopyWhoseEventIsGoneEndsWithALogLine(t *testing.T) {
 	}
 	if lane := keptLane(t, rig.client, role); len(lane) != 0 {
 		t.Fatalf("role %s's kept lane holds %d copies of an event that is gone, want none", role, len(lane))
+	}
+}
+
+func TestAProjectDocumentsEventReachesNoRole(t *testing.T) {
+	ctx := context.Background()
+	rig := newRoleRig(t)
+	const role = "project-document-role"
+	rig.silent(t, contracts.RoleTopicPrefix+role)
+	issueEvent := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	var artifactID string
+	if err := rig.database.Pool.QueryRow(ctx, `
+		insert into artifacts (project_key, slug, name, kind, created_by)
+		values ('TT', 'notes-md', 'notes.md', 'doc', '{"kind":"user","id":"alice"}')
+		returning id::text
+	`).Scan(&artifactID); err != nil {
+		t.Fatalf("create the project's document: %v", err)
+	}
+	event := appendEvent(t, rig.database, rig.broker, model.Event{
+		ArtifactID: new(artifactID), Type: "artifact.human_edited", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: model.ArtifactHumanEditedEventPayload{ArtifactID: artifactID, Name: "notes.md", FromVersion: 1, ToVersion: 2, Editors: []string{"alice"}},
+	})
+	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+	outbox.scan(ctx, unfenced{})
+
+	if publishedAt(t, rig.database, event.ID) == nil || publishedAt(t, rig.database, issueEvent.ID) == nil {
+		t.Fatalf("the scan left event %d or event %d unpublished, want both published", event.ID, issueEvent.ID)
+	}
+	lane := keptLane(t, rig.client, role)
+	if len(lane) != 1 || envelopeOf(t, lane[0]).SourceEventID != fmt.Sprint(issueEvent.ID) {
+		t.Fatalf("role %s's kept lane holds %d copies, want the issue event's one and none of the project document's", role, len(lane))
+	}
+	var destinations []string
+	if err := rig.database.Pool.QueryRow(ctx, `select coalesce(published_destinations, '{}') from event_delivery where id = $1`, event.ID).Scan(&destinations); err != nil {
+		t.Fatalf("read event %d's destinations: %v", event.ID, err)
+	}
+	for _, destination := range destinations {
+		if strings.HasPrefix(destination, contracts.RoleTopicPrefix) {
+			t.Fatalf("event %d names role topic %s among its destinations %v, want none", event.ID, destination, destinations)
+		}
+	}
+	outbox.passKeptExpiries(ctx, unfenced{})
+
+	if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != 0 {
+		t.Fatalf("the outbox recorded %+v for event %d, want nothing", rows, event.ID)
+	}
+	if comments := undeliveredCount(t, rig.database, event.ID); comments != 0 {
+		t.Fatalf("event %d has %d undelivered comments, want none", event.ID, comments)
 	}
 }

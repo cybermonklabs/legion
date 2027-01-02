@@ -525,13 +525,8 @@ const markSweepTTL = time.Minute
 
 func newUnrecordedMarkService(t *testing.T) (*Service, string, func(age time.Duration)) {
 	t.Helper()
-	return newUnrecordedMarkServiceAs(t, "")
-}
-
-func newUnrecordedMarkServiceAs(t *testing.T, id string) (*Service, string, func(age time.Duration)) {
-	t.Helper()
 	database := storetest.Open(t)
-	artifactID := createIssueDocumentAs(t, database, 1, id, "")
+	artifactID := createIssueDocument(t, database, 1, "")
 	service := New(Deps{
 		Store:             database,
 		Events:            events.NewBroker(),
