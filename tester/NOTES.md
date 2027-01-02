@@ -56,3 +56,6 @@ To do after the pod change: read the kept run f43f in the bucket; store.sh at d2
 
 ## 09:56Z
 - Repeat of the two kept sets: 20270102T095256Z-d25a01fdebef-17e5, job builds/legion-rt-ck645, runs at d25a01fdeb beside v102.6.0 and v102.0.0. Put this id at @RBRUN in result/run.final only when both sets exit 0. ReadBackReader (fresh reader) still reads. result/report.final is the handoff report. Record: dl10507/record.sh, here as record.sh.
+
+## 10:02Z
+- ReadBackReader: no fault that holds the change; the red line is a test fault (O is what placeRun gives). Drafts corrected as they asked. Still open: @RBRUN (two places in run.final). Expect card -5 "O", was "M", and card -9 "KU" with 0 events; exit=0 on both kept sets decides.
