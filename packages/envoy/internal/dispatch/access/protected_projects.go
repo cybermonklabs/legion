@@ -106,8 +106,9 @@ func WordsSQL(id, author, editedAt, edited, before string) string {
 	}
 	reads := make([]string, len(changes))
 	for index, change := range changes {
-		reads[index] = `select edited.id, edited.actor, edited.caused_by from public.` + change.function + `(array[` + id + `]) found
-				cross join lateral (select one.id, one.type, one.actor, one.caused_by from events one where one.id = found.id offset 0) edited
+		reads[index] = `select edited.id, edited.actor, edited.caused_by from (
+					select one.id, one.type, one.actor, one.caused_by from events one
+					where one.id = any(array(select found.id from public.` + change.function + `(array[` + id + `]) found)) offset 0) edited
 				where edited.type = '` + change.of + `' and edited.id < coalesce(` + before + `, 9223372036854775807)`
 	}
 	return fragment("WordsSQL", `(array[`+author+`] || case when `+editedAt+` is not null then (
