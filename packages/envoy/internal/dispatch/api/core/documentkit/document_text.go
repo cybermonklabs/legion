@@ -99,7 +99,7 @@ func (s *Server) documentTexts(ctx context.Context, artifactIDs, places []string
 		for index, artifactID := range artifactIDs {
 			text, err := s.DocumentText(ctx, artifactID, places[index], withBlocks, kept)
 			if err != nil {
-				return nil, err
+				return nil, core.UnreadDocument(artifactID, err)
 			}
 			texts[index] = text
 		}
@@ -116,7 +116,7 @@ func (s *Server) documentTexts(ctx context.Context, artifactIDs, places []string
 		return nil, err
 	}
 	if askErr != nil {
-		return nil, askErr
+		return nil, core.UnreadDocument(artifactIDs[len(asked)], askErr)
 	}
 	return texts, nil
 }

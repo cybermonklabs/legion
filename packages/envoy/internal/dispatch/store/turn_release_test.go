@@ -66,13 +66,13 @@ func TestARepeatThatHasWaitedLongLeavesThePlaceOfItsOvertakenAttempt(t *testing.
 	t.Parallel()
 	database, issues := openTestStore(t), turnIssues(2)
 	free, stuck := issues[0], issues[1]
-	process := newTurnProcess(t, database, "turn-release-repeat", releasingAfter(time.Second))
+	process := newTurnProcess(t, database, "turn-release-repeat", releasingAfter(time.Millisecond))
 	ctx, leave := KeepPlaceForRepeat(turnRequestContext(t), func() bool { return true })
 	t.Cleanup(leave)
 	process.leavePlaceOfAnOvertakenAttempt(ctx, free, stuck)
 	release := holdOutside(t, database, stuck)
 	repeat := process.start(ctx, "the repeat", lockEach(stuck))
-	process.awaitCounts("the repeat in line and the place of its attempt", turnCounts{inLine: 1, kept: 1})
+	process.awaitCounts("the repeat in line, and no place of its attempt", turnCounts{inLine: 1})
 	requireTurnCommit(t, process.begin(turnRequestContext(t), "a later write of the free issue", free))
 	release()
 	requireTurnCommit(t, process.granted(repeat, "the repeat"))
@@ -92,8 +92,8 @@ func TestAWriteThatHasWaitedLongForALockAloneLetsThoseWhoShareItPass(t *testing.
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			database := openTestStore(t)
-			process := newTurnProcess(t, database, "turn-alone", releasingAfter(time.Second))
-			other := newTurnProcess(t, database, "turn-alone-2", releasingAfter(time.Second))
+			process := newTurnProcess(t, database, "turn-alone", releasingAfter(time.Millisecond))
+			other := newTurnProcess(t, database, "turn-alone-2", releasingAfter(time.Millisecond))
 			holds := other
 			if test.inside {
 				holds = process
@@ -138,7 +138,10 @@ func TestAWriteThatGaveItsOtherLocksBackGoesBeforeALaterOneOfItsBusyIssue(t *tes
 		}
 		requireTurnCommit(t, got.tx)
 	case got := <-later:
-		t.Fatalf("the later write went first (%v)", errors.Join(got.err, got.tx.Commit(context.Background())))
+		if got.err == nil {
+			got.err = got.tx.Commit(context.Background())
+		}
+		t.Fatalf("the later write went first (%v)", got.err)
 	}
 	requireTurnCommit(t, process.granted(later, "the later write"))
 	process.requireNobodyLeft()

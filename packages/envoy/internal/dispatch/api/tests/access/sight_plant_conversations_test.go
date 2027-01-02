@@ -444,8 +444,8 @@ func (p sightPlanter) plantLenses(hub apitest.ProjectFixture, reasoned sightReas
 	if reasoned.issue == "" {
 		return
 	}
-	on := "/api/v1/issues/" + reasoned.issue
-	first, wrote := p.wrote("a lens in HIDDEN", p.as("alice", http.MethodPost, on+"/lenses", map[string]any{
+	on, lenses := "/api/v1/issues/"+reasoned.issue, "/api/v2/issues/"+reasoned.issue+"/lenses"
+	first, wrote := p.wrote("a lens in HIDDEN", p.as("alice", http.MethodPost, lenses, map[string]any{
 		"on": reasoned.spec, "kind": graphstore.LensKindPreMortem,
 		"verdict":  "It holds." + p.f.Plant("planted52verdict", "the verdict of a lens", reasoned.issue),
 		"findings": []string{"It takes an hour." + p.f.Plant("planted52finding", "a finding of that lens", reasoned.issue)},
@@ -464,7 +464,7 @@ func (p sightPlanter) plantLenses(hub apitest.ProjectFixture, reasoned sightReas
 	}
 	p.wrote("a risk of that lens", p.as("alice", http.MethodPost, on+"/risks", risk), http.StatusCreated,
 		"planted52riskheading", "planted52riskwarning", "planted52riskprevention")
-	second, _ := p.wrote("a lens that the first one led to", p.as("alice", http.MethodPost, on+"/lenses", map[string]any{
+	second, _ := p.wrote("a lens that the first one led to", p.as("alice", http.MethodPost, lenses, map[string]any{
 		"on": reasoned.spec, "kind": "trade-off", "triggered_by": first.Address,
 		"verdict": "It fits." + p.f.Plant("planted52chained", "the verdict of a lens that the first one led to", reasoned.issue),
 	}), http.StatusCreated, "planted52chained")
@@ -476,7 +476,7 @@ func (p sightPlanter) plantLenses(hub apitest.ProjectFixture, reasoned sightReas
 		}
 	}
 	p.ask("/lenses", url.Values{"on": {reasoned.spec}})
-	if crossed := p.as("alice", http.MethodPost, "/api/v1/issues/"+hub.Issue+"/lenses", map[string]any{
+	if crossed := p.as("alice", http.MethodPost, "/api/v2/issues/"+hub.Issue+"/lenses", map[string]any{
 		"on": "dispatch://" + hub.Issue + "/spec", "kind": "botec", "triggered_by": first.Address, "verdict": "A visible verdict.",
 	}); crossed.Code < http.StatusBadRequest || crossed.Code >= http.StatusInternalServerError {
 		p.t.Errorf("a visible lens that a hidden one led to answered %d %.300s, want the API's refusal: a lens and its trigger stand under one issue", crossed.Code, crossed.Body.String())

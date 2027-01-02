@@ -12,6 +12,7 @@ var (
 	OwnerBusyRefusal           = apicode.Refusal{Condition: apicode.OwnerBusy, Code: apicode.EditQueueFull}
 	PostDeletedRefusal         = apicode.Refusal{Condition: apicode.PostWithdrawn, Code: apicode.PostDeleted}
 	ValuePastBoundRefusal      = apicode.Refusal{Condition: apicode.ValuePastBound, Code: apicode.CapExceeded}
+	ValueInvalidRefusal        = apicode.Refusal{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput}
 	ArtifactNotDocumentRefusal = apicode.Refusal{Condition: apicode.ArtifactNotDocument, Code: apicode.NotDocument}
 
 	AnchorInvalidRefusal         = apicode.Refusal{Condition: apicode.AnchorInvalid, Code: apicode.InvalidAnchor}

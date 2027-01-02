@@ -53,6 +53,7 @@ go_test(
     srcs = [
         "ask_scope_payload_test.go",
         "bodies_test.go",
+        "both_kinds_test.go",
         "corrections_test.go",
         "ends_test.go",
         "entries_test.go",

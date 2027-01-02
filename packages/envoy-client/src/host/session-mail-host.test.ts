@@ -2134,6 +2134,25 @@ describe("the order before the agent", () => {
     }
   );
 
+  test("a card that was queued at a kill says that it may be a repeat, and one that was taken back does not", async () => {
+    const world = new World();
+    world.savesHandOver = true;
+    world.isBusy = true;
+    const process = await world.start();
+    const takenBack = process.give(message("m-1", "hello"));
+    await world.settle();
+    process.mail.host.tellSession({ kind: "project-gone", project: "project-a" });
+    await world.settle();
+    expect(process.answerTo(takenBack)).toBe("not-now");
+    process.give(message("m-1", "hello"));
+    await world.settle();
+    expect(world.shown.map(({ lines }) => lines)).toEqual([[], []]);
+    const next = await world.start();
+    world.isBusy = false;
+    await next.handle(message("m-1", "hello"));
+    expect(world.read).toEqual([`${MAY_BE_A_REPEAT}\nhello`]);
+  });
+
   test("a message that another session handled is a card, and one that it may have handled says so", async () => {
     const world = new World();
     const process = await world.start();
@@ -5746,6 +5765,19 @@ describe("what a start gives back", () => {
         expect([await process.handle(seen), world.read]).toEqual(["handled-before", []]);
       }
     );
+
+    test("a message that the old session refused for good is refused here too", async () => {
+      const before = new World();
+      before.isNeverShown = true;
+      const old = await before.start();
+      const refused = old.giveRole(ROLE, copy);
+      await before.settle();
+      expect(old.answerTo(refused)).toBe("never");
+      const { world, process } = await moveFrom(before);
+      const again = process.giveRole(ROLE, copy);
+      await world.settle();
+      expect([process.answerTo(again), world.read]).toEqual(["never", []]);
+    });
 
     test("a message from after the move is no repeat where the clock is an hour fast", async () => {
       const before = new World();

@@ -82,6 +82,7 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (answer legionacp.St
 		}
 		held := &message{actor: m.Actor, blocks: m.Blocks, turn: t, going: true, steered: true}
 		a.messages[m.ID] = held
+		a.hears(m)
 		session := a.session
 		a.mu.Unlock()
 
@@ -143,7 +144,9 @@ func (a asked) Prompt(ctx context.Context, m acphub.Message) (acp.StopReason, *a
 				a.mu.Unlock()
 				return "", internal(err)
 			}
+			a.hears(m)
 		case t != nil:
+			t.busy = true
 			a.mu.Unlock()
 			return "", acp.NewInvalidRequest(map[string]string{"reason": "session_busy", "turn": t.id})
 		default:

@@ -59,7 +59,7 @@ func (s *Server) keepDecisionFrom(w http.ResponseWriter, r *http.Request, actor 
 			"the decision changed since it was read; read it again and keep what it says now")
 		return
 	}
-	keep, err := issuekit.Of(s.Server).WriteDecisionKeep(r.Context(), actor, document, decision)
+	keep, err := issuekit.Of(s.Server).WriteDecisionKeep(r.Context(), actor, document, decision, nil)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

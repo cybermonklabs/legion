@@ -199,6 +199,19 @@ func TestAWorkerReadsNoTaskOfAProjectThatItMayNotSee(t *testing.T) {
 	requireAgentTask(t, "the same task in an open project", rig.AgentTask(t, rig.Bound.Token, rig.Bound), rig, "work", taskTextWork)
 }
 
+func TestAWorkerReadsATaskThatItsTeamTookFromAnotherProject(t *testing.T) {
+	t.Parallel()
+	source := testserver.NewTaskWorkflowRig(t)
+	testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), "acme/source")
+	source.SetPlan(t, apitest.GraphTask("work"))
+	taken := testserver.TakeOutsideTaskForRecovery(t, source, "work")
+	rig := testserver.TaskTextRig{TaskWorkflowRig: source, Attempt: taken.Grant.Attempt, Team: taken.Grant.TeamRun, Binding: taken.Binding, Bound: taken.Worker}
+	apitest.WantStatus(t, "the team's daemon saves the text", source.Call(t, http.MethodPut, "/runs/"+rig.Attempt+"/launches/1", taken.Taker.Daemon,
+		map[string]any{"team_run": rig.Team, "session": rig.Bound.Token, "binding_id": rig.Binding, "readiness_revision": source.LaunchRevision(t, rig.Attempt),
+			"task_text": map[string]any{"text": taskTextWork, "plan_id": rig.PlanID(t)}}), http.StatusOK)
+	requireAgentTask(t, "the worker of the other project's team", rig.AgentTask(t, rig.Bound.Token, rig.Bound), rig, "work", taskTextWork)
+}
+
 func TestATaskWhoseInputWasRejectedIsNotReadyForItsWorker(t *testing.T) {
 	t.Parallel()
 	after := newRejectedInputRig(t)

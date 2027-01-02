@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 )
 
@@ -154,8 +154,7 @@ func requireOwnerRules(t *testing.T, ctx context.Context, begin func(*testing.T)
 	t.Run("failed SQL rolls back", func(t *testing.T) {
 		tx := begin(t)
 		err := AsOwner(ctx, tx, probeRule, func(tx pgx.Tx) error { _, err := tx.Exec(ctx, `select 1/0`); return err })
-		var failed *pgconn.PgError
-		if !errors.As(err, &failed) || failed.Code != "22012" {
+		if !ReadSQLState(err).Is(pgerrcode.DivisionByZero) {
 			t.Errorf("AsOwner answered %v, want the statement's own error", err)
 		}
 		if err := tx.QueryRow(ctx, `select 1`).Scan(new(int)); !errors.Is(err, pgx.ErrTxClosed) {

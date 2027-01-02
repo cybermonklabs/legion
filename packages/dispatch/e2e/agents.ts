@@ -25,6 +25,7 @@ import {
   createMessage,
   createProject,
   patchIssue,
+  publishAgentStreamFrame,
   putIssueRoleHolders,
   replyToMessageDelivery,
 } from "./api";
@@ -127,6 +128,20 @@ export async function setSessionSendDelay(sessionID: string, ms: number): Promis
   await fixtureRequest(`/__fixture/sessions/${encodeURIComponent(sessionID)}`, "PATCH", {
     send_delay_ms: ms,
   });
+}
+
+export async function seedCommands(
+  session: FakeSession,
+  commands: readonly Readonly<Record<string, unknown>>[],
+  beside: readonly FakeSession[] = []
+): Promise<void> {
+  await setLiveSessions([...beside, session]);
+  const { session_id } = session;
+  await publishAgentStreamFrame(
+    session_id,
+    { frames: [{ commands, kind: "commands", seq: 1, v: 1 }], session_id, v: 1 },
+    "replay"
+  );
 }
 
 export type SessionRecord = "present" | "absent" | "unreadable";

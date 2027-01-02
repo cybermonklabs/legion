@@ -78,9 +78,9 @@ func searchRecordSeenWhereSQL(alias, viewerParam, ofItsMaker string) string {
 	and (coalesce((` + alias + `.filters->>'project_count')::int, 0) <= jsonb_array_length(` + kept + `) + case when ` + directKey + `
 		then (select count(*) from ` + keyProjects + ` as of_key (key) where not ` + kept + ` ? of_key.key) else 0 end or ` + everyProject + `)
 	and (not ` + directKey + ` or exists (
-		select from public.projects of_key where of_key.key in ` + keyProjects + ` and (` + seen("of_key.key") + `))
+		select from public.projects of_key where of_key.key = any(array` + keyProjects + `) and (` + seen("of_key.key") + `))
 		and not exists (
-			select from public.projects of_key where of_key.key in ` + keyProjects + ` and not (` + seen("of_key.key") + `)))
+			select from public.projects of_key where of_key.key = any(array` + keyProjects + `) and not (` + seen("of_key.key") + `)))
 	and (case
 		when ` + kind + ` = ` + store.QuoteLiteral(accesslog.KindSession) + ` then
 			case when ` + open + ` then ` + access.SessionClause(caller, viewerParam) + `

@@ -188,11 +188,11 @@ func applyMigrateRetryBudget(database *store.Store, boot bootConfig) {
 }
 
 func testHookIntakeOptions(boot bootConfig, holds testHolds) []delivery.IntakeOption {
-	return []delivery.IntakeOption{
+	return append(boot.takeOptions(),
 		delivery.WithShortTestHolds(boot.DeliveryShortHolds),
 		delivery.WithIntakeLimits(holds.limits),
 		delivery.WithTestStandbyReports(boot.DeliveryStandbyReports),
-	}
+	)
 }
 
 func reserveExtraLeaseCaller(boot bootConfig, leaseCallers *store.LeaseCallers) {

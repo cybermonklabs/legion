@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
@@ -1024,7 +1023,7 @@ func TestMergeBotProfilesSetting(t *testing.T) {
 			"A", "GITHUB_MERGE_BOT_SCRATCH", "X9_Y2", strings.Repeat("LONG_", 20) + "PREFIX",
 			"GITHUB__X", "GITHUB_", "_GITHUB", "9X", "github_merge_bot", "github.scratch", "GITHUB-X", "GITHUB X",
 		} {
-			_, refused := policy.NameToSlug(prefix + "_STAGE")
+			refused := ciphertest.ProfileNameRefused(prefix + "_STAGE")
 			_, err := parseMergeBotProfiles("acme/widgets="+prefix, []string{"acme/widgets"}, true)
 			if (err == nil) != (refused == nil) {
 				t.Errorf("the setting answers %v for the prefix %q; the broker answers %v for its profile %s_STAGE", err, prefix, refused, prefix)

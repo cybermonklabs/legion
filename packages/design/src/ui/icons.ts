@@ -26,6 +26,10 @@ export const ICONS = {
   ],
   "chevron-left": ["M9.75 4.5 6.25 8l3.5 3.5"],
   "chevron-right": ["M6.25 4.5 9.75 8l-3.5 3.5"],
+  calendar: [
+    "M3.5 3.5h9a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1z",
+    "M2.5 6.75h11M5.25 2v2.75M10.75 2v2.75",
+  ],
   close: ["M4 4l8 8M12 4l-8 8"],
   menu: ["M2.5 4h11M2.5 8h11M2.5 12h11"],
   reply: ["M6.4 4 2.8 7.6 6.4 11.2M3.2 7.6h6a3.6 3.6 0 0 1 3.6 3.6V12.8"],
@@ -47,6 +51,8 @@ export const ICONS = {
     "M13 8A2 2 0 0 1 11 10 2 2 0 0 1 9 8 2 2 0 0 1 11 6 2 2 0 0 1 13 8z",
     "M9 12A2 2 0 0 1 7 14 2 2 0 0 1 5 12 2 2 0 0 1 7 10 2 2 0 0 1 9 12z",
   ],
+  "triangle-right": ["M5 4l6 4-6 4z"],
+  "triangle-down": ["M12 5 8 11 4 5z"],
   check: ["m3.25 8.5 3 3 6.5-7"],
   "check-box": [BOX, "m5.25 8.25 1.9 1.9 3.6-4.15"],
   grip: [
@@ -88,4 +94,6 @@ export const SOLID_ICONS: ReadonlySet<IconName> = new Set([
   "grip",
   "info",
   "sliders",
+  "triangle-down",
+  "triangle-right",
 ]);

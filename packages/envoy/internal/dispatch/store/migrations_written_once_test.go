@@ -68,23 +68,15 @@ func TestARowWrittenBetweenTwoFilesOfTheReleaseEndsWithTheLastKeys(t *testing.T)
 	}
 }
 
-// TestARowWrittenBeforeItsTableIsStampedEndsWithTheLastKeys: the tables of contentStampedAlone take writes without a
-// stamp while the tables that take keys from them have theirs. A change of a parent passes such a row by, and the key
-// fill comes after the last migration.
+// TestARowWrittenBeforeItsTableIsStampedEndsWithTheLastKeys: production wrote rows into the tables of contentStampedAlone
+// while these had no stamp yet and the tables that take keys from them had theirs. A change of a parent passes such a row
+// by, and the key fill comes after the last migration.
 func TestARowWrittenBeforeItsTableIsStampedEndsWithTheLastKeys(t *testing.T) {
 	t.Parallel()
-	const others = 20261229080211
-	database := openMigratedTestStore(t, others)
-	stamped := readNames(t, database.Pool, `select tgrelid::regclass::text from pg_catalog.pg_trigger where tgname = 'zz_row_security_stamp'`)
+	database := openTestStore(t)
 	var followers []string
 	for name, table := range RowSecurityClasses {
-		if slices.Contains(contentStampedAlone, name) {
-			if slices.Contains(stamped, name) {
-				t.Fatalf("%s has its stamp at migration %d, so no row is written before it", name, others)
-			}
-			continue
-		}
-		if slices.Contains(stamped, name) && slices.ContainsFunc(table.edges(), func(edge RowSecurityParent) bool { return slices.Contains(contentStampedAlone, edge.Table) }) {
+		if !slices.Contains(contentStampedAlone, name) && slices.ContainsFunc(table.edges(), func(edge RowSecurityParent) bool { return slices.Contains(contentStampedAlone, edge.Table) }) {
 			followers = append(followers, name)
 		}
 	}
@@ -93,6 +85,12 @@ func TestARowWrittenBeforeItsTableIsStampedEndsWithTheLastKeys(t *testing.T) {
 		t.Fatalf("the tables that take keys from %v are %v, want %v: write a row of each new one below", contentStampedAlone, followers, want)
 	}
 	tables := slices.Concat(contentStampedAlone, followers)
+	stamps := func(turn string) {
+		for _, name := range contentStampedAlone {
+			changeRow(t, database, "alter table "+name+" "+turn+" trigger zz_row_security_stamp")
+		}
+	}
+	stamps("disable")
 	seedContentProjects(t, database)
 	seedContentCatalog(t, database, tables)
 	for _, statement := range []string{
@@ -113,11 +111,10 @@ func TestARowWrittenBeforeItsTableIsStampedEndsWithTheLastKeys(t *testing.T) {
 	}
 	for _, name := range tables {
 		if countRowSecurityRows(t, database, name, "("+rowSecurityMetadataOf(t, name).Complete+") is not true") == 0 {
-			t.Errorf("every row of %s has its keys at migration %d, so the fill has nothing to do", name, others)
+			t.Errorf("every row of %s has its keys, so the fill has nothing to do", name)
 		}
 	}
-	migrateAbove(t, database, others, latestVersion)
-	changeRow(t, database, unpauseKeyFill)
+	stamps("enable")
 	fillRowSecurityKeys(t, database)
 	requireRowSecurityExpectedKeys(t, database, tables)
 	contentWant(t, database, `select string_agg(coalesce(subject_project, array_to_string(target_project_keys, ',')), ' ' order by seq) from events where seq in (900001, 900002)`, "SEEDB *")
@@ -162,10 +159,11 @@ var writtenAgain = map[string]string{
 
 // writtenAgainBy names a file that writes many of them again, with the one reason for all.
 var writtenAgainBy = map[string]string{
-	"20261229191607_event_delivery_insert_schedule.up.sql": "both keep the same rows of an event's delivery, and the later one only skips the reads that an insert does not need",
-	"20270101084000_search_records_policies.up.sql":        "the first form hides from an agent a search that it made for its person, and no row keeps what a policy answered",
-	"20261231231143_primary_key_stamp_read.up.sql":         "each stamp gives the keys that its first form gave, and only reads a parent by its id",
-	"20270101125500_insert_pass.up.sql":                    "the first forms also look at each insert for rows that name the new one, which costs a save time and gives no row other keys",
+	"20261229191607_event_delivery_insert_schedule.up.sql":  "both keep the same rows of an event's delivery, and the later one only skips the reads that an insert does not need",
+	"20270101084000_search_records_policies.up.sql":         "the first form hides from an agent a search that it made for its person, and no row keeps what a policy answered",
+	"20261231231143_primary_key_stamp_read.up.sql":          "each stamp gives the keys that its first form gave, and only reads a parent by its id",
+	"20270101105524_search_text_versions_both_kinds.up.sql": "the first forms give wrong ends to an id with versions of both kinds alone, and 20270101113000 writes those ends again",
+	"20270101125500_insert_pass.up.sql":                     "the first forms also look at each insert for rows that name the new one, which costs a save time and gives no row other keys",
 }
 
 var (

@@ -662,7 +662,7 @@ func TestReferencedByCountLeavesOutASourceItsReaderMayNotRead(t *testing.T) {
 		{"constraints", map[string]any{"standard": "RFC 9110", "reference": "section 9.2.2", "visibility": "author"}},
 		{"lenses", map[string]any{"on": reference, "kind": "trade-off", "verdict": "The build fits in the window.", "visibility": "author"}},
 	} {
-		if written := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/ACME-1/"+reserved.path, reserved.body, "alice"); written.Code != http.StatusCreated {
+		if written := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/ACME-1/"+reserved.path, reserved.body, "alice"); written.Code != http.StatusCreated {
 			t.Fatalf("reserve one of ACME-1's %s: status=%d body=%s", reserved.path, written.Code, written.Body.String())
 		}
 		for _, reader := range readers {

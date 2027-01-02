@@ -2621,14 +2621,14 @@ stream sequence (`--consumer` with `--through-seq`, or `consumer` with `throughS
 
    ```text
    intake give-ups legion-go-WIDGETS-dispatch: 1 open, newest seq 48213
-   intake give-up 412 legion-go-WIDGETS-dispatch notifications.dispatch.issue.WIDGETS-14.issue.updated seq 48213 gave up 2026-10-03T08:55:02Z after 1 deliveries (undecodable): Envoy envelope payload is not JSON
+   intake give-up 412 legion-go-WIDGETS-dispatch notifications.dispatch.issue.WIDGETS.WIDGETS-14.issue.updated seq 48213 gave up 2026-10-03T08:55:02Z after 1 deliveries (undecodable): Envoy envelope payload is not JSON
    ```
 
    `legion state --config legion.yaml --json | jq .intakeGiveUps` lists the 50 newest, each with
    the first 300 characters of its `lastError` ([Running Legion](/legion/legion/running-legion/#observe)).
    The issue's architect reads the record ids in its `message-refused` notice, and the controller
    reads the counts in `read_state`'s summary, as `intake give-ups <consumer> open <n> newest seq <seq>`.
-2. **Find the cause in the last error.** An issue event uses `notifications.dispatch.issue.<KEY>.…`.
+2. **Find the cause in the last error.** An issue event uses `notifications.dispatch.issue.<PROJECT>.<KEY>.…`.
    A wake report uses `notifications.legion.wake`, which every project shares, or a subject of its
    own project: `notifications.legion.<token>.wake`, where `<token>` is the project's letters and
    digits in lower case, or the private `private.<PROJECT>.notifications.legion.wake`.

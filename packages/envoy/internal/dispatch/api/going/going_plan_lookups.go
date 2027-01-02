@@ -257,7 +257,7 @@ func (b *PlanBackend) Observe(ctx context.Context, change agentwire.PlanChange) 
 	if err != nil {
 		return goingplan.Observation{}, err
 	}
-	if err := shown.FilterRelationships(ctx, b.VisibleIssues); err != nil {
+	if err := b.withholdUnseen(ctx, &shown); err != nil {
 		return goingplan.Observation{}, err
 	}
 	return shown, nil
@@ -381,7 +381,14 @@ func (b *PlanBackend) ReleaseRow(ctx context.Context, row *goingplan.Row) error 
 	if err := b.CheckRowTarget(ctx, *row); err != nil {
 		return err
 	}
-	return row.FilterRelationships(ctx, b.VisibleIssues)
+	return b.withholdUnseen(ctx, &row.Observation)
+}
+
+func (b *PlanBackend) withholdUnseen(ctx context.Context, shown *goingplan.Observation) error {
+	if err := shown.FilterRelationships(ctx, b.VisibleIssues); err != nil || b.viewer.Open {
+		return err
+	}
+	return shown.WithholdAdvances()
 }
 
 // CheckRowTarget refuses a row whose target the backend's person no longer sees, as ReleaseRow does, and leaves what

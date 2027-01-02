@@ -595,11 +595,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           resolve="$GITHUB_WORKSPACE/.github/scripts/release-resolve-version.sh"
-          for f in pi_envoy:pi-envoy-v:packages/pi-envoy pi_legion:pi-legion-v:packages/pi-legion pi_dispatch:pi-dispatch-v:plugins/pi-dispatch; do
-            IFS=: read -r family prefix dir <<< "$f"
-            v=$("$resolve" --resolved "$family" "$prefix" "$dir") || exit 1
-            printf '%s=%s\n' "$family" "$v"
-          done >> "$GITHUB_OUTPUT"
+          pi_envoy=$("$resolve" --resolved pi_envoy pi-envoy-v packages/pi-envoy) || exit 1
+          pi_legion=$("$resolve" --resolved pi_legion pi-legion-v packages/pi-legion) || exit 1
+          pi_dispatch=$("$resolve" --resolved pi_dispatch pi-dispatch-v plugins/pi-dispatch) || exit 1
+          printf 'pi_envoy=%s\npi_legion=%s\npi_dispatch=%s\n' "$pi_envoy" "$pi_legion" "$pi_dispatch" >> "$GITHUB_OUTPUT"
       - name: Read the worker image versions
         id: image
         env:

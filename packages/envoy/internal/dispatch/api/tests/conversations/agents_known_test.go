@@ -12,7 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 
@@ -305,7 +306,7 @@ func TestKnownSessionsAnswersEveryCredential(t *testing.T) {
 		return token
 	}
 	personScoped := apitest.LiveNamedToken(caller.Jkt)
-	personScoped.ProjectScope, personScoped.Projects = ciphertoken.ProjectScopePerson, nil
+	personScoped.ProjectScope, personScoped.Projects = cipheroauth.ProjectScopePerson, nil
 	brokerTokens := map[string]string{
 		"a broker token for a person":    broker("person", personScoped),
 		"a broker token for one project": broker("project", apitest.LiveNamedToken(caller.Jkt)),

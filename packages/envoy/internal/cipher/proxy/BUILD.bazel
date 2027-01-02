@@ -110,6 +110,7 @@ go_test(
         "intermediate_test.go",
         "kinds_test.go",
         "log_masking_test.go",
+        "loss_open_calls_test.go",
         "member_kind_test.go",
         "meter_repeat_test.go",
         "minted_installations_test.go",

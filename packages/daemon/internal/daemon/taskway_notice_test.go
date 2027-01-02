@@ -83,8 +83,8 @@ func TestAnAgentIsToldOnceThatATaskWaitsAndAgainOnlyAfterTheGap(t *testing.T) {
 	if told.Target != startTaskSession || told.Payload == "" || !told.LiveOnly {
 		t.Fatalf("the notice = %+v, want the agent's own session, a payload and no handoff", told)
 	}
-	if !strings.Contains(told.Text, "`dispatch start-task`") {
-		t.Fatalf("the notice gives no command to read its task: %q", told.Text)
+	if !strings.Contains(told.Text, "`dispatch task start`") {
+		t.Fatalf("the notice gives no command to start its task: %q", told.Text)
 	}
 	var payload taskWaitingNotice
 	if err := json.Unmarshal([]byte(told.Payload), &payload); err != nil {

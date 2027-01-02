@@ -1,5 +1,5 @@
 import { beforeEach, expect, test } from "bun:test"
-import { rmSync } from "node:fs"
+import { readFileSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
@@ -61,7 +61,7 @@ test("a card that waits for the hook when the path moves goes back, and shows on
   expect(run.queuedRuns()).toBe(0)
 })
 
-test("a card that Codex's queue holds when the path moves is not given to Codex again", async () => {
+test("a card that Codex's queue holds when the path moves is taken out of it, and shows once on the relay", async () => {
   const run = open(THREAD, { signsIn: true })
   const journal = run.rollout({ made: 1 })
   await run.start(journal, { native: NATIVE })
@@ -70,11 +70,37 @@ test("a card that Codex's queue holds when the path moves is not given to Codex 
   queued.end()
   await moveToRelay(run)
   expect(await given.word()).toBe("not-now")
+  expect(queued.waits()).toBe(false)
 
   const sent = sendOnRelay(run)
-  writeRow(journal, queued)
+  const shown = await runNext(run, journal)
+  expect(shown.message).toContain(wordsOf(CARD))
+  expect(shown.message).not.toContain(MAY_BE_A_REPEAT)
   await run.until("the relay's answer", () => sent.answers().includes("done"))
-  expect(run.queuedRuns()).toBe(1)
+  expect(run.queuedRuns()).toBe(2)
+})
+
+// SLOW(>=2s): the plugin gives Codex four real seconds to take a message out of its queue
+test("a card that Codex's queue lets go only after the plugin stopped waiting goes back to Envoy, and shows", async () => {
+  const run = open(THREAD, { signsIn: true })
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal, { native: NATIVE })
+  const given = give(run, THREAD, "m-1", raw)
+  const queued = await run.nextRun()
+  queued.end()
+  const letAnswer = run.holdQueueRemovals()
+  await moveToRelay(run)
+  await run.until("the plugin to stop waiting for Codex", () =>
+    readFileSync(codexHostRecordsFile(run.state, THREAD), "utf8").includes('"hand-over"'),
+  )
+  letAnswer()
+  expect(await given.word()).toBe("not-now")
+
+  const sent = sendOnRelay(run)
+  const shown = await runNext(run, journal)
+  expect(shown.message).toContain(wordsOf(CARD))
+  await run.until("the relay's answer", () => sent.answers().includes("done"))
+  expect(run.queuedRuns()).toBe(2)
 })
 
 test("a card that Codex's queue holds at a kill is not given to Codex again by the next start", async () => {
@@ -115,6 +141,28 @@ test("a side question that the relay has asked when the path moves is asked once
   expect(run.dispatch.replies).toHaveLength(1)
   expect(run.sideQuestions()).toBe(1)
   expect(run.queuedRuns()).toBe(1)
+})
+
+test("a side question that the native path has asked when the path goes back is asked once and answered once", async () => {
+  const run = open(THREAD, { signsIn: true })
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal, { native: NATIVE })
+  const question = run.person(SEND, "which file?", { mode: "btw", issuedAt: Date.now() })
+  const letAnswer = run.holdSideQuestions()
+  give(run, THREAD, "m-1", question.payload)
+  await run.until("the native path to ask", () => run.sideQuestions() === 1)
+  await moveToRelay(run)
+
+  const sent = run.send(question)
+  run.send({ subject: legacyAgentSubject(THREAD), payload: cardTo(THREAD, "card-behind") })
+  const queued = await runNext(run, journal)
+  expect(queued.message).toContain(wordsOf("card-behind"))
+  expect(run.dispatch.replies).toEqual([])
+  letAnswer()
+  await run.until("the relay's answer", () => sent.answers().includes("done"))
+  await run.until("the answer to reach Dispatch", () => run.dispatch.replies.length > 0)
+  expect(run.dispatch.replies).toHaveLength(1)
+  expect(run.sideQuestions()).toBe(1)
 })
 
 test("a card that Codex's queue holds since a kill shows after a /new as a possible repeat", async () => {

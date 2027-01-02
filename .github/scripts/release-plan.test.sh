@@ -89,7 +89,7 @@ fi
 SH
 cat > "$work/bin/npm" <<'SH'
 #!/usr/bin/env bash
-[[ $# -eq 5 && "$1 $2 $3 $5" == 'view --json --prefer-online version' ]] || exit 2
+[[ $# -eq 5 && "$1 $2 $3 $5" == 'view --json --prefer-online versions' ]] || exit 2
 name=$4
 printf '%s\n' "$*" >> "$NPM_CALLS"
 reply=${NPM_LATEST:-}
@@ -103,7 +103,9 @@ case "$reply" in
   escaped) printf '%s\n' '"1.0.0\n"'; exit 0 ;;
   nul) printf '%s\n' '"1.0.0\u0000"'; exit 0 ;;
   string-null) echo '"1.0.0" null'; exit 0 ;;
-  *) printf '"%s"\n' "$reply" ;;
+  single) printf '"1.0.0"\n' ;;
+  \[*) echo "$reply" ;;
+  *) printf '["%s"]\n' "$reply" ;;
 esac
 SH
 chmod +x "$work/bin/gh" "$work/bin/npm"
@@ -395,11 +397,11 @@ npm_orphan_without_tag_bumps_past_published_version() {
   remote "32.0.0:$older:public"
   plan_at "$newer" --npm example
   expect_plugin_release 33.0.1 32.0.0 newer
-  [ "$(<"$work/npm-calls")" = 'view --json --prefer-online example version' ] || fail 'the npm orphan was not read'
+  [ "$(<"$work/npm-calls")" = 'view --json --prefer-online example versions' ] || fail 'the npm orphan was not read'
   remote
   plan_at "$newer" --npm example
   expect_plugin_release 33.0.1 0.0.0 older newer
-  [ "$(<"$work/npm-calls")" = 'view --json --prefer-online example version' ] || fail 'npm was not read without any release tag'
+  [ "$(<"$work/npm-calls")" = 'view --json --prefer-online example versions' ] || fail 'npm was not read without any release tag'
   npm_latest=1.1.0
 }
 
@@ -408,21 +410,21 @@ a_revert_past_unpublished_version_still_ships() {
   npm_latest=1.1.0
   plan_at "$next" --content-decision unchanged --npm example
   expect_plugin_release 1.1.1 1.0.0 older newer next
-  [ "$(<"$work/npm-calls")" = 'view --json --prefer-online example version' ] ||
+  [ "$(<"$work/npm-calls")" = 'view --json --prefer-online example versions' ] ||
     fail 'expected exactly one npm read for tagged-but-unpublished revert'
 
   remote "1.0.0:$initial:public" "1.1.0:$newer:bare"
   npm_latest=1.0.0
   plan_at "$next" --content-decision unchanged --npm example
   expect_plugin_release 1.1.1 1.0.0 older newer next
-  [ "$(<"$work/npm-calls")" = 'view --json --prefer-online example version' ] ||
+  [ "$(<"$work/npm-calls")" = 'view --json --prefer-online example versions' ] ||
     fail 'expected exactly one npm read for reserved-only revert'
 
   remote "1.0.0:$initial:public"
   npm_latest=1.1.0
   plan_at "$next" --content-decision unchanged --npm example
   expect_plugin_release 1.1.1 1.0.0 older newer next
-  [ "$(<"$work/npm-calls")" = 'view --json --prefer-online example version' ] ||
+  [ "$(<"$work/npm-calls")" = 'view --json --prefer-online example versions' ] ||
     fail 'expected exactly one npm read for tagless npm orphan revert'
 
   remote "1.0.0:$initial:public" "1.1.0:$newer:prerelease" "1.1.1:$next:public"
@@ -780,7 +782,7 @@ npm_malformed_refuses_to_plan() {
   npm_latest=01.0.0
   plan_at "$newer" --npm example
   expect_failure
-  grep -q 'npm returned invalid version' "$work/error" || fail 'expected leading zero to be caught'
+  grep -q 'npm returned no valid version' "$work/error" || fail 'expected leading zero to be caught'
 
   npm_latest=pair
   plan_at "$newer" --npm example
@@ -801,6 +803,78 @@ npm_malformed_refuses_to_plan() {
   plan_at "$newer" --npm example
   expect_failure
   grep -q 'npm returned no valid version' "$work/error" || fail 'expected string-null multi-doc to be caught'
+  npm_latest=1.1.0
+}
+
+npm_prerelease_bumps_past_base_version() {
+  remote "1.0.0:$initial:public"
+  npm_latest='["1.0.0","1.1.0-beta.1"]'
+  plan_at "$newer" --npm example
+  expect_plugin_release 1.1.1 1.0.0 older newer
+  npm_latest=1.1.0
+}
+
+npm_malformed_prerelease_mixtures() {
+  remote "1.0.0:$initial:public"
+
+  npm_latest='["1.0.0","2.0.0-."]'
+  plan_at "$newer" --npm example
+  expect_failure
+  grep -q 'npm returned no valid version' "$work/error" || fail 'expected trailing dot prerelease to be caught'
+
+  npm_latest='["1.0.0","2.0.0-alpha..2"]'
+  plan_at "$newer" --npm example
+  expect_failure
+  grep -q 'npm returned no valid version' "$work/error" || fail 'expected double dot prerelease to be caught'
+
+  npm_latest='["1.0.0","2.0.0-alpha.02"]'
+  plan_at "$newer" --npm example
+  expect_failure
+  grep -q 'npm returned no valid version' "$work/error" || fail 'expected leading zero numeric prerelease to be caught'
+
+  npm_latest='["1.0.0","1.1.0-rc.1"]'
+  plan_at "$newer" --npm example
+  expect_plugin_release 1.1.1 1.0.0 older newer
+
+  npm_latest='["1.0.0","1.1.0-0alpha"]'
+  plan_at "$newer" --npm example
+  expect_plugin_release 1.1.1 1.0.0 older newer
+
+  npm_latest=1.1.0
+}
+
+npm_single_string_version() {
+  remote "1.0.0:$initial:public"
+  npm_latest='single'
+  plan_at "$newer" --npm example
+  expect_plugin_release 1.1.0 1.0.0 older newer
+  npm_latest=1.1.0
+}
+
+npm_occupied_stable_outside_latest_forces_above_on_revert() {
+  remote "1.0.0:$initial:public" "1.1.0:$newer:prerelease"
+  checkout "$next"
+  rm -f -- "$work/notes.md"
+  : > "$work/npm-calls"
+  : > "$work/gh-calls"
+  status=0
+  result=$(
+    cd "$work/run" &&
+      env PATH="$work/bin:$PATH" GITHUB_REPOSITORY=example/project RELEASE_TAGS="$work/releases" \
+        GH_CALLS="$work/gh-calls" NPM_LATEST='["1.5.0-beta.1","2.0.0","1.0.0"]' NPM_CALLS="$work/npm-calls" \
+        NPM_OVERRIDE_other='["3.0.0","1.5.0","1.0.0"]' \
+        bash "$root/release-plan.sh" widget-v widget "$work/notes.md" --content-decision unchanged --npm example --npm other -- widget 2> "$work/error"
+  ) || status=$?
+  [ "$status" -eq 0 ] || fail 'expected success with occupied stable outside latest on revert'
+  grep -Fxq 'version=3.0.1' <<< "$result" || fail 'expected version bump past highest occupied stable (3.0.0)'
+  grep -Fxq 'previous=1.0.0' <<< "$result" || fail 'expected previous to be the last public tag'
+  grep -Fxq 'notes=true' <<< "$result" || fail 'expected notes for a revert past occupied stable'
+  [ "$(sed -n 's/^- //p' "$work/notes.md" | sort)" = "$(printf '%s\n' newer next older | sort)" ] ||
+    fail 'expected notes to span from public tag through the revert'
+  local example_reads other_reads
+  example_reads=$(awk '$4=="example"{n++} END{print n+0}' "$work/npm-calls")
+  other_reads=$(awk '$4=="other"{n++} END{print n+0}' "$work/npm-calls")
+  [ "$example_reads" -eq 1 ] && [ "$other_reads" -eq 1 ] || fail "expected 1 lookup each but got example=$example_reads other=$other_reads"
   npm_latest=1.1.0
 }
 
@@ -858,34 +932,33 @@ npm_second_package_error_refuses_plan() {
 }
 
 npm_bootstrap_caches_read() {
-  local boot_scripts
+  local boot_scripts count
   boot_scripts=$work/boot-scripts
   mkdir -p "$boot_scripts"
   cp "$root/release-plan.sh" "$boot_scripts/"
   cat > "$boot_scripts/release-pack-decision.sh" <<'MOCK'
 #!/usr/bin/env bash
-printf 'unchanged\n'
+case "$2" in 1.0.0) printf 'unchanged\n' ;; *) printf 'nonexistent %s\n' "$2" >&2; exit 1 ;; esac
 MOCK
   chmod +x "$boot_scripts/release-pack-decision.sh"
+  boot_plan() {
+    rm -f -- "$work/notes.md"; : > "$work/npm-calls"; : > "$work/gh-calls"; status=0
+    result=$( cd "$work/run" && env PATH="$work/bin:$PATH" GITHUB_REPOSITORY=example/project RELEASE_TAGS="$work/releases" GH_CALLS="$work/gh-calls" NPM_LATEST="$npm_latest" NPM_CALLS="$work/npm-calls" bash "$boot_scripts/release-plan.sh" widget-v widget "$work/notes.md" --npm example 2> "$work/error" ) || status=$?
+  }
   remote
-  npm_latest=1.0.0
   checkout "$newer"
-  rm -f -- "$work/notes.md"
-  : > "$work/npm-calls"
-  : > "$work/gh-calls"
-  status=0
-  result=$(
-    cd "$work/run" &&
-      env PATH="$work/bin:$PATH" GITHUB_REPOSITORY=example/project RELEASE_TAGS="$work/releases" \
-        GH_CALLS="$work/gh-calls" NPM_LATEST="$npm_latest" NPM_CALLS="$work/npm-calls" \
-        bash "$boot_scripts/release-plan.sh" widget-v widget "$work/notes.md" --npm example 2> "$work/error"
-  ) || status=$?
+  npm_latest=1.0.0; boot_plan
   [ "$status" -eq 0 ] || fail 'expected success for bootstrap cache test'
-  outputs skip=true superseded=false 'version=' 'previous=1.0.0' notes=false 'resolved_version=1.0.0' ||
-    fail 'expected skip from bootstrap unchanged with cached npm read'
-  local count
+  outputs skip=true superseded=false 'version=' 'previous=1.0.0' notes=false 'resolved_version=1.0.0' || fail 'expected skip from bootstrap unchanged with cached npm read'
   count=$(wc -l < "$work/npm-calls")
   [ "$count" -eq 1 ] || fail "expected 1 npm call but got $count"
+  npm_latest='["1.0.0","2.0.0-beta.1"]'; boot_plan
+  [ "$status" -eq 0 ] || fail 'mixed stable+prerelease: comparator must not receive invented 2.0.0'
+  outputs skip=false superseded=false 'version=2.0.1' 'previous=1.0.0' 'tag=widget-v2.0.1' notes=true 'resolved_version=2.0.1' || fail 'mixed: bump above prerelease after comparison to stable'
+  npm_latest='["2.0.0-beta.1"]'; boot_plan
+  [ "$status" -eq 0 ] || fail 'prerelease only: expected success without pack comparison'
+  grep -Fxq 'version=2.0.1' <<< "$result" || fail 'prerelease only: expected version 2.0.1 above base 2.0.0'
+  grep -Fxq 'previous=0.0.0' <<< "$result" || fail 'prerelease only: expected previous 0.0.0 with no stable archive'
   npm_latest=1.1.0
 }
 
@@ -957,6 +1030,10 @@ if [ "$#" -eq 0 ]; then
     a_far_behind_source_asks_a_hundred_tags_a_request
     a_refused_request_plans_nothing
     npm_malformed_refuses_to_plan
+    npm_prerelease_bumps_past_base_version
+    npm_malformed_prerelease_mixtures
+    npm_single_string_version
+    npm_occupied_stable_outside_latest_forces_above_on_revert
     npm_missing_with_existing_release_errors
     npm_second_package_ahead_bumps_version
     npm_second_package_error_refuses_plan

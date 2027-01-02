@@ -22,6 +22,7 @@ type SearchTestOptions struct {
 	SearchAddedIssues         bool
 	SearchOneKeywordList      bool
 	SearchOneListRestricted   bool
+	SearchLiveMean            bool
 	KeywordListWideRows       int
 	SlotWait                  time.Duration
 	MeaningSlots              int

@@ -1,10 +1,8 @@
 package route
 
 import (
-	"encoding/json"
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyform"
 	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/visible"
@@ -91,7 +89,7 @@ func (msg *mail) shown(successor, cut bool, text []byte) built {
 			text = msg.frame.Data()
 		}
 		var err error
-		if text, err = senderByIDAlone(text); err != nil {
+		if text, err = copyrules.SenderByIDAlone(text); err != nil {
 			return built{err: err}
 		}
 		cut = true
@@ -105,27 +103,4 @@ func (msg *mail) shown(successor, cut bool, text []byte) built {
 		msg.whole = &built{c, err}
 	}
 	return *msg.whole
-}
-
-// senderByIDAlone is text with nothing of its sender but the id. The listener cut the sender to what the
-// session may see that the message names, and the one that replaced it can have fewer rights.
-func senderByIDAlone(text []byte) ([]byte, error) {
-	var fields, sender map[string]json.RawMessage
-	if err := json.Unmarshal(text, &fields); err != nil {
-		return nil, fmt.Errorf("route: the message's fields without its sender's: %w", err)
-	}
-	if stated, held := fields["sender"]; held {
-		if err := json.Unmarshal(stated, &sender); err != nil {
-			return nil, fmt.Errorf("route: the message's sender: %w", err)
-		}
-	}
-	if sender == nil {
-		return text, nil
-	}
-	alone, err := json.Marshal(map[string]json.RawMessage{"session_id": sender["session_id"]})
-	if err != nil {
-		return nil, fmt.Errorf("route: the sender's id alone: %w", err)
-	}
-	fields["sender"] = alone
-	return contracts.EncodeInStoredOrder(text, fields)
 }

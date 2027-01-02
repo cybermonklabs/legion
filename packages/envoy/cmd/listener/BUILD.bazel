@@ -1718,6 +1718,8 @@ go_test(
         "role_sides_release_test.go",
         "role_sides_rig_test.go",
         "role_sides_router_test.go",
+        "role_sides_silence_hub_test.go",
+        "role_sides_silence_test.go",
         "role_sides_split_test.go",
         "role_sides_successor_test.go",
         "role_sides_test.go",
