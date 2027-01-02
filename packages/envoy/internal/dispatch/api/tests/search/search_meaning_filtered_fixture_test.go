@@ -217,19 +217,34 @@ func writeFilteredBase(t testing.TB, handler http.Handler, database *store.Store
 		threads[project] = thread{triage: triage, backlog: backlog}
 	}
 	testserver.SeedMember(t, database, deps, filteredAuthor, "full", "")
-	var failingComments, failingDocuments, deletedComments, deletedDocuments, live []string
-	distances := map[string]int{}
-	for _, seed := range filteredSeeds() {
-		issue, login := threads[seed.project].backlog, filteredAuthor
+	seeds := filteredSeeds()
+	comments, documents := make([]string, len(seeds)), make([]string, len(seeds))
+	writer := func(seed filteredSeed) (issue, login string) {
 		switch seed.role {
 		case filteredFailing:
-			issue, login = threads[seed.project].triage, "alice"
+			return threads[seed.project].triage, "alice"
 		case filteredHiddenRole:
-			login = "alice"
+			return threads[seed.project].backlog, "alice"
 		}
-		comment := apitest.SearchComment(t, handler, issue, login, filteredCommentText(seed.hamming, seed.similarity))
-		document := filteredUpload(t, handler, issue, login, filteredDocumentName(seed.project, seed.hamming, seed.similarity),
-			filteredDocumentText(seed.hamming, seed.similarity))
+		return threads[seed.project].backlog, filteredAuthor
+	}
+	writeWalkTwinKindsTogether(t, len(seeds),
+		func(n int) {
+			seed := seeds[n-1]
+			issue, login := writer(seed)
+			comments[n-1] = apitest.SearchComment(t, handler, issue, login, filteredCommentText(seed.hamming, seed.similarity))
+		},
+		func(n int) {
+			seed := seeds[n-1]
+			issue, login := writer(seed)
+			documents[n-1] = filteredUpload(t, handler, issue, login, filteredDocumentName(seed.project, seed.hamming, seed.similarity),
+				filteredDocumentText(seed.hamming, seed.similarity))
+		},
+	)
+	var failingComments, failingDocuments, deletedComments, deletedDocuments, live []string
+	distances := map[string]int{}
+	for at, seed := range seeds {
+		comment, document := comments[at], documents[at]
 		switch {
 		case seed.deleted:
 			deletedComments, deletedDocuments = append(deletedComments, comment), append(deletedDocuments, document)
