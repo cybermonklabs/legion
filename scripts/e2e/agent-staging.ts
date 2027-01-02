@@ -24,6 +24,7 @@ const usage = `agent-staging.ts: faults in the network of a staging deployment o
   agent-staging.ts do ISSUE say TEXT [ROLE]
   agent-staging.ts do ISSUE daemon stop|start|restart|pause|resume
   agent-staging.ts do ISSUE restart CLAIM N
+  agent-staging.ts do ISSUE retry CLAIM
   agent-staging.ts read ISSUE work|pod|agents|conversation|saved|sent|published|log|setting [ROLE]
   agent-staging.ts read ISSUE starts|reports|daemon
   agent-staging.ts read ISSUE daemon-pods|pods|claims
@@ -50,9 +51,9 @@ const savedRoute =
 const brokerKeys = "/var/run/legion/roles/.broker-keys";
 const findSaved = "find . -path '*/saved/*.json' -type f";
 
-const doors = ["dispatch", "envoy", "model", "daemon", "store"] as const;
+const doors = ["dispatch", "envoy", "model", "daemon", "store", "hub"] as const;
 type Door = (typeof doors)[number];
-const streams: Door[] = ["daemon", "store"];
+const streams: Door[] = ["daemon", "store", "hub"];
 const actions = ["count", "delay", "lose-answer", "status", "hold", "late", "refuse"] as const;
 type Action = (typeof actions)[number];
 type Order = {
@@ -61,6 +62,7 @@ type Order = {
   door: Door;
   action: Action;
   value: number;
+  after: number;
   from?: string;
   match?: string;
   body?: string;
@@ -68,6 +70,8 @@ type Order = {
 };
 type Fault = Order & {
   until: number;
+  first?: number;
+  last?: number;
   requests: number;
   most: number;
   keys: Map<string, number>;
@@ -120,8 +124,14 @@ function meets(fault: Order, seen: Seen): boolean {
   return !fault.body || new RegExp(fault.body).test(seen.body);
 }
 
-function note(fault: Fault, seen: Seen, key: string | undefined) {
+function count(fault: Fault) {
   fault.requests++;
+  fault.last = Date.now() / 1000;
+  fault.first ??= fault.last;
+}
+
+function note(fault: Fault, seen: Seen, key: string | undefined) {
+  count(fault);
   if (fault.body)
     fault.most = Math.max(fault.most, seen.body.match(new RegExp(fault.body, "g"))?.length ?? 0);
   if (key) fault.keys.set(key, (fault.keys.get(key) ?? 0) + 1);
@@ -223,7 +233,7 @@ class PassThrough {
         door === fault.door &&
         this.pods.get(address)?.issue === fault.issue
       ) {
-        fault.requests++;
+        count(fault);
         socket.destroy();
       }
   }
@@ -242,10 +252,12 @@ class PassThrough {
   met(owner: string) {
     return this.faults
       .filter((fault) => fault.owner === owner)
-      .map(({ door, action, requests, most, keys }) => ({
+      .map(({ door, action, requests, first = null, last = null, most, keys }) => ({
         door,
         action,
         requests,
+        first,
+        last,
         most,
         same: Math.max(0, ...keys.values()),
       }));
@@ -415,6 +427,7 @@ class PassThrough {
         case "refuse":
           return void request.socket.destroy();
         case "status":
+          await Bun.sleep(fault.after * 1000);
           response.writeHead(fault.value, { "content-type": "application/json" });
           return void response.end(
             JSON.stringify({
@@ -687,6 +700,7 @@ async function filesOf(pod: Pod, find: string): Promise<[string, string][]> {
 
 type Workflow = {
   attempts: {
+    task_key?: string;
     definition: { role: string };
     launches: { agent_key?: string; session?: string; ended_at?: string | null }[];
   }[];
@@ -732,9 +746,12 @@ async function workOf(issue: string): Promise<Workflow> {
   return JSON.parse(await dispatch("api", "--path", `/api/v2/issues/${issue}/workflow`));
 }
 
+// The default plan can start this task before the architect's plan replaces it; its agent is cancelled within seconds.
+const replaced = "default/implementer";
+
 function agentsIn(work: Workflow, role: string): string[] {
   const keys = work.attempts
-    .filter((attempt) => attempt.definition.role === role)
+    .filter((attempt) => attempt.definition.role === role && attempt.task_key !== replaced)
     .flatMap((attempt) => attempt.launches.map((launch) => launch.agent_key ?? ""));
   const found = [...new Set([role, ...keys])].filter((key) => key !== "");
   if (found.some((key) => !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(key)))
@@ -1360,7 +1377,7 @@ type Entry = {
   timestamp?: string;
   isSidechain?: boolean;
   message?: { content?: string | Part[] };
-  attachment?: { prompt?: string | Part[] };
+  attachment?: { prompt?: string | Part[]; type?: string; plugin?: string; content?: unknown };
 };
 function entryOf(line: string): Entry | undefined {
   try {
@@ -1368,6 +1385,13 @@ function entryOf(line: string): Entry | undefined {
   } catch {
     return undefined;
   }
+}
+
+// Claude Code keeps a message of Envoy that came in the middle of a turn as a note of the plugin.
+function notesOf({ attachment }: Entry): Part[] {
+  const { type, plugin, content } = attachment ?? {};
+  if (type !== "plugin_note" || plugin !== "claude-envoy" || !Array.isArray(content)) return [];
+  return content.map((text) => ({ text: String(text) }));
 }
 
 type Line = {
@@ -1385,7 +1409,7 @@ function conversationIn(files: [string, string][]): Line[] {
     if (!entry?.uuid || known.has(entry.uuid) || entry.isSidechain) continue;
     known.add(entry.uuid);
     const at = entry.timestamp ? Date.parse(entry.timestamp) / 1000 : null;
-    const content = entry.message?.content ?? entry.attachment?.prompt ?? [];
+    const content = entry.message?.content ?? entry.attachment?.prompt ?? notesOf(entry);
     for (const part of typeof content === "string" ? [{ text: content }] : (content as Part[])) {
       if (part.type === "tool_use") {
         const id = part.id ?? "";
@@ -1864,8 +1888,8 @@ async function kill(issue: string, who: string, role: string): Promise<unknown> 
 
 function orderOf(issue: string, words: string[], options: Record<string, string>): Order {
   const [door, action = "", ...rest] = words;
-  const [, name, value] =
-    /^(count|lose-answer|hold|late|refuse|delay(?=:[1-9])|status(?=:[45]\d\d$))(?::(\d+))?$/.exec(
+  const [, name, value, after] =
+    /^(count|lose-answer|hold|late|refuse|delay(?=:[1-9]\d*$)|status(?=:[45]\d\d(?::\d+)?$))(?::(\d+))?(?::(\d+))?$/.exec(
       action
     ) ?? [];
   if (!doors.includes(door as Door) || !name || rest.length > 0)
@@ -1890,6 +1914,7 @@ function orderOf(issue: string, words: string[], options: Record<string, string>
     door: door as Door,
     action: name as Action,
     value: Number(value ?? 0),
+    after: Number(after ?? 0),
     from,
     match,
     body,
@@ -1964,6 +1989,12 @@ async function call(argv: string[]): Promise<unknown> {
       if (what === "restart") {
         if (!/^[1-9]\d*$/.test(role)) throw new Error("restart wants the number of a start");
         return restart(issue, who, Number(role));
+      }
+      if (what === "retry") {
+        if (!(await claimsOf("--issue", issue)).some(({ token }) => token === who))
+          throw new Error(`${issue} has no agent ${who}`);
+        await operator("claims", "retry", "--claim", who);
+        return;
       }
       if (what === "pause-pod")
         return pausedOf(JSON.parse(await inPod(await needPod(issue), "bun", "-e", pausing(1))));
@@ -2073,12 +2104,15 @@ async function selfTest() {
       { door: "envoy", listen: 0, upstream: to(upstream) },
       { door: "daemon", listen: 0, upstream: to(echo) },
       { door: "store", listen: 0, upstream: to(echo) },
+      { door: "hub", listen: 0, upstream: to(echo) },
     ],
     async () => pods
   );
   const servers = through.listen();
   for (const server of servers) await listening(server);
-  const [dispatchPort, envoyPort, daemonPort, storePort] = servers.map((server) => portOf(server));
+  const [dispatchPort, envoyPort, daemonPort, storePort, hubPort] = servers.map((server) =>
+    portOf(server)
+  );
   const send = (port: number, path: string, body = "", key = "k") =>
     fetch(`http://127.0.0.1:${port}${path}`, {
       method: "POST",
@@ -2093,15 +2127,30 @@ async function selfTest() {
   same("no fault", await send(dispatchPort, "/a", "b"), "200 POST /a b");
   await fault("dispatch refuse", { match: "/no$" });
   await fault("dispatch count", { body: "word" });
+  same(
+    "nothing was met yet",
+    through.met("T-1").map(({ first }) => first),
+    [null, null]
+  );
   same("refused", await send(dispatchPort, "/no"), "no answer");
   same("not refused", await send(dispatchPort, "/yes", "word word"), "200 POST /yes word word");
   await send(dispatchPort, "/yes", "word", "l");
   await send(dispatchPort, "/yes", "word", "l");
   same("refused, and counted by both", await send(dispatchPort, "/no", "word", "l"), "no answer");
-  same("what was met", through.met("T-1"), [
-    { door: "dispatch", action: "refuse", requests: 2, most: 0, same: 1 },
-    { door: "dispatch", action: "count", requests: 4, most: 2, same: 3 },
-  ]);
+  const met = through.met("T-1");
+  same(
+    "what was met",
+    met.map(({ first: _first, last: _last, ...one }) => one),
+    [
+      { door: "dispatch", action: "refuse", requests: 2, most: 0, same: 1 },
+      { door: "dispatch", action: "count", requests: 4, most: 2, same: 3 },
+    ]
+  );
+  same(
+    "when it was met",
+    met.map(({ first, last }) => first !== null && last !== null && first <= last),
+    [true, true]
+  );
   through.off("T-2");
   same("the end of another issue's faults", through.met("T-1").length, 2);
   await turn(through, { verb: "off", issue: "T-1", door: "envoy", before: "127.0.0.1" });
@@ -2123,6 +2172,11 @@ async function selfTest() {
   const began = Date.now();
   same("a late answer", await send(dispatchPort, "/a"), "200 POST /a ");
   same("how late", Date.now() - began >= 1000, true);
+  through.off("T-1");
+  await fault("dispatch status:400:1");
+  const sentAt = Date.now();
+  same("a status after a second", (await send(dispatchPort, "/a")).slice(0, 4), "400 ");
+  same("how late the status is", Date.now() - sentAt >= 1000, true);
   through.off("T-1");
   await fault("dispatch hold");
   let held = "no answer yet";
@@ -2319,11 +2373,13 @@ async function selfTest() {
   const first = await connect();
   const neighbour = await connect("127.0.0.2");
   const saving = await connect("127.0.0.1", storePort);
+  const mail = await connect("127.0.0.1", hubPort);
   await fault("daemon refuse");
   same("an open connection is cut", await first.end, "hello");
   same("the cut is counted", through.met("T-1")[0].requests, 1);
   same("another pod's connection", neighbour.socket.destroyed, false);
   same("the pod's connection to another door", saving.socket.destroyed, false);
+  same("the connection at the other door", mail.socket.destroyed, false);
   neighbour.socket.destroy();
   same("a new one is refused", await (await connect()).end, "");
   await fault("store refuse");
@@ -2362,12 +2418,18 @@ async function selfTest() {
   podsRead.reject(new Error("no pods"));
   const cutConnection = await connect("127.0.0.1", slowStore);
   same("a connection that is refused, without the pods", await cutConnection.end, "");
+  await fault("hub refuse");
+  same("the connection to the hub is cut", await mail.end, "hello");
+  same("the hub refuses a new one", await (await connect("127.0.0.1", hubPort)).end, "");
+  through.off("T-1");
   for (const server of [...servers, ...slowly, upstream, echo]) server.close();
 
   same(
     "the doors",
-    entrancesOf("dispatch=8781=http://d:8766  daemon=8784=http://l:1").map((one) => one.door),
-    ["dispatch", "daemon"]
+    entrancesOf("dispatch=8781=http://d:8766  daemon=8784=http://l:1 hub=8785=http://n:4222").map(
+      (one) => one.door
+    ),
+    ["dispatch", "daemon", "hub"]
   );
 
   const copyFiles = mkdtempSync(join(tmpdir(), "agent-staging-"));
@@ -2934,6 +2996,22 @@ async function selfTest() {
     mkdirSync(folder, { recursive: true });
     writeFileSync(join(folder, `${session}.jsonl`), "");
   }
+  const notes = [
+    { type: "plugin_note", plugin: "claude-envoy", content: ["stop"] },
+    { type: "plugin_note", plugin: "claude-envoy", content: [], heldContent: ["later"] },
+    { type: "plugin_note", plugin: "other", content: ["no"] },
+    { type: "other", plugin: "claude-envoy", content: ["no"] },
+    { type: "file", content: { path: "no" } },
+  ].map((attachment, index) =>
+    JSON.stringify({ type: "attachment", uuid: `n${index}`, attachment })
+  );
+  same(
+    "the messages that Claude Code got in the middle of a turn",
+    conversationIn([["./one/claude/projects/p/1.jsonl", notes.join("\n")]]).map(
+      ({ kind, text }) => `${kind} ${text}`
+    ),
+    ["message stop"]
+  );
   const talks = await run(["sh", "-c", `cd '${volume}' && ${talksOf(["one"], ["s1", "s2"])}`]);
   same(
     "the files with the conversation of an agent",
@@ -2958,6 +3036,11 @@ async function selfTest() {
         attempts: [
           { definition: { role: "implementer" }, launches: [{ agent_key: "task-1f" }, {}] },
           { definition: { role: "tester" }, launches: [{ agent_key: "task-2f" }] },
+          {
+            task_key: "default/implementer",
+            definition: { role: "implementer" },
+            launches: [{ agent_key: "task-3f", session: "s3" }],
+          },
         ],
       },
       "implementer"

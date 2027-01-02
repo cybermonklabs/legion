@@ -1,7 +1,7 @@
 # agent-system.ts
 
 The program runs a copy of the whole system on one machine, for one command, and ends it with that command.
-A case that judges agents, such as those of [`agent-tasks.sh`](agent-tasks.md), runs on a copy of its own instead of on staging, so all cases can run at once.
+A case that judges agents, such as those of [`agent-tasks.sh`](agent-tasks.md) and [`agent-messages.sh`](agent-messages.md), runs on a copy of its own instead of on staging, so all cases can run at once.
 
 ```bash
 bash scripts/e2e/agent-system-build.sh DIR
@@ -33,6 +33,9 @@ The programs that `agent-system-build.sh` made lie over those of the image.
 
 - With `--without-plugins`, no pod has the Envoy and Legion plugins of the image, so an agent can use the commands `dispatch` and `envoy` only.
   The pod with which the daemon tests the image keeps them, as the build made them.
+
+- NATS admits only whom the secrets broker admits (`NATS_AUTH: broker`), so Envoy's own program, `envoy-agent`, runs beside each agent of the launcher.
+  With `--services-only` it admits everyone, because no broker runs.
 
 - What a container writes outside its volumes is in memory.
 
