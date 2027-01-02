@@ -1375,6 +1375,7 @@ test("the assignee filter takes several people and Unassigned, narrows its rows,
 test("a menu of 1,290 people draws only the choices in sight, and the arrows, a scroll, the search and Enter reach each of them @phone @webkit", async ({
   browser,
 }) => {
+  await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Alice's issue" });
   const ask = await createAsk(issue.key, { question: "Alice's decision" }, session);
   const people = Array.from({ length: 1290 }, (_, at) => `person-${String(at).padStart(4, "0")}`);
