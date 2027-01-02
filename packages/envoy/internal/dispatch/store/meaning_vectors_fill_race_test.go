@@ -71,7 +71,7 @@ func TestMeaningVectorFillRaceLeavesNoStaleCopy(t *testing.T) {
 					`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
 					 values ('issue', 'LABL-1', 'test', 'v1', 'v1', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'first', now())`,
 					`truncate meaning_vectors`,
-					`update meaning_vectors_fill set kind = 'issue', id = '', done = false, paused = false, requires_backup = false`,
+					`update meaning_vectors_fill set kind = 'issue', id = '', done = false, paused = false`,
 				} {
 					if _, err := db.Pool.Exec(ctx, sql); err != nil {
 						t.Fatal(err)
@@ -202,7 +202,7 @@ func TestMeaningVectorFillLeavesEmbeddingsFrozen(t *testing.T) {
 			`update embeddings set embedding = ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector,
 			 model = 'test', embedded_hash = content_hash, embedded_at = now() where kind = 'issue'`,
 			`truncate meaning_vectors`,
-			`update meaning_vectors_fill set kind = '', id = '', done = false, paused = false, requires_backup = false`,
+			`update meaning_vectors_fill set kind = '', id = '', done = false, paused = false`,
 		} {
 			if _, err := tx.Exec(ctx, sql); err != nil {
 				return err

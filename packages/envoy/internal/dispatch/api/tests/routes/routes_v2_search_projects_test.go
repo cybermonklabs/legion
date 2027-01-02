@@ -3,7 +3,6 @@
 package routes_test
 
 import (
-	"context"
 	"net/http"
 	"net/url"
 	"slices"
@@ -73,11 +72,9 @@ func TestTheV2SearchNarrowsToTheProjectsAndTheWindowItNames(t *testing.T) {
 	}
 }
 
-// The meaning statements of a search of several projects keep the items of those projects
-// and no other: each meaning leg, on the candidate row's own column and on the owner each arm
-// joins, answers the issues of the two projects named out of three whose vectors all stand near
-// the query.
-func TestTheSeveralProjectMeaningStatementsKeepTheProjectsNamed(t *testing.T) {
+// The meaning statement of a search of several projects keeps the items of those projects and no other: it
+// answers the issues of the two projects named out of three whose vectors all stand near the query.
+func TestTheSeveralProjectMeaningStatementKeepsTheProjectsNamed(t *testing.T) {
 	t.Parallel()
 	const spec = "Body text."
 	titles := map[string]string{"MSVA": "Astrolabe calibration", "MSVB": "Sextant calibration", "MSVC": "Quadrant calibration"}
@@ -88,7 +85,7 @@ func TestTheSeveralProjectMeaningStatementsKeepTheProjectsNamed(t *testing.T) {
 		axis++
 	}
 	embedder := &apitest.FakeEmbedder{Vectors: vectors}
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: embedder})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder})
 	keys := map[string]string{}
 	for project, title := range titles {
 		keys[project] = apitest.CreateInteractionIssue(t, handler, project, title, spec).Key
@@ -97,21 +94,19 @@ func TestTheSeveralProjectMeaningStatementsKeepTheProjectsNamed(t *testing.T) {
 	want := []string{keys["MSVA"], keys["MSVB"]}
 	slices.Sort(want)
 	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "unmatched words", Projects: []string{"MSVA", "MSVB"}, Limit: searchkit.SearchDefaultLimit, Viewer: apitest.EveryProjectViewer})
-	present := searchkit.SearchKindsStatementsForTest(searchkit.SearchKinds(0))
-	for name, statement := range map[string]string{"column": searchkit.SearchStatementsMeaningSeveralForTest(present), "joined": searchkit.SearchStatementsMeaningSeveralJoinedForTest(present)} {
-		rows, err := database.Pool.Query(context.Background(), statement,
-			testserver.PresentMeaningArguments(t, context.Background(), database, parameters, apitest.QueryVector(), embedder.Identity())...)
-		if err != nil {
-			t.Fatalf("%s: run the statement: %v", name, err)
-		}
-		found, err := searchkit.ScanSearchRowsForTest(rows, (*searchkit.SearchParametersTextForTest(&parameters)), (*searchkit.SearchParametersLimitForTest(&parameters)), 0, false)
-		rows.Close()
-		if err != nil {
-			t.Fatalf("%s: read the rows: %v", name, err)
-		}
-		if got := searchedIssues(found.Results); !slices.Equal(got, want) {
-			t.Errorf("the %s statement over MSVA and MSVB answered %v, want %v", name, got, want)
-		}
+	statement := searchkit.SearchStatementsMeaningSeveralForTest(searchkit.SearchKindsStatementsForTest(searchkit.SearchKinds(0)))
+	rows, err := database.Pool.Query(t.Context(), statement,
+		testserver.PresentQueueArguments(t, t.Context(), served, database, parameters, statement, apitest.QueryVector(), embedder.Identity())...)
+	if err != nil {
+		t.Fatalf("run the statement: %v", err)
+	}
+	defer rows.Close()
+	found, err := searchkit.ScanSearchRowsForTest(rows, (*searchkit.SearchParametersTextForTest(&parameters)), (*searchkit.SearchParametersLimitForTest(&parameters)), 0, false)
+	if err != nil {
+		t.Fatalf("read the rows: %v", err)
+	}
+	if got := searchedIssues(found.Results); !slices.Equal(got, want) {
+		t.Errorf("the statement over MSVA and MSVB answered %v, want %v", got, want)
 	}
 }
 

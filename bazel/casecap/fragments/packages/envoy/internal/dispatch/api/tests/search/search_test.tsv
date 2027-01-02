@@ -20,8 +20,8 @@
 ["TestALongBlocksTailIsFoundByMeaning"]	300
 ["TestALongEditedIssueMessageKeepsItsWholeEarlierBody"]	300
 ["TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee"]	300
+["TestAMeaningSearchAtAPastTimeFindsNoCommentOrDocumentByMeaning"]	300
 ["TestAMeaningSearchHoldsItsHitsToTheQuerysConditions"]	300
-["TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning"]	300
 ["TestANegatedWordAtACutLeavesOutTheVersionsThenThatHoldIt"]	300
 ["TestAPassDropsTheQueuedChangesThatNameNoProject"]	300
 ["TestAPastTimeCommentOnlySearchUsesWordsWithoutEmbedding"]	300
@@ -99,7 +99,6 @@
 ["TestAnOpenedHitBeforeItsSearchIsStoredIsStoredOnTheRetry"]	300
 ["TestAnOpenedHitIsStoredOnlyForTheCallersOwnSearchAtItsRank"]	300
 ["TestAnOptionIsTheHitThroughTheWindowHoldingItsQuestion"]	300
-["TestAnUnlabelledVectorOfAProjectTheCallerMayNotReadTakesNoCandidatePlace"]	300
 ["TestAnUnreadableMatchCountsTowardTheGateAndIsNeverAnswered"]	300
 ["TestAnUnreadableMatchNeitherAppearsNorCountsTowardTheCutoff"]	300
 ["TestAnswererUsesCurrentProjectAccessBetweenSearches"]	300

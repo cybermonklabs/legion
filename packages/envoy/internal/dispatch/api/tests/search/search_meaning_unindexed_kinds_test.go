@@ -55,7 +55,7 @@ func unindexedKindsAnswerOf(t *testing.T, target string, response *httptest.Resp
 }
 
 // If this test fails because it is brittle, delete it.
-func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.T) {
+func TestAMeaningSearchAtAPastTimeFindsNoCommentOrDocumentByMeaning(t *testing.T) {
 	t.Parallel()
 	const project, title, spec = "UNIX", "Rig the schooner", "The rigging plan."
 	w := newSearchAtCutWorld(t, project, title, spec)
@@ -71,52 +71,6 @@ func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.
 	w.embedPost(t, "message", message, apitest.AngledVector(0.8, 6))
 	apitest.ProcessAllPending(t, w.database, w.embedder)
 	cut := w.Cut(t)
-
-	want := map[string][]string{"issue": {w.issue}, "ask": {ask}, "message": {message}}
-	end := time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
-	v1 := func(query url.Values) string { return "/api/v1/search/results?" + query.Encode() }
-	v2 := func(query url.Values) string { return "/api/v2/search-results?" + query.Encode() }
-	several := []string{project, "OTHER"}
-	for _, row := range []struct {
-		name, target, shape string
-	}{
-		{"every project", v1(url.Values{"q": {searchAtCutQuery}}), searchkit.SearchShapeMeaningEveryForTest},
-		{"one project", v1(url.Values{"q": {searchAtCutQuery}, "project": {project}}), searchkit.SearchShapeMeaningScopedForTest},
-		{"one project, narrowed by an author", v1(url.Values{"q": {searchAtCutQuery}, "project": {project}, "author": {"alice"}}), searchkit.SearchShapeMeaningJoinedForTest},
-		{"several projects", v2(url.Values{"q": {searchAtCutQuery}, "project": several}), searchkit.SearchShapeMeaningScopedForTest},
-		{"several projects, narrowed by an author", v2(url.Values{"q": {searchAtCutQuery}, "project": several, "author": {"alice"}}), searchkit.SearchShapeMeaningJoinedForTest},
-		{"one project to a date window's end", v2(url.Values{"q": {searchAtCutQuery}, "project": {project}, "to": {end}}), searchkit.SearchShapeMeaningJoinedForTest},
-		{"several projects to a date window's end", v2(url.Values{"q": {searchAtCutQuery}, "project": several, "to": {end}}), searchkit.SearchShapeMeaningJoinedForTest},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			answer := searchUnindexedKinds(t, w.handler, row.target)
-			if answer.degraded != "" {
-				t.Fatalf("%s answered degraded %q: its meaning statement did not answer", row.target, answer.degraded)
-			}
-			for kind, ids := range want {
-				if !slices.Equal(answer.hits[kind], ids) {
-					t.Errorf("%s answered the %ss %v by meaning, want %v", row.target, kind, answer.hits[kind], ids)
-				}
-			}
-			for _, kind := range []string{"comment", "document"} {
-				if hits := answer.hits[kind]; len(hits) != 0 {
-					t.Errorf("%s answered the %ss %v by meaning; a search of the present finds no %s by meaning alone", row.target, kind, hits, kind)
-				}
-			}
-			api.ServerDetachedForTest(w.served).Wait()
-			if record := oneSearchRecord(t, w.database, "id = $1::uuid", answer.record); record.Shape != row.shape {
-				t.Errorf("%s ran the shape %q, want %q", row.target, record.Shape, row.shape)
-			}
-		})
-	}
-	onlyThese := [][]string{{"comment"}, {"document"}, {"comment", "document"}}
-	for _, set := range onlyThese {
-		present := v1(url.Values{"q": {searchAtCutQuery}, "kind": set})
-		if answer := searchUnindexedKinds(t, w.handler, present); len(answer.hits) != 0 || answer.degraded != "" {
-			t.Errorf("%s answered %v, degraded %q, want no hit and no mark: no comment or document holds its word", present, answer.hits, answer.degraded)
-		}
-	}
-
 	w.Fill(t, cut)
 	at := w.searchAt(t, meaning(searchAtCutQuery), cut)
 	if at.Degraded != "" {
@@ -132,7 +86,7 @@ func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.
 			t.Errorf("the mixed search at the cut finds the %s %s without matching words: %+v", hit[0], hit[1], at.Results)
 		}
 	}
-	for _, set := range onlyThese {
+	for _, set := range [][]string{{"comment"}, {"document"}, {"comment", "document"}} {
 		at := w.searchAt(t, url.Values{"q": {searchAtCutQuery}, "kind": set}, cut)
 		found := map[string][]string{}
 		for _, result := range at.Results {
@@ -167,17 +121,16 @@ func TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld(
 			map[string][]string{"comment": {corpus.commentID}, "document": {corpus.primaryArtifactID}}},
 	} {
 		answer := searchUnindexedKinds(t, handler, row.target)
-		if answer.degraded != "" || !maps.EqualFunc(answer.hits, row.want, slices.Equal[[]string]) {
-			t.Errorf("%s, every meaning slot held, answered %v, degraded %q, want %v and no mark", row.target, answer.hits, answer.degraded, row.want)
+		if answer.degraded != contracts.SearchDegradedEmbedderUnavailable || !maps.EqualFunc(answer.hits, row.want, slices.Equal[[]string]) {
+			t.Errorf("%s, every meaning slot held, answered %v, degraded %q, want %v marked %q",
+				row.target, answer.hits, answer.degraded, row.want, contracts.SearchDegradedEmbedderUnavailable)
 		}
 		select {
 		case text := <-held.entered:
 			t.Errorf("%s, every meaning slot held, asked the embedder for %q, want no embedding call", row.target, text)
 		default:
 		}
-		if record := awaitSearchRecord(t, database, row.target, answer.record); record.Shape != searchkit.SearchShapeKeywordForTest {
-			t.Errorf("%s ran the shape %q, want %q", row.target, record.Shape, searchkit.SearchShapeKeywordForTest)
-		}
+		requireKeywordBusyRecord(t, served, database, row.target, answer.record, core.SearchOutcomeOK)
 	}
 	for _, result := range apitest.SearchResponseOn(t, handler, "/api/v1/search/results", "q=astrolabe&kind=comment&kind=document").Results {
 		if result.BlockID != nil {

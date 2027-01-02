@@ -126,16 +126,15 @@ func TestSearchReranksBeforePaginationAndKeepsOrderOnFailure(t *testing.T) {
 	}
 }
 
-func TestAVectorArmsSearchIsRerankedOnlyWithAReranker(t *testing.T) {
+func TestASearchByMeaningIsRerankedOnlyWithAReranker(t *testing.T) {
 	t.Parallel()
 	for _, form := range []struct {
 		name        string
-		armsSetting bool
 		headers     map[string]string
 		everySearch bool
 	}{
-		{"the arms setting and every search reranked", true, nil, true},
-		{"both headers in one request", false, map[string]string{searchkit.MeaningVectorArmsHeader: "on", searchkit.RerankerHeader: "on"}, false},
+		{"every search reranked", nil, true},
+		{"the header of one request", map[string]string{searchkit.RerankerHeader: "on"}, false},
 	} {
 		t.Run(form.name, func(t *testing.T) {
 			t.Parallel()
@@ -145,19 +144,17 @@ func TestAVectorArmsSearchIsRerankedOnlyWithAReranker(t *testing.T) {
 				apitest.IssueEmbeddingText(farTitle, ""):  apitest.AngledVector(0.9, 3),
 				"barometer":                               apitest.QueryVector(),
 			}}
-			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder, MeaningVectorArms: form.armsSetting})
+			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder})
 			if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "VRRK", "name": "Vector rerank"}, "alice"); response.Code != http.StatusCreated {
 				t.Fatalf("create project VRRK: status=%d body=%s", response.Code, response.Body.String())
 			}
 			near := apitest.CreateSearchIssue(t, handler, "VRRK", nearTitle, "")
 			far := apitest.CreateSearchIssue(t, handler, "VRRK", farTitle, "")
 			apitest.ProcessAllPending(t, database, embedder)
-			apitest.MarkMeaningVectorsFillDone(t, database)
-			core.FillRecordReadRereadAtForTest(&served.MeaningVectorsFill).Store(0)
 			read := func(t *testing.T, suffix string) ([]string, string, testserver.StoredSearchRecord) {
 				t.Helper()
 				target := "/api/v1/search/results?q=barometer&kind=issue" + suffix
-				request := apitest.SearchAs(target, "alice", "rerank-vector-arms-test")
+				request := apitest.SearchAs(target, "alice", "rerank-meaning-test")
 				for name, value := range form.headers {
 					request.Header.Set(name, value)
 				}
@@ -199,7 +196,7 @@ func TestAVectorArmsSearchIsRerankedOnlyWithAReranker(t *testing.T) {
 					t.Errorf("with no reranker, %q answered %v with fallback %q and the rerank steps %v, want %v, no fallback and no rerank step", tc.suffix, got, fallback, rerankOutcomes(record), tc.want)
 				}
 				if !strings.HasSuffix(record.Shape, searchkit.SearchShapeVectorsForTest) {
-					t.Fatalf("with no reranker, %q ran as %q, want a search over the meaning vector arms (%s)", tc.suffix, record.Shape, searchkit.SearchShapeVectorsForTest)
+					t.Fatalf("with no reranker, %q ran as %q, want a search that ran its meaning queue (%s)", tc.suffix, record.Shape, searchkit.SearchShapeVectorsForTest)
 				}
 			}
 			calls := 0
@@ -221,7 +218,7 @@ func TestAVectorArmsSearchIsRerankedOnlyWithAReranker(t *testing.T) {
 						tc.suffix, got, fallback, calls, rerankOutcomes(record), tc.want)
 				}
 				if !strings.HasSuffix(record.Shape, searchkit.SearchShapeVectorsForTest) {
-					t.Errorf("with a reranker, %q ran as %q, want a search over the meaning vector arms (%s)", tc.suffix, record.Shape, searchkit.SearchShapeVectorsForTest)
+					t.Errorf("with a reranker, %q ran as %q, want a search that ran its meaning queue (%s)", tc.suffix, record.Shape, searchkit.SearchShapeVectorsForTest)
 				}
 			}
 		})
@@ -701,9 +698,8 @@ func TestTheRerankStatementReadsEachHitsTextOnce(t *testing.T) {
 			for name, pair := range map[string][2]string{
 				"keyword":                   {searchkit.SearchStatementsKeywordForTest(off), searchkit.SearchStatementsKeywordForTest(on)},
 				"keyword, several projects": {searchkit.SearchStatementsKeywordSeveralForTest(off), searchkit.SearchStatementsKeywordSeveralForTest(on)},
-				"meaning":                   {searchkit.SearchStatementsMeaningEveryForTest(off), searchkit.SearchStatementsMeaningEveryForTest(on)},
-				"meaning, one project":      {searchkit.SearchStatementsMeaningScopedForTest(off), searchkit.SearchStatementsMeaningScopedForTest(on)},
-				"meaning, filtered":         {searchkit.SearchStatementsMeaningJoinedForTest(off), searchkit.SearchStatementsMeaningJoinedForTest(on)},
+				"meaning":                   {searchkit.SearchStatementsMeaningForTest(off), searchkit.SearchStatementsMeaningForTest(on)},
+				"meaning, several projects": {searchkit.SearchStatementsMeaningSeveralForTest(off), searchkit.SearchStatementsMeaningSeveralForTest(on)},
 			} {
 				where := fmt.Sprintf("%s, kinds %d, on %s", name, kinds, listsName)
 				if n := strings.Count(pair[0], read); n != 1 || strings.Contains(pair[0], once) {
@@ -908,7 +904,7 @@ func TestABareRunIDOverTheVectorArmsIsNotReranked(t *testing.T) {
 	const runID, prose = "4815162342", "run 4815162342 passed"
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{runID: apitest.QueryVector(), prose: apitest.QueryVector()}}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder, MeaningVectorArms: true},
+		SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder},
 	})
 	host := apitest.CreateInteractionIssue(t, handler, "RUNVEC", "Harbour logbook", "Daily entries.").Key
 	holders := seedSearchMessages(t, database, host, 30)

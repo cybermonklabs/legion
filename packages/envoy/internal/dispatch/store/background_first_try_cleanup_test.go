@@ -33,7 +33,7 @@ func TestAMissingVectorPartitionLosesItsFirstTry(t *testing.T) {
 	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatal(err)
 	}
-	otherTaskExec(t, database, "update meaning_vectors_fill set done = true, paused = false, requires_backup = false")
+	otherTaskExec(t, database, "update meaning_vectors_fill set done = true, paused = false")
 	free := holdKey(t, database, OwedIndexLockKey, false)
 	defer free()
 	if _, err := database.BuildMeaningVectorIndexes(ctx, GraphBuildBudget{}); !errors.Is(err, ErrIndexBuildDeferred) {

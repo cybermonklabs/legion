@@ -682,67 +682,55 @@ func TestATitleThatHoldsEveryWordStandsInTheFirstPageBesideAFullKeywordList(t *t
 	}
 }
 
-// TestARowPastTheHundredthPlaceOfItsKindTakesItsPlaceByItsOwnWindow searches comments that hold one
-// word, the newest first in the keyword list. Only those past the hundredth place have a window, as
-// many as the walk over own windows reads. A hundred comments without the word are nearer to the
-// query. With the vector arms off, each comment past the hundredth place adds its place among the
-// windows of the comments that words find. With the arms on, the arm can find those comments, and its
-// list holds the hundred nearer ones, so each keeps its place in the keyword list alone.
-func TestARowPastTheHundredthPlaceOfItsKindTakesItsPlaceByItsOwnWindow(t *testing.T) {
+// TestARowPastTheHundredthPlaceOfItsKindKeepsItsPlaceByItsWords searches comments that hold one word, the
+// newest first in the keyword list. Only those past the hundredth place have a window, as many as the walk
+// over own windows reads. A hundred comments without the word are nearer to the query, and the comment arm's
+// list holds those, so each comment with the word keeps its place in the keyword list alone.
+func TestARowPastTheHundredthPlaceOfItsKindKeepsItsPlaceByItsWords(t *testing.T) {
 	t.Parallel()
 	const project, first, comments = "OWNL", contracts.SearchKindDepth, contracts.SearchKindDepth + searchkit.SearchOwnWindowCommentWindows
-	for _, arms := range []bool{true, false} {
-		t.Run(fmt.Sprintf("vector arms %t", arms), func(t *testing.T) {
-			t.Parallel()
-			handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: filteredEmbedder{}, MeaningVectorArms: arms, SearchOneKeywordList: true, KeywordListWideRows: 1})
-			host := apitest.CreateInteractionIssue(t, handler, project, "Keep the ledger", "").Key
-			written := 0
-			write := func(text string, similarity int) string {
-				written++
-				return apitest.SearchComment(t, handler, host, "alice", text+" "+filteredMarker(written, similarity)+".")
-			}
-			for n := range contracts.SearchKindDepth {
-				write("A near note", 900-n)
-			}
-			keyword := make([]string, comments)
-			for place := comments; place > 0; place-- {
-				keyword[place-1] = write("A farplace note", 600-place)
-			}
-			testserver.AwaitBackgroundWrites(t, served)
-			testserver.WindowOwedOwners(t, deps)
-			apitest.ProcessAllPending(t, database, filteredEmbedder{})
-			apitest.DrainSearchItems(t, t.Context(), database)
-			apitest.SeedExec(t, database, "the windows of the first hundred comments with the word gone",
-				`delete from embeddings where kind = 'comment_block' and split_part(id, '#', 1) in (select 'comment/' || n from unnest($1::text[]) n)`, keyword[:first])
-			if arms {
-				buildWalkTwinGraphs(t, database, project)
-			}
-			hits := map[string]displaymodel.SearchResult{}
-			for offset, limit := 0, 50; offset == len(hits); offset += limit {
-				page := apitest.SearchResponseOn(t, handler, "/api/v1/search/results", url.Values{"q": {"farplace"}, "project": {project},
-					"limit": {strconv.Itoa(limit)}, "offset": {strconv.Itoa(offset)}}.Encode())
-				if page.Degraded != "" {
-					t.Fatalf("the search is degraded: %q", page.Degraded)
-				}
-				for _, hit := range page.Results {
-					hits[hit.ID] = hit
-				}
-			}
-			var wrong []string
-			for at, id := range keyword {
-				want, walked := 1/float64(searchkit.SearchFusionKForTest+at+1), !arms && at >= first
-				if walked {
-					want += 1 / float64(searchkit.SearchFusionKForTest+at-first+1)
-				}
-				hit, answered := hits[id]
-				if !answered || math.Abs(hit.Rank-want) > 1e-12 || walked != (hit.BlockID != nil) {
-					wrong = append(wrong, fmt.Sprintf("place %d: answered %t, rank %v of %v, block %t of %t", at+1, answered, hit.Rank, want, hit.BlockID != nil, walked))
-				}
-			}
-			if len(wrong) > 0 {
-				t.Errorf("%d of %d comments hold another rank than their places give, or another block: %v", len(wrong), comments, wrong[max(0, len(wrong)-3):])
-			}
-		})
+	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: filteredEmbedder{}, SearchOneKeywordList: true, KeywordListWideRows: 1})
+	host := apitest.CreateInteractionIssue(t, handler, project, "Keep the ledger", "").Key
+	written := 0
+	write := func(text string, similarity int) string {
+		written++
+		return apitest.SearchComment(t, handler, host, "alice", text+" "+filteredMarker(written, similarity)+".")
+	}
+	for n := range contracts.SearchKindDepth {
+		write("A near note", 900-n)
+	}
+	keyword := make([]string, comments)
+	for place := comments; place > 0; place-- {
+		keyword[place-1] = write("A farplace note", 600-place)
+	}
+	testserver.AwaitBackgroundWrites(t, served)
+	testserver.WindowOwedOwners(t, deps)
+	apitest.ProcessAllPending(t, database, filteredEmbedder{})
+	apitest.DrainSearchItems(t, t.Context(), database)
+	apitest.SeedExec(t, database, "the windows of the first hundred comments with the word gone",
+		`delete from embeddings where kind = 'comment_block' and split_part(id, '#', 1) in (select 'comment/' || n from unnest($1::text[]) n)`, keyword[:first])
+	buildWalkTwinGraphs(t, database, project)
+	hits := map[string]displaymodel.SearchResult{}
+	for offset, limit := 0, 50; offset == len(hits); offset += limit {
+		page := apitest.SearchResponseOn(t, handler, "/api/v1/search/results", url.Values{"q": {"farplace"}, "project": {project},
+			"limit": {strconv.Itoa(limit)}, "offset": {strconv.Itoa(offset)}}.Encode())
+		if page.Degraded != "" {
+			t.Fatalf("the search is degraded: %q", page.Degraded)
+		}
+		for _, hit := range page.Results {
+			hits[hit.ID] = hit
+		}
+	}
+	var wrong []string
+	for at, id := range keyword {
+		want := 1 / float64(searchkit.SearchFusionKForTest+at+1)
+		hit, answered := hits[id]
+		if !answered || math.Abs(hit.Rank-want) > 1e-12 || hit.BlockID != nil {
+			wrong = append(wrong, fmt.Sprintf("place %d: answered %t, rank %v of %v, block %t", at+1, answered, hit.Rank, want, hit.BlockID != nil))
+		}
+	}
+	if len(wrong) > 0 {
+		t.Errorf("%d of %d comments hold another rank than their places give, or a block: %v", len(wrong), comments, wrong[max(0, len(wrong)-3):])
 	}
 }
 

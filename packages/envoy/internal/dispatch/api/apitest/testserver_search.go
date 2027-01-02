@@ -30,7 +30,6 @@ type SearchTestOptions struct {
 	WriteSearchBudget         time.Duration
 	CutStatementBound         time.Duration
 	RelatedBound              time.Duration
-	MeaningVectorArms         bool
 	ForceMeaningVectorWalk    bool
 	MeaningVectorExactWindows int64
 	MeaningWalkSettings       []core.MeaningSetting

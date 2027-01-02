@@ -39,7 +39,6 @@ type SearchParameters struct {
 	KeywordsOnly   bool        `json:"-" dispatch:"private"`
 	WaitForMeaning bool        `json:"-" dispatch:"private"`
 	Trees          bool        `json:"-" dispatch:"private"`
-	VectorArms     bool        `json:"-" dispatch:"private"`
 	RerankAsked    bool        `json:"-" dispatch:"private"`
 	Display        bool        `json:"-" dispatch:"private"`
 	ownKeys        []string
@@ -132,7 +131,7 @@ func (p SearchParameters) ranksFirstAtACut() bool {
 }
 
 func (p SearchParameters) wordsAloneAtACut() bool {
-	return p.Versions != nil && !p.Kinds.hasMeaningArm()
+	return p.Versions != nil && !p.Kinds.hasMeaningArmAtACut()
 }
 
 func (p SearchParameters) queryReading() searchReading {

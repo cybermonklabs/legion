@@ -10,12 +10,15 @@ import (
 )
 
 type searchStatements struct {
-	once                sync.Once
-	keyword             string
-	keywordSeveral      string
-	keywordUntil        string
-	keywordSeveralUntil string
-	searchMeaningForms
+	once                  sync.Once
+	keyword               string
+	keywordSeveral        string
+	keywordUntil          string
+	keywordSeveralUntil   string
+	meaning               string
+	meaningSeveral        string
+	meaningUntil          string
+	meaningSeveralUntil   string
 	bm25Read              [searchBM25Paths]string
 	bm25ReadSeveral       [searchBM25Paths]string
 	bm25ReadUntil         [searchBM25Paths]string
@@ -28,39 +31,7 @@ type searchStatements struct {
 	bm25CountSeveral      string
 	bm25CountUntil        string
 	bm25CountSeveralUntil string
-	bound                 *searchMeaningForms
 	exactNumber           *searchStatements
-}
-
-type searchMeaningForms struct {
-	meaningEvery              string
-	meaningScoped             string
-	meaningJoined             string
-	meaningSeveral            string
-	meaningSeveralJoined      string
-	meaningJoinedUntil        string
-	meaningSeveralJoinedUntil string
-}
-
-type searchMeaningPage func(form searchMeaningForm, meaningKinds SearchKinds, p searchBM25Params) string
-
-type searchMeaningForm struct {
-	text     *string
-	projects searchProjectScope
-	window   searchWindow
-	scope    meaningProjectScope
-}
-
-func (f *searchMeaningForms) forms() [7]searchMeaningForm {
-	return [...]searchMeaningForm{
-		{&f.meaningEvery, searchOneProject, searchSince, meaningEveryProject},
-		{&f.meaningScoped, searchOneProject, searchSince, meaningOneProject},
-		{&f.meaningJoined, searchOneProject, searchSince, meaningOneProjectJoined},
-		{&f.meaningSeveral, searchSeveralProjects, searchSince, meaningSeveralProjects},
-		{&f.meaningSeveralJoined, searchSeveralProjects, searchSince, meaningSeveralProjectsJoined},
-		{&f.meaningJoinedUntil, searchOneProject, searchUntil, meaningOneProjectJoined},
-		{&f.meaningSeveralJoinedUntil, searchSeveralProjects, searchUntil, meaningSeveralProjectsJoined},
-	}
 }
 
 var searchStatementsByKinds [SearchOneKeywordList + 1][int(SearchNoKind) + 1]searchStatements
@@ -177,48 +148,30 @@ func (pair *searchStatements) buildPages(k SearchKinds, exclude string, missing 
 	pair.keywordSeveral = keyword(searchSeveralProjects, searchSince, searchSeenParam)
 	pair.keywordUntil = keyword(searchOneProject, searchUntil, searchSeenParamUntil)
 	pair.keywordSeveralUntil = keyword(searchSeveralProjects, searchUntil, searchSeenParamUntil)
-	page := func(form searchMeaningForm, meaningKinds SearchKinds, p searchBM25Params) string {
+	meaning := func(projects searchProjectScope, window searchWindow, seen int) string {
+		p := searchBM25ParamsFor(12, seen, window).withVectors(missing)
 		p.lists, p.rerank = lists, rerank
-		if exactNumber {
-			return searchBM25MeaningCandidates(form.projects, form.window, k, meaningKinds, exclude, p) +
-				searchExactNumberCandidatesSQL(form.projects, form.window, k, p, missing)
-		}
-		return searchBM25MeaningPage(form.projects, form.window, k, meaningKinds, exclude, p, missing)
-	}
-	writeSearchMeaningForms(&pair.searchMeaningForms, k, page)
-	pair.bound = &searchMeaningForms{}
-	writeSearchMeaningBoundForms(pair.bound, k, missing, page)
-}
-
-func (form searchMeaningForm) opening() (seen int, p searchBM25Params, opener string) {
-	seen = searchMeaningSeenParam
-	if form.window == searchUntil {
-		seen = searchMeaningSeenParamUntil
-	}
-	return seen, searchBM25ParamsFor(12, seen, form.window), searchQOpenerIn(12, form.window, true, form.projects)
-}
-
-func writeSearchMeaningForms(texts *searchMeaningForms, k SearchKinds, page searchMeaningPage) {
-	meaningKinds := k | searchMeaningUnindexedKinds
-	for _, form := range texts.forms() {
-		seen, p, opener := form.opening()
-		*form.text = opener + searchMeaningArms(seen, form.scope, form.window, meaningKinds) + page(form, meaningKinds, p)
-	}
-}
-
-func writeSearchMeaningBoundForms(texts *searchMeaningForms, k SearchKinds, missing store.SearchIndexSet, page searchMeaningPage) {
-	for _, form := range texts.forms() {
-		_, p, opener := form.opening()
-		p = p.withVectors(missing)
 		vectors := meaningVectorParams{first: p.vectors}
-		bound := opener + meaningArmsBoundSQL(vectors, vectors.next(), meaningVectorArmKinds)
-		body := page(form, k, p)
-		*form.text = bound + body
-		if unread := searchParamsUnread(*form.text, vectors.next()+len(meaningVectorArmKinds)); len(unread) > 0 {
-			*form.text = bound + strings.TrimSuffix(meaningArmsUnreadSQL(unread), "\n") + ",\n" + body
-			searchMeaningPageUnread.Store(*form.text, unread)
+		arms := searchQOpenerIn(12, window, true, projects) + meaningArmsBoundSQL(vectors, vectors.next(), meaningVectorArmKinds)
+		var body string
+		if exactNumber {
+			body = searchBM25MeaningCandidates(projects, window, k, exclude, p) +
+				searchExactNumberCandidatesSQL(projects, window, k, p, missing)
+		} else {
+			body = searchBM25MeaningPage(projects, window, k, exclude, p, missing)
 		}
+		unread := searchParamsUnread(arms+body, vectors.next()+len(meaningVectorArmKinds))
+		if len(unread) == 0 {
+			return arms + body
+		}
+		statement := arms + strings.TrimSuffix(meaningArmsUnreadSQL(unread), "\n") + ",\n" + body
+		searchMeaningPageUnread.Store(statement, unread)
+		return statement
 	}
+	pair.meaning = meaning(searchOneProject, searchSince, searchMeaningSeenParam)
+	pair.meaningSeveral = meaning(searchSeveralProjects, searchSince, searchMeaningSeenParam)
+	pair.meaningUntil = meaning(searchOneProject, searchUntil, searchMeaningSeenParamUntil)
+	pair.meaningSeveralUntil = meaning(searchSeveralProjects, searchUntil, searchMeaningSeenParamUntil)
 }
 
 var searchMeaningPageUnread sync.Map

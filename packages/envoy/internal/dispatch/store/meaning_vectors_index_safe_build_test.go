@@ -31,7 +31,7 @@ func TestMeaningVectorIndexBuildLetsOtherConcurrentBuildsFinish(t *testing.T) {
 		insert into meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
 		select 'LABL', 'document_block', 'doc-' || a.g || '#b' || b.g, 'doc-' || a.g, 'user', 'test', a.embedding - b.embedding
 		  from base a join base b on b.g <> a.g and b.g <= 60`)
-	exec(`update meaning_vectors_fill set done = true, paused = false, requires_backup = false`)
+	exec(`update meaning_vectors_fill set done = true, paused = false`)
 	exec(`create table index_neighbour (k int); insert into index_neighbour select generate_series(1, 100)`)
 
 	graphBuild := func(index string) int {

@@ -105,7 +105,6 @@ var (
 		"TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersWithTheWorkerStoppedOnTheOneKeywordList",
 		"TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswers",
 		"TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswersWithTheWorkerStopped",
-		"TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone",
 	}
 	hiddenRowsVectorUsers = []string{
 		"TestHiddenRowsMadeReadableAppearInTheReadersAnswers",
@@ -126,13 +125,7 @@ var (
 		"TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswersWithTheWorkerStopped",
 	}
 	searchResultsUsers = []string{
-		"TestJoinedMeaningPlansKeepOwnerLookupsBounded",
-		"TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForAsks",
-		"TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForComments",
-		"TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForDocuments",
-		"TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForIssues",
 		"TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForKeywords",
-		"TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForMessages",
 	}
 )
 

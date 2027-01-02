@@ -1170,7 +1170,7 @@ func buildCutReadsCorpus(t testing.TB, database *store.Store, counts asOfSynthet
 	setTableTriggers(t, ctx, database, "embeddings", "disable", cutReadsMirrorTriggers...)
 	loadCutReadsWindows(t, database, corpus, (&apitest.FakeEmbedder{}).Identity(), options.compact)
 	if options.ties {
-		for _, kind := range searchKindsAsked(searchkit.SearchMeaningUnindexedKindsForTest) {
+		for _, kind := range searchKindsAsked(searchkit.SearchKindsByWordsAloneForTest) {
 			if _, err := database.Pool.Exec(t.Context(), `update public.embeddings set embedding = $2::vector
 				where kind = $1 and id in (select id from public.embeddings where kind = $1 and project_key = $3
 					order by id limit 40)`,

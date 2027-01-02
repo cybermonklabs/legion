@@ -99,7 +99,6 @@ func walkTwinServerOptions(t testing.TB, database *store.Store, tracer pgx.Query
 	t.Helper()
 	options := hiddenRowsServerOptions(t, database)
 	options.Embedder, options.Tracer = walkTwinEmbedder{}, tracer
-	options.MeaningVectorArms = true
 	options.MeaningVectorExactWindows = 1
 	return options
 }
@@ -685,11 +684,8 @@ func (f *walkTwinFiltered) listAs(t *testing.T, target, graph string, rows int64
 	return answer, started
 }
 
-// TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk holds a server whose vector arms are on
-// over a finished meaning_vectors fill, as every server here is, to the answers it would give were
-// the hidden project's rows never written. Before that a search walks the graphs of embeddings,
-// which hold every project's windows, so a hidden row can change which readable items it finds, and
-// TestASearchBeforeTheVectorArmsRunNamesNoHiddenRow holds what it still owes the reader.
+// TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk holds a server to the answers it would give were
+// the hidden project's rows never written.
 //
 // The related-item check offers one item for each issue, so HOME's asks and its messages hang on two
 // issues: on one, either kind would hide the other's arm.

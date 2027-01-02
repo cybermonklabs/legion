@@ -390,7 +390,7 @@ func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 
 func TestAPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut(t *testing.T) {
 	t.Parallel()
-	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{MeaningVectorArms: true}, "ASME", "Rig the schooner", "The rigging plan.")
+	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{}, "ASME", "Rig the schooner", "The rigging plan.")
 	w.embedder.Vectors["rope"] = apitest.QueryVector()
 	unchanged := w.Message(t, "The keel needs fresh varnish.")
 	changed := w.Message(t, "The mast needs new rope.")
@@ -620,7 +620,7 @@ func requireNotFilled(t *testing.T, handler http.Handler, target string) *httpte
 
 func TestAPastTimeSearchFindsNoPostDeletedAfterTheCut(t *testing.T) {
 	t.Parallel()
-	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{MeaningVectorArms: true}, "ASDL", "Count the shorebirds", "The count's notes.")
+	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{}, "ASDL", "Count the shorebirds", "The count's notes.")
 	comment := w.Comment(t, "A note on the zebrafinch survey.")
 	message := w.Message(t, "The kingfisher count is due.")
 	w.embedPost(t, "comment", comment, apitest.AngledVector(0.9, 2))
@@ -877,17 +877,16 @@ func TestAPastTimeSearchANDsItsWords(t *testing.T) {
 // did not exist then (searchAsOfAskProject), but its windows are of A, its present issue's project,
 // so a search of B at the cut, which reads the windows of B alone, does not find it, as main's
 // statement of one project does not (searchAsOfAskWindowProject). A search of every project reads
-// them and finds it. A search of A reads them and drops it, since it is not of A at the cut. The
-// server has its vector arms on, but no search at a past time runs them, on one connection or on two:
-// none of its statements reads meaning_vectors by itself, as one of a search of the present does, and its
-// record says so. Such a search compares the copies in search_texts_copied alone, each text under its own
+// them and finds it. A search of A reads them and drops it, since it is not of A at the cut. A search
+// at a past time runs no arm over meaning_vectors, on one connection or on two: none of its statements
+// reads meaning_vectors by itself, as one of a search of the present does, and its record says so. Such a search compares the copies in search_texts_copied alone, each text under its own
 // project.
 func TestASeededCrossProjectAskAtACutIsFoundBySearchesOfEveryProjectAlone(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	const home, other = "SEEA", "SEEB"
 	sent := &apitest.StatementCounter{}
-	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{MeaningVectorArms: true, Tracer: sent, CutStatementBound: apitest.PastTheRun}, home, "Rig the schooner", "The rigging plan.")
+	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: sent, CutStatementBound: apitest.PastTheRun}, home, "Rig the schooner", "The rigging plan.")
 	apitest.CreateSuggestionProject(t, w.handler, other)
 	document := testserver.CreateProjectDocument(t, w.handler, other, "Seamanship", "# Seamanship\n\nThe watch bill.\n")
 	ask := apitest.CreateSearchAsk(t, w.handler, w.issue, "Is the bowsprit braced?")

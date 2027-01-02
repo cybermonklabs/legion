@@ -384,7 +384,7 @@ func TestSearchScoresEveryKindOnOneList(t *testing.T) {
 
 func TestSearchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T) {
 	t.Parallel()
-	testserver.WithMeaningVectorArms(t, func(t *testing.T, options testserver.TestServerOptions) {
+	testserver.WithMeaningSearches(t, func(t *testing.T, options testserver.TestServerOptions) {
 		searchPagesTheFusedOrderAndCountsEveryMatch(t, options, contracts.SearchKindDepth)
 	})
 }
@@ -393,7 +393,7 @@ func TestSearchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T) {
 // of every project reads with DISPATCH_SEARCH_KEYWORD_LIST=one.
 func TestSearchPagesTheFusedOrderAndCountsEveryMatchOnTheOneKeywordList(t *testing.T) {
 	t.Parallel()
-	testserver.WithMeaningVectorArms(t, func(t *testing.T, options testserver.TestServerOptions) {
+	testserver.WithMeaningSearches(t, func(t *testing.T, options testserver.TestServerOptions) {
 		options.SearchOneKeywordList = true
 		searchPagesTheFusedOrderAndCountsEveryMatch(t, options, searchkit.SearchKeywordListRows)
 	})
@@ -401,9 +401,7 @@ func TestSearchPagesTheFusedOrderAndCountsEveryMatchOnTheOneKeywordList(t *testi
 
 func searchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T, options testserver.TestServerOptions, depth int) {
 	t.Helper()
-	if options.MeaningVectorArms {
-		options.Embedder = &apitest.FakeEmbedder{Vectors: map[string][]float32{"sextant": apitest.QueryVector()}}
-	}
+	options.Embedder = &apitest.FakeEmbedder{Vectors: map[string][]float32{"sextant": apitest.QueryVector()}}
 	handler, database, _ := testserver.NewTestServer(t, options)
 	issue := apitest.CreateInteractionIssue(t, handler, "SRCH", "Navigation", "")
 	seeded := seedSearchMessages(t, database, issue.Key, depth+1)

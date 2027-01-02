@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"maps"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -10,12 +9,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A process that has an embedder prewarms the meaning graphs with DISPATCH_MEANING_VECTOR_ARMS off
-// (startStoreLoops): on a database whose meaning_vectors fill is done and whose one project has a
+// A process that has an embedder prewarms the meaning graphs (startStoreLoops): on a database whose meaning_vectors fill is done and whose one project has a
 // valid graph of each kind, none of them recorded warm, the process records each of them in
-// meaning_vectors_residency. The control is a start that runs the prewarm only with the arms on,
-// which records none before the test gives up.
-func TestAProcessWithTheArmsOffPrewarmsTheMeaningGraphs(t *testing.T) {
+// meaning_vectors_residency. The control is a start that runs no prewarm, which records none before the
+// test gives up.
+func TestAProcessWithAnEmbedderPrewarmsTheMeaningGraphs(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
@@ -51,10 +49,8 @@ func TestAProcessWithTheArmsOffPrewarmsTheMeaningGraphs(t *testing.T) {
 		t.Fatalf("before the start %d graphs are valid and %d of them recorded warm, want %d and none", graphs, recorded, len(store.MeaningGraphKinds))
 	}
 
-	env := maps.Clone(devEmbedderOptions.Env)
-	env["DISPATCH_MEANING_VECTOR_ARMS"] = "off"
-	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: env})
-	testwait.Until(t, "a process with an embedder and the arms off to record each valid graph warm", func() (int, bool) {
+	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: devEmbedderOptions.Env})
+	testwait.Until(t, "a process with an embedder to record each valid graph warm", func() (int, bool) {
 		select {
 		case <-process.Exited:
 			t.Fatalf("the process exited before it recorded the graphs:\n%s", process.Output.String())

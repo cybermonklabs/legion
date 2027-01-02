@@ -979,20 +979,16 @@ func statementTimeoutWithin(setting, wanted string) bool {
 }
 
 const (
-	searchKeywordField       = "keyword"
-	searchMeaningEveryField  = "meaningEvery"
-	searchMeaningScopedField = "meaningScoped"
-	searchMeaningJoinedField = "meaningJoined"
+	searchKeywordField = "keyword"
+	searchMeaningField = "meaning"
 )
 
 type searchStatementField struct{ name, text string }
 
-func fields(s *searchkit.SearchStatementsForTest) [4]searchStatementField {
+func fields(s *searchkit.SearchStatementsForTest) [2]searchStatementField {
 	return [...]searchStatementField{
 		{searchKeywordField, searchkit.SearchStatementsKeywordForTest(s)},
-		{searchMeaningEveryField, searchkit.SearchStatementsMeaningEveryForTest(s)},
-		{searchMeaningScopedField, searchkit.SearchStatementsMeaningScopedForTest(s)},
-		{searchMeaningJoinedField, searchkit.SearchStatementsMeaningJoinedForTest(s)},
+		{searchMeaningField, searchkit.SearchStatementsMeaningForTest(s)},
 	}
 }
 
@@ -1049,9 +1045,6 @@ func everySearchStatementRunsInsideItsBoundedTransaction(t *testing.T, lists sea
 		keywordTexts[searchkit.SearchStatementsKeywordForTest(statements)] = true
 		fields := fields(statements)
 		want += len(fields)
-		if set != searchkit.SearchNoKind && set|searchkit.SearchMeaningUnindexedKindsForTest == searchkit.SearchNoKind {
-			want -= 2
-		}
 		for _, field := range fields {
 			if _, named := texts[field.text]; !named {
 				texts[field.text] = searchSetStatementName(set, field.name)
@@ -1142,15 +1135,15 @@ func everySearchStatementRunsInsideItsBoundedTransaction(t *testing.T, lists sea
 		{"keyword, degraded because no embedder answered", over("/api/v1/search",
 			url.Values{"q": {degradedQuery}}), searchkit.SearchStatementsKeywordForTest(every), wide, true},
 		{"meaning, every project", over("/api/v1/search",
-			url.Values{"q": {"lighthouse"}}), searchkit.SearchStatementsMeaningEveryForTest(every), wide, false},
+			url.Values{"q": {"lighthouse"}}), searchkit.SearchStatementsMeaningForTest(every), wide, false},
 		{"meaning, one project", over("/api/v1/search",
-			url.Values{"q": {"lighthouse"}, "project": {"BOUND"}}), searchkit.SearchStatementsMeaningScopedForTest(every), narrow, false},
+			url.Values{"q": {"lighthouse"}, "project": {"BOUND"}}), searchkit.SearchStatementsMeaningForTest(every), narrow, false},
 		{"meaning, joined for a filtered search", over("/api/v1/search/results",
-			url.Values{"q": {"lighthouse"}, "author": {"alice"}}), searchkit.SearchStatementsMeaningJoinedForTest(every), author, false},
+			url.Values{"q": {"lighthouse"}, "author": {"alice"}}), searchkit.SearchStatementsMeaningForTest(every), author, false},
 		{"keyword, any word", over("/api/v1/search/results",
 			url.Values{"q": {anyWordQuery}, "keywords_only": {"true"}}), searchkit.SearchStatementsKeywordForTest(every), wide, false},
 		{"meaning, any word", over("/api/v1/search",
-			url.Values{"q": {anyWordQuery}}), searchkit.SearchStatementsMeaningEveryForTest(every), wide, false},
+			url.Values{"q": {anyWordQuery}}), searchkit.SearchStatementsMeaningForTest(every), wide, false},
 	}
 	for set := range searchkit.SearchKinds(sets) {
 		own := statementsOf(set)
@@ -1162,9 +1155,9 @@ func everySearchStatementRunsInsideItsBoundedTransaction(t *testing.T, lists sea
 			name := fmt.Sprintf("set %d, every kind left out, which no request names", set)
 			shapes = append(shapes,
 				searchShape{name + ", keyword, keywords only", direct(keywords), searchkit.SearchStatementsKeywordForTest(own), wide, false},
-				searchShape{name + ", meaning, every project", direct(every), searchkit.SearchStatementsMeaningEveryForTest(own), wide, false},
-				searchShape{name + ", meaning, one project", direct(scoped), searchkit.SearchStatementsMeaningScopedForTest(own), narrow, false},
-				searchShape{name + ", meaning, joined for a filtered search", direct(joined), searchkit.SearchStatementsMeaningJoinedForTest(own), author, false},
+				searchShape{name + ", meaning, every project", direct(every), searchkit.SearchStatementsMeaningForTest(own), wide, false},
+				searchShape{name + ", meaning, one project", direct(scoped), searchkit.SearchStatementsMeaningForTest(own), narrow, false},
+				searchShape{name + ", meaning, joined for a filtered search", direct(joined), searchkit.SearchStatementsMeaningForTest(own), author, false},
 			)
 			continue
 		}
@@ -1178,11 +1171,11 @@ func everySearchStatementRunsInsideItsBoundedTransaction(t *testing.T, lists sea
 			searchShape{name + ", keyword, keywords only",
 				over("/api/v1/search/results", query(url.Values{"keywords_only": {"true"}})), searchkit.SearchStatementsKeywordForTest(own), wide, false},
 			searchShape{name + ", meaning, every project",
-				over("/api/v1/search", query(url.Values{})), searchkit.SearchStatementsMeaningEveryForTest(own), wide, false},
+				over("/api/v1/search", query(url.Values{})), searchkit.SearchStatementsMeaningForTest(own), wide, false},
 			searchShape{name + ", meaning, one project",
-				over("/api/v1/search", query(url.Values{"project": {"BOUND"}})), searchkit.SearchStatementsMeaningScopedForTest(own), narrow, false},
+				over("/api/v1/search", query(url.Values{"project": {"BOUND"}})), searchkit.SearchStatementsMeaningForTest(own), narrow, false},
 			searchShape{name + ", meaning, joined for a filtered search",
-				over("/api/v1/search/results", query(url.Values{"author": {"alice"}})), searchkit.SearchStatementsMeaningJoinedForTest(own), author, false},
+				over("/api/v1/search/results", query(url.Values{"author": {"alice"}})), searchkit.SearchStatementsMeaningForTest(own), author, false},
 		)
 	}
 
@@ -1670,7 +1663,7 @@ func searchBackendState(t *testing.T, database *store.Store, pid uint32) (state 
 
 func meaningAndKeywordStatements() (meaning, keyword string) {
 	statements := searchkit.SearchKindsStatementsForTest(searchkit.SearchKinds(0))
-	return searchkit.SearchStatementsMeaningEveryForTest(statements), searchkit.SearchStatementsKeywordForTest(statements)
+	return searchkit.SearchStatementsMeaningForTest(statements), searchkit.SearchStatementsKeywordForTest(statements)
 }
 
 func requireSearchAnswered(t *testing.T, answer *httptest.ResponseRecorder, degraded, issue string) {
@@ -1685,27 +1678,25 @@ func requireSearchAnswered(t *testing.T, answer *httptest.ResponseRecorder, degr
 	}
 }
 
-// A search of the present runs its meaning statement alone under its whole bound, and one keyword
-// statement only once that bound has ended it, whose hits are answered marked meaning_timeout. In a
-// search that asks for the vector arms (searchkit.MeaningVectorArmsHeader) the bound ends an item of
-// the meaning queue, which the search then rolls back to the item's savepoint: that rollback is where
-// its meaning read has ended.
+// A search of the present runs its meaning statement under its whole bound, and one keyword statement only
+// once that bound has ended its meaning half, whose hits are answered marked meaning_timeout. Where the
+// bound ends an item of the meaning queue, the search rolls back to the item's savepoint: that rollback is
+// where its meaning read has ended.
 func TestASearchFallsBackToItsKeywordsAfterItsBound(t *testing.T) {
 	t.Parallel()
 	meaning, keyword := meaningAndKeywordStatements()
 	const bound = 2 * time.Second
 	for _, row := range []struct {
-		name, header, ended string
+		name, ended string
 	}{
 		{name: "a meaning statement its bound ends", ended: meaning},
-		{name: "one of a search that asks for the vector arms", header: "on",
-			ended: "rollback to savepoint sp_2; release savepoint sp_2"},
+		{name: "an item of the meaning queue its bound ends", ended: "rollback to savepoint sp_2; release savepoint sp_2"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			w := testserver.NewMeaningWorld(t, nil)
 			testserver.EndSearchStatementsAt(t, w.Served, time.Hour)
 			(*api.ServerSearchFallbackBudgetForTest(w.Served)) = apitest.PastTheRun
-			if row.header == "" {
+			if row.ended == meaning {
 				w.Trace.BoundStart(meaning, bound)
 				apitest.HoldMeaningStatements(t, w.Database)
 			} else {
@@ -1716,7 +1707,6 @@ func TestASearchFallsBackToItsKeywordsAfterItsBound(t *testing.T) {
 			}
 			mark := len(w.Trace.Recorded())
 			request := apitest.AliceSearch(t.Context(), "/api/v1/search", "q="+apitest.MeaningQuery)
-			request.Header.Set(searchkit.MeaningVectorArmsHeader, row.header)
 			answer := apitest.SearchBeforeTheBinaryDeadline(t, w.Handler, request)
 			requireSearchAnswered(t, answer, contracts.SearchDegradedMeaningTimeout, w.Issue)
 			events := w.Trace.Recorded()[mark:]

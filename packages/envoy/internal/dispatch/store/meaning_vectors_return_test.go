@@ -199,7 +199,7 @@ func TestAMoveQueuesARepairForTheOwnersThatChangedMeanwhileAlone(t *testing.T) {
 			t.Parallel()
 			db := openProjectMoveTestStore(t)
 			ctx := testwait.Context(t)
-			execFixture(t, ctx, db, "end the fill", `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`)
+			execFixture(t, ctx, db, "end the fill", `update meaning_vectors_fill set done = true, paused = false`)
 			execFixture(t, ctx, db, "make another project", `insert into projects (key, name, default_assignee) values ('MVELSE', 'Else', 'alice@example.test')`)
 			p := seedPartitionedProject(t, db, "MVMOVED", 12)
 			comment := p.rows(t, `insert into comments (issue_key, author, body) values ('MVMOVED-1', '{"kind":"user","id":"alice"}', 'A comment') returning id::text`)[0]
@@ -746,7 +746,7 @@ func (p partitionedProject) readsOfTheAttach(ctx context.Context, tx pgx.Tx) (ma
 
 func seedWayBackBesideOtherProjects(t *testing.T, ctx context.Context, db *Store, order string) partitionedProject {
 	t.Helper()
-	execFixture(t, ctx, db, "end the fill", `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`)
+	execFixture(t, ctx, db, "end the fill", `update meaning_vectors_fill set done = true, paused = false`)
 	p := seedPartitionedProject(t, db, "MVINDEX", 8)
 	p.attach(t)
 	p.record(t, "private", 1, "committed")
@@ -1017,7 +1017,7 @@ func TestAMoveOutlastsAVacuumAndHoldsUpNoWriterMeanwhile(t *testing.T) {
 			t.Parallel()
 			db := openLabelTestStore(t)
 			ctx := testwait.Context(t)
-			execFixture(t, ctx, db, "end the fill", `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`)
+			execFixture(t, ctx, db, "end the fill", `update meaning_vectors_fill set done = true, paused = false`)
 			execFixture(t, ctx, db, "make another private project", `insert into projects (key, name, default_assignee, visibility) values ('MVWRITER', 'Writer', 'alice@example.test', 'private')`)
 			p := seedPartitionedProject(t, db, "MVVACUUM", 5)
 			p.attach(t)
@@ -1072,7 +1072,7 @@ func TestTheWayBackDropsTheGraphOnlyBeforeItMovesAVector(t *testing.T) {
 			t.Parallel()
 			db := openLabelTestStore(t)
 			ctx := testwait.Context(t)
-			execFixture(t, ctx, db, "end the fill", `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`)
+			execFixture(t, ctx, db, "end the fill", `update meaning_vectors_fill set done = true, paused = false`)
 			p := seedPartitionedProject(t, db, "MVGRAPH", 5)
 			p.attach(t)
 			graph := func() string {

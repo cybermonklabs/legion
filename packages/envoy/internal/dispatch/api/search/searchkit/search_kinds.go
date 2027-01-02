@@ -91,10 +91,10 @@ func (k SearchKinds) candidateKinds() SearchKinds {
 	return k
 }
 
-const searchMeaningUnindexedKinds = SearchKinds(1<<searchDocumentKind | 1<<searchCommentKind)
+const searchKindsByWordsAlone = SearchKinds(1<<searchDocumentKind | 1<<searchCommentKind)
 
-func (k SearchKinds) hasMeaningArm() bool {
-	return k|searchMeaningUnindexedKinds != SearchNoKind
+func (k SearchKinds) hasMeaningArmAtACut() bool {
+	return k|searchKindsByWordsAlone != SearchNoKind
 }
 
 func (k SearchKinds) ranked() []string {

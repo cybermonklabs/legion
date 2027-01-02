@@ -24,13 +24,7 @@ A search that runs on keywords alone then ends in a 503; a full search runs its 
 A search by an author runs its capped count before each read, in the same time, and times out in the same way where a count runs out.
 
 Keep `searchPlanNeutral`'s null-test form where it wraps an access predicate: PostgreSQL prices a `coalesce` or a `case` there as passing half the rows, which can replace owner lookups by primary key with whole-table reads.
-In the joined meaning statement, a project-label test on an ask window can make the planner reread windows for each candidate.
 Each arm that walks windows and joins their owner tests access on the joined row, not on the owner's scan, so that the statement reads little more, for a reader who may read most rows, than it does without the tests.
-In a search of the present, unjoined ask and message arms check a row's project label, where it has one, before fetching the owner so a restricted reader does not read an unreadable owner again.
-Keep the issue-owner access check after `meaning_issue_nearest`: a vector's project label alone must not authorize an issue.
-In a search of the present, the owner rule for projectless ask candidates stays outside the vector walk because its own reads can prevent use of `embeddings_cosine_ask_part`.
-An unreadable projectless ask can therefore use a candidate place there without being returned.
-Until the `meaning_vectors` fill is done, and for each search that runs with `DISPATCH_MEANING_VECTOR_ARMS` off and without the header named below, the vector graphs that the issue, ask and message arms walk each hold every project's vectors, so a window that the reader may not read is never returned or counted, but it can change which readable windows a walk finds.
 The meaning ask arm of a search at a past time reads the present document, which names the same session, because no write moves a document between a project and a session.
 Project-scoped keyword scans rely on stored project labels, and nothing moves an item or its owner to another project.
 Use a post's own write time for `updated_since`: its issue's `updated_at` advances on events elsewhere on the issue.
@@ -52,10 +46,6 @@ With `fastupdate = off`, those entries go directly into the index.
 A HOT update needs room on the old page and must not change a column used by a non-summarizing index, including an index expression or predicate.
 Summarizing indexes such as BRIN are exempt from that indexed-column restriction, and a HOT update adds no GIN entry.
 The fillfactor of `public.search_text_versions` does the same for the write of a version's end (`ended_at`): without room in its page, that small update would write all the version's words into `search_text_versions_search` again.
-
-A comment or document meaning arm over `embeddings` would have to scan its kind's vectors, because no vector index of that table that an arm may read holds either kind.
-At production scale, a scan of every project's vectors alone exceeds `api.SearchStatementBound`.
-So those two arms read `meaning_vectors` alone, and run only with [`DISPATCH_MEANING_VECTOR_ARMS`](#meaning-search-by-project) on, or for the one search of the present whose request sends the header `Dispatch-Meaning-Vector-Arms: on`.
 
 Where `DISPATCH_FILE_SEARCH` lets an uploaded text file of an issue or a project into the search table, a search of the present finds the file by the words of the first 1 MiB of its latest version, and, as it finds a document, by its name when the name holds every word of the query.
 At `off`, the default, no file gets a row there; at `uploads` a file gets one when Dispatch next reads its text or the file is renamed or moved; at `all` every text file gets one, the files stored before through the [file text extractor](/legion/dispatch/server/backfills/#backfilling-the-file-text-of-uploaded-files).
@@ -574,16 +564,20 @@ For these three names nothing is to be done: no statement reads the indexes then
 
 ### Meaning search by project
 
-`DISPATCH_MEANING_VECTOR_ARMS` turns on reads alone: the copies in `meaning_vectors`, their repairs, the graph builds and the prewarm run either way, so that the graphs are ready before a search needs them.
-Turn it on only once the `meaning_vectors` fill is done and the graphs are built and recorded warm ([the store's rules for them](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#meaning-vectors)).
-Until the fill is done, a search of the present reads `embeddings` whatever the setting says, because `meaning_vectors` lacks every vector written before it existed.
-With the setting on, a search of the present finds comments and documents by meaning too.
-The header `Dispatch-Meaning-Vector-Arms: on` does for its own search of the present what the setting does for every search.
-Neither changes a search at a past time: it compares every embedded text, because a walk of a graph can miss a text, and it finds comments and documents by their words alone.
-The related-item check does not read the header.
-Each arm then reads only the vectors of the projects that the reader may read, so a row that the reader may not read changes no result by meaning.
+A search of the present finds items by the vectors in `meaning_vectors`, a table that holds a copy of each vector in the partition of its project.
+Each arm reads only the vectors of the projects that the reader may read, so a row that the reader may not read changes no result by meaning.
 The vectors of a private project stand in the default partition, beside those of other projects: no arm walks a graph there, and each read of it names the projects' keys.
-Where the fill's record cannot be read, a search of the present leaves its meaning half out and does not turn to the graphs of `embeddings`, because they hold every project's vectors.
+
+The copies of one kind in one project are read exactly where they are no more than the bound of their kind (`ExactBound`).
+A larger set is read through the project's own graph of that kind, if a pass of the prewarm has recorded that graph as read into shared buffers.
+An issue, ask or message graph that is not recorded so is walked all the same, within its share of the search's time and within 1 s for all such graphs together, and where that graph is not built, the copies are read exactly.
+A comment or document graph in either state is left out.
+The search reads the copies on its own connection and on up to four more, or on up to one more where it searches one project.
+
+The vectors that stood before `meaning_vectors` did are copied by a worker, once and without a command ([how the fill runs](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#the-fill-of-meaning_vectors)).
+Until that fill is done, a search of the present and the related-item check find items by their words alone, as on a server without an embedder, and ask for no vector: the search is marked `degraded: embedder_unavailable`, and its record names the cause `no_embedder`.
+Where the record of the fill cannot be read, a search of the present leaves its meaning half out and is marked `degraded: meaning_partial`.
+A search at a past time does not read `meaning_vectors` in this way, so it searches by meaning while the fill runs: it compares every embedded text, because a walk of a graph can miss a text, and it finds comments and documents by their words alone.
 
 A search filtered by status, author or a written time reads the issues, asks and messages of a large project from the items that the filter keeps, and not from the project's vectors.
 It lists those items first and then ranks exactly their vectors, because a walk tests every near vector that the filter drops, and where it ends short of its depth the arm reads every vector of the project after it.
@@ -622,8 +616,8 @@ The cause says which part, and where several apply, the first in this order is n
 
 A comment or document that the keyword half finds takes its meaning from its own windows where its meaning arm cannot find it yet, such as one whose text changed after it was embedded, so that it does not rank on its words alone until its new vector is written.
 Those windows can hold the vector of its older text, so until the new vector is stored such a hit can still rank by that text.
-Once the fill is done, a search of the present with the setting on, or with the header, finds no item by a vector whose new text is queued.
-Any other search does not make that test, so it can find an issue, an ask or a message by its older text until the new vector is stored.
+A search of the present finds no item by a vector whose new text is queued.
+A search at a past time does not make that test, so it can find an issue, an ask or a message by its older text until the new vector is stored.
 The edit of a comment, message, ask or document does not queue its new text itself: a background pass does, and until it reaches the item, a search by meaning can still find the item by its older text.
 That pass runs every 30 seconds, and every 2 seconds while it has more items than one run takes.
 On a switched database the edit of an issue does not queue its new text either: search upkeep does, which the edit wakes and which also looks for edits once a second.
@@ -669,7 +663,7 @@ Whoever raises that limit to near 15 s must give this connection `store.AllowIdl
 
 A search finds an issue with a terse title by what its spec says, and BM25 can rank the longer issue text below the spec document.
 With `DISPATCH_RERANKER=azure`, a full search of the present whose offset is below 50 sends its first 50 hits to a reranker when its request sends the header `Dispatch-Reranker: on`, and every such search does with `DISPATCH_RERANK_EVERY_SEARCH=on` too.
-The header is for tests, and the server does not check who sends it: another value than `on` asks for nothing, as with `Dispatch-Meaning-Vector-Arms`, and without `DISPATCH_RERANKER` the header changes nothing.
+The header is for tests, and the server does not check who sends it: another value than `on` asks for nothing, and without `DISPATCH_RERANKER` the header changes nothing.
 The issues that the query names by key stay first, in their order, and the reranker orders the rest.
 An issue still stands above its own documents.
 Each hit keeps its fused `rank`, so on a reranked page the ranks need not fall from one hit to the next.
@@ -755,7 +749,7 @@ It goes on past the last text that it needs by twice that margin, because a text
 The first comparison lists 6,000 texts of a kind, or 1,500 issues; where the reader needs more, the search lists every text of that kind by the copies.
 A text whose copy is missing, stands in another project, is of another model or waits for its repair is compared by its vector in `embeddings`.
 So is a text whose copy stands in a partition that was attached after the search took its snapshot, because that copy can be an old one.
-So the answer is that of the exact comparison, whatever state the copies are in, and `DISPATCH_MEANING_VECTOR_ARMS` has no part in it.
+So the answer is that of the exact comparison, whatever state the copies are in.
 `search_texts_copied` turns index scans off for itself: a bitmap scan reads the pages of a kind ahead, where an index scan waits for each.
 Keep the `coalesce` around its distance: without it PostgreSQL works the distance out above the join, and the join's hash holds every vector.
 A search by meaning at a past time with no status, author or `updated_since` ranks the texts by their words in a statement of its own (`searchAsOfWordsQuery`), which it sends while its query is embedded.
@@ -872,7 +866,7 @@ Beside `meaning_partial`, `degraded_cause` is the first that applied of [its cau
 A `shape` that ends in `+vectors` marks a search whose meaning arms read `meaning_vectors`.
 The step `cold_dropped` counts the walks of cold issue, ask and message graphs that the search never began because the time for them had ended; a reader gets the whole count, but only the pairs of its sample whose project they may see.
 A `filtered_pass` step runs within the time of the search's other steps, so leave it out of a sum of them.
-The parts of a `statement` step do not overlap and sum to at most its time: `statement_count`, `statement_page`, and with the vector arms on `statement_round_1` and `statement_round_2`.
+The parts of a `statement` step do not overlap and sum to at most its time: `statement_count`, `statement_page`, and in a search of the present by meaning `statement_round_1` and `statement_round_2`.
 `statement_count` is there only where the search sent a count of its own; the scan that counts its own rows does so inside `bm25_read`.
 A search by an author counts before its keyword read, so its count's time is in `bm25_read` and it holds no `statement_count`; where an index that this needs is missing, it counts after the read, as any other search does.
 `statement_page` is the page query and the reads that draw its hits, the plan binding check among them.
@@ -951,5 +945,5 @@ So the embedding starts as soon as the create's request is read, and a create th
 The `dispatch` command knows a meaning stage that ran out by the words `search_note` opens with, `meaning search did not answer within `, and then asks the related route once, so a change of those words ends that second check.
 When the wait for the meaning stage or for the cross-project leg ends, the check reads that channel once more: Go picks at random between an answer and an ended wait that are ready together.
 The wait for the keyword stage has no such second read.
-With `DISPATCH_MEANING_VECTOR_ARMS` on, a check that had to leave out part of its meaning half answers by keywords with the reason `meaning_failed`, because its answer has no word for such a part; a cross-project search that had to is dropped as `read_failed`.
+A check that had to leave out part of its meaning half answers by keywords with the reason `meaning_failed`, because its answer has no word for such a part; a cross-project search that had to is dropped as `read_failed`.
 

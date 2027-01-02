@@ -73,8 +73,7 @@ func TestSearchAskStateRidesAMeaningMatch(t *testing.T) {
 // TestSearchMeaningFloorExcludesWeakMatches is the regression the floor exists for: a result
 // Cohere ranks closest to the query, in a kind otherwise empty of better candidates, is not the
 // same thing as a relevant result. Below searchMeaningFloor the content never reaches legs at
-// all; above it, it does, on a server whose vector arms are off and on one whose arms are on. Neither
-// match sits on the floor: the arms over meaning_vectors measure distance between halfvec(1536)
+// all; above it, it does. Neither match sits on the floor: the arms over meaning_vectors measure distance between halfvec(1536)
 // copies, whose rounding moves a cosine of exactly 0.25 to 0.249996, so a match on the floor itself
 // is not one a search can promise.
 func TestSearchMeaningFloorExcludesWeakMatches(t *testing.T) {
@@ -82,37 +81,29 @@ func TestSearchMeaningFloorExcludesWeakMatches(t *testing.T) {
 	const belowFloor = 0.24
 	const aboveFloor = 0.26
 	const weakTitle, lineTitle, spec = "Unrelated quarterly budget notes", "Just above the line", "Body text."
-	for _, row := range []struct {
-		name string
-		arms bool
-	}{{"the arms off", false}, {"the arms on", true}} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{
-				apitest.IssueEmbeddingText(weakTitle, spec): apitest.AngledVector(belowFloor, 2),
-				apitest.IssueEmbeddingText(lineTitle, spec): apitest.AngledVector(aboveFloor, 3),
-				"wibbleflorp": apitest.QueryVector(),
-			}}
-			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder, MeaningVectorArms: row.arms})
-			weak := apitest.CreateInteractionIssue(t, handler, "WEAK", weakTitle, spec)
-			line := apitest.CreateInteractionIssue(t, handler, "LINE", lineTitle, spec)
-			apitest.ProcessAllPending(t, database, embedder)
+	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{
+		apitest.IssueEmbeddingText(weakTitle, spec): apitest.AngledVector(belowFloor, 2),
+		apitest.IssueEmbeddingText(lineTitle, spec): apitest.AngledVector(aboveFloor, 3),
+		"wibbleflorp": apitest.QueryVector(),
+	}}
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder})
+	weak := apitest.CreateInteractionIssue(t, handler, "WEAK", weakTitle, spec)
+	line := apitest.CreateInteractionIssue(t, handler, "LINE", lineTitle, spec)
+	apitest.ProcessAllPending(t, database, embedder)
 
-			response := apitest.SearchResponse(t, handler, "q=wibbleflorp")
-			if shape := searchShapeOf(t, served, database, response.SearchID); strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) != row.arms {
-				t.Errorf("the search ran as %q; want an arm over meaning_vectors run: %t", shape, row.arms)
-			}
-			ids := make(map[string]bool, len(response.Results))
-			for _, result := range response.Results {
-				ids[result.ID] = true
-			}
-			if ids[weak.Key] {
-				t.Errorf("a %.2f-similarity match appeared in results; want it excluded below searchMeaningFloor (0.25)", belowFloor)
-			}
-			if !ids[line.Key] {
-				t.Errorf("a %.2f-similarity match (above the floor) did not appear; want it included above searchMeaningFloor", aboveFloor)
-			}
-		})
+	response := apitest.SearchResponse(t, handler, "q=wibbleflorp")
+	if shape := searchShapeOf(t, served, database, response.SearchID); !strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) {
+		t.Errorf("the search ran as %q; want its meaning queue run", shape)
+	}
+	ids := make(map[string]bool, len(response.Results))
+	for _, result := range response.Results {
+		ids[result.ID] = true
+	}
+	if ids[weak.Key] {
+		t.Errorf("a %.2f-similarity match appeared in results; want it excluded below searchMeaningFloor (0.25)", belowFloor)
+	}
+	if !ids[line.Key] {
+		t.Errorf("a %.2f-similarity match (above the floor) did not appear; want it included above searchMeaningFloor", aboveFloor)
 	}
 }
 
@@ -365,7 +356,7 @@ func requireEveryStretchEmbedded(t *testing.T, owner, body string, embedded []st
 // Once the endpoint answers 200 and the queue runs again, the message is embedded under the
 // Azure identity, the coverage report says so, and search ranks it by meaning, not degraded.
 // The post is a message because the present's meaning search reads message windows and finds no
-// comment by meaning alone (searchMeaningUnindexedKinds).
+// comment by meaning alone (searchKindsByWordsAlone).
 func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 	t.Parallel()
 	const messageBody = "Recalibrate the theodolite before the survey."
@@ -523,7 +514,7 @@ func TestMeaningSearchFindsAMessageByItsBestBlock(t *testing.T) {
 // (itemblocks.Windows), and the piece holding its tail is the only one this query matches. The
 // query shares no term with the message, so no keyword leg can find it, and the hit names the
 // long block. The block is a message's because the present finds no document or comment by
-// meaning alone (searchMeaningUnindexedKinds).
+// meaning alone (searchKindsByWordsAlone).
 func TestALongBlocksTailIsFoundByMeaning(t *testing.T) {
 	t.Parallel()
 	const tail = "Vernier scales are read against the limb."
@@ -948,18 +939,12 @@ func TestAFilteredProjectScopedSearchAnswersForUnlabelledVectors(t *testing.T) {
 	}
 	for _, want := range []struct{ kind, id string }{
 		{"issue", issue.Key},
+		{"comment", comment.ID},
 		{"message", message.ID},
 		{"ask", ask},
-	} {
-		searchHit(t, scoped, want.kind, want.id)
-	}
-	for _, unread := range []struct{ kind, id string }{
-		{"comment", comment.ID},
 		{"document", document.ID},
 	} {
-		if hit := apitest.SearchResultOf(scoped, unread.kind, unread.id); hit != nil {
-			t.Fatalf("the scoped search found the %s %s, want none: the present's meaning statement reads no %s window", unread.kind, unread.id, unread.kind)
-		}
+		searchHit(t, scoped, want.kind, want.id)
 	}
 
 	unscoped := apitest.SearchResponse(t, handler, "q=wibbleflorp&author=alice")
@@ -972,8 +957,8 @@ func TestAFilteredProjectScopedSearchAnswersForUnlabelledVectors(t *testing.T) {
 			owned = append(owned, result)
 		}
 	}
-	if len(owned) != 3 {
-		t.Fatalf("the unscoped search found %d rows of %s, want the fixture's three the present reads by meaning; this test compares the two pages, so an unscoped page missing one proves nothing: %+v",
+	if len(owned) != 5 {
+		t.Fatalf("the unscoped search found %d rows of %s, want the fixture's five; this test compares the two pages, so an unscoped page missing one proves nothing: %+v",
 			len(owned), project, unscoped.Results)
 	}
 	if got, want := searchResultKeys(scoped.Results), searchResultKeys(owned); !slices.Equal(got, want) {

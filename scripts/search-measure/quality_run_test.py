@@ -25,7 +25,7 @@ from quality_set_test import ISSUE, ITEM, agent as agent_row, context, data, hea
 from stand_in_dispatch import QuietHandler, V2Reads, refusal, serving
 
 DOC = "00000000-0000-0000-0000-000000000001"
-ARMS = "Dispatch-Meaning-Vector-Arms"
+ARMS = "Dispatch-Example-Change"
 
 
 def write_rows(path, *rows):

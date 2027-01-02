@@ -243,7 +243,7 @@ func TestARunIDInProseOrUnderNamedKindsKeepsTheFusedOrder(t *testing.T) {
 		{"prose that names the run", url.Values{"q": {proseWithRunID}},
 			[]string{"mention", "chosen 1", "receipt", "chosen 2", "chosen 3", "chosen 4"}},
 		{"prose alone", url.Values{"q": {proseAlone}},
-			[]string{"chosen 1", "receipt", "chosen 2", "chosen 3", "chosen 4"}},
+			[]string{"chosen 1", "receipt", "chosen 2", "chosen 3", "chosen 4", "mention"}},
 		{"prose among documents", url.Values{"q": {proseOfDocuments}, "kind": {"document"}},
 			[]string{"chosen 1's spec", "chosen 2's spec"}},
 		{"the run among documents", url.Values{"q": {searchedRunID}, "kind": {"document"}},
@@ -287,10 +287,10 @@ func TestANumberOfNineDigitsKeepsTheFusedOrder(t *testing.T) {
 	t.Parallel()
 	w := newRunIDWorld(t)
 	answer := w.search(t, url.Values{"q": {nineDigitNumber}})
-	if got, want := w.named(answer), []string{"chosen 1", nineDigitNumber, "chosen 2", "chosen 3", "chosen 4"}; !slices.Equal(got, want) {
+	if got, want := w.named(answer), []string{"chosen 1", nineDigitNumber, "chosen 2", "chosen 3", "chosen 4", "mention"}; !slices.Equal(got, want) {
 		t.Errorf("results = %q, want %q", got, want)
 	}
-	requireCounts(t, answer, 5)
+	requireCounts(t, answer, 6)
 }
 
 func TestAnIssueWithoutABareRunIDStandsBehindTheItemsThatHoldIt(t *testing.T) {
@@ -1087,7 +1087,7 @@ func TestExactNumberStatementsKeepTheirMeaningAndRemainingBounds(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			fake := clocktest.New(time.Now())
 			statements := searchkit.SearchStatementsExactNumberForTest(searchkit.SearchKindsStatementsForTest(searchkit.SearchKinds(0)))
-			candidates := searchkit.SearchStatementsMeaningEveryForTest(statements)
+			candidates := searchkit.SearchStatementsMeaningForTest(statements)
 			if row.keywordsOnly {
 				candidates = searchkit.SearchStatementsKeywordForTest(statements)
 			}
@@ -1128,12 +1128,11 @@ func TestExactNumberStatementsKeepTheirMeaningAndRemainingBounds(t *testing.T) {
 	}
 }
 
-// TestABareRunIDThatAsksForTheVectorArmsNamesNoHiddenItem holds a search for a run id that asks for
-// the vector arms (searchkit.MeaningVectorArmsHeader), with and without a filter, to the order such a
-// search has without them: each item that holds the number before the item that meaning alone finds.
+// TestABareRunIDNamesNoItemHiddenFromItsReader holds a search for a run id, with and without a filter, to
+// its order: each item that holds the number before the item that meaning alone finds.
 // Items of a private project hold the number too and stand nearer, and a reader who may not read
 // that project is answered none of them, in the results or in the counts.
-func TestABareRunIDThatAsksForTheVectorArmsNamesNoHiddenItem(t *testing.T) {
+func TestABareRunIDNamesNoItemHiddenFromItsReader(t *testing.T) {
 	t.Parallel()
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{searchedRunID: apitest.QueryVector()}}
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
@@ -1162,14 +1161,13 @@ func TestABareRunIDThatAsksForTheVectorArmsNamesNoHiddenItem(t *testing.T) {
 
 	search := func(t *testing.T, request *http.Request) displaymodel.SearchResponse {
 		t.Helper()
-		request.Header.Set(searchkit.MeaningVectorArmsHeader, "on")
 		response := rig.Serve(request)
 		apitest.RequireTaken(t, "search for a run id", response, http.StatusOK)
 		answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
 		api.ServerDetachedForTest(rig.Served).Wait()
 		shape := oneSearchRecord(t, rig.Database, "id = $1::uuid", answer.SearchID).Shape
 		if answer.Degraded != "" || !strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) {
-			t.Fatalf("the search ran as %q, marked %q; want the vector arms and no mark", shape, answer.Degraded)
+			t.Fatalf("the search ran as %q, marked %q; want its meaning queue run and no mark", shape, answer.Degraded)
 		}
 		return answer
 	}

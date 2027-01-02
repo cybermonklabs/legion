@@ -238,7 +238,7 @@ func searchNearestParts(kinds SearchKinds) [][]string {
 	var messages, others []string
 	for index, kind := range SearchIndexedKinds {
 		switch {
-		case (kinds.candidateKinds()|searchMeaningUnindexedKinds)&(1<<index) != 0:
+		case (kinds.candidateKinds()|searchKindsByWordsAlone)&(1<<index) != 0:
 		case index == searchMessageKind:
 			messages = append(messages, kind)
 		default:
