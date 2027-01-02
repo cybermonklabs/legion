@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"slices"
 	"sync"
@@ -46,6 +47,13 @@ type idleEntry struct {
 	wait   time.Duration
 	active bool
 	busy   bool
+	nudged bool
+	cause  error
+}
+
+type idleWork struct {
+	session uuid.UUID
+	due     time.Time
 }
 
 type launchTickets interface {
@@ -213,12 +221,21 @@ func (e *Executor) releaseUse(session uuid.UUID, gen *generation) {
 
 func (e *Executor) releaseUseAfter(session uuid.UUID, gen *generation, exited <-chan struct{}) {
 	if exited == nil {
-		e.releaseUse(session, gen)
+		if e.ctx.Err() == nil {
+			e.releaseUse(session, gen)
+		}
 		return
 	}
+	e.wg.Add(1)
 	go func() {
-		<-exited
-		e.releaseUse(session, gen)
+		defer e.wg.Done()
+		select {
+		case <-exited:
+			if e.ctx.Err() == nil {
+				e.releaseUse(session, gen)
+			}
+		case <-e.ctx.Done():
+		}
 	}()
 }
 
@@ -253,11 +270,15 @@ func (e *Executor) scheduleIdle(session uuid.UUID, after time.Duration, active b
 	}
 	e.generationsMu.Lock()
 	defer e.generationsMu.Unlock()
+	e.scheduleIdleLocked(session, after, active, nil)
+}
+
+func (e *Executor) scheduleIdleLocked(session uuid.UUID, after time.Duration, active bool, cause error) {
 	if e.idle == nil || e.ctx.Err() != nil {
 		return
 	}
 	entry := e.idle[session]
-	entry.due, entry.wait, entry.busy = time.Now().Add(after), after, false
+	entry.due, entry.wait, entry.busy, entry.nudged, entry.cause = time.Now().Add(after), after, false, false, cause
 	if entry.active != active {
 		entry.active = active
 		if active {
@@ -274,9 +295,13 @@ func (e *Executor) retryIdle(session uuid.UUID, cause error) {
 		e.cfg.Logf("executor: release session %s's idle reaper generation: %v", session, cause)
 	}
 	e.generationsMu.Lock()
-	wait := e.idle[session].wait
-	e.generationsMu.Unlock()
-	e.scheduleIdle(session, min(max(2*wait, e.cfg.IdleRelease), idleRetryCap), false)
+	defer e.generationsMu.Unlock()
+	entry := e.idle[session]
+	after, active := min(max(2*entry.wait, e.cfg.IdleRelease), idleRetryCap), false
+	if entry.nudged {
+		after, active = e.cfg.IdleRelease, true
+	}
+	e.scheduleIdleLocked(session, after, active, cause)
 }
 
 func (e *Executor) unidle(session uuid.UUID) {
@@ -303,7 +328,12 @@ func (e *Executor) nudgeIdle(session uuid.UUID) {
 	e.generationsMu.Lock()
 	defer e.generationsMu.Unlock()
 	entry, held := e.idle[session]
-	if !held || entry.busy || e.ctx.Err() != nil {
+	if !held || e.ctx.Err() != nil {
+		return
+	}
+	if entry.busy {
+		entry.nudged = true
+		e.idle[session] = entry
 		return
 	}
 	if soon := time.Now().Add(e.cfg.IdleRelease); entry.due.After(soon) {
@@ -316,17 +346,17 @@ func (e *Executor) nudgeIdle(session uuid.UUID) {
 	e.idle[session] = entry
 }
 
-func (e *Executor) dueIdle(now time.Time) []uuid.UUID {
+func (e *Executor) dueIdle(now time.Time) []idleWork {
 	e.generationsMu.Lock()
 	defer e.generationsMu.Unlock()
-	var due []uuid.UUID
+	var due []idleWork
 	for session, entry := range e.idle {
 		if entry.busy || entry.due.After(now) {
 			continue
 		}
 		entry.busy = true
 		e.idle[session] = entry
-		due = append(due, session)
+		due = append(due, idleWork{session: session, due: entry.due})
 	}
 	return due
 }
@@ -350,30 +380,48 @@ func (e *Executor) sweepIdle() {
 			return
 		case <-tick.C:
 		}
+		e.retryLeftovers()
 		var wg sync.WaitGroup
 		slots := make(chan struct{}, idleWorkers)
-		for _, session := range e.dueIdle(time.Now()) {
+		for _, work := range e.dueIdle(time.Now()) {
+			if e.ctx.Err() != nil {
+				break
+			}
 			slots <- struct{}{}
 			wg.Go(func() {
 				defer func() { <-slots }()
-				e.idleCheck(session)
+				e.idleCheck(work)
 			})
 		}
 		wg.Wait()
 	}
 }
 
-func (e *Executor) idleCheck(session uuid.UUID) {
+func (e *Executor) stillDueLocked(work idleWork) bool {
+	entry, held := e.idle[work.session]
+	return held && entry.busy && entry.due.Equal(work.due) && e.ctx.Err() == nil
+}
+
+func (e *Executor) idleCheck(work idleWork) {
+	session := work.session
 	e.generationsMu.Lock()
 	s := e.generations[session]
 	if s == nil {
-		e.unidleLocked(session)
-	}
-	e.generationsMu.Unlock()
-	if s == nil {
+		if e.stillDueLocked(work) {
+			e.unidleLocked(session)
+		}
+		e.generationsMu.Unlock()
 		return
 	}
+	e.generationsMu.Unlock()
 	s.mu.Lock()
+	e.generationsMu.Lock()
+	due := e.stillDueLocked(work)
+	e.generationsMu.Unlock()
+	if !due {
+		s.mu.Unlock()
+		return
+	}
 	gen, owed := s.gen, s.owed
 	releasable := gen != nil && (owed || gen.idleReleasable() || gen.idleDrainable())
 	if s.dead || s.uses > 0 || s.closing != nil || !releasable {
@@ -406,6 +454,7 @@ func (e *Executor) idleCheck(session uuid.UUID) {
 }
 
 func (e *Executor) releaseGeneration(session uuid.UUID, gen *generation, owed bool) error {
+	reason := lossRetried
 	if !owed {
 		if gen.reaper == nil {
 			return fmt.Errorf("%w: this executor did not start its reaper", errGenerationBusy)
@@ -423,11 +472,13 @@ func (e *Executor) releaseGeneration(session uuid.UUID, gen *generation, owed bo
 		if gen.idleDrainable() {
 			return e.drainGeneration(session, gen)
 		}
+		reason = lossEnded
 		if err := endReaper(gen); err != nil {
 			e.cfg.Logf("executor: end session %s's idle reaper of generation %d: %v", session, gen.number, err)
+			reason = fmt.Sprintf("%s, but the reaper's exit was not confirmed: %v", lossEnded, err)
 		}
 	}
-	if err := e.recordLoss(e.ctx, session, gen.number); err != nil {
+	if err := e.recordLoss(e.ctx, session, gen.number, reason); err != nil {
 		return fmt.Errorf("%w: %w", errLossOwed, err)
 	}
 	e.removeReaperState(session, gen)
@@ -581,7 +632,7 @@ func (e *Executor) idleByLog(session uuid.UUID, gen *generation) error {
 }
 
 func endReaper(gen *generation) error {
-	_ = gen.reaper.Process.Signal(syscall.SIGTERM)
+	signalErr := gen.reaper.Process.Signal(syscall.SIGTERM)
 	waited := make(chan error, 1)
 	go func() {
 		_, err := gen.reaper.Process.Wait()
@@ -591,18 +642,24 @@ func endReaper(gen *generation) error {
 	select {
 	case err = <-waited:
 	case <-time.After(reaperExitBound):
-		_ = gen.reaper.Process.Kill()
+		killErr := gen.reaper.Process.Kill()
 		select {
 		case err = <-waited:
 		case <-time.After(reaperExitBound):
-			err = fmt.Errorf("the reaper %d did not exit within %s of SIGKILL", gen.reaper.Process.Pid, reaperExitBound)
+			err = fmt.Errorf("the reaper %d did not exit within %s of SIGKILL (SIGTERM: %v, SIGKILL: %v)",
+				gen.reaper.Process.Pid, reaperExitBound, signalErr, killErr)
 		}
 	}
 	_ = gen.launcher.Close()
 	return err
 }
 
-func (e *Executor) recordLoss(ctx context.Context, session uuid.UUID, number int64) error {
+const (
+	lossEnded   = "the executor ended this idle generation's reaper after its last child had exited"
+	lossRetried = "the executor stopped using this idle generation's reaper, and records its loss on a retry"
+)
+
+func (e *Executor) recordLoss(ctx context.Context, session uuid.UUID, number int64, reason string) error {
 	reporter, err := e.credential()
 	if err != nil {
 		return err
@@ -617,7 +674,7 @@ func (e *Executor) recordLoss(ctx context.Context, session uuid.UUID, number int
 	lost, err := event.New(event.KindProcessesLost, event.AuthorExecutor, event.ProcessesLost{
 		Incarnation: event.Incarnation{ExecutorID: reporter.ExecutorID, Incarnation: reporter.Incarnation},
 		Generation:  number,
-		Reason:      "the executor ended this idle generation's reaper after its last child had exited",
+		Reason:      reason,
 	})
 	if err != nil {
 		return err
@@ -629,7 +686,7 @@ func (e *Executor) recordLoss(ctx context.Context, session uuid.UUID, number int
 }
 
 func (e *Executor) settleOwed(ctx context.Context, session uuid.UUID, s *sessionState) error {
-	if err := e.recordLoss(ctx, session, s.gen.number); err != nil {
+	if err := e.recordLoss(ctx, session, s.gen.number, lossRetried); err != nil {
 		return fmt.Errorf("%w: %w", errLossOwed, err)
 	}
 	e.removeReaperState(session, s.gen)
@@ -645,10 +702,38 @@ func (e *Executor) removeReaperState(session uuid.UUID, gen *generation) {
 	if err != nil {
 		return
 	}
-	if err := os.RemoveAll(reaperStateDir(e.cfg.Dir, session, reporter.Incarnation, gen.number)); err != nil {
-		e.cfg.Logf("executor: remove the state of session %s's ended reaper of generation %d: %v", session, gen.number, err)
+	dir, work := reaperStateDir(e.cfg.Dir, session, reporter.Incarnation, gen.number), reaperDir(e.cfg.Dir, session)
+	if err := e.removeAll(dir); err != nil {
+		e.cfg.Logf("executor: remove the state of session %s's ended reaper of generation %d, to retry: %v", session, gen.number, err)
+		e.generationsMu.Lock()
+		if e.leftovers == nil {
+			e.leftovers = map[string]struct{}{}
+		}
+		e.leftovers[dir] = struct{}{}
+		e.generationsMu.Unlock()
 	}
-	if err := os.Remove(reaperDir(e.cfg.Dir, session)); err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTEMPTY) {
+	if err := os.Remove(work); err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTEMPTY) {
 		e.cfg.Logf("executor: remove session %s's reaper working directory: %v", session, err)
+	}
+}
+
+func (e *Executor) removeAll(dir string) error {
+	if e.removeDir != nil {
+		return e.removeDir(dir)
+	}
+	return os.RemoveAll(dir)
+}
+
+func (e *Executor) retryLeftovers() {
+	e.generationsMu.Lock()
+	left := slices.Collect(maps.Keys(e.leftovers))
+	e.generationsMu.Unlock()
+	for _, dir := range left {
+		if e.removeAll(dir) != nil {
+			continue
+		}
+		e.generationsMu.Lock()
+		delete(e.leftovers, dir)
+		e.generationsMu.Unlock()
 	}
 }

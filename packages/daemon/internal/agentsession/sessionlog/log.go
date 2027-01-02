@@ -288,6 +288,9 @@ var (
 	ErrRecapture = errors.New("sessionlog: the automatic compaction window must be captured again")
 	// ErrLaunchConflict is a second reservation of one attempt id with other fields.
 	ErrLaunchConflict = errors.New("sessionlog: the attempt is reserved with other fields")
+	// ErrWorkspaceChanged refuses a call's reservation for a directory that is not the session's
+	// workspace. Nothing was reserved, so nothing of the call can have forked.
+	ErrWorkspaceChanged = errors.New("sessionlog: the call's directory is not the session's workspace")
 	// ErrNoTicket names a launch ticket the session does not hold for this launcher.
 	ErrNoTicket = errors.New("sessionlog: no such launch ticket")
 	// ErrNoDrain is a drain of an instance no pending stop sealed.

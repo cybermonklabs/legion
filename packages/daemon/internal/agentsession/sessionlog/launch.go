@@ -14,13 +14,16 @@ import (
 
 // LaunchRequest is one fork the executor asks to be admitted before it makes it. AttemptID is the
 // caller's stable identity for the attempt; a repeat of it answers the first receipt.
+// WorkspaceDir is the directory a call's tool runs in. The log admits a call only in its session's
+// workspace directory, and answers ErrWorkspaceChanged otherwise; other kinds leave it empty.
 type LaunchRequest struct {
-	AttemptID  uuid.UUID
-	LaunchKind string
-	CallID     string
-	Generation int64
-	CgroupID   uint64
-	LauncherID uuid.UUID
+	AttemptID    uuid.UUID
+	LaunchKind   string
+	CallID       string
+	Generation   int64
+	CgroupID     uint64
+	LauncherID   uuid.UUID
+	WorkspaceDir string
 }
 
 // LaunchTicket is the receipt of an admitted attempt. It is not a fork right.
@@ -66,9 +69,9 @@ func (l *PG) ReserveToolAttempt(ctx context.Context, sid uuid.UUID, reporter Exe
 	var seq int64
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
 		if err := tx.QueryRow(ctx, pg.Write(`select public.agentsession_reserve_tool_attempt(
-				$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+				$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
 			sid, reporter.ExecutorID, reporter.Incarnation, reporter.Token, epoch, req.AttemptID,
-			req.LaunchKind, req.CallID, req.Generation, int64(req.CgroupID), req.LauncherID)).Scan(&seq); err != nil {
+			req.LaunchKind, req.CallID, req.Generation, int64(req.CgroupID), req.LauncherID, req.WorkspaceDir)).Scan(&seq); err != nil {
 			return err
 		}
 		return nil
@@ -269,6 +272,8 @@ func launchError(err error) error {
 		case "P1026":
 			return fmt.Errorf("%s: %w", db.Message, ErrAttemptOpen)
 		case "P1027":
+			return fmt.Errorf("%s: %w", db.Message, ErrWorkspaceChanged)
+		case "P1028":
 			return fmt.Errorf("%s: %w", db.Message, ErrGenerationDrained)
 		}
 	}

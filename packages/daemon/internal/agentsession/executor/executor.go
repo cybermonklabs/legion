@@ -178,6 +178,8 @@ type Executor struct {
 	generationsMu sync.Mutex
 	generations   map[uuid.UUID]*sessionState
 	idle          map[uuid.UUID]idleEntry
+	leftovers     map[string]struct{}
+	removeDir     func(string) error
 
 	mu               sync.Mutex
 	sessions         map[uuid.UUID]*session
@@ -420,7 +422,10 @@ func supervisorPresent(path string) error {
 }
 
 // Close stops following calls and frees the directory without stopping any tool.
-// The next executor reattaches to the live boundaries in the saved records.
+// The next executor reattaches to the live boundaries in the saved records. It waits for every
+// command in progress, whose work ends with the executor's, before it releases the directory
+// locks: a command that wrote a record or a kept attempt after the release could write under a
+// successor that already holds the directory.
 func (e *Executor) Close() error {
 	e.mu.Lock()
 	graceful := e.ctx.Err() == nil
@@ -431,6 +436,46 @@ func (e *Executor) Close() error {
 		e.logLiveBoundaries()
 	}
 	return closePreparedDirs(e.locks)
+}
+
+// begin counts one command that may write this executor's files, so that Close waits for it, and
+// answers the context the command works under, which ends when either the caller's or the
+// executor's does. Once Close began it refuses the command instead. done ends the count.
+func (e *Executor) begin(ctx context.Context) (context.Context, func(), error) {
+	e.mu.Lock()
+	if err := e.ctx.Err(); err != nil {
+		e.mu.Unlock()
+		if cause := e.Err(); cause != nil {
+			return ctx, nil, cause
+		}
+		return ctx, nil, err
+	}
+	e.wg.Add(1)
+	e.mu.Unlock()
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(e.ctx, cancel)
+	return ctx, func() {
+		stop()
+		cancel()
+		e.wg.Done()
+	}, nil
+}
+
+// errClosed ends a command whose executor closed while it ran. Such a command changes nothing
+// more: not this executor's files, not a toolwrap it holds, not the log. A process that stopped
+// at that point would change none of them either, and the next executor resumes from the records
+// as they stand.
+var errClosed = errors.New("executor: the executor closed while the command ran")
+
+// closed answers errClosed, or why the executor was lost, once the executor's work has ended.
+func (e *Executor) closed() error {
+	if e.ctx.Err() == nil {
+		return nil
+	}
+	if cause := e.Err(); cause != nil {
+		return fmt.Errorf("%w: %w", errClosed, cause)
+	}
+	return errClosed
 }
 
 func (e *Executor) resume() error {
@@ -462,9 +507,24 @@ func (e *Executor) resume() error {
 			e.cfg.Logf("executor: resume %s: %v", path, err)
 		case rec == nil:
 		case rec.State == toolwrap.StateStarting && !toolwrap.Alive(rec.Supervisor, rec.SupervisorStart):
-			e.dropStarting(rec)
+			if err := e.dropStarting(rec); err != nil {
+				e.cfg.Logf("executor: resume %s: %v", path, err)
+			}
 		default:
 			e.follow(sid, call, nil)
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("executor: %w", err)
+	}
+	// Every session's head was checked above. A call whose record is gone but whose kept
+	// attempt carries the proof that its gate stayed shut — a dead starting record dropped just
+	// now, or a Run whose not_started write failed before this executor stopped — still holds a
+	// right open, which a stop waits for. It is ended in the background: this executor has no
+	// registration to present until it is bound, after New returns.
+	if err := visitSessionFiles(e.cfg.Dir, func(sid uuid.UUID, name string) error {
+		if call, ok := strings.CutSuffix(name, ".attempt"); ok && e.unrecordedProof(sid, call) {
+			e.settleKeptLater(sid, call)
 		}
 		return nil
 	}); err != nil {
@@ -547,12 +607,11 @@ func (e *Executor) BindRegistration(incarnation uuid.UUID) { e.incarnation = inc
 // the record goes. Run returns once the tool runs; its output and result reach the log as it
 // goes.
 func (e *Executor) Run(ctx context.Context, r command.Run) error {
-	if err := e.ctx.Err(); err != nil {
-		if cause := e.Err(); cause != nil {
-			return cause
-		}
+	ctx, done, err := e.begin(ctx)
+	if err != nil {
 		return err
 	}
+	defer done()
 	if e.cfg.Activity != nil {
 		e.cfg.Activity(1)
 		defer e.cfg.Activity(-1)
@@ -643,19 +702,18 @@ func (e *Executor) Run(ctx context.Context, r command.Run) error {
 	if gen.launcher == nil {
 		return e.refuseStart(ctx, r, spec.Output, nil, ErrNoReaperLaunch)
 	}
-	attempt, launcher, err := e.admitLaunch(ctx, r.Session, r.Epoch, r.Call, gen)
-	if attempt != uuid.Nil && (kept.Attempt != attempt || (err == nil && kept.Proof != "")) {
+	attempt, launcher, err := e.admitLaunch(ctx, r.Session, r.Epoch, r.Call, r.Dir, gen)
+	if err == nil && (kept.Attempt != attempt || kept.Proof != "") {
 		// The attempt is kept before anything can fork for it, so whatever ends it, here or
 		// after a restart, names it. A right the log just granted was never consumed before, so
-		// no proof kept for it can be about this fork, and none is carried over.
+		// no proof kept for it can be about this fork, and none is carried over. A refused
+		// admission keeps nothing new: nothing forks for it, so no proof could ever be read for
+		// it, and it must not replace an earlier Run's attempt that carries one.
 		kept = callAttempt{Dir: r.Dir, Attempt: attempt, Launcher: launcher}
 		if keepErr := e.keepAttempt(r.Session, r.Call, kept); keepErr != nil {
-			if err == nil {
-				return e.refuseStart(ctx, r, spec.Output, &sessionlog.NotStartedAttempt{AttemptID: attempt, LauncherID: launcher,
-					Proof: "the executor could not keep its attempt, so it did not ask the reaper to fork: " + keepErr.Error()},
-					fmt.Errorf("%w: %w", ErrNoFork, keepErr))
-			}
-			e.cfg.Logf("executor: %v", keepErr)
+			return e.refuseStart(ctx, r, spec.Output, &sessionlog.NotStartedAttempt{AttemptID: attempt, LauncherID: launcher,
+				Proof: "the executor could not keep its attempt, so it did not ask the reaper to fork: " + keepErr.Error()},
+				fmt.Errorf("%w: %w", ErrNoFork, keepErr))
 		}
 	}
 	if err != nil {
@@ -692,6 +750,9 @@ func (e *Executor) Run(ctx context.Context, r command.Run) error {
 			return e.refuseStart(ctx, r, spec.Output, &sessionlog.NotStartedAttempt{AttemptID: attempt, LauncherID: launcher,
 				Proof: "the reaper refused before it forked: " + err.Error()}, err)
 		}
+		if closed := e.closed(); closed != nil {
+			return fmt.Errorf("%w: start the toolwrap of %s: %w", closed, r.Call, err)
+		}
 		e.removeCall(r.Session, r.Call, spec.Output)
 		return fmt.Errorf("executor: %s may have run in workspace directory %q: %w", r.Call, r.Dir, err)
 	}
@@ -705,7 +766,14 @@ func (e *Executor) Run(ctx context.Context, r command.Run) error {
 		started.Epoch = r.Epoch
 		_, err = e.cfg.Log.Write(ctx, r.Session, r.Epoch, started)
 	}
+	exited = sup.exited
 	if err != nil {
+		if closed := e.closed(); closed != nil {
+			// The executor closed while the write was in flight. The Run leaves the held tool,
+			// its record and its kept attempt as they stand, as a process that stopped here
+			// would, and the next executor resumes the call from them.
+			return fmt.Errorf("%w: tool_started for %s: %w", closed, r.Call, err)
+		}
 		// The tool was held at its gate. Whether it stayed there is read from toolwrap's own
 		// record once toolwrap has ended, never assumed: toolwrap makes the record running before
 		// it opens the gate. Only with that proof does the call end as not_started, through the
@@ -742,15 +810,20 @@ func (e *Executor) Run(ctx context.Context, r command.Run) error {
 		return fmt.Errorf("%w: tool_started for %s was refused under a lease that is no longer live, so the tool did not run: %w", command.ErrNotStarted, r.Call, err)
 	}
 	if err := sup.release(); err != nil {
+		if closed := e.closed(); closed != nil {
+			return fmt.Errorf("%w: release %s: %w", closed, r.Call, err)
+		}
 		sup.abort(e.cfg.Grace)
-		if rec, rerr := toolwrap.ReadRecord(path); rerr == nil && (rec == nil || rec.State == toolwrap.StateStarting || rec.Ended == toolwrap.EndedNotStarted) {
+		if proof, shut := gateShut(path); shut {
+			return e.endUnreleased(ctx, r, spec.Output, kept, proof, err)
+		}
+		if rec, rerr := toolwrap.ReadRecord(path); rerr == nil && rec == nil {
 			e.removeCall(r.Session, r.Call, spec.Output)
 			return fmt.Errorf("executor: toolwrap ended before it released %s, so the tool did not run: %w", r.Call, err)
 		}
 		e.cfg.Logf("executor: release %s: %v", r.Call, err)
 	}
 	e.follow(r.Session, r.Call, sup.exited)
-	exited = sup.exited
 	return nil
 }
 
@@ -970,6 +1043,11 @@ func (s *supervisor) release() error {
 // call as cancelled, or, where toolwrap is gone, by itself. A call with no running process is
 // left as it is.
 func (e *Executor) Kill(ctx context.Context, k command.Kill) error {
+	ctx, done, err := e.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
 	if e.cfg.Activity != nil {
 		e.cfg.Activity(1)
 		defer e.cfg.Activity(-1)
@@ -1093,13 +1171,20 @@ func (e *Executor) killStarting(sid uuid.UUID, call string, rec *toolwrap.Record
 // Reconcile sorts calls as live, exited or missing (Reconciliation), and follows each live or
 // exited call to its result. A starting record is live while its toolwrap lives, and missing
 // once no toolwrap of it is left, when the record is dropped. A running record whose toolwrap and
-// tool are both gone with no exit recorded is exited, as a call whose end is unknown.
+// tool are both gone with no exit recorded is exited, as a call whose end is unknown. A call with
+// no record whose kept attempt carries the proof that its gate stayed shut is first ended with
+// that proof, and is then exited: its result is in the log, and its right is closed.
 func (e *Executor) Reconcile(ctx context.Context, r command.Reconcile) (command.Reconciliation, error) {
 	if e.cfg.Activity != nil {
 		e.cfg.Activity(1)
 		defer e.cfg.Activity(-1)
 	}
 	out := command.Reconciliation{Live: []string{}, Exited: []string{}, Missing: []string{}}
+	ctx, done, err := e.begin(ctx)
+	if err != nil {
+		return out, err
+	}
+	defer done()
 	s := e.session(r.Session)
 	defer s.unlock()
 	if err := e.checkIdentity(); err != nil {
@@ -1141,13 +1226,19 @@ func (e *Executor) Reconcile(ctx context.Context, r command.Reconcile) (command.
 					return out, err
 				}
 			}
-			out.Missing = append(out.Missing, call)
+			if err := e.accountUnrecorded(ctx, r, call, &out); err != nil {
+				return out, err
+			}
 		case rec.State == toolwrap.StateStarting && toolwrap.Alive(rec.Supervisor, rec.SupervisorStart):
 			out.Live = append(out.Live, call)
 			e.follow(r.Session, call, nil)
 		case rec.State == toolwrap.StateStarting:
-			e.dropStarting(rec)
-			out.Missing = append(out.Missing, call)
+			if err := e.dropStarting(rec); err != nil {
+				return out, err
+			}
+			if err := e.accountUnrecorded(ctx, r, call, &out); err != nil {
+				return out, err
+			}
 		case rec.State == toolwrap.StateRunning && (toolwrap.Alive(rec.Supervisor, rec.SupervisorStart) || toolwrap.Alive(rec.PID, rec.Start)):
 			out.Live = append(out.Live, call)
 			e.follow(r.Session, call, nil)
@@ -1173,25 +1264,41 @@ func (e *Executor) Reconcile(ctx context.Context, r command.Reconcile) (command.
 // The outcomes are a progress report, never evidence: a stop settles only on the durable
 // evidence appended here, so an incarnation whose processes could not be examined is reported as
 // still owing evidence rather than as ended.
+//
+// First it ends each call of the session whose record is gone but whose kept attempt carries the
+// proof that its gate stayed shut. That closes the attempt's right, which the stop waits for,
+// also under a result the driver already wrote. A call it cannot end is logged and stays owed.
 func (e *Executor) EndProcesses(ctx context.Context, r command.EndProcesses) ([]command.IncarnationOutcome, error) {
 	if e.cfg.Activity != nil {
 		e.cfg.Activity(1)
 		defer e.cfg.Activity(-1)
 	}
-	if err := e.ctx.Err(); err != nil {
-		if cause := e.Err(); cause != nil {
-			return nil, cause
-		}
+	ctx, done, err := e.begin(ctx)
+	if err != nil {
 		return nil, err
+	}
+	defer done()
+	for _, call := range e.unrecordedProofs(r.Session) {
+		if _, err := e.settleKept(ctx, r.Session, call, e.newestEpoch(r.Session, 0)); err != nil {
+			e.cfg.Logf("executor: end %s/%s with its kept proof before the stop: %v", r.Session, call, err)
+		}
 	}
 	return e.endProcesses(ctx, r)
 }
 
-func (e *Executor) dropStarting(rec *toolwrap.Record) {
+// dropStarting removes a starting record whose toolwrap is gone. The proof that its kept attempt's
+// gate stayed shut is read from the record and kept first, so the call can still end as not
+// started once the record is gone; when that proof cannot be kept, the record stays for the next
+// reader to read again.
+func (e *Executor) dropStarting(rec *toolwrap.Record) error {
 	if toolwrap.Alive(rec.PID, rec.Start) {
 		_ = syscall.Kill(-rec.PGID, syscall.SIGKILL)
 	}
+	if _, err := e.keepGateProof(rec.Session, rec.Call); err != nil {
+		return fmt.Errorf("executor: keep the gate proof of %s/%s before its record goes: %w", rec.Session, rec.Call, err)
+	}
 	e.removeCall(rec.Session, rec.Call, rec.Output)
+	return nil
 }
 
 func (e *Executor) markLost(sid uuid.UUID, call string) error {
