@@ -605,9 +605,6 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 	if push.CompletedAt.IsZero() || state == RunIncomplete {
 		return false, nil
 	}
-	if state == RunRed && push.CauseVerdict == string(CauseLands) {
-		return b.endWhenReady(ctx, s, push, StagingLands)
-	}
 	cause := Cause{Complete: true}
 	if state == RunRed {
 		members := make([]QueueEntry, len(s.Members))
