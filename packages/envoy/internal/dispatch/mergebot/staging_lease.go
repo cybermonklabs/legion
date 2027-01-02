@@ -108,9 +108,7 @@ func (b *Bot) leasedStageStep(ctx context.Context, repo string) {
 func (b *Bot) claimStagingStep(ctx context.Context, repo string) (time.Time, bool) {
 	intervals := b.intervals()
 	interval := intervals.Staging
-	if failed, _ := b.buildPassFailed.Load(repo); failed == true {
-		interval += 2 * intervals.Step
-	}
+	_ = intervals.Step
 	claimedAt, claimed, err := b.Stagings.ClaimStagingStep(ctx, repo, interval)
 	if err != nil {
 		b.log().Warn("dispatch: merge bot: claim the staging step", "repo", repo, "error", err)

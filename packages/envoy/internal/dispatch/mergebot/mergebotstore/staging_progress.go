@@ -50,7 +50,7 @@ func sameTime(stored *time.Time, at time.Time) bool {
 // A stamp within mergebot.BuildReadStampEvery of the push's last one keeps it. Under a staging
 // step's lease it writes only while that lease's generation stands (duty.BeginFenced).
 func (s *Store) RecordBuildRead(ctx context.Context, repo string, id uuid.UUID, n int) error {
-	return inTx(ctx, s.beginFenced, func(tx pgx.Tx) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		took, err := lockInFlightStaging(ctx, tx, repo, id, rowLockKeyShare)
 		if err != nil || !took {
 			return err

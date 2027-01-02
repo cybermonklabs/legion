@@ -46,7 +46,7 @@ func (s *Store) AppendBuildEvent(ctx context.Context, e mergebot.BuildEvent) err
 		query += " on conflict do nothing"
 	}
 	if staging != nil && slices.Contains(mergebot.BuildStartKinds, e.Kind) {
-		return inTx(ctx, s.beginFenced, func(tx pgx.Tx) error {
+		return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 			if _, err := lockInFlightStaging(ctx, tx, e.Repo, e.Staging, rowLockKeyShare); err != nil {
 				return err
 			}
