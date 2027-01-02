@@ -459,7 +459,7 @@ func TestATreeWriteNamesAMovedPostByItsMessage(t *testing.T) {
 	ctx := context.Background()
 	var post string
 	if err := rig.database.Pool.QueryRow(ctx, `
-		insert into messages (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', 'Every write keeps its order.') returning id::text`,
+		insert into comments (issue_key, author, body, moved) values ($1, '{"kind":"user","id":"alice"}', 'Every write keeps its order.', true) returning id::text`,
 		rig.issue).Scan(&post); err != nil {
 		t.Fatalf("write the older build's message: %v", err)
 	}

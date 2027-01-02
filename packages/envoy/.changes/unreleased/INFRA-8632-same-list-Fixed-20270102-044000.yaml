@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  While the private projects cannot be read, the read service no longer stores the same list again and
+  again. A session that asks for a topic of a project outside its rights hears then that the topic is
+  decided later, and its program asks again after 5 to 30 seconds. Each of these calls put the whole
+  unchanged list into the log once more, and fan-out read it again. In a load test without the list of
+  private projects thousands of sessions did so until the test was stopped.
+  A call of which nothing is taken now gets the same answer as before, with the list that stands, and
+  nothing is written. That holds too for a topic that the session follows already. The call that finds
+  the topic decided stores the list once, as before. A sign-in, a call under other rights, one that ends
+  or confirms a topic, and one that names replaced sessions store the list each time, as before.
+  A program needs no change for this. No session gets its mail from the service yet.
+time: 2027-01-02T04:40:00Z
+custom:
+  Issue: INFRA-8632

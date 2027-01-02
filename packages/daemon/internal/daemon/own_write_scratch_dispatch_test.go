@@ -50,8 +50,8 @@ func TestARouteWritesEventTakesItsAskerAgainstScratchDispatch(t *testing.T) {
 	baseURL := board.base
 	pool := isolatedOutboxPool(t)
 	issue := createScratchDispatchIssue(t, baseURL)
-	dispatchCallAs(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{"question": "Which export keeps its header?"}, nil, asPerson)
-	dispatchCallAs(t, baseURL, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"}, nil, asPerson)
+	dispatchCallAs(t, baseURL, http.MethodPost, "/api/v2/issues/"+issue+"/asks", map[string]any{"question": "Which export keeps its header?"}, nil, asPerson)
+	dispatchCallAs(t, baseURL, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"status": "done"}, nil, asPerson)
 	client := dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil))
 	ctx := context.Background()
 	closed, err := client.IssueRow(ctx, issue)
@@ -146,7 +146,7 @@ func TestAHandOverAfterACommentTakesNoStaleAskerAgainstScratchDispatch(t *testin
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	issue := createScratchDispatchIssue(t, baseURL)
-	dispatchCallAs(t, baseURL, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "in_progress", "labels": []string{"repo:x"}}, nil, asPerson)
+	dispatchCallAs(t, baseURL, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"status": "in_progress", "labels": []string{"repo:x"}}, nil, asPerson)
 	client := dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil))
 	ctx := context.Background()
 	seedClosedTreeOf(t, pool, records, issue)
@@ -157,7 +157,7 @@ func TestAHandOverAfterACommentTakesNoStaleAskerAgainstScratchDispatch(t *testin
 	}
 	recordOwnWriteIn(t, pool, record.OwnWriteAsker{Issue: issue, ReadingSeq: stale.LastSeq, Status: "todo", Requester: claim.RoleController,
 		Operation: "legion:set_status:" + issue + ":did-not-land"})
-	dispatchCallAs(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "Hand it to Legion."}, nil, asPerson)
+	dispatchCallAs(t, baseURL, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{"body": "Hand it to Legion."}, nil, asPerson)
 
 	now := time.Now().UTC()
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.HandOverStatusWrite("todo", "in_progress", "LEGION-900", 2), now))

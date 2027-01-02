@@ -10,4 +10,4 @@
 -			jsAPI + "CONSUMER.MSG.NEXT." + bus.Stream + ".>",
  			jsAck + bus.Stream + ".>",
  			githubRateLane,
- 		},
+ 			daemonStateLane,

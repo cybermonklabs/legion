@@ -15,6 +15,7 @@ go_test(
         ["testdata/**"],
         allow_empty = True,
     ) + API_DATA + [
+        "//packages/contracts:fixtures/dispatch-events/project-rank-order-late.json",
         "//packages/contracts:release_one_no_route_answers",
         "//packages/envoy/cmd/listener:testdata/release_one_direct_post_frames.json",
     ],  # keep

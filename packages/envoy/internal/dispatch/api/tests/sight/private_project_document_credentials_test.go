@@ -62,7 +62,7 @@ func TestATokenNamingAPrivateProjectWritesOnlyWhatItsPersonReads(t *testing.T) {
 	owner := holding("the owner's token naming the private project", apitest.NamingToken)
 	const note = `{"body":"A note on the handbook."}`
 	comments := func(document string) string { return "/api/v1/artifacts/" + document + "/comments" }
-	read := func(document string) string { return "/api/v1/artifacts/" + document }
+	read := func(document string) string { return "/api/v2/artifacts/" + document }
 	for _, row := range []struct {
 		name                 string
 		caller               apitest.DocumentCaller
@@ -107,9 +107,9 @@ func TestARequestByAShortDocumentIDReadsItsCallersProjectsOnce(t *testing.T) {
 		{"the unlisted person, of the private project's document", apitest.UnlistedPerson, rig.Private, http.StatusNotFound},
 	} {
 		for _, id := range []string{c.place.Document, shortDocumentID(c.place.Document)} {
-			answer := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/artifacts/"+id, nil, c.login)
+			answer := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/artifacts/"+id, nil, c.login)
 			if answer.Code != c.status {
-				t.Errorf("GET /api/v1/artifacts/%s by %s: answered %d %s, want %d",
+				t.Errorf("GET /api/v2/artifacts/%s by %s: answered %d %s, want %d",
 					id, c.who, answer.Code, strings.TrimSpace(answer.Body.String()), c.status)
 			}
 		}
@@ -350,13 +350,18 @@ func TestAParentApprovalConfirmsNoHiddenParentToAnUnlistedPersonsToken(t *testin
 func TestAResultsTokenOfAPrivateProjectWritesItsResultsByItsList(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewSpecResultsRigOn(t, testserver.TestServerOptions{})
+	const limited = "limited@example.com"
+	testserver.SeedMember(t, rig.Database, rig.Deps, limited, "restricted", "")
+	ofALimitedMember := rig.Token(func(answer *ciphertoken.Introspection) { answer.Person = limited })
+	apitest.Stored201(t, rig.Post(t, apitest.SpecResultsProject, ofALimitedMember, apitest.PassOf(apitest.ProbeCheck)))
 	apitest.AccessWrite(t, rig.Database, "make "+apitest.SpecResultsProject+" private", func(tx pgx.Tx) error {
 		_, _, err := access.SetVisibility(context.Background(), tx, rig.Deps.Events, apitest.SpecResultsProject, model.ProjectPrivate,
 			model.Actor{Kind: "user", ID: apitest.BrokerTestPerson})
 		return err
 	})
-	token := rig.Token(nil)
-	apitest.Stored201(t, rig.Post(t, apitest.SpecResultsProject, token, apitest.PassOf(apitest.ProbeCheck)))
+	for _, token := range []string{rig.Token(nil), ofALimitedMember} {
+		apitest.Stored201(t, rig.Post(t, apitest.SpecResultsProject, token, apitest.PassOf(apitest.ProbeCheck)))
+	}
 }
 
 func TestAPrivateProjectsDaemonWritesInItForAPersonWhoDoesNotSeeIt(t *testing.T) {

@@ -92,7 +92,7 @@ func seedOneOfEveryKind(t *testing.T, database *store.Store) []string {
 		`insert into issues (key, project_key, number, title, created_by, rank)
 			values ('TEST-1', 'TEST', 1, 'Test issue', `+author+`, 'U')`,
 		`insert into comments (issue_key, author, body) values ('TEST-1', `+author+`, '`+commentBody+`')`,
-		`insert into messages (issue_key, author, body) values ('TEST-1', `+author+`, '`+messageBody+`')`,
+		`insert into comments (issue_key, author, body, moved) values ('TEST-1', `+author+`, '`+messageBody+`', true)`,
 		`insert into broadcasts (author, body, delivery) values (`+author+`, '`+broadcastBody+`', 'all')`,
 		`insert into asks (issue_key, author, question, options, state, answer) values (
 			'TEST-1', `+author+`, '`+askQuestion+`',
@@ -362,9 +362,9 @@ func TestAPassResumesOnTheCommentsPastACursorTheBuildBeforeLeftOnAMessage(t *tes
 	for _, body := range []string{"The *first* moved post.", "The **second** moved post.", "The ~~third~~ moved post."} {
 		var id string
 		if err := database.Pool.QueryRow(ctx, `
-			insert into messages (issue_key, author, body) values ('TEST-1', '{"kind":"user","id":"alice"}', $1) returning id::text
+			insert into comments (issue_key, author, body, moved) values ('TEST-1', '{"kind":"user","id":"alice"}', $1, true) returning id::text
 		`, body).Scan(&id); err != nil {
-			t.Fatalf("write the message %q: %v", body, err)
+			t.Fatalf("write the moved post %q: %v", body, err)
 		}
 		bodies[id] = body
 	}
