@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/runtime/actors/substrate/grpc.go b/packages/daemon/internal/runtime/actors/substrate/grpc.go
+index 35408dfe9286..cbccd5cb047e 100644
+--- a/packages/daemon/internal/runtime/actors/substrate/grpc.go
++++ b/packages/daemon/internal/runtime/actors/substrate/grpc.go
+@@ -315,7 +315,7 @@ func (c *grpcClient) PutEgressPolicy(ctx context.Context, ref Ref, rules []Rule)
+ 		return fmt.Errorf("the egress policy of %s/%s: %w", ref.Atespace, ref.Name, err)
+ 	}
+ 	write := ctx
+-	if holdsTCP(rules) {
++	if false && holdsTCP(rules) {
+ 		write = metadata.AppendToOutgoingContext(ctx, previewHeader, "true")
+ 	}
+ 	_, err = c.control.CreateActorEgressPolicy(write, &ateapi.CreateActorEgressPolicyRequest{Actor: objectRef(ref), EgressPolicy: policy})

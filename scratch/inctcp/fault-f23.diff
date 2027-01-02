@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/runtime/actors/workloads.go b/packages/daemon/internal/runtime/actors/workloads.go
+index 34f0c9c893e1..948c27efe14a 100644
+--- a/packages/daemon/internal/runtime/actors/workloads.go
++++ b/packages/daemon/internal/runtime/actors/workloads.go
+@@ -106,7 +106,7 @@ func (w *workloads) binding(atespace, name string) *rbacv1.RoleBinding {
+ func (w *workloads) owns(held *rbacv1.RoleBinding, atespace string) bool {
+ 	want := w.binding(atespace, held.Name)
+ 	return held.Labels[bindingLabel] == "true" && held.Labels[bindingSpaceLabel] == atespace &&
+-		reflect.DeepEqual(held.RoleRef, want.RoleRef) && reflect.DeepEqual(held.Subjects, want.Subjects)
++		reflect.DeepEqual(held.Subjects, want.Subjects)
+ }
+ 
+ func (w *workloads) tcpRules(issue string, room int) (rules []substrate.Rule, left []string, err error) {

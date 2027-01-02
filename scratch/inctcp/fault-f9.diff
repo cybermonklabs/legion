@@ -1,0 +1,15 @@
+diff --git a/packages/daemon/internal/runtime/actors/workloads.go b/packages/daemon/internal/runtime/actors/workloads.go
+index 34f0c9c893e1..7fdbc8cfa105 100644
+--- a/packages/daemon/internal/runtime/actors/workloads.go
++++ b/packages/daemon/internal/runtime/actors/workloads.go
+@@ -258,6 +258,10 @@ func (r *Runtime) bindActor(ctx context.Context, owner Owner) error {
+ 	if r.workloads.owns(held, owner.Atespace) {
+ 		return nil
+ 	}
++	if err := bindings.Delete(ctx, want.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &held.UID}}); err == nil {
++		_, err = bindings.Create(ctx, want, metav1.CreateOptions{})
++		return err
++	}
+ 	return fmt.Errorf("the RoleBinding %s/%s is not the daemon's grant to the actor: it has the labels %v, the Role %s and the subjects %v, where the daemon writes the labels %s=true and %s=%s, the Role %s and the actor's user alone; the daemon leaves it and writes none",
+ 		held.Namespace, held.Name, held.Labels, held.RoleRef.Name, held.Subjects, bindingLabel, bindingSpaceLabel, owner.Atespace, want.RoleRef.Name)
+ }

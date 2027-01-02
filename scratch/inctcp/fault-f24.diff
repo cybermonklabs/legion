@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/runtime/actors/transition.go b/packages/daemon/internal/runtime/actors/transition.go
+index 55bbba3b9421..c0d71b3b1a98 100644
+--- a/packages/daemon/internal/runtime/actors/transition.go
++++ b/packages/daemon/internal/runtime/actors/transition.go
+@@ -202,9 +202,6 @@ func (r *Runtime) resume(ctx context.Context, records SleepRecords, owner Owner,
+ 		owner = recorded
+ 	}
+ 	ref := substrate.Ref{Atespace: owner.Atespace, Name: owner.Name, UID: owner.UID}
+-	if err := r.bindActor(ctx, owner); err != nil {
+-		return nil, owner, fmt.Errorf("write the RoleBinding of actor %s in the workloads cluster: %w", owner.Name, err)
+-	}
+ 	if err := r.writePolicy(ctx, owner, false); err != nil {
+ 		return nil, owner, fmt.Errorf("write the egress policy of actor %s: %w", owner.Name, err)
+ 	}

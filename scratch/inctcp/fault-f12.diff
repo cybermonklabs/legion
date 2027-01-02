@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/runtime/actors/workloads.go b/packages/daemon/internal/runtime/actors/workloads.go
+index 34f0c9c893e1..e5fd13b4221c 100644
+--- a/packages/daemon/internal/runtime/actors/workloads.go
++++ b/packages/daemon/internal/runtime/actors/workloads.go
+@@ -386,7 +386,7 @@ func (r *Runtime) sweepBindings(ctx context.Context) {
+ 		r.log.Info("actor runtime: deleted the RoleBinding of an actor with no live owner record", "binding", held.Name)
+ 	}
+ 	for name, owner := range live {
+-		if owner.UID != "" && !granted[name] {
++		if false && owner.UID != "" && !granted[name] {
+ 			r.restoreBinding(ctx, owner)
+ 		}
+ 	}

@@ -1,0 +1,12 @@
+diff --git a/docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md b/docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md
+index 66ca91779b8a..34aa3b0ed8c7 100644
+--- a/docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md
++++ b/docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md
+@@ -102,7 +102,6 @@ spec:
+   type: ClusterIP
+   selector:
+     batch.kubernetes.io/controller-uid: $uid
+-    batch.kubernetes.io/job-name: $name
+   ports:
+     - { port: 5432, targetPort: 5432 }
+ EOF

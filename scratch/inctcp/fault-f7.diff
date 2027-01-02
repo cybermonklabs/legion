@@ -1,0 +1,13 @@
+diff --git a/packages/atefake/server.go b/packages/atefake/server.go
+index 8c5dddf462f0..34f0bebc43a0 100644
+--- a/packages/atefake/server.go
++++ b/packages/atefake/server.go
+@@ -137,7 +137,7 @@ func New(cfg Config) (*Server, error) {
+ 	if workers == nil {
+ 		workers = map[string]map[string]string{"local": nil}
+ 	}
+-	gates, err := preview.New(string(preview.GateExternalVolumes), string(preview.GateEgressTCPHostnameRules))
++	gates, err := preview.New(string(preview.GateExternalVolumes))
+ 	if err != nil {
+ 		return nil, err
+ 	}

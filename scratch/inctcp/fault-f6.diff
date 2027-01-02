@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/runtime/actors/workloads.go b/packages/daemon/internal/runtime/actors/workloads.go
+index 1e8ac3be056f..5d242ed76cf8 100644
+--- a/packages/daemon/internal/runtime/actors/workloads.go
++++ b/packages/daemon/internal/runtime/actors/workloads.go
+@@ -162,7 +162,7 @@ func tcpPorts(service *corev1.Service) []int32 {
+ }
+ 
+ func resolvesInCluster(service *corev1.Service) bool {
+-	return service.Spec.Type == "" || service.Spec.Type == corev1.ServiceTypeClusterIP
++	return service != nil
+ }
+ 
+ func workloadEnv(cfg *config.ActorWorkloads) []string {

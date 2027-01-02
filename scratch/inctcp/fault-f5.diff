@@ -1,0 +1,12 @@
+diff --git a/docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md b/docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md
+index 66ca91779b8a..18e711026772 100644
+--- a/docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md
++++ b/docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md
+@@ -41,7 +41,6 @@ clusters:
+ users:
+   - name: actor
+     user:
+-      token: the-egress-gateway-replaces-this-token
+ contexts:
+   - name: workloads
+     context:

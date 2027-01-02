@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/runtime/actors/workloads.go b/packages/daemon/internal/runtime/actors/workloads.go
+index 34f0c9c893e1..12a6090be7b6 100644
+--- a/packages/daemon/internal/runtime/actors/workloads.go
++++ b/packages/daemon/internal/runtime/actors/workloads.go
+@@ -202,7 +202,7 @@ func (r *Runtime) lockPolicy(ctx context.Context, name string) (func(), error) {
+ 	select {
+ 	case slot <- struct{}{}:
+ 		return func() { <-slot }, nil
+-	case <-ctx.Done():
++	case <-make(chan struct{}):
+ 		return nil, fmt.Errorf("wait for the egress policy write of actor %s that runs: %w", name, context.Cause(ctx))
+ 	}
+ }

@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/runtime/actors/workloads.go b/packages/daemon/internal/runtime/actors/workloads.go
+index 1e8ac3be056f..dd1299349ec7 100644
+--- a/packages/daemon/internal/runtime/actors/workloads.go
++++ b/packages/daemon/internal/runtime/actors/workloads.go
+@@ -134,7 +134,7 @@ func (w *workloads) tcpRules(issue string, room int) (rules []substrate.Rule, le
+ 			continue
+ 		}
+ 		var group []substrate.Rule
+-		for chunk := range slices.Chunk(ports, maxRulePorts) {
++		for chunk := range slices.Chunk(ports, len(ports)) {
+ 			group = append(group, substrate.Rule{Kind: substrate.RuleTCP, Hostnames: []string{w.cfg.ServiceHost(service.Name)}, Ports: chunk})
+ 		}
+ 		granted = append(granted, group)

@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/runtime/actors/workloads.go b/packages/daemon/internal/runtime/actors/workloads.go
+index 1e8ac3be056f..2dd2ec9b9c4f 100644
+--- a/packages/daemon/internal/runtime/actors/workloads.go
++++ b/packages/daemon/internal/runtime/actors/workloads.go
+@@ -361,7 +361,7 @@ func (r *Runtime) sweepBindings(ctx context.Context) {
+ 	}
+ 	live := map[string]Owner{}
+ 	for _, owner := range owners {
+-		if owner.Kind == OwnerIssue && !owner.Deleting() {
++		if owner.Kind == OwnerIssue {
+ 			live[owner.Name] = owner
+ 		}
+ 	}

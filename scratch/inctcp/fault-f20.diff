@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/runtime/actors/workloads.go b/packages/daemon/internal/runtime/actors/workloads.go
+index 1e8ac3be056f..417451982905 100644
+--- a/packages/daemon/internal/runtime/actors/workloads.go
++++ b/packages/daemon/internal/runtime/actors/workloads.go
+@@ -170,7 +170,6 @@ func workloadEnv(cfg *config.ActorWorkloads) []string {
+ 		"LEGION_WORKLOAD_SERVER=" + cfg.APIEndpoint.Origin(),
+ 		"LEGION_WORKLOAD_CA_FILE=" + cfg.CAFile,
+ 		"LEGION_WORKLOAD_NAMESPACE=" + cfg.Namespace,
+-		"LEGION_WORKLOAD_SERVICE_DOMAIN=" + cfg.ServiceDomain(),
+ 	}
+ }
+ 

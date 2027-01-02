@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/runtime/actors/workloads.go b/packages/daemon/internal/runtime/actors/workloads.go
+index f6176942e2fa..83b31390c7df 100644
+--- a/packages/daemon/internal/runtime/actors/workloads.go
++++ b/packages/daemon/internal/runtime/actors/workloads.go
+@@ -218,7 +218,7 @@ func (r *Runtime) writePolicy(ctx context.Context, owner Owner, onlyChanged bool
+ 	if r.workloads != nil {
+ 		r.workloads.mu.Lock()
+ 		if err != nil {
+-			delete(r.workloads.written, owner.Name)
++			_ = owner
+ 		} else {
+ 			r.workloads.written[owner.Name] = rules
+ 		}

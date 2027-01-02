@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/runtime/actors/workloads.go b/packages/daemon/internal/runtime/actors/workloads.go
+index 1e8ac3be056f..35bd4f3a6dfb 100644
+--- a/packages/daemon/internal/runtime/actors/workloads.go
++++ b/packages/daemon/internal/runtime/actors/workloads.go
+@@ -130,7 +130,7 @@ func (w *workloads) tcpRules(issue string, room int) (rules []substrate.Rule, le
+ 	for _, service := range services {
+ 		ports := tcpPorts(service)
+ 		job, ok := issueJobs[types.UID(service.Spec.Selector[jobUIDKey])]
+-		if !ok || !strings.HasPrefix(service.Name, prefix) || service.Spec.Selector[jobNameKey] != job || len(ports) == 0 || !resolvesInCluster(service) {
++		if !ok || !strings.HasPrefix(service.Name, prefix) || job == "" || len(ports) == 0 || !resolvesInCluster(service) {
+ 			continue
+ 		}
+ 		var group []substrate.Rule

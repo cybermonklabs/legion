@@ -1,0 +1,13 @@
+diff --git a/docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md b/docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md
+index 66ca91779b8a..b8289a3d420e 100644
+--- a/docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md
++++ b/docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md
+@@ -84,8 +84,6 @@ spec:
+       containers:
+         - name: db
+           image: mirror.gcr.io/library/postgres@sha256:979bccfde35445db618c65107d27d08c6c21339d8dc3ad4c830c6633947be0e4
+-          resources:
+-            requests: { cpu: "1" }
+           env:
+             - { name: POSTGRES_PASSWORD, value: "$password" }
+ EOF

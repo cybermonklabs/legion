@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/runtime/actors/workloads.go b/packages/daemon/internal/runtime/actors/workloads.go
+index 1e8ac3be056f..d12ef9641bff 100644
+--- a/packages/daemon/internal/runtime/actors/workloads.go
++++ b/packages/daemon/internal/runtime/actors/workloads.go
+@@ -257,7 +257,7 @@ func (r *Runtime) bindActor(ctx context.Context, owner Owner) error {
+ }
+ 
+ func (r *Runtime) unbindActor(ctx context.Context, owner Owner) error {
+-	if owner.Kind != OwnerIssue || r.workloads == nil {
++	if r != nil {
+ 		return nil
+ 	}
+ 	r.workloads.mu.Lock()

@@ -1,0 +1,22 @@
+diff --git a/packages/daemon/internal/runtime/actors/workloads.go b/packages/daemon/internal/runtime/actors/workloads.go
+index 1e8ac3be056f..2926d07eac01 100644
+--- a/packages/daemon/internal/runtime/actors/workloads.go
++++ b/packages/daemon/internal/runtime/actors/workloads.go
+@@ -332,7 +332,7 @@ func (r *Runtime) refreshPolicies(ctx context.Context) {
+ 		if owner.Kind != OwnerIssue || owner.UID == "" || owner.Deleting() {
+ 			continue
+ 		}
+-		writes.Go(func() {
++		func() {
+ 			bounded, cancel := context.WithTimeout(ctx, r.workloads.bound)
+ 			defer cancel()
+ 			err := r.writePolicy(bounded, owner, true)
+@@ -340,7 +340,7 @@ func (r *Runtime) refreshPolicies(ctx context.Context) {
+ 				r.log.Warn("actor runtime: write the egress policy of an issue actor after its workloads changed",
+ 					"issue", owner.Key, "actor", owner.Name, "error", err)
+ 			}
+-		})
++		}()
+ 	}
+ 	writes.Wait()
+ }

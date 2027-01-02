@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/runtime/actors/workloads.go b/packages/daemon/internal/runtime/actors/workloads.go
+index 1e8ac3be056f..d1253e413868 100644
+--- a/packages/daemon/internal/runtime/actors/workloads.go
++++ b/packages/daemon/internal/runtime/actors/workloads.go
+@@ -333,7 +333,7 @@ func (r *Runtime) refreshPolicies(ctx context.Context) {
+ 			continue
+ 		}
+ 		writes.Go(func() {
+-			bounded, cancel := context.WithTimeout(ctx, r.workloads.bound)
++			bounded, cancel := context.WithCancel(ctx)
+ 			defer cancel()
+ 			err := r.writePolicy(bounded, owner, true)
+ 			if err != nil && !errors.Is(err, substrate.ErrGone) && !errors.Is(err, substrate.ErrChanged) && ctx.Err() == nil {

@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/runtime/actors/workloads.go b/packages/daemon/internal/runtime/actors/workloads.go
+index 34f0c9c893e1..cf3331a1acd5 100644
+--- a/packages/daemon/internal/runtime/actors/workloads.go
++++ b/packages/daemon/internal/runtime/actors/workloads.go
+@@ -277,7 +277,7 @@ func (r *Runtime) unbindActor(ctx context.Context, owner Owner) error {
+ 	if err != nil {
+ 		return fmt.Errorf("read the RoleBinding of actor %s: %w", owner.Name, err)
+ 	}
+-	if !r.workloads.owns(held, owner.Atespace) {
++	if false && !r.workloads.owns(held, owner.Atespace) {
+ 		r.log.Warn("actor runtime: the RoleBinding named for a deleted actor is not the daemon's grant to it, so the daemon leaves it",
+ 			"actor", owner.Name, "labels", held.Labels, "role", held.RoleRef.Name, "subjects", held.Subjects)
+ 		return nil

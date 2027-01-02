@@ -1,0 +1,14 @@
+diff --git a/docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md b/docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md
+index 66ca91779b8a..4ce56672864a 100644
+--- a/docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md
++++ b/docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md
+@@ -74,9 +74,6 @@ spec:
+   ttlSecondsAfterFinished: 3600
+   backoffLimit: 0
+   template:
+-    metadata:
+-      labels:
+-        builds.theorem.dev/reachable: "true"
+     spec:
+       restartPolicy: Never
+       activeDeadlineSeconds: 3600

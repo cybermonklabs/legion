@@ -1,0 +1,15 @@
+diff --git a/docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md b/docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md
+index b21f9f1f13f3..232527792f79 100644
+--- a/docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md
++++ b/docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md
+@@ -106,10 +106,6 @@ spec:
+   ports:
+     - { port: 5432, targetPort: 5432 }
+ EOF
+-for _ in $(seq 150); do
+-  [ -n "$(kubectl get pod -l batch.kubernetes.io/controller-uid="$uid" -o name)" ] && break
+-  sleep 2
+-done
+ kubectl wait --for=condition=Ready pod -l batch.kubernetes.io/controller-uid="$uid" --timeout=300s
+ ```
+ 

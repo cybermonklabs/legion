@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/runtime/actors/workloads.go b/packages/daemon/internal/runtime/actors/workloads.go
+index 1e8ac3be056f..f1cc7b1a42a9 100644
+--- a/packages/daemon/internal/runtime/actors/workloads.go
++++ b/packages/daemon/internal/runtime/actors/workloads.go
+@@ -79,7 +79,7 @@ func newWorkloads(cfg *config.ActorWorkloads, client kubernetes.Interface, proje
+ 	replaced := func(old, updated any) {
+ 		before, err := meta.Accessor(old)
+ 		after, err2 := meta.Accessor(updated)
+-		if err != nil || err2 != nil || before.GetUID() != after.GetUID() {
++		if err != nil || err2 != nil || before.GetUID() == "" && after.GetUID() == "" {
+ 			touch(updated)
+ 		}
+ 	}
