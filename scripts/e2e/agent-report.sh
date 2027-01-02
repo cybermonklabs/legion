@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # One case of "a report arrives once" on staging, with a real agent.
 #
-#   agent-report.sh --program claude-code --case CASE --spec-file FILE --run-dir DIR
+#   agent-report.sh --program claude-code|omp --case CASE --spec-file FILE --run-dir DIR
 #   agent-report.sh --self-test
 #
-# The name after --program must be the program that the implementer runs: only the conversations of Claude Code can
-# be read. CASE is through or other, the two controls, or lost-answer, killed, refused, replaced, lost-disk-counted,
+# The name after --program must be the program that the implementer runs: only the conversations of Claude Code and Oh My
+# Pi can be read. CASE is through or other, the two controls, or lost-answer, killed, refused, replaced, lost-disk-counted,
 # lost-disk, lost-disk-unread, no-answer or no-answer-pull; the guide scripts/e2e/docs/agent-report.md says what each
 # does. AGENT_REPORT_HOLD is the seconds of the fault, of the watch after a lost pod, or of the watch after a save that
 # gets no final answer.
@@ -33,6 +33,9 @@ matched_in() {
 told_in() {
   jq '{worker: [.[] | select((.kind == "message" and (.text | test("A report that you saved was refused[.] The answer has the status [0-9]+: ")))
     or (.kind == "result" and (.text | test("dispatch report: refused [(][0-9]+[)]: ")))) | .text]}'
+}
+printed_in() {
+  jq '[.[] | select((.kind == "result" or (.kind == "message" and .name != "")) and (.text | contains("\"saved\":true"))) | .text]'
 }
 held_in() {
   jq --arg pod "$1" '[.[] | select((.msg | tostring | contains("the pod of this update round is held")) and .pod == $pod)] | last
@@ -447,6 +450,10 @@ self_test() {
   same "what the worker was told" \
     "$(told_in <<<"[$(said message 1 "$refusal"),$(said answer 2 "$refusal"),$(said result 3 "$first$no"),$(said result 4 'dispatch report: saved')]" | jq -c .)" \
     "$(told "$refusal" "$first$no" | jq -c .)"
+  local kept='{"key":"k","saved":true}'
+  same "what a command in the background printed" \
+    "$(printed_in <<<"[$(said result 1 "1 $kept"),$(said message 2 "2 $kept" | jq -c '.name = "agent"'),$(said message 3 "3 $kept" | jq -c '.name = ""'),$(said call 4 "4 $kept"),$(said answer 5 "5 $kept")]" | jq -r 'map(.[:1]) | join(" ")')" \
+    '1 2'
   local holds='{"msg":"supervise: the pod of this update round is held; the replacement waits","pod":"p","reportOwed":["implementer a","tester b"]}'
   same "why the pod stays" "$(held_in p <<<"[$holds,{\"msg\":\"x\",\"pod\":\"p\"}]" | jq -r .reason)" 'reportOwed: "implementer a","tester b"'
   same "nobody owes a report" "$(held_in p <<<"[$holds,$(jq -c 'del(.reportOwed)' <<<"$holds")]" | jq -r .reason)" 'reportOwed: nobody'
@@ -622,7 +629,10 @@ case $case in
   *) unknown "case '$case'" ;;
 esac
 [ -n "$program" ] && [ -n "$dir" ] && [ -r "$spec" ] || unknown "--program, --spec-file and --run-dir are needed"
-[ "$program" = claude-code ] || unknown "only the conversations of claude-code can be read, not those of $program"
+case $program in
+  claude-code | omp) ;;
+  *) unknown "only the conversations of claude-code and omp can be read, not those of $program" ;;
+esac
 [ -x "${AGENT_STAGING:-}" ] || unknown "AGENT_STAGING names no executable"
 hold=${AGENT_REPORT_HOLD:-$hold}
 
@@ -658,7 +668,7 @@ works() { work_now "$dir/before.json" && [ -n "$agents" ]; }
 look() {
   local saved running
   saved=$(staging read "$issue" saved) && running=$(program_now) || return 1
-  jq --arg running "$running" '{pod, agent: ($running == "claude-code"), reports}' <<<"$saved" >"$dir/disk-$1.json" && jq -s '[.[0][]?, .[1].reports[]] | unique' \
+  jq --argjson agent "$([ "$running" = "$program" ] && echo true || echo false)" '{pod, $agent, reports}' <<<"$saved" >"$dir/disk-$1.json" && jq -s '[.[0][]?, .[1].reports[]] | unique' \
     "$dir/seen.json" "$dir/disk-$1.json" >"$dir/seen-now.json" && mv "$dir/seen-now.json" "$dir/seen.json"
 }
 saved() { look before && jq -e 'any(.reports[]; .answer == null)' "$dir/disk-before.json" >/dev/null; }
@@ -675,8 +685,7 @@ gone() {
 github() { gh api --hostname github.com "$@"; }
 # published NAME: what the daemon sent about the issue, and the time of the reading.
 published() { staging read "$issue" published | jq --argjson at "$(date +%s)" '{$at, published: .}' >"$dir/published-$1.json"; }
-# printed: each answer of a command in the conversation that tells of a saved report.
-printed() { staging read "$issue" conversation | jq '[.[] | select(.kind == "result" and (.text | contains("\"saved\":true"))) | .text]' >"$dir/printed.json"; }
+printed() { staging read "$issue" conversation | printed_in >"$dir/printed.json"; }
 # watch SECONDS: reads Dispatch and the number of agents in the pod every 10 seconds, into between.json. A reading of
 # the agents that failed is null.
 watch() {
