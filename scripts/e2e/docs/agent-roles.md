@@ -14,6 +14,7 @@ There, a line that begins with `go` needs Go and no copy of the system.
 
 [`agent-roles-client.ts`](../agent-roles-client.ts) runs in the agent's pod, on the socket that the launcher opens for more ACP clients.
 It reads the conversation, writes messages as a person, and reads the name that the program gives itself.
+An agent in a turn refuses a message of a person, so the client sends the message again when that turn is over.
 That name must be exactly the one of the program.
 For another program than `claude`, `codex` and `omp`, `AGENT_ROLES_AGENT_NAME` gives it.
 So the script needs no code for the files of one program.
@@ -33,6 +34,8 @@ The issue texts are in `scripts/e2e/agent-roles-texts/`: `whole-issue.md` for th
 The script finds the daemon by its namespace and its Deployment.
 It finds the pod of the issue by the label `legion.dev/issue`, and the pod of the controller by `legion.dev/role=controller` and `legion.dev/project`.
 It needs exactly one running pod for each.
+An agent that starts while the pod runs takes a free place of it, and its directory has the name of that place.
+The script finds the place of a role in the daemon's claims, and stays with that agent when a second one of the role starts.
 The agents of the issue run in the container `roles`, the controller in the container `controller`, and both containers have Bun.
 
 The script finds out what the system can do, and keeps no list of it:
