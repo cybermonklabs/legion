@@ -37,6 +37,7 @@ type groupMover struct {
 	p         *programs
 	listeners []*programs
 	agents    []*agent
+	away      []*agent
 	roles     []string
 	inFlight  func() int64
 	note      roles.Group
@@ -62,9 +63,9 @@ func (m *groupMover) moves(t *testing.T, goal roles.GroupSide) {
 	received := m.cutsOff(t, goal)
 	m.awaitNote(t)
 
-	began := time.Now()
 	m.note.Side, m.note.From = roles.GroupMoving, from
 	m.writesNote(t)
+	began := time.Now()
 	left := m.cutsOff(t, from)
 	var mail []letter
 	var holders []rolelease.Lease
@@ -74,11 +75,13 @@ func (m *groupMover) moves(t *testing.T, goal roles.GroupSide) {
 		m.note.Place = left[len(left)-1]
 	} else {
 		m.awaitEveryCallToWait(t)
+		testwait.Eventually(t, "the service to go by the note of the stop", func() bool { return time.Since(began) >= serviceLooks })
 		place := received[0]
 		mail, place.Void = m.mailToTheListeners(t)
 		holders = m.holdersToTheListeners(t)
 		m.note.Place = place
 	}
+	m.bringsBack(t)
 	require.Equal(t, m.note.Number, m.p.group(t, bus.RoleGroupRest).Number, "the number of the stop that another program ended")
 	m.note.Side, m.note.From = goal, ""
 	m.writesNote(t)
@@ -87,6 +90,20 @@ func (m *groupMover) moves(t *testing.T, goal roles.GroupSide) {
 	m.empties(t, from, mail, holders)
 	m.note.Goal, m.note.StartedAt = "", time.Time{}
 	m.writesNote(t)
+}
+
+// bringsBack lets the agents that were away listen again while no side gives out a message. The relay sends ahead of
+// the answers, so an agent that came back later could get a newer message before one that it missed.
+func (m *groupMover) bringsBack(t *testing.T) {
+	t.Helper()
+	if len(m.away) == 0 {
+		return
+	}
+	m.awaitNoteRead(t)
+	for _, a := range m.away {
+		a.listens(t)
+	}
+	m.away = nil
 }
 
 func (m *groupMover) writesNote(t *testing.T) {
@@ -129,8 +146,18 @@ func (m *groupMover) cutsOff(t *testing.T, side roles.GroupSide) []rolelease.Pla
 // for a call shows it the note of a move and does not shorten that pause.
 const listenerLooks = 2 * time.Second
 
+// serviceLooks is how long the service goes by a note before it reads it again.
+const serviceLooks = 10 * time.Second
+
 // awaitNote returns once each listener goes by the newest note, and so reads the next one at its short pace.
 func (m *groupMover) awaitNote(t *testing.T) {
+	t.Helper()
+	m.awaitNoteRead(t)
+	seen := time.Now()
+	testwait.Eventually(t, "each listener to end the long pause that it was in", func() bool { return time.Since(seen) >= listenerLooks })
+}
+
+func (m *groupMover) awaitNoteRead(t *testing.T) {
 	t.Helper()
 	series := fmt.Sprintf("envoy_listener_role_group_number{group=%q,side=%q} %d\n", bus.RoleGroupRest, m.note.Side, m.note.Number)
 	for _, listener := range m.listeners {
@@ -139,13 +166,13 @@ func (m *groupMover) awaitNote(t *testing.T) {
 			return metrics, strings.Contains(metrics, series)
 		})
 	}
-	seen := time.Now()
-	testwait.Eventually(t, "each listener to end the long pause that it was in", func() bool { return time.Since(seen) >= listenerLooks })
 }
 
-// awaitEveryCallToWait returns once no call is inside the role service, whose own writes do not hold to the cutoffs here.
+// awaitEveryCallToWait returns once no call is or gets inside the role service, whose own writes do not hold to the
+// cutoffs here.
 func (m *groupMover) awaitEveryCallToWait(t *testing.T) {
 	t.Helper()
+	m.awaitNoteRead(t)
 	testwait.Until(t, "every call for a role to wait for the end of the stop", func() (string, bool) {
 		open, waiting := m.inFlight(), int64(0)
 		for _, listener := range m.listeners {
@@ -278,9 +305,19 @@ func (m *groupMover) isDone(t *testing.T, stored readMessage) bool {
 // awaitNothingUnread returns once the log has no message of the group that a listener would still give out.
 func (m *groupMover) awaitNothingUnread(t *testing.T) {
 	t.Helper()
-	testwait.Until(t, "the log to have no unread message of the group", func() (string, bool) {
-		left := m.unreadInTheLog(t, m.p.read(t, bus.Stream, "notifications.>", 1, func(_ *nats.Msg, _, behind uint64) bool { return behind == 0 }))
-		return fmt.Sprintf("%d are left", len(left)), len(left) == 0
+	var left []string
+	defer func() {
+		if t.Failed() {
+			t.Logf("unread in the log: %d messages, %q", len(left), left[:min(len(left), 10)])
+		}
+	}()
+	testwait.Eventually(t, "the log to have no unread message of the group", func() bool {
+		log := m.p.read(t, bus.Stream, "notifications.>", 1, func(_ *nats.Msg, _, behind uint64) bool { return behind == 0 })
+		left = nil
+		for _, one := range m.unreadInTheLog(t, log) {
+			left = append(left, fmt.Sprintf("%s to %s, first at %d", one.item.PayloadSummary, one.role.Key(), one.at))
+		}
+		return len(left) == 0
 	})
 }
 
