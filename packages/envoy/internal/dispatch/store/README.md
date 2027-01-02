@@ -254,13 +254,13 @@ Such a migration that locks one table or view sets `lock_timeout` to at most 3 s
 One that locks several never waits: behind `set local lock_timeout` it opens with `lock table … nowait` for all of them, one statement for each mode, and the runner tries again after a refusal.
 A partitioned table counts as several, and `lock table` on the parent takes its partitions.
 A migration that stops the reads of a table in `busy_tables.txt` locks no other table that stays, since those tables are seldom free together.
-It may drop tables that point to the busy one, because such a drop locks both.
-It first waits at most 500 ms for the busy table alone, and then takes the tables that it drops with `nowait`, with no other command before or between:
+It may drop tables that point to the busy one, or a foreign key to it from a table that stays, because each such drop locks both.
+It first waits at most 500 ms for the busy table alone, and then takes those other tables with `nowait`, with no other command before or between:
 
 ```sql
 set local lock_timeout = '500ms';
 lock table public.<busy> in access exclusive mode;
-lock table public.<dropped>, public.<dropped too> in access exclusive mode nowait;
+lock table public.<dropped>, public.<loses its key> in access exclusive mode nowait;
 ```
 
 Behind `nowait` for the busy table, the runner could use up its retries, since that table is seldom free at any one moment.
