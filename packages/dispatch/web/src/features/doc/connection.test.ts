@@ -106,6 +106,9 @@ test("pending document labels describe retained, read-only and unretained edits,
   expect(pendingNotice("connected", { ...retained, readOnly: true })).toBe(
     "2 edits saved in this browser can't be sent: this document is read-only."
   );
+  expect(pendingNotice("connected", { ...retained, readOnly: true, stored: false })).toBe(
+    "2 edits kept only in this tab can't be sent: this document is read-only."
+  );
   expect(pendingNotice("connecting", { ...retained, stored: false })).toBe(
     "Edits typed now will not survive a reload."
   );
@@ -2057,7 +2060,10 @@ test("each notice that can outlast an update refusal is followed by the refusal'
   const unkept = "Edits typed now will not survive a reload.";
   const standing: [ShownPending, string][] = [
     [{ ...base, count: 2, readOnly: true }, readOnly],
-    [{ ...base, count: 2, readOnly: true, stored: false }, readOnly],
+    [
+      { ...base, count: 2, readOnly: true, stored: false },
+      readOnly.replace("saved in this browser", "kept only in this tab"),
+    ],
     [{ ...base, stored: false }, unkept],
     [{ ...base, count: 2, stored: false }, unkept],
   ];

@@ -104,6 +104,8 @@ interface RestoredRow {
   sent: Uint8Array;
 }
 
+type RowContent = Pick<RestoredEdit, "key" | "kind" | "update">;
+
 interface KeptRepair {
   through: number;
   update: Uint8Array;
@@ -368,13 +370,16 @@ function cutBack(
   return recovered;
 }
 
-function planRefusal<Row extends Pick<RestoredRow, "recovery" | "stored" | "sent">>(
+function planRefusal<
+  Unit extends { update: Uint8Array },
+  Row extends Pick<RestoredRow, "recovery" | "stored" | "sent">,
+>(
   doc: Y.Doc,
   seed: ReadonlyMap<number, number>,
   repairs: readonly KeptRepair[],
-  units: readonly Uint8Array[],
+  units: readonly Unit[],
   restored: readonly Row[]
-): { recovery: Uint8Array; recoveryDrops: Row[]; recoveryParks: Row[]; tainted: boolean[] } {
+): { recovery: Uint8Array; recoveryDrops: Row[]; recoveryParks: Row[]; tainted: ReadonlySet<Unit> } {
   const from = new Map(seed);
   const excludes = (client: number, clock: number, length = 1): boolean => {
     const bound = from.get(client);
@@ -402,9 +407,9 @@ function planRefusal<Row extends Pick<RestoredRow, "recovery" | "stored" | "sent
       ranges.some((range) => excludes(client, range.clock, range.len))
     );
   const state = Y.encodeStateAsUpdate(doc);
-  const decoded = units.map((update) => Y.decodeUpdate(update));
-  const structLists = [Y.decodeUpdate(state).structs, ...decoded.map((unit) => unit.structs)];
-  const tainted = units.map(() => false);
+  const decoded = units.map((unit) => ({ unit, ...Y.decodeUpdate(unit.update) }));
+  const structLists = [Y.decodeUpdate(state).structs, ...decoded.map(({ structs }) => structs)];
+  const tainted = new Set<Unit>();
   let changed = true;
   while (changed) {
     changed = false;
@@ -415,18 +420,18 @@ function planRefusal<Row extends Pick<RestoredRow, "recovery" | "stored" | "sent
         }
       }
     }
-    decoded.forEach((unit, index) => {
-      if (tainted[index] || !touchesExcluded(unit)) {
-        return;
+    for (const update of decoded) {
+      if (tainted.has(update.unit) || !touchesExcluded(update)) {
+        continue;
       }
-      tainted[index] = true;
+      tainted.add(update.unit);
       changed = true;
-      for (const struct of unit.structs) {
+      for (const struct of update.structs) {
         if (!(struct instanceof Y.Skip)) {
           exclude(struct.id.client, struct.id.clock);
         }
       }
-    });
+    }
   }
 
   const cut = new Map<number, number>();
@@ -435,10 +440,10 @@ function planRefusal<Row extends Pick<RestoredRow, "recovery" | "stored" | "sent
   }
   const removed = repairDeletions(repairs);
   const carried = new Map<number, ClockRange[]>();
-  decoded.forEach((unit, index) => {
-    addDeletions(tainted[index] ? removed : carried, unit.ds.clients);
-  });
-  const inRefusedRows = structRanges(decoded.filter((_, index) => tainted[index]));
+  for (const { ds, unit } of decoded) {
+    addDeletions(tainted.has(unit) ? removed : carried, ds.clients);
+  }
+  const inRefusedRows = structRanges(decoded.filter(({ unit }) => tainted.has(unit)));
   const holdsMoreRefused = (update: DecodedUpdate): boolean =>
     [...structRanges([update])].some(([client, ranges]) => {
       const bound = from.get(client);
@@ -482,10 +487,10 @@ function withoutSetApart(
 ): Uint8Array | undefined {
   const inRow = structRanges([Y.decodeUpdate(row.update)]);
   const seed = new Map<number, number>();
-  const units: Uint8Array[] = [];
+  const units: RestoredEdit[] = [];
   const removed = new Map<number, ClockRange[]>();
-  for (const { kind, update } of setApart) {
-    const decoded = Y.decodeUpdate(update);
+  for (const apart of setApart) {
+    const decoded = Y.decodeUpdate(apart.update);
     const unsent = [...structRanges([decoded])].flatMap(([client, ranges]) =>
       ranges
         .filter(
@@ -497,23 +502,23 @@ function withoutSetApart(
         )
         .map(({ clock }) => [client, clock] as const)
     );
-    if (kind === "recovery" || unsent.length === 0) {
+    if (apart.kind === "recovery" || unsent.length === 0) {
       continue;
     }
     for (const [client, clock] of unsent) {
       seed.set(client, Math.min(clock, seed.get(client) ?? clock));
     }
-    units.push(update);
+    units.push(apart);
     addDeletions(removed, decoded.ds.clients);
   }
   if (units.length === 0) {
     return row.update;
   }
   const kept = Y.createDeleteSetFromStructStore(doc.store).clients;
-  for (const { kind, update } of sendable) {
-    if (kind !== "recovery") {
-      units.push(update);
-      addDeletions(kept, Y.decodeUpdate(update).ds.clients);
+  for (const other of sendable) {
+    if (other.kind !== "recovery") {
+      units.push(other);
+      addDeletions(kept, Y.decodeUpdate(other.update).ds.clients);
     }
   }
   const whole = new Y.Doc({ gc: false });
@@ -1064,92 +1069,6 @@ export function startPendingSync({
     }
   };
 
-  const forgetRefused = async (
-    dropped: (entry: RecordedUpdate) => boolean,
-    droppedHeld: ReadonlySet<(typeof derived)[number]>,
-    gone: ReadonlySet<string>
-  ): Promise<void> => {
-    for (const entry of recorded) {
-      if (dropped(entry)) {
-        persistedSeqByOrdinal.delete(entry.ordinal);
-      }
-    }
-    recorded = recorded.filter((entry) => !dropped(entry));
-    derived = derived.filter((entry) => !droppedHeld.has(entry));
-    restoredRows = restoredRows.filter((row) => !gone.has(keyText(row.key)));
-    sent = [];
-    lastRefused = undefined;
-    seed = undefined;
-    await report();
-  };
-
-  const refusedUnread = async (named: ReadonlyMap<number, number>): Promise<RefusalOutcome> => {
-    const restoredOrdinary = restoredRows.filter((row) => !row.recovery);
-    const held = derived;
-    const { recovery, recoveryDrops, recoveryParks, tainted } = planRefusal(
-      doc,
-      named,
-      repairs,
-      [
-        ...restoredOrdinary.map((row) => row.sent),
-        ...recorded.map((entry) => entry.update),
-        ...held.map((entry) => entry.update),
-      ],
-      restoredRows
-    );
-    const droppedRestored = restoredOrdinary.filter((_, index) => tainted[index]);
-    const droppedRecorded = new Set(
-      recorded.filter((_, index) => tainted[restoredOrdinary.length + index])
-    );
-    const droppedHeld = new Set(
-      held.filter((_, index) => tainted[restoredOrdinary.length + recorded.length + index])
-    );
-    const keptEdits = [
-      ...droppedRestored.map((row) => ({ key: row.key, update: row.sent })),
-      ...[...droppedRecorded].flatMap((entry) =>
-        entry.seq === undefined
-          ? []
-          : [
-              {
-                key: newFormKey(artifactId, doc.clientID, entry.seq),
-                unwritten: entry.stored === false,
-                update: entry.update,
-              },
-            ]
-      ),
-    ];
-    const kept = [
-      ...keptEdits,
-      ...recoveryParks.map((row) => ({
-        key: row.key,
-        kind: "recovery" as const,
-        update: row.stored,
-      })),
-    ];
-    if (kept.length > 0) {
-      await keepInMemory(artifactId, kept, deleteCount, writer);
-    }
-    const gone = new Set(
-      [...droppedRestored, ...recoveryParks, ...recoveryDrops].map((row) => keyText(row.key))
-    );
-    if (
-      recoveryParks.length > 0 ||
-      recoveryDrops.length > 0 ||
-      restoredRows.some((row) => !gone.has(keyText(row.key))) ||
-      recorded.some((entry) => !droppedRecorded.has(entry))
-    ) {
-      keepRecoveryInMemory(artifactId, recovery, deleteCount, writer);
-    }
-    await forgetRefused((entry) => droppedRecorded.has(entry), droppedHeld, gone);
-    const dropped = droppedRestored.length + droppedRecorded.size + recoveryParks.length;
-    return {
-      changed: dropped > 0 || droppedHeld.size > 0 || recoveryDrops.length > 0,
-      dropped,
-      kept: kept.length,
-      keptInTab: kept.length,
-    };
-  };
-
   return {
     socketOpened() {
       if (!destroyed) {
@@ -1309,134 +1228,126 @@ export function startPendingSync({
         if (destroyed) {
           return NOTHING_DROPPED;
         }
-        if (read === undefined) {
-          return await refusedUnread(named);
-        }
-        const [rows, setApart] = read;
+        const ownKey = (seq: number): PendingKey => newFormKey(artifactId, doc.clientID, seq);
+        const restoredOrdinary: readonly RowContent[] = restoredRows
+          .filter((row) => !row.recovery)
+          .map((row) => ({ key: row.key, update: row.sent }));
+        const rows: readonly RowContent[] = read?.[0] ?? restoredOrdinary;
         const stored = rows.filter((row) => row.kind !== "recovery");
-        const storedSeqs = new Set(
-          stored.filter((row) => row.key[1] === doc.clientID).map((row) => row.key[2])
-        );
-        const unstored = recorded.filter(
-          (entry) => entry.stored !== true || entry.seq === undefined || !storedSeqs.has(entry.seq)
-        );
-        const held = derived;
         const storedKeys = new Set(stored.map((row) => keyText(row.key)));
-        const takenElsewhere = restoredRows.filter(
-          (row) => !row.recovery && !storedKeys.has(keyText(row.key))
+        const unstored = recorded.filter(
+          (entry) =>
+            entry.stored !== true ||
+            entry.seq === undefined ||
+            !storedKeys.has(keyText(ownKey(entry.seq)))
         );
+        const takenElsewhere = restoredOrdinary.filter((row) => !storedKeys.has(keyText(row.key)));
         const { recovery, recoveryDrops, recoveryParks, tainted } = planRefusal(
           doc,
           named,
           repairs,
-          [
-            ...stored.map((row) => row.update),
-            ...unstored.map((entry) => entry.update),
-            ...held.map((entry) => entry.update),
-            ...takenElsewhere.map((row) => row.sent),
-          ],
+          [...stored, ...unstored, ...derived, ...takenElsewhere],
           restoredRows
         );
-        const droppedUnstored = new Set(
-          unstored.filter((_, index) => tainted[stored.length + index])
-        );
-        const droppedHeld = new Set(
-          held.filter((_, index) => tainted[stored.length + unstored.length + index])
-        );
-        const droppedElsewhere = takenElsewhere
-          .filter((_, index) => tainted[stored.length + unstored.length + held.length + index])
-          .map((row) => ({ key: row.key, update: row.sent }));
-        const elsewhere = [
-          ...droppedElsewhere,
-          ...[...droppedUnstored].flatMap((entry) =>
-            entry.stored === true && entry.seq !== undefined
-              ? [{ key: newFormKey(artifactId, doc.clientID, entry.seq), update: entry.update }]
-              : []
-          ),
-        ];
-        const setApartKeys = new Set(setApart.map((row) => keyText(row.key)));
-        const takenOut = elsewhere.filter((row) => !setApartKeys.has(keyText(row.key)));
-        const heldHere = new Set(restoredRows.map((row) => keyText(row.key)));
-        const appliedAgain = stored.filter(
-          (row, index) =>
-            tainted[index] &&
-            row.key[1] !== doc.clientID &&
-            !heldHere.has(keyText(row.key)) &&
-            takenOut.some(({ update }) => sameBytes(update, row.update))
-        );
-        const parkedRows = stored.filter(
-          (row, index) => tainted[index] && !appliedAgain.includes(row)
-        );
-        const park = [...parkedRows.map((row) => row.key), ...recoveryParks.map((row) => row.key)];
-        const unwritten = [...droppedUnstored].flatMap((entry) =>
-          entry.stored === false && entry.seq !== undefined
-            ? [
-                {
-                  key: newFormKey(artifactId, doc.clientID, entry.seq),
-                  unwritten: true,
-                  update: entry.update,
-                },
-              ]
+        const droppedUnstored = unstored.filter((entry) => tainted.has(entry));
+        const rowsOnceWritten = droppedUnstored.flatMap((entry) =>
+          entry.stored === true && entry.seq !== undefined
+            ? [{ key: ownKey(entry.seq), update: entry.update }]
             : []
         );
-        let replaced = true;
-        try {
-          await edits.replace({
-            add: [{ kind: "recovery", update: recovery }],
-            drop: recoveryDrops.map((row) => row.key),
-            park,
-          });
-        } catch (error) {
-          replaced = false;
-          console.error("Could not keep the browser's refused document edits apart", error);
+        const unwritten = droppedUnstored.flatMap((entry) =>
+          entry.stored === false && entry.seq !== undefined
+            ? [{ key: ownKey(entry.seq), unwritten: true, update: entry.update }]
+            : []
+        );
+        const droppedElsewhere = takenElsewhere.filter((row) => tainted.has(row));
+        const elsewhere = [...droppedElsewhere, ...(read === undefined ? [] : rowsOnceWritten)];
+        const setApartKeys = new Set(read?.[1].map((row) => keyText(row.key)));
+        const takenOut = elsewhere.filter((row) => !setApartKeys.has(keyText(row.key)));
+        const heldHere = new Set(restoredRows.map((row) => keyText(row.key)));
+        const appliedAgain = new Set(
+          stored.filter(
+            (row) =>
+              tainted.has(row) &&
+              row.key[1] !== doc.clientID &&
+              !heldHere.has(keyText(row.key)) &&
+              takenOut.some(({ update }) => sameBytes(update, row.update))
+          )
+        );
+        const droppedStored = stored.filter((row) => tainted.has(row) && !appliedAgain.has(row));
+        const apart = [
+          ...droppedStored,
+          ...(read === undefined ? rowsOnceWritten : []),
+          ...recoveryParks.map((row) => ({
+            key: row.key,
+            kind: "recovery" as const,
+            update: row.stored,
+          })),
+        ];
+        let replaced = read !== undefined;
+        if (replaced) {
+          try {
+            await edits.replace({
+              add: [{ kind: "recovery", update: recovery }],
+              drop: recoveryDrops.map((row) => row.key),
+              park: apart.map((row) => row.key),
+            });
+          } catch (error) {
+            replaced = false;
+            console.error("Could not keep the browser's refused document edits apart", error);
+          }
         }
         if (unwritten.length > 0) {
           await keepInMemory(artifactId, unwritten, deleteCount, writer);
         }
+        const gone = new Set(
+          [...apart, ...elsewhere, ...recoveryDrops].map((row) => keyText(row.key))
+        );
+        const isGone = (entry: RecordedUpdate): boolean =>
+          tainted.has(entry) || (entry.seq !== undefined && gone.has(keyText(ownKey(entry.seq))));
         if (!replaced) {
-          const keptRows = [
-            ...parkedRows.map((row) => ({ key: row.key, update: row.update })),
-            ...recoveryParks.map((row) => ({
-              key: row.key,
-              kind: "recovery" as const,
-              update: row.stored,
-            })),
-          ];
-          if (keptRows.length > 0) {
-            await keepInMemory(artifactId, keptRows, deleteCount, writer);
+          if (apart.length > 0) {
+            await keepInMemory(artifactId, apart, deleteCount, writer);
           }
-          if (
-            recoveryParks.length > 0 ||
-            recoveryDrops.length > 0 ||
-            unstored.some(
-              (entry, index) => entry.stored === false && !tainted[stored.length + index]
-            )
-          ) {
+          const sendableOnlyHere =
+            read === undefined
+              ? restoredRows.some((row) => !gone.has(keyText(row.key))) ||
+                recorded.some((entry) => !isGone(entry))
+              : unstored.some((entry) => entry.stored === false && !isGone(entry));
+          if (recoveryParks.length > 0 || recoveryDrops.length > 0 || sendableOnlyHere) {
             keepRecoveryInMemory(artifactId, recovery, deleteCount, writer);
           }
         }
-        const gone = new Set(
-          [...park, ...[...droppedElsewhere, ...recoveryDrops].map((row) => row.key)].map(keyText)
-        );
-        const parkedSeqs = new Set(
-          parkedRows.filter((row) => row.key[1] === doc.clientID).map((row) => row.key[2])
-        );
-        await forgetRefused(
-          (entry) =>
-            droppedUnstored.has(entry) || (entry.seq !== undefined && parkedSeqs.has(entry.seq)),
-          droppedHeld,
-          gone
-        );
+        const changed =
+          gone.size > 0 ||
+          droppedUnstored.length > 0 ||
+          derived.some((entry) => tainted.has(entry));
+        for (const entry of recorded) {
+          if (isGone(entry)) {
+            persistedSeqByOrdinal.delete(entry.ordinal);
+          }
+        }
+        recorded = recorded.filter((entry) => !isGone(entry));
+        derived = derived.filter((entry) => !tainted.has(entry));
+        restoredRows = restoredRows.filter((row) => !gone.has(keyText(row.key)));
+        sent = [];
+        lastRefused = undefined;
+        seed = undefined;
+        await report();
         return {
-          changed: gone.size > 0 || droppedUnstored.size > 0 || droppedHeld.size > 0,
-          dropped: park.length + droppedUnstored.size + droppedElsewhere.length,
+          changed,
+          dropped:
+            droppedStored.length +
+            droppedUnstored.length +
+            droppedElsewhere.length +
+            recoveryParks.length,
           kept:
-            park.length +
+            apart.length +
             unwritten.length +
             elsewhere.length -
             takenOut.length +
-            appliedAgain.length,
-          keptInTab: unwritten.length + (durable && replaced ? 0 : park.length),
+            appliedAgain.size,
+          keptInTab: unwritten.length + (durable && replaced ? 0 : apart.length),
         };
       } catch (error) {
         console.error("Could not keep the browser's refused document edits apart", error);
