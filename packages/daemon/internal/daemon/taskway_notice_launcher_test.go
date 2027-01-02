@@ -72,7 +72,7 @@ func TestTheLauncherHearsOfTheNoticeAgainOnlyAfterAFailure(t *testing.T) {
 		"the run has no agent open":              {runtime.ErrAgentNotOpen, true},
 		"the launcher did not answer":            {errors.Join(runtime.ErrOrderUnanswered, context.DeadlineExceeded), true},
 		"the launcher takes no such word":        {fmt.Errorf("%w: %s", runtime.ErrOrderNotTaken, shimwire.LauncherOrderTaskWaits), false},
-		"the run has another session of its own": {&shimwire.LauncherOrderError{Code: shimwire.OrderStale, Message: "ses_2 is open."}, false},
+		"the run has another session of its own": {fmt.Errorf("%w: ses_2 is open", runtime.ErrOrderStale), false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
