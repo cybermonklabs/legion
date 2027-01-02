@@ -154,8 +154,11 @@ func (s *Service) installPageUpdateCheck(room string, doc *crdt.Doc) *heldSizes 
 		judge.replayInStages(doc)
 	}
 	doc.SetGuardedRefusalNote(func(view *crdt.ApplyView, items []crdt.ID, cause error) {
-		s.refuseMessages(room, judge, judge.refusedBy(items, nil),
-			refusalDecision{items: items, cause: cause, alone: refusesOnlyItems(cause), applied: view.StateVector()})
+		decision := refusalDecision{items: items, cause: cause, alone: refusesOnlyItems(cause), applied: view.StateVector()}
+		if textLimitRefusalIn(cause) != nil {
+			decision.follows = judge.seq
+		}
+		s.refuseMessages(room, judge, judge.refusedBy(items, nil), decision)
 		judge.messages.shrank = true
 		judge.reportProgress()
 	})
@@ -186,6 +189,13 @@ func refusesOnlyItems(cause error) bool {
 type refusedSuffixError struct {
 	pairs    [][2]uint64
 	tooLarge bool
+}
+
+func (r *refusedSuffixError) storedIn(refused map[crdt.ClientID]uint64) bool {
+	return !slices.ContainsFunc(r.pairs, func(pair [2]uint64) bool {
+		clock, stored := refused[crdt.ClientID(pair[0])]
+		return !stored || clock > pair[1]
+	})
 }
 
 // Error starts with the close reason of a refusal for size, as textLimitRefusal's does:
@@ -415,6 +425,9 @@ func (s *Service) refusePageUpdate(info websocket.PeerUpdateInfo, answer error) 
 		if pastWork(err) {
 			s.log().Warn("dispatch: a page's document update is not confirmed, since its work passes the bound on one message",
 				"room", info.Room, "connection", connection, "actor", actor, "error", LoggedError(err))
+		} else if errors.Is(err, errUncoveredText) {
+			s.log().Warn("dispatch: a page's deletion is not confirmed, since the text that it makes visible takes the document past its size limit",
+				"room", info.Room, "connection", connection, "actor", actor)
 		}
 		return answer
 	}
@@ -459,18 +472,19 @@ func (s *Service) refusePastWork(info websocket.PeerUpdateInfo, err error) error
 	if !pastWork(err) || judge == nil {
 		return err
 	}
-	ranges, unread := insertedRanges(info.Update)
+	content, unread := crdt.ContentIDsFromUpdateV1(info.Update)
 	if unread != nil {
 		return err
 	}
+	repeats := repeatedEdit{ranges: guardedRangesOf(content.Inserts), deletes: guardedRangesOf(content.Deletes)}
 	var holds crdt.StateVector
 	info.Doc.View(func(view *crdt.ApplyView) { holds = view.StateVector() })
-	items := itemsBesideWaiting(ranges, holds, judge.waitingRanges())
+	items := itemsBesideWaiting(repeats, holds, judge.waitingEdits())
 	if len(items) == 0 {
 		return err
 	}
 	stored := s.refuseMessages(info.Room, judge, judge.refusedBy(items, nil),
-		refusalDecision{items: items, cause: err, alone: true, applied: holds, repeats: ranges, sender: socketAdmissionOf(info.Context)})
+		refusalDecision{items: items, cause: err, alone: true, applied: holds, repeats: &repeats, sender: socketAdmissionOf(info.Context)})
 	return &crdt.RefusedItemsError{Items: items, Cause: &decidedRefusal{error: err, stored: stored}}
 }
 
@@ -545,6 +559,9 @@ func insertedMembershipCheck(fragment *crdt.YXmlFragment, holds *heldSizes, hook
 		locations := membershipLocations{view: view, root: fragment, memo: make(map[crdt.SharedType]membershipLocation)}
 		var refusal pageUpdateRefusal
 		shown := 0
+		if judge != nil {
+			judge.messages.bound = textBound{}
+		}
 		seen := make(map[crdt.SharedType]bool)
 		parents := view.ChangedTypes()
 		for at := 0; at < len(parents); at++ {
@@ -562,6 +579,9 @@ func insertedMembershipCheck(fragment *crdt.YXmlFragment, holds *heldSizes, hook
 					continue
 				}
 				shown += shownBytes(parent, item.Key, item.Content, item.Type)
+				if judge != nil {
+					judge.messages.bound.note(judge, view, parent, place.depth, item)
+				}
 				hooks.runPageCheckJudged(item)
 				var rule error
 				var inserted string
@@ -623,6 +643,7 @@ func insertedMembershipCheck(fragment *crdt.YXmlFragment, holds *heldSizes, hook
 			}
 		}
 		if judge != nil {
+			judge.messages.bound.noteDeleted(judge, view)
 			judge.messages.shown = shown
 		}
 		refusal.failures = append(refusal.failures, namelessFields(view)...)
