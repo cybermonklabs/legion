@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
+	"github.com/sjawhar/envoy/internal/cipher/natslogin"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -42,7 +43,7 @@ type looksRig struct {
 func newLooksRig(t *testing.T) *looksRig {
 	t.Helper()
 	st := storetest.Open(t)
-	schema, err := migratedSchema(t.Context(), st)
+	schema, err := natslogin.MigratedSchema(t.Context(), st)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -660,7 +661,7 @@ func TestTheBrokersSweepDeletesThePathsThatWereCutADayAgo(t *testing.T) {
 	swept := make(chan struct{})
 	go func() {
 		defer close(swept)
-		newSessionPaths(r.ends.Pool, r.ends.Schema, config.NATSSessionPaths{}, false, nil).sweep(ctx, time.Hour)
+		natslogin.NewPaths(r.ends.Pool, r.ends.Schema, config.NATSSessionPaths{}, false, nil).Sweep(ctx, time.Hour)
 	}()
 	testwait.Until(t, "the sweep to leave the newer row alone", func() ([]int64, bool) {
 		var left []int64
@@ -694,7 +695,7 @@ func TestTheOperatorEndsAnAWSRoleOnlyWhereTheHubTakesOne(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	login := &loginDatabase{Database: &logindb.Database{}}
+	login := &natslogin.Database{Database: &logindb.Database{}}
 	account, pods, err := endRoutes(config.NATSCallout{}, settings, login).Account(role)
 	if want := (identity.Account{Kind: "aws", Address: role}); err != nil || account != want || pods {
 		t.Errorf("Account(%s) = %v, %v, %v; want %v, whose tokens can end", role, account, pods, err, want)

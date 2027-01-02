@@ -4,20 +4,20 @@
 # must fail: TestAPersonWhoBecomesLimitedComesBackLimited/colleague-without-a-row
 --- a/packages/envoy/cmd/cipherd/main.go
 +++ b/packages/envoy/cmd/cipherd/main.go
-@@ -628,7 +628,15 @@
+@@ -611,7 +611,15 @@
+ 		slog.Info("NATS auth service", "state", "on", "services", len(cfg.NATS.Services), "edge_listeners", len(edgeListeners), "account", cfg.NATS.Account,
  			"clickhouse", cfg.NATS.ClickHouseIssuer != "", "legion_projects", cfg.NATS.Protected.Projects(),
  			"listener_machine_ids", cfg.NATS.Protected.ListenerMachineIDs())
- 		deps := natscallout.Deps{
--			Introspect: introspect, ServiceToken: natsTokens.Verify,
-+			Introspect: func(ctx context.Context, token string) (oauthwire.Introspection, error) {
-+				answer, err := introspect(ctx, token)
-+				if err == nil && answer.Person != "" {
-+					if member, unread := exchangeConfig.Member(ctx, answer.Person); unread != nil || member != "full" {
-+						return answer, errors.New("the token's person is not a full member now")
-+					}
+-		deps := login.Deps(identities, introspect)
++		deps := login.Deps(identities, func(ctx context.Context, token string) (oauthwire.Introspection, error) {
++			answer, err := introspect(ctx, token)
++			if err == nil && answer.Person != "" {
++				if member, unread := exchangeConfig.Member(ctx, answer.Person); unread != nil || member != "full" {
++					return answer, errors.New("the token's person is not a full member now")
 +				}
-+				return answer, err
-+			}, ServiceToken: natsTokens.Verify,
- 			DaemonProjects: identities.Registry.ProjectsForAccount,
- 			Paths:          paths.atTheHub, NativeGrant: natsgrant.NativeSession, Lists: paths.holdList, Label: login.connectionLabel,
- 			Log: slog.Default(), Metrics: natsMetrics,
++			}
++			return answer, err
++		})
+ 		if cfg.NATS.HoldRead {
+ 			deps.Hold = natscallout.NewHoldView(natshold.ReadTogether(holdPool, login.Database.Schema, cfg.NATS.HoldPoolSize), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)
+ 		}

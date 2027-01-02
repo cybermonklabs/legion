@@ -1,19 +1,29 @@
 # nats-cut-ends-pool-after-the-start: the pool for the read of the ended pods and accounts opens after the start has waited for the pools, so a service that signs in first after a start waits for a connection and is refused.
 # package: ./cmd/cipherd/
 # must fail: TestACopyOpensThePoolsOfASignInWholeOnlyForAHub/a-hub-before-its-first-sign-in
---- a/packages/envoy/cmd/cipherd/main.go
-+++ b/packages/envoy/cmd/cipherd/main.go
-@@ -274,12 +274,12 @@
- 		fatal(err)
- 		defer holdPool.Close()
+--- a/packages/envoy/internal/cipher/natslogin/login.go
++++ b/packages/envoy/internal/cipher/natslogin/login.go
+@@ -68,13 +68,6 @@
  	}
-+	fatal(login.start(ctx))
- 	if cfg.NATS.Enabled() && cfg.NATS.ServerNames != nil {
- 		endsPool, err = login.OpenPool("the ended pods and accounts", endsPoolSize, ends.Store{Schema: login.Schema}.PrepareIsEnded)
- 		fatal(err)
- 		defer endsPool.Close()
- 	}
--	fatal(login.start(ctx))
- 	holdFloor := &signedrecord.Floor{}
- 	// BROKER_SECRETS_PREFIX: the namespace of the agent secrets. Required. With
- 	// aws-secrets-manager, a Secrets Manager name prefix ending in "/" (for example
+ 	login := &Login{Database: database, Metrics: measured, options: options, Paths: NewPaths(pathPool, database.Schema, nats.SessionPaths, nats.ServerNames != nil, measured)}
+ 	login.Paths.Store.PoolReadsByKey = pathPool != database.Pool
+-	if nats.Enabled() && nats.ServerNames != nil {
+-		login.Ends, err = database.OpenPool("the ended pods and accounts", EndsPoolSize, ends.Store{Schema: database.Schema}.PrepareIsEnded)
+-		if err != nil {
+-			login.Close()
+-			return nil, err
+-		}
+-	}
+ 	WatchPool(options.Registry, pathPool, database.Pool)
+ 	return login, nil
+ }
+@@ -82,6 +75,9 @@
+ // Deps is what a sign-in at today's servers is decided by. introspect is how this program asks about a token.
+ func (l *Login) Deps(identities identityboot.Boot, introspect func(context.Context, string) (oauthwire.Introspection, error)) natscallout.Deps {
+ 	nats := l.options.NATS
++	if nats.ServerNames != nil {
++		l.Ends, _ = l.Database.OpenPool("the ended pods and accounts", EndsPoolSize, ends.Store{Schema: l.Database.Schema}.PrepareIsEnded)
++	}
+ 	deps := natscallout.Deps{
+ 		Introspect: introspect, ServiceToken: natscallout.PlatformTokens{Verifiers: identities.Registry.Callers(identity.UseNATS)}.Verify,
+ 		DaemonProjects: identities.Registry.ProjectsForAccount,

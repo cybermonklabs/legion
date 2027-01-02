@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "signin",
+    srcs = ["signin.go"],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/store/signin",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/awssdk",
+        "//packages/envoy/internal/cipher/store",
+        "@com_github_aws_aws_sdk_go_v2//aws",
+        "@com_github_aws_aws_sdk_go_v2_feature_rds_auth//:auth",
+    ],
+)
+
+go_test(
+    name = "signin_test",
+    size = "small",
+    srcs = ["signin_test.go"],
+    embed = [":signin"],
+    deps = ["@com_github_aws_aws_sdk_go_v2//aws"],
+)

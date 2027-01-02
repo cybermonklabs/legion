@@ -84,6 +84,18 @@ linters:
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/catchup$", desc: "privatelist serves each service that judges by the list, so it imports nothing of the read service"}
             - {pkg: "github.com/sjawhar/envoy/internal/catchup/", desc: "privatelist serves each service that judges by the list, so it imports nothing of the read service"}
+        natslogin:
+          list-mode: lax
+          files:
+            - "**/internal/cipher/natslogin/**"
+            - "!$test"
+          deny:
+            - {pkg: "github.com/sjawhar/envoy/internal/cipher/oauth$", desc: "natslogin serves each program that decides the sign-ins of the hub, so it imports neither the token service nor the API of the broker"}
+            - {pkg: "github.com/sjawhar/envoy/internal/cipher/oauth/", desc: "natslogin serves each program that decides the sign-ins of the hub, so it imports neither the token service nor the API of the broker"}
+            - {pkg: "github.com/sjawhar/envoy/internal/cipher/api$", desc: "natslogin serves each program that decides the sign-ins of the hub, so it imports neither the token service nor the API of the broker"}
+            - {pkg: "github.com/sjawhar/envoy/internal/cipher/api/", desc: "natslogin serves each program that decides the sign-ins of the hub, so it imports neither the token service nor the API of the broker"}
+            - {pkg: "github.com/sjawhar/envoy/internal/cipher/oauthstore$", desc: "natslogin serves each program that decides the sign-ins of the hub, so it imports neither the token service nor the API of the broker"}
+            - {pkg: "github.com/sjawhar/envoy/internal/cipher/oauthstore/", desc: "natslogin serves each program that decides the sign-ins of the hub, so it imports neither the token service nor the API of the broker"}
         platform:
           list-mode: lax
           files:

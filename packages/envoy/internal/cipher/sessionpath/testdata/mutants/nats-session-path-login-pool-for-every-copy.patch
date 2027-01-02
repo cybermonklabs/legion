@@ -1,14 +1,14 @@
 # nats-session-path-login-pool-for-every-copy: a copy of the broker that serves no hub opens the pool of the sign-in too, and keeps its connections open.
 # package: ./cmd/cipherd/
 # must fail: TestACopyOpensThePoolsOfASignInWholeOnlyForAHub/no-hub
---- a/packages/envoy/cmd/cipherd/main.go
-+++ b/packages/envoy/cmd/cipherd/main.go
-@@ -264,7 +264,7 @@
- 	fatal(err)
- 	defer login.Close()
- 	pathPool, holdPool, endsPool := login.Pool, login.Pool, login.Pool
--	if cfg.NATS.Enabled() {
-+	if cfg.NATS.PathPoolSize > 0 {
- 		pathPool, err = login.OpenPool("the sessions' mail paths", cfg.NATS.PathPoolSize, preparesASignIn(login.Schema))
- 		fatal(err)
- 		defer pathPool.Close()
+--- a/packages/envoy/internal/cipher/natslogin/login.go
++++ b/packages/envoy/internal/cipher/natslogin/login.go
+@@ -59,7 +59,7 @@
+ 		return nil, err
+ 	}
+ 	pathPool := database.Pool
+-	if nats.Enabled() {
++	if nats.PathPoolSize > 0 {
+ 		pathPool, err = database.OpenPool("the sessions' mail paths", nats.PathPoolSize, PrepareSignIn(database.Schema))
+ 		if err != nil {
+ 			database.Close()

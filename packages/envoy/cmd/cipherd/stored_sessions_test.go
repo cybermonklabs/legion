@@ -16,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -45,10 +44,10 @@ func countUnusable(t *testing.T, db *pgxpool.Pool) (int, error) {
 	return n, err
 }
 
-func loginIn(db *pgxpool.Pool) *loginDatabase {
-	login := &loginDatabase{Database: &logindb.Database{Pool: db}, ready: make(chan struct{})}
-	close(login.ready)
-	return login
+func already() <-chan struct{} {
+	ready := make(chan struct{})
+	close(ready)
+	return ready
 }
 
 func TestCountUnusableStoredSessionsCountsOnlyNamesTheRuleRefuses(t *testing.T) {
@@ -114,7 +113,7 @@ func TestLogUnusableStoredSessionsLogsTheCountAlone(t *testing.T) {
 	seedEnrollmentSessionName(t, db, "session\u202eb")
 	capture := &logtest.Recorder{}
 	registry := metrics.New()
-	logUnusableStoredSessions(t.Context(), db, loginIn(db), registry, slog.New(capture))
+	logUnusableStoredSessions(t.Context(), db, db, already(), registry, slog.New(capture))
 	const gauge = "broker_unusable_stored_session_names"
 	testwait.Until(t, "the startup count to appear in the gauge", func() (string, bool) {
 		text := string(registry.Text(gauge))
@@ -147,8 +146,8 @@ func TestTheCensusOfTheBrokersOwnTablesDoesNotWaitForTheLoginsDatabase(t *testin
 		t.Fatal(err)
 	}
 	capture, registry := &logtest.Recorder{}, metrics.New()
-	login := &loginDatabase{Database: &logindb.Database{Pool: loginPool}, ready: make(chan struct{})}
-	logUnusableStoredSessions(t.Context(), broker, login, registry, slog.New(capture))
+	ready := make(chan struct{})
+	logUnusableStoredSessions(t.Context(), broker, loginPool, ready, registry, slog.New(capture))
 	const gauge = "broker_unusable_stored_session_names"
 	awaitCount := func(when string, want int) {
 		t.Helper()
@@ -158,7 +157,7 @@ func TestTheCensusOfTheBrokersOwnTablesDoesNotWaitForTheLoginsDatabase(t *testin
 		})
 	}
 	awaitCount("of the broker's own tables while the login's database is away", 1)
-	close(login.ready)
+	close(ready)
 	awaitCount("of all tables once the login's database is there", 2)
 	var counts []int64
 	for _, record := range capture.Records() {
@@ -217,7 +216,7 @@ func TestLogUnusableStoredSessionsDescribesEachNameWithoutIt(t *testing.T) {
 	}
 	t.Cleanup(db.Close)
 	capture := &logtest.Recorder{}
-	logUnusableStoredSessions(t.Context(), db, loginIn(db), metrics.New(), slog.New(capture))
+	logUnusableStoredSessions(t.Context(), db, db, already(), metrics.New(), slog.New(capture))
 	const message = "broker: a stored session name the session rule refuses"
 	lines := map[string]map[string]slog.Value{}
 	testwait.Until(t, "a line that describes each refused name", func() (string, bool) {
