@@ -216,11 +216,16 @@ func TestAByteOrderMarkRightOutsideAMarkIsWrittenAsItsCode(t *testing.T) {
 	var rows []row
 	for delimiter, mark := range marks {
 		marked := func(value string) *Node { return &Node{Type: "text", Text: value, Marks: []Mark{mark}} }
+		code := &Node{Type: "text", Text: "b", Marks: []Mark{mark, {Type: "inlineCode"}}}
+		sortMarks(code.Marks)
 		rows = append(rows,
 			row{[]*Node{text("a\ufeff"), marked("!b")}, "a&#65279;" + delimiter + "!b" + delimiter + "\n"},
 			row{[]*Node{marked("b!"), text("\ufeffa")}, delimiter + "b!" + delimiter + "&#65279;a\n"},
 			row{[]*Node{text("a\\\ufeff"), marked("!b")}, `a\\&#65279;` + delimiter + "!b" + delimiter + "\n"},
 			row{[]*Node{marked("b\\"), text("\ufeffa")}, delimiter + `b\\` + delimiter + "&#65279;a\n"},
+			row{[]*Node{text("a\ufeff"), code}, "a&#65279;" + delimiter + "`b`" + delimiter + "\n"},
+			row{[]*Node{code, text("\ufeffa")}, delimiter + "`b`" + delimiter + "&#65279;a\n"},
+			row{[]*Node{text("a\\\ufeff"), code}, `a\\&#65279;` + delimiter + "`b`" + delimiter + "\n"},
 		)
 	}
 	rendered := make([]string, len(rows))
