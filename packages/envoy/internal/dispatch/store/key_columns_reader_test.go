@@ -59,6 +59,10 @@ func TestAKeyColumnComesWithTheReadRolesRight(t *testing.T) {
 			}
 			execScriptBeforeRightsRead(t, st, what, statement)
 		}
+		if migration.Name == "20261225115754_merge_bot_build_tester.up.sql" {
+			execFixture(t, t.Context(), st, "remove the grant added by "+migration.Name,
+				`revoke select (recorded_at) on public.merge_bot_build_journal from dispatch_reader`)
+		}
 		unread := readUnreadColumns(t, st.Pool, migration.Name)
 		fresh := slices.DeleteFunc(slices.Clone(unread), func(column string) bool { return slices.Contains(before, column) })
 		if len(fresh) != 0 && slices.Contains(named, migration.Name) {
