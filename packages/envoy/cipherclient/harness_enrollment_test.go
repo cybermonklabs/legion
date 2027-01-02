@@ -120,7 +120,7 @@ func TestHarnessEnrollmentExporterIsSharedByBothEndsOfOneTLS13Connection(t *test
 	if !bytes.Equal(atServer, atClient) {
 		t.Fatal("the two ends of one connection derived different exporters for the same claim")
 	}
-	direct, err := client.ExportKeyingMaterial(HarnessEnrollmentExporterLabel, []byte(harnessTestClaim), 32)
+	direct, err := client.ExportKeyingMaterial("EXPORTER-legion-harness-enrollment", []byte(harnessTestClaim), 32)
 	if err != nil || !bytes.Equal(direct, atClient) {
 		t.Fatalf("the exporter is not the connection's keying material for its label and claim: %v", err)
 	}
@@ -210,21 +210,20 @@ func TestSignHarnessEnrollmentProofSignsItsOwnConnectionsTarget(t *testing.T) {
 	replay := func(context.Context, string, time.Time) (bool, error) { return true, nil }
 	verifier := proof.Verifier{Skew: time.Minute, Lookup: lookup, Replay: replay}
 	now := time.Now()
+	route := "/v1/harness-enrollments/legion-demo-implementer/" + HarnessEnrollmentNonce(exporter)
 	cases := []struct {
 		name   string
 		broker string
 		target string
 	}{
-		{name: "the configured broker", broker: harnessTestBroker, target: harnessTarget(harnessTestBroker, harnessTestClaim, exporter)},
-		{name: "a broker with trailing slashes", broker: harnessTestBroker + "//", target: harnessTarget(harnessTestBroker, harnessTestClaim, exporter)},
-		{name: "a broker with a path", broker: harnessTestBroker + "/cipher/", target: harnessTarget(harnessTestBroker+"/cipher", harnessTestClaim, exporter)},
+		{name: "the configured broker", broker: harnessTestBroker, target: "https://broker.example" + route},
+		{name: "a broker with trailing slashes", broker: harnessTestBroker + "//", target: "https://broker.example" + route},
+		{name: "a broker host in mixed case", broker: "https://Broker.Example", target: "https://Broker.Example" + route},
+		{name: "a broker with an explicit port", broker: "https://broker.example:8443", target: "https://broker.example:8443" + route},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			if !strings.HasPrefix(c.target, "https://broker.example/") || !strings.Contains(c.target, "/v1/harness-enrollments/legion-demo-implementer/") {
-				t.Fatalf("the fixture target %q is not the harness enrollment route", c.target)
-			}
 			in := harnessSignInput{key: key, enrollmentID: harnessTestEnrollment, broker: c.broker, claim: harnessTestClaim, target: c.target, exporter: exporter}
 			signed, err := in.sign(now)
 			if err != nil || signed == "" {
@@ -297,6 +296,17 @@ func TestSignHarnessEnrollmentProofRefusesAndSignsNothingForAnyOtherTarget(t *te
 		{name: "another port", why: byTarget, change: func(in *harnessSignInput) {
 			in.target = harnessTarget(harnessTestBroker+":8443", harnessTestClaim, exporter)
 		}},
+		{name: "the broker's default port in the target", why: byTarget, change: func(in *harnessSignInput) {
+			in.target = harnessTarget(harnessTestBroker+":443", harnessTestClaim, exporter)
+		}},
+		{name: "the broker's host in another case in the target", why: byTarget, change: func(in *harnessSignInput) {
+			in.broker = "https://Broker.Example"
+			in.target = harnessTarget(harnessTestBroker, harnessTestClaim, exporter)
+		}},
+		{name: "the broker's port left out of the target", why: byTarget, change: func(in *harnessSignInput) {
+			in.broker = harnessTestBroker + ":8443"
+			in.target = harnessTarget(harnessTestBroker, harnessTestClaim, exporter)
+		}},
 		{name: "another scheme in the target", why: byTarget, change: func(in *harnessSignInput) {
 			in.target = harnessTarget("http://broker.example", harnessTestClaim, exporter)
 		}},
@@ -336,6 +346,14 @@ func TestSignHarnessEnrollmentProofRefusesAndSignsNothingForAnyOtherTarget(t *te
 		}},
 		{name: "a plain HTTP broker", why: byBroker, change: func(in *harnessSignInput) {
 			in.broker = "http://broker.example"
+			in.target = harnessTarget(in.broker, harnessTestClaim, exporter)
+		}},
+		{name: "a broker with a path", why: byBroker, change: func(in *harnessSignInput) {
+			in.broker = harnessTestBroker + "/cipher/"
+			in.target = harnessTarget(harnessTestBroker+"/cipher", harnessTestClaim, exporter)
+		}},
+		{name: "a broker with an escaped path", why: byBroker, change: func(in *harnessSignInput) {
+			in.broker = harnessTestBroker + "/%2F"
 			in.target = harnessTarget(in.broker, harnessTestClaim, exporter)
 		}},
 		{name: "a broker with a query", why: byBroker, change: func(in *harnessSignInput) {

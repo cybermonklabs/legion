@@ -53,6 +53,9 @@ func HarnessEnrollmentNonce(exporter []byte) string {
 // SignHarnessEnrollmentProof signs a proof for POST target with the enrolled key only when target is
 // the harness enrollment route of broker for claim and the nonce of this connection's exporter.
 // Otherwise it signs nothing, so a daemon cannot relay a proof for another connection, claim or broker.
+// broker must be an HTTPS URL with no path, kept byte for byte apart from its trailing slashes: the
+// broker checks a proof against its own public URL, which has no path, followed by the request's
+// path, so a proof for a URL under a path prefix or in another spelling would never verify there.
 func SignHarnessEnrollmentProof(key *ecdsa.PrivateKey, enrollmentID, broker, claim, target string, exporter []byte, now time.Time) (string, error) {
 	if key == nil || enrollmentID == "" {
 		return "", errors.New("the harness enrollment proof needs a live enrollment and its key")
@@ -62,7 +65,7 @@ func SignHarnessEnrollmentProof(key *ecdsa.PrivateKey, enrollmentID, broker, cla
 	}
 	base, ok := harnessEnrollmentBroker(broker)
 	if !ok {
-		return "", errors.New("the harness enrollment proof needs a configured HTTPS broker URL")
+		return "", errors.New("the harness enrollment proof needs a configured HTTPS broker URL with no path")
 	}
 	if !harnessEnrollmentClaim.MatchString(claim) {
 		return "", errors.New("the harness enrollment proof needs a valid claim")
@@ -77,7 +80,8 @@ func harnessEnrollmentBroker(raw string) (string, bool) {
 	broker := strings.TrimRight(raw, "/")
 	u, err := url.Parse(broker)
 	if err != nil || !u.IsAbs() || u.Scheme != "https" || u.Opaque != "" || u.Host == "" || u.Hostname() == "" ||
-		u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.ContainsAny(broker, "?#") {
+		u.User != nil || u.Path != "" || u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
+		strings.ContainsAny(broker, "?#") {
 		return "", false
 	}
 	return broker, true

@@ -36,10 +36,9 @@ func harnessTestEnrollment() HarnessLauncherEnrollment {
 
 type harnessLauncherRequest struct {
 	method        string
-	path          string
-	query         string
+	requestURI    string
 	authorization string
-	proof         string
+	proofs        []string
 	contentType   string
 	length        int64
 	body          []byte
@@ -66,10 +65,9 @@ func (s *harnessLauncherBrokerStub) serve(w http.ResponseWriter, r *http.Request
 	}
 	seen := harnessLauncherRequest{
 		method:        r.Method,
-		path:          r.URL.Path,
-		query:         r.URL.RawQuery,
+		requestURI:    r.RequestURI,
 		authorization: r.Header.Get("Authorization"),
-		proof:         r.Header.Get("Proof"),
+		proofs:        slices.Clone(r.Header.Values("Proof")),
 		contentType:   r.Header.Get("Content-Type"),
 		length:        r.ContentLength,
 		body:          body,
@@ -125,23 +123,31 @@ func TestHarnessLauncherVerificationUsesTheExactBrokerClaimAndConnection(t *test
 		t.Fatalf("the daemon sent %d requests, want 1", len(requests))
 	}
 	sent := requests[0]
-	if sent.method != http.MethodPost || sent.path != route+harnessTestNonce || sent.query != "" {
-		t.Fatalf("the daemon asked %s %s?%s", sent.method, sent.path, sent.query)
+	if sent.method != http.MethodPost || sent.requestURI != "/v1/harness-enrollments/"+harnessTestClaim+"/"+harnessTestNonce {
+		t.Fatalf("the daemon asked %s %q", sent.method, sent.requestURI)
 	}
-	if sent.authorization != "Bearer "+harnessTestToken || sent.proof != harnessTestProof {
-		t.Fatalf("the request carried Authorization %q and Proof %q, not the daemon's bearer and the relayed proof",
-			sent.authorization, sent.proof)
+	if sent.authorization != "Bearer "+harnessTestToken || len(sent.proofs) != 1 || sent.proofs[0] != harnessTestProof {
+		t.Fatalf("the request carried Authorization %q and Proof %q, not the daemon's bearer and the one relayed proof",
+			sent.authorization, sent.proofs)
 	}
 	if len(sent.body) != 0 || sent.length != 0 || sent.contentType != "" {
 		t.Fatalf("the daemon sent a body: %q, length %d, type %q", sent.body, sent.length, sent.contentType)
 	}
-	control, err := client.HTTP.Post(want, "application/json", strings.NewReader("{}"))
+	escapedTarget := "/v1/harness%2Denrollments/" + harnessTestClaim + "/" + harnessTestNonce + "?"
+	controlRequest, err := http.NewRequestWithContext(t.Context(), http.MethodPost, client.URL+escapedTarget, strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	controlRequest.Header.Set("Content-Type", "application/json")
+	controlRequest.Header["Proof"] = []string{harnessTestProof, harnessTestProof}
+	control, err := client.HTTP.Do(controlRequest)
 	if err != nil {
 		t.Fatal(err)
 	}
 	_ = control.Body.Close()
-	if withControl := stub.seen(); len(withControl) != 2 || string(withControl[1].body) != "{}" || withControl[1].contentType != "application/json" {
-		t.Fatal("the broker stub does not see a request body, so the empty body above proves nothing")
+	if withControl := stub.seen(); len(withControl) != 2 || string(withControl[1].body) != "{}" || withControl[1].contentType != "application/json" ||
+		withControl[1].requestURI != escapedTarget || len(withControl[1].proofs) != 2 {
+		t.Fatal("the broker stub does not see a request body, the raw request target or each Proof value, so the checks above prove nothing")
 	}
 	if _, err := client.VerifyHarnessLauncherEnrollment(t.Context(), harnessTestClaim, otherNonce, harnessTestProof); err == nil {
 		t.Fatal("the daemon accepted a redirected enrollment check")
@@ -164,9 +170,11 @@ func TestHarnessLauncherProofURLRefusesABadClaimNonceOrBroker(t *testing.T) {
 		nonce  string
 		want   string
 	}{
-		{broker: broker, claim: harnessTestClaim, nonce: harnessTestNonce, want: broker + "/v1/harness-enrollments/" + harnessTestClaim + "/" + harnessTestNonce},
-		{broker: broker + "//", claim: harnessTestClaim, nonce: harnessTestNonce, want: broker + "/v1/harness-enrollments/" + harnessTestClaim + "/" + harnessTestNonce},
-		{broker: broker + "/cipher/", claim: "a" + strings.Repeat("b", 127), nonce: strings.Repeat("_", 42) + "8", want: broker + "/cipher/v1/harness-enrollments/a" + strings.Repeat("b", 127) + "/" + strings.Repeat("_", 42) + "8"},
+		{broker: broker, claim: harnessTestClaim, nonce: harnessTestNonce, want: "https://broker.example/v1/harness-enrollments/" + harnessTestClaim + "/" + harnessTestNonce},
+		{broker: broker + "//", claim: harnessTestClaim, nonce: harnessTestNonce, want: "https://broker.example/v1/harness-enrollments/" + harnessTestClaim + "/" + harnessTestNonce},
+		{broker: broker, claim: "a" + strings.Repeat("b", 127), nonce: strings.Repeat("_", 42) + "8", want: "https://broker.example/v1/harness-enrollments/a" + strings.Repeat("b", 127) + "/" + strings.Repeat("_", 42) + "8"},
+		{broker: "https://Broker.Example", claim: harnessTestClaim, nonce: harnessTestNonce, want: "https://Broker.Example/v1/harness-enrollments/" + harnessTestClaim + "/" + harnessTestNonce},
+		{broker: "https://broker.example:8443", claim: harnessTestClaim, nonce: harnessTestNonce, want: "https://broker.example:8443/v1/harness-enrollments/" + harnessTestClaim + "/" + harnessTestNonce},
 	}
 	for _, c := range accepted {
 		got, err := (&Client{URL: c.broker}).HarnessLauncherProofURL(c.claim, c.nonce)
@@ -174,38 +182,45 @@ func TestHarnessLauncherProofURLRefusesABadClaimNonceOrBroker(t *testing.T) {
 			t.Fatalf("proof target for %q, %q, %q = %q, %v; want %q", c.broker, c.claim, c.nonce, got, err, c.want)
 		}
 	}
+	const (
+		byInput  = "invalid harness launcher claim or connection nonce"
+		byBroker = "needs a configured HTTPS broker URL"
+	)
 	cases := []struct {
 		name   string
+		why    string
 		broker string
 		claim  string
 		nonce  string
 	}{
-		{name: "a claim in upper case", broker: broker, claim: "Legion-Example-Implementer", nonce: harnessTestNonce},
-		{name: "an empty claim", broker: broker, claim: "", nonce: harnessTestNonce},
-		{name: "a claim that starts with a digit", broker: broker, claim: "1-implementer", nonce: harnessTestNonce},
-		{name: "a claim of 129 characters", broker: broker, claim: "a" + strings.Repeat("b", 128), nonce: harnessTestNonce},
-		{name: "a claim that names a path", broker: broker, claim: "legion/../implementer", nonce: harnessTestNonce},
-		{name: "an empty nonce", broker: broker, claim: harnessTestClaim, nonce: ""},
-		{name: "a nonce of 42 characters", broker: broker, claim: harnessTestClaim, nonce: strings.Repeat("A", 42)},
-		{name: "a nonce of 44 characters", broker: broker, claim: harnessTestClaim, nonce: strings.Repeat("A", 44)},
-		{name: "a padded nonce", broker: broker, claim: harnessTestClaim, nonce: strings.Repeat("A", 42) + "="},
-		{name: "a nonce in the standard alphabet", broker: broker, claim: harnessTestClaim, nonce: "+" + strings.Repeat("A", 42)},
-		{name: "a nonce with padding bits set", broker: broker, claim: harnessTestClaim, nonce: strings.Repeat("A", 42) + "B"},
-		{name: "a nonce that names a path", broker: broker, claim: harnessTestClaim, nonce: "caller-chosen-path/../../elsewhere"},
-		{name: "a plain HTTP broker", broker: "http://broker.example", claim: harnessTestClaim, nonce: harnessTestNonce},
-		{name: "a broker with a query", broker: broker + "?tenant=demo", claim: harnessTestClaim, nonce: harnessTestNonce},
-		{name: "a broker with an empty query", broker: broker + "?", claim: harnessTestClaim, nonce: harnessTestNonce},
-		{name: "a broker with a fragment", broker: broker + "#top", claim: harnessTestClaim, nonce: harnessTestNonce},
-		{name: "a broker with user info", broker: "https://operator@broker.example", claim: harnessTestClaim, nonce: harnessTestNonce},
-		{name: "a relative broker", broker: "/broker", claim: harnessTestClaim, nonce: harnessTestNonce},
-		{name: "no broker", broker: "", claim: harnessTestClaim, nonce: harnessTestNonce},
+		{name: "a claim in upper case", why: byInput, broker: broker, claim: "Legion-Example-Implementer", nonce: harnessTestNonce},
+		{name: "an empty claim", why: byInput, broker: broker, claim: "", nonce: harnessTestNonce},
+		{name: "a claim that starts with a digit", why: byInput, broker: broker, claim: "1-implementer", nonce: harnessTestNonce},
+		{name: "a claim of 129 characters", why: byInput, broker: broker, claim: "a" + strings.Repeat("b", 128), nonce: harnessTestNonce},
+		{name: "a claim that names a path", why: byInput, broker: broker, claim: "legion/../implementer", nonce: harnessTestNonce},
+		{name: "an empty nonce", why: byInput, broker: broker, claim: harnessTestClaim, nonce: ""},
+		{name: "a nonce of 42 characters", why: byInput, broker: broker, claim: harnessTestClaim, nonce: strings.Repeat("A", 42)},
+		{name: "a nonce of 44 characters", why: byInput, broker: broker, claim: harnessTestClaim, nonce: strings.Repeat("A", 44)},
+		{name: "a padded nonce", why: byInput, broker: broker, claim: harnessTestClaim, nonce: strings.Repeat("A", 42) + "="},
+		{name: "a nonce in the standard alphabet", why: byInput, broker: broker, claim: harnessTestClaim, nonce: "+" + strings.Repeat("A", 42)},
+		{name: "a nonce with padding bits set", why: byInput, broker: broker, claim: harnessTestClaim, nonce: strings.Repeat("A", 42) + "B"},
+		{name: "a nonce that names a path", why: byInput, broker: broker, claim: harnessTestClaim, nonce: "caller-chosen-path/../../elsewhere"},
+		{name: "a plain HTTP broker", why: byBroker, broker: "http://broker.example", claim: harnessTestClaim, nonce: harnessTestNonce},
+		{name: "a broker with a path", why: byBroker, broker: broker + "/cipher/", claim: harnessTestClaim, nonce: harnessTestNonce},
+		{name: "a broker with an escaped path", why: byBroker, broker: broker + "/%2F", claim: harnessTestClaim, nonce: harnessTestNonce},
+		{name: "a broker with a query", why: byBroker, broker: broker + "?tenant=demo", claim: harnessTestClaim, nonce: harnessTestNonce},
+		{name: "a broker with an empty query", why: byBroker, broker: broker + "?", claim: harnessTestClaim, nonce: harnessTestNonce},
+		{name: "a broker with a fragment", why: byBroker, broker: broker + "#top", claim: harnessTestClaim, nonce: harnessTestNonce},
+		{name: "a broker with user info", why: byBroker, broker: "https://operator@broker.example", claim: harnessTestClaim, nonce: harnessTestNonce},
+		{name: "a relative broker", why: byBroker, broker: "/broker", claim: harnessTestClaim, nonce: harnessTestNonce},
+		{name: "no broker", why: byBroker, broker: "", claim: harnessTestClaim, nonce: harnessTestNonce},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			got, err := (&Client{URL: c.broker}).HarnessLauncherProofURL(c.claim, c.nonce)
-			if err == nil || got != "" {
-				t.Fatalf("proof target = %q, %v; want a refusal", got, err)
+			if got != "" || err == nil || !strings.Contains(err.Error(), c.why) {
+				t.Fatalf("proof target = %q, %v; want a refusal that says %q", got, err, c.why)
 			}
 		})
 	}
@@ -266,11 +281,18 @@ func TestHarnessLauncherVerificationRefusesAnIncompleteAnswerOrOneForAnotherClai
 		return string(raw)
 	}
 	complete := answer(func(*HarnessLauncherEnrollment) {})
-	_, client := newHarnessLauncherBroker(t, func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, complete)
-	})
-	if got, err := client.VerifyHarnessLauncherEnrollment(t.Context(), harnessTestClaim, harnessTestNonce, harnessTestProof); err != nil || got != harnessTestEnrollment() {
-		t.Fatalf("the complete answer was refused, so no case below shows its own refusal: %+v, %v", got, err)
+	atBound := complete + strings.Repeat(" ", answerBytes-len(complete))
+	pastBound := atBound + " "
+	if len(atBound) != answerBytes || !json.Valid([]byte(pastBound)) {
+		t.Fatal("the padded answers do not sit on either side of the daemon's read bound as valid JSON, so the bound cases prove nothing")
+	}
+	for _, body := range []string{complete, atBound} {
+		_, client := newHarnessLauncherBroker(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, body)
+		})
+		if got, err := client.VerifyHarnessLauncherEnrollment(t.Context(), harnessTestClaim, harnessTestNonce, harnessTestProof); err != nil || got != harnessTestEnrollment() {
+			t.Fatalf("the complete answer of %d bytes was refused, so no case below shows its own refusal: %+v, %v", len(body), got, err)
+		}
 	}
 	cases := []struct {
 		name string
@@ -287,7 +309,7 @@ func TestHarnessLauncherVerificationRefusesAnIncompleteAnswerOrOneForAnotherClai
 		{name: "an epoch past the largest signed 64-bit number", body: answer(func(e *HarnessLauncherEnrollment) { e.Epoch = math.MaxInt64 + 1 })},
 		{name: "a body that is not JSON", body: "verified"},
 		{name: "an empty body", body: ""},
-		{name: "an answer longer than the daemon reads", body: strings.TrimSuffix(complete, "}") + `,"padding":"` + strings.Repeat("x", answerBytes) + `"}`},
+		{name: "a complete answer padded one byte past the bound the daemon reads", body: pastBound},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

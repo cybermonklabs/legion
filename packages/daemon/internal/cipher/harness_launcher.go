@@ -30,7 +30,9 @@ type HarnessLauncherEnrollment struct {
 
 // HarnessLauncherProofURL names the one claim and connection nonce a launcher proof must cover. It is
 // the configured broker URL without its trailing slashes, then the route, so it is byte for byte the
-// target the launcher signs.
+// target the launcher signs. The broker URL must have no path: the broker checks a proof against its
+// own public URL, which has no path, followed by the request's path, so a target under a path prefix
+// would never verify there.
 func (c *Client) HarnessLauncherProofURL(claim, nonce string) (string, error) {
 	decoded, err := base64.RawURLEncoding.Strict().DecodeString(nonce)
 	if !harnessLauncherClaim.MatchString(claim) || len(nonce) != 43 || err != nil || len(decoded) != 32 {
@@ -39,8 +41,9 @@ func (c *Client) HarnessLauncherProofURL(claim, nonce string) (string, error) {
 	broker := strings.TrimRight(c.URL, "/")
 	base, err := url.Parse(broker)
 	if err != nil || !base.IsAbs() || base.Scheme != "https" || base.Opaque != "" || base.Host == "" || base.Hostname() == "" ||
-		base.User != nil || base.RawQuery != "" || base.ForceQuery || base.Fragment != "" || strings.ContainsAny(broker, "?#") {
-		return "", errors.New("the harness launcher needs a configured HTTPS broker URL")
+		base.User != nil || base.Path != "" || base.RawPath != "" || base.RawQuery != "" || base.ForceQuery || base.Fragment != "" ||
+		strings.ContainsAny(broker, "?#") {
+		return "", errors.New("the harness launcher needs a configured HTTPS broker URL with no path")
 	}
 	return broker + "/v1/harness-enrollments/" + claim + "/" + nonce, nil
 }
