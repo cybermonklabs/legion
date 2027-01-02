@@ -579,3 +579,34 @@ func TestAnUnlabelledChildWhoseWorkflowMovesOnDuringTheRelistIsReadAgain(t *test
 		t.Fatalf("the daemon listed the project %d times after the relist; want the child admitted again by its own read", listed)
 	}
 }
+
+func TestZZTheChildIsAdmittedOnceItsWriteIsNoLongerRefused(t *testing.T) {
+	t.Parallel()
+	for _, tries := range []int64{1, 6, 15} {
+		t.Run(fmt.Sprint(tries), func(t *testing.T) {
+			t.Parallel()
+			r := newRelistChildRig(t)
+			count := func() int64 {
+				var n int64
+				var called bool
+				if err := r.st.Pool().QueryRow(context.Background(), `select last_value, is_called from relist9179_move_tries`).Scan(&n, &called); err != nil {
+					t.Fatal(err)
+				}
+				if !called {
+					return 0
+				}
+				return n
+			}
+			r.await(t, "the refused tries", 25*time.Second, func() bool { return count() >= tries })
+			r.refuseNoMore(t)
+			lifted := time.Now()
+			r.await(t, "the child admitted again once its write goes through", 20*time.Second, func() bool {
+				got := readIssue(t, r.st.Pool(), r.moved)
+				return got != nil && got.Generation == 3 && got.Status == "todo"
+			})
+			got := readIssue(t, r.st.Pool(), r.moved)
+			t.Logf("ZZR tries=%d after=%s dropped=%d relists=%d generation=%d readmitted=%d move=%d cursor=%d stopped=%q", count(), time.Since(lifted).Round(time.Millisecond),
+				r.lines(t, relistListingDroppedMsg), r.lines(t, retainedRelistMsg), got.Generation, got.ReadmittedSeq, got.TodoMoveSeq, got.LastDispatchSeq, got.StoppedBy)
+		})
+	}
+}
