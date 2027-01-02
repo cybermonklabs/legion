@@ -1,4 +1,5 @@
 import type { Artifact, ReferenceTarget, StepRecord } from "@legion/contracts";
+import { EmptyState } from "@legion/design/compositions";
 import { DisclosureButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -12,7 +13,6 @@ import {
 } from "react";
 import { useLocation } from "react-router-dom";
 import { artifactBlocksQuery } from "../../api/queries";
-import { EmptyState } from "../../components/EmptyState";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../../lib/readers-scroll";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { card, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
@@ -118,7 +118,7 @@ function RunDisclosure({
     addressPosition: RunAddress | undefined;
     readerMoved: boolean;
   } | null>(null);
-  const { expanded, openedBy, press } = useRunsFold(addressPosition, addressReplaced);
+  const { expanded, openedBy, press } = useRunsFold(addressPosition?.arrival, addressReplaced);
   useEffect(() => {
     if (expanded) onOpen();
   }, [expanded, onOpen]);
@@ -169,7 +169,7 @@ function RunDisclosure({
       data-testid="plan-runs"
       ref={disclosure}
     >
-      <div className="flex text-sm font-medium">
+      <div className="flex">
         <DisclosureButton onClick={press} open={expanded} size="page">
           {label}
         </DisclosureButton>

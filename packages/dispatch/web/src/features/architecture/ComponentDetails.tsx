@@ -149,7 +149,7 @@ export function ComponentDetails({
           )}
           {done.length === 0 ? null : (
             <div className="mt-2">
-              <div className={`flex text-sm ${textSecondaryOnSurface}`}>
+              <div className={`flex ${textSecondaryOnSurface}`}>
                 <DisclosureButton
                   onClick={() => setShowDone((current) => !current)}
                   open={showDone}

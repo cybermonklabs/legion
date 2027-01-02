@@ -45,7 +45,7 @@ export function ToggleIconButton({
       {...usePaletteMark()}
       aria-disabled={held}
       aria-label={label}
-      className={`${CONTROL_TARGET} flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg aria-disabled:cursor-not-allowed aria-disabled:opacity-50 ${quiet ? "" : "md:min-h-8 md:min-w-8"} ${pressed ? "bg-primary text-on-primary not-data-palette:not-aria-disabled:hover:bg-primary-hover" : resting}`}
+      className={`${CONTROL_TARGET} flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-md aria-disabled:cursor-not-allowed aria-disabled:opacity-50 ${quiet ? "" : "md:min-h-8 md:min-w-8"} ${pressed ? "bg-primary text-on-primary not-data-palette:not-aria-disabled:hover:bg-primary-hover" : resting}`}
       data-design-focus=""
       onClick={held ? undefined : onClick}
       onKeyDown={pressOnce(onKeyDown)}

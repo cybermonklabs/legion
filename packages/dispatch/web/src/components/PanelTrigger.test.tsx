@@ -345,6 +345,30 @@ test("a title is the accessible name of both the trigger and the panel it opens"
   }
 });
 
+test("words that open a panel have the title for their name, and a strong start of them is strong", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <PanelTrigger
+      appearance={{ kind: "text", strong: "4" }}
+      label="of 5 steps"
+      onOpenChange={() => undefined}
+      open
+      title="Plan of CORE-1"
+    >
+      {() => <span>Nothing here.</span>}
+    </PanelTrigger>
+  );
+  try {
+    const trigger = screen.getByRole("button", { name: "Plan of CORE-1" });
+    expect(trigger.textContent).toBe("4 of 5 steps");
+    expect(trigger.querySelector("strong")?.textContent).toBe("4 ");
+    await user.click(trigger);
+    expect(screen.getByRole("dialog", { name: "Plan of CORE-1" })).toBeTruthy();
+  } finally {
+    view.unmount();
+  }
+});
+
 function BarTrigger({ count, look }: { count?: number; look: BarLook }) {
   return (
     <PanelTrigger

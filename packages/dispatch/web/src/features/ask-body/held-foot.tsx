@@ -12,6 +12,8 @@ import { useFootInset } from "../../hooks/useFootInset";
 import { type AgentPart, AgentParts } from "../refs/AgentName";
 import { FootReplySent, InHeldFoot, useInHeldFoot } from "../threads/held-foot-context";
 
+export const FOOT_CONTROLS = "flex flex-wrap items-center gap-x-2 gap-y-3";
+
 export const HeldFootSlot = createContext<HTMLElement | null>(null);
 
 export function usePaneHoldsFoot(): boolean {

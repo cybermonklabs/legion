@@ -15,32 +15,6 @@ test("a button is a native button of type button that runs its press", () => {
   expect(press).toHaveBeenCalledTimes(1);
 });
 
-// If this test fails because it is brittle, delete it.
-test("a compact secondary button keeps the narrow-screen target and the shared focus ring", () => {
-  render(<Button variant="secondary-compact">Stop</Button>);
-  const button = screen.getByRole("button", { name: "Stop" });
-  expect(button.className).toBe(
-    `${CONTROL_TARGET} inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent aria-disabled:not-data-palette:opacity-60 aria-disabled:data-palette:text-text-disabled`
-  );
-  expect(button.hasAttribute("data-design-focus")).toBe(true);
-});
-
-test("a compact button has smaller words and sides, and the height and press area of every button", () => {
-  const { rerender } = render(<Button variant="primary">Approve</Button>);
-  const button = screen.getByRole("button", { name: "Approve" });
-  const words = () => new Set(button.classList);
-  const usual = words();
-  rerender(
-    <Button size="compact" variant="primary">
-      Approve
-    </Button>
-  );
-  const compact = words();
-  expect([...usual].filter((word) => !compact.has(word)).sort()).toEqual(["px-3", "text-sm"]);
-  expect([...compact].filter((word) => !usual.has(word)).sort()).toEqual(["px-2", "text-xs"]);
-  expect(button.hasAttribute("data-design-focus")).toBe(true);
-});
-
 test("a small secondary button takes the shared target and focus ring, and keeps its label on one line", () => {
   render(<Button variant="secondary-small">Details</Button>);
   const button = screen.getByRole("button", { name: "Details" });
@@ -49,19 +23,14 @@ test("a small secondary button takes the shared target and focus ring, and keeps
   expect(button.className).toContain("whitespace-nowrap");
 });
 
-test("the compact and the small look fade alike while held, and take the held colour of a named palette in place of the fade", () => {
-  render(
-    <>
-      <Button variant="secondary-compact">Stop</Button>
-      <Button variant="secondary-small">Details</Button>
-    </>
+test("the small look fades while held, and takes the held colour of a named palette in place of the fade", () => {
+  render(<Button variant="secondary-small">Details</Button>);
+  const held = [...screen.getByRole("button").classList].filter((word) =>
+    word.startsWith("aria-disabled:")
   );
-  const held = screen
-    .getAllByRole("button")
-    .map((button) => [...button.classList].filter((word) => word.startsWith("aria-disabled:")));
   expect(held).toEqual([
-    ["aria-disabled:not-data-palette:opacity-60", "aria-disabled:data-palette:text-text-disabled"],
-    ["aria-disabled:not-data-palette:opacity-60", "aria-disabled:data-palette:text-text-disabled"],
+    "aria-disabled:not-data-palette:opacity-60",
+    "aria-disabled:data-palette:text-text-disabled",
   ]);
 });
 
@@ -387,12 +356,4 @@ test("a button draws a count before its label where the words start with it", ()
     </Button>
   );
   expect(screen.getByRole("button", { name: "1,234 more rows below" })).toBeTruthy();
-});
-
-test("a compact secondary button with a name draws its icon alone, in its own look", () => {
-  render(<Button aria-label="Open beside" icon="square-plus" variant="secondary-compact" />);
-  const button = screen.getByRole("button", { name: "Open beside" });
-  expect(button.textContent).toBe("");
-  expect(button.firstElementChild?.getAttribute("data-icon")).toBe("square-plus");
-  expect(button.className).toContain("sm:min-h-7");
 });

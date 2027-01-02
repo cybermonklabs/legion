@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The Dispatch HTTP contract declares the muted member of a thread mark in PATCH /api/v2/me/marks and GET /api/v2/me/marks, and muted on the reply rows of the thread lists.
+time: 2026-12-26T07:56:37Z
+custom:
+    Issue: INFRA-9222

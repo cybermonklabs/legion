@@ -1,7 +1,7 @@
 import type { Agent } from "@legion/contracts";
+import { ChipLink } from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { LabelPill } from "../../../components/Pill";
 import { buildInboxPath } from "../../inbox/inbox-route";
 
 /** A whose-turn pill: a non-zero ask count linking to the Inbox narrowed to this agent's asks.
@@ -28,14 +28,12 @@ export function AskCountPill({
   wording: string;
 }): ReactNode {
   return (
-    <Link
-      className="inline-flex min-h-11 items-center rounded-full md:min-h-8"
+    <ChipLink
+      amongControls
+      label={`${wording} ${count}`}
+      render={<Link to={buildInboxPath({ agent: agent.session_id, assignees })} />}
       title={title}
-      to={buildInboxPath({ agent: agent.session_id, assignees })}
-    >
-      <LabelPill selected={selected}>
-        {wording} {count}
-      </LabelPill>
-    </Link>
+      tone={selected ? "neutral" : "label"}
+    />
   );
 }

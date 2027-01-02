@@ -1,8 +1,17 @@
 import { expect, mock, test } from "bun:test";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { Chip, ChipSize, ChipText } from "./Chip";
+import type { ComponentPropsWithRef } from "react";
+import { Chip, ChipLink, ChipSize, ChipText } from "./Chip";
 import { PaletteScope } from "./PaletteScope";
 import { TooltipsOff } from "./TooltipsOff";
+
+function RouterLink({ to, children, ...props }: ComponentPropsWithRef<"a"> & { to: string }) {
+  return (
+    <a {...props} href={`/app${to}`}>
+      {children}
+    </a>
+  );
+}
 
 test("a chip says whether it is selected, and a chip that is no choice says nothing of it", () => {
   const press = mock(() => {});
@@ -109,6 +118,38 @@ test("the size of a chip adds no words, name or control to the page", () => {
   expect(container.firstElementChild?.getAttribute("aria-hidden")).toBe("true");
 });
 
+test("a chip that is text carries its marks, and its title stands on the whole chip while tooltips are on", () => {
+  const chip = <ChipText label="api" marks={{ "data-list-part": "labels" }} title="api" />;
+  const { container, rerender } = render(chip);
+  const drawn = () => container.querySelector('[data-list-part="labels"]');
+  expect(drawn()?.textContent).toBe("api");
+  expect(drawn()?.getAttribute("title")).toBe("api");
+  rerender(<TooltipsOff>{chip}</TooltipsOff>);
+  expect(drawn()?.hasAttribute("title")).toBe(false);
+});
+
+test("a chip that is text takes parts of its caller's in place of a label", () => {
+  const wrong = (
+    // @ts-expect-error one chip has one source of words
+    <ChipText label="spec.md v4">spec.md v4</ChipText>
+  );
+  expect(wrong.props).toMatchObject({ label: "spec.md v4" });
+  render(
+    <ChipText>
+      spec.md v4<span className="sr-only"> awaits your answer</span>
+    </ChipText>
+  );
+  expect(screen.getByText("spec.md v4").textContent).toBe("spec.md v4 awaits your answer");
+});
+
+test("a chip that is text goes without its side padding only in a line of words", () => {
+  const wrong = (
+    // @ts-expect-error a chip that stands beside controls keeps their padding
+    <ChipText label="Owner" size="page" tight />
+  );
+  expect(wrong.props).toMatchObject({ size: "page", tight: true });
+});
+
 test("a chip that a press takes away has no value, which the cross would seem to clear", () => {
   const both = (
     // @ts-expect-error the cross takes the whole chip away, not its value
@@ -197,4 +238,45 @@ test("a selected chip takes the look of its tone, and one at rest takes none", (
   expect(chip.className).toContain("bg-badge-danger-raised");
   rerender(<Chip label="Urgent" selected />);
   expect(chip.className).toContain("bg-surface-muted-strong");
+});
+
+test("the step an issue is at is bold in an edge of its own ink, and a chip that is no link takes no line", () => {
+  render(
+    <>
+      <ChipText label="Test" tone="current" />
+      <ChipText label="Plan" tone="label" />
+    </>
+  );
+  const look = (words: string) => screen.getByText(words).parentElement?.className.split(" ") ?? [];
+  expect(look("Test")).toEqual(expect.arrayContaining(["border", "border-text", "font-semibold"]));
+  expect(look("Plan")).toContain("font-medium");
+  expect(look("Plan")).not.toContain("border");
+  expect(look("Plan").filter((part) => part.endsWith("underline"))).toEqual([]);
+});
+
+test("a chip link keeps the address, the tooltip and the focus on the link, and its marks on the chip", () => {
+  const { rerender } = render(
+    <ChipLink
+      href="/issues/CORE-1"
+      label="CORE-1"
+      marks={{ "data-kind": "issue" }}
+      title="Open CORE-1"
+      tone="info"
+    />
+  );
+  const link = screen.getByRole("link", { name: "CORE-1" });
+  const chip = link.querySelector("[data-chip]");
+  expect(link.getAttribute("href")).toBe("/issues/CORE-1");
+  expect(link.title).toBe("Open CORE-1");
+  expect(link.hasAttribute("data-design-focus")).toBe(true);
+  expect(chip?.getAttribute("data-kind")).toBe("issue");
+  expect(chip?.hasAttribute("title")).toBe(false);
+  expect(chip?.className.split(" ")).toEqual(
+    expect.arrayContaining(["border", "border-callout-info-line", "text-badge-info-ink"])
+  );
+
+  rerender(<ChipLink amongControls label="CORE-2" render={<RouterLink to="/issues/CORE-2" />} />);
+  const routed = screen.getByRole("link", { name: "CORE-2" });
+  expect(routed.getAttribute("href")).toBe("/app/issues/CORE-2");
+  expect(routed.className).toContain("md:min-h-8");
 });

@@ -45,10 +45,8 @@ export function StatusSelect({
           render={<PickerTrigger data-list-form="ghost" data-list-part="status" look="head" />}
           tabIndex={isClosed ? -1 : undefined}
         >
-          <span className="inline-flex items-center gap-1">
-            <StatusMark status={status} />
-            {isClosed ? null : <Icon name="chevron-down" />}
-          </span>
+          <StatusMark status={status} />
+          {isClosed ? null : <Icon name="chevron-down" />}
         </SelectTrigger>
         <SelectPopup align="start" aria-label={label}>
           {openIssueStatuses.map((choice) => (

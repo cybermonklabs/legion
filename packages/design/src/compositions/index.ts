@@ -18,7 +18,7 @@ export {
   type CardHeaderWriteFailure,
 } from "./CardHeader";
 export { type KindParts, useFittedTitle, watchCompactKind } from "./card-head-fit";
-export { EmptyState, type EmptyStateProps, type EmptyValue } from "./EmptyState";
+export { EmptyState, type EmptyStateProps } from "./EmptyState";
 export type {
   ActionValue,
   ButtonActionValue,

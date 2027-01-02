@@ -1,5 +1,6 @@
 import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
-import { Button, Field, Input, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
+import { EmptyState } from "@legion/design/compositions";
+import { Button, ChipLink, Field, Input, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
@@ -9,7 +10,6 @@ import {
   projectDocumentsQuery,
 } from "../../api/project-documents";
 import { refreshQueries } from "../../api/query-refresh";
-import { EmptyState } from "../../components/EmptyState";
 import { focusableIn, focusNoScroll } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
@@ -49,7 +49,7 @@ function DocumentRow({ document }: { document: ArtifactV2 }): ReactNode {
       className={`flex flex-wrap items-center gap-x-4 gap-y-2 border-t py-3 sm:grid sm:grid-cols-[minmax(0,1fr)_auto_auto_auto] ${borderDefault}`}
     >
       <div className={`flex min-w-0 basis-full flex-col ${XL_CLEARANCE_FOR_28}`}>
-        <div className="flex min-w-0 items-center gap-1">
+        <div className="flex min-w-0 items-center gap-1 xl:any-pointer-coarse:gap-2">
           {document.issue_key === null ? (
             <Link
               className={`min-w-0 truncate font-medium ${linkText} ${linkHoverText}`}
@@ -83,12 +83,11 @@ function DocumentRow({ document }: { document: ArtifactV2 }): ReactNode {
       </span>
       <span className="text-xs max-sm:empty:hidden">
         {document.issue_key === null ? null : (
-          <Link
-            className={`rounded-full border px-2 py-1 font-medium ${borderDefault} ${surfaceMutedBg} ${linkText} ${linkHoverText}`}
-            to={buildIssuePath({ key: document.issue_key, kind: "issue" })}
-          >
-            {document.issue_key}
-          </Link>
+          <ChipLink
+            label={document.issue_key}
+            render={<Link to={buildIssuePath({ key: document.issue_key, kind: "issue" })} />}
+            tone="info"
+          />
         )}
       </span>
       <Timestamp

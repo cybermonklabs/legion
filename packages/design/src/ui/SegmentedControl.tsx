@@ -59,7 +59,7 @@ export function SegmentedControl<Value extends string>({
       {...props}
       {...palette}
       aria-label={label}
-      className="isolate inline-flex shrink-0 items-stretch rounded-lg bg-surface-hover"
+      className="isolate inline-flex shrink-0 items-stretch rounded-md bg-surface-hover"
       onKeyDown={pressOnce(onKeyDown)}
     >
       {parts.map((part) => {
@@ -74,7 +74,7 @@ export function SegmentedControl<Value extends string>({
             {...palette}
             aria-label={name}
             aria-pressed={chosen}
-            className={`${JOINED_TARGET} inline-flex shrink-0 cursor-pointer focus-visible:z-1 items-center gap-2 rounded-lg text-sm whitespace-nowrap ${size === "page" ? `${PAGE_FACE} ${narrow ? "px-2" : "px-3"}` : BAR_FACE[size]} ${chosen ? CHOSEN : UNCHOSEN}`}
+            className={`${JOINED_TARGET} inline-flex shrink-0 cursor-pointer focus-visible:z-1 items-center gap-2 rounded-md text-sm whitespace-nowrap ${size === "page" ? `${PAGE_FACE} ${narrow ? "px-2" : "px-3"}` : BAR_FACE[size]} ${chosen ? CHOSEN : UNCHOSEN}`}
             data-design-focus=""
             key={part.value}
             onClick={() => onChange(part.value)}

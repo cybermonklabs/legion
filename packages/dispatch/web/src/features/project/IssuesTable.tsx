@@ -665,7 +665,7 @@ export function IssuesTable({
     counted && !registryPending && (column !== "claim" || value === NOBODY_FACET || registry.known);
   const visibleColumns = table.getVisibleLeafColumns().length + (rowActions ? 1 : 0);
   // A column filter's panel hangs off its header and goes with the table: it is closed then, as
-  // a panel whose anchor has left the page closes (`AnchoredPanel`), so the table coming back
+  // a panel whose anchor has left the page closes (`PanelPopover`), so the table coming back
   // does not open it again and take the focus from wherever it went meanwhile.
   useEffect(() => {
     if (!loaded) setOpenFilter(undefined);

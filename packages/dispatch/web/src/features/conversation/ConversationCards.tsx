@@ -335,7 +335,7 @@ export function CommentTurn({
           {ASK_LINK_WORDS.open_in_document}
         </Link>
       )}
-      <div className="flex flex-wrap justify-end gap-1 any-pointer-coarse:min-h-11">
+      <div className="flex flex-wrap justify-end gap-1 any-pointer-coarse:min-h-11 xl:any-pointer-coarse:gap-x-2">
         {forceExpanded ? null : (
           <div className="flex min-h-9 self-center md:min-h-7 any-pointer-coarse:min-h-11">
             <Button

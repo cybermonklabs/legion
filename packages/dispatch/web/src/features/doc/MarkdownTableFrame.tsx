@@ -215,7 +215,6 @@ function MarkdownTableFrame({
                     setFilter(null);
                     change((before) => ({ ...EMPTY_VIEW, allRows: before.allRows, open: true }));
                   }}
-                  size="compact"
                 >
                   Clear
                 </Button>
@@ -228,7 +227,6 @@ function MarkdownTableFrame({
                     frame.search.focus({ preventScroll: true });
                     change((before) => ({ ...EMPTY_VIEW, allRows: before.allRows }));
                   }}
-                  size="compact"
                 >
                   Close
                 </Button>
@@ -277,7 +275,7 @@ function MarkdownTableFrame({
               {(frame.editable || !paged) && !active ? (
                 <Button
                   onClick={() => change((before) => ({ ...before, allRows: paged, page: null }))}
-                  size="compact"
+                  wrap
                 >
                   {paged ? "Edit table cells" : "Read by page"}
                 </Button>

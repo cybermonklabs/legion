@@ -160,7 +160,6 @@
     "--color-rail-ink-secondary": ["oklch(86.9% .022 252.894)", "oklch(86.9% .022 252.894)"],
     "--color-rail-needs-you": ["oklch(76.9% .188 70.08)", "oklch(76.9% .188 70.08)"],
     "--color-rail-raised": ["oklch(27.9% .041 260.031)", "oklch(27.9% .041 260.031)"],
-    "--color-reference-line": ["oklch(82.8% .111 230.318)", "oklch(82.8% .111 230.318)"],
     "--color-resize-hover": ["oklch(82.8% .111 230.318)", "oklch(50% .134 242.749)"],
     "--color-root-canvas": ["#f8fafc", "#020618"],
     "--color-root-ink": ["#0f172b", "#f1f5f9"],

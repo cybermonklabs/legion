@@ -4,6 +4,7 @@ import { compareTimestamps } from "../web/src/lib/timestamps";
 import { setLiveSessions } from "./agents";
 import {
   createArtifactComment,
+  createAsk,
   createComment,
   createDirectPost,
   createIssue,
@@ -33,6 +34,7 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { openInboxDrawer } from "./pick-writes";
+import { expectClearPresses } from "./press-areas";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -632,6 +634,7 @@ test("by touch at 1280 px, in the drawer, a tap on the lower edge of the fold of
     const fold = card.getByRole("button", { name: "Show 4 earlier replies" });
     const markRead = card.getByRole("button", { exact: true, name: "Mark read" });
     await markRead.scrollIntoViewIfNeeded();
+    await expectClearPresses(fold, "the fold of earlier replies");
     const foldBox = await fold.boundingBox();
     const markBox = await markRead.boundingBox();
     if (foldBox === null || markBox === null) throw new Error("the fold or Mark read has no box");
@@ -643,6 +646,81 @@ test("by touch at 1280 px, in the drawer, a tap on the lower edge of the fold of
       card.getByRole("button", { name: "Show fewer replies" }),
       "the tap opened the fold"
     ).toHaveAttribute("aria-expanded", "true");
+    await expect(
+      card.getByRole("button", { name: "Show fewer replies" }).locator("svg"),
+      "the fold's triangle turns"
+    ).toHaveCSS("rotate", "90deg");
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): seed a question with three replies and a reference, and open it and its recipients in the drawer.
+test("by touch at 1280 px, in the drawer, the folds of a question's earlier replies, of its references and of its recipients share no press", async ({
+  browser,
+}) => {
+  await setLiveSessions([{ ...THREAD_SESSION, title: "Bo" }]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Replay budget" });
+  const ask = await createAsk(
+    issue.key,
+    {
+      options: [{ label: "A day" }, { label: "A week" }],
+      question: "How far back does a replay go?",
+    },
+    asSession()
+  );
+  let last = ask.created_at;
+  for (let index = 1; index <= 3; index += 1) {
+    const reply = await createComment(
+      issue.key,
+      { ask_id: ask.id, body: `Reply ${index} about the replay budget.` },
+      asSession()
+    );
+    last = reply.created_at;
+  }
+  await markThreadRead(ask.id, last);
+  const other = await createIssue({ project: "CORE", title: "Replay store" });
+  await createComment(other.key, {
+    body: `The store waits for dispatch://${issue.key}/ask/${ask.id}.`,
+  });
+
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  try {
+    const page = await alice.newPage();
+    await page.goto("/settings");
+    await openInboxDrawer(page);
+    const card = drawer(page).locator("[data-ask-card]");
+    await card.getByRole("button", { name: /^Thread order/ }).tap();
+    const replies = card.getByRole("button", { name: "Show 1 earlier reply" });
+    const references = card.getByRole("button", { name: "Referenced by (1)" });
+    await references.scrollIntoViewIfNeeded();
+    await expect(replies, "the fold of earlier replies").toBeInViewport({ ratio: 1 });
+    await expectClearPresses(replies.or(references), "in the question's card");
+    const repliesBox = await replies.boundingBox();
+    const referencesBox = await references.boundingBox();
+    if (repliesBox === null || referencesBox === null) throw new Error("a fold has no box");
+    const between = referencesBox.y - repliesBox.y - repliesBox.height;
+    expect(between, "the references' fold stands under the other").toBeGreaterThan(0);
+    expect(between, "nothing else stands between the two folds").toBeLessThan(32);
+
+    const reaches = card.locator("[data-ask-reaches]");
+    await expectClearPresses(reaches, "in the card's foot");
+    await reaches.tap();
+    const unfollow = card
+      .getByRole("list", { name: "Followers" })
+      .getByRole("button", { name: "Unfollow" });
+    await expect(unfollow).toBeVisible();
+    const reachesBox = await reaches.boundingBox();
+    const unfollowBox = await unfollow.boundingBox();
+    if (reachesBox === null || unfollowBox === null) throw new Error("a button has no box");
+    expect(unfollowBox.x, "Unfollow of a short name stands under Reaches").toBeLessThan(
+      reachesBox.x + reachesBox.width
+    );
+    await expectClearPresses(reaches.or(unfollow), "in the open list of recipients");
   } finally {
     await alice.close();
   }
@@ -683,17 +761,12 @@ test("a thread of six read replies folds the oldest four and ends in its reply b
     await expect(body).toContainText("Reply 5 about the replay budget.");
     await expect(body).toContainText("Reply 6 about the replay budget.");
     await expect(body).not.toContainText("Reply 4 about the replay budget.");
-    const order = await body.evaluate((node) => {
-      const marks = [
-        ...node.querySelectorAll("[data-inbox-thread-turn], [data-inbox-thread-fold]"),
-      ];
-      const box = node.querySelector('textarea, [role="textbox"]');
-      return {
-        box: box === null ? -1 : box.getBoundingClientRect().top,
-        last: marks.at(-1)?.getBoundingClientRect().top ?? -1,
-      };
-    });
-    expect(order.box).toBeGreaterThan(order.last);
+    const box = await body.getByRole("textbox").boundingBox();
+    for (const part of [fold, body.locator("[data-inbox-thread-turn]").last()]) {
+      const stands = await part.boundingBox();
+      if (box === null || stands === null) throw new Error("the reply box or a part has no box");
+      expect(box.y, "the reply box stands under it").toBeGreaterThan(stands.y);
+    }
 
     await fold.click();
     await expect(body.locator("[data-inbox-thread-turn]")).toHaveCount(7);
