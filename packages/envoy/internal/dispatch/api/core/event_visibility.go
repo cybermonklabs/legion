@@ -30,6 +30,10 @@ func (s *Server) projectEventPage(ctx context.Context, events []model.Event, vie
 	}
 	var cuts []EventCut
 	var plans []recordedPlan
+	sight, err := ReceiptSights(ctx, s.Database(), events)
+	if err != nil {
+		return err
+	}
 	for i := range events {
 		event, reader := &events[i], viewer
 		isPlan := event.Type == model.PlanRecordedEventType
@@ -42,7 +46,7 @@ func (s *Server) projectEventPage(ctx context.Context, events []model.Event, vie
 		sees := func(project string) bool { return slices.Contains(reader.Sees, project) }
 		hideWorkflowEventActor(event, reader)
 		switch {
-		case !ReadsReceipt(reader, *event):
+		case !ReadsReceipt(reader, *event, sight):
 			withhold(event)
 		case isPlan:
 			plan, err := decodeRecordedPlan(event)
@@ -71,7 +75,7 @@ func (s *Server) projectEventPage(ctx context.Context, events []model.Event, vie
 	if err := s.cutEventPayloads(ctx, viewer, cuts); err != nil {
 		return err
 	}
-	_, err := s.projectRecordedPlans(ctx, plans, planViewer)
+	_, err = s.projectRecordedPlans(ctx, plans, planViewer)
 	return err
 }
 
@@ -410,21 +414,43 @@ func withhold(event *model.Event) {
 	}
 }
 
-// ReadsReceipt says that viewer may read event where it tells what became of a delivery (access.ReadsDelivery), and is true of every
-// other event.
-func ReadsReceipt(viewer model.Viewer, event model.Event) bool {
+// ReadsReceipt says that viewer may read event where it tells what became of a delivery (access.ReadsDelivery, judging the
+// spelling of its target that sight gives: ReceiptSights), and is true of every other event.
+func ReadsReceipt(viewer model.Viewer, event model.Event, sight func(string) string) bool {
 	if !contracts.IsDispatchReceiptEvent(event.Type) {
 		return true
 	}
+	target, session, read := receiptOf(event)
+	return read && access.ReadsDelivery(viewer, sight(target), session)
+}
+
+// ReceiptSights answers RoleSights for the targets of the events among events that tell what became of a delivery.
+func ReceiptSights(ctx context.Context, q Queryer, events []model.Event) (func(string) string, error) {
+	var targets []string
+	for _, event := range events {
+		if !contracts.IsDispatchReceiptEvent(event.Type) {
+			continue
+		}
+		if target, _, read := receiptOf(event); read {
+			targets = append(targets, target)
+		}
+	}
+	return RoleSights(ctx, q, targets)
+}
+
+func receiptOf(event model.Event) (target, session string, read bool) {
 	payload, err := json.Marshal(event.Payload)
 	if err != nil {
-		return false
+		return "", "", false
 	}
 	var delivery struct {
 		Target  string  `json:"target"`
 		Session *string `json:"session_id"`
 	}
-	return json.Unmarshal(payload, &delivery) == nil && access.ReadsDelivery(viewer, delivery.Target, Deref(delivery.Session))
+	if json.Unmarshal(payload, &delivery) != nil {
+		return "", "", false
+	}
+	return delivery.Target, Deref(delivery.Session), true
 }
 
 func projectChildEventParent(event *model.Event, viewer model.Viewer) bool {
