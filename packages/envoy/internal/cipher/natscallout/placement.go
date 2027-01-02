@@ -119,8 +119,6 @@ func placeOf(layout natslayout.Layout, occupant natslayout.Occupant) (account st
 	return account, layout.Step != natslayout.StepNative || account != layout.CalloutAccount
 }
 
-// placeByStoreAccount is placeOf for the diagnostic reader and the backup, of which StepNative alone has one
-// for each store account: on every other server one login sees every stream, as the user service.
 func placeByStoreAccount(layout natslayout.Layout, occupant natslayout.Occupant) (account string, placed bool) {
 	if layout.Step != natslayout.StepNative && occupant.User != natscred.ServiceUser {
 		return "", false
