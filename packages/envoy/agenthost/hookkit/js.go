@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -81,16 +82,11 @@ func isArrayIndex(key string) bool {
 }
 
 func sortNumeric(keys []string) {
-	for i := 1; i < len(keys); i++ {
-		for j := i; j > 0; j-- {
-			a, _ := strconv.ParseUint(keys[j-1], 10, 32)
-			b, _ := strconv.ParseUint(keys[j], 10, 32)
-			if a <= b {
-				break
-			}
-			keys[j-1], keys[j] = keys[j], keys[j-1]
-		}
-	}
+	sort.SliceStable(keys, func(i, j int) bool {
+		a, _ := strconv.ParseUint(keys[i], 10, 32)
+		b, _ := strconv.ParseUint(keys[j], 10, 32)
+		return a < b
+	})
 }
 
 // QuoteJS quotes s as JSON.stringify quotes a string: a lone surrogate (in its WTF-8 form) is a
@@ -309,6 +305,7 @@ var errnoCodes = map[syscall.Errno]string{
 	syscall.ENOTEMPTY:    "ENOTEMPTY",
 	syscall.EROFS:        "EROFS",
 	syscall.ENOSPC:       "ENOSPC",
+	syscall.EPIPE:        "EPIPE",
 	syscall.ELOOP:        "ELOOP",
 	syscall.EINVAL:       "EINVAL",
 	syscall.EBUSY:        "EBUSY",

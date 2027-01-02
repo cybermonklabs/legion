@@ -1,0 +1,53 @@
+{
+  "name": "sources-fork-served",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"source\":\"fork\",\"hook_event_name\":\"SessionStart\",\"cwd\":\"${ROOT}/work\",\"transcript_path\":\"${ROOT}/cfg/projects/p/s-1.jsonl\"}",
+  "env": {
+    "CLAUDE_PLUGIN_DATA": "${ROOT}/pd"
+  },
+  "files": [
+    {
+      "path": "pd/sessions/${PPID}/session-id",
+      "text": "s-0\n",
+      "mode": "0600"
+    }
+  ],
+  "note": "claude-transcript-sources.ts:193: a fork with no copied rows whose process served s-0 before names s-0, unproven (the control for record-old-handoff)",
+  "recorded": {
+    "stdout": "",
+    "stderr": "",
+    "exit": 0,
+    "files": {
+      "cfg": {
+        "mode": "0700",
+        "dir": true
+      },
+      "cfg/projects": {
+        "mode": "0700",
+        "dir": true
+      },
+      "cfg/projects/p": {
+        "mode": "0700",
+        "dir": true
+      },
+      "cfg/projects/p/s-1.envoy-sources.ndjson": {
+        "text": "{\"session\":\"s-1\",\"complete\":false,\"sources\":[\"s-0\"]}\n",
+        "mode": "0600"
+      },
+      "pd/sessions/${PPID}/forked-from": {
+        "text": "s-1\ns-0\n",
+        "mode": "0600"
+      },
+      "pd/sessions/${PPID}/session-id": {
+        "text": "s-1\n",
+        "mode": "0600"
+      }
+    },
+    "requests": null
+  }
+}

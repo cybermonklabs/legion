@@ -110,7 +110,7 @@ func moveNotice(oldFile, newFile, move string) string {
 }
 
 func oldUserFileNotice(filePath string, env Env) (string, bool) {
-	home := homeDirectory(env)
+	home := HomeDirectory(env)
 	old := filepath.Join(home, ".config", "opencode", "envoy.json")
 	if !exists(old) {
 		return "", false
