@@ -2157,7 +2157,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The listener scans the repository's records whenever it cannot prove the index current, and rereads each selected record before marking it.
   Each listener process with a GitHub webhook refreshes subscribed records once when its merge-state store opens.
   Each process scans and publishes; compare-and-set writes keep their records consistent, and a scan leaves a record that another process just renewed alone.
-  Followers come from the sessions' lists alone (`cmd/listener/follows.go`).
+  Followers come from the sessions' lists alone (`internal/listener/mergenews/follows.go`).
   One reading of the index serves a whole scan, and one a whole pass that publishes conflicts, so the log's leader gets a few requests for each and not one for each pull request.
   Where the lists cannot be read, the listener knows no follower at that moment and forgets nothing; the first scan that reads them owes the read or copies the standing conflict.
   Dispatch's reader reads GitHub through the configured App client, and the listener stores each confirmed conflict once for each head on each subscribed session's own subject.
@@ -3392,7 +3392,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A log line gives the error of a JSON decode through `contracts.DecodeFault`, which says what is wrong and, where the decoder names it, at which byte, because Go's own error quotes the number, the character or the time it stopped at.
   A number from GitHub that `internal/contracts` reads (`nestedNumberString`) is `not-a-number` where GitHub sent something else, because one that is absent or null reads empty, and a suite whose App id is empty counts as one that can hold a head (`contracts.GithubSuiteCanHold`).
   The exception is a value that `githubIdentityValue` reads for the lines `github delivery identity`, `github published` and `github recorded`: where GitHub sent text, the line holds that text, its credentials masked and then cut by `githubLogBodyField`.
-  A line that another logger writes, such as the webhooks' or the CI repairs', needs a test that gives that log to `requireNoLogText` (`cmd/listener/log_text_test.go`).
+  A line that another logger writes, such as the webhooks' or the CI repairs', needs a test that gives that log to `parttest.RequireNoLogText` (`internal/listener/parttest/logtext.go`).
 
 - The listener writes its log in three ways: through `logging.New`, whose lines are JSON, through `eventline`, whose lines are JSON too, and through the standard library's `log`, which `slog.Default` writes through too.
   Each masks every credential whose form `internal/credentialform` lists: `logging.NewWithWriter` and `eventline` in the writer of their lines, and `main` with `logging.MaskText`, before any line can be written.

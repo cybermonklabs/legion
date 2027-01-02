@@ -220,7 +220,7 @@ so a client tells the causes apart without reading the answer's words.
 `listenerwire` owns each code (`listenerwire.Code…`),
 and the listener writes them from there.
 A `503` with no code, with a code `listenerwire` does not export (`listenerwire.IsCode`), or with a body that is no JSON object is a fault of its route.
-`checkRefusalCodes` serves each `/v1` route (`registerV1Routes`), the whole `/v1` handler with its starting gate and API auth (`v1API`), and each webhook route and its gate (`openWebhooks`) through a writer that judges every `503` written through it, by whatever call: `writeJSON`, `http.Error`, or `WriteHeader` and `Write`.
+`answer.CheckRefusalCodes` serves each `/v1` route (`registerV1Routes`), the whole `/v1` handler with its starting gate and API auth (`v1API`), and each webhook route and its gate (`openWebhooks`) through a writer that judges every `503` written through it, by whatever call: `writeJSON`, `http.Error`, or `WriteHeader` and `Write`.
 Where no such writer serves the request, as when a test calls a handler itself, `writeJSON` judges the `503` it writes (`requireRefusalCode`),
 and a `503` written another way is not judged.
 A running listener logs a fault as an error,
