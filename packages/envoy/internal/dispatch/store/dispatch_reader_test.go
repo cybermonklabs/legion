@@ -412,11 +412,12 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 		}
 		readerSQL(t, child, query)
 	})
-	for _, column := range slices.Concat(headColumns, []string{
+	for _, column := range []string{
+		"read_inputs_digest",
 		"task_base_refresh_after", "task_base_route_event_at", "task_base_route_read_at",
 		"task_repository_refresh_after",
 		"verified_repository_pull_repository_id", "verified_repository_pull_request_id",
-	}) {
+	} {
 		t.Run("missing "+column+" grant", func(t *testing.T) {
 			child, err := tx.Begin(t.Context())
 			if err != nil {
@@ -438,6 +439,11 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 	for _, name := range []string{
 		"merge_bot_pull_request_claims.verified_pull_repository_id",
 		"merge_bot_pull_request_claims.verified_pull_request_id",
+		"pull_request_items.commit_reading_base",
+		"pull_request_items.commit_reading_head",
+		"pull_request_items.commit_reading_keys",
+		"pull_request_items.commit_reading_trailer_keys",
+		"pull_request_items.commit_reading_version",
 		"pull_request_window_facts.verified_cross_repository",
 		"pull_request_window_facts.verified_pull_repository_id",
 		"pull_request_window_facts.verified_pull_request_id",
