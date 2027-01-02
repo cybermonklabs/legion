@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
-	"sync/atomic"
 )
 
 // Recovery answers the repeat of a write that was committed under the same Idempotency-Key, from the point
@@ -36,8 +35,7 @@ type Recovered struct {
 // Replays says which repeats of a write that kept a point its Recovery answers, and what becomes of the
 // first answer where the server still keeps it. A Recovery answers no repeat of a write that kept no point:
 // such a repeat gets the kept answer as it was kept, and under ReplaysEach it is refused. Under ReplaysEach a
-// binding can give AuthorizeStoredSuccess too. There a success that says that it keeps no point
-// (KeepNoRecoveryPoint) gives its kept answer, as AuthorizeStoredSuccess judges it.
+// binding can give AuthorizeStoredSuccess too: that judge then decides each such repeat.
 type Replays int
 
 const (
@@ -90,18 +88,6 @@ func Recover[P, O any](replay func(ctx context.Context, request *Request, point 
 		}
 		return recovered, nil
 	}}
-}
-
-// NoRecoveryPointKey is the context key of the mark that KeepNoRecoveryPoint sets.
-type NoRecoveryPointKey struct{}
-
-// KeepNoRecoveryPoint says that the success of this request keeps no recovery point, on purpose: a repeat gets
-// the kept answer, as the operation's AuthorizeStoredSuccess judges it, and is refused where the operation
-// gives none. A point that the request keeps too counts more.
-func KeepNoRecoveryPoint(ctx context.Context) {
-	if noPoint, keyed := ctx.Value(NoRecoveryPointKey{}).(*atomic.Bool); keyed {
-		noPoint.Store(true)
-	}
 }
 
 func (recovery *Recovery) fits(binding Binding) error {

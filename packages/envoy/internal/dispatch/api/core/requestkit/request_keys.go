@@ -822,6 +822,9 @@ func storedAnswer(answer *core.KeyedAnswer) bool {
 	return storedStatus(status)
 }
 
+// SettleRequestKey keeps the answer of the request that holds claim, or gives the key back where the answer
+// is not to be repeated. A PARENT_CONTENDED applied nothing and asks for a retry. The Legion daemon retries
+// under the same key, and a kept refusal would answer it for as long as the key lives.
 func (s *Server) SettleRequestKey(
 	ctx context.Context, r *http.Request, claim core.RequestKeyClaim, answer *core.KeyedAnswer, settlement core.KeySettlement,
 ) {
@@ -836,9 +839,6 @@ func (s *Server) SettleRequestKey(
 	FilterKeyedHeaders(headers)
 	delete(headers, core.TokenExpiresHeader)
 	headers = withSuccessorValues(r, headers)
-	if settlement.NoPoint {
-		headers[core.StoredNoPoint] = []string{}
-	}
 	var response []byte
 	if !answer.Passed {
 		if apirefusal.IsProblem(headers) {

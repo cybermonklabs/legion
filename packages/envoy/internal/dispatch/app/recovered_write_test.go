@@ -302,11 +302,6 @@ func TestALostAnswerWithNoRecoveryIsRefused(t *testing.T) {
 
 func noPoint(context.Context, func() error) error { return nil }
 
-func noPointOnPurpose(ctx context.Context, _ func() error) error {
-	routing.KeepNoRecoveryPoint(ctx)
-	return nil
-}
-
 func asScratch(*routing.Policy, *routing.Hooks) {}
 
 func judgesRemarks(_ *routing.Policy, hooks *routing.Hooks) {
@@ -330,9 +325,7 @@ func TestARepeatUnderReplaysEachIsAlwaysAnsweredByTheRecovery(t *testing.T) {
 	}{
 		{"a replay of a lost answer", routing.ReplaysLost, noPoint, asScratch, false},
 		{"a replay of each repeat", routing.ReplaysEach, noPoint, asScratch, true},
-		{"a replay of each repeat, and no point on purpose", routing.ReplaysEach, noPointOnPurpose, asScratch, true},
-		{"a replay of each repeat, and a judge", routing.ReplaysEach, noPoint, judgesRemarks, true},
-		{"a replay of each repeat, a judge, and no point on purpose", routing.ReplaysEach, noPointOnPurpose, judgesRemarks, false},
+		{"a replay of each repeat, and a judge", routing.ReplaysEach, noPoint, judgesRemarks, false},
 		{"a replay with what the kept answer adds", routing.ReplaysMerged, noPoint, asScratch, false},
 	} {
 		t.Run(form.name, func(t *testing.T) {
@@ -363,30 +356,19 @@ func TestARepeatUnderReplaysEachIsAlwaysAnsweredByTheRecovery(t *testing.T) {
 	}
 }
 
-// TestASuccessThatKeepsNoPointOnPurposeGivesItsKeptAnswer as the operation's judge of a kept answer cuts it.
-// A point that the same request keeps counts more, and an attempt that runs again starts without the mark.
-func TestASuccessThatKeepsNoPointOnPurposeGivesItsKeptAnswer(t *testing.T) {
+// TestTheJudgeDecidesEachKeptSuccessWithNoPoint under ReplaysEach, as it does for a row: a repeat gets what the
+// judge leaves of the kept answer. The Recovery answers where the request kept a point.
+func TestTheJudgeDecidesEachKeptSuccessWithNoPoint(t *testing.T) {
 	t.Parallel()
 	for _, reader := range []string{byTheDecoder, byHuma} {
 		for _, form := range []struct {
 			name             string
-			keep             func(ctx context.Context, attempt int, bind func() error) error
+			keep             func(context.Context, func() error) error
 			text, advice     string
 			judged, replayed int32
-			attempts         int32
-			refused          bool
 		}{
-			{"no point", func(ctx context.Context, _ int, bind func() error) error { return noPointOnPurpose(ctx, bind) }, "first", "say why", 1, 0, 1, false},
-			{"a point too", func(ctx context.Context, _ int, bind func() error) error {
-				routing.KeepNoRecoveryPoint(ctx)
-				return bind()
-			}, "edited", "", 0, 1, 1, false},
-			{"a second attempt that says nothing", func(ctx context.Context, attempt int, bind func() error) error {
-				if attempt > 1 {
-					return nil
-				}
-				return noPointOnPurpose(ctx, bind)
-			}, "", "", 0, 0, 2, true},
+			{"no point", noPoint, "first", "say why", 1, 0},
+			{"a point", func(_ context.Context, bind func() error) error { return bind() }, "edited", "", 0, 1},
 		} {
 			t.Run(reader+", "+form.name, func(t *testing.T) {
 				t.Parallel()
@@ -397,40 +379,25 @@ func TestASuccessThatKeepsNoPointOnPurposeGivesItsKeptAnswer(t *testing.T) {
 						return bytes.Replace(stored, []byte(`,"aside":"for its writer"`), nil, 1), nil
 					}
 				})
-				served.keep = func(ctx context.Context, bind func() error) error {
-					return form.keep(ctx, int(served.handled.Load()), bind)
-				}
-				if form.attempts > 1 {
-					armed := apitest.DispatchRequest(t, served.server.Mux, http.MethodPost, "/api/v1/writes/_test/conflicts", map[string]any{
-						"method": http.MethodPost, "path": "/api/v2/projects/ACME/kept-remarks", "sqlstate": "40001", "attempts": 1, "place": "commit",
-					}, "alice")
-					if armed.Code != http.StatusCreated {
-						t.Fatalf("arming a conflict of the first attempt answered %d %s", armed.Code, armed.Body)
-					}
-				}
-				first := served.text(t.Context(), "first")
+				served.keep = form.keep
 				var written keptRemark
-				if err := json.Unmarshal(first.Body.Bytes(), &written); err != nil || first.Code != http.StatusCreated {
+				if first := served.text(t.Context(), "first"); json.Unmarshal(first.Body.Bytes(), &written) != nil || first.Code != http.StatusCreated {
 					t.Fatalf("the write answered %d %s, want 201 and the remark", first.Code, first.Body)
 				}
 				served.exec(t, `update scratch_remarks set text = 'edited'`)
-				repeat := served.text(t.Context(), "first")
-				if form.refused {
-					refusedAs(t, "the repeat", repeat, apicode.KeyCommitted)
-				} else {
-					repeatAnswered(t, "the repeat", repeat, http.StatusCreated, keptRemark{ID: written.ID, Text: form.text, Advice: form.advice}, true)
-				}
-				if judges, replays, runs := judged.Load(), served.replayed.Load(), served.handled.Load(); judges != form.judged || replays != form.replayed || runs != form.attempts {
-					t.Errorf("the judge ran %d times, the replay %d and the handler %d, want %d, %d and %d", judges, replays, runs, form.judged, form.replayed, form.attempts)
+				repeatAnswered(t, "the repeat", served.text(t.Context(), "first"), http.StatusCreated, keptRemark{ID: written.ID, Text: form.text, Advice: form.advice}, true)
+				served.wroteOnce(t, "after the repeat")
+				if judges, replays := judged.Load(), served.replayed.Load(); judges != form.judged || replays != form.replayed {
+					t.Errorf("the judge ran %d times and the replay %d, want %d and %d", judges, replays, form.judged, form.replayed)
 				}
 			})
 		}
 	}
 }
 
-// TestTheJudgeRefusesAKeptAnswerThatKeepsNoPoint once the caller no longer sees the remark that it names. An
+// TestTheJudgeRefusesAKeptAnswerWithNoPoint once the caller no longer sees the remark that it names. An
 // operation that gives no judge refuses each such repeat.
-func TestTheJudgeRefusesAKeptAnswerThatKeepsNoPoint(t *testing.T) {
+func TestTheJudgeRefusesAKeptAnswerWithNoPoint(t *testing.T) {
 	t.Parallel()
 	for _, reader := range []string{byTheDecoder, byHuma} {
 		for _, judges := range []bool{true, false} {
@@ -456,7 +423,7 @@ func TestTheJudgeRefusesAKeptAnswerThatKeepsNoPoint(t *testing.T) {
 						return stored, nil
 					}
 				})
-				served.keep = noPointOnPurpose
+				served.keep = noPoint
 				var written keptRemark
 				if first := served.text(t.Context(), "first"); json.Unmarshal(first.Body.Bytes(), &written) != nil || first.Code != http.StatusCreated {
 					t.Fatalf("the write answered %d %s, want 201 and the remark", first.Code, first.Body)
