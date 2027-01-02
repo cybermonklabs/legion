@@ -3,6 +3,7 @@ import { screen } from "@testing-library/react";
 
 import { realClock } from "../../__tests__/fake-clock";
 import { ApiError, api } from "../../api/client";
+import { issue as issueFixture } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { keptFiling, resetFiling } from "./page/filing-store";
 import { panelState, resetPanel } from "./panel/panel-store";
@@ -316,6 +317,39 @@ test("a start whose answer is lost says the issue may have been made, and Try ag
     expect(screen.getByRole("option", { name: "Filing in DEMO…" })).toBeTruthy();
   } finally {
     bar.restore();
+  }
+});
+
+test("a start whose answer is lost still sends the same key on Try again after the person widens the scope to the whole project", async () => {
+  const getIssue = spyOn(api, "getIssue").mockImplementation(async (key: string) => ({
+    ...issueFixture,
+    key,
+    number: Number(key.split("-")[1]),
+    project: "DEMO",
+  }));
+  const bar = openBar();
+  const start = bar.answers.get("POST /api/v2/going-runs");
+  bar.answers.set("POST /api/v2/going-runs", () => {
+    throw new TypeError("the connection was lost");
+  });
+  try {
+    bar.reopen({ path: "/issues/DEMO-7" });
+    await flush();
+    expect(screen.getByTestId("search-scope").textContent).toContain("DEMO-7");
+    await pressFile(bar);
+    expect(said()).toContain("files no second one");
+    if (start !== undefined) bar.answers.set("POST /api/v2/going-runs", start);
+    await bar.user.click(screen.getByRole("button", { name: /^Act on the whole project/ }));
+    await flush();
+    expect(said(), "the promise still shown after the widening").toContain("files no second one");
+    await bar.user.click(screen.getByRole("button", { name: "Try again" }));
+    await flush();
+    const [first, second] = startKeys(bar);
+    expect(first).toBeString();
+    expect(second, "Try again after the promise that it files no second one").toBe(first);
+  } finally {
+    bar.restore();
+    getIssue.mockRestore();
   }
 });
 
