@@ -196,14 +196,15 @@ delete them. A call that passed its last check before the stop was saved can sti
 command waits, and the command answers only after that send returned. Where the stop finds an
 unanswered send or a gone sender, it still waits for the other records, and then answers with all
 of them. A sender whose last check never allowed its call, for example because its time ran out
-before that check, sent nothing and deletes its record. The wait ends at most 65 seconds after the
-stop read the records; the stop then reads the process registry and removes the records that it
-reports, each within ten seconds. The answer is `200` only with proof: each record that the stop
-read was deleted by its own sender, each Dispatch process that the registry held at the stop's last
-read runs a release that obeys the stop, and no other stop removed records of the repository between
-this stop's commit and that read. So once `dispatch merge-bot-stop` succeeds, no merge call or
-`merge-bot` success post whose record this stop read can still begin in the repository, and the bot
-begins no new one while the stop stands.
+before that check, sent nothing and deletes its record. The stop reads the records again at each
+notice for at most 65 seconds after its first read; where its listener fails, the reconnect can add
+up to ten seconds. The stop then closes its listener, reads the process registry and removes the
+records that it reports, each within ten seconds. The answer is `200` only with proof: each record
+that the stop read was deleted by its own sender, each Dispatch process that the registry held at
+the stop's last read runs a release that obeys the stop, and no other stop removed records of the
+repository between this stop's commit and that read. So once `dispatch merge-bot-stop` succeeds, no
+merge call or `merge-bot` success post whose record this stop read can still begin in the
+repository, and the bot begins no new one while the stop stands.
 
 The proof covers no more than that:
 
@@ -220,10 +221,11 @@ The proof covers no more than that:
 Otherwise the answer is `503 MERGE_BOT_STOP_UNCONFIRMED`, and the stop is saved all the same. The
 answer names each reason that applies, with a count for the sends and for the processes:
 
-- A pending send: its record is still there 65 seconds (the send's minute and a margin of five
-  seconds) after the stop read it, on the server's own clock. The stop keeps the record, because its
-  sender still runs and can still send. The answer also counts the unanswered sends and the gone
-  senders that the stop found by then.
+- A pending send: its record was still there at the stop's last read that completed, and 65
+  seconds (the send's minute and a margin of five seconds) passed after the stop's first read, on
+  the server's own clock. The stop keeps the record, because its sender still runs and can still
+  send. The answer also counts the unanswered sends and the gone senders that the stop found by
+  then.
 - An unanswered send: the sender marked its record, because its call was cut off. The request may
   still reach GitHub. This is also true where the journal shows the `merge-bot` failure that the bot
   posted after the call was cut off: check that pull request on GitHub.
