@@ -3,4 +3,3 @@ file server187.py 4c59af6ed90b6a70eb4d2e1b27beba987fa703f564e50266909def06d8f9da
 step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=196608 autovacuum=on checkpoint_timeout=300 max_wal_size=8192 maintenance_work_mem=65536 autovacuum_naptime=60
 step script server187.py is is=18.7 db=z_own_ends
 step script log-shape.py kept db=z_own_ends number=kept
-step script log-shape.py new db=z_own_ends number=new
