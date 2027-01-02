@@ -3,6 +3,7 @@
 package issues_test
 
 import (
+	"maps"
 	"net/http"
 	"reflect"
 	"strings"
@@ -230,5 +231,54 @@ func TestAPlanWriteRecordsEachTasksNeeds(t *testing.T) {
 	})
 	if got, want := []*[]string{written.Tasks[0].Needs, written.Tasks[1].Needs, written.Tasks[2].Needs}, []*[]string{{}, {"a"}, nil}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the written plan's needs = %v, %v, %v, want &[], &[a], <nil>", written.Tasks[0].Needs, written.Tasks[1].Needs, written.Tasks[2].Needs)
+	}
+}
+
+func TestTheStepsOfAParentNameTheBoundChildOnlyToAReaderWhoSeesIt(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	parent := rig.Issue(t, apitest.BrokerTestProject, "A parent whose task runs in a child", nil)
+	child := rig.Issue(t, apitest.PrivateTestProject, "The child that runs the task", map[string]any{"parent": parent})
+	const daemonToken = "child-binding-daemon"
+	rig.Broker.Says(daemonToken, testserver.LiveDaemonTokenOf(rig.Caller.Jkt, apitest.BrokerTestProject))
+	apitest.RequireTaken(t, "write the parent's plan", rig.Send(t, daemonToken, http.MethodPut, "/api/v1/issues/"+parent+"/plans/"+uuid.NewString(), map[string]any{
+		"actor": apitest.DaemonSessionOf(apitest.BrokerTestProject), "generation": 1, "source": "owner",
+		"artifact_id": uuid.NewString(), "version": 1,
+		"tasks": []map[string]any{
+			{"id": "delegated", "role": "implementer", "child_issue": child, "needs": []string{}},
+			{"id": "own", "role": "implementer", "needs": []string{}},
+		},
+	}), http.StatusOK)
+	rig.MakePrivate(t)
+
+	type boundTask struct {
+		Task       string  `json:"task"`
+		ChildIssue *string `json:"child_issue"`
+	}
+	for token, want := range map[string]map[string]string{
+		apitest.NamingToken: {"delegated": child, "own": ""},
+		apitest.ScopedToken: {"delegated": "", "own": ""},
+	} {
+		for _, path := range []string{"/api/v1/issues/" + parent + "/steps", "/api/v2/issues/" + parent + "/step-tasks"} {
+			response := rig.Send(t, token, http.MethodGet, path, nil)
+			apitest.RequireTaken(t, token+" reads "+path, response, http.StatusOK)
+			read := apitest.DecodeBody[struct {
+				Tasks []boundTask `json:"tasks"`
+				Items []boundTask `json:"items"`
+			}](t, response)
+			got := map[string]string{}
+			for _, task := range append(read.Tasks, read.Items...) {
+				got[task.Task] = ""
+				if task.ChildIssue != nil {
+					got[task.Task] = *task.ChildIssue
+				}
+			}
+			if !maps.Equal(got, want) {
+				t.Errorf("%s reads the child of each task of %s as %v, want %v", token, path, got, want)
+			}
+			if want["delegated"] == "" && strings.Contains(response.Body.String(), child) {
+				t.Errorf("%s reads %s, which names the child %s it cannot see: %s", token, path, child, response.Body.String())
+			}
+		}
 	}
 }
