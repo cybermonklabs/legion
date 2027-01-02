@@ -69,9 +69,6 @@ begin
 end;
 $$;
 revoke execute on function public.user_threads_of_conversation_dismissal() from public;
-create trigger user_threads_of_conversation_dismissal
-  after insert or update of dismissed_at or delete on public.user_agent_comment_thread_dismissed
-  for each row execute function public.user_threads_of_conversation_dismissal();
 
 create function public.user_threads_to_conversation_dismissal() returns trigger language plpgsql
   security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
