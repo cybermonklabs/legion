@@ -29,6 +29,7 @@ type hubService struct {
 	what, container, program     string
 	image, audience, cpu, memory string
 	tasks, healthPort            int
+	routesPort                   int
 	settleSeconds, stopSeconds   int
 	natsUrls                     pulumi.StringArrayInput
 	programRecords               string
@@ -69,6 +70,7 @@ type hubServiceContainer struct {
 
 type hubServiceMade struct {
 	serviceArn, serviceName, taskDefinitionArn, taskRoleArn, logGroupName, alarmTopicArn pulumi.StringOutput
+	routesPort                                                                           int
 }
 
 func (s hubService) validate(name string) error {
@@ -219,7 +221,7 @@ func (s hubService) run(ctx *pulumi.Context, name string, comp pulumi.Resource) 
 	}
 	return hubServiceMade{
 		serviceArn: service.ID().ToStringOutput(), serviceName: service.Name, taskDefinitionArn: task.Arn,
-		taskRoleArn: taskRole.Arn, logGroupName: logs.Name, alarmTopicArn: topic,
+		taskRoleArn: taskRole.Arn, logGroupName: logs.Name, alarmTopicArn: topic, routesPort: s.routesPort,
 	}, nil
 }
 

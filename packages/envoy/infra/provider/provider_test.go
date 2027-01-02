@@ -110,6 +110,7 @@ func TestSchemaKeepsEveryNameItServes(t *testing.T) {
 	require.Subset(t, slices.Collect(maps.Keys(s.Functions)), []string{"envoy-infra:index:declaredGraphDigest"})
 	require.Subset(t, slices.Collect(maps.Keys(s.Resources)), []string{
 		"envoy-infra:aws:Dispatch",
+		"envoy-infra:aws:EnvoyLogin",
 		"envoy-infra:aws:EventStore",
 		"envoy-infra:aws:Fanout",
 		"envoy-infra:aws:NatsService",
@@ -137,6 +138,7 @@ func TestSchemaKeepsEveryNameItServes(t *testing.T) {
 		"envoy-infra:aws:DispatchPrivateDns",
 		"envoy-infra:aws:DispatchSignIn",
 		"envoy-infra:aws:DispatchTailnet",
+		"envoy-infra:aws:EnvoyLoginSignInService",
 		"envoy-infra:aws:SecretsBrokerAccessLogs",
 		"envoy-infra:aws:SecretsBrokerAccessTag",
 		"envoy-infra:aws:SecretsBrokerDatabase",
@@ -423,6 +425,23 @@ func TestSchemaServesTheLoginComponent(t *testing.T) {
 	require.ElementsMatch(t, []string{"url", "audience"}, s.Types["envoy-infra:gcp:EnvoyLoginSignInService"].Required)
 	require.ElementsMatch(t, []string{"configMapName", "key"}, s.Types["envoy-infra:gcp:EnvoyLoginProgramRecords"].Required)
 	require.Equal(t, []string{"serviceAccount"}, slices.Collect(maps.Keys(login.Properties)))
+}
+
+func TestSchemaServesTheLoginComponentOfAWS(t *testing.T) {
+	s := servedSchema(t)
+	login, ok := s.Resources["envoy-infra:aws:EnvoyLogin"]
+	require.True(t, ok, "the schema lists envoy-infra:aws:EnvoyLogin")
+	require.True(t, login.IsComponent)
+	require.ElementsMatch(t, []string{
+		"image", "natsUrls", "natsAudience", "awsOidcIssuer", "authCallout", "loginUser", "signInService", "databaseUrl", "databaseResourceId",
+		"seedSecretArn", "issuerSeedSecretArn", "xkeySeedSecretArn", "settings", "clusterArn", "subnetIds", "securityGroupId",
+	}, login.RequiredInputs)
+	require.Equal(t, "string", login.InputProperties["settings"].AdditionalProperties.Type)
+	require.Equal(t, "#/types/envoy-infra:nats:AuthCallout", login.InputProperties["authCallout"].Ref, "the type that the hub takes")
+	require.Equal(t, "#/types/envoy-infra:aws:User", login.InputProperties["loginUser"].Ref, "the type of the hub's users")
+	require.ElementsMatch(t, []string{"url", "audience"}, s.Types["envoy-infra:aws:EnvoyLoginSignInService"].Required)
+	require.ElementsMatch(t, []string{"serviceArn", "serviceName", "taskDefinitionArn", "taskRoleArn", "logGroupName", "alarmTopicArn", "routesPort"},
+		slices.Collect(maps.Keys(login.Properties)))
 }
 
 func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {

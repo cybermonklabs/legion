@@ -143,6 +143,15 @@ func refuseSeedField(f reflect.Value, input, component string) {
 		if !f.IsNil() {
 			f.Set(copied)
 		}
+	case f.Kind() == reflect.Map && f.Type().Elem() == stringInputType:
+		copied := reflect.MakeMapWithSize(f.Type(), f.Len())
+		for entry := f.MapRange(); entry.Next(); {
+			value := reflect.New(stringInputType).Elem()
+			value.Set(entry.Value())
+			refuseSeedField(value, fmt.Sprintf("%s[%s]", input, entry.Key()), component)
+			copied.SetMapIndex(entry.Key(), value)
+		}
+		f.Set(copied)
 	case f.Kind() == reflect.Struct:
 		refuseSeedFields(f, input, component)
 	case plainSeedKind(f.Type()):
