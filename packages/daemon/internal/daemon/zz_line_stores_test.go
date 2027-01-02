@@ -128,7 +128,8 @@ func TestLineStores(t *testing.T) {
 func lineStoreNames() []string {
 	return []string{"mergeowner", "mergedefault", "verifyowner", "verifydefault", "atstep", "returned", "stopped", "norecord", "contradicts",
 		"testerpush", "testerpushmerged", "pushbetween", "pushbetweenmerged", "retaken", "accepting",
-		"lostworker", "icebox", "linger", "stoppedbeside", "returnwaits", "passedwaits", "inputreturned", "signedwaits", "mergerwaits", "twotasks", "retroopen"}
+		"lostworker", "icebox", "linger", "stoppedbeside", "returnwaits", "passedwaits", "inputreturned", "signedwaits", "mergerwaits", "twotasks", "retroopen",
+		"atstepstop", "mergedefaultstop", "verifydefaultstop"}
 }
 
 var lineStoresAsked = flag.String("line.stores", "", "the stores to write, by name with commas between; all of them when empty")

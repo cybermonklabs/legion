@@ -41,6 +41,7 @@ func TestLineLeave(t *testing.T) {
 	for _, row := range []struct {
 		name, stands, forget, pushed string
 		plan                         []string
+		stop                         bool
 	}{
 		{name: "mergeowner", stands: "merge", plan: owner},
 		{name: "mergedefault", stands: "merge"},
@@ -68,8 +69,11 @@ func TestLineLeave(t *testing.T) {
 		{name: "mergerwaits", stands: "mergerwaits", plan: owner},
 		{name: "twotasks", stands: "twotasks"},
 		{name: "retroopen", stands: "retroopen", plan: owner},
+		{name: "atstepstop", stands: "step", plan: owner, stop: true},
+		{name: "mergedefaultstop", stands: "merge", stop: true},
+		{name: "verifydefaultstop", stands: "verify", stop: true},
 	} {
-		t.Run(row.name, func(t *testing.T) { leaveTheLine(t, row.name, row.stands, row.forget, row.pushed, row.plan) })
+		t.Run(row.name, func(t *testing.T) { leaveTheLine(t, row.name, row.stands, row.forget, row.pushed, row.plan, row.stop) })
 	}
 }
 
@@ -84,7 +88,7 @@ func lineNATS(t *testing.T) string {
 	return url
 }
 
-func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []string) {
+func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []string, stop bool) {
 	ctx := context.Background()
 	proof := newLiveProofOn(t, lineNATS(t))
 	proof.cfg.Models = []string{planProberModel}
@@ -410,6 +414,35 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 		}) {
 			t.Fatalf("the first retro did not end with the merge %q: %q", merge, texts(`select kind || ' ' || role || ' ' || coalesce(run, '-') from step_starts where issue = $1 order by started_at`, r.key))
 		}
+	}
+	if stop {
+		starts := func() []string {
+			return texts(`select kind || ' ' || role || ' ' || coalesce(run, '-') || ' ' || coalesce(record->>'id', '') from step_starts where issue = $1 order by started_at`, subject)
+		}
+		launches := func() (made []string) {
+			for _, call := range r.rt.Calls() {
+				if call.Method == "Spawn" || call.Method == "Resume" {
+					made = append(made, call.Method+" "+string(call.Spec.Claim))
+				}
+			}
+			return made
+		}
+		time.Sleep(2 * time.Second)
+		startsBefore, launchesBefore := starts(), launches()
+		r.restartWith(func() {})
+		if !testwait.Holds(45*time.Second, 100*time.Millisecond, func() bool {
+			var boots int
+			if err := r.st.Pool().QueryRow(ctx, `select count(*) from processed_events where source = 'daemon' and event_id like $1`, "boot:"+r.cfg.Project+":%").Scan(&boots); err != nil {
+				t.Fatal(err)
+			}
+			return boots >= 2
+		}) {
+			t.Fatalf("the second boot of the old daemon did not apply its facts")
+		}
+		time.Sleep(20 * time.Second)
+		startsAfter, launchesAfter := starts(), launches()
+		fmt.Printf("OLD %s STOP-RESTART the old daemon stopped and started again on the old release: step starts %q before, %q after; launches %d before, %d after, the new ones %q\n",
+			name, startsBefore, startsAfter, len(launchesBefore), len(launchesAfter), launchesAfter[len(launchesBefore):])
 	}
 	time.Sleep(2 * time.Second)
 	if two != nil {
