@@ -90,7 +90,7 @@ func ReadUnsharedAfter(before ValidDocument, frag *crdt.YXmlFragment, kept func(
 func unsharedReader(inexact map[*Node]bool) *treeReader {
 	reader := &treeReader{own: true, inexact: &inexactNodes{unshared: true, nodes: maps.Clone(inexact)}}
 	reader.text = func(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
-		return readUnsharedText(text, copyAttrs, reader.inexact)
+		return readUnsharedText(text, copyAttrs, reader.inexact, reader.sharesWords)
 	}
 	return reader
 }
@@ -121,6 +121,10 @@ type treeReader struct {
 	own     bool
 	inexact *inexactNodes
 	edited  *editedElements
+	// sharesWords is set where the nodes live no longer than their document. A text that the document
+	// holds in one piece is then that piece. Elsewhere a node owns its words, so that it does not keep
+	// the whole update that they came in.
+	sharesWords bool
 }
 
 func readDocument(frag *crdt.YXmlFragment, readText textReader, copyAttrs bool) (*Node, error) {
@@ -257,10 +261,10 @@ func deltaTextNode(insert any, attributes crdt.Attributes, copyAttrs bool) (*Nod
 	return n, nil
 }
 
-func readUnsharedText(text *crdt.YXmlText, copyAttrs bool, inexact *inexactNodes) ([]*Node, error) {
+func readUnsharedText(text *crdt.YXmlText, copyAttrs bool, inexact *inexactNodes, sharesWords bool) ([]*Node, error) {
 	var out []*Node
 	current := make(crdt.Attributes)
-	var run textPieces
+	run := textPieces{shared: sharesWords}
 	var runAttrs crdt.Attributes
 	attrsDirty := false
 
@@ -322,8 +326,9 @@ func readUnsharedText(text *crdt.YXmlText, copyAttrs bool, inexact *inexactNodes
 }
 
 type textPieces struct {
-	first string
-	all   strings.Builder
+	shared bool
+	first  string
+	all    strings.Builder
 }
 
 func (p *textPieces) empty() bool { return p.first == "" }
@@ -343,8 +348,11 @@ func (p *textPieces) add(piece string) {
 
 func (p *textPieces) take() string {
 	text := p.first
-	if p.all.Len() > 0 {
+	switch {
+	case p.all.Len() > 0:
 		text = p.all.String()
+	case !p.shared:
+		text = strings.Clone(text)
 	}
 	p.first = ""
 	p.all.Reset()

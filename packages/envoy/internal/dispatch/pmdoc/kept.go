@@ -11,6 +11,7 @@ import "github.com/reearth/ygo/crdt"
 func ReadKeptBlocks(schema Schema, elements []*crdt.YXmlElement) []*Node {
 	nodes := make([]*Node, len(elements))
 	reader := unsharedReader(nil)
+	reader.sharesWords = true
 	for index, element := range elements {
 		found := reader.inexact.found
 		node, err := reader.element(element, nil, 1)
