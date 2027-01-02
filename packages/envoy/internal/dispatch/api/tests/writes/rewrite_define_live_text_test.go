@@ -450,7 +450,7 @@ func TestARewriteAsksTheSessionWithTheTypingThatNoVersionHolds(t *testing.T) {
 	rig.Rewrite(rig.id)
 	message := rig.SideQuestionOf(rig.id)
 	var asked string
-	if err := rig.Database.Pool.QueryRow(t.Context(), `select body from messages where id = $1::uuid`, message).Scan(&asked); err != nil {
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select body from comments where id = $1::uuid`, message).Scan(&asked); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(asked, typedQuestionPlain) {
