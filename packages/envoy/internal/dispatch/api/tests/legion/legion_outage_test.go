@@ -610,16 +610,17 @@ func TestLegionOutageRecoversALostAnswer(t *testing.T) {
 			t.Parallel()
 			r := testserver.NewOutageRig(t)
 			for _, write := range []struct {
-				key  string
+				does string
 				body map[string]any
 			}{
 				{"opens the outage", apitest.OutageJoin(1, 31, "L/x", "launch refused")},
 				{"joins the open outage", apitest.OutageJoin(1, 32, "L/y", "launch refused again")},
 				{"ends the outage", map[string]any{"action": "end", "item": 1, "effect": 33}},
 			} {
-				first := r.SendTo(t, path, write.key, write.body)
+				key := strings.ReplaceAll(write.does, " ", "-")
+				first := r.SendTo(t, path, key, write.body)
 				if first.Code != http.StatusOK {
-					t.Fatalf("the write that %s: %d %s", write.key, first.Code, first.Body)
+					t.Fatalf("the write that %s: %d %s", write.does, first.Code, first.Body)
 				}
 				wrote := func() (counts [3]int64) {
 					for at, rows := range []string{"issues where project_key=$1", "comments c join issues i on i.key = c.issue_key where i.project_key=$1", "events where project_key=$1"} {
@@ -628,13 +629,13 @@ func TestLegionOutageRecoversALostAnswer(t *testing.T) {
 					return counts
 				}
 				before := wrote()
-				apitest.LoseAnswer(t, r.Database, write.key)
-				again := r.SendTo(t, path, write.key, write.body)
+				apitest.LoseAnswer(t, r.Database, key)
+				again := r.SendTo(t, path, key, write.body)
 				if again.Code != http.StatusOK || again.Body.String() != first.Body.String() {
-					t.Errorf("the repeat of the write that %s: %d %s, want its first answer: %s", write.key, again.Code, again.Body, first.Body)
+					t.Errorf("the repeat of the write that %s: %d %s, want its first answer: %s", write.does, again.Code, again.Body, first.Body)
 				}
 				if after := wrote(); after != before || before[0] != 1 {
-					t.Errorf("after the repeat of the write that %s the project holds %v issues, comments and events, want %v with one issue", write.key, after, before)
+					t.Errorf("after the repeat of the write that %s the project holds %v issues, comments and events, want %v with one issue", write.does, after, before)
 				}
 			}
 		})

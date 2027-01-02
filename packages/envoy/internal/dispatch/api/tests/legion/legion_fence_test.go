@@ -1787,7 +1787,7 @@ func fenceIssueRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWri
 		{route: "POST /api/v2/projects/{key}/legion-outages", also: "an outage's end", key: "a-deposed-daemons-outage-end",
 			before: openOutage, request: write(http.MethodPost, outagePath, map[string]any{"action": "end", "item": 2, "effect": 3})},
 		{route: "POST /api/internal/projects/{key}/outages", key: "a-deposed-daemons-internal-outage-join",
-			request: write(http.MethodPost, "/api/internal/projects/"+fenceTestProject+"/outages", outageJoin(1, 1))},
+			before: openOutage, request: write(http.MethodPost, "/api/internal/projects/"+fenceTestProject+"/outages", outageJoin(2, 4))},
 		{route: "POST /api/v2/issues/{key}/handoffs", key: "a-deposed-daemons-handoff",
 			request: write(http.MethodPost, "/api/v2/issues/"+issue.Key+"/handoffs", map[string]any{
 				"phase": "implement", "body": `{"head":"abc"}`, "step_session": "ses-a-deposed-implementer",
