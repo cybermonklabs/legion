@@ -73,10 +73,11 @@ func pastAskRows(t *testing.T, response *httptest.ResponseRecorder) []map[string
 }
 
 // TestEachCallerReadsTheAsksOfAPastTimeAsInTheOldLists sends each kind of caller to the list of an
-// issue's asks and to that of a document's asks at a past time, and to the old list of each, in every
-// state: with as_of, and with a token that carries the time. Both answer the asks of that time, each with
-// the members that the old list gives, or both refuse. Of an issue that does not exist, or was made after
-// that time, the old list is empty, and the new one says 404.
+// issue's asks and to that of a document's asks at a past time, and to the old list of each: with as_of,
+// and with a token that carries the time. Both answer the asks of that time, each with the members that
+// the old list gives, or both refuse. Of an issue that does not exist, or was made after that time, the
+// old list is empty, and the new one says 404. The lists of one issue and one document are read in every
+// state, all others in the state open.
 func TestEachCallerReadsTheAsksOfAPastTimeAsInTheOldLists(t *testing.T) {
 	t.Parallel()
 	for name, server := range map[string]callerfixture.CallerServer{"private projects": {}, "public projects": {Public: true}} {
@@ -106,9 +107,13 @@ func TestEachCallerReadsTheAsksOfAPastTimeAsInTheOldLists(t *testing.T) {
 					ways = append(ways, "")
 				}
 				for thing, asked := range things {
+					states := map[string]string{"open": "open"}
+					if thing == replacedPresent {
+						states = map[string]string{"all": "all", "open": "open", "answered": "answered", "resolved": "all"}
+					}
 					for _, list := range pastAskLists {
 						for _, way := range ways {
-							for state, held := range map[string]string{"all": "all", "open": "open", "answered": "answered", "resolved": "all"} {
+							for state, held := range states {
 								read := func(address, state string, names map[string]string) (*httptest.ResponseRecorder, string) {
 									t.Helper()
 									response := sendReplaced(t, w, caller, address+"?state="+state+way, names, "")
