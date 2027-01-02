@@ -407,11 +407,11 @@ browser() {
   printf '%s' "$status"
 }
 if [ -z "$browser_problem" ]; then
-  status=$(browser GET /api/v1/whoami "$work/full-whoami.json")
+  status=$(browser GET /api/v2/me "$work/full-whoami.json")
   answer=$(tr -d ' \n' <"$work/full-whoami.json" 2>/dev/null)
-  full_login=$(json_field login "$answer")
+  full_login=$(json_field person "$answer")
   case $status:$answer in
-    200:*'"kind":"user"'*) [ -n "$full_login" ] || browser_problem="whoami with the full member's cookie names no login: ${answer:0:200}" ;;
+    200:*'"kind":"user"'*) [ -n "$full_login" ] || browser_problem="whoami with the full member's cookie names no person: ${answer:0:200}" ;;
     *) browser_problem="whoami with the full member's cookie answered $status: ${answer:0:200} $(text_of "$work/browser.err")" ;;
   esac
 fi

@@ -189,7 +189,7 @@ _case_script = rule(
     },
 )
 
-def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = None, store_in_copy = False, output_files = [], deadline = None, check = None, services = [], tools = [], images = [], overlay = None, case_caps = None, **kwargs):
+def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = None, store_in_copy = False, output_files = [], deadline = None, check = None, services = [], tools = [], images = [], overlay = None, case_caps = None, command_case = False, **kwargs):
     options = []
     run_directory = (directory if directory != None else native.package_name()) or "."
     case_script = None
@@ -345,6 +345,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
             services = services,
             caller = "bun_test //%s:%s" % (native.package_name(), name),
             inner_tags = [tag for tag in tags if tag in ("bun-runner", "bun-no-install", "bun-case-cap")],
+            command_case = command_case,
             **kwargs
         )
         return
@@ -356,6 +357,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         env = env,
         env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), tags),
         tags = tags,
+        command_case = command_case,
         **kwargs
     )
     if tools or images or REQUIRES_DOCKER in tags:
@@ -454,6 +456,7 @@ def bun_script_test(
         tools = [],
         images = [],
         git_index = None,
+        command_case = True,
         **kwargs):
     """One step of a package that is no test run: `bun run <script>`, or command.
 
@@ -479,6 +482,7 @@ def bun_script_test(
       images: the registered Docker image loaders of the containers the step starts, with the
         tag requires-docker, as in bun_test.
       git_index: index the declared source files in the copy for a script that runs git ls-files.
+      command_case: time the entire step. Set False when the command writes its own case report.
       **kwargs: passed to sh_test.
     """
     if command == None:
@@ -487,7 +491,7 @@ def bun_script_test(
         fail("bun_script_test %s: command replaces script and bun_args" % name)
     if command[:3] == ["bun", "x", "biome"]:
         tags = list(tags or []) + [BIOME_OUTPUT_TAG]
-    _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, tools = tools, images = images, git_index = git_index, **kwargs)
+    _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, tools = tools, images = images, git_index = git_index, command_case = command_case, **kwargs)
 
 def _bun_build_memory_2300(_os, _inputs_size):
     return {"cpu": 1, "memory": 2300}

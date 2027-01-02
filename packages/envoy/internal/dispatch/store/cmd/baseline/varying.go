@@ -306,6 +306,16 @@ var guards = []guard{
 	},
 	{file: "20261229060001_check_scope_trigger_owners.up.sql", statements: []string{"do $bindings$"}, afterRights: true},
 	{file: "20261229080210_content_row_security_functions.up.sql", statements: []string{"do $reader$"}},
+	{file: "20261229080400_open_role.up.sql", statements: []string{"do $$"}, role: "dispatch_open"},
+	{
+		file: "20261229080400_open_role.up.sql",
+		statements: []string{
+			"alter default privileges in schema public grant select, insert, update, delete on tables",
+			"alter default privileges in schema public grant usage, select, update on sequences",
+		},
+	},
+	{file: "20261229080403_role_for_build_step_two.up.sql", statements: []string{"do $$"}},
+	{file: "20261230085001_delivery_trigger_owners.up.sql", statements: []string{"do $bindings$"}, afterRights: true},
 	{file: "20261230101500_dispatch_reader_replay_key_copies.up.sql", statements: []string{"do $$"}},
 	{file: "20261230112931_search_upkeep_function_owners.up.sql", statements: []string{"do $bindings$"}, afterRights: true},
 	{file: "20261230125920_one_process_maintenance.up.sql", statements: []string{"do $$"}},
@@ -314,6 +324,7 @@ var guards = []guard{
 var dumpedBlocks = []guard{
 	{file: "20261228210345_dispatch_reader_task_workflow_columns.up.sql", statements: []string{"do $$"}},
 	{file: "20261229080223_retained_document_revisions.up.sql", statements: []string{"do $legacy$"}},
+	{file: "20261229080400_open_role.up.sql", statements: []string{"create function public.dispatch_equal_request_roles()"}},
 }
 
 type declarations struct {
@@ -330,35 +341,46 @@ func (d declarations) all() []guard {
 const (
 	choicesPath   = commandDir + "/varying.go"
 	alsoInTheTest = `Add its file also to the list in the test TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt.`
-	howToDecide   = `
+	notAskedFor   = ` Add it there also to the names after roles in the call of declaredForNothing, because the command does not ask for this entry.`
+	losesRevoke   = `The entry in dumpedBlocks is enough only if each object that the REVOKE names is gone. An object is also left if a migration only gave it another name or another schema, or did that to the type of an argument. Each object that is left loses the REVOKE, and for a function no proof shows that.`
+	repeatsRevoke = `A new migration on main must repeat the REVOKE for each object that is left, with the name and the argument types that it has now. For a function, it must be on main before this cut merges. For a table or a sequence, make the cut after a deploy of it, because the proof compares their rights.`
+)
+
+func howToDecide(commits []string) string {
+	return `
 If the line above names a statement of a migration, the command does not know if a baseline carries its work.
 The line gives only the start of each statement. Read the full statement in its file.
+` + linesThatFind(commits) + `
 Ask one question for each statement: does pg_dump of a clean server show what the statement does?
   - If it does, add the kind of the statement to the list carried.
   - If it does, and the statement is a DO block, its kind is in the list already. The command refuses a GRANT, a REVOKE or a statement on a role or a row policy in the block. If pg_dump shows all that the block does, add the block to the list dumpedBlocks. ` + alsoInTheTest + `
   - If the statement makes a function or a procedure that holds a REVOKE, pg_dump shows it, but not a right that it takes away. If no migration calls it, add the statement to the list dumpedBlocks. If one does, a new migration on main must make the same REVOKE outside of it. Make the cut after a deploy of that migration, and add the statement to the list dumpedBlocks. ` + alsoInTheTest + `
+  - If the statement is a REVOKE, and an object that it names is gone under that name after all the migrations, for example because it went away with its table, add the statement to the list dumpedBlocks. ` + alsoInTheTest + ` ` + losesRevoke + ` ` + repeatsRevoke + `
   - If it does not, add the statement to the list guards. The baseline then repeats the statement. ` + alsoInTheTest + `
 
 If the line above says that a block can drop, rename or move an object, an earlier file takes a right on that object with REVOKE. Read the block:
   - If the object still has the same name after the block, add the REVOKE to the list guards.
-  - If the block drops the object, add the REVOKE to the list dumpedBlocks.
-  - If the block gives the object another name or another schema, no list can carry the REVOKE. A new migration on main must repeat it with the new name. Make the cut after a deploy of that migration, and add the older REVOKE to the list dumpedBlocks.
+  - If the block drops the object in an empty database, and the REVOKE names no other object, add the REVOKE to the list dumpedBlocks.
+  - If the block gives the object another name or another schema, or if it drops the object and the REVOKE names more objects, no list can carry the REVOKE. A new migration on main must repeat it for each object that is left, with the name that the object has then. Make the cut after a deploy of that migration, and add the older REVOKE to the list dumpedBlocks.
 ` + alsoInTheTest + ` Add the file of the block to that list too. Without it, the cut in the test does not need the REVOKE.
 
 If the line above names a column that differs between two replays, a migration writes a value there that changes with each run. A random number is one.
 A baseline cannot hold such a value. Add a kind to the list kinds: the functions that give the value, the assertion that a check can prove, and the expression that computes it again.
 
-If the line above names a right, an owner, a comment, a default privilege or a table that the dump leaves out, it does not name the migration. A DO block or a function did the work. Find the migration with a name that the line gives:
-     git grep -l "<name>" -- '` + migrationsPath + `/*.up.sql'
+If the line above names a right, an owner, a comment, a default privilege or a table that the dump leaves out, it does not name the migration. A DO block or a function did the work. Find the migration with the git grep line above: put a name that the line gives in place of <name>.
   - If it is a default privilege, or a right of a role that a migration makes, add the statement to the list guards. The entry of the statement that makes the role gives the name of the role in the field role. ` + alsoInTheTest + `
   - In each other case, no baseline can carry the work. A new migration on main must take it back. Make the cut after a deploy of that migration.
 
 The lists are in ` + choicesPath + `.
 The reasons are in the package doc of ` + commandDir + `/main.go.
-Test your change with the same server:
-     DISPATCH_TEST_DATABASE_URL="<URL>" go -C packages/envoy test -tags testhooks -timeout 30m ./internal/dispatch/store/cmd/baseline
-` + runAgain
-)
+` + testAndRerun
+}
+
+func linesThatFind(commits []string) string {
+	return fmt.Sprintf(`These lines also read the files that main no longer holds, from older commits. The first line finds each file that holds a name. Put only the last part of the name in place of <name>, without its schema, its quotes and its arguments in parentheses. The answer can hold a baseline too, and no list takes the name of a baseline. The second line shows a file. Put the name of the file, the part after the last slash, in place of <file>:
+     git grep -l "<name>" %[1]s -- '%[2]s/*.up.sql'
+     for commit in %[1]s; do git show "$commit:%[2]s/<file>" 2> /dev/null && break; done`, strings.Join(commits, " "), migrationsPath)
+}
 
 func byPlace(source []pgmigrate.Migration, cut int, declared []guard) (makers, afterObjects, afterRights []guard, roles []string) {
 	for _, g := range declared {
@@ -407,6 +429,11 @@ func isDeclared(declared []guard, file, statement string) bool {
 	})
 }
 
+func startOf(statement string) string {
+	start := strings.Join(strings.Fields(statement), " ")
+	return start[:min(len(start), 120)]
+}
+
 func refuseUnknownKinds(source []pgmigrate.Migration, cut int, declared []guard, roles []string) error {
 	var refused []string
 	for _, m := range source {
@@ -423,8 +450,7 @@ func refuseUnknownKinds(source []pgmigrate.Migration, cut int, declared []guard,
 				continue
 			}
 			if err != nil || takesInRoutine || !carried(parsed.Stmts[0].Stmt, roles) || parsed.Stmts[0].Stmt.GetDoStmt() != nil && blockHides(statement, roles) {
-				start := strings.Join(strings.Fields(statement), " ")
-				refused = append(refused, m.Name+": "+start[:min(len(start), 120)])
+				refused = append(refused, m.Name+": "+startOf(statement))
 			}
 		}
 	}
@@ -460,7 +486,7 @@ func carried(statement *pg_query.Node, roles []string) bool {
 		*pg_query.Node_CreateSeqStmt, *pg_query.Node_ViewStmt, *pg_query.Node_CreateFunctionStmt, *pg_query.Node_AlterFunctionStmt,
 		*pg_query.Node_CreateTrigStmt, *pg_query.Node_CreateExtensionStmt, *pg_query.Node_DropStmt, *pg_query.Node_InsertStmt,
 		*pg_query.Node_UpdateStmt, *pg_query.Node_DeleteStmt, *pg_query.Node_TruncateStmt, *pg_query.Node_SelectStmt, *pg_query.Node_LockStmt,
-		*pg_query.Node_VariableSetStmt, *pg_query.Node_DoStmt, *pg_query.Node_CreatePolicyStmt:
+		*pg_query.Node_VariableSetStmt, *pg_query.Node_ConstraintsSetStmt, *pg_query.Node_DoStmt, *pg_query.Node_CreatePolicyStmt, *pg_query.Node_AlterPolicyStmt:
 		return true
 	case *pg_query.Node_TransactionStmt:
 		return slices.Contains([]pg_query.TransactionStmtKind{pg_query.TransactionStmtKind_TRANS_STMT_BEGIN,

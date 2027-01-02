@@ -25,7 +25,7 @@ type countedRead struct {
 
 func readWithCount(t *testing.T, handler http.Handler, document string) countedRead {
 	t.Helper()
-	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document+"/text", nil, "alice")
+	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+document+"?include=text", nil, "alice")
 	if read.Code != http.StatusOK {
 		t.Fatalf("read %s's text: %d %s", document, read.Code, read.Body.String())
 	}
@@ -49,7 +49,7 @@ func blockTokenOf(t *testing.T, handler http.Handler, document, block string) st
 
 func sessionEdit(t *testing.T, handler http.Handler, document string, op map[string]string, precondition map[string]any, deletes int64) *httptest.ResponseRecorder {
 	t.Helper()
-	return apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document+"/edits", map[string]any{
+	return apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document+"/edits", map[string]any{
 		"actor":        apitest.SessionActor(),
 		"ops":          []map[string]string{op},
 		"precondition": precondition,
@@ -93,7 +93,7 @@ func seedResolvedAsks(t *testing.T, handler http.Handler, deps core.Deps) (spec 
 	t.Helper()
 	questions := map[string]string{"a1": "Which one?", "a2": "Which other?"}
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "An edit after a resolved ask", "Context\n")
-	requireEditStored(t, "write the decision blocks", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	requireEditStored(t, "write the decision blocks", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"actor": apitest.SessionActor(),
 		"ops": []map[string]string{{"op": "insert", "after": "end",
 			"markdown": askBlock("a1", questions["a1"]) + "\n" + askBlock("a2", questions["a2"]) + "\nA paragraph that stays.\n"}},

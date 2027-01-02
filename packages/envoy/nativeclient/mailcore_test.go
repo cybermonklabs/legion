@@ -326,7 +326,7 @@ func TestMailCore_FO26_AFailedSaveComesAgainAsItWas(t *testing.T) {
 	}
 	w.persist()
 	w.savesMissing(120, coverageWord{"Q", at("10:00:00"), at("10:04:01")})
-	if w.save.takenOn[topicB] != changedElsewhere {
+	if w.save.takenOn[topicB] != ChangedElsewhere {
 		t.Fatalf("the later list takes on %q, want B from elsewhere", w.save.takenOn)
 	}
 }

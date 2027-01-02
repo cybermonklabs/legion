@@ -348,6 +348,6 @@ func correctFinalizedBatch(ctx context.Context, tx pgx.Tx, broker *events.Broker
 	if err != nil {
 		return nil, false, fmt.Errorf("take the next finished pull requests that a default branch corrects: %w", err)
 	}
-	corrected, err = appendFinalizedEvents(ctx, tx, broker, finalizedCorrections, repo, after, until)
+	corrected, err = appendFinalizedEvents(ctx, tx, broker, finalizedCorrections, []any{repo, after, until})
 	return corrected, more, err
 }

@@ -41,7 +41,7 @@ var recordKinds = map[string]recordKind{
 }
 
 func checkRecordsSettings(config jetstream.StreamConfig) error {
-	if config.Storage != jetstream.FileStorage || config.Replicas != 3 || config.MaxAge != 72*time.Hour ||
+	if config.Storage != jetstream.FileStorage || config.Replicas != 3 && config.Replicas != 1 || config.MaxAge != 72*time.Hour ||
 		config.MaxMsgsPerSubject != 1 || config.MaxMsgSize != topology.SessionRecordsMaxValueBytes || config.Discard != jetstream.DiscardNew ||
 		config.AllowRollup || config.AllowMsgTTL || config.AllowAtomicPublish || config.AllowBatchPublish || config.AllowDirect ||
 		config.Mirror != nil || len(config.Sources) != 0 || config.Retention != jetstream.LimitsPolicy || config.MaxMsgs != -1 || !config.DenyDelete {

@@ -273,7 +273,7 @@ probe_problem() {
 }
 
 person_lower=$(printf '%s' "$person" | tr '[:upper:]' '[:lower:]')
-want3="GET /api/v1/whoami: kind agent, owner ${person_lower:-<OUTSIDE_PERSON>}, project ${project:-<OUTSIDE_PROJECT>}, scopes []"
+want3="GET /api/v2/me: kind agent, person ${person_lower:-<OUTSIDE_PERSON>}, project ${project:-<OUTSIDE_PROJECT>}, scopes []"
 problem=$(lacking OUTSIDE_DISPATCH_URL OUTSIDE_PROJECT)
 [ -n "$problem" ] || problem=$(probe_problem)
 if [ -n "$problem" ]; then
@@ -284,7 +284,7 @@ else
     row P3 "$want3" "${answer:0:400}" UNKNOWN
   else
     case $answer in
-      *'"kind":"agent"'*'"owner":"'"$person_lower"'"'*'"project":"'"$project"'"'*'"scopes":[]'*)
+      *'"kind":"agent"'*'"person":"'"$person_lower"'"'*'"project":"'"$project"'"'*'"scopes":[]'*)
         row P3 "$want3" "$answer" PASS
         ;;
       *) row P3 "$want3" "$answer" FAIL ;;

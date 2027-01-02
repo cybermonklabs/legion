@@ -12,13 +12,14 @@ import {
   userAgentStateQuery,
 } from "../../api/queries";
 import { heldPress } from "../../components/held-press";
-import { AGENT_WORKSPACE_PATH } from "../../lib/app-route-paths";
+import { AGENT_WORKSPACE_PATH, PRIORITY_ISSUES_PATH } from "../../lib/app-route-paths";
 import { useLiveViews } from "../agent-view/live-views";
 import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
 import { unreadRepliesLabel } from "../agents/unread";
 import { useThreadsHere } from "../conversation-tree/tree-here";
 import { preloadInboxDrawer } from "../inbox/inbox-drawer-loader";
 import { useDrawnInboxCount } from "../inbox/useInboxCount";
+import { useIssuePageChoice } from "../issue-page/choice";
 import { PRIORITIES_PATH } from "../priorities/priority-routes";
 import { useAgentText } from "../refs/AgentName";
 import {
@@ -137,6 +138,7 @@ export function Sidebar({
     : parseIssuePath(pathname)?.key;
   const projectKey = parseProjectPath(pathname)?.project;
   const { count, pending } = useDrawnInboxCount();
+  const preview = useIssuePageChoice()[0] === "outline";
   const peek = routeIsInbox(pathname) ? undefined : onOpenInboxDrawer;
   return (
     <NavSurface>
@@ -224,6 +226,16 @@ export function Sidebar({
           onNavigate={onNavigate}
           to={PRIORITIES_PATH}
         />
+        {preview ? (
+          <NavRow
+            active={pathname === PRIORITY_ISSUES_PATH}
+            description="A trial: the issues labelled priority, with their milestones"
+            icon="rows"
+            label="Priority issues"
+            onNavigate={onNavigate}
+            to={PRIORITY_ISSUES_PATH}
+          />
+        ) : null}
       </div>
       <NavSection
         controls="rail-pinned-issues"

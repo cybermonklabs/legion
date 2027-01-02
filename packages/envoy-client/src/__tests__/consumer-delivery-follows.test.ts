@@ -138,6 +138,15 @@ describe("adopted follows", () => {
     expect(seqs(handed)).toEqual([2]);
   });
 
+  test("a later time for a follow leaves it at the earlier one, so a message from between the two is delivered", () => {
+    const { delivery, handed } = setup(END);
+    delivery.adoptFollows([ROLE_TOPIC], T0);
+    delivery.dateFollow(ROLE_TOPIC, T0 + 2 * MINUTE);
+    delivery.receive(relay(1, ROLE_POST, T0 + MINUTE));
+
+    expect(seqs(handed)).toEqual([1]);
+  });
+
   test("an adopted topic's backlog is still owed after a restart", () => {
     const original = setup(END);
     original.delivery.adoptFollows([ROLE_TOPIC]);

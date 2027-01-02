@@ -11,6 +11,7 @@ import {
 } from "./editor";
 import { settledState } from "./settled";
 import { type Browser, type BrowserContext, expect, type Locator, type Page, test } from "./test";
+import { INPUTS_WITHOUT_A_KEY, putInAfterAnUnreadClick } from "./unread-caret";
 import { asUser } from "./users";
 
 const SPEC = 'Intro.\n\n:::ask{#a1 urgency="med" multiple="false"}\nWhich one?\n:::\n\nAfter.\n';
@@ -303,6 +304,28 @@ test("an input method composing over a selection from the question into the firs
     return words;
   });
 });
+
+for (const [how, put] of Object.entries(INPUTS_WITHOUT_A_KEY)) {
+  // SLOW(>=2s): two editor mounts with a severed transport each, and the stored text read back.
+  test(`text that ${how} right after a click stands at the click, not at a selection from an ask holding two lists into the paragraph behind it`, async ({
+    browser,
+  }) => {
+    await withTwoLists(browser, async ({ alicePage, artifactId, first, second }) => {
+      const editor = documentEditor(alicePage);
+      await selectTextIn(alicePage, editor, `${second}Af`);
+      await putInAfterAnUnreadClick(alicePage, editor.locator(":scope > p").first(), () =>
+        put(alicePage, "かな")
+      );
+      await expect
+        .poll(async () => {
+          const lines = (await getArtifactText(artifactId)).markdown.split("\n");
+          return lines.filter((line) => /Intro|After|[かな]/.test(line));
+        })
+        .toEqual(["Intro.かな", "After."]);
+      return ["Which one?", first, second];
+    });
+  });
+}
 
 // SLOW(>=2s): the two-list fixture below - two editor mounts, a severed transport each and the
 test("dragging a selection from the question into the first list of an ask holding two lists to its second list keeps every word", async ({
