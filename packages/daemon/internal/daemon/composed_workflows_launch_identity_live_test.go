@@ -116,7 +116,7 @@ func (f *composedOutside) launchConfirmations(mark int, issue string) []proxyRec
 	return slices.DeleteFunc(f.proxy.landedSince(mark), func(sent proxyRecord) bool {
 		route, _, _ := strings.Cut(sent.Route, "?")
 		_, number, confirmation := strings.Cut(route, "/launches/")
-		return sent.Method != http.MethodPut || !strings.HasPrefix(route, "/api/v2/issues/"+issue+"/runs/") ||
+		return sent.Method != http.MethodPut || !strings.HasPrefix(route, "/api/internal/issues/"+issue+"/runs/") ||
 			!confirmation || number == "" || strings.Contains(number, "/")
 	})
 }

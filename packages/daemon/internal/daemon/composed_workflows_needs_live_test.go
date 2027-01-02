@@ -83,7 +83,7 @@ func composedNeeds(t *testing.T) {
 	f.setDependencyProjectVisibility(f.other.cfg.Project, "private")
 	ref := composedOutsideRef(foreign.Key, "same")
 	f.callWith(f.clients[f.other], "private-target-visible-to-origin", http.MethodGet,
-		"/api/v2/issues/"+foreign.Key+"/workflow", nil, http.StatusOK)
+		"/api/internal/issues/"+foreign.Key+"/workflow", nil, http.StatusOK)
 	f.refuseDependency("inaccessible-target", local, parent.Key, pdoc, ref, parentPlan(ref)...)
 	f.setDependencyProjectVisibility(f.other.cfg.Project, "public")
 	f.selectAs("child-merge-required", local, child.Key, uuid.NewString(), composedPlanBody("owner", qdoc, 1,

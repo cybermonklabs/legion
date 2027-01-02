@@ -133,7 +133,7 @@ func TestAGatedStepsPublishSendsTheCloseItsOldStepsHeldAgain(t *testing.T) {
 		defer mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case req.Method == http.MethodGet && req.URL.Path == path+"/workflow":
+		case req.Method == http.MethodGet && req.URL.Path == internalPath(path)+"/workflow":
 			_ = json.NewEncoder(w).Encode(snapshot)
 		case req.Method == http.MethodPatch && req.URL.Path == "/api/v2/projects/"+project:
 			var patch struct {

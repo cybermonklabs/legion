@@ -217,8 +217,8 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, turn taskImportTu
 		})
 	}
 	proxy := httputil.NewSingleHostReverseProxy(origin)
-	workflowPath := "/api/v2/issues/" + r.key + "/workflow"
-	reportPath := "/api/v2/issues/" + r.key + "/runs/" + run + "/reports"
+	workflowPath := "/api/internal/issues/" + r.key + "/workflow"
+	reportPath := "/api/internal/issues/" + r.key + "/runs/" + run + "/reports"
 	direct := proxy.Director
 	proxy.Director = func(req *http.Request) {
 		direct(req)
@@ -249,7 +249,7 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, turn taskImportTu
 			}
 			return nil
 		}
-		if reply.Request.URL.Path == reportPath && reply.Request.Method == http.MethodPut && reply.StatusCode >= http.StatusBadRequest {
+		if reply.Request.URL.Path == reportPath && reply.Request.Method == http.MethodPost && reply.StatusCode >= http.StatusBadRequest {
 			body, err := io.ReadAll(reply.Body)
 			_ = reply.Body.Close()
 			if err != nil {
@@ -258,7 +258,7 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, turn taskImportTu
 			t.Logf("Dispatch refused the retained report with HTTP %d: %s", reply.StatusCode, body)
 			reply.Body = io.NopCloser(bytes.NewReader(body))
 		}
-		if reply.Request.Method != http.MethodPut || reply.StatusCode != http.StatusOK {
+		if reply.Request.Method == http.MethodGet || reply.StatusCode != http.StatusOK {
 			return nil
 		}
 		var held chan struct{}
@@ -345,7 +345,7 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, turn taskImportTu
 	boot := func() { r.d = h.boot(input.Client, input.Client, nil) }
 	read := func() dispatch.WorkflowSnapshot {
 		var snapshot dispatch.WorkflowSnapshot
-		r.dispatch.user(http.MethodGet, "/api/v2/issues/"+r.key+"/workflow", nil, http.StatusOK, &snapshot)
+		r.dispatch.user(http.MethodGet, "/api/internal/issues/"+r.key+"/workflow", nil, http.StatusOK, &snapshot)
 		return snapshot
 	}
 	hasNativeAttempts := func(snapshot dispatch.WorkflowSnapshot) bool {
