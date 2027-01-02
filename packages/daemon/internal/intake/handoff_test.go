@@ -93,9 +93,12 @@ func TestAHandoffIsAcknowledgedOnlyOnceTheLoopRecordedIt(t *testing.T) {
 	}
 }
 
-// A hand-off the daemon cannot trust names no session it can use, so no claim owns it, though the
-// tester's claim holds ses_tester: the daemon drops it at its first delivery, with no record.
-func TestAHandoffTheDaemonCannotTrustIsDroppedAtOnce(t *testing.T) {
+// A hand-off the daemon cannot trust is for the session its subject names. Where a claim holds that
+// session, as the tester's claim holds ses_tester, the daemon gives the hand-off up at its first
+// delivery as undecodable and keeps its record, and it tells nobody, though the tester's claim holds
+// CAPTURE-3. Where no claim holds the subject's session, or the subject names none, no agent can act on
+// it, and the daemon drops it with no record and the dropped warning.
+func TestAHandoffTheDaemonCannotTrustKeepsItsRecordOnlyWhereAClaimHoldsItsSubjectsSession(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedTester(t, pool)
@@ -104,12 +107,15 @@ func TestAHandoffTheDaemonCannotTrustIsDroppedAtOnce(t *testing.T) {
 	for i, row := range []struct {
 		name, session string
 		data          []byte
+		kept          bool
 	}{
-		{"not JSON", "ses_tester", []byte("{")},
-		{"another project", "ses_tester", handoffJSON(t, "other", "ses_tester")},
-		{"another session", "ses_other", handoffJSON(t, captureToken, "ses_tester")},
+		{"not JSON", "ses_tester", []byte("{"), true},
+		{"another project", "ses_tester", handoffJSON(t, "other", "ses_tester"), true},
+		{"another session in its body", "ses_tester", handoffJSON(t, captureToken, "ses_other"), true},
 		{"no envelope id", "ses_tester",
-			[]byte(`{"original_topic":"t","target_session":"ses_tester","role_token":"r","project":"capture","envelope":{"source":"agent"}}`)},
+			[]byte(`{"original_topic":"t","target_session":"ses_tester","role_token":"r","project":"capture","envelope":{"source":"agent"}}`), true},
+		{"another session", "ses_other", handoffJSON(t, captureToken, "ses_tester"), false},
+		{"no session", "", handoffJSON(t, captureToken, "ses_tester"), false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			logs := &lockedBuffer{}
@@ -117,6 +123,7 @@ func TestAHandoffTheDaemonCannotTrustIsDroppedAtOnce(t *testing.T) {
 			seq := uint64(60 + i)
 			subject := listenerwire.LegionHandoffSubject(captureToken, row.session)
 			delivery := newDelivery(t, consumer, subject, row.data, seq, now)
+			queued := outboxRows(t, pool)
 			left := deliverHandoff(context.Background(), delivery, run, func(context.Context, Handoff, []byte) (bool, error) {
 				t.Fatal("the poison hand-off reached the loop")
 				return false, nil
@@ -124,10 +131,23 @@ func TestAHandoffTheDaemonCannotTrustIsDroppedAtOnce(t *testing.T) {
 			if acks, terms, naks := delivery.asked(); !left || acks != 0 || terms != 1 || len(naks) != 0 {
 				t.Fatalf("asked %d acks, %d terms and naks %v of JetStream (left %t), want the hand-off terminated", acks, terms, naks, left)
 			}
-			if given, found := intakeRecordOf(t, pool, consumer, seq); found {
-				t.Fatalf("the record = %+v, want none: no claim owns a hand-off the daemon cannot trust", given)
+			if rows := outboxRows(t, pool); rows != queued {
+				t.Errorf("the hand-off queued %d outbox rows, want none: nobody is told of a hand-off the daemon cannot trust", rows-queued)
 			}
-			requireLogLine(t, logs, "level=WARN", droppedFailedEventLine, "subject="+subject)
+			given, found := intakeRecordOf(t, pool, consumer, seq)
+			if !row.kept {
+				if found {
+					t.Fatalf("the record = %+v, want none: no claim holds the session of the subject %s", given, subject)
+				}
+				requireLogLine(t, logs, "level=WARN", droppedFailedEventLine, "subject="+subject)
+				return
+			}
+			if !found || given.GiveUpReason != record.GiveUpUndecodable || given.Deliveries != 1 {
+				t.Fatalf("the record = %+v (found %t), want the hand-off given up at its first delivery as undecodable:\n%s", given, found, logs)
+			}
+			if line := logLine(logs.String(), droppedFailedEventLine); line != "" {
+				t.Errorf("the hand-off for ses_tester, whose claim holds it, was dropped: %s", line)
+			}
 		})
 	}
 }

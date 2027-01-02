@@ -49,7 +49,7 @@
 ["TestAGivenUpMessageMovesTheFloorAndTheMessagesBehindItApply"]	300
 ["TestAHandoffIsAcknowledgedOnlyOnceTheLoopRecordedIt"]	300
 ["TestAHandoffReachesTheLoopWhateverItsExpectsReply"]	300
-["TestAHandoffTheDaemonCannotTrustIsDroppedAtOnce"]	300
+["TestAHandoffTheDaemonCannotTrustKeepsItsRecordOnlyWhereAClaimHoldsItsSubjectsSession"]	300
 ["TestAHandoffTheLoopAlwaysFailsOnIsGivenUpVisibly"]	300
 ["TestAListenerReportDatedInTheFutureIsReadAsNow"]	300
 ["TestAListenerWakeRetainsTheStoredMessageVerdict"]	300

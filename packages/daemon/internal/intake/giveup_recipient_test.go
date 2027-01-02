@@ -228,3 +228,161 @@ func seedClaimOf(t testing.TB, pool *pgxpool.Pool, issue, role, session string) 
 		t.Fatalf("seed the claim %s in session %s: %v", token, session, err)
 	}
 }
+
+// The project's controller holds no issue. A wake report, a hand-off or a stored notice for it is for
+// the agent that can act on it: the controller claim the daemon launched, or the controller an operator
+// launched, which holds no claim and whose registered session the project's controllers row names. Its
+// failure keeps its record and is retried. Its give-up, at the bound or by the sweep, keeps its record
+// and tells nobody, since the give-up notice goes to an issue's agent and the controller has no issue.
+//
+// The control: a controllers row that no controller registered with names no session, so no agent can
+// act on the event, and the daemon drops it at its first failure, with no record and the dropped warning.
+func TestAFailedEventForTheControllerKeepsItsRecordAndTellsNobody(t *testing.T) {
+	t.Parallel()
+	first := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	controller := string(claim.ControllerToken(captureToken))
+	const controllerSession = "ses-controller"
+	roleWake := envelopeJSON(t, "envoy-wake-controller-role", "envoy",
+		fmt.Sprintf(`{"kind":"role_message","role":%q,"at":%d}`, controller, first.UnixMilli()))
+	sessionWake := envelopeJSON(t, "envoy-wake-controller-session", "envoy",
+		fmt.Sprintf(`{"kind":"agent_message","session":%q,"at":%d}`, controllerSession, first.UnixMilli()))
+	const noticeID = "a-stored-notice-of-row-42"
+	keptSubject := keptNoticePrefix + "CAPTURE." + controller
+	keptBody := []byte(`{"original_topic":"notifications.role.CAPTURE.` + controller + `","event_id":"6f1d2a9c4e8b40f7a3d5c1e9b7f21042",` +
+		`"reason":"expired","payload_summary":"triage","payload":"{\"kind\":\"triage\"}",` +
+		`"dedupe_key":"legion-outbox:42","source":"agent","source_session":""}`)
+	kept, err := decodeKeptNotice(keptSubject, "CAPTURE", noticeID, keptBody)
+	if _, ok := kept.Fact.(KeptNotice); err != nil || !ok {
+		t.Fatalf("UNKNOWN: the stored notice decodes to %+v (%v), no stored notice, so no case tests one", kept, err)
+	}
+	wake := func(data []byte) decodedMessage {
+		t.Helper()
+		decoded, err := decodeMessage(legionWakeSubject, "CAPTURE", data, nil)
+		if _, ok := decoded.Fact.(ListenerWake); err != nil || !ok {
+			t.Fatalf("UNKNOWN: the wake report %s decodes to %+v (%v), no wake, so no case tests one", data, decoded, err)
+		}
+		return decoded
+	}
+	events := []failedEventCase{
+		{name: "wake report for the controller's role", consumer: wakeConsumerName("CAPTURE"), subject: legionWakeSubject, data: roleWake,
+			decoded: wake(roleWake)},
+		{name: "wake report for the controller's session", consumer: wakeConsumerName("CAPTURE"), subject: legionWakeSubject, data: sessionWake,
+			decoded: wake(sessionWake)},
+		{name: "hand-off to the controller's session", consumer: handoffConsumerName(captureToken),
+			subject: listenerwire.LegionHandoffSubject(captureToken, controllerSession), data: handoffJSON(t, captureToken, controllerSession),
+			decoded: decodedMessage{Source: "agent", EventID: "evt-1"}},
+		{name: "stored notice for the controller's role", consumer: keptConsumerName("CAPTURE"), subject: keptSubject, data: keptBody, decoded: kept},
+	}
+	for _, holder := range []struct {
+		name  string
+		seed  func(*testing.T, *pgxpool.Pool)
+		owned bool
+	}{
+		{name: "the controller claim the daemon launched", seed: func(t *testing.T, pool *pgxpool.Pool) {
+			t.Helper()
+			if _, err := pool.Exec(t.Context(), `insert into claims
+				(token, project, tree, issue, role, generation, session, session_file, state, serving_generation,
+				 launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+				values ($1, $2, '', '', 'controller', 1, $3, '/sessions/controller.jsonl', 'working', 1, 0, 0, 0, 0)`,
+				controller, captureToken, controllerSession); err != nil {
+				t.Fatalf("seed the controller claim: %v", err)
+			}
+		}, owned: true},
+		{name: "the controller an operator launched", seed: registerCaptureController, owned: true},
+		{name: "a controller no one registered (control)", seed: func(t *testing.T, pool *pgxpool.Pool) {
+			t.Helper()
+			if _, err := pool.Exec(t.Context(), `insert into controllers (project, capability_hash, generation) values ($1, $2, 1)`,
+				captureToken, []byte("capability")); err != nil {
+				t.Fatalf("mint CAPTURE's controller capability: %v", err)
+			}
+		}},
+	} {
+		for _, tc := range events {
+			for _, way := range []struct {
+				name         string
+				bound, swept bool
+			}{
+				{name: "first failure"},
+				{name: "at the bound", bound: true},
+				{name: "swept", swept: true},
+			} {
+				if !holder.owned && way.bound {
+					continue
+				}
+				t.Run(holder.name+", "+tc.name+", "+way.name, func(t *testing.T) {
+					t.Parallel()
+					pool := migratedPool(t)
+					holder.seed(t, pool)
+					logs := &lockedBuffer{}
+					delivery, queued := failEvent(t, pool, logs, tc, first, way.bound, way.swept)
+					acks, terms, naks := delivery.asked()
+					switch {
+					case !holder.owned:
+						if !way.swept && (acks != 0 || terms != 1 || len(naks) != 0) {
+							t.Errorf("the event asked %d acks, %d terms and naks %v, want one term at its first failure and no retry:\n%s", acks, terms, naks, logs)
+						}
+						requireNothingKept(t, pool, queued)
+						requireLogLine(t, logs, "level=WARN", droppedFailedEventLine, "subject="+tc.subject)
+					case !way.bound && !way.swept:
+						requireRetried(t, pool, logs, tc, delivery, queued)
+					default:
+						reason := record.GiveUpBound
+						if way.swept {
+							reason = record.GiveUpConsumerMovedPast
+						} else if acks != 0 || terms != 1 || len(naks) != 0 {
+							t.Errorf("the event asked %d acks, %d terms and naks %v, want one term at the bound:\n%s", acks, terms, naks, logs)
+						}
+						if given, found := intakeRecordOf(t, pool, tc.consumer, 90); !found || !given.GivenUp() || given.GiveUpReason != reason {
+							t.Errorf("the event's record = %+v (found %t), want it kept, given up as %q:\n%s", given, found, reason, logs)
+						}
+						if rows := outboxRows(t, pool); rows != queued {
+							t.Errorf("the give-up queued %d outbox rows, want none: the controller holds no issue whose agent is told", rows-queued)
+						}
+						if line := logLine(logs.String(), droppedFailedEventLine); line != "" {
+							t.Errorf("the controller's event was dropped: %s", line)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+// A failed event whose subject names no issue and is no wake report, hand-off, stored notice or project
+// event has no owner: no Legion issue owns it, no claim holds it, and it is none of the project's
+// events. The daemon drops it at its first failure, as it drops every event that no one owns: it
+// terminates it, keeps no record, queues no notice and logs the dropped warning. An open failure of one
+// that the sweep gives up is dropped the same way. The controls, a project event and the rank event of
+// a watched issue of another project, which keep their record, are in
+// TestAFailedEventForAnAgentNoClaimHoldsIsDroppedAtOnce.
+func TestAFailedEventThatNamesNoIssueAgentOrProjectEventIsDroppedAtOnce(t *testing.T) {
+	t.Parallel()
+	first := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []failedEventCase{
+		{name: "a Dispatch server event of the retired consumer", consumer: "legion-go-CAPTURE-dispatch-server",
+			subject: "notifications.dispatch.server.started", data: envelopeJSON(t, "dispatch-server-started-1", "dispatch", `{}`),
+			decoded: decodedMessage{Source: "dispatch", EventID: "dispatch-server-started-1"}},
+		{name: "a Legion subject of the project that is no wake subject", consumer: wakeConsumerName("CAPTURE"),
+			subject: "notifications.legion.capture.status", data: envelopeJSON(t, "envoy-status-1", "envoy", `{}`),
+			decoded: decodedMessage{Source: "envoy", EventID: "envoy-status-1"}},
+	} {
+		for _, swept := range []bool{false, true} {
+			name := tc.name
+			if swept {
+				name += ", swept"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				pool := migratedPool(t)
+				seedArchitect(t, pool)
+				logs := &lockedBuffer{}
+				delivery, queued := failEvent(t, pool, logs, tc, first, false, swept)
+				if acks, terms, naks := delivery.asked(); !swept && (acks != 0 || terms != 1 || len(naks) != 0) {
+					t.Errorf("the event asked %d acks, %d terms and naks %v, want one term at its first failure and no retry:\n%s", acks, terms, naks, logs)
+				}
+				requireNothingKept(t, pool, queued)
+				requireLogLine(t, logs, "level=WARN", droppedFailedEventLine, "subject="+tc.subject)
+			})
+		}
+	}
+}

@@ -3744,7 +3744,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/intake:intake_test	go	["TestAGivenUpMessageMovesTheFloorAndTheMessagesBehindItApply"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestAHandoffIsAcknowledgedOnlyOnceTheLoopRecordedIt"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestAHandoffReachesTheLoopWhateverItsExpectsReply"]	300	-
-//packages/daemon/internal/intake:intake_test	go	["TestAHandoffTheDaemonCannotTrustIsDroppedAtOnce"]	300	-
+//packages/daemon/internal/intake:intake_test	go	["TestAHandoffTheDaemonCannotTrustKeepsItsRecordOnlyWhereAClaimHoldsItsSubjectsSession"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestAHandoffTheLoopAlwaysFailsOnIsGivenUpVisibly"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestAListenerReportDatedInTheFutureIsReadAsNow"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestAListenerWakeRetainsTheStoredMessageVerdict"]	300	-
