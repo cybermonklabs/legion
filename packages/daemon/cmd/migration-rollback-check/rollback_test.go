@@ -5074,7 +5074,10 @@ func TestTheReplayWritesTheWayBackOfEachCandidateMigrationThePreviousReleaseLack
 // TestTheOverlayStartsThePreviousChainWithTheCandidatesWaysBack changes testrollback.Run as this tree
 // has it, so that it runs the candidate's ways back before it reads the previous release's chain. It
 // refuses a Run it does not recognize, since the replay would then run the previous release's chain
-// alone.
+// alone. It also marks testrollback.Grouped before Grouped collects the chain, so that the candidate's
+// ways back join the grouped text as statements that ask the database whether it records each
+// migration. It refuses a Grouped it does not recognize, and changes only Run in a chain with no
+// Grouped.
 func TestTheOverlayStartsThePreviousChainWithTheCandidatesWaysBack(t *testing.T) {
 	t.Parallel()
 	chain := previousWayBackChain(t)
@@ -5090,5 +5093,24 @@ func TestTheOverlayStartsThePreviousChainWithTheCandidatesWaysBack(t *testing.T)
 	if _, err := injectReplayWaysBack(strings.Replace(chain, "\tt.Helper()\n", "", 1)); err == nil ||
 		err.Error() != "the previous daemon's way-back chain has no recognized testrollback.Run" {
 		t.Errorf("injectReplayWaysBack of a Run with no t.Helper() = %v, want its refusal", err)
+	}
+	_, grouped, _ := strings.Cut(got, "\nfunc Grouped(")
+	mark, collect := strings.Index(grouped, "\tdefer rollbackReplayGrouping(t)()\n"), strings.Index(grouped, "\tRun(t, below, through, projects, ")
+	if strings.Count(got, "rollbackReplayGrouping(") != 1 || mark < 0 || collect < 0 || mark > collect {
+		t.Errorf("injectReplayWaysBack gave no one mark of Grouped before Grouped collects the chain:\n%s", got)
+	}
+	const signature = "func Grouped(t testing.TB, below, through int, projects []string) string {"
+	if strings.Count(chain, signature) != 1 {
+		t.Fatalf("the way-back chain has no one %q: the premise of the cases below", signature)
+	}
+	unrecognized := strings.Replace(chain, signature, "func Grouped(tb testing.TB, below, through int, projects []string) string {", 1)
+	if _, err := injectReplayWaysBack(unrecognized); err == nil ||
+		err.Error() != "the previous daemon's way-back chain has no recognized testrollback.Grouped" {
+		t.Errorf("injectReplayWaysBack of a Grouped it does not recognize = %v, want its refusal", err)
+	}
+	withoutGrouped, _, _ := strings.Cut(chain, signature)
+	got, err = injectReplayWaysBack(withoutGrouped)
+	if err != nil || strings.Count(got, "rollbackReplayWaysBack(") != 1 || strings.Contains(got, "rollbackReplayGrouping(") {
+		t.Errorf("injectReplayWaysBack of a chain with no Grouped = %v, want only Run changed:\n%s", err, got)
 	}
 }

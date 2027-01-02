@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/testgo"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -1310,3 +1312,136 @@ func TestAReplayThatCannotReadThePreviousTemplateDoesNotAcceptTheRecord(t *testi
 		})
 	}
 }
+
+// TestAGroupedRollbackRunsTheCandidatesWayBackOnlyOnADatabaseThatRecordsItsMigration builds
+// internal/testrollback as this tree has it, with the replay's overlay, beside a fixture test that
+// writes testrollback.Grouped's text for two projects, and runs that text on PostgreSQL. The
+// candidate's way back sets a local setting, writes a row in a DO block whose dollar quote is the one
+// the overlay's own text uses, and deletes its schema_version row. On a database that records the
+// candidate's migration, the one transaction runs that way back for each project and then the previous
+// release's chain. On a database that does not, as one that a test migrated with the previous
+// release's migrations itself, it runs the previous release's chain alone and commits.
+func TestAGroupedRollbackRunsTheCandidatesWayBackOnlyOnADatabaseThatRecordsItsMigration(t *testing.T) {
+	t.Parallel()
+	base, previous := t.TempDir(), t.TempDir()
+	tree := filepath.Join(previous, daemon)
+	files := replayOverlayFixture(t)
+	files["go.mod"] = "module github.com/sjawhar/legion/daemon\n\ngo 1.24\n"
+	files["internal/testrollback/grouped_test.go"] = groupedChainFixture
+	files["internal/store/migrations/migrations.go"] = groupedMigrationsFixture
+	files["internal/store/migrations/20261224031636_daemon_task_writes_removed.up.sql"] = "select 1;\n"
+	files["internal/store/migrations/20261224031758_task_preparation_removed.up.sql"] = "select 1;\n"
+	writeTree(t, tree, files)
+	overlay, err := prepareReplayOverlay(base, previous)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate := t.TempDir()
+	const name = "20270101045242_outbox_first_reading.up.sql"
+	source := "-- " + name + ": a column of outbox the previous release does not know.\n--\n-- begin;\n" +
+		"-- set local lock_timeout = '5s';\n" +
+		"-- insert into ran (way_back) values ('<PROJECT> ' || current_setting('lock_timeout'));\n" +
+		"-- do $rollback_replay$ begin insert into ran (way_back) values ('<PROJECT> in a DO block'); end $rollback_replay$;\n" +
+		"-- delete from schema_version where version = 20270101045242;\n-- commit;\n" +
+		"alter table outbox add column first_reading bigint;\n"
+	if err := os.WriteFile(filepath.Join(candidate, name), []byte(source), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeReplayWaysBack(candidate, filepath.Join(tree, "internal/store/migrations")); err != nil {
+		t.Fatal(err)
+	}
+	var environment []string
+	for _, variable := range os.Environ() {
+		if !strings.HasPrefix(variable, "LEGION_ROLLBACK_MIGRATIONS=") && !strings.HasPrefix(variable, "FIXTURE_") {
+			environment = append(environment, variable)
+		}
+	}
+	text := filepath.Join(t.TempDir(), "grouped.sql")
+	test := exec.Command("go", "test", "-overlay", overlay, "-vet=off", "-count=1", "-run", "^TestGrouped$", "./internal/testrollback")
+	test.Dir, test.Env = tree, append(environment, "GOWORK=off", "CGO_ENABLED=0", "LEGION_ROLLBACK_MIGRATIONS="+candidate,
+		"FIXTURE_BELOW=20261224031635", "FIXTURE_PROJECTS=ACME,LEGION", "FIXTURE_GROUPED="+text)
+	if output, err := testgo.Output(test); err != nil {
+		t.Fatalf("the fixture that writes the grouped text: %v\n%s", err, output)
+	}
+	grouped, err := os.ReadFile(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const previousChain = "previous 20261224031758, previous 20261224031636"
+	for _, tc := range []struct {
+		name     string
+		recorded []string
+		wantRan  string
+	}{
+		{"a database that records the candidate's migration", []string{"20261224031636", "20261224031758", "20270101045242"},
+			"ACME 5s, ACME in a DO block, LEGION 5s, LEGION in a DO block, " + previousChain},
+		{"a database the candidate never migrated", []string{"20261224031636", "20261224031758"}, previousChain},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dsn := testdb.PlainDatabase(t, "rollback_check_grouped")
+			execAll(t, dsn, "create table schema_version (version bigint primary key)", "create table ran (id serial primary key, way_back text not null)",
+				"insert into schema_version values ("+strings.Join(tc.recorded, "), (")+")")
+			ctx := context.Background()
+			conn, err := pgx.Connect(ctx, dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close(ctx)
+			if _, err := conn.Exec(ctx, string(grouped)); err != nil {
+				t.Fatalf("the grouped rollback = %v, want it to commit:\n%s", err, grouped)
+			}
+			if got := queryText(t, dsn, "select coalesce(string_agg(way_back, ', ' order by id), '') from ran"); got != tc.wantRan {
+				t.Errorf("the grouped rollback ran %q, want %q:\n%s", got, tc.wantRan, grouped)
+			}
+			if got := queryText(t, dsn, "select count(*)::text from schema_version where version = 20270101045242"); got != "0" {
+				t.Errorf("schema_version rows of the candidate's migration after the grouped rollback = %s, want 0", got)
+			}
+		})
+	}
+}
+
+const groupedChainFixture = `package testrollback
+
+import (
+	"os"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+func TestGrouped(t *testing.T) {
+	below, _ := strconv.Atoi(os.Getenv("FIXTURE_BELOW"))
+	text := Grouped(t, below, 0, strings.Split(os.Getenv("FIXTURE_PROJECTS"), ","))
+	if err := os.WriteFile(os.Getenv("FIXTURE_GROUPED"), []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+`
+
+const groupedMigrationsFixture = `package migrations
+
+type Migration struct {
+	Version int
+	Name    string
+	SQL     string
+}
+
+type MigrationWayBack struct {
+	Migration
+	Block string
+}
+
+func WaysBackAbove(version int) ([]MigrationWayBack, error) {
+	var chain []MigrationWayBack
+	for _, wayBack := range []MigrationWayBack{
+		{Migration{Version: 20261224031758, Name: "20261224031758_task_preparation_removed.up.sql"}, "begin;\ninsert into ran (way_back) values ('previous 20261224031758');\ncommit;"},
+		{Migration{Version: 20261224031636, Name: "20261224031636_daemon_task_writes_removed.up.sql"}, "begin;\ninsert into ran (way_back) values ('previous 20261224031636');\ncommit;"},
+	} {
+		if wayBack.Version > version {
+			chain = append(chain, wayBack)
+		}
+	}
+	return chain, nil
+}
+`
