@@ -94,6 +94,7 @@ type connectOpts struct {
 	logger                      *slog.Logger
 	keeperStepGuard             time.Duration
 	startGuard                  time.Duration
+	noLeaderReadsReturned       bool
 	bucketReadTimeout           time.Duration
 	jetStreamDefaultTimeout     time.Duration
 	credentialWait              time.Duration
@@ -498,6 +499,7 @@ type Client struct {
 	lossAtOnce              bool
 	keeperStepGuard         time.Duration
 	startGuard              time.Duration
+	noLeaderReadsReturned   bool
 	bucketReadTimeout       time.Duration
 	jetStreamDefaultTimeout time.Duration
 	keepClock               clock.Clock
@@ -757,6 +759,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		lossAtOnce:                  opts.lossAtOnce,
 		keeperStepGuard:             opts.keeperStepGuard,
 		startGuard:                  opts.startGuard,
+		noLeaderReadsReturned:       opts.noLeaderReadsReturned,
 		bucketReadTimeout:           opts.bucketReadTimeout,
 		jetStreamDefaultTimeout:     opts.jetStreamDefaultTimeout,
 		keepClock:                   opts.keepClock,
@@ -895,7 +898,7 @@ const streamSubjectsRereadGap = 250 * time.Millisecond
 
 func (c *Client) ensureStream(ctx context.Context, js servedJetStream, pages consumerNamesPages, defaultsAnUnsetCap bool, at streamEnsure) error {
 	started := c.subjectsReadSeq.Add(1)
-	ensureCtx := c.withRetentionConfirmed(withStartGuard(withWaitClock(ctx, c.ownClock()), c.ownStartGuard()))
+	ensureCtx := c.withRetentionConfirmed(withStartGuard(withLeaderWait(withWaitClock(ctx, c.ownClock()), c), c.ownStartGuard()))
 	var subjects []string
 	var err error
 	if c.operatorMade {

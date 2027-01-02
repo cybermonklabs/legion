@@ -43,6 +43,10 @@ func WithStartHangGuard(d time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.startGuard = d })
 }
 
+func WithNoLeaderReadsReturned() ConnectOption {
+	return clientOption(func(o *connectOpts) { o.noLeaderReadsReturned = true })
+}
+
 func (c *Client) startKeeper(cfg nats.StreamConfig, interval time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

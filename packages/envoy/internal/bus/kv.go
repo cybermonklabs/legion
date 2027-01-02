@@ -1292,9 +1292,10 @@ func (kv KeyValue) Status() (nats.KeyValueStatus, error) {
 // A start's waits on the cluster pass a nil conn (sentAgain, limitedRead, updateStream and the
 // stream ensure's migrate and purge): their requests go through a JetStream context that names a
 // send nats.go refuses while it reconnects (namedRequests), so such a send fails at once as
-// ErrReconnecting. A first send so refused is the step's answer, as any answer that is not a
-// silence (unanswered) is; a send again so refused waits for the reconnect and is sent once more
-// (sentAgain). A call that waits for its client's connection itself passes a nil conn too: a send
+// ErrReconnecting. A first send so refused is the step's answer; a send again so refused waits for
+// the reconnect and is sent once more (sentAgain). A step sends again after a silence (unanswered)
+// and after the answer that JetStream has no leader (NoLeader), the ensure's migrate and purge after
+// that answer alone. A call that waits for its client's connection itself passes a nil conn too: a send
 // window's first pin (window.pinFirst). So does a call that reads its connection's state itself, an
 // intake's flush of its hand-backs (delivery's flushHandBacks) and a relay's read of the replies
 // its connection was delivered (SessionConsumers.ReadDelivered). A read of roles.Buckets is not a

@@ -70,7 +70,7 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 	case errors.Is(err, nats.ErrBucketNotFound):
 		var unread atomic.Bool
 		note := func(sent bool, err error) {
-			if sent && (unanswered(err) || errors.Is(err, nats.ErrConnectionClosed) ||
+			if sent && (unanswered(err) || NoLeader(err) || errors.Is(err, nats.ErrConnectionClosed) ||
 				errors.Is(err, nats.ErrConnectionReconnecting) || errors.Is(err, nats.ErrDisconnected)) {
 				unread.Store(true)
 			}
@@ -92,7 +92,7 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 			err = namedRequest(create, fmt.Errorf("%w: another client made it after the lookup: %w", ErrBucketExists, err))
 		case errors.Is(err, ErrBucketExists):
 			if unread.Load() {
-				err = fmt.Errorf("%w: the stream was already there when the create was sent again after a lost answer", err)
+				err = fmt.Errorf("%w: the stream was already there when the create was sent again after an answer that was lost or named no leader", err)
 			} else {
 				err = fmt.Errorf("%w: another client made it after the lookup", err)
 			}
