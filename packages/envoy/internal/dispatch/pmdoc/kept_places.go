@@ -3,8 +3,6 @@ package pmdoc
 import (
 	"slices"
 	"sort"
-	"strings"
-	"unicode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -26,8 +24,8 @@ type PlaceKeeper struct {
 // once there, and stands exactly once in the block of that id and the blocks that the edit made, taken together, in the same
 // order. A text that is a part of longer words does not count, unless it was one before. In a block of the same id with the
 // same text, a mark keeps its offset, however often its words stand there. An accept changes the words that a suggestion
-// stands on, so a suggestion goes back only in the block that held it, and only where its whole sentence there is the same.
-// Every other mark stays as the edit left it.
+// stands on, so a suggestion goes back only at its offset, and only where each textblock that held some of it reads as it did,
+// with the same links, images, footnotes and formatting. Every other mark stays as the edit left it.
 //
 // After shares each block that it does not change with its answer.
 func (k PlaceKeeper) KeepPlaces(before, after *Node) *Node {
@@ -76,14 +74,10 @@ func (k PlaceKeeper) keep(before, after *Node, lostAlone bool) *Node {
 	return changes.put(after, beside, made, withMarksAt(made, placed))
 }
 
-// marksToSeek is each mark with a part in a unit that the edit took out. Every other mark stands where it stood.
 func marksToSeek(changes *changedChildren) []MarkRef {
 	var marks []MarkRef
 	sought := map[MarkRef]bool{}
-	changes.eachUnit(func(unit *Node, side unitSide, reads *NodeReads) {
-		if side != unitTakenOut {
-			return
-		}
+	changes.eachTakenOut(func(unit *Node, reads *NodeReads) {
 		for _, mark := range reads.marksIn(unit).marks {
 			if _, seen := sought[mark.MarkRef]; !seen && anchorMarkTypes[mark.Type] {
 				sought[mark.MarkRef] = true
@@ -94,16 +88,13 @@ func marksToSeek(changes *changedChildren) []MarkRef {
 	return marks
 }
 
-// unitsBeside is each unit that the edit left alone and that holds another part of one of marks. Narrow says that these and
-// the units that differ answer as their whole blocks do: no other unit holds the id of a textblock of theirs, or one without
-// an id, which a search takes for the same block as each other one without.
 func (k PlaceKeeper) unitsBeside(changes *changedChildren, marks []MarkRef) (beside map[*Node]bool, narrow bool) {
 	if !k.DistinctIDs {
 		return nil, false
 	}
 	beside, narrow = map[*Node]bool{}, true
-	changes.eachUnit(func(unit *Node, side unitSide, reads *NodeReads) {
-		if side != unitLeftAlone || !narrow {
+	changes.eachLeftAlone(func(unit *Node, reads *NodeReads) {
+		if !narrow {
 			return
 		}
 		holds, unnamed := holdsAnyMark(unit, marks, reads)
@@ -143,13 +134,17 @@ func newEditedText(doc *Node, rows []PlaceRow) editedText {
 	finder.whole()
 	edited := editedText{text: finder, places: NewPlaceFinder(finder, rows), blocks: map[string][]BlockSpan{}}
 	walk(doc, func(node *Node, _ []int, pos, end int) bool {
-		if isTextblock(node.Type) {
-			span := BlockSpan{Node: node, Content: Range{From: pos + 1, To: end - 1}}
-			edited.order = append(edited.order, span)
-			edited.blocks[node.ID()] = append(edited.blocks[node.ID()], span)
+		switch {
+		case isTextblock(node.Type):
+			edited.order = append(edited.order, BlockSpan{Node: node, Content: Range{From: pos + 1, To: pos + 1}})
+		case node.Type == "text" && len(edited.order) > 0:
+			edited.order[len(edited.order)-1].Content.To = end
 		}
 		return true
 	})
+	for _, span := range edited.order {
+		edited.blocks[span.Node.ID()] = append(edited.blocks[span.Node.ID()], span)
+	}
 	return edited
 }
 
@@ -183,7 +178,7 @@ func (was editedText) standIn(now editedText, mark MarkRef, sameBlock bool) (ran
 func (was editedText) standingWords(now editedText, markType string, piece PlacePart, marked []Range, sameBlock bool) (words []Range, stays bool) {
 	block := was.order[sort.Search(len(was.order)-1, func(index int) bool { return piece.Range.To <= was.order[index].Content.To })]
 	id := block.Node.ID()
-	if next, same := was.sameText(now, block); same {
+	if next, same := was.readsAsBefore(now, block, markType); same {
 		own, err := was.text.SameWords(block.Content, piece.Marked, now.text, next.Content)
 		stays = allWithin(own, marked)
 		if err != nil || !stays && !MarkAllowedInTextblock(markType, next.Node.Type) {
@@ -191,17 +186,17 @@ func (was editedText) standingWords(now editedText, markType string, piece Place
 		}
 		return own, stays
 	}
-	places := was.placesOf(piece, now, now.blocks[id], now.written)
-	ofSentence := func(place wordsPlace) bool {
-		return markType != "proofSuggestion" || was.sameSentence(block, piece.Range, now, place)
+	if markType == "proofSuggestion" {
+		return nil, false
 	}
+	places := was.placesOf(piece, now, now.blocks[id], now.written)
 	for _, place := range places {
 		own, err := was.text.SameWords(piece.Range, piece.Marked, now.text, place.Range)
-		if err == nil && len(own) > 0 && allWithin(own, marked) && ofSentence(place) {
+		if err == nil && len(own) > 0 && allWithin(own, marked) {
 			return own, true
 		}
 	}
-	if len(places) != 1 || sameBlock && places[0].block.Node.ID() != id || !ofSentence(places[0]) || !MarkAllowedInTextblock(markType, places[0].block.Node.Type) || len(was.placesOf(piece, was, was.blocks[id])) != 1 {
+	if len(places) != 1 || sameBlock && places[0].block.Node.ID() != id || !MarkAllowedInTextblock(markType, places[0].block.Node.Type) || len(was.placesOf(piece, was, was.blocks[id])) != 1 {
 		return nil, false
 	}
 	own, err := was.text.SameWords(piece.Range, piece.Marked, now.text, places[0].Range)
@@ -211,50 +206,21 @@ func (was editedText) standingWords(now editedText, markType string, piece Place
 	return own, false
 }
 
-func (was editedText) sameText(now editedText, block BlockSpan) (next BlockSpan, same bool) {
+func (was editedText) readsAsBefore(now editedText, block BlockSpan, markType string) (next BlockSpan, same bool) {
 	id := block.Node.ID()
 	if id == "" || len(was.blocks[id]) != 1 || len(now.blocks[id]) != 1 {
 		return BlockSpan{}, false
 	}
 	next = now.blocks[id][0]
+	if markType == "proofSuggestion" {
+		return next, block.Node.RendersAs(next.Node)
+	}
 	before, err := was.text.textIn(block.Content)
 	if err != nil {
 		return BlockSpan{}, false
 	}
 	after, err := now.text.textIn(next.Content)
 	return next, err == nil && slices.Equal(before.units, after.units)
-}
-
-func (was editedText) sameSentence(block BlockSpan, words Range, now editedText, place wordsPlace) bool {
-	if block.Node.ID() == "" || place.block.Node.ID() != block.Node.ID() {
-		return false
-	}
-	before, err := was.sentenceAround(block, words)
-	if err != nil {
-		return false
-	}
-	after, err := now.sentenceAround(place.block, place.Range)
-	return err == nil && before == after
-}
-
-func (t editedText) sentenceAround(block BlockSpan, words Range) (string, error) {
-	held, err := t.text.textIn(block.Content)
-	if err != nil {
-		return "", err
-	}
-	first, _ := slices.BinarySearch(held.positions, words.From)
-	end, _ := slices.BinarySearch(held.positions, words.To)
-	for first > 0 && !held.sentenceEndsAt(first) {
-		first--
-	}
-	for end < len(held.units) && !held.sentenceEndsAt(end) {
-		end++
-	}
-	return strings.Join(strings.Fields(text.Decode16(held.units[first:end])), " "), nil
-}
-
-func (t placeText) sentenceEndsAt(at int) bool {
-	return 0 < at && at < len(t.units) && unicode.IsSpace(rune(t.units[at])) && strings.ContainsRune(".!?", rune(t.units[at-1]))
 }
 
 func allWithin(stretches, ranges []Range) bool {

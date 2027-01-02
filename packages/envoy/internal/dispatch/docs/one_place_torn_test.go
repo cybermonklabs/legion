@@ -112,23 +112,46 @@ func runTornRows(t *testing.T, rows []tornRow) {
 	}
 }
 
-func TestTheHalfOfATornSuggestionGoesBackOnlyInItsOwnSentence(t *testing.T) {
+func TestTheHalfOfATornMarkGoesBackOnItsWordsBesideNewOnesUnlessItIsASuggestion(t *testing.T) {
 	t.Parallel()
-	d := newOnePlaceText(t, newOnePlaceService(t), onePlaceText)
-	d.anchorOn(t, "blue sky", onePlaceReplace)
-	d.settle(t)
-	for _, step := range []tornStep{
-		{[]tornWrite{tearWords()}, tornApart},
-		{[]tornWrite{byAgent(model.EditOp{Op: "replace", Find: "sky.", With: "sky now."})}, onePlaceWant{drawn: "Intro. | A [blue] | Between. | [ ]sky now. | Other. | Tail.", quote: "blue", names: "block 1"}},
-		{[]tornWrite{deleteBlockAt(2)}, onePlaceWant{drawn: "Intro. | A [blue] | [ ]sky now. | Other. | Tail.", quote: "blue", names: "block 1"}},
+	for name, test := range map[string]struct {
+		kinds        []onePlaceKind
+		apart, whole onePlaceWant
+	}{
+		"a suggestion": {
+			kinds: []onePlaceKind{onePlaceReplace},
+			apart: onePlaceWant{drawn: "Intro. | A [blue] | Between. | [ ]sky. It holds. | Other. | Tail.", quote: "blue", names: "block 1"},
+			whole: onePlaceWant{drawn: "Intro. | A [blue] | [ ]sky. It holds. | Other. | Tail.", quote: "blue", names: "block 1"},
+		},
+		"a comment and an ask": {
+			kinds: []onePlaceKind{onePlaceOpenComment, onePlaceOpenAsk},
+			apart: onePlaceWant{drawn: "Intro. | A [blue] | Between. | [ sky]. It holds. | Other. | Tail.", quote: "blue", names: "block 1"},
+			whole: onePlaceWant{drawn: "Intro. | A [blue] | [ sky]. It holds. | Other. | Tail.", quote: "blue sky", names: "block 1"},
+		},
 	} {
-		for _, write := range step.writes {
-			write(t, d)
-		}
-		d.settle(t)
-		d.require(t, step.want)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			d := newOnePlaceText(t, newOnePlaceService(t), onePlaceText)
+			for _, kind := range test.kinds {
+				d.anchorOn(t, "blue sky", kind)
+			}
+			d.settle(t)
+			for _, step := range []tornStep{
+				{[]tornWrite{tearWords()}, tornApart},
+				{[]tornWrite{byAgent(model.EditOp{Op: "replace", Find: "sky.", With: "sky. It holds."})}, test.apart},
+				{[]tornWrite{deleteBlockAt(2)}, test.whole},
+			} {
+				for _, write := range step.writes {
+					write(t, d)
+				}
+				d.settle(t)
+				d.require(t, step.want)
+			}
+			if slices.Contains(test.kinds, onePlaceReplace) {
+				d.requireRefusedAccept(t, tornBob)
+			}
+		})
 	}
-	d.requireRefusedAccept(t, tornBob)
 }
 
 func TestTornWordsAreOnePlaceAgainOnceTheyStandTogether(t *testing.T) {
@@ -148,10 +171,9 @@ func TestTornWordsAreOnePlaceAgainOnceTheyStandTogether(t *testing.T) {
 		{"the paragraph between written and deleted by an agent", onePlaceText, "blue sky", nil, []tornStep{
 			{[]tornWrite{onPage(splitBlock(1, " sky")), byAgent(model.EditOp{Op: "insert", After: "A blue", Markdown: "Between."})}, tornApart},
 			{[]tornWrite{byAgent(model.EditOp{Op: "delete", Find: "Between."})}, tornWhole}}, tornAccepted},
-		{"the second half written again by an agent, with more behind it", onePlaceText, "blue sky", nil, []tornStep{tear,
-			{[]tornWrite{byAgent(model.EditOp{Op: "replace", Find: "sky.", With: "sky. It holds."})}, onePlaceWant{drawn: "Intro. | A [blue] | Between. | [ sky]. It holds. | Other. | Tail.", quote: "blue", names: "block 1"}},
-			{[]tornWrite{deleteBlockAt(2)}, onePlaceWant{drawn: "Intro. | A [blue] | [ sky]. It holds. | Other. | Tail.", quote: "blue sky", names: "block 1"}}},
-			"Intro. | A green. It holds. | Other. | Tail."},
+		{"the second half written again by an agent", onePlaceText, "blue sky", nil, []tornStep{tear,
+			{[]tornWrite{byAgent(model.EditOp{Op: "replace", Find: "sky.", With: "sky."})}, tornApart},
+			{[]tornWrite{deleteBlockAt(2)}, tornWhole}}, tornAccepted},
 		{"the second half moved up to the first", onePlaceText, "blue sky", nil, []tornStep{tear,
 			{[]tornWrite{onPage(moveBlock(3, 2))}, onePlaceWant{drawn: "Intro. | A [blue] | [ sky]. | Between. | Other. | Tail.", quote: "blue sky", names: "block 1"}}},
 			"Intro. | A green. | Between. | Other. | Tail."},
