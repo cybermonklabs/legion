@@ -4,6 +4,7 @@ go_library(
     name = "commentcmd",
     srcs = [
         "add.go",
+        "agent_route.go",
         "comment_create.go",
         "comment_create_run.go",
         "comment_reply.go",
@@ -26,6 +27,7 @@ go_library(
         "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/issues",
         "//packages/envoy/dispatchwire/posts",
+        "//packages/envoy/dispatchwire/tools",
         "//packages/envoy/internal/dispatchcli",
         "//packages/envoy/internal/dispatchcli/advice",
         "//packages/envoy/internal/dispatchcli/docref",
@@ -41,14 +43,17 @@ go_test(
     srcs = [
         "add_test.go",
         "comment_test.go",
+        "conformance_test.go",
         "helpers_test.go",
         "message_edits_test.go",
         "message_test.go",
         "send_to_agent_test.go",
     ],
+    data = glob(["testdata/**"]),
     embed = [":commentcmd"],
     deps = [
         "//packages/envoy/clikit",
+        "//packages/envoy/clitest",
         "//packages/envoy/dispatchclient",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/issues",
@@ -56,6 +61,8 @@ go_test(
         "//packages/envoy/dispatchwire/tools",
         "//packages/envoy/internal/dispatchcli",
         "//packages/envoy/internal/dispatchcli/cmdtest",
+        "//packages/envoy/internal/dispatchcli/migrationcmd",
+        "@com_github_rogpeppe_go_internal//testscript",
         "@com_github_spf13_cobra//:cobra",
     ],
 )

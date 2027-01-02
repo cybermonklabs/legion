@@ -16,10 +16,6 @@ type refusalCase struct {
 	want  string
 }
 
-// docReadCases are the calls of today's dispatch doc-read and the new form that each refusal
-// names: spec check c-command-rows part (5) for an issue, no target with and without LEGION_ISSUE,
-// a bare key and an artifact, and appendix A rows 248 to 263 of the parent design for --ref,
-// --project with --artifact, --version and the -file twins of the target flags.
 var docReadCases = []refusalCase{
 	{args: []string{"--issue", "DSP-1"}, want: "dispatch read DSP-1/spec"},
 	{args: nil, issue: "DSP-1", want: "dispatch read DSP-1/spec"},
@@ -39,9 +35,6 @@ var docReadCases = []refusalCase{
 	{args: []string{"--issue", "DSP-1", "--blocks"}, want: "dispatch read DSP-1/spec"},
 }
 
-// handoffReadCases are the calls of today's dispatch handoff-read and the new form that each
-// refusal names: spec check c-command-rows part (6) for a version, and appendix A rows 502 to 506
-// of the parent design for the issue, the phase, their -file twins and --version as @vN.
 var handoffReadCases = []refusalCase{
 	{args: []string{"--issue", "DSP-1", "--phase", "build", "--version", "2"}, want: "dispatch read DSP-1/handoff/build@v2"},
 	{args: []string{"--issue", "DSP-1", "--phase", "build"}, want: "dispatch read DSP-1/handoff/build"},
@@ -70,7 +63,10 @@ func refuse(t *testing.T, run dispatchcli.Run, c refusalCase) *clikit.CommandErr
 }
 
 // TestDocReadRefusal: dispatch doc-read exits 2 before any request and names the one dispatch read
-// form of the document that the call asked for, never a bare read of the issue.
+// form of the document that the call asked for, never a bare read of the issue. The cases are those
+// of spec check c-command-rows part (5), an issue, no target with and without LEGION_ISSUE, a bare
+// key and an artifact, and the rows of doc-read in appendix A of the parent design: --ref,
+// --project with --artifact, --version as @vN and the -file twins of the target flags.
 func TestDocReadRefusal(t *testing.T) {
 	for _, c := range docReadCases {
 		refusal := refuse(t, runDocRead, c)
@@ -82,7 +78,9 @@ func TestDocReadRefusal(t *testing.T) {
 }
 
 // TestHandoffReadRefusal: dispatch handoff-read exits 2 before any request and names the handoff
-// of the phase it asked for, with @vN for a version.
+// of the phase it asked for, with @vN for a version. The cases are those of spec check
+// c-command-rows part (6) and the rows of handoff-read in appendix A of the parent design: the
+// issue, the phase, their -file twins and --version as @vN.
 func TestHandoffReadRefusal(t *testing.T) {
 	for _, c := range handoffReadCases {
 		refusal := refuse(t, runHandoffRead, c)

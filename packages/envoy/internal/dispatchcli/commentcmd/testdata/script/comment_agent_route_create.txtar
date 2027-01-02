@@ -1,0 +1,30 @@
+env DISPATCH_STATE_DIR=$WORK/dispatch-state
+env DISPATCH_TOKEN=script-fixture
+fake-start dispatch DISPATCH_URL
+fake-route dispatch GET /api/v2/openapi schema.route
+fake-route dispatch POST /api/v2/agents/01a2d63d-0000-7000-8000-000000000001/comments created.route
+
+# comment create --session ID --delivery D writes one POST /api/v2/agents/{session_id}/comments with the mode and no reply id, in the name of the signed-in person, and the output names that person.
+dispatch-exit 0 comment create --session 01a2d63d-0000-7000-8000-000000000001 --delivery aside --body 'The replica check finished.'
+stdout 'person sami@theorem\.dev'
+fake-count dispatch POST /api/v2/agents/01a2d63d-0000-7000-8000-000000000001/comments 1
+fake-count dispatch POST /api/v2/agents/01a2d63d-0000-7000-8000-000000000001/messages 0
+fake-field dispatch POST /api/v2/agents/01a2d63d-0000-7000-8000-000000000001/comments /delivery 1 '^aside$'
+! fake-field dispatch POST /api/v2/agents/01a2d63d-0000-7000-8000-000000000001/comments /reply_to 1
+fake-field dispatch POST /api/v2/agents/01a2d63d-0000-7000-8000-000000000001/comments /body 1 '^The replica check finished\.$'
+
+# --dry-run of the agent form sends no write (c-contract-output part 16).
+dispatch-exit 0 comment create --session 01a2d63d-0000-7000-8000-000000000001 --delivery aside --body 'The replica check finished.' --dry-run
+fake-count dispatch POST /api/v2/agents/01a2d63d-0000-7000-8000-000000000001/comments 1
+
+-- schema.route --
+[{"body_file": "schema.json"}]
+
+-- schema.json --
+{"openapi": "3.1.0", "paths": {"/api/v2/comments/{id}": {"get": {"parameters": [{"in": "path", "name": "id"}, {"in": "query", "name": "session"}]}}, "/api/v2/issues/{key}/comments": {"get": {}, "post": {}}, "/api/v2/comments/{id}/direct-replies": {"post": {"parameters": [{"in": "query", "name": "follow_up"}]}}, "/api/v2/agents/{session_id}/messages": {"post": {}}, "/api/v2/me": {"get": {}}, "/api/v2/agents/{session_id}/comments": {"post": {"requestBody": {"content": {"application/json": {"schema": {"properties": {"body": {}, "delivery": {}, "reply_to": {}}}}}}}}}}
+
+-- created.route --
+[{"status": 201, "body_file": "created.json"}]
+
+-- created.json --
+{"id": "b0b0b0b0-5b3c-4e3a-98d2-2c78443dd282", "issue_key": null, "direct_session_id": "01a2d63d-0000-7000-8000-000000000001", "reply_to": null, "body": "The replica check finished.", "author": {"kind": "person", "id": "sami@theorem.dev"}, "deliveries": [{"attempt": 1, "state": "delivered", "delivery": "aside", "session_id": "01a2d63d-0000-7000-8000-000000000001"}]}

@@ -97,7 +97,7 @@ func targetsOf(mentions []posts.Mention) any {
 
 func postToAgent(ctx context.Context, x dispatchcli.Exec, session string, post posts.AgentComment) error {
 	var comment posts.Comment
-	answer, err := x.Step(ctx, "create-agent-comment", dispatchcli.StepInput{Path: map[string]string{"session_id": session}, Body: post}, &comment)
+	answer, err := x.Step(ctx, agentCommentStep, dispatchcli.StepInput{Path: map[string]string{"session_id": session}, Body: post}, &comment)
 	if err != nil {
 		return err
 	}
