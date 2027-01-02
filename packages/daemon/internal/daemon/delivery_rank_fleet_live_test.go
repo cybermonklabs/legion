@@ -37,24 +37,28 @@ func (b *rankBuilds) archive(t *testing.T, commit, dir string) string {
 }
 
 func (p *deliveryRankProof) earlierDaemon() rankDaemonBuild {
+	if p.builds.daemon == nil {
+		p.builds.fullHistory(p.t)
+		p.builds.daemon = p.archivedBuild("earlier", "the reader release's merge", rankEarlierDaemonCommit)
+	}
+	return *p.builds.daemon
+}
+
+func (p *deliveryRankProof) archivedBuild(name, what, commit string) *rankDaemonBuild {
 	b, t := p.builds, p.t
 	t.Helper()
-	if b.daemon == nil {
-		started := time.Now()
-		b.fullHistory(t)
-		tree := b.archive(t, rankEarlierDaemonCommit, "daemon-earlier")
-		bin := filepath.Join(b.work, "legion-earlier")
-		if err := os.Mkdir(bin, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		legion := filepath.Join(bin, "legion")
-		rankGo(t, filepath.Join(tree, "packages/daemon"), nil, "build", "-o", legion, "./cmd/legion")
-		contract := rankRun(t, tree, "bash", "scripts/daemon-contract.sh")
-		standin, seedRepo, seedSHA := rankStandinAndSeed(t, b.root, filepath.Join(b.work, "daemon-earlier-fixtures"))
-		b.daemon = &rankDaemonBuild{legion: legion, contract: contract, standin: standin, seedRepo: seedRepo, seedSHA: seedSHA}
-		p.note("archived %s (the reader release's merge) and built its legion (contract %s) in %s", rankEarlierDaemonCommit, contract, time.Since(started).Round(time.Millisecond))
+	started := time.Now()
+	tree := b.archive(t, commit, "daemon-"+name)
+	bin := filepath.Join(b.work, "legion-"+name)
+	if err := os.Mkdir(bin, 0o700); err != nil {
+		t.Fatal(err)
 	}
-	return *b.daemon
+	legion := filepath.Join(bin, "legion")
+	rankGo(t, filepath.Join(tree, "packages/daemon"), nil, "build", "-o", legion, "./cmd/legion")
+	contract := rankRun(t, tree, "bash", "scripts/daemon-contract.sh")
+	standin, seedRepo, seedSHA := rankStandinAndSeed(t, b.root, filepath.Join(b.work, "daemon-"+name+"-fixtures"))
+	p.note("archived %s (%s) and built its legion (contract %s) in %s", commit, what, contract, time.Since(started).Round(time.Millisecond))
+	return &rankDaemonBuild{legion: legion, contract: contract, standin: standin, seedRepo: seedRepo, seedSHA: seedSHA}
 }
 
 type rankDecisionWire struct {

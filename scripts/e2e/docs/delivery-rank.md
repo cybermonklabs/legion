@@ -49,17 +49,18 @@ DELIVERY_RANK_STEPS=c-no-setting-reader \
 Within either group, `DELIVERY_RANK_STEPS` selects comma-separated step names or prefixes ending at a hyphen boundary; an unset filter runs the selected group in full.
 The manual group runs archived `legion` builds beside this checkout's daemon, against this checkout's Dispatch.
 It is not in the Bazel suite, because it builds the archives from the repository's history.
-Each step owns its Dispatch and daemon databases; the archived daemon first boots on its own empty database.
+Each step owns its Dispatch and daemon databases; except in `c-rollback`, the archived daemon first boots on its own empty database.
 
 | Steps | What the manual group exercises |
 | --- | --- |
 | `c-no-setting-reader` | The reader-release daemon follows the one board order while its project's row of `project_rank_orders` holds `priority_first`. It has no committed revision, so its `legion state` gives the time it read the order. |
+| `c-rollback` | The daemon of the commit of `main` that this checkout starts from, its merge base with `origin/main`, starts on a database that this checkout's daemon wrote, once for each form of the stored order. It orders the line and gives the free slot to the first issue, and this checkout's daemon then goes on from there. |
 | `c-event-upgrade` | This checkout's daemon takes over the Dispatch durable of a pre-reader daemon, neither replaces nor rewinds it, and adds the project subject to it. |
 | `c-compat-mixed` | On one Dispatch, a pre-reader daemon orders its line by priority and stores no rank, while this checkout's daemon reads its rank decision. |
 | `c-release-read-mixed`, `c-release-read-omitted`, `c-release-read-stale`, `c-release-read-clear`, `c-release-read-no-list` | `legion rank-readers` verdicts against live stored admission blocks. It names a pre-reader daemon, a daemon that never ran and a stopped daemon, prints `CLEAR` when every daemon reads the rank, and prints `UNKNOWN` when Dispatch lists no project or refuses the token. Dispatch stores the rank's setting and unread reason but not its committed revision, so these steps wait for a stored rank with a setting and no unread reason. |
 
 Every step needs the loopback PostgreSQL above, Go, Git, Jujutsu, tmux, Python 3 and libpq.
-`c-no-setting-reader`, `c-event-upgrade`, `c-compat-mixed`, `c-release-read-mixed` and `c-release-read-omitted` also build and start an archived daemon, so they need jq, tar and the history of the archived commit.
+`c-no-setting-reader`, `c-rollback`, `c-event-upgrade`, `c-compat-mixed`, `c-release-read-mixed` and `c-release-read-omitted` also build and start an archived daemon, so they need jq, tar and the history of the archived commit.
 The driver fetches missing history from `origin`.
 
 `--base-commit <rev>` implies `--rollback` and selects the pre-reader release for `c-event-upgrade`, `c-compat-mixed`, `c-release-read-mixed` and `c-release-read-omitted`.

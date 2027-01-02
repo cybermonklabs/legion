@@ -24,14 +24,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/envoy/testgo"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
@@ -98,24 +102,31 @@ func rankWriteFile(t *testing.T, name, body string) string {
 	return path
 }
 
+const rankMain = "refs/remotes/origin/main"
+
+func (p *deliveryRankProof) mergeBase() string {
+	t := p.t
+	t.Helper()
+	shallow := rankRun(t, p.root, "git", "rev-parse", "--is-shallow-repository") == "true"
+	if shallow || exec.Command("git", "-C", p.root, "show-ref", "--verify", "--quiet", rankMain).Run() != nil {
+		fetch := []string{"env", "GIT_ALLOW_PROTOCOL=https:file", "git", "fetch", "--quiet", "--no-tags", "--filter=blob:none"}
+		if shallow {
+			fetch = append(fetch, "--unshallow", "origin", rankRun(t, p.root, "git", "rev-parse", "HEAD"))
+		} else {
+			fetch = append(fetch, "origin")
+		}
+		rankRunLong(t, p.root, append(fetch, "refs/heads/main:"+rankMain)...)
+	}
+	return rankRun(t, p.root, "git", "merge-base", "HEAD", rankMain)
+}
+
 func (p *deliveryRankProof) resolveBase(rev string) string {
 	t := p.t
 	if rev == "" {
-		main := "refs/remotes/origin/main"
-		shallow := rankRun(t, p.root, "git", "rev-parse", "--is-shallow-repository") == "true"
-		if shallow || exec.Command("git", "-C", p.root, "show-ref", "--verify", "--quiet", main).Run() != nil {
-			fetch := []string{"env", "GIT_ALLOW_PROTOCOL=https:file", "git", "fetch", "--quiet", "--no-tags", "--filter=blob:none"}
-			if shallow {
-				fetch = append(fetch, "--unshallow", "origin", rankRun(t, p.root, "git", "rev-parse", "HEAD"))
-			} else {
-				fetch = append(fetch, "origin")
-			}
-			rankRunLong(t, p.root, append(fetch, "refs/heads/main:"+main)...)
-		}
-		rev = rankRun(t, p.root, "git", "merge-base", "HEAD", main)
+		rev = p.mergeBase()
 		const reader = "packages/envoy/internal/dispatch/deliveryrank"
 		if exec.Command("git", "-C", p.root, "cat-file", "-e", rev+":"+reader).Run() == nil {
-			history := rankRun(t, p.root, "git", "rev-list", "--first-parent", "--reverse", main, "--", reader)
+			history := rankRun(t, p.root, "git", "rev-list", "--first-parent", "--reverse", rankMain, "--", reader)
 			added, _, _ := strings.Cut(history, "\n")
 			if added == "" {
 				t.Fatal("main has no first-parent history for the delivery rank reader")
@@ -542,4 +553,63 @@ func (p *deliveryRankProof) upgrade() {
 		p.t.Fatalf("durable %s was replaced or rewound: before %s %+v, after %s %+v", name, before.Created, before.AckFloor, after.Created, after.AckFloor)
 	}
 	p.note("branch daemon uses the same durable, with ack floor %+v and project subject", after.AckFloor)
+}
+
+func (p *deliveryRankProof) rollback() {
+	before := p.archivedBuild("before", "the commit of main that this checkout starts from", p.mergeBase())
+	unread := record.RankUnread{Reason: "Dispatch did not answer.", Since: time.Now().UTC()}
+	for _, stored := range []struct {
+		name   string
+		change func(*record.RankDecision)
+	}{
+		{"the order that Dispatch committed", func(*record.RankDecision) {}},
+		{"that order after a read that failed", func(d *record.RankDecision) { d.NoNewer = &unread }},
+		{"the order of the ranks", func(d *record.RankDecision) {
+			d.Ranks, d.Committed, d.NoOrder = d.Committed, nil, "RANK_BOUND: a cycle of links"
+		}},
+	} {
+		a := p.board().project("A", 1)
+		archivedDatabase(a)
+		a.boot()
+		roots := a.newRoots()
+		p.stillHeld(a.line(roots.n2, roots.n1), roots.holder)
+		a.d.stop()
+		p.changeStoredOrder(a, stored.change)
+		stop := p.startLegion(a, *before)
+		waits := issueKeys([]scratchIssue{roots.n2, roots.n1})
+		p.stillHeld(a.wait("the daemon of before to order the line from "+stored.name, func(s api.State) bool {
+			return s.Admission.Rank != nil && s.Admission.Rank.Unread == nil && slices.Equal(s.Admission.Waiting, waits)
+		}), roots.holder)
+		a.free(roots.holder, "backlog")
+		a.takesSlot(roots.n2, []scratchIssue{roots.n1})
+		stop()
+		a.boot()
+		a.free(roots.n2, "backlog")
+		a.takesSlot(roots.n1, nil)
+		p.note("this checkout's daemon goes on with what the daemon of before stored")
+		a.d.stop()
+	}
+}
+
+func (p *deliveryRankProof) changeStoredOrder(a *rankProject, change func(*record.RankDecision)) {
+	p.t.Helper()
+	records := record.NewStore()
+	if err := store.Transact(p.t.Context(), a.pool, func(ctx context.Context, tx pgx.Tx) error {
+		state, err := records.RankState(ctx, tx, a.cfg.Project)
+		if err != nil {
+			return err
+		}
+		if state.Decision == nil || state.Decision.Committed == nil {
+			return fmt.Errorf("the daemon stored %+v, want a committed order", state)
+		}
+		change(state.Decision)
+		stored, err := json.Marshal(state.Decision)
+		if err != nil {
+			return err
+		}
+		p.note("the daemon of before gets the stored order %s", stored)
+		return records.PutRankState(ctx, tx, a.cfg.Project, state)
+	}); err != nil {
+		p.t.Fatal(err)
+	}
 }

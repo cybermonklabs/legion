@@ -72,6 +72,7 @@ func TestDeliveryRankLive(t *testing.T) {
 		p.archives = newRankArchives(t, root)
 		steps = []rankStep{
 			{"c-no-setting-reader", false, false, (*deliveryRankProof).noSettingReader},
+			{"c-rollback", false, false, (*deliveryRankProof).rollback},
 			{"c-event-upgrade", true, false, (*deliveryRankProof).upgrade},
 			{"c-compat-mixed", true, false, (*deliveryRankProof).mixed},
 			{"c-release-read-mixed", true, true, func(p *deliveryRankProof) { p.releaseRead("mixed") }},
