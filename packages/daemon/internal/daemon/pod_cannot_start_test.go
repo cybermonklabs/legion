@@ -347,7 +347,7 @@ func TestTheNoticeOfAStoppedPodNamesWhatFailedAndTheCommandThatLetsItGoOn(t *tes
 	}
 	notice := r.notice()
 	for _, want := range []string{"LEGION-1", "3 times in a row", "agents/legion-1", "uid-stuck", "node-7", "timed out waiting for the pod",
-		"You may delete that pod", "`legion controller retry --issue LEGION-1`", "`legion controller retry --all`"} {
+		"`legion controller delete-pod --issue LEGION-1 --reason <why>`", "`legion controller retry --issue LEGION-1`", "`legion controller retry --all`"} {
 		if !strings.Contains(notice, want) {
 			t.Errorf("the notice %q does not say %q", notice, want)
 		}
@@ -718,7 +718,7 @@ func TestThreePodsThatFreezeWithinADayAreToldAndStopNothing(t *testing.T) {
 	freeze(4)
 	freeze(5)
 	r.want(1, false, "after three frozen pods within a day, with a finished turn between them")
-	if notice := r.notice(); !strings.Contains(notice, "3 pods of LEGION-1 stopped answering within a day") || strings.Contains(notice, "legion controller retry") {
+	if notice := r.notice(); !strings.Contains(notice, "3 pods of LEGION-1 stopped answering within a day") || strings.Contains(notice, "legion controller ") {
 		t.Errorf("the notice is %q, want the three frozen pods and no command, because nothing is stopped", notice)
 	}
 	freeze(5)
@@ -819,6 +819,9 @@ func TestAnUpdateWhoseOldPodDoesNotGoIsToldOnceAndStopsNothing(t *testing.T) {
 	r.want(1, false, "after seven failed tries of an update")
 	if notice := r.notice(); !strings.Contains(notice, "update of the pod of LEGION-1 failed 3 times in a row") || !strings.Contains(notice, "uid-old") {
 		t.Errorf("the notice is %q, want the update and its old pod", notice)
+	}
+	if notice := r.notice(); !strings.Contains(notice, "You may delete that pod, retire the node") {
+		t.Errorf("the update notice is %q, want the manual instruction to delete the old pod", notice)
 	}
 	r.startFails(claim.RoleTester)
 	r.startFails(claim.RoleTester)

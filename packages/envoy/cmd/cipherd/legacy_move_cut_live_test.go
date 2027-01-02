@@ -17,9 +17,12 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/podperson/podpersontest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/relaywire"
 )
 
 const (
@@ -46,7 +49,7 @@ func TestALegacyMoveCutsTheLegacyAccountsConnectionsUnderTheMovedName(t *testing
 		rolledBackName = "01910000-0000-7000-8000-00000000a004"
 		elsewhereName  = "01910000-0000-7000-8000-00000000a005"
 	)
-	s := newLegacyMoveStand(t)
+	s := newLegacyMoveStand(t, legacyMoveCopies{build: deployedTimesBuild()})
 
 	moved, token := s.legacyName(t, movedName)
 	own, copied := s.enterAt(t, moved, token, s.hubs[0], false), s.enterAt(t, moved, token, s.hubs[1], true)
@@ -137,12 +140,22 @@ type unmovingCopy struct {
 	name string
 }
 
-func newLegacyMoveStand(t *testing.T) *legacyMoveStand {
+// legacyMoveCopies is how the copies of a legacy move stand run: build makes them, and uncut has them cut no
+// connection, as a stack without the cut runs them.
+type legacyMoveCopies struct {
+	build cmdtest.Command
+	uncut bool
+}
+
+func newLegacyMoveStand(t *testing.T, copies legacyMoveCopies) *legacyMoveStand {
 	t.Helper()
 	s := &legacyMoveStand{legacy: oidctest.New(t), pods: podpersontest.New()}
 	s.legacyKey = s.legacy.PublishKey(t, "legacy-key")
 	google, api, directory := startFakeGoogle(t), s.pods.Serve(t, requesterMintedToken), startPodPersonDirectory(t)
-	s.rightsStand = newRightsStandWith(t, func(r *rightsStand) {
+	s.rightsStand = newRightsStandWith(t, copies.build, func(r *rightsStand) {
+		if copies.uncut {
+			r.withoutTheCut()
+		}
 		r.dispatch.SetMemberKind(personPodPerson, projectaccess.MemberFull)
 		r.env = append(slices.Concat(r.env, google.env()),
 			"BROKER_K8S_OIDC_ISSUER=central="+r.cluster.URL()+",legacy="+s.legacy.URL(),
@@ -302,7 +315,9 @@ func (s *legacyMoveStand) signsInOnceLooked(t *testing.T, p pathSession, url, to
 	return in
 }
 
-func (s *legacyMoveStand) requireMail(t *testing.T, p pathSession, conn *nats.Conn) {
+// subjectsOf is where mail to a connection of p goes and where mail from it comes from, on the path that the
+// hub gives conn.
+func (s *legacyMoveStand) subjectsOf(t *testing.T, p pathSession, conn *nats.Conn) (to, from string) {
 	t.Helper()
 	path, err := p.pathOf(conn)
 	t.Logf("%s is on the %s path at the hub", p.name, path)
@@ -310,11 +325,19 @@ func (s *legacyMoveStand) requireMail(t *testing.T, p pathSession, conn *nats.Co
 	case err != nil:
 		t.Fatalf("the path of %s at the hub: %v", p.name, err)
 	case path == "native":
-		s.nativeMail(t, p, conn).requireFlows(t, p.name+" in the person's pod")
+		return p.nativeSubjects(t, conn)
 	case path == "legacy":
-		s.mailTo(t, p, conn)
-		s.mailFrom(t, p, conn)
-	default:
-		t.Fatalf("%s has the rights of no path at the hub", p.name)
+		return relaywire.DeliverSubject(p.name), contracts.AgentStreamFramesSubject(p.name)
 	}
+	t.Fatalf("%s has the rights of no path at the hub", p.name)
+	return "", ""
+}
+
+func (s *legacyMoveStand) requireMail(t *testing.T, p pathSession, conn *nats.Conn) {
+	t.Helper()
+	to, from := s.subjectsOf(t, p, conn)
+	sessionMail{
+		to:   startMail(t, "the first mail to "+p.name, to, s.outsider, conn),
+		from: startMail(t, "the first mail from "+p.name, from, conn, s.outsider),
+	}.requireFlows(t, p.name)
 }

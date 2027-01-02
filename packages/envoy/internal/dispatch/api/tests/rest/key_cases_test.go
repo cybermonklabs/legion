@@ -118,7 +118,7 @@ func TestEveryRouteThatReadsAKeyReadsTheKeyCasesByOneRule(t *testing.T) {
 
 			if c.Input == strings.ToUpper(c.Input) {
 				lexeme := strings.ToLower(c.Input)
-				kept, _ := graphkit.NearCopyScoreTermsForTest(searchkit.RelatedTermsForTest{Terms: []searchkit.RelatedTermForTest{{Lexeme: lexeme, IDF: 1}}}, map[string]bool{})
+				kept, _ := graphkit.NearCopyScoreTermsForTest(searchkit.RelatedTerms{Terms: []searchkit.RelatedTermForTest{{Lexeme: lexeme, IDF: 1}}}, map[string]bool{})
 				if dropped := len(kept) == 0; dropped != c.IssueKey {
 					t.Errorf("nearCopyScoreTerms leaves out the lexeme %q: %t, want issue_key %t", lexeme, dropped, c.IssueKey)
 				}

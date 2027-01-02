@@ -683,7 +683,7 @@ func TestAnImplementationRoleCanGiveTheOnlyIndependentPassForAMerge(t *testing.T
 				t.Fatalf("checker did not launch with the configured type and attested attempt: %+v", started)
 			}
 			facts := report.Facts{Summary: "Checked the change", Verdict: "pass"}
-			if row.role == "implementer" || row.role == "reviewer" {
+			if report.HandoffPhase(row.role) != "" {
 				facts.Body = "{}"
 			}
 			var receipt report.Receipt

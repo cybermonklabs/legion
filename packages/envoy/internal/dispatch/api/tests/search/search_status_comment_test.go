@@ -438,7 +438,7 @@ func TestStatusCommentSearchRanksVisibleTextWithAndWithoutCountIndex(t *testing.
 	apitest.DrainSearchItems(t, t.Context(), rig.Database)
 	kinds, _ := search.ParseSearchKindsForTest([]string{"comment"})
 	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{
-		Project: apitest.BrokerTestProject, Kinds: kinds, Limit: searchkit.SearchDefaultLimitForTest,
+		Project: apitest.BrokerTestProject, Kinds: kinds, Limit: searchkit.SearchDefaultLimit,
 		Who: model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}, Viewer: model.Viewer{Open: true, AnyPrivate: true, Sees: []string{apitest.BrokerTestProject}},
 	})
 	for _, form := range countForms(t) {
@@ -447,7 +447,7 @@ func TestStatusCommentSearchRanksVisibleTextWithAndWithoutCountIndex(t *testing.
 			(*searchkit.SearchParametersMissingIndexesForTest(&p)) = form.missing
 			for _, term := range []string{"moved", "issue", "moved -triage", "triage"} {
 				(*searchkit.SearchParametersTextForTest(&p)) = term
-				response, err := api.ServerRunKeywordSearchForTest(rig.Served, core.WithHeldViewerForTest(t.Context(), (*searchkit.SearchParametersViewerForTest(&p))), p, searchkit.SearchStatementBoundForTest)
+				response, err := api.ServerRunKeywordSearchForTest(rig.Served, core.WithHeldViewerForTest(t.Context(), (*searchkit.SearchParametersViewerForTest(&p))), p, searchkit.SearchStatementBoundForAPI)
 				if err != nil {
 					t.Fatalf("search for %q: %v", term, err)
 				}

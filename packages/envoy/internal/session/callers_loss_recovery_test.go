@@ -84,7 +84,7 @@ func TestEverySessionBucketCallLostWithItsConnectionIsRecoveredByItsNextCaller(t
 				}
 				record.Topics = []string{"notifications.next"}
 				call := func() error {
-					return known.ReconcileTopicsWithin(r.ctx, record.SessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return record.Topics, true, nil }, nil)
+					return known.ReconcileTopicsWithin(r.ctx, record.SessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return record.Topics, true, nil }, nil, nil)
 				}
 				switch name {
 				case "clearPrincipal":
@@ -130,7 +130,7 @@ func TestEverySessionBucketCallLostWithItsConnectionIsRecoveredByItsNextCaller(t
 						t.Fatalf("lost write did not land: %+v", got)
 					}
 					record.Topics = []string{"notifications.after"}
-					if err := known.ReconcileTopicsWithin(r.ctx, record.SessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return nil, true, nil }, nil); err != nil {
+					if err := known.ReconcileTopicsWithin(r.ctx, record.SessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return nil, true, nil }, nil, nil); err != nil {
 						t.Fatalf("next caller's write: %v", err)
 					}
 				}
