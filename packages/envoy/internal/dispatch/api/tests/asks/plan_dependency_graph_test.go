@@ -2367,3 +2367,41 @@ func TestRemovingAChildViewKeepsItsAgreedCheckRequired(t *testing.T) {
 		t.Fatalf("the child's close mark = %+v, want a verified close on its agreed pass", mark)
 	}
 }
+
+//nolint:paralleltest // the document writer's staged schema setting is process-wide.
+func TestPlanDependencyRemovalKeepsTheRelayedSelector(t *testing.T) {
+	apitest.UseQualifiedPlanWriter(t)
+	tour := testserver.NewRouteTour(t)
+	apitest.ActivateQualifiedNeedFixture(t, tour.Database)
+	producer := testserver.NewDependencyPlanIssue(t, tour, "target", "remaining")
+	waiter := testserver.NewDependencyPlanIssue(t, tour, "one")
+	apitest.WantStatus(t, "wait on the producer's target", tour.Serve(waiter.Selection(t, uuid.NewString(), 2,
+		apitest.GraphTask("one", producer.Need("target")))), http.StatusOK)
+	testserver.ActivateTaskTeamIssue(t, producer.TaskWorkflowRig)
+	testserver.EditSpec(t, tour.Handler, producer.Issue.Key, []map[string]any{{"op": "delete", "block": "target"}, {"op": "delete", "block": "remaining"}})
+	version := testserver.EditSpec(t, tour.Handler, producer.Issue.Key, []map[string]any{{"op": "insert", "after": "end",
+		"markdown": ":::plan_task{#remaining role=\"implementer\" merges=\"false\"}\nCarry out remaining.\n:::\n"}})
+	testserver.AwaitSettled(t, tour.Database, producer.Issue.Document)
+	head := apitest.EventHead(t, tour.Database)
+	removal := producer.VersionSelection(t, uuid.NewString(), 2, version.Number, apitest.GraphTask("remaining"))
+	removal.Header.Set("Legion-Plan-Relay-Architect", "session-architect")
+	apitest.WantStatus(t, "the daemon relays the architect's removal of the target", tour.Serve(removal), http.StatusOK)
+	var notices int
+	if err := tour.Database.Pool.QueryRow(t.Context(), `select count(*) from events
+		where issue_key = $1 and type = 'comment.created' and id > $2 and actor->>'id' = 'task-dependencies'`,
+		waiter.Issue.Key, head).Scan(&notices); err != nil || notices != 1 {
+		t.Fatalf("the removal wrote %d notices to the waiting issue (%v), want one", notices, err)
+	}
+	var planned []int64
+	for _, event := range apitest.PlanEventsOf(t, tour.Database, producer.Issue.Key) {
+		if event.ID > head {
+			planned = append(planned, event.ID)
+		}
+	}
+	if len(planned) != 1 {
+		t.Fatalf("the removal wrote %d plan events, want one", len(planned))
+	}
+	if selector, found := apitest.AuthorizedPlanSelector(t, tour.Handler, tour.Database, head, planned[0]); !found || selector != "session-architect" {
+		t.Fatalf("the authorized log names selector %q (present %t), want session-architect", selector, found)
+	}
+}
