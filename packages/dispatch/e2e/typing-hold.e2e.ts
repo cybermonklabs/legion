@@ -1846,3 +1846,82 @@ test("Tab moves on from the text of a document that is only read, and shows no l
   await expect(documentEditor(page)).not.toBeFocused();
   await expect(wayOutLine(page)).toHaveCount(0);
 });
+
+test("PROBE10 old a reply in the reading pane that went as the connection closed and was refused stays in its box, and the next keys go into it", async ({
+  browser,
+}) => {
+  const seeded = await seedAThreadBetweenQuestions();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.route(/\/api\/v1\/comments\//, async (route) => {
+      const from = Date.now();
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      console.log(`PROBE10 held ${route.request().method()} ${new URL(route.request().url()).pathname} ${Date.now() - from} ms`);
+      await route.continue().catch(() => {});
+    });
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const transport = await documentTransport(page);
+    const box = await replyInThePane(page, seeded.thread);
+    const sent = await holdFirstRequest(page, /\/api\/v1\/artifacts\/[^/]+\/comments$/u, {
+      method: "POST",
+    });
+    await page.keyboard.press("Control+Enter");
+    const route = await sent.held;
+    transport.hold();
+    await switchTheSchema(transport);
+    await expect(inboxPane(page).locator("[data-dispatch-thread-anchor]")).toHaveCount(0);
+    await route.fulfill(REFUSED_WRITE);
+    await expect(box).toHaveValue(/^It is ?$/u);
+    await expect(box).toBeEditable();
+    await expect(box).toBeFocused();
+    await page.keyboard.type(DISMISSES_AND_DECLINES);
+    await expect(box).toHaveValue(new RegExp(`^It is ?${DISMISSES_AND_DECLINES}$`, "u"));
+    await expect(heldLine(page)).toHaveCount(0);
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seeded.thread);
+    await expectUntouched(seeded.asks, seeded.root);
+  } finally {
+    await alice.close();
+  }
+});
+
+test("PROBE10 new a reply in the reading pane that went as the connection closed and was refused stays in its box, and the next keys go into it", async ({
+  browser,
+}) => {
+  const seeded = await seedAThreadBetweenQuestions();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.route(/\/api\/v1\/comments\//, async (route) => {
+      const from = Date.now();
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      console.log(`PROBE10 held ${route.request().method()} ${new URL(route.request().url()).pathname} ${Date.now() - from} ms`);
+      await route.continue().catch(() => {});
+    });
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const transport = await documentTransport(page);
+    const box = await replyInThePane(page, seeded.thread);
+    const sent = await holdFirstRequest(page, /\/api\/v1\/artifacts\/[^/]+\/comments$/u, {
+      method: "POST",
+    });
+    await expect(
+      inboxPane(page).getByRole("button", { exact: true, name: "Send" })
+    ).not.toHaveAttribute("aria-disabled", "true");
+    await page.keyboard.press("Control+Enter");
+    const route = await sent.held;
+    transport.hold();
+    await switchTheSchema(transport);
+    await expect(inboxPane(page).locator("[data-dispatch-thread-anchor]")).toHaveCount(0);
+    await route.fulfill(REFUSED_WRITE);
+    await expect(box).toHaveValue(/^It is ?$/u);
+    await expect(box).toBeEditable();
+    await expect(box).toBeFocused();
+    await page.keyboard.type(DISMISSES_AND_DECLINES);
+    await expect(box).toHaveValue(new RegExp(`^It is ?${DISMISSES_AND_DECLINES}$`, "u"));
+    await expect(heldLine(page)).toHaveCount(0);
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seeded.thread);
+    await expectUntouched(seeded.asks, seeded.root);
+  } finally {
+    await alice.close();
+  }
+});

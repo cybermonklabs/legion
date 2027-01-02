@@ -663,3 +663,244 @@ test("a reply keeps its row and its reading view on a phone while its response i
     await alice.close();
   }
 });
+
+test("PROBE10 old the focus after an own Answer goes to the column's own stop, and after an own reply stays on its Send", async ({
+  browser,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Canary rollout" });
+  const firstQuestion = "Ship the canary today?";
+  const secondQuestion = "Widen the canary tomorrow?";
+  const first = await seedAskWithReaderThread(issue.key, firstQuestion);
+  const second = await seedAskWithReaderThread(issue.key, secondQuestion);
+  const pager = "Who holds the pager?";
+  const runbook = "Is the runbook current?";
+  const thread = await seedCommentThread(issue.key, pager, "I do, until six.");
+  const other = await seedCommentThread(issue.key, runbook, "It was checked last week.");
+  const shows: Record<string, string> = {
+    [first]: firstQuestion,
+    [second]: secondQuestion,
+    [replyRowId(thread)]: pager,
+    [replyRowId(other)]: runbook,
+  };
+
+  const alice = await asUser(browser, "alice");
+  try {
+    await alice.clock.install();
+    const out = requestsOut(alice);
+    const typed = Promise.withResolvers<void>();
+    await alice.route(/\/api\/v1\/comments\//, async (route) => {
+      const from = Date.now();
+      const path = new URL(route.request().url()).pathname;
+      if (path.includes(thread)) await typed.promise;
+      console.log(`PROBE10 held ${route.request().method()} ${path.includes(thread) ? "the thread" : "another"} ${Date.now() - from} ms`);
+      await route.continue().catch(() => {});
+    });
+    const page = await inboxPage(alice, "/", FOCUS_WIDTH);
+    for (const id of Object.keys(shows)) {
+      await expect(row(page, id)).toBeVisible();
+    }
+    await expect(inboxList(page).locator("[data-inbox-row]")).toHaveCount(4);
+    await page.mouse.move(0, 0);
+    await page.locator("body").focus();
+    const pane = inboxPane(page);
+
+    const answerPath = `/api/v1/asks/${first}/answer`;
+    const answer = await holdCommittedPost(page, answerPath);
+
+    await selectWithKeys(page, first);
+    await page.keyboard.press("l");
+    await expect(paneScroller(page)).toBeFocused();
+    const ship = pane.getByRole("radio", { name: "Ship" });
+    await expect(ship).toBeVisible();
+    await tabWalk(page, 40)(ship, "Tab reaches the Ship option");
+    await page.keyboard.press("Space");
+    await expect(ship).toBeChecked();
+    const send = pane.getByRole("button", { name: /^Answer(ing…)?$/ });
+    await tabWalk(page, 40)(send, "Tab reaches the answer's Send");
+    const scrollBefore = await scrollPositions(page);
+    const withoutAsk = page.waitForResponse(async (response) => {
+      if (
+        response.request().method() !== "GET" ||
+        !inboxRead(new URL(response.url())) ||
+        !response.ok()
+      ) {
+        return false;
+      }
+      return !inboxAnswerAsks(await response.json()).some((row) => row.id === first);
+    });
+    await page.keyboard.press("Enter");
+    await expectHeldWithTheFocus(page, send, "the answer's Send");
+    expect(await answer.committed).toBe(true);
+    await withoutAsk;
+    await expect(row(page, first)).toHaveCount(0);
+    await expectHeldWithTheFocus(page, send, "the answer's Send after the live read");
+    await spendTwoSecondsHeld(page, out, answerPath);
+    await expectHeldWithTheFocus(page, send, "the answer's Send");
+    answer.release();
+
+    await expect(row(page, first)).toHaveCount(0);
+    await expectTheColumnStop(page, shows, first, scrollBefore);
+
+    const replyPath = `/api/v1/issues/${issue.key}/comments`;
+    const reply = await holdCommittedPost(page, replyPath);
+    await selectWithKeys(page, replyRowId(thread));
+    await page.keyboard.press("l");
+    await expect(paneScroller(page)).toBeFocused();
+    const box = pane.getByRole("textbox", { name: "Reply" });
+    await expect(box).toBeVisible();
+    await expect(box).toBeEditable();
+    await expect(paneScroller(page)).toBeFocused();
+    await tabWalk(page, 40)(box, "Tab reaches the reply box");
+    setTimeout(() => typed.resolve(), 3000);
+    await page.keyboard.type("Then I take it from six.");
+    const replySend = pane.getByRole("button", { name: /^(Send|Sending…)$/ });
+    await tabWalk(page, 40)(replySend, "Tab reaches the reply box's Send");
+    await page.keyboard.press("Enter");
+    await expectHeldWithTheFocus(page, replySend, "the reply box's Send");
+    expect(await reply.committed).toBe(true);
+    const otherRow = await listedThread(other);
+    if (otherRow === undefined || otherRow.kind === "agent") {
+      throw new Error(`alice's Inbox does not list the comment thread ${other}`);
+    }
+    await dismissInbox({
+      seen_replies: { [replyRowId(other)]: { version: otherRow.version } },
+      threads: [replyRowId(other)],
+    });
+    await expect(row(page, replyRowId(other))).toHaveCount(0);
+    await frameAndTask(page);
+    await expectHeldWithTheFocus(page, replySend, "the reply box's Send");
+    await spendTwoSecondsHeld(page, out, replyPath);
+    await expectHeldWithTheFocus(page, replySend, "the reply box's Send");
+    reply.release();
+
+    await expect(box).toHaveValue("");
+    await expect(row(page, replyRowId(thread))).toHaveAttribute("data-inbox-selected", "true");
+    await expect(replySend).toBeFocused();
+    await expect(pane).toContainText(pager);
+  } finally {
+    await alice.close();
+  }
+});
+
+test("PROBE10 new the focus after an own Answer goes to the column's own stop, and after an own reply stays on its Send", async ({
+  browser,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Canary rollout" });
+  const firstQuestion = "Ship the canary today?";
+  const secondQuestion = "Widen the canary tomorrow?";
+  const first = await seedAskWithReaderThread(issue.key, firstQuestion);
+  const second = await seedAskWithReaderThread(issue.key, secondQuestion);
+  const pager = "Who holds the pager?";
+  const runbook = "Is the runbook current?";
+  const thread = await seedCommentThread(issue.key, pager, "I do, until six.");
+  const other = await seedCommentThread(issue.key, runbook, "It was checked last week.");
+  const shows: Record<string, string> = {
+    [first]: firstQuestion,
+    [second]: secondQuestion,
+    [replyRowId(thread)]: pager,
+    [replyRowId(other)]: runbook,
+  };
+
+  const alice = await asUser(browser, "alice");
+  try {
+    await alice.clock.install();
+    const out = requestsOut(alice);
+    const typed = Promise.withResolvers<void>();
+    await alice.route(/\/api\/v1\/comments\//, async (route) => {
+      const from = Date.now();
+      const path = new URL(route.request().url()).pathname;
+      if (path.includes(thread)) await typed.promise;
+      console.log(`PROBE10 held ${route.request().method()} ${path.includes(thread) ? "the thread" : "another"} ${Date.now() - from} ms`);
+      await route.continue().catch(() => {});
+    });
+    const page = await inboxPage(alice, "/", FOCUS_WIDTH);
+    for (const id of Object.keys(shows)) {
+      await expect(row(page, id)).toBeVisible();
+    }
+    await expect(inboxList(page).locator("[data-inbox-row]")).toHaveCount(4);
+    await page.mouse.move(0, 0);
+    await page.locator("body").focus();
+    const pane = inboxPane(page);
+
+    const answerPath = `/api/v1/asks/${first}/answer`;
+    const answer = await holdCommittedPost(page, answerPath);
+
+    await selectWithKeys(page, first);
+    await page.keyboard.press("l");
+    await expect(paneScroller(page)).toBeFocused();
+    const ship = pane.getByRole("radio", { name: "Ship" });
+    await expect(ship).toBeVisible();
+    await tabWalk(page, 40)(ship, "Tab reaches the Ship option");
+    await page.keyboard.press("Space");
+    await expect(ship).toBeChecked();
+    const send = pane.getByRole("button", { name: /^Answer(ing…)?$/ });
+    await tabWalk(page, 40)(send, "Tab reaches the answer's Send");
+    const scrollBefore = await scrollPositions(page);
+    const withoutAsk = page.waitForResponse(async (response) => {
+      if (
+        response.request().method() !== "GET" ||
+        !inboxRead(new URL(response.url())) ||
+        !response.ok()
+      ) {
+        return false;
+      }
+      return !inboxAnswerAsks(await response.json()).some((row) => row.id === first);
+    });
+    await page.keyboard.press("Enter");
+    await expectHeldWithTheFocus(page, send, "the answer's Send");
+    expect(await answer.committed).toBe(true);
+    await withoutAsk;
+    await expect(row(page, first)).toHaveCount(0);
+    await expectHeldWithTheFocus(page, send, "the answer's Send after the live read");
+    await spendTwoSecondsHeld(page, out, answerPath);
+    await expectHeldWithTheFocus(page, send, "the answer's Send");
+    answer.release();
+
+    await expect(row(page, first)).toHaveCount(0);
+    await expectTheColumnStop(page, shows, first, scrollBefore);
+
+    const replyPath = `/api/v1/issues/${issue.key}/comments`;
+    const reply = await holdCommittedPost(page, replyPath);
+    await selectWithKeys(page, replyRowId(thread));
+    await page.keyboard.press("l");
+    await expect(paneScroller(page)).toBeFocused();
+    const box = pane.getByRole("textbox", { name: "Reply" });
+    await expect(box).toBeVisible();
+    await expect(box).toBeEditable();
+    await expect(paneScroller(page)).toBeFocused();
+    await tabWalk(page, 40)(box, "Tab reaches the reply box");
+    setTimeout(() => typed.resolve(), 3000);
+    await page.keyboard.type("Then I take it from six.");
+    const replySend = pane.getByRole("button", { name: /^(Send|Sending…)$/ });
+    await tabWalk(page, 40)(replySend, "Tab reaches the reply box's Send");
+    await expect(replySend).not.toHaveAttribute("aria-disabled", "true");
+    await page.keyboard.press("Enter");
+    await expectHeldWithTheFocus(page, replySend, "the reply box's Send");
+    expect(await reply.committed).toBe(true);
+    const otherRow = await listedThread(other);
+    if (otherRow === undefined || otherRow.kind === "agent") {
+      throw new Error(`alice's Inbox does not list the comment thread ${other}`);
+    }
+    await dismissInbox({
+      seen_replies: { [replyRowId(other)]: { version: otherRow.version } },
+      threads: [replyRowId(other)],
+    });
+    await expect(row(page, replyRowId(other))).toHaveCount(0);
+    await frameAndTask(page);
+    await expectHeldWithTheFocus(page, replySend, "the reply box's Send");
+    await spendTwoSecondsHeld(page, out, replyPath);
+    await expectHeldWithTheFocus(page, replySend, "the reply box's Send");
+    reply.release();
+
+    await expect(box).toHaveValue("");
+    await expect(row(page, replyRowId(thread))).toHaveAttribute("data-inbox-selected", "true");
+    await expect(replySend).toBeFocused();
+    await expect(pane).toContainText(pager);
+  } finally {
+    await alice.close();
+  }
+});
