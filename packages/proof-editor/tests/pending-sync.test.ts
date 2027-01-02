@@ -2288,6 +2288,41 @@ test("a refusal keeps, in its recovery row, the content a relay brought that the
   expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 2)]);
 });
 
+for (const { where, type, dropped } of [
+  {
+    where: "beside",
+    type: (page: Y.Doc) => typeInto(page, " typed"),
+    dropped: 0,
+  },
+  {
+    where: "into",
+    type: (page: Y.Doc) => blockText(page, 1).insert("refused".length, " typed"),
+    dropped: 1,
+  },
+]) {
+  test(`what a person typed ${where} another person's refused text is ${dropped === 0 ? "sent at the next admission" : "set apart with it"}`, async () => {
+    const artifact = artifactId();
+    const server = serverWith("shared", 100);
+    const { doc, sync: started } = await retainingPage(artifact, server);
+    await admit(started, false);
+    Y.applyUpdate(
+      doc,
+      changeOf(browserDoc(6001, server), (other) => appendParagraph(other, "refused")),
+      SERVER
+    );
+    const typed = changeOf(doc, type);
+    await eventually("the row stored", async () => expect(await rowsOf(artifact)).toHaveLength(1));
+
+    expect(await refuse(started, [[6001, 0]])).toEqual(outcome(dropped));
+
+    const reloaded = await scripted(artifact, Y.encodeStateAsUpdate(server));
+    await admit(reloaded.sync, false);
+    expect(shown(reloaded.doc)).not.toContain("refused");
+    expect(reloaded.sent).toEqual(dropped === 0 ? [typed] : []);
+    expect(reloaded.states.at(-1)?.kept).toBe(dropped);
+  });
+}
+
 test("a restored row whose deletion the page already holds through an unanswered edit is sent as its own bytes, kept until their answer, and outlives that edit's refusal", async () => {
   const artifact = artifactId();
   const server = serverWith("shared xyz", 100);
