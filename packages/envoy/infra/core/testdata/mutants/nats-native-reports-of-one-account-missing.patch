@@ -3,9 +3,9 @@
 # must fail: TestAReportNamesWhoMadeTheChange
 --- a/packages/envoy/natslayout/native.go
 +++ b/packages/envoy/natslayout/native.go
-@@ -157,6 +157,9 @@
- 	}
- 	n.stream(RoleLeasesAccount, RoleAccount, natsgrant.RoleStorageInbox+".>")
+@@ -217,6 +217,9 @@
+ 	n.service(DaemonAccount, ClientsAccount, native.DaemonInboxPrefix+"*."+native.RoleReplyToken+".>", Response{})
+ 	n.stream(ClientsAccount, DaemonAccount, listenerwire.GitHubRepositoryCacheSubject)
  	for _, account := range nativeStoreAccounts {
 +		if account == RoleLeasesAccount {
 +			continue

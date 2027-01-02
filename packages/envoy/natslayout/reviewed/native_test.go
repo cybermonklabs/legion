@@ -32,7 +32,7 @@ func TestTheFamiliesAtNativeFollowItsStoresAndPlaces(t *testing.T) {
 		var writers []string
 		for _, placement := range Placements(NativeStep) {
 			isStores := placement.Kind == natsgrant.KindOperator && placement.User != natscred.ServiceUser
-			if slices.Contains(family.Writers, placement.Kind) && !isStores ||
+			if writes(placement.Kind, family) && !isStores ||
 				(slices.Contains(family.Writers, IdentityHeldOperator) && placement.Kind == natsgrant.KindOperator && placement.Account == account) {
 				writers = append(writers, placement.Account)
 			}
@@ -45,6 +45,13 @@ func TestTheFamiliesAtNativeFollowItsStoresAndPlaces(t *testing.T) {
 	if kept == 0 {
 		t.Error("no family is kept at native")
 	}
+}
+
+func writes(kind string, family Family) bool {
+	if kind == natsgrant.KindDispatch {
+		return slices.Contains(family.Writers, IdentityDispatchListener) || slices.Contains(family.Writers, IdentityDispatchOutbox)
+	}
+	return slices.Contains(family.Writers, kind)
 }
 
 func TestEachFamilyHasItsRowAtNative(t *testing.T) {

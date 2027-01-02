@@ -71,7 +71,11 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 	operator("HoldCensus", natscred.HoldCensusUser, natslayout.Layout{})
 	stores := 0
 	for _, layout := range layouts {
-		operator("HeldClientsOperator", natscred.ServiceUser, layout)
+		if layout.Step == natslayout.StepNative {
+			operatorIn(natsgrant.OperatorPhaseReleased, "Operator(released)", natscred.ServiceUser, layout)
+		} else {
+			operator("HeldClientsOperator", natscred.ServiceUser, layout)
+		}
 		for _, account := range layout.StoreAccounts() {
 			if layout.Step == natslayout.StepNative {
 				operatorIn(natsgrant.OperatorPhaseReleased, "OperatorReleasedIn", natslayout.OperatorUser(account.Name), layout)

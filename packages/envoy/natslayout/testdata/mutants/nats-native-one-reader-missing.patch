@@ -3,12 +3,12 @@
 # must fail: TestTheReadersSeeEveryStoreAtNative
 --- a/packages/envoy/natslayout/layout.go
 +++ b/packages/envoy/natslayout/layout.go
-@@ -374,7 +374,7 @@
+@@ -355,7 +355,7 @@
  	for i, account := range nativeStoreAccounts {
  		users[i] = readerUser(account)
  	}
 -	return users
-+	return slices.Delete(users, 1, 2)
++	return slices.Delete(users, 2, 3)
  }
  
  // StoreAccountWords are the words (AccountWord) of every store account of every declared step.

@@ -134,9 +134,6 @@ func userInGlobal(j *judge) {
 }
 
 func notificationsAccount(j *judge) {
-	if j.onNewServers() {
-		return
-	}
 	if h := j.holder(bus.Stream); h != natslayout.JetStreamAccount {
 		j.refuse(RuleNotificationsAccount, h, bus.Stream, "the notification stream sits in %q; only %s holds it", h, natslayout.JetStreamAccount)
 	}
@@ -233,7 +230,7 @@ func operatorImport(j *judge) {
 }
 
 func closedCrossing(j *judge) {
-	if j.l.Step != natslayout.StepFirstHold {
+	if j.l.Step != natslayout.StepFirstHold && !j.onNewServers() {
 		return
 	}
 	notifications := j.holder(bus.Stream)
@@ -710,12 +707,18 @@ func deliveryPrefix(j *judge) {
 		}
 		for k, x := range streams {
 			for _, y := range streams[:k] {
-				if x.From != y.From && natsgrant.SubjectsOverlap(x.Subject, y.Subject) && !SharedByCallers(x.Subject, y.Subject, x.From, y.From) {
+				apart := SharedByCallers(x.Subject, y.Subject, x.From, y.From) || (j.ackHeardAtItsSender(x) && j.ackHeardAtItsSender(y))
+				if x.From != y.From && natsgrant.SubjectsOverlap(x.Subject, y.Subject) && !apart {
 					j.reachFrom(RuleDeliveryPrefix, x.Account, x.Subject, x.From, y.Subject, "it comes from %s and overlaps %s from %s", x.From, y.Subject, y.From)
 				}
 			}
 		}
 	}
+}
+
+func (j *judge) ackHeardAtItsSender(x arrival) bool {
+	return j.onNewServers() && x.Account == natslayout.WakesAccount && x.Stream.Subject == x.Subject &&
+		subjectUnder(x.Subject, jsAck+bus.Stream+".>") && !j.jetStream(x.From)
 }
 
 func jetStreamAccountImport(j *judge) {
@@ -1132,9 +1135,6 @@ func (j *judge) closedListAccount(pattern string) string {
 }
 
 func closedListCaptured(j *judge) {
-	if j.onNewServers() {
-		return
-	}
 	for _, family := range slices.Concat(j.rows.closed, j.rows.lanes) {
 		account := j.closedListAccount(family)
 		captures := j.captures(account)
