@@ -443,7 +443,7 @@ var callerHandlerChecks = []callerHandlerCheck{
 		}},
 	{code: apicode.BrowserSignInRequired, check: "the handler's check of the deployment's sign-in (github_account.go)",
 		why:     "the browser rule admits any person at a browser, and the handler alone reads whether the deployment's sign-in holds a verified principal for that browser",
-		mounts:  []string{"GET /api/v1/me/github-account", "GET /api/v2/me/github-account", "DELETE /api/v2/me/github-account"},
+		mounts:  []string{"GET /api/v1/me/github-account", "GET /api/v2/me/github-account", "DELETE /api/v2/me/github-account", "PATCH /api/v2/me"},
 		witness: callerMounted{mount: "GET /api/v2/me/github-account"},
 		admit: func(t *testing.T, v callerVary) callerfixture.CallerReply {
 			var person model.Actor

@@ -26,6 +26,7 @@ const me: Result<"/api/v2/me", "get"> = {
   scopes: [],
   service: null,
   session: null,
+  left_out: ["github_account"],
   sign_in_required: false,
 };
 

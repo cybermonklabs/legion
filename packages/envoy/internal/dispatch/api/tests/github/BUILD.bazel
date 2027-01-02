@@ -34,6 +34,7 @@ go_test(
         "//packages/envoy/dispatchwire/github",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/dispatchops/me",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/api",

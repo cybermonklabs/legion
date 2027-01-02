@@ -17,6 +17,7 @@ export function stubUnrelatedQueries(admin = false) {
       project_scope: null,
       service: null,
       session: null,
+      left_out: ["github_account"],
       sign_in_required: false,
     }),
     getCredentialCapabilities: spyOn(api, "getCredentialCapabilities").mockResolvedValue({
