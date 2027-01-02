@@ -3588,3 +3588,100 @@ for (const words of ["1042", "legion-1042", "LEGION 1042"]) {
     }
   });
 }
+
+const ISSUE_ANSWER = "LEGION-2 has two open sub-issues.";
+const PROJECT_ANSWER = "The project LEGION has nine open issues.";
+
+async function answerUnderScope(widen: boolean): Promise<{
+  readonly chip: string;
+  readonly contexts: readonly unknown[];
+  readonly state: string | undefined;
+  readonly text: string;
+}> {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
+  const getIssue = spyOn(api, "getIssue").mockResolvedValue({
+    ...issueFixture,
+    key: "LEGION-2",
+    number: 2,
+    project: "LEGION",
+    title: "Navigation instruments",
+  });
+  const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
+    answer: { configured: true, model: "stand-in" },
+    can_change: true,
+    model_configured: true,
+  } as GoingCapability);
+  const contexts: unknown[] = [];
+  const asked = spyOn(api, "createGoingRequest").mockImplementation(((input: {
+    readonly context?: unknown;
+  }) => {
+    contexts.push(input.context);
+    return Promise.resolve({ id: `going-${contexts.length}` });
+  }) as unknown as typeof api.createGoingRequest);
+  const held = Promise.withResolvers<void>();
+  const stream = spyOn(api, "eventStream").mockImplementation(async (path: string) => {
+    const first = path.includes("going-1");
+    if (first) await held.promise;
+    const said = JSON.stringify({ text: first ? ISSUE_ANSWER : PROJECT_ANSWER });
+    const body = `id: 1\nevent: text\ndata: ${said}\n\nid: 2\nevent: end\ndata: {"words":6,"items":0}\n\n`;
+    return new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(body));
+          controller.close();
+        },
+      })
+    );
+  });
+  const cancel = spyOn(api, "cancelGoingRequest").mockResolvedValue(undefined as never);
+  const view = renderPalette({ entries: ["/issues/LEGION-2"], queryClient: signedInClient() });
+  const chip = () => screen.getByTestId("search-scope").textContent ?? "";
+  try {
+    await tick(50);
+    expect(chip()).toContain("LEGION-2");
+    await searchFor(user, "what is still open here");
+    await tick(MEANING_PAUSE_MS + 50, 50);
+    expect(contexts, "the card asked under the issue").toHaveLength(1);
+    if (widen) {
+      await user.click(screen.getByRole("button", { name: /^Act on the whole project/ }));
+      await tick(50);
+      expect(chip(), "the chip after the widening").toContain("the project LEGION");
+    }
+    await act(async () => held.resolve());
+    await tick(MEANING_PAUSE_MS + 50, 50);
+    return {
+      chip: chip(),
+      contexts,
+      state: screen.queryByTestId("going-answer")?.dataset.state,
+      text: screen.queryByTestId("going-answer-text")?.textContent ?? "",
+    };
+  } finally {
+    search.mockRestore();
+    getIssue.mockRestore();
+    capability.mockRestore();
+    asked.mockRestore();
+    stream.mockRestore();
+    view.unmount();
+    cancel.mockRestore();
+    view.queryClient.clear();
+  }
+}
+
+test("control: an answer asked under an issue ends under that issue with the issue's answer", async () => {
+  const shown = await answerUnderScope(false);
+  expect(shown.chip).toContain("LEGION-2");
+  expect(shown.text).toBe(ISSUE_ANSWER);
+  expect(shown.state).toBe("ended");
+});
+
+test("an answer asked under an issue is asked again under the project when the person widens the scope, and ends with the project's answer", async () => {
+  const shown = await answerUnderScope(true);
+  expect(shown.chip).toContain("the project LEGION");
+  expect(shown.contexts.map((context) => Reflect.get(context as object, "issue"))).toEqual([
+    "LEGION-2",
+    "",
+  ]);
+  expect(shown.text).toBe(PROJECT_ANSWER);
+  expect(shown.state).toBe("ended");
+});
