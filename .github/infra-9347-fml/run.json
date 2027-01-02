@@ -1,11 +1,11 @@
 {
-  "label": "twobuild-13618-relay-arm-1",
+  "label": "twobuild-13618-relay-arm-2",
   "brief": {
     "artifact": "TwobuildTakeover-13618-relay-trace-pack.txt",
     "sha256": "7931901aa028197bc1a914b00d4f583ddbef200d6ba0604ac80822e283961db5"
   },
   "record": [
-    "Run sample 1 of the existing 53-label relay tracer in a fresh Bazel invocation and output base.",
+    "Run sample 2 of the existing 53-label relay tracer in a fresh Bazel invocation and output base after sample 1 ends.",
     "The staged adapter preserves each arm's native evidence and exit status. It leaves the tracer and its test command unchanged."
   ],
   "head": "71206e0268048f68acb57f25a4c26ec9c48d1a93",
@@ -48,8 +48,8 @@
       "sha256": "76df4950b524fc0901570436cc9b6c27ca88977480c82f9b9ec9f3c07ef54d90"
     }
   ],
-  "argv": ["/work/in/measure.py", "1"],
+  "argv": ["/work/in/measure.py", "2"],
   "out": "/work/tmp/art/login-relay-fml",
-  "arms": ["sample-1"],
+  "arms": ["sample-2"],
   "deadline_seconds": 7200
 }
