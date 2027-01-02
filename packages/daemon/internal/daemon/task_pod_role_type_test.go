@@ -285,3 +285,23 @@ func TestAttesterLaunchManualCheckGuardRejectsUnsafeOrders(t *testing.T) {
 		})
 	}
 }
+
+func TestAttesterLaunchManualCheckGuardFixtures(t *testing.T) {
+	t.Parallel()
+	const assignment = "Run the applicable manual checks at the assigned revision where “Manual checks” assigns them to you"
+	const unconditional = "launch gave an unconditional manual check order"
+	for _, tc := range []struct{ id, input, want string }{
+		{"F12", assignment + ". Run every applicable manual check yourself too.", unconditional},
+		{"F13", assignment + ". You also run the applicable manual checks when a tester covers the work.", unconditional},
+		{"F14", assignment + ". Also decide each manual check.", unconditional},
+		{"K1", assignment + ", and also run the other applicable checks.", unconditional},
+		{"K2", assignment + ". Rerun the check.", unconditional},
+		{"P4", "Run every applicable manual check where “Manual checks” assigns them to you.", ""},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			if got := attesterManualCheckProblem(tc.input); got != tc.want {
+				t.Errorf("guard returned %q, want %q for %q", got, tc.want, tc.input)
+			}
+		})
+	}
+}

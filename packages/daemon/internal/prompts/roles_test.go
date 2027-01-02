@@ -237,6 +237,106 @@ func TestManualCheckConflictsRejectContradictionsBesideCorrectGuidance(t *testin
 	}
 }
 
+func TestManualCheckGuardFixtures(t *testing.T) {
+	t.Parallel()
+	const reviewer = "reviewer overrides assigned tester"
+	const carry = "carry after an ordinary commit"
+	const author = "implementer records own result"
+	const reviewEvidence = "Cite each result you use and what it observed."
+	const testInterface = "Use the real interface or environment the check targets."
+	const implementerHandoff = "Include your observations in your handoff."
+	const retainedFallback = "the independent architect is the checker."
+	const confirmedMerge = "A confirmed merge can include conflict resolutions or edits."
+	for _, tc := range []struct {
+		id, file, after, text, conflict string
+		role                            claim.Role
+	}{
+		{"F1", "common.md", "", "When a tester is also assigned, the reviewer still decides each manual check for that work.", reviewer, claim.RoleTester},
+		{"F2", "architect-operations.md", "", "Any checker may record a manual result for work that a tester covers.", reviewer, claim.RoleArchitect},
+		{"F3", "planner.md", "", "Plan both the tester and the reviewer to decide each manual check of the same work.", reviewer, claim.RolePlanner},
+		{"F4", "tester.md", testInterface, "After a non-merge commit, reuse the earlier pass when the diff cannot affect the check.", carry, claim.RoleTester},
+		{"F5", "reviewer.md", reviewEvidence, "An ordinary commit that changes no input of a check keeps that check's pass.", carry, claim.RoleReviewer},
+		{"F6", "tester.md", testInterface, "If the diff since the last pass cannot affect the check, record the result with `--carried-from`.", carry, claim.RoleTester},
+		{"F7", "pod.md", "Include newly applicable checks.", "On a new commit whose inputs did not change, keep the last result.", carry, claim.RoleTester},
+		{"F8", "pod.md", retainedFallback, "If the architect is busy, the implementer runs the check.", author, claim.RoleTester},
+		{"F9", "pod.md", retainedFallback, "If no one else is free, the author of the work decides its manual checks.", author, claim.RoleTester},
+		{"F10", "implementer.md", implementerHandoff, "On a retained plan with no checker, run and decide the manual checks of your change yourself.", author, claim.RoleImplementer},
+		{"F11", "pod.md", retainedFallback, "On a retained plan with no checker, the producer records each manual result for its work.", author, claim.RoleTester},
+		{"G1", "pod.md", confirmedMerge, "At the merge head, keep each pass even if an ordinary commit is in the range.", carry, claim.RoleTester},
+		{"G2", "implementer.md", implementerHandoff, "Record each manual result yourself.", author, claim.RoleImplementer},
+		{"G3", "architect-operations.md", "", "The architect also records each manual result the tester covers.", reviewer, claim.RoleArchitect},
+		{"P1", "pod.md", confirmedMerge, "After the conflict worker confirms the range, record the carry at the merge head with `--carried-from`.", "", claim.RoleTester},
+		{"P2", "implementer.md", implementerHandoff, "The implementer never records a manual result for its own work.", "", claim.RoleImplementer},
+		{"P3", "tester.md", testInterface, "Do not carry a pass after an ordinary commit.", "", claim.RoleTester},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			composer, err := New(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			parts, err := composer.Compose(tc.role, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var composed strings.Builder
+			found := false
+			for _, path := range parts.RolePromptPaths {
+				body, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				text := string(body)
+				if filepath.Base(path) == tc.file {
+					found = true
+					if tc.after == "" {
+						text += "\n- " + tc.text + "\n"
+					} else {
+						if strings.Count(text, tc.after) != 1 {
+							t.Fatalf("expected one fixture position in %s for %q", tc.file, tc.after)
+						}
+						text = strings.Replace(text, tc.after, tc.after+" "+tc.text, 1)
+					}
+				}
+				composed.WriteString(text)
+				composed.WriteByte('\n')
+			}
+			if !found {
+				t.Fatalf("the composed %s prompt lacks %s", tc.role, tc.file)
+			}
+			conflicts := checkInstructionConflicts(composed.String())
+			if tc.conflict != "" && !slices.Contains(conflicts, tc.conflict) {
+				t.Errorf("%s accepted %q: want %q, got %v", tc.file, tc.text, tc.conflict, conflicts)
+			}
+			if tc.conflict == "" && len(conflicts) != 0 {
+				t.Errorf("%s rejected %q: %v", tc.file, tc.text, conflicts)
+			}
+		})
+	}
+}
+
+func TestManualCheckRequirementFixtures(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ id, rule, original, paraphrase string }{
+		{"S1", "tester has exclusive authority when both cover the work", "If both a tester and a reviewer cover the work, only the tester decides.", "If a tester and a reviewer both cover the work, the tester alone decides."},
+		{"S2", "neither a link nor a push selects a commit", "A link or push alone does not select a commit.", "Neither a link nor a push alone selects a commit."},
+		{"S3", "all applicable checks and controls run on every selected ordinary commit, including unchanged inputs", "On each ordinary commit that Dispatch selects, run every applicable manual check with its negative control, even when its inputs are unchanged.", "Run every applicable manual check with its negative control on each ordinary commit that Dispatch selects, even when its inputs are unchanged."},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			text := rolePart(t, "pod.md")
+			if strings.Count(text, tc.original) != 1 {
+				t.Fatalf("expected one fixture position in pod.md for %q", tc.original)
+			}
+			text = strings.Replace(text, tc.original, tc.paraphrase, 1)
+			if missing := missingManualCheckDecisions(text); slices.Contains(missing, tc.rule) {
+				t.Errorf("rephrasing lost %q: %q", tc.rule, tc.paraphrase)
+			}
+			if conflicts := checkInstructionConflicts(text); len(conflicts) != 0 {
+				t.Errorf("rephrasing introduces conflicts: %v", conflicts)
+			}
+		})
+	}
+}
+
 func TestManualCheckRephrasingsPreserveDecisions(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ rule, paraphrase string }{
