@@ -205,14 +205,6 @@ func startTaskBranch(ctx context.Context, git func(args ...string) (string, erro
 		return started, nil
 	}
 	started.At = old
-	if err := needOriginCommit(ctx, git, retries, at); err != nil {
-		return StartedAt{}, err
-	}
-	ahead, err := git("--no-replace-objects", "rev-list", "-1", old+".."+at)
-	if err != nil {
-		return StartedAt{}, fmt.Errorf("read whether %s holds commits that %s does not hold: %w", at, old, err)
-	}
-	started.BehindBase = ahead != ""
 	return started, nil
 }
 
