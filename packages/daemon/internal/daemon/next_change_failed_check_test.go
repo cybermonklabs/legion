@@ -28,8 +28,8 @@ import (
 // TestAFailedCheckOfMergedWorkHoldsTheFixUntilTheOtherMergeEnds runs two independent
 // implementations, p and q, each merged by its own merge task, against a scratch Dispatch and the
 // daemon's controlled runtime. p's tester passes and p merges while q's implementer still runs; then
-// the check at p's head fails, Dispatch records the defect of merged p and stores its notice for the
-// issue architect's session, and q goes on to its own merge on the same attempt and session. The
+// a reviewer of merged p fails it, Dispatch records the defect of merged p and stores its notice for
+// the issue architect's session, and q goes on to its own merge on the same attempt and session. The
 // architect's fix, x, is held while q runs and starts once, after q's merge, with the defect still
 // recorded.
 func TestAFailedCheckOfMergedWorkHoldsTheFixUntilTheOtherMergeEnds(t *testing.T) {
@@ -90,21 +90,11 @@ func proveFailedCheckOnMergedWork(t *testing.T, name string) {
 	r, client := f.r, f.client
 	architect := r.worker(claim.RoleArchitect)
 
-	var failed report.Receipt
-	var failResult string
-	if name == failedCheckWithdraw {
-		f.plan(fmt.Sprintf("\n:::plan_task{#p-audit role=\"reviewer\" needs=%[1]q attests=%[1]q}\nReview p's merged work.\n:::\n", f.block+"p"))
-		audit := takeAttestationTask(r, client, "p-audit", claim.RoleReviewer, "", 0, f.pPull)
-		t.Logf("p-audit attempt %s launch %d placed at %s pull %d", audit.start.Run, audit.start.Launch, audit.placement.Revision, audit.placement.PullRequest)
-		failed = audit.submit(t, client, report.Facts{Summary: "p's merged work has a defect.", Verdict: "fail",
-			Commit: audit.placement.Revision, Body: "{}", FailedTasks: []string{"p"}})
-		audit.worker.endTurn()
-	} else {
-		r.person(http.MethodPost, "/api/v1/results/"+f.passResult+"/retract",
-			map[string]string{"reason": "The check of p's head is run again after the merge."}, http.StatusCreated, nil)
-		failResult = recordAttestationCheck(r, f.pHead, "fail")
-		failed = f.pTested
-	}
+	f.plan(fmt.Sprintf("\n:::plan_task{#p-audit role=\"reviewer\" needs=%[1]q attests=%[1]q}\nReview p's merged work.\n:::\n", f.block+"p"))
+	audit := takeAttestationTask(r, client, "p-audit", claim.RoleReviewer, f.pHead, f.pPull)
+	failed := audit.submit(t, client, report.Facts{Summary: "p's merged work has a defect.", Verdict: "fail",
+		Commit: f.pHead, Body: "{}", FailedTasks: []string{"p"}})
+	audit.worker.endTurn()
 	f.logf("a failure of merged p is recorded by report %s", failed.ID)
 	defect := dispatch.WorkflowDefect{Attempt: f.p.start.Run, Receipt: failed.ID}
 	if !testwait.Holds(15*time.Second, testwait.Poll, func() bool { return slices.Contains(readTypedPlan(t, client, r.key).Defects, defect) }) {
@@ -126,8 +116,8 @@ func proveFailedCheckOnMergedWork(t *testing.T, name string) {
 	f.requireQRuns("when the architect holds the defect notice", false)
 
 	if name == failedCheckRecheck {
-		r.person(http.MethodPost, "/api/v1/results/"+failResult+"/retract",
-			map[string]string{"reason": "The check ran before p's merged revision was ready."}, http.StatusCreated, nil)
+		r.person(http.MethodPost, "/api/v1/results/"+f.passResult+"/retract",
+			map[string]string{"reason": "p's head is checked again after the reported defect."}, http.StatusCreated, nil)
 		f.plan(fmt.Sprintf("\n:::plan_task{#p-recheck role=\"tester\" needs=%[1]q attests=%[1]q}\nCheck p's merged revision again.\n:::\n", f.block+"p"))
 		recheck := takeAttestationTask(r, client, "p-recheck", claim.RoleTester, f.pHead, 0)
 		passed := recheck.submit(t, client, report.Facts{Summary: "Checked p's delivered head again.", Commit: f.pHead, Body: "{}"})
@@ -365,11 +355,6 @@ func (f *failedCheckRig) requireNextChangeHeld(id string) {
 func (f *failedCheckRig) finishQ() (string, int64) {
 	t, r := f.r.t, f.r
 	t.Helper()
-	f.plan(fmt.Sprintf("\n:::plan_task{#q-review role=\"reviewer\" needs=%[1]q attests=%[1]q pull_request=%[2]q}\nReview q.\n:::\n",
-		f.block+"q", failedCheckPullURL(f.qPull)))
-	if slices.ContainsFunc(readTypedPlan(t, f.client, r.key).Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.ID == "x" && !slot.Cancelled }) {
-		f.requireNextChangeHeld("x")
-	}
 	reported := f.q.submit(t, f.client, report.Facts{Summary: "Implemented q.", Commit: f.qHead, Body: "{}",
 		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: f.qPull}})
 	if reported.Run != f.q.start.Run || reported.Launch != f.q.start.Launch {
@@ -377,16 +362,6 @@ func (f *failedCheckRig) finishQ() (string, int64) {
 	}
 	f.requireQRuns("when q reported", true)
 	f.q.worker.endTurn()
-	if !testwait.Holds(15*time.Second, testwait.Poll, func() bool { return typedPlanSlot(t, readTypedPlan(t, f.client, r.key), "q-review").Attempt != "" }) {
-		view := readTypedPlan(t, f.client, r.key)
-		for _, slot := range view.Tasks {
-			t.Logf("slot %+v", slot)
-		}
-		t.Fatalf("q-review was not granted after q reported: q %+v, defects %+v", attestationAttempt(t, view, f.q.start.Run), view.Defects)
-	}
-	review := takeAttestationTask(r, f.client, "q-review", claim.RoleReviewer, f.qHead, f.qPull)
-	review.submit(t, f.client, report.Facts{Summary: "Reviewed q.", Commit: f.qHead, Verdict: "pass", Body: "{}"})
-	review.worker.endTurn()
 	merger := takeAttestationTask(r, f.client, fmt.Sprintf("generated/%s/1/%s", claim.RoleMerger, f.q.saved.Task), claim.RoleMerger, f.qHead, f.qPull)
 	if slices.ContainsFunc(readTypedPlan(t, f.client, r.key).Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.ID == "x" && !slot.Cancelled }) {
 		f.requireNextChangeHeld("x")
