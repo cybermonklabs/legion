@@ -69,6 +69,28 @@ test("a read is one GET with the bearer and nothing else", async () => {
   });
 });
 
+test("the issues are read from every page of the list", async () => {
+  const rows = [{ key: "ACME-1" }, { key: "ACME-2" }, { key: "OTHER-1" }];
+  const second = "/api/v2/issues?limit=250&sort=created&page_token=p2";
+  const { fetch, sent } = fakeFetch(() =>
+    sent.length === 1
+      ? json({ items: rows.slice(0, 2), next: second, total: 3 })
+      : json({ items: rows.slice(2), next: null, total: 3 })
+  );
+  const dispatch = new ProductionDispatch(credentials, fetch, async () => {});
+  expect(await dispatch.issues()).toEqual(rows as never);
+  expect(sent.map(({ url }) => `${url.pathname}${url.search}`)).toEqual([
+    "/api/v2/issues?sort=created&limit=250",
+    second,
+  ]);
+});
+
+test("an answer that is no page of issues is refused", async () => {
+  const { fetch } = fakeFetch(() => json([{ key: "ACME-1" }]));
+  const dispatch = new ProductionDispatch(credentials, fetch, async () => {});
+  await expect(dispatch.issues()).rejects.toThrow("something other than a page of issues");
+});
+
 test("a redirect is refused once without sending a request to its destination", async () => {
   const requests: string[] = [];
   const server = Bun.serve({
@@ -91,10 +113,12 @@ test("a redirect is refused once without sending a request to its destination", 
       }
     );
     const refusal = await dispatch.issues().catch((error: unknown) => error);
-    expect(requests).toEqual(["/api/v1/issues"]);
+    expect(requests).toEqual(["/api/v2/issues"]);
     expect(waits).toEqual([]);
     expect(refusal).toEqual(
-      new Error("GET /api/v1/issues answered 302; redirects are not followed")
+      new Error(
+        "GET /api/v2/issues?sort=created&limit=250 answered 302; redirects are not followed"
+      )
     );
   } finally {
     server.stop(true);

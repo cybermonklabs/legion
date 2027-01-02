@@ -126,7 +126,14 @@ function world(model: (comment: string, attempt: number) => Response = answerWit
     const url = new URL(input);
     sent.push({ url, init });
     if (url.host === "dispatch.test") {
-      if (url.pathname === "/api/v1/issues") return json(ISSUES);
+      if (url.pathname === "/api/v2/issues") {
+        const last = url.searchParams.has("page_token");
+        return json({
+          items: last ? ISSUES.slice(1) : ISSUES.slice(0, 1),
+          next: last ? null : `${url.pathname}${url.search}&page_token=p2`,
+          total: ISSUES.length,
+        });
+      }
       const match = /^\/api\/v1\/issues\/([^/]+)\/comments$/.exec(url.pathname);
       const comments = match?.[1] === undefined ? undefined : COMMENTS[match[1]];
       if (comments === undefined) return json({ error: "not found", code: "NOT_FOUND" }, 404);

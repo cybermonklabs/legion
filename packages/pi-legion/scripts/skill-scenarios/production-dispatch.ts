@@ -6,10 +6,12 @@ import type {
   Ask,
   Comment,
   IssueDetails,
-  IssueSummary,
   MessageRead,
 } from "@legion/contracts";
+import { MAX_ISSUE_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
+import type { IssueListItemV2, IssueListPageV2 } from "@legion/contracts/dispatch-api-v2";
 import { outage } from "@legion/contracts/http-status";
+import { rowsOfEveryPage } from "@legion/contracts/whole-list";
 import { credentialDeadline, type RequestCredential } from "@legion/envoy-client/bearer";
 import { type DispatchEnvironment, dispatchSettings } from "@legion/envoy-client/dispatch-config";
 import { envoyConfigPath, readEnvoyConfig } from "@legion/envoy-client/envoy-config";
@@ -110,12 +112,15 @@ export class ProductionDispatch {
     return this.#get(route);
   }
 
-  async issues(): Promise<IssueSummary[]> {
-    const answer = await this.#get<unknown>(["api", "v1", "issues"]);
-    if (!Array.isArray(answer)) {
-      throw new Error("GET /api/v1/issues answered something other than a JSON array of issues");
-    }
-    return answer as IssueSummary[];
+  issues(): Promise<IssueListItemV2[]> {
+    const first = `/api/v2/issues?sort=created&limit=${MAX_ISSUE_PAGE_LIMIT}`;
+    return rowsOfEveryPage(first, async (address) => {
+      const { items, next } = await this.#get<Partial<IssueListPageV2>>(address);
+      if (!Array.isArray(items) || next === undefined) {
+        throw new Error(`GET ${address} answered something other than a page of issues`);
+      }
+      return { items, next };
+    });
   }
 
   issue(key: string): Promise<IssueDetails> {
