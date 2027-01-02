@@ -143,6 +143,7 @@
 ["TestExpertPressStatementCounts"]	300
 ["TestFailedBM25ReadDoesNotRecordAStatement"]	300
 ["TestKeywordScanAppliesTheBoundAndTheConnectionCheckToItsTransaction"]	300
+["TestMaintenancePassBoundsMeaningVectorOwnerRepair"]	300
 ["TestMaintenancePassContinuesAfterMeaningVectorRepairFailure"]	300
 ["TestMaintenancePassRepairsMeaningVectorOwner"]	300
 ["TestMaintenancePassWarnsWhenRepairStatisticsAreUnavailable"]	300
