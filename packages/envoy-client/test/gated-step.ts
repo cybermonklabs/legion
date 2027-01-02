@@ -97,7 +97,7 @@ export function gatedStepOf({
     const reported = await step;
     await running().accessWritten();
 
-    const resultsPath = `/api/v1/projects/${running().project}/results`;
+    const resultsPath = `/api/v2/projects/${running().project}/spec-check-results`;
     const since = () => {
       const lines = running().linesSince(mark);
       return {

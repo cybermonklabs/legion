@@ -163,7 +163,7 @@ func (l *lateCopies) nameSessions(ctx context.Context, kept map[lateCopyKey]late
 	}); err != nil {
 		return nil, err
 	}
-	if len(named)+len(listed)+len(delivered) == 0 {
+	if len(named)+len(listed) == 0 {
 		return settled, nil
 	}
 	if _, err := tx.Exec(ctx, `

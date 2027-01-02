@@ -13,6 +13,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/search-coverage", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Internal:   core.InternalAddress{Programs: []core.Program{core.SearchMeasure, core.CoverageProbe}},
 		Sight:      routing.SightFiltered,
 		OwnerRules: []store.OwnerRule{store.OwnerReadsSearchCoverage},
 		Read:       core.ReadNoHistory,
@@ -32,9 +33,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"SEARCH_COVERAGE_NOT_FILLED only while the search upkeep is not active and the older count triggers " +
 			"no longer work. More than 100,000 relevant unapplied marks or unfolded deltas returns 503 " +
 			"SEARCH_COVERAGE_FOLD_BEHIND. Each refusal is to be asked again later. " +
-			"The report counts the items of every project, so it is answered only to an open member or the server's own " +
-			"caller, and only where that caller may read every project; any other caller, a limited member who sees every " +
-			"project too, is answered 404 NOT_FOUND, as a read nobody holds, and counts nothing.",
+			"The report counts the items of every project, so it is answered only to a caller that may read every " +
+			"project and is no limited member; any other caller, a limited member who sees every project too, is " +
+			"answered 404 NOT_FOUND, as a read nobody holds, and counts nothing.",
 		Handler:  (&Server{Server: s}).searchCoverage,
 		Resource: "search-coverage", Kind: routing.KindReport,
 		Shape: core.RouteShape{
