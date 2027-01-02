@@ -15,10 +15,10 @@ package api
 //
 // The entry adds no row to a table: it takes a value out of what the daemon sends and adds none,
 // so a plugin of an older contract reads this daemon's state as before, since it parses the three
-// names, and `decisions` stays a recorded value of the gated-step view (designSteps in answers.go),
-// because a value, once a contract admits it, stays admitted. A loader of this release refuses a
-// file whose `gates.design` names `decisions`, so a deployment takes the step out of the file
-// before it pins an image of this release.
+// names. `decisions` stays a recorded value of the gated-step view (designSteps in answers.go) until
+// the entry 20270101051426 decisions-step-value-gone. A loader of this release refuses a file whose
+// `gates.design` names `decisions`, so a deployment takes the step out of the file before it pins an
+// image of this release.
 const decisionsStepGoneContract = 20261202213731
 
 func init() {

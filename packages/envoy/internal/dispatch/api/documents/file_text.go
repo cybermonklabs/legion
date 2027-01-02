@@ -23,7 +23,6 @@ const (
 
 	fileTextBacklogItemWait = 2 * time.Minute
 
-	// kept for one release: file-search-roll-repair
 	fileTextRollRetry = 10 * time.Second
 )
 
@@ -33,8 +32,7 @@ const (
 // its text stands, and Membership on processes.MembershipChannel.
 type FileTextWakes struct {
 	Fresh, Backlog <-chan struct{}
-	// kept for one release: file-search-roll-repair
-	Membership <-chan struct{}
+	Membership     <-chan struct{}
 }
 
 // RunFileTextExtractor writes the file text that uploads did not (store.ExtractFileTexts): the
@@ -74,11 +72,9 @@ type FileTextWakes struct {
 // (duty.Exclusive), and a pass waits on the file store. Each batch claims its rows in one statement
 // for a minute, holds no connection while it reads a file, and writes a result only while the row
 // still owes that version.
-func RunFileTextExtractor(ctx context.Context, database *store.Store, objects files.Store, commit string, wakes FileTextWakes) { // kept for one release: file-search-roll-repair
-	// kept for one release: file-search-roll-repair
+func RunFileTextExtractor(ctx context.Context, database *store.Store, objects files.Store, commit string, wakes FileTextWakes) {
 	extractor := &fileTextExtractor{database: database, open: fileObjectOpener(objects), commit: commit, clock: clock.Real()}
 	var lanes duty.Work
-	// kept for one release: file-search-roll-repair
 	for _, lane := range []duty.WokenLoop{extractor.fresh(wakes.Fresh), extractor.backlog(ctx, wakes.Backlog, wakes.Membership)} {
 		lanes.Go(func() { duty.RunWoken(ctx, lane) })
 	}
@@ -88,9 +84,8 @@ func RunFileTextExtractor(ctx context.Context, database *store.Store, objects fi
 type fileTextExtractor struct {
 	database *store.Store
 	open     store.FileObjectOpener
-	// kept for one release: file-search-roll-repair
-	commit string
-	clock  clock.Clock
+	commit   string
+	clock    clock.Clock
 
 	mu    sync.Mutex
 	since time.Time
@@ -142,21 +137,17 @@ func (e *fileTextExtractor) fresh(wake <-chan struct{}) duty.WokenLoop {
 	})
 }
 
-func (e *fileTextExtractor) backlog(ctx context.Context, wake, membership <-chan struct{}) duty.WokenLoop { // kept for one release: file-search-roll-repair
-	// kept for one release: file-search-roll-repair
+func (e *fileTextExtractor) backlog(ctx context.Context, wake, membership <-chan struct{}) duty.WokenLoop {
 	var membersChanged atomic.Bool
 	membersChanged.Store(true)
-	// kept for one release: file-search-roll-repair
 	saidHeld := false
 	var wrote []string
 	var waitUntil time.Time
-	// kept for one release: file-search-roll-repair
 	return e.loop("backlog", duty.MergeWakes(ctx, wake, duty.FlagOnWake(ctx, membership, &membersChanged)), fileTextBacklogGap, func(ctx context.Context) (time.Time, error) {
 		since, err := e.lanesSince(ctx)
 		if err != nil {
 			return time.Time{}, err
 		}
-		// kept for one release: file-search-roll-repair
 		if membersChanged.Swap(false) {
 			uniform, err := e.oweItemsAfterRoll(ctx)
 			if err != nil || !uniform {
@@ -202,7 +193,6 @@ func (e *fileTextExtractor) due(ctx context.Context, lane store.FileTextLane) (n
 	return e.clock.Now().Add(wait), wait <= 0, nil
 }
 
-// kept for one release: file-search-roll-repair
 func (e *fileTextExtractor) oweItemsAfterRoll(ctx context.Context) (uniform bool, err error) {
 	uniform, err = processes.EveryLiveServes(ctx, e.database.Pool, e.commit)
 	if err != nil || !uniform {

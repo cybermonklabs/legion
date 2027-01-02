@@ -27,7 +27,6 @@ func TestTheInputShowsEachPartOfTheRecord(t *testing.T) {
 		"<thread>\n<entry kind=\"comment\" author=\"person sami\" at=\"2026-11-14T09:00:00Z\">\nWhat is a store?\n</entry>\n</thread>",
 		"<issue key=\"PRJ-1\">\nShip the reviewer\n</issue>",
 		"<document name=\"spec\" role=\"document the text stands in\">\n# Spec",
-		"<decisions>\n1. We keep one store.\n</decisions>",
 		"<writer_texts>\n<entry kind=\"comment\" author=\"the writer agent\" at=\"2026-11-14T08:00:00Z\">\nI moved the store.\n</entry>",
 	} {
 		if !strings.Contains(input, want) {

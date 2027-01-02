@@ -363,9 +363,6 @@ func recordInputs(record reviewer.Record) []string {
 	if record.Project != "" {
 		inputs = append(inputs, "project:"+record.Project)
 	}
-	if record.Decisions != "" {
-		inputs = append(inputs, "decisions")
-	}
 	if len(record.WriterTexts) > 0 {
 		inputs = append(inputs, "writer_texts")
 	}

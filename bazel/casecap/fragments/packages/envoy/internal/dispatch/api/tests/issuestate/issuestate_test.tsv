@@ -10,7 +10,6 @@
 ["TestACreateUnderAClosedUnlistedParentTakesAListedChild"]	300
 ["TestACreateUnderAnIssueTakesNoOwnerLockOfIt"]	300
 ["TestADaemonCanOnlyUndoItsOwnFencedAcceptanceClose"]	300
-["TestADesignGateRowOfTheDecisionsStepIsIgnored"]	300
 ["TestADryRunWritesNothing"]	300
 ["TestAHoldOfAParentIsTakenAndChangesNoChild"]	300
 ["TestAListedChildsReopenLeavesItsUnlistedParentClosed"]	300

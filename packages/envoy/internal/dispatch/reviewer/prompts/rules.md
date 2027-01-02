@@ -5,7 +5,6 @@
 - "issue": the issue that the text is on, with its title.
 - "project": the name of the project, for a document of a project.
 - "document": the document that the text stands in, or the primary document of the issue. The message gives the part around the text.
-- "decisions": the decisions document of the issue.
 - "writer_texts": the comments and messages that the writer agent wrote on the issue.
 {{- if .On.reader_words}}
 - "reader_words": the words that the reader asked about before this text.

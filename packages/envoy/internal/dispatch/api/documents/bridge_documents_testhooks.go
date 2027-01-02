@@ -34,7 +34,6 @@ var FileTextExtractorBacklogForTest = (*fileTextExtractor).backlog
 
 var FileTextExtractorFreshForTest = (*fileTextExtractor).fresh
 
-// kept for one release: file-search-roll-repair
 const FileTextRollRetryForTest = fileTextRollRetry
 
 const MaxApprovalVersionForTest = maxApprovalVersion
