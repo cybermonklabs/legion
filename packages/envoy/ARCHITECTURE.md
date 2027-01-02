@@ -235,7 +235,7 @@ The six share one module, which pins their dependency versions, and one image; t
   So a call that has read the older copy at the same moment finds the loss noted, brings the copy up to date and tells nothing; a lost `base` that a program names comes with a gap at each call all the same.
 
 - The server can refuse a write for its expected number although that number is right.
-  Where the reading after such a refusal still shows the number, the same call makes the write of a list or of a session's record again, at most three times, and no session has to come again for it.
+  Where the reading after such a refusal still shows the number, the same call writes the list or the session's record again, or deletes the record again, at most three times, and no session has to come again for it.
   A write without an answer is not made again that way, since it can have been stored.
 
 - Where both the log and the mailboxes get a new identity, fan-out stores the log's new value before that of the mailboxes, so a call reads the identity of the mailboxes first: whoever sees the new mailboxes sees the new log too, and notes both as one gap.

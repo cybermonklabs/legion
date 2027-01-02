@@ -401,7 +401,15 @@ func TestASessionThatWentBackIsToldOnce(t *testing.T) {
 		s.stands(session)
 		told(stop.gaps)
 	}
-	s.isGoneThrough(replaced)
+	relay := testnats.StartUnansweredRelayOn(t, s.cluster.URLs()[0], recordsBucket+"look."+replaced)
+	refused := s.equips(s.startReplica(relay.URL()))
+	relay.Misdirect(0, 5, recordsBucket+"look.ses_none")
+	require.Error(t, refused.goesThrough(replaced))
+	require.Equal(t, 4, relay.Sent(), "one write and three more")
+	s.isLookedFor(replaced, session)
+	relay.Misdirect(0, 1, recordsBucket+"look.ses_none")
+	require.NoError(t, refused.goesThrough(replaced), "the server refused the number once, and the look still stood")
+	s.isNotLookedFor(replaced)
 	told(1)
 	require.Equal(t, uint64(12), s.replacedBy(session).Sessions[0].BackBy)
 	for range 2 {

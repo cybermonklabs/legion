@@ -174,6 +174,12 @@ func (k *Keeper) Put(ctx context.Context, store *stores.Store, session string, a
 // first.
 func (k *Keeper) Delete(ctx context.Context, store *stores.Store, session string, at stores.Record) error {
 	got, err := store.DeleteRecord(ctx, stores.WriteTimeout(ctx), at, false)
+	for range refusalsAtMost {
+		if err != nil || !stores.NumberRefused(got.WriteError) || got.Current.Value.Seq != at.Value.Seq {
+			break
+		}
+		got, err = store.DeleteRecord(ctx, stores.WriteTimeout(ctx), at, false)
+	}
 	switch {
 	case err != nil:
 		return k.failed(session, "the session's "+at.Key+" was not deleted", err)
