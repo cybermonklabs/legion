@@ -704,6 +704,7 @@ type Workflow = {
     definition: { role: string };
     launches: { agent_key?: string; session?: string; ended_at?: string | null }[];
   }[];
+  tasks?: { key: string; cancelled?: boolean }[];
 };
 function targetMode(): "staging" | "scratch" {
   const mode = process.env.STAGING_RUN_TARGET ?? "staging";
@@ -750,8 +751,9 @@ async function workOf(issue: string): Promise<Workflow> {
 const replaced = "default/implementer";
 
 function agentsIn(work: Workflow, role: string): string[] {
+  const gone = work.tasks?.some(({ key, cancelled }) => key === replaced && cancelled);
   const keys = work.attempts
-    .filter((attempt) => attempt.definition.role === role && attempt.task_key !== replaced)
+    .filter((each) => each.definition.role === role && !(gone && each.task_key === replaced))
     .flatMap((attempt) => attempt.launches.map((launch) => launch.agent_key ?? ""));
   const found = [...new Set([role, ...keys])].filter((key) => key !== "");
   if (found.some((key) => !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(key)))
@@ -3032,8 +3034,7 @@ async function selfTest() {
     { at: 9.5, id: "t", kind: "result", name: "Bash", text: "a" },
     { at: null, id: "5", kind: "message", name: "", text: "more" },
   ]);
-  same(
-    "the agents of a role",
+  const replacedBy = (...cancelled: string[]) =>
     agentsIn(
       {
         attempts: [
@@ -3045,11 +3046,19 @@ async function selfTest() {
             launches: [{ agent_key: "task-3f", session: "s3" }],
           },
         ],
+        tasks: ["default/implementer", "default/tester"].map((key) => ({
+          key,
+          cancelled: cancelled.includes(key),
+        })),
       },
       "implementer"
-    ),
-    ["implementer", "task-1f"]
-  );
+    );
+  same("the agents of a role", replacedBy("default/implementer"), ["implementer", "task-1f"]);
+  same("the agent of a default plan that stays", replacedBy("default/tester"), [
+    "implementer",
+    "task-1f",
+    "task-3f",
+  ]);
   const deployment = (replicas: number, updatedReplicas: number, observedGeneration: number) =>
     serves({
       metadata: { generation: 4 },

@@ -22,6 +22,8 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 . "$root/scripts/e2e/lib/agent-run.sh"
 # shellcheck source=scripts/e2e/lib/agent-tasks-child.sh
 . "$root/scripts/e2e/lib/agent-tasks-child.sh"
+# shellcheck source=scripts/e2e/lib/agent-tasks-restart.sh
+. "$root/scripts/e2e/lib/agent-tasks-restart.sh"
 # shellcheck source=scripts/e2e/lib/agent-tasks-idle.sh
 . "$root/scripts/e2e/lib/agent-tasks-idle.sh"
 # shellcheck source=scripts/e2e/lib/agent-tasks-wait.sh
@@ -371,6 +373,7 @@ self_test() {
       judge_told) said=$(judge_told "$work/run" mark-1) ;;
       busy-verdict | busy-held | busy-halves) said=$(judge_busy "$work/run" mark-1 "${judge#busy-}") ;;
       child) said=$(judge_child "$work/run") ;;
+      restart) said=$(judge_restart "$work/run") ;;
       idle-first) said=$(judge_idle "$work/run" 0) ;;
       idle-second) said=$(judge_idle "$work/run" 1) ;;
       'judge_wait first' | 'judge_wait second') said=$(judge_wait "$work/run" "${judge#* }") ;;
@@ -748,14 +751,18 @@ self_test() {
   same "the end of a turn before the plugin starts the next one" "$(jq -cn '["answer", "session-stop-continuation", "answer", "legion-phase-reminder", "call", "session-stop-continuation", "answer", "developer"]
     | map(if IN("answer", "call") then {at: 1, kind: ., text: "x"} else {at: 1, kind: "message", name: ., text: "x"} end)' | plain_talk | jq -c 'map([.kind, .ends])')" '[["answer",true],["answer",true],["call",true],["answer",null]]'
   work_with "$(task a '')" | jq '.attempts += [{id: "p", definition: {role: "planner"}, launches: [{number: 1, session: null}]},
-    {id: "d", task_key: "default/implementer", definition: {role: "implementer"}, launches: [{number: 1, session: "u"}]}]' >"$work/others.json"
+    {id: "d", task_key: "default/implementer", definition: {role: "implementer"}, launches: [{number: 1, session: "u"}]}] | .tasks = [{key: "default/implementer", cancelled: true}]' >"$work/others.json"
   same "the agents before the implementer" "$(others_in "$work/others.json")" 'd|t|u|z'
-  same "the work without the implementer of the default plan" "$(of_plan <"$work/others.json" | jq -c '[.attempts[].id]')" '["z","a","p"]'
+  same "the work without the implementer of a default plan that was replaced" "$(of_plan <"$work/others.json" | jq -c '[.attempts[].id]')" '["z","a","p"]'
+  same "the work with the implementer of a default plan that stays" "$(jq '.tasks[0].cancelled = false' "$work/others.json" | of_plan | jq -c '[.attempts[].id]')" '["z","a","p","d"]'
   same "a start that was refused" "$(printed "dispatch task start: no task is ready$tail")" '["dispatch task start: no task is ready","no task is ready"]'
+  same "a start that was refused in a line that failed" "$(printed $'dispatch-task [bash] — failed\nIntent: x\nLabel: dispatch task start; ls\n\nError: dispatch task start: no task is ready\n')" '["dispatch task start: no task is ready","no task is ready"]'
+  same "a start that gave its task in a line that failed" "$(printed $'dispatch-task [bash] — failed\nIntent: x\nLabel: dispatch task start; ls\n\nError: Work on task a of X-1 as implementer.\n')" '["Work on task a of X-1 as implementer.",null]'
   same "a start that was moved, and nothing came" "$(printed "$moved")" '[null,null]'
   same "a start that came later" "$(printed "$moved" "Background job job-2 (x) has completed."$'\n'"other$tail" "Background job job-1 (x) has completed."$'\n'"do it$tail")" '["do it",null]'
   same "a start that came later with another command" "$(printed "$moved" $'2 background jobs have completed.\n\n── Job job-2 (x) ──\nother\n\n── Job job-1 (x) ──\n'"do it$tail")" '["do it",null]'
   test_child
+  test_restart
   test_idle
   test_wait
   test_silence
@@ -1097,10 +1104,12 @@ esac
 [ "$case" != launcher-killed ] || echo '[]' >"$dir/before.json"
 process=agent
 [ "$case" != launcher-killed ] || process=launcher
+jq -n --argjson at "$(date +%s)" '{$at}' >"$dir/kill.json"
 staging "do" "$issue" kill "$process" >/dev/null || unknown "the $process was not ended"
 [ "$case" != killed-before ] || keep conversation before || unknown "nobody can read the conversation after the kill"
 within 1200 "the agent runs again and has the message" settled || true
 sleep 120
 look || unknown "nobody can read the agent after the kill"
 wrong=$(judge_message "$case" "$dir" "$mark") || unknown "the observations cannot be read"
+[ "$case" = launcher-killed ] || judge_start_again
 conclude "$program $case" "$wrong"

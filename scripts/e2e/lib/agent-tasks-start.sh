@@ -28,8 +28,8 @@ judge_other() {
     end'
 }
 
-# The implementer of the default plan can start before the architect has a plan of its own, and its task gets no report.
-of_plan='def of_plan: .definition.role == "implementer" and (.task_key // "" | startswith("default/") | not);'
+# works_now leaves out the implementer of a default plan that was replaced.
+of_plan='def of_plan: .definition.role == "implementer";'
 
 # faults_of CASE: the faults that the case plants in the files of its own run.
 faults_of() {
@@ -385,7 +385,8 @@ test_start() {
   expect lost-sent "the task was launched 2 times" work "$(work_with "$(task a r1 2)")"
   expect lost-sent "the task has no report" work "$(work_with "$(task a '')")"
   controls lost-sent judge_sent lost-sent "$work/planted"
-  expect lost-sent "" work "$(work_with "$(task a '' | jq -c '.id = "d" | .task_key = "default/implementer"')" "$(task a r1)")"
+  expect lost-sent "" work "$(work_with "$(task a '' | jq -c '.id = "d" | .task_key = "default/implementer"')" "$(task a r1)" | jq '.tasks = [{key: "default/implementer", cancelled: true}]' | of_plan)"
+  expect lost-sent "" work "$(work_with "$(task a r1 | jq -c '.task_key = "default/implementer"')" | jq '.tasks = [{key: "default/implementer", cancelled: false}]' | of_plan)"
   one=daemon
   files last "[$read,$(call_at 62 'dispatch task start'),$(line_at 90 answer 'It is done.')]" work "$(work_with "$(task a r1)")" published "[$(jq -c '.status = null' <<<"$of_a"),$again]" met '[{"requests":1}]' stop '{"start":30,"end":50}' starts "[$(start 62 63 'do first')]"
   expect lost-daemon ""
