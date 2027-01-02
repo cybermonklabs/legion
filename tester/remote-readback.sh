@@ -14,7 +14,7 @@ printf '%s' "$ZT" | base64 -d | gunzip > packages/envoy/cmd/dispatch/zz_tester_t
 printf '%s' "$ZC" | base64 -d | gunzip > packages/envoy/cmd/dispatch/zz_cutoff_test.go
 (cd packages/envoy && go test -c -tags testhooks,twobuild,upkeepbuild -o /work/tmp/zz.test ./cmd/dispatch) || exit 1
 for tag in $([ -n "${DIRECT:-}" ] || echo $BRIDGE) ${TAGS:-$FLOOR $NEWEST}; do
-  git fetch --quiet --filter=blob:none origin "refs/tags/$tag:refs/tags/$tag"
+  case $tag in legion-*) git fetch --quiet --filter=blob:none origin "refs/tags/$tag:refs/tags/$tag" ;; *) git cat-file -e "$tag^{commit}" || git fetch --quiet --filter=blob:none origin "$tag" ;; esac
   bash packages/envoy/scripts/build-dispatch-build.sh --commit $tag --out /work/tmp/builds/$tag > /tmp/build-$tag.log 2>&1; rc=$?
   echo "BUILD $tag rc=$rc $(cat /work/tmp/builds/$tag/COMMIT 2>/dev/null)"; [ $rc = 0 ] || { tail -30 /tmp/build-$tag.log; echo "RUN-SET none: $tag did not build"; exit 1; }
 done
@@ -24,8 +24,9 @@ export ZZ_BRIDGE_BUILD= PATTERN
 for tag in $TAGS; do
   PATTERN='^TestZTMigrateUnderLoad$'
   [ -n "${ONLY_KEPT:-}" ] || run migrate-$tag DISPATCH_PREVIOUS_BUILD=/work/tmp/builds/$tag
-  [ -n "${ONLY_KEPT:-}" ] || run migrate-held-$tag DISPATCH_PREVIOUS_BUILD=/work/tmp/builds/$tag ZZ_HOLD=1
+  [ -n "${ONLY_KEPT:-}${NO_HELD:-}" ] || run migrate-held-$tag DISPATCH_PREVIOUS_BUILD=/work/tmp/builds/$tag ZZ_HOLD=1
+  [ -z "${NO_HELD:-}" ] || run migrate-untriggered-$tag DISPATCH_PREVIOUS_BUILD=/work/tmp/builds/$tag ZZ_NOTRIGGERS=1
   PATTERN='^TestZZWritesKept$'
-  run kept-$tag ZZ_ROLLBACK= DISPATCH_PREVIOUS_BUILD=/work/tmp/builds/$tag
+  [ -n "${NO_KEPT:-}" ] || run kept-$tag ZZ_ROLLBACK= DISPATCH_PREVIOUS_BUILD=/work/tmp/builds/$tag
 done
 echo "RUN-SETS END"

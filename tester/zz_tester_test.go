@@ -318,8 +318,17 @@ func TestZTMigrateUnderLoad(t *testing.T) {
 	for kind, query := range map[string]string{
 		"comment": `select count(distinct body) from comments where issue_key = $1 and body = any($2)`,
 		"ask":     `select count(distinct question) from asks where issue_key = $1 and question = any($2)`,
-		"message": `select count(distinct body) from messages where issue_key = $1 and body = any($2)`,
+		"message": `select count(distinct body) from (select issue_key, body from messages union all select issue_key, body from comments) posts where issue_key = $1 and body = any($2)`,
 	} {
+		if kind == "message" {
+			for _, table := range []string{"messages", "comments"} {
+				var held int
+				if err := db.QueryRow(ctx, `select count(distinct body) from `+table+` where issue_key = $1 and body = any($2)`, issue, load.kept["message"]).Scan(&held); err != nil {
+					t.Fatal(err)
+				}
+				t.Logf("READ BACK: the table %s holds %d of the %d texts of kind message", table, held, len(load.kept["message"]))
+			}
+		}
 		for _, when := range []string{"", "during "} {
 			texts := load.kept[when+kind]
 			var stored, withOneNeverSent int

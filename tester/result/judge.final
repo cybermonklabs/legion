@@ -1,0 +1,26 @@
+import re,sys
+t=open(sys.argv[1],errors='replace').read()
+secs=re.split(r'(?m)^=== RUN-SET (\S+)\n',t)
+ends=dict(re.findall(r'(?m)^RUN-SET (\S+)(?: at \S+)?(?: beside \S+)? exit=(\d+)',t))
+print('SETS',len(ends))
+for k,v in ends.items():
+    want='1' if k.startswith('control') else '0'
+    print(('ok   ' if v==want else 'WRONG'),k,'exit='+v)
+body={secs[i]:secs[i+1] for i in range(1,len(secs)-1,2)}
+for k,b in body.items():
+    if k.startswith('control'):
+        print('##',k)
+        seen=[]
+        for l in b.splitlines():
+            m=re.search(r'_test\.go:\d+: (.*)',l)
+            if m and re.search(r'want|answered|no row|missing|RANK_CONT|FENCE|owes|INVALID|503|409',m.group(1)) and not re.search(r'READ BACK|load: ',m.group(1)): seen.append(l.strip()[:230])
+        for l in seen[:9]: print('   ',l)
+mx={}
+for k,b in body.items():
+    for w,n,u in re.findall(r'load: slowest ([^:\n]+): ([\d.]+)(ms|s)\b',b):
+        v=float(n)*(1 if u=='ms' else 1000); kind='kept' if k.startswith('kept') else k.split('-legion')[0]+(' during' if w.startswith('during') else ' other')
+        if v>mx.get(kind,(0,))[0]: mx[kind]=(v,k,w)
+for k,v in mx.items(): print('slowest',k,v)
+for k,b in body.items():
+    for l in re.findall(r'(?:READ BACK:|ALONE:|RANK:|holds all|lists the message|embedding_window_states from|reached the held queue|MAIN:)[^\n]*',b):
+        if k.startswith(('kept','windows','migrate')) : print(k[:34],'|',l[:200])

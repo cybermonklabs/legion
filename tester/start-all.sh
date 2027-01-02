@@ -13,6 +13,8 @@ DIRECT='${DIRECT:-}'
 BASE='${BASE:-}'
 SKIP_PRUNE='${SKIP_PRUNE:-}'
 SKIP_TAIL='${SKIP_TAIL:-}'
+NO_HELD='${NO_HELD:-}'
+NO_KEPT='${NO_KEPT:-}'
 ONLY_KEPT='${ONLY_KEPT:-}'
 ONLY_RESTARTS='${ONLY_RESTARTS:-}'
 $(cat "$d/$script")"
