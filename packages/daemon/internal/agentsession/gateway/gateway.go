@@ -39,6 +39,7 @@ import (
 // Log is the part of the session log the gateway reads and writes. sessionlog.Log has it.
 type Log interface {
 	Create(ctx context.Context, creator event.Actor, s sessionlog.SessionSpec) (uuid.UUID, error)
+	RootByKey(ctx context.Context, owner event.Actor, key string) (sessionlog.Root, error)
 	AppendInput(ctx context.Context, sid uuid.UUID, actor event.Actor, in event.Event, opts sessionlog.AppendOpts) (seq int64, dup bool, err error)
 	Permit(ctx context.Context, sid uuid.UUID, actor event.Actor, action access.Action) error
 	Load(ctx context.Context, sid uuid.UUID) (sessionlog.Snapshot, error)

@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/agentsession/sessionlog/pg.go b/packages/daemon/internal/agentsession/sessionlog/pg.go
+--- a/packages/daemon/internal/agentsession/sessionlog/pg.go
++++ b/packages/daemon/internal/agentsession/sessionlog/pg.go
+@@ -394,7 +394,7 @@
+ 			insert into sessions (id, parent_id, root_id, depth, detached, agent, agent_digest, workspace, tools, env, create_key, owner, ancestors,
+ 				definition_origin, definition_digest, creation_attempt)
+ 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, case when $14 = '' then '' else $7 end, $15)
+-			on conflict do nothing
++			on conflict (owner, create_key) where create_key is not null and parent_id is null do update set creation_attempt = excluded.creation_attempt
+ 			returning id`,
+ 			id, s.Parent, root, s.Depth, s.Detached, s.Agent, s.AgentDigest, workspace, tools, string(envJSON), key, ownerText, ancestors, s.AgentOrigin,
+ 			attempt)).Scan(&created)

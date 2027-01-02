@@ -1,0 +1,8 @@
+kind: Added
+body: >-
+  session/new takes a creation attempt from service:dispatch, stores it with the root, and names
+  the stored attempt in each answer under the root's key. Its lookup form answers an existing
+  root and its attempt, or session_not_found, and creates nothing.
+time: 2027-01-02T09:24:16Z
+custom:
+    Issue: INFRA-9156

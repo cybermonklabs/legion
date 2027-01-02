@@ -51,6 +51,15 @@ const (
 	KeyAgentDefinition = Namespace + "/agentDefinition"
 	KeyWorkspace       = Namespace + "/workspace"
 	KeyTools           = Namespace + "/tools"
+	// KeyCreationAttempt is read from session/new of service:dispatch alone: a nonzero UUID, beside
+	// KeyDeliveryID, stored with the root it creates and never changed. session/new's answer holds
+	// the stored attempt under the same key, so a repeat names the first request's attempt, not its
+	// own; a root created with none answers none.
+	KeyCreationAttempt = Namespace + "/creationAttempt"
+	// KeyLookupOnly, true in session/new beside KeyDeliveryID, answers the caller's root under that
+	// key with its KeyCreationAttempt, as a repeat would, or ErrSessionNotFound; it never creates a
+	// session.
+	KeyLookupOnly = Namespace + "/lookupOnly"
 	// KeyToken carries the gateway token in an authenticate request of AuthMethodToken.
 	KeyToken = Namespace + "/token"
 	// KeyActingFor names the person or session a service is relaying a request for.
@@ -124,7 +133,7 @@ func Extensions() ExtensionSet {
 		Version:       Version,
 		Requests:      []string{KeyActingFor},
 		Prompt:        []string{KeyDeliveryID, KeyWake, KeySource},
-		NewSession:    []string{KeyAgent, KeyAgentDefinition, KeyWorkspace, KeyTools, KeyDeliveryID},
+		NewSession:    []string{KeyAgent, KeyAgentDefinition, KeyWorkspace, KeyTools, KeyDeliveryID, KeyCreationAttempt, KeyLookupOnly},
 		LoadSession:   []string{KeyAfterSeq},
 		Update:        []string{KeySeq, KeyDelta, KeyTurn, KeyStep, KeyDeliveryID, KeySource, KeyCheckpoint},
 		Methods:       []string{MethodSubmit, MethodState, MethodCompact, MethodHistory, MethodClose, MethodWorkspace, MethodSteering},
@@ -150,7 +159,8 @@ const (
 	// ErrSessionQuarantined means the session is set aside and cannot take a prompt now.
 	ErrSessionQuarantined = "session_quarantined"
 	ErrUnsupportedEvent   = "unsupported_event"
-	// ErrSessionNotFound names a session id the harness does not hold.
+	// ErrSessionNotFound names a session id the harness does not hold. It also answers session/new's
+	// KeyLookupOnly for a key under which the caller has no root, with no session id.
 	ErrSessionNotFound = "session_not_found"
 	// ErrInvalidParams refuses a request whose params or _meta the gateway cannot take.
 	ErrInvalidParams = "invalid_params"

@@ -116,6 +116,11 @@ func (l *outsideBubbleLog) Create(_ context.Context, creator event.Actor, s sess
 	return
 }
 
+func (l *outsideBubbleLog) RootByKey(_ context.Context, owner event.Actor, key string) (root sessionlog.Root, err error) {
+	l.call(func() { root, err = l.inner.RootByKey(l.ctx, owner, key) })
+	return
+}
+
 func (l *outsideBubbleLog) AppendInput(_ context.Context, sid uuid.UUID, actor event.Actor, in event.Event, opts sessionlog.AppendOpts) (seq int64, dup bool, err error) {
 	l.call(func() { seq, dup, err = l.inner.AppendInput(l.ctx, sid, actor, in, opts) })
 	return
