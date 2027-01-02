@@ -34,8 +34,7 @@ func manyPhrasesWorld(t *testing.T) *store.Store {
 	}
 	add("PRIV", "comment", contracts.SearchTotalCap+100, 4)
 	add("HOME", "issue", 7, 1)
-	add("HOME", "ask", 110, 1)
-	add("HOME", "message", 125, 1)
+	add("HOME", "ask", 235, 1)
 	add("HOME", "comment", 950, 1)
 	add("HOME", "document", 70, 1)
 	return newKeywordListWorld(t, rows, "PRIV", "HOME")
@@ -62,13 +61,13 @@ func TestAConditionReadKindByKindStopsAtTheTotalAndListsWhatEveryRowGives(t *tes
 		kinds        []string
 		whole, stops []string
 	}{
-		{name: "every kind", whole: []string{"issue", "ask", "message", "comment"}, stops: []string{"document"}},
-		{name: "every kind of one project", fields: searchkit.SearchParametersFieldsForTest{Project: "HOME"}, whole: []string{"issue", "ask", "message", "comment"}, stops: []string{"document"}},
+		{name: "every kind", whole: []string{"issue", "ask", "comment"}, stops: []string{"document"}},
+		{name: "every kind of one project", fields: searchkit.SearchParametersFieldsForTest{Project: "HOME"}, whole: []string{"issue", "ask", "comment"}, stops: []string{"document"}},
 		{name: "comments", kinds: []string{"comment"}, whole: []string{"comment"}},
 		{name: "documents and comments", kinds: []string{"document", "comment"}, whole: []string{"comment"}, stops: []string{"document"}},
 		{name: "asks", kinds: []string{"ask"}, whole: []string{"ask"}},
-		{name: "between two times", fields: searchkit.SearchParametersFieldsForTest{Since: &since, Until: &until}, whole: []string{"issue", "ask", "message", "comment"}, stops: []string{"document"}},
-		{name: "a phrase of no row", fields: searchkit.SearchParametersFieldsForTest{Text: `"tidewater aurora tidewater tidewater"`}, whole: []string{"issue", "ask", "message", "comment", "document"}},
+		{name: "between two times", fields: searchkit.SearchParametersFieldsForTest{Since: &since, Until: &until}, whole: []string{"issue", "ask", "comment"}, stops: []string{"document"}},
+		{name: "a phrase of no row", fields: searchkit.SearchParametersFieldsForTest{Text: `"tidewater aurora tidewater tidewater"`}, whole: []string{"issue", "ask", "comment", "document"}},
 	} {
 		for reader, viewer := range readers {
 			inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
@@ -193,7 +192,7 @@ func TestTheReadOfOneKindOfAConditionMayTakeWorkers(t *testing.T) {
 func TestTheReadOfOneKindOfAConditionGivesTheSameRowsInAWorker(t *testing.T) {
 	t.Parallel()
 	database, _ := conditionWorld(t)
-	held := map[string]int{"issue": 19, "document": 82, "ask": 122, "comment": 162, "message": 137}
+	held := map[string]int{"issue": 19, "document": 82, "ask": 122, "comment": 162}
 	viewers := map[string]model.Viewer{"a restricted member": readerOf("HOME"), "a full member": {Person: "bob@example.com", Open: true, AnyPrivate: true, Sees: []string{"HOME"}}}
 	for reader, viewer := range viewers {
 		for _, kind := range searchkit.SearchConditionKindsReadForTest {
@@ -308,8 +307,8 @@ func TestAConditionReadKindByKindOpensEachWordListOnce(t *testing.T) {
 			})
 		}
 		once, byKind := lookup(false), lookup(true)
-		if once < 150 {
-			t.Fatalf("the read of every kind at once opens %d pages of long word lists, want one or more for each of the 150 rows", once)
+		if once < 120 {
+			t.Fatalf("the read of every kind at once opens %d pages of long word lists, want one or more for each of the 120 rows", once)
 		}
 		if byKind > once {
 			t.Errorf("the kinds one by one open %d pages of long word lists and every kind at once %d, want no more", byKind, once)

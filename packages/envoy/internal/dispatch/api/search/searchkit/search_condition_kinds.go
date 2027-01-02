@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var searchConditionKindsRead = [...]int{searchIssueKind, searchAskKind, searchMessageKind, searchCommentKind, searchDocumentKind}
+var searchConditionKindsRead = [...]int{searchIssueKind, searchAskKind, SearchCommentKind, searchDocumentKind}
 
 func searchConditionOfKindSQL(projects searchProjectScope, p searchBM25Params, kind int, pairs searchPairsTest) string {
 	name, most := SearchIndexedKinds[kind], "$"+strconv.Itoa(p.viewer+1)+"::bigint"
@@ -21,7 +21,7 @@ func searchConditionOfKindSQL(projects searchProjectScope, p searchBM25Params, k
 		written = searchBM25WrittenIn(p, "s.written_at")
 	}
 	filters := searchBM25FiltersOf(projects, p, "", name)
-	if kind == searchCommentKind {
+	if kind == SearchCommentKind {
 		filters += "\n     and not " + searchBM25StatusItem(p)
 	}
 	return fmt.Sprintf(`select s.item
@@ -89,7 +89,7 @@ func (p SearchParameters) readableRowsOfKind(ctx context.Context, tx pgx.Tx, eng
 		items, err = pgx.CollectRows(rows, pgx.RowTo[string])
 		return err
 	})
-	if kind == searchCommentKind {
+	if kind == SearchCommentKind {
 		batch.Queue(searchConditionStatusCommentsSQL(p.projectScope(), params), arguments...).QueryRow(func(row pgx.Row) error {
 			return row.Scan(&apart)
 		})

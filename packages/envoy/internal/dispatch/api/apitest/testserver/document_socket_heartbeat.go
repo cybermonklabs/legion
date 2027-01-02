@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -105,7 +106,7 @@ func NewDocumentSocketTokenRig(t *testing.T, check time.Duration, fake *clocktes
 	deps.LiveSocketClock = clocktest.Held()
 	deps.LiveSocketPingClock = clocktest.Held()
 	mux := http.NewServeMux()
-	rig.Served = api.RegisterForTest(mux, t.Context(), deps)
+	rig.Served = app.MountForTest(mux, t.Context(), deps)
 	testcleanup.Add(t, func() { WaitBackgroundOf(t, rig.Served) })
 	rig.Api = mux
 	rig.Sockets = &apitest.ServedSockets{Finished: make(map[string]chan struct{})}
