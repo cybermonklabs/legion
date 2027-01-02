@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  register_plan answers 503 TASK_IMPORT_PENDING while the task workflow import of the
+  architect's tree is pending also for an issue that the daemon records, such as a child that
+  ran and was then moved to triage or icebox (contract entry 20270102144755). The guard of a
+  rollback past 20261228153458_task_workflow_imports counts neither such a child nor the tree's
+  root while that import is pending, so such a plan could reach Dispatch unseen.
+time: 2027-01-02T14:48:24Z
+custom:
+  Issue: INFRA-9179

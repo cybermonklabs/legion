@@ -27,7 +27,7 @@ The block names each project that holds any of the following.
   Only `done`, `triage` and `icebox` count as outside the workflow.
   While an issue's import is pending, `register_plan` refuses a plan for it with `TASK_IMPORT_PENDING`.
   This covers a task-form plan and a text edit of an owner plan that Dispatch holds from an ordered-step document.
-  While the import of a tree's root is pending, it also refuses a plan for each issue of that tree that the daemon has not recorded.
+  While the import of a tree's root is pending, it also refuses a plan for each other issue of that tree, one that the daemon moved to `triage` or `icebox` among them.
   So `register_plan` sends no plan write to Dispatch while an import that this sign waits for is pending.
 
 - A task take request or launch.

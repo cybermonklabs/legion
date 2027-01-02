@@ -25,8 +25,8 @@ import (
 const taskImportPending = "TASK_IMPORT_PENDING"
 
 // refuseWhileTaskImportPending answers TASK_IMPORT_PENDING, or RECORD_UNAVAILABLE where it cannot read
-// the imports, and reports true while the import of issue is pending, or, for an issue the daemon has
-// not recorded, the import of root. Call it before the plan write to Dispatch.
+// the imports, and reports true while the import of issue or of root is pending. Call it before the
+// plan write to Dispatch.
 func (s *server) refuseWhileTaskImportPending(w http.ResponseWriter, r *http.Request, issue, root string) bool {
 	pending, err := store.PendingTaskImportOfPlan(r.Context(), s.pool, issue, root)
 	if err != nil {
