@@ -14,11 +14,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const (
@@ -36,7 +40,7 @@ type linesRig struct {
 	record *apitest.CiRecordRig
 }
 
-func newLinesRig(t *testing.T, trace *apitest.ListReadStatements) linesRig {
+func newLinesRig(t *testing.T, trace pgx.QueryTracer) linesRig {
 	t.Helper()
 	options, github := testserver.AfterMergeGitHubOptions(t, nil)
 	options.CiRecord = apitest.NewCIRecordRig(t)
@@ -367,6 +371,38 @@ func TestALineLearnsThePullRequestThatGitHubAloneKnows(t *testing.T) {
 		}
 	}
 	r.beside(t, issue, "", false, nil)
+}
+
+func TestTheLinesOfAVerificationThatLosesItsApprovalHoldItsLiveWords(t *testing.T) {
+	t.Parallel()
+	const approved, live = "The server shows held.", "The server shows other words."
+	commits := storetest.NewCommitBetweenReads(inboxsql.VerificationApprovalApplies)
+	r := newLinesRig(t, commits)
+	issue := testserver.IssueInRepository(t, r.Handler, apitest.AfterMergeProject, linesRepo, "An approval that ends")
+	apitest.PublishGatedSteps(t, r.Handler, issue.Project, []string{model.GatedStepSpec})
+	document := apitest.UploadDocument(t, r.Handler, "/api/v1/issues/"+issue.Key, "verification.md", linesDocument([2]string{"held"})).Artifact.ID
+	apitest.ApproveVersion(t, r.Handler, issue.PrimaryArtifactID, "alice", 1)
+	apitest.ApproveVersion(t, r.Handler, document, "alice", 1)
+	apitest.ReviseDocument(t, r.Handler, document, approved, live, 2)
+	testserver.AwaitSettledDocuments(t, r.Database)
+	requireText := func(want string) {
+		t.Helper()
+		read, err := checkkit.Of(r.Served.Server).ReadChecks(t.Context(), checkkit.ChecksAsk{Issue: issue.Key})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if lines := read.Lines(t.Context(), "/checks"); len(lines) != 1 || lines[0].Text != want {
+			t.Errorf("the lines are %+v, want one that says %q", lines, want)
+		}
+	}
+	requireText(approved)
+	commits.Arm(func() {
+		apitest.SeedExec(t, r.Database, "ask for no approval", `update projects set gated_steps = '{}' where key = $1`, issue.Project)
+	})
+	requireText(live)
+	if !commits.Fired() {
+		t.Error("the approval did not end during the read")
+	}
 }
 
 func TestACheckWithHeadsHoldsEachMemberOfACheckButItsResults(t *testing.T) {
