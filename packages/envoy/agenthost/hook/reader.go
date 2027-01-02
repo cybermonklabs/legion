@@ -297,7 +297,7 @@ func readerOutcomeOfValue(value any) (*ReaderOutcome, bool) {
 	if !ok {
 		return nil, false
 	}
-	finished, ok := answerField(object, "finished_at").(float64)
+	finished, ok := readerFiniteNumber(answerField(object, "finished_at"))
 	if !ok {
 		return nil, false
 	}
@@ -341,7 +341,7 @@ func readerOpenAsksOf(value any) (*ReaderOpenAsks, bool) {
 	if !ok {
 		return nil, false
 	}
-	startedAt, startedOK := answerField(object, "started_at").(float64)
+	startedAt, startedOK := readerFiniteNumber(answerField(object, "started_at"))
 	snapshot := answerField(object, "snapshot")
 	if snapshotObject, isObject := snapshot.(hookkit.Object); isObject && startedOK {
 		if _, isList := answerField(snapshotObject, "asks").([]any); isList {
@@ -354,6 +354,11 @@ func readerOpenAsksOf(value any) (*ReaderOpenAsks, bool) {
 		return &ReaderOpenAsks{Failure: &failure, StartedAt: startedAt}, true
 	}
 	return nil, false
+}
+
+func readerFiniteNumber(value any) (float64, bool) {
+	number, ok := value.(float64)
+	return number, ok && !math.IsInf(number, 0) && !math.IsNaN(number)
 }
 
 func readerNumber(text string) float64 {

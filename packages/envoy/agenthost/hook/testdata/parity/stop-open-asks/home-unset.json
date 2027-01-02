@@ -1,0 +1,55 @@
+{
+  "name": "home-unset",
+  "hook": "stop-open-asks",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "stop-open-asks"
+  ],
+  "stdin": "{\"session_id\":\"parity-home-unset-5c1e9a27\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "DISPATCH_STATE_DIR": "${UNSET}",
+    "DISPATCH_TOKEN": "dsp-aaaaaaaaaaaaaaaaaaaaaaaa",
+    "DISPATCH_URL": "${DISPATCH_URL}",
+    "HOME": "${UNSET}",
+    "XDG_STATE_HOME": "${UNSET}"
+  },
+  "dispatch": [
+    {
+      "method": "GET",
+      "path": "/api/v1/asks/open",
+      "query": "author_session=parity-home-unset-5c1e9a27",
+      "status": 200,
+      "body": {
+        "session_id": "parity-home-unset-5c1e9a27",
+        "as_of": "2026-09-14T00:00:00Z",
+        "count": 0,
+        "asks": []
+      }
+    }
+  ],
+  "requestHeaders": [
+    "User-Agent",
+    "Accept"
+  ],
+  "note": "envoy-client dispatch-session-directory.ts with HOME, XDG_STATE_HOME and DISPATCH_STATE_DIR unset: the session directory is under os.homedir(), the account home; no marker there, so the hook reads the open asks; no ask is due, so nothing is written",
+  "recorded": {
+    "stdout": "",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/v1/asks/open",
+        "query": "author_session=parity-home-unset-5c1e9a27",
+        "headers": {
+          "Accept": "application/json",
+          "Authorization": "Bearer dsp-aaaaaaaaaaaaaaaaaaaaaaaa",
+          "User-Agent": "claude-envoy-hooks/1.0.0"
+        },
+        "matched": true
+      }
+    ]
+  }
+}

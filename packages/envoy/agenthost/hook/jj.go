@@ -253,7 +253,7 @@ func userConfigChain(ctx context.Context, run *Run, timeout time.Duration) strin
 		_ = outWrite.Close()
 		return ""
 	}
-	cmd := exec.Command(jj, "config", "path", "--user")
+	cmd := &exec.Cmd{Path: jj, Args: []string{"jj", "config", "path", "--user"}}
 	cmd.Env = run.Environ()
 	cmd.Stdout = outWrite
 	cmd.Stderr = errWrite
@@ -266,6 +266,8 @@ func userConfigChain(ctx context.Context, run *Run, timeout time.Duration) strin
 		_ = errRead.Close()
 		return ""
 	}
+	defer outRead.Close()
+	defer errRead.Close()
 	pid := cmd.Process.Pid
 	killGroup := func() { _ = syscall.Kill(-pid, syscall.SIGKILL) }
 	stdout := make(chan []byte, 1)

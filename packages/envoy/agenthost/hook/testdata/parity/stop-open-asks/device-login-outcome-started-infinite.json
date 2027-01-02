@@ -1,0 +1,44 @@
+{
+  "name": "device-login-outcome-started-infinite",
+  "hook": "stop-open-asks",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "stop-open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "AGENT_SECRETS_DEVICE_LOGIN_FILE": "${ROOT}/home/.config/legion/device-login.json",
+    "AGENT_SECRETS_MACHINE_IDENTITY": "device-login",
+    "AGENT_SECRETS_URL": "http://127.0.0.1:9",
+    "CLAUDE_ENVOY_OPEN_ASKS_TIMEOUT_MS": "200",
+    "DISPATCH_STATE_DIR": "${ROOT}/state",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "files": [
+    {
+      "path": "state/sessions/s-1/answers-refresh.lock",
+      "text": "junk",
+      "mode": "0600"
+    },
+    {
+      "path": "state/sessions/s-1/answers-refresh.json",
+      "text": "{\"finished_at\":${MS:+5m},\"dispatch_url\":\"${DISPATCH_URL}\",\"text\":null,\"open_asks\":{\"snapshot\":{\"session_id\":\"s-1\",\"as_of\":\"2026-09-14T00:00:00Z\",\"opened_since\":false,\"count\":1,\"waiting_on_human\":1,\"waiting_on_agent\":0,\"asks\":[{\"id\":\"ask-9\",\"ref\":\"/issues/LEGION-9#ask-9\",\"question\":\"Ship the bundle?\",\"kind\":\"decision\",\"urgency\":\"med\",\"created_at\":\"2026-09-14T00:00:00Z\",\"age_seconds\":90000,\"priority\":1,\"owner\":{\"issue\":{\"key\":\"LEGION-9\",\"title\":\"Bundle\"}},\"human_replied\":false,\"last_reply\":null,\"waiting_on\":\"human\"}]},\"as_of\":null,\"started_at\":1e9999}}",
+      "mode": "0600"
+    }
+  ],
+  "normalize": [
+    {
+      "pattern": "re:had not finished \\d+ ms",
+      "replace": "had not finished N ms"
+    }
+  ],
+  "note": "detached-reader.ts:31: open_asks.started_at is z.number(), which refuses Infinity, so the outcome is refused and the read runs out its 200 ms bound; a lock of junk counts as held, so no reader starts",
+  "recorded": {
+    "stdout": "",
+    "stderr": "envoy: the turn-end stale-ask check sent no reminder — the read with this machine's device login, which a process of its own makes, had not finished N ms after the hook started\n",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

@@ -52,7 +52,7 @@ func envFileText(envFile string) (string, error) {
 		}
 		return "", err
 	}
-	return string(raw), nil
+	return hookkit.DecodeUTF8(raw), nil
 }
 
 func appendLine(envFile, written, line string) error {
