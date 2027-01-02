@@ -157,16 +157,18 @@ export async function goesBackToTheLeft(session: NativeSession, how: "in the sam
   await arrives(session, handled);
   await asks(session);
   await aged();
+  const clearedAt = Date.now();
   const cleared = await terminal.goesTo("/clear");
   if (cleared.source !== "clear") throw new Refusal(`The /clear opened no new conversation: ${JSON.stringify(cleared)}`);
   // Claude Code resumes no conversation that nobody has written in.
   await session.prompt(marker("typed-after-the-clear"));
   const isNotedAfterTheClear = terminal.isNoted(cleared.session);
+  const namesTheOlder = async (): Promise<readonly string[]> => (await session.records(cleared.session)).filter((row) => JSON.stringify(row).includes(old)).map((row) => JSON.stringify(row).slice(0, 600));
+  const replacesBeforeTheReturn = await namesTheOlder();
+  const returnsAfterMs = Date.now() - clearedAt;
   const back = await opens(old);
   const again = marker("for-the-older-one-again");
-  await arrives(session, again, AFTER_A_KILL_MS).catch((error: unknown) => {
-    throw new Refusal(`The older conversation gets no mail after the person's return: ${String(error).slice(0, 900)}`);
-  });
+  await arrives(session, again, AFTER_A_KILL_MS);
   await asks(session);
   await Bun.sleep(LATE_COPY_MS);
   const isNotedAfterTheReturn = terminal.isNoted(cleared.session);
@@ -205,7 +207,7 @@ export async function goesBackToTheLeft(session: NativeSession, how: "in the sam
   await asks(session);
   await Bun.sleep(LATE_COPY_MS);
   const all: Readonly<Record<string, string>> = { handled, again, ...(hasWaited ? { waits } : {}), comesLater, own };
-  const replaces = (await session.records(cleared.session)).filter((row) => JSON.stringify(row).includes(old)).map((row) => JSON.stringify(row).slice(0, 600));
+  const replaces = await namesTheOlder();
   const places = async (): Promise<Record<string, readonly number[]>> =>
     Object.fromEntries(
       await Promise.all(
@@ -226,15 +228,17 @@ export async function goesBackToTheLeft(session: NativeSession, how: "in the sam
   await asks(session);
   await session.capture("final-native");
   const atTheEnd = await places();
+  const readAtHome = [...(hasWaited ? [waits] : []), comesLater].map((words) => session.requests(words) > 0);
   const said = { inTheOlder: await told(session, old), inTheNewer: await told(session, cleared.session) };
   const losses = lossesIn(A_LOSS, said.inTheOlder, said.inTheNewer);
   const frames = relayFrames(session, [old, cleared.session], Object.values(all));
-  judged(session, "goes-back.jsonl", "native-goes-back-to-the-left", { how, old, cleared, replaces, hasWaited, back, forth, home, isNotedAfterTheClear, isNotedAfterTheReturn, isNotedAtTheResume, inTheNewer, isInItsMailbox, recordedInTheOlder, readInTheNewer, shownAfterMs, atTheEnd, losses, said, frames });
+  judged(session, "goes-back.jsonl", "native-goes-back-to-the-left", { how, old, cleared, returnsAfterMs, replacesBeforeTheReturn, replaces, hasWaited, readAtHome, back, forth, home, isNotedAfterTheClear, isNotedAfterTheReturn, isNotedAtTheResume, inTheNewer, isInItsMailbox, recordedInTheOlder, readInTheNewer, shownAfterMs, atTheEnd, losses, said, frames });
   assert.deepEqual([inTheNewer.waits?.[1] ?? 0, inTheNewer.comesLater![1]], [0, 0], "Mail of the older conversation shows in the newer one after a /resume");
   assert.equal(isInItsMailbox, true, "A later message of the older conversation does not reach its own mailbox");
   assert.deepEqual(readInTheNewer, [0, 0], "The newer conversation read mail of the older one");
   if ((inTheNewer.waits?.[0] ?? 0) !== 0 || inTheNewer.comesLater![0] !== 0) throw new Refusal(`The older conversation has the two already, so nothing waited at the /resume: ${JSON.stringify(inTheNewer)}`);
   assert.deepEqual(atTheEnd, { handled: [1, 0], again: [1, 0], ...(hasWaited ? { waits: [1, 0] } : {}), comesLater: [1, 0], own: [0, 1] }, "A message does not show once, in its own conversation");
+  assert(readAtHome.every(Boolean), "The older conversation shows its mail, and no request to the model holds it");
   assert(Object.values(shownAfterMs).every((ms) => ms !== null), `A message does not show by itself once the person is back: ${JSON.stringify(shownAfterMs)}`);
   assert.deepEqual(losses, [], "The agent is told of a loss although nothing was lost");
   assert.equal(frames, 0, "The relay carried a message");

@@ -73,6 +73,8 @@ export interface NativeSession {
   readonly rows: (session: string) => Promise<readonly string[]>;
   /** The host's records of a conversation. */
   readonly records: (session: string) => Promise<readonly Json[]>;
+  /** The file that holds the host's records of the first conversation, where one does. */
+  readonly recordsFile?: () => string | undefined;
   /** How many requests to the model held the words. */
   readonly requests: (words: string) => number;
   /** Three commands that a person's message can start on this host, and how often each ran. */

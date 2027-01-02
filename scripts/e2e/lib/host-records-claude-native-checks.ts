@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { chmodSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { reportsItsSessions, serversOf, sessionEndsOf, sessionNamedAtTheClear, sessionStartsOf } from "./host-records-claude-early-end";
 import { PLUGIN_DIR_DATA } from "./host-records-claude-sessions";
@@ -10,6 +10,7 @@ import { diesInTheClear, goesBackToTheLeft } from "./host-records-native-death";
 import { arrives, asks, endsUnreadOnNative, gapsOnNative, inTheMailbox, judged, type NativeSession, originOnNative, rowsWith, storesOf } from "./host-records-native-checks";
 import { commandsAroundAClear, commandsUnderAnotherId } from "./host-records-native-commands";
 import { quietCardsOnNative } from "./host-records-native-quiet";
+import { tellsHowManyWait } from "./host-records-native-held";
 import { losesMailboxes, neverSeesAProject } from "./host-records-native-loss";
 import { savedOnTheRelay } from "./host-records-native-saved";
 import { losesAProject, movesThereAndBack, stopsOnNative } from "./host-records-native-moves";
@@ -228,6 +229,7 @@ function claudeNative(scenarios: Scenarios, dir: string, environment: Readonly<R
     heldLines: async (session) => heldNotes(await transcriptOf(session)),
     records: async (session) => hostRecords(await of(session).stored("records").catch(() => "")),
     requests,
+    recordsFile: () => host.recordsPath(),
     command: { marks, text: (mark) => `/hr-native-${mark}`, ran: (mark) => model.ran(mark) },
     log: () => "",
     capture: async (label) => {
@@ -238,6 +240,16 @@ function claudeNative(scenarios: Scenarios, dir: string, environment: Readonly<R
   };
 }
 
+export const claudeTellsHowManyWait = (scenarios: Scenarios, dir: string): Promise<void> => {
+  const session = claudeNative(scenarios, dir);
+  return tellsHowManyWait(session, () => {
+    const file = session.recordsFile?.();
+    if (file === undefined) throw new Refusal("The session's records are in no file here");
+    const mode = statSync(file).mode & 0o777;
+    chmodSync(file, 0);
+    return () => chmodSync(file, mode);
+  });
+};
 export const claudeGapsOnNative = (scenarios: Scenarios, dir: string): Promise<void> => gapsOnNative(claudeNative(scenarios, dir), () => claudeNative(scenarios, join(dir, "another-new-session")));
 export const claudeEndsWithUnreadMail = (scenarios: Scenarios, dir: string): Promise<void> => endsUnreadOnNative(claudeNative(scenarios, dir));
 export const claudeOriginOnNative = (scenarios: Scenarios, dir: string): Promise<void> => originOnNative(claudeNative(scenarios, dir));
