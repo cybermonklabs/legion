@@ -1012,11 +1012,14 @@ export function typeChecks(root: string): TypeCheck[] {
 }
 
 async function tsgo(root: string, run: Run, flag: string): Promise<string> {
-  const spawned = Bun.spawn(["bun", "x", "--no-install", "tsgo", ...run.args, flag], {
-    cwd: join(root, run.cwd),
-    stdout: "pipe",
-    stderr: "pipe",
-  });
+  const spawned = Bun.spawn(
+    ["bun", "x", "--no-install", "tsgo", ...run.args, "--singleThreaded", flag],
+    {
+      cwd: join(root, run.cwd),
+      stdout: "pipe",
+      stderr: "pipe",
+    }
+  );
   const [out, err, code] = await Promise.all([
     new Response(spawned.stdout).text(),
     new Response(spawned.stderr).text(),
@@ -1046,7 +1049,7 @@ export async function compiledFiles(root: string, run: Run): Promise<string[]> {
   });
 }
 
-function projectFile(root: string, run: Run): string {
+function configOf(root: string, run: Run): string | undefined {
   const dir = resolve(root, run.cwd);
   const given = projectArgument(run);
   if (given !== undefined) {
@@ -1055,9 +1058,17 @@ function projectFile(root: string, run: Run): string {
   }
   for (let here = dir; ; here = dirname(here)) {
     if (existsSync(join(here, "tsconfig.json"))) return join(here, "tsconfig.json");
-    if (here === resolve(root) || dirname(here) === here)
-      throw new Error(`found no tsconfig.json for tsgo in ${run.cwd || "."}`);
+    if (here === resolve(root) || dirname(here) === here) return undefined;
   }
+}
+
+function program(root: string, run: Run): string {
+  for (let i = 0; i < run.args.length; i++) {
+    const arg = run.args[i];
+    if (arg === "-p" || arg === "--project") i++;
+    else if (arg !== "--noEmit" && !arg.startsWith("--project=")) return JSON.stringify(run);
+  }
+  return configOf(root, run) ?? JSON.stringify(run);
 }
 
 export async function references(root: string, run: Run): Promise<Run[]> {
@@ -1065,7 +1076,8 @@ export async function references(root: string, run: Run): Promise<Run[]> {
     references?: Array<{ path: string }>;
   };
   if (!shown.references?.length) return [];
-  const config = projectFile(root, run);
+  const config = configOf(root, run);
+  if (config === undefined) throw new Error(`found no tsconfig.json for tsgo in ${run.cwd || "."}`);
   return shown.references.map(({ path }) => {
     let target = resolve(dirname(config), path);
     if (existsSync(target) && statSync(target).isDirectory())
@@ -1105,7 +1117,7 @@ export async function readers(
 ): Promise<Record<string, string[]>> {
   const checks = typeChecks(root);
   if (checks.length === 0) throw new Error("found no bun_script_test that runs tsgo");
-  const key = (run: Run) => JSON.stringify(run);
+  const key = (run: Run) => program(root, run);
   const files = new Map<string, string[]>();
   const referenced = new Map<string, Run[]>();
   let wave = [

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  An agent's edit that deletes, adds or moves a block and changes another place no longer rewrites each
+  block between the two. Before, a word that a person typed between them at that moment ended up in the
+  neighbouring paragraph, and a small edit of a long document stored and sent most of the document.
+time: 2027-01-02T13:05:00Z
+custom:
+  Issue: INFRA-7430
