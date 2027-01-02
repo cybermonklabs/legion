@@ -10,7 +10,7 @@ metadata:
 Envoy carries events and messages between agent sessions.
 The Envoy tool descriptions give the topic guide, session states and meanings of tool responses.
 
-**Done when:** the send or publish result confirms storage for the intended target, the lookup gives the session's state, the subscription appears in `envoy_list`, or the event reports checks settled for the head or confirms the merge.
+**Done when:** the send or publish result confirms storage for the intended target, the lookup gives the session's state, the subscription appears in `envoy_list`, the event reports checks settled for the head or confirms the merge, or a subagent has handed that wait back to its parent.
 
 ## Send a message
 
@@ -30,11 +30,7 @@ envoy_send(session_id="<id>", message="Review complete: <url>", in_reply_to="<id
 
 ### From a subagent
 
-In an Oh My Pi `task` subagent, use `session_id` from `envoy_whoami` to give your reply address without sending a message.
-If it is the parent's address, the parent receives and forwards the reply.
-If you send with `envoy_send`, the peer can use `reply_with` instead.
-To contact the parent, use `write` to its `agent://` address instead of publishing to its role.
-The listener drops a role message whose source holds that role.
+Read `skill://envoy/references/subagents.md` before you send, reply or wait for an event in a subagent.
 
 ## Read a delivery
 
@@ -89,7 +85,9 @@ A lookup, publish or delivery failure does not release a role claim. The role-cl
 
 ## Wait for CI or a merge
 
-1. **Subscribe for CI before reading the pull request.** Use `notifications.github.<owner>.<repo>.pr.<n>.checks` for continuous integration (CI).
+In a subagent, read `skill://envoy/references/subagents.md` before step 1: ending your turn ends your run.
+
+1. **Subscribe before reading the pull request.** Use `notifications.github.<owner>.<repo>.pr.<n>.checks` for continuous integration (CI), and `notifications.github.<owner>.<repo>.pr.<n>` for a merge.
    If you need to learn which checks are required, read GitHub once.
 2. **Wait for the head's result.** If checks are pending, end your turn and wait for a `checks` event with the head's `sha`.
    Use the event rather than polling GitHub or running `gh event listen` for CI (GitHub can return HTTP 422).

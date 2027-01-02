@@ -102,7 +102,7 @@ const TOPIC_GUIDE =
   "`check_runs` and the status groups hold one run per name and can hide a failure. " +
   "A `skipped` run did not run on that commit. For each `statuses` context, keep the latest `created_at`. " +
   "Keep a context when the next settlement omits it. " +
-  "Read `references/check-settlement.md` in the Envoy skill for the check and status fields.\n" +
+  "Read `references/settlement-fields.md` in the Envoy skill for the check and status fields.\n" +
   "- Merge conflicts: subscribe to the pull request family above. Envoy sends `.merge_state` to your inbox once per conflicting head. " +
   "Read `head_sha` and `base_ref` to identify the conflict.\n" +
   "- Other GitHub topics end in `issue.<n>`, `issue.<n>.comment`, `issue.<n>.mention`, `mention`, " +

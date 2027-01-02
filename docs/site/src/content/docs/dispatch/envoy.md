@@ -242,7 +242,7 @@ Absent, empty, null, or unreadable details mean unknown run-level counts and res
 Only successful current entries in a complete readable nonempty detail list support an all-passed report.
 A GitHub Actions suite holds settlement until its newest attempt has completed and GitHub's own run count shows that every member is recorded.
 A run of a rerun that still reads unfinished after that is listed and counted as running or queued, and where a webhook has written the record the listener asks Dispatch to read its result from GitHub.
-[Ordering pull request check settlements](https://github.com/cybermonklabs/legion/blob/main/skills/envoy/references/check-settlement.md) says how a consumer counts, keeps and orders these runs.
+[Reporting the distinct runs of a check settlement](https://github.com/cybermonklabs/legion/blob/main/skills/envoy/references/distinct-runs.md) says how a consumer counts and keeps these runs, and [Ordering pull request check settlements](https://github.com/cybermonklabs/legion/blob/main/skills/envoy/references/check-settlement.md) says how it orders the settlements of one commit.
 
 A `merge_group` payload has `kind`, `action`, `repo`, `head_sha`, `head_ref`,
 `base_sha` and `base_ref`. Its action is `checks_requested` or `destroyed`.
