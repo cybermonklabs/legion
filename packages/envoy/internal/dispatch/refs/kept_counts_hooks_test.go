@@ -165,9 +165,13 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 				w.exec(`vacuum full text_links`)
 			})
 		}},
-		{"a pointed block's node gone", func(w *keptWorld) {
-			w.change(pending, func() { w.write(`update graph_nodes set state = 'gone' where kind = 'block' and id = 'KEPT/doc#b2'`) })
-			w.change(pending, func() { w.write(`update graph_nodes set state = 'live' where kind = 'block' and id = 'KEPT/doc#b2'`) })
+		{"a citing block for its author alone, and for everyone again", func(w *keptWorld) {
+			w.change(pending, func() {
+				w.write(`update graph_nodes set visibility = 'author', made_by = '{"kind":"user","id":"alice"}' where kind = 'block' and id = 'KEPT/doc#b2'`)
+			})
+			w.change(pending, func() {
+				w.write(`update graph_nodes set visibility = 'project' where kind = 'block' and id = 'KEPT/doc#b2'`)
+			})
 		}},
 		{"a pointer's attribute, its supertag's block type and its targets changed", func(w *keptWorld) {
 			w.pointer()
@@ -191,11 +195,11 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 		}},
 		{"a marking trigger's function replaced", func(w *keptWorld) {
 			w.exec(`create or replace function public.backlink_mark_text_links() returns trigger language plpgsql as $$ begin return null; end $$`)
-			w.write(keptCitation("unmarked", "ask", w.ids.ask))
+			w.replica(keptCitation("unmarked", "ask", w.ids.ask))
 			w.requireAsLive("after a write the replaced function did not mark")
 			w.requireControlDiffers(storage, "after a write the replaced function did not mark")
 			w.settle()
-			w.write(keptCitation("unmarked-after", "ask", w.ids.ask))
+			w.replica(keptCitation("unmarked-after", "ask", w.ids.ask))
 			w.requireAsLive("after the workers ran and another unmarked write")
 			var manifest string
 			if err := w.pools[0].QueryRow(w.ctx, keptCountManifestSQL).Scan(&manifest); err != nil {
@@ -203,7 +207,7 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 			}
 			w.workers[0].manifest, w.workers[1].manifest = manifest, manifest
 			w.settle()
-			w.write(keptCitation("unmarked-last", "ask", w.ids.ask))
+			w.replica(keptCitation("unmarked-last", "ask", w.ids.ask))
 			w.requireControlDiffers(keptChecks{}, "after a worker that trusted the replaced trigger counted")
 		}},
 		{"a count stored under another build's definition", func(w *keptWorld) {
@@ -230,7 +234,7 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 			w.settle()
 			w.change(pending, func() {
 				w.write(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-					values ('block', 'KEPT/doc#b5', 'paragraph', 'project', 'gone', '{}', now(), '{}', 0)`)
+					values ('block', 'KEPT/doc#b5', 'paragraph', 'author', 'live', '{}', now(), '{"kind":"user","id":"bob"}', 0)`)
 			})
 			w.change(pending, func() { w.replica(`delete from graph_nodes where kind = 'block' and id = 'KEPT/doc#b5'`) })
 			w.change(pending, func() {
