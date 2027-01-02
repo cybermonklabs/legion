@@ -95,6 +95,7 @@ Green creates a disposable App key for only scratch Dispatch and passes it throu
   [The tree-stop scenario](#the-tree-stop-scenario) says how the run shows it.
 
 In `two-merges` and the review control, the plan is the issue's document `plan-md`, version 1: in task form for `--expect two-merges`, and in positional form for `--expect refused` and the review control; the deployment's `instructions` tell the architect to register it unchanged.
+The driver starts the positive run's scratch Dispatch with `DISPATCH_CREATE_HELD_PLAN_FIELDS=on` so it can store the plan's `role` and `attests` fields.
 The design gate is off, so the issue's work needs no approval, and Dispatch reads the approval of the issue's documents itself, so there is nothing to register.
 The driver fails when the relay has ended before a runner call or ends while the runner waits, with the relay's last line.
 `two-merges` also fails if the architect's claim fails before its plan answer.
@@ -172,7 +173,7 @@ Both transports use the implement App for both roles and set `review_on_github: 
 
 The historical `--expect refused` control uses the same App but leaves `review_on_github` at the source release's default.
 The releases that refuse two separately merging tasks also refuse `review_on_github: comment` at startup.
-The control requires `register_plan` to refuse the plan, Dispatch to leave it unselected, and GitHub to show no pull requests for the run's branches.
+The control requires `register_plan` to refuse the plan, Dispatch to leave it unselected, and a complete read of GitHub ([`daemon-writes.ts`](daemon-writes.md)) to show no pull requests for the run's issue.
 
 With `--expect two-merges`, the driver judges Dispatch's steps, the merges and the required checks.
 On the proxy route no GitHub review decides a round, so a run there also fails unless GitHub shows a `COMMENT` review by the review role's App with a body that is not blank on each of the two merged pull requests (`proxy_comment_reviews`); a reply in a review thread is a `COMMENT` review with an empty body, so it does not count.
