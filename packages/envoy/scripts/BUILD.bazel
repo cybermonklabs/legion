@@ -22,6 +22,14 @@ harness_test(
 )
 
 harness_test(
+    name = "serve_dispatch_test",
+    size = "small",
+    src = "serve-dispatch.test.sh",
+    data = ["serve-dispatch.sh"],
+    tags = ["block-network"],
+)
+
+harness_test(
     name = "scoped_daemon_proof_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
@@ -72,6 +80,7 @@ harness_test(
         "card_questions.py",
         "card_questions_launcher_test.py",
         "lib/pg-url.sh",
+        "serve-dispatch.sh",
         "//scripts/e2e/lib:reads_envoy_scripts",
     ],
     tags = ["block-network"],
@@ -183,6 +192,7 @@ filegroup(
         "lib/nats-host.sh",
         "lib/pg-url.sh",
         "nats-server-stamp.sh",
+        "serve-dispatch.sh",
         "//bazel/go:nats_server_stamp.bzl",
     ],
     visibility = ["//packages/pi-legion:__pkg__"],
@@ -195,6 +205,7 @@ filegroup(
         "lib/nats-host.sh",
         "lib/pg-url.sh",
         "lib/rig-banner.sh",
+        "serve-dispatch.sh",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
@@ -209,6 +220,7 @@ filegroup(
         "lib/pg-url.sh",
         "lib/project-access-stack.sh",
         "lib/rig-banner.sh",
+        "serve-dispatch.sh",
         "//packages/dispatch:e2e/acceptance/dispatch-lines.jq",
         "//scripts/e2e/lib:credential_guard",
     ],
@@ -1223,6 +1235,16 @@ exports_files(
         "lastseqfault-without-fix.sh",
     ],
     visibility = ["//packages/envoy/internal/lastseqfault:__subpackages__"],
+)
+
+exports_files(
+    ["serve-dispatch.sh"],
+    visibility = [
+        "//docs/site:__pkg__",
+        "//packages/dispatch:__pkg__",
+        "//packages/envoy-client:__pkg__",
+        "//scripts:__pkg__",
+    ],
 )
 
 exports_files(

@@ -493,7 +493,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   The keeper never lowers the replica count or the byte limit.
   A concurrent start can write back earlier settings because JetStream's update has no compare-and-swap, so use the same values on each shared listener.
   Edge listeners and Dispatch do not create or reconcile the notification stream.
-  Dispatch uses `ENVOY_NATS_REPLICAS` only for its webhook redelivery bucket and reads no `ENVOY_STREAM_MAX_BYTES`.
+  Dispatch reads neither `ENVOY_NATS_REPLICAS` nor `ENVOY_STREAM_MAX_BYTES`: it only opens its webhook redelivery bucket, which the topology Job makes.
   A start that moves the role lanes off a stream an older listener created with them (`migrateRoleLanesOffStream`) lists the stream's consumers with a paginated request of this repository's own, `$JS.API.CONSUMER.NAMES` with its offset (`bus.StreamConsumerNamesSubject`), on the connection that ensures the stream, which at a start is the one the client is installing, before it is the client's, under the ensure's context and the client's request wait.
   nats.go's listing methods (`ConsumerNames` and the like) end their list at a page that fails, with nothing to say so; a coded, denied or unanswered page, and an answer that holds less than the page its count says it holds, returns its failure to the migration instead, which never reads a failed list as an empty one.
   The listener's and Dispatch's grants and that of the listener beside Dispatch hold the read of the names (`natsgrant.Listener`, `natsgrant.Dispatch`, `natsgrant.DispatchListener`); of the programs that start a stream, no other's grant does.

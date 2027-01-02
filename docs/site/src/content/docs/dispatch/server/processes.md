@@ -31,8 +31,8 @@ After confirmation, the database refuses registration below block schema 25, eve
 
 **A rollout that adds a project to `DISPATCH_PARENT_STATUS_RULE_PROJECTS` leaves a window until the last process of the previous configuration stops.**
 An older build, or any build that does not list the project, can still accept writes that break the rule there after the new process repairs its trees.
-The next `envoy-dispatch migrate` run, step-off start, or step-on start of a process whose roles include `worker` repairs them ([The parent status repair](#parent-status-repair)).
-A restart of a step-on process without `worker`, such as an `api` pod, repairs nothing.
+The next `envoy-dispatch migrate` run, or the next start of a process whose roles include `worker`, repairs them ([The parent status repair](#parent-status-repair)).
+A restart of a process without `worker`, such as an `api` pod, repairs nothing.
 
 A model or thinking switch is a person's one-line direct post `/model <value>` or `/effort <value>`, as the live view sends.
 It must be a person's own Send or Aside, not one an agent wrote for them, on no issue and no broadcast's copy.
@@ -123,7 +123,7 @@ What several processes share, and what each keeps of its own:
   It checks before each batch, and a batch that has started finishes.
 
 - <a id="parent-status-repair"></a>The parent status repair reopens each closed issue of a listed project with an open descendant, and changes no links.
-  A read or reopen that fails in the parent status repair, other than by a stop signal, ends the migrate run or the step-off boot with exit 1 and writes no new receipt: on Kubernetes the migrate Job's failure stops the Deployment's update (elsewhere, do not roll out after a failed run), and a failed step-off boot keeps that process from serving.
+  A read or reopen that fails in the parent status repair, other than by a stop signal, ends the migrate run with exit 1 and writes no new receipt: on `gcp:Dispatch` the migrate Job's failure stops the Deployment's update (elsewhere, do not roll out after a failed run).
   Fix the failure and run it again.
   To restore serving with the rule disabled for the affected project, remove its key from `DISPATCH_PARENT_STATUS_RULE_PROJECTS` and run it again.
   If the open descendant of an issue that the repair could not reopen should be closed, or no longer belongs below that issue, close it or change its parent before retrying the repair.
@@ -352,7 +352,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 - **Posts beside the build before this one.**
   Every stored message is a comment with the same id, and triggers carry each act of the build before this one, which still reads and writes messages, from a message to its comment ([store README](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md), "Every stored message is a comment with the same id").
   Nothing that either build stores is lost, since the comments keep every post.
-  A process of this build serves only once the copy of the moved posts is done, whatever its roles: `envoy-dispatch migrate`, or a step-off boot before it listens, runs it after every migration as its first release pass (`moved-posts-copy`, `store.CopyMovedPosts`), and `/readyz` and `migrate wait` name `pass moved-posts-copy` until then.
+  A process of this build serves only once the copy of the moved posts is done, whatever its roles: `envoy-dispatch migrate` runs it after every migration as its first release pass (`moved-posts-copy`, `store.CopyMovedPosts`), and `/readyz` and `migrate wait` name `pass moved-posts-copy` until then.
   Each delete, and each attempt at an old message's own recipient, goes back to the message, so the earlier build shows no deleted text and does not run a taken command again.
   A rollback starts the earlier build and runs no down script.
   While the two serve, or after a rollback, each sees the other's posts with these costs:

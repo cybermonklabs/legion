@@ -60,6 +60,7 @@ _RUNTIME_READS = {
     "test/fixtures/standalone-nkey.conf": "src/__tests__/standalone-nkey.test.ts",
     "test/gated-cli.ts": "test/gated-step.ts",
     ":kind_at_cut_recordings": "test/kind-at-cut/recordings.ts",
+    "//packages/envoy/scripts:serve-dispatch.sh": "test/dispatch-stack.ts",
     "//scripts/e2e/lib:dispatch-log-line.ts": "test/ci-results-stack.ts",
 }
 
@@ -884,6 +885,7 @@ _RELEASE_ONE_STACK_DATA = _STALL_DATA + _TEST_SUPPORT + [
     _RELEASE_ONE_BASE,
     "//packages/dispatch:web_dist",
     "//packages/envoy/scripts:dispatch-build-pins.txt",
+    "//packages/envoy/scripts:serve-dispatch.sh",
     ":release_one_pi_envoy_plugin",
     "//packages/pi-envoy:wss_test_support",
     "//packages/pi-shared:test_support",
@@ -1027,6 +1029,7 @@ filegroup(
         exclude = ["**/*.test.ts"],
     ) + [
         ":srcs",
+        "//packages/envoy/scripts:serve-dispatch.sh",
         "//packages/test-fixtures:srcs",
     ],
     visibility = ["//visibility:public"],

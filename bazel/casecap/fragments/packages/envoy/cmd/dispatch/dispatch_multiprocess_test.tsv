@@ -16,8 +16,8 @@
 ["TestAPageUpdateOutsideTheSchemaHasNoEffectOnEitherProcess"]	300
 ["TestAPersonalTokensExpiryOnTheRunningServer"]	300
 ["TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce"]	300
-["TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables"]	300
 ["TestAProcessThatResumesBesideAPeerWhoseKeySetItDoesNotShareDoesNotServeBesideIt"]	300
+["TestAProcessWaitingForAdmissionBindsNoDurable"]	300
 ["TestAProcessWhoseKeySetALivePeerDoesNotShareRefusesToStart"]	300
 ["TestAPublisherCutFromNATSHandsOverWithin10Seconds"]	300
 ["TestAPublisherKilledMidBatchAndRestartedPublishesTheIssuesCommentsInOrderWithin10Seconds"]	300

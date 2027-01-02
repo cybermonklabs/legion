@@ -556,7 +556,7 @@ func (s *e2eServer) listedProofs(t *testing.T) []e2eObservation {
 func (r *e2eRig) requireRefusedStart(t *testing.T, databaseURL, what string, settings map[string]string, naming string) {
 	t.Helper()
 	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{
-		Binary: r.binary, Env: settings, Without: []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"},
+		WithoutStep: true, Binary: r.binary, Env: settings, Without: []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"},
 	})
 	served := testwait.Until(t, "Dispatch to exit or serve after a start with "+what, func() (bool, bool) {
 		if logLine(listeningMessage).in(process.Output.String()) {

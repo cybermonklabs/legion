@@ -18,6 +18,21 @@ services:
         fi
         [ -n "$${NATS_SERVICE_TOKEN_FILE}" ] || unset NATS_SERVICE_TOKEN_FILE
         [ -n "$${DISPATCH_NATIVE_NATS_URLS}" ] || unset DISPATCH_NATIVE_NATS_URLS
+        if [ "$$#" -eq 0 ]; then
+          stopped='' step=''
+          stop_step() {
+            stopped=1
+            [ -z "$$step" ] || { kill -TERM "$$step"; sleep 1; kill -TERM "$$step"; } 2>/dev/null || :
+          }
+          trap stop_step TERM INT
+          /usr/local/bin/envoy-dispatch migrate &
+          step=$$!
+          [ -z "$$stopped" ] || stop_step
+          while wait "$$step"; status=$$?; kill -0 "$$step" 2>/dev/null; do :; done
+          trap - TERM INT
+          [ -z "$$stopped" ] || exit 143
+          [ "$$status" -eq 0 ] || exit "$$status"
+        fi
         exec /usr/local/bin/envoy-dispatch "$$@"
       - envoy-dispatch
     restart: unless-stopped

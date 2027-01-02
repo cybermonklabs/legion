@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"fmt"
 	"maps"
 	"slices"
@@ -9,13 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/envoybus"
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 type integerSettingCase struct {
@@ -78,32 +73,6 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 		"DISPATCH_LISTEN_FD": func(t *testing.T) {
 			descriptor, _ := listeningFD(t, "tcp4", "127.0.0.1:0")
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_LISTEN_FD", descriptor)
-		},
-		"ENVOY_NATS_REPLICAS": func(t *testing.T) {
-			startsThenRefusesThePlus(t, signInEnvironment(nil), envoybus.ReplicasEnvVar, "3")
-			database := storetest.Open(t)
-			_, url := testnats.Start(t)
-			key, pemText := githubtest.Key(t)
-			github := githubtest.NewWebhook(t, &key.PublicKey, replicasTestClientID, nil)
-			redeliver := func(value string) (int, string) {
-				var stdout bytes.Buffer
-				code := redeliverWebhooks(t.Context(), []string{"--since", "1h", "--dry-run"}, envGetter(map[string]string{
-					"NATS_URLS":                url,
-					"DATABASE_URL":             database.Pool.Config().ConnString(),
-					"XDG_CONFIG_HOME":          t.TempDir(),
-					"DISPATCH_APP_CLIENT_ID":   replicasTestClientID,
-					"DISPATCH_APP_PEM_B64":     pemText,
-					"DISPATCH_GITHUB_API_BASE": github.URL(),
-					envoybus.ReplicasEnvVar:    value,
-				}), &stdout, envoybustest.Logger(t))
-				return code, stdout.String()
-			}
-			if code, stdout := redeliver("1"); code != 0 {
-				t.Fatalf("redeliver-webhooks with %s=1: exit %d, stdout %q; want 0, so that the plus below is the one fault", envoybus.ReplicasEnvVar, code, stdout)
-			}
-			if code, stdout := redeliver("+1"); code != 1 || !strings.Contains(stdout, "redeliver-webhooks: "+refusal(envoybus.ReplicasEnvVar, "+1")) {
-				t.Errorf("redeliver-webhooks with %s=+1: exit %d, stdout %q; want 1 and a refusal holding %s", envoybus.ReplicasEnvVar, code, stdout, refusal(envoybus.ReplicasEnvVar, "+1"))
-			}
 		},
 		"DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND", "2097152")

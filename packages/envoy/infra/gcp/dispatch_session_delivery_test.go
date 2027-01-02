@@ -32,7 +32,6 @@ func TestTheComponentRendersTheSessionDelivery(t *testing.T) {
 
 	t.Run("each role entry and the migrate Job", func(t *testing.T) {
 		args := dispatchRoleArgs()
-		args.MigrateStep = true
 		args.SessionDelivery = "envoy"
 		m := renderDispatchRoles(t, args)
 		for pod, env := range map[string]map[string]any{

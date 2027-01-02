@@ -61,7 +61,7 @@ A clone copies the template's files between two checkpoints, which took about 80
 So two spare makers (`testdb.Template`'s `makeSpares`) each make a clone of `Main`'s prefix ahead of the test that asks for one, on the admin connections no drop holds, and `Main` drops the spares they hold when the run ends; a clone of another prefix is made when it is asked for.
 
 A scratch Dispatch that `internal/daemon`'s tests start from this process's build starts on a file copy of one template database, with JIT off, at a URL of `testdb.DatabaseURL` with no pgxpool key, because a child process reads it (`scratchDispatchClone`).
-A boot on an empty database runs Dispatch's newest migration baseline and then each migration file the baseline does not name before it serves.
+`envoy-dispatch migrate` on an empty database runs Dispatch's newest migration baseline and then each migration file the baseline does not name, before the server starts.
 The template's build deletes the `duty_passes` rows its boot wrote, so a copy's periodic duties run at its boot as a fresh database's do.
 It deletes the `duty_holds` rows too: its Dispatch can be stopped while it takes a hold, and a copy that kept the row would wait until that hold runs out.
 A build that fails fails its test and every later test that asks for the template, with its error, and no test falls back to an empty database.
@@ -197,7 +197,7 @@ A `Built` copies its `From`'s template, or Open's where `From` is nil, or `templ
 Two `Built` templates that share one `From` copy one template of it, made once.
 
 Each database `storetest` hands out, and each store a test opens with `store.Open` and no option, builds each marked build of a table at or below `store.LargeTableBytes` in the step with no budget.
-Only the server's open, `envoy-dispatch migrate`'s and an operator's command's give the step its budget (`store.WithIndexBuildBudget`), so a test under CI's load never finds a small index owed, and an open that a test adds needs no option.
+Only the opens of `envoy-dispatch migrate` and of an operator's command give the step its budget (`store.WithIndexBuildBudget`), so a test under CI's load never finds a small index owed, and an open that a test adds needs no option.
 The size split applies to every open: a test's tables stay at or below the bound, unless the test gives a lower one (`store.WithLargeTableBytes`, in a build with `testhooks`, or `DISPATCH_TEST_LARGE_TABLE_BYTES` for a Dispatch process it starts), and then its marked builds of larger tables are recorded as owed.
 
 `DISPATCH_TEST_WITHOUT_OWABLE_INDEXES=1` gives a test a database as a deployment's is while the background job still owes the indexes of the marked builds (`store.Store.OwableIndexes`), so the server's reads of their tables, and the migrations after them, run without those indexes.

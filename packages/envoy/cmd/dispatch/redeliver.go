@@ -34,7 +34,7 @@ const serverSweepAppID = 0
 
 var errNATSClosed = errors.New("the NATS connection that holds the sweep's state is closed for good; run the command again")
 
-func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, replicas int, hook string, appID int64, counted *githubrate.Counter,
+func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, hook string, appID int64, counted *githubrate.Counter,
 	conditional *githubapp.ConditionalReads) (*redeliver.Sweeper, error) {
 	if natsClient == nil {
 		return nil, nil
@@ -53,7 +53,7 @@ func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.App
 		if !natsClient.Connected() {
 			return bus.KeyValue{}, errors.New("NATS is not connected, so the sweep's state cannot be opened yet")
 		}
-		return redeliver.OpenState(ctx, natsClient.Conn, natsClient.JS(), replicas)
+		return redeliver.OpenState(ctx, natsClient.Conn, natsClient.JS())
 	}
 	return &redeliver.Sweeper{GitHub: github, Hook: hook, Open: open, AwaitNATS: natsClient.AwaitConnected, Limits: limits,
 		ReportHold: github.ReportCallerHold(string(githubreads.WebhookRedelivery)), AppScope: scope, Logger: slog.Default(), Pace: redeliveryPace}, nil
@@ -140,11 +140,6 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintf(out, "redeliver-webhooks: load envoy config: %v\n", err)
 		return 1
 	}
-	replicas, err := natsReplicas(env)
-	if err != nil {
-		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
-		return 1
-	}
 	credential, err := subcommandBusCredential(env)
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
@@ -174,7 +169,7 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 	if *continuous {
 		appID = serverSweepAppID
 	}
-	sweeper, err := webhookSweeper(natsClient, database, app, gitHubAPIBase, replicas, hook, appID, nil, nil)
+	sweeper, err := webhookSweeper(natsClient, database, app, gitHubAPIBase, hook, appID, nil, nil)
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
 		return 1

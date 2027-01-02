@@ -231,8 +231,9 @@ start_server() {
   )
   if [ -n "${two_builds_kept[$port]:-}" ]; then
     setting_flags "${settings[@]}" "$@"
-    start_kept "$name" "${two_builds_kept[$port]}" DISPATCH_LISTEN_FD "${setting_flags[@]}" -- "$binary"
+    start_kept "$name" "${two_builds_kept[$port]}" DISPATCH_LISTEN_FD "${setting_flags[@]}" \
+      -- "$root/packages/envoy/scripts/serve-dispatch.sh" "$binary"
   else
-    start_with_settings "$name" "${settings[@]}" "$@" -- "$binary"
+    start_with_settings "$name" "${settings[@]}" "$@" -- "$root/packages/envoy/scripts/serve-dispatch.sh" "$binary"
   fi
 }

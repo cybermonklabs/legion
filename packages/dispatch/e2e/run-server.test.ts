@@ -12,7 +12,8 @@ const legacy =
 async function launch(
   settings: readonly string[],
   inputs: Readonly<Record<string, string>> = {},
-  probe?: { readonly exit: number; readonly diagnostic: string }
+  probe?: { readonly exit: number; readonly diagnostic: string },
+  stepExit = 0
 ) {
   const root = scratch();
   const binary = join(root, "dispatch");
@@ -22,6 +23,7 @@ async function launch(
   );
   writeFileSync(join(root, "probe-exit"), String(probe?.exit ?? 0));
   writeFileSync(join(root, "probe-error"), probe?.diagnostic ?? "");
+  writeFileSync(join(root, "step-exit"), String(stepExit));
   writeFileSync(
     binary,
     `#!/bin/bash
@@ -33,8 +35,13 @@ if [ "\${1:-}" = settings ]; then
   if [ "$(cat "$root/probe-exit")" = 0 ]; then cat "$root/settings"; fi
   exit "$(cat "$root/probe-exit")"
 fi
-env -0 > "$root/environment"
-printf serving > "$root/serving"
+if [ "$*" = "migrate --help" ]; then
+  env -0 > "$root/help-environment"
+  exit "$(cat "$root/probe-exit")"
+fi
+env -0 > "$root/\${1:-serve}-environment"
+printf '%s\\n' "\${1:-serve}" >> "$root/calls"
+if [ "\${1:-}" = migrate ]; then exit "$(cat "$root/step-exit")"; fi
 `,
     { mode: 0o755 }
   );
@@ -61,26 +68,44 @@ printf serving > "$root/serving"
     new Response(child.stderr).text(),
   ]);
   if (code === 124 || code === 137) throw new Error(`launcher did not end: ${stderr}`);
-  const environment: Record<string, string> = {};
-  if (existsSync(join(root, "environment"))) {
-    for (const entry of readFileSync(join(root, "environment"), "utf8").split("\0")) {
+  const environmentOf = (call: "help" | "migrate" | "serve") => {
+    const environment: Record<string, string> = {};
+    const path = join(root, `${call}-environment`);
+    if (!existsSync(path)) return environment;
+    for (const entry of readFileSync(path, "utf8").split("\0")) {
       const equal = entry.indexOf("=");
       if (equal !== -1) environment[entry.slice(0, equal)] = entry.slice(equal + 1);
     }
-  }
+    return environment;
+  };
+  const calls = existsSync(join(root, "calls"))
+    ? readFileSync(join(root, "calls"), "utf8").trim().split("\n")
+    : [];
   return {
     binary,
+    calls,
     code,
-    environment,
+    environment: environmentOf("serve"),
+    helpEnvironment: environmentOf("help"),
     probed: existsSync(join(root, "probed")),
-    served: existsSync(join(root, "serving")),
+    served: calls.includes("serve"),
     stderr,
+    stepEnvironment: environmentOf("migrate"),
     stdout,
   };
 }
 
 const local = { DISPATCH_E2E_EMBEDDER: "1" };
 const hooks = ["DISPATCH_TEST_HOOKS", "DISPATCH_TEST_EMBEDDER_OFF", "DISPATCH_TEST_SETTLE_DELAY"];
+const iapPair = {
+  DISPATCH_E2E_IDENTITY: "iap",
+  DISPATCH_E2E_IAP_AUDIENCE: "fixture-audience",
+  DISPATCH_E2E_SIGNING_KEY: "fixture-key",
+  DISPATCH_E2E_NATS_URLS: "nats://127.0.0.1:17008",
+  DISPATCH_E2E_PROCESSES: "2",
+  DISPATCH_E2E_PORT: "17000",
+  DISPATCH_E2E_SERVER_PORT: "17001",
+};
 const testNames = (env: Readonly<Record<string, string>>) =>
   Object.keys(env)
     .filter((name) => name.startsWith("DISPATCH_TEST_"))
@@ -178,6 +203,50 @@ test("the known legacy unknown-settings response keeps runtime hook compatibilit
   expect(result.code).toBe(0);
   expect(result.environment.DISPATCH_TEST_HOOKS).toBe("1");
   expect(result.environment.DISPATCH_TEST_EMBEDDER_OFF).toBe("1");
+});
+
+test("a binary without the step starts alone", async () => {
+  const result = await launch([], {}, { exit: 2, diagnostic: legacy });
+  expect(result.code).toBe(0);
+  expect(result.calls).toEqual(["serve"]);
+  expect(result.environment.DISPATCH_MIGRATE_STEP).toBeUndefined();
+});
+
+test("the step makes the server's database ready before the server starts", async () => {
+  const result = await launch([], local);
+  expect(result.code).toBe(0);
+  expect(result.calls).toEqual(["migrate", "serve"]);
+  expect(result.stepEnvironment.DATABASE_URL).toBe("postgres://127.0.0.1/launcher_fixture");
+  expect(result.stepEnvironment.DISPATCH_WEB_DIST).toBe(result.environment.DISPATCH_WEB_DIST);
+  expect(result.environment.DISPATCH_MIGRATE_STEP).toBe("on");
+});
+
+test("the step gets the settings of the server", async () => {
+  const result = await launch(hooks, local);
+  expect(result.stepEnvironment.DISPATCH_TEST_SETTLE_DELAY).toBe(
+    result.environment.DISPATCH_TEST_SETTLE_DELAY
+  );
+  expect(result.stepEnvironment.DISPATCH_SPEC_ROOTS).toBe(result.environment.DISPATCH_SPEC_ROOTS);
+  expect(result.stepEnvironment.DISPATCH_SPEC_ROOTS).toBe("STE-1");
+});
+
+test("a step that fails serves nothing", async () => {
+  const result = await launch([], local, undefined, 3);
+  expect(result.code).toBe(3);
+  expect(result.calls).toEqual(["migrate"]);
+});
+
+test("the IAP pair's step has the settings that make its test executable answer", async () => {
+  const result = await launch([], iapPair);
+  expect(result.code).toBe(0);
+  expect(result.calls).toEqual(["migrate", "serve"]);
+  for (const environment of [result.helpEnvironment, result.stepEnvironment]) {
+    expect(environment).toMatchObject({
+      DISPATCH_E2E_IAP_FIXTURE_SERVE: "1",
+      DISPATCH_E2E_IAP_KEY_SET_URL: "http://127.0.0.1:17000/_iap/keys",
+      GO_TEST_WRAP: "0",
+    });
+  }
 });
 
 for (const probe of [
@@ -291,21 +360,13 @@ test("two processes on one database are refused without the bus between them", a
 });
 
 test("a refused binary is not asked to migrate the database", async () => {
-  const result = await launch([], { DISPATCH_E2E_MIGRATE_STEP: "1" });
+  const result = await launch([]);
   expect(result.code).toBe(2);
-  expect(result.served).toBe(false);
+  expect(result.calls).toEqual([]);
 });
 
 test("the IAP test executable is never asked for its settings", async () => {
-  const result = await launch([], {
-    DISPATCH_E2E_IDENTITY: "iap",
-    DISPATCH_E2E_IAP_AUDIENCE: "fixture-audience",
-    DISPATCH_E2E_SIGNING_KEY: "fixture-key",
-    DISPATCH_E2E_NATS_URLS: "nats://127.0.0.1:17008",
-    DISPATCH_E2E_PROCESSES: "2",
-    DISPATCH_E2E_PORT: "17000",
-    DISPATCH_E2E_SERVER_PORT: "17001",
-  });
+  const result = await launch([], iapPair);
   expect(result.code).toBe(0);
   expect(result.served).toBe(true);
   expect(result.probed).toBe(false);

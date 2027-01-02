@@ -276,7 +276,7 @@ var (
 	Migration = Row{
 		Name: "migration", Key: single(literal(MigrationKey)), Modes: Tried, Scopes: Session | Transaction, Extent: Deployment,
 		Guards:     "Application and recording of Dispatch schema migrations, including concurrent index builds; a batch of the key fill tries it shared beside its turn (store's takeBatchTurn), so it fills nothing while a migration holds it.",
-		Why:        "Booting runners must not apply the same migration twice, and a migration can span more than one transaction.",
+		Why:        "Two runners must not apply the same migration twice, and a migration can span more than one transaction.",
 		Statements: []Statement{{Tried, Session, migrationSQL}, {Tried, Transaction, migrationSharedTry}}, unlockSQL: migrationUnlock,
 		StatementCaptures: []StatementCapture{{Tried | Shared, Transaction, "ac6d4737"}},
 	}
