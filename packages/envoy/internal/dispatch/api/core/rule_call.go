@@ -39,11 +39,11 @@ func (caller RuleCaller) WithViewer(ctx context.Context, q Queryer) (RuleCaller,
 	return caller, nil
 }
 
-// Reader is the caller as the reader of rows, with the sight that the context holds for it, or its
-// own where the context holds none.
+// Reader is the caller as the reader of rows, with the sight that the request has read, or its own
+// where it has read none.
 func (caller RuleCaller) Reader(ctx context.Context) model.Actor {
 	viewer := caller.Viewer
-	if held, carried := ViewerFrom(ctx); carried {
+	if held, read := ReadViewerFrom(ctx); read {
 		viewer = held
 	}
 	reader := caller.Actor.Reader()

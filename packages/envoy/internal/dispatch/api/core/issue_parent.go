@@ -65,9 +65,9 @@ type dependencyKey struct {
 }
 
 // DependencySight says of an issue that ReadDependencyKeys read whether the request's viewer sees it and
-// caller covers it. A request that holds no viewer gets an error.
+// caller covers it. A request whose viewer nobody has read gets an error.
 func DependencySight(ctx context.Context, caller ProjectTie) (func(named dependencyKey) bool, error) {
-	if _, held := ViewerFrom(ctx); !held {
+	if _, read := ReadViewerFrom(ctx); !read {
 		return nil, errors.New("api: issues were looked up by key on a request that holds no viewer")
 	}
 	seen, credential := ReferenceSeen(ctx), ListedCredential(ctx, caller)

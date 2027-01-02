@@ -29,4 +29,6 @@ var KeptNamesReadableQueryForTest = keptNamesReadableQuery
 
 var KeptPlacesOfForTest = keptPlacesOf
 
+var KeptAnswerForTest = (*Server).keptAnswerFor
+
 var UndecodableRoutesForTest = UndecodableRoutes

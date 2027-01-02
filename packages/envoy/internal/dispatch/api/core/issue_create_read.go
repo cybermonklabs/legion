@@ -13,8 +13,8 @@ import (
 )
 
 func RequireCreateProject(ctx context.Context, q Queryer, caller IssueWriter, project string) error {
-	viewer, carried := ViewerFrom(ctx)
-	if !carried {
+	viewer, read := ReadViewerFrom(ctx)
+	if !read {
 		var err error
 		if viewer, err = access.Resolve(ctx, q, caller.Caller); err != nil {
 			return err

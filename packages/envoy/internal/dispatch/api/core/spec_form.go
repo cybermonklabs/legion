@@ -422,7 +422,7 @@ func (f SpecForm) ApprovalDocuments(ctx context.Context, q Queryer, terms TermsH
 }
 
 func (f SpecForm) CarryBreaksForm(ctx context.Context, tx pgx.Tx, request *model.AskApproval, document model.AskApprovalDocument) (bool, error) {
-	if _, read := cachedViewerFrom(ctx, false); !read && len(f.Roots) != 0 {
+	if _, read := ReadViewerFrom(ctx); !read && len(f.Roots) != 0 {
 		var err error
 		ctx, err = deferredCarryViewer(ctx, tx, document)
 		if err != nil {

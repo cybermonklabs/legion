@@ -112,6 +112,8 @@ const TokenExpiresHeaderForTest = TokenExpiresHeader
 
 var ViewerFromForTest = ViewerFrom
 
+var ReadViewerFromForTest = ReadViewerFrom
+
 type WriteRecipientFieldsForTest = WriteRecipientFields
 
 var AdmitCallerForTest = AdmitCaller

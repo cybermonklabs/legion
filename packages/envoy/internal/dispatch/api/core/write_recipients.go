@@ -173,7 +173,7 @@ func (s *Server) subscribersOutOfSight(ctx context.Context, interests []listener
 const writeEventProjects = `select e.id, coalesce(e.project_key, i.project_key, ar.project_key, '')` + eventFrom + ` where e.id = any($1)`
 
 func (s *Server) seenWriteEvents(ctx context.Context, ids []int64) ([]int64, error) {
-	if len(ids) == 0 || !ViewerHidesRows(ctx) {
+	if !ViewerHidesRows(ctx) {
 		return ids, nil
 	}
 	defer AuthTimeOf(ctx).Span()()
@@ -195,11 +195,16 @@ func (s *Server) seenWriteEvents(ctx context.Context, ids []int64) ([]int64, err
 
 func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteRecipients {
 	answer := &model.WriteRecipients{Known: true, Items: []model.WriteRecipient{}, EventIDs: []int64{}}
+	if len(ids) == 0 {
+		return answer
+	}
+	viewer, unread := s.RequestViewer(ctx)
+	limited := unread != nil || !viewer.Open
 	visible, err := s.seenWriteEvents(ctx, ids)
 	if err != nil {
 		slog.Warn("dispatch: read which of a write's events its caller sees", "events", ids, "error", err)
-		answer.Known = false
 	}
+	answer.Known = err == nil && !limited
 	if len(visible) == 0 {
 		return answer
 	}
@@ -213,11 +218,9 @@ func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteR
 	selected, err := s.Deps.ResolveWriteDestinations(ctx, envoy, ids)
 	if err != nil {
 		slog.Warn("dispatch: read whom a write's events reach", "events", ids, "error", err)
+		answer.Known = false
 	}
 	subscribed := s.subjectInterests(envoy, selected)
-	viewer, unread := s.RequestViewer(ctx)
-	limited := unread != nil || !viewer.Open
-	answer.Known = err == nil && !limited
 	var gathered []gatheredRecipient
 	filter := namedPeopleFilter{ctx: ctx, q: s.Deps.Store.Pool, viewer: viewer}
 	var pendingPeople []model.WriteRecipient

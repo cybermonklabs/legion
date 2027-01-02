@@ -128,7 +128,7 @@ func (s *Server) addListedIssueFields(ctx context.Context, tx pgx.Tx, items []is
 	if !include.InSnapshot() || len(items) == 0 {
 		return nil
 	}
-	if _, held := core.ViewerFrom(ctx); !held {
+	if _, read := core.ReadViewerFrom(ctx); !read {
 		return core.ErrNoRequestViewer
 	}
 	keys := make([]string, len(items))

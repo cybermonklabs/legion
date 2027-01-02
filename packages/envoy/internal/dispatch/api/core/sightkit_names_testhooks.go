@@ -94,6 +94,7 @@ var (
 	ProvesServiceAloneForTest        = sightkit.ProvesServiceAloneForTest
 	ReadSightRowForTest              = sightkit.ReadSightRowForTest
 	ReadTaskPlanHolderForTest        = sightkit.ReadTaskPlanHolderForTest
+	ReadViewerFromForTest            = sightkit.ReadViewerFromForTest
 	SeenAskStatementForTest          = sightkit.SeenAskStatementForTest
 	ServesServiceTokenForTest        = sightkit.ServesServiceTokenForTest
 	SessionRecordsMissForTest        = sightkit.SessionRecordsMissForTest

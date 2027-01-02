@@ -1976,6 +1976,9 @@ The six share one module, which pins their dependency versions, and one image; t
   A publish pass ends at the first failure so announcements reach the stream in their order.
   A process that freezes while publishing keeps the session lock until its connection ends; the idle-transaction limit does not release it.
 
+- A request whose viewer nobody has read, or that carries none, sees no project (`ViewerFrom`, `internal/dispatch/api/core/sightkit/sight.go`), and the first such ask of each route writes an error line.
+  Only work behind which no request stands sees everything.
+  `ReadViewerFrom` tells whether the viewer has been read, for code that then refuses or reads a viewer of its own.
 - A route that no limited member needs, because neither the web page nor the `dispatch` command calls it, sets `FullMembersOnly` beside its sight class (`internal/dispatch/platform/routing/policy.go`).
   A limited member, also with a personal token, gets `403 RESTRICTED_MEMBER` there before any layer reads a row, so the answer is the same whether or not the row exists (`HoldToFullMembers`, `internal/dispatch/api/access/sight.go`).
   A caller rule that is judged early (`GateCallerRule`), as the one for a Legion daemon is, stands before it, so a limited member whom it refuses gets that rule's refusal.

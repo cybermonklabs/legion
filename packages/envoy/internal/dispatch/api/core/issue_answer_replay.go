@@ -50,8 +50,10 @@ func withoutKeptIssueEligibility(ctx context.Context, body []byte) ([]byte, erro
 
 func withoutKeptPriorities(ctx context.Context, status int, body []byte, kept apirefusal.Form) ([]byte, error) {
 	route, mounted := MountedRoute(ctx)
-	_, limited := RestrictedPersonViewer(ctx)
-	if !limited || !mounted || !answersIssue(route.Shape) && !refusesOverIssues(route.Shape, status) {
+	if !mounted || !answersIssue(route.Shape) && !refusesOverIssues(route.Shape, status) {
+		return body, nil
+	}
+	if _, limited := RestrictedPersonViewer(ctx); !limited {
 		return body, nil
 	}
 	if status >= http.StatusBadRequest {
@@ -116,7 +118,7 @@ func withoutIssueEligibility(stored []byte) ([]byte, error) {
 
 func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, named string, status int, body []byte, kept refusalform.Form) ([]byte, error) {
 	route, mounted := MountedRoute(ctx)
-	if !mounted || !ViewerHidesRows(ctx) || !answersIssue(route.Shape) && !refusesOverIssues(route.Shape, status) {
+	if !mounted || !answersIssue(route.Shape) && !refusesOverIssues(route.Shape, status) || !ViewerHidesRows(ctx) {
 		return body, nil
 	}
 	refused := status >= http.StatusBadRequest

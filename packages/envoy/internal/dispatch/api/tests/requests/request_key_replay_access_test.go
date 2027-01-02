@@ -24,10 +24,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func keptMember(t *testing.T, body []byte, path ...string) json.RawMessage {
@@ -728,5 +731,40 @@ func TestAKeptAnswerLessItsUnreadableNamesKeepsEveryOtherByte(t *testing.T) {
 				t.Fatalf("the answer less its unreadable names is\n  %s\nwant\n  %s", got, row.want)
 			}
 		})
+	}
+}
+
+func TestAKeptAnswerIsCutByItsTypeWhateverTheSightClassOfItsRoute(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	apitest.SeedExec(t, database, "a project that the limited member does not see", `
+		insert into projects (key, name, default_assignee, owner, visibility)
+		values ('FERRY', 'FERRY', 'stranger', 'stranger@example.com', 'private')`)
+	server := usecases.Of(&core.Server{Deps: core.Deps{Store: database}})
+	limited := model.Viewer{Person: "alice", Restricted: true}
+	status, kept := http.StatusCreated, []byte(`{"id":7,"spec_form":{"root":"a-root"}}`+"\n")
+	for _, row := range []struct {
+		name     string
+		response any
+		viewer   model.Viewer
+		whole    bool
+	}{
+		{"an approval request, to a limited member", documents.ApprovalRequestV2{}, limited, false},
+		{"an approval request, to a person who sees every project", documents.ApprovalRequestV2{}, model.Viewer{Person: "alice", Open: true}, true},
+		{"an answer of a type that has no cut, to a limited member", []string{}, limited, true},
+	} {
+		for _, sight := range []routing.SightClass{routing.SightOwn, routing.SightDeployment, routing.SightPath} {
+			route := &core.ApiRoute{RouteRow: core.RouteRow{Sight: sight, Shape: core.RouteShape{Response: row.response}}}
+			repeat := httptest.NewRequest(http.MethodPost, "http://dispatch.test/ferries", nil)
+			ctx := context.WithValue(repeat.Context(), core.MountKey{}, &core.Mount{Name: "POST /ferries", Route: route})
+			repeat = repeat.WithContext(core.WithHeldViewer(ctx, row.viewer))
+			answer, err := usecases.KeptAnswerForTest(server, repeat, core.HeldRequestKey{Status: &status, Kept: true, Response: kept})
+			if err != nil {
+				t.Fatalf("%s, %s: %v", sight, row.name, err)
+			}
+			if whole := bytes.Equal(answer, kept); whole != row.whole || bytes.Contains(answer, []byte("spec_form")) != row.whole {
+				t.Errorf("%s, %s: the repeat answers %s, want the whole kept answer: %t", sight, row.name, answer, row.whole)
+			}
+		}
 	}
 }

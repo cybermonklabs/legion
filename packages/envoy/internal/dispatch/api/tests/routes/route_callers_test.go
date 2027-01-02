@@ -902,7 +902,7 @@ func callerRuleAdmits(s *api.ServerForTest, route core.ApiRouteForTest, r *http.
 	}
 	api.ServerGateCallerRuleForTest(s, route, func(w http.ResponseWriter, r *http.Request) {
 		early = true
-		if _, read := core.ViewerFromForTest(r.Context()); !read && api.ServerDepsForTest(s).Store != nil {
+		if _, read := core.ReadViewerFromForTest(r.Context()); !read && api.ServerDepsForTest(s).Store != nil {
 			r = core.RequestWithViewerForTest(r, actor)
 			_, _ = api.ServerRequestViewerForTest(s, r.Context())
 		}

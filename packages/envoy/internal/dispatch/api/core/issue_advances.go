@@ -117,7 +117,7 @@ func WithholdHiddenAdvances(ctx context.Context, q store.Queryer, issues ...*mod
 
 func withoutKeptHiddenAdvances(ctx context.Context, q store.Queryer, status int, body []byte) ([]byte, error) {
 	route, mounted := MountedRoute(ctx)
-	if !mounted || !ViewerHidesRows(ctx) || !answersIssue(route.Shape) && !refusesOverIssues(route.Shape, status) {
+	if !mounted || !answersIssue(route.Shape) && !refusesOverIssues(route.Shape, status) || !ViewerHidesRows(ctx) {
 		return body, nil
 	}
 	var keys []string

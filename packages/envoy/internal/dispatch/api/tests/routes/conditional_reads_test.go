@@ -345,7 +345,7 @@ func TestAnAnswerThatCarriesItsOwnETagKeepsIt(t *testing.T) {
 	ownTag := testserver.MadeUpRow()
 	ownTag.Pattern, ownTag.Versions = "/widgets-with-a-tag", core.OnlyV2ForTest
 	ownTag.Handler = func(w http.ResponseWriter, r *http.Request) {
-		if core.AnswerNotModifiedForTest(w, r, `"own"`) {
+		if core.AnswerTagNotModified(w, r, `"own"`) {
 			return
 		}
 		core.WriteJSON(w, http.StatusOK, []string{"a widget with a tag of its own"})
@@ -399,7 +399,7 @@ func TestAnErrorThatCarriesItsOwnETagIsNotMadeStorable(t *testing.T) {
 				return
 			}
 		}
-		if core.AnswerNotModifiedForTest(w, r, `"own"`) {
+		if core.AnswerTagNotModified(w, r, `"own"`) {
 			return
 		}
 		core.WriteErrorForTest(w, r, apicode.InternalError, "internal server error")

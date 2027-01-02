@@ -47,7 +47,7 @@ func SightClassRefusals(routes []core.ApiRoute) []string {
 		case route.Method != http.MethodGet && route.Scope == routing.ScopeProject && !pathHeld:
 			refused = append(refused, name+": a project's write states "+route.Sight.String()+
 				", which does not hold the row its path names to its caller (sightPath)")
-		case addressed && apiaccess.SightHoldsNoRow(route.Sight):
+		case addressed && route.Sight.HoldsNoRow():
 			refused = append(refused, name+": its path names a project's row, which no "+route.Sight.String()+" route reads")
 		case addressed && (route.Sight == routing.SightOpenOnly || route.Sight == routing.SightFiltered):
 			refused = append(refused, name+": its path names a row, which "+route.Sight.String()+

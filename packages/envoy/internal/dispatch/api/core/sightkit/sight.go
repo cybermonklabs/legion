@@ -4,11 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/http"
 	"slices"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
@@ -21,17 +25,36 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// ViewerFrom is the viewer of the request behind ctx, who sees nothing until somebody has read what they see, and
+// nothing where the request carries no viewer. It answers false only where neither a viewer nor a request stands behind
+// ctx: that is the server's own work, and it sees everything. net/http marks the context of each request that it serves,
+// and the mount of a route marks those that this process sends to its own routes.
 func ViewerFrom(ctx context.Context) (model.Viewer, bool) {
 	return CachedViewerFrom(ctx, true)
 }
 
-func CachedViewerFrom(ctx context.Context, includeWriteScope bool) (model.Viewer, bool) {
-	lazy, carried := ctx.Value(RequestViewerKey{}).(*LazyViewer)
-	if !carried || !lazy.Read.Load() {
+// ReadViewerFrom is the request's viewer where somebody has read what they see, and false where nobody has or ctx
+// carries none: "not read", and never "sees everything". It is for code that then refuses, or reads a viewer of its own.
+func ReadViewerFrom(ctx context.Context) (model.Viewer, bool) {
+	if lazy, carried := ctx.Value(RequestViewerKey{}).(*LazyViewer); !carried || !lazy.Read.Load() {
 		return model.Viewer{}, false
 	}
-	if lazy.Err != nil {
-		return model.Viewer{}, true
+	return ViewerFrom(ctx)
+}
+
+func CachedViewerFrom(ctx context.Context, includeWriteScope bool) (model.Viewer, bool) {
+	lazy, carried := ctx.Value(RequestViewerKey{}).(*LazyViewer)
+	switch {
+	case !carried && !servesRequest(ctx):
+		return model.Viewer{}, false
+	case !carried:
+		logUnseen(ctx, "the request carries no viewer")
+		return model.Viewer{Restricted: true}, true
+	case !lazy.Read.Load():
+		logUnseen(ctx, "nobody has read what the caller sees")
+		return model.Viewer{Restricted: true}, true
+	case lazy.Err != nil:
+		return model.Viewer{Restricted: true}, true
 	}
 	if includeWriteScope {
 		if hold := lazy.hold.Load(); hold != nil {
@@ -39,6 +62,37 @@ func CachedViewerFrom(ctx context.Context, includeWriteScope bool) (model.Viewer
 		}
 	}
 	return lazy.Viewer, true
+}
+
+func servesRequest(ctx context.Context) bool {
+	if ctx.Value(http.ServerContextKey) != nil {
+		return true
+	}
+	_, served := servedRoute(ctx)
+	return served
+}
+
+func servedRoute(ctx context.Context) (string, bool) {
+	mount, mounted := ctx.Value(wirekit.MountKey{}).(wirekit.RouteMount)
+	if !mounted {
+		return "", false
+	}
+	return mount.ServedRoute()
+}
+
+type unseenRoute struct{ route, reason string }
+
+var loggedUnseen sync.Map
+
+func logUnseen(ctx context.Context, reason string) {
+	route, served := servedRoute(ctx)
+	if !served {
+		route = accesslog.RouteOf(ctx)
+	}
+	if _, logged := loggedUnseen.LoadOrStore(unseenRoute{route: route, reason: reason}, true); logged {
+		return
+	}
+	slog.ErrorContext(ctx, "dispatch: a request is answered as if its caller sees no project", "route", route, "reason", reason)
 }
 
 func HoldListed(lazy *LazyViewer, token *model.Credential, viewer model.Viewer, listed string) {

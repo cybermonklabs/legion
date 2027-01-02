@@ -6,18 +6,23 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// ProjectKeptApprovalRequest is the kept answer of a route, less spec_form where the route is the approval request and
-// its caller doesn't see every project. The member names the root of the document's tree and the documents that
-// Dispatch cannot read; GET /artifacts/{id}/spec-form tells each caller what they see of these.
-func (s *Server) ProjectKeptApprovalRequest(ctx context.Context, route core.ApiRoute, stored []byte) ([]byte, error) {
-	switch route.Shape.Response.(type) {
+// AnswersApprovalRequest reports whether a route of this shape is the approval request.
+func AnswersApprovalRequest(shape core.RouteShape) bool {
+	switch shape.Response.(type) {
 	case approvalRequestResponse, ApprovalRequestV2:
-	default:
-		return stored, nil
+		return true
 	}
-	if misses, err := core.CallerMissesProject(ctx, s.Deps.Store.Pool); err != nil || !misses {
+	return false
+}
+
+// ProjectKeptApprovalRequest is the kept answer of the approval request, less spec_form where its caller doesn't see
+// every project. The member names the root of the document's tree and the documents that Dispatch cannot read;
+// GET /artifacts/{id}/spec-form tells each caller what they see of these.
+func ProjectKeptApprovalRequest(ctx context.Context, q store.Queryer, stored []byte) ([]byte, error) {
+	if misses, err := core.CallerMissesProject(ctx, q); err != nil || !misses {
 		return stored, err
 	}
 	kept, err := contracts.WithoutMembers(stored, "spec_form")

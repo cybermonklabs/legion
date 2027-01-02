@@ -65,6 +65,7 @@ func (rig *KeyedRig) V2Writes(write http.HandlerFunc) http.Handler {
 func (rig *KeyedRig) V2Answers(answers func(route core.ApiRouteForTest) http.HandlerFunc) http.Handler {
 	route := requestkit.MountRowForTest(core.RouteRowForTest{
 		Method: http.MethodPost, Pattern: "/test/{thing}/writes", Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, Versions: core.OnlyV2ForTest,
+		Sight: core.SightOwnForTest,
 	})[0]
 	gated := api.ServerGateCallerScopesForTest(rig.Server, route, answers(route))
 	mux := http.NewServeMux()
@@ -75,7 +76,9 @@ func (rig *KeyedRig) V2Answers(answers func(route core.ApiRouteForTest) http.Han
 }
 
 func KeyedRigRoute(pattern string) core.RouteDeclForTest {
-	route := core.RouteDeclForTest{Method: http.MethodPost, Pattern: pattern, Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}}
+	route := core.RouteDeclForTest{
+		Method: http.MethodPost, Pattern: pattern, Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, Sight: core.SightOwnForTest,
+	}
 	if declared, held := core.DeclaredRouteForTest(http.MethodPost + " " + pattern); held {
 		route.BodyLimit, route.Reread = declared.BodyLimit, declared.Reread
 		route.AnswerHoldsSecret, route.RefusesClosedOwner = declared.AnswerHoldsSecret, declared.RefusesClosedOwner

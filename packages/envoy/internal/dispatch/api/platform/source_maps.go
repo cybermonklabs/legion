@@ -116,7 +116,7 @@ func (s *Server) getSourceMap(w http.ResponseWriter, r *http.Request) {
 	}
 	sum := sha256.Sum256(content)
 	w.Header().Set("Cache-Control", sourceMapCacheControl)
-	if core.AnswerNotModified(w, r, `"`+hex.EncodeToString(sum[:])+`"`) {
+	if core.AnswerTagNotModified(w, r, `"`+hex.EncodeToString(sum[:])+`"`) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

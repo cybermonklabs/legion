@@ -21,7 +21,7 @@ func madeUpGadgetRows() []core.RouteRowForTest {
 	create.Body = core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: apitest.WidgetBody{}}
 	rows := []core.RouteRowForTest{put, remove, create}
 	for index := range rows {
-		rows[index].Scope = core.ScopeDeploymentForTest
+		rows[index].Scope, rows[index].Sight = core.ScopeDeploymentForTest, core.SightDeploymentForTest
 	}
 	return rows
 }

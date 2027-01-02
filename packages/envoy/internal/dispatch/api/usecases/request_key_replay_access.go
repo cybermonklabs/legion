@@ -209,7 +209,7 @@ func (s *Server) heldAnswerNow(r *http.Request, held core.HeldRequestKey) (now c
 	if held.Kept {
 		places = keptPlacesOf(held.Response)
 	}
-	if viewer, read := core.ViewerFrom(ctx); read && access.SeesEveryRow(viewer) {
+	if viewer, read := core.ReadViewerFrom(ctx); read && access.SeesEveryRow(viewer) {
 		places = slices.DeleteFunc(places, func(place requestkit.KeptPlace) bool { return place.Member != (requestkit.KeptSpan{}) })
 	}
 	if len(places) == 0 {
@@ -268,23 +268,30 @@ func readableKeptNames(ctx context.Context, tx pgx.Tx, caller model.Actor, place
 func (s *Server) keptAnswerFor(r *http.Request, held core.HeldRequestKey) ([]byte, error) {
 	ctx, stored := r.Context(), held.StoredSuccess()
 	route, mounted := core.MountedRoute(ctx)
-	if stored == nil || !mounted || !core.ViewerHidesRows(ctx) {
+	if stored == nil || !mounted {
 		return held.Response, nil
 	}
-	var cut []byte
-	var err error
+	pool := s.Deps.Store.Pool
+	var project func() ([]byte, error)
 	switch route.Shape.Response.(type) {
 	case model.PlanRecord:
-		cut, err = core.ProjectKeptPlan(ctx, s.Deps.Store.Pool, stored)
+		project = func() ([]byte, error) { return core.ProjectKeptPlan(ctx, pool, stored) }
 	case model.CommentDelivery, model.MessageDelivery:
-		cut, err = conversationkit.ProjectKeptAttempt(ctx, s.Deps.Store.Pool, stored)
+		project = func() ([]byte, error) { return conversationkit.ProjectKeptAttempt(ctx, pool, stored) }
 	case displaymodel.CheckResult:
-		cut, err = core.ProjectKeptResult(ctx, s.Deps.Store.Pool, stored)
+		project = func() ([]byte, error) { return core.ProjectKeptResult(ctx, pool, stored) }
 	case model.StepRecord:
-		cut, err = apiissues.ProjectKeptRun(ctx, s.Deps.Store.Pool, stored)
+		project = func() ([]byte, error) { return apiissues.ProjectKeptRun(ctx, pool, stored) }
 	default:
-		cut, err = (&documents.Server{Server: s.Server}).ProjectKeptApprovalRequest(ctx, *route, stored)
+		if !documents.AnswersApprovalRequest(route.Shape) {
+			return held.Response, nil
+		}
+		project = func() ([]byte, error) { return documents.ProjectKeptApprovalRequest(ctx, pool, stored) }
 	}
+	if !core.ViewerHidesRows(ctx) {
+		return held.Response, nil
+	}
+	cut, err := project()
 	if err != nil {
 		return nil, err
 	}

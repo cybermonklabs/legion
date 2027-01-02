@@ -109,6 +109,7 @@ go_test(
         "actor_origins_test.go",
         "broker_session_assignment_test.go",
         "first_answer_test.go",
+        "sight_test.go",
     ],
     embed = [":sightkit"],
     deps = [
@@ -117,6 +118,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/core/wirekit",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/logtest",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

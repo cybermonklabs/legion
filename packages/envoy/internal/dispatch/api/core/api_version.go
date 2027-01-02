@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
@@ -16,6 +17,10 @@ type Mount struct {
 	Policy    *apirefusal.RoutePolicy `json:"-" dispatch:"private"`
 	PlanWrite *apirefusal.RoutePolicy `json:"-" dispatch:"private"`
 }
+
+var _ wirekit.RouteMount = (*Mount)(nil)
+
+func (m *Mount) ServedRoute() (string, bool) { return m.Name, m.Route != nil }
 
 func RequestAPIVersion(r *http.Request) ApiVersion {
 	if r == nil {

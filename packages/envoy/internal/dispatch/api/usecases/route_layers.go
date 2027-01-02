@@ -26,7 +26,7 @@ func (s *Server) JudgeFullMembersOnly(_ context.Context, _ core.Queryer, caller 
 
 func (s *Server) JudgeSight(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (requestkit.LayerJudgement, error) {
 	route := *step.Route
-	if !apiaccess.SightHoldsNoRow(route.Sight) {
+	if !route.Sight.HoldsNoRow() {
 		ctx = core.WithHeldViewer(ctx, caller.Viewer)
 	}
 	if !apiaccess.HoldsEveryCaller(route) && caller.Project.Tied() {

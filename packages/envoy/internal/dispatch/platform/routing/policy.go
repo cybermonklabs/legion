@@ -484,6 +484,10 @@ func (class SightClass) String() string {
 	return "sightUnset"
 }
 
+// HoldsNoRow says that the class names no row of a project to judge. So no gate reads what the caller sees, and the
+// handler judges what it shows.
+func (class SightClass) HoldsNoRow() bool { return class == SightOwn || class == SightDeployment }
+
 type RouteIndexPosition struct {
 	Field string `json:"field"`
 	Type  string `json:"type"`
@@ -493,7 +497,7 @@ const RecipientPreference = `return=representation; include="dispatch-recipients
 
 const WriteRecipientAnswerDescription = "The optional write_recipients member names receiving people, sessions and addressed roles. " +
 	"It is a write-time routing snapshot, not a delivery receipt. " +
-	"It leaves out the events of a project that the caller does not see. The report of an unsubscribe request is the exception: it names its own event. " +
+	"It leaves out the events of a project that the caller does not see. " +
 	"It leaves out each session, and each role of a project, that the caller does not see. " +
 	"One that the caller's own comment or message is addressed to stays, with the state of its delivery. " +
 	"For a role of a project that the caller does not see, that state is queued, whether or not a session holds the role. " +

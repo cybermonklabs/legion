@@ -124,7 +124,7 @@ func (w *originWriter) decide(status int) {
 		return
 	}
 	w.status = status
-	gate, read := core.ViewerFrom(w.ctx)
+	gate, read := core.ReadViewerFrom(w.ctx)
 	hides := func(reader model.Viewer) bool { return !access.SeesEveryRow(reader) }
 	switch {
 	case read && !hides(gate) && !slices.ContainsFunc(access.KeptReaders(w.ctx), hides), !requestkit.CompressibleAnswer(w.Header()):

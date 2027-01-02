@@ -24,11 +24,7 @@ func HoldListedProject(ctx context.Context, token *model.Credential, viewer mode
 }
 
 func HoldsEveryCaller(route core.ApiRoute) bool {
-	return route.Method == http.MethodGet || route.Scope != routing.ScopeProject || SightHoldsNoRow(route.Sight)
-}
-
-func SightHoldsNoRow(sight routing.SightClass) bool {
-	return sight == routing.SightOwn || sight == routing.SightDeployment
+	return route.Method == http.MethodGet || route.Scope != routing.ScopeProject || route.Sight.HoldsNoRow()
 }
 
 func FullMembersOnly(route core.ApiRoute) bool { return route.FullMembersOnly }

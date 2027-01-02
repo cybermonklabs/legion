@@ -99,10 +99,14 @@ func refuseFullQueue(w http.ResponseWriter, r *http.Request, refusal error) {
 	WriteError(w, r, apicode.EditQueueFull, refusal.Error())
 }
 
-func shownTurnRefusal(r *http.Request, refused *store.TurnRefusedError) *store.TurnRefusedError {
+func (s *Server) shownTurnRefusal(r *http.Request, refused *store.TurnRefusedError) *store.TurnRefusedError {
+	if r == nil {
+		return refused
+	}
+	_, unread := s.RequestViewer(r.Context())
 	busy := refused.Owner
-	if r == nil || busy.Kind == store.OwnerProject && ProjectSeen(r.Context())(busy.Key) ||
-		busy.Kind == store.OwnerIssue && IssueKeySeen(r.Context())(busy.Key) || busy.Kind == store.OwnerArtifact {
+	if unread == nil && (busy.Kind == store.OwnerProject && ProjectSeen(r.Context())(busy.Key) ||
+		busy.Kind == store.OwnerIssue && IssueKeySeen(r.Context())(busy.Key) || busy.Kind == store.OwnerArtifact) {
 		return refused
 	}
 	shown := *refused
@@ -344,7 +348,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	var turn *store.TurnRefusedError
 	if errors.As(err, &turn) {
-		refuseFullQueue(w, r, shownTurnRefusal(r, turn))
+		refuseFullQueue(w, r, s.shownTurnRefusal(r, turn))
 		return
 	}
 	var answeredAskKept *docs.ErrAnsweredAskKept

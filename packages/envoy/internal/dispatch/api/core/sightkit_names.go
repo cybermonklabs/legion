@@ -511,6 +511,12 @@ func ReadTaskSpecCitations(ctx context.Context, q store.Queryer, document workfl
 	return sightkit.ReadTaskSpecCitations(ctx, q, document)
 }
 
+// ReadViewerFrom is the request's viewer once somebody has read what they see. Its false means "not read", and never
+// "sees everything".
+func ReadViewerFrom(ctx context.Context) (model.Viewer, bool) {
+	return sightkit.ReadViewerFrom(ctx)
+}
+
 func RecordedTaskArchitect(ctx context.Context, q store.Queryer, issue string) (string, bool, error) {
 	return sightkit.RecordedTaskArchitect(ctx, q, issue)
 }
@@ -639,6 +645,8 @@ func Unaddressed(err error) bool {
 	return sightkit.Unaddressed(err)
 }
 
+// ViewerFrom is the viewer of the request behind ctx, who sees no project until somebody has read what they see. Only its
+// false means the server's own work, which sees everything.
 func ViewerFrom(ctx context.Context) (model.Viewer, bool) {
 	return sightkit.ViewerFrom(ctx)
 }

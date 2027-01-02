@@ -13,6 +13,12 @@ const (
 
 type MountKey struct{}
 
+// RouteMount is what a context carries under MountKey. ServedRoute is false where the mount serves no route, as in the
+// server's own work.
+type RouteMount interface {
+	ServedRoute() (name string, served bool)
+}
+
 func (version ApiVersion) RefusalForm() refusalform.Form {
 	if version == ApiV2 {
 		return refusalform.V2

@@ -572,12 +572,8 @@ func TestARepeatedReviewOfARunItsPersonNoLongerSeesAnswersAsAFreshRead(t *testin
 	}
 }
 
-// TestARepeatByALimitedMemberKeepsTheKnownAndEventIDsOfTheFirstAnswer reports an unsubscribe request with the session
-// of a member whose sight is limited, on a route that reads no sight of its caller, and asks whom the report's event
-// reaches. The destinations are stubbed to none, so no answer names a recipient: the repeat holds the `known` and
-// `event_ids` of the first answer.
-func TestARepeatByALimitedMemberKeepsTheKnownAndEventIDsOfTheFirstAnswer(t *testing.T) {
-	t.Parallel()
+func limitedMembersReport(t *testing.T) (send func() *httptest.ResponseRecorder, hide func()) {
+	t.Helper()
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{})
 	api.ServerDepsForTest(rig.Served).ResolveWriteDestinations = func(context.Context, func() context.Context, []int64) ([]model.WriteEventDestinations, error) {
 		return nil, nil
@@ -592,12 +588,18 @@ func TestARepeatByALimitedMemberKeepsTheKnownAndEventIDsOfTheFirstAnswer(t *test
 		model.SubscriptionRemovedEventPayload{SessionID: apitest.BrokerTestSession, By: asker, Topics: []string{contracts.LegacyDispatchIssueSubject(fixture.Issue, ">")}},
 		time.Time{})
 	path, key := fmt.Sprintf("/api/v2/agents/%s/unsubscribe-requests/dispatch-%d/report", apitest.BrokerTestSession, asked.ID), uuid.NewString()
-	send := func() *httptest.ResponseRecorder {
+	send = func() *httptest.ResponseRecorder {
 		report := caller.Presenting(t, http.MethodPut, path, token, nil)
 		report.Header.Set(contracts.IdempotencyKeyHeader, key)
 		report.Header.Set("Prefer", core.RecipientPreference)
 		return rig.Serve(report)
 	}
+	return send, func() { hideProjectOf(t, rig.Database, fixture.Issue) }
+}
+
+func TestARepeatByALimitedMemberKeepsTheKnownAndEventIDsOfTheFirstAnswer(t *testing.T) {
+	t.Parallel()
+	send, _ := limitedMembersReport(t)
 	first := send()
 	requireWritten(t, "report the unsubscribe request", first, http.StatusOK)
 	if recipients := audienceOf(t, first); len(recipients.EventIDs) == 0 {
@@ -606,6 +608,35 @@ func TestARepeatByALimitedMemberKeepsTheKnownAndEventIDsOfTheFirstAnswer(t *test
 	again := send()
 	if differing := membersThatDiffer(t, first.Body.Bytes(), again.Body.Bytes()); !isKeptAnswer(again, http.StatusOK) || len(differing) != 0 {
 		t.Errorf("the repeat answers %d %s, which differs from the first answer in %q: %s", again.Code, again.Body.String(), differing, first.Body.String())
+	}
+}
+
+func TestAWritesAnswerNamesTheEventsThatItsCallerSeesWhenItIsGiven(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		sees bool
+	}{
+		{"a member who does not see the project", false},
+		{"a member who sees the project at the first answer and not at the repeat", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			send, hide := limitedMembersReport(t)
+			if !row.sees {
+				hide()
+			}
+			first := send()
+			requireWritten(t, "report the unsubscribe request", first, http.StatusOK)
+			if recipients := audienceOf(t, first); (len(recipients.EventIDs) != 0) != row.sees {
+				t.Errorf("the first answer names the events %v, want its event named: %t", recipients.EventIDs, row.sees)
+			}
+			hide()
+			again := send()
+			if recipients := audienceOf(t, again); !isKeptAnswer(again, http.StatusOK) || len(recipients.EventIDs) != 0 {
+				t.Errorf("the repeat answers %d %s, want the kept answer, which names no event", again.Code, again.Body.String())
+			}
+		})
 	}
 }
 

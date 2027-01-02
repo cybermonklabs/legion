@@ -69,7 +69,7 @@ func KeptAnswerOf(route core.ApiRoute) routing.KeptAnswer {
 	}
 	row := route.RowAddress()
 	names := keptAnswers[row.Method+" "+row.Pattern]
-	if names == routing.KeptUnstated && apiaccess.SightHoldsNoRow(route.Sight) {
+	if names == routing.KeptUnstated && route.Sight.HoldsNoRow() {
 		return routing.KeptNoProject
 	}
 	return names
