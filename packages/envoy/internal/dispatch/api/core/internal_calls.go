@@ -8,9 +8,16 @@ import (
 
 // The programs that call /api/internal.
 const (
-	Launcher      Program = "the worker's launcher"
-	Worker        Program = "the worker of the launch"
-	MergeBotCheck Program = "merge-bot-check"
+	DispatchCommand      Program = "the dispatch command"
+	Launcher             Program = "the worker's launcher"
+	Worker               Program = "the worker of the launch"
+	AgentPlugin          Program = "the plugin of an agent's session"
+	CtxMemory            Program = "ctx-memory"
+	SessionDatabaseGuard Program = "the guard of the session databases"
+	SecretsBroker        Program = "the secrets broker"
+	SearchMeasure        Program = "scripts/search-measure"
+	CoverageProbe        Program = "the probe of the search index"
+	MergeBotCheck        Program = "merge-bot-check"
 )
 
 // RowAddress is what the route's row declares. It is the same at each address of the row, so a rule
