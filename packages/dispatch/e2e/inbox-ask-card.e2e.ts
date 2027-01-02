@@ -2358,7 +2358,7 @@ async function seedThread(
   }
   const { id } = await createComment(key, { body: first });
   for (const body of replies) await createComment(key, { body, reply_to: id }, asSession());
-  return { failure, id, read: `/api/v1/comments/${id}`, row: replyRowId(id) };
+  return { failure, id, read: `/api/v2/comments/${id}`, row: replyRowId(id) };
 }
 
 async function openHeldThread(

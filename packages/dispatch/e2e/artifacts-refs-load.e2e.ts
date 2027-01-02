@@ -84,7 +84,7 @@ test("Artifacts reads reference counts before opening either disclosure", async 
     path.startsWith(`/api/v1/issues/${issue.key}/references?`)
   );
   const singleComments = answers.filter(({ path }) =>
-    /^\/api\/v1\/comments\/[^/?]+(?:\?|$)/u.test(path)
+    /^\/api\/v2\/comments\/[^/?]+(?:\?|$)/u.test(path)
   );
   console.log(
     `page-reads view=Artifacts trigger=press total=${json + socketBytes} json=${json} socket=${socketBytes} reads=${answers.length} references=${JSON.stringify(refs)} single_comments=${singleComments.length}`

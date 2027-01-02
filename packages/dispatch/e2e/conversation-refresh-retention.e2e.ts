@@ -1,6 +1,7 @@
 /** @stack real original Conversation controls survive incomplete and non-atomic comment refreshes */
 import type { CommentThreadPage } from "@legion/contracts";
 
+import { commentThreadPage } from "../web/src/api/comment-pages";
 import {
   answerAsk,
   createAsk,
@@ -16,8 +17,7 @@ import { asUser } from "./users";
 
 function commentPageRead(url: URL, issueKey: string): boolean {
   return (
-    url.pathname === `/api/v1/issues/${issueKey}/comments` &&
-    url.searchParams.get("order") === "activity" &&
+    url.pathname === `/api/v2/issues/${issueKey}/comment-threads` &&
     !url.searchParams.has("artifact")
   );
 }
@@ -53,7 +53,7 @@ test("older ask and handoff controls keep their original elements and local stat
       (url) => commentPageRead(url, issue.key) && url.searchParams.has("before"),
       async (route) => {
         const response = await route.fetch();
-        nextCaptured.resolve((await response.json()) as CommentThreadPage);
+        nextCaptured.resolve(commentThreadPage(await response.json()));
         await releaseNext.promise;
         await route.fulfill({ response });
       }
@@ -155,7 +155,7 @@ test("a thread omitted by a complete non-atomic refetch keeps its original Reply
         const url = new URL(route.request().url());
         if (!url.searchParams.has("before")) {
           const response = await route.fetch();
-          const answer = (await response.json()) as CommentThreadPage;
+          const answer = commentThreadPage(await response.json());
           if (firstRefetch) {
             firstRefetch = false;
             firstCaptured.resolve(answer);
@@ -170,7 +170,7 @@ test("a thread omitted by a complete non-atomic refetch keeps its original Reply
         laterAsked.resolve();
         await releaseLaterRead.promise;
         const response = await route.fetch();
-        finalCaptured.resolve((await response.json()) as CommentThreadPage);
+        finalCaptured.resolve(commentThreadPage(await response.json()));
         await releaseFinal.promise;
         await route.fulfill({ response });
       }
