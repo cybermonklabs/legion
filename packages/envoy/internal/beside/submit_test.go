@@ -32,6 +32,8 @@ type gateway struct {
 	refuse     map[string]string
 	quarantine map[string]int
 	cut        map[string]bool
+	stayDown   bool
+	down       bool
 }
 
 func startGateway(t testing.TB) *gateway {
@@ -39,6 +41,12 @@ func startGateway(t testing.TB) *gateway {
 }
 
 func (g *gateway) dial(context.Context) (io.ReadWriteCloser, error) {
+	g.mu.Lock()
+	down := g.down
+	g.mu.Unlock()
+	if down {
+		return nil, io.ErrClosedPipe
+	}
 	ours, theirs := net.Pipe()
 	go g.serve(&hubClient{conn: theirs})
 	return ours, nil
@@ -105,6 +113,7 @@ func (g *gateway) submit(p legionacp.SubmitParams) (*legionacp.SubmitResult, *ac
 	g.submits = append(g.submits, p)
 	if g.cut[p.DeliveryID] {
 		delete(g.cut, p.DeliveryID)
+		g.down = g.stayDown
 		return nil, nil, true
 	}
 	if code := g.refuse[p.DeliveryID]; code != "" {
@@ -249,14 +258,19 @@ func TestAFinalRefusalSettlesTheMessageWithItsCode(t *testing.T) {
 	}
 }
 
-func TestAMessageToAConversationSetAsideWaitsAndIsNotSettled(t *testing.T) {
+func TestAMessageToAConversationSetAsideIsNotSettledAndGoesAgain(t *testing.T) {
 	was := quarantineWait
-	quarantineWait = 50 * time.Millisecond
+	quarantineWait = 300 * time.Millisecond
 	t.Cleanup(func() { quarantineWait = was })
 	g := startGateway(t)
 	g.quarantine["m1"] = 1
 	s, o := runSubmitter(t, g, relayToken)
 	s.Put(Message{ID: "m1", Blocks: textBlocks("hello")}, o.record("m1"))
+	waitFor(t, func() bool { return len(g.delivered()) == 1 })
+	time.Sleep(100 * time.Millisecond)
+	if _, ok := o.get("m1"); ok {
+		t.Fatal("a message to a conversation set aside was settled")
+	}
 	waitFor(t, func() bool {
 		_, ok := o.get("m1")
 		return ok
@@ -280,6 +294,29 @@ func TestALostConnectionSubmitsTheMessageAgainWithTheSameDeliveryID(t *testing.T
 	}
 	if got := g.delivered(); !slices.Equal(got, []string{"m1", "m1"}) {
 		t.Fatalf("the gateway had submits %v, want m1 twice", got)
+	}
+}
+
+func TestAMessageWhoseAnswerWasLostIsNotTakenBack(t *testing.T) {
+	g := startGateway(t)
+	g.cut["m1"], g.stayDown = true, true
+	s, o := runSubmitter(t, g, relayToken)
+	s.Put(Message{ID: "m1", Blocks: textBlocks("hello")}, o.record("m1"))
+	waitFor(t, func() bool {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		return g.down
+	})
+	waitFor(t, func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return len(s.open) == 1 && !s.open[0].sending
+	})
+	if s.TakeBack("m1") {
+		t.Fatal("a message that the gateway may have was taken back")
+	}
+	if _, ok := o.get("m1"); ok {
+		t.Fatal("a message without the gateway's answer was settled")
 	}
 }
 

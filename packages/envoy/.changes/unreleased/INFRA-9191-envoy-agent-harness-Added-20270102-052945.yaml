@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  envoy-agent can carry the Envoy messages of a conversation of Legion's harness: with
+  `-harness-gateway`, `-harness-token-file` and `-harness-session` it registers that conversation's
+  session ID at Envoy, logs in at the harness's gateway as its relay service (`service:envoy`) and
+  submits each message to the conversation, with the message's ID as the delivery ID. It settles a
+  message only when the gateway answers that the conversation's log has it, so a message that may
+  wake starts a turn in an idle conversation, and a message sent again adds nothing. It keeps a
+  message that the gateway cannot take now, or that goes to a conversation the harness set aside, and
+  gives up one that the gateway refuses for good.
+time: 2027-01-02T05:29:45Z
+custom:
+    Issue: INFRA-9191

@@ -18,10 +18,8 @@ import (
 
 const sourceEnvoy = "envoy"
 
-// quarantineWait is how long a message waits before it goes again to a conversation that the harness set aside.
 var quarantineWait = time.Minute
 
-// finalRefusals are the codes of a gateway's refusal after which the same message never goes in.
 var finalRefusals = []string{
 	legionacp.ErrSessionEnded, legionacp.ErrSessionNotFound, legionacp.ErrInvalidParams, legionacp.ErrPromptTooLarge,
 	legionacp.ErrForbidden, legionacp.ErrDeliveryTaken, legionacp.ErrUnsupportedEvent, legionacp.ErrMethodNotFound,
@@ -47,6 +45,7 @@ type submission struct {
 	Message
 	settled []func(string)
 	sending bool
+	sent    bool
 	after   time.Time
 }
 
@@ -79,8 +78,18 @@ func (s *Submitter) Put(m Message, settled func(refused string)) {
 	s.change()
 }
 
-// TakeBack takes out a message that is not on its way to the gateway, and answers whether it did.
-func (s *Submitter) TakeBack(id string) bool { return s.Forget(id) }
+// TakeBack takes out a message that never went to the gateway, and answers whether it did: the gateway can have one
+// whose answer was lost.
+func (s *Submitter) TakeBack(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	one := s.find(id)
+	if one == nil || one.sending || one.sent {
+		return false
+	}
+	s.open = slices.DeleteFunc(s.open, func(each *submission) bool { return each == one })
+	return true
+}
 
 // Forget offers a message no more, and answers whether it did: one that is on its way to the gateway stays.
 func (s *Submitter) Forget(id string) bool {
@@ -195,7 +204,6 @@ func (s *Submitter) submit(ctx context.Context, conn *acpclient.Conn, one *submi
 	return nil
 }
 
-// refusalCode is the code of the gateway's refusal in err, and whether the gateway answered at all.
 func refusalCode(err error) (string, bool) {
 	var re *acp.RequestError
 	if !errors.As(err, &re) || re == nil {
@@ -219,7 +227,7 @@ func (s *Submitter) next() (*submission, time.Duration) {
 		if wait := one.after.Sub(now); wait > 0 {
 			return nil, wait
 		}
-		one.sending = true
+		one.sending, one.sent = true, true
 		return one, 0
 	}
 	return nil, 0

@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  A tool of a harness conversation writes to Dispatch as that conversation: where its environment
+  sets `DISPATCH_HOST`, the driver sets `DISPATCH_SESSION_ID` to the conversation's own session ID,
+  over any value from `--tool-env` or the session's spec. Before, one `--tool-env` value named the
+  session for every conversation of the gateway.
+time: 2027-01-02T05:29:45Z
+custom:
+    Issue: INFRA-9191
