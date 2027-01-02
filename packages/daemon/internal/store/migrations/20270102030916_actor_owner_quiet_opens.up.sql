@@ -1,4 +1,4 @@
--- 20270101231204_actor_owner_quiet_opens.up.sql gives each actor owner record the opens that a quiet
+-- 20270102030916_actor_owner_quiet_opens.up.sql gives each actor owner record the opens that a quiet
 -- suspend owes its agents, and a resume that a wake owes. A quiet suspend closes the turn admission of
 -- the actor's agents and releases their roles before it suspends the actor; opens names those agents
 -- by their claim tokens, from the close until each agent's launcher confirms an open once the actor
@@ -20,7 +20,7 @@
 --     end if;
 -- end $way_back$;
 -- alter table actor_owners drop column if exists opens, drop column if exists resume_owed;
--- delete from schema_version where version = 20270101231204;
+-- delete from schema_version where version = 20270102030916;
 -- commit;
 alter table actor_owners
     add column opens text[] not null default '{}',

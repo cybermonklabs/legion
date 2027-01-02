@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-const actorOwnerQuietOpensVersion = 20270101231204
+const actorOwnerQuietOpensVersion = 20270102030916
 
 // The migration gives each actor owner record the opens that a quiet suspend owes its agents and a resume that a wake
 // owes, with none of either on each record it finds. Its way back refuses while a live record still owes an open or a
