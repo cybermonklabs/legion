@@ -1,0 +1,12 @@
+Fault: the import completion discards the original staged report before Dispatch has given it a receipt
+Expect: a lost report reply allowed reconciliation
+diff --git a/packages/daemon/internal/store/task_workflow_import.go b/packages/daemon/internal/store/task_workflow_import.go
+index 193297e926b..000945fcb8b 100644
+--- a/packages/daemon/internal/store/task_workflow_import.go
++++ b/packages/daemon/internal/store/task_workflow_import.go
+@@ -1011,2 +1011,5 @@ func CompleteTaskWorkflowImport(ctx context.Context, pool TxPool, issue, id stri
+ 		}
++		if _, err := tx.Exec(ctx, `delete from task_workflow_import_reports where issue = $1 and receipt is null`, issue); err != nil {
++			return err
++		}
+ 		_, err := tx.Exec(ctx, `update task_workflow_imports set imported_at = clock_timestamp(), receipt = $3::jsonb

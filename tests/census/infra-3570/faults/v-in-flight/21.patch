@@ -1,0 +1,12 @@
+Fault: the import that the new daemon sends at boot refuses a running plan whose implementation has no attester (the missing-attester refusal restored at boot)
+Expect: read the import receipt: status=400 .*no task checks build\. Add a task whose attests names build
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_import.go b/packages/envoy/internal/dispatch/workflowstore/task_import.go
+index 2f8be5075689..db6a13d7e9f4 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_import.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_import.go
+@@ -391,2 +391,5 @@ func putImportedPlan(ctx context.Context, tx pgx.Tx, w *TaskWorkflow, input Task
+ 	plan := ImportedPlan(w.Issue, input)
++	if err := ValidateArchitectPlanAttestations(nil, &plan, nil, nil); err != nil {
++		return Plan{}, err
++	}
+ 	var document PlanDocument
