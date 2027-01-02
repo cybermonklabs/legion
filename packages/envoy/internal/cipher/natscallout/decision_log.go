@@ -68,7 +68,7 @@ func (a *answerer) reportDecisions() {
 		a.logAt(slog.LevelInfo, signinlog.Message, signinlog.Member, line)
 	}
 	if letIn+refused > 0 {
-		a.logAt(slog.LevelWarn, signinlog.MessageWithoutLine, "program", a.deps.Program, "let_in", letIn, "refused", refused)
+		a.logAt(slog.LevelWarn, signinlog.MessageWithoutLine, signinlog.MemberProgram, a.deps.Program, signinlog.MemberLetIn, letIn, signinlog.MemberRefused, refused)
 	}
 }
 
@@ -100,7 +100,7 @@ func undecided(refused *Refusal) bool {
 	case labelServiceToken:
 		return errors.Is(refused.Cause, oidc.ErrIssuerUnavailable)
 	case labelOperatorNotHeld:
-		return refused.Cause != nil
+		return refused.HoldUnread
 	}
 	return false
 }

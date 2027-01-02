@@ -20,7 +20,9 @@ const compareUsage = `usage: envoy-admin hub compare --cipher <file> --judge <fi
   --judge <file>    The log of envoy-login, in either form.
   --paths <paths>   The paths that the stack lets sessions in on, as
                     BROKER_NATS_PATHS_LET_IN has them: legacy,native (the
-                    default) or legacy.
+                    default) or legacy. Leave it out where
+                    BROKER_NATIVE_NATS_URLS is set too, and give native where
+                    BROKER_NATS_URLS names the new servers alone.
   --expect <file>   More names that have to sign in, a "<name> <user>" in each
                     line, such as a service that is started by hand.
 
@@ -52,16 +54,20 @@ func hubCommand(args []string, stdout, stderr io.Writer) int {
 		}
 		return wrong("a flag or its value cannot be read")
 	}
+	if why := emptyFlag(flags); why != "" {
+		return wrong(why)
+	}
 	if *cipherFile == "" || *judgeFile == "" || flags.NArg() > 0 {
 		return wrong("--cipher and --judge are required, and nothing stands beside the flags")
 	}
-	expected := []signinlog.Who{signinlog.SessionOn("legacy")}
+	var expected []signinlog.Who
 	switch *paths {
-	case "legacy":
-	case "legacy,native":
-		expected = append(expected, signinlog.SessionOn("native"))
+	case "legacy,native", "legacy", "native":
+		for path := range strings.SplitSeq(*paths, ",") {
+			expected = append(expected, signinlog.SessionOn(path))
+		}
 	default:
-		return wrong("--paths takes legacy,native or legacy")
+		return wrong("--paths takes legacy,native, legacy or native")
 	}
 	failed := func(err error) int {
 		fmt.Fprintln(stderr, "envoy-admin:", err)

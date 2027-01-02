@@ -81,9 +81,9 @@ func (l *Log) take(entry json.RawMessage, program string) error {
 	if err := json.Unmarshal(entry, &members); err != nil {
 		return err
 	}
-	payload, written := entry, members["time"]
-	if inside, ok := members["jsonPayload"]; ok {
-		payload, written, members = inside, members["timestamp"], nil
+	written := members["time"]
+	if payload, ok := members["jsonPayload"]; ok {
+		written, members = members["timestamp"], nil
 		if err := json.Unmarshal(payload, &members); err != nil {
 			return err
 		}
@@ -97,29 +97,41 @@ func (l *Log) take(entry json.RawMessage, program string) error {
 			return fmt.Errorf("%q: %w", Message, err)
 		}
 		if line.Program == program {
+			if line.Connection == "" || line.Answer == "" {
+				return fmt.Errorf("%q: a line without its connection or its answer", Message)
+			}
 			l.Lines = append(l.Lines, line)
 			return nil
 		}
 	case MessageWithoutLine:
-		var count struct {
-			Program string `json:"program"`
-			LetIn   int64  `json:"let_in"`
-			Refused int64  `json:"refused"`
+		var by string
+		if err := json.Unmarshal(members[MemberProgram], &by); err != nil || by == "" {
+			return fmt.Errorf("%q: %s is no name", MessageWithoutLine, MemberProgram)
 		}
-		var at time.Time
-		if err := json.Unmarshal(written, &at); err != nil {
-			return fmt.Errorf("%q: %w", MessageWithoutLine, err)
-		}
-		if err := unmarshalWhole(payload, &count); err != nil {
-			return fmt.Errorf("%q: %w", MessageWithoutLine, err)
-		}
-		if count.Program == program {
-			l.WithoutLine = append(l.WithoutLine, WithoutLine{At: at, LetIn: count.LetIn, Refused: count.Refused})
+		if by == program {
+			var at time.Time
+			letIn, noLetIn := countOf(members, MemberLetIn)
+			refused, noRefused := countOf(members, MemberRefused)
+			if err := errors.Join(json.Unmarshal(written, &at), noLetIn, noRefused); err != nil {
+				return fmt.Errorf("%q: %w", MessageWithoutLine, err)
+			}
+			l.WithoutLine = append(l.WithoutLine, WithoutLine{At: at, LetIn: letIn, Refused: refused})
 			return nil
 		}
 	}
 	l.PassedOver++
 	return nil
+}
+
+func countOf(members map[string]json.RawMessage, name string) (int64, error) {
+	var count *int64
+	if err := unmarshalWhole(members[name], &count); err != nil {
+		return 0, fmt.Errorf("%s: %w", name, err)
+	}
+	if count == nil || *count < 0 {
+		return 0, fmt.Errorf("%s is no count", name)
+	}
+	return *count, nil
 }
 
 func unmarshalWhole(raw json.RawMessage, into any) error {
@@ -134,17 +146,22 @@ func unmarshalWhole(raw json.RawMessage, into any) error {
 	return json.Unmarshal(whole, into)
 }
 
-// Who is a connection's name with its user.
-type Who struct{ Name, User string }
+// Who is a connection's name with its user, or every session on a path (SessionOn).
+type Who struct {
+	Name, User string
+	onPath     bool
+}
 
 // SessionOn stands for every session on a path, legacy where the path is empty.
-func SessionOn(path string) Who { return Who{Name: "session/" + cmp.Or(path, "legacy")} }
+func SessionOn(path string) Who {
+	return Who{Name: "session/" + cmp.Or(path, "legacy"), onPath: true}
+}
 
 func whoOf(line Line) Who {
 	if line.Kind == "session" {
 		return SessionOn(line.Path)
 	}
-	return Who{line.Name, line.User}
+	return Who{Name: line.Name, User: line.User}
 }
 
 // Comparison is what the logs of two programs say about the sign-ins of the time that both cover.
@@ -154,9 +171,12 @@ type Comparison struct {
 	Rows        []Row
 	Undecided   []Undecided
 	Differences []Difference
-	NotCompared []Who // expected, and never compared with a yes of both
+	NotCompared []Who // expected, and never compared with a yes of both and nothing excused
 	LetIn       int64 // the sign-ins that one of the two let in
 	Holes       int64 // those of them that were not compared
+	Excused     int   // compared, but for a link or list that was new at Cipher and not yet at the judge
+
+	SessionsNotCompared []string // let in by Cipher, and never compared with a yes of both
 }
 
 // Program is one program's log within the time compared, but for PassedOver, which counts the whole log.
@@ -202,16 +222,17 @@ func Compare(cipher, judge Log, expected []Who, margin time.Duration) (Compariso
 	}
 	c := comparing{
 		Comparison:    Comparison{From: time.UnixMilli(from).UTC(), To: time.UnixMilli(to).UTC()},
-		labelsSince:   map[string]int64{},
+		labelsSince:   map[labelOf]int64{},
 		rows:          map[Row]*Row{},
 		letIn:         map[place]bool{},
 		compared:      map[place]bool{},
 		comparedAtAny: map[Who]bool{},
+		sessionsMet:   map[place]bool{},
 	}
 	for _, line := range lines[0] {
-		for _, label := range []string{line.Link, line.List} {
-			if _, known := c.labelsSince[label]; !known && label != "" {
-				c.labelsSince[label] = line.At
+		for _, of := range []labelOf{{label: line.Link}, {label: line.List}, {line.Name, line.Link}, {line.Name, line.List}} {
+			if _, known := c.labelsSince[of]; !known && of.label != "" {
+				c.labelsSince[of] = line.At
 			}
 		}
 	}
@@ -253,12 +274,16 @@ type place struct {
 	who Who
 }
 
+type labelOf struct{ session, label string }
+
 type comparing struct {
 	Comparison
-	labelsSince     map[string]int64
+	labelsSince     map[labelOf]int64
 	rows            map[Row]*Row
 	letIn, compared map[place]bool
 	comparedAtAny   map[Who]bool
+	sessions        []place
+	sessionsMet     map[place]bool
 }
 
 func (c *comparing) program(name string, log Log, lines []Line, within func(Line) bool) Program {
@@ -291,30 +316,47 @@ func (c *comparing) take(s *signIn) {
 			said[program] = slices.MinFunc(lines, func(a, b Line) int { return cmp.Compare(doubt(a), doubt(b)) })
 		}
 	}
-	differs := false
+	compared := len(s[0]) > 0 && len(s[1]) > 0 && bothDecided(said[0], said[1])
+	differs, excused := false, false
+	compare := func(a, b Line) {
+		apart, passed := c.differ(s[0], a, b)
+		differs, excused = differs || apart, excused || passed
+	}
 	for program, lines := range s {
+		surest := said[program]
 		for _, again := range lines {
-			differs = c.differ(said[program], again) || differs
+			compare(surest, again)
+			if again.Answer == Yes && !bothDecided(surest, again) {
+				said[program], compared = again, false
+			}
 		}
 	}
-	row, hub, compared := c.row(said), cmp.Or(said[0].Hub, said[1].Hub), false
+	if compared {
+		compare(said[0], said[1])
+	}
+	row, hub := c.row(said), cmp.Or(said[0].Hub, said[1].Hub)
 	switch {
 	case len(s[0]) == 0:
 		row.NoCipher++
 	case len(s[1]) == 0:
 		row.NoJudge++
-	case !bothDecided(said[0], said[1]):
+	case !compared:
 		row.Undecided++
 		c.countUndecided(said)
-	case c.differ(said[0], said[1]) || differs:
+	case differs:
 		row.Different++
-		compared = true
 	default:
 		row.Same++
-		compared = true
 	}
+	if compared && excused {
+		c.Excused++
+	}
+	session := place{hub, Who{Name: said[0].Name}}
 	if said[0].Answer == Yes {
 		c.letIn[place{hub, whoOf(said[0])}] = true
+		if said[0].Kind == "session" {
+			c.sessions = append(c.sessions, session)
+		}
 	}
 	if said[0].Answer == Yes || said[1].Answer == Yes {
 		c.LetIn++
@@ -322,10 +364,14 @@ func (c *comparing) take(s *signIn) {
 			c.Holes++
 		}
 	}
-	if compared && said[0].Answer == Yes && said[1].Answer == Yes {
+	if !compared || said[0].Answer != Yes || said[1].Answer != Yes {
+		return
+	}
+	c.sessionsMet[session] = true
+	if !excused {
 		c.compared[place{hub, whoOf(said[0])}] = true
 		c.comparedAtAny[whoOf(said[0])] = true
-		c.comparedAtAny[Who{said[0].Name, said[0].User}] = true
+		c.comparedAtAny[Who{Name: said[0].Name, User: said[0].User}] = true
 	}
 }
 
@@ -340,7 +386,7 @@ func doubt(line Line) int {
 }
 
 func bothDecided(a, b Line) bool {
-	return !a.Undecided && !b.Undecided && a.Unread == b.Unread && !slices.Contains(strings.Fields(a.Unread), "hold")
+	return !a.Undecided && !b.Undecided && a.Unread == b.Unread && (a.Unread == "" || a.Unread == "ends")
 }
 
 func (c *comparing) row(said [2]Line) *Row {
@@ -378,10 +424,13 @@ func (c *comparing) countUndecided(said [2]Line) {
 	}
 }
 
-func (c *comparing) differ(a, b Line) bool {
-	fields := c.fieldsApart(a, b)
-	if !bothDecided(a, b) || fields == "" {
-		return false
+func (c *comparing) differ(cipher []Line, a, b Line) (differs, excused bool) {
+	if !bothDecided(a, b) {
+		return false, false
+	}
+	fields, excused := c.fieldsApart(cipher, a, b)
+	if fields == "" {
+		return false, excused
 	}
 	of := Difference{Fields: fields, Programs: [2]string{a.Program, b.Program}, Releases: [2]string{a.Release, b.Release}}
 	i := slices.IndexFunc(c.Differences, func(d Difference) bool {
@@ -395,12 +444,20 @@ func (c *comparing) differ(a, b Line) bool {
 	if group.Count++; group.Count <= mostExamples {
 		group.First = append(group.First, [2]Line{a, b})
 	}
-	return true
+	return true, excused
 }
 
-func (c *comparing) fieldsApart(a, b Line) string {
+func (c *comparing) fieldsApart(cipher []Line, a, b Line) (fields string, excused bool) {
 	if a.Answer != b.Answer {
-		return "answer"
+		return "answer", false
+	}
+	sameLabel := func(label func(Line) string) bool {
+		if label(a) == label(b) {
+			return true
+		}
+		isNew := c.onlyNewAtCipher(cipher, label, label(a), label(b))
+		excused = excused || isNew
+		return isNew
 	}
 	var apart []string
 	for _, field := range []struct {
@@ -413,24 +470,28 @@ func (c *comparing) fieldsApart(a, b Line) string {
 		{"rights", a.Rights == b.Rights},
 		{"labels", a.Labels == b.Labels},
 		{"path", a.Path == b.Path},
-		{"link", c.sameLabel(a, b, a.Link, b.Link)},
-		{"list", c.sameLabel(a, b, a.List, b.List)},
+		{"link", sameLabel(func(line Line) string { return line.Link })},
+		{"list", sameLabel(func(line Line) string { return line.List })},
 		{"lasts_s", max(a.Lasts-b.Lasts, b.Lasts-a.Lasts) <= mostLastsApart},
 	} {
 		if !field.same {
 			apart = append(apart, field.name)
 		}
 	}
-	return strings.Join(apart, ", ")
+	return strings.Join(apart, ", "), excused
 }
 
-func (c *comparing) sameLabel(a, b Line, ofA, ofB string) bool {
-	return ofA == ofB || c.isNew(ofA, a.At) || c.isNew(ofB, b.At)
-}
-
-func (c *comparing) isNew(label string, at int64) bool {
-	since, known := c.labelsSince[label]
-	return known && max(at-since, since-at) <= labelIsNewForMillis
+func (c *comparing) onlyNewAtCipher(cipher []Line, label func(Line) string, compared ...string) bool {
+	return slices.ContainsFunc(cipher, func(line Line) bool {
+		since, known := c.labelsSince[labelOf{label: label(line)}]
+		if !known || line.At-since > labelIsNewForMillis {
+			return false
+		}
+		return !slices.ContainsFunc(compared, func(of string) bool {
+			since, known := c.labelsSince[labelOf{line.Name, of}]
+			return of != "" && (!known || since > line.At)
+		})
+	})
 }
 
 func (c *comparing) result(expected []Who) Comparison {
@@ -454,6 +515,12 @@ func (c *comparing) result(expected []Who) Comparison {
 		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.User, b.User))
 	})
 	c.NotCompared = slices.Compact(c.NotCompared)
+	for _, session := range c.sessions {
+		if !c.sessionsMet[session] {
+			c.SessionsNotCompared = append(c.SessionsNotCompared, session.who.Name)
+			c.sessionsMet[session] = true
+		}
+	}
 	return c.Comparison
 }
 
@@ -502,8 +569,12 @@ func (c Comparison) Text() string {
 			}
 		}
 	}
+	fmt.Fprintf(&text, "excused: %d sign-ins with a link or list that was new at %s and not yet at %s; a name counts as compared only by a sign-in without one\n", c.Excused, Cipher, Judge)
 	for _, who := range c.NotCompared {
 		fmt.Fprintf(&text, "not compared with a yes of both: %s\n", strings.TrimSpace(who.Name+" "+who.User))
+	}
+	if never := c.SessionsNotCompared; len(never) > 0 {
+		fmt.Fprintf(&text, "sessions that %s let in and that were never compared with a yes of both: %d, the first %s\n", Cipher, len(never), strings.Join(never[:min(len(never), mostExamples)], ", "))
 	}
 	fmt.Fprintf(&text, "not compared: %d of the %d sign-ins that one of the two let in\n", c.Holes, c.LetIn)
 	switch c.Code() {

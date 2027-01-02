@@ -169,15 +169,18 @@ func leadingSession(args []string) (session string, rest []string) {
 	return "", args
 }
 
-func namedSession(flags *flag.FlagSet, session string) (named, why string) {
-	empty := ""
+func emptyFlag(flags *flag.FlagSet) (why string) {
 	flags.Visit(func(option *flag.Flag) {
 		if option.Value.String() == "" {
-			empty = option.Name
+			why = "--" + option.Name + " needs a value"
 		}
 	})
-	if empty != "" {
-		return "", "--" + empty + " needs a value"
+	return why
+}
+
+func namedSession(flags *flag.FlagSet, session string) (named, why string) {
+	if why := emptyFlag(flags); why != "" {
+		return "", why
 	}
 	if session == "" && flags.NArg() == 1 {
 		session = flags.Arg(0)

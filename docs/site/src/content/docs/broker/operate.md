@@ -4663,17 +4663,20 @@ No login lasts longer, so by then each session and each service that is awake ha
 since=2027-01-02T10:00:00Z
 
 gcloud logging read --project <project> --format=json \
-  'timestamp>="'$since'" AND (jsonPayload.sign_in.program="cipher" OR (jsonPayload.message="natscallout: sign-ins without a line" AND jsonPayload.program="cipher"))' > cipher.json
+  'resource.labels.container_name="<container of the broker>" AND timestamp>="'$since'" AND (jsonPayload.sign_in.program="cipher" OR (jsonPayload.message="natscallout: sign-ins without a line" AND jsonPayload.program="cipher"))' > cipher.json
 gcloud logging read --project <project> --format=json \
-  'timestamp>="'$since'" AND (jsonPayload.sign_in.program="envoy-login" OR (jsonPayload.message="natscallout: sign-ins without a line" AND jsonPayload.program="envoy-login"))' > judge.json
+  'resource.labels.container_name="<container of envoy-login>" AND timestamp>="'$since'" AND (jsonPayload.sign_in.program="envoy-login" OR (jsonPayload.message="natscallout: sign-ins without a line" AND jsonPayload.program="envoy-login"))' > judge.json
 
 envoy-admin hub compare --cipher cipher.json --judge judge.json
 ```
 
 - Where the project holds the logs of more than one stack, add `resource.labels.namespace_name="<namespace>"` to both filters.
 - A file can also hold a pod's own output, with one JSON object in each line.
-- `--paths` has the value of `BROKER_NATS_PATHS_LET_IN`, where that is set.
-  Without it the command expects a session on each of the two paths.
+- `--paths` names the paths on which the stack lets sessions in: `legacy`, `native` or `legacy,native`.
+  Without it the command expects a session on each of the two.
+  - Where `BROKER_NATIVE_NATS_URLS` is set too, leave it out, whatever `BROKER_NATS_PATHS_LET_IN` says: the servers of that second list always let `native` in.
+  - Where `BROKER_NATS_URLS` alone is set and its servers do not have `accountLayout: native`, give the value of `BROKER_NATS_PATHS_LET_IN`, where that is set.
+  - Where `BROKER_NATS_URLS` alone is set and its servers have `accountLayout: native`, give `native`.
 - `--expect <file>` names more connections that have to sign in, one `<name> <user>` in each line, such as a service that somebody starts by hand.
   The name is the one that the line has, `<kind>/<account or machine id>` for a service.
 
@@ -4681,13 +4684,21 @@ It compares the time that both logs cover, less 30 seconds at each end, and prin
 Its table has a row for each name and each reason of a refusal, with all sessions of a path as one name.
 Below the table stands each group of differences with the fields that differ, the releases of both programs and its first three sign-ins.
 Two different releases are compared like any others, so a right that only one of them gives is a difference.
-A sign-in was not compared where one program has no line of it, where one could not decide it, where one let it in without something that the other had read, and where one could not read the hold.
+A sign-in was not compared where one program has no line of it, where one could not decide it, where one let it in without something that the other had read, and where one could not read the hold or the labels' key.
+
+The broker can store a session's path or list during the sign-in that both judge.
+So a `link` or `list` that the broker first had at most five seconds before is excused where `envoy-login` has none yet, or the one that the session had before.
+The output says at how many sign-ins that was.
+A path or a name of `--expect` counts as compared only after one sign-in at which nothing was excused.
+
+The output also says how many sessions that the broker let in were never compared with a yes of both, and names the first three.
+One lost line can do that, so it does not change the exit code.
 
 | Exit code | What it means |
 | --- | --- |
-| 0 | No difference. Each name that the broker let in, each path and each name of `--expect` was compared at least once with a yes of both, and at most 1% of the sign-ins that one of the two let in were not compared. |
+| 0 | No difference. Each service that the broker let in, each path and each name of `--expect` was compared at least once with a yes of both, and at most 1% of the sign-ins that one of the two let in were not compared. |
 | 1 | The two decided at least one sign-in differently, or one of them decided one sign-in twice and not alike. |
-| 2 | A wrong flag, a file that cannot be read, or no time that both logs cover. |
+| 2 | A wrong flag or one with an empty value, a file that cannot be read, a line without its connection or its answer, a count without its program or its numbers, or no time that both logs cover. |
 | 3 | No difference, but too little was compared: a name that had to sign in was not, or more than that 1% of the sign-ins were not. The output names them. |
 
 ### Request bounds

@@ -157,11 +157,13 @@ const (
 )
 
 // Refusal is why a connection is refused. Session is set where the session's stored path or list refuses it,
-// and names the session for the log alone.
+// and names the session for the log alone. HoldUnread is set where a held hold would let the user in and the
+// hold could not be read.
 type Refusal struct {
 	Label, Reason string
 	Session       string
 	Cause         error
+	HoldUnread    bool
 }
 
 func (r *Refusal) Error() string { return r.Reason }
@@ -442,10 +444,12 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 		return Decision{}, err
 	}
 	if !admitted {
-		if _, whileHeld, err := operatorDecision(entry, user, layout, natsgrant.OperatorPhaseHeld); !whileHeld && err == nil {
-			holdErr = nil
+		refused := refuse(labelOperatorNotHeld, operatorNotHeldReason(user)).because(holdErr)
+		if holdErr != nil {
+			_, whileHeld, err := operatorDecision(entry, user, layout, natsgrant.OperatorPhaseHeld)
+			refused.HoldUnread = whileHeld || err != nil
 		}
-		return Decision{}, refuse(labelOperatorNotHeld, operatorNotHeldReason(user)).because(holdErr)
+		return Decision{}, refused
 	}
 	if longest := received.Add(operatorLife); expiry.After(longest) {
 		expiry = longest

@@ -39,6 +39,10 @@ func TestTheLogsOfTwoLoginsAreCompared(t *testing.T) {
 	with := func(flags ...string) []string {
 		return append([]string{"--cipher", cipher, "--judge", judge}, flags...)
 	}
+	onNative := func(name, program string) string {
+		return file(name, strings.ReplaceAll(logOf(program, "r1", 0), `"path":"legacy"`, `"path":"native"`))
+	}
+	native := []string{"--cipher", onNative("cipher-native", "cipher"), "--judge", onNative("judge-native", "envoy-login")}
 	for name, row := range map[string]struct {
 		args []string
 		code int
@@ -49,6 +53,8 @@ func TestTheLogsOfTwoLoginsAreCompared(t *testing.T) {
 		"another name of the file":   {with("--paths", "legacy", "--expect", file("away", "listener/a service\ncatchup/b catchup-store\n")), 3, "not compared with a yes of both: catchup/b catchup-store\n"},
 		"no session on native":       {with(), 3, "not compared with a yes of both: session/native\n"},
 		"no session on native, told": {with("--paths", "legacy,native"), 3, "not compared with a yes of both: session/native\n"},
+		"native alone":               {append([]string{"--paths", "native"}, native...), 0, "result: the two decide the same\n"},
+		"native alone, not told":     {native, 3, "not compared with a yes of both: session/legacy\n"},
 		"a difference":               {[]string{"--paths", "legacy", "--cipher", cipher, "--judge", file("other", logOf("envoy-login", "r2", 0))}, 1, "result: the two decide differently\n"},
 		"help":                       {[]string{"--help"}, 0, compareUsage},
 
@@ -56,8 +62,9 @@ func TestTheLogsOfTwoLoginsAreCompared(t *testing.T) {
 		"no judge":               {[]string{"--cipher", cipher}, 2, "--cipher and --judge are required"},
 		"a word beside":          {with("legacy"), 2, "--cipher and --judge are required"},
 		"an unknown flag":        {with("--servers", "x"), 2, "a flag or its value cannot be read"},
-		"native alone":           {with("--paths", "native"), 2, "--paths takes legacy,native or legacy"},
+		"an unknown path":        {with("--paths", "new"), 2, "--paths takes legacy,native, legacy or native"},
 		"a name without a user":  {with("--expect", file("short", "listener/a\n")), 2, `"listener/a" is no name with its user`},
+		"names of no file":       {with("--paths", "legacy", "--expect", ""), 2, "--expect needs a value"},
 		"no file of names":       {with("--expect", filepath.Join(dir, "none")), 2, "none: no such file"},
 		"no file of Cipher":      {[]string{"--cipher", filepath.Join(dir, "none"), "--judge", judge}, 2, "none: no such file"},
 		"a log that is no JSON":  {[]string{"--cipher", cipher, "--judge", file("text", "panic: x\n")}, 2, "text: after 0 lines: "},

@@ -438,6 +438,41 @@ func (s *signInStand) signIn(t *testing.T, row signInRow, handler slog.Handler) 
 	return want
 }
 
+func TestAnUnreadHoldStaysTheCauseOfTheRefusal(t *testing.T) {
+	t.Parallel()
+	refusals := 0
+	for _, row := range signIns(t) {
+		if row.want.Answer != labelOperatorNotHeld || row.deps.Hold == nil {
+			continue
+		}
+		refusals++
+		_, err := Decide(t.Context(), row.deps, holdServices, row.req)
+		var refused *Refusal
+		require.ErrorAs(t, err, &refused, row.name)
+		require.ErrorContains(t, refused.Cause, "the database gives no answer", row.name)
+		require.Equal(t, row.want.Undecided, undecided(refused), row.name)
+	}
+	require.Equal(t, 2, refusals)
+}
+
+func TestTheComparisonReadsTheCountOfSignInsWithoutALine(t *testing.T) {
+	t.Parallel()
+	written := &logtest.Buffer{}
+	a := &answerer{
+		deps:      Deps{Program: signinlog.Judge, Log: slog.New(logging.NewCloudHandlerThrough(written, logmask.Writer))},
+		decisions: newWaitingLines(1, 0),
+	}
+	for _, answer := range []string{signinlog.Yes, signinlog.Yes, signinlog.Yes, labelNoCredential} {
+		a.decisions.add(signinlog.Line{Program: signinlog.Judge, Connection: "UUSER", Answer: answer})
+	}
+	a.reportDecisions()
+	log, err := signinlog.ReadLog(strings.NewReader(written.String()), signinlog.Judge)
+	require.NoError(t, err)
+	require.Len(t, log.Lines, 1)
+	require.Len(t, log.WithoutLine, 1)
+	require.Equal(t, []int64{2, 1}, []int64{log.WithoutLine[0].LetIn, log.WithoutLine[0].Refused})
+}
+
 func linesIn(t *testing.T, log string) []signinlog.Line {
 	t.Helper()
 	var lines []signinlog.Line
