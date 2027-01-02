@@ -1235,7 +1235,10 @@ async function setup() {
   legacyCli = codexVersion === "codex-cli 0.164.0"
   try {
     envoy = await startEnvoyStack({ work: envoyWork })
-    dispatch = await startDispatchStack({ work: dispatchWork, env: { ENVOY_URL: envoy.envoyUrl } })
+    dispatch = await startDispatchStack({
+      work: dispatchWork,
+      env: { ENVOY_URL: envoy.envoyUrl, DISPATCH_TEST_ROSTER_UNCACHED: "1" },
+    })
   } catch (error) {
     console.error("CODEX_SHARED_SETUP_FAILED")
     throw error
