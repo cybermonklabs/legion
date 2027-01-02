@@ -640,8 +640,11 @@ func limitedMemberWritesToAnAgent(t *testing.T, address directAddress) {
 			map[string]any{"body": "Is the crane free?", "delivery": "steer"}, bob, "crane"), http.StatusCreated)
 		sent := apitest.DecodeBody[readPost](t, answer)
 		testserver.AwaitIntentsSettled(t, database, sent.ID)
-		if len(sent.Deliveries) != 1 || sent.Deliveries[0].State != model.DeliveryStateSent {
-			t.Errorf("bob's write to s1 under a key answers %s, want one attempt, sent", answer.Body)
+		if kept := threads("s1"); !slices.ContainsFunc(kept, func(thread readThread) bool {
+			post := thread.Message
+			return post.ID == sent.ID && len(post.Deliveries) == 1 && post.Deliveries[0].State == model.DeliveryStateSent
+		}) {
+			t.Errorf("bob's write to s1 under a key answers %s and reads as %+v, want one attempt, sent", answer.Body, kept)
 		}
 		return sent.ID
 	}
