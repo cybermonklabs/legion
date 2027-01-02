@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The architecture tree of a project names an issue's parent, and the issue that its priority comes from,
+  only where the reader sees that issue. The priority itself stays in the answer.
+time: 2027-01-02T01:55:00Z
+custom:
+  Issue: INFRA-10018
