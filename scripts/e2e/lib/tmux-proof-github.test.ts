@@ -135,16 +135,37 @@ echo taken`,
   });
 }
 
-function fixtureBuckets(help: string) {
-  const work = scratch();
+function fixtureBucketsStandIn(work: string, flags: string[]) {
+  writeFileSync(
+    join(work, "help"),
+    flags.map((flag) => `  ${flag}\n    \twhat ${flag.split(" ")[0]} does\n`).join("")
+  );
   writeFileSync(
     join(work, "fixturebuckets"),
     `#!/bin/sh
-if [ "$1" = -h ]; then printf '%s\\n' '${help}' >&2; exit 2; fi
+help=$(cat "${work}/help")
+nl='
+'
+if [ "$1" = -h ]; then printf 'Usage of fixturebuckets:\\n%s\\nfixturebuckets: flag: help requested\\n' "$help" >&2; exit 1; fi
+for arg do
+  case $arg in
+  -*)
+    case "$nl$help$nl" in
+    *"$nl  $arg$nl"* | *"$nl  $arg "*) ;;
+    *) printf 'fixturebuckets: flag provided but not defined: %s\\n' "$arg" >&2; exit 1 ;;
+    esac
+    ;;
+  esac
+done
 printf '%s\\n' "$*" >"${work}/provisioned"
 `
   );
   chmodSync(join(work, "fixturebuckets"), 0o755);
+}
+
+function fixtureBuckets(flags: string[]) {
+  const work = scratch();
+  fixtureBucketsStandIn(work, flags);
   mkdirSync(join(work, "logs"));
   const run = bash(`${rigStubs}
 work=${work} evidence=${work} nats_host=127.0.0.2 port_nats=4222
@@ -152,28 +173,74 @@ ${functions("provision_fixture_buckets")}
 ${functions("proof_fixture_buckets")}
 proof_fixture_buckets
 printf 'ci_copies=%s\\n' "$ci_copies"`);
-  return { ...run, provisioned: readFileSync(join(work, "provisioned"), "utf8") };
+  const provisioned = join(work, "provisioned");
+  return {
+    ...run,
+    provisioned: existsSync(provisioned) ? readFileSync(provisioned, "utf8") : null,
+  };
 }
 
-test("a release whose fixturebuckets makes the CI streams provisions them, and the listener copies CI deliveries", () => {
-  const run = fixtureBuckets(
-    "  -ci-evidence\\n    \\talso provision the dedicated CI copy and receipt streams"
-  );
-  expect(run.err).toBe("");
-  expect(run.status).toBe(0);
-  expect(run.provisioned).toBe("-url nats://127.0.0.2:4222 -private-projects -ci-evidence\n");
-  expect(run.out).toContain("ci_copies=on\n");
-});
+const noPrivateProjects =
+  "note: the release's fixturebuckets makes no private-projects bucket (-private-projects), so the rig provisions none\n";
+const noCIStreams =
+  "note: the release's fixturebuckets makes no CI copy or receipt stream (-ci-evidence), so its listener copies no CI delivery to Dispatch\n";
+const fixtureBucketsReleases: {
+  release: string;
+  flags: string[];
+  provisioned: string;
+  out: string;
+}[] = [
+  {
+    release: "legion-v32.4.0",
+    flags: ["-replicas int", "-url string"],
+    provisioned: "-url nats://127.0.0.2:4222\n",
+    out: `${noPrivateProjects}${noCIStreams}ci_copies=\n`,
+  },
+  {
+    release: "legion-v32.5.0",
+    flags: ["-private-projects", "-replicas int", "-url string"],
+    provisioned: "-url nats://127.0.0.2:4222 -private-projects\n",
+    out: `${noCIStreams}ci_copies=\n`,
+  },
+  {
+    release: "this checkout",
+    flags: [
+      "-ci-evidence",
+      "-ci-evidence-max-bytes int",
+      "-dispatch-endpoints",
+      "-private-projects",
+      "-private-projects-synced",
+      "-replicas int",
+      "-role-stores",
+      "-url string",
+    ],
+    provisioned: "-url nats://127.0.0.2:4222 -private-projects -ci-evidence\n",
+    out: "ci_copies=on\n",
+  },
+  {
+    release: "a build with -private-projects-synced and -ci-evidence-max-bytes alone",
+    flags: ["-ci-evidence-max-bytes int", "-private-projects-synced", "-url string"],
+    provisioned: "-url nats://127.0.0.2:4222\n",
+    out: `${noPrivateProjects}${noCIStreams}ci_copies=\n`,
+  },
+];
+for (const { release, flags, provisioned, out } of fixtureBucketsReleases) {
+  test(`the fixturebuckets of ${release} gets only the flags its help lists`, () => {
+    const run = fixtureBuckets(flags);
+    expect(run).toEqual({ out, err: "", status: 0, provisioned });
+  });
+}
 
-test("a release whose fixturebuckets makes no CI stream runs without them, and says so", () => {
-  const run = fixtureBuckets("  -replicas int\\n    \\tthe copies each bucket is created with");
-  expect(run.err).toBe("");
-  expect(run.status).toBe(0);
-  expect(run.provisioned).toBe("-url nats://127.0.0.2:4222 -private-projects\n");
-  expect(run.out).toContain("ci_copies=\n");
-  expect(run.out).toContain(
-    "note: the release's fixturebuckets makes no CI copy or receipt stream (-ci-evidence), so its listener copies no CI delivery to Dispatch\n"
-  );
+test("the stand-in fixturebuckets refuses a flag its help does not list, as a release's own does", () => {
+  const work = scratch();
+  fixtureBucketsStandIn(work, ["-replicas int", "-url string"]);
+  const run = bash(`"${work}/fixturebuckets" -url nats://127.0.0.2:4222 -private-projects`);
+  expect(run).toEqual({
+    out: "",
+    err: "fixturebuckets: flag provided but not defined: -private-projects\n",
+    status: 1,
+  });
+  expect(existsSync(join(work, "provisioned"))).toBe(false);
 });
 
 for (const copies of ["on", ""]) {
