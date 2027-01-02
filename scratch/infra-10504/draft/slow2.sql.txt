@@ -1,0 +1,43 @@
+\set ON_ERROR_STOP 1
+begin;
+\echo 'create the project'
+insert into projects (key, name, default_assignee) values ('LIST', 'LIST', 'alice');
+\echo 'create the issues'
+insert into issues (key, project_key, number, title, created_by, rank)
+			select 'LIST-' || n, 'LIST', n, 'Issue ' || n, '{"kind":"user","id":"alice"}', 'U' from generate_series(1, 3) n;
+\echo 'switch off what each comment written sets off'
+alter table comments disable trigger user;
+\echo 'create the comments'
+insert into comments (id, issue_key, author, body)
+			select md5('list-' || n)::uuid, 'LIST-3', '{"kind":"user","id":"alice"}', 'Comment ' || n from generate_series(1, 4000) n;
+\echo 'cite LIST-1 once and LIST-2 from each comment'
+insert into refs (from_kind, from_id, to_kind, to_id, kind)
+			select 'comment', md5('list-1')::uuid::text, 'issue', 'LIST-1', 'mentions'
+			union all
+			select 'comment', md5('list-' || n)::uuid::text, 'issue', 'LIST-2', 'mentions' from generate_series(1, 4000) n;
+\echo 'create the documents'
+insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
+			select md5('list-' || name)::uuid, 'LIST-3', 'LIST', name, name, 'doc', '{"kind":"user","id":"alice"}'
+			from (values ('short'), ('long')) d (name);
+\echo 'list the blocks'
+create temporary table list_blocks on commit drop as
+			select a.id as artifact_id, a.slug, n, 'b' || n as block_id, a.ref_key || '#b' || n as node_id
+			from artifacts a cross join generate_series(1, 40) n where a.issue_key = 'LIST-3' and (a.slug = 'long' or n = 1);
+\echo 'store the blocks nodes'
+insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+			select 'block', node_id, 'block', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0 from list_blocks;
+\echo 'index the blocks'
+insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at, node_kind, node_address)
+			select artifact_id, block_id, node_id, 'paragraph', 'sha', 'excerpt', 1, now(), 'block', node_id from list_blocks;
+\echo 'cite one comment from the short document and each from the long one'
+insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
+			select b.artifact_id, b.block_id, b.node_id, 'comment', md5('list-' || cited)::uuid::text, 'mentions', 1, 'block', b.node_id
+			from list_blocks b join generate_series(1, 4000) cited on b.n = 1 + cited % 40 and (b.slug = 'long' or cited = 40);
+
+\timing on
+set local statement_timeout = '40s';
+\set ON_ERROR_STOP 0
+select conname, conrelid::regclass from pg_constraint where condeferred and contype='t' and conrelid in ('refs'::regclass,'block_refs'::regclass,'comments'::regclass,'document_blocks'::regclass,'graph_nodes'::regclass) order by 2,1;
+\echo all
+set constraints all immediate;
+\echo done

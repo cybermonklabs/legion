@@ -1,0 +1,4 @@
+# usage: three.sh <sha> <name>: the three searches that ran out of time, alone
+S=//packages/envoy/internal/dispatch/api/tests/search
+"$LEGION_REMOTE_TEST" --ref "$1" --owner engineering --project infra --cpus 16 --cpu-request 12 --mem 64Gi --bazel $S:hidden_mark_rows_test --bazel $S:one_list_main_documents_test --bazel $S:one_list_ways_test --out $TMPDIR/infra10504-parts/three-$2.log > $TMPDIR/infra10504-parts/three-$2.out 2>&1; echo "$2 exit $?"
+grep -aE "^//packages.*(PASSED|FAILED|TIMEOUT)|^Executed" $TMPDIR/infra10504-parts/three-$2.log | cut -c1-150 | sort -u

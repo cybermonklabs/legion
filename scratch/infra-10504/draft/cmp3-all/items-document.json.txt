@@ -1,0 +1,1 @@
+[{"other_id": null, "other_ref": null, "document_id": "bb704bdd-0039-499f-9a1f-94e898a72695", "document_ref": "CORE-1/spec"}]

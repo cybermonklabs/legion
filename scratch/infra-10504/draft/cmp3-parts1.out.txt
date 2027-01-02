@@ -1,0 +1,1 @@
+the parts of a comment: 124 items, 124 rows before and 124 now; 0 gone and 0 new; 0 cut anew from words that no index has read; rows that differ: none, in 0 items; 0 not compared; 973 pages before and 772 now, more for 0 items; median 0.1 ms before and 0.1 now

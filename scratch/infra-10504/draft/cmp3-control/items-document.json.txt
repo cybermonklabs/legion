@@ -1,0 +1,10 @@
+[{"other_id": null, "other_ref": null, "document_id": "96f8c570-0be2-4fed-993f-fe8c620329d4", "document_ref": "CORE-1/spec"},
+{"other_id": "96f8c570-0be2-4fed-993f-fe8c620329d4", "other_ref": "CORE-1/spec", "document_id": "e6347668-5eba-4850-aecd-36e0bcbbfae9", "document_ref": "CORE-1/choice-md"},
+{"other_id": "96f8c570-0be2-4fed-993f-fe8c620329d4", "other_ref": "CORE-1/spec", "document_id": "56650fda-8ae6-4809-b5cf-1f73bceadf94", "document_ref": "CORE-1/asks-md"},
+{"other_id": "96f8c570-0be2-4fed-993f-fe8c620329d4", "other_ref": "CORE-1/spec", "document_id": "71ee2952-33e8-4cf8-826e-a3ac480b6703", "document_ref": "CORE-1/plan-md"},
+{"other_id": "96f8c570-0be2-4fed-993f-fe8c620329d4", "other_ref": "CORE-1/spec", "document_id": "32cf7d76-6d83-43be-86ba-db3ff0a718b5", "document_ref": "WORK-1/spec"},
+{"other_id": "32cf7d76-6d83-43be-86ba-db3ff0a718b5", "other_ref": "WORK-1/spec", "document_id": "232eae31-e2c0-4382-a77b-a5327bbfd783", "document_ref": "WORK-1/choice-md"},
+{"other_id": "96f8c570-0be2-4fed-993f-fe8c620329d4", "other_ref": "CORE-1/spec", "document_id": "c7149fd2-b0b7-4787-945c-e1372f2dc3a3", "document_ref": "MORE-1/spec"},
+{"other_id": "c7149fd2-b0b7-4787-945c-e1372f2dc3a3", "other_ref": "MORE-1/spec", "document_id": "129367ac-b105-4fce-a771-92db1eb28b86", "document_ref": "MORE-1/choice-md"},
+{"other_id": "96f8c570-0be2-4fed-993f-fe8c620329d4", "other_ref": "CORE-1/spec", "document_id": "063bab36-38be-4882-b478-c8ed59022e51", "document_ref": "LAST-1/spec"},
+{"other_id": "063bab36-38be-4882-b478-c8ed59022e51", "other_ref": "LAST-1/spec", "document_id": "bef46965-1ff7-4c0e-9001-6398aafef59f", "document_ref": "LAST-1/choice-md"}]

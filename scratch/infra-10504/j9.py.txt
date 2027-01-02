@@ -1,0 +1,32 @@
+import sys; sys.path.insert(0,sys.argv[1]); from conf import sub
+sub("api/tests/conversations/comment_body_test.go",[('''	if indexed, err := refs.IndexOwedItemBlocks(context.Background(), database.Pool.Begin,
+		refs.OwedItemBlock{Kind: refs.ItemComment, ID: id}, apitest.TestOrigins); err != nil || !indexed {
+		t.Fatalf("the reconciliation indexed comment %s = %v (%v), want it indexed", id, indexed, err)
+	}
+''','''	apitest.IndexAsOwed(t, database, refs.ItemComment, id)
+''')])
+f="api/tests/asks/ask_block_mention_test.go"
+sub(f,[
+('''		rows, err := database.Pool.Query(ctx, `select kind, id::text from''','''		rows, err := database.Pool.Query(ctx, `select kind as "Kind", id::text as "ID" from'''),
+("pgx.RowToStructByPos[refs.OwedItemBlock])","pgx.RowToStructByName[struct {\n\t\t\tKind refs.ItemKind\n\t\t\tID   string\n\t\t}])"),
+('''			if _, err := refs.IndexOwedItemBlocks(ctx, database.Pool.Begin, item, apitest.TestOrigins); err != nil {
+				t.Fatalf("index the owed %s %s: %v", item.Kind, item.ID, err)
+			}
+''','''			apitest.IndexAsOwed(t, database, item.Kind, item.ID)
+'''),
+('''			       (select count(*) from refs_forms_owed where kind in ('ask', 'comment'))
+			       + (select count(*) from message_block_state where owed_at is not null)
+''','''			       (select count(*) from refs_forms_owed where kind in ('ask', 'comment'))
+'''),
+('''	apitest.OweItemIndex(t, database, refs.ItemAsk, ask)
+	if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool.Begin,
+		refs.OwedItemBlock{Kind: refs.ItemAsk, ID: ask}, apitest.TestOrigins); err != nil || !indexed {
+		t.Fatalf("the drain indexed the owed ask = %v (%v), want it indexed", indexed, err)
+	}
+''','''	apitest.IndexAsOwed(t, database, refs.ItemAsk, ask)
+''')])
+sub("api/tests/search/search_private_project_paths_test.go",[('''	if indexed, err := refs.IndexOwedItemBlocks(t.Context(), f.Database.Pool.Begin, refs.OwedItemBlock{Kind: refs.ItemAsk, ID: ask}, apitest.TestOrigins); err != nil || !indexed {
+		t.Fatalf("index the parts of the ask on the conversation's file = %v (%v), want them indexed", indexed, err)
+	}
+''','''	apitest.IndexAsOwed(t, f.Database, refs.ItemAsk, ask)
+''')])

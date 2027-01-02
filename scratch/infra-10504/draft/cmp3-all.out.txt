@@ -1,0 +1,17 @@
+264 | const itemsOf = (target: Target): Item[] => {
+265 |   const file = join(state, `items-${target}.json`);
+266 |   if (!existsSync(file)) {
+267 |     const answer = run(`${itemReads[target]};`);
+268 |     const items = answer.split("\n").filter((line) => line.startsWith("{"));
+269 |     if (items.length === 0) throw new Error(`no ${target} to read: ${answer.trim().slice(0, 500)}`);
+                                            ^
+error: no block to read: Output format is unaligned.
+Pager usage is off.
+Timing is off.
+SET
+SET
+SET
+      at itemsOf (/legion/scratch/tmp/infra10504-parts/join/scripts/e2e/dispatch-link-reads.ts:269:39)
+      at /legion/scratch/tmp/infra10504-parts/join/scripts/e2e/dispatch-link-reads.ts:522:19
+
+Bun v1.4.4 (Linux x64)

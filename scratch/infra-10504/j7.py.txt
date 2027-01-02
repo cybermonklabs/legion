@@ -1,0 +1,88 @@
+import sys; sys.path.insert(0,sys.argv[1]); from conf import solve,sub
+T="api/tests/"
+solve(T+"conversations/comment_list_watermark_test.go",["mine"])
+sub(T+"conversations/comment_list_watermark_test.go",[
+('''	if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool.Begin, refs.OwedItemBlock{Kind: refs.ItemComment, ID: parent.ID}, apitest.TestOrigins); err != nil || !indexed {
+		t.Fatalf("the block index indexed comment %s = %v (%v), want it indexed", parent.ID, indexed, err)
+	}
+''','''	apitest.IndexAsOwed(t, database, refs.ItemComment, parent.ID)
+'''),
+('''	lastSeq := apitest.IssueLastSeq(t, database, issue.Key)
+
+	apitest.IndexAsOwed''','''	lastSeq, seq := apitest.IssueLastSeq(t, database, issue.Key), apitest.CommentWatermark(t, database, issue.Key)
+
+	apitest.IndexAsOwed'''),
+('''	testserver.RequireMovedValidator(t, handler, target, before, "the block index found the block''','''	if raised := apitest.CommentWatermark(t, database, issue.Key); raised <= seq {
+		t.Errorf("the block index left the watermark of %s at %d, was %d; want it raised, since an index no comment owes moves nothing else", issue.Key, raised, seq)
+	}
+	testserver.RequireMovedValidator(t, handler, target, before, "the block index found the block'''),
+("// (refs.IndexOwedItemBlocks). The words here","// (refs.ReindexOwed). The words here"),
+('''	ctx := context.Background()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "REINDEX",''','''	handler, database := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "REINDEX",''')])
+solve(T+"conversations/reply_quote_delivery_test.go",[""])
+s=open(T+"conversations/reply_quote_delivery_test.go").read()
+s=s.replace("	oweCommentIndex(t, database, targeted)\n","	apitest.OweItemIndex(t, database, refs.ItemComment, targeted)\n").replace("commentState, ","commentIndexed, ")
+open(T+"conversations/reply_quote_delivery_test.go","w").write(s)
+s=open(T+"conversations/reply_blocks_delivery_test.go").read()
+s=s.replace("	oweCommentIndex(t, database, targeted.ID)\n","	apitest.OweItemIndex(t, database, refs.ItemComment, targeted.ID)\n")
+a=s.index('''"the owed message after the reply", `'''); b=s.index("`, targeted.ID, body)",a)
+s=s[:a]+'"the owed message after the reply", commentIndexed, targeted.ID, body)'+s[b+len("`, targeted.ID, body)"):]
+open(T+"conversations/reply_blocks_delivery_test.go","w").write(s)
+solve(T+"documents/item_blocks_test.go",["",'''	requireRead("an owed message", owedMessage, "comment", message.ID, new(1), true, apitest.DescribeItemBlocks(onIssue.Blocks))
+	stillOwed("an owed message", message.ID)'''])
+sub(T+"documents/item_blocks_test.go",[
+('''	if _, err := database.Pool.Exec(context.Background(), `update comment_block_state set owed_at = now() where comment_id = $1`, message.ID); err != nil {
+		t.Fatalf("owe the message an index: %v", err)
+	}
+''','''	apitest.OweItemIndex(t, database, refs.ItemComment, message.ID)
+'''),
+("	stillOwed := func(step, query, id string) {","	stillOwed := func(step, id string) {"),
+('''database.Pool.QueryRow(context.Background(), query, id).Scan(&owed); err != nil || !owed {
+			t.Fatalf("%s: owed after''','''database.Pool.QueryRow(context.Background(), `select exists (select from refs_forms_owed where kind = 'comment' and id = $1::uuid)`, id).Scan(&owed); err != nil || !owed {
+			t.Fatalf("%s: owed after'''),
+('''	stillOwed("an owed comment", `select exists (select from refs_forms_owed where kind = 'comment' and id = $1::uuid)`, comment.ID)''','''	stillOwed("an owed comment", comment.ID)''')])
+f=T+"search/search_bar_test.go"; solve(f,["main"])
+sub(f,[('writeBackPostWindows(t, database, "comment_block_state", "comment_id", id, rows)','writeBackPostWindows(t, database, id, rows)'),
+("database *store.Store, owe, id, rows string)","database *store.Store, id, rows string)"),
+("	if tag, err := database.Pool.Exec(ctx, owe, id); err","	if tag, err := database.Pool.Exec(ctx, `insert into refs_forms_owed (kind, id) values ('comment_windows', $1::uuid)`, id); err")])
+solve(T+"search/search_keyword_list_setting_test.go",["main"])
+f=T+"requests/as_of_threads_test.go"; s=open(f).read()
+a=s.index("	posts := []struct {\n		kind                                 refs.ItemKind"); b=s.index("	issue := \"/api/v1/issues/\" + world.Issue\n",a)
+s=s[:a]+'''	posts := []struct{ id, older, swapped string }{
+		{target, "Alpha.", "Beta.\\n\\nAlpha."},
+		{message, "One.", "Two.\\n\\nOne."},
+	}
+	for _, post := range posts {
+		if tag, err := database.Pool.Exec(ctx, `
+			with kept as (insert into post_body_history (comment_id, body, edited_by) select id, body, author from comments where id = $1::uuid)
+			update comments set body = $2 where id = $1::uuid`, post.id, post.swapped); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("leave b2 of %s as an older build does: %s, %v", post.id, tag, err)
+		}
+	}
+'''+s[b:]
+a=s.index("		if post.kind == refs.ItemComment {\n"); b=s.index("	apitest.AsOfWrite(t, handler, http.MethodDelete",a)
+s=s[:a]+'''		apitest.IndexAsOwed(t, database, refs.ItemComment, post.id)
+		var excerpt string
+		var changedAt time.Time
+		if err := database.Pool.QueryRow(ctx, `select excerpt, changed_at from comment_blocks where comment_id = $1::uuid and block_id = 'b2'`,
+			post.id).Scan(&excerpt, &changedAt); err != nil {
+			t.Fatalf("read b2 of %s: %v", post.id, err)
+		}
+		if excerpt == post.older || changedAt.After(cut.Time()) {
+			t.Fatalf("the re-index left b2 of %s with the excerpt %q, changed at %s; want the excerpt rewritten, changed before the cut %s",
+				post.id, excerpt, changedAt, cut)
+		}
+	}
+'''+s[b:]
+for o,w in [('''here (refs.IndexOwedItemBlocks). So''','''here (refs.ReindexOwed). So'''),
+('''// the cut. Each post here is the post as an older build leaves it, which the reconciliation
+// re-indexes after the cut: a message whose excerpts that build cut another way, and a comment
+// whose two blocks it swapped without an index, so that the block's place holds the other's words.
+''','''// the cut. Each post here is the post as an older build leaves it, which the reconciliation
+// re-indexes after the cut: that build swapped its two blocks without an index, so the block's
+// place holds the other's words.
+''')]:
+    assert s.count(o)==1,(s.count(o),o[:60]); s=s.replace(o,w)
+open(f,"w").write(s)

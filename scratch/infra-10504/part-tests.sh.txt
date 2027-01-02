@@ -1,0 +1,10 @@
+L=$TMPDIR/infra10504-parts/loc.sh
+bash $L cb api/tests/conversations '^(TestCommentBody.*|TestPostHistory.*|TestTheLateIndexOfACommentMovesTheCommentListsValidator|TestAReplyNamesTheBlockItAnswers)$'
+bash $L gr api/tests/graph '^Test.*(Revision|Words|Reference|Edges).*$'
+bash $L dc api/tests/documents '^TestTheBlocksRoutesListAnItemsBlocks$'
+bash $L rq api/tests/requests '^(TestAPostsReplyBlockIsLeftOutAtACutThoughNoEventFollowsIt|TestAPostsHistoryAtACutHoldsTheEntriesThen)$'
+bash $L st api/tests/issuestate 'StatusC|Comment'
+bash $L ob outbox '^TestAnEventCountsEachWriterWhoseWordsItShows$'
+bash $L tv textversions '.'
+bash $L rf refs '(Block|Part|Reply|Edition|Status)'
+cd $TMPDIR/infra10504-parts; grep -ahE "_test.go:[0-9]+" cb.log gr.log dc.log rq.log st.log ob.log tv.log rf.log | grep -vE "cloned|INFO|level=" | grep -E "want|differ|status=|after|ERROR|error" | cut -c1-300 | sed -n 1,14p

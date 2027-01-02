@@ -1,0 +1,182 @@
+# The tests of counts.py. usage: counts_tests.py <dispatch dir>
+import sys
+R = sys.argv[1]
+def edit(name, pairs):
+    p = R + "/refs/" + name; s = open(p).read()
+    for old, new in pairs:
+        assert s.count(old) == 1, (name, s.count(old), old[:120])
+        s = s.replace(old, new)
+    open(p, "w").write(s)
+edit("backlink_counts_test.go", [
+("""	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit fixture: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `analyze graph_nodes`)""", """	refstest.SeedEditions(t, tx)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit fixture: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `analyze graph_nodes`)"""),
+("""	for _, toKind := range nodeKinds {
+		t.Run(toKind, func(t *testing.T) {
+			t.Parallel()
+			ids := viewBacklinkTargets(t, pool, toKind)
+			switch toKind {
+			case "comment_block":
+				ids = append(ids, fixture.askPart)
+			case "ask_block":
+				ids = append(ids, fixture.commentBlock)
+			}
+			for _, exclusions := range backlinkExclusionCases(toKind) {
+				counts, err := BacklinkCounts(ctx, pool, model.Actor{}, toKind, ids, exclusions)
+				if err != nil {
+					t.Fatalf("count %s backlinks excluding %v: %v", toKind, exclusions, err)
+				}
+				viewKind, _ := MovedPostTarget(toKind, "")
+				viewIDs := make([]string, len(ids))
+				for index, id := range ids {
+					_, viewIDs[index] = MovedPostTarget(toKind, id)
+				}
+				want := map[string]int{}
+				for id, count := range refstest.ViewBacklinkCounts(t, pool, releaseOneView, viewKind, viewIDs, nodeKinds, exclusions) {
+					if toKind == ItemMessage.BlockKind() {
+						id = string(ItemMessage) + strings.TrimPrefix(id, string(ItemComment))
+					}
+					want[id] = count
+				}
+				if !maps.Equal(counts, want) {
+					t.Errorf("%s backlink counts excluding %v = %v; the view says %v", toKind, exclusions, counts, want)
+				}
+			}
+		})
+	}
+""", """	type viewCount struct {
+		toKind          string
+		ids, exclusions []string
+		want            map[string]int
+	}
+	var views []viewCount
+	for _, toKind := range nodeKinds {
+		ids := viewBacklinkTargets(t, pool, toKind)
+		switch toKind {
+		case "comment_block":
+			ids = append(ids, fixture.askPart)
+		case "ask_block":
+			ids = append(ids, fixture.commentBlock)
+		}
+		viewKind, _ := MovedPostTarget(toKind, "")
+		viewIDs := make([]string, len(ids))
+		for index, id := range ids {
+			_, viewIDs[index] = MovedPostTarget(toKind, id)
+		}
+		for _, exclusions := range backlinkExclusionCases(toKind) {
+			want := map[string]int{}
+			for id, count := range refstest.ViewBacklinkCounts(t, pool, releaseOneView, viewKind, viewIDs, nodeKinds, exclusions) {
+				if toKind == ItemMessage.BlockKind() {
+					id = string(ItemMessage) + strings.TrimPrefix(id, string(ItemComment))
+				}
+				want[id] = count
+			}
+			views = append(views, viewCount{toKind: toKind, ids: ids, exclusions: exclusions, want: want})
+		}
+	}
+	refstest.EmptyOldPartTables(t, pool)
+	for _, view := range views {
+		counts, err := BacklinkCounts(ctx, pool, model.Actor{}, view.toKind, view.ids, view.exclusions)
+		if err != nil {
+			t.Fatalf("count %s backlinks excluding %v: %v", view.toKind, view.exclusions, err)
+		}
+		if !maps.Equal(counts, view.want) {
+			t.Errorf("%s backlink counts excluding %v = %v; the view says %v", view.toKind, view.exclusions, counts, view.want)
+		}
+	}
+"""),
+])
+edit("backlink_count_statement_test.go", [
+(""" from stat_mentions`},
+	})
+
+	var asks []string""", """ from stat_mentions`},
+	})
+	refstest.EmptyOldPartTables(t, database.Pool)
+
+	var asks []string"""),
+])
+edit("backlink_comment_blocks_cost_test.go", [
+("`analyze comment_blocks,graph_nodes`", "`analyze text_editions,graph_nodes`"),
+])
+edit("kept_counts_test.go", [
+("""		id.ask, id.other, id.bare, id.source, id.comment, id.message, id.private, id.artifact)
+	w.settle()
+""", """		id.ask, id.other, id.bare, id.source, id.comment, id.message, id.private, id.artifact)
+	refstest.SeedEditions(t, w.pools[0])
+	refstest.EmptyOldPartTables(t, w.pools[0])
+	w.settle()
+"""),
+("""func keptCiter(name string) string {""", """// keptParts is the statement that makes ids the parts of the present edition of ask $1. It writes nothing back to
+// ask_blocks, whose own triggers would mark the ask too.
+func keptParts(ids string) string {
+	return `select set_config('dispatch.copy_mirrors', 'on', true);
+		update text_editions set part_ids = '{` + ids + `}', part_types = array_fill('question'::text, array[cardinality('{` + ids + `}'::text[])]),
+			part_made = array_fill(1, array[cardinality('{` + ids + `}'::text[])]), part_changed = array_fill(1, array[cardinality('{` + ids + `}'::text[])])
+		where ask_id = $1::uuid and words_in = 'item'`
+}
+
+func keptCiter(name string) string {"""),
+])
+edit("kept_counts_hooks_test.go", [
+("w.write(`truncate ask_blocks cascade`)", "w.write(`truncate text_editions cascade`)"),
+("""w.write(`update ask_blocks set position = null, removed_at = now() where ask_id = $1::uuid and block_id = 'p1'`, a)""", """w.write(keptParts("p2"), a)"""),
+("""w.write(`update ask_blocks set position = 1, removed_at = null where ask_id = $1::uuid and block_id = 'p1'`, a)""", """w.write(keptParts("p1,p2"), a)"""),
+])
+edit("kept_counts_worker_test.go", [
+("""(to_id = $1 or to_id in (select node_id from ask_blocks where ask_id = $1::uuid))`""", """(to_id = $1 or starts_with(to_id, 'ask/' || $1 || '#'))`"""),
+])
+p = R + "/refs/kept_counts_cases_test.go"; s = open(p).read()
+a = s.index("""		{"backlink_mark_ask_blocks replaced by one that lets a misnamed part through\""""); b = s.index("""		{"text_links made unlogged\"""")
+s = s[:a] + s[b:]
+open(p, "w").write(s)
+edit("kept_counts_cases_test.go", [
+("""	markedAlone := []string{"comment_blocks"}
+	marked := slices.DeleteFunc(slices.Clone(keptCountedRelations), func(relation string) bool {
+		return slices.Contains(markedAlone, relation)
+	})
+	slices.Sort(relations)
+	if relations = slices.Compact(relations); !slices.Equal(relations, marked) {
+		t.Fatalf("the count reads %v, and the kept count marks %v beside %v", relations, marked, markedAlone)
+	}
+""", """	slices.Sort(relations)
+	if relations = slices.Compact(relations); !slices.Equal(relations, keptCountedRelations) {
+		t.Fatalf("the count reads %v, and the kept count marks %v", relations, keptCountedRelations)
+	}
+"""),
+("""oldLinkTables, []string{"message_blocks", "message_block_refs"}) {""", """oldLinkTables, []string{"ask_blocks", "comment_blocks", "message_blocks", "message_block_refs"}) {"""),
+])
+p = R + "/refs/kept_counts_test.go"; s = open(p).read()
+a = s.index("func (w *keptWorld) functionDefinition("); b = s.index("\nfunc ", a) + 1
+print(s[a:b])
+s = s[:a] + s[b:]
+s = s.replace('	"github.com/sjawhar/envoy/internal/dispatch/model"\n', '	"github.com/sjawhar/envoy/internal/dispatch/model"\n	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"\n', 1)
+open(p, "w").write(s)
+edit("kept_counts_hooks_test.go", [
+("""			w.change(keptChecks{noMarkCheck: true, noPendingCheck: true}, func() {
+				w.write(keptParts("p2"), a)
+			})
+""", """			w.change(marks, func() { w.write(keptParts("p2"), a) })
+"""),
+("""			w.change(keptChecks{noMarkCheck: true, noPendingCheck: true}, func() {
+				w.write(keptParts("p1,p2"), a)
+			})
+""", """			w.change(marks, func() { w.write(keptParts("p1,p2"), a) })
+			w.unchanged("an edition of the same parts with new words", func() {
+				w.write(`select set_config('dispatch.copy_mirrors', 'on', true);
+					update text_editions set part_changed = '{1,2}', text_sha256 = 'other' where ask_id = $1::uuid and words_in = 'item'`, a)
+			})
+"""),
+])
+for name, line in (("key_fill_functions_test.go", '	"backlink_mark_text_editions":           "it marks a question whose parts changed, which is none",\n	"check_states_owe_ci_role_holders"'),
+                   ("row_security_quiet_keys_test.go", '	"backlink_mark_text_editions":           comparesItsColumns,\n	"comment_list_marks_guard"')):
+    p = R + "/store/" + name; s = open(p).read()
+    old = "	" + line.split("\n	")[1]
+    assert s.count(old) == 1, name
+    s = s.replace(old, line)
+    open(p, "w").write(s)

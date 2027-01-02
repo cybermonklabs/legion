@@ -1,0 +1,12 @@
+import sys,re
+ctx=int(sys.argv[1])
+for n in sys.argv[2:]:
+    L=open(n).read().split("\n"); i=0
+    print("#### "+n)
+    while i<len(L):
+        if L[i].startswith("<<<<<<< conflict"):
+            j=i
+            while not L[j].startswith(">>>>>>> conflict"): j+=1
+            for k in range(max(0,i-ctx),min(len(L),j+1+ctx)): print(k+1,L[k][:230])
+            print("----"); i=j
+        i+=1

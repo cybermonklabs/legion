@@ -1,0 +1,41 @@
+* TestEveryDownFileRestoresTheSchemaBeforeItsUp
+    down_files_test.go:356: ran 20270101032400_drop_merge_bot_staging_prefix_index.down.sql
+    down_files_test.go:356: ran 20270101035456_near_copy_checks_of_asks.down.sql
+* TestEveryDownFileRestoresTheSchemaBeforeItsUp
+    down_files_test.go:356: ran 20270101090000_messages_reach_unseen_agents.down.sql
+    down_files_test.go:356: ran 20270101094843_issue_blocker_deliveries_repository_walk.down.sql
+* TestEveryDownFileRestoresTheSchemaBeforeItsUp
+    down_files_test.go:351: a range stopped before its last down file, as its failure above says, so the files that ran are not checked
+* TestAPropagatedKeyDoesNoOtherWork
+    row_security_quiet_keys_test.go:73: a change of keys alone no longer runs backlink_mark_ask_blocks: take its reason out
+    row_security_quiet_keys_test.go:73: a change of keys alone no longer runs backlink_mark_comment_blocks: take its reason out
+* TestTheReleaseBeginsTheStepsOfCommentsAgainWhereOneIsUnfinished/the_fill_had_ended_beside_a_direct_post
+    moved_post_writers_test.go:770: the steps [comment_deliveries comment_deliveries_error_author comment_deliveries_error_receipts comments delivery_intents request_keys] begin again, want [comment_deliveries comment_deliveries_error_author comment_deliveries_error_receipts comments delivery_intents post_body_history request_keys]
+* TestExpertPressStatementCounts/cookie-post-answer
+    expert_press_trace_test.go:100: db_query offset=89.736651ms elapsed=1.546099ms failed=false backend_pid=522247 sql="update request_keys set status = $4, headers = $5, response = $6, leased_at = null, charged_session = nullif($7, ''), answered_before_read_check = $8, recovery = case when recovery ? 'outside' and ($4 between 200 and 299 or not $10 and recovery
+    expert_press_trace_test.go:100: statement count = 46, want 47
+* TestExpertPressStatementCounts/cookie-post-block-answer
+    expert_press_trace_test.go:334: db_query offset=130.984954ms elapsed=2.017358ms failed=false backend_pid=522247 sql="update request_keys set status = $4, headers = $5, response = $6, leased_at = null, charged_session = nullif($7, ''), answered_before_read_check = $8, recovery = case when recovery ? 'outside' and ($4 between 200 and 299 or not $10 and recover
+    expert_press_trace_test.go:334: statement count = 66, want 67
+* TestExpertPressStatementCounts/cookie-post-block-answer-change
+    expert_press_trace_test.go:334: db_query offset=72.527862ms elapsed=1.18017ms failed=false backend_pid=522185 sql="update request_keys set status = $4, headers = $5, response = $6, leased_at = null, charged_session = nullif($7, ''), answered_before_read_check = $8, recovery = case when recovery ? 'outside' and ($4 between 200 and 299 or not $10 and recovery-
+    expert_press_trace_test.go:334: statement count = 73, want 74
+* TestIssueReadAnswerUnchangedInEveryForm
+    issue_read_count_statement_test.go:153: a plain read as bob answered
+    issue_read_count_statement_test.go:153: a plain read with trees as bob answered
+* TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins/refs.ReindexOwed,_run_by_the_document_service's_
+    served_origins_readers_test.go:272: refs.ReindexOwed, run by the document service's block-index reconciliation reads the link at the canonical address (https://a.example.test) as a reference: false, want true
+* TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins/refs.ReindexOwed,_run_by_the_document_service's_
+    served_origins_readers_test.go:272: refs.ReindexOwed, run by the document service's block-index reconciliation reads the link at a served address (https://b.example.test) as a reference: false, want true
+* TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins/refs.ReindexOwed,_run_by_the_document_service's_
+    served_origins_readers_test.go:272: refs.ReindexOwed, run by the document service's block-index reconciliation reads the link at a former address (https://old.example.test) as a reference: false, want true
+* TestTheV2PersonNodesAreACrossProjectListInTheEnvelope
+    v2_person_nodes_test.go:107: GET /api/v2/nodes?person=dave as alice lists 9 rows of 9:
+    v2_person_nodes_test.go:107: GET /api/v2/nodes?person=dave&project=PAGE as alice lists 8 rows of 8:
+* TestIssueReadCountKeepsItsCustomPlan
+    issue_read_count_plan_test.go:139: pre-change control: issue backlink count touched 18131 shared buffers
+    issue_read_count_plan_test.go:146: counted read reported no issue backlink plan
+* TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers
+    issue_read_count_statement_test.go:328: GET /api/v1/issues/PARITY-3 as unrelated person (trees false): current answer
+    issue_read_count_statement_test.go:328: GET /api/v1/issues/PARITY-3 as unrelated person (trees true): current answer
+TIMEOUTS TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead TestAGuardSeesWhatAPageTypedSinceTheEditsCopy TestAKeyedStopRecoversWithdrawalsAfterItsCommitFails TestALimitedMembersPostGoesToASessionOnlyWithALoginThatNamesItsProject TestARemovedTaskKeepsItsSlotAndReasonWhenALaterPlanRestoresIt TestAReopenedIssueShowsACopyOfAnEarlierWordingAsBeforeItsClose TestASaveOfACommentWithoutAnOwnerMeetsItsDeleteAndItsFirstKeys TestAStopRecordsWhatItWithdrewOnceABusyIssueIsFree TestAStopThatWasSentIsNotSentAgain TestAnAgentsAnswerReachesOnlyACallerWhoStillSeesTheAgent TestAnAgentsAnswersGoOnWithoutTheRecordOfItsUseOnlyWhereTheyAreWhole TestAnAskWhoseIndexIsBehindItsRowCarriesNoWrongPartIDs TestAnEditAsksASilentOwnerOnce TestAnEditKeepsItsCopyOfARoomThatCloses TestAnEditKeepsWhatAPageTypedSinceItsLoad TestAnEditOfAnOpenDocumentCopiesItBeforeItsLock TestAnEditOnAReplacedHistory TestAnEditThatRunsAgainNamesOnlyTheCaseOfItsLastRun TestAnEditsRemovalIsJudgedAgainstWhatAPageTypedSinceItsLoad TestAnEventKeepsWhatAHiddenAgentWroteWithoutItsOrigin TestAnUploadClearsPendingCreditOnlyWhenItChangesTheDocument TestAskComparisonNamesNothingThatTheAskerLostWhileTheModelRead TestAskComparisonNotMadeCreatesTheQuestion TestAskComparisonThatMeetsAnotherWriteAsksTheModelOnce TestEachAnswerThatStandsOnTheReadBeforeTheWaitIsLoggedOnce TestEveryDownFileRestoresTheSchemaBeforeItsUp TestEveryEndOfAnAgentViewEndsItsOpenRequests TestEveryTableWhoseRowsAWriteLocksHasAPlaceAndItsPrimaryKey TestInstalledStampAndPredecessorAgreeWithQuery TestMarkThreadReadRacingASessionReply TestNewQuestionBlocksOpenTheirAsksAfterTheVersionInTheDocumentsOrder TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForIssues TestTheEventFeedReplaysItsByteBoundPastAControllerFeed TestTheKeyOfEveryTableCanBeReadFromItsParents TestWhatAPageTypedAfterAnEditsCopyIsJoinedBeforeItsItemsAreCounted

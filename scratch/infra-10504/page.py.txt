@@ -1,0 +1,18 @@
+import sys
+p=sys.argv[1]; s=open(p).read()
+def rep(a,b):
+    global s
+    assert s.count(a)==1,(s.count(a),a[:60]); s=s.replace(a,b)
+rep('''Each list and each count of links answers the same rows with the statement of this build as with the statement of an earlier one, over one database, and reads no more pages.
+''','''Each list and each count of links, and each read of the parts of comments and questions, answers the same rows with the statement of this build as with the statement of an earlier one, over one database, and reads no more pages.
+''')
+rep('''so the database needs no migration of this build but the table `text_links`.
+''','''so the database needs no migration of this build but the tables `text_links` and `text_editions`.
+''')
+rep('''It also names each table that the statement of this build reads as a whole.
+''','''A read of the parts of a comment or a question has other columns in each build, so `dispatch-part-reads.ts` names for each one what both say, such as the words of a part, its type, and the edition that made, changed or removed it.
+For it the script counts under `differs` the rows whose value differs, and under `anew` the parts whose stored words are not those of the text, which this build cuts from the text again.
+
+It also names each table that the statement of this build reads as a whole.
+''')
+open(p,"w").write(s)

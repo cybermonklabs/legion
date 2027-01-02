@@ -1,0 +1,7 @@
+# usage: renum.sh <dispatch dir>: the numbers that implementer-2 gives the migrations of the parts, until their commit brings them
+cd $1/store/migrations
+for f in 20270102070000_text_edition_words.* 2027010207000[1-9]_text_editions_* 2027010207000[678]_item_marks_*; do
+  [ -f $f ] || continue
+  case $f in *070000*) n=20270102075000;; *) n=2027010208300${f:13:1};; esac
+  mv $f ${n}_${f#*_}; sed -i "s/${f%%_*}/$n/g" ${n}_${f#*_}
+done

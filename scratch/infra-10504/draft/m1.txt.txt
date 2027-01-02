@@ -1,0 +1,12 @@
+fix(dispatch): the reads of parts keep their indexes under the row policies (INFRA-10504)
+
+The role of requests runs under row policies. There PostgreSQL searches an index
+only with a value that is already computed, so a cast to uuid or an element of a
+list inside the comparison made each of these reads, the search among them, read
+text_editions whole. Each value is computed first now.
+
+The new test sends every route that reads a part as that role, and reports each
+statement that loses an index of text_editions.
+
+Omp-Session: 01a2cd6c-8668-7d27-a284-7d349b5f2701
+Legion-Role: implementer

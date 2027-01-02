@@ -1,0 +1,173 @@
+//go:build testhooks
+
+package search_test
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+type auroraEmbedder struct{ apitest.FakeEmbedder }
+
+func (e *auroraEmbedder) Embed(_ context.Context, texts []string, _ embed.InputType) ([][]float32, error) {
+	out := make([][]float32, len(texts))
+	for i, text := range texts {
+		if out[i] = apitest.DefaultVector(); strings.Contains(text, "aurora") {
+			out[i] = apitest.QueryVector()
+		}
+	}
+	return out, nil
+}
+
+type argTracer struct {
+	sql  string
+	args []any
+}
+
+func (a *argTracer) take(sql string, args []any) {
+	if strings.Contains(sql, ") standing on true") && strings.Contains(sql, "covered.block_id") {
+		a.sql, a.args = sql, args
+	}
+}
+func (a *argTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, d pgx.TraceQueryStartData) context.Context {
+	a.take(d.SQL, d.Args)
+	return ctx
+}
+func (a *argTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (a *argTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, d pgx.TraceBatchStartData) context.Context {
+	if d.Batch != nil {
+		for _, q := range d.Batch.QueuedQueries {
+			a.take(q.SQL, q.Arguments)
+		}
+	}
+	return ctx
+}
+func (a *argTracer) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+func (a *argTracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData)     {}
+
+func between(t *testing.T, s, from, to, with string) string {
+	i := strings.Index(s, from)
+	if i < 0 {
+		t.Fatalf("no %q", from)
+	}
+	j := strings.Index(s[i:], to)
+	if j < 0 {
+		t.Fatalf("no %q", to)
+	}
+	return s[:i] + with + s[i+j:]
+}
+
+func TestZZProbe(t *testing.T) {
+	tracer := &argTracer{}
+	options := serverOnLists(oneList)
+	embedder := &auroraEmbedder{}
+	options.Tracer, options.Embedder = tracer, embedder
+	handler, database, deps := testserver.NewTestServer(t, options)
+	issue := apitest.CreateInteractionIssue(t, handler, "ALPHA", "A host", "")
+	for n := range 160 {
+		paragraphs := 6
+		if n%16 == 0 {
+			paragraphs = 80
+		}
+		var body strings.Builder
+		for p := range paragraphs {
+			fmt.Fprintf(&body, "Paragraph %d of %d. %s\n\n", p, n, strings.Repeat("The harbour master writes the tide and the wind of the day. ", 8))
+		}
+		body.WriteString("The aurora stands over the quay.\n")
+		apitest.SearchComment(t, handler, issue.Key, "alice", body.String())
+	}
+	for n := range 60 {
+		apitest.CreateSearchAsk(t, handler, issue.Key, fmt.Sprintf("Question %d. %s\n\nDoes the aurora stand over the quay?", n, strings.Repeat("The harbour master asks for the tide of the day. ", 16)), "Yes, it stands", "No, it went")
+	}
+	testserver.WindowOwedOwners(t, deps)
+	apitest.DrainSearchItems(t, t.Context(), database)
+	testserver.WindowOwedOwners(t, deps)
+	apitest.DrainSearchItems(t, t.Context(), database)
+	apitest.ProcessAllPending(t, database, embedder)
+	if _, err := database.Pool.Exec(t.Context(), "analyze"); err != nil {
+		t.Fatal(err)
+	}
+	asRequest := store.WithViewer(t.Context(), store.Viewer{Person: "alice", Sees: []string{"ALPHA"}, Open: true})
+	requests := storetest.Request(t, database)
+	out, _ := os.Create(os.Getenv("PROBE_OUT"))
+	defer out.Close()
+	for _, query := range []string{"q=luminous+aurora+sky&limit=50", "q=luminous+aurora+sky&kind=comment&limit=50", "q=luminous+aurora+sky&kind=ask&limit=50", "q=aurora&limit=50"} {
+		tracer.sql = ""
+		if r := apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search?"+query, "alice", "")); r.Code != http.StatusOK {
+			t.Fatalf("%d %s", r.Code, r.Body)
+		}
+		if tracer.sql == "" {
+			fmt.Fprintln(out, query, "no page statement")
+			continue
+		}
+		now := tracer.sql
+		old := between(t, now, "  left join lateral (\n    select e.part_ids", "  -- The block of r.covers", "")
+		old = between(t, old, "when 'comment' then (select substr(standing", "when 'ask' then", `when 'comment' then (select x.text from comment_block_texts x
+                                 where x.comment_id = r.id::uuid and x.block_id = covered.block_id
+                                 order by x.revision desc limit 1)
+          `)
+		old = between(t, old, "when 'ask' then asked.words", "end as text\n      ) block", `when 'ask' then (select x.text from ask_block_texts x
+                                 where x.ask_id = r.id::uuid and x.block_id = covered.block_id
+                                 order by x.revision desc limit 1)
+          `)
+		for _, role := range []struct {
+			name string
+			ctx  context.Context
+			pool *store.Pool
+		}{{"owner", t.Context(), database.Pool}, {"requests", asRequest, requests.Pool}} {
+			times := map[string][]time.Duration{}
+			answers := map[string]string{}
+			for round := range 101 {
+				sides := []struct{ name, sql string }{{"old", old}, {"new", now}}
+				if round%2 == 1 {
+					slices.Reverse(sides)
+				}
+				for _, side := range sides {
+					if err := pgx.BeginFunc(role.ctx, role.pool, func(tx pgx.Tx) error {
+						began := time.Now()
+						rows, err := tx.Query(role.ctx, side.sql, tracer.args...)
+						if err != nil {
+							return err
+						}
+						values, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (string, error) { v, err := r.Values(); return fmt.Sprint(v...), err })
+						if round > 0 {
+							times[side.name] = append(times[side.name], time.Since(began))
+						}
+						answers[side.name] = fmt.Sprint(len(values), values)
+						return err
+					}); err != nil {
+						t.Fatalf("%s %s: %v", role.name, side.name, err)
+					}
+				}
+			}
+			for _, name := range []string{"old", "new"} {
+				slices.Sort(times[name])
+				fmt.Fprintf(out, "%s %s %s: median %v, p25 %v, p75 %v\n", query, role.name, name, times[name][50], times[name][25], times[name][75])
+			}
+			fmt.Fprintf(out, "same answers: %t, %.3s rows\n", answers["old"] == answers["new"], answers["new"])
+		}
+		rows, err := database.Pool.Query(t.Context(), "explain (analyze, buffers, verbose off) "+now, tracer.args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintln(out, strings.Join(lines, "\n"))
+	}
+}

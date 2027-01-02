@@ -1,0 +1,8 @@
+# usage: runcmp.sh <state dir> <most> <others>: the reads of parts, of earlier words and of searches
+cd $TMPDIR/infra10504-parts/draft/tree
+rm -f ../cmp.out
+for only in "part" "the earlier words" "the corrections" "a search"; do
+  bun scripts/e2e/dispatch-link-reads.ts --before ../before-reads.json --after ../after.json --psql "$(cat ../psqlcmd)" --state "$1" --most $2 --others $3 --only "$only" >> ../cmp.out 2>&1 || true
+  grep -E "^error|ERROR" ../cmp.out | cut -c1-300
+done
+grep -vE "alone:" ../cmp.out | cut -c1-420

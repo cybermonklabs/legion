@@ -1,0 +1,15 @@
+import sys; sys.path.insert(0,sys.argv[1]); from conf import sub
+sub("api/core/comment_queries.go",[
+("	owed := fmt.Sprintf(`from comment_block_state where owed_at is not null order by owed_at limit %d`, owedIndexesReadWhole+1)","	owed := fmt.Sprintf(`from refs_forms_owed where kind = 'comment' order by id limit %d`, owedIndexesReadWhole+1)"),
+("extract(epoch from s.owed_at)","extract(epoch from s.enqueued_at)"),
+('''			         then (select %[3]s from (select comment_id, owed_at %[1]s) s
+			               join comments c on c.id = s.comment_id where c.%[5]s = $1)
+''','''			         then (select %[3]s from (select id, enqueued_at %[1]s) s
+			               join comments c on c.id = s.id where c.%[5]s = $1)
+'''),
+('''			               cross join lateral (select owed_at from comment_block_state where comment_id = c.id offset 0) s
+			               where c.%[5]s = $1 and s.owed_at is not null)
+''','''			               cross join lateral (select enqueued_at from refs_forms_owed where kind = 'comment' and id = c.id offset 0) s
+			               where c.%[5]s = $1)
+'''),
+('named("s.comment_id")','named("s.id")')])

@@ -1,0 +1,5 @@
+# usage: remote5.sh <full pushed sha>: the targets that fixtures, marks and reads of this merge reach
+P=//packages/envoy/internal/dispatch; A=()
+for t in $(cat $TMPDIR/infra10504-parts/targets5.txt); do A+=(--bazel "$t"); done
+"$LEGION_REMOTE_TEST" --ref "$1" --owner engineering --project infra --cpus 32 --cpu-request 24 --mem 96Gi "${A[@]}" --out $TMPDIR/infra10504-parts/remote5.log > $TMPDIR/infra10504-parts/remote5.out 2>&1; echo "exit $?"
+grep -aE "^(FAIL|TIMEOUT|FLAKY): |^Executed|no such target|ERROR" $TMPDIR/infra10504-parts/remote5.log | cut -c1-160 | sort -u | sed -n 1,40p

@@ -1,0 +1,12 @@
+# usage: why2.py <log> [width] [lines a test]: the first messages of each test that failed
+import re,sys
+L=open(sys.argv[1],errors="replace").read().split("\n"); W=int(sys.argv[2]) if len(sys.argv)>2 else 300; N=int(sys.argv[3]) if len(sys.argv)>3 else 2
+seen=99; last=None; told=set()
+for l in L:
+    if re.match(r"\s*--- FAIL",l): print("*",l.strip()[9:120]); seen=0; continue
+    if re.match(r"\s*--- |^=== ",l): seen=99; continue
+    m=re.match(r"\s+(\w+\.go:\d+: .*)",l)
+    if m and seen<N and "cloned from" not in l and "fixture took" not in l:
+        t=re.sub(r"[0-9a-f]{8}-[0-9a-f-]{27}","<id>",m[1])[:W]
+        if t not in told: print("   ",t); told.add(t)
+        seen+=1

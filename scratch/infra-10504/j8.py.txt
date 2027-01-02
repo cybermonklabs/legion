@@ -1,0 +1,5 @@
+import sys; sys.path.insert(0,sys.argv[1]); from conf import sub
+sub("api/core/conversationkit/reply_blocks.go",[
+("access.VisibilityArgument(viewer), direct)\n","access.VisibilityArgument(viewer), direct, origins)\n"),
+("access.VisibilityArgument(viewer), direct, &blocks[len(kinds)])","access.VisibilityArgument(viewer), direct, origins, &blocks[len(kinds)])")])
+sub("api/conversations/relay_comment_intent.go",[("c.S.Deps.Store.Pool, core.EveryReader, &comment); err","c.S.Deps.Store.Pool, core.EveryReader, c.S.Deps.Origins, &comment); err")])

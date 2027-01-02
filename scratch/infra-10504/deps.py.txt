@@ -1,0 +1,26 @@
+import os, re, subprocess, sys
+root = sys.argv[1]
+changed = subprocess.run(["jj", "-R", root, "diff", "-r", "@", "--name-only"], capture_output=True, text=True).stdout.split()
+dirs = sorted({os.path.dirname(f) for f in changed if f.endswith(".go")})
+def label(imp):
+    if imp.startswith("github.com/sjawhar/envoy/"):
+        return "//packages/envoy/" + imp[len("github.com/sjawhar/envoy/"):]
+    return None
+for d in dirs:
+    b = open(os.path.join(root, d, "BUILD.bazel")).read()
+    rules = re.findall(r"\n(\w+)\(\n(.*?)\n\)", b, re.S)
+    for f in [c for c in changed if os.path.dirname(c) == d and c.endswith(".go")]:
+        name = os.path.basename(f)
+        owners = [r for r in rules if '"%s"' % name in r[1]]
+        src = open(os.path.join(root, f)).read()
+        m = re.search(r"import \(\n(.*?)\n\)", src, re.S)
+        imports = re.findall(r'"([^"]+)"', m.group(1)) if m else re.findall(r'^import "([^"]+)"', src, re.M)
+        if not owners:
+            print("NOT IN SRCS", f, [i for i in imports if "." in i.split("/")[0]]); continue
+        for kind, body in owners:
+            lib = re.search(r'name = "([^"]+)"', body).group(1)
+            deps = set(re.findall(r'"((?:@|//|:)[^"]+)"', body))
+            for i in imports:
+                l = label(i)
+                if l and l not in deps and not (":" in l) and l != "//" + d:
+                    print("MISSING", d, lib, l, "from", name)

@@ -1,0 +1,13 @@
+# The comparison of the reads of parts in production (INFRA-10504)
+
+Starts at the architect's line 1 (copy of text_editions ended, release 1's comparison clean).
+A difference in the number of an edition alone is a finding only after line 2 (stage edition-numbers clean).
+
+1. Worktree of legion/INFRA-10504.parts-read-compare (or the join once it holds 717fa8ede397).
+2. draft/rec3/before.json and after.json hold the statements of release 2 (2ab5047a74) and of the join (5efd2ca095).
+   If a read changed since: scripts/e2e/dispatch-link-reads.sh --base-commit <release 2> --out <dir>.
+3. If draft/prod-items/items-*.json are still there (not in a new pod), put them into the state directory. Else the tool picks again, in about ten seconds.
+   Ids from production never go into this branch: the repository is public.
+4. bun scripts/e2e/dispatch-link-reads.ts --before .. --after .. --psql "<draft>/prodpsql" --state <dir> --only "<read>"
+   One read after another, the parts first, then the lists of links, last the searches (timing of the search: old against new).
+5. Report to the architect; drop parts_cmp3.

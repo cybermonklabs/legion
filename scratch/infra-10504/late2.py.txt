@@ -1,0 +1,216 @@
+# The reads that wait for the reads of links (implementer-3): closure, referenced_by and the edges take parts from text_editions.
+# usage: late2.py <dispatch dir>
+import sys
+R = sys.argv[1]
+def edit(name, pairs):
+    p = R + "/" + name; s = open(p).read()
+    for old, new in pairs:
+        assert s.count(old) == 1, (name, s.count(old), old[:100])
+        s = s.replace(old, new)
+    open(p, "w").write(s)
+edit("refs/closure.go", [
+("""		arms = append(arms, `select '`+string(item)+`', b.`+tables.item+`::text from `+tables.blocks+` b
+				where r.to_kind = '`+item.BlockKind()+`' and b.node_id = r.to_id and `+itemBlockCurrent)
+	}
+	arms = append(arms, `select 'comment', b.comment_id::text from comment_blocks b
+				where r.to_kind = '`+ItemMessage.BlockKind()+`' and b.node_id = `+commentBlockSpelling(`r.to_id`)+`
+				and `+itemBlockCurrent)
+""", """		arms = append(arms, `select '`+string(item)+`', b.item::text from `+standingPartSQL(tables, `r.to_id`)+` b
+				where r.to_kind = '`+item.BlockKind()+`'`)
+	}
+	comments, _ := ItemComment.tables()
+	arms = append(arms, `select 'comment', b.item::text from `+standingPartSQL(comments, commentBlockSpelling(`r.to_id`))+` b
+				where r.to_kind = '`+ItemMessage.BlockKind()+`'`)
+"""),
+("""				select 1 from `+tables.blocks+` b
+				cross join lateral (select x.id, x.issue_key from `+tables.items+` x where x.id = b.`+tables.item+` offset 0) x
+				where b.node_id = `+node+` and `+itemBlockCurrent+` and x.issue_key = $1 and `+""", """				select 1 from `+standingPartSQL(tables, node)+` b
+				cross join lateral (select x.id, x.issue_key from `+tables.items+` x where x.id = b.item offset 0) x
+				where x.issue_key = $1 and `+"""),
+])
+edit("refs/referenced_by.go", [
+("""coalesce(e.item, (select b.` + tables.item + ` from ` + tables.blocks + ` b
+			where b.node_id = e.other_id and ` + itemBlockCurrent + `))` +""", """coalesce(e.item, (select b.item from ` + standingPartSQL(tables, `e.other_id`) + ` b))` +"""),
+])
+edit("refs/edge_statement.go", [
+("""// rule and answers fold test a reply's block against. A removed block keeps its row with no
+// position, and the edges at it drop out of every list until a revision holds its id again.
+""", """// rule and answers fold test a reply's block against. The edges at a removed block drop out of
+// every list until an edition holds its id again.
+"""),
+("""	return `(select b.node_id from ` + tables.blocks + ` b where b.` + tables.item + ` = ` + param + `::uuid and ` + itemBlockCurrent + `)`
+""", """	return `(select ` + partNodeSQL(kind) + ` from ` + heldPartsSQL(tables, param) + ` b)`
+"""),
+("""	return `(select '` + string(ItemMessage) + `/' || substr(b.node_id, ` + strconv.Itoa(len(ItemComment)+2) + `) from comment_blocks b
+		where b.comment_id = ` + param + `::uuid and ` + itemBlockCurrent + `)`
+""", """	comments, _ := ItemComment.tables()
+	return `(select ` + partNodeSQL(ItemMessage) + ` from ` + heldPartsSQL(comments, param) + ` b)`
+"""),
+("""		} else {
+			whole, besideHead :=""", """		} else {
+			comments, _ := ItemComment.tables()
+			whole, besideHead :="""),
+("""					select 1 from comment_blocks b where b.node_id = c.replies_to_block
+					and b.comment_id::text = other_id and b.position is not null))))`)
+""", """					select 1 from ` + standingPartSQL(comments, "c.replies_to_block") + ` b where b.item::text = other_id))))`)
+"""),
+("""		arms = `select g.kind, g.from_kind, ` + from + `, g.created_at, g.source_seq, null::text, g.dependency_kind
+			from graph_ties g where ` + movedPostEnds("g", query.Kind, `(select `+id+`::text)`) + ` and ` + own + listed + `
+			union all
+""", """		partsIn := ""
+		if itemBlocks {
+			tables, _ := item.tables()
+			own += ` and not (g.kind = 'part_of' and g.from_kind = '` + item.BlockKind() + `')`
+			partsIn = `
+			union all
+			select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text, g.dependency_kind
+			from ` + partTies(tables, heldPartsSQL(tables, blocks)) + ` where ` + source + listed
+		}
+		arms = `select g.kind, g.from_kind, ` + from + `, g.created_at, g.source_seq, null::text, g.dependency_kind
+			from graph_ties g where ` + movedPostEnds("g", query.Kind, `(select `+id+`::text)`) + ` and ` + own + listed + partsIn + `
+			union all
+"""),
+("""		for _, text := range textsOf(query, blocks, binder(&args)) {
+""", """		if part, ok := partKind(query.Kind); ok {
+			arms += ` and g.kind <> 'part_of'
+			union all
+			select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text, g.dependency_kind
+			from ` + partTies(part, standingPartSQL(part, id)) + ` where ` + gatedEnd("g.to_kind", "g.to_id", true, seen)
+		}
+		for _, text := range textsOf(query, blocks, binder(&args)) {
+"""),
+])
+edit("refs/part_reads.go", [
+('''// presentEditionSQL is the number''', '''// heldPartsSQL is standingPartSQL of each part that the item whose uuid is param holds.
+func heldPartsSQL(tables itemTables, param string) string {
+	return `(select held.` + tables.item + ` as item, part.id as part, held as edition, part.place::integer as place
+		from text_editions held cross join unnest(held.part_ids) with ordinality part (id, place)
+		where held.` + tables.item + ` = ` + param + `::uuid and held.words_in = 'item')`
+}
+
+// partNodeSQL is the address of the part b, a row of standingPartSQL or of heldPartsSQL.
+func partNodeSQL(kind ItemKind) string {
+	return `'` + string(kind) + `/' || b.item || '#' || b.part`
+}
+
+// partTies is the edge of each of parts, rows of standingPartSQL or of heldPartsSQL, to its item, as rows g of graph_ties.
+// A read takes them beside the view and leaves out the view's own, which come from comment_blocks and ask_blocks: the view is
+// read by the address of a node, and no index of text_editions has the address of a part.
+func partTies(tables itemTables, parts string) string {
+	return `(select '` + tables.kind.BlockKind() + `', ` + partNodeSQL(tables.kind) + `, 'part_of', '` + string(tables.kind) + `', b.item::text,
+			coalesce((select ` + EditionTimeSQL("dated") + ` from text_editions dated where dated.` + tables.item + ` = b.item and dated.number = (b.edition).part_made[b.place]),
+				` + EditionTimeSQL("(b.edition)") + `, t.created_at), null::bigint, null::text
+			from ` + parts + ` b join ` + tables.items + ` t on t.id = b.item
+		) g (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq, dependency_kind)`
+}
+
+// partKind is the tables of the item kind whose parts have the node kind.
+func partKind(nodeKind string) (itemTables, bool) {
+	for _, kind := range itemKinds {
+		if kind.BlockKind() == nodeKind {
+			tables, _ := kind.tables()
+			return tables, true
+		}
+	}
+	return itemTables{}, false
+}
+
+// presentEditionSQL is the number'''),
+])
+# The edges are compared with main's statement over the old tables, and then read with those tables empty.
+edit("refs/graph_test.go", [
+("""	got, kinds := edgeStatementRows(t, q, read.statement)
+	if !slices.Equal(got, want) {
+		t.Errorf("the in statement answered""", """	tx, err := q.(interface {
+		Begin(ctx context.Context) (pgx.Tx, error)
+	}).Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	refstest.EmptyOldPartTables(t, tx)
+	got, kinds := edgeStatementRows(t, tx, read.statement)
+	if !slices.Equal(got, want) {
+		t.Errorf("the in statement answered"""),
+])
+# A fixture that writes the parts of a comment or a question by hand gives them their editions where it states its links.
+edit("refs/refs_test.go", [
+("""		t.Fatalf("state the fixture's links in text_links before the commit: %v", err)
+	}
+}
+""", """		t.Fatalf("state the fixture's links in text_links before the commit: %v", err)
+	}
+	refstest.SeedEditions(t, tx)
+}
+"""),
+])
+# A message becomes a comment first, so the comment's parts get their edition like every other.
+edit("refs/statement_reads_test.go", [
+("""	refstest.SeedEditions(t, tx)
+	if slices.Contains(names, "artifact_versions") {
+""", """	if slices.Contains(names, "artifact_versions") {
+"""),
+("""		carryMessages(t, tx)
+	}
+""", """		carryMessages(t, tx)
+	}
+	refstest.SeedEditions(t, tx)
+"""),
+])
+# The edge of a part to its item has the time of the edition that made the part, so the fixture makes the parts of an item at one time.
+edit("refs/graph_test.go", [
+("""	node, at := string(kind)+"/"+itemID+"#"+blockID, w.at()
+	var removedAt any
+""", """	node := string(kind) + "/" + itemID + "#" + blockID
+	at, made := w.partsMade[itemID]
+	if !made {
+		at = w.at()
+		w.partsMade[itemID] = at
+	}
+	var removedAt any
+"""),
+("""	rows  map[string][][]any
+	nodes map[[2]string]bool
+	ticks int
+	ids   int
+}
+""", """	rows      map[string][][]any
+	nodes     map[[2]string]bool
+	partsMade map[string]time.Time
+	ticks     int
+	ids       int
+}
+"""),
+("""	w := &edgesFixtureWriter{rows: map[string][][]any{}, nodes: map[[2]string]bool{}}
+""", """	w := &edgesFixtureWriter{rows: map[string][][]any{}, nodes: map[[2]string]bool{}, partsMade: map[string]time.Time{}}
+"""),
+("""// itemBlock writes a block of an item, current at position, or removed by a later revision when
+// position is nil, and answers its node id and the time of its part_of edge.
+""", """// itemBlock writes a block of an item, current at position, or removed by a later revision when
+// position is nil, and answers its node id and the time of its part_of edge, which is that of the edition
+// that made the block: the same one for every block of the item.
+"""),
+("""	edgesBlockTables = []string{"document_blocks", "ask_blocks", "comment_blocks", "message_blocks"}
+""", """	edgesBlockTables = []string{"document_blocks", "text_editions", "message_blocks"}
+"""),
+])
+# CopyTextLinks states the links of this fixture, so the triggers that follow each row of the old tables need not run.
+edit("refs/edges_long_lists_test.go", [
+("""		{"switch off what each comment written sets off", `alter table comments disable trigger user`},
+""", """		{"switch off what each comment and each link written sets off", `
+			alter table comments disable trigger user; alter table refs disable trigger user; alter table block_refs disable trigger user`},
+"""),
+])
+def imports(name, *paths):
+    p = R + "/" + name; L = open(p).read().split("\n")
+    for path in paths:
+        line = '\t"' + path + '"'
+        if line in L[:80]: continue
+        own = [i for i, l in enumerate(L[:80]) if l.startswith('\t"github.com/') and l.split("/")[1] == path.split("/")[1]]
+        if own:
+            L.insert(next((i for i in own if L[i] > line), own[-1] + 1), line)
+        else:
+            i = next(i for i, l in enumerate(L) if l.startswith('\t"github.com/')); L[i:i] = [line, ""]
+    open(p, "w").write("\n".join(L))
+imports("refs/graph_test.go", "github.com/jackc/pgx/v5", "github.com/sjawhar/envoy/internal/dispatch/refs/refstest")
+imports("refs/refs_test.go", "github.com/sjawhar/envoy/internal/dispatch/refs/refstest")

@@ -1,0 +1,21 @@
+// WordsRevision is the revision of the words of the comment or the ask itemID (WordsRevisionSQL), and the next one where
+// the words are no longer those of the present edition. A build before this one saves no edition, and the job that makes
+// it can take half a minute, in which an edit over the words from before that save must be refused.
+func WordsRevision(ctx context.Context, q store.Queryer, kind ItemKind, itemID string) (string, error) {
+	tables, err := kind.tables()
+	if err != nil {
+		return "", err
+	}
+	known := `text_edition_words(present) is not null`
+	if kind == ItemAsk {
+		known = `text_edition_part_words(present, 1) is not null`
+	}
+	var revision string
+	if err := q.QueryRow(ctx, `
+		select coalesce((select present.number + case when `+known+` then 0 else 1 end from text_editions present
+			where present.`+tables.item+` = $1::uuid and present.words_in = 'item'), 0)::text`, itemID).Scan(&revision); err != nil {
+		return "", fmt.Errorf("read the revision of the words of %s %s: %w", kind, itemID, err)
+	}
+	return revision, nil
+}
+

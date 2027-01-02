@@ -1,0 +1,4 @@
+# the refusal of an edit over unheld words, without the rule that refuses it
+cd $TMPDIR/infra10504-parts/work/packages/envoy
+DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" GOFLAGS=-p=2 GOMEMLIMIT=4GiB go test -overlay $TMPDIR/infra10504-parts/draft/norule.json -tags testhooks -count=1 -run '^TestAnEditOverTheWordsBeforeASaveWithNoEditionYetIsRefused$' ./internal/dispatch/api/tests/graph > $TMPDIR/infra10504-parts/ctl.log 2>&1; echo "control exit $?"
+grep -aE "^ *--- FAIL|^(ok|FAIL)|_test.go:[0-9]+: PATCH" $TMPDIR/infra10504-parts/ctl.log | cut -c1-220 | sed -n 1,10p

@@ -1,0 +1,5 @@
+import sys; sys.path.insert(0,sys.argv[1]); from conf import sub
+sub("refs/window_membership_repair.go",[('''		exists (select from `+tables.state+` where `+tables.item+` = $1::uuid
+		and body_sha256 is not null and owed_at is null)`, id).Scan''','''		exists (select from text_editions where `+tables.item+` = $1::uuid and words_in = 'item')
+		and not exists (select from refs_forms_owed where kind = '`+string(kind)+`' and id = $1::uuid)`, id).Scan''')])
+sub("api/apitest/item_blocks.go",[("		select owed_at is not null, body_sha256 from comment_block_state where comment_id = $1\n","		select exists (select from refs_forms_owed where kind = 'comment' and id = comment_id), body_sha256 from comment_block_state where comment_id = $1\n")])

@@ -1,0 +1,34 @@
+import sys
+root=sys.argv[1]+"/"
+def edit(name, pairs):
+    s=open(root+name).read()
+    for old,new,count in pairs:
+        assert s.count(old)==count,(name,s.count(old),old[:90])
+        s=s.replace(old,new)
+    open(root+name,"w").write(s)
+edit("api/tests/documents/item_blocks_test.go",[
+('stillOwed("an owed message", "message_block_state", "message_id", message.ID)',
+ 'stillOwed("an owed message", `select owed_at is not null from message_block_state where message_id = $1`, message.ID)',1),
+('''		`update comment_block_state set revision = 0, next_block = 1, body_sha256 = null, owed_at = now() where comment_id = $1`,
+''','''		`update comment_block_state set revision = 0, next_block = 1, body_sha256 = null where comment_id = $1`,
+		`with no_copy as (select set_config('dispatch.copy_mirrors', 'on', true) as set)
+			delete from text_editions e using no_copy where no_copy.set = 'on' and e.comment_id = $1`,
+''',1)])
+edit("api/tests/search/search_bar_test.go",[
+('writeBackPostWindows(t, database, "comment_block_state", "comment_id", deletedComment,',
+ "writeBackPostWindows(t, database, `insert into refs_forms_owed (kind, id) values ('comment_windows', $1::uuid)`, deletedComment,",1),
+('writeBackPostWindows(t, database, "message_block_state", "message_id", deletedMessage,',
+ "writeBackPostWindows(t, database, `update message_block_state set windows_owed_at = now() where message_id = $1`, deletedMessage,",1),
+('database *store.Store, state, column, id, rows string)','database *store.Store, owe, id, rows string)',1),
+('''	if tag, err := database.Pool.Exec(ctx,
+		`update `+state+` set windows_owed_at = now() where `+column+` = $1`, id); err''','''	if tag, err := database.Pool.Exec(ctx, owe, id); err''',1)])
+edit("api/tests/requests/as_of_threads_test.go",[
+('''		if tag, err := database.Pool.Exec(ctx, `update `+post.state+` set owed_at = now() where `+post.key+` = $1::uuid`, post.id); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("owe %s %s its block index: %s, %v", post.kind, post.id, tag, err)
+		}
+''','''		if post.kind == refs.ItemComment {
+			apitest.OweItemIndex(t, database, post.kind, post.id)
+		} else {
+			apitest.SeedExec(t, database, "owe the message its block index", `update message_block_state set owed_at = now() where message_id = $1::uuid`, post.id)
+		}
+''',1)])

@@ -1,0 +1,12 @@
+\pset format unaligned
+\pset tuples_only on
+\pset pager off
+\timing off
+set default_transaction_read_only = on;
+set statement_timeout = '30s';
+set jit = off;
+select jsonb_build_object('block', key) from (
+    (select to_id as key from text_links where to_kind = 'block' and to_id !~ '^(ask|comment|lens)/'
+  group by to_id order by count(*) desc, to_id limit 100) union
+    (select to_id from (select distinct to_id from text_links where to_kind = 'block' and to_id !~ '^(ask|comment|lens)/') cited
+      order by md5(to_id) limit 1000)) chosen;

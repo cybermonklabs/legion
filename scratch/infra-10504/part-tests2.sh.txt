@@ -1,0 +1,7 @@
+L=$TMPDIR/infra10504-parts/loc.sh
+bash $L ob outbox '^TestAnEventCountsEachWriterWhoseWordsItShows$'
+bash $L dc api/tests/documents '^TestTheBlocksRoutesListAnItemsBlocks$'
+bash $L rt api/tests/roundtrips '^(TestTheNodeLoadsAtACutGoOutInOneRoundTrip|TestTheReferencesOfStatusCommentsLoadTheirFarEndsInOneRoundTripForOneAndMany|TestAReferencesReadLoadsItsFarEndsInOneRoundTrip)$'
+bash $L gr api/tests/graph '^Test.*(Revision|Reference).*$'
+bash $TMPDIR/infra10504-parts/control.sh
+cd $TMPDIR/infra10504-parts; grep -ahE "_test.go:[0-9]+|\.go:[0-9]+:[0-9]+:" ob.log dc.log rt.log gr.log | grep -vE "cloned|INFO|level=" | grep -E "want|differ|error|ERROR|undefined|unused|used|editions" | cut -c1-360 | sed -n 1,10p

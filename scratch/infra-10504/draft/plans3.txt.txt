@@ -1,0 +1,85 @@
+@@ a part of a question at its first edition before False
+Result (actual rows=1.00 loops=1)
+  Buffers: shared hit=8
+  InitPlan 1
+    ->  Seq Scan on ask_block_state s (actual rows=1.00 loops=1)
+          Filter: (ask_id = '6f5f8dc9-a389-4a4c-9bd6-d1aeebab5794'::uuid)
+          Rows Removed by Filter: 41
+          Buffers: shared hit=1
+  InitPlan 2
+    ->  Limit (actual rows=1.00 loops=1)
+          Buffers: shared hit=5
+          ->  Sort (actual rows=1.00 loops=1)
+                Sort Key: t.revision DESC
+                Sort Method: quicksort  Memory: 25kB
+                Buffers: shared hit=5
+                ->  Seq Scan on ask_block_texts t (actual rows=1.00 loops=1)
+                      Filter: ((revision <= '1'::bigint) AND (ask_id = '6f5f8dc9-a389-4a4c-9bd6-d1aeebab5794'::uuid) AND (block_id = 'b3'::text))
+                      Rows Removed by Filter: 145
+                      Buffers: shared hit=2
+  InitPlan 3
+    ->  Aggregate (actual rows=1.00 loops=1)
+          Buffers: shared hit=2
+          ->  Seq Scan on ask_block_texts removal (actual rows=0.00 loops=1)
+                Filter: ((text IS NULL) AND (ask_id = '6f5f8dc9-a389-4a4c-9bd6-d1aeebab5794'::uuid) AND (block_id = 'b3'::text))
+                Rows Removed by Filter: 146
+                Buffers: shared hit=2
+Planning:
+  Buffers: shared hit=174
+Planning Time: 2.334 ms
+Execution Time: 0.449 ms
+@@ a part of a question at its first edition after False
+Nested Loop Left Join (actual rows=1.00 loops=1)
+  Buffers: shared hit=311
+  InitPlan 1
+    ->  Index Scan using text_editions_ask_present on text_editions present (actual rows=1.00 loops=1)
+          Index Cond: (ask_id = '6f5f8dc9-a389-4a4c-9bd6-d1aeebab5794'::uuid)
+          Index Searches: 1
+          Buffers: shared hit=2
+  ->  Nested Loop Left Join (actual rows=1.00 loops=1)
+        Buffers: shared hit=306
+        ->  Result (actual rows=1.00 loops=1)
+        ->  Nested Loop (actual rows=1.00 loops=1)
+              Buffers: shared hit=306
+              ->  Index Scan using text_editions_ask_place on text_editions e (actual rows=1.00 loops=1)
+                    Index Cond: (ask_id = '6f5f8dc9-a389-4a4c-9bd6-d1aeebab5794'::uuid)
+                    Filter: ((array_position(part_ids, 'b3'::text) IS NOT NULL) AND (number = 1))
+                    Index Searches: 1
+                    Buffers: shared hit=303
+              ->  Seq Scan on asks t (actual rows=1.00 loops=1)
+                    Filter: (id = '6f5f8dc9-a389-4a4c-9bd6-d1aeebab5794'::uuid)
+                    Rows Removed by Filter: 41
+                    Buffers: shared hit=3
+  ->  Nested Loop Left Join (actual rows=1.00 loops=1)
+        Buffers: shared hit=3
+        ->  Nested Loop (actual rows=1.00 loops=1)
+              Buffers: shared hit=2
+              ->  Result (actual rows=1.00 loops=1)
+              ->  Limit (actual rows=1.00 loops=1)
+                    Buffers: shared hit=2
+                    ->  Index Scan Backward using text_editions_ask_number on text_editions one (actual rows=1.00 loops=1)
+                          Index Cond: (ask_id = ('6f5f8dc9-a389-4a4c-9bd6-d1aeebab5794'::uuid))
+                          Filter: (array_position(part_ids, ('b3'::text)) IS NOT NULL)
+                          Index Searches: 1
+                          Buffers: shared hit=2
+        ->  Limit (actual rows=0.00 loops=1)
+              Buffers: shared hit=1
+              ->  Index Only Scan using text_editions_ask_number on text_editions later (actual rows=0.00 loops=1)
+                    Index Cond: ((ask_id = ('6f5f8dc9-a389-4a4c-9bd6-d1aeebab5794'::uuid)) AND (number > (one.*).number))
+                    Heap Fetches: 0
+                    Index Searches: 1
+                    Buffers: shared hit=1
+Planning:
+  Buffers: shared hit=578
+Planning Time: 5.707 ms
+Execution Time: 3.802 ms
+@@ a part of a comment before False
+psql:draft/plans3.sql:180: ERROR:  malformed array literal: "comment/c9f052fc-1693-4aa5-b66b-fc850d6cc9c9#b1"
+LINE 1: ... (analyze,buffers,costs off,timing off) execute p('comment/c...
+                                                             ^
+DETAIL:  Array value must start with "{" or dimension information.
+@@ a part of a comment after False
+psql:draft/plans3.sql:338: ERROR:  malformed array literal: "comment/c9f052fc-1693-4aa5-b66b-fc850d6cc9c9#b1"
+LINE 1: ... (analyze,buffers,costs off,timing off) execute p('comment/c...
+                                                             ^
+DETAIL:  Array value must start with "{" or dimension information.

@@ -1,0 +1,16 @@
+# Pushes the parts-read head with the migration's number set in the past to a scratch branch, for a run on the build service.
+set -u
+H=$1; G="git -C $LEGION_WORKSPACE"; export GIT_INDEX_FILE=$(mktemp -u); D=packages/envoy/internal/dispatch/store/migrations
+$G read-tree $H
+for s in up down; do
+  b=$($G rev-parse $H:$D/20270103060000_text_edition_words.$s.sql)
+  $G update-index --force-remove $D/20270103060000_text_edition_words.$s.sql
+  $G update-index --add --cacheinfo 100644,$b,$D/20270102043000_text_edition_words.$s.sql
+done
+t=$($G write-tree)
+c=$($G commit-tree $t -p $H -m "test(dispatch): a past number for the functions of text_editions, for one run (INFRA-10504)
+
+Scratch: not for a merge. The owner of the migration gives it its number.")
+rm -f $GIT_INDEX_FILE; unset GIT_INDEX_FILE
+$G push -q origin $c:refs/heads/legion/INFRA-10504.parts-read-run-${H:0:8} 2>&1 | grep -iE "error|reject|refus"
+echo $c

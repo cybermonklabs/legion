@@ -1,0 +1,47 @@
+import sys,re; sys.path.insert(0,sys.argv[1]); from conf import solve,sub
+s=open("refs/item_block_nodes.go").read()
+a=s.index("func (block itemBlockNode) resolved() resolvedNode {"); b=s.index("}\n\n",a)+3
+s=s[:a]+'''func (block itemBlockNode) resolved() resolvedNode {
+	return resolvedNode{GraphNode: block.node, text: block.words, uncutBlock: !block.known || block.words != "",
+		unsourced: !block.hides, askPart: block.askPart, documentName: block.documentName}
+}
+
+'''+s[b:]
+o='''	tables, err := kind.tables()
+	if err != nil {
+		return "", err
+	}
+	var current string
+'''; assert s.count(o)==1; s=s.replace(o,"	var current string\n"); open("refs/item_block_nodes.go","w").write(s)
+sub("refs/target_texts.go",[('''		tables, err := item.tables()
+		if err != nil {
+			return err
+		}
+		asked := map''','''		asked := map''')])
+sub("refs/part_reads.go",[('''// standingHolderSQL is one row with the item that holds the part that node names now. Messages keep their parts in
+// message_blocks.
+func standingHolderSQL(tables itemTables, node string) string {
+	if tables.revisions() {
+		return standingPartSQL(tables, node)
+	}
+	return `(select b.` + tables.item + ` as item from ` + tables.blocks + ` b where b.node_id = ` + node + ` and ` + itemBlockCurrent + `)`
+}
+
+// everHolderSQL is standingHolderSQL also for a part that its item holds no more.
+func everHolderSQL(tables itemTables, node string) string {
+	if tables.revisions() {
+		return `(select named.item from ` + namedPartSQL(tables.kind, node) + ` named
+			where exists (select from text_editions source_block
+				where source_block.` + tables.item + ` = named.item and array_position(source_block.part_ids, named.part) is not null))`
+	}
+	return `(select source_block.` + tables.item + ` as item from ` + tables.blocks + ` source_block where source_block.node_id = ` + node + `)`
+}
+''','''// everHolderSQL is one row with the item that holds, or held, the part that node names.
+func everHolderSQL(tables itemTables, node string) string {
+	return `(select named.item from ` + namedPartSQL(tables.kind, node) + ` named
+		where exists (select from text_editions source_block
+			where source_block.` + tables.item + ` = named.item and array_position(source_block.part_ids, named.part) is not null))`
+}
+''')])
+s=open("refs/reasoning_nodes.go").read(); assert s.count("standingHolderSQL")==1
+open("refs/reasoning_nodes.go","w").write(s.replace("standingHolderSQL","standingPartSQL"))

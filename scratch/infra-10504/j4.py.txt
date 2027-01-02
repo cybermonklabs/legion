@@ -1,0 +1,24 @@
+import sys; sys.path.insert(0,sys.argv[1]); from conf import solve,sub
+solve("textversions/bodies.go",['''	                  from (select e.correction_id as id, public.text_edition_words(e) as body
+	                          from public.text_editions e
+	                         where e.comment_id = $1::text::uuid and e.correction_id is not null) k) h
+	 where c.after > 0 and h.kept = c.changes and h.n = c.before + 1 and h.body is not null`''',"main","main"])
+solve("asof/shadows.go",["func postBodyAtCut(post, history, newest, later, events, rewrites, cut string) string {",
+'''				` + history + `
+				offset ` + historyEventsCount(events, rewrites, cut) + ` limit 1), '')'''])
+solve("asof/shadows_posts.go",['''const commentHistory = `select public.text_edition_words(h) from public.text_editions h
+				where h.comment_id = c.id and h.correction_id is not null
+				order by h.replaced_at, h.correction_id`
+
+// CommentHistoryRowsAtCut is an SQL expression for the history read of one post at the cut cut (a
+// timestamptz literal or parameter; decision 17): the number of kept bodies (commentHistory) that the
+// post had at the cut, for the post whose row the alias p names: one row for each edit or delete
+// event of the post that began at or after the time post_body_history began and at or before the
+// cut (historyEventsCount). So the history at the cut is the first rows, as many as this number.
+// An edit made before the history began wrote no row, and it does not count. A moved post's edits
+// and deletes are its comment's and its message's (commentStates), and the bridge writes the
+// comment's history row of each of its message's. The expression reads public.events, the log as it is now, and
+// tests the cut itself, so the binding at the cut reads no events shadow in its place (Bind),
+// whose test of the cut would sit beside the post's id (postEvents).''','',
+'''	left join lateral (` + rewriteAfterCut(commentStates("c"), movedRewriteList, cut) + `) f on true
+	cross join lateral (select ` + postBodyAtCut("c", commentHistory, "p", "f", commentStates("c"), movedRewriteList, cut) + ` as body) b`'''])

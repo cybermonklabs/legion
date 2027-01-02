@@ -1,0 +1,7 @@
+D=$TMPDIR/infra10504-parts; T=internal/dispatch/api/tests/graph; cd $D/join/packages/envoy && cp $D/draft/zz_dump_test.go $T/
+DUMP_OUT=$D/draft/seed3.sql DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" GOFLAGS=-p=2 GOMEMLIMIT=4GiB go test -tags testhooks -count=1 -run '^TestZZDump$' ./$T > $D/dump3.log 2>&1; echo "dump exit $?"
+[ -s $D/dump3.log ] && grep -q "^ok" $D/dump3.log || { rm $T/zz_dump_test.go; grep -aE "_test.go:[0-9]+|^#" $D/dump3.log | grep -v "level=" | cut -c1-500 | head -5; exit 1; }
+rm $T/zz_dump_test.go; grep -aE "_test.go:[0-9]+|^#" $D/dump3.log | grep -v "level=\|cloned" | cut -c1-240 | head -5
+A='postgres://legion_test@127.0.0.1:5433'
+psql "$A/postgres?sslmode=disable" -Xqc "drop database if exists parts_cmp3" -c "create database parts_cmp3" && psql "$A/parts_cmp3?sslmode=disable" -Xq -v ON_ERROR_STOP=0 -f $D/draft/seed3.sql > $D/dump3.psql 2>&1; grep -c ERROR $D/dump3.psql; grep ERROR $D/dump3.psql | sort | uniq -c | head -5 | cut -c1-200
+psql "$A/parts_cmp3?sslmode=disable" -XAtqc "analyze" -c "select max(version) from schema_migrations" -c "select kind, count(*), count(*) filter (where cardinality(covers)>1), count(embedding) from embeddings group by 1 order by 1" -c "select count(*), count(distinct comment_id), count(distinct ask_id) from text_editions" -c "select count(*) from comment_blocks" -c "select count(*) from post_body_history"

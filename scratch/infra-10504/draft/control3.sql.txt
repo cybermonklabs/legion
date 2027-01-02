@@ -1,0 +1,8 @@
+-- one comment: a part closed and a part changed; one question: a part closed; one removed part of another comment: words changed
+begin;
+select set_config('dispatch.copy_mirrors', 'on', true);
+update text_editions e set part_to[2] = e.part_to[2] - 1, part_changed[1] = e.part_changed[1] + 1
+  where e.ctid = (select ctid from text_editions where comment_id is not null and words_in = 'item' and cardinality(part_ids) > 2 and number = 2 order by comment_id limit 1) returning 'comment', comment_id;
+update text_editions e set part_types[2] = 'question'
+  where e.ctid = (select ctid from text_editions where ask_id is not null and words_in = 'item' and cardinality(part_ids) > 2 order by ask_id limit 1) returning 'question', ask_id;
+commit;

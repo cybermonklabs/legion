@@ -1,0 +1,39 @@
+# conf.solve(path, [text or "mine"/"main" per conflict]): replaces each conflict of jj's form. A side is rebuilt from
+# its snapshot or from the diff against the base.
+import re
+def sides(block):
+    out=[]; cur=None
+    for l in block:
+        if l.startswith("%%%%%%% diff from"): cur=["diff",[]]; out.append(cur); continue
+        if l.startswith("\\\\\\\\\\\\\\"): continue
+        if l.startswith("+++++++ "): cur=["snap",[]]; out.append(cur); continue
+        cur[1].append(l)
+    res=[]
+    for kind,ls in out:
+        if kind=="snap": res.append(ls)
+        else: res.append([x[1:] for x in ls if not x.startswith("-")])
+    return res
+def solve(path, answers):
+    L=open(path).read().split("\n"); r=[]; i=0; k=0
+    while i<len(L):
+        if L[i].startswith("<<<<<<< conflict"):
+            j=i
+            while not L[j].startswith(">>>>>>> conflict"): j+=1
+            mine_first = "0e033fbe" in "\n".join(x for x in L[i+1:j] if x.startswith(("+++++++ ","\\\\\\\\\\\\\\")))
+            heads=[x for x in L[i+1:j] if x.startswith(("+++++++ ","\\\\\\\\\\\\\\"))]
+            s=sides(L[i+1:j]); assert len(s)==2 and len(heads)==2,(path,k,len(s),heads)
+            m=0 if "0e033fbe" in heads[0] else 1
+            a=answers[k]; k+=1
+            if a=="mine": r+=s[m]
+            elif a=="main": r+=s[1-m]
+            elif a=="": pass
+            else: r+=a.rstrip("\n").split("\n")
+            i=j+1; continue
+        r.append(L[i]); i+=1
+    assert k==len(answers),(path,k)
+    open(path,"w").write("\n".join(r))
+def sub(path, pairs):
+    s=open(path).read()
+    for o,w in pairs:
+        assert s.count(o)==1,(path,s.count(o),o[:90]); s=s.replace(o,w)
+    open(path,"w").write(s)

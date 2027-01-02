@@ -1,0 +1,8 @@
+# usage: runcmp3.sh <state name> <most> <others> [only...]: the comparison of release 2 and the join on parts_cmp3
+D=$TMPDIR/infra10504-parts; S=$D/draft/cmp3-$1; M=$2; O=$3; shift 3; mkdir -p $S; : > $S.out
+P="psql 'postgres://legion_test@127.0.0.1:5433/parts_cmp3?sslmode=disable' -X -f"
+cd $D/join; [ $# -gt 0 ] || set -- ""
+for only in "$@"; do
+  bun scripts/e2e/dispatch-link-reads.ts --before $D/draft/rec3/before.json --after $D/draft/rec3/after.json --psql "$P" --state $S --most $M --others $O --only "$only" >> $S.out 2>&1; echo "[$only] exit $?"
+done
+grep -E "^error|ERROR" $S.out | cut -c1-300 | head -5; grep -vE "alone:" $S.out | cut -c1-230 | tail -75

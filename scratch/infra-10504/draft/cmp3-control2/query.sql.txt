@@ -1,0 +1,373 @@
+\pset format unaligned
+\pset tuples_only on
+\pset pager off
+\timing off
+set default_transaction_read_only = on;
+set statement_timeout = '30s';
+set jit = off;
+prepare before_read (uuid[], jsonb) as 
+		select r.id::text, b.node_id, b.block_id, b.excerpt, b.position is null, b.ask_id::text,
+		       r.issue_key, coalesce(a.project_key, ''), coalesce(a.slug, ''), r.replies_to_quote, r.replies_to_occurrence, null::text, null::timestamptz, null::timestamptz, null::jsonb
+		from comments r
+		join ask_blocks b on b.node_id = r.replies_to_block
+		cross join lateral (select one.* from asks one where one.id = b.ask_id offset 0) post
+			left join lateral (
+				select a.project_key, a.slug from artifacts a
+				where r.issue_key is null and r.artifact_id is not null and a.id = r.artifact_id limit 1
+			) a on true
+		where r.id = any($1::uuid[]) and r.replies_to_block is not null
+		  and /* visibility predicate: ask */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
+		when coalesce(visible_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
+		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'id', '') <> ''
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($2::jsonb -> 'author')->>'kind', 'id', case when ($2::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($2::jsonb -> 'author')->>'id') else ($2::jsonb -> 'author')->>'id' end), false)
+		from graph_nodes visible_node where visible_node.kind = 'ask' and visible_node.id = b.ask_id::text), true) and true);
+\set before_mode force_custom_plan
+prepare after_read (uuid[], jsonb) as 
+		select r.id::text, r.replies_to_block, b.part, b.place, said.words,
+		       case when said.words is null and b.gone is null and true then null::text end, b.gone is not null, b.item::text,
+		       r.issue_key, coalesce(a.project_key, ''), coalesce(a.slug, ''), r.replies_to_quote, r.replies_to_occurrence, null::text, null::timestamptz, null::timestamptz, null::jsonb
+		from comments r
+		join lateral (select named.item, named.part, held.edition, array_position((held.edition).part_ids, named.part) as place,
+			behind.number as gone, behind.at as gone_at
+		from (select (case when split_part(substr(r.replies_to_block, 5), '#', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(substr(r.replies_to_block, 5), '#', 1))::uuid end) as item,
+			split_part(r.replies_to_block, '#', 2) as part
+		where starts_with(r.replies_to_block, 'ask/') offset 0) named
+		cross join lateral (
+			select one as edition from text_editions one
+			where one.ask_id = named.item and one.number is not null and array_position(one.part_ids, named.part) is not null
+			order by one.number desc limit 1
+		) held
+		left join lateral (
+			select later.number, coalesce(later.at, (select prior.replaced_at from text_editions prior
+		where prior.comment_id = later.comment_id and prior.place < later.place order by prior.place desc limit 1)) as at from text_editions later
+			where later.ask_id = named.item and later.number > (held.edition).number
+			order by later.number limit 1
+		) behind on true) b on true
+		cross join lateral (select one.* from asks one where one.id = b.item offset 0) post
+		cross join lateral (select case when true then case when (b.edition).words_in = 'item' then (
+				select now_said.words[b.place] from (select (select array[coalesce(question, '')]
+  || array(select coalesce(option.said ->> 'label', '') || coalesce(' — ' || nullif(option.said ->> 'description', ''), '')
+    from jsonb_array_elements(case when jsonb_typeof(options) = 'array' then options else '[]' end) with ordinality as option (said, step)
+    order by option.step)
+  || case when jsonb_typeof(answer) = 'object' then array[concat_ws(' - ',
+    (select nullif(string_agg(label.said, ', ' order by label.step), '')
+      from jsonb_array_elements_text(case when jsonb_typeof(answer -> 'selected') = 'array' then answer -> 'selected' else '[]' end)
+        with ordinality as label (said, step)),
+    nullif(answer ->> 'text', ''))] end from (select post.question as question,  post.options as options,  post.answer as answer) called) as words offset 0) now_said
+				where cardinality(now_said.words) = cardinality((b.edition).part_ids))
+			else (select case
+  when (edition).comment_id is not null then substr((select case (edition).words_in
+  when 'here' then (edition).words
+  when 'event' then (select v.payload ->> 'body' from public.events v where v.id = (edition).words_event)
+  when 'item' then (select c.body from public.comments c where c.id = (edition).comment_id and (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select c.body as words) called) = (edition).text_sha256)
+  when 'next' then (select coalesce(later.words, (select c.body from public.comments c where c.id = (edition).comment_id and (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select c.body as words) called) = (edition).text_sha256))
+    from public.text_editions later
+    where later.comment_id = (edition).comment_id and later.place > (edition).place and later.words_in <> 'next'
+    order by later.place limit 1)
+  end from (select edition as edition) called), (edition).part_from[part] + 1, (edition).part_to[part] - (edition).part_from[part])
+  when (edition).part_words is not null then (edition).part_words[part]
+  when (edition).words_in = 'event' then (select ((select array[coalesce(question, '')]
+  || array(select coalesce(option.said ->> 'label', '') || coalesce(' — ' || nullif(option.said ->> 'description', ''), '')
+    from jsonb_array_elements(case when jsonb_typeof(options) = 'array' then options else '[]' end) with ordinality as option (said, step)
+    order by option.step)
+  || case when jsonb_typeof(answer) = 'object' then array[concat_ws(' - ',
+    (select nullif(string_agg(label.said, ', ' order by label.step), '')
+      from jsonb_array_elements_text(case when jsonb_typeof(answer -> 'selected') = 'array' then answer -> 'selected' else '[]' end)
+        with ordinality as label (said, step)),
+    nullif(answer ->> 'text', ''))] end from (select v.payload ->> 'question' as question,  v.payload -> 'options' as options,  v.payload -> 'answer' as answer) called))[part]
+    from public.events v where v.id = (edition).words_event)
+  when (edition).words_in = 'item' then (select said.words[part]
+    from public.asks a
+    cross join lateral (select (select array[coalesce(question, '')]
+  || array(select coalesce(option.said ->> 'label', '') || coalesce(' — ' || nullif(option.said ->> 'description', ''), '')
+    from jsonb_array_elements(case when jsonb_typeof(options) = 'array' then options else '[]' end) with ordinality as option (said, step)
+    order by option.step)
+  || case when jsonb_typeof(answer) = 'object' then array[concat_ws(' - ',
+    (select nullif(string_agg(label.said, ', ' order by label.step), '')
+      from jsonb_array_elements_text(case when jsonb_typeof(answer -> 'selected') = 'array' then answer -> 'selected' else '[]' end)
+        with ordinality as label (said, step)),
+    nullif(answer ->> 'text', ''))] end from (select a.question as question,  a.options as options,  a.answer as answer) called) as words) said
+    where a.id = (edition).ask_id and (edition).text_sha256 = (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select 
+      array_to_string((select array(select (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select replace(part.type || E'\n' || case when part.type = 'answer' then coalesce(answered_by, '') || E'\n' else '' end || part.words, E'\r\n', E'\n') as words) called)
+  from unnest(words, types) with ordinality as part (words, type, step) order by part.step) from (select said.words as words,  (edition).part_types as types,  a.answer ->> 'user' as answered_by) called), E'\n') as words) called))
+  end from (select b.edition as edition,  b.place as part) called) end end as words offset 0) said
+			left join lateral (
+				select a.project_key, a.slug from artifacts a
+				where r.issue_key is null and r.artifact_id is not null and a.id = r.artifact_id limit 1
+			) a on true
+		where r.id = any($1::uuid[]) and r.replies_to_block is not null
+		  and /* visibility predicate: ask */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
+		when coalesce(visible_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
+		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'id', '') <> ''
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($2::jsonb -> 'author')->>'kind', 'id', case when ($2::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($2::jsonb -> 'author')->>'id') else ($2::jsonb -> 'author')->>'id' end), false)
+		from graph_nodes visible_node where visible_node.kind = 'ask' and visible_node.id = b.item::text), true) and true);
+\set after_mode force_custom_plan
+set plan_cache_mode = :before_mode;
+\echo @first before
+explain (analyze, buffers, timing off, format json) execute before_read ('{"f143e266-894f-4ea9-a6f6-2c29461fdd35"}', null);
+set plan_cache_mode = :after_mode;
+\echo @first after
+explain (analyze, buffers, timing off, format json) execute after_read ('{"f143e266-894f-4ea9-a6f6-2c29461fdd35"}', null);
+set plan_cache_mode = :before_mode;
+\echo @before 0
+explain (analyze, buffers, timing off, format json) execute before_read ('{"f143e266-894f-4ea9-a6f6-2c29461fdd35"}', null);
+set plan_cache_mode = :after_mode;
+\echo @after 0
+explain (analyze, buffers, timing off, format json) execute after_read ('{"f143e266-894f-4ea9-a6f6-2c29461fdd35"}', null);
+set plan_cache_mode = force_custom_plan;
+\echo @rows 0
+with before_raw as materialized (select * from (
+		select r.id::text, b.node_id, b.block_id, b.excerpt, b.position is null, b.ask_id::text,
+		       r.issue_key, coalesce(a.project_key, ''), coalesce(a.slug, ''), r.replies_to_quote, r.replies_to_occurrence, null::text, null::timestamptz, null::timestamptz, null::jsonb
+		from comments r
+		join ask_blocks b on b.node_id = r.replies_to_block
+		cross join lateral (select one.* from asks one where one.id = b.ask_id offset 0) post
+			left join lateral (
+				select a.project_key, a.slug from artifacts a
+				where r.issue_key is null and r.artifact_id is not null and a.id = r.artifact_id limit 1
+			) a on true
+		where r.id = any(('{"f143e266-894f-4ea9-a6f6-2c29461fdd35"}'::uuid[])::uuid[]) and r.replies_to_block is not null
+		  and /* visibility predicate: ask */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
+		when coalesce(visible_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
+		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'id', '') <> ''
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ((null::jsonb)::jsonb -> 'author')->>'kind', 'id', case when ((null::jsonb)::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(((null::jsonb)::jsonb -> 'author')->>'id') else ((null::jsonb)::jsonb -> 'author')->>'id' end), false)
+		from graph_nodes visible_node where visible_node.kind = 'ask' and visible_node.id = b.ask_id::text), true) and true)) raw (c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15)), after_raw as materialized (select * from (
+		select r.id::text, r.replies_to_block, b.part, b.place, said.words,
+		       case when said.words is null and b.gone is null and true then null::text end, b.gone is not null, b.item::text,
+		       r.issue_key, coalesce(a.project_key, ''), coalesce(a.slug, ''), r.replies_to_quote, r.replies_to_occurrence, null::text, null::timestamptz, null::timestamptz, null::jsonb
+		from comments r
+		join lateral (select named.item, named.part, held.edition, array_position((held.edition).part_ids, named.part) as place,
+			behind.number as gone, behind.at as gone_at
+		from (select (case when split_part(substr(r.replies_to_block, 5), '#', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(substr(r.replies_to_block, 5), '#', 1))::uuid end) as item,
+			split_part(r.replies_to_block, '#', 2) as part
+		where starts_with(r.replies_to_block, 'ask/') offset 0) named
+		cross join lateral (
+			select one as edition from text_editions one
+			where one.ask_id = named.item and one.number is not null and array_position(one.part_ids, named.part) is not null
+			order by one.number desc limit 1
+		) held
+		left join lateral (
+			select later.number, coalesce(later.at, (select prior.replaced_at from text_editions prior
+		where prior.comment_id = later.comment_id and prior.place < later.place order by prior.place desc limit 1)) as at from text_editions later
+			where later.ask_id = named.item and later.number > (held.edition).number
+			order by later.number limit 1
+		) behind on true) b on true
+		cross join lateral (select one.* from asks one where one.id = b.item offset 0) post
+		cross join lateral (select case when true then case when (b.edition).words_in = 'item' then (
+				select now_said.words[b.place] from (select (select array[coalesce(question, '')]
+  || array(select coalesce(option.said ->> 'label', '') || coalesce(' — ' || nullif(option.said ->> 'description', ''), '')
+    from jsonb_array_elements(case when jsonb_typeof(options) = 'array' then options else '[]' end) with ordinality as option (said, step)
+    order by option.step)
+  || case when jsonb_typeof(answer) = 'object' then array[concat_ws(' - ',
+    (select nullif(string_agg(label.said, ', ' order by label.step), '')
+      from jsonb_array_elements_text(case when jsonb_typeof(answer -> 'selected') = 'array' then answer -> 'selected' else '[]' end)
+        with ordinality as label (said, step)),
+    nullif(answer ->> 'text', ''))] end from (select post.question as question,  post.options as options,  post.answer as answer) called) as words offset 0) now_said
+				where cardinality(now_said.words) = cardinality((b.edition).part_ids))
+			else (select case
+  when (edition).comment_id is not null then substr((select case (edition).words_in
+  when 'here' then (edition).words
+  when 'event' then (select v.payload ->> 'body' from public.events v where v.id = (edition).words_event)
+  when 'item' then (select c.body from public.comments c where c.id = (edition).comment_id and (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select c.body as words) called) = (edition).text_sha256)
+  when 'next' then (select coalesce(later.words, (select c.body from public.comments c where c.id = (edition).comment_id and (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select c.body as words) called) = (edition).text_sha256))
+    from public.text_editions later
+    where later.comment_id = (edition).comment_id and later.place > (edition).place and later.words_in <> 'next'
+    order by later.place limit 1)
+  end from (select edition as edition) called), (edition).part_from[part] + 1, (edition).part_to[part] - (edition).part_from[part])
+  when (edition).part_words is not null then (edition).part_words[part]
+  when (edition).words_in = 'event' then (select ((select array[coalesce(question, '')]
+  || array(select coalesce(option.said ->> 'label', '') || coalesce(' — ' || nullif(option.said ->> 'description', ''), '')
+    from jsonb_array_elements(case when jsonb_typeof(options) = 'array' then options else '[]' end) with ordinality as option (said, step)
+    order by option.step)
+  || case when jsonb_typeof(answer) = 'object' then array[concat_ws(' - ',
+    (select nullif(string_agg(label.said, ', ' order by label.step), '')
+      from jsonb_array_elements_text(case when jsonb_typeof(answer -> 'selected') = 'array' then answer -> 'selected' else '[]' end)
+        with ordinality as label (said, step)),
+    nullif(answer ->> 'text', ''))] end from (select v.payload ->> 'question' as question,  v.payload -> 'options' as options,  v.payload -> 'answer' as answer) called))[part]
+    from public.events v where v.id = (edition).words_event)
+  when (edition).words_in = 'item' then (select said.words[part]
+    from public.asks a
+    cross join lateral (select (select array[coalesce(question, '')]
+  || array(select coalesce(option.said ->> 'label', '') || coalesce(' — ' || nullif(option.said ->> 'description', ''), '')
+    from jsonb_array_elements(case when jsonb_typeof(options) = 'array' then options else '[]' end) with ordinality as option (said, step)
+    order by option.step)
+  || case when jsonb_typeof(answer) = 'object' then array[concat_ws(' - ',
+    (select nullif(string_agg(label.said, ', ' order by label.step), '')
+      from jsonb_array_elements_text(case when jsonb_typeof(answer -> 'selected') = 'array' then answer -> 'selected' else '[]' end)
+        with ordinality as label (said, step)),
+    nullif(answer ->> 'text', ''))] end from (select a.question as question,  a.options as options,  a.answer as answer) called) as words) said
+    where a.id = (edition).ask_id and (edition).text_sha256 = (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select 
+      array_to_string((select array(select (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select replace(part.type || E'\n' || case when part.type = 'answer' then coalesce(answered_by, '') || E'\n' else '' end || part.words, E'\r\n', E'\n') as words) called)
+  from unnest(words, types) with ordinality as part (words, type, step) order by part.step) from (select said.words as words,  (edition).part_types as types,  a.answer ->> 'user' as answered_by) called), E'\n') as words) called))
+  end from (select b.edition as edition,  b.place as part) called) end end as words offset 0) said
+			left join lateral (
+				select a.project_key, a.slug from artifacts a
+				where r.issue_key is null and r.artifact_id is not null and a.id = r.artifact_id limit 1
+			) a on true
+		where r.id = any(('{"f143e266-894f-4ea9-a6f6-2c29461fdd35"}'::uuid[])::uuid[]) and r.replies_to_block is not null
+		  and /* visibility predicate: ask */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
+		when coalesce(visible_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
+		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'id', '') <> ''
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ((null::jsonb)::jsonb -> 'author')->>'kind', 'id', case when ((null::jsonb)::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(((null::jsonb)::jsonb -> 'author')->>'id') else ((null::jsonb)::jsonb -> 'author')->>'id' end), false)
+		from graph_nodes visible_node where visible_node.kind = 'ask' and visible_node.id = b.item::text), true) and true)) raw (c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15, c16, c17)),
+  before as (select c1 as key, (c2)::text as node, (c3)::text as part, ((select t.text from ask_block_texts t where t.ask_id::text = c6::text and t.block_id = c3 and t.text is not null
+    order by t.revision desc limit 1))::text as words, (c5)::text as removed, (c6)::text as item from before_raw),
+  after as (select c1 as key, (c5 is null and c6 is not null) as anew, (c2)::text as node, (c3)::text as part, (c5)::text as words, (c7)::text as removed, (c8)::text as item from after_raw)
+  select json_build_object('before', (select count(*) from before), 'after', (select count(*) from after),
+    'gone', (select count(*) from before where not exists (select from after where after.key::text = before.key::text)),
+    'come', (select count(*) from after where not exists (select from before where before.key::text = after.key::text)),
+    'anew', (select count(*) from after where anew),
+    'differs', (select json_build_object('node', count(*) filter (where before.node is distinct from after.node), 'part', count(*) filter (where before.part is distinct from after.part), 'words', count(*) filter (where before.words is distinct from after.words and not after.anew), 'removed', count(*) filter (where before.removed is distinct from after.removed), 'item', count(*) filter (where before.item is distinct from after.item)) from before join after on after.key::text = before.key::text));
+set plan_cache_mode = :after_mode;
+\echo @after 1
+explain (analyze, buffers, timing off, format json) execute after_read ('{"cb7b585a-9787-46a3-9d6a-46eb4d62dcb5"}', null);
+set plan_cache_mode = :before_mode;
+\echo @before 1
+explain (analyze, buffers, timing off, format json) execute before_read ('{"cb7b585a-9787-46a3-9d6a-46eb4d62dcb5"}', null);
+set plan_cache_mode = force_custom_plan;
+\echo @rows 1
+with before_raw as materialized (select * from (
+		select r.id::text, b.node_id, b.block_id, b.excerpt, b.position is null, b.ask_id::text,
+		       r.issue_key, coalesce(a.project_key, ''), coalesce(a.slug, ''), r.replies_to_quote, r.replies_to_occurrence, null::text, null::timestamptz, null::timestamptz, null::jsonb
+		from comments r
+		join ask_blocks b on b.node_id = r.replies_to_block
+		cross join lateral (select one.* from asks one where one.id = b.ask_id offset 0) post
+			left join lateral (
+				select a.project_key, a.slug from artifacts a
+				where r.issue_key is null and r.artifact_id is not null and a.id = r.artifact_id limit 1
+			) a on true
+		where r.id = any(('{"cb7b585a-9787-46a3-9d6a-46eb4d62dcb5"}'::uuid[])::uuid[]) and r.replies_to_block is not null
+		  and /* visibility predicate: ask */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
+		when coalesce(visible_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
+		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'id', '') <> ''
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ((null::jsonb)::jsonb -> 'author')->>'kind', 'id', case when ((null::jsonb)::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(((null::jsonb)::jsonb -> 'author')->>'id') else ((null::jsonb)::jsonb -> 'author')->>'id' end), false)
+		from graph_nodes visible_node where visible_node.kind = 'ask' and visible_node.id = b.ask_id::text), true) and true)) raw (c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15)), after_raw as materialized (select * from (
+		select r.id::text, r.replies_to_block, b.part, b.place, said.words,
+		       case when said.words is null and b.gone is null and true then null::text end, b.gone is not null, b.item::text,
+		       r.issue_key, coalesce(a.project_key, ''), coalesce(a.slug, ''), r.replies_to_quote, r.replies_to_occurrence, null::text, null::timestamptz, null::timestamptz, null::jsonb
+		from comments r
+		join lateral (select named.item, named.part, held.edition, array_position((held.edition).part_ids, named.part) as place,
+			behind.number as gone, behind.at as gone_at
+		from (select (case when split_part(substr(r.replies_to_block, 5), '#', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(substr(r.replies_to_block, 5), '#', 1))::uuid end) as item,
+			split_part(r.replies_to_block, '#', 2) as part
+		where starts_with(r.replies_to_block, 'ask/') offset 0) named
+		cross join lateral (
+			select one as edition from text_editions one
+			where one.ask_id = named.item and one.number is not null and array_position(one.part_ids, named.part) is not null
+			order by one.number desc limit 1
+		) held
+		left join lateral (
+			select later.number, coalesce(later.at, (select prior.replaced_at from text_editions prior
+		where prior.comment_id = later.comment_id and prior.place < later.place order by prior.place desc limit 1)) as at from text_editions later
+			where later.ask_id = named.item and later.number > (held.edition).number
+			order by later.number limit 1
+		) behind on true) b on true
+		cross join lateral (select one.* from asks one where one.id = b.item offset 0) post
+		cross join lateral (select case when true then case when (b.edition).words_in = 'item' then (
+				select now_said.words[b.place] from (select (select array[coalesce(question, '')]
+  || array(select coalesce(option.said ->> 'label', '') || coalesce(' — ' || nullif(option.said ->> 'description', ''), '')
+    from jsonb_array_elements(case when jsonb_typeof(options) = 'array' then options else '[]' end) with ordinality as option (said, step)
+    order by option.step)
+  || case when jsonb_typeof(answer) = 'object' then array[concat_ws(' - ',
+    (select nullif(string_agg(label.said, ', ' order by label.step), '')
+      from jsonb_array_elements_text(case when jsonb_typeof(answer -> 'selected') = 'array' then answer -> 'selected' else '[]' end)
+        with ordinality as label (said, step)),
+    nullif(answer ->> 'text', ''))] end from (select post.question as question,  post.options as options,  post.answer as answer) called) as words offset 0) now_said
+				where cardinality(now_said.words) = cardinality((b.edition).part_ids))
+			else (select case
+  when (edition).comment_id is not null then substr((select case (edition).words_in
+  when 'here' then (edition).words
+  when 'event' then (select v.payload ->> 'body' from public.events v where v.id = (edition).words_event)
+  when 'item' then (select c.body from public.comments c where c.id = (edition).comment_id and (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select c.body as words) called) = (edition).text_sha256)
+  when 'next' then (select coalesce(later.words, (select c.body from public.comments c where c.id = (edition).comment_id and (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select c.body as words) called) = (edition).text_sha256))
+    from public.text_editions later
+    where later.comment_id = (edition).comment_id and later.place > (edition).place and later.words_in <> 'next'
+    order by later.place limit 1)
+  end from (select edition as edition) called), (edition).part_from[part] + 1, (edition).part_to[part] - (edition).part_from[part])
+  when (edition).part_words is not null then (edition).part_words[part]
+  when (edition).words_in = 'event' then (select ((select array[coalesce(question, '')]
+  || array(select coalesce(option.said ->> 'label', '') || coalesce(' — ' || nullif(option.said ->> 'description', ''), '')
+    from jsonb_array_elements(case when jsonb_typeof(options) = 'array' then options else '[]' end) with ordinality as option (said, step)
+    order by option.step)
+  || case when jsonb_typeof(answer) = 'object' then array[concat_ws(' - ',
+    (select nullif(string_agg(label.said, ', ' order by label.step), '')
+      from jsonb_array_elements_text(case when jsonb_typeof(answer -> 'selected') = 'array' then answer -> 'selected' else '[]' end)
+        with ordinality as label (said, step)),
+    nullif(answer ->> 'text', ''))] end from (select v.payload ->> 'question' as question,  v.payload -> 'options' as options,  v.payload -> 'answer' as answer) called))[part]
+    from public.events v where v.id = (edition).words_event)
+  when (edition).words_in = 'item' then (select said.words[part]
+    from public.asks a
+    cross join lateral (select (select array[coalesce(question, '')]
+  || array(select coalesce(option.said ->> 'label', '') || coalesce(' — ' || nullif(option.said ->> 'description', ''), '')
+    from jsonb_array_elements(case when jsonb_typeof(options) = 'array' then options else '[]' end) with ordinality as option (said, step)
+    order by option.step)
+  || case when jsonb_typeof(answer) = 'object' then array[concat_ws(' - ',
+    (select nullif(string_agg(label.said, ', ' order by label.step), '')
+      from jsonb_array_elements_text(case when jsonb_typeof(answer -> 'selected') = 'array' then answer -> 'selected' else '[]' end)
+        with ordinality as label (said, step)),
+    nullif(answer ->> 'text', ''))] end from (select a.question as question,  a.options as options,  a.answer as answer) called) as words) said
+    where a.id = (edition).ask_id and (edition).text_sha256 = (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select 
+      array_to_string((select array(select (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select replace(part.type || E'\n' || case when part.type = 'answer' then coalesce(answered_by, '') || E'\n' else '' end || part.words, E'\r\n', E'\n') as words) called)
+  from unnest(words, types) with ordinality as part (words, type, step) order by part.step) from (select said.words as words,  (edition).part_types as types,  a.answer ->> 'user' as answered_by) called), E'\n') as words) called))
+  end from (select b.edition as edition,  b.place as part) called) end end as words offset 0) said
+			left join lateral (
+				select a.project_key, a.slug from artifacts a
+				where r.issue_key is null and r.artifact_id is not null and a.id = r.artifact_id limit 1
+			) a on true
+		where r.id = any(('{"cb7b585a-9787-46a3-9d6a-46eb4d62dcb5"}'::uuid[])::uuid[]) and r.replies_to_block is not null
+		  and /* visibility predicate: ask */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
+		when coalesce(visible_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
+		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'id', '') <> ''
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ((null::jsonb)::jsonb -> 'author')->>'kind', 'id', case when ((null::jsonb)::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(((null::jsonb)::jsonb -> 'author')->>'id') else ((null::jsonb)::jsonb -> 'author')->>'id' end), false)
+		from graph_nodes visible_node where visible_node.kind = 'ask' and visible_node.id = b.item::text), true) and true)) raw (c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15, c16, c17)),
+  before as (select c1 as key, (c2)::text as node, (c3)::text as part, ((select t.text from ask_block_texts t where t.ask_id::text = c6::text and t.block_id = c3 and t.text is not null
+    order by t.revision desc limit 1))::text as words, (c5)::text as removed, (c6)::text as item from before_raw),
+  after as (select c1 as key, (c5 is null and c6 is not null) as anew, (c2)::text as node, (c3)::text as part, (c5)::text as words, (c7)::text as removed, (c8)::text as item from after_raw)
+  select json_build_object('before', (select count(*) from before), 'after', (select count(*) from after),
+    'gone', (select count(*) from before where not exists (select from after where after.key::text = before.key::text)),
+    'come', (select count(*) from after where not exists (select from before where before.key::text = after.key::text)),
+    'anew', (select count(*) from after where anew),
+    'differs', (select json_build_object('node', count(*) filter (where before.node is distinct from after.node), 'part', count(*) filter (where before.part is distinct from after.part), 'words', count(*) filter (where before.words is distinct from after.words and not after.anew), 'removed', count(*) filter (where before.removed is distinct from after.removed), 'item', count(*) filter (where before.item is distinct from after.item)) from before join after on after.key::text = before.key::text));
+\echo @end

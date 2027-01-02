@@ -1,0 +1,30 @@
+import sys
+p=sys.argv[1]; s=open(p).read()
+def rep(a,b):
+    global s
+    assert s.count(a)==1,(s.count(a),a[:60]); s=s.replace(a,b)
+rep('''and edits before `post_body_history` can replace the rest without retaining it.
+''','''and edits before `post_body_history` can replace the rest without retaining it.
+After an edit whose index has not run, `text_editions` does not hold the body that the edit replaced, so the body at a cut before that edit is left out until the index has run.
+''')
+rep('''- `ask_block_texts` and `comment_block_texts`: the texts that a meaning hit covers, of an ask or a comment whose text did not change after the cut.
+
+- `ask_blocks`: the node and the id of the part that a reply names, which the reply's own row names.
+  A read that gives the reply leaves out the part's text and whether the part is removed (`core.ReplyBlockAtTheCut`).
+  A read that gives the ask leaves out the ask's revision, the ids of its options and the id of its answer (`asks.LeaveOutParts`).
+
+- `comment_blocks` and `message_blocks`: the node and the id of the block that a reply names, and the blocks of a deleted post, which read removed with no text.
+  The block index rewrites these rows with no event, so the answer leaves out the text of every other block that a reply names, and whether it is removed.
+
+''','')
+i=s.index('- `post_body_history`: the body that the first edit'); j=s.index('\n\n',i)+2
+s=s[:i]+s[j:]
+rep('''- `text_trees`: the tree of a text''','''- `text_editions`: the texts that a meaning hit covers, of an ask or a comment whose text did not change after the cut.
+  It also gives the node and the id of the part that a reply names, which the reply's own row names, and the parts of a deleted comment, which read removed with no text.
+  The index writes the parts with no event, so a read that gives a reply leaves out the text of every other part that the reply names, and whether it is removed (`conversationkit.ReplyBlockAtTheCut`).
+  A read that gives an ask leaves out the ask's revision, the ids of its options and the id of its answer (`asks.LeaveOutParts`).
+  The correction of a comment in it holds the body that an edit or a delete replaced, for an event since `post_body_history` began.
+  The body at a cut is that of the first edit or delete after the cut, and the history read of one comment takes as many of its first corrections as the comment has such events at the cut (`asof.CommentHistoryRowsAtCut`).
+
+- `text_trees`: the tree of a text''')
+open(p,"w").write(s)

@@ -1,0 +1,29 @@
+the parts of a comment (3)
+psql:/legion/scratch/tmp/infra10504-parts/draft/state-merge/query.sql:74: ERROR:  column "c10" does not exist
+psql:/legion/scratch/tmp/infra10504-parts/draft/state-merge/query.sql:116: ERROR:  column "c10" does not exist
+psql:/legion/scratch/tmp/infra10504-parts/draft/state-merge/query.sql:158: ERROR:  column "c10" does not exist
+psql:/legion/scratch/tmp/infra10504-parts/draft/state-merge/query.sql:200: ERROR:  column "c10" does not exist
+psql:/legion/scratch/tmp/infra10504-parts/draft/state-merge/query.sql:242: ERROR:  column "c10" does not exist
+psql:/legion/scratch/tmp/infra10504-parts/draft/state-merge/query.sql:284: ERROR:  column "c10" does not exist
+psql:/legion/scratch/tmp/infra10504-parts/draft/state-merge/query.sql:326: ERROR:  column "c10" does not exist
+psql:/legion/scratch/tmp/infra10504-parts/draft/state-merge/query.sql:368: ERROR:  column "c10" does not exist
+psql:/legion/scratch/tmp/infra10504-parts/draft/state-merge/query.sql:410: ERROR:  column "c10" does not exist
+psql:/legion/scratch/tmp/infra10504-parts/draft/state-merge/query.sql:452: ERROR:  column "c10" does not exist
+psql:/legion/scratch/tmp/infra10504-parts/draft/state-merge/query.sql:494: ERROR:  column "c10" does not exist
+psql:/legion/scratch/tmp/infra10504-parts/draft/state-merge/query.sql:536: ERROR:  column "c10" does not exist
+psql:/legion/scratch/tmp/infra10504-parts/draft/state-merge/query.sql:578: ERROR:  column "c10" does not exist
+psql:/legion/scratch/tmp/infra10504-parts/draft/state-merge/query.sql:620: ERROR:  column "c10" does not exist
+psql:/legion/scratch/tmp/infra10504-parts/draft/state-merge/query.sql:662: ERROR:  column "c10" does not exist
+psql:/legion/scratch/tmp/infra10504-parts/draft/state-merge/query.sql:704: ERROR:  column "c10" does not exist
+psql:/legion/scratch/tmp/infra10504-parts/draft/state-merge/query.sql:746: ERROR:  column "c10" does not exist
+psql:/legion/scratch/tmp/infra10504-parts/draft/state-merge/query.sql:788: ERROR:  column "c10" does not exist
+psql:/legion/scratch/tmp/infra10504-parts/draft/state-merge/query.sql:830: ERROR:  column "c10" does not exist
+psql:/legion/scratch/tmp/infra10504-parts/draft/state-merge/query.sql:872: ERROR:  column "c10" does not exist
+the parts of a comment (3)
+psql:/legion/scratch/tmp/infra10504-parts/draft/state-merge/query.sql:74: ERROR:  column "c10" does not exist
+psql:/legion/scratch/tmp/infra10504-parts/draft/state-merge/query.sql:116: ERROR:  column "c10" does not exist
+psql:/legion/scratch/tmp/infra10504-parts/draft/state-merge/query.sql:158: ERROR:  column "c10" does not exist
+psql:/legion/scratch/tmp/infra10504-parts/draft/state-merge/query.sql:200: ERROR:  column "c10" does not exist
+psql:/legion/scratch/tmp/infra10504-parts/draft/state-merge/query.sql:242: ERROR:  column "c10" does not exist
+psql:/legion/scratch/tmp/infra10504-parts/draft/state-merge/query.sql:284: ERROR:  column "c10" does not exist
+psql:/legion/scratch/tmp/infra10504-parts/draft/state-merge/query.sql:326: ERROR:  column "c10" does not exist

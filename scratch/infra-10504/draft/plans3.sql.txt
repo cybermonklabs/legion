@@ -1,0 +1,339 @@
+\echo @@ a part of a question at its first edition before False
+set plan_cache_mode=force_custom_plan;
+prepare p (uuid,text,bigint) as 
+		select coalesce((select s.revision from ask_block_state s where s.ask_id = $1::uuid), 0),
+		       (select t.text from ask_block_texts t
+		where t.ask_id = $1::uuid and t.block_id = $2 and t.revision <= $3::bigint
+		order by t.revision desc limit 1),
+		       (select max(removal.revision) from ask_block_texts removal
+		where removal.ask_id = $1::uuid and removal.block_id = $2 and removal.text is null)
+	;
+explain (analyze,buffers,costs off,timing off) execute p('6f5f8dc9-a389-4a4c-9bd6-d1aeebab5794'::uuid,'b3'::text,'1'::bigint);
+deallocate p;
+\echo @@ a part of a question at its first edition after False
+set plan_cache_mode=force_custom_plan;
+prepare p (uuid,text,integer,text) as 
+		select coalesce((select present.number from text_editions present
+		where present.ask_id = $1::uuid and present.words_in = 'item'), 0), pinned.place, pinned.words, case when pinned.words is null then pinned.body end, last.gone
+		from (select) one
+		left join lateral (
+			select held.place, text_edition_part_words(e, held.place) as words, null::text as body
+			from text_editions e
+			join asks t on t.id = e.ask_id
+			cross join lateral (select array_position(e.part_ids, $2::text) as place) held
+			where e.ask_id = $1::uuid and e.number = $3 and held.place is not null and true
+		) pinned on true
+		left join lateral (select named.item, named.part, held.edition, array_position((held.edition).part_ids, named.part) as place,
+			behind.number as gone, behind.at as gone_at
+		from (select (case when split_part(substr($4::text, 5), '#', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(substr($4::text, 5), '#', 1))::uuid end) as item,
+			split_part($4::text, '#', 2) as part
+		where starts_with($4::text, 'ask/') offset 0) named
+		cross join lateral (
+			select one as edition from text_editions one
+			where one.ask_id = named.item and one.number is not null and array_position(one.part_ids, named.part) is not null
+			order by one.number desc limit 1
+		) held
+		left join lateral (
+			select later.number, coalesce(later.at, (select prior.replaced_at from text_editions prior
+		where prior.comment_id = later.comment_id and prior.place < later.place order by prior.place desc limit 1)) as at from text_editions later
+			where later.ask_id = named.item and later.number > (held.edition).number
+			order by later.number limit 1
+		) behind on true) last on true
+	;
+explain (analyze,buffers,costs off,timing off) execute p('6f5f8dc9-a389-4a4c-9bd6-d1aeebab5794'::uuid,'b3'::text,'1'::integer,'ask/6f5f8dc9-a389-4a4c-9bd6-d1aeebab5794#b3'::text);
+deallocate p;
+\echo @@ a part of a comment before False
+set plan_cache_mode=force_custom_plan;
+prepare p (text[],boolean,jsonb) as 
+		select b.node_id, b.block_id, b.excerpt, b.made_at, b.changed_revision, b.changed_at, b.removed_at,
+		       t.id::text, t.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), t.author,
+		       '', stored_visible.stored_state, stored_visible.stored_visibility, t.edited_at, t.deleted_at, t.deleted_by, (select (with recursive walk (depth, id, own_doc, own_visible, reply_to, spec_doc, spec_visible, path) as (
+			select 1, c.id, coalesce((case when pg_input_is_valid(c.anchor->>'artifact_id', 'uuid') then (c.anchor->>'artifact_id')::uuid end), c.artifact_id, coalesce(k.block_artifact_id, (case when pg_input_is_valid(k.anchor->>'artifact_id', 'uuid') then (k.anchor->>'artifact_id')::uuid end), k.artifact_id, ks.id)), /* visibility predicate: artifact */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
+		when coalesce(visible_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
+		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'id', '') <> ''
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($3::jsonb -> 'author')->>'kind', 'id', case when ($3::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($3::jsonb -> 'author')->>'id') else ($3::jsonb -> 'author')->>'id' end), false)
+		from graph_nodes visible_node where visible_node.kind = 'artifact' and visible_node.id = own.ref_key), true) and true), c.reply_to, cs.id, case when c.reply_to is null and own.id is null then /* visibility predicate: artifact */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
+		when coalesce(visible_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
+		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'id', '') <> ''
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($3::jsonb -> 'author')->>'kind', 'id', case when ($3::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($3::jsonb -> 'author')->>'id') else ($3::jsonb -> 'author')->>'id' end), false)
+		from graph_nodes visible_node where visible_node.kind = 'artifact' and visible_node.id = cs.ref_key), true) and true) end, array[c.id]
+			from comments c left join asks k on k.id = c.ask_id left join lateral (
+		select issue_spec.id, issue_spec.ref_key from artifacts issue_spec
+		where issue_spec.issue_key = k.issue_key and issue_spec.is_primary limit 1
+	) ks on true left join lateral (
+		select issue_spec.id, issue_spec.ref_key from artifacts issue_spec
+		where issue_spec.issue_key = c.issue_key and issue_spec.is_primary limit 1
+	) cs on true
+		cross join lateral (select coalesce((case when pg_input_is_valid(c.anchor->>'artifact_id', 'uuid') then (c.anchor->>'artifact_id')::uuid end), c.artifact_id, coalesce(k.block_artifact_id, (case when pg_input_is_valid(k.anchor->>'artifact_id', 'uuid') then (k.anchor->>'artifact_id')::uuid end), k.artifact_id, ks.id)) as id offset 0) own_key
+		left join artifacts own on own.id = own_key.id
+			where c.id = scope_source.id and /* visibility predicate: comment */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
+		when coalesce(visible_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
+		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'id', '') <> ''
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($3::jsonb -> 'author')->>'kind', 'id', case when ($3::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($3::jsonb -> 'author')->>'id') else ($3::jsonb -> 'author')->>'id' end), false)
+		from graph_nodes visible_node where visible_node.kind = 'comment' and visible_node.id = c.id::text), true) and true)
+			union all
+			select w.depth + 1, c.id, coalesce((case when pg_input_is_valid(c.anchor->>'artifact_id', 'uuid') then (c.anchor->>'artifact_id')::uuid end), c.artifact_id, coalesce(k.block_artifact_id, (case when pg_input_is_valid(k.anchor->>'artifact_id', 'uuid') then (k.anchor->>'artifact_id')::uuid end), k.artifact_id, ks.id)), /* visibility predicate: artifact */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
+		when coalesce(visible_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
+		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'id', '') <> ''
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($3::jsonb -> 'author')->>'kind', 'id', case when ($3::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($3::jsonb -> 'author')->>'id') else ($3::jsonb -> 'author')->>'id' end), false)
+		from graph_nodes visible_node where visible_node.kind = 'artifact' and visible_node.id = own.ref_key), true) and true), c.reply_to, cs.id, case when c.reply_to is null and own.id is null then /* visibility predicate: artifact */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
+		when coalesce(visible_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
+		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'id', '') <> ''
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($3::jsonb -> 'author')->>'kind', 'id', case when ($3::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($3::jsonb -> 'author')->>'id') else ($3::jsonb -> 'author')->>'id' end), false)
+		from graph_nodes visible_node where visible_node.kind = 'artifact' and visible_node.id = cs.ref_key), true) and true) end, w.path || c.id
+			from walk w
+			join comments c on c.id = w.reply_to left join asks k on k.id = c.ask_id left join lateral (
+		select issue_spec.id, issue_spec.ref_key from artifacts issue_spec
+		where issue_spec.issue_key = k.issue_key and issue_spec.is_primary limit 1
+	) ks on true left join lateral (
+		select issue_spec.id, issue_spec.ref_key from artifacts issue_spec
+		where issue_spec.issue_key = c.issue_key and issue_spec.is_primary limit 1
+	) cs on true
+		cross join lateral (select coalesce((case when pg_input_is_valid(c.anchor->>'artifact_id', 'uuid') then (c.anchor->>'artifact_id')::uuid end), c.artifact_id, coalesce(k.block_artifact_id, (case when pg_input_is_valid(k.anchor->>'artifact_id', 'uuid') then (k.anchor->>'artifact_id')::uuid end), k.artifact_id, ks.id)) as id offset 0) own_key
+		left join artifacts own on own.id = own_key.id
+			where w.own_doc is null
+			  and w.reply_to is not null
+			  and not (w.reply_to = any(w.path)) and /* visibility predicate: comment */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
+		when coalesce(visible_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
+		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'id', '') <> ''
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($3::jsonb -> 'author')->>'kind', 'id', case when ($3::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($3::jsonb -> 'author')->>'id') else ($3::jsonb -> 'author')->>'id' end), false)
+		from graph_nodes visible_node where visible_node.kind = 'comment' and visible_node.id = c.id::text), true) and true)
+		),
+		ending as (
+			select own_doc, own_visible, reply_to, spec_doc, spec_visible
+			from walk
+			where depth = (select max(depth) from walk)
+		),
+		resolved as (
+			select case
+			         when e.own_doc is not null then case when e.own_visible then e.own_doc end
+			         when e.reply_to is not null then null::uuid
+			         when e.spec_doc is not null then case when e.spec_visible then e.spec_doc end
+			       end as doc_id
+			from ending e
+		)
+		select doc_id::text from resolved) as text_scope from (select t.id as id offset 0) scope_source), null::text
+		from comment_blocks b
+		join comments t on t.id = b.comment_id
+		left join issues i on i.key = t.issue_key
+		left join artifacts a on a.id = t.artifact_id
+		left join lateral (
+			select stored_visible_node.state as stored_state, /* the node's stored state and visibility */stored_visible_node.visibility as stored_visibility, /* visibility predicate: comment_block */((stored_visible_node.visibility <> 'author' or coalesce(case
+		when coalesce(stored_visible_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(stored_visible_node.made_by->>'owner') else stored_visible_node.made_by->>'owner' end)
+		when stored_visible_node.made_by->>'kind' = 'user' and coalesce(stored_visible_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(stored_visible_node.made_by->>'id') else stored_visible_node.made_by->>'id' end)
+		when coalesce(stored_visible_node.made_by->>'id', '') <> ''
+		     and (coalesce(stored_visible_node.made_by->>'kind', '') <> 'session' or stored_visible_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(stored_visible_node.made_by->>'kind', ''), 'id', case when coalesce(stored_visible_node.made_by->>'kind', '') = 'person' then user_threads_login(stored_visible_node.made_by->>'id') else stored_visible_node.made_by->>'id' end)
+		when coalesce(stored_visible_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(stored_visible_node.made_by->>'service') else stored_visible_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($3::jsonb -> 'author')->>'kind', 'id', case when ($3::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($3::jsonb -> 'author')->>'id') else ($3::jsonb -> 'author')->>'id' end), false)) and true) as seen
+			from graph_nodes stored_visible_node
+			where stored_visible_node.kind = 'comment_block' and stored_visible_node.id = b.node_id
+			offset 0
+		) stored_visible on true
+		where b.node_id = any($1) and ($2 or b.position is not null) and (t.issue_key is not null or t.artifact_id is not null)
+		and coalesce(stored_visible.seen, true);
+explain (analyze,buffers,costs off,timing off) execute p('comment/c9f052fc-1693-4aa5-b66b-fc850d6cc9c9#b1'::text[],'f'::boolean,'{"kind":"user","id":"alice","owner":null,"service":null,"author":{"kind":"person","id":"alice"},"person_scope":true}'::jsonb);
+deallocate p;
+\echo @@ a part of a comment after False
+set plan_cache_mode=force_custom_plan;
+prepare p (text[],jsonb) as with present_words as materialized (
+			select e.comment_id as item, c.body || '' as words from text_editions e join public.comments c
+		on c.id = e.comment_id and e.words_in = 'item' and text_edition_sum(c.body) = e.text_sha256
+			where e.comment_id in (select named.item from (select distinct unnest($1::text[]) as node_id) asked cross join lateral (select (case when split_part(substr(asked.node_id, 9), '#', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(substr(asked.node_id, 9), '#', 1))::uuid end) as item,
+			split_part(asked.node_id, '#', 2) as part
+		where starts_with(asked.node_id, 'comment/') offset 0) named)
+		)
+		select asked.node_id, b.part, b.place, said.words, case when said.words is null and t.deleted_at is null then t.body end,
+		       (select coalesce(dated.at, (select prior.replaced_at from text_editions prior
+		where prior.comment_id = dated.comment_id and prior.place < dated.place order by prior.place desc limit 1)) from (select (b.edition).part_made[b.place] as number offset 0) step
+		join text_editions dated on dated.comment_id = b.item and dated.number = step.number), (b.edition).part_changed[b.place], coalesce((select coalesce(dated.at, (select prior.replaced_at from text_editions prior
+		where prior.comment_id = dated.comment_id and prior.place < dated.place order by prior.place desc limit 1)) from (select (b.edition).part_changed[b.place] as number offset 0) step
+		join text_editions dated on dated.comment_id = b.item and dated.number = step.number), coalesce((b.edition).at, (select prior.replaced_at from text_editions prior
+		where prior.comment_id = (b.edition).comment_id and prior.place < (b.edition).place order by prior.place desc limit 1)), t.created_at), b.gone_at,
+		       t.id::text, t.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), t.author, t.author,
+		       '', stored_visible.stored_state, stored_visible.stored_visibility, t.edited_at, t.deleted_at, t.deleted_by, (select (with recursive walk (depth, id, own_doc, own_visible, reply_to, spec_doc, spec_visible, path) as (
+			select 1, c.id, coalesce((case when pg_input_is_valid(c.anchor->>'artifact_id', 'uuid') then (c.anchor->>'artifact_id')::uuid end), c.artifact_id, coalesce(k.block_artifact_id, (case when pg_input_is_valid(k.anchor->>'artifact_id', 'uuid') then (k.anchor->>'artifact_id')::uuid end), k.artifact_id, ks.id)), /* visibility predicate: artifact */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
+		when coalesce(visible_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
+		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'id', '') <> ''
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($2::jsonb -> 'author')->>'kind', 'id', case when ($2::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($2::jsonb -> 'author')->>'id') else ($2::jsonb -> 'author')->>'id' end), false)
+		from graph_nodes visible_node where visible_node.kind = 'artifact' and visible_node.id = own.ref_key), true) and true), c.reply_to, cs.id, case when c.reply_to is null and own.id is null then /* visibility predicate: artifact */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
+		when coalesce(visible_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
+		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'id', '') <> ''
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($2::jsonb -> 'author')->>'kind', 'id', case when ($2::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($2::jsonb -> 'author')->>'id') else ($2::jsonb -> 'author')->>'id' end), false)
+		from graph_nodes visible_node where visible_node.kind = 'artifact' and visible_node.id = cs.ref_key), true) and true) end, array[c.id]
+			from comments c left join asks k on k.id = c.ask_id left join lateral (
+		select issue_spec.id, issue_spec.ref_key from artifacts issue_spec
+		where issue_spec.issue_key = k.issue_key and issue_spec.is_primary limit 1
+	) ks on true left join lateral (
+		select issue_spec.id, issue_spec.ref_key from artifacts issue_spec
+		where issue_spec.issue_key = c.issue_key and issue_spec.is_primary limit 1
+	) cs on true
+		cross join lateral (select coalesce((case when pg_input_is_valid(c.anchor->>'artifact_id', 'uuid') then (c.anchor->>'artifact_id')::uuid end), c.artifact_id, coalesce(k.block_artifact_id, (case when pg_input_is_valid(k.anchor->>'artifact_id', 'uuid') then (k.anchor->>'artifact_id')::uuid end), k.artifact_id, ks.id)) as id offset 0) own_key
+		left join artifacts own on own.id = own_key.id
+			where c.id = scope_source.id and /* visibility predicate: comment */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
+		when coalesce(visible_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
+		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'id', '') <> ''
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($2::jsonb -> 'author')->>'kind', 'id', case when ($2::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($2::jsonb -> 'author')->>'id') else ($2::jsonb -> 'author')->>'id' end), false)
+		from graph_nodes visible_node where visible_node.kind = 'comment' and visible_node.id = c.id::text), true) and true)
+			union all
+			select w.depth + 1, c.id, coalesce((case when pg_input_is_valid(c.anchor->>'artifact_id', 'uuid') then (c.anchor->>'artifact_id')::uuid end), c.artifact_id, coalesce(k.block_artifact_id, (case when pg_input_is_valid(k.anchor->>'artifact_id', 'uuid') then (k.anchor->>'artifact_id')::uuid end), k.artifact_id, ks.id)), /* visibility predicate: artifact */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
+		when coalesce(visible_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
+		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'id', '') <> ''
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($2::jsonb -> 'author')->>'kind', 'id', case when ($2::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($2::jsonb -> 'author')->>'id') else ($2::jsonb -> 'author')->>'id' end), false)
+		from graph_nodes visible_node where visible_node.kind = 'artifact' and visible_node.id = own.ref_key), true) and true), c.reply_to, cs.id, case when c.reply_to is null and own.id is null then /* visibility predicate: artifact */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
+		when coalesce(visible_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
+		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'id', '') <> ''
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($2::jsonb -> 'author')->>'kind', 'id', case when ($2::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($2::jsonb -> 'author')->>'id') else ($2::jsonb -> 'author')->>'id' end), false)
+		from graph_nodes visible_node where visible_node.kind = 'artifact' and visible_node.id = cs.ref_key), true) and true) end, w.path || c.id
+			from walk w
+			join comments c on c.id = w.reply_to left join asks k on k.id = c.ask_id left join lateral (
+		select issue_spec.id, issue_spec.ref_key from artifacts issue_spec
+		where issue_spec.issue_key = k.issue_key and issue_spec.is_primary limit 1
+	) ks on true left join lateral (
+		select issue_spec.id, issue_spec.ref_key from artifacts issue_spec
+		where issue_spec.issue_key = c.issue_key and issue_spec.is_primary limit 1
+	) cs on true
+		cross join lateral (select coalesce((case when pg_input_is_valid(c.anchor->>'artifact_id', 'uuid') then (c.anchor->>'artifact_id')::uuid end), c.artifact_id, coalesce(k.block_artifact_id, (case when pg_input_is_valid(k.anchor->>'artifact_id', 'uuid') then (k.anchor->>'artifact_id')::uuid end), k.artifact_id, ks.id)) as id offset 0) own_key
+		left join artifacts own on own.id = own_key.id
+			where w.own_doc is null
+			  and w.reply_to is not null
+			  and not (w.reply_to = any(w.path)) and /* visibility predicate: comment */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
+		when coalesce(visible_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
+		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'id', '') <> ''
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($2::jsonb -> 'author')->>'kind', 'id', case when ($2::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($2::jsonb -> 'author')->>'id') else ($2::jsonb -> 'author')->>'id' end), false)
+		from graph_nodes visible_node where visible_node.kind = 'comment' and visible_node.id = c.id::text), true) and true)
+		),
+		ending as (
+			select own_doc, own_visible, reply_to, spec_doc, spec_visible
+			from walk
+			where depth = (select max(depth) from walk)
+		),
+		resolved as (
+			select case
+			         when e.own_doc is not null then case when e.own_visible then e.own_doc end
+			         when e.reply_to is not null then null::uuid
+			         when e.spec_doc is not null then case when e.spec_visible then e.spec_doc end
+			       end as doc_id
+			from ending e
+		)
+		select doc_id::text from resolved) as text_scope from (select t.id as id offset 0) scope_source)
+		from (select distinct unnest($1::text[]) as node_id) asked
+		cross join lateral (select named.item, named.part, held as edition, array_position(held.part_ids, named.part) as place,
+			null::integer as gone, null::timestamptz as gone_at
+		from (select (case when split_part(substr(asked.node_id, 9), '#', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(substr(asked.node_id, 9), '#', 1))::uuid end) as item,
+			split_part(asked.node_id, '#', 2) as part
+		where starts_with(asked.node_id, 'comment/') offset 0) named
+		join text_editions held on held.comment_id = named.item and held.words_in = 'item'
+		where array_position(held.part_ids, named.part) is not null) b
+		join comments t on t.id = b.item
+		left join present_words on present_words.item = b.item
+		cross join lateral (select case when t.deleted_at is null then substr(present_words.words, (b.edition).part_from[b.place] + 1, (b.edition).part_to[b.place] - (b.edition).part_from[b.place]) end as words offset 0) said
+		left join issues i on i.key = t.issue_key
+		left join artifacts a on a.id = t.artifact_id
+		left join lateral (
+			select stored_visible_node.state as stored_state, /* the node's stored state and visibility */stored_visible_node.visibility as stored_visibility, /* visibility predicate: comment_block */((stored_visible_node.visibility <> 'author' or coalesce(case
+		when coalesce(stored_visible_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(stored_visible_node.made_by->>'owner') else stored_visible_node.made_by->>'owner' end)
+		when stored_visible_node.made_by->>'kind' = 'user' and coalesce(stored_visible_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(stored_visible_node.made_by->>'id') else stored_visible_node.made_by->>'id' end)
+		when coalesce(stored_visible_node.made_by->>'id', '') <> ''
+		     and (coalesce(stored_visible_node.made_by->>'kind', '') <> 'session' or stored_visible_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(stored_visible_node.made_by->>'kind', ''), 'id', case when coalesce(stored_visible_node.made_by->>'kind', '') = 'person' then user_threads_login(stored_visible_node.made_by->>'id') else stored_visible_node.made_by->>'id' end)
+		when coalesce(stored_visible_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(stored_visible_node.made_by->>'service') else stored_visible_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($2::jsonb -> 'author')->>'kind', 'id', case when ($2::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($2::jsonb -> 'author')->>'id') else ($2::jsonb -> 'author')->>'id' end), false)) and true) as seen
+			from graph_nodes stored_visible_node
+			where stored_visible_node.kind = 'comment_block' and stored_visible_node.id = asked.node_id
+			offset 0
+		) stored_visible on true
+		where true and (t.issue_key is not null or t.artifact_id is not null)
+		and coalesce(stored_visible.seen, true);
+explain (analyze,buffers,costs off,timing off) execute p('comment/c9f052fc-1693-4aa5-b66b-fc850d6cc9c9#b1'::text[],'{"kind":"user","id":"alice","owner":null,"service":null,"author":{"kind":"person","id":"alice"},"person_scope":true}'::jsonb);
+deallocate p;

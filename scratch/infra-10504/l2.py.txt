@@ -1,0 +1,30 @@
+# solves the conflicts of parts-read be3029d6 with links-read-first-work 12bb415c; run with the root of the checkout
+import sys
+R=sys.argv[1]+"/packages/envoy/"
+def put(path, *makes):
+    for make in makes:
+        L=open(R+path).read().split("\n")
+        i=next(k for k,l in enumerate(L) if l.startswith("<<<<<<< conflict")); j=next(k for k,l in enumerate(L) if l.startswith(">>>>>>> conflict"))
+        L[i:j+1]=make(L[i+1:j]); open(R+path,"w").write("\n".join(L))
+def snap(block):
+    a=next(k for k,l in enumerate(block) if l.startswith("+++++++ ")); b=next((k for k in range(a+1,len(block)) if block[k].startswith("%%%%%%% ")),len(block))
+    return block[a+1:b]
+def added(block):
+    a=next(k for k,l in enumerate(block) if l.startswith("%%%%%%% ")); b=next((k for k in range(a+1,len(block)) if block[k].startswith("+++++++ ")),len(block))
+    return [l[1:] for l in block[a+1:b] if l.startswith("+")]
+both=lambda b: added(b)+snap(b)
+both2=lambda b: snap(b)+added(b)
+D="internal/dispatch/"
+put("cmd/dispatch-seed/settle.go", lambda b: ["\t       (select count(*) from refs_forms_owed where kind in ('comment', 'ask'))`"])
+put(D+"refs/BUILD.bazel", both2, both2)
+put(D+"refs/refstest/BUILD.bazel", both2)
+put(D+"refs/item_blocks.go", lambda b: [l.replace("in graph_edges and refs:","in graph_ties and text_links:") for l in snap(b)])
+put(D+"refs/grammar_reindex_xid_window_test.go", lambda b: [l.replace("insert into comment_block_state","insert into text_editions") for l in snap(b)])
+put(D+"refs/graph.go", lambda b: added(b)+snap(b))
+put(D+"refs/refs_forms_owed_test.go", lambda b: ["\t\t`update ask_block_state set owed_at = now() where ask_id = $1::uuid`)","\tif indexed, err := reindexFormsOwed(ctx, tx, ItemAsk, ask.ID); err != nil || !indexed {"])
+put(D+"store/migrations_written_once_test.go", both2)
+put(D+"store/person_nodes_test.go", both, both2)
+# a caller that only the parts' writers have, of a function that lost its tables in the links
+p=R+D+"refs/text_editions_before_test.go"; t=open(p).read(); import re
+t,n=re.subn(r"(heldItemBlockLinks\(ctx, \w+, [\w.]+), \w+, ", r"\1, ", t); assert n==1,n
+open(p,"w").write(t)

@@ -1,0 +1,4 @@
+# the times of editions without the fallback to the edition before
+cd $TMPDIR/infra10504-parts/work/packages/envoy
+DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" GOFLAGS=-p=2 GOMEMLIMIT=4GiB go test -overlay $TMPDIR/infra10504-parts/draft/notime.json -tags testhooks -count=1 -run '^TestAnEditionWithNoTimeBeganWhenTheOneBeforeItWasReplaced$' ./internal/dispatch/api/tests/graph > $TMPDIR/infra10504-parts/ctl2.log 2>&1; echo "control exit $?"
+grep -aE "^ *--- FAIL|^(ok|FAIL)|_test.go:[0-9]+: GET" $TMPDIR/infra10504-parts/ctl2.log | cut -c1-220 | sed -n 1,10p

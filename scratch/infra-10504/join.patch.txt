@@ -1,0 +1,2463 @@
+diff --git a/packages/envoy/internal/dispatch/refs/BUILD.bazel b/packages/envoy/internal/dispatch/refs/BUILD.bazel
+index 0000000000..701eeb9621 100644
+--- a/packages/envoy/internal/dispatch/refs/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/refs/BUILD.bazel
+@@ -110,14 +110,9 @@
+         "text_editions_compare.go",
+         "text_editions_fill.go",
+         "text_editions_match.go",
+-<<<<<<< conflict 1 of 1
+-+++++++ zwvytwsy 253a38db "test(dispatch): the tests of a cut, a search and a hold ask text_editions (INFRA-10504)"
+         "text_editions_open.go",
+         "text_editions_write.go",
+-%%%%%%% diff from: tnxnnxzo 9651dccc "Merge main, where messages are comments, into the join of text_links and text_editions (INFRA-10504)"
+-\\\\\\\        to: rvkklzor b379a5ce "test: the fixtures of the references read state their links in text_links (INFRA-10504)"
+-+        "text_links.go",
+->>>>>>> conflict 1 of 1 ends
++        "text_links.go",
+         "text_links_compare.go",
+         "text_links_fill.go",
+         "typed_facts.go",
+diff --git a/packages/envoy/internal/dispatch/refs/backlink_comment_blocks_cost_test.go b/packages/envoy/internal/dispatch/refs/backlink_comment_blocks_cost_test.go
+index d5ae0ae8fe..3109b99dc9 100644
+--- a/packages/envoy/internal/dispatch/refs/backlink_comment_blocks_cost_test.go
++++ b/packages/envoy/internal/dispatch/refs/backlink_comment_blocks_cost_test.go
+@@ -26,7 +26,7 @@ func TestIssueCountReadsNoCommentBlock(t *testing.T) {
+ 			select c.id,'b',c.id::text||'#b','issue','IBLOCK-1','mentions' from comments c where c.issue_key='IBLOCK-2'`},
+ 	})
+ 	refstest.CopyTextLinks(t, ctx, database.Pool)
+-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze comment_blocks,graph_nodes`); err != nil {
++	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze text_editions,graph_nodes`); err != nil {
+ 		t.Fatal(err)
+ 	}
+ 	reader := model.Actor{Kind: "user", ID: "alice"}
+diff --git a/packages/envoy/internal/dispatch/refs/backlink_count_statement_test.go b/packages/envoy/internal/dispatch/refs/backlink_count_statement_test.go
+index 46083aca42..99a4c6edc2 100644
+--- a/packages/envoy/internal/dispatch/refs/backlink_count_statement_test.go
++++ b/packages/envoy/internal/dispatch/refs/backlink_count_statement_test.go
+@@ -203,6 +203,7 @@ func TestAskBacklinkCountStaysKeyedUnderStaleStatistics(t *testing.T) {
+ 			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
+ 			select 'artifact', artifact_id, block_id, 'mentions', to_kind, to_id, now(), 1 from stat_mentions`},
+ 	})
++	refstest.EmptyOldPartTables(t, database.Pool)
+ 
+ 	var asks []string
+ 	if err := database.Pool.QueryRow(ctx, `select array_agg(id::text order by question) from asks`).Scan(&asks); err != nil {
+diff --git a/packages/envoy/internal/dispatch/refs/backlink_counts.go b/packages/envoy/internal/dispatch/refs/backlink_counts.go
+index b097e96e1e..c7f9059f07 100644
+--- a/packages/envoy/internal/dispatch/refs/backlink_counts.go
++++ b/packages/envoy/internal/dispatch/refs/backlink_counts.go
+@@ -147,9 +147,7 @@ func backlinkCountSQL(toKind string, excludeKinds []string, one bool) (string, b
+ 		return "", false
+ 	}
+ 	if item := ItemKind(toKind); slices.Contains(itemKinds, item) {
+-		tables, _ := item.tables()
+-		target := backlinkTarget{kind: item.BlockKind(), blocks: tables.blocks, item: tables.item, one: one}
+-		atBlocks, ok := backlinkTargetArms(target, excludeKinds)
++		atBlocks, ok := backlinkTargetArms(backlinkTarget{kind: item.BlockKind(), partsOf: item, one: one}, excludeKinds)
+ 		if !ok {
+ 			return "", false
+ 		}
+@@ -158,7 +156,7 @@ func backlinkCountSQL(toKind string, excludeKinds []string, one bool) (string, b
+ 	switch toKind {
+ 	case string(ItemComment):
+ 		arms = append(arms, linkBacklinkArm(backlinkTarget{kind: string(ItemMessage), one: one}, excludeKinds), linkBacklinkArm(backlinkTarget{
+-			kind: ItemMessage.BlockKind(), blocks: "comment_blocks", item: "comment_id", movedBlocks: true, one: one,
++			kind: ItemMessage.BlockKind(), partsOf: ItemComment, movedBlocks: true, one: one,
+ 		}, excludeKinds))
+ 	case ItemComment.BlockKind():
+ 		arms = append(arms, linkBacklinkArm(backlinkTarget{kind: ItemMessage.BlockKind(), movedNodes: true, one: one}, excludeKinds))
+@@ -187,16 +185,15 @@ func backlinkTargetArms(target backlinkTarget, excludeKinds []string) ([]string,
+ 
+ // backlinkTarget is what the arms built for it count: kind is the node kind their edges point
+ // at, written into the arm of the links as a literal. The address counted is the edge's own to_id,
+-// unless blocks names an item's blocks table and item the column of it that names the item, when
+-// each arm counts the item holding the current block its edge points at instead, because that
+-// item's own read lists the edge (readEdgeRows). movedBlocks says the edges point at the blocks
+-// of the message a comment is, each named as the message's block of the comment block's id
+-// (partAddress), and movedNodes that the addresses bound are comment blocks whose edges point at
+-// the message's block of the same id (addressed, countedAt).
++// unless partsOf names a kind of item, when each arm counts the item of that kind holding the
++// current block its edge points at instead, because that item's own read lists the edge
++// (readEdgeRows). movedBlocks says the edges point at the blocks of the message a comment is, each
++// named as the message's block of the comment block's id (heldParts), and movedNodes that the
++// addresses bound are comment blocks whose edges point at the message's block of the same id
++// (addressed, countedAt).
+ type backlinkTarget struct {
+ 	kind        string
+-	blocks      string
+-	item        string
++	partsOf     ItemKind
+ 	movedBlocks bool
+ 	movedNodes  bool
+ 	// one says the count is over a single address, bound as itself rather than as an array
+@@ -204,55 +201,49 @@ type backlinkTarget struct {
+ 	one bool
+ }
+ 
+-func (t backlinkTarget) partAddress() string {
++// heldParts is one row of each part that the items of the kind bound as $1 hold: item, the uuid of the item, and
++// node_id, the address of the part.
++func (t backlinkTarget) heldParts(kind ItemKind) string {
++	tables, _ := kind.tables()
++	items := ` = ` + store.CanonicalUUID(`$1`)
++	if !t.one {
++		items = ` = any(array(select ` + store.CanonicalUUID(`address`) + ` from ` + boundAddresses + ` address))`
++	}
+ 	if t.movedBlocks {
+-		return messageBlockSpelling(`part.node_id`)
++		kind = ItemMessage
+ 	}
+-	return `part.node_id`
++	return `(select b.item, ` + partNodeSQL(kind) + ` as node_id from ` + heldPartsSQL(tables, items) + ` b)`
+ }
+ 
+ // read is how an arm whose rows point at the address toID is written for the target: the address
+ // the arm counts, the join that reaches it, the predicate that keys the arm on the addresses
+ // bound as $1, and the expression the arm's own test of the address is written over. An arm over
+-// an item's blocks is keyed on the item's id as text and reaches the block by its node id, the
+-// two columns the blocks table is indexed on, so the pair is one lookup each way whichever end
+-// the planner starts from; its test of the address is written over the blocks table's own node
+-// id, the same value, which leaves the arm's other relation keyed on the join alone.
++// an item's parts reads the item's present edition by its key and is keyed on the address of each
++// part that it holds, so its test of the address is written over that address too, which leaves the
++// arm's other relation keyed on the join alone.
+ func (t backlinkTarget) read(toID string) (counted, join, keyed, address string) {
+-	if t.blocks == "" {
++	if t.partsOf == "" {
+ 		return t.countedAt(toID), "", toID + t.addressed(), toID
+ 	}
+-	counted, keyed = t.currentBlockOfItem()
+-	return counted, ` join ` + t.blocks + ` part on ` + t.partAddress() + ` = ` + toID, keyed, t.partAddress()
++	return `part.item::text`, ` cross join ` + t.heldParts(t.partsOf) + ` part`, `part.node_id = ` + toID, `part.node_id`
+ }
+ 
+ // readOnce is an arm whose rows a subquery of its own reads, as the target counts it: the whole
+ // select of the address the arm counts, over the subquery's rows named r, keeping the rows that
+-// pass where, the arm's own predicate. Over an item's blocks it also keys the arm on the item's
+-// current blocks as read does (currentBlockOfItem), so an arm writes its own predicate alone. rows
+-// is the subquery, given the test its rows' to_id must pass, which keys it on the far end: the
+-// addresses bound as $1 for a node's own count, and, for a count over an item's blocks, the node
+-// id of each current block of the item, which a lateral join gives it one block at a time. So the
+-// subquery reads one node's rows wherever it stands, and never every row of its kind.
++// pass where, the arm's own predicate. rows is the subquery, given the test its rows' to_id must
++// pass, which keys it on the far end: the addresses bound as $1 for a node's own count, and, for a
++// count over an item's parts, the address of each part that the item holds (heldParts), which a
++// lateral join gives it one part at a time. So the subquery reads one node's rows wherever it
++// stands, and never every row of its kind.
+ func (t backlinkTarget) readOnce(rows func(toIDIs string) string, where string) string {
+-	if t.blocks == "" {
++	if t.partsOf == "" {
+ 		return `select ` + t.countedAt(`r.to_id`) + ` from (` + rows(t.addressed()) + `) r where ` + where
+ 	}
+-	counted, keyed := t.currentBlockOfItem()
+-	return `select ` + counted + ` from ` + t.blocks + ` part cross join lateral (` + rows(` = `+t.partAddress()) + `) r where ` +
+-		keyed + ` and ` + where
++	return `select part.item::text from ` + t.heldParts(t.partsOf) + ` part cross join lateral (` + rows(` = part.node_id`) + `) r where ` + where
+ }
+ 
+-// currentBlockOfItem is the view's rule for a current block of the item, written over its blocks
+-// table aliased part: counted is the address an arm over those blocks counts, the item's id as
+-// text, and keyed the predicate that keys the arm on the addresses bound as $1 and keeps a block
+-// only while it has a position, which a block its item removed has not (itemBlockCurrent). read
+-// and readOnce both key their arms by it, so the two ways an arm is read count the same blocks
+-// under the same item.
+-func (t backlinkTarget) currentBlockOfItem() (counted, keyed string) {
+-	counted = `part.` + t.item + `::text`
+-	return counted, counted + t.addressed() + ` and part.position is not null`
+-}
++// boundAddresses is the rows of the addresses bound as $1, for a target of two or more.
++const boundAddresses = `unnest($1::text[])`
+ 
+ // addressed is the test every arm is keyed on: the one address bound as $1, or membership of
+ // the array of them. Both read the same index the same way; which is written decides only what
+@@ -264,7 +255,7 @@ func (t backlinkTarget) addressed() string {
+ 	case t.movedNodes && t.one:
+ 		return ` = ` + messageBlockSpelling(`$1`)
+ 	case t.movedNodes:
+-		return ` = any(array(select ` + messageBlockSpelling(`address`) + ` from unnest($1::text[]) address))`
++		return ` = any(array(select ` + messageBlockSpelling(`address`) + ` from ` + boundAddresses + ` address))`
+ 	case t.one:
+ 		return ` = $1`
+ 	}
+@@ -488,6 +479,9 @@ type backlinkArm struct {
+ 	// its own table alone.
+ 	projected   string
+ 	projectedIn string
++	// parts is the kind of item whose present parts are the arm's own relation, aliased part (heldParts),
++	// of an arm that names no from.
++	parts ItemKind
+ 	// named is the node_kind column of an arm whose own row holds the edge whether or not it names
+ 	// its node, as the view's two arms over that table do. A row that names one counts only while
+ 	// that node is not gone, tested with its visibility in one read (liveVisibleNode).
+@@ -509,6 +503,10 @@ func (a backlinkArm) sql(target backlinkTarget) string {
+ 		return a.storedSQL(target)
+ 	}
+ 	counted, join, keyed, address := target.read(a.toID)
++	from := a.from
++	if a.parts != "" {
++		from = target.heldParts(a.parts) + ` part`
++	}
+ 	where := a.where
+ 	if a.addressIs != "" {
+ 		if where != "" {
+@@ -529,7 +527,7 @@ func (a backlinkArm) sql(target backlinkTarget) string {
+ 	if a.named != "" {
+ 		visible = `case when ` + rowNamesNoNode(a.named) + ` then ` + visible + ` else ` + liveVisibleNode(a.fromKind, a.fromID) + ` end`
+ 	}
+-	read := `select ` + counted + ` from ` + a.from + join + ` where ` + where + keyed + ` and ` + visible
++	read := `select ` + counted + ` from ` + from + join + ` where ` + where + keyed + ` and ` + visible
+ 	if a.projectedIn == "" {
+ 		return read
+ 	}
+@@ -680,10 +678,8 @@ func (a backlinkArm) storedSQL(target backlinkTarget) string {
+ 		// comments_ask_id_text.
+ 		{kind: "replies_to", from: `comments c`, alias: "c", where: `c.ask_id is not null`, toID: `c.ask_id::text`,
+ 			fromKind: "comment", fromID: `c.id::text`},
+-		// ask_blocks_ask_id_text. The view's arm counts a current part only, so this one carries
+-		// its position filter.
+-		{kind: "part_of", from: `ask_blocks b`, alias: "b", where: `b.position is not null`, toID: `b.ask_id::text`,
+-			fromKind: "ask_block", fromID: `b.node_id`},
++		// text_editions_ask_present.
++		{kind: "part_of", parts: ItemAsk, alias: "part", toID: `part.item::text`, fromKind: "ask_block", fromID: `part.node_id`},
+ 		lensStandsOn,
+ 	},
+ 	"comment": {
+@@ -693,10 +689,9 @@ func (a backlinkArm) storedSQL(target backlinkTarget) string {
+ 		// comments_answers_text, partial on answers is not null.
+ 		{kind: "answers", from: `comments c`, alias: "c", where: `c.answers is not null and ` + ownedComment("c"), toID: `c.answers::text`,
+ 			fromKind: "comment", fromID: `c.id::text`},
+-		// comment_blocks_comment_id_text. The view's arm counts a current block only, so this
+-		// one carries its position filter.
+-		{kind: "part_of", from: `comment_blocks b`, alias: "b", where: `b.position is not null and not ` + directPost(`b.comment_id`), toID: `b.comment_id::text`,
+-			fromKind: "comment_block", fromID: `b.node_id`},
++		// text_editions_comment_present.
++		{kind: "part_of", parts: ItemComment, alias: "part", where: `not ` + directPost(`part.item`), toID: `part.item::text`,
++			fromKind: "comment_block", fromID: `part.node_id`},
+ 		lensStandsOn,
+ 	},
+ 	"message": {},
+diff --git a/packages/envoy/internal/dispatch/refs/backlink_counts_test.go b/packages/envoy/internal/dispatch/refs/backlink_counts_test.go
+index be75e61694..f5a945206f 100644
+--- a/packages/envoy/internal/dispatch/refs/backlink_counts_test.go
++++ b/packages/envoy/internal/dispatch/refs/backlink_counts_test.go
+@@ -400,6 +400,7 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
+ 		`, changed.fromKind, changed.fromID)
+ 	}
+ 
++	refstest.SeedEditions(t, tx)
+ 	if err := tx.Commit(ctx); err != nil {
+ 		t.Fatalf("commit fixture: %v", err)
+ 	}
+@@ -492,38 +493,45 @@ func TestBacklinkCountsReadArmByArmAgreeWithTheView(t *testing.T) {
+ 		t.Fatalf("%s is pointed at through %d (from_kind, kind) pairs; want at least 3, so a dropped arm changes its count", fixture.manyArms, arms)
+ 	}
+ 
++	type viewCount struct {
++		toKind          string
++		ids, exclusions []string
++		want            map[string]int
++	}
++	var views []viewCount
+ 	for _, toKind := range nodeKinds {
+-		t.Run(toKind, func(t *testing.T) {
+-			t.Parallel()
+-			ids := viewBacklinkTargets(t, pool, toKind)
+-			switch toKind {
+-			case "comment_block":
+-				ids = append(ids, fixture.askPart)
+-			case "ask_block":
+-				ids = append(ids, fixture.commentBlock)
+-			}
+-			for _, exclusions := range backlinkExclusionCases(toKind) {
+-				counts, err := BacklinkCounts(ctx, pool, model.Actor{}, toKind, ids, exclusions)
+-				if err != nil {
+-					t.Fatalf("count %s backlinks excluding %v: %v", toKind, exclusions, err)
+-				}
+-				viewKind, _ := MovedPostTarget(toKind, "")
+-				viewIDs := make([]string, len(ids))
+-				for index, id := range ids {
+-					_, viewIDs[index] = MovedPostTarget(toKind, id)
+-				}
+-				want := map[string]int{}
+-				for id, count := range refstest.ViewBacklinkCounts(t, pool, releaseOneView, viewKind, viewIDs, nodeKinds, exclusions) {
+-					if toKind == ItemMessage.BlockKind() {
+-						id = string(ItemMessage) + strings.TrimPrefix(id, string(ItemComment))
+-					}
+-					want[id] = count
+-				}
+-				if !maps.Equal(counts, want) {
+-					t.Errorf("%s backlink counts excluding %v = %v; the view says %v", toKind, exclusions, counts, want)
+-				}
+-			}
+-		})
++		ids := viewBacklinkTargets(t, pool, toKind)
++		switch toKind {
++		case "comment_block":
++			ids = append(ids, fixture.askPart)
++		case "ask_block":
++			ids = append(ids, fixture.commentBlock)
++		}
++		viewKind, _ := MovedPostTarget(toKind, "")
++		viewIDs := make([]string, len(ids))
++		for index, id := range ids {
++			_, viewIDs[index] = MovedPostTarget(toKind, id)
++		}
++		for _, exclusions := range backlinkExclusionCases(toKind) {
++			want := map[string]int{}
++			for id, count := range refstest.ViewBacklinkCounts(t, pool, releaseOneView, viewKind, viewIDs, nodeKinds, exclusions) {
++				if toKind == ItemMessage.BlockKind() {
++					id = string(ItemMessage) + strings.TrimPrefix(id, string(ItemComment))
++				}
++				want[id] = count
++			}
++			views = append(views, viewCount{toKind: toKind, ids: ids, exclusions: exclusions, want: want})
++		}
++	}
++	refstest.EmptyOldPartTables(t, pool)
++	for _, view := range views {
++		counts, err := BacklinkCounts(ctx, pool, model.Actor{}, view.toKind, view.ids, view.exclusions)
++		if err != nil {
++			t.Fatalf("count %s backlinks excluding %v: %v", view.toKind, view.exclusions, err)
++		}
++		if !maps.Equal(counts, view.want) {
++			t.Errorf("%s backlink counts excluding %v = %v; the view says %v", view.toKind, view.exclusions, counts, view.want)
++		}
+ 	}
+ 
+ 	counts, err := BacklinkCounts(ctx, pool, model.Actor{}, "issue", []string{fixture.heldOnce, fixture.heldTwice}, nil)
+diff --git a/packages/envoy/internal/dispatch/refs/closure.go b/packages/envoy/internal/dispatch/refs/closure.go
+index 8202eddbb0..8bc75fc896 100644
+--- a/packages/envoy/internal/dispatch/refs/closure.go
++++ b/packages/envoy/internal/dispatch/refs/closure.go
+@@ -59,12 +59,12 @@ func movedTarget(toID string) string {
+ 	arms := make([]string, 0, len(itemKinds)+1)
+ 	for _, item := range itemKinds {
+ 		tables, _ := item.tables()
+-		arms = append(arms, `select '`+string(item)+`', b.`+tables.item+`::text from `+tables.blocks+` b
+-				where r.to_kind = '`+item.BlockKind()+`' and b.node_id = r.to_id and `+itemBlockCurrent)
++		arms = append(arms, `select '`+string(item)+`', b.item::text from `+standingPartSQL(tables, `r.to_id`)+` b
++				where r.to_kind = '`+item.BlockKind()+`'`)
+ 	}
+-	arms = append(arms, `select 'comment', b.comment_id::text from comment_blocks b
+-				where r.to_kind = '`+ItemMessage.BlockKind()+`' and b.node_id = `+commentBlockSpelling(`r.to_id`)+`
+-				and `+itemBlockCurrent)
++	comments, _ := ItemComment.tables()
++	arms = append(arms, `select 'comment', b.item::text from `+standingPartSQL(comments, commentBlockSpelling(`r.to_id`))+` b
++				where r.to_kind = '`+ItemMessage.BlockKind()+`'`)
+ 	return `left join lateral (
+ 				` + strings.Join(arms, `
+ 				union all
+@@ -315,9 +315,9 @@ func ownBlock(kindExpr, idExpr string) string {
+ 	arm := func(kind string, item ItemKind, node string) {
+ 		tables, _ := item.tables()
+ 		arms = append(arms, `when '`+kind+`' then exists (
+-				select 1 from `+tables.blocks+` b
+-				cross join lateral (select x.id, x.issue_key from `+tables.items+` x where x.id = b.`+tables.item+` offset 0) x
+-				where b.node_id = `+node+` and `+itemBlockCurrent+` and x.issue_key = $1 and `+unhiddenKind(string(item), `x.id::text`, closureSeen)+`
++				select 1 from `+standingPartSQL(tables, node)+` b
++				cross join lateral (select x.id, x.issue_key from `+tables.items+` x where x.id = b.item offset 0) x
++				where x.issue_key = $1 and `+unhiddenKind(string(item), `x.id::text`, closureSeen)+`
+ 				offset 0
+ 			) and `+unhiddenKind(item.BlockKind(), node, closureSeen))
+ 	}
+diff --git a/packages/envoy/internal/dispatch/refs/edge_statement.go b/packages/envoy/internal/dispatch/refs/edge_statement.go
+index ca4a8b6171..ac0184d5f8 100644
+--- a/packages/envoy/internal/dispatch/refs/edge_statement.go
++++ b/packages/envoy/internal/dispatch/refs/edge_statement.go
+@@ -114,16 +114,16 @@ func documentBlockIDs(param string) string {
+ // itemBlockIDs is the node id of every current block of the item of kind whose uuid is the
+ // numbered parameter param: the set an "in" read of the item reads once, and then reads the links
+ // into each of its blocks by, one id at a time (keyedBlockArm), and the set the read's replies
+-// rule and answers fold test a reply's block against. A removed block keeps its row with no
+-// position, and the edges at it drop out of every list until a revision holds its id again.
++// rule and answers fold test a reply's block against. The edges at a removed block drop out of
++// every list until an edition holds its id again.
+ func itemBlockIDs(kind ItemKind, param string) string {
+ 	tables, _ := kind.tables()
+-	return `(select b.node_id from ` + tables.blocks + ` b where b.` + tables.item + ` = ` + param + `::uuid and ` + itemBlockCurrent + `)`
++	return `(select ` + partNodeSQL(kind) + ` from ` + heldPartsSQL(tables, ` = `+param+`::uuid`) + ` b)`
+ }
+ 
+ func movedBlockIDs(param string) string {
+-	return `(select '` + string(ItemMessage) + `/' || substr(b.node_id, ` + strconv.Itoa(len(ItemComment)+2) + `) from comment_blocks b
+-		where b.comment_id = ` + param + `::uuid and ` + itemBlockCurrent + `)`
++	comments, _ := ItemComment.tables()
++	return `(select ` + partNodeSQL(ItemMessage) + ` from ` + heldPartsSQL(comments, ` = `+param+`::uuid`) + ` b)`
+ }
+ 
+ // itemBlockCurrent is the condition that the item's block aliased b is one of its item's current
+@@ -287,8 +287,17 @@ func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement
+ 			listed = ` and (g.from_kind = 'artifact' or g.from_id = any(` + bind(ids) + `))`
+ 			into += ` and l.from_id = any(` + bind(query.list.texts) + `::uuid[])`
+ 		}
++		partsIn := ""
++		if itemBlocks {
++			tables, _ := item.tables()
++			own += ` and not (g.kind = 'part_of' and g.from_kind = '` + item.BlockKind() + `')`
++			partsIn = `
++			union all
++			select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text, g.dependency_kind
++			from ` + partTies(tables, heldPartsSQL(tables, ` = `+blocks+`::uuid`)) + ` where ` + source + listed
++		}
+ 		arms = `select g.kind, g.from_kind, ` + from + `, g.created_at, g.source_seq, null::text, g.dependency_kind
+-			from graph_ties g where ` + movedPostEnds("g", query.Kind, `(select `+id+`::text)`) + ` and ` + own + listed + `
++			from graph_ties g where ` + movedPostEnds("g", query.Kind, `(select `+id+`::text)`) + ` and ` + own + listed + partsIn + `
+ 			union all
+ 			select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text, null::text
+ 			from (` + links(into) + `) g (` + linkEdgeColumns + `) where ` + source + listed
+@@ -325,6 +334,12 @@ func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement
+ 			from (` + decidedBlocks(refKey) + `) g
+ 			where ` + gatedKind("block", "g.from_id", seen) + ` and ` + gatedEnd("g.to_kind", "g.to_id", true, seen)
+ 		}
++		if part, ok := partKind(query.Kind); ok {
++			arms += ` and g.kind <> 'part_of'
++			union all
++			select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text, g.dependency_kind
++			from ` + partTies(part, standingPartSQL(part, id)) + ` where ` + gatedEnd("g.to_kind", "g.to_id", true, seen)
++		}
+ 		for _, text := range textsOf(query, blocks, binder(&args)) {
+ 			arms += `
+ 			union all
+@@ -366,14 +381,14 @@ func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement
+ 			}
+ 			sql.WriteString(")))")
+ 		} else {
++			comments, _ := ItemComment.tables()
+ 			whole, besideHead := edgeAnswers, `c.reply_to::text = other_id or `
+ 			if !listsEdges(query, edgeAnswers) {
+ 				whole, besideHead = edgeRepliesTo, `c.reply_to is distinct from c.answers and c.answers::text = other_id and `
+ 			}
+ 			sql.WriteString(` and not (kind = '` + whole + `' and exists (
+ 				select 1 from comments c where c.id::text = ` + id + ` and (` + besideHead + `exists (
+-					select 1 from comment_blocks b where b.node_id = c.replies_to_block
+-					and b.comment_id::text = other_id and b.position is not null))))`)
++					select 1 from ` + standingPartSQL(comments, "c.replies_to_block") + ` b where b.item::text = other_id))))`)
+ 		}
+ 	}
+ 	if query.Since != nil {
+diff --git a/packages/envoy/internal/dispatch/refs/graph_test.go b/packages/envoy/internal/dispatch/refs/graph_test.go
+index abdbd9934b..bcbf19d8a6 100644
+--- a/packages/envoy/internal/dispatch/refs/graph_test.go
++++ b/packages/envoy/internal/dispatch/refs/graph_test.go
+@@ -12,8 +12,11 @@
+ 	"testing"
+ 	"time"
+ 
++	"github.com/jackc/pgx/v5"
++
+ 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+ 	"github.com/sjawhar/envoy/internal/dispatch/model"
++	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
+ 	"github.com/sjawhar/envoy/internal/dispatch/store"
+ 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+ 	"github.com/sjawhar/envoy/internal/explaintest"
+@@ -583,7 +586,15 @@ func requireMainsRows(t *testing.T, q store.Queryer, read edgesRead) {
+ 		want = append(want, releaseOneRows(twinRows)...)
+ 		slices.SortFunc(want, inStatementOrder)
+ 	}
+-	got, kinds := edgeStatementRows(t, q, read.statement)
++	tx, err := q.(interface {
++		Begin(ctx context.Context) (pgx.Tx, error)
++	}).Begin(t.Context())
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer tx.Rollback(context.Background())
++	refstest.EmptyOldPartTables(t, tx)
++	got, kinds := edgeStatementRows(t, tx, read.statement)
+ 	if !slices.Equal(got, want) {
+ 		t.Errorf("the in statement answered %d rows that are not main's %d, in order: %s", len(got), len(want), edgeRowsDifference(got, want))
+ 	}
+diff --git a/packages/envoy/internal/dispatch/refs/item_blocks.go b/packages/envoy/internal/dispatch/refs/item_blocks.go
+index 0000000000..638bd32843 100644
+--- a/packages/envoy/internal/dispatch/refs/item_blocks.go
++++ b/packages/envoy/internal/dispatch/refs/item_blocks.go
+@@ -104,17 +104,10 @@ func (kind ItemKind) ItemTable() (items, item string, err error) {
+ 	return tables.items, tables.item, nil
+ }
+ 
+-<<<<<<< conflict 1 of 1
+-+++++++ zwvytwsy 253a38db "test(dispatch): the tests of a cut, a search and a hold ask text_editions (INFRA-10504)"
+ // windowsMark is the kind under which refs_forms_owed says that the windows of a comment or a question are owed.
+ func (kind ItemKind) windowsMark() string { return string(kind) + "_windows" }
+ 
+-// BlockKind is the storage kind of a block of an item of this kind, in graph_edges and refs:
+-%%%%%%% diff from: tnxnnxzo 9651dccc "Merge main, where messages are comments, into the join of text_links and text_editions (INFRA-10504)"
+-\\\\\\\        to: rvkklzor b379a5ce "test: the fixtures of the references read state their links in text_links (INFRA-10504)"
+--// BlockKind is the storage kind of a block of an item of this kind, in graph_edges and refs:
+-+// BlockKind is the storage kind of a block of an item of this kind, in graph_ties and text_links:
+->>>>>>> conflict 1 of 1 ends
++// BlockKind is the storage kind of a block of an item of this kind, in graph_ties and text_links:
+ // comment_block, message_block or ask_block. The API names every block node kind block; the
+ // storage kind keeps a build that predates item blocks from counting or resolving their rows
+ // (TargetOf).
+diff --git a/packages/envoy/internal/dispatch/refs/kept_counts.go b/packages/envoy/internal/dispatch/refs/kept_counts.go
+index 4db03ba4ac..9d0c1b28c0 100644
+--- a/packages/envoy/internal/dispatch/refs/kept_counts.go
++++ b/packages/envoy/internal/dispatch/refs/kept_counts.go
+@@ -19,7 +19,7 @@
+ const KeptCountsChannel = "dispatch_backlink_marks"
+ 
+ var keptCountedRelations = []string{
+-	"artifacts", "ask_blocks", "comment_blocks", "comments", "document_blocks", "graph_nodes", "graph_tuples", "text_links",
++	"artifacts", "comments", "document_blocks", "graph_nodes", "graph_tuples", "text_editions", "text_links",
+ }
+ 
+ var keptCountTables = []string{"backlink_counts", "backlink_marks", "backlink_pending", "backlink_count_epochs"}
+@@ -60,7 +60,7 @@
+ 	}.SQL()
+ }()
+ 
+-const keptCountManifest = "f320bb34697bfc79ea47392de3c8b753"
++const keptCountManifest = "854dbe5f62ee8699ca3d835f303c5e4f"
+ 
+ var keptCountManifestSQL = func() string {
+ 	var triggers []string
+@@ -154,7 +154,8 @@ func keptAskCountSQL(live string, one bool) string {
+ 		select coalesce(array_agg(asked.id), '{}') as ids from unnest($1::text[]) asked (id)
+ 		where not exists (select 1 from stored s where s.id = asked.id)
+ 	)`
+-		live = strings.ReplaceAll(live, `any($1)`, `any((select missing.ids from missing)::text[])`)
++		live = strings.NewReplacer(`any($1)`, `any((select missing.ids from missing)::text[])`,
++			boundAddresses, `unnest((select missing.ids from missing)::text[])`).Replace(live)
+ 		gate = `not exists (select 1 from stored s where s.id = live.to_id)
+ 			and cardinality((select missing.ids from missing)) > 0`
+ 	}
+diff --git a/packages/envoy/internal/dispatch/refs/kept_counts_cases_test.go b/packages/envoy/internal/dispatch/refs/kept_counts_cases_test.go
+index cd3af3e684..e85afbb3f1 100644
+--- a/packages/envoy/internal/dispatch/refs/kept_counts_cases_test.go
++++ b/packages/envoy/internal/dispatch/refs/kept_counts_cases_test.go
+@@ -164,22 +164,6 @@ func TestAChangedOrMissingTriggerOrFunctionChangesTheStorageIdentity(t *testing.
+ 			w.asWorker(`update backlink_counts set count = count + 1 where target_id = $1`, w.ids.ask)
+ 			w.exec(`alter function public.block_pointer_targets(text, text) set search_path = public`)
+ 		}, false},
+-		{"backlink_mark_ask_blocks replaced by one that lets a misnamed part through", func(w *keptWorld) {
+-			misnamed := `insert into ask_blocks (ask_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
+-				values ($1::uuid, 'bz', 'ask/' || $2 || '#bz', 9, 'paragraph', 's', 'e', 1, now())`
+-			if _, err := w.pools[0].Exec(w.ctx, misnamed, w.ids.other, w.ids.ask); !store.ReadSQLState(err).Is(pgerrcode.CheckViolation) {
+-				w.t.Fatalf("a part row whose node id names another ask was not refused by backlink_mark_ask_blocks: %v", err)
+-			}
+-			definition := w.functionDefinition("backlink_mark_ask_blocks()")
+-			lenient := strings.Replace(definition, "raise exception", "raise notice", 1)
+-			if lenient == definition {
+-				w.t.Fatalf("backlink_mark_ask_blocks raises no exception: %s", definition)
+-			}
+-			w.exec(lenient)
+-			w.write(misnamed, w.ids.other, w.ids.ask)
+-			w.settle()
+-			w.write(keptCitation("cites-a-misnamed-part", "ask_block", "ask/"+w.ids.ask+"#bz"))
+-		}, false},
+ 		{"text_links made unlogged", func(w *keptWorld) {
+ 			w.exec(`alter table text_links set unlogged`)
+ 			w.write(keptCitation("after-unlogged", "ask", w.ids.ask))
+@@ -524,13 +508,9 @@ func TestTheKeptAskCountMarksEveryRelationItReads(t *testing.T) {
+ 			}
+ 		}
+ 	}
+-	markedAlone := []string{"comment_blocks"}
+-	marked := slices.DeleteFunc(slices.Clone(keptCountedRelations), func(relation string) bool {
+-		return slices.Contains(markedAlone, relation)
+-	})
+ 	slices.Sort(relations)
+-	if relations = slices.Compact(relations); !slices.Equal(relations, marked) {
+-		t.Fatalf("the count reads %v, and the kept count marks %v beside %v", relations, marked, markedAlone)
++	if relations = slices.Compact(relations); !slices.Equal(relations, keptCountedRelations) {
++		t.Fatalf("the count reads %v, and the kept count marks %v", relations, keptCountedRelations)
+ 	}
+ 	if slices.Sort(called); !slices.Equal(called, keptCountCalled) {
+ 		t.Fatalf("the count calls %v, and the storage identity hashes %v", called, keptCountCalled)
+@@ -546,7 +526,7 @@ func TestTheKeptAskCountMarksEveryRelationItReads(t *testing.T) {
+ 		t.Fatal(err)
+ 	}
+ 	var want []string
+-	for _, relation := range slices.Concat(keptCountedRelations, oldLinkTables, []string{"message_blocks"}) {
++	for _, relation := range slices.Concat(keptCountedRelations, oldLinkTables, []string{"ask_blocks", "comment_blocks", "message_blocks"}) {
+ 		for _, event := range keptCountEvents {
+ 			want = append(want, relation+" backlink_mark_"+relation+"_"+event)
+ 		}
+diff --git a/packages/envoy/internal/dispatch/refs/kept_counts_hooks_test.go b/packages/envoy/internal/dispatch/refs/kept_counts_hooks_test.go
+index dbf3a81299..94876176d8 100644
+--- a/packages/envoy/internal/dispatch/refs/kept_counts_hooks_test.go
++++ b/packages/envoy/internal/dispatch/refs/kept_counts_hooks_test.go
+@@ -149,7 +149,7 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
+ 				w.truncateAndCopy("text_links", "to_id <> "+store.QuoteLiteral(w.ids.other))
+ 			})
+ 			w.change(keptChecks{noStorageCheck: true, noPendingCheck: true}, func() {
+-				w.write(`truncate ask_blocks cascade`)
++				w.write(`truncate text_editions cascade`)
+ 			})
+ 		}},
+ 		{"the database's backends ended after a write no worker counted", func(w *keptWorld) {
+@@ -216,11 +216,11 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
+ 			w.change(marks, func() {
+ 				w.write(keptCitation("part-citer", "ask_block", "ask/"+a+"#p1"))
+ 			})
+-			w.change(keptChecks{noMarkCheck: true, noPendingCheck: true}, func() {
+-				w.write(`update ask_blocks set position = null, removed_at = now() where ask_id = $1::uuid and block_id = 'p1'`, a)
+-			})
+-			w.change(keptChecks{noMarkCheck: true, noPendingCheck: true}, func() {
+-				w.write(`update ask_blocks set position = 1, removed_at = null where ask_id = $1::uuid and block_id = 'p1'`, a)
++			w.change(marks, func() { w.write(keptParts("p2"), a) })
++			w.change(marks, func() { w.write(keptParts("p1,p2"), a) })
++			w.unchanged("an edition of the same parts with new words", func() {
++				w.write(`select set_config('dispatch.copy_mirrors', 'on', true);
++					update text_editions set part_changed = '{1,2}', text_sha256 = 'other' where ask_id = $1::uuid and words_in = 'item'`, a)
+ 			})
+ 			w.change(marks, func() { w.write(`delete from text_links where from_id = $1::uuid`, keptCiter("part-citer")) })
+ 		}},
+diff --git a/packages/envoy/internal/dispatch/refs/kept_counts_test.go b/packages/envoy/internal/dispatch/refs/kept_counts_test.go
+index 3bcf996199..48ec832b53 100644
+--- a/packages/envoy/internal/dispatch/refs/kept_counts_test.go
++++ b/packages/envoy/internal/dispatch/refs/kept_counts_test.go
+@@ -17,6 +17,7 @@
+ 	"github.com/jackc/pgx/v5/pgconn"
+ 
+ 	"github.com/sjawhar/envoy/internal/dispatch/model"
++	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
+ 	"github.com/sjawhar/envoy/internal/dispatch/store"
+ 	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
+ 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+@@ -84,6 +85,8 @@ func newKeptWorld(t *testing.T) *keptWorld {
+ 		`('comment', $6, 'b1', 'mentions', 'ask_block', 'ask/' || $1 || '#p2')`, `('ask', $4, 'b1', 'mentions', 'ask', $1)`,
+ 		`('artifact', $8, 'b1', 'mentions', 'ask', $1)`, `('artifact', $8, 'b2', 'mentions', 'ask', $1)`),
+ 		id.ask, id.other, id.bare, id.source, id.comment, id.message, id.private, id.artifact)
++	refstest.SeedEditions(t, w.pools[0])
++	refstest.EmptyOldPartTables(t, w.pools[0])
+ 	w.settle()
+ 	w.requireAsLive("after the world's first counts")
+ 	w.requireStored(id.ask, "after the world's first counts")
+@@ -113,6 +116,15 @@ func keptLinks(rows ...string) string {
+ 		from (values ` + strings.Join(rows, ", ") + `) link (from_kind, from_id, block_id, kind, to_kind, to_id)`
+ }
+ 
++// keptParts is the statement that makes ids the parts of the present edition of ask $1. It writes nothing back to
++// ask_blocks, whose own triggers would mark the ask too.
++func keptParts(ids string) string {
++	return `select set_config('dispatch.copy_mirrors', 'on', true);
++		update text_editions set part_ids = '{` + ids + `}', part_types = array_fill('question'::text, array[cardinality('{` + ids + `}'::text[])]),
++			part_made = array_fill(1, array[cardinality('{` + ids + `}'::text[])]), part_changed = array_fill(1, array[cardinality('{` + ids + `}'::text[])])
++		where ask_id = $1::uuid and words_in = 'item'`
++}
++
+ func keptCiter(name string) string { return uuid.NewSHA1(uuid.Nil, []byte(name)).String() }
+ 
+ func keptCitation(citer, toKind, toID string) string {
+@@ -403,15 +415,6 @@ func (w *keptWorld) restore(path string, args ...string) {
+ 	}
+ }
+ 
+-func (w *keptWorld) functionDefinition(signature string) string {
+-	w.t.Helper()
+-	var definition string
+-	if err := w.pools[0].QueryRow(w.ctx, `select pg_get_functiondef($1::regprocedure)`, signature).Scan(&definition); err != nil {
+-		w.t.Fatalf("read %s: %v", signature, err)
+-	}
+-	return definition
+-}
+-
+ func (w *keptWorld) exec(statement string) {
+ 	w.t.Helper()
+ 	if _, err := w.pools[0].Exec(w.ctx, statement); err != nil {
+diff --git a/packages/envoy/internal/dispatch/refs/kept_counts_worker.go b/packages/envoy/internal/dispatch/refs/kept_counts_worker.go
+index ce5b1371f7..1023d718b1 100644
+--- a/packages/envoy/internal/dispatch/refs/kept_counts_worker.go
++++ b/packages/envoy/internal/dispatch/refs/kept_counts_worker.go
+@@ -519,6 +519,7 @@ func keptAskCountAs(ctx context.Context, q store.Queryer, statement, ask string,
+ // lateral lookup's offset 0 keeps the sources the outer side: a planner that estimates few nodes
+ // reserved for their author would otherwise read the sources once for each such node.
+ var keptCountKeysSQL = func() string {
++	asks, _ := ItemAsk.tables()
+ 	sources := []string{
+ 		`select ` + linkSourceKind + `, case when l.block_id = '' and l.from_kind = 'artifact' then doc.ref_key else ` + linkSourceID + ` end
+ 			from targets t join text_links l on ` + LinkedTo("l", "t.to_kind", "t.to_id") + ` ` + linkSources,
+@@ -529,7 +530,7 @@ func keptAskCountAs(ctx context.Context, q store.Queryer, statement, ask string,
+ 		with targets (to_kind, to_id) as (
+ 			select 'ask', $1::text
+ 			union all
+-			select 'ask_block', p.node_id from ask_blocks p where p.ask_id::text = $1::text
++			select 'ask_block', ` + partNodeSQL(ItemAsk) + ` from ` + heldPartsSQL(asks, ` = `+store.CanonicalUUID(`$1::text`)) + ` b
+ 		), sources (kind, id) as (
+ 			` + strings.Join(sources, "\n\t\t\tunion all\n\t\t\t") + `
+ 		)
+@@ -547,8 +548,7 @@ func keptAskCountAs(ctx context.Context, q store.Queryer, statement, ask string,
+ 
+ // keptPendingReach is the common table expressions that name, as pending_reached (ask), each ask
+ // the pending rows taken selects (kind, key) reach in the snapshot of the statement they are part
+-// of: a graph node by every link whose source it is, a block row of an item by its links, a
+-// document block by its links, by each tuple whose target it is and by each link whose target it is
++// of: a graph node by every link whose source it is, a document block by its links, by each tuple whose target it is and by each link whose target it is
+ // and whose types block_ref_listed reads, an artifact by its links, a comment of no issue and no
+ // document by its links (directPost), and a link to a part by the part's ask. The worker marks what
+ // they name (keptCountExpandSQL), and a read takes an ask they name for marked
+@@ -564,7 +564,6 @@ func keptPendingReach(taken string) string {
+ 		`select l.to_kind, l.to_id from pending_node n join artifacts a on n.kind = 'block' and a.ref_key = split_part(n.id, '#', 1)
+ 			join ` + ofBlock + `substr(n.id, strpos(n.id, '#') + 1)`,
+ 		`select g.to_kind, g.to_id from pending_node n join graph_tuples g on n.kind = 'block' and g.from_kind = 'block' and g.from_id = n.id`,
+-		`select 'ask_block', t.key from pending_taken t where t.kind = 'ask_block_target'`,
+ 		`select l.to_kind, l.to_id from pending_taken t join artifacts a on t.kind = 'document_block' and a.ref_key = split_part(t.key, '#', 1)
+ 			join ` + ofBlock + `substr(t.key, strpos(t.key, '#') + 1)`,
+ 		`select g.to_kind, g.to_id from pending_taken t join graph_tuples g on t.kind = 'document_block'
+@@ -583,16 +582,12 @@ func keptPendingReach(taken string) string {
+ 				cross join lateral (select split_part(substr(n.id, `+strconv.Itoa(len(kind)+2)+`), '#', 1) as item) part
+ 				join text_links l on n.kind = '`+block+`' and l.from_kind = '`+string(kind)+`' and l.block_id = substr(n.id, strpos(n.id, '#') + 1)
+ 				and l.from_id = case when pg_input_is_valid(part.item, 'uuid') then part.item::uuid end`,
+-			`select l.to_kind, l.to_id from pending_item i join text_links l on i.kind = '`+block+`_row'
+-				and l.from_kind = '`+string(kind)+`' and l.from_id = i.item::uuid and l.block_id = i.block`,
+ 		)
+ 	}
+ 	return `pending_taken (kind, key) as (
+ 			` + taken + `
+ 		), pending_node (kind, id) as (
+ 			select split_part(t.key, ':', 1), substr(t.key, strpos(t.key, ':') + 1) from pending_taken t where t.kind = 'graph_node'
+-		), pending_item (kind, item, block) as (
+-			select t.kind, split_part(t.key, '/', 1), substr(t.key, strpos(t.key, '/') + 1) from pending_taken t where t.kind like '%_block_row'
+ 		), pending_comment (id) as (
+ 			select t.key from pending_taken t where t.kind = '` + string(ItemComment) + `'
+ 		), pending_linked (to_kind, to_id) as (
+@@ -601,8 +596,6 @@ func keptPendingReach(taken string) string {
+ 			select distinct named.ask from (
+ 				select case when l.to_kind = 'ask' then l.to_id else backlink_ask_of_part(l.to_id) end as ask
+ 				from pending_linked l where l.to_kind in ('ask', 'ask_block')
+-				union all
+-				select p.ask_id::text from pending_linked l join ask_blocks p on p.node_id = l.to_id where l.to_kind = 'ask_block'
+ 			) named
+ 			where named.ask is not null and exists (select 1 from pending_taken)
+ 		)`
+diff --git a/packages/envoy/internal/dispatch/refs/kept_counts_worker_test.go b/packages/envoy/internal/dispatch/refs/kept_counts_worker_test.go
+index 7cfb3e54ac..b7978ec9da 100644
+--- a/packages/envoy/internal/dispatch/refs/kept_counts_worker_test.go
++++ b/packages/envoy/internal/dispatch/refs/kept_counts_worker_test.go
+@@ -284,7 +284,7 @@ func TestTheReaderKeysReadOfAnAskReadsOnlyItsOwnLinks(t *testing.T) {
+ 		from generate_series(1, 7) g`)
+ 	var linked int
+ 	if err := w.pools[1].QueryRow(w.ctx, `select count(*) from graph_tuples where to_kind in ('ask', 'ask_block')
+-		and (to_id = $1 or to_id in (select node_id from ask_blocks where ask_id = $1::uuid))`, w.ids.ask).Scan(&linked); err != nil {
++		and (to_id = $1 or starts_with(to_id, 'ask/' || $1 || '#'))`, w.ids.ask).Scan(&linked); err != nil {
+ 		t.Fatal(err)
+ 	}
+ 	conn, err := w.pools[1].Acquire(w.ctx)
+diff --git a/packages/envoy/internal/dispatch/refs/link_backlink_counts.go b/packages/envoy/internal/dispatch/refs/link_backlink_counts.go
+index 46fe534278..b836d620c6 100644
+--- a/packages/envoy/internal/dispatch/refs/link_backlink_counts.go
++++ b/packages/envoy/internal/dispatch/refs/link_backlink_counts.go
+@@ -19,13 +19,9 @@ func linkBacklinkArm(target backlinkTarget, excludeKinds []string) string {
+ 			where l.to_kind = '` + target.kind + `' and l.to_id collate "C"` + toIDIs + ` and l.from_kind = any($2)` + exclude + ` and ` + linkAllowed
+ 	}
+ 	links := into(target.addressed())
+-	if target.blocks != "" {
+-		counted, keyed := target.currentBlockOfItem()
+-		links = `select part.item as to_id, r.kind, r.id, r.address, r.comment from (
+-				select ` + counted + ` as item, ` + target.partAddress() + ` as linked from ` + target.blocks + ` part where ` + keyed + `
+-				offset 0
+-			) part
+-			cross join lateral (` + into(` = part.linked`) + ` offset 0) r`
++	if target.partsOf != "" {
++		links = `select part.item::text as to_id, r.kind, r.id, r.address, r.comment from (select * from ` + target.heldParts(target.partsOf) + ` held offset 0) part
++			cross join lateral (` + into(` = part.node_id`) + ` offset 0) r`
+ 	}
+ 	refused := refusedBlocks(BlockNodeKind, `node.state = '`+graphstore.StateGone+`' or `)
+ 	for _, item := range itemKinds {
+diff --git a/packages/envoy/internal/dispatch/refs/part_reads.go b/packages/envoy/internal/dispatch/refs/part_reads.go
+index f8456fc9d9..c963f1cb25 100644
+--- a/packages/envoy/internal/dispatch/refs/part_reads.go
++++ b/packages/envoy/internal/dispatch/refs/part_reads.go
+@@ -62,6 +62,40 @@ func everHolderSQL(tables itemTables, node string) string {
+ 			where source_block.` + tables.item + ` = named.item and array_position(source_block.part_ids, named.part) is not null))`
+ }
+ 
++// heldPartsSQL is standingPartSQL of each part that the items hold whose uuid passes itemIs, the tail of a test.
++func heldPartsSQL(tables itemTables, itemIs string) string {
++	return `(select held.` + tables.item + ` as item, part.id as part, held as edition, part.place::integer as place
++		from text_editions held cross join unnest(held.part_ids) with ordinality part (id, place)
++		where held.` + tables.item + itemIs + ` and held.words_in = 'item')`
++}
++
++// partNodeSQL is the address of the part b, a row of standingPartSQL or of heldPartsSQL.
++func partNodeSQL(kind ItemKind) string {
++	return `'` + string(kind) + `/' || b.item || '#' || b.part`
++}
++
++// partTies is the edge of each of parts, rows of standingPartSQL or of heldPartsSQL, to its item, as rows g of graph_ties.
++// A read takes them beside the view and leaves out the view's own, which come from comment_blocks and ask_blocks: the view is
++// read by the address of a node, and no index of text_editions has the address of a part.
++func partTies(tables itemTables, parts string) string {
++	return `(select '` + tables.kind.BlockKind() + `', ` + partNodeSQL(tables.kind) + `, 'part_of', '` + string(tables.kind) + `', b.item::text,
++			coalesce((select ` + EditionTimeSQL("dated") + ` from text_editions dated where dated.` + tables.item + ` = b.item and dated.number = (b.edition).part_made[b.place]),
++				` + EditionTimeSQL("(b.edition)") + `, t.created_at), null::bigint, null::text
++			from ` + parts + ` b join ` + tables.items + ` t on t.id = b.item
++		) g (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq, dependency_kind)`
++}
++
++// partKind is the tables of the item kind whose parts have the node kind.
++func partKind(nodeKind string) (itemTables, bool) {
++	for _, kind := range itemKinds {
++		if kind.BlockKind() == nodeKind {
++			tables, _ := kind.tables()
++			return tables, true
++		}
++	}
++	return itemTables{}, false
++}
++
+ // presentEditionSQL is the number of the present edition of the item, and 0 for one that no index has read.
+ func presentEditionSQL(tables itemTables, item string) string {
+ 	return `coalesce((select present.number from text_editions present
+diff --git a/packages/envoy/internal/dispatch/refs/referenced_by.go b/packages/envoy/internal/dispatch/refs/referenced_by.go
+index 49acb74963..cbbfef7f5d 100644
+--- a/packages/envoy/internal/dispatch/refs/referenced_by.go
++++ b/packages/envoy/internal/dispatch/refs/referenced_by.go
+@@ -571,8 +571,7 @@ func referencedByItemBlockTest(kind ItemKind) sourceNodeTest {
+ 		if issue := own(); issue != "" {
+ 			where = ` and t.issue_key is distinct from ` + issue
+ 		}
+-		return `exists (select 1 from ` + tables.items + ` t where t.id = coalesce(e.item, (select b.` + tables.item + ` from ` + tables.blocks + ` b
+-			where b.node_id = e.other_id and ` + itemBlockCurrent + `))` + kind.andOwned("t") + where + ` offset 0)`
++		return `exists (select 1 from ` + tables.items + ` t where t.id = coalesce(e.item, (select b.item from ` + standingPartSQL(tables, `e.other_id`) + ` b))` + kind.andOwned("t") + where + ` offset 0)`
+ 	}
+ }
+ 
+diff --git a/packages/envoy/internal/dispatch/refs/refstest/BUILD.bazel b/packages/envoy/internal/dispatch/refs/refstest/BUILD.bazel
+index 0000000000..e938744722 100644
+--- a/packages/envoy/internal/dispatch/refs/refstest/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/refs/refstest/BUILD.bazel
+@@ -10,13 +10,8 @@
+         "main_16d6d3e2_backlink_count.go",
+         "main_1c54deae_backlink_count.go",
+         "main_c38ec898_loaders.go",
+-<<<<<<< conflict 1 of 1
+-+++++++ zwvytwsy 253a38db "test(dispatch): the tests of a cut, a search and a hold ask text_editions (INFRA-10504)"
+         "old_part_tables.go",
+-%%%%%%% diff from: tnxnnxzo 9651dccc "Merge main, where messages are comments, into the join of text_links and text_editions (INFRA-10504)"
+-\\\\\\\        to: rvkklzor b379a5ce "test: the fixtures of the references read state their links in text_links (INFRA-10504)"
+-+        "text_links.go",
+->>>>>>> conflict 1 of 1 ends
++        "text_links.go",
+     ],
+     embedsrcs = [
+         "main-16d6d3e2-backlink-count/ask-many.sql",
+diff --git a/packages/envoy/internal/dispatch/store/key_fill_functions_test.go b/packages/envoy/internal/dispatch/store/key_fill_functions_test.go
+index 553bd7b144..309ae49618 100644
+--- a/packages/envoy/internal/dispatch/store/key_fill_functions_test.go
++++ b/packages/envoy/internal/dispatch/store/key_fill_functions_test.go
+@@ -18,6 +18,7 @@
+ 	"backlink_mark_links":                   "the marks of the blocks call it with no link",
+ 	"backlink_mark_message_blocks":          "it marks what changed in the columns that a link reads, which is nothing",
+ 	"backlink_mark_pending":                 "the marks of the blocks call it with no link",
++	"backlink_mark_text_editions":           "it marks a question whose parts changed, which is none",
+ 	"check_states_owe_ci_role_holders":      "it owes a check for a holder whose issue, role or session changed, which is none",
+ 	"comment_side_table_watermark":          "it returns while everything but the keys stays",
+ 	"comments_scope_marks":                  "it returns while id, reply, ask, document, issue and the anchor stay",
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102070000_text_edition_words.down.sql b/packages/envoy/internal/dispatch/store/migrations/20270102070000_text_edition_words.down.sql
+deleted file mode 100644
+index 8311b1ef03..0000000000
+--- a/packages/envoy/internal/dispatch/store/migrations/20270102070000_text_edition_words.down.sql
++++ /dev/null
+@@ -1,13 +0,0 @@
+--- 20270102070000_text_edition_words.down.sql — an operator runs this by hand, before the down files of text_editions. No release
+--- asks for it: an image rollback needs no down file.
+---
+--- It takes the functions away that give the words of an edition, and no stored row changes.
+--- The last statement deletes the version row.
+-set local lock_timeout = '500ms';
+-revoke execute on function public.text_edition_sum(text) from dispatch_app;
+-drop function if exists public.text_edition_part_words(public.text_editions, integer);
+-drop function if exists public.text_edition_answered_by(public.text_editions);
+-drop function if exists public.text_edition_words(public.text_editions);
+-drop function if exists public.text_edition_ask_sums(text[], text[], text);
+-drop function if exists public.text_edition_ask_words(text, jsonb, jsonb);
+-delete from schema_migrations where version = 20270102070000;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102070000_text_edition_words.up.sql b/packages/envoy/internal/dispatch/store/migrations/20270102070000_text_edition_words.up.sql
+deleted file mode 100644
+index 81d1062fa8..0000000000
+--- a/packages/envoy/internal/dispatch/store/migrations/20270102070000_text_edition_words.up.sql
++++ /dev/null
+@@ -1,73 +0,0 @@
+--- 20270102070000_text_edition_words.up.sql — the words of an edition and of its parts.
+---
+--- text_edition_words gives the words of a comment that an edition had, and text_edition_part_words those of
+--- one part of a comment or a question, by its place in part_ids. Both give null where nobody knows the words,
+--- and where the comment or the question has changed since its present edition was made: the places of the
+--- parts would then cut other words. text_edition_answered_by gives the person whose answer an edition of a
+--- question has. text_edition_ask_words gives the words of all parts of a question, in the order of part_ids,
+--- from its row in asks or from the payload of its event, and text_edition_ask_sums the sums that their
+--- text_sha256 is made of.
+---
+--- text_edition_part_words reads and sums the whole text for each part. A reader of many parts of one text
+--- reads the text once and cuts it itself.
+---
+--- They run with the rights of their caller, so each policy of the tables that they read holds.
+---
+--- The release before calls none of them, so a rollback is an image rollback.
+-create function public.text_edition_ask_words(question text, options jsonb, answer jsonb) returns text[]
+-language sql immutable parallel safe
+-return array[coalesce(question, '')]
+-  || array(select coalesce(option.said ->> 'label', '') || coalesce(' — ' || nullif(option.said ->> 'description', ''), '')
+-    from jsonb_array_elements(case when jsonb_typeof(options) = 'array' then options else '[]' end) with ordinality as option (said, step)
+-    order by option.step)
+-  || case when jsonb_typeof(answer) = 'object' then array[concat_ws(' - ',
+-    (select nullif(string_agg(label.said, ', ' order by label.step), '')
+-      from jsonb_array_elements_text(case when jsonb_typeof(answer -> 'selected') = 'array' then answer -> 'selected' else '[]' end)
+-        with ordinality as label (said, step)),
+-    nullif(answer ->> 'text', ''))] end;
+-
+-create function public.text_edition_ask_sums(words text[], types text[], answered_by text) returns text[]
+-language sql immutable parallel safe
+-return array(select public.text_edition_sum(replace(part.type || E'\n' || case when part.type = 'answer' then coalesce(answered_by, '') || E'\n' else '' end || part.words, E'\r\n', E'\n'))
+-  from unnest(words, types) with ordinality as part (words, type, step) order by part.step);
+-
+-create function public.text_edition_words(edition public.text_editions) returns text
+-language sql stable parallel safe
+-return case edition.words_in
+-  when 'here' then edition.words
+-  when 'event' then (select v.payload ->> 'body' from public.events v where v.id = edition.words_event)
+-  when 'item' then (select c.body from public.comments c where c.id = edition.comment_id and public.text_edition_sum(c.body) = edition.text_sha256)
+-  when 'next' then (select coalesce(later.words, (select c.body from public.comments c where c.id = edition.comment_id and public.text_edition_sum(c.body) = edition.text_sha256))
+-    from public.text_editions later
+-    where later.comment_id = edition.comment_id and later.place > edition.place and later.words_in <> 'next'
+-    order by later.place limit 1)
+-  end;
+-
+-create function public.text_edition_answered_by(edition public.text_editions) returns text
+-language sql stable parallel safe
+-return case when 'answer' = any (edition.part_types) then case edition.words_in
+-  when 'here' then edition.answered_by
+-  when 'event' then (select v.payload -> 'answer' ->> 'user' from public.events v where v.id = edition.words_event)
+-  when 'item' then (select a.answer ->> 'user' from public.asks a where a.id = edition.ask_id)
+-  end end;
+-
+-create function public.text_edition_part_words(edition public.text_editions, part integer) returns text
+-language sql stable parallel safe
+-return case
+-  when edition.comment_id is not null then substr(public.text_edition_words(edition), edition.part_from[part] + 1, edition.part_to[part] - edition.part_from[part])
+-  when edition.part_words is not null then edition.part_words[part]
+-  when edition.words_in = 'event' then (select (public.text_edition_ask_words(v.payload ->> 'question', v.payload -> 'options', v.payload -> 'answer'))[part]
+-    from public.events v where v.id = edition.words_event)
+-  when edition.words_in = 'item' then (select said.words[part]
+-    from public.asks a
+-    cross join lateral (select public.text_edition_ask_words(a.question, a.options, a.answer) as words) said
+-    where a.id = edition.ask_id and edition.text_sha256 = public.text_edition_sum(
+-      array_to_string(public.text_edition_ask_sums(said.words, edition.part_types, a.answer ->> 'user'), E'\n')))
+-  end;
+-
+-revoke execute on function public.text_edition_ask_words(text, jsonb, jsonb), public.text_edition_ask_sums(text[], text[], text),
+-  public.text_edition_words(public.text_editions), public.text_edition_answered_by(public.text_editions),
+-  public.text_edition_part_words(public.text_editions, integer) from public;
+-grant execute on function public.text_edition_sum(text), public.text_edition_ask_words(text, jsonb, jsonb), public.text_edition_ask_sums(text[], text[], text),
+-  public.text_edition_words(public.text_editions), public.text_edition_answered_by(public.text_editions),
+-  public.text_edition_part_words(public.text_editions, integer) to dispatch_app;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102070001_text_editions_to_old.down.sql b/packages/envoy/internal/dispatch/store/migrations/20270102070001_text_editions_to_old.down.sql
+deleted file mode 100644
+index cdb7154438..0000000000
+--- a/packages/envoy/internal/dispatch/store/migrations/20270102070001_text_editions_to_old.down.sql
++++ /dev/null
+@@ -1,17 +0,0 @@
+--- 20270102070001_text_editions_to_old.down.sql — an operator runs this by hand, once no server of this release runs. No release
+--- asks for it: an image rollback needs no down file.
+---
+--- A write of text_editions after this leaves the old tables as they are, so the release before would miss it.
+--- The last statement deletes the version row.
+-set local lock_timeout = '500ms';
+-drop function if exists public.text_editions_follow(text, uuid, boolean);
+-alter function public.text_editions_follow_rows(text, uuid, boolean) rename to text_editions_follow;
+-drop trigger if exists text_editions_to_old on public.text_editions;
+-drop function if exists public.text_editions_to_old();
+-drop function if exists public.text_editions_to_ask_blocks(public.text_editions);
+-drop function if exists public.text_editions_to_comment_blocks(public.text_editions);
+-drop function if exists public.text_editions_close_ask(uuid, text[], text);
+-revoke execute on function public.text_editions_ask_event(jsonb) from dispatch_app;
+-drop function if exists public.text_editions_open(text, uuid);
+-drop function if exists public.text_editions_next_correction();
+-delete from schema_migrations where version = 20270102070001;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102070001_text_editions_to_old.up.sql b/packages/envoy/internal/dispatch/store/migrations/20270102070001_text_editions_to_old.up.sql
+deleted file mode 100644
+index fd82e91134..0000000000
+--- a/packages/envoy/internal/dispatch/store/migrations/20270102070001_text_editions_to_old.up.sql
++++ /dev/null
+@@ -1,223 +0,0 @@
+--- 20270102070001_text_editions_to_old.up.sql — the old tables follow each write of text_editions.
+---
+--- This release writes the editions of a comment or a question to text_editions alone. The release before
+--- reads comment_blocks, comment_block_state, comment_block_texts, post_body_history and the three of ask_, and
+--- serves beside this one while it rolls out and after a rollback. So each write of text_editions writes what
+--- that release would have written there, in the same statement.
+---
+--- A new present row writes the state row, the rows of the parts that this edition made, changed, moved or
+--- removed, and their texts. It reads the words from the comment or the question, which a save writes before
+--- its edition, and refuses the save where the sum of text_sha256 is not that of those words: a trigger in
+--- this direction can leave nothing for the job that copies, since that job makes the new rows from the old
+--- ones and would undo the save. Where the state row names the edition already, the old rows are where the new
+--- ones came from, and it writes nothing. A row that gets a correction_id writes the row of post_body_history
+--- with that id. text_editions_next_correction gives the id, from the numbers of that table, so the rows of
+--- both releases have one order.
+---
+--- text_editions_open says why a text stands in table_copy_open. A save builds the editions of such a text
+--- before its own one, since the numbers would not fit those of the old tables otherwise.
+---
+--- text_editions_close_ask ends the present edition of a question. Its words are those of the first later event
+--- whose parts have the same sum, and where no event has them they stay in the row. It is given the words as the
+--- question had them before the save, or none where the question had other words by then.
+---
+--- An excerpt is the first 480 characters of the part. The release before cuts a part that is longer before a
+--- link or a piece of code that the cut would part, and makes it so again when it next indexes the text. A
+--- comment that is deleted keeps no excerpt and no text of a part, as in that release.
+---
+--- The created_at of a part is the time of the edition that made it, and not that of the write, so that these
+--- rows hold nothing that text_editions does not say.
+---
+--- dispatch.copy_mirrors is 'on' while a function of either direction writes, and no trigger of the other one
+--- fires then. So a write never comes back. Each such function sets the old value back at its end, because a
+--- later write of the same transaction has to be copied again. It is not in the definition of the functions,
+--- where only a superuser may put a setting of our own. text_editions_follow keeps its name and what it
+--- returns, and calls text_editions_follow_rows for what it did before.
+---
+--- The release before writes no row of text_editions itself, except in the job that copies and in the
+--- functions that follow the old tables. So a rollback is an image rollback.
+-set local lock_timeout = '500ms';
+-
+-create function public.text_editions_next_correction() returns bigint
+-language sql volatile security definer set search_path = pg_catalog, public, pg_temp
+-as $$ select nextval('public.post_body_history_id_seq') $$;
+-
+-create function public.text_editions_open(of_kind text, of_id uuid) returns text
+-language sql stable security definer set search_path = pg_catalog, public, pg_temp
+-as $$ select o.why from public.table_copy_open o where o.copy = 'text_editions' and o.kind = of_kind and o.id = of_id::text $$;
+-
+-create function public.text_editions_close_ask(of_ask uuid, said text[], said_by text) returns void
+-language plpgsql
+-as $$
+-declare
+-  last_event bigint;
+-  event bigint;
+-begin
+-  select coalesce(max(e.words_event), 0) into last_event from public.text_editions e where e.ask_id = of_ask;
+-  select v.id into event
+-    from public.text_editions e
+-    join public.events v on v.type in ('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited') and v.payload ->> 'id' = of_ask::text and v.id > last_event
+-    where e.ask_id = of_ask and e.words_in = 'item' and e.text_sha256 = public.text_edition_sum(array_to_string(public.text_edition_ask_sums(
+-      public.text_edition_ask_words(v.payload ->> 'question', v.payload -> 'options', v.payload -> 'answer'), e.part_types, v.payload -> 'answer' ->> 'user'), E'\n'))
+-    order by v.id limit 1;
+-  update public.text_editions e set next_part = null, words_event = event,
+-    words_in = case when event is not null then 'event' when said is not null then 'here' else 'lost' end,
+-    text_sha256 = case when event is not null or said is not null then e.text_sha256 end,
+-    part_words = case when event is null then said end, answered_by = case when event is null and said is not null then said_by end
+-  where e.ask_id = of_ask and e.words_in = 'item';
+-end;
+-$$;
+-
+-create function public.text_editions_to_comment_blocks(edition public.text_editions) returns void
+-language plpgsql security definer set search_path = pg_catalog, public, pg_temp set enable_seqscan = off
+-as $$
+-declare
+-  whole text;
+-begin
+-  if exists (select from public.comment_block_state s where s.comment_id = edition.comment_id
+-      and s.revision = edition.number and s.next_block = edition.next_part and s.body_sha256 = edition.text_sha256) then
+-    return;
+-  end if;
+-  select c.body into whole from public.comments c where c.id = edition.comment_id;
+-  if public.text_edition_sum(whole) is distinct from edition.text_sha256 then
+-    raise exception 'edition % of comment % does not have the words of the comment', edition.number, edition.comment_id;
+-  end if;
+-  insert into public.comment_block_state as held (comment_id, revision, next_block, body_sha256, windows_owed_at)
+-  values (edition.comment_id, edition.number, edition.next_part, edition.text_sha256, now())
+-  on conflict (comment_id) do update set revision = excluded.revision, next_block = excluded.next_block, body_sha256 = excluded.body_sha256,
+-    owed_at = null, windows_owed_at = coalesce(held.windows_owed_at, excluded.windows_owed_at);
+-  with gone as (
+-    update public.comment_blocks b set position = null, removed_at = edition.at
+-    where b.comment_id = edition.comment_id and b.position is not null and b.block_id <> all (edition.part_ids)
+-    returning b.block_id
+-  )
+-  insert into public.comment_block_texts (comment_id, block_id, revision, text)
+-  select edition.comment_id, gone.block_id, edition.number, null from gone
+-  on conflict (comment_id, block_id, revision) do update set text = excluded.text;
+-  update public.comment_blocks b set position = part.step - 1, type = part.type
+-  from unnest(edition.part_ids, edition.part_types, edition.part_changed) with ordinality as part (id, type, changed, step)
+-  where b.comment_id = edition.comment_id and b.block_id = part.id and part.changed <> edition.number
+-    and (b.position, b.type) is distinct from (part.step - 1, part.type);
+-  with part as (
+-    select part.id, part.type, part.made, part.step, substr(whole, part.place + 1, part.ends - part.place) as words
+-    from unnest(edition.part_ids, edition.part_types, edition.part_made, edition.part_changed, edition.part_from, edition.part_to)
+-      with ordinality as part (id, type, made, changed, place, ends, step)
+-    where part.changed = edition.number
+-  ), written as (
+-    insert into public.comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_revision, changed_at, created_at)
+-    select edition.comment_id, part.id, 'comment/' || edition.comment_id || '#' || part.id, part.step - 1, part.type,
+-      public.text_edition_sum(replace(part.words, E'\r\n', E'\n')), left(part.words, 480), case when part.made > 0 then edition.at end, edition.number, edition.at, edition.at
+-    from part
+-    on conflict (comment_id, block_id) do update set position = excluded.position, type = excluded.type, text_sha256 = excluded.text_sha256,
+-      excerpt = excluded.excerpt, changed_revision = excluded.changed_revision, changed_at = excluded.changed_at, removed_at = null
+-  )
+-  insert into public.comment_block_texts (comment_id, block_id, revision, text)
+-  select edition.comment_id, part.id, edition.number, part.words from part
+-  on conflict (comment_id, block_id, revision) do update set text = excluded.text;
+-end;
+-$$;
+-
+-create function public.text_editions_to_ask_blocks(edition public.text_editions) returns void
+-language plpgsql security definer set search_path = pg_catalog, public, pg_temp set enable_seqscan = off
+-as $$
+-declare
+-  words text[];
+-  sums text[];
+-  answered_by text;
+-begin
+-  if exists (select from public.ask_block_state s where s.ask_id = edition.ask_id
+-      and s.revision = edition.number and s.next_block = edition.next_part and s.body_sha256 = edition.text_sha256) then
+-    return;
+-  end if;
+-  select public.text_edition_ask_words(a.question, a.options, a.answer), a.answer ->> 'user' into words, answered_by
+-  from public.asks a where a.id = edition.ask_id;
+-  sums := public.text_edition_ask_sums(words, edition.part_types, answered_by);
+-  if public.text_edition_sum(array_to_string(sums, E'\n')) is distinct from edition.text_sha256 then
+-    raise exception 'edition % of question % does not have the words of the question', edition.number, edition.ask_id;
+-  end if;
+-  insert into public.ask_block_state as held (ask_id, revision, next_block, body_sha256, windows_owed_at)
+-  values (edition.ask_id, edition.number, edition.next_part, edition.text_sha256, now())
+-  on conflict (ask_id) do update set revision = excluded.revision, next_block = excluded.next_block, body_sha256 = excluded.body_sha256,
+-    owed_at = null, windows_owed_at = coalesce(held.windows_owed_at, excluded.windows_owed_at);
+-  with gone as (
+-    update public.ask_blocks b set position = null, removed_at = edition.at
+-    where b.ask_id = edition.ask_id and b.position is not null and b.block_id <> all (edition.part_ids)
+-    returning b.block_id
+-  )
+-  insert into public.ask_block_texts (ask_id, block_id, revision, text)
+-  select edition.ask_id, gone.block_id, edition.number, null from gone
+-  on conflict (ask_id, block_id, revision) do update set text = excluded.text;
+-  update public.ask_blocks b set position = part.step - 1, type = part.type
+-  from unnest(edition.part_ids, edition.part_types, edition.part_changed) with ordinality as part (id, type, changed, step)
+-  where b.ask_id = edition.ask_id and b.block_id = part.id and part.changed <> edition.number
+-    and (b.position, b.type) is distinct from (part.step - 1, part.type);
+-  with part as (
+-    select part.id, part.type, part.made, part.step, words[part.step] as words
+-    from unnest(edition.part_ids, edition.part_types, edition.part_made, edition.part_changed) with ordinality as part (id, type, made, changed, step)
+-    where part.changed = edition.number
+-  ), written as (
+-    insert into public.ask_blocks (ask_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, made_by, changed_revision, changed_at, created_at)
+-    select edition.ask_id, part.id, 'ask/' || edition.ask_id || '#' || part.id, part.step - 1, part.type,
+-      sums[part.step], left(part.words, 480), case when part.made > 0 then edition.at end,
+-      case when part.type = 'answer' then jsonb_build_object('kind', 'user', 'id', answered_by) end, edition.number, edition.at, edition.at
+-    from part
+-    on conflict (ask_id, block_id) do update set position = excluded.position, type = excluded.type, text_sha256 = excluded.text_sha256,
+-      excerpt = excluded.excerpt, made_by = excluded.made_by, changed_revision = excluded.changed_revision, changed_at = excluded.changed_at, removed_at = null
+-  )
+-  insert into public.ask_block_texts (ask_id, block_id, revision, text)
+-  select edition.ask_id, part.id, edition.number, part.words from part
+-  on conflict (ask_id, block_id, revision) do update set text = excluded.text;
+-end;
+-$$;
+-
+-create function public.text_editions_to_old() returns trigger
+-language plpgsql security definer set search_path = pg_catalog, public, pg_temp
+-as $$
+-declare
+-  mirrors text := coalesce(current_setting('dispatch.copy_mirrors', true), '');
+-begin
+-  perform set_config('dispatch.copy_mirrors', 'on', true);
+-  if new.correction_id is not null then
+-    insert into public.post_body_history (id, comment_id, body, edited_by, edited_at) overriding system value
+-    values (new.correction_id, new.comment_id, case when new.words_in = 'here' then new.words else (select c.body from public.comments c where c.id = new.comment_id) end,
+-      new.replaced_by, new.replaced_at)
+-    on conflict (id) do nothing;
+-    if exists (select from public.comments c where c.id = new.comment_id and c.deleted_at is not null) then
+-      update public.comment_blocks b set excerpt = '' where b.comment_id = new.comment_id and b.excerpt <> '';
+-      update public.comment_block_texts t set text = null where t.comment_id = new.comment_id and t.text is not null;
+-    end if;
+-  end if;
+-  if new.words_in = 'item' and new.comment_id is not null then
+-    perform public.text_editions_to_comment_blocks(new);
+-  elsif new.words_in = 'item' then
+-    perform public.text_editions_to_ask_blocks(new);
+-  end if;
+-  perform set_config('dispatch.copy_mirrors', mirrors, true);
+-  return null;
+-end;
+-$$;
+-
+-create trigger text_editions_to_old
+-  after insert or update of number, next_part, text_sha256, correction_id
+-  on public.text_editions for each row when (coalesce(current_setting('dispatch.copy_mirrors', true), '') <> 'on')
+-  execute function public.text_editions_to_old();
+-alter table public.text_editions enable always trigger text_editions_to_old;
+-
+-alter function public.text_editions_follow(text, uuid, boolean) rename to text_editions_follow_rows;
+-create function public.text_editions_follow(of_kind text, of_id uuid, whole boolean default false) returns text
+-language plpgsql security definer set search_path = pg_catalog, public, pg_temp
+-as $$
+-declare
+-  mirrors text := coalesce(current_setting('dispatch.copy_mirrors', true), '');
+-  outcome text;
+-begin
+-  perform set_config('dispatch.copy_mirrors', 'on', true);
+-  outcome := public.text_editions_follow_rows(of_kind, of_id, whole);
+-  perform set_config('dispatch.copy_mirrors', mirrors, true);
+-  return outcome;
+-end;
+-$$;
+-
+-revoke execute on function public.text_editions_next_correction(), public.text_editions_open(text, uuid), public.text_editions_close_ask(uuid, text[], text), public.text_editions_to_comment_blocks(public.text_editions),
+-  public.text_editions_to_ask_blocks(public.text_editions), public.text_editions_to_old(), public.text_editions_follow(text, uuid, boolean) from public;
+-grant execute on function public.text_editions_next_correction(), public.text_editions_open(text, uuid), public.text_editions_close_ask(uuid, text[], text) to dispatch_app;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102070002_text_editions_follow_comment_block_state_once.down.sql b/packages/envoy/internal/dispatch/store/migrations/20270102070002_text_editions_follow_comment_block_state_once.down.sql
+deleted file mode 100644
+index 9feeaeed61..0000000000
+--- a/packages/envoy/internal/dispatch/store/migrations/20270102070002_text_editions_follow_comment_block_state_once.down.sql
++++ /dev/null
+@@ -1,12 +0,0 @@
+--- 20270102070002_text_editions_follow_comment_block_state_once.down.sql — an operator runs this by hand, before the down file of text_editions_to_old. No release
+--- asks for it: an image rollback needs no down file.
+---
+--- The trigger follows each write of comment_block_state again.
+--- The last statement deletes the version row.
+-set local lock_timeout = '500ms';
+-drop trigger if exists text_editions_follow on public.comment_block_state;
+-create constraint trigger text_editions_follow
+-  after insert or delete or update of revision, next_block, body_sha256
+-  on public.comment_block_state deferrable initially deferred for each row execute function public.text_editions_follow_comment_row();
+-alter table public.comment_block_state enable always trigger text_editions_follow;
+-delete from schema_migrations where version = 20270102070002;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102070002_text_editions_follow_comment_block_state_once.up.sql b/packages/envoy/internal/dispatch/store/migrations/20270102070002_text_editions_follow_comment_block_state_once.up.sql
+deleted file mode 100644
+index a1f1c68ba2..0000000000
+--- a/packages/envoy/internal/dispatch/store/migrations/20270102070002_text_editions_follow_comment_block_state_once.up.sql
++++ /dev/null
+@@ -1,15 +0,0 @@
+--- 20270102070002_text_editions_follow_comment_block_state_once.up.sql — a write of comment_block_state that follows text_editions does not come back.
+---
+--- The trigger that calls text_editions_follow fires no more while dispatch.copy_mirrors is 'on', as it is in
+--- text_editions_to_old. A condition of a trigger is read at the write, so it holds for a call that waits for
+--- the commit.
+---
+--- A write of the release before fires the trigger as before, so a rollback is an image rollback.
+-set local lock_timeout = '500ms';
+-
+-drop trigger text_editions_follow on public.comment_block_state;
+-create constraint trigger text_editions_follow
+-  after insert or delete or update of revision, next_block, body_sha256
+-  on public.comment_block_state deferrable initially deferred for each row when (coalesce(current_setting('dispatch.copy_mirrors', true), '') <> 'on')
+-  execute function public.text_editions_follow_comment_row();
+-alter table public.comment_block_state enable always trigger text_editions_follow;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102070003_text_editions_follow_ask_block_state_once.down.sql b/packages/envoy/internal/dispatch/store/migrations/20270102070003_text_editions_follow_ask_block_state_once.down.sql
+deleted file mode 100644
+index e1a77242d1..0000000000
+--- a/packages/envoy/internal/dispatch/store/migrations/20270102070003_text_editions_follow_ask_block_state_once.down.sql
++++ /dev/null
+@@ -1,12 +0,0 @@
+--- 20270102070003_text_editions_follow_ask_block_state_once.down.sql — an operator runs this by hand, before the down file of text_editions_to_old. No release
+--- asks for it: an image rollback needs no down file.
+---
+--- The trigger follows each write of ask_block_state again.
+--- The last statement deletes the version row.
+-set local lock_timeout = '500ms';
+-drop trigger if exists text_editions_follow on public.ask_block_state;
+-create constraint trigger text_editions_follow
+-  after insert or delete or update of revision, next_block, body_sha256
+-  on public.ask_block_state deferrable initially deferred for each row execute function public.text_editions_follow_ask_row();
+-alter table public.ask_block_state enable always trigger text_editions_follow;
+-delete from schema_migrations where version = 20270102070003;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102070003_text_editions_follow_ask_block_state_once.up.sql b/packages/envoy/internal/dispatch/store/migrations/20270102070003_text_editions_follow_ask_block_state_once.up.sql
+deleted file mode 100644
+index a78c252056..0000000000
+--- a/packages/envoy/internal/dispatch/store/migrations/20270102070003_text_editions_follow_ask_block_state_once.up.sql
++++ /dev/null
+@@ -1,15 +0,0 @@
+--- 20270102070003_text_editions_follow_ask_block_state_once.up.sql — a write of ask_block_state that follows text_editions does not come back.
+---
+--- The trigger that calls text_editions_follow fires no more while dispatch.copy_mirrors is 'on', as it is in
+--- text_editions_to_old. A condition of a trigger is read at the write, so it holds for a call that waits for
+--- the commit.
+---
+--- A write of the release before fires the trigger as before, so a rollback is an image rollback.
+-set local lock_timeout = '500ms';
+-
+-drop trigger text_editions_follow on public.ask_block_state;
+-create constraint trigger text_editions_follow
+-  after insert or delete or update of revision, next_block, body_sha256
+-  on public.ask_block_state deferrable initially deferred for each row when (coalesce(current_setting('dispatch.copy_mirrors', true), '') <> 'on')
+-  execute function public.text_editions_follow_ask_row();
+-alter table public.ask_block_state enable always trigger text_editions_follow;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102070004_text_editions_follow_post_body_history_once.down.sql b/packages/envoy/internal/dispatch/store/migrations/20270102070004_text_editions_follow_post_body_history_once.down.sql
+deleted file mode 100644
+index eec62c22ae..0000000000
+--- a/packages/envoy/internal/dispatch/store/migrations/20270102070004_text_editions_follow_post_body_history_once.down.sql
++++ /dev/null
+@@ -1,12 +0,0 @@
+--- 20270102070004_text_editions_follow_post_body_history_once.down.sql — an operator runs this by hand, before the down file of text_editions_to_old. No release
+--- asks for it: an image rollback needs no down file.
+---
+--- The trigger follows each write of post_body_history again.
+--- The last statement deletes the version row.
+-set local lock_timeout = '500ms';
+-drop trigger if exists text_editions_follow on public.post_body_history;
+-create constraint trigger text_editions_follow
+-  after insert
+-  on public.post_body_history deferrable initially deferred for each row when (new.comment_id is not null) execute function public.text_editions_follow_comment_row();
+-alter table public.post_body_history enable always trigger text_editions_follow;
+-delete from schema_migrations where version = 20270102070004;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102070004_text_editions_follow_post_body_history_once.up.sql b/packages/envoy/internal/dispatch/store/migrations/20270102070004_text_editions_follow_post_body_history_once.up.sql
+deleted file mode 100644
+index e6d9447898..0000000000
+--- a/packages/envoy/internal/dispatch/store/migrations/20270102070004_text_editions_follow_post_body_history_once.up.sql
++++ /dev/null
+@@ -1,15 +0,0 @@
+--- 20270102070004_text_editions_follow_post_body_history_once.up.sql — a write of post_body_history that follows text_editions does not come back.
+---
+--- The trigger that calls text_editions_follow fires no more while dispatch.copy_mirrors is 'on', as it is in
+--- text_editions_to_old. A condition of a trigger is read at the write, so it holds for a call that waits for
+--- the commit.
+---
+--- A write of the release before fires the trigger as before, so a rollback is an image rollback.
+-set local lock_timeout = '500ms';
+-
+-drop trigger text_editions_follow on public.post_body_history;
+-create constraint trigger text_editions_follow
+-  after insert
+-  on public.post_body_history deferrable initially deferred for each row when (new.comment_id is not null and coalesce(current_setting('dispatch.copy_mirrors', true), '') <> 'on')
+-  execute function public.text_editions_follow_comment_row();
+-alter table public.post_body_history enable always trigger text_editions_follow;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102070005_text_editions_follow_comment_block_texts_once.down.sql b/packages/envoy/internal/dispatch/store/migrations/20270102070005_text_editions_follow_comment_block_texts_once.down.sql
+deleted file mode 100644
+index f5c7a3f993..0000000000
+--- a/packages/envoy/internal/dispatch/store/migrations/20270102070005_text_editions_follow_comment_block_texts_once.down.sql
++++ /dev/null
+@@ -1,12 +0,0 @@
+--- 20270102070005_text_editions_follow_comment_block_texts_once.down.sql — an operator runs this by hand, before the down file of text_editions_to_old. No release
+--- asks for it: an image rollback needs no down file.
+---
+--- The trigger follows each write of comment_block_texts again.
+--- The last statement deletes the version row.
+-set local lock_timeout = '500ms';
+-drop trigger if exists text_editions_follow on public.comment_block_texts;
+-create constraint trigger text_editions_follow
+-  after insert
+-  on public.comment_block_texts deferrable initially deferred for each row execute function public.text_editions_follow_comment_row();
+-alter table public.comment_block_texts enable always trigger text_editions_follow;
+-delete from schema_migrations where version = 20270102070005;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102070005_text_editions_follow_comment_block_texts_once.up.sql b/packages/envoy/internal/dispatch/store/migrations/20270102070005_text_editions_follow_comment_block_texts_once.up.sql
+deleted file mode 100644
+index d9514c328e..0000000000
+--- a/packages/envoy/internal/dispatch/store/migrations/20270102070005_text_editions_follow_comment_block_texts_once.up.sql
++++ /dev/null
+@@ -1,15 +0,0 @@
+--- 20270102070005_text_editions_follow_comment_block_texts_once.up.sql — a write of comment_block_texts that follows text_editions does not come back.
+---
+--- The trigger that calls text_editions_follow fires no more while dispatch.copy_mirrors is 'on', as it is in
+--- text_editions_to_old. A condition of a trigger is read at the write, so it holds for a call that waits for
+--- the commit.
+---
+--- A write of the release before fires the trigger as before, so a rollback is an image rollback.
+-set local lock_timeout = '500ms';
+-
+-drop trigger text_editions_follow on public.comment_block_texts;
+-create constraint trigger text_editions_follow
+-  after insert
+-  on public.comment_block_texts deferrable initially deferred for each row when (coalesce(current_setting('dispatch.copy_mirrors', true), '') <> 'on')
+-  execute function public.text_editions_follow_comment_row();
+-alter table public.comment_block_texts enable always trigger text_editions_follow;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102070006_item_marks_in_one_queue.down.sql b/packages/envoy/internal/dispatch/store/migrations/20270102070006_item_marks_in_one_queue.down.sql
+deleted file mode 100644
+index 3c09d77158..0000000000
+--- a/packages/envoy/internal/dispatch/store/migrations/20270102070006_item_marks_in_one_queue.down.sql
++++ /dev/null
+@@ -1,35 +0,0 @@
+--- 20270102070006_item_marks_in_one_queue.down.sql — an operator runs this by hand, once no server of this release runs. No release
+--- asks for it: an image rollback needs no down file.
+---
+--- It takes the marks for the vectors of comments and questions out of refs_forms_owed. The state tables have them too.
+--- The last statement deletes the version row.
+-set local lock_timeout = '500ms';
+-drop trigger if exists item_marks_to_state_insert on public.refs_forms_owed;
+-drop trigger if exists item_marks_to_state_delete on public.refs_forms_owed;
+-drop function if exists public.item_marks_to_state();
+-drop function if exists public.item_marks_from_state();
+-create or replace function item_blocks_owe() returns trigger language plpgsql
+-  security definer set search_path = pg_catalog, public, pg_temp as $$
+-begin
+-  if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' then
+-    return null;
+-  end if;
+-  if tg_argv[0] = 'comment' then
+-    insert into public.comment_block_state (comment_id, owed_at, windows_owed_at) values (new.id, pg_catalog.now(), pg_catalog.now())
+-    on conflict (comment_id) do update set owed_at = excluded.owed_at, windows_owed_at = excluded.windows_owed_at;
+-  elsif tg_argv[0] = 'message' then
+-    insert into public.message_block_state (message_id, owed_at, windows_owed_at) values (new.id, pg_catalog.now(), pg_catalog.now())
+-    on conflict (message_id) do update set owed_at = excluded.owed_at, windows_owed_at = excluded.windows_owed_at;
+-  elsif tg_argv[0] = 'ask' then
+-    insert into public.ask_block_state (ask_id, owed_at, windows_owed_at) values (new.id, pg_catalog.now(), pg_catalog.now())
+-    on conflict (ask_id) do update set owed_at = excluded.owed_at, windows_owed_at = excluded.windows_owed_at;
+-  else
+-    raise exception 'item_blocks_owe: unknown item kind %', tg_argv[0];
+-  end if;
+-  return null;
+-end;
+-$$;
+-delete from public.refs_forms_owed where kind in ('comment_windows', 'ask_windows');
+-alter table public.refs_forms_owed drop constraint refs_forms_owed_kind_check;
+-alter table public.refs_forms_owed add constraint refs_forms_owed_kind_check check (kind in ('comment', 'ask', 'message', 'artifact'));
+-delete from schema_migrations where version = 20270102070006;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102070006_item_marks_in_one_queue.up.sql b/packages/envoy/internal/dispatch/store/migrations/20270102070006_item_marks_in_one_queue.up.sql
+deleted file mode 100644
+index 27197529c5..0000000000
+--- a/packages/envoy/internal/dispatch/store/migrations/20270102070006_item_marks_in_one_queue.up.sql
++++ /dev/null
+@@ -1,107 +0,0 @@
+--- 20270102070006_item_marks_in_one_queue.up.sql — refs_forms_owed says which comments and questions are owed an index or vectors.
+---
+--- This release marks a comment or a question in refs_forms_owed alone: the kind comment or ask says that its
+--- index is owed, as before, and the new kinds comment_windows and ask_windows that its vectors are. The
+--- release before works from owed_at and windows_owed_at of the two state tables, and serves beside this one
+--- while it rolls out and after a rollback. So each place follows the other one.
+---
+--- A delete from the queue clears the mark in the state table, and a new mark for the vectors sets it there.
+--- A mark for the vectors in the state table comes into the queue, and goes with it. owed_at needs no way
+--- into the queue, because a trigger of comments and asks queues each change of their words already. So a
+--- write that leaves the words as they were sets no mark in the state table any more: nothing would clear it.
+---
+--- The release before skips a row of a kind that it does not know, and logs it. Its drain finds such rows for
+--- as long as both releases run. A rollback is an image rollback: the marks in the state tables are right.
+-set local lock_timeout = '500ms';
+-
+-alter table public.refs_forms_owed drop constraint refs_forms_owed_kind_check;
+-alter table public.refs_forms_owed add constraint refs_forms_owed_kind_check
+-  check (kind in ('comment', 'ask', 'message', 'artifact', 'comment_windows', 'ask_windows')) not valid;
+-
+-create or replace function item_blocks_owe() returns trigger language plpgsql
+-  security definer set search_path = pg_catalog, public, pg_temp as $$
+-begin
+-  if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' then
+-    return null;
+-  end if;
+-  if tg_argv[0] = 'comment' then
+-    if tg_op = 'UPDATE' then
+-      if new.body is not distinct from old.body then
+-        return null;
+-      end if;
+-    end if;
+-    insert into public.comment_block_state (comment_id, owed_at, windows_owed_at) values (new.id, pg_catalog.now(), pg_catalog.now())
+-    on conflict (comment_id) do update set owed_at = excluded.owed_at, windows_owed_at = excluded.windows_owed_at;
+-  elsif tg_argv[0] = 'message' then
+-    insert into public.message_block_state (message_id, owed_at, windows_owed_at) values (new.id, pg_catalog.now(), pg_catalog.now())
+-    on conflict (message_id) do update set owed_at = excluded.owed_at, windows_owed_at = excluded.windows_owed_at;
+-  elsif tg_argv[0] = 'ask' then
+-    if tg_op = 'UPDATE' then
+-      if (new.question, new.options, new.answer) is not distinct from (old.question, old.options, old.answer) then
+-        return null;
+-      end if;
+-    end if;
+-    insert into public.ask_block_state (ask_id, owed_at, windows_owed_at) values (new.id, pg_catalog.now(), pg_catalog.now())
+-    on conflict (ask_id) do update set owed_at = excluded.owed_at, windows_owed_at = excluded.windows_owed_at;
+-  else
+-    raise exception 'item_blocks_owe: unknown item kind %', tg_argv[0];
+-  end if;
+-  return null;
+-end;
+-$$;
+-
+-create function public.item_marks_to_state() returns trigger
+-language plpgsql security definer set search_path = pg_catalog, public, pg_temp
+-as $$
+-declare
+-  mirrors text := coalesce(current_setting('dispatch.copy_mirrors', true), '');
+-begin
+-  perform set_config('dispatch.copy_mirrors', 'on', true);
+-  if tg_op = 'INSERT' then
+-    update public.comment_block_state s set windows_owed_at = now() where new.kind = 'comment_windows' and s.comment_id = new.id and s.windows_owed_at is null;
+-    update public.ask_block_state s set windows_owed_at = now() where new.kind = 'ask_windows' and s.ask_id = new.id and s.windows_owed_at is null;
+-  else
+-    update public.comment_block_state s set owed_at = case when old.kind = 'comment_windows' then s.owed_at end,
+-      windows_owed_at = case when old.kind = 'comment' then s.windows_owed_at end
+-    where old.kind in ('comment', 'comment_windows') and s.comment_id = old.id
+-      and case old.kind when 'comment' then s.owed_at else s.windows_owed_at end is not null;
+-    update public.ask_block_state s set owed_at = case when old.kind = 'ask_windows' then s.owed_at end,
+-      windows_owed_at = case when old.kind = 'ask' then s.windows_owed_at end
+-    where old.kind in ('ask', 'ask_windows') and s.ask_id = old.id
+-      and case old.kind when 'ask' then s.owed_at else s.windows_owed_at end is not null;
+-  end if;
+-  perform set_config('dispatch.copy_mirrors', mirrors, true);
+-  return null;
+-end;
+-$$;
+-
+-create trigger item_marks_to_state_insert after insert on public.refs_forms_owed
+-  for each row when (new.kind in ('comment_windows', 'ask_windows') and coalesce(current_setting('dispatch.copy_mirrors', true), '') <> 'on')
+-  execute function public.item_marks_to_state();
+-create trigger item_marks_to_state_delete after delete on public.refs_forms_owed
+-  for each row when (old.kind in ('comment', 'ask', 'comment_windows', 'ask_windows') and coalesce(current_setting('dispatch.copy_mirrors', true), '') <> 'on')
+-  execute function public.item_marks_to_state();
+-alter table public.refs_forms_owed enable always trigger item_marks_to_state_insert, enable always trigger item_marks_to_state_delete;
+-
+-create function public.item_marks_from_state() returns trigger
+-language plpgsql security definer set search_path = pg_catalog, public, pg_temp
+-as $$
+-declare
+-  mirrors text := coalesce(current_setting('dispatch.copy_mirrors', true), '');
+-  of_kind text := tg_argv[0] || '_windows';
+-  of_id uuid := (to_jsonb(case when tg_op = 'DELETE' then old else new end) ->> (tg_argv[0] || '_id'))::uuid;
+-begin
+-  perform set_config('dispatch.copy_mirrors', 'on', true);
+-  if tg_op = 'DELETE' then
+-    delete from public.refs_forms_owed o where o.kind = of_kind and o.id = of_id;
+-  elsif new.windows_owed_at is null then
+-    delete from public.refs_forms_owed o where o.kind = of_kind and o.id = of_id;
+-  else
+-    insert into public.refs_forms_owed (kind, id) values (of_kind, of_id) on conflict (kind, id) do nothing;
+-  end if;
+-  perform set_config('dispatch.copy_mirrors', mirrors, true);
+-  return null;
+-end;
+-$$;
+-
+-revoke execute on function public.item_marks_to_state(), public.item_marks_from_state() from public;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102070007_item_marks_from_comment_block_state.down.sql b/packages/envoy/internal/dispatch/store/migrations/20270102070007_item_marks_from_comment_block_state.down.sql
+deleted file mode 100644
+index be1e860ad8..0000000000
+--- a/packages/envoy/internal/dispatch/store/migrations/20270102070007_item_marks_from_comment_block_state.down.sql
++++ /dev/null
+@@ -1,8 +0,0 @@
+--- 20270102070007_item_marks_from_comment_block_state.down.sql — an operator runs this by hand, before the down file of item_marks_in_one_queue. No release
+--- asks for it: an image rollback needs no down file.
+---
+--- A mark in comment_block_state stays there alone again.
+--- The last statement deletes the version row.
+-set local lock_timeout = '500ms';
+-drop trigger if exists item_marks_from_state on public.comment_block_state;
+-delete from schema_migrations where version = 20270102070007;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102070007_item_marks_from_comment_block_state.up.sql b/packages/envoy/internal/dispatch/store/migrations/20270102070007_item_marks_from_comment_block_state.up.sql
+deleted file mode 100644
+index b5befd52e7..0000000000
+--- a/packages/envoy/internal/dispatch/store/migrations/20270102070007_item_marks_from_comment_block_state.up.sql
++++ /dev/null
+@@ -1,17 +0,0 @@
+--- 20270102070007_item_marks_from_comment_block_state.up.sql — a mark for the vectors of a comment in comment_block_state comes into refs_forms_owed.
+---
+--- The release before sets and clears windows_owed_at, and this one works from the queue. The marks that stand
+--- when this runs come with it.
+---
+--- The release before needs nothing of this, so a rollback is an image rollback.
+-set local lock_timeout = '500ms';
+-
+-create trigger item_marks_from_state after insert or delete or update of windows_owed_at on public.comment_block_state
+-  for each row when (coalesce(current_setting('dispatch.copy_mirrors', true), '') <> 'on') execute function public.item_marks_from_state('comment');
+-alter table public.comment_block_state enable always trigger item_marks_from_state;
+-
+-select set_config('dispatch.copy_mirrors', 'on', true);
+-insert into public.refs_forms_owed (kind, id) select 'comment_windows', s.comment_id from public.comment_block_state s where s.windows_owed_at is not null
+-on conflict (kind, id) do nothing;
+-insert into public.refs_forms_owed (kind, id) select 'comment', s.comment_id from public.comment_block_state s where s.owed_at is not null
+-on conflict (kind, id) do nothing;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102070008_item_marks_from_ask_block_state.down.sql b/packages/envoy/internal/dispatch/store/migrations/20270102070008_item_marks_from_ask_block_state.down.sql
+deleted file mode 100644
+index d96a57bd1e..0000000000
+--- a/packages/envoy/internal/dispatch/store/migrations/20270102070008_item_marks_from_ask_block_state.down.sql
++++ /dev/null
+@@ -1,8 +0,0 @@
+--- 20270102070008_item_marks_from_ask_block_state.down.sql — an operator runs this by hand, before the down file of item_marks_in_one_queue. No release
+--- asks for it: an image rollback needs no down file.
+---
+--- A mark in ask_block_state stays there alone again.
+--- The last statement deletes the version row.
+-set local lock_timeout = '500ms';
+-drop trigger if exists item_marks_from_state on public.ask_block_state;
+-delete from schema_migrations where version = 20270102070008;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102070008_item_marks_from_ask_block_state.up.sql b/packages/envoy/internal/dispatch/store/migrations/20270102070008_item_marks_from_ask_block_state.up.sql
+deleted file mode 100644
+index 96e9283db8..0000000000
+--- a/packages/envoy/internal/dispatch/store/migrations/20270102070008_item_marks_from_ask_block_state.up.sql
++++ /dev/null
+@@ -1,17 +0,0 @@
+--- 20270102070008_item_marks_from_ask_block_state.up.sql — a mark for the vectors of a question in ask_block_state comes into refs_forms_owed.
+---
+--- The release before sets and clears windows_owed_at, and this one works from the queue. The marks that stand
+--- when this runs come with it.
+---
+--- The release before needs nothing of this, so a rollback is an image rollback.
+-set local lock_timeout = '500ms';
+-
+-create trigger item_marks_from_state after insert or delete or update of windows_owed_at on public.ask_block_state
+-  for each row when (coalesce(current_setting('dispatch.copy_mirrors', true), '') <> 'on') execute function public.item_marks_from_state('ask');
+-alter table public.ask_block_state enable always trigger item_marks_from_state;
+-
+-select set_config('dispatch.copy_mirrors', 'on', true);
+-insert into public.refs_forms_owed (kind, id) select 'ask_windows', s.ask_id from public.ask_block_state s where s.windows_owed_at is not null
+-on conflict (kind, id) do nothing;
+-insert into public.refs_forms_owed (kind, id) select 'ask', s.ask_id from public.ask_block_state s where s.owed_at is not null
+-on conflict (kind, id) do nothing;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102070009_text_editions_keys_always.down.sql b/packages/envoy/internal/dispatch/store/migrations/20270102070009_text_editions_keys_always.down.sql
+deleted file mode 100644
+index c6026f8d53..0000000000
+--- a/packages/envoy/internal/dispatch/store/migrations/20270102070009_text_editions_keys_always.down.sql
++++ /dev/null
+@@ -1,7 +0,0 @@
+--- 20270102070009_text_editions_keys_always.down.sql — an operator runs this by hand. No release asks for it: an image
+--- rollback needs no down file.
+--- The last statement deletes the version row.
+-set local lock_timeout = '500ms';
+-alter table public.text_editions enable trigger zz_row_security_stamp;
+-alter table public.text_editions enable trigger zz_row_security_stamp_unfilled;
+-delete from schema_migrations where version = 20270102070009;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102070009_text_editions_keys_always.up.sql b/packages/envoy/internal/dispatch/store/migrations/20270102070009_text_editions_keys_always.up.sql
+deleted file mode 100644
+index 6c1dca3992..0000000000
+--- a/packages/envoy/internal/dispatch/store/migrations/20270102070009_text_editions_keys_always.up.sql
++++ /dev/null
+@@ -1,11 +0,0 @@
+--- 20270102070009_text_editions_keys_always.up.sql — each new row of text_editions has the keys of its text.
+---
+--- A session whose session_replication_role is replica fires only the triggers that are enabled always. Those that
+--- bring a write of the old tables to text_editions are, so that no edition is missing. The stamp of the keys was
+--- not, and a row without keys is one that nobody can read.
+---
+--- The release before is served by the same triggers, so a rollback is an image rollback.
+-set local lock_timeout = '500ms';
+-
+-alter table public.text_editions enable always trigger zz_row_security_stamp;
+-alter table public.text_editions enable always trigger zz_row_security_stamp_unfilled;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102075000_text_edition_words.down.sql b/packages/envoy/internal/dispatch/store/migrations/20270102075000_text_edition_words.down.sql
+new file mode 100644
+index 0000000000..f477213484
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/migrations/20270102075000_text_edition_words.down.sql
+@@ -0,0 +1,13 @@
++-- 20270102075000_text_edition_words.down.sql — an operator runs this by hand, before the down files of text_editions. No release
++-- asks for it: an image rollback needs no down file.
++--
++-- It takes the functions away that give the words of an edition, and no stored row changes.
++-- The last statement deletes the version row.
++set local lock_timeout = '500ms';
++revoke execute on function public.text_edition_sum(text) from dispatch_app;
++drop function if exists public.text_edition_part_words(public.text_editions, integer);
++drop function if exists public.text_edition_answered_by(public.text_editions);
++drop function if exists public.text_edition_words(public.text_editions);
++drop function if exists public.text_edition_ask_sums(text[], text[], text);
++drop function if exists public.text_edition_ask_words(text, jsonb, jsonb);
++delete from schema_migrations where version = 20270102075000;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102075000_text_edition_words.up.sql b/packages/envoy/internal/dispatch/store/migrations/20270102075000_text_edition_words.up.sql
+new file mode 100644
+index 0000000000..c79b663cb8
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/migrations/20270102075000_text_edition_words.up.sql
+@@ -0,0 +1,73 @@
++-- 20270102075000_text_edition_words.up.sql — the words of an edition and of its parts.
++--
++-- text_edition_words gives the words of a comment that an edition had, and text_edition_part_words those of
++-- one part of a comment or a question, by its place in part_ids. Both give null where nobody knows the words,
++-- and where the comment or the question has changed since its present edition was made: the places of the
++-- parts would then cut other words. text_edition_answered_by gives the person whose answer an edition of a
++-- question has. text_edition_ask_words gives the words of all parts of a question, in the order of part_ids,
++-- from its row in asks or from the payload of its event, and text_edition_ask_sums the sums that their
++-- text_sha256 is made of.
++--
++-- text_edition_part_words reads and sums the whole text for each part. A reader of many parts of one text
++-- reads the text once and cuts it itself.
++--
++-- They run with the rights of their caller, so each policy of the tables that they read holds.
++--
++-- The release before calls none of them, so a rollback is an image rollback.
++create function public.text_edition_ask_words(question text, options jsonb, answer jsonb) returns text[]
++language sql immutable parallel safe
++return array[coalesce(question, '')]
++  || array(select coalesce(option.said ->> 'label', '') || coalesce(' — ' || nullif(option.said ->> 'description', ''), '')
++    from jsonb_array_elements(case when jsonb_typeof(options) = 'array' then options else '[]' end) with ordinality as option (said, step)
++    order by option.step)
++  || case when jsonb_typeof(answer) = 'object' then array[concat_ws(' - ',
++    (select nullif(string_agg(label.said, ', ' order by label.step), '')
++      from jsonb_array_elements_text(case when jsonb_typeof(answer -> 'selected') = 'array' then answer -> 'selected' else '[]' end)
++        with ordinality as label (said, step)),
++    nullif(answer ->> 'text', ''))] end;
++
++create function public.text_edition_ask_sums(words text[], types text[], answered_by text) returns text[]
++language sql immutable parallel safe
++return array(select public.text_edition_sum(replace(part.type || E'\n' || case when part.type = 'answer' then coalesce(answered_by, '') || E'\n' else '' end || part.words, E'\r\n', E'\n'))
++  from unnest(words, types) with ordinality as part (words, type, step) order by part.step);
++
++create function public.text_edition_words(edition public.text_editions) returns text
++language sql stable parallel safe
++return case edition.words_in
++  when 'here' then edition.words
++  when 'event' then (select v.payload ->> 'body' from public.events v where v.id = edition.words_event)
++  when 'item' then (select c.body from public.comments c where c.id = edition.comment_id and public.text_edition_sum(c.body) = edition.text_sha256)
++  when 'next' then (select coalesce(later.words, (select c.body from public.comments c where c.id = edition.comment_id and public.text_edition_sum(c.body) = edition.text_sha256))
++    from public.text_editions later
++    where later.comment_id = edition.comment_id and later.place > edition.place and later.words_in <> 'next'
++    order by later.place limit 1)
++  end;
++
++create function public.text_edition_answered_by(edition public.text_editions) returns text
++language sql stable parallel safe
++return case when 'answer' = any (edition.part_types) then case edition.words_in
++  when 'here' then edition.answered_by
++  when 'event' then (select v.payload -> 'answer' ->> 'user' from public.events v where v.id = edition.words_event)
++  when 'item' then (select a.answer ->> 'user' from public.asks a where a.id = edition.ask_id)
++  end end;
++
++create function public.text_edition_part_words(edition public.text_editions, part integer) returns text
++language sql stable parallel safe
++return case
++  when edition.comment_id is not null then substr(public.text_edition_words(edition), edition.part_from[part] + 1, edition.part_to[part] - edition.part_from[part])
++  when edition.part_words is not null then edition.part_words[part]
++  when edition.words_in = 'event' then (select (public.text_edition_ask_words(v.payload ->> 'question', v.payload -> 'options', v.payload -> 'answer'))[part]
++    from public.events v where v.id = edition.words_event)
++  when edition.words_in = 'item' then (select said.words[part]
++    from public.asks a
++    cross join lateral (select public.text_edition_ask_words(a.question, a.options, a.answer) as words) said
++    where a.id = edition.ask_id and edition.text_sha256 = public.text_edition_sum(
++      array_to_string(public.text_edition_ask_sums(said.words, edition.part_types, a.answer ->> 'user'), E'\n')))
++  end;
++
++revoke execute on function public.text_edition_ask_words(text, jsonb, jsonb), public.text_edition_ask_sums(text[], text[], text),
++  public.text_edition_words(public.text_editions), public.text_edition_answered_by(public.text_editions),
++  public.text_edition_part_words(public.text_editions, integer) from public;
++grant execute on function public.text_edition_sum(text), public.text_edition_ask_words(text, jsonb, jsonb), public.text_edition_ask_sums(text[], text[], text),
++  public.text_edition_words(public.text_editions), public.text_edition_answered_by(public.text_editions),
++  public.text_edition_part_words(public.text_editions, integer) to dispatch_app;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102083001_text_editions_to_old.down.sql b/packages/envoy/internal/dispatch/store/migrations/20270102083001_text_editions_to_old.down.sql
+new file mode 100644
+index 0000000000..c9f19bd121
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/migrations/20270102083001_text_editions_to_old.down.sql
+@@ -0,0 +1,17 @@
++-- 20270102083001_text_editions_to_old.down.sql — an operator runs this by hand, once no server of this release runs. No release
++-- asks for it: an image rollback needs no down file.
++--
++-- A write of text_editions after this leaves the old tables as they are, so the release before would miss it.
++-- The last statement deletes the version row.
++set local lock_timeout = '500ms';
++drop function if exists public.text_editions_follow(text, uuid, boolean);
++alter function public.text_editions_follow_rows(text, uuid, boolean) rename to text_editions_follow;
++drop trigger if exists text_editions_to_old on public.text_editions;
++drop function if exists public.text_editions_to_old();
++drop function if exists public.text_editions_to_ask_blocks(public.text_editions);
++drop function if exists public.text_editions_to_comment_blocks(public.text_editions);
++drop function if exists public.text_editions_close_ask(uuid, text[], text);
++revoke execute on function public.text_editions_ask_event(jsonb) from dispatch_app;
++drop function if exists public.text_editions_open(text, uuid);
++drop function if exists public.text_editions_next_correction();
++delete from schema_migrations where version = 20270102083001;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102083001_text_editions_to_old.up.sql b/packages/envoy/internal/dispatch/store/migrations/20270102083001_text_editions_to_old.up.sql
+new file mode 100644
+index 0000000000..27b8eb940b
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/migrations/20270102083001_text_editions_to_old.up.sql
+@@ -0,0 +1,223 @@
++-- 20270102083001_text_editions_to_old.up.sql — the old tables follow each write of text_editions.
++--
++-- This release writes the editions of a comment or a question to text_editions alone. The release before
++-- reads comment_blocks, comment_block_state, comment_block_texts, post_body_history and the three of ask_, and
++-- serves beside this one while it rolls out and after a rollback. So each write of text_editions writes what
++-- that release would have written there, in the same statement.
++--
++-- A new present row writes the state row, the rows of the parts that this edition made, changed, moved or
++-- removed, and their texts. It reads the words from the comment or the question, which a save writes before
++-- its edition, and refuses the save where the sum of text_sha256 is not that of those words: a trigger in
++-- this direction can leave nothing for the job that copies, since that job makes the new rows from the old
++-- ones and would undo the save. Where the state row names the edition already, the old rows are where the new
++-- ones came from, and it writes nothing. A row that gets a correction_id writes the row of post_body_history
++-- with that id. text_editions_next_correction gives the id, from the numbers of that table, so the rows of
++-- both releases have one order.
++--
++-- text_editions_open says why a text stands in table_copy_open. A save builds the editions of such a text
++-- before its own one, since the numbers would not fit those of the old tables otherwise.
++--
++-- text_editions_close_ask ends the present edition of a question. Its words are those of the first later event
++-- whose parts have the same sum, and where no event has them they stay in the row. It is given the words as the
++-- question had them before the save, or none where the question had other words by then.
++--
++-- An excerpt is the first 480 characters of the part. The release before cuts a part that is longer before a
++-- link or a piece of code that the cut would part, and makes it so again when it next indexes the text. A
++-- comment that is deleted keeps no excerpt and no text of a part, as in that release.
++--
++-- The created_at of a part is the time of the edition that made it, and not that of the write, so that these
++-- rows hold nothing that text_editions does not say.
++--
++-- dispatch.copy_mirrors is 'on' while a function of either direction writes, and no trigger of the other one
++-- fires then. So a write never comes back. Each such function sets the old value back at its end, because a
++-- later write of the same transaction has to be copied again. It is not in the definition of the functions,
++-- where only a superuser may put a setting of our own. text_editions_follow keeps its name and what it
++-- returns, and calls text_editions_follow_rows for what it did before.
++--
++-- The release before writes no row of text_editions itself, except in the job that copies and in the
++-- functions that follow the old tables. So a rollback is an image rollback.
++set local lock_timeout = '500ms';
++
++create function public.text_editions_next_correction() returns bigint
++language sql volatile security definer set search_path = pg_catalog, public, pg_temp
++as $$ select nextval('public.post_body_history_id_seq') $$;
++
++create function public.text_editions_open(of_kind text, of_id uuid) returns text
++language sql stable security definer set search_path = pg_catalog, public, pg_temp
++as $$ select o.why from public.table_copy_open o where o.copy = 'text_editions' and o.kind = of_kind and o.id = of_id::text $$;
++
++create function public.text_editions_close_ask(of_ask uuid, said text[], said_by text) returns void
++language plpgsql
++as $$
++declare
++  last_event bigint;
++  event bigint;
++begin
++  select coalesce(max(e.words_event), 0) into last_event from public.text_editions e where e.ask_id = of_ask;
++  select v.id into event
++    from public.text_editions e
++    join public.events v on v.type in ('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited') and v.payload ->> 'id' = of_ask::text and v.id > last_event
++    where e.ask_id = of_ask and e.words_in = 'item' and e.text_sha256 = public.text_edition_sum(array_to_string(public.text_edition_ask_sums(
++      public.text_edition_ask_words(v.payload ->> 'question', v.payload -> 'options', v.payload -> 'answer'), e.part_types, v.payload -> 'answer' ->> 'user'), E'\n'))
++    order by v.id limit 1;
++  update public.text_editions e set next_part = null, words_event = event,
++    words_in = case when event is not null then 'event' when said is not null then 'here' else 'lost' end,
++    text_sha256 = case when event is not null or said is not null then e.text_sha256 end,
++    part_words = case when event is null then said end, answered_by = case when event is null and said is not null then said_by end
++  where e.ask_id = of_ask and e.words_in = 'item';
++end;
++$$;
++
++create function public.text_editions_to_comment_blocks(edition public.text_editions) returns void
++language plpgsql security definer set search_path = pg_catalog, public, pg_temp set enable_seqscan = off
++as $$
++declare
++  whole text;
++begin
++  if exists (select from public.comment_block_state s where s.comment_id = edition.comment_id
++      and s.revision = edition.number and s.next_block = edition.next_part and s.body_sha256 = edition.text_sha256) then
++    return;
++  end if;
++  select c.body into whole from public.comments c where c.id = edition.comment_id;
++  if public.text_edition_sum(whole) is distinct from edition.text_sha256 then
++    raise exception 'edition % of comment % does not have the words of the comment', edition.number, edition.comment_id;
++  end if;
++  insert into public.comment_block_state as held (comment_id, revision, next_block, body_sha256, windows_owed_at)
++  values (edition.comment_id, edition.number, edition.next_part, edition.text_sha256, now())
++  on conflict (comment_id) do update set revision = excluded.revision, next_block = excluded.next_block, body_sha256 = excluded.body_sha256,
++    owed_at = null, windows_owed_at = coalesce(held.windows_owed_at, excluded.windows_owed_at);
++  with gone as (
++    update public.comment_blocks b set position = null, removed_at = edition.at
++    where b.comment_id = edition.comment_id and b.position is not null and b.block_id <> all (edition.part_ids)
++    returning b.block_id
++  )
++  insert into public.comment_block_texts (comment_id, block_id, revision, text)
++  select edition.comment_id, gone.block_id, edition.number, null from gone
++  on conflict (comment_id, block_id, revision) do update set text = excluded.text;
++  update public.comment_blocks b set position = part.step - 1, type = part.type
++  from unnest(edition.part_ids, edition.part_types, edition.part_changed) with ordinality as part (id, type, changed, step)
++  where b.comment_id = edition.comment_id and b.block_id = part.id and part.changed <> edition.number
++    and (b.position, b.type) is distinct from (part.step - 1, part.type);
++  with part as (
++    select part.id, part.type, part.made, part.step, substr(whole, part.place + 1, part.ends - part.place) as words
++    from unnest(edition.part_ids, edition.part_types, edition.part_made, edition.part_changed, edition.part_from, edition.part_to)
++      with ordinality as part (id, type, made, changed, place, ends, step)
++    where part.changed = edition.number
++  ), written as (
++    insert into public.comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_revision, changed_at, created_at)
++    select edition.comment_id, part.id, 'comment/' || edition.comment_id || '#' || part.id, part.step - 1, part.type,
++      public.text_edition_sum(replace(part.words, E'\r\n', E'\n')), left(part.words, 480), case when part.made > 0 then edition.at end, edition.number, edition.at, edition.at
++    from part
++    on conflict (comment_id, block_id) do update set position = excluded.position, type = excluded.type, text_sha256 = excluded.text_sha256,
++      excerpt = excluded.excerpt, changed_revision = excluded.changed_revision, changed_at = excluded.changed_at, removed_at = null
++  )
++  insert into public.comment_block_texts (comment_id, block_id, revision, text)
++  select edition.comment_id, part.id, edition.number, part.words from part
++  on conflict (comment_id, block_id, revision) do update set text = excluded.text;
++end;
++$$;
++
++create function public.text_editions_to_ask_blocks(edition public.text_editions) returns void
++language plpgsql security definer set search_path = pg_catalog, public, pg_temp set enable_seqscan = off
++as $$
++declare
++  words text[];
++  sums text[];
++  answered_by text;
++begin
++  if exists (select from public.ask_block_state s where s.ask_id = edition.ask_id
++      and s.revision = edition.number and s.next_block = edition.next_part and s.body_sha256 = edition.text_sha256) then
++    return;
++  end if;
++  select public.text_edition_ask_words(a.question, a.options, a.answer), a.answer ->> 'user' into words, answered_by
++  from public.asks a where a.id = edition.ask_id;
++  sums := public.text_edition_ask_sums(words, edition.part_types, answered_by);
++  if public.text_edition_sum(array_to_string(sums, E'\n')) is distinct from edition.text_sha256 then
++    raise exception 'edition % of question % does not have the words of the question', edition.number, edition.ask_id;
++  end if;
++  insert into public.ask_block_state as held (ask_id, revision, next_block, body_sha256, windows_owed_at)
++  values (edition.ask_id, edition.number, edition.next_part, edition.text_sha256, now())
++  on conflict (ask_id) do update set revision = excluded.revision, next_block = excluded.next_block, body_sha256 = excluded.body_sha256,
++    owed_at = null, windows_owed_at = coalesce(held.windows_owed_at, excluded.windows_owed_at);
++  with gone as (
++    update public.ask_blocks b set position = null, removed_at = edition.at
++    where b.ask_id = edition.ask_id and b.position is not null and b.block_id <> all (edition.part_ids)
++    returning b.block_id
++  )
++  insert into public.ask_block_texts (ask_id, block_id, revision, text)
++  select edition.ask_id, gone.block_id, edition.number, null from gone
++  on conflict (ask_id, block_id, revision) do update set text = excluded.text;
++  update public.ask_blocks b set position = part.step - 1, type = part.type
++  from unnest(edition.part_ids, edition.part_types, edition.part_changed) with ordinality as part (id, type, changed, step)
++  where b.ask_id = edition.ask_id and b.block_id = part.id and part.changed <> edition.number
++    and (b.position, b.type) is distinct from (part.step - 1, part.type);
++  with part as (
++    select part.id, part.type, part.made, part.step, words[part.step] as words
++    from unnest(edition.part_ids, edition.part_types, edition.part_made, edition.part_changed) with ordinality as part (id, type, made, changed, step)
++    where part.changed = edition.number
++  ), written as (
++    insert into public.ask_blocks (ask_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, made_by, changed_revision, changed_at, created_at)
++    select edition.ask_id, part.id, 'ask/' || edition.ask_id || '#' || part.id, part.step - 1, part.type,
++      sums[part.step], left(part.words, 480), case when part.made > 0 then edition.at end,
++      case when part.type = 'answer' then jsonb_build_object('kind', 'user', 'id', answered_by) end, edition.number, edition.at, edition.at
++    from part
++    on conflict (ask_id, block_id) do update set position = excluded.position, type = excluded.type, text_sha256 = excluded.text_sha256,
++      excerpt = excluded.excerpt, made_by = excluded.made_by, changed_revision = excluded.changed_revision, changed_at = excluded.changed_at, removed_at = null
++  )
++  insert into public.ask_block_texts (ask_id, block_id, revision, text)
++  select edition.ask_id, part.id, edition.number, part.words from part
++  on conflict (ask_id, block_id, revision) do update set text = excluded.text;
++end;
++$$;
++
++create function public.text_editions_to_old() returns trigger
++language plpgsql security definer set search_path = pg_catalog, public, pg_temp
++as $$
++declare
++  mirrors text := coalesce(current_setting('dispatch.copy_mirrors', true), '');
++begin
++  perform set_config('dispatch.copy_mirrors', 'on', true);
++  if new.correction_id is not null then
++    insert into public.post_body_history (id, comment_id, body, edited_by, edited_at) overriding system value
++    values (new.correction_id, new.comment_id, case when new.words_in = 'here' then new.words else (select c.body from public.comments c where c.id = new.comment_id) end,
++      new.replaced_by, new.replaced_at)
++    on conflict (id) do nothing;
++    if exists (select from public.comments c where c.id = new.comment_id and c.deleted_at is not null) then
++      update public.comment_blocks b set excerpt = '' where b.comment_id = new.comment_id and b.excerpt <> '';
++      update public.comment_block_texts t set text = null where t.comment_id = new.comment_id and t.text is not null;
++    end if;
++  end if;
++  if new.words_in = 'item' and new.comment_id is not null then
++    perform public.text_editions_to_comment_blocks(new);
++  elsif new.words_in = 'item' then
++    perform public.text_editions_to_ask_blocks(new);
++  end if;
++  perform set_config('dispatch.copy_mirrors', mirrors, true);
++  return null;
++end;
++$$;
++
++create trigger text_editions_to_old
++  after insert or update of number, next_part, text_sha256, correction_id
++  on public.text_editions for each row when (coalesce(current_setting('dispatch.copy_mirrors', true), '') <> 'on')
++  execute function public.text_editions_to_old();
++alter table public.text_editions enable always trigger text_editions_to_old;
++
++alter function public.text_editions_follow(text, uuid, boolean) rename to text_editions_follow_rows;
++create function public.text_editions_follow(of_kind text, of_id uuid, whole boolean default false) returns text
++language plpgsql security definer set search_path = pg_catalog, public, pg_temp
++as $$
++declare
++  mirrors text := coalesce(current_setting('dispatch.copy_mirrors', true), '');
++  outcome text;
++begin
++  perform set_config('dispatch.copy_mirrors', 'on', true);
++  outcome := public.text_editions_follow_rows(of_kind, of_id, whole);
++  perform set_config('dispatch.copy_mirrors', mirrors, true);
++  return outcome;
++end;
++$$;
++
++revoke execute on function public.text_editions_next_correction(), public.text_editions_open(text, uuid), public.text_editions_close_ask(uuid, text[], text), public.text_editions_to_comment_blocks(public.text_editions),
++  public.text_editions_to_ask_blocks(public.text_editions), public.text_editions_to_old(), public.text_editions_follow(text, uuid, boolean) from public;
++grant execute on function public.text_editions_next_correction(), public.text_editions_open(text, uuid), public.text_editions_close_ask(uuid, text[], text) to dispatch_app;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102083002_text_editions_follow_comment_block_state_once.down.sql b/packages/envoy/internal/dispatch/store/migrations/20270102083002_text_editions_follow_comment_block_state_once.down.sql
+new file mode 100644
+index 0000000000..fcd987c1a4
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/migrations/20270102083002_text_editions_follow_comment_block_state_once.down.sql
+@@ -0,0 +1,12 @@
++-- 20270102083002_text_editions_follow_comment_block_state_once.down.sql — an operator runs this by hand, before the down file of text_editions_to_old. No release
++-- asks for it: an image rollback needs no down file.
++--
++-- The trigger follows each write of comment_block_state again.
++-- The last statement deletes the version row.
++set local lock_timeout = '500ms';
++drop trigger if exists text_editions_follow on public.comment_block_state;
++create constraint trigger text_editions_follow
++  after insert or delete or update of revision, next_block, body_sha256
++  on public.comment_block_state deferrable initially deferred for each row execute function public.text_editions_follow_comment_row();
++alter table public.comment_block_state enable always trigger text_editions_follow;
++delete from schema_migrations where version = 20270102083002;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102083002_text_editions_follow_comment_block_state_once.up.sql b/packages/envoy/internal/dispatch/store/migrations/20270102083002_text_editions_follow_comment_block_state_once.up.sql
+new file mode 100644
+index 0000000000..6179197f04
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/migrations/20270102083002_text_editions_follow_comment_block_state_once.up.sql
+@@ -0,0 +1,15 @@
++-- 20270102083002_text_editions_follow_comment_block_state_once.up.sql — a write of comment_block_state that follows text_editions does not come back.
++--
++-- The trigger that calls text_editions_follow fires no more while dispatch.copy_mirrors is 'on', as it is in
++-- text_editions_to_old. A condition of a trigger is read at the write, so it holds for a call that waits for
++-- the commit.
++--
++-- A write of the release before fires the trigger as before, so a rollback is an image rollback.
++set local lock_timeout = '500ms';
++
++drop trigger text_editions_follow on public.comment_block_state;
++create constraint trigger text_editions_follow
++  after insert or delete or update of revision, next_block, body_sha256
++  on public.comment_block_state deferrable initially deferred for each row when (coalesce(current_setting('dispatch.copy_mirrors', true), '') <> 'on')
++  execute function public.text_editions_follow_comment_row();
++alter table public.comment_block_state enable always trigger text_editions_follow;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102083003_text_editions_follow_ask_block_state_once.down.sql b/packages/envoy/internal/dispatch/store/migrations/20270102083003_text_editions_follow_ask_block_state_once.down.sql
+new file mode 100644
+index 0000000000..831c2e05a2
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/migrations/20270102083003_text_editions_follow_ask_block_state_once.down.sql
+@@ -0,0 +1,12 @@
++-- 20270102083003_text_editions_follow_ask_block_state_once.down.sql — an operator runs this by hand, before the down file of text_editions_to_old. No release
++-- asks for it: an image rollback needs no down file.
++--
++-- The trigger follows each write of ask_block_state again.
++-- The last statement deletes the version row.
++set local lock_timeout = '500ms';
++drop trigger if exists text_editions_follow on public.ask_block_state;
++create constraint trigger text_editions_follow
++  after insert or delete or update of revision, next_block, body_sha256
++  on public.ask_block_state deferrable initially deferred for each row execute function public.text_editions_follow_ask_row();
++alter table public.ask_block_state enable always trigger text_editions_follow;
++delete from schema_migrations where version = 20270102083003;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102083003_text_editions_follow_ask_block_state_once.up.sql b/packages/envoy/internal/dispatch/store/migrations/20270102083003_text_editions_follow_ask_block_state_once.up.sql
+new file mode 100644
+index 0000000000..d987d264ee
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/migrations/20270102083003_text_editions_follow_ask_block_state_once.up.sql
+@@ -0,0 +1,15 @@
++-- 20270102083003_text_editions_follow_ask_block_state_once.up.sql — a write of ask_block_state that follows text_editions does not come back.
++--
++-- The trigger that calls text_editions_follow fires no more while dispatch.copy_mirrors is 'on', as it is in
++-- text_editions_to_old. A condition of a trigger is read at the write, so it holds for a call that waits for
++-- the commit.
++--
++-- A write of the release before fires the trigger as before, so a rollback is an image rollback.
++set local lock_timeout = '500ms';
++
++drop trigger text_editions_follow on public.ask_block_state;
++create constraint trigger text_editions_follow
++  after insert or delete or update of revision, next_block, body_sha256
++  on public.ask_block_state deferrable initially deferred for each row when (coalesce(current_setting('dispatch.copy_mirrors', true), '') <> 'on')
++  execute function public.text_editions_follow_ask_row();
++alter table public.ask_block_state enable always trigger text_editions_follow;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102083004_text_editions_follow_post_body_history_once.down.sql b/packages/envoy/internal/dispatch/store/migrations/20270102083004_text_editions_follow_post_body_history_once.down.sql
+new file mode 100644
+index 0000000000..2608f92fec
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/migrations/20270102083004_text_editions_follow_post_body_history_once.down.sql
+@@ -0,0 +1,12 @@
++-- 20270102083004_text_editions_follow_post_body_history_once.down.sql — an operator runs this by hand, before the down file of text_editions_to_old. No release
++-- asks for it: an image rollback needs no down file.
++--
++-- The trigger follows each write of post_body_history again.
++-- The last statement deletes the version row.
++set local lock_timeout = '500ms';
++drop trigger if exists text_editions_follow on public.post_body_history;
++create constraint trigger text_editions_follow
++  after insert
++  on public.post_body_history deferrable initially deferred for each row when (new.comment_id is not null) execute function public.text_editions_follow_comment_row();
++alter table public.post_body_history enable always trigger text_editions_follow;
++delete from schema_migrations where version = 20270102083004;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102083004_text_editions_follow_post_body_history_once.up.sql b/packages/envoy/internal/dispatch/store/migrations/20270102083004_text_editions_follow_post_body_history_once.up.sql
+new file mode 100644
+index 0000000000..c1dc7d27b8
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/migrations/20270102083004_text_editions_follow_post_body_history_once.up.sql
+@@ -0,0 +1,15 @@
++-- 20270102083004_text_editions_follow_post_body_history_once.up.sql — a write of post_body_history that follows text_editions does not come back.
++--
++-- The trigger that calls text_editions_follow fires no more while dispatch.copy_mirrors is 'on', as it is in
++-- text_editions_to_old. A condition of a trigger is read at the write, so it holds for a call that waits for
++-- the commit.
++--
++-- A write of the release before fires the trigger as before, so a rollback is an image rollback.
++set local lock_timeout = '500ms';
++
++drop trigger text_editions_follow on public.post_body_history;
++create constraint trigger text_editions_follow
++  after insert
++  on public.post_body_history deferrable initially deferred for each row when (new.comment_id is not null and coalesce(current_setting('dispatch.copy_mirrors', true), '') <> 'on')
++  execute function public.text_editions_follow_comment_row();
++alter table public.post_body_history enable always trigger text_editions_follow;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102083005_text_editions_follow_comment_block_texts_once.down.sql b/packages/envoy/internal/dispatch/store/migrations/20270102083005_text_editions_follow_comment_block_texts_once.down.sql
+new file mode 100644
+index 0000000000..170015851f
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/migrations/20270102083005_text_editions_follow_comment_block_texts_once.down.sql
+@@ -0,0 +1,12 @@
++-- 20270102083005_text_editions_follow_comment_block_texts_once.down.sql — an operator runs this by hand, before the down file of text_editions_to_old. No release
++-- asks for it: an image rollback needs no down file.
++--
++-- The trigger follows each write of comment_block_texts again.
++-- The last statement deletes the version row.
++set local lock_timeout = '500ms';
++drop trigger if exists text_editions_follow on public.comment_block_texts;
++create constraint trigger text_editions_follow
++  after insert
++  on public.comment_block_texts deferrable initially deferred for each row execute function public.text_editions_follow_comment_row();
++alter table public.comment_block_texts enable always trigger text_editions_follow;
++delete from schema_migrations where version = 20270102083005;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102083005_text_editions_follow_comment_block_texts_once.up.sql b/packages/envoy/internal/dispatch/store/migrations/20270102083005_text_editions_follow_comment_block_texts_once.up.sql
+new file mode 100644
+index 0000000000..829957e725
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/migrations/20270102083005_text_editions_follow_comment_block_texts_once.up.sql
+@@ -0,0 +1,15 @@
++-- 20270102083005_text_editions_follow_comment_block_texts_once.up.sql — a write of comment_block_texts that follows text_editions does not come back.
++--
++-- The trigger that calls text_editions_follow fires no more while dispatch.copy_mirrors is 'on', as it is in
++-- text_editions_to_old. A condition of a trigger is read at the write, so it holds for a call that waits for
++-- the commit.
++--
++-- A write of the release before fires the trigger as before, so a rollback is an image rollback.
++set local lock_timeout = '500ms';
++
++drop trigger text_editions_follow on public.comment_block_texts;
++create constraint trigger text_editions_follow
++  after insert
++  on public.comment_block_texts deferrable initially deferred for each row when (coalesce(current_setting('dispatch.copy_mirrors', true), '') <> 'on')
++  execute function public.text_editions_follow_comment_row();
++alter table public.comment_block_texts enable always trigger text_editions_follow;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102083006_item_marks_in_one_queue.down.sql b/packages/envoy/internal/dispatch/store/migrations/20270102083006_item_marks_in_one_queue.down.sql
+new file mode 100644
+index 0000000000..731996e008
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/migrations/20270102083006_item_marks_in_one_queue.down.sql
+@@ -0,0 +1,35 @@
++-- 20270102083006_item_marks_in_one_queue.down.sql — an operator runs this by hand, once no server of this release runs. No release
++-- asks for it: an image rollback needs no down file.
++--
++-- It takes the marks for the vectors of comments and questions out of refs_forms_owed. The state tables have them too.
++-- The last statement deletes the version row.
++set local lock_timeout = '500ms';
++drop trigger if exists item_marks_to_state_insert on public.refs_forms_owed;
++drop trigger if exists item_marks_to_state_delete on public.refs_forms_owed;
++drop function if exists public.item_marks_to_state();
++drop function if exists public.item_marks_from_state();
++create or replace function item_blocks_owe() returns trigger language plpgsql
++  security definer set search_path = pg_catalog, public, pg_temp as $$
++begin
++  if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' then
++    return null;
++  end if;
++  if tg_argv[0] = 'comment' then
++    insert into public.comment_block_state (comment_id, owed_at, windows_owed_at) values (new.id, pg_catalog.now(), pg_catalog.now())
++    on conflict (comment_id) do update set owed_at = excluded.owed_at, windows_owed_at = excluded.windows_owed_at;
++  elsif tg_argv[0] = 'message' then
++    insert into public.message_block_state (message_id, owed_at, windows_owed_at) values (new.id, pg_catalog.now(), pg_catalog.now())
++    on conflict (message_id) do update set owed_at = excluded.owed_at, windows_owed_at = excluded.windows_owed_at;
++  elsif tg_argv[0] = 'ask' then
++    insert into public.ask_block_state (ask_id, owed_at, windows_owed_at) values (new.id, pg_catalog.now(), pg_catalog.now())
++    on conflict (ask_id) do update set owed_at = excluded.owed_at, windows_owed_at = excluded.windows_owed_at;
++  else
++    raise exception 'item_blocks_owe: unknown item kind %', tg_argv[0];
++  end if;
++  return null;
++end;
++$$;
++delete from public.refs_forms_owed where kind in ('comment_windows', 'ask_windows');
++alter table public.refs_forms_owed drop constraint refs_forms_owed_kind_check;
++alter table public.refs_forms_owed add constraint refs_forms_owed_kind_check check (kind in ('comment', 'ask', 'message', 'artifact'));
++delete from schema_migrations where version = 20270102083006;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102083006_item_marks_in_one_queue.up.sql b/packages/envoy/internal/dispatch/store/migrations/20270102083006_item_marks_in_one_queue.up.sql
+new file mode 100644
+index 0000000000..e9d9c7ae0e
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/migrations/20270102083006_item_marks_in_one_queue.up.sql
+@@ -0,0 +1,107 @@
++-- 20270102083006_item_marks_in_one_queue.up.sql — refs_forms_owed says which comments and questions are owed an index or vectors.
++--
++-- This release marks a comment or a question in refs_forms_owed alone: the kind comment or ask says that its
++-- index is owed, as before, and the new kinds comment_windows and ask_windows that its vectors are. The
++-- release before works from owed_at and windows_owed_at of the two state tables, and serves beside this one
++-- while it rolls out and after a rollback. So each place follows the other one.
++--
++-- A delete from the queue clears the mark in the state table, and a new mark for the vectors sets it there.
++-- A mark for the vectors in the state table comes into the queue, and goes with it. owed_at needs no way
++-- into the queue, because a trigger of comments and asks queues each change of their words already. So a
++-- write that leaves the words as they were sets no mark in the state table any more: nothing would clear it.
++--
++-- The release before skips a row of a kind that it does not know, and logs it. Its drain finds such rows for
++-- as long as both releases run. A rollback is an image rollback: the marks in the state tables are right.
++set local lock_timeout = '500ms';
++
++alter table public.refs_forms_owed drop constraint refs_forms_owed_kind_check;
++alter table public.refs_forms_owed add constraint refs_forms_owed_kind_check
++  check (kind in ('comment', 'ask', 'message', 'artifact', 'comment_windows', 'ask_windows')) not valid;
++
++create or replace function item_blocks_owe() returns trigger language plpgsql
++  security definer set search_path = pg_catalog, public, pg_temp as $$
++begin
++  if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' then
++    return null;
++  end if;
++  if tg_argv[0] = 'comment' then
++    if tg_op = 'UPDATE' then
++      if new.body is not distinct from old.body then
++        return null;
++      end if;
++    end if;
++    insert into public.comment_block_state (comment_id, owed_at, windows_owed_at) values (new.id, pg_catalog.now(), pg_catalog.now())
++    on conflict (comment_id) do update set owed_at = excluded.owed_at, windows_owed_at = excluded.windows_owed_at;
++  elsif tg_argv[0] = 'message' then
++    insert into public.message_block_state (message_id, owed_at, windows_owed_at) values (new.id, pg_catalog.now(), pg_catalog.now())
++    on conflict (message_id) do update set owed_at = excluded.owed_at, windows_owed_at = excluded.windows_owed_at;
++  elsif tg_argv[0] = 'ask' then
++    if tg_op = 'UPDATE' then
++      if (new.question, new.options, new.answer) is not distinct from (old.question, old.options, old.answer) then
++        return null;
++      end if;
++    end if;
++    insert into public.ask_block_state (ask_id, owed_at, windows_owed_at) values (new.id, pg_catalog.now(), pg_catalog.now())
++    on conflict (ask_id) do update set owed_at = excluded.owed_at, windows_owed_at = excluded.windows_owed_at;
++  else
++    raise exception 'item_blocks_owe: unknown item kind %', tg_argv[0];
++  end if;
++  return null;
++end;
++$$;
++
++create function public.item_marks_to_state() returns trigger
++language plpgsql security definer set search_path = pg_catalog, public, pg_temp
++as $$
++declare
++  mirrors text := coalesce(current_setting('dispatch.copy_mirrors', true), '');
++begin
++  perform set_config('dispatch.copy_mirrors', 'on', true);
++  if tg_op = 'INSERT' then
++    update public.comment_block_state s set windows_owed_at = now() where new.kind = 'comment_windows' and s.comment_id = new.id and s.windows_owed_at is null;
++    update public.ask_block_state s set windows_owed_at = now() where new.kind = 'ask_windows' and s.ask_id = new.id and s.windows_owed_at is null;
++  else
++    update public.comment_block_state s set owed_at = case when old.kind = 'comment_windows' then s.owed_at end,
++      windows_owed_at = case when old.kind = 'comment' then s.windows_owed_at end
++    where old.kind in ('comment', 'comment_windows') and s.comment_id = old.id
++      and case old.kind when 'comment' then s.owed_at else s.windows_owed_at end is not null;
++    update public.ask_block_state s set owed_at = case when old.kind = 'ask_windows' then s.owed_at end,
++      windows_owed_at = case when old.kind = 'ask' then s.windows_owed_at end
++    where old.kind in ('ask', 'ask_windows') and s.ask_id = old.id
++      and case old.kind when 'ask' then s.owed_at else s.windows_owed_at end is not null;
++  end if;
++  perform set_config('dispatch.copy_mirrors', mirrors, true);
++  return null;
++end;
++$$;
++
++create trigger item_marks_to_state_insert after insert on public.refs_forms_owed
++  for each row when (new.kind in ('comment_windows', 'ask_windows') and coalesce(current_setting('dispatch.copy_mirrors', true), '') <> 'on')
++  execute function public.item_marks_to_state();
++create trigger item_marks_to_state_delete after delete on public.refs_forms_owed
++  for each row when (old.kind in ('comment', 'ask', 'comment_windows', 'ask_windows') and coalesce(current_setting('dispatch.copy_mirrors', true), '') <> 'on')
++  execute function public.item_marks_to_state();
++alter table public.refs_forms_owed enable always trigger item_marks_to_state_insert, enable always trigger item_marks_to_state_delete;
++
++create function public.item_marks_from_state() returns trigger
++language plpgsql security definer set search_path = pg_catalog, public, pg_temp
++as $$
++declare
++  mirrors text := coalesce(current_setting('dispatch.copy_mirrors', true), '');
++  of_kind text := tg_argv[0] || '_windows';
++  of_id uuid := (to_jsonb(case when tg_op = 'DELETE' then old else new end) ->> (tg_argv[0] || '_id'))::uuid;
++begin
++  perform set_config('dispatch.copy_mirrors', 'on', true);
++  if tg_op = 'DELETE' then
++    delete from public.refs_forms_owed o where o.kind = of_kind and o.id = of_id;
++  elsif new.windows_owed_at is null then
++    delete from public.refs_forms_owed o where o.kind = of_kind and o.id = of_id;
++  else
++    insert into public.refs_forms_owed (kind, id) values (of_kind, of_id) on conflict (kind, id) do nothing;
++  end if;
++  perform set_config('dispatch.copy_mirrors', mirrors, true);
++  return null;
++end;
++$$;
++
++revoke execute on function public.item_marks_to_state(), public.item_marks_from_state() from public;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102083007_item_marks_from_comment_block_state.down.sql b/packages/envoy/internal/dispatch/store/migrations/20270102083007_item_marks_from_comment_block_state.down.sql
+new file mode 100644
+index 0000000000..f1624df8dc
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/migrations/20270102083007_item_marks_from_comment_block_state.down.sql
+@@ -0,0 +1,8 @@
++-- 20270102083007_item_marks_from_comment_block_state.down.sql — an operator runs this by hand, before the down file of item_marks_in_one_queue. No release
++-- asks for it: an image rollback needs no down file.
++--
++-- A mark in comment_block_state stays there alone again.
++-- The last statement deletes the version row.
++set local lock_timeout = '500ms';
++drop trigger if exists item_marks_from_state on public.comment_block_state;
++delete from schema_migrations where version = 20270102083007;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102083007_item_marks_from_comment_block_state.up.sql b/packages/envoy/internal/dispatch/store/migrations/20270102083007_item_marks_from_comment_block_state.up.sql
+new file mode 100644
+index 0000000000..a14f26d589
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/migrations/20270102083007_item_marks_from_comment_block_state.up.sql
+@@ -0,0 +1,17 @@
++-- 20270102083007_item_marks_from_comment_block_state.up.sql — a mark for the vectors of a comment in comment_block_state comes into refs_forms_owed.
++--
++-- The release before sets and clears windows_owed_at, and this one works from the queue. The marks that stand
++-- when this runs come with it.
++--
++-- The release before needs nothing of this, so a rollback is an image rollback.
++set local lock_timeout = '500ms';
++
++create trigger item_marks_from_state after insert or delete or update of windows_owed_at on public.comment_block_state
++  for each row when (coalesce(current_setting('dispatch.copy_mirrors', true), '') <> 'on') execute function public.item_marks_from_state('comment');
++alter table public.comment_block_state enable always trigger item_marks_from_state;
++
++select set_config('dispatch.copy_mirrors', 'on', true);
++insert into public.refs_forms_owed (kind, id) select 'comment_windows', s.comment_id from public.comment_block_state s where s.windows_owed_at is not null
++on conflict (kind, id) do nothing;
++insert into public.refs_forms_owed (kind, id) select 'comment', s.comment_id from public.comment_block_state s where s.owed_at is not null
++on conflict (kind, id) do nothing;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102083008_item_marks_from_ask_block_state.down.sql b/packages/envoy/internal/dispatch/store/migrations/20270102083008_item_marks_from_ask_block_state.down.sql
+new file mode 100644
+index 0000000000..291384ae7a
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/migrations/20270102083008_item_marks_from_ask_block_state.down.sql
+@@ -0,0 +1,8 @@
++-- 20270102083008_item_marks_from_ask_block_state.down.sql — an operator runs this by hand, before the down file of item_marks_in_one_queue. No release
++-- asks for it: an image rollback needs no down file.
++--
++-- A mark in ask_block_state stays there alone again.
++-- The last statement deletes the version row.
++set local lock_timeout = '500ms';
++drop trigger if exists item_marks_from_state on public.ask_block_state;
++delete from schema_migrations where version = 20270102083008;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102083008_item_marks_from_ask_block_state.up.sql b/packages/envoy/internal/dispatch/store/migrations/20270102083008_item_marks_from_ask_block_state.up.sql
+new file mode 100644
+index 0000000000..42df63789b
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/migrations/20270102083008_item_marks_from_ask_block_state.up.sql
+@@ -0,0 +1,17 @@
++-- 20270102083008_item_marks_from_ask_block_state.up.sql — a mark for the vectors of a question in ask_block_state comes into refs_forms_owed.
++--
++-- The release before sets and clears windows_owed_at, and this one works from the queue. The marks that stand
++-- when this runs come with it.
++--
++-- The release before needs nothing of this, so a rollback is an image rollback.
++set local lock_timeout = '500ms';
++
++create trigger item_marks_from_state after insert or delete or update of windows_owed_at on public.ask_block_state
++  for each row when (coalesce(current_setting('dispatch.copy_mirrors', true), '') <> 'on') execute function public.item_marks_from_state('ask');
++alter table public.ask_block_state enable always trigger item_marks_from_state;
++
++select set_config('dispatch.copy_mirrors', 'on', true);
++insert into public.refs_forms_owed (kind, id) select 'ask_windows', s.ask_id from public.ask_block_state s where s.windows_owed_at is not null
++on conflict (kind, id) do nothing;
++insert into public.refs_forms_owed (kind, id) select 'ask', s.ask_id from public.ask_block_state s where s.owed_at is not null
++on conflict (kind, id) do nothing;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102083009_text_editions_keys_always.down.sql b/packages/envoy/internal/dispatch/store/migrations/20270102083009_text_editions_keys_always.down.sql
+new file mode 100644
+index 0000000000..5f300eba90
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/migrations/20270102083009_text_editions_keys_always.down.sql
+@@ -0,0 +1,7 @@
++-- 20270102083009_text_editions_keys_always.down.sql — an operator runs this by hand. No release asks for it: an image
++-- rollback needs no down file.
++-- The last statement deletes the version row.
++set local lock_timeout = '500ms';
++alter table public.text_editions enable trigger zz_row_security_stamp;
++alter table public.text_editions enable trigger zz_row_security_stamp_unfilled;
++delete from schema_migrations where version = 20270102083009;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102083009_text_editions_keys_always.up.sql b/packages/envoy/internal/dispatch/store/migrations/20270102083009_text_editions_keys_always.up.sql
+new file mode 100644
+index 0000000000..877972753f
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/migrations/20270102083009_text_editions_keys_always.up.sql
+@@ -0,0 +1,11 @@
++-- 20270102083009_text_editions_keys_always.up.sql — each new row of text_editions has the keys of its text.
++--
++-- A session whose session_replication_role is replica fires only the triggers that are enabled always. Those that
++-- bring a write of the old tables to text_editions are, so that no edition is missing. The stamp of the keys was
++-- not, and a row without keys is one that nobody can read.
++--
++-- The release before is served by the same triggers, so a rollback is an image rollback.
++set local lock_timeout = '500ms';
++
++alter table public.text_editions enable always trigger zz_row_security_stamp;
++alter table public.text_editions enable always trigger zz_row_security_stamp_unfilled;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102085500_text_editions_mark_backlink_counts.down.sql b/packages/envoy/internal/dispatch/store/migrations/20270102085500_text_editions_mark_backlink_counts.down.sql
+new file mode 100644
+index 0000000000..308dd191ba
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/migrations/20270102085500_text_editions_mark_backlink_counts.down.sql
+@@ -0,0 +1,10 @@
++-- 20270102085500_text_editions_mark_backlink_counts.down.sql — an operator runs this by hand. No release asks for it: an
++-- image rollback needs no down file, since the build before counts by its own triggers.
++-- The last statement deletes the version row.
++set local lock_timeout = '500ms';
++drop trigger if exists backlink_mark_text_editions_insert on public.text_editions;
++drop trigger if exists backlink_mark_text_editions_update on public.text_editions;
++drop trigger if exists backlink_mark_text_editions_delete on public.text_editions;
++drop trigger if exists backlink_mark_text_editions_truncate on public.text_editions;
++drop function if exists public.backlink_mark_text_editions();
++delete from schema_migrations where version = 20270102085500;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270102085500_text_editions_mark_backlink_counts.up.sql b/packages/envoy/internal/dispatch/store/migrations/20270102085500_text_editions_mark_backlink_counts.up.sql
+new file mode 100644
+index 0000000000..467a39bba6
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/migrations/20270102085500_text_editions_mark_backlink_counts.up.sql
+@@ -0,0 +1,51 @@
++-- 20270102085500_text_editions_mark_backlink_counts.up.sql — a part that comes or goes marks the count of its question.
++--
++-- The kept counts of the links into a question (backlink_counts) read the parts of the question from text_editions.
++-- Each statement that gives a question a part or takes one away marks that question, as the triggers
++-- backlink_mark_ask_blocks_* do for ask_blocks, which stay for the build before. A link out of a part needs no mark
++-- here: it is a row of text_links, whose own triggers mark what it reaches.
++create function public.backlink_mark_text_editions() returns trigger
++language plpgsql set search_path = pg_catalog, public, pg_temp as $$
++declare
++  asks text[];
++begin
++  if tg_op = 'INSERT' then
++    select pg_catalog.array_agg(distinct r.ask_id::text) into asks
++    from new_rows r where r.ask_id is not null and r.words_in = 'item' and pg_catalog.cardinality(r.part_ids) > 0;
++  elsif tg_op = 'DELETE' then
++    select pg_catalog.array_agg(distinct r.ask_id::text) into asks
++    from old_rows r where r.ask_id is not null and r.words_in = 'item' and pg_catalog.cardinality(r.part_ids) > 0;
++  else
++    select pg_catalog.array_agg(distinct c.ask_id::text) into asks
++    from (
++      (select r.ask_id, pg_catalog.unnest(r.part_ids) from old_rows r where r.ask_id is not null and r.words_in = 'item'
++        except all select r.ask_id, pg_catalog.unnest(r.part_ids) from new_rows r where r.ask_id is not null and r.words_in = 'item')
++      union all
++      (select r.ask_id, pg_catalog.unnest(r.part_ids) from new_rows r where r.ask_id is not null and r.words_in = 'item'
++        except all select r.ask_id, pg_catalog.unnest(r.part_ids) from old_rows r where r.ask_id is not null and r.words_in = 'item')
++    ) c;
++  end if;
++  perform public.backlink_mark_links(pg_catalog.array_fill('ask'::text, array[coalesce(pg_catalog.cardinality(asks), 0)]), asks);
++  return null;
++end $$;
++
++revoke all on function public.backlink_mark_text_editions() from public;
++
++-- A save that holds the table makes this release try again, which costs less than saves that wait behind it.
++set local lock_timeout = '3s';
++
++create trigger backlink_mark_text_editions_insert after insert on public.text_editions
++  referencing new table as new_rows for each statement execute function public.backlink_mark_text_editions();
++create trigger backlink_mark_text_editions_update after update on public.text_editions
++  referencing old table as old_rows new table as new_rows for each statement execute function public.backlink_mark_text_editions();
++create trigger backlink_mark_text_editions_delete after delete on public.text_editions
++  referencing old table as old_rows for each statement execute function public.backlink_mark_text_editions();
++create trigger backlink_mark_text_editions_truncate before truncate on public.text_editions
++  for each statement execute function public.backlink_mark_truncate();
++
++-- A count is trusted only while every write marks it, those of a session that replays another database's writes too.
++alter table public.text_editions
++  enable always trigger backlink_mark_text_editions_insert,
++  enable always trigger backlink_mark_text_editions_update,
++  enable always trigger backlink_mark_text_editions_delete,
++  enable always trigger backlink_mark_text_editions_truncate;
+diff --git a/packages/envoy/internal/dispatch/store/row_security_quiet_keys_test.go b/packages/envoy/internal/dispatch/store/row_security_quiet_keys_test.go
+index 2cfd9714bb..528f6fe48f 100644
+--- a/packages/envoy/internal/dispatch/store/row_security_quiet_keys_test.go
++++ b/packages/envoy/internal/dispatch/store/row_security_quiet_keys_test.go
+@@ -31,6 +31,7 @@
+ 	"backlink_mark_links":                   getsNoRow,
+ 	"backlink_mark_message_blocks":          comparesItsColumns,
+ 	"backlink_mark_pending":                 getsNoRow,
++	"backlink_mark_text_editions":           comparesItsColumns,
+ 	"comment_list_marks_guard":              keepsTheMark,
+ 	"comment_side_table_watermark":          comparesItsColumns,
+ 	"comment_watermarks_guard":              keepsTheMark,

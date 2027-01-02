@@ -1,0 +1,1 @@
+psql 'postgres://legion_test@127.0.0.1:5433/parts_cmp?sslmode=disable' -X -f

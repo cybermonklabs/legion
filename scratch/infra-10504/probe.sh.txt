@@ -1,0 +1,5 @@
+cd $TMPDIR/infra10504-parts/work/packages/envoy && cp ../../../zz_probe_test.go internal/dispatch/api/tests/search/zz_probe_test.go
+PROBE_OUT=$TMPDIR/infra10504-parts/probe.txt DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" GOFLAGS=-p=2 GOMEMLIMIT=4GiB go test -tags testhooks -count=1 -run '^TestZZProbe$' ./internal/dispatch/api/tests/search > $TMPDIR/infra10504-parts/probe.log 2>&1; echo "exit $?"
+mv internal/dispatch/api/tests/search/zz_probe_test.go ../../../zz_probe_test.go
+grep -E "zz_probe_test.go:[0-9]+|^ok|^FAIL" $TMPDIR/infra10504-parts/probe.log | cut -c1-400 | sed -n 1,10p
+grep -E "median|same answers|no page|Execution|Planning Time|text_editions_comment_present|text_editions_ask_present|unnest covered" $TMPDIR/infra10504-parts/probe.txt | cut -c1-190

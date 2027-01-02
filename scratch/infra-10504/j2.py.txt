@@ -1,0 +1,65 @@
+import sys; sys.path.insert(0,sys.argv[1]); from conf import solve,sub
+s=open("refs/reply_blocks.go").read()
+a=s.index("	if tables.revisions() {\n		nodeID = kind.WindowOwnerKey"); b=s.index("	if errors.Is(err, pgx.ErrNoRows) {",a)
+body=s[a:b]
+inner=body[body.index("\n")+1:body.index("	} else {")]
+inner="\n".join(l[1:] if l.startswith("\t") else l for l in inner.split("\n"))
+s=s[:a]+inner+s[b:]
+s=s.replace("blocks *map[string]*model.ReplyBlock) error {\n	query, err := directReplyBlocksStatement()","origins text.Origins, blocks *map[string]*model.ReplyBlock) error {\n	query, err := directReplyBlocksStatement()")
+s=s.replace("		*blocks, err = scanReplyBlocks(rows, ItemComment, nil)","		*blocks, err = scanReplyBlocks(rows, ItemComment, nil, origins)")
+open("refs/reply_blocks.go","w").write(s)
+solve("refs/item_block_nodes.go",[
+'''	_, err := itemBlockNodes(read, item, ids, false, func(block itemBlockNode) {
+		nodes[[2]string{kind, block.node.ID}] = block.resolved()''',
+'''	const partType = `(b.edition).part_types[b.place]`
+	at := func(list string) string {
+		return `(select ` + EditionTimeSQL("dated") + ` from text_editions dated where dated.` + tables.item + ` = b.item and dated.number = (b.edition).` + list + `[b.place])`
+	}
+	maker, part, with, join := "t.author", "''", "", ""
+	words, body := partSaidSQL(kind, "t"), "null::text"
+	if kind == ItemAsk {
+		answeredBy := `(case when ` + partType + ` = '` + AskAnswerPart + `' then text_edition_answered_by(b.edition) end)`
+		maker = `case when ` + answeredBy + ` is null then t.author else jsonb_build_object('kind', 'user', 'id', ` + answeredBy + `) end`
+		part = partType
+	}
+	source := lastPartSQL(tables, "asked.node_id")
+	if !includeRemoved {
+		source = standingPartSQL(tables, "asked.node_id")
+		if kind == ItemComment {
+			with, join, words, body = presentWordsSQL(), presentWordsJoin, presentPart, `t.body`
+		}
+	}
+	storedJoin, storedColumns, seen := visibleStoredKind(kind.BlockKind(), "asked.node_id", "$2")
+	args := []any{ids, VisibilityArg(read.who)}''',
+'''	load.identity = rowIs("block", `node_id, _, _, _, _, _, _, _, _, _, _, node_project`)
+	return load, nil''',
+'''func movedPostBlockNode(nodeID string) string {
+	if rest, found := strings.CutPrefix(nodeID, string(ItemMessage)+"/"); found {
+		return string(ItemComment) + "/" + rest
+	}
+	return nodeID
+}
+
+var itemBlockNodeScopes = sync.OnceValue(func() map[ItemKind]string {
+	return map[ItemKind]string{
+		ItemAsk:     ScopeColumn(string(ItemAsk), "t.id", "$2"),
+		ItemComment: ScopeColumn(string(ItemComment), "t.id", "$2"),
+	}
+})''',
+'''	var current string
+	err := readPartTexts(ctx, q, kind, []string{nodeID}, "", func(_ string, _ []byte, words string) error { current = words; return nil })
+	return current, err'''])
+solve("refs/target_texts.go",['''		if _, err := readerAccess(who); err != nil {
+			return err
+		}
+		if err := readPartTexts(ctx, q, item, slices.Collect(maps.Keys(asked)), item.andOwned("t"), func(node string, author []byte, words string) (err error) {
+			if item == ItemComment {
+				words, err = shownPart(who, author, words)
+			}
+			for _, target := range asked[node] {
+				texts[target] = words
+			}
+			return err
+		}); err != nil {
+			return err
+		}'''])

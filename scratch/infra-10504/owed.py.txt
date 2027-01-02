@@ -1,0 +1,76 @@
+import sys
+root=sys.argv[1]+"/"
+def edit(name, pairs):
+    s=open(root+name).read()
+    for old,new,count in pairs:
+        assert s.count(old)==count,(name,s.count(old),old[:90])
+        s=s.replace(old,new)
+    open(root+name,"w").write(s)
+edit("api/apitest/item_blocks.go",[
+('select revision, owed_at is not null, body_sha256 from comment_block_state where comment_id = $1',
+ "select revision, exists (select from refs_forms_owed where kind = 'comment' and id = comment_id), body_sha256\n\t\tfrom comment_block_state where comment_id = $1",1),
+('func RequireCommentBlocks(','''// OweItemIndex owes a comment or a question its block index as a write that no index followed does.
+func OweItemIndex(t *testing.T, database *store.Store, kind refs.ItemKind, id string) {
+	t.Helper()
+	SeedExec(t, database, "owe "+string(kind)+" "+id+" its index",
+		`insert into refs_forms_owed (kind, id) values ($1, $2::uuid) on conflict (kind, id) do nothing`, string(kind), id)
+}
+
+func RequireCommentBlocks(''',1)])
+edit("api/apitest/ask_parts.go",[
+('select revision, owed_at is not null, body_sha256 from ask_block_state where ask_id = $1::uuid',
+ "select revision, exists (select from refs_forms_owed where kind = 'ask' and id = ask_id), body_sha256\n\t\tfrom ask_block_state where ask_id = $1::uuid",1)])
+c="api/tests/conversations/"
+s=open(root+c+"reply_blocks_delivery_test.go").read()
+a=s.index("func oweCommentIndex("); b=s.index("func oweMessageIndex(")
+s=s[:a]+'''const commentIndexed = `
+	select body_sha256, not exists (select from refs_forms_owed where kind = 'comment' and id = comment_id)
+	from comment_block_state where comment_id = $1`
+
+'''+s[b:]
+old='''"the owed comment after the callback", `
+		select body_sha256, owed_at is null from comment_block_state where comment_id = $1
+	`, mentioned.ID, body)'''
+assert s.count(old)==1
+s=s.replace(old,'"the owed comment after the callback", commentIndexed, mentioned.ID, body)')
+o='oweCommentIndex(t, database, mentioned.ID)'; assert s.count(o)==1
+s=s.replace(o,'apitest.OweItemIndex(t, database, refs.ItemComment, mentioned.ID)')
+o='want the stored body indexed and owed_at cleared'; assert s.count(o)==1
+s=s.replace(o,'want the stored body indexed and nothing owed')
+o="whose block state is owed, which is how rebuild-refs\n// and an older build's write leave it, and it answers"; assert s.count(o)==1
+s=s.replace(o,"that is owed its index, which is how rebuild-refs\n// and an older build's write leave it, and it answers")
+o='	"github.com/sjawhar/envoy/internal/dispatch/model"\n'; assert s.count(o)==1
+s=s.replace(o,o+'	"github.com/sjawhar/envoy/internal/dispatch/refs"\n')
+open(root+c+"reply_blocks_delivery_test.go","w").write(s)
+edit(c+"reply_quote_delivery_test.go",[
+('oweCommentIndex(t, database, mentioned)','apitest.OweItemIndex(t, database, refs.ItemComment, mentioned)',1),
+('''	const (
+		commentState = `select body_sha256, owed_at is null from comment_block_state where comment_id = $1`
+		messageState = `select body_sha256, owed_at is null from message_block_state where message_id = $1`
+	)
+''','''	const messageState = `select body_sha256, owed_at is null from message_block_state where message_id = $1`
+''',1),
+('commentState, ','commentIndexed, ',2)])
+edit("api/tests/asks/ask_block_mention_test.go",[
+('''			       (select count(*) from ask_block_state where owed_at is not null)
+			       + (select count(*) from comment_block_state where owed_at is not null)
+''',"			       (select count(*) from refs_forms_owed where kind in ('ask', 'comment'))\n",1),
+('''	if _, err := database.Pool.Exec(ctx, `update ask_block_state set owed_at = now() where ask_id = $1::uuid`, ask); err != nil {
+		t.Fatalf("mark the ask's part index owed: %v", err)
+	}
+''','	apitest.OweItemIndex(t, database, refs.ItemAsk, ask)\n',1)])
+edit("api/tests/documents/item_blocks_test.go",[
+('''	if _, err := database.Pool.Exec(context.Background(), `update comment_block_state set owed_at = now() where comment_id = $1`, comment.ID); err != nil {
+		t.Fatalf("owe the comment an index: %v", err)
+	}
+''','	apitest.OweItemIndex(t, database, refs.ItemComment, comment.ID)\n',1),
+('''	stillOwed := func(step, table, column, id string) {
+		t.Helper()
+		var owed bool
+		if err := database.Pool.QueryRow(context.Background(),
+			`select owed_at is not null from `+table+` where `+column+` = $1`, id).Scan(&owed); err != nil || !owed {''','''	stillOwed := func(step, query, id string) {
+		t.Helper()
+		var owed bool
+		if err := database.Pool.QueryRow(context.Background(), query, id).Scan(&owed); err != nil || !owed {''',1),
+('stillOwed("an owed comment", "comment_block_state", "comment_id", comment.ID)',
+ '''stillOwed("an owed comment", `select exists (select from refs_forms_owed where kind = 'comment' and id = $1::uuid)`, comment.ID)''',1)])

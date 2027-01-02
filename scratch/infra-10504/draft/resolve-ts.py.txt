@@ -1,0 +1,30 @@
+# usage: resolve-ts.py <mine> <base> <theirs> <out>: brings the reads of parts into the newest dispatch-link-reads.ts
+import re,subprocess,sys
+mine,base,theirs,out=sys.argv[1:]
+m=subprocess.run(["git","merge-file","-p","--diff3",mine,base,theirs],capture_output=True,text=True).stdout
+parts=re.split(r"(<<<<<<< .*?\n>>>>>>> [^\n]*\n)",m,flags=re.S)
+def sides(c):
+    a=re.match(r"<<<<<<< [^\n]*\n(.*?)\|\|\|\|\|\|\| [^\n]*\n(.*?)=======\n(.*?)>>>>>>> [^\n]*\n$",c,re.S); return a[1],a[3]
+take=[
+ lambda a,b:a[:a.index("  question: `select json_build_object")]+b,
+ lambda a,b:b, lambda a,b:b, lambda a,b:b,
+ lambda a,b:a+b, lambda a,b:a+b,
+ lambda a,b:b.rstrip("\n")+" +\n      `; ${took(counted)}`\n",
+ lambda a,b:b.replace("unexplained(result) ||","unexplained(result) || differing(result) ||"),
+]
+n=0
+for i in range(1,len(parts),2):
+    parts[i]=take[n](*sides(parts[i])); n+=1
+assert n==8,n
+s="".join(parts)
+s=s.replace("${times(counted)}","${took(counted)}")
+s=re.sub(r"const times = \((\w+): Result\[\]\)",r"const took = (\1: Result[])",s)
+old="const comparison = (pair: Pair, item: Item) => {\n"
+assert s.count(old)==1,s.count(old)
+s=s.replace(old,old+"""  if (isPartRead(pair.name)) {
+    const named = (side: "before" | "after") =>
+      `select * from (${bound(pair[side], item)}) raw (${numbered(pair[side].columns.length).join(", ")})`;
+    return comparedParts(pair.name, item, named("before"), named("after"));
+  }
+""")
+open(out,"w").write(s)

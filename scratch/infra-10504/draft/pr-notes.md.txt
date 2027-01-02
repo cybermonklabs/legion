@@ -1,0 +1,24 @@
+# For the text of the pull request (INFRA-10504, reads of parts)
+
+- During the rollout: a comment that the build before saves, where the edit brings back a part that an earlier edit took out, has no edition until the copy's job makes it, up to about 30 seconds later. Until then a reply to that part says that it was removed, and the comment's body says that it is not indexed. The new writer makes the edition in the save, so this cannot happen after the rollout.
+- A read at a past time leaves out the body that an edit by the build before replaced, and says why, until the copy's job has made the edition. Read from the code; an edit by this build gives the body at once (TestAnEditGivesTheBodyThatItReplacedAtACutAtOnce).
+- While the saved words have no edition, `words_revision` counts one higher, so an edit made over the words before them is refused.
+- Search, median of 100 rounds in a pod, old to new: by meaning 55.3 to 59.9 ms, comments 62.9 to 63.0, questions 47.7 to 49.5, by keyword 52.0 to 55.3.
+- After #22528 is on main: refs/node_edges.go reads part_of of a part of a comment or a question past the view graph_edges. Move it to text_editions with the other edge reads; TestNodeEdgesReadsTheLinksThatTheViewHolds checks it.
+- At the join of #21870 and main: its migrations run from 20270102062000. Each migration here that names text_links, text_editions or one of their functions (20270102043000 to 043009 now, 040000 of graph_ties) needs a number above all of them and never ahead of the clock (UTC): the prepared test database takes its time from the newest number, and each test that embeds a text then waits until its limit. Only the order counts, release 2 before release 3. The branch of the reads has no migration of its own.
+- The validator of a comment list reads the comments owed an index from refs_forms_owed (`core.CommentsOwedIndexSQL`), by their id. main read comment_block_state.owed_at, which no writer of this release sets.
+- `refs.RepairItemWindowMembership` asks text_editions and refs_forms_owed whether an item's index is ready.
+
+## The counts (written 09:05Z)
+- The counts of links into a comment or a question, and the kept counts of questions, take the parts from `text_editions`.
+- New migration `20270102085500_text_editions_mark_backlink_counts`: a part that comes or goes marks its question. The triggers on `ask_blocks` and `comment_blocks` stay for the build before and go with the old tables. The release that deletes the old tables must then also take the join with `ask_blocks` out of `backlink_mark_links`.
+- During the rollout each build trusts only the counts that its own workers stored, as with the links.
+
+## The comparison on 240 editions (two builds, statements recorded at bd1f54a5)
+- 21 reads, no row that differs. The planted change of one part is reported.
+- Not compared: the read with which the search windows of a comment are made ("the parts of a comment (3)"), since its rows have another form.
+
+## The indexes under the row policies (12:20Z)
+- As the role of requests, PostgreSQL 18.7 drops an index condition that holds a cast or an element of a list of an outer row. At `e65b54e1` every read of a part, and each of the three searches, read `text_editions` whole. Each value is now computed in a subquery with `offset 0` first (`namedPartSQL`, `partTimeSQL`, the laterals `standing` and `asked` of the search).
+- Check: `TestTheReadsOfPartsKeepTheirIndexesUnderRowPolicies` in `api/tests/graph`. Without the fences it reports 16 statements, with them none.
+- Search again with the repair, as the tables' owner (the pool of a search of the present), 300 rounds in a pod, median of the difference in a round, new over old: everything by meaning 2.7 ms (of 53.6), comments 2.0 (of 55.1), questions 4.9 (of 41.5), by keyword 4.6 (of 46.3). The fence itself is within 0.4 ms. As the role of requests the new form is 2 to 13 percent faster, since the old one loses its indexes there. These are times of the one statement of the page, not of the whole search. The rows are the same. Replaces the numbers of 100 rounds above.

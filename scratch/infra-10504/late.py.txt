@@ -1,0 +1,117 @@
+import sys
+R = sys.argv[1]
+def edit(name, pairs):
+    p = R + "/" + name; s = open(p).read()
+    for old, new in pairs:
+        assert s.count(old) == 1, (name, s.count(old), old[:100])
+        s = s.replace(old, new)
+    open(p, "w").write(s)
+edit("refs/closure.go", [
+('''		arms[index] = `select '` + string(item) + `', b.` + tables.item + `::text from ` + tables.blocks + ` b
+				where r.to_kind = '` + item.BlockKind() + `' and b.node_id = r.to_id and ` + itemBlockCurrent
+''', '''		arms[index] = `select '` + string(item) + `', b.item::text from ` + standingHolderSQL(tables, `r.to_id`) + ` b
+				where r.to_kind = '` + item.BlockKind() + `'`
+'''),
+('''				select 1 from `+tables.blocks+` b
+				cross join lateral (select x.id, x.issue_key from `+tables.items+` x where x.id = b.`+tables.item+` offset 0) x
+				where b.node_id = `+idExpr+` and `+itemBlockCurrent+` and x.issue_key = $1''', '''				select 1 from `+standingHolderSQL(tables, idExpr)+` b
+				cross join lateral (select x.id, x.issue_key from `+tables.items+` x where x.id = b.item offset 0) x
+				where x.issue_key = $1'''),
+])
+edit("refs/referenced_by.go", [
+('''coalesce(e.item, (select b.` + tables.item + ` from ` + tables.blocks + ` b
+			where b.node_id = e.other_id and ` + itemBlockCurrent + `))` +''', '''coalesce(e.item, (select b.item from ` + standingHolderSQL(tables, `e.other_id`) + ` b))` +'''),
+])
+edit("refs/edge_statement.go", [
+('''	tables, _ := kind.tables()
+	return `(select b.node_id from ` + tables.blocks''', '''	tables, _ := kind.tables()
+	if tables.revisions() {
+		return `(select ` + partNodeSQL(kind) + ` from ` + heldPartsSQL(tables, param) + ` b)`
+	}
+	return `(select b.node_id from ` + tables.blocks'''),
+('''					select 1 from comment_blocks b where b.node_id = c.replies_to_block
+					and b.comment_id::text = other_id and b.position is not null))))`)
+''', '''					select 1 from ` + standingHolderSQL(comments, "c.replies_to_block") + ` b where b.item::text = other_id))))`)
+'''),
+('''		} else {
+			sql.WriteString(` and not (kind = 'answers' and exists (
+''', '''		} else {
+			comments, _ := ItemComment.tables()
+			sql.WriteString(` and not (kind = 'answers' and exists (
+'''),
+('''			from graph_ties g where g.to_kind = ` + kind + ` and g.to_id = (select ` + id + `::text) and ` + own + listed + `
+''', '''			from graph_ties g where g.to_kind = ` + kind + ` and g.to_id = (select ` + id + `::text) and ` + own + listed + partsIn + `
+'''),
+('''		arms = `select g.kind, g.from_kind, ` + from''', '''		partsIn := ""
+		if tables, _ := item.tables(); itemBlocks && tables.revisions() {
+			own += ` and not (g.kind = 'part_of' and g.from_kind = '` + item.BlockKind() + `')`
+			partsIn = `
+			union all
+			select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text, g.dependency_kind
+			from ` + partTies(tables, heldPartsSQL(tables, blocks)) + ` where ` + source + listed
+		}
+		arms = `select g.kind, g.from_kind, ` + from'''),
+('''		for _, text := range textsOf(query, blocks, binder(&args)) {
+''', '''		if part, ok := partKind(query.Kind); ok {
+			arms += ` and g.kind <> 'part_of'
+			union all
+			select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text, g.dependency_kind
+			from ` + partTies(part, standingPartSQL(part, id)) + ` where ` + gatedEnd("g.to_kind", "g.to_id", true, seen)
+		}
+		for _, text := range textsOf(query, blocks, binder(&args)) {
+'''),
+])
+edit("refs/part_reads.go", [
+('''// presentEditionSQL is the number''', '''// heldPartsSQL is standingPartSQL of each part that the item whose uuid is param holds.
+func heldPartsSQL(tables itemTables, param string) string {
+	return `(select held.` + tables.item + ` as item, part.id as part, held as edition, part.place::integer as place
+		from text_editions held cross join unnest(held.part_ids) with ordinality part (id, place)
+		where held.` + tables.item + ` = ` + param + `::uuid and held.words_in = 'item')`
+}
+
+// partNodeSQL is the address of the part b, a row of standingPartSQL or of heldPartsSQL.
+func partNodeSQL(kind ItemKind) string {
+	return `'` + string(kind) + `/' || b.item || '#' || b.part`
+}
+
+// partTies is the edge of each of parts, rows of standingPartSQL or of heldPartsSQL, to its item, as rows g of graph_ties.
+// A read takes them beside the view and leaves out the view's own, which come from comment_blocks and ask_blocks: the view is
+// read by the address of a node, and no index of text_editions has the address of a part.
+func partTies(tables itemTables, parts string) string {
+	return `(select '` + tables.kind.BlockKind() + `', ` + partNodeSQL(tables.kind) + `, 'part_of', '` + string(tables.kind) + `', b.item::text,
+			coalesce((select ` + EditionTimeSQL("dated") + ` from text_editions dated where dated.` + tables.item + ` = b.item and dated.number = (b.edition).part_made[b.place]),
+				` + EditionTimeSQL("(b.edition)") + `, t.created_at), null::bigint, null::text
+			from ` + parts + ` b join ` + tables.items + ` t on t.id = b.item
+		) g (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq, dependency_kind)`
+}
+
+// partKind is the tables of the item kind whose parts have the node kind, where text_editions holds them.
+func partKind(nodeKind string) (itemTables, bool) {
+	for _, kind := range itemKinds {
+		if tables, _ := kind.tables(); tables.revisions() && kind.BlockKind() == nodeKind {
+			return tables, true
+		}
+	}
+	return itemTables{}, false
+}
+
+// presentEditionSQL is the number'''),
+])
+# The edges are compared with main's statement over the old tables, and then read with those tables empty.
+edit("refs/graph_test.go", [
+('''func requireMainsRows(t *testing.T, q store.Queryer, read edgesRead) {
+''', '''func requireMainsRows(t *testing.T, pool *store.Pool, read edgesRead) {
+'''),
+('''	want, _ := edgeStatementRows(t, q, recordedStatement{sql: read.main, args: read.mainArgs})
+''', '''	want, _ := edgeStatementRows(t, pool, recordedStatement{sql: read.main, args: read.mainArgs})
+'''),
+('''	got, kinds := edgeStatementRows(t, q, read.statement)
+''', '''	tx, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	refstest.EmptyOldPartTables(t, tx)
+	got, kinds := edgeStatementRows(t, tx, read.statement)
+'''),
+])

@@ -1,0 +1,53 @@
+import sys; sys.path.insert(0,sys.argv[1]); from conf import solve,sub
+solve("asof/shadows_test.go",['''		w.exec(`insert into post_body_history (message_id, body, edited_by, edited_at) values ($1, $2, $3, $4)`,
+			messageID, edit.replaced, w.encode(alice), edit.kept)
+		w.exec(`update messages set body = $2, edited_at = $3 where id = $1`, messageID, edit.body, edit.at)'''])
+solve("api/conversations/item_blocks.go",[
+'''const itemBlockRowsQuery = `
+		select c.body, e.number, e.text_sha256, e.part_ids, e.part_types, e.part_changed, array(
+				select coalesce(` + refs.EditionTimeSQL("since") + `, ` + refs.EditionTimeSQL("e") + `) from unnest(e.part_changed) with ordinality as part (changed, step)
+				left join text_editions since on since.comment_id = c.id and since.number = part.changed
+				order by part.step
+		       ), c.author, e.part_from''',
+'''		left join text_editions e on e.comment_id = c.id and e.words_in = 'item'
+		where c.id = $1`''',
+'''		stored.rows = append(stored.rows, itemBlockRow{
+			blockID: ids[index], nodeType: types[index], from: places[index], changedRevision: revisions[index], changedAt: ats[index],
+		})'''])
+solve("api/conversations/comment_queries.go",['''		if applySides, err = conversationkit.QueueCommentSideTables(ctx, &second, who, s.Deps.Origins, &who, comments); err != nil {'''])
+solve("api/core/conversationkit/reply_blocks.go",['''	"github.com/sjawhar/envoy/internal/dispatch/text"''','''func HydrateCommentReplyBlocks(ctx context.Context, q core.Queryer, who model.Actor, origins text.Origins, comments ...*model.Comment) error {'''])
+s=open("api/conversations/comment_delivery_reply.go").read()
+solve("api/conversations/comment_delivery_reply.go",["main"])
+sub("api/conversations/comment_delivery_reply.go",[("conversationkit.HydrateCommentReplyBlocks(r.Context(), tx, actor, &reply)","conversationkit.HydrateCommentReplyBlocks(r.Context(), tx, actor, s.Deps.Origins, &reply)")])
+solve("api/apitest/testserver/read_class_drive.go",["main"])
+solve("refs/reply_blocks_cost_test.go",['''	kinds := []string{string(ItemComment), string(ItemAsk)}
+	for _, table := range []string{"comments", "asks", "comment_blocks", "ask_blocks", "text_editions", "graph_nodes", "events"} {'''])
+solve("refs/statement_access_test.go",['''	"issues", "artifacts", "document_blocks", "asks", "comments", "text_editions",
+	"check_results", "components", "graph_nodes", "graph_tuples",'''])
+solve("inbox/integration/read_test.go",['''		for _, read := range []string{"text_trees", "priority_members", "artifact_reviews", "ask_followers",
+			"text_editions", "CTE entries", "CTE thread_rows", "CTE agent_rows", "CTE paged"} {'''])
+solve("outbox/limited_member_test.go",['''		`update comments set edited_at = now() where id in ('`+edited+`', '`+moved+`')`)
+	refstest.SeedEditions(t, database.Pool)'''])
+solve("api/search/searchkit/search_page.go",['''%[4]s  -- The words of a comment and of an ask, read once a row and not once for each block it covers, while
+  -- they are those of its present edition. One covered block needs none, since nothing ranks beside it.
+  left join lateral (
+    select e.part_ids, e.part_from, e.part_to, c.body || '' as words
+      from %[7]s
+     where e.comment_id = case when r.kind = 'comment' and cardinality(r.covers) > 1 then r.id::uuid end
+  offset 0) standing on true
+  left join lateral (
+    select e.part_ids, said.words
+      from text_editions e
+      join public.asks a on a.id = e.ask_id
+      cross join lateral (select text_edition_ask_words(a.question, a.options, a.answer) as words offset 0) said
+     where e.ask_id = case when r.kind = 'ask' and cardinality(r.covers) > 1 then r.id::uuid end
+       and e.words_in = 'item'
+       and text_edition_sum(array_to_string(text_edition_ask_sums(said.words, e.part_types, a.answer ->> 'user'), E'\\n')) = e.text_sha256
+  offset 0) asked on true
+  -- The block of r.covers that matched, if the row carries a window. A document's block texts are
+  -- kept per version, the latest being the current text, and a comment's and an ask's stand in
+  -- their present edition.''',
+'''          when 'comment' then (select substr(standing.words, standing.part_from[at.place] + 1,
+                                             standing.part_to[at.place] - standing.part_from[at.place])
+                                 from (select array_position(standing.part_ids, covered.block_id) as place) at)
+          when 'ask' then asked.words[array_position(asked.part_ids, covered.block_id)]'''])

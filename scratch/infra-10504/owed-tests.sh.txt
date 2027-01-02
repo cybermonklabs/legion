@@ -1,0 +1,7 @@
+cd $TMPDIR/infra10504-parts
+bash loc.sh oconv api/tests/conversations '^(TestTheLateIndexOfACommentMovesTheCommentListsValidator|TestACommentDeliveryReplyNamesABlockOfAnOwedComment|TestAMessageDeliveryReplyNamesABlockOfAnOwedMessage|TestAReplyQuoteOnAnItem.*|TestARaiseRunsAfterEveryLockItsBatchTakes|TestAReplyNamesTheBlockItAnswers|TestAnEditOverTheWords.*)$'
+bash loc.sh odocs api/tests/documents '^(TestAnOlderEdited.*|Test.*ItemBlock.*|Test.*CommentBlock.*)$'
+bash loc.sh oasks api/tests/asks '^(Test.*Part.*|Test.*Block.*|Test.*Backlink.*)$'
+bash loc.sh osearch api/tests/search '^(Test.*SearchBar.*|TestRelated.*|Test.*Deleted.*|Test.*Windows.*)$'
+bash loc.sh oreq api/tests/requests '^(TestAsOf.*Thread.*|TestAReader.*|Test.*ReIndex.*|Test.*Block.*)$'
+bash loc.sh ograph api/tests/graph '^(TestRebuildRefsConvergesOnTheLiveIndex|TestAnEditionWithNoTime.*|TestReferenceTargets.*)$'

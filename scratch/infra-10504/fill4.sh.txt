@@ -1,0 +1,7 @@
+D=$TMPDIR/infra10504-parts; T=internal/dispatch/api/tests/graph; A='postgres://legion_test@127.0.0.1:5433'; N="$A/parts_cmp4?sslmode=disable"
+psql "$A/postgres?sslmode=disable" -Xqc "drop database if exists parts_cmp4" -c "create database parts_cmp4"; psql "$N" -Xq -f $D/draft/seed3.sql > $D/fill4.psql 2>&1
+psql "$N" -XAtq -v ON_ERROR_STOP=1 -c "create table by_hand.editions_written as select * from text_editions" -c "begin; select set_config('dispatch.copy_mirrors','on',true); delete from text_editions; delete from table_copy_open; update table_copies set place='{}', copied_at=null, compared_at=null where copy='text_editions'; commit" -c "select count(*) from text_editions" -c "select count(*) from comment_blocks" -c "select count(*) from ask_blocks"
+cd $D/join/packages/envoy; cp $D/draft/zz_fill_test.go $T/
+FILL_DSN="$N" DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" GOFLAGS=-p=2 GOMEMLIMIT=4GiB go test -tags testhooks -count=1 -v -run '^TestZZFill$' ./$T > $D/fill4.log 2>&1; echo "fill exit $?"; rm $T/zz_fill_test.go
+grep -aE "zz_fill_test.go:[0-9]+|^#|zz_fill.*error" $D/fill4.log | cut -c1-300 | head -6
+psql "$N" -XAtq -c "analyze text_editions" -c "select words_in, count(*), count(text_sha256) from text_editions group by 1" -c "select count(*) from table_copy_open"

@@ -1,0 +1,3 @@
+#!/bin/bash
+# usage: prodpsql <file>: runs the file in production as the read-only login, in one read-only transaction
+exec "$TMPDIR/prod/q.sh" "$1"

@@ -1,0 +1,34 @@
+\echo @@ a part of a question at its first edition after False
+set plan_cache_mode=force_custom_plan;
+prepare p (uuid,text,integer,text) as 
+		select coalesce((select present.number from text_editions present
+		where present.ask_id = $1::uuid and present.words_in = 'item'), 0), pinned.place, pinned.words, case when pinned.words is null then pinned.body end, last.gone
+		from (select) one
+		left join lateral (
+			select held.place, text_edition_part_words(e, held.place) as words, null::text as body
+			from text_editions e
+			join asks t on t.id = e.ask_id
+			cross join lateral (select array_position(e.part_ids, $2::text) as place) held
+			where e.ask_id = $1::uuid and e.number = $3 and held.place is not null and true
+		) pinned on true
+		left join lateral (select named.item, named.part, held.edition, array_position((held.edition).part_ids, named.part) as place,
+			behind.number as gone, behind.at as gone_at
+		from (select (case when split_part(substr($4::text, 5), '#', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(substr($4::text, 5), '#', 1))::uuid end) as item,
+			split_part($4::text, '#', 2) as part
+		where starts_with($4::text, 'ask/') offset 0) named
+		cross join lateral (
+			select one as edition from text_editions one
+			where one.ask_id = named.item and one.number is not null and array_position(one.part_ids, named.part) is not null
+			order by one.number desc limit 1
+		) held
+		left join lateral (
+			select later.number, coalesce(later.at, (select prior.replaced_at from text_editions prior
+		where prior.comment_id = later.comment_id and prior.place < later.place order by prior.place desc limit 1)) as at from text_editions later
+			where later.ask_id = named.item and later.number > (held.edition).number
+			order by later.number limit 1
+		) behind on true) last on true
+	;
+explain (analyze,buffers,costs off,timing off) execute p('6f5f8dc9-a389-4a4c-9bd6-d1aeebab5794'::uuid,'b3'::text,'1'::integer,'ask/6f5f8dc9-a389-4a4c-9bd6-d1aeebab5794#b3'::text);
+explain (analyze,buffers,costs off,timing off) execute p('6f5f8dc9-a389-4a4c-9bd6-d1aeebab5794'::uuid,'b3'::text,'1'::integer,'ask/6f5f8dc9-a389-4a4c-9bd6-d1aeebab5794#b3'::text);
+explain (analyze,buffers,costs off,timing off) execute p('6f5f8dc9-a389-4a4c-9bd6-d1aeebab5794'::uuid,'b3'::text,'1'::integer,'ask/6f5f8dc9-a389-4a4c-9bd6-d1aeebab5794#b3'::text);
+deallocate p;

@@ -1,0 +1,187 @@
+\pset format unaligned
+\pset tuples_only on
+\pset pager off
+\timing off
+set default_transaction_read_only = on;
+set statement_timeout = '30s';
+set jit = off;
+prepare before_read (uuid) as 
+		select c.body, st.revision, st.owed_at is not null, st.body_sha256,
+		       b.ids, b.types, b.sums, b.positions, b.revisions, b.ats, c.author
+		from comments c
+		left join comment_block_state st on st.comment_id = c.id
+		cross join lateral (
+			select array_agg(block_id order by position) as ids, array_agg(type order by position) as types,
+			       array_agg(text_sha256 order by position) as sums, array_agg(position order by position) as positions,
+			       array_agg(changed_revision order by position) as revisions, array_agg(changed_at order by position) as ats
+			from comment_blocks where comment_id = c.id and position is not null
+		) b
+		where c.id = $1;
+\set before_mode force_custom_plan
+prepare after_read (uuid) as 
+		select c.body, e.number, e.text_sha256, e.part_ids, e.part_types, e.part_changed, array(
+				select coalesce(coalesce(since.at, (select prior.replaced_at from text_editions prior
+		where prior.comment_id = since.comment_id and prior.place < since.place order by prior.place desc limit 1)), coalesce(e.at, (select prior.replaced_at from text_editions prior
+		where prior.comment_id = e.comment_id and prior.place < e.place order by prior.place desc limit 1))) from unnest(e.part_changed) with ordinality as part (changed, step)
+				left join text_editions since on since.comment_id = c.id and since.number = part.changed
+				order by part.step
+		       ), c.author, e.part_from
+		from comments c
+		left join text_editions e on e.comment_id = c.id and e.words_in = 'item'
+		where c.id = $1;
+\set after_mode force_custom_plan
+set plan_cache_mode = :before_mode;
+\echo @first before
+explain (analyze, buffers, timing off, format json) execute before_read ('6178d287-b501-435e-a265-6bc690fafd1d');
+set plan_cache_mode = :after_mode;
+\echo @first after
+explain (analyze, buffers, timing off, format json) execute after_read ('6178d287-b501-435e-a265-6bc690fafd1d');
+set plan_cache_mode = :before_mode;
+\echo @before 0
+explain (analyze, buffers, timing off, format json) execute before_read ('6178d287-b501-435e-a265-6bc690fafd1d');
+set plan_cache_mode = :after_mode;
+\echo @after 0
+explain (analyze, buffers, timing off, format json) execute after_read ('6178d287-b501-435e-a265-6bc690fafd1d');
+set plan_cache_mode = force_custom_plan;
+\echo @rows 0
+with before_raw as materialized (select * from (
+		select c.body, st.revision, st.owed_at is not null, st.body_sha256,
+		       b.ids, b.types, b.sums, b.positions, b.revisions, b.ats, c.author
+		from comments c
+		left join comment_block_state st on st.comment_id = c.id
+		cross join lateral (
+			select array_agg(block_id order by position) as ids, array_agg(type order by position) as types,
+			       array_agg(text_sha256 order by position) as sums, array_agg(position order by position) as positions,
+			       array_agg(changed_revision order by position) as revisions, array_agg(changed_at order by position) as ats
+			from comment_blocks where comment_id = c.id and position is not null
+		) b
+		where c.id = ('6178d287-b501-435e-a265-6bc690fafd1d'::uuid)) raw (c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11)), after_raw as materialized (select * from (
+		select c.body, e.number, e.text_sha256, e.part_ids, e.part_types, e.part_changed, array(
+				select coalesce(coalesce(since.at, (select prior.replaced_at from text_editions prior
+		where prior.comment_id = since.comment_id and prior.place < since.place order by prior.place desc limit 1)), coalesce(e.at, (select prior.replaced_at from text_editions prior
+		where prior.comment_id = e.comment_id and prior.place < e.place order by prior.place desc limit 1))) from unnest(e.part_changed) with ordinality as part (changed, step)
+				left join text_editions since on since.comment_id = c.id and since.number = part.changed
+				order by part.step
+		       ), c.author, e.part_from
+		from comments c
+		left join text_editions e on e.comment_id = c.id and e.words_in = 'item'
+		where c.id = ('6178d287-b501-435e-a265-6bc690fafd1d'::uuid)) raw (c1, c2, c3, c4, c5, c6, c7, c8, c9)),
+  before as (select 1 as key, (c2)::text as revision, (c4)::text as words_sum, (coalesce(c5, '{}'))::text as parts, (coalesce(c6, '{}'))::text as part_types, (coalesce(c9, '{}'))::text as changed_revisions, (coalesce(c10, '{}'))::text as changed_at from before_raw where c2 is not null),
+  after as (select 1 as key, false as anew, (c2)::text as revision, (c3)::text as words_sum, (c4)::text as parts, (c5)::text as part_types, (c6)::text as changed_revisions, (c7)::text as changed_at from after_raw where c2 is not null)
+  select json_build_object('before', (select count(*) from before), 'after', (select count(*) from after),
+    'gone', (select count(*) from before where not exists (select from after where after.key::text = before.key::text)),
+    'come', (select count(*) from after where not exists (select from before where before.key::text = after.key::text)),
+    'anew', (select count(*) from after where anew),
+    'differs', (select json_build_object('revision', count(*) filter (where before.revision is distinct from after.revision), 'words_sum', count(*) filter (where before.words_sum is distinct from after.words_sum), 'parts', count(*) filter (where before.parts is distinct from after.parts), 'part_types', count(*) filter (where before.part_types is distinct from after.part_types), 'changed_revisions', count(*) filter (where before.changed_revisions is distinct from after.changed_revisions), 'changed_at', count(*) filter (where before.changed_at is distinct from after.changed_at)) from before join after on after.key::text = before.key::text));
+set plan_cache_mode = :after_mode;
+\echo @after 1
+explain (analyze, buffers, timing off, format json) execute after_read ('b1f1272f-d841-41c6-b5d5-a6e5f743f504');
+set plan_cache_mode = :before_mode;
+\echo @before 1
+explain (analyze, buffers, timing off, format json) execute before_read ('b1f1272f-d841-41c6-b5d5-a6e5f743f504');
+set plan_cache_mode = force_custom_plan;
+\echo @rows 1
+with before_raw as materialized (select * from (
+		select c.body, st.revision, st.owed_at is not null, st.body_sha256,
+		       b.ids, b.types, b.sums, b.positions, b.revisions, b.ats, c.author
+		from comments c
+		left join comment_block_state st on st.comment_id = c.id
+		cross join lateral (
+			select array_agg(block_id order by position) as ids, array_agg(type order by position) as types,
+			       array_agg(text_sha256 order by position) as sums, array_agg(position order by position) as positions,
+			       array_agg(changed_revision order by position) as revisions, array_agg(changed_at order by position) as ats
+			from comment_blocks where comment_id = c.id and position is not null
+		) b
+		where c.id = ('b1f1272f-d841-41c6-b5d5-a6e5f743f504'::uuid)) raw (c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11)), after_raw as materialized (select * from (
+		select c.body, e.number, e.text_sha256, e.part_ids, e.part_types, e.part_changed, array(
+				select coalesce(coalesce(since.at, (select prior.replaced_at from text_editions prior
+		where prior.comment_id = since.comment_id and prior.place < since.place order by prior.place desc limit 1)), coalesce(e.at, (select prior.replaced_at from text_editions prior
+		where prior.comment_id = e.comment_id and prior.place < e.place order by prior.place desc limit 1))) from unnest(e.part_changed) with ordinality as part (changed, step)
+				left join text_editions since on since.comment_id = c.id and since.number = part.changed
+				order by part.step
+		       ), c.author, e.part_from
+		from comments c
+		left join text_editions e on e.comment_id = c.id and e.words_in = 'item'
+		where c.id = ('b1f1272f-d841-41c6-b5d5-a6e5f743f504'::uuid)) raw (c1, c2, c3, c4, c5, c6, c7, c8, c9)),
+  before as (select 1 as key, (c2)::text as revision, (c4)::text as words_sum, (coalesce(c5, '{}'))::text as parts, (coalesce(c6, '{}'))::text as part_types, (coalesce(c9, '{}'))::text as changed_revisions, (coalesce(c10, '{}'))::text as changed_at from before_raw where c2 is not null),
+  after as (select 1 as key, false as anew, (c2)::text as revision, (c3)::text as words_sum, (c4)::text as parts, (c5)::text as part_types, (c6)::text as changed_revisions, (c7)::text as changed_at from after_raw where c2 is not null)
+  select json_build_object('before', (select count(*) from before), 'after', (select count(*) from after),
+    'gone', (select count(*) from before where not exists (select from after where after.key::text = before.key::text)),
+    'come', (select count(*) from after where not exists (select from before where before.key::text = after.key::text)),
+    'anew', (select count(*) from after where anew),
+    'differs', (select json_build_object('revision', count(*) filter (where before.revision is distinct from after.revision), 'words_sum', count(*) filter (where before.words_sum is distinct from after.words_sum), 'parts', count(*) filter (where before.parts is distinct from after.parts), 'part_types', count(*) filter (where before.part_types is distinct from after.part_types), 'changed_revisions', count(*) filter (where before.changed_revisions is distinct from after.changed_revisions), 'changed_at', count(*) filter (where before.changed_at is distinct from after.changed_at)) from before join after on after.key::text = before.key::text));
+set plan_cache_mode = :before_mode;
+\echo @before 2
+explain (analyze, buffers, timing off, format json) execute before_read ('cc985511-5bf9-40c2-bddd-ddaa59cb6963');
+set plan_cache_mode = :after_mode;
+\echo @after 2
+explain (analyze, buffers, timing off, format json) execute after_read ('cc985511-5bf9-40c2-bddd-ddaa59cb6963');
+set plan_cache_mode = force_custom_plan;
+\echo @rows 2
+with before_raw as materialized (select * from (
+		select c.body, st.revision, st.owed_at is not null, st.body_sha256,
+		       b.ids, b.types, b.sums, b.positions, b.revisions, b.ats, c.author
+		from comments c
+		left join comment_block_state st on st.comment_id = c.id
+		cross join lateral (
+			select array_agg(block_id order by position) as ids, array_agg(type order by position) as types,
+			       array_agg(text_sha256 order by position) as sums, array_agg(position order by position) as positions,
+			       array_agg(changed_revision order by position) as revisions, array_agg(changed_at order by position) as ats
+			from comment_blocks where comment_id = c.id and position is not null
+		) b
+		where c.id = ('cc985511-5bf9-40c2-bddd-ddaa59cb6963'::uuid)) raw (c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11)), after_raw as materialized (select * from (
+		select c.body, e.number, e.text_sha256, e.part_ids, e.part_types, e.part_changed, array(
+				select coalesce(coalesce(since.at, (select prior.replaced_at from text_editions prior
+		where prior.comment_id = since.comment_id and prior.place < since.place order by prior.place desc limit 1)), coalesce(e.at, (select prior.replaced_at from text_editions prior
+		where prior.comment_id = e.comment_id and prior.place < e.place order by prior.place desc limit 1))) from unnest(e.part_changed) with ordinality as part (changed, step)
+				left join text_editions since on since.comment_id = c.id and since.number = part.changed
+				order by part.step
+		       ), c.author, e.part_from
+		from comments c
+		left join text_editions e on e.comment_id = c.id and e.words_in = 'item'
+		where c.id = ('cc985511-5bf9-40c2-bddd-ddaa59cb6963'::uuid)) raw (c1, c2, c3, c4, c5, c6, c7, c8, c9)),
+  before as (select 1 as key, (c2)::text as revision, (c4)::text as words_sum, (coalesce(c5, '{}'))::text as parts, (coalesce(c6, '{}'))::text as part_types, (coalesce(c9, '{}'))::text as changed_revisions, (coalesce(c10, '{}'))::text as changed_at from before_raw where c2 is not null),
+  after as (select 1 as key, false as anew, (c2)::text as revision, (c3)::text as words_sum, (c4)::text as parts, (c5)::text as part_types, (c6)::text as changed_revisions, (c7)::text as changed_at from after_raw where c2 is not null)
+  select json_build_object('before', (select count(*) from before), 'after', (select count(*) from after),
+    'gone', (select count(*) from before where not exists (select from after where after.key::text = before.key::text)),
+    'come', (select count(*) from after where not exists (select from before where before.key::text = after.key::text)),
+    'anew', (select count(*) from after where anew),
+    'differs', (select json_build_object('revision', count(*) filter (where before.revision is distinct from after.revision), 'words_sum', count(*) filter (where before.words_sum is distinct from after.words_sum), 'parts', count(*) filter (where before.parts is distinct from after.parts), 'part_types', count(*) filter (where before.part_types is distinct from after.part_types), 'changed_revisions', count(*) filter (where before.changed_revisions is distinct from after.changed_revisions), 'changed_at', count(*) filter (where before.changed_at is distinct from after.changed_at)) from before join after on after.key::text = before.key::text));
+set plan_cache_mode = :after_mode;
+\echo @after 3
+explain (analyze, buffers, timing off, format json) execute after_read ('91a04481-cbb5-4d36-a853-2f94cfbffc37');
+set plan_cache_mode = :before_mode;
+\echo @before 3
+explain (analyze, buffers, timing off, format json) execute before_read ('91a04481-cbb5-4d36-a853-2f94cfbffc37');
+set plan_cache_mode = force_custom_plan;
+\echo @rows 3
+with before_raw as materialized (select * from (
+		select c.body, st.revision, st.owed_at is not null, st.body_sha256,
+		       b.ids, b.types, b.sums, b.positions, b.revisions, b.ats, c.author
+		from comments c
+		left join comment_block_state st on st.comment_id = c.id
+		cross join lateral (
+			select array_agg(block_id order by position) as ids, array_agg(type order by position) as types,
+			       array_agg(text_sha256 order by position) as sums, array_agg(position order by position) as positions,
+			       array_agg(changed_revision order by position) as revisions, array_agg(changed_at order by position) as ats
+			from comment_blocks where comment_id = c.id and position is not null
+		) b
+		where c.id = ('91a04481-cbb5-4d36-a853-2f94cfbffc37'::uuid)) raw (c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11)), after_raw as materialized (select * from (
+		select c.body, e.number, e.text_sha256, e.part_ids, e.part_types, e.part_changed, array(
+				select coalesce(coalesce(since.at, (select prior.replaced_at from text_editions prior
+		where prior.comment_id = since.comment_id and prior.place < since.place order by prior.place desc limit 1)), coalesce(e.at, (select prior.replaced_at from text_editions prior
+		where prior.comment_id = e.comment_id and prior.place < e.place order by prior.place desc limit 1))) from unnest(e.part_changed) with ordinality as part (changed, step)
+				left join text_editions since on since.comment_id = c.id and since.number = part.changed
+				order by part.step
+		       ), c.author, e.part_from
+		from comments c
+		left join text_editions e on e.comment_id = c.id and e.words_in = 'item'
+		where c.id = ('91a04481-cbb5-4d36-a853-2f94cfbffc37'::uuid)) raw (c1, c2, c3, c4, c5, c6, c7, c8, c9)),
+  before as (select 1 as key, (c2)::text as revision, (c4)::text as words_sum, (coalesce(c5, '{}'))::text as parts, (coalesce(c6, '{}'))::text as part_types, (coalesce(c9, '{}'))::text as changed_revisions, (coalesce(c10, '{}'))::text as changed_at from before_raw where c2 is not null),
+  after as (select 1 as key, false as anew, (c2)::text as revision, (c3)::text as words_sum, (c4)::text as parts, (c5)::text as part_types, (c6)::text as changed_revisions, (c7)::text as changed_at from after_raw where c2 is not null)
+  select json_build_object('before', (select count(*) from before), 'after', (select count(*) from after),
+    'gone', (select count(*) from before where not exists (select from after where after.key::text = before.key::text)),
+    'come', (select count(*) from after where not exists (select from before where before.key::text = after.key::text)),
+    'anew', (select count(*) from after where anew),
+    'differs', (select json_build_object('revision', count(*) filter (where before.revision is distinct from after.revision), 'words_sum', count(*) filter (where before.words_sum is distinct from after.words_sum), 'parts', count(*) filter (where before.parts is distinct from after.parts), 'part_types', count(*) filter (where before.part_types is distinct from after.part_types), 'changed_revisions', count(*) filter (where before.changed_revisions is distinct from after.changed_revisions), 'changed_at', count(*) filter (where before.changed_at is distinct from after.changed_at)) from before join after on after.key::text = before.key::text));
+\echo @end

@@ -1,0 +1,5 @@
+[{"block": "CORE-1/choice-md#d1"},
+{"block": "CORE-1/spec#r1"},
+{"block": "WORK-1/spec#r1"},
+{"block": "MORE-1/spec#r1"},
+{"block": "LAST-1/spec#r1"}]

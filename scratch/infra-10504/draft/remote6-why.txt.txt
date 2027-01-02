@@ -1,0 +1,6 @@
+* TestRebuildRefsConvergesOnTheLiveIndex
+      references_test.go:1535: rebuild report = refs.Rebuild{Documents:3, Asks:1, Comments:2, Orphans:0, Edges:6, BlocksOwed:3, ItemsOwed:3}
+* TestAnEditMovesAShapedTieAnEarlierBuildHungOnTheAskBlockToTheAsk
+      types_creatable_test.go:164: the shaped tuple from the ask's block node CORE-1/spec#a1 to CORE-1/spec#r1 still stands after this build's edit
+* TestEachReadOfLinksReadsTheLinksOfItsNodeAlone
+      text_links_plans_test.go:114: ERROR: null value in column "created_version" of relation "block_refs" violates not-null constraint (SQLSTATE 23502)

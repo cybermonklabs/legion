@@ -1,0 +1,6 @@
+# usage: remote7.sh <full pushed sha> <out name> <labels under internal/dispatch...>
+# Two runs of half the targets: one pod with all of them was so busy that 35 tests hit their deadline.
+P=//packages/envoy/internal/dispatch; sha=$1; out=$2; shift 2; A=()
+for t in "$@"; do A+=(--bazel "$P/$t"); done
+"$LEGION_REMOTE_TEST" --ref "$sha" --owner engineering --project infra --cpus 32 --cpu-request 24 --mem 96Gi "${A[@]}" --out $TMPDIR/infra10504-parts/$out.log > $TMPDIR/infra10504-parts/$out.out 2>&1; echo "exit $?"
+grep -aE "^(FAIL|TIMEOUT|FLAKY): |^Executed|no such target" $TMPDIR/infra10504-parts/$out.log | sed 's/ (Exit.*//;s/ (Summary.*//;s#//packages/envoy/internal/dispatch/##' | cut -c1-120 | sort -u | sed -n 1,50p

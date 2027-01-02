@@ -1,0 +1,42 @@
+import sys; sys.path.insert(0,sys.argv[1]); from conf import solve,sub
+solve("refs/reply_blocks.go",[
+'''// (itemTables); a reply is a comment, to a comment's block and to an ask's part alike, and a
+// message's replies and blocks are those of the comment with the same id. A block belongs to an
+// item in its reply's own thread, so its reference is addressed under the reply's owner (as
+// itemBlockParent addresses the reply's parent). Text is the excerpt that BlockExcerpt cuts under
+// origins, the server's. A removed block reads the last text it held. A block of a comment carries
+// the post's EditedAt, read from the item row the block belongs to, so a read of the reply alone
+// says its parent was edited. A block of a post its author deleted reads removed with no text
+// (notDeletedSQL), and carries the post's delete mark, read from the same row.''',
+'''// DirectReplyBlocks is ReplyBlocks for the posts of direct conversations, for the reader of visibility (access.VisibilityArgument): a
+// reply to a post that this reader may not read gets no block.
+func DirectReplyBlocks(ctx context.Context, q store.Queryer, who model.Actor, visibility []byte, replyIDs []string, origins text.Origins) (map[string]*model.ReplyBlock, error) {
+	query, err := directReplyBlocksStatement()''',
+'''	return scanReplyBlocks(rows, ItemComment, nil, origins)
+}
+
+func directReplyBlocksStatement() (string, error) {
+	blocks, err := ReplyBlocksStatement(ItemComment)
+	return blocks + `
+		  and ` + access.PostClause("post", "$3"), err''',
+'''		from comments r
+		join lateral `+lastPartSQL(tables, "r.replies_to_block")+` b on true
+		cross join lateral (select one.* from ` + tables.items + ` one where one.id = b.item offset 0) post
+		cross join lateral (select case when ` + notDeletedSQL(kind, "post") + ` then ` + partSaidSQL(kind, "post") + ` end as words offset 0) said` + joins + `''',
+'''// ScanReplyBlock reads one row of ReplyBlocksStatement(kind): the reply's id and the block it names.
+func ScanReplyBlock(row pgx.Row, kind ItemKind, seesStatusProject func(string) bool, origins text.Origins) (string, *model.ReplyBlock, error) {''',
+'''	if err := row.Scan(append([]any{&replyID, &block.Node, &block.BlockID, &place, &said, &whole, &block.Removed, &itemID, &issueKey, &project, &slug, &quote, &occurrence, &generatedBody}, marks.targets()...)...); err != nil {''',
+'''	words, _ := partWords(said, whole, place)
+	block.Text = BlockExcerpt(words, origins)
+	stored := quote != nil'''])
+s=open("refs/reply_blocks.go").read()
+a=s.index("	block, words, item := tables.blocks+` b on b.node_id"); b=s.index("	return `\n		select r.id::text, r.replies_to_block, ` + words")
+s=s[:a]+s[b:]; open("refs/reply_blocks.go","w").write(s)
+sub("refs/reply_blocks.go",[
+("		select r.id::text, r.replies_to_block, ` + words + `, ` + item + `::text,\n",
+ "		select r.id::text, r.replies_to_block, b.part, b.place, said.words,\n		       case when said.words is null and b.gone is null and ` + notDeletedSQL(kind, \"post\") + ` then ` + wholeBodySQL(kind, \"post\") + ` end, b.gone is not null, b.item::text,\n"),
+("VisibleKind(string(kind), item+\"::text\", \"$2\")","VisibleKind(string(kind), \"b.item::text\", \"$2\")")])
+solve("refs/words_revision.go",['''// it. It is null for the name message, whose form of a comment carries none.
+//
+// Words that no edition holds yet, as after a save that the triggers left to the copy's job, count as the next
+// revision. An edit made over the words before them is refused then, and one made over them is not.'''])

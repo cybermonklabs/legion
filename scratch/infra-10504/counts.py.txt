@@ -1,0 +1,255 @@
+# The counts of the links into a node, and the kept counts of questions, take parts from text_editions.
+# usage: counts.py <dispatch dir>   (after late2.py)
+import sys, re
+R = sys.argv[1]
+def edit(name, pairs):
+    p = R + "/" + name; s = open(p).read()
+    for old, new in pairs:
+        assert s.count(old) == 1, (name, s.count(old), old[:120])
+        s = s.replace(old, new)
+    open(p, "w").write(s)
+edit("refs/part_reads.go", [
+("""// heldPartsSQL is standingPartSQL of each part that the item whose uuid is param holds.
+func heldPartsSQL(tables itemTables, param string) string {""",
+"""// heldPartsSQL is standingPartSQL of each part that the items hold whose uuid passes itemIs, the tail of a test.
+func heldPartsSQL(tables itemTables, itemIs string) string {"""),
+("""		where held.` + tables.item + ` = ` + param + `::uuid and held.words_in = 'item')`""",
+"""		where held.` + tables.item + itemIs + ` and held.words_in = 'item')`"""),
+])
+p = R + "/refs/edge_statement.go"; s = open(p).read()
+s = s.replace("heldPartsSQL(tables, param)", "heldPartsSQL(tables, ` = `+param+`::uuid`)").replace("heldPartsSQL(comments, param)", "heldPartsSQL(comments, ` = `+param+`::uuid`)")
+assert s.count("heldPartsSQL(tables, blocks)") == 1
+s = s.replace("heldPartsSQL(tables, blocks)", "heldPartsSQL(tables, ` = `+blocks+`::uuid`)")
+open(p, "w").write(s)
+
+edit("refs/backlink_counts.go", [
+("""		tables, _ := item.tables()
+		target := backlinkTarget{kind: item.BlockKind(), blocks: tables.blocks, item: tables.item, one: one}
+		atBlocks, ok := backlinkTargetArms(target, excludeKinds)
+""", """		atBlocks, ok := backlinkTargetArms(backlinkTarget{kind: item.BlockKind(), partsOf: item, one: one}, excludeKinds)
+"""),
+("""kind: ItemMessage.BlockKind(), blocks: "comment_blocks", item: "comment_id", movedBlocks: true, one: one,""",
+ """kind: ItemMessage.BlockKind(), partsOf: ItemComment, movedBlocks: true, one: one,"""),
+("""// unless blocks names an item's blocks table and item the column of it that names the item, when
+// each arm counts the item holding the current block its edge points at instead, because that
+// item's own read lists the edge (readEdgeRows). movedBlocks says the edges point at the blocks
+// of the message a comment is, each named as the message's block of the comment block's id
+// (partAddress), and movedNodes that the addresses bound are comment blocks whose edges point at
+// the message's block of the same id (addressed, countedAt).
+type backlinkTarget struct {
+	kind        string
+	blocks      string
+	item        string
+""", """// unless partsOf names a kind of item, when each arm counts the item of that kind holding the
+// current block its edge points at instead, because that item's own read lists the edge
+// (readEdgeRows). movedBlocks says the edges point at the blocks of the message a comment is, each
+// named as the message's block of the comment block's id (heldParts), and movedNodes that the
+// addresses bound are comment blocks whose edges point at the message's block of the same id
+// (addressed, countedAt).
+type backlinkTarget struct {
+	kind        string
+	partsOf     ItemKind
+"""),
+])
+p = R + "/refs/backlink_counts.go"; s = open(p).read()
+a = s.index("func (t backlinkTarget) partAddress() string {")
+b = s.index("// addressed is the test every arm is keyed on:")
+s = s[:a] + """// heldParts is one row of each part that the items of the kind bound as $1 hold: item, the uuid of the item, and
+// node_id, the address of the part.
+func (t backlinkTarget) heldParts(kind ItemKind) string {
+	tables, _ := kind.tables()
+	items := ` = ` + store.CanonicalUUID(`$1`)
+	if !t.one {
+		items = ` = any(array(select ` + store.CanonicalUUID(`address`) + ` from ` + boundAddresses + ` address))`
+	}
+	if t.movedBlocks {
+		kind = ItemMessage
+	}
+	return `(select b.item, ` + partNodeSQL(kind) + ` as node_id from ` + heldPartsSQL(tables, items) + ` b)`
+}
+
+// read is how an arm whose rows point at the address toID is written for the target: the address
+// the arm counts, the join that reaches it, the predicate that keys the arm on the addresses
+// bound as $1, and the expression the arm's own test of the address is written over. An arm over
+// an item's parts reads the item's present edition by its key and is keyed on the address of each
+// part that it holds, so its test of the address is written over that address too, which leaves the
+// arm's other relation keyed on the join alone.
+func (t backlinkTarget) read(toID string) (counted, join, keyed, address string) {
+	if t.partsOf == "" {
+		return t.countedAt(toID), "", toID + t.addressed(), toID
+	}
+	return `part.item::text`, ` cross join ` + t.heldParts(t.partsOf) + ` part`, `part.node_id = ` + toID, `part.node_id`
+}
+
+// readOnce is an arm whose rows a subquery of its own reads, as the target counts it: the whole
+// select of the address the arm counts, over the subquery's rows named r, keeping the rows that
+// pass where, the arm's own predicate. rows is the subquery, given the test its rows' to_id must
+// pass, which keys it on the far end: the addresses bound as $1 for a node's own count, and, for a
+// count over an item's parts, the address of each part that the item holds (heldParts), which a
+// lateral join gives it one part at a time. So the subquery reads one node's rows wherever it
+// stands, and never every row of its kind.
+func (t backlinkTarget) readOnce(rows func(toIDIs string) string, where string) string {
+	if t.partsOf == "" {
+		return `select ` + t.countedAt(`r.to_id`) + ` from (` + rows(t.addressed()) + `) r where ` + where
+	}
+	return `select part.item::text from ` + t.heldParts(t.partsOf) + ` part cross join lateral (` + rows(` = part.node_id`) + `) r where ` + where
+}
+
+// boundAddresses is the rows of the addresses bound as $1, for a target of two or more.
+const boundAddresses = `unnest($1::text[])`
+
+""" + s[b:]
+open(p, "w").write(s)
+edit("refs/backlink_counts.go", [
+("""` from unnest($1::text[]) address))`
+	case t.one:""", """` from ` + boundAddresses + ` address))`
+	case t.one:"""),
+("""	// named is the node_kind column of an arm whose own row holds the edge whether or not it names
+""", """	// parts is the kind of item whose present parts are the arm's own relation, aliased part (heldParts),
+	// of an arm that names no from.
+	parts ItemKind
+	// named is the node_kind column of an arm whose own row holds the edge whether or not it names
+"""),
+("""	counted, join, keyed, address := target.read(a.toID)
+	where := a.where
+""", """	counted, join, keyed, address := target.read(a.toID)
+	from := a.from
+	if a.parts != "" {
+		from = target.heldParts(a.parts) + ` part`
+	}
+	where := a.where
+"""),
+("""	read := `select ` + counted + ` from ` + a.from + join +""", """	read := `select ` + counted + ` from ` + from + join +"""),
+("""		// ask_blocks_ask_id_text. The view's arm counts a current part only, so this one carries
+		// its position filter.
+		{kind: "part_of", from: `ask_blocks b`, alias: "b", where: `b.position is not null`, toID: `b.ask_id::text`,
+			fromKind: "ask_block", fromID: `b.node_id`},
+""", """		// text_editions_ask_present.
+		{kind: "part_of", parts: ItemAsk, alias: "part", toID: `part.item::text`, fromKind: "ask_block", fromID: `part.node_id`},
+"""),
+("""		// comment_blocks_comment_id_text. The view's arm counts a current block only, so this
+		// one carries its position filter.
+		{kind: "part_of", from: `comment_blocks b`, alias: "b", where: `b.position is not null and not ` + directPost(`b.comment_id`), toID: `b.comment_id::text`,
+			fromKind: "comment_block", fromID: `b.node_id`},
+""", """		// text_editions_comment_present.
+		{kind: "part_of", parts: ItemComment, alias: "part", where: `not ` + directPost(`part.item`), toID: `part.item::text`,
+			fromKind: "comment_block", fromID: `part.node_id`},
+"""),
+])
+edit("refs/link_backlink_counts.go", [
+("""	if target.blocks != "" {
+		counted, keyed := target.currentBlockOfItem()
+		links = `select part.item as to_id, r.kind, r.id, r.address, r.comment from (
+				select ` + counted + ` as item, ` + target.partAddress() + ` as linked from ` + target.blocks + ` part where ` + keyed + `
+				offset 0
+			) part
+			cross join lateral (` + into(` = part.linked`) + ` offset 0) r`
+""", """	if target.partsOf != "" {
+		links = `select part.item::text as to_id, r.kind, r.id, r.address, r.comment from (select * from ` + target.heldParts(target.partsOf) + ` held offset 0) part
+			cross join lateral (` + into(` = part.node_id`) + ` offset 0) r`
+"""),
+])
+edit("refs/kept_counts.go", [
+(""""artifacts", "ask_blocks", "comment_blocks", "comments", "document_blocks", "graph_nodes", "graph_tuples", "text_links",""",
+ """"artifacts", "comments", "document_blocks", "graph_nodes", "graph_tuples", "text_editions", "text_links","""),
+("""		live = strings.ReplaceAll(live, `any($1)`, `any((select missing.ids from missing)::text[])`)
+""", """		live = strings.NewReplacer(`any($1)`, `any((select missing.ids from missing)::text[])`,
+			boundAddresses, `unnest((select missing.ids from missing)::text[])`).Replace(live)
+"""),
+])
+edit("refs/link_backlink_counts.go", [
+("""	if target.blocks == "" && """, """	if target.partsOf == "" && """),
+])
+edit("refs/text_links_write.go", [
+("""				select from ask_blocks q where q.ask_id = $2::uuid and q.block_id = h.block_id and q.type = '` + AskQuestionPart + `'))`""",
+"""				select from text_editions e cross join unnest(e.part_ids, e.part_types) as part (id, type)
+				where e.ask_id = $2::uuid and e.words_in = 'item' and part.id = h.block_id and part.type = '` + AskQuestionPart + `'))`"""),
+])
+edit("refs/kept_counts_worker.go", [
+("""var keptCountKeysSQL = func() string {
+""", """var keptCountKeysSQL = func() string {
+	asks, _ := ItemAsk.tables()
+"""),
+("""			select 'ask_block', p.node_id from ask_blocks p where p.ask_id::text = $1::text
+""", """			select 'ask_block', ` + partNodeSQL(ItemAsk) + ` from ` + heldPartsSQL(asks, ` = `+store.CanonicalUUID(`$1::text`)) + ` b
+"""),
+("""// of: a graph node by every link whose source it is, a block row of an item by its links, a
+// document block by its links,""", """// of: a graph node by every link whose source it is, a document block by its links,"""),
+("""		`select 'ask_block', t.key from pending_taken t where t.kind = 'ask_block_target'`,
+""", ""),
+("""			`select l.to_kind, l.to_id from pending_item i join text_links l on i.kind = '`+block+`_row'
+				and l.from_kind = '`+string(kind)+`' and l.from_id = i.item::uuid and l.block_id = i.block`,
+""", ""),
+("""		), pending_item (kind, item, block) as (
+			select t.kind, split_part(t.key, '/', 1), substr(t.key, strpos(t.key, '/') + 1) from pending_taken t where t.kind like '%_block_row'
+""", ""),
+("""
+				union all
+				select p.ask_id::text from pending_linked l join ask_blocks p on p.node_id = l.to_id
+				where l.to_kind in ('ask_block', 'block') and l.to_id like 'ask/%'
+""", """
+"""),
+])
+M = R + "/store/migrations/20270102085500_text_editions_mark_backlink_counts"
+open(M + ".up.sql", "w").write("""-- 20270102085500_text_editions_mark_backlink_counts.up.sql — a part that comes or goes marks the count of its question.
+--
+-- The kept counts of the links into a question (backlink_counts) read the parts of the question from text_editions.
+-- Each statement that gives a question a part or takes one away marks that question, as the triggers
+-- backlink_mark_ask_blocks_* do for ask_blocks, which stay for the build before. A link out of a part needs no mark
+-- here: it is a row of text_links, whose own triggers mark what it reaches.
+create function public.backlink_mark_text_editions() returns trigger
+language plpgsql set search_path = pg_catalog, public, pg_temp as $$
+declare
+  asks text[];
+begin
+  if tg_op = 'INSERT' then
+    select pg_catalog.array_agg(distinct r.ask_id::text) into asks
+    from new_rows r where r.ask_id is not null and r.words_in = 'item' and pg_catalog.cardinality(r.part_ids) > 0;
+  elsif tg_op = 'DELETE' then
+    select pg_catalog.array_agg(distinct r.ask_id::text) into asks
+    from old_rows r where r.ask_id is not null and r.words_in = 'item' and pg_catalog.cardinality(r.part_ids) > 0;
+  else
+    select pg_catalog.array_agg(distinct c.ask_id::text) into asks
+    from (
+      (select r.ask_id, pg_catalog.unnest(r.part_ids) from old_rows r where r.ask_id is not null and r.words_in = 'item'
+        except all select r.ask_id, pg_catalog.unnest(r.part_ids) from new_rows r where r.ask_id is not null and r.words_in = 'item')
+      union all
+      (select r.ask_id, pg_catalog.unnest(r.part_ids) from new_rows r where r.ask_id is not null and r.words_in = 'item'
+        except all select r.ask_id, pg_catalog.unnest(r.part_ids) from old_rows r where r.ask_id is not null and r.words_in = 'item')
+    ) c;
+  end if;
+  perform public.backlink_mark_links(pg_catalog.array_fill('ask'::text, array[coalesce(pg_catalog.cardinality(asks), 0)]), asks);
+  return null;
+end $$;
+
+revoke all on function public.backlink_mark_text_editions() from public;
+
+-- A save that holds the table makes this release try again, which costs less than saves that wait behind it.
+set local lock_timeout = '3s';
+
+create trigger backlink_mark_text_editions_insert after insert on public.text_editions
+  referencing new table as new_rows for each statement execute function public.backlink_mark_text_editions();
+create trigger backlink_mark_text_editions_update after update on public.text_editions
+  referencing old table as old_rows new table as new_rows for each statement execute function public.backlink_mark_text_editions();
+create trigger backlink_mark_text_editions_delete after delete on public.text_editions
+  referencing old table as old_rows for each statement execute function public.backlink_mark_text_editions();
+create trigger backlink_mark_text_editions_truncate before truncate on public.text_editions
+  for each statement execute function public.backlink_mark_truncate();
+
+-- A count is trusted only while every write marks it, those of a session that replays another database's writes too.
+alter table public.text_editions
+  enable always trigger backlink_mark_text_editions_insert,
+  enable always trigger backlink_mark_text_editions_update,
+  enable always trigger backlink_mark_text_editions_delete,
+  enable always trigger backlink_mark_text_editions_truncate;
+""")
+open(M + ".down.sql", "w").write("""-- 20270102085500_text_editions_mark_backlink_counts.down.sql — an operator runs this by hand. No release asks for it: an
+-- image rollback needs no down file, since the build before counts by its own triggers.
+-- The last statement deletes the version row.
+set local lock_timeout = '500ms';
+""" + "".join(f"drop trigger if exists backlink_mark_text_editions_{e} on public.text_editions;\n" for e in ("insert", "update", "delete", "truncate")) + "drop function if exists public.backlink_mark_text_editions();\ndelete from schema_migrations where version = 20270102085500;\n")
+import re
+p = R + "/refs/kept_counts.go"; kept = open(p).read()
+kept, found = re.subn(r'(keptCountManifest\s*=\s*")[0-9a-f]{32}"', r'\g<1>370ee22bed8b8b43b868a2d983211e4e"', kept)
+assert found == 1, found
+open(p, "w").write(kept)

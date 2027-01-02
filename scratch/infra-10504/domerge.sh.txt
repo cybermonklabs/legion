@@ -1,0 +1,8 @@
+# usage: domerge.sh <parts-read head> <links head>: makes the merge in `real` from the scripts
+set -e
+B=$TMPDIR/infra10504-parts; cd $B/real
+jj new "$1" "$2" 2>&1 | tail -12 | cut -c1-120
+D=packages/envoy/internal/dispatch
+python3 -I $B/l2.py . ; python3 -I $B/late2.py $D; python3 -I $B/counts.py $D; python3 -I $B/counts_tests.py $D > /dev/null
+grep -rl "^<<<<<<< conflict" packages/envoy --include=*.go --include=*.bazel --include=*.md --include=*.sql || true
+gofmt -l packages/envoy/internal/dispatch packages/envoy/cmd

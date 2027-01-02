@@ -1,0 +1,22 @@
+import re,sys
+pat=sys.argv[2]; n=int(sys.argv[3]) if len(sys.argv)>3 else 6
+cur=None; out={}; strip=lambda l:l.replace('\x16','')
+for line in map(strip,open(sys.argv[1],errors='replace')):
+    m=re.match(r'=+ Test output for (//\S+):',line)
+    if m: cur=m.group(1); out.setdefault(cur,[]); continue
+    if re.match(r'={60,}',line): cur=None
+    if cur: out[cur].append(line.rstrip('\n'))
+for t,ls in out.items():
+    if not re.search(pat,t): continue
+    print('##',t.split('/dispatch/')[-1])
+    test=None; seen={}
+    for i,l in enumerate(ls):
+        m=re.match(r'=== (?:NAME|RUN|CONT)\s+(\S*)',l)
+        if m: test=m.group(1) or test; continue
+        m=re.match(r'\s*--- FAIL: (\S+)',l)
+        if m: print('  FAIL',m.group(1)); continue
+        if 'panic: test timed out' in l: print('  TIMEOUT',ls[i+1:i+4])
+        if re.search(r'\.go:\d+: ',l) and not re.search(r'cloned from|INFO|WARN|ERROR dispatch|write_work_test',l):
+            k=re.sub(r'[0-9a-f]{8}-[0-9a-f-]{27}','<id>',l.strip())
+            if seen.setdefault(test,0)<n: print('      [%s] %s'%((test or '')[:50],k[:330]))
+            seen[test]+=1

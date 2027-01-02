@@ -1,0 +1,10 @@
+import json
+line = ("**Reads that the list above lacks,** found on 2 January at `3927d914f2` by a search for `node_id`, for the names of all seven old tables and for `tables()`, "
+ "and by a search of the functions, views and triggers of a migrated database:\n\n"
+ "- The reader of the parts builds these: `asks/rows/logins.go` (`QuotedSQL`), `refs/edge_statement.go` (`replies_to_block`, and the parts of one item), "
+ "`refs/referenced_by.go` (`referencedByItemBlockTest`), `refs/reasoning_nodes.go` (`pinnedParentSQL` and the parent of a node), "
+ "`refs/source_access.go` (`itemBlockSourceReadable`), `refs/words_revision.go` (the public number of the edition), and `api/search/searchkit/search_page.go`, where the join that the list gives for `search.go` stands.\n"
+ "- **The view `graph_edges`** reads `comment_blocks` and `ask_blocks`. It changes in a migration, on top of what the links do to it.\n"
+ "- With the writers and marks go the database functions `backlink_mark_ask_blocks`, `backlink_mark_links` and `item_blocks_owe`, and the triggers `backlink_mark_*` on `comment_blocks` and `ask_blocks`.\n\n"
+ "The same search runs again before the old tables go.")
+print(json.dumps([{"op": "insert", "after": "(the query stands in the technical plan).", "markdown": line}]))

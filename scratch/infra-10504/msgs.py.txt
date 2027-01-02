@@ -1,0 +1,14 @@
+import re,sys
+pat=sys.argv[2]; n=int(sys.argv[3]); cur=None; buf={}
+noise=re.compile(r'cloned from|INFO|level=|WARN|ERROR dispatch|write_work_test|storetest: (shared|templ)|goroutine stacks|^\s+(github|testing|runtime|packages|GOROOT|main|os/)|^\s*$|=== |--- (PASS|SKIP)|VACUUM|load signal|blocks of the catalogs|shared buffers')
+ls=[l.rstrip('\n').replace('\x16','') for l in open(sys.argv[1],errors='replace')]
+start=None
+for i,l in enumerate(ls):
+    m=re.match(r'=+ Test output for (//\S+):',l)
+    if m: cur=m.group(1); start=i; continue
+    if re.match(r'={60,}',l): cur=None
+    m=re.match(r'\s*--- FAIL: (\S+)',l)
+    if cur and m and re.search(pat,cur+' '+m.group(1)):
+        k=[x for x in ls[max(start,i-400):i] if not noise.search(x)][-n:]
+        print('##',cur.split('/dispatch/')[-1],m.group(1))
+        for x in k: print('   ',x[:420])

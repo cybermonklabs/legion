@@ -1,0 +1,38 @@
+import sys; sys.path.insert(0,sys.argv[1]); from conf import solve,sub
+sub("api/conversations/item_blocks.go",[
+("	if stored.owed || stored.bodySHA256 == nil ||","	if stored.bodySHA256 == nil ||"),
+('''		if kind == refs.ItemComment {
+			characterAt += utf8.RuneCountInString(indexedBody[countedTo:indexed[index].From])
+			countedTo = indexed[index].From
+			if row.nodeType != indexed[index].Type || row.from != nil && *row.from != characterAt {
+				return nil, false, nil
+			}
+		} else if row.position != index || row.textSHA256 != indexed[index].Hash {
+			return nil, false, nil
+		}
+''','''		characterAt += utf8.RuneCountInString(indexedBody[countedTo:indexed[index].From])
+		countedTo = indexed[index].From
+		if row.nodeType != indexed[index].Type || row.from != nil && *row.from != characterAt {
+			return nil, false, nil
+		}
+'''),
+("	owed         bool\n",""),
+('''	blockID, nodeType, textSHA256 string
+	position                      int
+	from                          *int
+	changedRevision               *int
+	changedAt                     *time.Time
+''','''	blockID, nodeType string
+	from              *int
+	changedRevision   *int
+	changedAt         *time.Time
+'''),
+('''	var ids, types, sums []string
+	var positions []int
+''','''	var ids, types []string
+'''),
+('''	err := row.Scan(&stored.body, &stored.revision, &stored.owed, &stored.bodySHA256,
+		&ids, &types, &sums, &positions, &revisions, &ats, &authorJSON, &places)''','''	err := row.Scan(&stored.body, &stored.revision, &stored.bodySHA256, &ids, &types, &revisions, &ats, &authorJSON, &places)''')])
+s=open("api/apitest/routedrives/read_class_drive.go").read()
+o="apitest.StatementOf(`\\bleft\\s+join\\s+comment_block_state\\b`)"; assert s.count(o)==2
+open("api/apitest/routedrives/read_class_drive.go","w").write(s.replace(o,"apitest.StatementOf(`\\bleft\\s+join\\s+text_editions\\s+e\\s+on\\s+e\\.comment_id\\s*=\\s*c\\.id\\b`)"))

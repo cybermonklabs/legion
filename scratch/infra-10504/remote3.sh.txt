@@ -1,0 +1,6 @@
+# usage: remote3.sh <full pushed sha>: the targets that failed or ran out of time at 970b40ad, and the writer's own
+P=//packages/envoy/internal/dispatch; A=()
+for t in $(grep -aoE "FAIL: //[^ ]+" $TMPDIR/infra10504-parts/remote2.log | sed -E 's/FAIL: //; s/_shard_[0-9]+$//' | sort -u) $P/refs:refs_test; do A+=(--bazel "$t"); done
+A+=(--bazel //packages/envoy/cmd/dispatch:openapi_check)
+"$LEGION_REMOTE_TEST" --ref "$1" --owner engineering --project infra --cpus 32 --cpu-request 24 --mem 96Gi "${A[@]}" --out $TMPDIR/infra10504-parts/remote3.log > $TMPDIR/infra10504-parts/remote3.out 2>&1; echo "exit $?"
+grep -aE "^(FAIL|TIMEOUT|FLAKY): |^Executed|no such target|ERROR" $TMPDIR/infra10504-parts/remote3.log | cut -c1-160 | sort -u | sed -n 1,40p

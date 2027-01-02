@@ -1,0 +1,8 @@
+# records the statements of both builds and dumps a seeded database
+B=$TMPDIR/infra10504-parts; cd $B/join/packages/envoy; T=internal/dispatch/api/tests/graph
+cp $B/draft/link_reads_test.go $B/draft/zz_dump_test.go $T/
+export DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" GOFLAGS=-p=2 GOMEMLIMIT=4GiB
+LINK_READS_OUT=$B/draft/after.json DUMP_OUT=$B/draft/seed.sql go test -tags testhooks -count=1 -run '^(TestTheReadsOfLinksSendTheirStatements|TestZZDump)$' ./$T > $B/rec.log 2>&1; echo "after exit $?"
+LINK_READS_OUT=$B/draft/before-reads.json go test -overlay $B/draft/before-join.json -tags testhooks -count=1 -run '^TestTheReadsOfLinksSendTheirStatements$' ./$T > $B/recb.log 2>&1; echo "before exit $?"
+mv $T/link_reads_test.go $T/zz_dump_test.go $B/draft/
+grep -ahE "_test.go:[0-9]+|^#|\.go:[0-9]+:[0-9]+:" $B/rec.log $B/recb.log | grep -v cloned | cut -c1-300 | sed -n 1,12p; ls -la $B/draft/*.json $B/draft/seed.sql | awk '{print $5,$9}'

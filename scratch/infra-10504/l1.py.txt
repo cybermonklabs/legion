@@ -1,0 +1,15 @@
+# solves the conflicts of the scratch merge with the reads of links; run with the root of the checkout
+import sys,re
+R=sys.argv[1]+"/packages/envoy/"
+def put(path, make):
+    L=open(R+path).read().split("\n")
+    i=next(k for k,l in enumerate(L) if l.startswith("<<<<<<< conflict")); j=next(k for k,l in enumerate(L) if l.startswith(">>>>>>> conflict"))
+    L[i:j+1]=make(L[i+1:j]); open(R+path,"w").write("\n".join(L))
+def snap(block):
+    a=next(k for k,l in enumerate(block) if l.startswith("+++++++ ")); b=next((k for k in range(a+1,len(block)) if block[k].startswith("%%%%%%% ")),len(block))
+    return block[a+1:b]
+put("ARCHITECTURE.md", snap)
+put("cmd/dispatch-seed/settle.go", lambda b: ["\t       (select count(*) from refs_forms_owed where kind in ('comment', 'ask'))`"])
+put("internal/dispatch/refs/BUILD.bazel", lambda b: snap(b)+['        "text_links.go",'])
+put("internal/dispatch/refs/refstest/BUILD.bazel", lambda b: snap(b)+['        "text_links.go",'])
+put("internal/dispatch/refs/item_blocks.go", lambda b: [l.replace("in graph_edges and refs:","in graph_ties and text_links:") for l in snap(b)])

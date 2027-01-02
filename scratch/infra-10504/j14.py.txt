@@ -1,0 +1,56 @@
+import sys; sys.path.insert(0,sys.argv[1]); from conf import sub
+sub("refs/item_windows_owed_test.go",[("			      and w.block_state = ` + itemBlockState + `\n","			      and w.block_state = coalesce(s.body_sha256, '')\n"),
+("compares as '' (itemBlockState's coalesce)","compares as ''"),
+('''				driving:      tables.state,
+				probed:       []string{tables.blocks},
+				owedIndex:    tables.state + "_windows_owed",
+				otherIndexes: []string{tables.state + "_pkey", tables.state + "_owed"},
+			}
+			if tables.revisions() {
+				read.driving, read.probed = RefsFormsOwed.Table(), nil
+				read.owedIndex, read.otherIndexes = "refs_forms_owed_pkey", []string{"refs_forms_owed_enqueued"}
+			}
+''','''				driving:      RefsFormsOwed.Table(),
+				owedIndex:    "refs_forms_owed_pkey",
+				otherIndexes: []string{"refs_forms_owed_enqueued"},
+			}
+'''),
+('''// A message's listing of the items owed their windows is held to its own partial index, and that of a comment or a
+// question to the key of refs_forms_owed, which has the kind of each mark first.
+''','''// The listing of the items owed their windows is held to the key of refs_forms_owed, which has the kind of each mark first.
+''')])
+sub("refs/lock_waits_test.go",[('''	indexing := ItemIndexing{kind: ItemComment, tables: tables, itemID: post}
+''','''	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		_, err := IndexItem(ctx, tx, ItemComment, post, "Held.", testOrigins, time.Now(), nil, nil)
+		return err
+	}); err != nil {
+		t.Fatalf("index the post: %v", err)
+	}
+	index, err := ReadItemIndex(ctx, database.Pool, ItemComment, post)
+	if err != nil {
+		t.Fatalf("read the post's index: %v", err)
+	}
+	indexing := ItemIndexing{kind: ItemComment, tables: tables, itemID: post, index: index}
+'''),
+("			indexing.queueStateLock(b)\n","			indexing.queueEdition(b)\n"),
+('''	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error { return state(ctx, tx) }); err != nil {
+		t.Fatalf("write the post's block state: %v", err)
+	}
+''',''),
+('{Name: "an item\'s block state (ItemIndexing.queueStateLock)", Hold: state, Wait: state}','{Name: "an item\'s present edition (ItemIndexing.queueEdition)", Hold: state, Wait: state}')])
+sub("refs/text_editions_before_test.go",[('''	if index.stored, index.excerpts, err = scanStoredItemBlocks(rows, tables.kind, itemID); err != nil {
+		return ItemIndex{}, err
+	}
+''','''	index.excerpts = map[string]string{}
+	var block itemblocks.Stored
+	var excerpt string
+	if _, err := pgx.ForEachRow(rows, []any{&block.ID, &block.Type, &block.Hash, &block.Position, &excerpt}, func() error {
+		index.stored = append(index.stored, block)
+		if block.Position >= 0 {
+			index.excerpts[block.ID] = excerpt
+		}
+		return nil
+	}); err != nil {
+		return ItemIndex{}, err
+	}
+''')])

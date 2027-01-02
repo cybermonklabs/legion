@@ -1,0 +1,13 @@
+import re,os,sys
+t=open(os.environ["TMPDIR"]+"/infra10504-parts/draft/remote6-why.txt").read().split("\n* ")
+seen=sys.argv[1].split("|")
+over,rest=set(),[]
+for b in t:
+    b=b.lstrip("* "); L=[l for l in b.split("\n") if "level=" not in l and "cloned from" not in l]
+    body=" ".join(L[1:])
+    if not body.strip() or any(s in b for s in seen): continue
+    if re.search(r"before the test binary's deadline|hang guard|context deadline exceeded|cleanup allowance",body): over.add(L[0].split("/")[0].strip()); continue
+    rest.append((L[0][:130],[l.strip()[:360] for l in L[1:3]]))
+for a,b in rest:
+    print("*",a); [print("   ",x) for x in b]
+print("TIMEOUTS"," ".join(sorted(over)))

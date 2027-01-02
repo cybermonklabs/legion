@@ -1,0 +1,11 @@
+create table c (id uuid primary key default gen_random_uuid(), issue_key text, body text default repeat('x',200));
+create index on c (issue_key);
+create table q (kind text not null, id uuid not null, enqueued_at timestamptz not null default now(), primary key (kind,id));
+create index on q (enqueued_at, kind, id);
+insert into c (issue_key) select 'K-1' from generate_series(1,480);
+insert into q (kind,id) select k, id from c, unnest(array['comment','comment_windows']) k;
+delete from q where kind='comment';
+analyze c; analyze q;
+\set s 'select coalesce(case when (select count(*) from (select from q where kind = ''comment'' order by id limit 257) o) <= 256 then (select md5(string_agg(s.id::text || ''@'' || floor(extract(epoch from s.enqueued_at) * 1000000)::bigint, '','' order by s.id)) from (select id, enqueued_at from q where kind = ''comment'' order by id limit 257) s join c on c.id = s.id where c.issue_key = ''K-1'') else (select md5(string_agg(c.id::text, '','' order by c.id)) from c cross join lateral (select enqueued_at from q where kind = ''comment'' and id = c.id offset 0) s where c.issue_key = ''K-1'') end, '''')'
+explain (analyze, buffers, costs off, timing off, summary off) :s;
+explain (analyze, buffers, costs off, timing off, summary off) :s;

@@ -1,0 +1,36 @@
+//go:build testhooks
+
+package graph_test
+
+import (
+	"io"
+	"log/slog"
+	"os"
+	"testing"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/tablecopytest"
+)
+
+func TestZZFill(t *testing.T) {
+	database, err := store.Open(t.Context(), os.Getenv("FILL_DSN"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Pool.Close()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	steps := tablecopytest.Of(t, database.Pool, refs.TextEditionsCopy, func() tablecopytest.Job {
+		return database.NewTableCopyJob(refs.TextEditionsCopy, &refs.TextEditions{}, log, clock.Real(), 0)
+	})
+	if err := steps.Run(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var copied, compared bool
+	var open int
+	if err := database.Pool.QueryRow(t.Context(), `select copied_at is not null, compared_at is not null, (select count(*) from table_copy_open where copy = c.copy) from table_copies c where copy = $1`, refs.TextEditionsCopy).Scan(&copied, &compared, &open); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("copied %t, compared %t, open %d", copied, compared, open)
+}

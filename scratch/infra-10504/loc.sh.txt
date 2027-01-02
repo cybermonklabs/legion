@@ -1,0 +1,4 @@
+# usage: loc.sh <log name> <package under internal/dispatch> <run regex>
+cd $TMPDIR/infra10504-parts/work/packages/envoy
+DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" GOFLAGS=-p=2 GOMEMLIMIT=4GiB go test ${V:-} -tags testhooks -count=1 -run "$3" ./internal/dispatch/$2 > $TMPDIR/infra10504-parts/$1.log 2>&1; echo "$2 exit $?"
+grep -aE "^ *--- FAIL|^(ok|FAIL)|^panic" $TMPDIR/infra10504-parts/$1.log | cut -c1-170 | sed -n 1,20p

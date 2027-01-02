@@ -1,0 +1,13 @@
+* TestAListForEachKindSendsTheStatementsItSentBeforeTheOneList
+      search_keyword_list_setting_test.go:64: the keyword pages hash to 3cb531da15fb8ff13126ff4914f123299108536cc30bed3daabcf5f371f04fe4, want 2d326423e0f5b8a13564acdec2c8e9795c884b9005c006c5fa7b79fbec1ab8a2
+      search_keyword_list_setting_test.go:64: the meaning pages hash to 98721d1945a1ec3cc56b0869958b53271a474a38acd3a0739a0d17cc611bbdae, want eabc47ff3ba3ff0b5ee1dcdf128c9c9295ffecb426d09ecda25a54b4c34dd80f
+* TestRebuildRefsConvergesOnTheLiveIndex
+      references_test.go:1535: rebuild report = refs.Rebuild{Documents:3, Asks:1, Comments:2, Orphans:0, Edges:6, BlocksOwed:3, ItemsOwed:3}
+* TestALinkToANodeOfAHiddenProjectIsNotCounted
+      hidden_far_end_test.go:53: bob, who does not read PRIV: the comment has 3 links and lists 1, want 1 of each: [{GraphEdge:{Kind:mentions DependencyKind: Direction:out Node:{Kind:issue ID:ACME-1 BlockID: IssueKey:0x152bbe2ba040 Project:ACME Ref:dispatch://ACME-1 Document: ChangedVersion:0 MadeBy:[{Kind:user ID:alice Origin:<nil> Owner:<nil> Service:<nil> Project:<nil> Act:<nil> Proven:false Credenti
+* TestTheReadsOfLinksKeepTheirIndexesUnderRowPolicies
+      request_role_indexes_test.go:96: read the excerpts of the documents that mention an issue as the owner: document <id> has no excerpt: map[]
+* TestASaveOfACommentWithoutAnOwnerMeetsItsDeleteAndItsFirstKeys/the_control_beside_first_keys
+      text_editions_locks_test.go:78: testwait: TestASaveOfACommentWithoutAnOwnerMeetsItsDeleteAndItsFirstKeys/the_control_beside_first_keys: gave up waiting for 1 backends to queue behind the held lock (the count last read) 30s before the test binary's deadline; last read: {Waiting:0 Err:<nil>}
+      storetest.go:761: storetest: every connection of the test's database pool had not come back at the hang guard, 25s past the connect end, so a connection was never given back and the pool did not close
+* TestASaveOfACommentWithoutAnOwnerMeetsItsDeleteAndItsFirstKeys

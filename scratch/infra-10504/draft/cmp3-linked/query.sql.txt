@@ -1,0 +1,1101 @@
+\pset format unaligned
+\pset tuples_only on
+\pset pager off
+\timing off
+set default_transaction_read_only = on;
+set statement_timeout = '30s';
+set jit = off;
+prepare before_read (uuid, text, bigint) as 
+		select coalesce((select s.revision from ask_block_state s where s.ask_id = $1::uuid), 0),
+		       (select t.text from ask_block_texts t
+		where t.ask_id = $1::uuid and t.block_id = $2 and t.revision <= $3::bigint
+		order by t.revision desc limit 1),
+		       (select max(removal.revision) from ask_block_texts removal
+		where removal.ask_id = $1::uuid and removal.block_id = $2 and removal.text is null)
+	;
+\set before_mode force_custom_plan
+prepare after_read (uuid, text, integer, text) as 
+		select coalesce((select present.number from text_editions present
+		where present.ask_id = $1::uuid and present.words_in = 'item'), 0), pinned.place, pinned.words, case when pinned.words is null then pinned.body end, last.gone
+		from (select) one
+		left join lateral (
+			select held.place, (select case
+  when (edition).comment_id is not null then substr((select case (edition).words_in
+  when 'here' then (edition).words
+  when 'event' then (select v.payload ->> 'body' from public.events v where v.id = (edition).words_event)
+  when 'item' then (select c.body from public.comments c where c.id = (edition).comment_id and (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select c.body as words) called) = (edition).text_sha256)
+  when 'next' then (select coalesce(later.words, (select c.body from public.comments c where c.id = (edition).comment_id and (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select c.body as words) called) = (edition).text_sha256))
+    from public.text_editions later
+    where later.comment_id = (edition).comment_id and later.place > (edition).place and later.words_in <> 'next'
+    order by later.place limit 1)
+  end from (select edition as edition) called), (edition).part_from[part] + 1, (edition).part_to[part] - (edition).part_from[part])
+  when (edition).part_words is not null then (edition).part_words[part]
+  when (edition).words_in = 'event' then (select ((select array[coalesce(question, '')]
+  || array(select coalesce(option.said ->> 'label', '') || coalesce(' — ' || nullif(option.said ->> 'description', ''), '')
+    from jsonb_array_elements(case when jsonb_typeof(options) = 'array' then options else '[]' end) with ordinality as option (said, step)
+    order by option.step)
+  || case when jsonb_typeof(answer) = 'object' then array[concat_ws(' - ',
+    (select nullif(string_agg(label.said, ', ' order by label.step), '')
+      from jsonb_array_elements_text(case when jsonb_typeof(answer -> 'selected') = 'array' then answer -> 'selected' else '[]' end)
+        with ordinality as label (said, step)),
+    nullif(answer ->> 'text', ''))] end from (select v.payload ->> 'question' as question,  v.payload -> 'options' as options,  v.payload -> 'answer' as answer) called))[part]
+    from public.events v where v.id = (edition).words_event)
+  when (edition).words_in = 'item' then (select said.words[part]
+    from public.asks a
+    cross join lateral (select (select array[coalesce(question, '')]
+  || array(select coalesce(option.said ->> 'label', '') || coalesce(' — ' || nullif(option.said ->> 'description', ''), '')
+    from jsonb_array_elements(case when jsonb_typeof(options) = 'array' then options else '[]' end) with ordinality as option (said, step)
+    order by option.step)
+  || case when jsonb_typeof(answer) = 'object' then array[concat_ws(' - ',
+    (select nullif(string_agg(label.said, ', ' order by label.step), '')
+      from jsonb_array_elements_text(case when jsonb_typeof(answer -> 'selected') = 'array' then answer -> 'selected' else '[]' end)
+        with ordinality as label (said, step)),
+    nullif(answer ->> 'text', ''))] end from (select a.question as question,  a.options as options,  a.answer as answer) called) as words) said
+    where a.id = (edition).ask_id and (edition).text_sha256 = (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select 
+      array_to_string((select array(select (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select replace(part.type || E'\n' || case when part.type = 'answer' then coalesce(answered_by, '') || E'\n' else '' end || part.words, E'\r\n', E'\n') as words) called)
+  from unnest(words, types) with ordinality as part (words, type, step) order by part.step) from (select said.words as words,  (edition).part_types as types,  a.answer ->> 'user' as answered_by) called), E'\n') as words) called))
+  end from (select e as edition,  held.place as part) called) as words, null::text as body
+			from text_editions e
+			join asks t on t.id = e.ask_id
+			cross join lateral (select array_position(e.part_ids, $2::text) as place) held
+			where e.ask_id = $1::uuid and e.number = $3 and held.place is not null and true
+		) pinned on true
+		left join lateral (select named.item, named.part, held.edition, array_position((held.edition).part_ids, named.part) as place,
+			behind.number as gone, behind.at as gone_at
+		from (select (case when split_part(substr($4::text, 5), '#', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(substr($4::text, 5), '#', 1))::uuid end) as item,
+			split_part($4::text, '#', 2) as part
+		where starts_with($4::text, 'ask/') offset 0) named
+		cross join lateral (
+			select one as edition from text_editions one
+			where one.ask_id = named.item and one.number is not null and array_position(one.part_ids, named.part) is not null
+			order by one.number desc limit 1
+		) held
+		left join lateral (
+			select later.number, coalesce(later.at, (select prior.replaced_at from text_editions prior
+		where prior.comment_id = later.comment_id and prior.place < later.place order by prior.place desc limit 1)) as at from text_editions later
+			where later.ask_id = named.item and later.number > (held.edition).number
+			order by later.number limit 1
+		) behind on true) last on true
+	;
+\set after_mode force_custom_plan
+set plan_cache_mode = :before_mode;
+\echo @before 0
+explain (analyze, buffers, timing off, format json) execute before_read ('9c4846da-f529-4bc6-ab8f-3610143e038b', 'b1', '1');
+set plan_cache_mode = :after_mode;
+\echo @after 0
+explain (analyze, buffers, timing off, format json) execute after_read ('9c4846da-f529-4bc6-ab8f-3610143e038b', 'b1', '1', 'ask/9c4846da-f529-4bc6-ab8f-3610143e038b#b1');
+set plan_cache_mode = force_custom_plan;
+\echo @rows 0
+with before_raw as materialized (select * from (
+		select coalesce((select s.revision from ask_block_state s where s.ask_id = ('9c4846da-f529-4bc6-ab8f-3610143e038b'::uuid)::uuid), 0),
+		       (select t.text from ask_block_texts t
+		where t.ask_id = ('9c4846da-f529-4bc6-ab8f-3610143e038b'::uuid)::uuid and t.block_id = ('b1'::text) and t.revision <= ('1'::bigint)::bigint
+		order by t.revision desc limit 1),
+		       (select max(removal.revision) from ask_block_texts removal
+		where removal.ask_id = ('9c4846da-f529-4bc6-ab8f-3610143e038b'::uuid)::uuid and removal.block_id = ('b1'::text) and removal.text is null)
+	) raw (c1, c2, c3)), after_raw as materialized (select * from (
+		select coalesce((select present.number from text_editions present
+		where present.ask_id = ('9c4846da-f529-4bc6-ab8f-3610143e038b'::uuid)::uuid and present.words_in = 'item'), 0), pinned.place, pinned.words, case when pinned.words is null then pinned.body end, last.gone
+		from (select) one
+		left join lateral (
+			select held.place, (select case
+  when (edition).comment_id is not null then substr((select case (edition).words_in
+  when 'here' then (edition).words
+  when 'event' then (select v.payload ->> 'body' from public.events v where v.id = (edition).words_event)
+  when 'item' then (select c.body from public.comments c where c.id = (edition).comment_id and (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select c.body as words) called) = (edition).text_sha256)
+  when 'next' then (select coalesce(later.words, (select c.body from public.comments c where c.id = (edition).comment_id and (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select c.body as words) called) = (edition).text_sha256))
+    from public.text_editions later
+    where later.comment_id = (edition).comment_id and later.place > (edition).place and later.words_in <> 'next'
+    order by later.place limit 1)
+  end from (select edition as edition) called), (edition).part_from[part] + 1, (edition).part_to[part] - (edition).part_from[part])
+  when (edition).part_words is not null then (edition).part_words[part]
+  when (edition).words_in = 'event' then (select ((select array[coalesce(question, '')]
+  || array(select coalesce(option.said ->> 'label', '') || coalesce(' — ' || nullif(option.said ->> 'description', ''), '')
+    from jsonb_array_elements(case when jsonb_typeof(options) = 'array' then options else '[]' end) with ordinality as option (said, step)
+    order by option.step)
+  || case when jsonb_typeof(answer) = 'object' then array[concat_ws(' - ',
+    (select nullif(string_agg(label.said, ', ' order by label.step), '')
+      from jsonb_array_elements_text(case when jsonb_typeof(answer -> 'selected') = 'array' then answer -> 'selected' else '[]' end)
+        with ordinality as label (said, step)),
+    nullif(answer ->> 'text', ''))] end from (select v.payload ->> 'question' as question,  v.payload -> 'options' as options,  v.payload -> 'answer' as answer) called))[part]
+    from public.events v where v.id = (edition).words_event)
+  when (edition).words_in = 'item' then (select said.words[part]
+    from public.asks a
+    cross join lateral (select (select array[coalesce(question, '')]
+  || array(select coalesce(option.said ->> 'label', '') || coalesce(' — ' || nullif(option.said ->> 'description', ''), '')
+    from jsonb_array_elements(case when jsonb_typeof(options) = 'array' then options else '[]' end) with ordinality as option (said, step)
+    order by option.step)
+  || case when jsonb_typeof(answer) = 'object' then array[concat_ws(' - ',
+    (select nullif(string_agg(label.said, ', ' order by label.step), '')
+      from jsonb_array_elements_text(case when jsonb_typeof(answer -> 'selected') = 'array' then answer -> 'selected' else '[]' end)
+        with ordinality as label (said, step)),
+    nullif(answer ->> 'text', ''))] end from (select a.question as question,  a.options as options,  a.answer as answer) called) as words) said
+    where a.id = (edition).ask_id and (edition).text_sha256 = (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select 
+      array_to_string((select array(select (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select replace(part.type || E'\n' || case when part.type = 'answer' then coalesce(answered_by, '') || E'\n' else '' end || part.words, E'\r\n', E'\n') as words) called)
+  from unnest(words, types) with ordinality as part (words, type, step) order by part.step) from (select said.words as words,  (edition).part_types as types,  a.answer ->> 'user' as answered_by) called), E'\n') as words) called))
+  end from (select e as edition,  held.place as part) called) as words, null::text as body
+			from text_editions e
+			join asks t on t.id = e.ask_id
+			cross join lateral (select array_position(e.part_ids, ('b1'::text)::text) as place) held
+			where e.ask_id = ('9c4846da-f529-4bc6-ab8f-3610143e038b'::uuid)::uuid and e.number = ('1'::integer) and held.place is not null and true
+		) pinned on true
+		left join lateral (select named.item, named.part, held.edition, array_position((held.edition).part_ids, named.part) as place,
+			behind.number as gone, behind.at as gone_at
+		from (select (case when split_part(substr(('ask/9c4846da-f529-4bc6-ab8f-3610143e038b#b1'::text)::text, 5), '#', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(substr(('ask/9c4846da-f529-4bc6-ab8f-3610143e038b#b1'::text)::text, 5), '#', 1))::uuid end) as item,
+			split_part(('ask/9c4846da-f529-4bc6-ab8f-3610143e038b#b1'::text)::text, '#', 2) as part
+		where starts_with(('ask/9c4846da-f529-4bc6-ab8f-3610143e038b#b1'::text)::text, 'ask/') offset 0) named
+		cross join lateral (
+			select one as edition from text_editions one
+			where one.ask_id = named.item and one.number is not null and array_position(one.part_ids, named.part) is not null
+			order by one.number desc limit 1
+		) held
+		left join lateral (
+			select later.number, coalesce(later.at, (select prior.replaced_at from text_editions prior
+		where prior.comment_id = later.comment_id and prior.place < later.place order by prior.place desc limit 1)) as at from text_editions later
+			where later.ask_id = named.item and later.number > (held.edition).number
+			order by later.number limit 1
+		) behind on true) last on true
+	) raw (c1, c2, c3, c4, c5)),
+  before as (select 1 as key, (c1)::text as present_edition, (case when c1 >= 1 then c2 end)::text as words, (case when not exists (select from ask_blocks b where b.node_id = 'ask/9c4846da-f529-4bc6-ab8f-3610143e038b#b1' and b.position is not null) then c3 end)::text as removed_edition from before_raw),
+  after as (select 1 as key, (c3 is null and c4 is not null) as anew, (c1)::text as present_edition, (case when c1 >= 1 then c3 end)::text as words, (c5)::text as removed_edition from after_raw)
+  select json_build_object('before', (select count(*) from before), 'after', (select count(*) from after),
+    'gone', (select count(*) from before where not exists (select from after where after.key::text = before.key::text)),
+    'come', (select count(*) from after where not exists (select from before where before.key::text = after.key::text)),
+    'anew', (select count(*) from after where anew),
+    'differs', (select json_build_object('present_edition', count(*) filter (where before.present_edition is distinct from after.present_edition), 'words', count(*) filter (where before.words is distinct from after.words and not after.anew), 'removed_edition', count(*) filter (where before.removed_edition is distinct from after.removed_edition)) from before join after on after.key::text = before.key::text));
+set plan_cache_mode = :after_mode;
+\echo @after 1
+explain (analyze, buffers, timing off, format json) execute after_read ('023d5b03-9cd5-4836-baef-fc1f821de108', 'b2', '1', 'ask/023d5b03-9cd5-4836-baef-fc1f821de108#b2');
+set plan_cache_mode = :before_mode;
+\echo @before 1
+explain (analyze, buffers, timing off, format json) execute before_read ('023d5b03-9cd5-4836-baef-fc1f821de108', 'b2', '1');
+set plan_cache_mode = force_custom_plan;
+\echo @rows 1
+with before_raw as materialized (select * from (
+		select coalesce((select s.revision from ask_block_state s where s.ask_id = ('023d5b03-9cd5-4836-baef-fc1f821de108'::uuid)::uuid), 0),
+		       (select t.text from ask_block_texts t
+		where t.ask_id = ('023d5b03-9cd5-4836-baef-fc1f821de108'::uuid)::uuid and t.block_id = ('b2'::text) and t.revision <= ('1'::bigint)::bigint
+		order by t.revision desc limit 1),
+		       (select max(removal.revision) from ask_block_texts removal
+		where removal.ask_id = ('023d5b03-9cd5-4836-baef-fc1f821de108'::uuid)::uuid and removal.block_id = ('b2'::text) and removal.text is null)
+	) raw (c1, c2, c3)), after_raw as materialized (select * from (
+		select coalesce((select present.number from text_editions present
+		where present.ask_id = ('023d5b03-9cd5-4836-baef-fc1f821de108'::uuid)::uuid and present.words_in = 'item'), 0), pinned.place, pinned.words, case when pinned.words is null then pinned.body end, last.gone
+		from (select) one
+		left join lateral (
+			select held.place, (select case
+  when (edition).comment_id is not null then substr((select case (edition).words_in
+  when 'here' then (edition).words
+  when 'event' then (select v.payload ->> 'body' from public.events v where v.id = (edition).words_event)
+  when 'item' then (select c.body from public.comments c where c.id = (edition).comment_id and (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select c.body as words) called) = (edition).text_sha256)
+  when 'next' then (select coalesce(later.words, (select c.body from public.comments c where c.id = (edition).comment_id and (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select c.body as words) called) = (edition).text_sha256))
+    from public.text_editions later
+    where later.comment_id = (edition).comment_id and later.place > (edition).place and later.words_in <> 'next'
+    order by later.place limit 1)
+  end from (select edition as edition) called), (edition).part_from[part] + 1, (edition).part_to[part] - (edition).part_from[part])
+  when (edition).part_words is not null then (edition).part_words[part]
+  when (edition).words_in = 'event' then (select ((select array[coalesce(question, '')]
+  || array(select coalesce(option.said ->> 'label', '') || coalesce(' — ' || nullif(option.said ->> 'description', ''), '')
+    from jsonb_array_elements(case when jsonb_typeof(options) = 'array' then options else '[]' end) with ordinality as option (said, step)
+    order by option.step)
+  || case when jsonb_typeof(answer) = 'object' then array[concat_ws(' - ',
+    (select nullif(string_agg(label.said, ', ' order by label.step), '')
+      from jsonb_array_elements_text(case when jsonb_typeof(answer -> 'selected') = 'array' then answer -> 'selected' else '[]' end)
+        with ordinality as label (said, step)),
+    nullif(answer ->> 'text', ''))] end from (select v.payload ->> 'question' as question,  v.payload -> 'options' as options,  v.payload -> 'answer' as answer) called))[part]
+    from public.events v where v.id = (edition).words_event)
+  when (edition).words_in = 'item' then (select said.words[part]
+    from public.asks a
+    cross join lateral (select (select array[coalesce(question, '')]
+  || array(select coalesce(option.said ->> 'label', '') || coalesce(' — ' || nullif(option.said ->> 'description', ''), '')
+    from jsonb_array_elements(case when jsonb_typeof(options) = 'array' then options else '[]' end) with ordinality as option (said, step)
+    order by option.step)
+  || case when jsonb_typeof(answer) = 'object' then array[concat_ws(' - ',
+    (select nullif(string_agg(label.said, ', ' order by label.step), '')
+      from jsonb_array_elements_text(case when jsonb_typeof(answer -> 'selected') = 'array' then answer -> 'selected' else '[]' end)
+        with ordinality as label (said, step)),
+    nullif(answer ->> 'text', ''))] end from (select a.question as question,  a.options as options,  a.answer as answer) called) as words) said
+    where a.id = (edition).ask_id and (edition).text_sha256 = (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select 
+      array_to_string((select array(select (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select replace(part.type || E'\n' || case when part.type = 'answer' then coalesce(answered_by, '') || E'\n' else '' end || part.words, E'\r\n', E'\n') as words) called)
+  from unnest(words, types) with ordinality as part (words, type, step) order by part.step) from (select said.words as words,  (edition).part_types as types,  a.answer ->> 'user' as answered_by) called), E'\n') as words) called))
+  end from (select e as edition,  held.place as part) called) as words, null::text as body
+			from text_editions e
+			join asks t on t.id = e.ask_id
+			cross join lateral (select array_position(e.part_ids, ('b2'::text)::text) as place) held
+			where e.ask_id = ('023d5b03-9cd5-4836-baef-fc1f821de108'::uuid)::uuid and e.number = ('1'::integer) and held.place is not null and true
+		) pinned on true
+		left join lateral (select named.item, named.part, held.edition, array_position((held.edition).part_ids, named.part) as place,
+			behind.number as gone, behind.at as gone_at
+		from (select (case when split_part(substr(('ask/023d5b03-9cd5-4836-baef-fc1f821de108#b2'::text)::text, 5), '#', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(substr(('ask/023d5b03-9cd5-4836-baef-fc1f821de108#b2'::text)::text, 5), '#', 1))::uuid end) as item,
+			split_part(('ask/023d5b03-9cd5-4836-baef-fc1f821de108#b2'::text)::text, '#', 2) as part
+		where starts_with(('ask/023d5b03-9cd5-4836-baef-fc1f821de108#b2'::text)::text, 'ask/') offset 0) named
+		cross join lateral (
+			select one as edition from text_editions one
+			where one.ask_id = named.item and one.number is not null and array_position(one.part_ids, named.part) is not null
+			order by one.number desc limit 1
+		) held
+		left join lateral (
+			select later.number, coalesce(later.at, (select prior.replaced_at from text_editions prior
+		where prior.comment_id = later.comment_id and prior.place < later.place order by prior.place desc limit 1)) as at from text_editions later
+			where later.ask_id = named.item and later.number > (held.edition).number
+			order by later.number limit 1
+		) behind on true) last on true
+	) raw (c1, c2, c3, c4, c5)),
+  before as (select 1 as key, (c1)::text as present_edition, (case when c1 >= 1 then c2 end)::text as words, (case when not exists (select from ask_blocks b where b.node_id = 'ask/023d5b03-9cd5-4836-baef-fc1f821de108#b2' and b.position is not null) then c3 end)::text as removed_edition from before_raw),
+  after as (select 1 as key, (c3 is null and c4 is not null) as anew, (c1)::text as present_edition, (case when c1 >= 1 then c3 end)::text as words, (c5)::text as removed_edition from after_raw)
+  select json_build_object('before', (select count(*) from before), 'after', (select count(*) from after),
+    'gone', (select count(*) from before where not exists (select from after where after.key::text = before.key::text)),
+    'come', (select count(*) from after where not exists (select from before where before.key::text = after.key::text)),
+    'anew', (select count(*) from after where anew),
+    'differs', (select json_build_object('present_edition', count(*) filter (where before.present_edition is distinct from after.present_edition), 'words', count(*) filter (where before.words is distinct from after.words and not after.anew), 'removed_edition', count(*) filter (where before.removed_edition is distinct from after.removed_edition)) from before join after on after.key::text = before.key::text));
+set plan_cache_mode = :before_mode;
+\echo @before 2
+explain (analyze, buffers, timing off, format json) execute before_read ('adebfb8e-595f-44a9-b0a8-1b69252c9d9a', 'b2', '1');
+set plan_cache_mode = :after_mode;
+\echo @after 2
+explain (analyze, buffers, timing off, format json) execute after_read ('adebfb8e-595f-44a9-b0a8-1b69252c9d9a', 'b2', '1', 'ask/adebfb8e-595f-44a9-b0a8-1b69252c9d9a#b2');
+set plan_cache_mode = force_custom_plan;
+\echo @rows 2
+with before_raw as materialized (select * from (
+		select coalesce((select s.revision from ask_block_state s where s.ask_id = ('adebfb8e-595f-44a9-b0a8-1b69252c9d9a'::uuid)::uuid), 0),
+		       (select t.text from ask_block_texts t
+		where t.ask_id = ('adebfb8e-595f-44a9-b0a8-1b69252c9d9a'::uuid)::uuid and t.block_id = ('b2'::text) and t.revision <= ('1'::bigint)::bigint
+		order by t.revision desc limit 1),
+		       (select max(removal.revision) from ask_block_texts removal
+		where removal.ask_id = ('adebfb8e-595f-44a9-b0a8-1b69252c9d9a'::uuid)::uuid and removal.block_id = ('b2'::text) and removal.text is null)
+	) raw (c1, c2, c3)), after_raw as materialized (select * from (
+		select coalesce((select present.number from text_editions present
+		where present.ask_id = ('adebfb8e-595f-44a9-b0a8-1b69252c9d9a'::uuid)::uuid and present.words_in = 'item'), 0), pinned.place, pinned.words, case when pinned.words is null then pinned.body end, last.gone
+		from (select) one
+		left join lateral (
+			select held.place, (select case
+  when (edition).comment_id is not null then substr((select case (edition).words_in
+  when 'here' then (edition).words
+  when 'event' then (select v.payload ->> 'body' from public.events v where v.id = (edition).words_event)
+  when 'item' then (select c.body from public.comments c where c.id = (edition).comment_id and (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select c.body as words) called) = (edition).text_sha256)
+  when 'next' then (select coalesce(later.words, (select c.body from public.comments c where c.id = (edition).comment_id and (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select c.body as words) called) = (edition).text_sha256))
+    from public.text_editions later
+    where later.comment_id = (edition).comment_id and later.place > (edition).place and later.words_in <> 'next'
+    order by later.place limit 1)
+  end from (select edition as edition) called), (edition).part_from[part] + 1, (edition).part_to[part] - (edition).part_from[part])
+  when (edition).part_words is not null then (edition).part_words[part]
+  when (edition).words_in = 'event' then (select ((select array[coalesce(question, '')]
+  || array(select coalesce(option.said ->> 'label', '') || coalesce(' — ' || nullif(option.said ->> 'description', ''), '')
+    from jsonb_array_elements(case when jsonb_typeof(options) = 'array' then options else '[]' end) with ordinality as option (said, step)
+    order by option.step)
+  || case when jsonb_typeof(answer) = 'object' then array[concat_ws(' - ',
+    (select nullif(string_agg(label.said, ', ' order by label.step), '')
+      from jsonb_array_elements_text(case when jsonb_typeof(answer -> 'selected') = 'array' then answer -> 'selected' else '[]' end)
+        with ordinality as label (said, step)),
+    nullif(answer ->> 'text', ''))] end from (select v.payload ->> 'question' as question,  v.payload -> 'options' as options,  v.payload -> 'answer' as answer) called))[part]
+    from public.events v where v.id = (edition).words_event)
+  when (edition).words_in = 'item' then (select said.words[part]
+    from public.asks a
+    cross join lateral (select (select array[coalesce(question, '')]
+  || array(select coalesce(option.said ->> 'label', '') || coalesce(' — ' || nullif(option.said ->> 'description', ''), '')
+    from jsonb_array_elements(case when jsonb_typeof(options) = 'array' then options else '[]' end) with ordinality as option (said, step)
+    order by option.step)
+  || case when jsonb_typeof(answer) = 'object' then array[concat_ws(' - ',
+    (select nullif(string_agg(label.said, ', ' order by label.step), '')
+      from jsonb_array_elements_text(case when jsonb_typeof(answer -> 'selected') = 'array' then answer -> 'selected' else '[]' end)
+        with ordinality as label (said, step)),
+    nullif(answer ->> 'text', ''))] end from (select a.question as question,  a.options as options,  a.answer as answer) called) as words) said
+    where a.id = (edition).ask_id and (edition).text_sha256 = (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select 
+      array_to_string((select array(select (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select replace(part.type || E'\n' || case when part.type = 'answer' then coalesce(answered_by, '') || E'\n' else '' end || part.words, E'\r\n', E'\n') as words) called)
+  from unnest(words, types) with ordinality as part (words, type, step) order by part.step) from (select said.words as words,  (edition).part_types as types,  a.answer ->> 'user' as answered_by) called), E'\n') as words) called))
+  end from (select e as edition,  held.place as part) called) as words, null::text as body
+			from text_editions e
+			join asks t on t.id = e.ask_id
+			cross join lateral (select array_position(e.part_ids, ('b2'::text)::text) as place) held
+			where e.ask_id = ('adebfb8e-595f-44a9-b0a8-1b69252c9d9a'::uuid)::uuid and e.number = ('1'::integer) and held.place is not null and true
+		) pinned on true
+		left join lateral (select named.item, named.part, held.edition, array_position((held.edition).part_ids, named.part) as place,
+			behind.number as gone, behind.at as gone_at
+		from (select (case when split_part(substr(('ask/adebfb8e-595f-44a9-b0a8-1b69252c9d9a#b2'::text)::text, 5), '#', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(substr(('ask/adebfb8e-595f-44a9-b0a8-1b69252c9d9a#b2'::text)::text, 5), '#', 1))::uuid end) as item,
+			split_part(('ask/adebfb8e-595f-44a9-b0a8-1b69252c9d9a#b2'::text)::text, '#', 2) as part
+		where starts_with(('ask/adebfb8e-595f-44a9-b0a8-1b69252c9d9a#b2'::text)::text, 'ask/') offset 0) named
+		cross join lateral (
+			select one as edition from text_editions one
+			where one.ask_id = named.item and one.number is not null and array_position(one.part_ids, named.part) is not null
+			order by one.number desc limit 1
+		) held
+		left join lateral (
+			select later.number, coalesce(later.at, (select prior.replaced_at from text_editions prior
+		where prior.comment_id = later.comment_id and prior.place < later.place order by prior.place desc limit 1)) as at from text_editions later
+			where later.ask_id = named.item and later.number > (held.edition).number
+			order by later.number limit 1
+		) behind on true) last on true
+	) raw (c1, c2, c3, c4, c5)),
+  before as (select 1 as key, (c1)::text as present_edition, (case when c1 >= 1 then c2 end)::text as words, (case when not exists (select from ask_blocks b where b.node_id = 'ask/adebfb8e-595f-44a9-b0a8-1b69252c9d9a#b2' and b.position is not null) then c3 end)::text as removed_edition from before_raw),
+  after as (select 1 as key, (c3 is null and c4 is not null) as anew, (c1)::text as present_edition, (case when c1 >= 1 then c3 end)::text as words, (c5)::text as removed_edition from after_raw)
+  select json_build_object('before', (select count(*) from before), 'after', (select count(*) from after),
+    'gone', (select count(*) from before where not exists (select from after where after.key::text = before.key::text)),
+    'come', (select count(*) from after where not exists (select from before where before.key::text = after.key::text)),
+    'anew', (select count(*) from after where anew),
+    'differs', (select json_build_object('present_edition', count(*) filter (where before.present_edition is distinct from after.present_edition), 'words', count(*) filter (where before.words is distinct from after.words and not after.anew), 'removed_edition', count(*) filter (where before.removed_edition is distinct from after.removed_edition)) from before join after on after.key::text = before.key::text));
+set plan_cache_mode = :after_mode;
+\echo @after 3
+explain (analyze, buffers, timing off, format json) execute after_read ('8b95b383-66c9-4016-996b-9d7011e5446f', 'b2', '1', 'ask/8b95b383-66c9-4016-996b-9d7011e5446f#b2');
+set plan_cache_mode = :before_mode;
+\echo @before 3
+explain (analyze, buffers, timing off, format json) execute before_read ('8b95b383-66c9-4016-996b-9d7011e5446f', 'b2', '1');
+set plan_cache_mode = force_custom_plan;
+\echo @rows 3
+with before_raw as materialized (select * from (
+		select coalesce((select s.revision from ask_block_state s where s.ask_id = ('8b95b383-66c9-4016-996b-9d7011e5446f'::uuid)::uuid), 0),
+		       (select t.text from ask_block_texts t
+		where t.ask_id = ('8b95b383-66c9-4016-996b-9d7011e5446f'::uuid)::uuid and t.block_id = ('b2'::text) and t.revision <= ('1'::bigint)::bigint
+		order by t.revision desc limit 1),
+		       (select max(removal.revision) from ask_block_texts removal
+		where removal.ask_id = ('8b95b383-66c9-4016-996b-9d7011e5446f'::uuid)::uuid and removal.block_id = ('b2'::text) and removal.text is null)
+	) raw (c1, c2, c3)), after_raw as materialized (select * from (
+		select coalesce((select present.number from text_editions present
+		where present.ask_id = ('8b95b383-66c9-4016-996b-9d7011e5446f'::uuid)::uuid and present.words_in = 'item'), 0), pinned.place, pinned.words, case when pinned.words is null then pinned.body end, last.gone
+		from (select) one
+		left join lateral (
+			select held.place, (select case
+  when (edition).comment_id is not null then substr((select case (edition).words_in
+  when 'here' then (edition).words
+  when 'event' then (select v.payload ->> 'body' from public.events v where v.id = (edition).words_event)
+  when 'item' then (select c.body from public.comments c where c.id = (edition).comment_id and (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select c.body as words) called) = (edition).text_sha256)
+  when 'next' then (select coalesce(later.words, (select c.body from public.comments c where c.id = (edition).comment_id and (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select c.body as words) called) = (edition).text_sha256))
+    from public.text_editions later
+    where later.comment_id = (edition).comment_id and later.place > (edition).place and later.words_in <> 'next'
+    order by later.place limit 1)
+  end from (select edition as edition) called), (edition).part_from[part] + 1, (edition).part_to[part] - (edition).part_from[part])
+  when (edition).part_words is not null then (edition).part_words[part]
+  when (edition).words_in = 'event' then (select ((select array[coalesce(question, '')]
+  || array(select coalesce(option.said ->> 'label', '') || coalesce(' — ' || nullif(option.said ->> 'description', ''), '')
+    from jsonb_array_elements(case when jsonb_typeof(options) = 'array' then options else '[]' end) with ordinality as option (said, step)
+    order by option.step)
+  || case when jsonb_typeof(answer) = 'object' then array[concat_ws(' - ',
+    (select nullif(string_agg(label.said, ', ' order by label.step), '')
+      from jsonb_array_elements_text(case when jsonb_typeof(answer -> 'selected') = 'array' then answer -> 'selected' else '[]' end)
+        with ordinality as label (said, step)),
+    nullif(answer ->> 'text', ''))] end from (select v.payload ->> 'question' as question,  v.payload -> 'options' as options,  v.payload -> 'answer' as answer) called))[part]
+    from public.events v where v.id = (edition).words_event)
+  when (edition).words_in = 'item' then (select said.words[part]
+    from public.asks a
+    cross join lateral (select (select array[coalesce(question, '')]
+  || array(select coalesce(option.said ->> 'label', '') || coalesce(' — ' || nullif(option.said ->> 'description', ''), '')
+    from jsonb_array_elements(case when jsonb_typeof(options) = 'array' then options else '[]' end) with ordinality as option (said, step)
+    order by option.step)
+  || case when jsonb_typeof(answer) = 'object' then array[concat_ws(' - ',
+    (select nullif(string_agg(label.said, ', ' order by label.step), '')
+      from jsonb_array_elements_text(case when jsonb_typeof(answer -> 'selected') = 'array' then answer -> 'selected' else '[]' end)
+        with ordinality as label (said, step)),
+    nullif(answer ->> 'text', ''))] end from (select a.question as question,  a.options as options,  a.answer as answer) called) as words) said
+    where a.id = (edition).ask_id and (edition).text_sha256 = (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select 
+      array_to_string((select array(select (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select replace(part.type || E'\n' || case when part.type = 'answer' then coalesce(answered_by, '') || E'\n' else '' end || part.words, E'\r\n', E'\n') as words) called)
+  from unnest(words, types) with ordinality as part (words, type, step) order by part.step) from (select said.words as words,  (edition).part_types as types,  a.answer ->> 'user' as answered_by) called), E'\n') as words) called))
+  end from (select e as edition,  held.place as part) called) as words, null::text as body
+			from text_editions e
+			join asks t on t.id = e.ask_id
+			cross join lateral (select array_position(e.part_ids, ('b2'::text)::text) as place) held
+			where e.ask_id = ('8b95b383-66c9-4016-996b-9d7011e5446f'::uuid)::uuid and e.number = ('1'::integer) and held.place is not null and true
+		) pinned on true
+		left join lateral (select named.item, named.part, held.edition, array_position((held.edition).part_ids, named.part) as place,
+			behind.number as gone, behind.at as gone_at
+		from (select (case when split_part(substr(('ask/8b95b383-66c9-4016-996b-9d7011e5446f#b2'::text)::text, 5), '#', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(substr(('ask/8b95b383-66c9-4016-996b-9d7011e5446f#b2'::text)::text, 5), '#', 1))::uuid end) as item,
+			split_part(('ask/8b95b383-66c9-4016-996b-9d7011e5446f#b2'::text)::text, '#', 2) as part
+		where starts_with(('ask/8b95b383-66c9-4016-996b-9d7011e5446f#b2'::text)::text, 'ask/') offset 0) named
+		cross join lateral (
+			select one as edition from text_editions one
+			where one.ask_id = named.item and one.number is not null and array_position(one.part_ids, named.part) is not null
+			order by one.number desc limit 1
+		) held
+		left join lateral (
+			select later.number, coalesce(later.at, (select prior.replaced_at from text_editions prior
+		where prior.comment_id = later.comment_id and prior.place < later.place order by prior.place desc limit 1)) as at from text_editions later
+			where later.ask_id = named.item and later.number > (held.edition).number
+			order by later.number limit 1
+		) behind on true) last on true
+	) raw (c1, c2, c3, c4, c5)),
+  before as (select 1 as key, (c1)::text as present_edition, (case when c1 >= 1 then c2 end)::text as words, (case when not exists (select from ask_blocks b where b.node_id = 'ask/8b95b383-66c9-4016-996b-9d7011e5446f#b2' and b.position is not null) then c3 end)::text as removed_edition from before_raw),
+  after as (select 1 as key, (c3 is null and c4 is not null) as anew, (c1)::text as present_edition, (case when c1 >= 1 then c3 end)::text as words, (c5)::text as removed_edition from after_raw)
+  select json_build_object('before', (select count(*) from before), 'after', (select count(*) from after),
+    'gone', (select count(*) from before where not exists (select from after where after.key::text = before.key::text)),
+    'come', (select count(*) from after where not exists (select from before where before.key::text = after.key::text)),
+    'anew', (select count(*) from after where anew),
+    'differs', (select json_build_object('present_edition', count(*) filter (where before.present_edition is distinct from after.present_edition), 'words', count(*) filter (where before.words is distinct from after.words and not after.anew), 'removed_edition', count(*) filter (where before.removed_edition is distinct from after.removed_edition)) from before join after on after.key::text = before.key::text));
+set plan_cache_mode = :before_mode;
+\echo @before 4
+explain (analyze, buffers, timing off, format json) execute before_read ('1906386f-e421-40fa-86d0-37bcb9f98b75', 'b3', '1');
+set plan_cache_mode = :after_mode;
+\echo @after 4
+explain (analyze, buffers, timing off, format json) execute after_read ('1906386f-e421-40fa-86d0-37bcb9f98b75', 'b3', '1', 'ask/1906386f-e421-40fa-86d0-37bcb9f98b75#b3');
+set plan_cache_mode = force_custom_plan;
+\echo @rows 4
+with before_raw as materialized (select * from (
+		select coalesce((select s.revision from ask_block_state s where s.ask_id = ('1906386f-e421-40fa-86d0-37bcb9f98b75'::uuid)::uuid), 0),
+		       (select t.text from ask_block_texts t
+		where t.ask_id = ('1906386f-e421-40fa-86d0-37bcb9f98b75'::uuid)::uuid and t.block_id = ('b3'::text) and t.revision <= ('1'::bigint)::bigint
+		order by t.revision desc limit 1),
+		       (select max(removal.revision) from ask_block_texts removal
+		where removal.ask_id = ('1906386f-e421-40fa-86d0-37bcb9f98b75'::uuid)::uuid and removal.block_id = ('b3'::text) and removal.text is null)
+	) raw (c1, c2, c3)), after_raw as materialized (select * from (
+		select coalesce((select present.number from text_editions present
+		where present.ask_id = ('1906386f-e421-40fa-86d0-37bcb9f98b75'::uuid)::uuid and present.words_in = 'item'), 0), pinned.place, pinned.words, case when pinned.words is null then pinned.body end, last.gone
+		from (select) one
+		left join lateral (
+			select held.place, (select case
+  when (edition).comment_id is not null then substr((select case (edition).words_in
+  when 'here' then (edition).words
+  when 'event' then (select v.payload ->> 'body' from public.events v where v.id = (edition).words_event)
+  when 'item' then (select c.body from public.comments c where c.id = (edition).comment_id and (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select c.body as words) called) = (edition).text_sha256)
+  when 'next' then (select coalesce(later.words, (select c.body from public.comments c where c.id = (edition).comment_id and (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select c.body as words) called) = (edition).text_sha256))
+    from public.text_editions later
+    where later.comment_id = (edition).comment_id and later.place > (edition).place and later.words_in <> 'next'
+    order by later.place limit 1)
+  end from (select edition as edition) called), (edition).part_from[part] + 1, (edition).part_to[part] - (edition).part_from[part])
+  when (edition).part_words is not null then (edition).part_words[part]
+  when (edition).words_in = 'event' then (select ((select array[coalesce(question, '')]
+  || array(select coalesce(option.said ->> 'label', '') || coalesce(' — ' || nullif(option.said ->> 'description', ''), '')
+    from jsonb_array_elements(case when jsonb_typeof(options) = 'array' then options else '[]' end) with ordinality as option (said, step)
+    order by option.step)
+  || case when jsonb_typeof(answer) = 'object' then array[concat_ws(' - ',
+    (select nullif(string_agg(label.said, ', ' order by label.step), '')
+      from jsonb_array_elements_text(case when jsonb_typeof(answer -> 'selected') = 'array' then answer -> 'selected' else '[]' end)
+        with ordinality as label (said, step)),
+    nullif(answer ->> 'text', ''))] end from (select v.payload ->> 'question' as question,  v.payload -> 'options' as options,  v.payload -> 'answer' as answer) called))[part]
+    from public.events v where v.id = (edition).words_event)
+  when (edition).words_in = 'item' then (select said.words[part]
+    from public.asks a
+    cross join lateral (select (select array[coalesce(question, '')]
+  || array(select coalesce(option.said ->> 'label', '') || coalesce(' — ' || nullif(option.said ->> 'description', ''), '')
+    from jsonb_array_elements(case when jsonb_typeof(options) = 'array' then options else '[]' end) with ordinality as option (said, step)
+    order by option.step)
+  || case when jsonb_typeof(answer) = 'object' then array[concat_ws(' - ',
+    (select nullif(string_agg(label.said, ', ' order by label.step), '')
+      from jsonb_array_elements_text(case when jsonb_typeof(answer -> 'selected') = 'array' then answer -> 'selected' else '[]' end)
+        with ordinality as label (said, step)),
+    nullif(answer ->> 'text', ''))] end from (select a.question as question,  a.options as options,  a.answer as answer) called) as words) said
+    where a.id = (edition).ask_id and (edition).text_sha256 = (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select 
+      array_to_string((select array(select (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select replace(part.type || E'\n' || case when part.type = 'answer' then coalesce(answered_by, '') || E'\n' else '' end || part.words, E'\r\n', E'\n') as words) called)
+  from unnest(words, types) with ordinality as part (words, type, step) order by part.step) from (select said.words as words,  (edition).part_types as types,  a.answer ->> 'user' as answered_by) called), E'\n') as words) called))
+  end from (select e as edition,  held.place as part) called) as words, null::text as body
+			from text_editions e
+			join asks t on t.id = e.ask_id
+			cross join lateral (select array_position(e.part_ids, ('b3'::text)::text) as place) held
+			where e.ask_id = ('1906386f-e421-40fa-86d0-37bcb9f98b75'::uuid)::uuid and e.number = ('1'::integer) and held.place is not null and true
+		) pinned on true
+		left join lateral (select named.item, named.part, held.edition, array_position((held.edition).part_ids, named.part) as place,
+			behind.number as gone, behind.at as gone_at
+		from (select (case when split_part(substr(('ask/1906386f-e421-40fa-86d0-37bcb9f98b75#b3'::text)::text, 5), '#', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(substr(('ask/1906386f-e421-40fa-86d0-37bcb9f98b75#b3'::text)::text, 5), '#', 1))::uuid end) as item,
+			split_part(('ask/1906386f-e421-40fa-86d0-37bcb9f98b75#b3'::text)::text, '#', 2) as part
+		where starts_with(('ask/1906386f-e421-40fa-86d0-37bcb9f98b75#b3'::text)::text, 'ask/') offset 0) named
+		cross join lateral (
+			select one as edition from text_editions one
+			where one.ask_id = named.item and one.number is not null and array_position(one.part_ids, named.part) is not null
+			order by one.number desc limit 1
+		) held
+		left join lateral (
+			select later.number, coalesce(later.at, (select prior.replaced_at from text_editions prior
+		where prior.comment_id = later.comment_id and prior.place < later.place order by prior.place desc limit 1)) as at from text_editions later
+			where later.ask_id = named.item and later.number > (held.edition).number
+			order by later.number limit 1
+		) behind on true) last on true
+	) raw (c1, c2, c3, c4, c5)),
+  before as (select 1 as key, (c1)::text as present_edition, (case when c1 >= 1 then c2 end)::text as words, (case when not exists (select from ask_blocks b where b.node_id = 'ask/1906386f-e421-40fa-86d0-37bcb9f98b75#b3' and b.position is not null) then c3 end)::text as removed_edition from before_raw),
+  after as (select 1 as key, (c3 is null and c4 is not null) as anew, (c1)::text as present_edition, (case when c1 >= 1 then c3 end)::text as words, (c5)::text as removed_edition from after_raw)
+  select json_build_object('before', (select count(*) from before), 'after', (select count(*) from after),
+    'gone', (select count(*) from before where not exists (select from after where after.key::text = before.key::text)),
+    'come', (select count(*) from after where not exists (select from before where before.key::text = after.key::text)),
+    'anew', (select count(*) from after where anew),
+    'differs', (select json_build_object('present_edition', count(*) filter (where before.present_edition is distinct from after.present_edition), 'words', count(*) filter (where before.words is distinct from after.words and not after.anew), 'removed_edition', count(*) filter (where before.removed_edition is distinct from after.removed_edition)) from before join after on after.key::text = before.key::text));
+set plan_cache_mode = :after_mode;
+\echo @after 5
+explain (analyze, buffers, timing off, format json) execute after_read ('618510e5-6f0a-4c8c-b111-d0ae8d3de204', 'b1', '1', 'ask/618510e5-6f0a-4c8c-b111-d0ae8d3de204#b1');
+set plan_cache_mode = :before_mode;
+\echo @before 5
+explain (analyze, buffers, timing off, format json) execute before_read ('618510e5-6f0a-4c8c-b111-d0ae8d3de204', 'b1', '1');
+set plan_cache_mode = force_custom_plan;
+\echo @rows 5
+with before_raw as materialized (select * from (
+		select coalesce((select s.revision from ask_block_state s where s.ask_id = ('618510e5-6f0a-4c8c-b111-d0ae8d3de204'::uuid)::uuid), 0),
+		       (select t.text from ask_block_texts t
+		where t.ask_id = ('618510e5-6f0a-4c8c-b111-d0ae8d3de204'::uuid)::uuid and t.block_id = ('b1'::text) and t.revision <= ('1'::bigint)::bigint
+		order by t.revision desc limit 1),
+		       (select max(removal.revision) from ask_block_texts removal
+		where removal.ask_id = ('618510e5-6f0a-4c8c-b111-d0ae8d3de204'::uuid)::uuid and removal.block_id = ('b1'::text) and removal.text is null)
+	) raw (c1, c2, c3)), after_raw as materialized (select * from (
+		select coalesce((select present.number from text_editions present
+		where present.ask_id = ('618510e5-6f0a-4c8c-b111-d0ae8d3de204'::uuid)::uuid and present.words_in = 'item'), 0), pinned.place, pinned.words, case when pinned.words is null then pinned.body end, last.gone
+		from (select) one
+		left join lateral (
+			select held.place, (select case
+  when (edition).comment_id is not null then substr((select case (edition).words_in
+  when 'here' then (edition).words
+  when 'event' then (select v.payload ->> 'body' from public.events v where v.id = (edition).words_event)
+  when 'item' then (select c.body from public.comments c where c.id = (edition).comment_id and (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select c.body as words) called) = (edition).text_sha256)
+  when 'next' then (select coalesce(later.words, (select c.body from public.comments c where c.id = (edition).comment_id and (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select c.body as words) called) = (edition).text_sha256))
+    from public.text_editions later
+    where later.comment_id = (edition).comment_id and later.place > (edition).place and later.words_in <> 'next'
+    order by later.place limit 1)
+  end from (select edition as edition) called), (edition).part_from[part] + 1, (edition).part_to[part] - (edition).part_from[part])
+  when (edition).part_words is not null then (edition).part_words[part]
+  when (edition).words_in = 'event' then (select ((select array[coalesce(question, '')]
+  || array(select coalesce(option.said ->> 'label', '') || coalesce(' — ' || nullif(option.said ->> 'description', ''), '')
+    from jsonb_array_elements(case when jsonb_typeof(options) = 'array' then options else '[]' end) with ordinality as option (said, step)
+    order by option.step)
+  || case when jsonb_typeof(answer) = 'object' then array[concat_ws(' - ',
+    (select nullif(string_agg(label.said, ', ' order by label.step), '')
+      from jsonb_array_elements_text(case when jsonb_typeof(answer -> 'selected') = 'array' then answer -> 'selected' else '[]' end)
+        with ordinality as label (said, step)),
+    nullif(answer ->> 'text', ''))] end from (select v.payload ->> 'question' as question,  v.payload -> 'options' as options,  v.payload -> 'answer' as answer) called))[part]
+    from public.events v where v.id = (edition).words_event)
+  when (edition).words_in = 'item' then (select said.words[part]
+    from public.asks a
+    cross join lateral (select (select array[coalesce(question, '')]
+  || array(select coalesce(option.said ->> 'label', '') || coalesce(' — ' || nullif(option.said ->> 'description', ''), '')
+    from jsonb_array_elements(case when jsonb_typeof(options) = 'array' then options else '[]' end) with ordinality as option (said, step)
+    order by option.step)
+  || case when jsonb_typeof(answer) = 'object' then array[concat_ws(' - ',
+    (select nullif(string_agg(label.said, ', ' order by label.step), '')
+      from jsonb_array_elements_text(case when jsonb_typeof(answer -> 'selected') = 'array' then answer -> 'selected' else '[]' end)
+        with ordinality as label (said, step)),
+    nullif(answer ->> 'text', ''))] end from (select a.question as question,  a.options as options,  a.answer as answer) called) as words) said
+    where a.id = (edition).ask_id and (edition).text_sha256 = (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select 
+      array_to_string((select array(select (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select replace(part.type || E'\n' || case when part.type = 'answer' then coalesce(answered_by, '') || E'\n' else '' end || part.words, E'\r\n', E'\n') as words) called)
+  from unnest(words, types) with ordinality as part (words, type, step) order by part.step) from (select said.words as words,  (edition).part_types as types,  a.answer ->> 'user' as answered_by) called), E'\n') as words) called))
+  end from (select e as edition,  held.place as part) called) as words, null::text as body
+			from text_editions e
+			join asks t on t.id = e.ask_id
+			cross join lateral (select array_position(e.part_ids, ('b1'::text)::text) as place) held
+			where e.ask_id = ('618510e5-6f0a-4c8c-b111-d0ae8d3de204'::uuid)::uuid and e.number = ('1'::integer) and held.place is not null and true
+		) pinned on true
+		left join lateral (select named.item, named.part, held.edition, array_position((held.edition).part_ids, named.part) as place,
+			behind.number as gone, behind.at as gone_at
+		from (select (case when split_part(substr(('ask/618510e5-6f0a-4c8c-b111-d0ae8d3de204#b1'::text)::text, 5), '#', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(substr(('ask/618510e5-6f0a-4c8c-b111-d0ae8d3de204#b1'::text)::text, 5), '#', 1))::uuid end) as item,
+			split_part(('ask/618510e5-6f0a-4c8c-b111-d0ae8d3de204#b1'::text)::text, '#', 2) as part
+		where starts_with(('ask/618510e5-6f0a-4c8c-b111-d0ae8d3de204#b1'::text)::text, 'ask/') offset 0) named
+		cross join lateral (
+			select one as edition from text_editions one
+			where one.ask_id = named.item and one.number is not null and array_position(one.part_ids, named.part) is not null
+			order by one.number desc limit 1
+		) held
+		left join lateral (
+			select later.number, coalesce(later.at, (select prior.replaced_at from text_editions prior
+		where prior.comment_id = later.comment_id and prior.place < later.place order by prior.place desc limit 1)) as at from text_editions later
+			where later.ask_id = named.item and later.number > (held.edition).number
+			order by later.number limit 1
+		) behind on true) last on true
+	) raw (c1, c2, c3, c4, c5)),
+  before as (select 1 as key, (c1)::text as present_edition, (case when c1 >= 1 then c2 end)::text as words, (case when not exists (select from ask_blocks b where b.node_id = 'ask/618510e5-6f0a-4c8c-b111-d0ae8d3de204#b1' and b.position is not null) then c3 end)::text as removed_edition from before_raw),
+  after as (select 1 as key, (c3 is null and c4 is not null) as anew, (c1)::text as present_edition, (case when c1 >= 1 then c3 end)::text as words, (c5)::text as removed_edition from after_raw)
+  select json_build_object('before', (select count(*) from before), 'after', (select count(*) from after),
+    'gone', (select count(*) from before where not exists (select from after where after.key::text = before.key::text)),
+    'come', (select count(*) from after where not exists (select from before where before.key::text = after.key::text)),
+    'anew', (select count(*) from after where anew),
+    'differs', (select json_build_object('present_edition', count(*) filter (where before.present_edition is distinct from after.present_edition), 'words', count(*) filter (where before.words is distinct from after.words and not after.anew), 'removed_edition', count(*) filter (where before.removed_edition is distinct from after.removed_edition)) from before join after on after.key::text = before.key::text));
+set plan_cache_mode = :before_mode;
+\echo @before 6
+explain (analyze, buffers, timing off, format json) execute before_read ('99375214-fb72-4493-af5c-5b8138547bdf', 'b3', '1');
+set plan_cache_mode = :after_mode;
+\echo @after 6
+explain (analyze, buffers, timing off, format json) execute after_read ('99375214-fb72-4493-af5c-5b8138547bdf', 'b3', '1', 'ask/99375214-fb72-4493-af5c-5b8138547bdf#b3');
+set plan_cache_mode = force_custom_plan;
+\echo @rows 6
+with before_raw as materialized (select * from (
+		select coalesce((select s.revision from ask_block_state s where s.ask_id = ('99375214-fb72-4493-af5c-5b8138547bdf'::uuid)::uuid), 0),
+		       (select t.text from ask_block_texts t
+		where t.ask_id = ('99375214-fb72-4493-af5c-5b8138547bdf'::uuid)::uuid and t.block_id = ('b3'::text) and t.revision <= ('1'::bigint)::bigint
+		order by t.revision desc limit 1),
+		       (select max(removal.revision) from ask_block_texts removal
+		where removal.ask_id = ('99375214-fb72-4493-af5c-5b8138547bdf'::uuid)::uuid and removal.block_id = ('b3'::text) and removal.text is null)
+	) raw (c1, c2, c3)), after_raw as materialized (select * from (
+		select coalesce((select present.number from text_editions present
+		where present.ask_id = ('99375214-fb72-4493-af5c-5b8138547bdf'::uuid)::uuid and present.words_in = 'item'), 0), pinned.place, pinned.words, case when pinned.words is null then pinned.body end, last.gone
+		from (select) one
+		left join lateral (
+			select held.place, (select case
+  when (edition).comment_id is not null then substr((select case (edition).words_in
+  when 'here' then (edition).words
+  when 'event' then (select v.payload ->> 'body' from public.events v where v.id = (edition).words_event)
+  when 'item' then (select c.body from public.comments c where c.id = (edition).comment_id and (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select c.body as words) called) = (edition).text_sha256)
+  when 'next' then (select coalesce(later.words, (select c.body from public.comments c where c.id = (edition).comment_id and (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select c.body as words) called) = (edition).text_sha256))
+    from public.text_editions later
+    where later.comment_id = (edition).comment_id and later.place > (edition).place and later.words_in <> 'next'
+    order by later.place limit 1)
+  end from (select edition as edition) called), (edition).part_from[part] + 1, (edition).part_to[part] - (edition).part_from[part])
+  when (edition).part_words is not null then (edition).part_words[part]
+  when (edition).words_in = 'event' then (select ((select array[coalesce(question, '')]
+  || array(select coalesce(option.said ->> 'label', '') || coalesce(' — ' || nullif(option.said ->> 'description', ''), '')
+    from jsonb_array_elements(case when jsonb_typeof(options) = 'array' then options else '[]' end) with ordinality as option (said, step)
+    order by option.step)
+  || case when jsonb_typeof(answer) = 'object' then array[concat_ws(' - ',
+    (select nullif(string_agg(label.said, ', ' order by label.step), '')
+      from jsonb_array_elements_text(case when jsonb_typeof(answer -> 'selected') = 'array' then answer -> 'selected' else '[]' end)
+        with ordinality as label (said, step)),
+    nullif(answer ->> 'text', ''))] end from (select v.payload ->> 'question' as question,  v.payload -> 'options' as options,  v.payload -> 'answer' as answer) called))[part]
+    from public.events v where v.id = (edition).words_event)
+  when (edition).words_in = 'item' then (select said.words[part]
+    from public.asks a
+    cross join lateral (select (select array[coalesce(question, '')]
+  || array(select coalesce(option.said ->> 'label', '') || coalesce(' — ' || nullif(option.said ->> 'description', ''), '')
+    from jsonb_array_elements(case when jsonb_typeof(options) = 'array' then options else '[]' end) with ordinality as option (said, step)
+    order by option.step)
+  || case when jsonb_typeof(answer) = 'object' then array[concat_ws(' - ',
+    (select nullif(string_agg(label.said, ', ' order by label.step), '')
+      from jsonb_array_elements_text(case when jsonb_typeof(answer -> 'selected') = 'array' then answer -> 'selected' else '[]' end)
+        with ordinality as label (said, step)),
+    nullif(answer ->> 'text', ''))] end from (select a.question as question,  a.options as options,  a.answer as answer) called) as words) said
+    where a.id = (edition).ask_id and (edition).text_sha256 = (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select 
+      array_to_string((select array(select (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select replace(part.type || E'\n' || case when part.type = 'answer' then coalesce(answered_by, '') || E'\n' else '' end || part.words, E'\r\n', E'\n') as words) called)
+  from unnest(words, types) with ordinality as part (words, type, step) order by part.step) from (select said.words as words,  (edition).part_types as types,  a.answer ->> 'user' as answered_by) called), E'\n') as words) called))
+  end from (select e as edition,  held.place as part) called) as words, null::text as body
+			from text_editions e
+			join asks t on t.id = e.ask_id
+			cross join lateral (select array_position(e.part_ids, ('b3'::text)::text) as place) held
+			where e.ask_id = ('99375214-fb72-4493-af5c-5b8138547bdf'::uuid)::uuid and e.number = ('1'::integer) and held.place is not null and true
+		) pinned on true
+		left join lateral (select named.item, named.part, held.edition, array_position((held.edition).part_ids, named.part) as place,
+			behind.number as gone, behind.at as gone_at
+		from (select (case when split_part(substr(('ask/99375214-fb72-4493-af5c-5b8138547bdf#b3'::text)::text, 5), '#', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(substr(('ask/99375214-fb72-4493-af5c-5b8138547bdf#b3'::text)::text, 5), '#', 1))::uuid end) as item,
+			split_part(('ask/99375214-fb72-4493-af5c-5b8138547bdf#b3'::text)::text, '#', 2) as part
+		where starts_with(('ask/99375214-fb72-4493-af5c-5b8138547bdf#b3'::text)::text, 'ask/') offset 0) named
+		cross join lateral (
+			select one as edition from text_editions one
+			where one.ask_id = named.item and one.number is not null and array_position(one.part_ids, named.part) is not null
+			order by one.number desc limit 1
+		) held
+		left join lateral (
+			select later.number, coalesce(later.at, (select prior.replaced_at from text_editions prior
+		where prior.comment_id = later.comment_id and prior.place < later.place order by prior.place desc limit 1)) as at from text_editions later
+			where later.ask_id = named.item and later.number > (held.edition).number
+			order by later.number limit 1
+		) behind on true) last on true
+	) raw (c1, c2, c3, c4, c5)),
+  before as (select 1 as key, (c1)::text as present_edition, (case when c1 >= 1 then c2 end)::text as words, (case when not exists (select from ask_blocks b where b.node_id = 'ask/99375214-fb72-4493-af5c-5b8138547bdf#b3' and b.position is not null) then c3 end)::text as removed_edition from before_raw),
+  after as (select 1 as key, (c3 is null and c4 is not null) as anew, (c1)::text as present_edition, (case when c1 >= 1 then c3 end)::text as words, (c5)::text as removed_edition from after_raw)
+  select json_build_object('before', (select count(*) from before), 'after', (select count(*) from after),
+    'gone', (select count(*) from before where not exists (select from after where after.key::text = before.key::text)),
+    'come', (select count(*) from after where not exists (select from before where before.key::text = after.key::text)),
+    'anew', (select count(*) from after where anew),
+    'differs', (select json_build_object('present_edition', count(*) filter (where before.present_edition is distinct from after.present_edition), 'words', count(*) filter (where before.words is distinct from after.words and not after.anew), 'removed_edition', count(*) filter (where before.removed_edition is distinct from after.removed_edition)) from before join after on after.key::text = before.key::text));
+set plan_cache_mode = :after_mode;
+\echo @after 7
+explain (analyze, buffers, timing off, format json) execute after_read ('c83f3d28-0978-4b52-a889-4de59108fd20', 'b4', '1', 'ask/c83f3d28-0978-4b52-a889-4de59108fd20#b4');
+set plan_cache_mode = :before_mode;
+\echo @before 7
+explain (analyze, buffers, timing off, format json) execute before_read ('c83f3d28-0978-4b52-a889-4de59108fd20', 'b4', '1');
+set plan_cache_mode = force_custom_plan;
+\echo @rows 7
+with before_raw as materialized (select * from (
+		select coalesce((select s.revision from ask_block_state s where s.ask_id = ('c83f3d28-0978-4b52-a889-4de59108fd20'::uuid)::uuid), 0),
+		       (select t.text from ask_block_texts t
+		where t.ask_id = ('c83f3d28-0978-4b52-a889-4de59108fd20'::uuid)::uuid and t.block_id = ('b4'::text) and t.revision <= ('1'::bigint)::bigint
+		order by t.revision desc limit 1),
+		       (select max(removal.revision) from ask_block_texts removal
+		where removal.ask_id = ('c83f3d28-0978-4b52-a889-4de59108fd20'::uuid)::uuid and removal.block_id = ('b4'::text) and removal.text is null)
+	) raw (c1, c2, c3)), after_raw as materialized (select * from (
+		select coalesce((select present.number from text_editions present
+		where present.ask_id = ('c83f3d28-0978-4b52-a889-4de59108fd20'::uuid)::uuid and present.words_in = 'item'), 0), pinned.place, pinned.words, case when pinned.words is null then pinned.body end, last.gone
+		from (select) one
+		left join lateral (
+			select held.place, (select case
+  when (edition).comment_id is not null then substr((select case (edition).words_in
+  when 'here' then (edition).words
+  when 'event' then (select v.payload ->> 'body' from public.events v where v.id = (edition).words_event)
+  when 'item' then (select c.body from public.comments c where c.id = (edition).comment_id and (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select c.body as words) called) = (edition).text_sha256)
+  when 'next' then (select coalesce(later.words, (select c.body from public.comments c where c.id = (edition).comment_id and (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select c.body as words) called) = (edition).text_sha256))
+    from public.text_editions later
+    where later.comment_id = (edition).comment_id and later.place > (edition).place and later.words_in <> 'next'
+    order by later.place limit 1)
+  end from (select edition as edition) called), (edition).part_from[part] + 1, (edition).part_to[part] - (edition).part_from[part])
+  when (edition).part_words is not null then (edition).part_words[part]
+  when (edition).words_in = 'event' then (select ((select array[coalesce(question, '')]
+  || array(select coalesce(option.said ->> 'label', '') || coalesce(' — ' || nullif(option.said ->> 'description', ''), '')
+    from jsonb_array_elements(case when jsonb_typeof(options) = 'array' then options else '[]' end) with ordinality as option (said, step)
+    order by option.step)
+  || case when jsonb_typeof(answer) = 'object' then array[concat_ws(' - ',
+    (select nullif(string_agg(label.said, ', ' order by label.step), '')
+      from jsonb_array_elements_text(case when jsonb_typeof(answer -> 'selected') = 'array' then answer -> 'selected' else '[]' end)
+        with ordinality as label (said, step)),
+    nullif(answer ->> 'text', ''))] end from (select v.payload ->> 'question' as question,  v.payload -> 'options' as options,  v.payload -> 'answer' as answer) called))[part]
+    from public.events v where v.id = (edition).words_event)
+  when (edition).words_in = 'item' then (select said.words[part]
+    from public.asks a
+    cross join lateral (select (select array[coalesce(question, '')]
+  || array(select coalesce(option.said ->> 'label', '') || coalesce(' — ' || nullif(option.said ->> 'description', ''), '')
+    from jsonb_array_elements(case when jsonb_typeof(options) = 'array' then options else '[]' end) with ordinality as option (said, step)
+    order by option.step)
+  || case when jsonb_typeof(answer) = 'object' then array[concat_ws(' - ',
+    (select nullif(string_agg(label.said, ', ' order by label.step), '')
+      from jsonb_array_elements_text(case when jsonb_typeof(answer -> 'selected') = 'array' then answer -> 'selected' else '[]' end)
+        with ordinality as label (said, step)),
+    nullif(answer ->> 'text', ''))] end from (select a.question as question,  a.options as options,  a.answer as answer) called) as words) said
+    where a.id = (edition).ask_id and (edition).text_sha256 = (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select 
+      array_to_string((select array(select (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select replace(part.type || E'\n' || case when part.type = 'answer' then coalesce(answered_by, '') || E'\n' else '' end || part.words, E'\r\n', E'\n') as words) called)
+  from unnest(words, types) with ordinality as part (words, type, step) order by part.step) from (select said.words as words,  (edition).part_types as types,  a.answer ->> 'user' as answered_by) called), E'\n') as words) called))
+  end from (select e as edition,  held.place as part) called) as words, null::text as body
+			from text_editions e
+			join asks t on t.id = e.ask_id
+			cross join lateral (select array_position(e.part_ids, ('b4'::text)::text) as place) held
+			where e.ask_id = ('c83f3d28-0978-4b52-a889-4de59108fd20'::uuid)::uuid and e.number = ('1'::integer) and held.place is not null and true
+		) pinned on true
+		left join lateral (select named.item, named.part, held.edition, array_position((held.edition).part_ids, named.part) as place,
+			behind.number as gone, behind.at as gone_at
+		from (select (case when split_part(substr(('ask/c83f3d28-0978-4b52-a889-4de59108fd20#b4'::text)::text, 5), '#', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(substr(('ask/c83f3d28-0978-4b52-a889-4de59108fd20#b4'::text)::text, 5), '#', 1))::uuid end) as item,
+			split_part(('ask/c83f3d28-0978-4b52-a889-4de59108fd20#b4'::text)::text, '#', 2) as part
+		where starts_with(('ask/c83f3d28-0978-4b52-a889-4de59108fd20#b4'::text)::text, 'ask/') offset 0) named
+		cross join lateral (
+			select one as edition from text_editions one
+			where one.ask_id = named.item and one.number is not null and array_position(one.part_ids, named.part) is not null
+			order by one.number desc limit 1
+		) held
+		left join lateral (
+			select later.number, coalesce(later.at, (select prior.replaced_at from text_editions prior
+		where prior.comment_id = later.comment_id and prior.place < later.place order by prior.place desc limit 1)) as at from text_editions later
+			where later.ask_id = named.item and later.number > (held.edition).number
+			order by later.number limit 1
+		) behind on true) last on true
+	) raw (c1, c2, c3, c4, c5)),
+  before as (select 1 as key, (c1)::text as present_edition, (case when c1 >= 1 then c2 end)::text as words, (case when not exists (select from ask_blocks b where b.node_id = 'ask/c83f3d28-0978-4b52-a889-4de59108fd20#b4' and b.position is not null) then c3 end)::text as removed_edition from before_raw),
+  after as (select 1 as key, (c3 is null and c4 is not null) as anew, (c1)::text as present_edition, (case when c1 >= 1 then c3 end)::text as words, (c5)::text as removed_edition from after_raw)
+  select json_build_object('before', (select count(*) from before), 'after', (select count(*) from after),
+    'gone', (select count(*) from before where not exists (select from after where after.key::text = before.key::text)),
+    'come', (select count(*) from after where not exists (select from before where before.key::text = after.key::text)),
+    'anew', (select count(*) from after where anew),
+    'differs', (select json_build_object('present_edition', count(*) filter (where before.present_edition is distinct from after.present_edition), 'words', count(*) filter (where before.words is distinct from after.words and not after.anew), 'removed_edition', count(*) filter (where before.removed_edition is distinct from after.removed_edition)) from before join after on after.key::text = before.key::text));
+set plan_cache_mode = :before_mode;
+\echo @before 8
+explain (analyze, buffers, timing off, format json) execute before_read ('f2f7d6e1-94dd-440d-b33d-6147f9343df3', 'b3', '1');
+set plan_cache_mode = :after_mode;
+\echo @after 8
+explain (analyze, buffers, timing off, format json) execute after_read ('f2f7d6e1-94dd-440d-b33d-6147f9343df3', 'b3', '1', 'ask/f2f7d6e1-94dd-440d-b33d-6147f9343df3#b3');
+set plan_cache_mode = force_custom_plan;
+\echo @rows 8
+with before_raw as materialized (select * from (
+		select coalesce((select s.revision from ask_block_state s where s.ask_id = ('f2f7d6e1-94dd-440d-b33d-6147f9343df3'::uuid)::uuid), 0),
+		       (select t.text from ask_block_texts t
+		where t.ask_id = ('f2f7d6e1-94dd-440d-b33d-6147f9343df3'::uuid)::uuid and t.block_id = ('b3'::text) and t.revision <= ('1'::bigint)::bigint
+		order by t.revision desc limit 1),
+		       (select max(removal.revision) from ask_block_texts removal
+		where removal.ask_id = ('f2f7d6e1-94dd-440d-b33d-6147f9343df3'::uuid)::uuid and removal.block_id = ('b3'::text) and removal.text is null)
+	) raw (c1, c2, c3)), after_raw as materialized (select * from (
+		select coalesce((select present.number from text_editions present
+		where present.ask_id = ('f2f7d6e1-94dd-440d-b33d-6147f9343df3'::uuid)::uuid and present.words_in = 'item'), 0), pinned.place, pinned.words, case when pinned.words is null then pinned.body end, last.gone
+		from (select) one
+		left join lateral (
+			select held.place, (select case
+  when (edition).comment_id is not null then substr((select case (edition).words_in
+  when 'here' then (edition).words
+  when 'event' then (select v.payload ->> 'body' from public.events v where v.id = (edition).words_event)
+  when 'item' then (select c.body from public.comments c where c.id = (edition).comment_id and (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select c.body as words) called) = (edition).text_sha256)
+  when 'next' then (select coalesce(later.words, (select c.body from public.comments c where c.id = (edition).comment_id and (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select c.body as words) called) = (edition).text_sha256))
+    from public.text_editions later
+    where later.comment_id = (edition).comment_id and later.place > (edition).place and later.words_in <> 'next'
+    order by later.place limit 1)
+  end from (select edition as edition) called), (edition).part_from[part] + 1, (edition).part_to[part] - (edition).part_from[part])
+  when (edition).part_words is not null then (edition).part_words[part]
+  when (edition).words_in = 'event' then (select ((select array[coalesce(question, '')]
+  || array(select coalesce(option.said ->> 'label', '') || coalesce(' — ' || nullif(option.said ->> 'description', ''), '')
+    from jsonb_array_elements(case when jsonb_typeof(options) = 'array' then options else '[]' end) with ordinality as option (said, step)
+    order by option.step)
+  || case when jsonb_typeof(answer) = 'object' then array[concat_ws(' - ',
+    (select nullif(string_agg(label.said, ', ' order by label.step), '')
+      from jsonb_array_elements_text(case when jsonb_typeof(answer -> 'selected') = 'array' then answer -> 'selected' else '[]' end)
+        with ordinality as label (said, step)),
+    nullif(answer ->> 'text', ''))] end from (select v.payload ->> 'question' as question,  v.payload -> 'options' as options,  v.payload -> 'answer' as answer) called))[part]
+    from public.events v where v.id = (edition).words_event)
+  when (edition).words_in = 'item' then (select said.words[part]
+    from public.asks a
+    cross join lateral (select (select array[coalesce(question, '')]
+  || array(select coalesce(option.said ->> 'label', '') || coalesce(' — ' || nullif(option.said ->> 'description', ''), '')
+    from jsonb_array_elements(case when jsonb_typeof(options) = 'array' then options else '[]' end) with ordinality as option (said, step)
+    order by option.step)
+  || case when jsonb_typeof(answer) = 'object' then array[concat_ws(' - ',
+    (select nullif(string_agg(label.said, ', ' order by label.step), '')
+      from jsonb_array_elements_text(case when jsonb_typeof(answer -> 'selected') = 'array' then answer -> 'selected' else '[]' end)
+        with ordinality as label (said, step)),
+    nullif(answer ->> 'text', ''))] end from (select a.question as question,  a.options as options,  a.answer as answer) called) as words) said
+    where a.id = (edition).ask_id and (edition).text_sha256 = (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select 
+      array_to_string((select array(select (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select replace(part.type || E'\n' || case when part.type = 'answer' then coalesce(answered_by, '') || E'\n' else '' end || part.words, E'\r\n', E'\n') as words) called)
+  from unnest(words, types) with ordinality as part (words, type, step) order by part.step) from (select said.words as words,  (edition).part_types as types,  a.answer ->> 'user' as answered_by) called), E'\n') as words) called))
+  end from (select e as edition,  held.place as part) called) as words, null::text as body
+			from text_editions e
+			join asks t on t.id = e.ask_id
+			cross join lateral (select array_position(e.part_ids, ('b3'::text)::text) as place) held
+			where e.ask_id = ('f2f7d6e1-94dd-440d-b33d-6147f9343df3'::uuid)::uuid and e.number = ('1'::integer) and held.place is not null and true
+		) pinned on true
+		left join lateral (select named.item, named.part, held.edition, array_position((held.edition).part_ids, named.part) as place,
+			behind.number as gone, behind.at as gone_at
+		from (select (case when split_part(substr(('ask/f2f7d6e1-94dd-440d-b33d-6147f9343df3#b3'::text)::text, 5), '#', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(substr(('ask/f2f7d6e1-94dd-440d-b33d-6147f9343df3#b3'::text)::text, 5), '#', 1))::uuid end) as item,
+			split_part(('ask/f2f7d6e1-94dd-440d-b33d-6147f9343df3#b3'::text)::text, '#', 2) as part
+		where starts_with(('ask/f2f7d6e1-94dd-440d-b33d-6147f9343df3#b3'::text)::text, 'ask/') offset 0) named
+		cross join lateral (
+			select one as edition from text_editions one
+			where one.ask_id = named.item and one.number is not null and array_position(one.part_ids, named.part) is not null
+			order by one.number desc limit 1
+		) held
+		left join lateral (
+			select later.number, coalesce(later.at, (select prior.replaced_at from text_editions prior
+		where prior.comment_id = later.comment_id and prior.place < later.place order by prior.place desc limit 1)) as at from text_editions later
+			where later.ask_id = named.item and later.number > (held.edition).number
+			order by later.number limit 1
+		) behind on true) last on true
+	) raw (c1, c2, c3, c4, c5)),
+  before as (select 1 as key, (c1)::text as present_edition, (case when c1 >= 1 then c2 end)::text as words, (case when not exists (select from ask_blocks b where b.node_id = 'ask/f2f7d6e1-94dd-440d-b33d-6147f9343df3#b3' and b.position is not null) then c3 end)::text as removed_edition from before_raw),
+  after as (select 1 as key, (c3 is null and c4 is not null) as anew, (c1)::text as present_edition, (case when c1 >= 1 then c3 end)::text as words, (c5)::text as removed_edition from after_raw)
+  select json_build_object('before', (select count(*) from before), 'after', (select count(*) from after),
+    'gone', (select count(*) from before where not exists (select from after where after.key::text = before.key::text)),
+    'come', (select count(*) from after where not exists (select from before where before.key::text = after.key::text)),
+    'anew', (select count(*) from after where anew),
+    'differs', (select json_build_object('present_edition', count(*) filter (where before.present_edition is distinct from after.present_edition), 'words', count(*) filter (where before.words is distinct from after.words and not after.anew), 'removed_edition', count(*) filter (where before.removed_edition is distinct from after.removed_edition)) from before join after on after.key::text = before.key::text));
+set plan_cache_mode = :after_mode;
+\echo @after 9
+explain (analyze, buffers, timing off, format json) execute after_read ('8b95b383-66c9-4016-996b-9d7011e5446f', 'b3', '1', 'ask/8b95b383-66c9-4016-996b-9d7011e5446f#b3');
+set plan_cache_mode = :before_mode;
+\echo @before 9
+explain (analyze, buffers, timing off, format json) execute before_read ('8b95b383-66c9-4016-996b-9d7011e5446f', 'b3', '1');
+set plan_cache_mode = force_custom_plan;
+\echo @rows 9
+with before_raw as materialized (select * from (
+		select coalesce((select s.revision from ask_block_state s where s.ask_id = ('8b95b383-66c9-4016-996b-9d7011e5446f'::uuid)::uuid), 0),
+		       (select t.text from ask_block_texts t
+		where t.ask_id = ('8b95b383-66c9-4016-996b-9d7011e5446f'::uuid)::uuid and t.block_id = ('b3'::text) and t.revision <= ('1'::bigint)::bigint
+		order by t.revision desc limit 1),
+		       (select max(removal.revision) from ask_block_texts removal
+		where removal.ask_id = ('8b95b383-66c9-4016-996b-9d7011e5446f'::uuid)::uuid and removal.block_id = ('b3'::text) and removal.text is null)
+	) raw (c1, c2, c3)), after_raw as materialized (select * from (
+		select coalesce((select present.number from text_editions present
+		where present.ask_id = ('8b95b383-66c9-4016-996b-9d7011e5446f'::uuid)::uuid and present.words_in = 'item'), 0), pinned.place, pinned.words, case when pinned.words is null then pinned.body end, last.gone
+		from (select) one
+		left join lateral (
+			select held.place, (select case
+  when (edition).comment_id is not null then substr((select case (edition).words_in
+  when 'here' then (edition).words
+  when 'event' then (select v.payload ->> 'body' from public.events v where v.id = (edition).words_event)
+  when 'item' then (select c.body from public.comments c where c.id = (edition).comment_id and (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select c.body as words) called) = (edition).text_sha256)
+  when 'next' then (select coalesce(later.words, (select c.body from public.comments c where c.id = (edition).comment_id and (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select c.body as words) called) = (edition).text_sha256))
+    from public.text_editions later
+    where later.comment_id = (edition).comment_id and later.place > (edition).place and later.words_in <> 'next'
+    order by later.place limit 1)
+  end from (select edition as edition) called), (edition).part_from[part] + 1, (edition).part_to[part] - (edition).part_from[part])
+  when (edition).part_words is not null then (edition).part_words[part]
+  when (edition).words_in = 'event' then (select ((select array[coalesce(question, '')]
+  || array(select coalesce(option.said ->> 'label', '') || coalesce(' — ' || nullif(option.said ->> 'description', ''), '')
+    from jsonb_array_elements(case when jsonb_typeof(options) = 'array' then options else '[]' end) with ordinality as option (said, step)
+    order by option.step)
+  || case when jsonb_typeof(answer) = 'object' then array[concat_ws(' - ',
+    (select nullif(string_agg(label.said, ', ' order by label.step), '')
+      from jsonb_array_elements_text(case when jsonb_typeof(answer -> 'selected') = 'array' then answer -> 'selected' else '[]' end)
+        with ordinality as label (said, step)),
+    nullif(answer ->> 'text', ''))] end from (select v.payload ->> 'question' as question,  v.payload -> 'options' as options,  v.payload -> 'answer' as answer) called))[part]
+    from public.events v where v.id = (edition).words_event)
+  when (edition).words_in = 'item' then (select said.words[part]
+    from public.asks a
+    cross join lateral (select (select array[coalesce(question, '')]
+  || array(select coalesce(option.said ->> 'label', '') || coalesce(' — ' || nullif(option.said ->> 'description', ''), '')
+    from jsonb_array_elements(case when jsonb_typeof(options) = 'array' then options else '[]' end) with ordinality as option (said, step)
+    order by option.step)
+  || case when jsonb_typeof(answer) = 'object' then array[concat_ws(' - ',
+    (select nullif(string_agg(label.said, ', ' order by label.step), '')
+      from jsonb_array_elements_text(case when jsonb_typeof(answer -> 'selected') = 'array' then answer -> 'selected' else '[]' end)
+        with ordinality as label (said, step)),
+    nullif(answer ->> 'text', ''))] end from (select a.question as question,  a.options as options,  a.answer as answer) called) as words) said
+    where a.id = (edition).ask_id and (edition).text_sha256 = (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select 
+      array_to_string((select array(select (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select replace(part.type || E'\n' || case when part.type = 'answer' then coalesce(answered_by, '') || E'\n' else '' end || part.words, E'\r\n', E'\n') as words) called)
+  from unnest(words, types) with ordinality as part (words, type, step) order by part.step) from (select said.words as words,  (edition).part_types as types,  a.answer ->> 'user' as answered_by) called), E'\n') as words) called))
+  end from (select e as edition,  held.place as part) called) as words, null::text as body
+			from text_editions e
+			join asks t on t.id = e.ask_id
+			cross join lateral (select array_position(e.part_ids, ('b3'::text)::text) as place) held
+			where e.ask_id = ('8b95b383-66c9-4016-996b-9d7011e5446f'::uuid)::uuid and e.number = ('1'::integer) and held.place is not null and true
+		) pinned on true
+		left join lateral (select named.item, named.part, held.edition, array_position((held.edition).part_ids, named.part) as place,
+			behind.number as gone, behind.at as gone_at
+		from (select (case when split_part(substr(('ask/8b95b383-66c9-4016-996b-9d7011e5446f#b3'::text)::text, 5), '#', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(substr(('ask/8b95b383-66c9-4016-996b-9d7011e5446f#b3'::text)::text, 5), '#', 1))::uuid end) as item,
+			split_part(('ask/8b95b383-66c9-4016-996b-9d7011e5446f#b3'::text)::text, '#', 2) as part
+		where starts_with(('ask/8b95b383-66c9-4016-996b-9d7011e5446f#b3'::text)::text, 'ask/') offset 0) named
+		cross join lateral (
+			select one as edition from text_editions one
+			where one.ask_id = named.item and one.number is not null and array_position(one.part_ids, named.part) is not null
+			order by one.number desc limit 1
+		) held
+		left join lateral (
+			select later.number, coalesce(later.at, (select prior.replaced_at from text_editions prior
+		where prior.comment_id = later.comment_id and prior.place < later.place order by prior.place desc limit 1)) as at from text_editions later
+			where later.ask_id = named.item and later.number > (held.edition).number
+			order by later.number limit 1
+		) behind on true) last on true
+	) raw (c1, c2, c3, c4, c5)),
+  before as (select 1 as key, (c1)::text as present_edition, (case when c1 >= 1 then c2 end)::text as words, (case when not exists (select from ask_blocks b where b.node_id = 'ask/8b95b383-66c9-4016-996b-9d7011e5446f#b3' and b.position is not null) then c3 end)::text as removed_edition from before_raw),
+  after as (select 1 as key, (c3 is null and c4 is not null) as anew, (c1)::text as present_edition, (case when c1 >= 1 then c3 end)::text as words, (c5)::text as removed_edition from after_raw)
+  select json_build_object('before', (select count(*) from before), 'after', (select count(*) from after),
+    'gone', (select count(*) from before where not exists (select from after where after.key::text = before.key::text)),
+    'come', (select count(*) from after where not exists (select from before where before.key::text = after.key::text)),
+    'anew', (select count(*) from after where anew),
+    'differs', (select json_build_object('present_edition', count(*) filter (where before.present_edition is distinct from after.present_edition), 'words', count(*) filter (where before.words is distinct from after.words and not after.anew), 'removed_edition', count(*) filter (where before.removed_edition is distinct from after.removed_edition)) from before join after on after.key::text = before.key::text));
+set plan_cache_mode = :before_mode;
+\echo @before 10
+explain (analyze, buffers, timing off, format json) execute before_read ('c127bd11-1ddf-4655-89d2-6df2e8e344c0', 'b2', '1');
+set plan_cache_mode = :after_mode;
+\echo @after 10
+explain (analyze, buffers, timing off, format json) execute after_read ('c127bd11-1ddf-4655-89d2-6df2e8e344c0', 'b2', '1', 'ask/c127bd11-1ddf-4655-89d2-6df2e8e344c0#b2');
+set plan_cache_mode = force_custom_plan;
+\echo @rows 10
+with before_raw as materialized (select * from (
+		select coalesce((select s.revision from ask_block_state s where s.ask_id = ('c127bd11-1ddf-4655-89d2-6df2e8e344c0'::uuid)::uuid), 0),
+		       (select t.text from ask_block_texts t
+		where t.ask_id = ('c127bd11-1ddf-4655-89d2-6df2e8e344c0'::uuid)::uuid and t.block_id = ('b2'::text) and t.revision <= ('1'::bigint)::bigint
+		order by t.revision desc limit 1),
+		       (select max(removal.revision) from ask_block_texts removal
+		where removal.ask_id = ('c127bd11-1ddf-4655-89d2-6df2e8e344c0'::uuid)::uuid and removal.block_id = ('b2'::text) and removal.text is null)
+	) raw (c1, c2, c3)), after_raw as materialized (select * from (
+		select coalesce((select present.number from text_editions present
+		where present.ask_id = ('c127bd11-1ddf-4655-89d2-6df2e8e344c0'::uuid)::uuid and present.words_in = 'item'), 0), pinned.place, pinned.words, case when pinned.words is null then pinned.body end, last.gone
+		from (select) one
+		left join lateral (
+			select held.place, (select case
+  when (edition).comment_id is not null then substr((select case (edition).words_in
+  when 'here' then (edition).words
+  when 'event' then (select v.payload ->> 'body' from public.events v where v.id = (edition).words_event)
+  when 'item' then (select c.body from public.comments c where c.id = (edition).comment_id and (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select c.body as words) called) = (edition).text_sha256)
+  when 'next' then (select coalesce(later.words, (select c.body from public.comments c where c.id = (edition).comment_id and (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select c.body as words) called) = (edition).text_sha256))
+    from public.text_editions later
+    where later.comment_id = (edition).comment_id and later.place > (edition).place and later.words_in <> 'next'
+    order by later.place limit 1)
+  end from (select edition as edition) called), (edition).part_from[part] + 1, (edition).part_to[part] - (edition).part_from[part])
+  when (edition).part_words is not null then (edition).part_words[part]
+  when (edition).words_in = 'event' then (select ((select array[coalesce(question, '')]
+  || array(select coalesce(option.said ->> 'label', '') || coalesce(' — ' || nullif(option.said ->> 'description', ''), '')
+    from jsonb_array_elements(case when jsonb_typeof(options) = 'array' then options else '[]' end) with ordinality as option (said, step)
+    order by option.step)
+  || case when jsonb_typeof(answer) = 'object' then array[concat_ws(' - ',
+    (select nullif(string_agg(label.said, ', ' order by label.step), '')
+      from jsonb_array_elements_text(case when jsonb_typeof(answer -> 'selected') = 'array' then answer -> 'selected' else '[]' end)
+        with ordinality as label (said, step)),
+    nullif(answer ->> 'text', ''))] end from (select v.payload ->> 'question' as question,  v.payload -> 'options' as options,  v.payload -> 'answer' as answer) called))[part]
+    from public.events v where v.id = (edition).words_event)
+  when (edition).words_in = 'item' then (select said.words[part]
+    from public.asks a
+    cross join lateral (select (select array[coalesce(question, '')]
+  || array(select coalesce(option.said ->> 'label', '') || coalesce(' — ' || nullif(option.said ->> 'description', ''), '')
+    from jsonb_array_elements(case when jsonb_typeof(options) = 'array' then options else '[]' end) with ordinality as option (said, step)
+    order by option.step)
+  || case when jsonb_typeof(answer) = 'object' then array[concat_ws(' - ',
+    (select nullif(string_agg(label.said, ', ' order by label.step), '')
+      from jsonb_array_elements_text(case when jsonb_typeof(answer -> 'selected') = 'array' then answer -> 'selected' else '[]' end)
+        with ordinality as label (said, step)),
+    nullif(answer ->> 'text', ''))] end from (select a.question as question,  a.options as options,  a.answer as answer) called) as words) said
+    where a.id = (edition).ask_id and (edition).text_sha256 = (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select 
+      array_to_string((select array(select (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select replace(part.type || E'\n' || case when part.type = 'answer' then coalesce(answered_by, '') || E'\n' else '' end || part.words, E'\r\n', E'\n') as words) called)
+  from unnest(words, types) with ordinality as part (words, type, step) order by part.step) from (select said.words as words,  (edition).part_types as types,  a.answer ->> 'user' as answered_by) called), E'\n') as words) called))
+  end from (select e as edition,  held.place as part) called) as words, null::text as body
+			from text_editions e
+			join asks t on t.id = e.ask_id
+			cross join lateral (select array_position(e.part_ids, ('b2'::text)::text) as place) held
+			where e.ask_id = ('c127bd11-1ddf-4655-89d2-6df2e8e344c0'::uuid)::uuid and e.number = ('1'::integer) and held.place is not null and true
+		) pinned on true
+		left join lateral (select named.item, named.part, held.edition, array_position((held.edition).part_ids, named.part) as place,
+			behind.number as gone, behind.at as gone_at
+		from (select (case when split_part(substr(('ask/c127bd11-1ddf-4655-89d2-6df2e8e344c0#b2'::text)::text, 5), '#', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(substr(('ask/c127bd11-1ddf-4655-89d2-6df2e8e344c0#b2'::text)::text, 5), '#', 1))::uuid end) as item,
+			split_part(('ask/c127bd11-1ddf-4655-89d2-6df2e8e344c0#b2'::text)::text, '#', 2) as part
+		where starts_with(('ask/c127bd11-1ddf-4655-89d2-6df2e8e344c0#b2'::text)::text, 'ask/') offset 0) named
+		cross join lateral (
+			select one as edition from text_editions one
+			where one.ask_id = named.item and one.number is not null and array_position(one.part_ids, named.part) is not null
+			order by one.number desc limit 1
+		) held
+		left join lateral (
+			select later.number, coalesce(later.at, (select prior.replaced_at from text_editions prior
+		where prior.comment_id = later.comment_id and prior.place < later.place order by prior.place desc limit 1)) as at from text_editions later
+			where later.ask_id = named.item and later.number > (held.edition).number
+			order by later.number limit 1
+		) behind on true) last on true
+	) raw (c1, c2, c3, c4, c5)),
+  before as (select 1 as key, (c1)::text as present_edition, (case when c1 >= 1 then c2 end)::text as words, (case when not exists (select from ask_blocks b where b.node_id = 'ask/c127bd11-1ddf-4655-89d2-6df2e8e344c0#b2' and b.position is not null) then c3 end)::text as removed_edition from before_raw),
+  after as (select 1 as key, (c3 is null and c4 is not null) as anew, (c1)::text as present_edition, (case when c1 >= 1 then c3 end)::text as words, (c5)::text as removed_edition from after_raw)
+  select json_build_object('before', (select count(*) from before), 'after', (select count(*) from after),
+    'gone', (select count(*) from before where not exists (select from after where after.key::text = before.key::text)),
+    'come', (select count(*) from after where not exists (select from before where before.key::text = after.key::text)),
+    'anew', (select count(*) from after where anew),
+    'differs', (select json_build_object('present_edition', count(*) filter (where before.present_edition is distinct from after.present_edition), 'words', count(*) filter (where before.words is distinct from after.words and not after.anew), 'removed_edition', count(*) filter (where before.removed_edition is distinct from after.removed_edition)) from before join after on after.key::text = before.key::text));
+set plan_cache_mode = :after_mode;
+\echo @after 11
+explain (analyze, buffers, timing off, format json) execute after_read ('023d5b03-9cd5-4836-baef-fc1f821de108', 'b1', '1', 'ask/023d5b03-9cd5-4836-baef-fc1f821de108#b1');
+set plan_cache_mode = :before_mode;
+\echo @before 11
+explain (analyze, buffers, timing off, format json) execute before_read ('023d5b03-9cd5-4836-baef-fc1f821de108', 'b1', '1');
+set plan_cache_mode = force_custom_plan;
+\echo @rows 11
+with before_raw as materialized (select * from (
+		select coalesce((select s.revision from ask_block_state s where s.ask_id = ('023d5b03-9cd5-4836-baef-fc1f821de108'::uuid)::uuid), 0),
+		       (select t.text from ask_block_texts t
+		where t.ask_id = ('023d5b03-9cd5-4836-baef-fc1f821de108'::uuid)::uuid and t.block_id = ('b1'::text) and t.revision <= ('1'::bigint)::bigint
+		order by t.revision desc limit 1),
+		       (select max(removal.revision) from ask_block_texts removal
+		where removal.ask_id = ('023d5b03-9cd5-4836-baef-fc1f821de108'::uuid)::uuid and removal.block_id = ('b1'::text) and removal.text is null)
+	) raw (c1, c2, c3)), after_raw as materialized (select * from (
+		select coalesce((select present.number from text_editions present
+		where present.ask_id = ('023d5b03-9cd5-4836-baef-fc1f821de108'::uuid)::uuid and present.words_in = 'item'), 0), pinned.place, pinned.words, case when pinned.words is null then pinned.body end, last.gone
+		from (select) one
+		left join lateral (
+			select held.place, (select case
+  when (edition).comment_id is not null then substr((select case (edition).words_in
+  when 'here' then (edition).words
+  when 'event' then (select v.payload ->> 'body' from public.events v where v.id = (edition).words_event)
+  when 'item' then (select c.body from public.comments c where c.id = (edition).comment_id and (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select c.body as words) called) = (edition).text_sha256)
+  when 'next' then (select coalesce(later.words, (select c.body from public.comments c where c.id = (edition).comment_id and (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select c.body as words) called) = (edition).text_sha256))
+    from public.text_editions later
+    where later.comment_id = (edition).comment_id and later.place > (edition).place and later.words_in <> 'next'
+    order by later.place limit 1)
+  end from (select edition as edition) called), (edition).part_from[part] + 1, (edition).part_to[part] - (edition).part_from[part])
+  when (edition).part_words is not null then (edition).part_words[part]
+  when (edition).words_in = 'event' then (select ((select array[coalesce(question, '')]
+  || array(select coalesce(option.said ->> 'label', '') || coalesce(' — ' || nullif(option.said ->> 'description', ''), '')
+    from jsonb_array_elements(case when jsonb_typeof(options) = 'array' then options else '[]' end) with ordinality as option (said, step)
+    order by option.step)
+  || case when jsonb_typeof(answer) = 'object' then array[concat_ws(' - ',
+    (select nullif(string_agg(label.said, ', ' order by label.step), '')
+      from jsonb_array_elements_text(case when jsonb_typeof(answer -> 'selected') = 'array' then answer -> 'selected' else '[]' end)
+        with ordinality as label (said, step)),
+    nullif(answer ->> 'text', ''))] end from (select v.payload ->> 'question' as question,  v.payload -> 'options' as options,  v.payload -> 'answer' as answer) called))[part]
+    from public.events v where v.id = (edition).words_event)
+  when (edition).words_in = 'item' then (select said.words[part]
+    from public.asks a
+    cross join lateral (select (select array[coalesce(question, '')]
+  || array(select coalesce(option.said ->> 'label', '') || coalesce(' — ' || nullif(option.said ->> 'description', ''), '')
+    from jsonb_array_elements(case when jsonb_typeof(options) = 'array' then options else '[]' end) with ordinality as option (said, step)
+    order by option.step)
+  || case when jsonb_typeof(answer) = 'object' then array[concat_ws(' - ',
+    (select nullif(string_agg(label.said, ', ' order by label.step), '')
+      from jsonb_array_elements_text(case when jsonb_typeof(answer -> 'selected') = 'array' then answer -> 'selected' else '[]' end)
+        with ordinality as label (said, step)),
+    nullif(answer ->> 'text', ''))] end from (select a.question as question,  a.options as options,  a.answer as answer) called) as words) said
+    where a.id = (edition).ask_id and (edition).text_sha256 = (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select 
+      array_to_string((select array(select (select encode(sha256(convert_to(words, 'UTF8')), 'hex') from (select replace(part.type || E'\n' || case when part.type = 'answer' then coalesce(answered_by, '') || E'\n' else '' end || part.words, E'\r\n', E'\n') as words) called)
+  from unnest(words, types) with ordinality as part (words, type, step) order by part.step) from (select said.words as words,  (edition).part_types as types,  a.answer ->> 'user' as answered_by) called), E'\n') as words) called))
+  end from (select e as edition,  held.place as part) called) as words, null::text as body
+			from text_editions e
+			join asks t on t.id = e.ask_id
+			cross join lateral (select array_position(e.part_ids, ('b1'::text)::text) as place) held
+			where e.ask_id = ('023d5b03-9cd5-4836-baef-fc1f821de108'::uuid)::uuid and e.number = ('1'::integer) and held.place is not null and true
+		) pinned on true
+		left join lateral (select named.item, named.part, held.edition, array_position((held.edition).part_ids, named.part) as place,
+			behind.number as gone, behind.at as gone_at
+		from (select (case when split_part(substr(('ask/023d5b03-9cd5-4836-baef-fc1f821de108#b1'::text)::text, 5), '#', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(substr(('ask/023d5b03-9cd5-4836-baef-fc1f821de108#b1'::text)::text, 5), '#', 1))::uuid end) as item,
+			split_part(('ask/023d5b03-9cd5-4836-baef-fc1f821de108#b1'::text)::text, '#', 2) as part
+		where starts_with(('ask/023d5b03-9cd5-4836-baef-fc1f821de108#b1'::text)::text, 'ask/') offset 0) named
+		cross join lateral (
+			select one as edition from text_editions one
+			where one.ask_id = named.item and one.number is not null and array_position(one.part_ids, named.part) is not null
+			order by one.number desc limit 1
+		) held
+		left join lateral (
+			select later.number, coalesce(later.at, (select prior.replaced_at from text_editions prior
+		where prior.comment_id = later.comment_id and prior.place < later.place order by prior.place desc limit 1)) as at from text_editions later
+			where later.ask_id = named.item and later.number > (held.edition).number
+			order by later.number limit 1
+		) behind on true) last on true
+	) raw (c1, c2, c3, c4, c5)),
+  before as (select 1 as key, (c1)::text as present_edition, (case when c1 >= 1 then c2 end)::text as words, (case when not exists (select from ask_blocks b where b.node_id = 'ask/023d5b03-9cd5-4836-baef-fc1f821de108#b1' and b.position is not null) then c3 end)::text as removed_edition from before_raw),
+  after as (select 1 as key, (c3 is null and c4 is not null) as anew, (c1)::text as present_edition, (case when c1 >= 1 then c3 end)::text as words, (c5)::text as removed_edition from after_raw)
+  select json_build_object('before', (select count(*) from before), 'after', (select count(*) from after),
+    'gone', (select count(*) from before where not exists (select from after where after.key::text = before.key::text)),
+    'come', (select count(*) from after where not exists (select from before where before.key::text = after.key::text)),
+    'anew', (select count(*) from after where anew),
+    'differs', (select json_build_object('present_edition', count(*) filter (where before.present_edition is distinct from after.present_edition), 'words', count(*) filter (where before.words is distinct from after.words and not after.anew), 'removed_edition', count(*) filter (where before.removed_edition is distinct from after.removed_edition)) from before join after on after.key::text = before.key::text));
+\echo @end

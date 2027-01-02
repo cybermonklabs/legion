@@ -1,0 +1,23 @@
+// writes a trial of every recorded statement: plans only, with the tables that production does not have as empty lists
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { expanded } from "../join/scripts/e2e/dispatch-sql-functions.ts";
+const m = `${import.meta.dir}/../join/packages/envoy/internal/dispatch/store/migrations`;
+const of = (n: string) => `${m}/${readdirSync(m).find((f) => f.endsWith(`_${n}.up.sql`))}`;
+const without = expanded([of("text_editions"), of("text_edition_words"), of("content_key_lookups")]);
+const view = /create view public\.graph_ties (\([^)]*\))\s+with \(security_invoker = on\) as\n([\s\S]*?);\n/.exec(readFileSync(of("graph_ties"), "utf8"))!;
+const empty = JSON.parse(readFileSync(process.argv[2]!, "utf8")) as Record<string, string>;
+const lit = (a: { type: string; value: string | null }) => (a.value === null ? `null::${a.type}` : `'${a.value.replaceAll("'", "''")}'::${a.type}`);
+const out = ["\\set ON_ERROR_STOP 0"];
+for (const side of ["before", "after"]) {
+  const list = JSON.parse(readFileSync(`${import.meta.dir}/rec3/${side}.json`, "utf8"));
+  list.forEach((x: any, i: number) => {
+    let sql = without(x.sql).replace(/\bpublic\.(text_links|text_editions)\b/g, "$1");
+    const ties = `graph_ties ${view[1]} as not materialized (${without(view[2]!).replace(/\bpublic\.(text_links|text_editions)\b/g, "$1")})`;
+    const added = [...Object.entries(empty).map(([n, c]) => `${n} as (select ${c} where false)`), ...(/\bgraph_ties\b/.test(sql) ? [ties] : [])].join(",\n");
+    const opened = /^(?:\s|\/\*[\s\S]*?\*\/)*with\s+(recursive\s+)?/i.exec(sql);
+    sql = opened ? `with ${opened[1] ?? ""}${added},\n${sql.slice(opened[0].length)}` : `with ${added}\n${sql}`;
+    const a = x.arguments;
+    out.push(`\\echo @${side} ${i} ${x.read}`, "savepoint s;", a.length ? `prepare p (${a.map((y: any) => y.type).join(",")}) as ${sql};\nexplain (costs off) execute p(${a.map(lit).join(",")});` : `explain (costs off) ${sql};`, "rollback to s;", "deallocate all;");
+  });
+}
+writeFileSync(process.argv[3]!, out.join("\n"));

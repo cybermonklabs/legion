@@ -1,0 +1,68 @@
+import sys; sys.path.insert(0,sys.argv[1]); from conf import sub
+T="api/tests/"
+sub("api/apitest/item_blocks.go",[('''func RequireCommentBlocks(t *testing.T,''','''// ForgetCommentParts leaves comment id as one whose words no index has read, and owing none.
+func ForgetCommentParts(t *testing.T, database *store.Store, id string) {
+	t.Helper()
+	for _, statement := range []string{
+		`delete from comment_blocks where comment_id = $1`,
+		`delete from comment_block_texts where comment_id = $1`,
+		`update comment_block_state set revision = 0, next_block = 1, body_sha256 = null where comment_id = $1`,
+		`with no_copy as (select set_config('dispatch.copy_mirrors', 'on', true) as set)
+			delete from text_editions e using no_copy where no_copy.set = 'on' and e.comment_id = $1`,
+		`delete from refs_forms_owed where kind = 'comment' and id = $1`,
+	} {
+		SeedExec(t, database, "forget the parts of comment "+id, statement, id)
+	}
+}
+
+func RequireCommentBlocks(t *testing.T,''')])
+sub(T+"documents/item_blocks_test.go",[('''	for _, statement := range []string{
+		`delete from comment_blocks where comment_id = $1`,
+		`delete from comment_block_texts where comment_id = $1`,
+		`update comment_block_state set revision = 0, next_block = 1, body_sha256 = null where comment_id = $1`,
+		`with no_copy as (select set_config('dispatch.copy_mirrors', 'on', true) as set)
+			delete from text_editions e using no_copy where no_copy.set = 'on' and e.comment_id = $1`,
+		`update comments set edited_at = now() where id = $1`,
+	} {
+		if _, err := database.Pool.Exec(context.Background(), statement, comment.ID); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+''','''	apitest.ForgetCommentParts(t, database, comment.ID)
+	apitest.SeedExec(t, database, "edit the comment as a build that kept no earlier words", `update comments set edited_at = now() where id = $1`, comment.ID)
+''')])
+f=T+"conversations/comment_list_watermark_test.go"; s=open(f).read()
+a=s.index("			unindex := func(owed string) {\n"); b=s.index("			watermark := func() (seq int64) {\n",a)
+s=s[:a]+s[b:]
+a=s.index("			index := func() {\n"); b=s.index('			unindex("now()")\n',a)
+s=s[:a]+'''			owe := func() {
+				t.Helper()
+				apitest.ForgetCommentParts(t, database, post)
+				apitest.OweItemIndex(t, database, refs.ItemComment, post)
+			}
+
+'''+s[b:]
+s=s.replace('			unindex("now()")\n','			owe()\n').replace('			unindex("null")\n','			apitest.ForgetCommentParts(t, database, post)\n').replace("			index()\n","			apitest.IndexAsOwed(t, database, refs.ItemComment, post)\n")
+o="select count(*) from comment_block_state where owed_at is not null"; assert s.count(o)==1
+s=s.replace(o,"select count(*) from refs_forms_owed where kind = 'comment'")
+open(f,"w").write(s)
+sub(T+"conversations/comment_list_scope_test.go",[("`update comment_block_state set owed_at = null where owed_at is not null`","`delete from refs_forms_owed where kind = 'comment'`"),
+("analyze comments; analyze comment_block_state;","analyze comments; analyze refs_forms_owed;")])
+sub(T+"conversations/message_corrections_test.go",[("select owed_at is not null, coalesce(body_sha256, '') from comment_block_state where comment_id = $1","select exists (select from refs_forms_owed where kind = 'comment' and id = comment_id), coalesce(body_sha256, '') from comment_block_state where comment_id = $1"),
+('''	var next int
+	if err := database.Pool.QueryRow(context.Background(), `
+		update comment_block_state set owed_at = now(), body_sha256 = null where comment_id = $1
+		returning next_block
+	`, message.ID).Scan(&next); err != nil {
+		t.Fatalf("owe the message a block index: %v", err)
+	}
+	if _, err := database.Pool.Exec(context.Background(), `
+		delete from comment_blocks where comment_id = $1
+	`, message.ID); err != nil {
+		t.Fatalf("drop the blocks of the message: %v", err)
+	}
+''','''	apitest.ForgetCommentParts(t, database, message.ID)
+	apitest.OweItemIndex(t, database, refs.ItemComment, message.ID)
+'''),
+('"in_reply_to_block": fmt.Sprintf("b%d", next),','"in_reply_to_block": "b1",')])
+s=open("api/core/requestkit/route_owner_rules.go").read()

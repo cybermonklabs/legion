@@ -1,0 +1,83 @@
+//go:build testhooks
+
+package graph_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+)
+
+func TestZZDump(t *testing.T) {
+	embedder := &apitest.FakeEmbedder{}
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Embedder: embedder})
+	newLinkReadRoutes(t, handler, database, deps, embedder)
+	first := "dispatch://CORE-1"
+	issues := []string{}
+	for n, project := range []string{"WORK", "MORE", "LAST"} {
+		apitest.CreateReferenceAPIProject(t, handler, project)
+		made := apitest.CreateSpecIssue(t, handler, project, fmt.Sprintf(":::requirement{#r1}\nKeep list %d, as %s/spec#b-r1 says.\n:::\n", n, first))
+		apitest.UploadAs(t, handler, made.Key, "choice.md", ":::decision{#d1 shaped=\"dispatch://"+made.Key+"/spec#b-r1\"}\nAs "+first+"/artifact/choice-md#b-d1 says.\n:::\n", "alice")
+		apitest.SettleIssue(t, deps.Docs.(*docs.Service), made.Key)
+		issues = append(issues, made.Key)
+	}
+	see := []string{first, first + "/spec#b-r1", first + "/artifact/choice-md", "dispatch://" + issues[0] + "/spec"}
+	post := func(method, path string, body map[string]any) string {
+		response := apitest.DispatchRequest(t, handler, method, path, body, "alice")
+		var made struct {
+			ID string `json:"id"`
+		}
+		if response.Code/100 != 2 || json.Unmarshal(response.Body.Bytes(), &made) != nil {
+			t.Fatalf("%s %s: status=%d body=%s", method, path, response.Code, response.Body.String())
+		}
+		return made.ID
+	}
+	for n := range 40 {
+		key := issues[n%3]
+		comments := "/api/v1/issues/" + key + "/comments"
+		var parts []string
+		for p := range 2 + n%5 {
+			parts = append(parts, fmt.Sprintf("Part %d of comment %d — says ä, see %s.", p, n, see[(n*3+p)%len(see)]))
+		}
+		comment := post(http.MethodPost, comments, map[string]any{"body": strings.Join(parts, "\n\n")})
+		post(http.MethodPost, comments, map[string]any{"body": "On it.", "reply_to": comment, "reply_to_block": "b2"})
+		for e := range n % 4 {
+			switch e {
+			case 0:
+				parts[0] += " And more."
+			case 1:
+				parts = append(parts[:1], parts[2:]...)
+			case 2:
+				parts = append([]string{"A new opening."}, parts...)
+			}
+			post(http.MethodPatch, "/api/v2/comments/"+comment, map[string]any{"body": strings.Join(parts, "\n\n")})
+		}
+		ask := post(http.MethodPost, "/api/v1/issues/"+key+"/asks", map[string]any{"question": fmt.Sprintf("Which way, %d, as %s asks?", n, see[(n*5+1)%len(see)]),
+			"options": []map[string]any{{"label": "Left", "description": "The short one."}, {"label": "Right"}}})
+		post(http.MethodPost, comments, map[string]any{"body": "Left it is.", "ask_id": ask, "reply_to_block": "b2"})
+		if n%3 == 0 {
+			post(http.MethodPatch, "/api/v1/asks/"+ask, map[string]any{"question": fmt.Sprintf("Which way now, %d?", n)})
+		}
+		if n%4 == 0 && n%3 != 0 {
+			post(http.MethodPost, "/api/v1/asks/"+ask+"/answer", map[string]any{"selected": []string{"Left"}, "text": "Go.", "expected_edited_at": nil})
+		}
+		see = append(see, "dispatch://"+key+"/comment/"+comment+"#b-b2", "dispatch://"+key+"/comment/"+comment, "dispatch://"+key+"/ask/"+ask+"#b-b1", "dispatch://"+key+"/ask/"+ask)
+	}
+	for range 2 {
+		testserver.WindowOwedOwners(t, deps)
+		apitest.DrainSearchItems(t, t.Context(), database)
+	}
+	apitest.ProcessAllPending(t, database, embedder)
+	if out, err := exec.Command("pg_dump", "--no-owner", "-f", os.Getenv("DUMP_OUT"), database.Pool.Config().ConnString()).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+}
