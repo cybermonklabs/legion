@@ -452,7 +452,6 @@ async function seedSpecAndComment() {
   return { comment, issue };
 }
 
-
 async function seedWideComments() {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Tables with long text" });
@@ -556,7 +555,7 @@ test("a document table with long references fits its document column @webkit @fi
     title: "A document that cites a release worksheet",
   });
   const where = "spec (e)";
-  await page.setViewportSize(DESKTOP);
+  await page.setViewportSize({ height: 900, width: 1572 });
   await pinFontFaces(page);
   await page.goto(`/issues/${issue.key}/spec`);
   await expectPinnedFaces(page);

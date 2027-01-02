@@ -990,7 +990,10 @@ test("a reader resizes a column with mouse, pen and touch @phone", async ({
     if (!phone) await peer.setViewportSize({ width: 1652, height: 900 });
     for (const [place, open] of [
       ["document", spec],
-      ["comment", async (reader: Page) => (await openTableComment(reader, issue.key, id)).locator(POST_TABLE)],
+      [
+        "comment",
+        async (reader: Page) => (await openTableComment(reader, issue.key, id)).locator(POST_TABLE),
+      ],
     ] as const) {
       await test.step(place, async () => {
         const table = await open(page);
@@ -1047,10 +1050,14 @@ test("a reader resizes a column with mouse, pen and touch @phone", async ({
   await page.waitForTimeout(10_000);
   const after = await runDispatch(command, cliHome);
   expect(after.code, after.stderr).toBe(0);
-  expect(after.stdout).toBe(saved.stdout);
-  expect((await getArtifact(artifactId)).versions).toEqual(versions);
-  expect((await getComment(id)).comment.body).toBe(post);
-  expect(await getCommentHistory(id)).toEqual(history);
+  expect(after.stdout, "a resize leaves the stored document text unchanged").toBe(saved.stdout);
+  expect((await getArtifact(artifactId)).versions, "a resize creates no document versions").toEqual(
+    versions
+  );
+  expect((await getComment(id)).comment.body, "a resize leaves the stored post unchanged").toBe(
+    post
+  );
+  expect(await getCommentHistory(id), "a resize creates no post revisions").toEqual(history);
 });
 
 const COMMENT_TABLE_HEADERS = [
@@ -1231,7 +1238,9 @@ test("a comment table sorts both ways and returns to the order of the comment @p
         await sort.click();
         await expect(header).toHaveAttribute("aria-sort", direction);
         await expect(table.locator("tr:visible").first().locator("th")).toHaveCount(12);
-        await expect(mixed).toHaveText(ordered.flatMap(({ value, codes }) => codes.map(() => value)));
+        await expect(mixed).toHaveText(
+          ordered.flatMap(({ value, codes }) => codes.map(() => value))
+        );
         await expect(shownColumn(table, 10)).toHaveText(
           codes(ordered.flatMap((group) => group.codes))
         );
@@ -1654,7 +1663,9 @@ test("a comment table pages at fifty rows", async ({ browser, page }) => {
 });
 
 // SLOW(>=2s): remounts a live spec and waits for a cell edit to reach the saved Markdown.
-test("a document table's page size choice takes no edits until it is 50 again", async ({ page }) => {
+test("a document table's page size choice takes no edits until it is 50 again", async ({
+  page,
+}) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({
     project: "CORE",
@@ -1712,7 +1723,13 @@ test("a document table's page size choice takes no edits until it is 50 again", 
 test("a table keeps its state through repaint and reload", async ({ browser, page }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Two tables in one comment" });
-  const sibling = tableMarkdown(["Item", "Note"], [["Zebra", "fruit"], ["Apple", "fruit"]]);
+  const sibling = tableMarkdown(
+    ["Item", "Note"],
+    [
+      ["Zebra", "fruit"],
+      ["Apple", "fruit"],
+    ]
+  );
   const body = `${source}\n${sibling}`;
   const comment = await createComment(issue.key, { body }, { login: "bob" });
   const card = await openTableComment(page, issue.key, comment.id);
@@ -1738,9 +1755,10 @@ test("a table keeps its state through repaint and reload", async ({ browser, pag
   const sort = sortButton(first, "Item");
   await sort.click();
   await expect(values).toHaveText(["9", "10", "apple", "Banana", "item-998", "item-1075", ""]);
-  await expect(siblingValues, "sorting the first table leaves the second in source order").toHaveText(
-    ["Zebra", "Apple"]
-  );
+  await expect(
+    siblingValues,
+    "sorting the first table leaves the second in source order"
+  ).toHaveText(["Zebra", "Apple"]);
   await expect(second.locator("th[aria-sort]")).toHaveCount(0);
   const search = await openTableSearch(frame);
   await search.fill("a");
@@ -1771,9 +1789,9 @@ test("a table keeps its state through repaint and reload", async ({ browser, pag
   await expectWidth(siblingHeader, siblingWidth, "the other table keeps its own width");
   await expect(search).toHaveValue("a");
   await expect(search).toBeFocused();
-  expect(
-    await search.evaluate((element, original) => element === original, originalSearch)
-  ).toBe(true);
+  expect(await search.evaluate((element, original) => element === original, originalSearch)).toBe(
+    true
+  );
   await expect(chip).toBeVisible();
   await expect(first.getByRole("columnheader", { name: /^Item\b/ })).toHaveAttribute(
     "aria-sort",

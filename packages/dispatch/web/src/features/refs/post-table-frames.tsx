@@ -1,6 +1,13 @@
 import { tableResizePress } from "@legion/proof-editor/table-frame-dom";
 import { REVEAL_ROWS_EVENT } from "@legion/proof-editor/table-rows";
-import { lazy, type ReactNode, Suspense, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
+import {
+  lazy,
+  type ReactNode,
+  Suspense,
+  useLayoutEffect,
+  useMemo,
+  useSyncExternalStore,
+} from "react";
 import { cancelColumnDrag } from "../../components/markdown-table-resize";
 import type { MarkdownTableViews } from "../../components/markdown-table-state";
 import { importWhenOnline } from "../shell/DeploymentResilience";
@@ -13,7 +20,9 @@ let controls: Promise<{ default: typeof MarkdownTableFrames }> | undefined;
 
 export function loadMarkdownTableFrames() {
   controls ??= importWhenOnline(() =>
-    import("./MarkdownTableFrame").then(({ MarkdownTableFrames }) => ({ default: MarkdownTableFrames }))
+    import("./MarkdownTableFrame").then(({ MarkdownTableFrames }) => ({
+      default: MarkdownTableFrames,
+    }))
   );
   return controls;
 }
