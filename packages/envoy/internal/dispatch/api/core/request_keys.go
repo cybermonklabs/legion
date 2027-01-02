@@ -186,6 +186,12 @@ type HeldRequestKey struct {
 	AnsweredBeforeReadCheck bool `json:"-" dispatch:"private"`
 }
 
+// ReusesKey says that err refuses a request because its Idempotency-Key belongs to another request.
+func ReusesKey(err error) bool {
+	refused, ok := errors.AsType[*apicode.Refused](err)
+	return ok && refused.Code == apicode.KeyReused
+}
+
 func (held HeldRequestKey) State(digest string, route KeyedRoute) KeyState {
 	switch {
 	case held.Expired:
