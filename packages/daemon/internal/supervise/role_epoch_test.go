@@ -609,6 +609,7 @@ func TestAWorkerThatChangesItsRoleForgetsWhatItsLastRoleServedAs(t *testing.T) {
 		starts bool
 	}{
 		{name: "the session of its last role is left", kept: session, role: next},
+		{name: "the same role leaves its session, and the type recorded with it", kept: session, role: last},
 		{name: "a start that fails leaves the session of its last role", kept: session, role: next, starts: true},
 		{name: "a start that fails, with no session", role: next, starts: true},
 		{name: "a start that fails in the same role", kept: session, role: last, starts: true},
@@ -618,7 +619,7 @@ func TestAWorkerThatChangesItsRoleForgetsWhatItsLastRoleServedAs(t *testing.T) {
 			h := newHarness(t)
 			held := h.claim()
 			held.Role, held.State, held.Session = last, StateQueued, tc.kept
-			held.SessionRun.ServesAs, held.SessionRun.RoleType = claim.RoleReviewer, lastType
+			held.SessionRun.ServesAs, held.SessionRun.RoleType, held.SessionRun.Backend = claim.RoleReviewer, lastType, runtime.BackendOmp
 			if _, err := h.store.PutClaim(h.ctx, held); err != nil {
 				t.Fatal(err)
 			}
@@ -637,13 +638,55 @@ func TestAWorkerThatChangesItsRoleForgetsWhatItsLastRoleServedAs(t *testing.T) {
 			}
 			wantServes, wantType := claim.Role(""), ""
 			if tc.role == last {
-				wantServes, wantType = claim.RoleReviewer, lastType
+				wantServes = claim.RoleReviewer
+			}
+			if tc.role == last && tc.starts {
+				wantType = lastType
 			}
 			for where, got := range map[string]Claim{"the worker": h.claim(), "its stored row": h.store.load(h.token)} {
 				if got.Role != tc.role || got.ServedRole() != wantServes || got.SessionRun.RoleType != wantType {
 					t.Errorf("%s has role %s, serves as %q and has role type %q; want %s, %q and %q",
 						where, got.Role, got.ServedRole(), got.SessionRun.RoleType, tc.role, wantServes, wantType)
 				}
+				if left := tc.kept != "" && (tc.role != last || !tc.starts); left &&
+					(got.Abandoned.Session != tc.kept || got.Abandoned.Role != last || got.Abandoned.Backend != runtime.BackendOmp) {
+					t.Errorf("%s says of the session it left %+v; want %s as %s on %s", where, got.Abandoned, tc.kept, last, runtime.BackendOmp)
+				}
+			}
+		})
+	}
+}
+
+func TestAStartWithARecoveryNoticeIsBuiltWithoutWhatTheLastRoleServedAs(t *testing.T) {
+	t.Parallel()
+	const last, next, lastType = claim.Role("auditor"), claim.Role("scribe"), "review"
+	for _, tc := range []struct {
+		name     string
+		role     claim.Role
+		serves   claim.Role
+		roleType string
+	}{
+		{name: "another role", role: next},
+		{name: "the same role", role: last, serves: claim.RoleReviewer, roleType: lastType},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			held := h.claim()
+			held.Role, held.State, held.Session = last, StateQueued, ""
+			held.SessionRun.ServesAs, held.SessionRun.RoleType = claim.RoleReviewer, lastType
+			if _, err := h.store.PutClaim(h.ctx, held); err != nil {
+				t.Fatal(err)
+			}
+			h.restart()
+			if err := h.m.StartTaskProcessWithRecoveryNotice(h.ctx, tc.role, "", false, EndsWithIssue,
+				func(Claim) bool { return true }, func(context.Context, string) error { return nil }, nil); err != nil {
+				t.Fatal(err)
+			}
+			built := h.specs.last(t)
+			if built.Role != tc.role || built.ServedRole() != tc.serves || built.SessionRun.RoleType != tc.roleType {
+				t.Errorf("the worker is built as %s, serves as %q and has role type %q; want %s, %q and %q",
+					built.Role, built.ServedRole(), built.SessionRun.RoleType, tc.role, tc.serves, tc.roleType)
 			}
 		})
 	}
