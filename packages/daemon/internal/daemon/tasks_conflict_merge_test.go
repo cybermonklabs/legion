@@ -810,6 +810,7 @@ type conflictMergeResult struct {
 	Session         string  `json:"session"`
 	CarriedFrom     *string `json:"carried_from"`
 	NegativeControl string  `json:"negative_control"`
+	Observed        string  `json:"observed"`
 }
 
 func (c *conflictMergeRun) rerun(commit string) (bool, string) {
@@ -832,6 +833,24 @@ func (c *conflictMergeRun) decide(merge string) {
 	carried := c.asMerger("/api/v1/issues/"+r.key+"/result-carries", map[string]string{"check": "proof", "commit": merge, "carried_from": c.head, "reason": reason})
 	if carried.Commit != merge || carried.Verdict != "pass" || carried.Session != c.merger.worker.session || carried.CarriedFrom == nil || *carried.CarriedFrom != c.head {
 		t.Fatalf("the merger's carry of proof is %+v; want a pass at %s carried from %s by %s", carried, merge, c.head, c.merger.worker.session)
+	}
+	var read struct {
+		Checks []struct {
+			BlockID string                `json:"block_id"`
+			Results []conflictMergeResult `json:"results"`
+		} `json:"checks"`
+	}
+	r.person(http.MethodGet, "/api/v1/issues/"+r.key+"/results", nil, http.StatusOK, &read)
+	var atMerge []conflictMergeResult
+	for _, check := range read.Checks {
+		for _, result := range check.Results {
+			if check.BlockID == "proof" && result.Commit == merge {
+				atMerge = append(atMerge, result)
+			}
+		}
+	}
+	if want := "carried from " + c.head + ": " + reason; len(atMerge) != 1 || atMerge[0].Observed != want {
+		t.Fatalf("proof's results at the merge %s read back as %+v; want the carry observed as %q", merge, atMerge, want)
 	}
 	c.awaitChecks(merge, "yes", "no")
 	c.requireHeld(merge, "rerun withheld after the carry of proof")

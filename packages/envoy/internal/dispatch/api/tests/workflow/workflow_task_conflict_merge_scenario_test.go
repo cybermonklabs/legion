@@ -120,6 +120,17 @@ func TestAConflictedMergeOfMainKeepsThePlannedPassesAndHoldsTheMergeForTheMerger
 				recorded.Session != merger.Token || !strings.Contains(carried.Body.String(), `"carried_from":"`+r.reported+`"`) {
 				t.Fatalf("the merger's carry of proof is %+v (%s); want a pass at %s from %s by %s", recorded, carried.Body, merge, r.reported, merger.Token)
 			}
+			read := apitest.DecodeBody[apitest.IssueResults](t, apitest.WantStatus(t, "read proof's results back",
+				apitest.DispatchRequest(t, f.Handler, http.MethodGet, "/api/v1/issues/"+f.Issue.Key+"/results", nil, "alice"), http.StatusOK))
+			var atMerge []string
+			for _, result := range apitest.CheckOf(t, read, "proof").Results {
+				if result.CommitSHA == merge {
+					atMerge = append(atMerge, result.Observed)
+				}
+			}
+			if want := "carried from " + r.reported + ": " + reason; !slices.Equal(atMerge, []string{want}) {
+				t.Fatalf("proof's results at the merge %s read back observed as %q; want the carry observed as %q", merge, atMerge, want)
+			}
 			r.Settle(t)
 			r.requireDecisions(t, "rerun withheld after the carry of proof", merge, "rerun")
 			held, err := r.gate.ResultsAt(t.Context(), f.Issue.Key, merge, mergewindowtest.Repo, r.base, apitest.SettlementPull)
