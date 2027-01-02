@@ -38,6 +38,13 @@ func uploadRoutes(issueKey string) []uploadRoute {
 	return routes
 }
 
+func uploadRoutesAtTheOneAddress(issueKey string) []uploadRoute {
+	return []uploadRoute{
+		{"the one address, to an issue", "one", "/api/v2/artifacts?issue=" + issueKey},
+		{"the one address, to a project", "one", "/api/v2/artifacts?project=TEST"},
+	}
+}
+
 func TestUploadReplacingADocumentTakesTheBaseItNames(t *testing.T) {
 	t.Parallel()
 	handler, database := uploadBaseHandler(t)
@@ -200,9 +207,9 @@ func TestUploadReplacingADocumentWithNoTokenIsRefusedAndLogged(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Logger: logger})
 	issue := apitest.CreateArtifactIssue(t, handler)
 	ofProject := testserver.CreateProjectDocument(t, handler, "TEST", "notes.md", "# Notes\n\nbefore\n")
-	owners := []struct{ name, path, document string }{
-		{"an issue", "/issues/" + issue.Key, testserver.SeedUploadedDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nbefore\n")},
-		{"a project", "/projects/TEST", ofProject.ID},
+	owners := []struct{ name, path, query, document string }{
+		{"an issue", "/issues/" + issue.Key, "issue=" + issue.Key, testserver.SeedUploadedDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nbefore\n")},
+		{"a project", "/projects/TEST", "project=TEST", ofProject.ID},
 	}
 	sendJSON := func(login, target, content string, base map[string]string, members map[string]any) *httptest.ResponseRecorder {
 		t.Helper()
@@ -240,13 +247,16 @@ func TestUploadReplacingADocumentWithNoTokenIsRefusedAndLogged(t *testing.T) {
 		}},
 	}
 	uploads := 0
-	for _, version := range []string{"v1", "v2"} {
+	for _, version := range []string{"v1", "v2", "the one address"} {
 		for _, owner := range owners {
 			for _, shape := range shapes {
 				uploads++
 				content := fmt.Sprintf("# Notes\n\nupload %d\n", uploads)
 				t.Run(version+" "+shape.name+" to "+owner.name, func(t *testing.T) {
 					target := "/api/" + version + owner.path + "/artifacts"
+					if version == "the one address" {
+						target = "/api/v2/artifacts?" + owner.query
+					}
 					before := apitest.ReadDocumentPrecondition(t, handler, owner.document)
 					versionsBefore := apitest.UploadedVersionCount(t, database, owner.document)
 					loggedBefore := logs.Lines(refusalLine)
@@ -299,7 +309,7 @@ func TestFirstUploadOfANameNoArtifactHoldsNeedsNoToken(t *testing.T) {
 	t.Parallel()
 	handler, _ := uploadBaseHandler(t)
 	issue := apitest.CreateArtifactIssue(t, handler)
-	for _, route := range uploadRoutes(issue.Key) {
+	for _, route := range append(uploadRoutes(issue.Key), uploadRoutesAtTheOneAddress(issue.Key)...) {
 		t.Run(route.name, func(t *testing.T) {
 			created := apitest.DispatchRequest(t, handler, http.MethodPost, route.target, map[string]any{"name": route.version + "-fresh.md", "content": "# Fresh\n"}, "alice")
 			if created.Code != http.StatusCreated {
@@ -405,7 +415,7 @@ func TestRepeatedUploadUnderOneKeyIsAnsweredByItsFirstCall(t *testing.T) {
 	t.Parallel()
 	handler, database := uploadBaseHandler(t)
 	issue := apitest.CreateArtifactIssue(t, handler)
-	for _, route := range uploadRoutes(issue.Key) {
+	for _, route := range append(uploadRoutes(issue.Key), uploadRoutesAtTheOneAddress(issue.Key)...) {
 		notes, fresh := route.version+"-notes.md", route.version+"-fresh.md"
 		seeded := apitest.DispatchRequest(t, handler, http.MethodPost, route.target, map[string]any{"name": notes, "content": "# Notes\n\nbefore\n"}, "alice")
 		if seeded.Code != http.StatusCreated {
@@ -424,7 +434,7 @@ func TestRepeatedUploadUnderOneKeyIsAnsweredByItsFirstCall(t *testing.T) {
 				apitest.PreconditionRequiredStatus(route.version), "PRECONDITION_REQUIRED"},
 		} {
 			t.Run(route.name+", "+upload.name, func(t *testing.T) {
-				key := strings.ReplaceAll(route.name+" "+upload.name, " ", "-")
+				key := strings.NewReplacer(",", "", " ", "-").Replace(route.name + " " + upload.name)
 				first := apitest.KeyedRequest(t, handler, http.MethodPost, route.target, upload.body, "alice", key)
 				if first.Code != http.StatusCreated {
 					t.Fatalf("the keyed upload = %d (want 201), body=%s", first.Code, first.Body.String())
@@ -489,6 +499,8 @@ func TestUploadReplacingAProjectDocumentHoldsTheBaseItNames(t *testing.T) {
 		{"v1, the multipart form", "/api/v1/projects/TEST/artifacts", sendForm},
 		{"v2, the JSON body", "/api/v2/projects/TEST/artifacts", sendJSON},
 		{"v2, the multipart form", "/api/v2/projects/TEST/artifacts", sendForm},
+		{"the one address, the JSON body", "/api/v2/artifacts?project=TEST", sendJSON},
+		{"the one address, the multipart form", "/api/v2/artifacts?project=TEST", sendForm},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			handler, database := projectUploadBaseHandler(t)

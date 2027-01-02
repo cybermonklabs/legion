@@ -447,7 +447,7 @@ func (w *sightWalk) onHidden() {
 	defer func() { w.judge.place = "" }()
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		on := version + "/issues/" + hidden.Issue
-		for _, write := range []sightWrite{
+		writes := []sightWrite{
 			{method: http.MethodPost, pattern: "/issues/{key}/comments", path: on + "/comments", body: map[string]any{"body": "A word."}},
 			{method: http.MethodPost, pattern: "/issues/{key}/comments", path: on + "/comments", body: map[string]any{"body": "A word.", "reply_to": hidden.Comment}},
 			{method: http.MethodPost, pattern: "/issues/{key}/asks", path: on + "/asks", body: map[string]any{"question": "Which way?"}},
@@ -458,7 +458,13 @@ func (w *sightWalk) onHidden() {
 			{method: http.MethodPost, pattern: "/artifacts/{id}/comments", path: version + "/artifacts/" + hidden.Document + "/comments", body: map[string]any{"body": "A word."}},
 			{method: http.MethodPost, pattern: "/issues", path: version + "/issues", body: map[string]any{"project": hidden.Key, "title": "A new step", "force": true}},
 			{method: http.MethodPost, pattern: "/projects/{key}/artifacts", path: version + "/projects/" + hidden.Key + "/artifacts", body: map[string]any{"name": "note.md", "content": "# Note\n\nA word.\n"}},
-		} {
+		}
+		if version == "/api/v2" {
+			for _, owner := range []string{"issue=" + hidden.Issue, "project=" + hidden.Key} {
+				writes = append(writes, sightWrite{method: http.MethodPost, pattern: "/artifacts", path: version + "/artifacts?" + owner, body: map[string]any{"name": "note.md", "content": "# Note\n\nA word.\n"}})
+			}
+		}
+		for _, write := range writes {
 			name := write.method + " " + version + write.pattern
 			route, mounted := w.routes[name]
 			if !mounted {
