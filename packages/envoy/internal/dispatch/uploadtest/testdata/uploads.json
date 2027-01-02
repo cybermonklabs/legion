@@ -56,6 +56,27 @@
     "needs": "nothing"
   },
   {
+    "name": "list: an item's first line becomes a quotation",
+    "stored": "First before.\n\n- a\n- b\n\n  c\n\nFirst after.\n",
+    "uploaded": "First before.\n\n- a\n- > b\n\n  c\n\nFirst after.\n",
+    "document": "First before.\n\n- a\n- > b\n\n  c\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "list: an item's first line becomes a rule",
+    "stored": "First before.\n\n- a\n- b\n\n  c\n\nFirst after.\n",
+    "uploaded": "First before.\n\n- a\n- ***\n\n  c\n\nFirst after.\n",
+    "document": "First before.\n\n- a\n- ***\n\n  c\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "list: the words of an item go",
+    "stored": "First before.\n\n- a\n- b\n- c\n\nFirst after.\n",
+    "uploaded": "First before.\n\n- a\n-\n- c\n\nFirst after.\n",
+    "document": "First before.\n\n- a\n-\n- c\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
     "name": "table: the heading gets a column",
     "stored": "First before.\n\nSecond before.\n\nThird before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
     "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n| Name | Count | Note |\n| --- | --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
@@ -525,6 +546,13 @@
     "needs": "nothing"
   },
   {
+    "name": "typed block: its words go",
+    "stored": "First before.\n\n:::callout{#c1 kind=\"note\" title=\"t\"}\na\n:::\n\nFirst after.\n",
+    "uploaded": "First before.\n\n:::callout{#c1 kind=\"note\" title=\"t\"}\n:::\n\nFirst after.\n",
+    "document": "First before.\n\n:::callout{#c1 kind=\"note\" title=\"t\"}\n:::\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
     "name": "typed block: a row of the table in it changes",
     "stored": "First.\n\nBefore.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\nFirst inside.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nLast inside.\n:::\n\nAfter.\n\nLast.\n",
     "uploaded": "First.\n\nBefore.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\nFirst inside.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| fifth | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nLast inside.\n:::\n\nAfter.\n\nLast.\n",
@@ -772,7 +800,7 @@
   {
     "name": "text: it starts with a byte order mark",
     "stored": "First before.\n\nSecond before.\n\nThird before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
-    "uploaded": "\ufeffFirst before.\n\nSecond before.\n\nThird before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "﻿First before.\n\nSecond before.\n\nThird before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
     "document": "First before.\n\nSecond before.\n\nThird before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
     "needs": "nothing"
   },

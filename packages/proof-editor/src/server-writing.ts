@@ -61,7 +61,6 @@ interface Parent {
   children?: Parent[];
 }
 
-/** Takes the empty paragraph out of each item whose next block can stand on the line of the marker. */
 function withBlocksBesideMarkers<Written extends Parent>(node: Written): Written {
   for (const child of node.children ?? []) withBlocksBesideMarkers(child);
   if (node.type !== "listItem") return node;

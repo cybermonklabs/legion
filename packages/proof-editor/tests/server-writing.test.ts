@@ -53,7 +53,7 @@ describe("an item that opens with no paragraph", () => {
     "- ***\n",
     "- a\n- - > b\n",
     "- | a |\n  | --- |\n",
-    '- :::callout{#c1 kind="note" title=""}\n  a\n  :::\n',
+    '- :::callout{#c1 kind="note" title="b"}\n  a\n  :::\n',
   ])("%j keeps its first block on the line of its marker", (markdown) => {
     expect(written(markdown)).toMatchObject({ markdown, same: true });
   });

@@ -4,7 +4,7 @@ cd "$(dirname "$0")/../../../.." || exit 1
 bash internal/dispatch/docupload/scratch_engine/bundle.sh || exit 1
 export ENGINE_DIR="$PWD/internal/dispatch/docupload/scratch_engine"
 echo "== q vet"; go vet ./internal/dispatch/{blockcut,docupload,textparts} 2>&1 | head -30; go vet -tags testhooks ./internal/dispatch/docs 2>&1 | head -30
-echo "== q blockcut"; go test ./internal/dispatch/blockcut ./internal/dispatch/textparts 2>&1 | cut -c1-1200 | head -c 20000
+echo "== q blockcut"; go test ./internal/dispatch/blockcut ./internal/dispatch/textparts ./internal/dispatch/uploadtest 2>&1 | grep -v ANSWERS | cut -c1-1200 | head -c 20000
 go test -c -o /tmp/docupload.quick ./internal/dispatch/docupload || exit 1
 cd internal/dispatch/docupload || exit 1
 echo "== q docupload"; /tmp/docupload.quick -test.timeout 2m -test.run 'TestAn|TestReach|TestAChange|TestChanged|TestHeld|TestAPart|TestWhat|TestBlocks|TestTwo' 2>&1 | cut -c1-1200 | head -c 20000
