@@ -102,7 +102,9 @@ func (r *backfillRig) storeReceipt(sha string) {
 
 func (r *backfillRig) proveReceiptCoverage() {
 	r.t.Helper()
-	r.exec(`update schema_migrations set applied_at = applied_at - interval '1 hour' where version = 20270101091000`)
+	r.exec(`update schema_migrations set applied_at = least(applied_at,
+			coalesce((select min(published_at) from ci_lane_controls), applied_at)) - interval '1 hour'
+		where version = 20270101091000`)
 	r.storeReceipt(backfillSHA(999))
 }
 

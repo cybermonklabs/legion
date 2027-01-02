@@ -298,7 +298,15 @@ func TestCIReceiptPruneKeepsOnlyReplayableOrUnresolvedDebt(t *testing.T) {
 	}
 }
 
-func TestCIReceiptPruneKeepsProofOfAnOwedReceiptInAnotherEpoch(t *testing.T) {
+// An answered receipt row in one copy stream epoch settles the same delivery's receipt of the same status
+// context in another epoch where its answer proves that receipt's status version, as finishReceipt's
+// version rule reads an answer (ci_receipt_uncovered, 20270102010810). At 72 hours the prune takes the
+// answers and the receipts they settle, and keeps each receipt no answer settles: an older answer, a lower
+// id in the same second, another context.
+// Mutants: the view's other-epoch clause dropped (all six receipts of epoch 1 owed; fails); an answer of
+// another context settling (other-context settled; fails); a same-second answer with a lower id settling
+// (lower-ID settled; fails); the prune keeping a proof whose receipt the view settles (fails).
+func TestCIReceiptPruneKeepsEveryReceiptNoAnswerOfAnotherEpochSettles(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	now := time.Now().UTC()
@@ -326,26 +334,34 @@ func TestCIReceiptPruneKeepsProofOfAnOwedReceiptInAnotherEpoch(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	checkPruned := func(want []string) {
+	rowsOf := func(from string, epoch int) []string {
 		t.Helper()
-		if _, err := PruneAppliedDeliveries(ctx, pool, now.Add(-AppliedDeliveriesKept)); err != nil {
-			t.Fatal(err)
-		}
-		rows, err := pool.Query(ctx, `select delivery_guid from ci_receipt_debts where stream_epoch = 2 order by delivery_guid`)
+		rows, err := pool.Query(ctx, `select delivery_guid from `+from+` where stream_epoch = $1 order by delivery_guid`, epoch)
 		if err != nil {
 			t.Fatal(err)
 		}
 		got, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil || !slices.Equal(got, want) {
-			t.Fatalf("retained answer proofs = %v, %v; want %v", got, err, want)
+		if err != nil {
+			t.Fatal(err)
 		}
+		return got
 	}
-	checkPruned([]string{"absent-ID", "newer-second", "sufficient-ID"})
-	if _, err := pool.Exec(ctx, `insert into applied_deliveries (delivery_id, effect, applied_at)
-		values ('newer-second','ci_status',$1), ('sufficient-ID','ci_status',$1), ('absent-ID','ci_status',$1)`, now); err != nil {
+	owed := []string{"lower-ID", "older-second", "other-context"}
+	if got := rowsOf("ci_receipt_uncovered", 1); !slices.Equal(got, owed) {
+		t.Fatalf("before the prune the owed receipts of epoch 1 are %v; want %v, whose version no answer of epoch 2 proves", got, owed)
+	}
+	if _, err := PruneAppliedDeliveries(ctx, pool, now.Add(-AppliedDeliveriesKept)); err != nil {
 		t.Fatal(err)
 	}
-	checkPruned(nil)
+	if got := rowsOf("ci_receipt_debts", 2); len(got) != 0 {
+		t.Errorf("the prune kept the answers %v of epoch 2; want none, since each receipt an answer proves is settled", got)
+	}
+	if got := rowsOf("ci_receipt_debts", 1); !slices.Equal(got, owed) {
+		t.Errorf("after the prune the receipts of epoch 1 are %v; want the owed ones %v, and none that an answer settled", got, owed)
+	}
+	if got := rowsOf("ci_receipt_uncovered", 1); !slices.Equal(got, owed) {
+		t.Errorf("after the prune the owed receipts of epoch 1 are %v; want %v", got, owed)
+	}
 }
 
 // A receipt stored before its copy, with no copy accepted (copy_seq 0), holds its context in

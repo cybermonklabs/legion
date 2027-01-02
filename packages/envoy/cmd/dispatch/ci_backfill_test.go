@@ -969,8 +969,8 @@ func TestTheBackfillReadsTheCredentialThroughTheSettingsTable(t *testing.T) {
 }
 
 // The statuses-only backfill skips a head that holds only an unanswered receipt or has no
-// evidence. The full backfill reads receipt-only heads and skips heads already recorded whole,
-// including a whole head whose CI evidence consists of statuses.
+// evidence. The full backfill reads receipt-only heads; it trusts only its own cover, so it reads a
+// head a statuses-only run recorded whole too, as main's does.
 func TestTheStatusesOnlyBackfillSkipsAHeadHeldOnlyByAReceipt(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
 	rig.startIntake()
@@ -1032,8 +1032,5 @@ func TestTheStatusesOnlyBackfillSkipsAHeadHeldOnlyByAReceipt(t *testing.T) {
 	requests = rig.github.seen()[before:]
 	if !slices.ContainsFunc(headRequests(requests, held), func(r backfillRequest) bool { return strings.HasSuffix(r.path, "/check-runs") }) {
 		t.Errorf("the full backfill did not list check runs for the receipt-only head %s", held)
-	}
-	if named := headRequests(requests, other); len(named) != 0 {
-		t.Errorf("the full backfill asked GitHub about the head already recorded whole from statuses: %v", named)
 	}
 }

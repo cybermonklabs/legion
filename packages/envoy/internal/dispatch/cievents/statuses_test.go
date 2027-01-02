@@ -1275,8 +1275,9 @@ func TestAnAnswerSettlesEveryReceiptRowOfItsDeliveryAndNoOther(t *testing.T) {
 	}), testEpoch+100, seq.take())
 	timestampOnly.Stream = bus.Stream
 	apply(timestampOnly)
-	if got := unread(); !strings.Contains(got, "timestamp-only@5") || strings.Contains(got, "timestamp-only@6") {
-		t.Errorf("an answer without a numeric ID must leave the same-second receipt unread in the replaced epoch alone, got %q", got)
+	if got, marks := unread(), marked(); strings.Contains(got, "timestamp-only") || !strings.Contains(marks, "timestamp-only@5") {
+		t.Errorf("an answer of the receipt's second without a numeric ID left unread %q and marked %q; want timestamp-only@5 settled, "+
+			"as the version rule settles its own row (statusAnswerNotOlder: an answer with no id is not older)", got, marks)
 	}
 }
 
