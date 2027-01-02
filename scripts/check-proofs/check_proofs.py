@@ -1,7 +1,7 @@
 import argparse
 from collections import defaultdict
 import csv
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path
@@ -23,9 +23,10 @@ GO_TEST = re.compile(r"(?:Test|Example|Benchmark|Fuzz)(?:[A-Z0-9_]|$)")
 GO_PROGRESS = re.compile(r"^=== (RUN|NAME|CONT|PAUSE)\s+(.*)$")
 GO_END = re.compile(r"^\s*--- (PASS|FAIL|SKIP): (.*) \([\d.]+s\)$")
 GO_DIAGNOSTIC = re.compile(r"^\s+\S+\.go:[0-9]+:\s+\S")
+AFTER_CHECK = re.compile(r"^wrapper\.sh: the inner passed, and its check (?P<check>\S+) failed \(status (?P<status>[0-9]+)\) over (?P<log>\S+)$")
 CRASH = re.compile(r"(?mi)^(?:panic:|fatal error:|runtime error:|signal:|SIG(?:SEGV|ABRT|KILL|BUS)\b|Test timed out\b|error:.*timed out\b)")
 BUN_ASSERTION = re.compile(r"\bAssertionError\b|^error: expect\(|\bExpected (?:number of calls|asymmetric matcher):|\bExpected:.*\bReceived:", re.M | re.S)
-ABSENCE = {"UNMAPPED", "ABSENT", "SKIPPED", "CONTROL_NOT_APPLIED", "NOT_RUNNABLE_HERE", "CONTROLS_MISSING"}
+ABSENCE = {"UNMAPPED", "ABSENT", "SKIPPED", "CACHED_RESULT", "CONTROL_NOT_APPLIED", "NOT_RUNNABLE_HERE", "CONTROLS_MISSING"}
 
 
 class Refusal(ValueError):
@@ -47,7 +48,7 @@ class Row:
 
     @property
     def names(self):
-        children = split_list(self.subtests)
+        children = split_subtests(self.subtests)
         if self.go:
             return [self.test, *(f"{self.test}/{item}" for item in children)]
         return [f"{self.test} > {item}" for item in children] or [self.test]
@@ -64,13 +65,22 @@ class Row:
     def flags(self):
         if not self.go:
             return ()
-        names = self.names[1:] or [self.test]
-        pattern = "|".join("/".join(f"^{re.escape(part)}$" for part in name.split("/")) for name in names)
-        return f"--test_arg=-test.run={pattern}", "--test_arg=-test.v"
+        return f"--test_arg=-test.run={run_pattern(self.names[1:] or [self.test])}", "--test_arg=-test.v"
 
 
-def split_list(value):
-    return [piece.strip() for piece in value.split(",") if piece.strip() not in {"", "-"}]
+def run_pattern(names):
+    names = list(dict.fromkeys(names))
+    tests = [re.escape(name) for name in names if "/" not in name]
+    nested = ["/".join(f"^{re.escape(part)}$" for part in name.split("/")) for name in names if "/" in name]
+    return "|".join(([f"^({'|'.join(tests)})$"] if tests else []) + nested)
+
+
+def split_list(value, separator=","):
+    return [piece.strip() for piece in re.split(separator, value) if piece.strip() not in {"", "-"}]
+
+
+def split_subtests(value):
+    return split_list(value, r",(?!_)")
 
 
 def check_name(value):
@@ -97,7 +107,7 @@ def read_map(directory, check):
             raise Refusal("UNMAPPED", f"Unknown role or runner in {path.name}")
         if row.runner == "bazel" and (not LABEL.fullmatch(row.target) or not row.test):
             raise Refusal("UNMAPPED", f"Invalid Bazel target or case in {path.name}")
-        if row.role == "control_case" and row.runner == "bazel" and not split_list(row.subtests):
+        if row.role == "control_case" and row.runner == "bazel" and not split_subtests(row.subtests):
             raise Refusal("UNMAPPED", f"In-test control has no subtest in {path.name}")
         if row.role == "control" and (not row.fault_id or not row.patch):
             raise Refusal("CONTROL_NOT_APPLIED", f"Control has no fault id or patch in {path.name}")
@@ -117,9 +127,9 @@ def assert_clean(head):
 def go_cases(log):
     ran, ends = defaultdict(int), defaultdict(list)
     assertions = defaultdict(list)
-    current, package_end = None, None
+    current, package_end, package_end_at = None, None, -1
     framed = "\x16=== RUN" in log
-    for raw in log.split("\n"):
+    for index, raw in enumerate(log.split("\n")):
         line = raw.lstrip("\x16").replace("\x0f", "").replace("\x0e", "")
         runner_line = raw.startswith("\x16") or not framed
         progress = GO_PROGRESS.match(line) if runner_line else None
@@ -134,7 +144,7 @@ def go_cases(log):
             ends[name].append(status.lower())
             current = None
         elif runner_line and line in {"PASS", "FAIL"}:
-            package_end = line
+            package_end, package_end_at = line, index
         elif current and "\x0f" in raw and GO_DIAGNOSTIC.match(line):
             assertions[current].append(line.strip())
     cases = {}
@@ -142,7 +152,16 @@ def go_cases(log):
         if ran[name] != 1 or len(outcomes) != 1:
             continue
         cases[name] = (outcomes[0], "\n".join(assertions[name]) or None)
-    return cases, package_end
+    return cases, package_end, package_end_at
+
+
+def after_check_failure(log, target, terminal_at):
+    package, _, name = target.removeprefix("//").partition(":")
+    inner_log = "/" + "/".join(part for part in ("testlogs", package, name, "test.outputs", "inner.log") if part)
+    found = [(index, match) for index, line in enumerate(log.split("\n")) if (match := AFTER_CHECK.match(line))]
+    if len(found) != 1 or found[0][0] <= terminal_at or not found[0][1]["log"].endswith(inner_log):
+        return None
+    return {"check": found[0][1]["check"], "status": int(found[0][1]["status"])}
 
 
 def xml_cases(xml):
@@ -185,6 +204,13 @@ class TestRun:
     crash: bool
     complete: bool
     diagnostic: str | None
+    cached_locally: list = field(default_factory=list)
+    cached_remotely: list = field(default_factory=list)
+    after_check: dict | None = None
+
+    @property
+    def cached(self):
+        return any(self.cached_locally) or any(self.cached_remotely)
 
 
 def target_failure_line(log):
@@ -194,22 +220,25 @@ def target_failure_line(log):
                  and not line.startswith("===")), None)
 
 
-def read_attempts(events, target, go, code):
-    statuses, cases = [], defaultdict(list)
-    crash, complete = False, False
-    diagnostic = None
+def read_attempts(events, target, go, code, filtered):
+    observed = TestRun(code, [], {}, False, False, None)
+    cases, after_checks = defaultdict(list), []
+    excused, hard_crash = True, False
     if not events.is_file():
-        return statuses, {}, crash, complete, diagnostic
+        return observed
     with events.open(encoding="utf-8") as stream:
         for line in stream:
             event = json.loads(line)
             event_id = event.get("id", {})
             if "buildFinished" in event_id:
-                complete = event.get("finished", {}).get("exitCode", {}).get("code", 0) == code
+                observed.complete = event.get("finished", {}).get("exitCode", {}).get("code", 0) == code
             if event_id.get("testResult", {}).get("label") != target:
                 continue
             result = event.get("testResult", {})
-            statuses.append(result.get("status", ""))
+            status = result.get("status", "")
+            observed.statuses.append(status)
+            observed.cached_locally.append(bool(result.get("cachedLocally")))
+            observed.cached_remotely.append(bool((result.get("executionInfo") or {}).get("cachedRemotely")))
             reports = {}
             for item in result.get("testActionOutput", []):
                 uri = urlsplit(item.get("uri", ""))
@@ -218,19 +247,32 @@ def read_attempts(events, target, go, code):
                     if path.is_file():
                         reports[item["name"]] = path.read_text(encoding="utf-8", errors="replace")
             log = reports.get("test.log", "")
-            if statuses[-1] == "FAILED":
-                diagnostic = diagnostic or target_failure_line(log)
-            crash |= bool(CRASH.search(log))
+            log_crash = bool(CRASH.search(log))
+            observed.crash |= log_crash
+            hard_crash |= log_crash
+            failure = None
             if go:
-                reported, terminal = go_cases(log)
-                required = {"PASSED": "PASS", "FAILED": "FAIL"}.get(statuses[-1])
+                reported, terminal, terminal_at = go_cases(log)
+                if filtered and status == "FAILED" and terminal == "PASS" and not log_crash:
+                    failure = after_check_failure(log, target, terminal_at)
+                required = {"PASSED": "PASS", "FAILED": "FAIL"}.get(status)
                 if required is not None and terminal != required and reported:
-                    crash = True
+                    observed.crash = True
+                    hard_crash |= failure is None
             else:
                 reported = xml_cases(reports.get("test.xml"))
+            if failure:
+                after_checks.append(failure)
+            excused &= status == "PASSED" or failure is not None
+            if status == "FAILED" and not observed.diagnostic:
+                observed.diagnostic = (f"wrapper.sh: the inner passed, and its check {failure['check']} failed "
+                                       f"(status {failure['status']})" if failure else target_failure_line(log))
             for name, finding in reported.items():
                 cases[name].append(finding)
-    return statuses, {name: items[0] for name, items in cases.items() if len(items) == 1}, crash, complete, diagnostic
+    observed.cases = {name: items[0] for name, items in cases.items() if len(items) == 1}
+    if after_checks and excused and not hard_crash and code == 3 and observed.complete:
+        observed.after_check = after_checks[0]
+    return observed
 
 
 def tool_version(tool):
@@ -246,25 +288,32 @@ def run_bazel(row, directory, commands, test_flags=None):
     events.unlink(missing_ok=True)
     startup = shlex.split(os.environ.get("CHECK_PROOFS_BAZEL_STARTUP", ""))
     flags = shlex.split(os.environ.get("CHECK_PROOFS_BAZEL_FLAGS", ""))
-    command = ["bazel", *startup, "test", row.target, "--config=ci", "--flaky_test_attempts=1",
+    test_flags = row.flags if test_flags is None else test_flags
+    command = ["bazel", *startup, "test", row.target, "--config=ci", "--nocache_test_results", "--flaky_test_attempts=1",
                "--runs_per_test=1", "--remote_download_minimal", "--build_event_json_file_path_conversion=false",
-               *flags, f"--build_event_json_file={events}", *(row.flags if test_flags is None else test_flags)]
+               *flags, f"--build_event_json_file={events}", *test_flags]
+    filtered = any(flag.startswith("--test_arg=-test.run=") for flag in test_flags)
     started = time.monotonic()
     run = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     receipt = {"argv": command, "exit": run.returncode, "seconds": round(time.monotonic() - started, 3)}
     commands.append(receipt)
     try:
-        statuses, cases, crash, complete, diagnostic = read_attempts(events, row.target, row.go, run.returncode)
+        observed = read_attempts(events, row.target, row.go, run.returncode, filtered)
     except (OSError, ValueError, ElementTree.ParseError) as error:
         receipt["report_error"] = str(error)
-        statuses, cases, crash, complete, diagnostic = [], {}, True, False, None
-    receipt["statuses"] = statuses
+        observed = TestRun(run.returncode, [], {}, True, False, None)
+    receipt.update(statuses=observed.statuses, cached_locally=observed.cached_locally,
+                   cached_remotely=observed.cached_remotely)
+    if observed.after_check:
+        receipt["after_check"] = observed.after_check
     if run.returncode:
-        receipt["diagnostic"] = diagnostic or "\n".join(run.stdout.splitlines()[-20:])
-    return TestRun(run.returncode, statuses, cases, crash, complete, diagnostic)
+        receipt["diagnostic"] = observed.diagnostic or "\n".join(run.stdout.splitlines()[-20:])
+    return observed
 
 
-def expected_cases(observed, names, control, expect=None):
+def expected_cases(observed, names, control, expect=None, excuse=False):
+    if observed.cached:
+        return "CACHED_RESULT"
     if control and not observed.statuses and observed.code == 1:
         return "CONTROL_NO_COMPILE"
     if control and (observed.crash or not observed.complete or observed.code not in {0, 3}
@@ -277,7 +326,7 @@ def expected_cases(observed, names, control, expect=None):
         return "SKIPPED"
     if not control:
         if observed.complete and set(ends) == {"pass"} and (observed.code or set(observed.statuses) != {"PASSED"}):
-            return "TARGET_RED"
+            return None if excuse and observed.after_check else "TARGET_RED"
         if not observed.complete or observed.crash or set(ends) != {"pass"}:
             return "TREATMENT_RED"
         return None
@@ -364,9 +413,12 @@ def run_rows(rows, report, patch_root, temporary, probe, issues):
         return results[key]
 
     def record(row, phase, names, observation, expect=None):
+        excuse = row.role == "treatment"
+        reason = expected_cases(observation, names, phase == "fault", expect, excuse)
         for case in case_slots[(row, phase)]:
             case["end"] = observation.cases.get(case["case"], ("absent", None))[0]
-        reason = expected_cases(observation, names, phase == "fault", expect)
+            if excuse and reason is None and observation.after_check:
+                case["after_check"] = observation.after_check["check"]
         if reason:
             detail = f"{row.target} {' '.join(names)} ({phase})"
             if reason == "TARGET_RED":
@@ -515,11 +567,11 @@ def probe(args):
         for key in sorted(groups)[args.part - 1::args.parts]:
             items = groups[key]
             rows = [row for _, row in items]
-            selectors = sorted({row.flags[0].removeprefix("--test_arg=-test.run=") for row in rows if row.flags})
-            flags = (f"--test_arg=-test.run={'|'.join(selectors)}", "--test_arg=-test.v") if selectors else ()
+            names = sorted({name for row in rows if row.go for name in (row.names[1:] or [row.test])})
+            flags = (f"--test_arg=-test.run={run_pattern(names)}", "--test_arg=-test.v") if names else ()
             result = run_bazel(rows[0], Path(work), report["commands"], flags)
             assert_clean(head)
-            if result.code and result.cases and all(end == "pass" for end, _ in result.cases.values()):
+            if result.code and result.cases and all(end == "pass" for end, _ in result.cases.values()) and not result.after_check:
                 report["red_targets"].append({"target": key[0], "reason": "TARGET_RED", "first_failing_line": result.diagnostic})
             for check, row in items:
                 for name in row.names:
@@ -542,11 +594,11 @@ def probe(args):
 def branch_checks(path, branch):
     if not path.is_file():
         return []
+    rows = {}
     with path.open(newline="", encoding="utf-8") as stream:
         for name, checks in csv.reader(stream, delimiter="\t"):
-            if name == branch:
-                return split_list(checks)
-    return []
+            rows.setdefault(name, checks)
+    return split_list(rows.get(branch, rows.get("*", "")))
 
 
 def plan(args):

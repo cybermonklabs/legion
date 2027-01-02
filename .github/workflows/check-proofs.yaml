@@ -36,17 +36,11 @@ jobs:
       github.repository == 'cybermonklabs/legion' && (github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository &&
        github.event.pull_request.user.login != 'dependabot[bot]' &&
-       (startsWith(github.head_ref, 'infra-3570/') || contains(fromJSON('[
-         "fix/infra-3570-cluster-room",
-         "fix/infra-3570-joined-upgrade",
-         "fix/infra-3570-native-approval",
-         "fix/infra-3570-publisher-current",
-         "fix/infra-3570-review-recipient-current",
-         "fix/infra-3570-scheduler-capacity",
-         "fix/infra-3570-standing-waits",
-         "fix/infra-3570-writer-compose-642",
-         "fix/task-github-review-notices"
-       ]'), github.head_ref))))
+       github.head_ref != 'fix/infra-3570-outbox-current' &&
+       (contains(github.head_ref, 'infra-3570') ||
+        contains(github.event.pull_request.title, 'INFRA-3570') ||
+        contains(github.event.pull_request.body, 'Dispatch: INFRA-3570') ||
+        contains(fromJSON('["fix/infra-7946-stale-working-copy","fix/task-github-review-notices"]'), github.head_ref))))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:

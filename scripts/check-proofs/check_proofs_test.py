@@ -13,6 +13,8 @@ HEADER = "check_sha256 runner target test subtests role fault_id patch".split()
 DIGEST = "a" * 64
 PASS = "=== RUN   TestProof\n--- PASS: TestProof (0.00s)\nPASS\n"
 FAIL = "\x16=== RUN   TestProof\n\x0f    graph_test.go:23: expected both reviewers\x0e\n\x16--- FAIL: TestProof (0.00s)\n\x16FAIL\n"
+AFTER_CHECK = ("wrapper.sh: the inner passed, and its check packages/envoy/scripts/database_skips_check failed (status 1) "
+               "over /sandbox/bazel-out/k8-fastbuild/testlogs/graph/graph_test/test.outputs/inner.log\n")
 PATCH = ("Fault: replace the fixture behavior.\n"
          "Expect: ^(graph_test\\.go:23: expected both|AssertionError: expected both)\n\n"
          "diff --git a/graph b/graph\n--- a/graph\n+++ b/graph\n@@ -1 +1 @@\n-original\n+mutated\n")
@@ -29,18 +31,18 @@ fixture = Path(__file__).parent
 with (fixture / "calls").open("a") as f:
     print(json.dumps(sys.argv[1:]), file=f)
 kind = "fault" if Path("graph").read_text() == "mutated\\n" else "base"
-status, log, xml, code = json.loads((fixture / kind).read_text())
+status, log, xml, code, planted = json.loads((fixture / kind).read_text())
 bep = next(Path(a.split("=", 1)[1]) for a in sys.argv if a.startswith("--build_event_json_file="))
 if status:
     (fixture / "test.log").write_text(log)
     (fixture / "test.xml").write_text(xml)
     files = [{"name": name, "uri": (fixture / name).as_uri()} for name in ["test.log", "test.xml"]]
     events = [{"id": {"testResult": {"label": "//graph:graph_test", "run": 1, "shard": 1, "attempt": 1}},
-               "testResult": {"status": status, "cachedLocally": kind == "base", "testActionOutput": files}}]
+               "testResult": {"status": status, "testActionOutput": files, **planted.get("result", {})}}]
 else:
     print("ERROR: GoCompilePkg failed: undefined: invalid")
     events = []
-events.append({"id": {"buildFinished": {}}, "finished": {"exitCode": {"code": code}}})
+events.append({"id": {"buildFinished": {}}, "finished": {"exitCode": {"code": planted.get("finished", code)}}})
 bep.write_text("\\n".join(json.dumps(event) for event in events))
 sys.exit(code)
 '''
@@ -77,8 +79,8 @@ class RunnerTest(unittest.TestCase):
     def git(self, *args):
         return subprocess.check_output(["git", *args], cwd=self.repo, env=self.env, text=True).strip()
 
-    def output(self, kind, status, log, code=0, xml="<testsuite/>"):
-        (self.root / kind).write_text(json.dumps([status, log, xml, code]))
+    def output(self, kind, status, log, code=0, xml="<testsuite/>", planted=None):
+        (self.root / kind).write_text(json.dumps([status, log, xml, code, planted or {}]))
 
     def row(self, role="treatment", *, runner="bazel", test="TestProof", subtests="", patch="change.patch"):
         return [DIGEST, runner, "//graph:graph_test", test, subtests, role,
@@ -124,7 +126,62 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual([case["end"] for case in result["cases"]], ["pass", "pass", "fail"])
         calls = [json.loads(line) for line in (self.root / "calls").read_text().splitlines()]
         self.assertEqual(len(calls), 2)
-        self.assertTrue(all("--test_arg=-test.run=^TestProof$" in call and "--test_arg=-test.v" in call for call in calls))
+        self.assertTrue(all("--test_arg=-test.run=^(TestProof)$" in call and "--test_arg=-test.v" in call
+                            and "--nocache_test_results" in call for call in calls))
+        self.assertEqual([(command["cached_locally"], command["cached_remotely"]) for command in result["commands"]],
+                         [([False], [False])] * 2)
+
+    def test_a_locally_cached_treatment_result_does_not_count(self):
+        self.proof()
+        self.output("base", "PASSED", PASS, planted={"result": {"cachedLocally": True}})
+        receipt = self.verify("CACHED_RESULT", "absent")
+        self.assertEqual((receipt["commands"][0]["cached_locally"], receipt["commands"][0]["cached_remotely"]),
+                         ([True], [False]))
+
+    def test_a_remotely_cached_control_result_does_not_count(self):
+        self.proof()
+        self.output("fault", "FAILED", FAIL, 3, planted={"result": {"executionInfo": {"cachedRemotely": True}}})
+        receipt = self.verify("CACHED_RESULT", "absent")
+        self.assertEqual([(command["cached_locally"], command["cached_remotely"]) for command in receipt["commands"]],
+                         [([False], [False]), ([False], [True])])
+
+    def test_whole_target_after_check_does_not_fail_a_filtered_treatment(self):
+        self.proof()
+        self.output("base", "FAILED", PASS + "database-skips-check: usage\n" + AFTER_CHECK + "05:38:01 Test duration: 6s\n", 3)
+        receipt = self.verify()
+        self.assertEqual(receipt["commands"][0]["after_check"],
+                         {"check": "packages/envoy/scripts/database_skips_check", "status": 1})
+        self.assertEqual([case.get("after_check") for case in receipt["cases"]],
+                         ["packages/envoy/scripts/database_skips_check", None])
+
+    def test_after_check_line_does_not_excuse_any_other_red_run(self):
+        named = "=== RUN   TestProof\n--- PASS: TestProof (0.00s)\n"
+        planted = {
+            "no case": ("testing: warning: no tests to run\nPASS\n" + AFTER_CHECK, {}, "ABSENT"),
+            "failing inner": (named + "=== RUN   TestOther\n--- FAIL: TestOther (0.00s)\nFAIL\n" + AFTER_CHECK, {}, "TARGET_RED"),
+            "TestMain failure": (named + AFTER_CHECK + "PASS\nTestMain: SQL change was rejected\n", {}, "TARGET_RED"),
+            "crash": (named + "PASS\npanic: close of closed channel\n" + AFTER_CHECK, {}, "TARGET_RED"),
+            "another target": (named + "PASS\n" + AFTER_CHECK.replace("/graph/graph_test/", "/other/graph_test/"), {}, "TARGET_RED"),
+            "two lines": (named + "PASS\n" + AFTER_CHECK * 2, {}, "TARGET_RED"),
+            "incomplete": (named + "PASS\n" + AFTER_CHECK, {"finished": 1}, "TREATMENT_RED"),
+        }
+        self.proof()
+        for name, (log, fields, reason) in planted.items():
+            with self.subTest(name):
+                self.output("base", "FAILED", log, 3, planted=fields)
+                receipt = self.verify(reason, "absent" if reason == "ABSENT" else "failed")
+                self.assertFalse([case for case in receipt["cases"] if "after_check" in case])
+
+    def test_after_check_rule_leaves_controls_as_they_were(self):
+        self.proof()
+        self.output("fault", "FAILED", PASS + AFTER_CHECK, 3)
+        self.verify("CONTROL_CRASH")
+        self.map(self.row(), self.row("control_case", subtests="fault"), complete=True)
+        self.output("base", "FAILED", "=== RUN   TestProof\n=== RUN   TestProof/fault\n--- PASS: TestProof (0.00s)\n"
+                    "    --- PASS: TestProof/fault (0.00s)\nPASS\n" + AFTER_CHECK, 3)
+        receipt = self.verify("TARGET_RED")
+        self.assertIn("(baseline)", receipt["detail"])
+        self.assertIn("TestProof/fault", receipt["detail"])
 
     def test_unmapped(self):
         self.verify("UNMAPPED", "absent")
@@ -195,6 +252,19 @@ class RunnerTest(unittest.TestCase):
                     "    --- PASS: TestProof/fault/childOther (0.00s)\n")
         self.verify("ABSENT", "absent")
 
+    def test_go_subtest_comma_before_underscore_stays_in_the_name(self):
+        self.map(self.row(), self.row("control_case", subtests="limit,_busy,retry"), complete=True)
+        self.output("base", "PASSED", "=== RUN   TestProof\n"
+                    "=== RUN   TestProof/limit,_busy\n=== RUN   TestProof/retry\n"
+                    "--- PASS: TestProof (0.00s)\n"
+                    "    --- PASS: TestProof/limit,_busy (0.00s)\n"
+                    "    --- PASS: TestProof/retry (0.00s)\nPASS\n")
+        receipt = self.verify()
+        self.assertEqual([case["case"] for case in receipt["cases"] if case["role"] == "control_case"],
+                         ["TestProof", "TestProof/limit,_busy", "TestProof/retry"])
+        self.assertIn("--test_arg=-test.run=^TestProof$/^limit,_busy$|^TestProof$/^retry$",
+                      receipt["commands"][1]["argv"])
+
     def test_control_cannot_borrow_another_subtests_assertion(self):
         self.proof(subtests="fault")
         base = "=== RUN   TestProof\n=== RUN   TestProof/fault\n--- PASS: TestProof (0.00s)\n    --- PASS: TestProof/fault (0.00s)\n"
@@ -227,6 +297,19 @@ class RunnerTest(unittest.TestCase):
         excluded = self.invoke("plan", "--event", "pull_request", "--branch", "infra-3570/unlisted")
         self.assertEqual(json.loads(excluded.stdout)["include"], [])
 
+    def test_plan_gives_an_unlisted_branch_the_default_row(self):
+        self.proof()
+        self.map(self.row(), self.row("control"), check="another", complete=True)
+        branches = self.maps / "branches.tsv"
+        branches.write_text("branch\tchecks\ninfra-3570/example\texample\n*\tanother\n")
+        listed = self.invoke("plan", "--event", "pull_request", "--branch", "infra-3570/example")
+        self.assertEqual(json.loads(listed.stdout)["include"], [{"check": "example", "probe": ""}])
+        unlisted = self.invoke("plan", "--event", "pull_request", "--branch", "fix/unlisted")
+        self.assertEqual(json.loads(unlisted.stdout)["include"], [{"check": "another", "probe": ""}])
+        branches.write_text("branch\tchecks\ninfra-3570/example\texample\n")
+        unlisted = self.invoke("plan", "--event", "pull_request", "--branch", "fix/unlisted")
+        self.assertEqual(json.loads(unlisted.stdout)["include"], [])
+
     def test_packed_jobs_group_exact_cases_of_one_target_across_maps(self):
         self.map(self.row(subtests="-"), check="example")
         self.map(self.row(test="TestSecond", subtests="-"), check="another")
@@ -237,7 +320,7 @@ class RunnerTest(unittest.TestCase):
         receipt = json.loads((out / "unfinished-1.json").read_text())
         self.assertEqual(receipt["counts"], {"pass": 2, "fail": 0, "skip": 0, "absent": 0})
         self.assertEqual(len(receipt["commands"]), 1)
-        self.assertIn("--test_arg=-test.run=^TestProof$|^TestSecond$", receipt["commands"][0]["argv"])
+        self.assertIn("--test_arg=-test.run=^(TestProof|TestSecond)$", receipt["commands"][0]["argv"])
 
 
 if __name__ == "__main__":
