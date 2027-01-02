@@ -65,6 +65,8 @@ type mixReplayOptions struct {
 	meanRate             bool
 	topUpPath            string
 	topUp                *mixTopUpInput
+	itemsPath            string
+	items                *mixItemsInput
 	loadSeconds          float64
 	searchProfilePath    string
 	searchProfile        *searchProfileInput
@@ -90,6 +92,7 @@ type mixFlags struct {
 	scheduleStart          *int
 	meanRate               *bool
 	topUp                  *string
+	items                  *string
 	searchProfile          *string
 	searchReplaceMissing   *bool
 	searchPoolPath         *string
@@ -111,8 +114,10 @@ func registerMixFlags(fs *flag.FlagSet) *mixFlags {
 		changes:            &mixChangeFlags{},
 		phaseCopies: fs.Int("phase-copies", 0, "the pre-window phase's multiple M: send the mix's writes alone, each arrival M times at its offset, "+
 			"copy k to replica k of its item with a marker of its own (1 writes to replica 0 alone); 0, the default, replays a window"),
-		credentialFiles:      map[string]*string{},
-		topUp:                fs.String("mix-top-up", "", "file of route rates already at ten times. Each read or write keeps the higher of its mix rate and this rate"),
+		credentialFiles: map[string]*string{},
+		topUp:           fs.String("mix-top-up", "", "file of route rates already at ten times. Each read or write keeps the higher of its mix rate and this rate"),
+		items: fs.String(mixItemsFlag, "", "the items of production's requests in the mix's hour, mix-items-<day>T<HH>.json of loadgen mix-fetch -whole-hour, plain or gzipped. Each read whose path has a parameter, and each write that an issue's key names, "+
+			"draws its whole address from them by their requests. An item that the copy does not hold gives its requests to the held item of the route with the nearest answer size"),
 		searchProfile:        fs.String("search-profile", "", "aggregate production search-text profile JSON; recorded by SHA-256, version, observation interval, population and exclusions"),
 		searchReplaceMissing: fs.Bool("search-replace-missing", false, "diagnostic seed runs only: replace missing search classes or project groups with the nearest available, counting replacements separately; counted campaigns refuse this switch"),
 		searchPoolPath:       fs.String("search-pools", "", "private pool file prepared for this copy and profile before neighbour load"),
@@ -138,6 +143,7 @@ func (f *mixFlags) options(rngSeed uint64) (mixReplayOptions, error) {
 		changes: slices.Clone(*f.changes), only: *f.only, createProject: *f.createProject, rngSeed: rngSeed, phaseCopies: *f.phaseCopies, meanRate: *f.meanRate,
 		credentialFiles: map[string]string{}, brokerKeyFile: *f.brokerKeyFile, daemonBrokerTokensFile: *f.daemonBrokerTokensFile}
 	o.topUpPath = *f.topUp
+	o.itemsPath = *f.items
 	o.searchProfilePath = *f.searchProfile
 	o.searchReplaceMissing = *f.searchReplaceMissing
 	o.searchPoolPath = *f.searchPoolPath
@@ -164,6 +170,8 @@ func (f *mixFlags) options(rngSeed uint64) (mixReplayOptions, error) {
 		return o, fmt.Errorf("-%s cannot be used with -mix-hour day: it sends the mean rate of one hour", mixMeanRateFlag)
 	case o.topUpPath != "" && (o.phaseCopies > 0 || o.only != ""):
 		return o, fmt.Errorf("-mix-top-up cannot be combined with -phase-copies or -mix-only")
+	case o.itemsPath != "" && o.phaseCopies > 0:
+		return o, fmt.Errorf("-%s cannot be combined with -phase-copies, which sends each write to every replica of one item", mixItemsFlag)
 	}
 	if err := checkMixShare(o.share); err != nil {
 		return o, err
@@ -177,7 +185,7 @@ func (f *mixFlags) options(rngSeed uint64) (mixReplayOptions, error) {
 func mixFlagNames() []string {
 	names := []string{"mix", "copy", "mix-hour", "mix-only", "mix-create-project", "rate-multiple", "share", "session-multiple", "registered-session-multiple", "mix-change", "phase-copies", mixBrokerKeyFlag, mixDaemonTokensFlag}
 	names = append(names, "roster-sessions")
-	names = append(names, "mix-top-up", mixMeanRateFlag)
+	names = append(names, "mix-top-up", mixMeanRateFlag, mixItemsFlag)
 	names = append(names, "search-profile", "search-replace-missing", "search-pools")
 	for _, c := range mixCredentialFiles {
 		names = append(names, c.flag)
@@ -229,6 +237,8 @@ type mixEntry struct {
 	toppedUp      bool
 	oneProject    bool
 	closes        bool
+	items         *mixItemDraw
+	poolItems     map[*mixTargetPool]*mixItemDraw
 }
 
 func (e *mixEntry) finish() {
@@ -323,6 +333,8 @@ type mixSetup struct {
 	spanCum          []int
 	holes            map[string][]*mixHoleDraw
 	issueRead        *mixHoleDraw
+	issueItems       *mixItemDraw
+	itemDraws        []routeItemDraw
 	createTargets    map[string][]copyWriteTarget
 	pools            mixPools
 	listText         mixListText
@@ -411,6 +423,11 @@ func newMixSetup(o mixReplayOptions, pools mixPools) (*mixSetup, error) {
 	}
 	if o.topUpPath != "" && o.topUp == nil {
 		if o.topUp, err = readMixTopUp(o.topUpPath); err != nil {
+			return nil, err
+		}
+	}
+	if o.itemsPath != "" && o.items == nil {
+		if o.items, err = readMixItems(o.itemsPath); err != nil {
 			return nil, err
 		}
 	}
@@ -505,6 +522,11 @@ func planMixSetup(o mixReplayOptions, doc mixDocument, mixSHA string, rec copyRe
 	}
 	if in := o.schedule; in != nil {
 		if err := in.checkHour(o.hour, s.hour); err != nil {
+			return nil, err
+		}
+	}
+	if in := o.items; in != nil {
+		if err := in.checkHour(doc, s.hour); err != nil {
 			return nil, err
 		}
 	}

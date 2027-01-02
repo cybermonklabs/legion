@@ -662,6 +662,14 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
      These are server request-counter counts, not request-log counts.
      An output name ending in `.gz` compresses the file for the run's Secret.
 
+   - `--mix-items FILE` (`loadgen run`, `replay-plan` and `mix-targets`: `-mix-items FILE`) draws each request's address from the items that production's requests of the mix's hour named, each by its number of requests.
+     `loadgen mix-fetch -whole-hour` writes the file, for example *mix-items-2026-12-29T00.json*: it holds production's keys, slugs and ids, so keep it private.
+     An item that the copy does not hold, or does not show, gives its requests to the held item of the same route whose answers are nearest in size.
+     A read that names an issue in its query takes it from the items of `GET /api/v1/issues/{key}`.
+     Writes that use up their target, or that name it by an id, and the requests of the run's own sessions keep the mix's own draw.
+     *summary.json*'s `mix.item_draws` gives, for each route, its items and requests, how many of each went to another item, and why a route fell back.
+     `run-job` gives the file a Secret of its own.
+
    - *summary.json*'s `mix.differences` and *REPORT.md* name how the load is known to differ from the day's, whatever the share of each: which issues are changed, labels and `blocked_by`, one field in each change, the comments' texts, and the reads that the server refuses.
      The numbers come from the run's own plan.
      The database time of all issue changes in an hour bounds what the changes that are not sent would cost: divide it by 3,600 times the database's vCPUs for its share. A mix without `db_ms` gives no such bound.

@@ -635,8 +635,8 @@
 #                 [--rollout-at OFFSET --to-commit SHA [--to-image REF@sha256]]
 #                 [--fleet SHAa:N,SHAb:N [--fleet-image SHAa=REF,SHAb=REF] [--drain-at OFFSET --drain SHA]]
 #                 [--rollback-after-ddl SHA [--to-image REF@sha256]]
-#                 [--mix-change 'move F <METHOD> <route> -> <METHOD> <route>' | 'add ...' | 'redraw ...']...
-#                 [--mix-top-up FILE]
+#                 [--mix-change 'move F <METHOD> <route> -> <METHOD> <route>' | 'add ...' | 'leave-out <METHOD> <route>' | 'redraw ...']...
+#                 [--mix-top-up FILE] [--mix-items FILE]
 #                 --embed-sample FILE | --embed-no-record WHY --stub-embed-latency D [--embed-query-delays FILE] [--production-answers FILE] [--production-tables FILE]
 #                 --stub-embed-documents-latency D [--webhook-rates FILE | --webhook-no-record WHY]
 #                 [--background-multiple M --phase-duration T --embed-pending N [--phase-mix FILE]
@@ -745,6 +745,7 @@
 #       sent. Where loadgen run ends during its lists, no arm fires;
 #       --mix-change is loadgen run's repeatable -mix-change: each change of the saved mix is applied
 #       in order; 'redraw <METHOD> <route> max-bytes=N|max-issues=N' bounds the projects a list route draws.
+#       'leave-out <METHOD> <route>' sends no request of that route, and the report lists it as left out.
 #       'move F GET <route> -> GET <route>[?query] without=<field>[,<field>]' moves only the requests
 #       whose query names none of the fields, and no load starts where the server lacks the new route.
 #       'add POST /api/v1/issues|PATCH /api/v1/issues/{key} like <METHOD> <route> [callers=<kind>]
@@ -763,6 +764,10 @@
 #       Daemon writes retain their credential ids and are counted separately without a gate.
 #       No up flag starts this proxy.
 #       --mix-top-up passes the file of read and write rate floors to the same replay generator.
+#       --mix-items FILE, plain or .gz, is the items of production's requests in the mix's own hour,
+#       mix-items-<day>T<HH>.json of loadgen mix-fetch -whole-hour: the generator draws whole addresses
+#       from it. It holds production's keys, so the runner keeps it with mode 600, no part of it
+#       goes to the Job's log, and run-job gives it a Secret of its own.
 #       --search-profile FILE is an aggregate profile of production's search texts: loadgen
 #       search-prepare draws the window's texts from the copy to fit it before any load, and stops the
 #       run where the copy lacks a class of them. --search-replace-missing, for a trial on a seed
@@ -7045,6 +7050,11 @@ runner_put() {
   kube cp "$src" "$RUNNER_POD:$2" -c runner >/dev/null || die "kubectl cp of $1 into the runner failed"
 }
 
+runner_put_private() {
+  runner_put "$1" "$2"
+  runner_exec chmod 600 "$2" || die "could not make $2 in the runner readable by its owner alone"
+}
+
 runner_has() {
   local got
   # shellcheck disable=SC2016 # expanded by the runner's sh
@@ -9642,7 +9652,7 @@ UP_LAYOUT_FLAGS="layout dispatch-replicas api-replicas api-cpu api-memory api-po
 UP_SAMPLE_FLAGS="chat-sample gateway-sample broker-sample merge-window-sample identity-sample legion-sample file-store-sample"
 UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume pg-log-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-cpu dispatch-memory runner-cpu runner-memory runner-compute-class ${LISTENER_SIZE_FLAGS[*]} listener-image nats-image nats-volume stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds outbox-lane-window migrate-deadline unindexed-documents file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
 UP_BOOLEAN_FLAGS="no-migrate-job bus-allow-batched db-empty attribute-spend"
-REPLAY_MIX_VALUE_FLAGS="public-projects mix mix-top-up search-profile hot-set-relations graph-kinds rate-multiple session-multiple registered-session-multiple mix-hour create-project duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record embed-query-delays production-answers production-tables stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record production-peak ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check report-note db-reading tree-fill-wait goroutine-interval"
+REPLAY_MIX_VALUE_FLAGS="public-projects mix mix-top-up mix-items search-profile hot-set-relations graph-kinds rate-multiple session-multiple registered-session-multiple mix-hour create-project duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record embed-query-delays production-answers production-tables stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record production-peak ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check report-note db-reading tree-fill-wait goroutine-interval"
 REPLAY_MIX_VALUE_FLAGS+=" pod-clocks phase-mix share plan warmup"
 
 layout_opts() {
@@ -10553,6 +10563,7 @@ replay_mix_check_opts() {
   [ -n "$mix" ] || die "$cmd: --mix <file> is required: the saved mix of loadgen mix-fetch the run replays"
   [ -f "$mix" ] || die "$cmd: --mix '$mix' is not a file"
   [ -z "${OPT[mix-top-up]:-}" ] || [ -f "${OPT[mix-top-up]}" ] || die "$cmd: --mix-top-up '${OPT[mix-top-up]}' is not a file"
+  [ -z "${OPT[mix-items]:-}" ] || [ -f "${OPT[mix-items]}" ] || die "$cmd: --mix-items '${OPT[mix-items]}' is not a file"
   [ -z "${OPT[search-profile]:-}" ] || [ -f "${OPT[search-profile]}" ] || die "$cmd: --search-profile '${OPT[search-profile]}' is not a file"
   [ -n "$rate" ] || die "$cmd: --rate-multiple <r> is required: every route of the mix at its rate of --mix-hour times r"
   positive_number "$rate" || die "$cmd: --rate-multiple '$rate' is not a number above 0"
@@ -10623,8 +10634,9 @@ replay_mix_check_opts() {
     [[ $change =~ ^(move\ (0|1)(\.[0-9]+)?\ [A-Z]+\ /[A-Za-z0-9_{}/.-]+\ -\>\ |add\ )[A-Z]+\ /[A-Za-z0-9_{}/.=\&?-]+(\ like\ [A-Z]+\ /[A-Za-z0-9_{}/.-]+)?(\ callers=[a-z-]+)?(\ share=[0-9.]+)?$ ]] ||
       [[ $change =~ ^move\ (0|1)(\.[0-9]+)?\ GET\ /[A-Za-z0-9_{}/.-]+\ -\>\ GET\ /[A-Za-z0-9_{}/.=\&?-]+\ without=[a-z_]+(,[a-z_]+)*$ ]] ||
       [[ $change =~ ^redraw\ [A-Z]+\ /[A-Za-z0-9_{}/.-]+\ max-(bytes|issues)=[1-9][0-9]*$ ]] ||
+      [[ $change =~ ^leave-out\ [A-Z]+\ /[A-Za-z0-9_{}/.-]+$ ]] ||
       mix_change_one_project "$change" ||
-      die "$cmd: --mix-change '$change' is not 'move <f> <METHOD> <route> -> <METHOD> <route>[?query] [callers=<kind>|without=<field>[,<field>]]', 'add <METHOD> <route>[?query] like <METHOD> <route> [callers=<kind>] share=<f>', 'add POST /api/v1/issues|PATCH /api/v1/issues/{key} like <METHOD> <route> [callers=<kind>] one-project[=<KEY>] per-hour=<n>|share=<f>' or 'redraw <METHOD> <route> max-bytes=<n>|max-issues=<n>'"
+      die "$cmd: --mix-change '$change' is not 'move <f> <METHOD> <route> -> <METHOD> <route>[?query] [callers=<kind>|without=<field>[,<field>]]', 'add <METHOD> <route>[?query] like <METHOD> <route> [callers=<kind>] share=<f>', 'add POST /api/v1/issues|PATCH /api/v1/issues/{key} like <METHOD> <route> [callers=<kind>] one-project[=<KEY>] per-hour=<n>|share=<f>', 'leave-out <METHOD> <route>' or 'redraw <METHOD> <route> max-bytes=<n>|max-issues=<n>'"
   done
   if [ -n "${OPT[merges-per-day]:-}" ]; then
     positive_number "${OPT[merges-per-day]}" || die "$cmd: --merges-per-day '${OPT[merges-per-day]}' is not a number above 0"
@@ -10723,6 +10735,7 @@ replay_mix_load_check() {
   fi
   for change in ${MIX_CHANGES[@]+"${MIX_CHANGES[@]}"}; do args+=(-mix-change "$change"); done
   [ -z "${OPT[mix-top-up]:-}" ] || args+=(-mix-top-up "${OPT[mix-top-up]}")
+  [ -z "${OPT[mix-items]:-}" ] || args+=(-mix-items "${OPT[mix-items]}")
   [ -z "${OPT[search-profile]:-}" ] || args+=(-search-profile "${OPT[search-profile]}")
   [ -z "${OPT[search-replace-missing]+set}" ] || args+=(-search-replace-missing)
   [ -z "${OPT[create-project]:-}" ] || args+=(-mix-create-project "${OPT[create-project]}")
@@ -11758,6 +11771,7 @@ replay_judge() {
     runner_put "${OPT[production-tables]}" "$step/production-tables.json"
     args+=(-production-tables "$step/production-tables.json")
   fi
+  [ -z "${OPT[mix-items]:-}" ] || args+=(-mix-items "$step/mix-items-${OPT[mix-items]##*/}")
   [ -z "$REPLAY_BASE_BUILD" ] || args+=(-base-build)
   ! state_is '.sql_proxy != null' || args+=(-sql-proxy)
   [ -z "$SOURCE_DATA" ] || args+=(-no-statement-text)
@@ -12581,6 +12595,7 @@ replay_mix_run() {
   local staged
   for staged in ${REPLAY_STEP_FILES[@]+"${REPLAY_STEP_FILES[@]}"}; do runner_put "$staged" "/work/steps/$name/${staged##*/}"; done
   [ -z "${OPT[mix-top-up]:-}" ] || runner_put "${OPT[mix-top-up]}" "/work/steps/$name/mix-top-up-${OPT[mix-top-up]##*/}"
+  [ -z "${OPT[mix-items]:-}" ] || runner_put_private "${OPT[mix-items]}" "/work/steps/$name/mix-items-${OPT[mix-items]##*/}"
   [ -z "${OPT[search-profile]:-}" ] || runner_put "${OPT[search-profile]}" "/work/steps/$name/search-profile-${OPT[search-profile]##*/}"
   if [ -n "$schedule" ]; then
     schedule_path=/work/steps/$name/schedule/${schedule##*/}
@@ -12700,6 +12715,7 @@ replay_mix_run() {
   for change in ${MIX_CHANGES[@]+"${MIX_CHANGES[@]}"}; do probe_args+=(-mix-change "$change"); done
   [ -z "${OPT[share]:-}" ] || probe_args+=(-share "${OPT[share]}")
   [ -z "${OPT[mix-top-up]:-}" ] || probe_args+=(-mix-top-up "/work/steps/$name/mix-top-up-${OPT[mix-top-up]##*/}")
+  [ -z "${OPT[mix-items]:-}" ] || probe_args+=(-mix-items "/work/steps/$name/mix-items-${OPT[mix-items]##*/}")
   [ -z "${OPT[search-profile]:-}" ] || probe_args+=(-search-profile "/work/steps/$name/search-profile-${OPT[search-profile]##*/}")
   [ -z "${OPT[search-profile]:-}" ] || probe_args+=(-search-pools /work/search-pools.json)
   [ -z "${OPT[search-replace-missing]+set}" ] || probe_args+=(-search-replace-missing)
@@ -13390,7 +13406,7 @@ cmd_run_job() {
   valid issue "${LEGION_ISSUE:-}" ||
     die "run-job: LEGION_ISSUE ('${LEGION_ISSUE:-}') is not an issue key; the Job carries it so up's lock names it (a Legion pod sets LEGION_ISSUE)"
   run_job_log_run_check "${inner[@]}"
-  local mountdir=/etc/loadtest-run-job secretname=$name-files
+  local mountdir=/etc/loadtest-run-job secretname=$name-files itemsdir=/etc/loadtest-run-job-items itemssecret=$name-items items_file="" items_path=""
   local -a rewritten=("${inner[@]}") found_flags=() found_files=() found_paths=()
   local i flag f size path total=0 sizes="" key n sample_loadgen="" caller_exit_trap="" ci_check factor by_agents="" reading readings_seen=" "
   # Two loads by agents, each with production's keys and callers, are larger than one Secret's 1 MiB.
@@ -13410,7 +13426,7 @@ cmd_run_job() {
       --check-binary)
         die "run-job: recall's --check-binary is a test binary, over the 1 MiB one Secret holds, so no Job of run-job carries it; run cluster.sh recall --check-binary where the binary is"
         ;;
-      --mix | --schedule | --plan | --phase-mix | --headroom-mix | --mix-top-up | --search-profile | --reuse-copy | --copy-record | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --file-store-sample | --github-fake-graphql-costs | --webhook-rates | --background-base | --production-peak | \
+      --mix | --schedule | --plan | --phase-mix | --headroom-mix | --mix-top-up | --mix-items | --search-profile | --reuse-copy | --copy-record | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --file-store-sample | --github-fake-graphql-costs | --webhook-rates | --background-base | --production-peak | \
         --hot-set-relations | --graph-kinds | --embed-query-delays | --production-answers | --production-tables | --before-multiply-sql | --neighbour-profile | --neighbour-schema | --instance-file | --command-file | --check-input | \
         --mark-sql | --guard-sql | --seed-manifest | --prepare-record | --production-flags | --public-projects | --accept-private-projects | --ci-backfill-check)
         flag=${inner[i]#--}
@@ -13419,7 +13435,7 @@ cmd_run_job() {
         [ "$flag" != headroom-mix ] || factor=${f%%=*}= f=${f#*=}
         [ -f "$f" ] || die "run-job: ${inner[i]} '$f' is not a file; run-job carries the local file the cluster.sh args name into the Job's Secret"
         path=$flag/${f##*/}
-        if [ -n "$by_agents" ] && [[ " mix phase-mix headroom-mix " == *" $flag "* ]]; then
+        if [[ -n $by_agents && " mix phase-mix headroom-mix " == *" $flag "* || $flag == mix-items && $f != *.gz ]]; then
           runjob_staging
           gzip -n9c -- "$f" >"$RUNJOB_SAMPLE_SCRATCH/load-$i.gz" || die "run-job: compressing ${inner[i]} '$f' failed; no manifest was printed"
           f=$RUNJOB_SAMPLE_SCRATCH/load-$i.gz path+=.gz
@@ -13427,6 +13443,12 @@ cmd_run_job() {
         size=$(wc -c <"$f") || die "run-job: could not read ${inner[i]} '$f'"
         ((size <= 1048576)) ||
           die "run-job: ${inner[i]} '$f' is $size bytes, over a Secret's 1 MiB (1048576-byte) limit; it cannot be carried in the Job's Secret"
+        if [ "$flag" = mix-items ]; then
+          items_file=$f items_path=${path##*/}
+          rewritten[i + 1]=$itemsdir/$items_path
+          ((i++))
+          continue
+        fi
         if [[ $flag == *-sample ]]; then
           if [ -z "$sample_loadgen" ]; then
             runjob_staging
@@ -13494,7 +13516,7 @@ cmd_run_job() {
     --arg issue "$LEGION_ISSUE" --arg clustersh "$RUNJOB_CLUSTER_SH" --arg sa "$RUNJOB_SERVICE_ACCOUNT" \
     --arg cpureq "$RUNJOB_CPU_REQUEST" --arg memreq "$RUNJOB_MEM_REQUEST" \
     --arg cpulim "$RUNJOB_CPU_LIMIT" --arg memlim "$RUNJOB_MEM_LIMIT" --arg ephemeral "$RUNJOB_EPHEMERAL" \
-    --arg runlabel "$RUN_LABEL" --arg mountdir "$mountdir" --arg secretname "$secretname" --arg unread "${OPT[production-unread]:-}" \
+    --arg runlabel "$RUN_LABEL" --arg mountdir "$mountdir" --arg secretname "$secretname" --arg itemsdir "$itemsdir" --arg itemssecret "$itemssecret" --arg itemspath "$items_path" --arg unread "${OPT[production-unread]:-}" \
     --argjson args "$args_json" --argjson hasfiles "$has_files" --argjson fileitems "$file_items" --arg own "$own" '
     {
       apiVersion: "batch/v1", kind: "Job",
@@ -13529,6 +13551,10 @@ cmd_run_job() {
         .spec.template.spec.containers[0].volumeMounts = [{name: "run-job-files", mountPath: $mountdir, readOnly: true}]
         | .spec.template.spec.volumes = [{name: "run-job-files", secret: {secretName: $secretname, items: $fileitems}}]
       else . end
+    | if $itemspath == "" then . else
+        .spec.template.spec.containers[0].volumeMounts += [{name: "run-job-items", mountPath: $itemsdir, readOnly: true}]
+        | .spec.template.spec.volumes += [{name: "run-job-items", secret: {secretName: $itemssecret, items: [{key: "mix-items", path: $itemspath}]}}]
+      end
     | if $unread == "" then . else .metadata.annotations = {"dispatch-loadtest/production-listeners-unread": $unread} end') || die "run-job: could not render the Job"
   local items_json
   if ((has_files)); then
@@ -13553,6 +13579,11 @@ cmd_run_job() {
   else
     items_json=$(jq -nc --argjson job "$job" '[$job]')
   fi
+  if [ -n "$items_path" ]; then
+    items_json=$(base64 -w0 <"$items_file" | jq -Rsc --arg name "$itemssecret" --arg ns "$NS" --arg runlabel "$RUN_LABEL" --arg run "$name" --slurpfile rest <(printf '%s\n' "$items_json") \
+      '[{apiVersion: "v1", kind: "Secret", type: "Opaque", metadata: {name: $name, namespace: $ns, labels: {($runlabel): $run}}, data: {"mix-items": .}}] + $rest[0]') ||
+      die "run-job: could not read $items_file for the items' Secret"
+  fi
   if [ -n "$RUNJOB_SAMPLE_SCRATCH" ]; then
     rm -rf -- "$RUNJOB_SAMPLE_SCRATCH"
     RUNJOB_SAMPLE_SCRATCH=""
@@ -13564,6 +13595,7 @@ cmd_run_job() {
   fi
   local what="the Job $name"
   ((has_files == 0)) || what+=" and its Secret $secretname"
+  [ -z "$items_path" ] || what+=" and its Secret $itemssecret"
   jq '{apiVersion: "v1", kind: "List", items: .}' <<<"$items_json" | kube create -f - >/dev/null ||
     die "run-job: kubectl create of $what in $NS failed (above); an object of that name already there is not replaced"
   printf '%s\n' "$name"

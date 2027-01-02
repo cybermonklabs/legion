@@ -208,9 +208,10 @@ for ((i = 1; i < ${#HELD_FLAGS[@]}; i++)); do
   esac
 done
 reset_fake
+printf '{}\n' >"$tmp/judged-items.json"
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-hold-steps
 FAKE_JUDGE_INPUT_FAIL=second held_start --hold-before-window --schedule "$replay_schedule_file" --plan "$held_plan" \
-  --background-multiple 2 --phase-duration 5m --embed-pending 1500 --phase-mix "$replay_mix_file"
+  --background-multiple 2 --phase-duration 5m --embed-pending 1500 --phase-mix "$replay_mix_file" --mix-items "$tmp/judged-items.json"
 held_until
 grep -qF 'HOLD: the copy is ready, and --hold-before-window' "$tmp/held-out" || fail "tenfold with the judged hour's mix did not hold before its window: $(tail -n 5 "$tmp/held-out")"
 run_cluster next --namespace "$ns" -- window first
@@ -223,8 +224,8 @@ held_first_files() { find "$run_dir/steps/first" "$fake/runner/work/steps/first"
 before=$(held_work)
 shipped=$(held_first_files)
 [ "$before" = "1 1 1 1" ] || problems+="before the step the run made not one load, multiply, ranking and vacuum: $before"$'\n'
-{ grep -q '^first ' "$fake/job-files-names" && grep '^replay-mix-first ' "$fake/runner-starts" | grep -- ' -schedule ' | grep -q -- ' -plan ' && [ "$(held_starts phase-first)" = 1 ]; } ||
-  problems+="the judged hour's window did not ship its files, or ran without its schedule, its plan or its phase: $(held_started '(replay-mix|phase)-first')"$'\n'
+{ grep -q '^first ' "$fake/job-files-names" && grep '^replay-mix-first ' "$fake/runner-starts" | grep -- ' -schedule ' | grep -- ' -mix-items ' | grep -q -- ' -plan ' && [ "$(held_starts phase-first)" = 1 ]; } ||
+  problems+="the judged hour's window did not ship its files, or ran without its schedule, its plan, its items or its phase: $(held_started '(replay-mix|phase)-first')"$'\n'
 run_cluster next --namespace "$ns" -- window second --mix "$after_mix_file" --rate-multiple 11 --session-multiple 11 --warmup 5m --duration 20m --webhook-rates "$step_rates"
 ((RC == 0)) || fail "next -- window second exited $RC: $(cat "$tmp/out")"
 wait_for "the step after the judged hour to end" grep -qF 'HOLD: window second ended with status' "$tmp/held-out"
@@ -235,7 +236,7 @@ for want in " -mix /work/steps/second/${after_mix_file##*/} " " -rate-multiple 1
 done
 [[ $(grep '^webhooks-second ' "$fake/runner-starts") == *" -mix /work/steps/second/${after_mix_file##*/} "*" -duration 7820s "* ]] ||
   problems+="the step after the judged hour sent not its own day's webhooks for as long as its loadgen run may take, its 3600 s of lists included: $(held_started webhooks-second)"$'\n'
-[[ $got != *" -schedule "* && $got != *" -plan "* && $(held_starts phase-second) = 0 ]] || problems+="the step after the judged hour kept the run's schedule, its plan or its phase: $(held_started '(replay-mix|phase)-second')"$'\n'
+[[ $got != *" -schedule "* && $got != *" -plan "* && $got != *" -mix-items "* && $(held_starts phase-second) = 0 ]] || problems+="the step after the judged hour kept the run's schedule, its plan, its items or its phase: $(held_started '(replay-mix|phase)-second')"$'\n'
 [ "$(held_work)" = "$before" ] || problems+="the step after the judged hour loaded, multiplied, ranked or vacuumed the copy again: $(held_work), not $before"$'\n'
 { [ "$(held_first_files)" = "$shipped" ] && ! grep -q '^second ' "$fake/job-files-names"; } || problems+="the failed step changed the judged hour's files, or shipped its own"$'\n'
 [ -z "$problems" ] || fail "${problems%$'\n'}"

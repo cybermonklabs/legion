@@ -72,15 +72,18 @@ type mixHourSocketClient struct {
 	MeanOpen float64 `json:"mean_open"`
 }
 
-func captureMixHour(ctx context.Context, lr *loggingReader, view string, hour time.Time, counter *mixCounter) (mixHourDocument, error) {
+func captureMixHour(ctx context.Context, lr *loggingReader, view string, hour time.Time, counter *mixCounter, items *mixItemsTally) (mixHourDocument, error) {
 	end := hour.Add(time.Hour)
 	d := mixHourDocument{Schema: mixHourSchema, FamiliesVersion: familiesVersion, Hour: hour, Routes: []mixHourRoute{}, Sockets: []mixHourSocket{}, ReadFormsDay: []mixFormsDay{},
 		Source: mixHourSource{View: view, Filter: requestFilter + " " + timeFilter(hour, end), SocketsTo: end.Add(mixSocketCloses), ReadAt: time.Now().UTC()}}
 	red := newRedactor(false)
-	pages, lines := lr.pages, lr.lines
+	pages, lines, loggedPath := lr.pages, lr.lines, ""
 	read := func(what, filter string, each func(requestLine)) error {
 		before := lr.pages
-		if err := lr.readMixLines(ctx, red, filter, &d.Source.NoRequestLine, each); err != nil {
+		if err := lr.readMixPaths(ctx, red, filter, &d.Source.NoRequestLine, func(line requestLine, path string) {
+			loggedPath = path
+			each(line)
+		}); err != nil {
 			return fmt.Errorf("%s of hour %s: page %d was not read: %w", what, hour.Format(time.RFC3339), lr.pages-before+1, err)
 		}
 		return nil
@@ -96,6 +99,7 @@ func captureMixHour(ctx context.Context, lr *loggingReader, view string, hour ti
 		all.add(line, 1)
 		calls.add(line)
 		callers.add(line)
+		items.add(line, loggedPath)
 		d.Requests++
 		client := parseUserAgent(line.UserAgent).Product
 		if clients[client] == nil {
@@ -154,12 +158,18 @@ func writeMixHour(ctx context.Context, lr *loggingReader, view string, hour time
 		return err
 	}
 	logger, name := newLogger("mix-fetch"), hour.Format("2006-01-02T15")+".json"
-	doc, readErr := captureMixHour(ctx, lr, view, hour, counter)
+	items := newMixItemsTally()
+	doc, readErr := captureMixHour(ctx, lr, view, hour, counter, items)
 	path := filepath.Join(out, "mix-hour-"+name)
 	if err := writeIndentedJSON(path, doc); err != nil {
 		return err
 	}
 	logger.Printf("wrote %s: %.0f requests of %d routes, complete %t", path, doc.Requests, len(doc.Routes), doc.Source.Complete)
+	path = filepath.Join(out, "mix-items-"+name)
+	if err := writeMixItems(path, items.document(doc.Hour, doc.Source)); err != nil {
+		return err
+	}
+	logger.Printf("wrote %s: the items of the same lines, with their keys, slugs and ids, which its owner alone may read", path)
 	if doc.Source.ReadAt.Before(doc.Source.SocketsTo) {
 		logger.Printf("the closes of the sockets are read to %s, before %s: a socket that is open since the hour is not counted", doc.Source.ReadAt.Format(time.RFC3339), doc.Source.SocketsTo.Format(time.RFC3339))
 	}

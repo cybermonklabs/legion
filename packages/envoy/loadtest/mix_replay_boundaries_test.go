@@ -153,8 +153,8 @@ func TestTheRequestsOutsideTheMixGoToTheNewAddresses(t *testing.T) {
 		served routeSet
 		want   []string
 	}{
-		"old": {nil, []string{"POST /api/v1/issues/FIXT-1/status-change", "POST /api/v1/issues/FIXT-1/claim", "POST /api/v1/agents/session-1/messages"}},
-		"new": {newRouteSet(newMounts()...), []string{"PATCH /api/v2/issues/FIXT-1", "PUT /api/v2/issues/FIXT-1/claim", "POST /api/v2/agents/session-1/messages"}},
+		"old": {nil, []string{"POST /api/v1/issues/FIXT-1/status-change", "POST /api/v1/issues/FIXT-1/claim", "POST /api/v1/agents/pane%2F1/messages"}},
+		"new": {newRouteSet(newMounts()...), []string{"PATCH /api/v2/issues/FIXT-1", "PUT /api/v2/issues/FIXT-1/claim", "POST /api/v2/agents/pane%2F1/messages"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -167,7 +167,7 @@ func TestTheRequestsOutsideTheMixGoToTheNewAddresses(t *testing.T) {
 				if len(seen) == 0 && !strings.Contains(string(body), `"dry_run":true`) {
 					t.Errorf("the dry run of a close sent %s, which would close the issue", body)
 				}
-				seen = append(seen, r.Method+" "+r.URL.Path)
+				seen = append(seen, r.Method+" "+r.URL.EscapedPath())
 				_, _ = io.WriteString(w, "{}")
 			}))
 			defer srv.Close()
@@ -180,7 +180,7 @@ func TestTheRequestsOutsideTheMixGoToTheNewAddresses(t *testing.T) {
 			if err := claimAsPerson(ctx, a, c.served, "FIXT-1", []string{"person-0"}); err != nil {
 				t.Error(err)
 			}
-			st := &step{cfg: runConfig{duration: 50 * time.Millisecond, rngSeed: 1}, ids: []string{"session-1"}, lg: newLogger("test", io.Discard)}
+			st := &step{cfg: runConfig{duration: 50 * time.Millisecond, rngSeed: 1}, ids: []string{"pane/1"}, lg: newLogger("test", io.Discard)}
 			st.mix = newMixRun(s, st.lg)
 			st.openWindow(time.Now())
 			st.startMessages(ctx, a).Wait()

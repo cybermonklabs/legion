@@ -334,12 +334,21 @@ func (d *mixDrawer) refusal(r *rand.Rand, p *mixTargetPool, spec mixTargetSpec, 
 	return t, ok
 }
 
+func (d *mixDrawer) drawSource(r *rand.Rand, e *mixEntry, pool *mixTargetPool, hole string) (src string, pooled, standIn bool) {
+	if items := e.poolItems[pool]; items != nil {
+		src, standIn = items.drawKey(r)
+		return src, false, standIn
+	}
+	if h := d.s.holeOf(e, hole); h != nil {
+		src, pooled = h.draw(r)
+		return src, pooled, false
+	}
+	return "", true, false
+}
+
 func (d *mixDrawer) drawPooled(r *rand.Rand, e *mixEntry, pool *mixTargetPool, spec mixTargetSpec, person bool) (t mixTarget, source string, remapped int, ok bool) {
 	s := d.s
-	src, pooled := "", true
-	if h := s.holeOf(e, spec.hole); h != nil {
-		src, pooled = h.draw(r)
-	}
+	src, pooled, standIn := d.drawSource(r, e, pool, spec.hole)
 	pool.mu.Lock()
 	defer pool.mu.Unlock()
 	if !spec.noRefusal && r.Float64() < refusedShare(e.source) {
@@ -357,7 +366,7 @@ func (d *mixDrawer) drawPooled(r *rand.Rand, e *mixEntry, pool *mixTargetPool, s
 	if spec.once {
 		pool.spend(t)
 	}
-	if moved {
+	if moved || standIn {
 		remapped = 1
 	}
 	if spec.refusesOnceTaken {
@@ -454,7 +463,8 @@ func mixTargetTop(s *mixSetup, spread mixKeySpread, hole string) []string {
 func loadMixTargetPool(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetup, e *mixEntry, spec mixTargetSpec, sources int) (*mixTargetPool, error) {
 	spread := holeSpread(e.source.Keys, spec.hole)
 	form := mixReplicaFormOf(s, p, e, spec)
-	top := mixTargetTop(s, spread, spec.hole)
+	top := append(mixTargetTop(s, spread, spec.hole), s.poolItemKeys(e, spec)...)
+	sources = max(sources, len(top))
 	list := "targets of " + e.Method + " " + e.Route
 	if spec.writeKind != "" {
 		list += ", " + spec.writeKind

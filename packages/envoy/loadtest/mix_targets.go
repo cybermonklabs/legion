@@ -454,9 +454,10 @@ func (d *mixDrawer) correlateTarget(r *rand.Rand, e *mixEntry, req *mixRequest) 
 	}
 	pool := s.pools.targets[mount]
 	if s.pools.dry || pool == nil {
-		src := ""
-		if h := s.holeOf(e, spec.hole); h != nil {
-			src, _ = h.draw(r)
+		src, _, standIn := d.drawSource(r, e, pool, spec.hole)
+		remapped := 0
+		if standIn {
+			remapped = 1
 		}
 		switch {
 		case spec.project && s.spans[src] == 0:
@@ -464,7 +465,7 @@ func (d *mixDrawer) correlateTarget(r *rand.Rand, e *mixEntry, req *mixRequest) 
 		case src == "" && spec.hole == "key":
 			src = s.sourceKey(r)
 		}
-		return drawn(mixTarget{id: d.replicate(r, spec, src)}, src, 0)
+		return drawn(mixTarget{id: d.replicate(r, spec, src)}, src, remapped)
 	}
 	kind := d.kindOf(r, mount, &spec, person)
 	t, source, remapped, ok := d.drawPooled(r, e, pool, spec, person)

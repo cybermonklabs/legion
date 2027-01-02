@@ -329,7 +329,7 @@ func (t *mixDocTally) report() mixDocReport {
 func (s *mixSetup) docTallies() map[string]*mixDocTally {
 	out := map[string]*mixDocTally{}
 	for _, e := range s.recorded() {
-		if c := s.pools.docJoint[e.Route]; e.correlation == correlateDoc && c != nil {
+		if c := s.pools.docJoint[e.Route]; e.correlation == correlateDoc && e.items == nil && c != nil {
 			out[e.Name] = newMixDocTally(e.Name, c)
 		}
 	}

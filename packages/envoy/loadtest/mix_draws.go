@@ -132,6 +132,7 @@ func (s *mixSetup) planHoles() {
 			s.holes[e.Name] = append(s.holes[e.Name], h)
 		}
 	}
+	s.planItems()
 }
 
 func correlatedPoolHole(e *mixEntry) string {
@@ -354,6 +355,9 @@ func sizeWeightedRank(d copyDistribution, u float64) float64 {
 }
 
 func (d *mixDrawer) correlate(r *rand.Rand, e *mixEntry) (vals, srcs map[string]string, remapped int, issueKey string) {
+	if e.items != nil {
+		return d.correlateItem(r, e)
+	}
 	s := d.s
 	switch e.correlation {
 	case correlateRepo:
@@ -633,6 +637,10 @@ func decodeVersions(t *mixTarget, extra string) error {
 }
 
 func (d *mixDrawer) correlateVersion(r *rand.Rand, e *mixEntry) (map[string]string, map[string]string, int, bool) {
+	if e.items != nil {
+		vals, srcs, remapped, _ := d.correlateItem(r, e)
+		return vals, srcs, remapped, true
+	}
 	s := d.s
 	pool := s.pools.targets[e.Method+" "+e.Route]
 	if s.pools.dry || pool == nil {

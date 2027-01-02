@@ -675,8 +675,8 @@ func TestTheRunRefusesAPlanOfAnotherLoad(t *testing.T) {
 		"an entry of another name": {withEntries(func(e []mixPlanEntry) { e[0].Name = "GET /absent" }), capture,
 			[]string{fmt.Sprintf("2 of %d entries differ: ", len(own.Entries)+1), first + " is absent in the plan", "GET /absent is ", " and absent in this run"}, own.Entries[1].Name + " is "},
 		"every input": {mixPlanCounts{MixSHA256: "m", CopySHA256: "c", MixHour: mixHourDay, RateMultiple: 2, Share: 0.5, SessionMultiple: 3, Registered: 4, CorpusMultiple: 5, DurationS: 6,
-			Changes: []mixChange{{Text: "add one"}, {Text: "add two"}}, Only: "GET /only", CreateProject: "OTHER", Schedule: &mixPlanSchedule{SHA256: "s", StartMinute: 7}, Entries: own.Entries}, capture,
-			[]string{`mix_sha256 is "m" in`, `copy_sha256 is "c" in`, `mix_hour is "day" in the plan and "peak" in this run`, "rate_multiple is 2 in", "share is 0.5 in", "session_multiple is 3 in",
+			Changes: []mixChange{{Text: "add one"}, {Text: "add two"}}, Only: "GET /only", CreateProject: "OTHER", Schedule: &mixPlanSchedule{SHA256: "s", StartMinute: 7}, Items: &mixItemsSource{SHA256: "i"}, Entries: own.Entries}, capture,
+			[]string{`mix_sha256 is "m" in`, `copy_sha256 is "c" in`, `items_file.sha256 is "i" in`, `mix_hour is "day" in the plan and "peak" in this run`, "rate_multiple is 2 in", "share is 0.5 in", "session_multiple is 3 in",
 				"registered_sessions is 4 in", "corpus_multiple is 5 in", "duration_s is 6 in the plan and 60 in this run", `changes is "add one; add two" in the plan and "" in this run`,
 				`only is "GET /only" in`, `create_project is "OTHER" in`, `schedule.sha256 is "s" in`, "schedule.start_minute is 7 in the plan and 0 in this run"}, "entries differ"},
 	} {

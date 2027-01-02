@@ -13,6 +13,7 @@ import (
 	"maps"
 	"math/rand/v2"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -231,6 +232,9 @@ func (st *step) prepareMix(ctx context.Context) error {
 		len(planned.entries), planned.totalPerSecond()-planned.pollsPerSecond, s.opt.rate, cmp.Or(s.opt.share, 1), s.opt.hour, planned.sessions, planned.pollsPerSecond, s.opt.sessions,
 		planned.liveSockets, liveOpens, planned.docSockets, len(planned.leftOut), len(pools.words), len(pools.sources), len(pools.uploadSizes), mixUploadsWords[of], sumSizes(pools.uploadSizes), planned.uploadsWhy(of),
 		len(pools.handoffIssues), handoffsOf)
+	if planned.opt.items != nil {
+		st.lg.Print(planned.itemsLine())
+	}
 	planned.topUp = planned.topUpRecord(s.opt.loadSeconds)
 	if planned.topUp != nil {
 		for _, r := range planned.topUp.Routes {
@@ -1124,7 +1128,7 @@ func (st *step) startMessages(ctx context.Context, a *api) *sync.WaitGroup {
 				return
 			}
 			mr.msgSent.Add(1)
-			res := mr.setup.opt.served.call(ctx, a, "POST /api/v1/agents/{session_id}/messages", "/api/v1/agents/"+id+"/messages", who{person: "person-0"}, body, sendOptions{})
+			res := mr.setup.opt.served.call(ctx, a, "POST /api/v1/agents/{session_id}/messages", "/api/v1/agents/"+url.PathEscape(id)+"/messages", who{person: "person-0"}, body, sendOptions{})
 			mr.writes.add(mixWrite{marker: marker, entry: "message to a session", status: res.status, inWindow: true, sent: res.start, acked: res.end})
 			if res.ok() {
 				mr.msgOK.Add(1)
@@ -1196,6 +1200,8 @@ type mixRecord struct {
 	Search            *searchRecord         `json:"search_text"`
 	Closes            *mixCloseRecord       `json:"closes,omitempty"`
 	PersonClaims      *mixPersonClaims      `json:"person_claims,omitempty"`
+	ItemsFile         *mixItemsSource       `json:"items_file,omitempty"`
+	ItemDraws         []routeItemDraw       `json:"item_draws,omitempty"`
 
 	WriteKinds  map[string][]mixWriteKind `json:"write_kinds,omitempty"`
 	Differences *mixDifferences           `json:"differences,omitempty"`
@@ -1307,6 +1313,7 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 	out.Schedule = mr.recordedSchedule()
 	out.Documents, out.Callers = s.docReports(mr.docCouplings), s.callers
 	out.PersonClaims = s.pools.personClaims
+	out.ItemsFile, out.ItemDraws = s.itemsSource(), s.itemDraws
 	out.AnswerSizes = s.answerSizes(recs)
 	out.NotServed = mr.addresses.notServed()
 	mr.targetRecordMu.Lock()

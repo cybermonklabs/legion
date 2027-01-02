@@ -830,6 +830,51 @@ func TestMixFetchCountsAWholeHourByClient(t *testing.T) {
 		}
 	}
 
+	listed := agentsTestLogging(t)
+	for i, line := range []map[string]string{
+		{"path": "/api/v1/issues/FIXT-2", "bytes": "10000"},
+		{"path": "/api/v1/issues/FIXT-2", "bytes": "30000", "user_agent": "curl/8.5.0"},
+		{"path": "/api/v1/issues/FIXT-3", "bytes": "6000", "user_agent": "Python-urllib/3.12"},
+		{"path": "/api/v1/issues/FIXT-4", "bytes": "1500", "user_agent": "curl/8.5.0"},
+		{"path": "/api/v1/issues/FIXT-5", "bytes": "90", "status": "404"},
+		{"route": "/api/v1/issues/{key}/artifacts/{slug}", "path": "/api/v1/issues/FIXT-1/artifacts/release-notes", "bytes": "700"},
+	} {
+		listed.entries = append(listed.entries, lineWith(t, "issue-read", agentsTestHour.Add(12*time.Minute+time.Duration(i)*time.Second), line))
+	}
+	if _, path, err = read(listed); err != nil {
+		t.Fatal(err)
+	}
+	itemsBeside := func(path string) string { return filepath.Join(filepath.Dir(path), "mix-items-2026-11-30T22.json") }
+	items, err := readMixItems(itemsBeside(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(itemsBeside(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("the items' file has the mode %v, want it readable by its owner alone", info.Mode())
+	}
+	if items.doc.Lines != 21 || !items.doc.Hour.Equal(agentsTestHour) || items.doc.NoGzip == nil || items.doc.NoGzip.Ratio != 3 {
+		t.Errorf("the items are of %d lines of %s with the ratio %+v, want the hour's 21 and the 3 of the issue that both kinds of client read", items.doc.Lines, items.doc.Hour, items.doc.NoGzip)
+	}
+	for route, want := range map[string]struct {
+		answers mixItemAnswers
+		items   string
+	}{
+		"/api/v1/issues/{key}":                  {mixItemAnswers{Lines: 12, P50: 10954, P90: 10954, P95: 10954}, `[[["FIXT-1"],8,10954],[["FIXT-2"],2,10000],[["FIXT-3"],1,2000],[["FIXT-4"],1,1500],[["FIXT-5"],1,null]]`},
+		"/api/v1/issues/{key}/artifacts/{slug}": {mixItemAnswers{Lines: 1, P50: 700, P90: 700, P95: 700}, `[[["FIXT-1","release-notes"],1,700]]`},
+	} {
+		got := items.routes[mixKey{http.MethodGet, route}]
+		if got == nil {
+			t.Fatalf("the items' file lacks GET %s", route)
+		}
+		if b, err := json.Marshal(got.Items); err != nil || string(b) != want.items || got.Answers != want.answers {
+			t.Errorf("GET %s has the items %s and the answers %+v (%v), want %s and %+v", route, b, got.Answers, err, want.items, want.answers)
+		}
+	}
+
 	dir, week := t.TempDir(), agentsTestWeek("")
 	withWeek := func() error {
 		return mixFetchOf(t, dir, agentsTestLogging(t), "-whole-hour", agentsTestHour.Format(time.RFC3339), "-week", writeTestJSON(t, "week.json", week))
@@ -878,6 +923,9 @@ func TestMixFetchCountsAWholeHourByClient(t *testing.T) {
 	}
 	if _, _, err := readMixHour(path); err == nil || !strings.Contains(err.Error(), "is not complete") {
 		t.Errorf("the count of an hour with an unread page: got %v, want it refused", err)
+	}
+	if _, err := readMixItems(itemsBeside(path)); err == nil || !strings.Contains(err.Error(), "is not complete") {
+		t.Errorf("the items of an hour with an unread page: got %v, want them refused", err)
 	}
 
 	thinned := countedLines(t, [2]time.Time{agentsTestHour, agentsTestHour.Add(time.Hour)})

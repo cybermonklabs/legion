@@ -494,7 +494,7 @@ held_window_options() {
     REPORT_NOTES+=("no worker ran in this window (--worker-replicas 0): the outbox was not read, no event left Dispatch for the bus, and what the report counts of background work is what the window left owed")
   fi
   mix_after_judged_hour "${OPT[mix]:-}" || return 0
-  for flag in schedule schedule-start-minute plan background-multiple phase-duration embed-pending phase-pending background-base phase-mix; do
+  for flag in schedule schedule-start-minute plan mix-items background-multiple phase-duration embed-pending phase-pending background-base phase-mix; do
     [[ $given == *" $flag "* ]] || unset "OPT[$flag]"
   done
   for flag in "webhook-rates webhook-no-record" "webhook-no-record webhook-rates"; do
