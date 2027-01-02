@@ -919,12 +919,6 @@
   },
   {
     "rule": "shared-imports-no-feature",
-    "from": "packages/dispatch/web/src/api/issue-map.ts",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
-    "owner": "INFRA-7103"
-  },
-  {
-    "rule": "shared-imports-no-feature",
     "from": "packages/dispatch/web/src/api/issue-query.ts",
     "to": "packages/dispatch/web/src/features/refs/routes.ts",
     "owner": "INFRA-7103"

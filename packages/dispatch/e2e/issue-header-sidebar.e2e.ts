@@ -1291,8 +1291,8 @@ test("Close issue pressed while the title is being saved reads Closing…, and t
   });
 });
 
-// SLOW(>=2s): a seeded issue with a pull request, a touch sign-in and four viewport reads of the header's real targets.
-test("by touch the header's pull request has a 44 px target and Edit title clears the row under it at 360, 390, 768 and 1280 px", async ({
+// SLOW(>=2s): a seeded issue with a pull request, a touch sign-in and five viewport reads of the header's real targets.
+test("by touch the header's pull request has a 44 px target that lies over no neighbour, and Edit title clears the row under it, at 360, 390, 768, 1280 and 1440 px", async ({
   browser,
 }, testInfo) => {
   const seeded = await seedHead();
@@ -1300,13 +1300,16 @@ test("by touch the header's pull request has a 44 px target and Edit title clear
   await withIssuePage(context, "alice");
   const page = await context.newPage();
   try {
-    for (const width of [360, 390, 768, 1280]) {
+    for (const width of [360, 390, 768, 1280, 1440]) {
       await openSettled(page, seeded, width);
       const pull = (
         await readPresses(pullRequestLink(page), { least: { height: 44, width: 44 } })
       )[0];
       expect(pull, `the pull request target was not read at ${width} px`).toBeDefined();
       if (pull !== undefined) {
+        expect
+          .soft(pull.faults, `what the pull request's target lies over at ${width} px`)
+          .toEqual([]);
         expect
           .soft(pull.press.width, `the pull request target width at ${width} px`)
           .toBeGreaterThanOrEqual(44);
