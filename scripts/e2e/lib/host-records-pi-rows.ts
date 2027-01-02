@@ -30,10 +30,12 @@ export function piRow(entry: Json, session: string): Json | undefined {
 export function piRows(raw: string, session: string): Json[] {
   return piEntries(raw).flatMap((entry) => piRow(entry, session) ?? []);
 }
+/** Whether a message tells the agent that it may be a repeat. */
 export function saysItMayBeARepeat(words: string): boolean {
-  return /\bmay be a repeat\b/i.test(words);
+  return /\bThis may be a repeat: (?:you or another session may have handled this message already|the session ended before it could tell)\b/.test(words);
 }
 
+/** The text of the notices that the plugin keeps for the agent and has not handed over yet. */
 export function keptNotices(raw: string): string {
   const notices = piEntries(raw).flatMap(({ type, data }) =>
     type === "custom" && typeof data?.id === "string" ? [data] : []

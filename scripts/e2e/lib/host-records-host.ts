@@ -17,6 +17,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { DispatchGate } from "./host-records-dispatch-gate";
 import type { Model } from "./host-records-model";
+import { type NativeServers, nativeServersFor } from "./host-records-native-servers";
 import {
   bounded,
   cleanEnvironment,
@@ -49,6 +50,7 @@ export type Rig = {
   dispatchDatabaseFile?: string;
   listenerBinary?: string;
   accessBroker?: string;
+  realServices?: string;
   claude: string;
   claudeVersion: string;
   plugin: string;
@@ -124,23 +126,42 @@ export class Host {
   server?: Server;
   rpc?: Rpc;
   private launcherExit?: Json;
+  /** The `legion` that runs the bridge and the local launcher, where it is not the head's. */
   legion?: string;
   private recordsEnding?: "ndjson" | "jsonl";
-  private podProofHook?: boolean;
   readonly launcherSockets = new Set<Socket>();
   active = false;
   opened = false;
   readonly pods: Json[] = [];
   image?: string;
+  /** Where a pod's launcher reaches the session database, instead of the database's own address. */
   sessionDatabase?: { readonly host: string; readonly port: number };
+  /** The plugin's data directory, under Claude Code's own configuration directory. */
   pluginData = "envoy-plugin-data";
+  /** The address of Dispatch that a start gives to the host. */
   dispatch: string;
+  /** The Bun that runs the plugin's server, where it is not the driver's own. */
+  serverBun: string | undefined = undefined;
+  /** The plugin's own configuration starts its server, and not the driver's. */
+  startsOwnServer = false;
+  /** Claude Code installs the plugin from this marketplace before its first start, in place of a plugin folder. */
+  marketplace: { folder: string; name: string; plugin: string; updatesItself: boolean } | undefined = undefined;
+  /** What a start adds to the environment of the host itself. */
   environment: Readonly<Record<string, string>> = {};
+  /** Files that each start writes, by their path below the host's root. */
   readonly files: Record<string, string> = {};
   transcriptPath?: string;
   forkFrom?: string;
   receiptEvidence = false;
   localKeeper = false;
+  /** Another terminal of this conversation runs on the same root. */
+  isBeside = false;
+  /** What a local launcher's start adds to the environment that the launcher itself reads. */
+  launcherEnvironment: Readonly<Record<string, string>> = {};
+  /** How many starts of a program that does not exist go before the next start, in a local launcher. */
+  startsThatFail = 0;
+  /** The launcher's answers to those starts. */
+  readonly refusals: string[] = [];
   readonly agentFile: string = "scripts/e2e/lib/host-records-agent.ts";
   readonly podSetup: string =
     "mkdir -p /proof/claude; cp /opt/legion/claude-code/package*.json /proof/claude/; cd /proof/claude && npm ci --ignore-scripts --no-audit --no-fund && ";
@@ -148,6 +169,8 @@ export class Host {
     return [`LEGION_CLAUDE_SESSION_ID=${this.id}`, "CLAUDE_CONFIG_DIR=/proof/session/config"];
   }
   launchedAt = 0;
+  /** The address of the listener that the host is given, from its next start on. */
+  listener: string;
   constructor(
     readonly rig: Rig,
     readonly model: Model,
@@ -163,7 +186,9 @@ export class Host {
     this.root = sharedRoot ?? (placement === "pod" ? "/proof/session" : mkdtempSync("/tmp/hr-"));
     mkdirSync(dir, { recursive: true });
     this.dispatch = rig.dispatch;
+    this.listener = rig.listener;
   }
+  /** Sends the host's calls of Dispatch by `gate` from its next start on. */
   reachDispatchBy(gate: DispatchGate): void {
     this.dispatch = gate.url;
     if (gate.proxy === undefined) return;
@@ -276,6 +301,15 @@ export class Host {
       return `unreadable: ${error instanceof Error ? error.message : String(error)}`;
     }
   }
+  private namedServers: NativeServers | undefined;
+  /** Runs in the pod of another host, so it signs in with that pod's token and is not registered as a pod of its own. */
+  isInThePodOf(other: Host): void {
+    this.namedServers = other.native();
+  }
+  protected native(): NativeServers {
+    this.namedServers ??= nativeServersFor(this.dir, this.rig.accessBroker, this.rig.realServices, this.id);
+    return this.namedServers;
+  }
   launch(resume: boolean, plugin = this.rig.plugin): Json {
     return {
       session: this.id,
@@ -283,15 +317,18 @@ export class Host {
       root: this.root,
       plugin: this.placement === "pod" ? "/opt/legion/claude-envoy" : plugin,
       model: this.model.url,
-      listener: this.rig.listener,
+      listener: this.listener,
       nats: this.rig.nats,
       dispatch: this.dispatch,
       agentToken: this.rig.agentToken,
       resume,
       forkFrom: this.forkFrom,
+      isBeside: this.isBeside,
+      startsOwnServer: this.startsOwnServer,
+      marketplace: this.marketplace,
       terminal: this.terminal,
       pluginData: this.pluginData,
-      bun: this.placement === "pod" ? "/usr/local/bin/bun" : process.execPath,
+      bun: this.placement === "pod" ? "/usr/local/bin/bun" : (this.serverBun ?? process.execPath),
       claude:
         this.placement === "pod"
           ? "/proof/claude/node_modules/@anthropic-ai/claude-code-linux-x64/claude"
@@ -301,7 +338,8 @@ export class Host {
         this.placement === "pod" ? "/opt/legion/bin/legion" : (this.legion ?? this.rig.legion),
       bind: "127.0.0.1",
       controlPort: this.placement === "pod" ? 8787 : 0,
-      environment: this.environment,
+      environment: { ...this.native().environment, ...this.environment },
+      envoyFile: this.native().file,
       files: this.files,
       recordsFile: this.recordsFile(),
     };
@@ -481,6 +519,7 @@ export class Host {
       id: randomUUID(),
       generation: this.generation,
       claim: this.run,
+      taskScope: true,
       argv,
       env,
       ...(transcript ? { resumeFile: transcript } : {}),
@@ -531,7 +570,36 @@ export class Host {
       "connected",
       `The local launcher ended with ${connectedOrExited.kind === "exited" ? connectedOrExited.status : ""} before it connected`
     );
+    const environment = cleanEnvironment({
+      HOST_RECORDS_RUN: this.run,
+      HOME: home,
+      LEGION_CLAUDE_SESSION_ID: this.id,
+      CLAUDE_CONFIG_DIR: join(this.root, "config"),
+      OMP_SESSION_STORAGE: "sql",
+      OMP_SESSION_SQL_DSN_FILE: this.rig.databaseFile,
+      OMP_SESSION_SQL_CREATE_TABLE: "1",
+      ...this.launcherEnvironment,
+    });
+    for (; this.startsThatFail > 0; this.startsThatFail -= 1) {
+      const answer = await this.rpc!.call({
+        type: "launcher_start",
+        id: randomUUID(),
+        generation: this.generation,
+        claim: this.run,
+      taskScope: true,
+        argv: ["/host-records-no-such-program"],
+        env: Object.entries(environment).flatMap(([name, value]) =>
+          value === undefined ? [] : [`${name}=${value}`]
+        ),
+        ...(resume ? { resumeFile: await this.sqlTranscriptPath() } : {}),
+      });
+      assert.equal(answer.ok, false, "The launcher started a program that does not exist");
+      this.refusals.push(String(answer.error));
+      this.generation += 1;
+      mkdirSync(join(this.dir, `launch-${this.generation}`), { recursive: true });
+    }
     const env = cleanEnvironment({
+      ...this.launcherEnvironment,
       HOST_RECORDS_LAUNCH_JSON: JSON.stringify(this.launch(resume, plugin)),
       HOST_RECORDS_RUN: this.run,
       HOME: home,
@@ -630,6 +698,7 @@ export class Host {
             securityContext: { runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000 },
             volumes: [
               { name: "disk", emptyDir: {} },
+              { name: "memory", emptyDir: { medium: "Memory", sizeLimit: "16Mi" } },
               { name: "driver", configMap: { name } },
               ...(credentials.length > 0
                 ? [{ name: "credentials", secret: { secretName: name, defaultMode: 0o440 } }]
@@ -646,6 +715,7 @@ export class Host {
                 },
                 volumeMounts: [
                   { name: "disk", mountPath: "/proof" },
+                  { name: "memory", mountPath: "/run/host-records" },
                   { name: "driver", mountPath: "/driver", readOnly: true },
                   ...(credentials.length > 0
                     ? [{ name: "credentials", mountPath: "/credentials", readOnly: true }]
@@ -710,7 +780,6 @@ export class Host {
         try {
           const state = await this.state();
           last = state;
-          if (typeof state.proofHook === "boolean") this.podProofHook = state.proofHook;
           return state.session === this.id ? true : undefined;
         } catch (error) {
           last = String(error);
@@ -753,7 +822,7 @@ export class Host {
       method: body === undefined ? "GET" : "POST",
       headers: { "x-host-records-run": this.run, "content-type": "application/json" },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      signal: AbortSignal.timeout(90_000),
+      signal: AbortSignal.timeout((body as Json | undefined)?.type === "new_session" ? 310_000 : 90_000),
     });
   }
   async state(): Promise<Json> {
@@ -805,8 +874,14 @@ export class Host {
       if (started.started) return id;
     }
   }
+  /** Presses Ctrl-C in the session's terminal until Claude Code has ended. */
   async escapeTurn(): Promise<void> {
     const answer = await this.request("/escape", {});
+    assert(answer.ok, await answer.clone().text());
+  }
+  /** Presses keys in the session's terminal, by tmux's names for them. */
+  async press(...keys: string[]): Promise<void> {
+    const answer = await this.request("/keys", { keys });
     assert(answer.ok, await answer.clone().text());
   }
   async closeTerminal(): Promise<void> {
@@ -814,20 +889,16 @@ export class Host {
     assert(answer.ok, await answer.clone().text());
     assert((await answer.json()).presses > 0, "The terminal had ended before Ctrl-C");
   }
+  /** The file of the packed plugin that would hold or refuse a step. */
   protected bundle(): string {
     return join(this.rig.plugin, "dist", "envoy-channel.js");
   }
+  /** Refuses a schedule that needs a held or refused step, or the plugin's events, on a plugin that is built without them. */
   requireProofHook(): void {
-    if (this.placement === "pod") {
-      // The pod's agent reports whether the image's plugin has the hook once the pod runs.
-      // Before that, or when an agent does not report it, this check cannot tell.
-      if (this.podProofHook === false)
-        throw new Refusal(
-          "The pod's plugin holds and refuses no step; run the schedule on an image whose plugin is built with the patch of its host in scripts/e2e/controls/host-records"
-        );
-      return;
-    }
-    if (!readFileSync(this.bundle(), "utf8").includes("LEGION_HOST_RECORDS_PROOF_DIR"))
+    if (
+      this.placement === "local" &&
+      !readFileSync(this.bundle(), "utf8").includes("LEGION_HOST_RECORDS_PROOF_DIR")
+    )
       throw new Refusal(
         "The packed plugin holds and refuses no step; apply the patch of its host in scripts/e2e/controls/host-records first"
       );
@@ -846,12 +917,14 @@ export class Host {
     assert(answer.ok, await answer.clone().text());
     return answer.json();
   }
+  /** The path under which the session's records are kept, on the disk or in the session database. */
   recordsFile(): string {
     this.recordsEnding ??= readFileSync(this.bundle(), "utf8").includes(".ndjson")
       ? "ndjson"
       : "jsonl";
     return join(this.root, "config", `envoy-host-records-${this.id}.${this.recordsEnding}`);
   }
+  /** The local file that holds the session's records, or `undefined` where the session database holds them. */
   recordsPath(): string | undefined {
     return this.placement === "local" && !this.localKeeper ? this.recordsFile() : undefined;
   }
@@ -1210,6 +1283,7 @@ export class Host {
     this.active = false;
     this.raise("Cleanup", failures);
   }
+  /** Empties the disk of a stopped session, as a new pod finds it. */
   emptyRoot(): void {
     for (const name of readdirSync(this.root))
       rmSync(join(this.root, name), { recursive: true, force: true });

@@ -43,9 +43,9 @@ const reported = new TextDecoder().decode(version.stdout).trim();
 if (
   version.exitCode !== 0 ||
   (pin !== undefined &&
-    !reported.split(/[\s/@]+/).some((word) => word === pin || word === `v${pin}`))
+    !reported.split(/[\s/@]+/).some((word) => word.replace(/^v/, "").split("-")[0] === pin))
 )
-  throw new Error(`The omp executable is not the pinned build ${pin}: ${reported}`);
+  throw new Error(`The omp executable is not the pinned release ${pin}: ${reported}`);
 
 const bundle = readFileSync(plugin, "utf8");
 const operations = [
@@ -95,7 +95,7 @@ assert(address && typeof address !== "string");
 writeFileSync(
   `${root}/agent/envoy.json`,
   JSON.stringify({
-    envoy: { enabled: true, url: launch.listener, natsUrls: [`nats://127.0.0.1:${address.port}`] },
+    envoy: { enabled: true, url: launch.listener, natsUrls: [`nats://127.0.0.1:${address.port}`], ...launch.envoyFile },
     dispatch: { enabled: true, serverUrl: launch.dispatch, token: launch.agentToken },
   }),
   { mode: 0o600 }
@@ -103,9 +103,8 @@ writeFileSync(
 
 const argv = [
   omp,
-  "--mode",
-  "rpc",
-  "--no-ui",
+  ...(launch.print === undefined ? ["--mode", "rpc"] : ["--print"]),
+  ...(launch.print !== undefined || launch.envoyFile?.natsAuth === "broker" ? [] : ["--no-ui"]),
   "--model",
   "anthropic/claude-haiku-4-5",
   "--thinking",
@@ -118,13 +117,14 @@ const argv = [
   "--no-rules",
   "--no-lsp",
   "--no-title",
-  "--no-skills",
+  ...(launch.skills ? [] : ["--no-skills"]),
   "--tools",
   ["envoy_subscribe", "envoy_role_set", ...launch.tools].join(","),
-  ...[...launch.extensionsBefore, plugin].flatMap((path: string) => ["--extension", path]),
+  ...[...launch.extensionsBefore, plugin, ...(launch.extensionsAfter ?? [])].flatMap((path: string) => ["--extension", path]),
   ...(launch.resume ? ["--resume", session, "--resume-in-cwd"] : ["--session-id", session]),
   "--append-system-prompt",
   "This is an isolated functional proof. Reply with HOST-RECORDS-MODEL-ACK. Use a named Envoy tool only when requested.",
+  ...(launch.print === undefined ? [] : [launch.print]),
 ];
 const env: NodeJS.ProcessEnv = {
   ...home,
@@ -144,6 +144,14 @@ const env: NodeJS.ProcessEnv = {
   ...launch.environment,
 };
 const raw = `${root}/host-output.log`;
+if (launch.print !== undefined) {
+  const startedAt = Date.now();
+  const printed = Bun.spawn(argv, { cwd: `${root}/cwd`, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const [out, err] = await Promise.all([new Response(printed.stdout).text(), new Response(printed.stderr).text()]);
+  await printed.exited;
+  console.log(JSON.stringify({ printed: true, startedAt, endedAt: Date.now(), exited: printed.exitCode, signal: printed.signalCode, out, err }));
+  process.exit(0);
+}
 const child = Bun.spawn(argv, {
   cwd: `${root}/cwd`,
   env,
@@ -188,9 +196,10 @@ async function rpc(command: Json): Promise<Json> {
   pending.set(id, answer);
   child.stdin.write(`${JSON.stringify({ ...command, id })}\n`);
   child.stdin.flush();
+  const waitsMs = command.type === "new_session" ? 300_000 : 80_000;
   const timer = setTimeout(
-    () => answer.reject(new Error(`omp did not answer ${command.type} in 80 seconds`)),
-    80_000
+    () => answer.reject(new Error(`omp did not answer ${command.type} in ${waitsMs / 1_000} seconds`)),
+    waitsMs
   );
   try {
     return await answer.promise;
