@@ -330,6 +330,7 @@ go_library(
         "routes_v2_tour_projects.go",
         "routes_v2_tour_reference_reads.go",
         "routes_v2_tour_refusals.go",
+        "routes_v2_tour_results.go",
         "routes_v2_tour_rewrite_define.go",
         "routes_v2_tour_role_failures.go",
         "routes_v2_tour_role_holders.go",

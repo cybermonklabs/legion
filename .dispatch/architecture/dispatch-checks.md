@@ -25,6 +25,7 @@ depends_on:
   envoy-listener: build
   pi-legion: runtime
 paths:
+  - packages/envoy/dispatchops/results
   - packages/envoy/internal/dispatch/checkapply
   - packages/envoy/internal/dispatch/cireconcile
   - packages/envoy/internal/dispatch/evals

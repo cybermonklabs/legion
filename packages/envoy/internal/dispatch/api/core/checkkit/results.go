@@ -76,12 +76,13 @@ type IssueCheckResults struct {
 }
 
 type ResultsView struct {
-	Standing       bool   `json:"-" dispatch:"private"`
-	Check          string `json:"-" dispatch:"private"`
-	NoComparisons  bool   `json:"-" dispatch:"private"`
-	ExcludeResults bool   `json:"-" dispatch:"private"`
-	QueueWriters   bool   `json:"-" dispatch:"private"`
-	EveryResult    bool   `json:"-" dispatch:"private"`
+	Standing       bool            `json:"-" dispatch:"private"`
+	Check          string          `json:"-" dispatch:"private"`
+	NoComparisons  bool            `json:"-" dispatch:"private"`
+	ExcludeResults bool            `json:"-" dispatch:"private"`
+	QueueWriters   bool            `json:"-" dispatch:"private"`
+	EveryResult    bool            `json:"-" dispatch:"private"`
+	Compared       map[string]bool `json:"-" dispatch:"private"`
 	resultBases    bool
 }
 
@@ -134,7 +135,7 @@ func (s *Server) DiscoverIssueChecks(
 		return IssueCheckResults{}, nil, err
 	}
 	narrowed, selected := view.Standing || view.Check != "", CheckResultSelect
-	if narrowed {
+	if narrowed || view.Compared != nil {
 		selected = core.CheckResultSelectWithoutObserved
 	}
 	recorded, err := loadCheckResults(ctx, s.Deps.Store.Pool, artifact.ID, selected)
@@ -195,6 +196,10 @@ func (s *Server) DiscoverIssueChecks(
 		reader.Learn(ctx, checks)
 		if finishLearning != nil {
 			finishLearning()
+		}
+		if view.Compared != nil {
+			reader.settleComparisons(ctx, checks)
+			checks, reader.only = checksCompared(checks, view.Compared), view.Compared
 		}
 		if err := reader.PrepareAnswers(ctx, issueKey, checks, gate); err != nil {
 			return IssueCheckResults{}, nil, err
@@ -262,6 +267,12 @@ func (s *Server) DiscoverIssueChecks(
 	}
 	body.Checks = checks
 	return body, reader, nil
+}
+
+func checksCompared(checks []displaymodel.CheckBlock, compared map[string]bool) []displaymodel.CheckBlock {
+	return slices.DeleteFunc(checks, func(check displaymodel.CheckBlock) bool {
+		return !slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool { return compared[result.ID] })
+	})
 }
 
 // switchedRunBranch reads the explicit leading branch switch of a recorded command.

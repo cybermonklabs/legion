@@ -19,6 +19,8 @@ func NewResolvedCheckForTest(f ResolvedCheckFieldsForTest) *ResolvedCheck {
 	return &ResolvedCheck{CheckBlockRef: f.CheckBlockRef}
 }
 
+var ReadResultForTest = (*Server).readResult
+
 type ResolvedCheckFieldsForTest struct {
 	CheckBlockRef CheckBlockRef
 }
