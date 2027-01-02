@@ -34,6 +34,8 @@ func TestTheMigrationRefusesInThreeStates(t *testing.T) {
 	for name, state := range map[string]struct{ change, says string }{
 		"the copy has not ended":        {`update moved_posts_copy set done = false`, "the copy of the messages into comments has not ended. First ends: the release directly before this one"},
 		"the facts have not been taken": {`delete from release_pass_receipts where pass = 'moved-post-writers-copy'`, "the pass over what the messages say of their writers has not ended. First ends: the release directly before this one"},
+		"the facts were taken before the messages were comments": {`update release_pass_receipts receipt set completed_at = applied_at - interval '1 minute'
+			from schema_migrations where version = 20261230200110 and receipt.pass = 'moved-post-writers-copy'`, "the pass over what the messages say of their writers has not ended. First ends: the release directly before this one"},
 		"the fill stands between a message and its comment": {`with held as (update key_fill_control set paused = true)
 			insert into key_fills (table_name, started_at) values ('messages', now()), ('comments', now())
 			on conflict (table_name) do update set started_at = now(), done_at = null`, "the key fill stands between the messages and their comments. First ends: the key fill, which waits until somebody starts it"},
@@ -64,6 +66,15 @@ func TestTheMigrationRefusesInThreeStates(t *testing.T) {
 		}
 		if after := read[string](t, database, stateOfTheFill); after != before {
 			t.Errorf("the refused migration left\n%s\nwant\n%s", after, before)
+		}
+	})
+	t.Run("a database that does not name the file which made comments of the messages", func(t *testing.T) {
+		t.Parallel()
+		database := released(t, "release_one_rows.sql")
+		run(t, database, `update release_pass_receipts set completed_at = '2026-12-31'`)
+		run(t, database, `delete from schema_migrations where version = 20261230200110`)
+		if holds := read[bool](t, database, `select exists (select from (`+strings.TrimSuffix(strings.TrimSpace(messagedrop.RefusalsSQL), ";")+`) refused)`); holds {
+			t.Error("a receipt does not count")
 		}
 	})
 	t.Run("a fill that has not begun", func(t *testing.T) {
