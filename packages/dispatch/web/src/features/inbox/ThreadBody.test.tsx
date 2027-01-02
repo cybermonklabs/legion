@@ -1377,7 +1377,8 @@ for (const state of ["open", "answered"] as const) {
         ? head.querySelector("[data-ask-head-urgency]")?.textContent
         : (head.querySelector("[data-ask-state]")?.textContent ?? null)
     ).toBe(state === "open" ? "High" : null);
-    expect(head.querySelector('[aria-label="Copy session ID planner"]')).not.toBeNull();
+    await userEvent.setup().click(within(head).getByRole("button", { name: /^More/u }));
+    expect(screen.getByRole("menuitem", { name: "Copy session ID planner" })).toBeInTheDocument();
   });
 }
 
@@ -1567,7 +1568,8 @@ test("the thread card of an open approval request offers its Reviews, as the rea
   renderCard(commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id }));
 
   const head = await waitFor(() => threadCardHead(ask.id));
-  expect(head.querySelectorAll("[data-ask-reviews]")).toHaveLength(1);
+  await userEvent.setup().click(within(head).getByRole("button", { name: /^More/u }));
+  expect(screen.getAllByRole("menuitem", { name: "Reviews" })).toHaveLength(1);
 });
 
 test("a comment thread's card and an agent message's card offer no Snooze and no Assign to me", async () => {
