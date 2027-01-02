@@ -71,3 +71,39 @@ func TestAStagingPushGitHubRefusesForTheWorkflowsPermissionIsAWorkflowsRefusal(t
 		})
 	}
 }
+
+// TestTheWorkersWorkflowsRefusalReadsGitHubsAnswers: GitHub gave the workflows refusal of a staging
+// push in two forms in production: as a GH013 rule violation, each line of it after `remote:`, on 2
+// January 2027, and as the reason of a `[remote rejected]` line on 26 December 2026. Each gives
+// GitHub's sentence alone, with no `remote:` prefix, list dash, ref or padding. So does the
+// refusal of a token with no workflows permission. A push that a rule refused for another reason is
+// no workflows refusal.
+//
+// It fails where a form of GitHub's refusal is missed, or another refusal is read as one.
+func TestTheWorkersWorkflowsRefusalReadsGitHubsAnswers(t *testing.T) {
+	t.Parallel()
+	const timeout = "Unable to determine if workflow can be created or updated due to timeout; `workflows` scope may be required."
+	const permission = "refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yaml` without `workflows` permission"
+	for _, row := range []struct {
+		name, said, detail string
+	}{
+		{"a rule violation", "remote: error: GH013: Repository rule violations found for refs/heads/automation/merge-bot/01a2d3d8-3ea0-72b4-a12d-451aa0b39d0e/1.        \n" +
+			"remote: Review all repository rules at https://github.com/cybermonklabs/legion/rules?ref=refs%2Fheads%2Fautomation%2Fmerge-bot%2F01a2d3d8-3ea0-72b4-a12d-451aa0b39d0e%2F1        \n" +
+			"remote: \nremote: - " + timeout + "        \n", timeout},
+		{"a rejected ref", "To https://github.com/cybermonklabs/legion.git\n" +
+			" ! [remote rejected]       5e2ec182f8fa7592338fb21e4e5e8ea4874d1572 -> automation/merge-bot/01a2afae-6647-77e1-be34-074bdf6db9ca/1 (" + timeout + ")\n" +
+			"error: failed to push some refs to 'https://github.com/cybermonklabs/legion.git'", timeout},
+		{"no workflows permission", " ! [remote rejected] 5e2ec182f8fa7592338fb21e4e5e8ea4874d1572 -> automation/merge-bot/01a2afae-6647-77e1-be34-074bdf6db9ca/1 (" + permission + ")\n", permission},
+		{"another rule", "remote: error: GH013: Repository rule violations found for refs/heads/automation/merge-bot/01a2d3d8-3ea0-72b4-a12d-451aa0b39d0e/1.\n" +
+			"remote: - Cannot create ref due to creations being restricted.\n" +
+			" ! [remote rejected] 5e2ec182f8fa7592338fb21e4e5e8ea4874d1572 -> automation/merge-bot/01a2d3d8-3ea0-72b4-a12d-451aa0b39d0e/1 (push declined due to repository rule violations)\n", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			detail, refused := conflicts.WorkflowsRefusal(&conflicts.GitError{Cause: errors.New("exit status 1"), Message: row.said})
+			if refused != (row.detail != "") || detail != row.detail {
+				t.Fatalf("refusal = %q, %t; want %q", detail, refused, row.detail)
+			}
+		})
+	}
+}

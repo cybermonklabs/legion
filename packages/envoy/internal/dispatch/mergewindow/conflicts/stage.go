@@ -98,10 +98,17 @@ func workflowsRefusal(err error) (string, bool) {
 		said = failed.Message
 	}
 	for line := range strings.Lines(said) {
-		if strings.Contains(line, "workflow can be created or updated") || strings.Contains(line, "create or update workflow") {
-			line = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "remote:"))
-			return clip(strings.TrimSpace(strings.TrimPrefix(line, "-")), workflowsDetailBytes), true
+		if !strings.Contains(line, "workflow can be created or updated") && !strings.Contains(line, "create or update workflow") {
+			continue
 		}
+		line = strings.TrimSpace(line)
+		if _, reason, rejected := strings.Cut(line, "[remote rejected]"); rejected {
+			if _, text, found := strings.Cut(reason, " ("); found {
+				line = strings.TrimSuffix(text, ")")
+			}
+		}
+		line = strings.TrimSpace(strings.TrimPrefix(line, "remote:"))
+		return clip(strings.TrimSpace(strings.TrimPrefix(line, "-")), workflowsDetailBytes), true
 	}
 	return "", false
 }
