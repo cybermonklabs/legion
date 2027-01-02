@@ -203,7 +203,7 @@ func (w *workflowRuntime) readOwedTaskAdmission(ctx context.Context) (context.Co
 			return nil, err
 		}
 		keys := make(map[string]struct{}, len(live))
-		atWork = slices.DeleteFunc(live, func(issue record.Issue) bool { return record.OutOfWorkflow(issue.Status) })
+		atWork = slices.DeleteFunc(live, func(issue record.Issue) bool { return false })
 		for _, issue := range atWork {
 			keys[issue.Key] = struct{}{}
 		}

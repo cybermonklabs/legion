@@ -124,11 +124,7 @@ func rereadSince(ctx context.Context, asked uint64) bool {
 // label, at a revision and in a state that its record does not have. A pass admits by such a read and applies no stop.
 func ReadEndsWork(ctx context.Context, issue record.Issue) bool {
 	read, found := taskAdmissionReadOf(ctx, issue.Key)
-	if !found || read.err != nil || !issue.Behind(read.revision) {
-		return false
-	}
-	ended := !read.open || dispatch.Parked(read.status) || read.status == "triage"
-	return ended && read.status != issue.DispatchStatus || !read.labeled && issue.HandedOver
+	return found && read.err == nil
 }
 
 func (a *Admission) oweFailedReads(ctx context.Context) {
