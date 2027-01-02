@@ -183,7 +183,7 @@ func TestRedeliverUntilCompleteEndsOnceItsNATSConnectionIsClosedForGood(t *testi
 		h.webhook.Record(githubtest.Attempt{GUID: guid, Event: "push", Payload: []byte(`{}`)}, "", 7, http.StatusServiceUnavailable, time.Now().Add(-time.Hour))
 	}
 	logger := slog.New(slog.NewTextHandler(t.Output(), nil))
-	sweeper, err := localSweeper(client, h.pool, h.limits, &auth.AppConfig{ClientID: handoffClientID, PEM: h.pem}, h.webhook.URL(), h.hook,
+	sweeper, err := localSweeper(t.Context(), client, h.pool, h.limits, &auth.AppConfig{ClientID: handoffClientID, PEM: h.pem}, h.webhook.URL(), h.hook,
 		ensureRedeliveryBucket(client, 1), true, logger)
 	if err != nil {
 		t.Fatal(err)
@@ -255,7 +255,7 @@ func TestAContinuousRunWhoseHandBackFailsFailsNamingTheHandoff(t *testing.T) {
 	})
 	h.webhook.Record(githubtest.Attempt{GUID: "guid-hand-back", Event: "push", Payload: []byte(`{}`)}, "", 7, http.StatusServiceUnavailable, time.Now().Add(-time.Hour))
 	logger := slog.New(slog.NewTextHandler(t.Output(), nil))
-	sweeper, err := localSweeper(client, h.pool, h.limits, &auth.AppConfig{ClientID: handoffClientID, PEM: h.pem}, h.webhook.URL(), h.hook,
+	sweeper, err := localSweeper(t.Context(), client, h.pool, h.limits, &auth.AppConfig{ClientID: handoffClientID, PEM: h.pem}, h.webhook.URL(), h.hook,
 		ensureRedeliveryBucket(client, 1), true, logger)
 	if err != nil {
 		t.Fatal(err)

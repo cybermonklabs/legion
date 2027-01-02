@@ -123,9 +123,9 @@ type startupState struct {
 	shares                 *accesslog.Shares
 
 	gitHubConditional *githubapp.ConditionalReads
-	// appHolds carries an App limit the listener's webhook redelivery sweep met and has not yet
-	// forwarded into the GitHub rate limits before each App call of this process's clients
-	// (newListenerAppHolds).
+	// appHolds holds the App calls of this process's clients for an App limit the listener's
+	// webhook redelivery sweep met and has not yet forwarded into the GitHub rate limits, which its
+	// watch of the sweep's hold carries there (newListenerAppHolds).
 	appHolds githubapp.AppHolds
 	// appHoldReport reports each App limit the listener's sweep forwards or owes, once recorded, in
 	// the App's github_rate message (githubapp.AppLimitReport).
