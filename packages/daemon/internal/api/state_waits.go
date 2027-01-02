@@ -179,7 +179,7 @@ func (s *server) taskLaunchClaims(ctx context.Context, key string) ([]TaskLaunch
 	for _, launch := range launches {
 		known, read := held[launch.Claim]
 		if !read {
-			if _, known, err = s.taskWaitClaim(ctx, launch.Claim); err != nil {
+			if known, err = s.holdsTaskWaitClaim(ctx, launch.Claim); err != nil {
 				return nil, err
 			}
 			held[launch.Claim] = known
@@ -190,4 +190,15 @@ func (s *server) taskLaunchClaims(ctx context.Context, key string) ([]TaskLaunch
 		}
 	}
 	return claims, nil
+}
+
+func (s *server) holdsTaskWaitClaim(ctx context.Context, token claim.Token) (bool, error) {
+	if s.supervisor == nil {
+		return false, nil
+	}
+	if _, supervised := s.supervisor.Machine(token); supervised {
+		return true, nil
+	}
+	_, known, err := s.supervisor.ClaimOfProject(ctx, token)
+	return known, err
 }
