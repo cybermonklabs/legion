@@ -84,6 +84,26 @@ func TestAMissingSessionThatNeverHadATurnIsNotReportedLost(t *testing.T) {
 	}
 }
 
+func TestASessionHadATurnWhenOneBeganOrEndedInIt(t *testing.T) {
+	t.Parallel()
+	before, left, after := epoch, epoch.Add(time.Minute), epoch.Add(time.Hour)
+	for name, tc := range map[string]struct {
+		start, end, left time.Time
+		want             bool
+	}{
+		"no turn yet":                            {},
+		"no turn since the session before":       {start: before, end: before, left: left},
+		"its first turn is open":                 {start: after, end: before, left: left, want: true},
+		"its turn kept the start of an open one": {start: before, end: after, left: left, want: true},
+		"the claim's first session":              {start: before, end: before, want: true},
+	} {
+		c := Claim{LastTurnStart: tc.start, LastTurnEnd: tc.end, Abandoned: AbandonedSession{At: tc.left}}
+		if got := c.sessionHadTurn(); got != tc.want {
+			t.Errorf("%s: had a turn %t, want %t", name, got, tc.want)
+		}
+	}
+}
+
 func TestAStartTheSessionStoreCannotAnswerWaitsAndIsReportedHourly(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)

@@ -3780,10 +3780,15 @@ func (m *Machine) workingRepository(ctx context.Context, loc runtime.Locator, la
 	return &place
 }
 
-// sessionHadTurn says whether a turn began since the claim left its session before this one. Claude Code saves a
-// conversation with its first turn, so a process that ends earlier leaves no file to resume and loses no work.
+// sessionHadTurn says whether a turn began or ended since the claim left its session before this one. Claude Code
+// saves a conversation with its first turn, so a process that ends earlier leaves no file to resume and loses no work.
+// The end counts too: a turn that begins while an earlier one still stands open keeps that one's start.
 func (c *Claim) sessionHadTurn() bool {
-	return !c.LastTurnStart.IsZero() && !c.LastTurnStart.Before(c.Abandoned.At)
+	last := c.LastTurnStart
+	if c.LastTurnEnd.After(last) {
+		last = c.LastTurnEnd
+	}
+	return !last.IsZero() && !last.Before(c.Abandoned.At)
 }
 
 func forgetLine(cause SessionLoss) string {
