@@ -207,6 +207,10 @@ func TestTheEndOfASnoozeWaitsForAMentionAndLeavesItsPart(t *testing.T) {
 				_, _, err := Snooze(ctx, tx, lock, "CORE", "carol", onIssue, store.IssueOwner("CORE-1"), firstSnooze)
 				return err
 			})
+			if _, err := database.Pool.Exec(ctx, `insert into comments (id, issue_key, ask_id, author, body, created_at)
+				values ('c0000000-0000-4000-8000-000000000001', 'CORE-1', $1, '{"kind":"session","id":"s1"}', 'Carol?', '2031-01-01 00:00:00+00')`, onIssue); err != nil {
+				t.Fatal(err)
+			}
 			mention, err := database.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
