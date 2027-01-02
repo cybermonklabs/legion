@@ -13,6 +13,7 @@ const (
 	Release
 	RequestClose
 	Return
+	TakePlan
 )
 
 type Action struct {
@@ -36,6 +37,9 @@ type Issue struct {
 	FailureRounds     []FailureRound
 	FailureAttempts   map[string]FailureAttempt
 	CIFailures        map[string][]string
+	PlanLeftByOther   bool
+	PlanHeldByOther   bool
+	PlanTakeSaved     bool
 }
 
 type TaskSettlement struct {
@@ -61,10 +65,14 @@ type Slot struct {
 }
 
 func Decide(issue Issue) []Action {
-	if issue.Runnable && issue.Admitted && !issue.Selected && !issue.DefaultBlocked {
-		return []Action{{Kind: SelectDefault}}
-	}
+	active := issue.Runnable && issue.Admitted
 	var actions []Action
+	if active && (issue.PlanLeftByOther || issue.PlanTakeSaved) {
+		actions = append(actions, Action{Kind: TakePlan})
+	}
+	if active && !issue.Selected && !issue.DefaultBlocked && !issue.PlanLeftByOther {
+		return append(actions, Action{Kind: SelectDefault})
+	}
 	for _, slot := range issue.Slots {
 		own := slot.TeamRun != "" && slot.TeamRun == issue.TeamRun
 		if slot.Key == "" || slot.TeamRun != "" && !own {
@@ -80,7 +88,7 @@ func Decide(issue Issue) []Action {
 			}
 			continue
 		}
-		if !(issue.Runnable && issue.Admitted || afterClose && own) {
+		if !(active || afterClose && own) {
 			continue
 		}
 		if own {
@@ -90,7 +98,7 @@ func Decide(issue Issue) []Action {
 				continue
 			}
 		}
-		if slot.Ready || own && slot.LaunchReady {
+		if slot.Ready && !issue.PlanLeftByOther && !issue.PlanHeldByOther || own && slot.LaunchReady {
 			action.Kind = Launch
 			actions = append(actions, action)
 		}

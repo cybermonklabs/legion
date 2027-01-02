@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  When another team takes and releases the plan task of an admitted issue, the issue's daemon takes the plan task back
+  for its own team before it selects a plan or takes other work, so its plan writes and its architect's plan registration
+  are no longer refused without end. A plan task that the issue's own team released last is not taken back.
+  While another team's run holds the plan task, the daemon does not try to take unheld ready tasks, which Dispatch
+  refuses with 403 and which held back the issue's intake.
+time: 2027-01-02T13:20:06Z
+custom:
+  Issue: INFRA-3570

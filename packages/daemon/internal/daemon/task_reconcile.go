@@ -3564,6 +3564,7 @@ type taskIssueFacts struct {
 	group           string
 	keptPlans       []string
 	passingOver     []string
+	planTakeSaved   bool
 	// retroWorkers holds, for an issue Dispatch shows done, the own tasks of the issue whose current launch ran
 	// the agent of an open retro after the close, with that agent's claim (closedTaskRetroWorkers).
 	retroWorkers map[string]claim.Token
@@ -3667,6 +3668,8 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		switch action.Kind {
 		case taskgraph.SelectDefault:
 			err = w.selectDefaultTaskPlan(ctx, plans, snapshot, uint64(max(1, local.generation)), defaults, passesOverOwnerPlan(snapshot, local))
+		case taskgraph.TakePlan:
+			err = w.takePlanTask(ctx, snapshot)
 		case taskgraph.Launch:
 			slot := slots[action.Task]
 			attempt, _ := taskAttemptOf(snapshot, slot.Attempt)
@@ -4180,10 +4183,13 @@ func (w *workflowRuntime) readLocalTaskIssueFacts(ctx context.Context, issue str
 			       array(select substr(event_id, length(target.key) + 2) from processed_events
 			             where source = $2 and starts_with(event_id, target.key || ' ')),
 			       array(select substr(event_id, length(target.key) + 2) from processed_events
-			             where source = $3 and starts_with(event_id, target.key || ' '))
+			             where source = $3 and starts_with(event_id, target.key || ' ')),
+			       exists (select 1 from task_take_requests r join task_issue_custody c on c.team_run = r.team_run
+			               where c.issue = target.key and r.issue = target.key and r.task_key = '@plan'
+			                 and r.attempt is null and not r.refused)
 			from (values ($1::text)) as target(key)
 			left join issues using (key)`, issue, planKeptSource, planPassingOverSource).Scan(&local.admitted, &local.generation, &local.stoppedBy,
-			&local.releasedForWait, &local.verifiedClose, &local.group, &local.keptPlans, &local.passingOver)
+			&local.releasedForWait, &local.verifiedClose, &local.group, &local.keptPlans, &local.passingOver, &local.planTakeSaved)
 		return local, err
 	})
 }
@@ -4217,6 +4223,9 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
 			slices.ContainsFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
 				return slot.Cancelled && slot.CancelReason != nil
 			}),
+		PlanLeftByOther: planLeftByOther(snapshot),
+		PlanHeldByOther: planHeldByOther(snapshot, team),
+		PlanTakeSaved:   local.planTakeSaved,
 	}
 	waitingOn, waitingAttempts := taskWaitStanding(snapshot, team)
 	definitions := make(map[string]dispatch.WorkflowTask)
@@ -4545,8 +4554,39 @@ func (w *workflowRuntime) taskWorkNeedsSlot(ctx context.Context, snapshot dispat
 	local.admitted = true
 	facts, _, _ := taskGraphInputs(snapshot, local, team, w.clockNow())
 	return slices.ContainsFunc(taskgraph.Decide(facts), func(action taskgraph.Action) bool {
-		return action.Kind == taskgraph.Launch || action.Kind == taskgraph.Return
+		return action.Kind == taskgraph.Launch || action.Kind == taskgraph.Return || action.Kind == taskgraph.TakePlan
 	}), nil
+}
+
+func planHeldByOther(snapshot dispatch.WorkflowSnapshot, team string) bool {
+	held := snapshot.PlanTask
+	return team != "" && held != nil && held.Attempt != "" && held.TeamRun != team
+}
+
+func planLeftByOther(snapshot dispatch.WorkflowSnapshot) bool {
+	held := snapshot.PlanTask
+	if held == nil || held.Attempt != "" || held.ReleaseID == "" || !held.Ready {
+		return false
+	}
+	last := -1
+	for i, attempt := range snapshot.Attempts {
+		if attempt.TaskKey == held.Key {
+			last = i
+		}
+	}
+	return last >= 0 && snapshot.Attempts[last].TeamIssue != "" && snapshot.Attempts[last].TeamIssue != snapshot.Issue
+}
+
+func (w *workflowRuntime) takePlanTask(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+	held := snapshot.PlanTask
+	if held == nil {
+		return nil
+	}
+	_, pending, err := w.bootStore.PendingTaskTake(ctx, snapshot.Issue, held.Key)
+	if err != nil || !pending && !held.Ready {
+		return err
+	}
+	return w.launchSelectedTask(ctx, snapshot, *held)
 }
 
 func taskPlanAttempt(snapshot dispatch.WorkflowSnapshot) string {

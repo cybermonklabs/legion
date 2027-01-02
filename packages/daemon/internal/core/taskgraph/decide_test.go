@@ -59,6 +59,36 @@ func TestSelectDefaultOnlyForAnAdmittedIssueWithoutAPlan(t *testing.T) {
 	}
 }
 
+func TestAPlanAnotherTeamReleasedIsTakenBeforeDefaultOrUnheldWork(t *testing.T) {
+	t.Parallel()
+	unheld := Slot{Key: "build", Role: "implementer", Ready: true}
+	held := Slot{Key: "check", Role: "tester", TeamRun: "ours", Attempt: "held", LaunchReady: true}
+	for _, row := range []struct {
+		name  string
+		issue Issue
+		want  []Action
+	}{
+		{name: "released without a plan", issue: Issue{Runnable: true, Admitted: true, TeamRun: "ours", PlanLeftByOther: true},
+			want: []Action{{Kind: TakePlan}}},
+		{name: "released with a plan", issue: Issue{Runnable: true, Admitted: true, Selected: true, TeamRun: "ours", PlanLeftByOther: true,
+			Slots: []Slot{unheld, held}}, want: []Action{{Kind: TakePlan}, {Kind: Launch, Task: "check", Attempt: "held"}}},
+		{name: "a saved take granted before a plan", issue: Issue{Runnable: true, Admitted: true, TeamRun: "ours", PlanTakeSaved: true},
+			want: []Action{{Kind: TakePlan}, {Kind: SelectDefault}}},
+		{name: "a saved take while another team holds the plan", issue: Issue{Runnable: true, Admitted: true, Selected: true, TeamRun: "ours",
+			PlanTakeSaved: true, PlanHeldByOther: true}, want: []Action{{Kind: TakePlan}}},
+		{name: "released before admission", issue: Issue{Runnable: true, TeamRun: "ours", PlanLeftByOther: true}},
+		{name: "released on a stopped issue", issue: Issue{Stopped: true, Admitted: true, TeamRun: "ours", PlanLeftByOther: true}},
+		{name: "held by another team's run with a plan", issue: Issue{Runnable: true, Admitted: true, Selected: true, TeamRun: "ours",
+			PlanHeldByOther: true, Slots: []Slot{unheld, held}}, want: []Action{{Kind: Launch, Task: "check", Attempt: "held"}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := Decide(row.issue); !reflect.DeepEqual(got, row.want) {
+				t.Fatalf("the task decisions are %+v, want %+v", got, row.want)
+			}
+		})
+	}
+}
+
 func TestDefaultGraphLeavesAcceptanceBehindBothChecks(t *testing.T) {
 	t.Parallel()
 	tasks := DefaultGraph([]Role{

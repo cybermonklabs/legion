@@ -189,7 +189,7 @@ func (w *workflowRuntime) reconcileTaskWaitAdmission(ctx context.Context, snapsh
 	facts.Admitted = true
 	var runnable bool
 	for _, action := range taskgraph.Decide(facts) {
-		runnable = runnable || action.Kind == taskgraph.Launch || action.Kind == taskgraph.SelectDefault
+		runnable = runnable || action.Kind == taskgraph.Launch || action.Kind == taskgraph.SelectDefault || action.Kind == taskgraph.TakePlan
 	}
 	if runnable && !releasedForWait {
 		return nil
