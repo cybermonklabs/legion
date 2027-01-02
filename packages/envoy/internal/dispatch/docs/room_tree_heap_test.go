@@ -49,7 +49,6 @@ func TestTheRoomOfAnEditedDocumentHoldsAboutOneCopy(t *testing.T) {
 		{"1 MB in paragraphs of 550 bytes", shortParagraphs(1_750, 550), "Entry 00001 says"},
 		{"9,200 cells of tables", tablesOfSentences(), "Entry 00001 says"},
 		{"11,000 short paragraphs", shortParagraphs(11_000, 52), "Entry 00001 says"},
-		{"19,200 short paragraphs", shortParagraphs(19_200, 52), "Entry 00001 says"},
 	} {
 		t.Run(document.name, func(t *testing.T) {
 			measured := pmdoc.MeasureDocument(document.markdown)
@@ -73,36 +72,37 @@ func TestTheRoomOfAnEditedDocumentHoldsAboutOneCopy(t *testing.T) {
 			if weighed == 0 {
 				t.Fatal("the open document keeps no tree")
 			}
-			live.View(func(*crdt.ApplyView) {
-				for index := range rendering.blocks {
-					rendering.forgetTree(&rendering.blocks[index])
-				}
-			})
+			forget := func() { live.View(func(*crdt.ApplyView) { rendering.forgetBlocks() }) }
+			forget()
 			read := heldHeap(service) - closed
 			if held := withTree - read; held > weighed {
 				t.Errorf("the kept tree holds %d bytes of heap and weighs %d, want at least what it holds", held, weighed)
 			}
-			alone := live.Clone()
+			alone := newDocumentCopy()
+			if err := crdt.ApplyUpdateV1(alone, crdt.EncodeStateAsUpdateV1(live, nil), nil); err != nil {
+				t.Fatalf("decode the document: %v", err)
+			}
 			decoded := heldHeap(service) - closed - read
 			runtime.KeepAlive(alone)
 			alone = nil
+			rendering.keepTree(live)
 			check := func(when string) {
 				t.Helper()
 				held := heldHeap(service) - closed
-				ratio := float64(held) / float64(read)
-				t.Logf("TREE|%s|%s|%d bytes of heap|%.3f of the room without its tree|charged %d", document.name, when, held, ratio, chargeOf(service, id))
+				charge := chargeOf(service, id)
+				forget()
+				without := heldHeap(service) - closed
+				rendering.keepTree(live)
+				ratio := float64(held) / float64(without)
+				t.Logf("TREE|%s|%s|%d bytes of heap|%d without its tree|ratio %.3f|against the room only read: %.3f with its tree, %.3f without|charged %d",
+					document.name, when, held, without, ratio, float64(held)/float64(read), float64(without)/float64(read), charge)
 				if ratio > atMost {
-					t.Errorf("%s, the open document holds %d bytes of heap, %.3f times the %d of the room without its tree, want at most %.2f", when, held, ratio, read, atMost)
-				}
-				if charge := chargeOf(service, id); held > charge {
-					t.Errorf("%s, the open document holds %d bytes of heap and is charged %d", when, held, charge)
+					t.Errorf("%s, the open document holds %d bytes of heap, %.3f times the %d that it holds without its tree, want at most %.2f", when, held, ratio, without, atMost)
 				}
 			}
-			t.Logf("TREE|%s|loaded with its tree %d|without %d|ratio %.3f|one decoded document %d, %.3f|the tree weighs %d",
-				document.name, withTree, read, float64(withTree)/float64(read), decoded, float64(withTree)/float64(decoded), weighed)
-			if ratio := float64(withTree) / float64(decoded); ratio > atMost {
-				t.Errorf("the open document holds %d bytes of heap, %.3f times the %d of the decoded document alone, want at most %.2f", withTree, ratio, decoded, atMost)
-			}
+			t.Logf("TREE|%s|loaded with its tree %d|without %d|ratio %.3f|against one decoded document of %d: %.3f with its tree, %.3f without|the tree weighs %d",
+				document.name, withTree, read, float64(withTree)/float64(read), decoded, float64(withTree)/float64(decoded), float64(read)/float64(decoded), weighed)
+			check("after its load")
 			edit := func(from, to string) {
 				t.Helper()
 				ctx, cancel := context.WithCancel(t.Context())

@@ -184,7 +184,9 @@ func TestAnOperationWritesInNoBlockThatTheRoomKeeps(t *testing.T) {
 		name string
 		op   func() model.EditOp
 	}{
-		{"replace words", func() model.EditOp { return model.EditOp{Op: "replace", Find: "Paragraph 1 opens", With: "Paragraph 1 starts"} }},
+		{"replace words", func() model.EditOp {
+			return model.EditOp{Op: "replace", Find: "Paragraph 1 opens", With: "Paragraph 1 starts"}
+		}},
 		{"replace by blocks", func() model.EditOp {
 			return model.EditOp{Op: "replace", Find: "Paragraph 2 opens", With: "A start.\n\n- one\n\nAn end"}
 		}},
@@ -204,7 +206,9 @@ func TestAnOperationWritesInNoBlockThatTheRoomKeeps(t *testing.T) {
 			return model.EditOp{Op: "retype", Block: idOf("paragraph", 0), Type: "callout", Attributes: model.EditAttributes{"kind": json.RawMessage(`"note"`)}}
 		}},
 		{"delete a row", func() model.EditOp { return model.EditOp{Op: "delete_row", Block: idOf("table", 1), Index: index(1)} }},
-		{"delete a column", func() model.EditOp { return model.EditOp{Op: "delete_column", Block: idOf("table", 2), Index: index(1)} }},
+		{"delete a column", func() model.EditOp {
+			return model.EditOp{Op: "delete_column", Block: idOf("table", 2), Index: index(1)}
+		}},
 		{"a task", func() model.EditOp { return model.EditOp{Op: "replace", Find: "Task 5 open", With: "[x] Task 5 open"} }},
 	} {
 		t.Run(edit.name, func(t *testing.T) {
