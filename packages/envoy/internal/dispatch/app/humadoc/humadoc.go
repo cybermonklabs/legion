@@ -147,10 +147,18 @@ func (b *builder) register(document huma.API, operation Operation) error {
 		registered.Parameters = append(registered.Parameters, query...)
 	}
 	registered.Extensions = operation.Extensions
+	if owner := facts.Policy.Owner; owner.Stated() {
+		registered.Extensions = maps.Clone(operation.Extensions)
+		if registered.Extensions == nil {
+			registered.Extensions = map[string]any{}
+		}
+		registered.Extensions["x-owner"] = owner.Extension()
+	}
 	registered.RequestBody = nil
 	facts.Huma = registered
 	facts.Register(document, facts)
 	stated := routing.RegisteredOperation(document, registered)
+	facts.Policy.Owner.Describe(stated.Parameters)
 	if operation.Keyed {
 		stated.Parameters = append(stated.Parameters, routing.KeyedWriteParameters(facts.Policy.RequiresRequestKey)...)
 	}
@@ -271,13 +279,17 @@ func (b *builder) requestBody(facts routing.OperationFacts) (map[string]any, err
 			if err != nil {
 				return nil, err
 			}
-			content["application/json"] = map[string]any{"schema": schema}
+			content["application/json"] = map[string]any{"schema": facts.Policy.Owner.OneOf(schema)}
 		}
 		if body.Kind == routing.BodyUpload {
 			content["multipart/form-data"] = map[string]any{"schema": routing.MultipartSchema(body.WritesContent)}
 		}
 	}
+	stated := map[string]any{"content": content}
 	if facts.Huma.RequestBody != nil {
+		if text := facts.Huma.RequestBody.Description; text != "" {
+			stated["description"] = text
+		}
 		for media, stated := range facts.Huma.RequestBody.Content {
 			if stated == nil || stated.Schema == nil {
 				continue
@@ -289,7 +301,6 @@ func (b *builder) requestBody(facts routing.OperationFacts) (map[string]any, err
 			content[media] = map[string]any{"schema": schema}
 		}
 	}
-	stated := map[string]any{"content": content}
 	if !body.Optional {
 		stated["required"] = true
 	}
@@ -393,5 +404,22 @@ func jsonMap(value any) (map[string]any, error) {
 	}
 	var read map[string]any
 	err = json.Unmarshal(encoded, &read)
+	nullFirst(read)
 	return read, err
+}
+
+func nullFirst(stated any) {
+	switch stated := stated.(type) {
+	case map[string]any:
+		if types, several := stated["type"].([]any); several && len(types) == 2 && types[1] == "null" && types[0] != "array" && types[0] != "object" {
+			slices.Reverse(types)
+		}
+		for _, member := range stated {
+			nullFirst(member)
+		}
+	case []any:
+		for _, item := range stated {
+			nullFirst(item)
+		}
+	}
 }

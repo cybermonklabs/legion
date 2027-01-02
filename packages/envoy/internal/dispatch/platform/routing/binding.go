@@ -33,9 +33,13 @@ import (
 // request the decoder does not read. ErrorWriter answers an error as the server's error writer
 // does, for WriteError. Problem is the server's refusal for an error that a typed handler returned,
 // for ProblemFor; its error line names operation as its site. Refused is told the refusal that a
-// typed handler returned as its error, which Huma writes itself, so that the server keeps the same
-// record of it as of one that its own writers write. LeaveOut takes members out of an answer at a
-// past time, for the function LeaveOut.
+// typed handler or its body's own check returned ready-made, which Huma writes itself, so that the
+// server keeps the same record of it as of one that its own writers write. DropAnswer lets go of the
+// request's Idempotency-Key, with no answer kept under it, where the request was refused before its
+// handler began (MarkRefused). LeaveOut takes members out of an answer at a past time, for the function
+// LeaveOut.
+//
+// Owner is what the request works on, and nil where the operation's policy states no owner keys.
 type Request struct {
 	Query       any
 	Values      map[string][]string
@@ -52,12 +56,19 @@ type Request struct {
 	ErrorWriter func(w http.ResponseWriter, r *http.Request, err error)
 	Problem     func(ctx context.Context, operation string, err error) *Problem
 	Refused     func(refusal *Problem)
+	DropAnswer  func()
 	LeaveOut    func(members ...string)
+	Owner       *DecidedOwner
 
-	writer   http.ResponseWriter
-	address  *url.URL
-	handling bool
+	writer            http.ResponseWriter
+	address           *url.URL
+	handling, refused bool
 }
+
+// MarkRefused notes that the request was refused before its handler. Huma asks the error constructor for the refusal of
+// a typed handler's error too, and that one is the handler's own answer: once the handler has begun,
+// MarkRefused does nothing.
+func (request *Request) MarkRefused() { request.refused = request.refused || !request.handling }
 
 // Writer is the writer that the chain gave the operation's handler, and nil for a value that
 // Compose did not put on its request. Huma asks for the refusal of a typed handler's error with the
@@ -197,18 +208,17 @@ func Bind[I, O any](op Operation[I, O], h func(context.Context, *I) (*O, error),
 		if !ok {
 			return nil, fmt.Errorf("%s %s: the request reached its handler with no request value", facts.Ref.Method, facts.Ref.Path)
 		}
-		if err := fill(reflect.ValueOf(input).Elem(), request); err != nil {
-			return nil, err
+		var output *O
+		err := fill(reflect.ValueOf(input).Elem(), request)
+		if err != nil {
+			request.MarkRefused()
+		} else {
+			request.handling = true
+			output, err = h(ctx, input)
 		}
-		request.handling = true
-		output, err := h(ctx, input)
-		if refusal, refused := errors.AsType[*Problem](err); refused {
-			if refusal.code == "" {
-				return nil, fmt.Errorf("the handler answered an error that Huma made, %d %q, which has no code of the API", refusal.status, refusal.message)
-			}
-			if request.Refused != nil {
-				request.Refused(refusal)
-			}
+		err = coded(err)
+		if refusal, refused := errors.AsType[*Problem](err); refused && request.Refused != nil {
+			request.Refused(refusal)
 		}
 		if output != nil {
 			if status := reflect.ValueOf(output).Elem().FieldByName("Status"); status.IsValid() && status.Kind() == reflect.Int && status.IsZero() {
@@ -373,7 +383,8 @@ func (binding Binding) serve(api huma.API, layer Layer, facts OperationFacts) {
 func (binding Binding) innermost(layer Layer, reader Reader, operation *huma.Operation, answer func(huma.Context)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var raw []byte
-		if value := layer.Request(r); value != nil {
+		value := layer.Request(r)
+		if value != nil {
 			value.writer, value.address = w, r.URL
 			if binding.reader != nil {
 				request := r
@@ -395,6 +406,9 @@ func (binding Binding) innermost(layer Layer, reader Reader, operation *huma.Ope
 		}
 		asked.Body = io.NopCloser(bytes.NewReader(raw))
 		answer(readContext{requestContext: humago.NewContext(operation, asked, w), query: r.URL.Query()})
+		if value != nil && value.refused && value.DropAnswer != nil {
+			value.DropAnswer()
+		}
 	})
 }
 

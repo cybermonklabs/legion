@@ -61,7 +61,7 @@ func (s *Server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	}
 	answer := apiissues.IssueReadV2{Issue: parts.Issue, PullRequest: parts.PullRequest, ConversationNodes: parts.ConversationNodes}
 	if readsArtifacts {
-		if answer.Artifacts, err = documentkit.Of(s.Server).ArtifactRowsV2(r.Context(), r, parts.Artifacts, parts.Heads, documentkit.ArtifactV2Include{}, asof.ElementsOf("/artifacts")); err != nil {
+		if answer.Artifacts, err = documentkit.Of(s.Server).ArtifactRowsV2(r.Context(), r.Header, parts.Artifacts, parts.Heads, documentkit.ArtifactV2Include{}, asof.ElementsOf("/artifacts")); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}

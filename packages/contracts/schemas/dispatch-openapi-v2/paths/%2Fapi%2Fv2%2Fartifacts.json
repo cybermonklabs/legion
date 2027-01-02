@@ -1,0 +1,294 @@
+{
+  "get": {
+    "description": "List documents, files and images, the oldest first, of exactly one of issue=, project=, agent= and ids=. Each artifact is one row: latest_version is the number of its newest version, latest_version_at and latest_version_size are when that version was written and how many bytes it stores, and version_count is how many versions there are. A document has its approval too. The versions themselves are GET /api/v2/artifacts/{id}/versions. A retired document is listed only where slug= names its exact slug or ids= its id, and its row then has retired: true. A deleted document is listed only with include_deleted=true, without its text and its blocks. An issue or a project that does not exist, or that the caller may not see, is 404. An agent's conversation that Dispatch holds no file of, or that the caller may not read, is an empty list. Without slug=, agent= needs the person scope, and no restricted member may send it. total counts the whole list on every page. At a cut the list holds the artifacts that its owner held then, each with its name, its versions and its approval of then. include=blocks gives the blocks of the newest version at the cut, and is refused with 500 FILE_MISSING or 503 FILE_STORE_UNCONFIGURED where that version stores nothing that can be read. include=text and reference= are 400 AS_OF_NOT_SERVED, and so is agent= without slug=. A document deleted at the cut is listed only with include_deleted=true. An artifact whose delete kept no row of it is not listed. An issue or a project made after the cut is 404. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /items/*/approval/documents, /items/*/approval/content_sha256, /items/*/approval/content_sha256_source, /items/*/blocks/*/token, /items/*/blocks/*/embedding, /items/*/blocks/*/id, /items/*/blocks/*/table/rows/*/id, /items/*/blocks/*/table/rows/*/cells/*/id, /items/*/blocks/*/references. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
+    "operationId": "getApiV2Artifacts",
+    "parameters": [
+      {
+        "name": "limit",
+        "in": "query",
+        "description": "The most things that the page holds. 0 answers no thing and no next page.",
+        "schema": {
+          "default": 50,
+          "maximum": 200,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      {
+        "name": "page_token",
+        "in": "query",
+        "description": "The place of this page. The next of the page before it holds it: send that address as it stands.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "as_of",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "issue",
+        "in": "query",
+        "description": "The key of the issue whose artifacts are listed, its spec among them. Beside project=, none keeps the artifacts that no issue holds. A request names exactly one of issue, project, agent, ids.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "project",
+        "in": "query",
+        "description": "The key of the project whose artifacts are listed, its own and those of its issues. A request names exactly one of issue, project, agent, ids.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "agent",
+        "in": "query",
+        "description": "The session id of the agent whose conversation's files and images are listed. A request names exactly one of issue, project, agent, ids.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "ids",
+        "in": "query",
+        "description": "The ids of the artifacts that are listed, at most 256, with a comma and no space between two. It takes whole ids: an id that is shortened or malformed, that no artifact has, or whose artifact the caller may not see, is left out of items and of total. A request names exactly one of issue, project, agent, ids.",
+        "schema": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "explode": false,
+        "x-comma-list": true
+      },
+      {
+        "name": "issue_specs",
+        "in": "query",
+        "description": "With project= alone: false leaves the specs of its issues out. They are listed where it is not sent.",
+        "schema": {
+          "type": "boolean"
+        }
+      },
+      {
+        "name": "slug",
+        "in": "query",
+        "description": "Keeps the artifacts at this slug, and the standing documents of exactly this file name. Not with ids=.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "reference",
+        "in": "query",
+        "description": "With project= alone: keeps the standing artifacts whose id, slug or file name is this text.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "include_deleted",
+        "in": "query",
+        "description": "Lists deleted documents too. Not with agent=.",
+        "schema": {
+          "type": "boolean"
+        }
+      },
+      {
+        "name": "include",
+        "in": "query",
+        "description": "text adds to each document its markdown, its token, its asks and delete_count, and blocks adds its blocks. A page then holds at most 20 rows, and 20 where limit is not sent. A document outside the document schema refuses the whole page with 409 DOC_SCHEMA. Not with agent=.",
+        "schema": {
+          "items": {
+            "enum": [
+              "text",
+              "blocks"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "explode": false,
+        "x-comma-list": true
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ListOfArtifactV2"
+            }
+          }
+        }
+      },
+      "304": {
+        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body.",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblem"
+                },
+                {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "409": {
+        "description": "Conflict",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/OutsideSchemaTextProblem"
+                },
+                {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-list": {
+      "default_limit": 50,
+      "max_limit": 200,
+      "min_limit": 0
+    },
+    "x-owner": {
+      "in": "query",
+      "one_of": [
+        "issue",
+        "project",
+        "agent",
+        "ids"
+      ],
+      "required": true
+    },
+    "x-refusal-codes": {
+      "ACTOR_SESSION_MISMATCH": 403,
+      "APPROVE_ONLY_TOKEN": 403,
+      "AS_OF_NOT_SERVED": 400,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "CAP_EXCEEDED": 400,
+      "DEPLOYS_ONLY_TOKEN": 403,
+      "DOCUMENT_UNLOADABLE": 409,
+      "DOC_NEWER_CONTENT": 409,
+      "DOC_SCHEMA": 409,
+      "DOC_SERVICE_UNAVAILABLE": 503,
+      "FILE_MISSING": 500,
+      "FILE_STORE_UNCONFIGURED": 503,
+      "IDENTITY_ERROR": 500,
+      "INTERNAL": 500,
+      "INVALID_AS_OF": 400,
+      "INVALID_INPUT": 400,
+      "INVALID_LIMIT": 400,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "ISSUE_NOT_FOUND": 404,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OAUTH_SCOPE_REQUIRED": 403,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "PAGE_TOKEN_FILTERS": 400,
+      "PAGE_TOKEN_INVALID": 400,
+      "PROJECT_NOT_FOUND": 404,
+      "PROOF_STORE_UNAVAILABLE": 503,
+      "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
+      "REQUEST_TIMEOUT": 503,
+      "RESTRICTED_MEMBER": 403,
+      "RESULTS_ONLY_TOKEN": 403,
+      "SIGNIN_UNAVAILABLE": 503,
+      "TOKEN_EXPIRED": 401,
+      "TOKEN_REVOKED": 401,
+      "TRANSACTION_TIMEOUT": 503,
+      "UNAUTHORIZED": 401
+    }
+  }
+}

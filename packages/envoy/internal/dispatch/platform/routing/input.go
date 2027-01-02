@@ -34,6 +34,16 @@ func (chain *Chain) of() *Request {
 
 func (chain *Chain) Callers() Callers { return chain.of().Callers }
 
+// Owner is what the request works on, as the server decided it by the owner keys that the operation's
+// policy states. It panics where the policy states none.
+func (chain *Chain) Owner() DecidedOwner {
+	owner := chain.of().Owner
+	if owner == nil {
+		panic("routing: the handler asks for the owner of its request, and the policy of its operation states no owner keys")
+	}
+	return *owner
+}
+
 // Version is the version of the API that the request was sent to, 1 or 2.
 func (chain *Chain) Version() int { return chain.of().Version }
 
@@ -635,8 +645,6 @@ func (shape inputShape) readByHuma(facts OperationFacts) error {
 		return errors.New("its policy does not say OnlyV2, and nothing served its address before: /api/v1 has none of the codes that Huma's refusals take, so a new address is /api/v2's alone")
 	case facts.Policy.Undecoded:
 		return errors.New("its policy states Undecoded, which only an address that was served before takes")
-	case facts.Policy.Judge != nil:
-		return errors.New("its policy admits a judge, whose query is held to its list only where the server's decoder reads it")
 	case facts.Generated:
 		return errors.New("it is generated, and its handler takes what the server's decoder read")
 	case facts.Huma.Hidden:
