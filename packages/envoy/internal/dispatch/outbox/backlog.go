@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -44,8 +45,9 @@ func (k unsentKind) with(count int64, since time.Time) unsentKind {
 }
 
 var owedRowsSQL = `
-	select '` + sendIntent + `', count(distinct coalesce(d.event_id::text, d.id::text)), min(d.created_at)
-	from delivery_intents d where d.state = 'pending'
+	select '` + sendIntent + `', count(distinct coalesce(d.send_event_id::text, delivery_attempt_wait_key(d.comment_id, d.target, d.attempt))),
+	       min(d.send_queued_at)
+	from comment_deliveries d where ` + attempts.WaitsSQL("d") + `
 	union all
 	select '` + sendRoleKept + `', count(distinct event_id), min(received_at)
 	from outbox_role_copy_expiries where settled_at is null

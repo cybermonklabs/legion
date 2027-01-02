@@ -58,6 +58,19 @@ func storeWithoutKeys(t *testing.T, database *Store, statement string, args ...a
 	}
 }
 
+func endTheNextWriteAsADeadlock(t *testing.T, database *Store, table string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), `create sequence writes_of_`+table+`;
+		create function end_first_write_of_`+table+`() returns trigger language plpgsql as $$
+		begin
+			if nextval('writes_of_`+table+`') = 1 then raise exception using errcode = 'deadlock_detected', message = 'the first write ends'; end if;
+			return null;
+		end $$;
+		create trigger end_first_write before update on `+table+` for each statement execute function end_first_write_of_`+table+`()`); err != nil {
+		t.Fatalf("let the next write of %s end as a deadlock: %v", table, err)
+	}
+}
+
 func writerFactsIn(t *testing.T, database *Store, table, id string) (facts string) {
 	t.Helper()
 	if err := database.Pool.QueryRow(t.Context(), `select jsonb_build_object('project', writer_project, 'person', writer_person, 'recorded', writer_recorded,
@@ -236,6 +249,9 @@ func TestAPostThatWaitsForItsKeysKeepsWhatItsMessageKnows(t *testing.T) {
 			}
 			if kept == byPass {
 				const posts, attempts = 2 * 8, 2
+				for _, table := range []string{"comments", "comment_deliveries"} {
+					endTheNextWriteAsADeadlock(t, database, table)
+				}
 				copyMovedPostWriters(t, database, posts+attempts)
 				copyMovedPostWriters(t, database, 0)
 			}
@@ -565,7 +581,7 @@ const (
 func writeOlderDirectPosts(t *testing.T, database *Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(), `insert into key_fills (table_name, started_at, done_at) select step, now(), now() from unnest($1::text[]) step
-		where exists (select from key_fills where done_at is not null) on conflict (table_name) do nothing`, stepsThatLeft()); err != nil {
+		where exists (select from key_fills where table_name = 'comments' and done_at is not null) on conflict (table_name) do nothing`, stepsThatLeft()); err != nil {
 		t.Fatalf("end the steps of the tables that left the key fill: %v", err)
 	}
 	facts.Exec(t, database.Pool, `insert into going_requests (id, author, project, words, ends_at) values ($1::uuid, $2, 'DIRPUB', 'words', now() + interval '1 hour')`, olderRequest, carolWrites)
@@ -599,7 +615,6 @@ var namesDirectPost = []struct{ name, table, where string }{
 	{"the event of its edit", "events", "type = 'comment.edited' and payload ->> 'id' = '" + olderPost + "'"},
 	{"the event of its taking", "events", "type = 'comment.accepted' and payload ->> 'comment_id' = '" + olderPost + "'"},
 	{"its attempt", "comment_deliveries", "comment_id = '" + olderPost + "'"},
-	{"its intent", "delivery_intents", "post_id = '" + olderPost + "'"},
 	{"its older words", "post_body_history", "comment_id = '" + olderPost + "'"},
 	{"the answer kept for the broadcast", "request_keys", "idempotency_key = 'broadcast'"},
 	{"the answer kept for the post", "request_keys", "idempotency_key = 'post'"},
@@ -665,7 +680,7 @@ func TestTheFillRepairsTheDirectPostsFromBefore(t *testing.T) {
 					requireDirectPostsStep(t, database, "without "+without, without == "no step")
 				}
 				if without == "no step" {
-					requireRowSecurityExpectedKeys(t, database, []string{"broadcasts", "comment_deliveries", "comments", "delivery_intents", "events", "going_events", "going_request_posts", "going_requests", "post_body_history", "request_keys"})
+					requireRowSecurityExpectedKeys(t, database, []string{"broadcasts", "comment_deliveries", "comments", "events", "going_events", "going_request_posts", "going_requests", "post_body_history", "request_keys"})
 					if written := passAgain(t, database, rowSecurityKeyFills()); written != 0 {
 						t.Errorf("a second pass over every step writes %d rows, want none", written)
 					}

@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -14,13 +13,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // recipientsIndex is the index the read finds a session's rows of event_recipients in the window
@@ -45,10 +42,6 @@ const askPayloadIndex = "events_ask_payload_id"
 // statements must answer the same rows by that rule, column for column and in the same order, for
 // the reader and for two other sessions, with the window's start 72 hours and 7 days back. A window
 // of 7 days holds the reader's deliveries 4 to 6 days old too.
-//
-// Last, with the same deliveries recorded on Dispatch's form and their rows written again by the
-// catch-up pass, each event has one row for each of its sessions, also where it names one on both
-// subjects, and each list holds the same items in the same order.
 func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -180,77 +173,6 @@ func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 		})
 		requireMainsRows(t, f, step.name)
 	}
-
-	type listing struct {
-		session string
-		since   time.Time
-	}
-	lists := func() map[listing][]model.SessionAnswer {
-		t.Helper()
-		read := map[listing][]model.SessionAnswer{}
-		for _, session := range []string{answersReader, answersAsker, noiseSession(3)} {
-			for _, window := range []time.Duration{72 * time.Hour, 7 * 24 * time.Hour} {
-				key := listing{session: session, since: f.now.Add(-window)}
-				items, err := List(ctx, f.database.Pool, *model.ServerViewer, session, key.since, false, false)
-				if err != nil {
-					t.Fatalf("list %s's answers since %v: %v", session, key.since, err)
-				}
-				read[key] = items
-			}
-		}
-		return read
-	}
-	publishedRows := func() []string {
-		t.Helper()
-		rows, err := f.database.Pool.Query(ctx, `
-			select event_id || ' ' || addressee from event_recipients where reason = $1 order by event_id, addressee
-		`, model.RecipientReasonPublished)
-		if err != nil {
-			t.Fatalf("read the rows of the published copies: %v", err)
-		}
-		read, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			t.Fatalf("read the rows of the published copies: %v", err)
-		}
-		return read
-	}
-	listed, rows := lists(), publishedRows()
-	recordOnDispatchsForm(f)
-	f.exec(`update event_recipients set comment_id = null where reason = $1`, model.RecipientReasonPublished)
-	f.exec(`delete from event_recipients where reason = $1`, model.RecipientReasonPublished)
-	f.exec(`delete from event_recipients_catch_up`)
-	f.send()
-	catchUp(t, f)
-	if again := publishedRows(); len(rows) == 0 || !slices.Equal(again, rows) {
-		t.Errorf("the catch-up pass writes %d rows of the deliveries on Dispatch's form, want the %d of the deliveries on the agent subjects: one for each session of an event",
-			len(again), len(rows))
-	}
-	for read, items := range lists() {
-		if before := listed[read]; !reflect.DeepEqual(items, before) {
-			t.Errorf("with its deliveries recorded on Dispatch's form, %s's list since %v holds %d items, want the %d it held before, each once, in the same order",
-				read.session, read.since, len(items), len(before))
-		}
-	}
-}
-
-// recordOnDispatchsForm records each copy of the fixture that is on an agent subject on Dispatch's
-// form of the session's copy: a third under no project, a third under project AN, and a third
-// under no project beside the agent subject, so those events name each session twice.
-func recordOnDispatchsForm(f *answersFixture) {
-	f.exec(`
-		update event_delivery_state e set published_destinations = array(
-			select recorded
-			from unnest(e.published_destinations) with ordinality d (subject, place)
-			cross join lateral unnest(case
-				when d.subject not like $1::text || '%' then array[d.subject]
-				when e.id % 3 = 0 then array[$2::text || '_.' || substr(d.subject, length($1::text) + 1)]
-				when e.id % 3 = 1 then array[$2::text || 'AN.' || substr(d.subject, length($1::text) + 1)]
-				else array[d.subject, $2::text || '_.' || substr(d.subject, length($1::text) + 1)]
-			end) recorded
-			order by d.place
-		)
-		where exists (select 1 from unnest(e.published_destinations) d (subject) where d.subject like $1::text || '%')
-	`, contracts.AgentTopicPrefix, native.DispatchAgentPrefix)
 }
 
 // requireMainsRows holds query to mainQuery's rows over the fixture as step left it, as release 1

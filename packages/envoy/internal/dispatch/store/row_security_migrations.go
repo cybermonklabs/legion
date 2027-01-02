@@ -256,6 +256,24 @@ func RowSecurityErrorAuthorMarkSQL() (string, error) {
 ` + beforeDirectPosts(RowSecurityClasses).commentSideTableWatermarkSQL(commentSideTables, map[string][]string{"comment_deliveries": {"error_author"}}), nil
 }
 
+// RowSecurityReachedMarkSQL renders the trigger function that passes over a change of reached_at too.
+func RowSecurityReachedMarkSQL() (string, error) {
+	return `-- 20270102034102_comment_deliveries_watermark_reached.up.sql: no comment list shows when an attempt reached its session.
+-- So a change of reached_at alone, which the release pass person-nodes-from-records makes on older rows, leaves the list's
+-- mark and its ETag as they were.
+` + RowSecurityClasses.commentSideTableWatermarkSQL(commentSideTables, map[string][]string{"comment_deliveries": {"error_author", "reached_at"}}), nil
+}
+
+// RowSecuritySendingMarkSQL renders the trigger function that passes over a change of the columns send_* too.
+func RowSecuritySendingMarkSQL() (string, error) {
+	return `-- 20270102102005_comment_deliveries_watermark_sending.up.sql: no comment list shows how a post is sent.
+-- So a change of the columns send_* alone, which each try of the sender makes, leaves the list's mark and its ETag as they were.
+-- A change of any other column marks the list, also of one that a later file adds.
+` + RowSecurityClasses.commentSideTableWatermarkSQL(commentSideTables, map[string][]string{"comment_deliveries": {"error_author", "reached_at",
+		"send_event_id", "send_event_owner", "send_event_seq", "send_key", "send_queued_at", "send_tries", "send_first_tried_at", "send_next_try_at",
+		"send_last_error", "send_holder", "send_holder_epoch", "send_ended_at", "send_outcome", "send_receipt_event_id", "send_ended_envelopes"}}), nil
+}
+
 func issueRowSecurityMetadata(classes RowSecurityList) (RowSecurityMetadata, error) {
 	expected, err := RowSecurityExpectedKeys(classes, "issues")
 	if err != nil {

@@ -139,21 +139,17 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 				t.Fatalf("envelope: %v", err)
 			}
 			batched := &batchEvent{
-				pendingEvent: pendingEvent{event: event, routing: routing{route: new(roleTarget)}},
-				item:         item,
-				delivered:    recordedSet{},
+				pendingEvent: pendingEvent{event: event, recipients: []eventRecipient{
+					{Kind: model.RecipientKindRole, Addressee: role, Reason: model.RecipientReasonRoute},
+				}},
+				item:      item,
+				delivered: recordedSet{},
 			}
 			deps := Deps{Store: database}
-			want := newWanted()
-			_, _ = eventDestinations(batched, want)
-			found, err := loadLookups(ctx, database.Pool, nil, want)
-			if err != nil {
-				t.Fatalf("load the batch's lookups: %v", err)
+			if err := readIntents(ctx, database.Pool, nil, []*batchEvent{batched}); err != nil {
+				t.Fatalf("read the event's intents: %v", err)
 			}
-			to, err := eventDestinations(batched, found)
-			if err != nil {
-				t.Fatalf("the event's destinations: %v", err)
-			}
+			to := eventDestinations(batched)
 			var route *destination
 			for index := range to.list {
 				if to.list[index].subject == subjectnamestest.RoleTopic(role) {
@@ -217,10 +213,6 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			mentions: []mention{{"session:" + session, "", "failed"}}, want: unsent, keys: sessionsKey},
 		{name: "the role's own mention was taken beside one on its way", mentions: []mention{{roleTarget, "", "kept"}, {"session:" + session, session, "pending"}},
 			want: skipped},
-		{name: "an older build's message intent names the attempt too", mentions: []mention{{"session:" + session, session, "pending"}}, want: waiting, settled: sessionsKey,
-			arrange: `
-				insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id)
-				select 'message', post_id, target, attempt, addressee, reason, delivery, dedupe_id from delivery_intents where post_id = $1`},
 		{name: "the first attempt is of the edit that added the mention", mentions: []mention{{"session:" + session, session, "pending"}}, want: unsent,
 			arrange: `update delivery_intents set event_id = event_id + 1 where post_id = $1`},
 		{name: "a later attempt, abandoned, overtook the one on its way", want: unsent,
@@ -266,13 +258,6 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 		{name: "through the role service, the lost answer is of a mention of another event", sender: through, holder: holder,
 			mentions: []mention{{other, session, "sent"}}, want: unsent, keys: rolesKey,
 			arrange: lostAnswerOfAnother},
-		{name: "through the role service, the earlier answer was lost by the older build's intent of the attempt", sender: through, holder: holder,
-			mentions: []mention{{other, session, "sent"}}, want: unsent,
-			keys: map[string]string{session: rolesKey[session], holder: rolesKey[session]},
-			arrange: `
-				insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, created_at, last_error)
-				select 'message', post_id, target, attempt, addressee, reason, delivery, dedupe_id, created_at - interval '1 second', '` + rolesend.UnconfirmedCause + `'
-				from delivery_intents where post_id = $1`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -467,11 +452,11 @@ func TestTheKeyOfASessionsCopyBesideARolesMention(t *testing.T) {
 				}
 			}
 			read := func(relaying *relayingIntents) []eventIntent {
-				found := &lookups{eventIntents: map[int64][]eventIntent{}}
-				if err := loadEventIntents(t.Context(), database.Pool, relaying, []int64{event.ID}, found); err != nil {
+				found, err := loadEventIntents(t.Context(), database.Pool, relaying, []int64{event.ID})
+				if err != nil {
 					t.Fatalf("read the comment's intents: %v", err)
 				}
-				return found.intentsOfEvent(event.ID)
+				return found[event.ID]
 			}
 			relaying := &relayingIntents{}
 			if row.byTheIntentPass {
@@ -1014,7 +999,7 @@ func TestAnUndecidedCopyGoesUnderTheKeyOfItsOwnEventsFailedMention(t *testing.T)
 		{name: "none: a mention of an earlier event", mentions: []mention{{ofRole, session, "failed"}},
 			arrange: `update delivery_intents set event_id = event_id - 1 where post_id = $1`},
 		{name: "none: an attempt that records no event", mentions: []mention{{ofRole, session, "failed"}},
-			arrange: `delete from delivery_intents where post_id = $1`},
+			arrange: storetest.LeaveTheQueueSQL + `where comment_id = $1`},
 		{name: "the newest attempt of a mention", mentions: []mention{{ofRole, session, "failed"}, {ofRole, session, "failed"}},
 			atListener: agentKey(ofRole) + ":2", atService: roleKey(ofRole) + ":2"},
 		{name: "the first attempt, beside a Retry of an earlier event", mentions: []mention{{ofRole, session, "failed"}, {ofRole, session, "failed"}},

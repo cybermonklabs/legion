@@ -86,87 +86,82 @@ func TestAnUnsubscribeRequestGoesOutAsTheRemovalToItsSessionWhoeverMadeIt(t *tes
 		{"a removal that the session stored", unsubscribeEvent(model.SubscriptionRemoved, itself), false, "router", issue},
 		{"a removal that another session stored", unsubscribeEvent(model.SubscriptionRemoved, another), false, "router", issue},
 	} {
-		for reading, unmarked := range map[string]bool{"with the rows its write recorded": false, "with no recorded rows": true} {
-			t.Run(tc.name+", "+reading, func(t *testing.T) {
-				t.Parallel()
-				rig := newRoleRig(t)
-				if unmarked {
-					rig.broker.LeaveRecipients()
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRoleRig(t)
+			seedIssue(t, rig.database, "T-1", new("session:"+tc.route))
+			event := tc.event
+			if tc.onDocument {
+				event.ArtifactID = new(seedDocument(t, rig.database, nil, "plan", person))
+			} else {
+				event.IssueKey = new("T-1")
+			}
+			event = appendEvent(t, rig.database, rig.broker, event)
+			if tc.name == pendingIsFalse {
+				if _, err := rig.database.Pool.Exec(t.Context(), `update events set payload = payload || '{"pending": false}' where id = $1`, event.ID); err != nil {
+					t.Fatal(err)
 				}
-				seedIssue(t, rig.database, "T-1", new("session:"+tc.route))
-				event := tc.event
-				if tc.onDocument {
-					event.ArtifactID = new(seedDocument(t, rig.database, nil, "plan", person))
-				} else {
-					event.IssueKey = new("T-1")
-				}
-				event = appendEvent(t, rig.database, rig.broker, event)
-				if tc.name == pendingIsFalse {
-					if _, err := rig.database.Pool.Exec(t.Context(), `update events set payload = payload || '{"pending": false}' where id = $1`, event.ID); err != nil {
-						t.Fatal(err)
-					}
-				}
-				after := appendEvent(t, rig.database, rig.broker, model.Event{
-					IssueKey: new("T-1"), Type: "issue.updated", Actor: another, Payload: model.IssueEventPayload{},
-				})
-				deps := rig.deps()
-				deps.Listen = rig.database.Pool.Listener
-				stop := runDeps(t, deps)
-				defer stop()
-				waitFor(t, "the later event published", func() bool { return publishedAt(t, rig.database, after.ID) != nil })
-				if tc.want != nil {
-					waitFor(t, "the event published", func() bool { return publishedAt(t, rig.database, event.ID) != nil })
-				} else if at := publishedAt(t, rig.database, event.ID); at != nil {
-					t.Errorf("the half-done request is marked published at %s", at)
-				}
-
-				var topics []string
-				for _, item := range sentOfEvent(t, rig, event.ID) {
-					topics = append(topics, item.Topic)
-					var sent struct {
-						Type    string                                `json:"type"`
-						Payload model.SubscriptionRemovedEventPayload `json:"payload"`
-					}
-					if err := json.Unmarshal([]byte(item.Payload), &sent); err != nil {
-						t.Fatalf("decode the message on %s: %v", item.Topic, err)
-					}
-					if item.EventID != fmt.Sprintf("dispatch-%d", event.ID) || sent.Type != "subscription.removed" ||
-						sent.Payload.SessionID != "planner" {
-						t.Errorf("the message on %s is %s of type %s for session %q, want dispatch-%d as subscription.removed for planner",
-							item.Topic, item.EventID, sent.Type, sent.Payload.SessionID, event.ID)
-					}
-				}
-				slices.Sort(topics)
-				want := slices.Sorted(slices.Values(tc.want))
-				if !slices.Equal(topics, want) {
-					t.Errorf("sent on %q, want %q", topics, want)
-				}
-				var stored string
-				if err := rig.database.Pool.QueryRow(t.Context(), `select type from events where id = $1`, event.ID).Scan(&stored); err != nil || stored != tc.event.Type {
-					t.Errorf("the stored type is %q (%v), want %q as written", stored, err, tc.event.Type)
-				}
-				if tc.want == nil {
-					var rows int
-					if err := rig.database.Pool.QueryRow(t.Context(),
-						`select count(*) from event_recipients where event_id = $1 and addressee = 'planner'`, event.ID).Scan(&rows); err != nil || rows != 0 {
-						t.Errorf("the half-done request has %d recipient rows for its session (%v), want none", rows, err)
-					}
-					return
-				}
-
-				chosen, err := SelectWriteDestinations(t.Context(), t.Context, rig.deps(), []int64{event.ID})
-				if err != nil || len(chosen) != 1 {
-					t.Fatalf("select the write's destinations: %+v (%v)", chosen, err)
-				}
-				chosenTopics := slices.Clone(chosen[0].Subjects)
-				for _, item := range chosen[0].Items {
-					chosenTopics = append(chosenTopics, contracts.LegacyAgentSubject(item.ID))
-				}
-				slices.Sort(chosenTopics)
-				if !slices.Equal(chosenTopics, want) {
-					t.Errorf("the write's answer names %q, want %q", chosenTopics, want)
-				}
+			}
+			after := appendEvent(t, rig.database, rig.broker, model.Event{
+				IssueKey: new("T-1"), Type: "issue.updated", Actor: another, Payload: model.IssueEventPayload{},
 			})
-		}
+			deps := rig.deps()
+			deps.Listen = rig.database.Pool.Listener
+			stop := runDeps(t, deps)
+			defer stop()
+			waitFor(t, "the later event published", func() bool { return publishedAt(t, rig.database, after.ID) != nil })
+			if tc.want != nil {
+				waitFor(t, "the event published", func() bool { return publishedAt(t, rig.database, event.ID) != nil })
+			} else if at := publishedAt(t, rig.database, event.ID); at != nil {
+				t.Errorf("the half-done request is marked published at %s", at)
+			}
+
+			var topics []string
+			for _, item := range sentOfEvent(t, rig, event.ID) {
+				topics = append(topics, item.Topic)
+				var sent struct {
+					Type    string                                `json:"type"`
+					Payload model.SubscriptionRemovedEventPayload `json:"payload"`
+				}
+				if err := json.Unmarshal([]byte(item.Payload), &sent); err != nil {
+					t.Fatalf("decode the message on %s: %v", item.Topic, err)
+				}
+				if item.EventID != fmt.Sprintf("dispatch-%d", event.ID) || sent.Type != "subscription.removed" ||
+					sent.Payload.SessionID != "planner" {
+					t.Errorf("the message on %s is %s of type %s for session %q, want dispatch-%d as subscription.removed for planner",
+						item.Topic, item.EventID, sent.Type, sent.Payload.SessionID, event.ID)
+				}
+			}
+			slices.Sort(topics)
+			want := slices.Sorted(slices.Values(tc.want))
+			if !slices.Equal(topics, want) {
+				t.Errorf("sent on %q, want %q", topics, want)
+			}
+			var stored string
+			if err := rig.database.Pool.QueryRow(t.Context(), `select type from events where id = $1`, event.ID).Scan(&stored); err != nil || stored != tc.event.Type {
+				t.Errorf("the stored type is %q (%v), want %q as written", stored, err, tc.event.Type)
+			}
+			if tc.want == nil {
+				var rows int
+				if err := rig.database.Pool.QueryRow(t.Context(),
+					`select count(*) from event_recipients where event_id = $1 and addressee = 'planner'`, event.ID).Scan(&rows); err != nil || rows != 0 {
+					t.Errorf("the half-done request has %d recipient rows for its session (%v), want none", rows, err)
+				}
+				return
+			}
+
+			chosen, err := SelectWriteDestinations(t.Context(), t.Context, rig.deps(), []int64{event.ID})
+			if err != nil || len(chosen) != 1 {
+				t.Fatalf("select the write's destinations: %+v (%v)", chosen, err)
+			}
+			chosenTopics := slices.Clone(chosen[0].Subjects)
+			for _, item := range chosen[0].Items {
+				chosenTopics = append(chosenTopics, contracts.LegacyAgentSubject(item.ID))
+			}
+			slices.Sort(chosenTopics)
+			if !slices.Equal(chosenTopics, want) {
+				t.Errorf("the write's answer names %q, want %q", chosenTopics, want)
+			}
+		})
 	}
 }

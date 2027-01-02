@@ -36,22 +36,28 @@ func CommitKeyedDelivery(t *testing.T, database *store.Store, messageID, deliver
 	SeedExec(t, database, "the post's mention of its session", `
 		insert into comment_mentions (comment_id, target, delivery, resolved_session_id) values ($1, 'session:s1', $2, 's1')
 	`, messageID, delivery)
-	var claimed time.Time
-	if err := database.Pool.QueryRow(context.Background(), `
+	if _, err := database.Pool.Exec(context.Background(), `
 		insert into comment_deliveries (comment_id, target, attempt, delivery, state, claimed_at, requested_by, queues_unknown_session)
 		values ($1, 'session:s1', 1, $2, 'pending', now(), '{"kind":"user","id":"alice"}', true)
-		returning claimed_at
-	`, messageID, delivery).Scan(&claimed); err != nil {
+	`, messageID, delivery); err != nil {
 		t.Fatalf("commit the first attempt of %s: %v", messageID, err)
 	}
-	if _, err := database.Pool.Exec(context.Background(), `
+	QueueStrandedMessage(t, database, messageID, 0)
+}
+
+// QueueStrandedMessage gives attempt 1 of a message to s1 the row of the queue that its sender wrote with it. The relay
+// takes it once wait has passed.
+func QueueStrandedMessage(t *testing.T, database *store.Store, messageID string, wait time.Duration) {
+	t.Helper()
+	if queued, err := database.Pool.Exec(context.Background(), `
 		insert into delivery_intents (
-			post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, claimed_at
+			post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, claimed_at, next_attempt_at
 		)
-		values ($1, $2, 'session:s1', 1, 's1', $3, $4, $5, $6)
-	`, model.IntentPostMessage, messageID, model.IntentReasonDirect, delivery,
-		messageID+":"+delivery, claimed); err != nil {
-		t.Fatalf("commit the delivery intent of %s: %v", messageID, err)
+		select $1, comment_id, target, attempt, 's1', $2, delivery, comment_id::text || ':' || delivery, claimed_at,
+		       case when $4::float8 > 0 then now() + make_interval(secs => $4::float8) end
+		from comment_deliveries where comment_id = $3 and attempt = 1
+	`, model.IntentPostMessage, model.IntentReasonDirect, messageID, wait.Seconds()); err != nil || queued.RowsAffected() != 1 {
+		t.Fatalf("queue the attempt of %s: %v %v", messageID, queued, err)
 	}
 }
 

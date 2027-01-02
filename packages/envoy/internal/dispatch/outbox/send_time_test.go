@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -308,13 +309,11 @@ const (
 var sessionLabels = []string{
 	"publish route",
 	"publish claimant route to",
-	"publish primary document author route to",
 	"publish author route to",
 	"publish follower route to",
 	"publish answer party route to",
 	"publish claim change to",
 	"publish check-in change to",
-	"publish unsubscribe request to",
 }
 
 func statedKind(dest destination) (kind string, stated bool) {
@@ -328,38 +327,6 @@ func statedKind(dest destination) (kind string, stated bool) {
 	}
 	return "", false
 }
-
-type distinctLookup struct{}
-
-func (distinctLookup) followers(string) ([]string, error) { return []string{"probe-follower"}, nil }
-
-func (distinctLookup) rootCommentAuthor(string) (model.Actor, bool, error) {
-	return model.Actor{Kind: "session", ID: "probe-root-author"}, true, nil
-}
-
-func (distinctLookup) messageAuthor(string) (model.Actor, bool, error) {
-	return model.Actor{Kind: "session", ID: "probe-message-author"}, true, nil
-}
-
-func (distinctLookup) documentAuthors(string) ([]string, error) {
-	return []string{"probe-document-credit"}, nil
-}
-
-func (distinctLookup) commentRecipients(string) ([]threadRecipient, error) {
-	return []threadRecipient{{sessionID: "probe-thread-member", fromThread: true}, {sessionID: "probe-thread-credit"}}, nil
-}
-
-func (distinctLookup) primaryDocumentAuthors(string) ([]string, error) {
-	return []string{"probe-primary-credit"}, nil
-}
-
-func (distinctLookup) mentionOutcomes(string) (mentionOutcomes, error) {
-	return mentionOutcomes{}, nil
-}
-
-func (distinctLookup) threadLeaves(string) ([]string, error) { return nil, nil }
-
-func (distinctLookup) intentsOfEvent(int64) []eventIntent { return nil }
 
 type walkedPayload struct {
 	name    string
@@ -407,14 +374,6 @@ var walkedActors = []struct {
 	{"an agent's", model.Actor{Kind: "session", ID: "probe-actor"}},
 }
 
-var walkedRoutings = []struct {
-	name    string
-	routing routing
-}{
-	{"routed to a session and claimed by another", routing{route: new("session:probe-route"), claimant: "probe-claimant"}},
-	{"neither routed nor claimed", routing{}},
-}
-
 type producedKinds struct {
 	sends    map[string]float64
 	labels   map[string]bool
@@ -447,6 +406,14 @@ func (p producedKinds) add(t *testing.T, walked string, list []destination) {
 func walkEveryTypeOnEveryOwner(t *testing.T) {
 	broker := events.NewBroker()
 	produced := newProducedKinds()
+	var recipients []eventRecipient
+	for index, reason := range slices.Sorted(maps.Keys(recipientLabels)) {
+		row := eventRecipient{Kind: model.RecipientKindSession, Addressee: "probe-" + reason, Reason: reason, Place: index + 1}
+		if reason == model.RecipientReasonController {
+			row.Kind, row.Addressee = model.RecipientKindRole, contracts.ControllerRoleToken("tt")
+		}
+		recipients = append(recipients, row)
+	}
 	for _, owner := range []struct {
 		name   string
 		event  model.Event
@@ -469,21 +436,15 @@ func walkEveryTypeOnEveryOwner(t *testing.T) {
 					event.Payload = walkedPayloadOf(t, eventType, variant.payload)
 					event.Notify = broker.Notify(event)
 					walked := fmt.Sprintf("%s %s with %s on %s", actor.name, eventType, variant.name, owner.name)
-					published, asksUnfollow := asPublished(event)
+					published := asPublished(event)
 					carried, err := envelope(published, owner.slug, owner.record)
 					if err != nil {
 						t.Fatalf("%s: build its envelope: %v", walked, err)
 					}
-					for _, routed := range walkedRoutings {
-						item := &batchEvent{item: carried, delivered: recordedSet{}, pendingEvent: pendingEvent{
-							event: published, asksUnfollow: asksUnfollow, record: owner.record, routing: routed.routing,
-						}}
-						selected, err := eventDestinations(item, distinctLookup{})
-						if err != nil {
-							t.Fatalf("%s, %s: select its destinations: %v", walked, routed.name, err)
-						}
-						produced.add(t, walked+", "+routed.name, selected.list)
-					}
+					selected := eventDestinations(&batchEvent{item: carried, delivered: recordedSet{}, pendingEvent: pendingEvent{
+						event: published, record: owner.record, recipients: recipients,
+					}})
+					produced.add(t, walked, selected.list)
 				}
 			}
 		}
@@ -835,7 +796,7 @@ func TestIntentSendTimeRejectsUnknownDestinationKinds(t *testing.T) {
 func TestIntentWithNoEventObservesNoSend(t *testing.T) {
 	t.Parallel()
 	rig := newTimedRig(clocktest.New(time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)))
-	fence := intentFence(rig.deps, uuid.Nil, model.DeliveryIntent{ID: "adopted-no-event"})
+	fence := intentFence(rig.deps, uuid.Nil, model.DeliveryIntent{ID: "no-event"})
 	fence.Delivered(sendSession)
 	for _, kind := range sendKinds {
 		if count, _, _ := sendSeries(t, rig.registry, kind, "1"); count != 0 {
@@ -844,8 +805,7 @@ func TestIntentWithNoEventObservesNoSend(t *testing.T) {
 	}
 }
 
-// An intent can be written long after its event: an adoption writes one for an attempt an older
-// build left. Both reads of an intent, the event's batch and the intent pass, give the event's
+// An intent can be written long after its event, as a Retry's is. Both reads of an intent, the event's batch and the intent pass, give the event's
 // created_at beside the intent's own, and the send is timed from the event's.
 func TestAnIntentNewerThanItsEventIsTimedFromTheEvent(t *testing.T) {
 	t.Parallel()
@@ -866,23 +826,25 @@ func TestAnIntentNewerThanItsEventIsTimedFromTheEvent(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `update event_delivery_state set published_at = now() where id = $1`, event.ID); err != nil {
 		t.Fatalf("publish the event: %v", err)
 	}
+	post := uuid.NewString()
+	seedUnqueuedAttempt(t, database, post, "session:s1", 1, model.DeliveryStatePending)
 	if _, err := database.Pool.Exec(ctx, `
 		insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_owner, event_seq, addressee, reason, delivery, connected_only, dedupe_id, state)
-		values ('message', gen_random_uuid(), 'session:s1', 1, $1, 'T-1', $2, 's1', 'direct', 'steer', false, 'newer-than-its-event', 'pending')
-	`, event.ID, event.Seq); err != nil {
+		values ('message', $3, 'session:s1', 1, $1, 'T-1', $2, 's1', 'direct', 'steer', false, 'newer-than-its-event', 'pending')
+	`, event.ID, event.Seq, post); err != nil {
 		t.Fatalf("write the intent: %v", err)
 	}
 	rig := newTimedRig(clocktest.New(created.Add(time.Hour)))
 	rig.deps.Store = database
-	found := &lookups{eventIntents: map[int64][]eventIntent{}}
-	if err := loadEventIntents(ctx, database.Pool, nil, []int64{event.ID}, found); err != nil {
+	found, err := loadEventIntents(ctx, database.Pool, nil, []int64{event.ID})
+	if err != nil {
 		t.Fatalf("load the event's intents: %v", err)
 	}
 	due, err := New(rig.deps).loadDuePassIntents(ctx, false, nil)
 	if err != nil {
 		t.Fatalf("load the pass's intents: %v", err)
 	}
-	batch := found.eventIntents[event.ID]
+	batch := found[event.ID]
 	if len(batch) != 1 || len(due) != 1 {
 		t.Fatalf("the batch read %d intents and the pass %d, want one each", len(batch), len(due))
 	}
@@ -971,7 +933,7 @@ func TestTheOutboxCountsEachEventItPublishes(t *testing.T) {
 
 // A record that moves an event to published counts it, and a later record of the same event, by
 // another process, counts nothing. Two records of one event that overlap - a third connection holds
-// the event's row until both wait on it - count it once between them.
+// the event's state row until both wait on it - count it once between them.
 func TestARecordOfAnEventAlreadyClosedAddsNothing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1007,8 +969,8 @@ func TestARecordOfAnEventAlreadyClosedAddsNothing(t *testing.T) {
 		t.Fatalf("begin the row's holder: %v", err)
 	}
 	defer locker.Rollback(ctx)
-	if _, err := locker.Exec(ctx, `select 1 from events where id = $1 for update`, overlapped.ID); err != nil {
-		t.Fatalf("lock the event's row: %v", err)
+	if _, err := locker.Exec(ctx, `select 1 from event_delivery_state where id = $1 for update`, overlapped.ID); err != nil {
+		t.Fatalf("lock the event's state row: %v", err)
 	}
 	registries := make([]*metrics.Registry, 2)
 	errs := make(chan error, 2)
@@ -1017,7 +979,7 @@ func TestARecordOfAnEventAlreadyClosedAddsNothing(t *testing.T) {
 		registries[index], counter = publishedCounter()
 		go func() { errs <- record(overlapped, counter) }()
 	}
-	testwait.Until(t, "both records to wait on the event's row", func() (int, bool) {
+	testwait.Until(t, "both records to wait on the event's state row", func() (int, bool) {
 		waiting, err := storetest.CountLockWaits(ctx, database, "%")
 		if err != nil {
 			t.Fatalf("count the lock waits: %v", err)
@@ -1025,7 +987,7 @@ func TestARecordOfAnEventAlreadyClosedAddsNothing(t *testing.T) {
 		return waiting, waiting >= 2
 	})
 	if err := locker.Commit(ctx); err != nil {
-		t.Fatalf("release the event's row: %v", err)
+		t.Fatalf("release the event's state row: %v", err)
 	}
 	for range registries {
 		if err := testwait.Receive(t, "an overlapping record to return", errs); err != nil {

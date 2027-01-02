@@ -50,17 +50,16 @@ func TestATruncateOfEventsEmptiesTheRecipientTables(t *testing.T) {
 		t.Parallel()
 		ctx := context.Background()
 		store := openTestStore(t)
-		ids := insertRecipientEvents(t, store, 2)
-		if _, err := store.Pool.Exec(ctx,
-			`insert into event_recipients_catch_up (published_at, event_id) values (now(), $1)`, ids[1]); err != nil {
-			t.Fatalf("write the catch-up cursor: %v", err)
+		insertRecipientEvents(t, store, 2)
+		if _, err := store.Pool.Exec(ctx, `drop table event_recipients_catch_up`); err != nil {
+			t.Fatalf("drop the table that no program reads: %v", err)
 		}
 
 		if _, err := store.Pool.Exec(ctx, `truncate events restart identity cascade`); err != nil {
 			t.Fatalf("truncate events: %v", err)
 		}
 
-		for _, table := range []string{"event_recipients", "event_recipients_written", "event_recipients_catch_up"} {
+		for _, table := range []string{"event_recipients", "event_recipients_written"} {
 			var rows int64
 			if err := store.Pool.QueryRow(ctx, `select count(*) from `+table).Scan(&rows); err != nil {
 				t.Fatalf("count the rows of %s: %v", table, err)

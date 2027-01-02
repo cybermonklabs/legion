@@ -40,6 +40,7 @@ type releasePassEnv struct {
 const (
 	movedPostsCopyReleasePass = iota
 	movedPostWritersReleasePass
+	attemptSendsReleasePass
 	workflowStepOrderReleasePass
 	workflowTaskAttemptKeysReleasePass
 	personNodesReleasePass
@@ -75,6 +76,26 @@ var releasePasses = [...]releasePass{
 			return nil
 		},
 	},
+	attemptSendsReleasePass: {
+		Name: readiness.PassAttemptSendsCopy,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			ended, err := readiness.PassEnded(ctx, env.Database.Pool, readiness.PassAttemptSendsCopy)
+			if err != nil || ended {
+				return err
+			}
+			started := time.Now()
+			copied, err := store.CopyAttemptSends(ctx, env.Database.Pool)
+			if err != nil {
+				return err
+			}
+			if err := readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassAttemptSendsCopy, env.Build); err != nil {
+				return err
+			}
+			slog.Info("dispatch: every attempt has its place in the queue and the ends of its kept copies, and the pass has its receipt",
+				"pass", readiness.PassAttemptSendsCopy, "attempts", copied.Queued, "attempts_with_ended_copies", copied.Ended, "duration", time.Since(started))
+			return nil
+		},
+	},
 	workflowStepOrderReleasePass: {
 		Name: readiness.PassWorkflowStepOrderFill,
 		Run: func(ctx context.Context, env releasePassEnv) error {
@@ -88,9 +109,9 @@ var releasePasses = [...]releasePass{
 		},
 	},
 	personNodesReleasePass: {
-		Name: readiness.PassPersonNodesFill,
+		Name: readiness.PassPersonNodesFromRecords,
 		Run: func(ctx context.Context, env releasePassEnv) error {
-			ended, err := readiness.PassEnded(ctx, env.Database.Pool, readiness.PassPersonNodesFill)
+			ended, err := readiness.PassEnded(ctx, env.Database.Pool, readiness.PassPersonNodesFromRecords)
 			if err != nil {
 				return err
 			}
@@ -99,11 +120,18 @@ var releasePasses = [...]releasePass{
 				if err != nil {
 					return err
 				}
-				if filled > 0 {
-					slog.Info("dispatch: filled person_nodes for the ties stored before this release", "rows", filled)
+				slog.Info("dispatch: gave the older attempts the time at which they reached their sessions", "pass", readiness.PassPersonNodesFromRecords, "attempts", filled.Attempts)
+				for rank, person := range filled.People {
+					level := slog.LevelInfo
+					if person.Left > 0 {
+						level = slog.LevelWarn
+					}
+					slog.Log(ctx, level, "dispatch: compared the person_nodes of one person with what says whom each comment reached",
+						"pass", readiness.PassPersonNodesFromRecords, "rank", rank+1, "rows", person.Rows, "added", person.Added, "changed", person.Changed,
+						"removed", person.Removed, "removed_direct_posts", person.Direct, "still_differ", person.Left)
 				}
 			}
-			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassPersonNodesFill, env.Build)
+			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassPersonNodesFromRecords, env.Build)
 		},
 	},
 	parentStatusReleasePass: {

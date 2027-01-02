@@ -275,17 +275,13 @@ func TestSessionAnswersAtACutListOnlyWhatTheReaderMayRead(t *testing.T) {
 	t.Parallel()
 	const direct = "Which queue is next?"
 	all := []string{"Postgres", "The private queue needs a vacuum.", "The private queue needs an index.", direct}
-	for name, session := range map[string]struct {
-		recordedAtCommit  bool
-		unsent, outsiders []string
-	}{
-		"a session placed in the project": {recordedAtCommit: true, unsent: all, outsiders: []string{}},
-		"a session placed nowhere":        {recordedAtCommit: true, unsent: all, outsiders: []string{direct}},
-		"recipients recorded at the send": {unsent: []string{direct}, outsiders: []string{}},
+	for name, outsiders := range map[string][]string{
+		"a session placed in the project": {},
+		"a session placed nowhere":        {direct},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			rig := testserver.NewTracedAsOfRig(t, testserver.TestServerOptions{RecipientsByLookup: !session.recordedAtCommit})
+			rig := testserver.NewTracedAsOfRig(t, testserver.TestServerOptions{})
 			issue := apitest.CreateInteractionIssue(t, rig.Handler, "ANS", "Private publication", "The issue's spec.")
 			f := &testserver.AnswersFixture{Handler: rig.Handler, Database: rig.Database, Deps: rig.Deps, Served: rig.Served, Issue: issue.Key}
 			testserver.SeedMember(t, f.Database, f.Deps, "bob", "full", "")
@@ -299,7 +295,7 @@ func TestSessionAnswersAtACutListOnlyWhatTheReaderMayRead(t *testing.T) {
 			rig.Settle(t)
 			whilePublic := apitest.DatabaseCut(t, f.Database)
 			makeAnswersProjectPrivate(t, f)
-			if len(session.outsiders) != 0 {
+			if len(outsiders) != 0 {
 				placeAnswersSessionNowhere(t, f)
 				tieAnswersSession(t, f)
 			}
@@ -326,12 +322,10 @@ func TestSessionAnswersAtACutListOnlyWhatTheReaderMayRead(t *testing.T) {
 						t.Errorf("%s's %s read %s lists %q of %d, want %q", login, version, when, texts, list.Total, want)
 					}
 				}
-				for when, at := range map[string]asof.Cut{"while the project was public": whilePublic, "before the events were sent": unsent} {
-					requireTexts(when, "alice", at, session.unsent)
-					requireTexts(when, "bob", at, session.outsiders)
+				for when, at := range map[string]asof.Cut{"while the project was public": whilePublic, "before the events were sent": unsent, "after the events were sent": sent} {
+					requireTexts(when, "alice", at, all)
+					requireTexts(when, "bob", at, outsiders)
 				}
-				requireTexts("after the events were sent", "alice", sent, all)
-				requireTexts("after the events were sent", "bob", sent, session.outsiders)
 			}
 		})
 	}
@@ -467,10 +461,13 @@ func TestSessionAnswersKeepProjectlessAskHistoryForPersonalTokens(t *testing.T) 
 				union all
 				select artifact_id, 3, 'comment.created', to_jsonb(reply) from reply
 			) written
-			returning id
+			returning id, created_at
+		), delivered as (
+			insert into event_delivery_state (id, published_at, published_destinations) select id, now(), array[$3::text] from written
 		)
-		insert into event_delivery_state (id, published_at, published_destinations) select id, now(), array[$3::text] from written`, comment, apitest.ConversationSession, contracts.LegacyAgentSubject(apitest.ConversationSession))
-	f.CatchUpAnswers(t)
+		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
+		select id, 'session', $2, 'published', 1, true, false, created_at from written`, comment, apitest.ConversationSession, contracts.LegacyAgentSubject(apitest.ConversationSession))
+	f.SettleAnswers(t)
 
 	checkAnswerAccessReads(t, apitest.ConversationSession, cursor, func(t *testing.T, path string) *httptest.ResponseRecorder {
 		return apitest.BearerTokenRequest(t, f.Handler, http.MethodGet, path, token, nil)
@@ -504,10 +501,13 @@ func TestSessionAnswersKeepStandaloneConversationCommentsForPersonalTokens(t *te
 			insert into events (artifact_id, seq, type, actor, payload, notify)
 			select artifact_id, 1, 'comment.created', author, to_jsonb(c), true
 			from comments c where id = $1
-			returning id
+			returning id, created_at
+		), delivered as (
+			insert into event_delivery_state (id, published_at, published_destinations) select id, now(), array[$2::text] from written
 		)
-		insert into event_delivery_state (id, published_at, published_destinations) select id, now(), array[$2::text] from written`, comment, contracts.LegacyAgentSubject(apitest.ConversationSession))
-	f.CatchUpAnswers(t)
+		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
+		select id, 'session', $3, 'published', 1, true, false, created_at from written`, comment, contracts.LegacyAgentSubject(apitest.ConversationSession), apitest.ConversationSession)
+	f.SettleAnswers(t)
 
 	requireComment := func(t *testing.T, items []displaymodel.SessionAnswerWithTrees) {
 		t.Helper()
@@ -639,7 +639,7 @@ func commentAfterBobsCursor(t *testing.T, f *testserver.AnswersFixture, bobs fun
 	}
 	comment = f.Comment(t, map[string]any{"body": "The queue needs an index."}, "alice")
 	f.PublishOutbox(t)
-	f.CatchUpAnswers(t)
+	f.SettleAnswers(t)
 	return cursor, comment
 }
 
@@ -670,7 +670,7 @@ func commentOfAPrivateProject(t *testing.T, f *testserver.AnswersFixture) string
 	comment := f.Comment(t, map[string]any{"body": "The private queue needs an index."}, "alice")
 	f.PublishOutbox(t)
 	makeAnswersProjectPrivate(t, f)
-	f.CatchUpAnswers(t)
+	f.SettleAnswers(t)
 	return comment
 }
 

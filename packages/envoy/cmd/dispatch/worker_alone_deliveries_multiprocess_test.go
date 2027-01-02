@@ -213,6 +213,7 @@ func (r *workerAloneRig) seedResume() {
 	select id, 'session:' || $1, 'steer', $1 from made returning comment_id::text`, []any{resumeSession.SessionID}, &message)
 	r.exec(`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, requested_by, queues_unknown_session)
 		select id, 'session:' || $2, 1, 'steer', $2, 'pending', author, true from comments where id = $1::uuid`, message, resumeSession.SessionID)
+	r.exec(`update comment_deliveries set send_key = $2, send_queued_at = created_at, send_tries = 0 where comment_id = $1::uuid`, message, message+":steer")
 	backDatePendingAttempts(r.t, r.db)
 	r.owed = commentDelivery("the worker's owed delivery", message+":steer")
 	r.scan(`with comment as (

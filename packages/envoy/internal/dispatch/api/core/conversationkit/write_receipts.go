@@ -10,7 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
+	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -22,6 +22,10 @@ type ReceiptTry struct {
 	PostID  string
 	Target  string
 	Attempt int
+}
+
+func (t ReceiptTry) key() attempts.Key {
+	return attempts.Key{PostID: t.PostID, Target: t.Target, Number: t.Attempt}
 }
 
 // An OpenWriteReceipt is a try whose promise is pending, and the session that took it.
@@ -42,7 +46,7 @@ func PromiseWriteReceipt(ctx context.Context, tx pgx.Tx, try ReceiptTry, session
 		return nil, core.InputErrorf("write_receipt", apicode.InvalidInput,
 			"write_receipt is %q, and a take promises a receipt with %s or leaves the member out", *value, WriteReceiptRequired)
 	}
-	stored, err := stepWriteReceipt(ctx, tx, try, session, model.WriteReceiptPending, nil)
+	stored, err := attempts.StepReceipt(ctx, tx, try.key(), session, model.WriteReceiptPending, nil)
 	if err != nil {
 		return nil, fmt.Errorf("promise the write receipt of attempt %d of %s: %w", try.Attempt, try.PostID, err)
 	}
@@ -62,7 +66,7 @@ func (s *Server) RecordWriteReceipt(
 		return model.CommentDelivery{}, nil, core.InputErrorf("write_receipt", apicode.InvalidInput,
 			"write_receipt is %q, and a session reports %s or %s", value, model.WriteReceiptWritten, model.WriteReceiptNotWritten)
 	}
-	try, err := lockWriteReceiptTry(ctx, tx, comment.ID, attempt, session.ID)
+	try, err := attempts.LockReceipt(ctx, tx, comment.ID, attempt, session.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.CommentDelivery{}, nil, apicode.Refuse(apicode.DeliveryNotFound, "comment %s has no delivery attempt %d", comment.ID, attempt)
 	}
@@ -80,7 +84,7 @@ func (s *Server) RecordWriteReceipt(
 	if stored := core.Deref(try.WriteReceipt); stored == model.WriteReceiptWritten || stored == model.WriteReceiptNotWritten {
 		return try, nil, nil
 	}
-	stepped, err := stepWriteReceipt(ctx, tx, ReceiptTry{PostID: comment.ID, Target: try.Target, Attempt: attempt}, session.ID, value, nil)
+	stepped, err := attempts.StepReceipt(ctx, tx, attempts.Key{PostID: comment.ID, Target: try.Target, Number: attempt}, session.ID, value, nil)
 	if err != nil {
 		return model.CommentDelivery{}, nil, fmt.Errorf("record the write receipt of attempt %d of %s: %w", attempt, comment.ID, err)
 	}
@@ -98,7 +102,7 @@ func (s *Server) SettleWriteReceipt(
 	ctx context.Context, tx pgx.Tx, comment model.Comment, open OpenWriteReceipt, actor model.Actor,
 ) ([]model.Event, error) {
 	pending := model.WriteReceiptPending
-	settled, err := stepWriteReceipt(ctx, tx, open.ReceiptTry, open.SessionID, model.WriteReceiptUnconfirmed, &pending)
+	settled, err := attempts.StepReceipt(ctx, tx, open.key(), open.SessionID, model.WriteReceiptUnconfirmed, &pending)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -151,26 +155,4 @@ func OpenWriteReceipts(ctx context.Context, q core.Queryer, after *OpenWriteRece
 		return nil, fmt.Errorf("read the open write receipts: %w", err)
 	}
 	return open, nil
-}
-
-func lockWriteReceiptTry(ctx context.Context, tx pgx.Tx, post string, attempt int, session string) (model.CommentDelivery, error) {
-	return ScanCommentDelivery(tx.QueryRow(ctx, `
-		select `+inboxsql.CommentDeliveryColumns+`
-		from comment_deliveries
-		where comment_id = $1 and attempt = $2
-		order by accepted_at is not null and session_id = $3 desc, target = 'session:' || $3::text desc, target
-		limit 1
-		for update
-	`, post, attempt, session))
-}
-
-func stepWriteReceipt(
-	ctx context.Context, tx pgx.Tx, try ReceiptTry, session, proposed string, from *string,
-) (model.CommentDelivery, error) {
-	return ScanCommentDelivery(tx.QueryRow(ctx, `
-		update comment_deliveries set `+model.WriteReceiptStepSQL("$5::text")+`
-		where comment_id = $1 and target = $2 and attempt = $3 and accepted_at is not null and session_id = $4
-		  and ($6::text is null or write_receipt = $6::text)
-		returning `+inboxsql.CommentDeliveryColumns,
-		try.PostID, try.Target, try.Attempt, session, proposed, from))
 }

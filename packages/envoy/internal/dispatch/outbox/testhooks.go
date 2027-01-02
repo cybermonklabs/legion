@@ -58,7 +58,6 @@ type depsHooks struct {
 	afterHoldLocked   func()
 	afterIntentSend   func(model.DeliveryIntent)
 	afterIntentSettle func(model.DeliveryIntent)
-	afterIntentHandOn func(model.DeliveryIntent)
 	sendEndsTime      time.Duration
 }
 
@@ -90,12 +89,6 @@ func (h depsHooks) runAfterHoldLocked() {
 func (h depsHooks) armAfterIntentSend(fence *model.Fence, intent model.DeliveryIntent) {
 	if h.afterIntentSend != nil {
 		fence.OnAnswered = func() { h.afterIntentSend(intent) }
-	}
-}
-
-func (h depsHooks) armAfterIntentHandOn(fence *model.Fence, intent model.DeliveryIntent) {
-	if h.afterIntentHandOn != nil {
-		fence.OnHandedOn = func() { h.afterIntentHandOn(intent) }
 	}
 }
 
@@ -149,7 +142,7 @@ func ExpiryNoticeRefusal(ctx context.Context, reader KeptLaneReader, stored bus.
 // An unsubscribe request, a subscription.remove_requested without pending: true, goes out as
 // subscription.removed, the form in which a session's program takes it.
 func Envelope(event model.Event, slug string) (contracts.Envelope, []string, error) {
-	event, _ = asPublished(event)
+	event = asPublished(event)
 	var record *recordIssue
 	if slices.Contains(model.RecordEventTypes, event.Type) {
 		if event.IssueKey == nil {

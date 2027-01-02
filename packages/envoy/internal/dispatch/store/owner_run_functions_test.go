@@ -12,6 +12,8 @@ import (
 )
 
 var ownerRunFunctions = []string{
+	"attempt_to_delivery_intents",
+	"attempt_to_kept_delivery_expiries",
 	"check_scope_owe_applicability",
 	"check_scope_owe_document_version",
 	"check_scope_owe_former_head",
@@ -26,6 +28,8 @@ var ownerRunFunctions = []string{
 	"check_states_owe_reparented_approval",
 	"check_states_owe_verification_approval",
 	"ci_check_map_heads_owe",
+	"delivery_attempt_notify",
+	"delivery_intents_to_attempt",
 	"delivery_mirror_attribution",
 	"delivery_mirror_deploy",
 	"delivery_pull_requests_changed",
@@ -63,6 +67,7 @@ var ownerRunFunctions = []string{
 	"graph_tuples_interaction_guard",
 	"interaction_guard",
 	"issue_sessions_session_projects_inserted",
+	"kept_delivery_expiry_to_attempts",
 	"meaning_vectors_document_marked",
 	"meaning_vectors_document_unmarked",
 	"meaning_vectors_owner_changed",
@@ -76,8 +81,12 @@ var ownerRunFunctions = []string{
 	"note_search_items_unwritten",
 	"person_nodes_bring",
 	"person_nodes_lock",
+	"person_nodes_note_attempt",
 	"person_nodes_note_comment",
 	"person_nodes_note_document",
+	"person_nodes_note_published",
+	"person_nodes_note_reached",
+	"person_nodes_note_recipient",
 	"person_nodes_note_tie",
 	"person_nodes_settle",
 	"priority_members_recompute",

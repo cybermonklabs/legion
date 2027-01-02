@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -23,10 +24,10 @@ const (
 	oldestUnsentStale     = 30 * time.Second
 )
 
-const readOldestUnsentSQL = `
+var readOldestUnsentSQL = `
 	select least(
 		(select created_at from event_delivery_outstanding order by created_at, id limit 1),
-		(select min(created_at) from delivery_intents where state = 'pending'),
+		(select min(d.send_queued_at) from comment_deliveries d where ` + attempts.WaitsSQL("d") + `),
 		(select min(received_at) from outbox_role_copy_expiries where settled_at is null))
 `
 

@@ -104,7 +104,7 @@ func TestCountPagesReadOneSnapshotAndCountPendingRowsOnce(t *testing.T) {
 	const events = 2*owedReadPage + 1
 	base := storetest.Open(t)
 	seedCountPages(t, base, events)
-	oweDelivery(t, base, nil, "pending", time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC))
+	oweDelivery(t, base, nil, "session:pending", time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC))
 	if _, err := base.Pool.Exec(t.Context(), `insert into outbox_role_copy_expiries
 		(event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, received_at)
 		select min(id), 'reviewer', 1, 1, 'key', now(), now(), now() from events`); err != nil {
@@ -115,7 +115,7 @@ func TestCountPagesReadOneSnapshotAndCountPendingRowsOnce(t *testing.T) {
 		func(context.Context, *pgx.Conn) {
 			for _, query := range []string{
 				"update event_delivery_state set published_at = now() where id in (select id from event_delivery where seq % 2 = 0)",
-				"update issues set route = null where key = 'T-1'",
+				"delete from event_recipients",
 				"update delivery_intents set state = 'sent'",
 				"update outbox_role_copy_expiries set settled_at = now(), outcome = 'skipped'",
 			} {

@@ -91,8 +91,7 @@ func CommentMentionIdempotencyKey(commentID, target, mentionMode string, attempt
 // MessageIdempotencyKey is the idempotency key every send of an attempt that a build before
 // release 1 opened of a message goes under, <message>:<mode>. It is scoped to the message and the
 // mode and stable across every attempt of that pair, so a send that already landed is recognised
-// as the repeat it is (DELIVERY_DUPLICATE_WINDOW_MS in packages/contracts). The outbox's adoption
-// of such an attempt that has no intent names it.
+// as the repeat it is (DELIVERY_DUPLICATE_WINDOW_MS in packages/contracts).
 func MessageIdempotencyKey(messageID, mode string) string {
 	return messageID + ":" + mode
 }
@@ -164,26 +163,10 @@ func secondsInterval(span time.Duration) string {
 // so, a comment mention's and a targeted message's alike.
 var DeliveryClaimFreeSQL = `(claimed_at is null or claimed_at < now() - ` + DeliveryClaimLapseInterval + `)`
 
-// DeliveryClaimSinceSQL is true of a delivery attempt whose claim was written by the holder of the
-// claim param names: the row was claimed no earlier than param and less than DeliveryClaimLapse
-// after it. A claim only moves forward, and another sender takes one only once the claim on the
-// row has lapsed (DeliveryClaimFreeSQL), so the claim it writes is more than a lease past every
-// claim the row carried before it, param among them. A claim inside the lease after param is
-// therefore its holder's own, whether or not param is still live. The delivery sweep's settle of
-// a superseded attempt reads it beside DeliveryClaimFreeSQL (supersedeCommentDelivery in
-// internal/dispatch/api/conversations), with the claim it recorded as param.
-func DeliveryClaimSinceSQL(param string) string {
-	return `(claimed_at >= ` + param + ` and claimed_at < ` + param + ` + ` + DeliveryClaimLapseInterval + `)`
-}
-
 func mentionLaterAttemptSQL(row, condition string) string {
-	return mentionLaterAttemptOfSQL(row+`.comment_id`, row+`.target`, row+`.attempt`, condition)
-}
-
-func mentionLaterAttemptOfSQL(comment, target, attempt, condition string) string {
 	return `(exists (select 1 from comment_deliveries later
-		where later.comment_id = ` + comment + ` and later.target = ` + target + `
-		  and later.attempt > ` + attempt + ` and ` + condition + `))`
+		where later.comment_id = ` + row + `.comment_id and later.target = ` + row + `.target
+		  and later.attempt > ` + row + `.attempt and ` + condition + `))`
 }
 
 // MentionAttemptStandsSQL is true of the comment_deliveries row named row when no later attempt
@@ -211,14 +194,7 @@ func MentionAttemptStandsSQL(row string) string {
 // (supersedeCommentDelivery in internal/dispatch/api/conversations), and the delivery sweep settles every such
 // attempt left pending and claim-free (SettleSupersededMentions), so none stays pending for good.
 func MentionAttemptDeliveredLaterSQL(row string) string {
-	return MentionDeliveredAfterSQL(row+`.comment_id`, row+`.target`, row+`.attempt`)
-}
-
-// MentionDeliveredAfterSQL is MentionAttemptDeliveredLaterSQL of the attempt that the SQL
-// expressions comment, target and attempt name, for a row that is no comment_deliveries row, such
-// as an attempt's intent.
-func MentionDeliveredAfterSQL(comment, target, attempt string) string {
-	return mentionLaterAttemptOfSQL(comment, target, attempt, `later.state in `+DeliveryTakenStatesSQL)
+	return mentionLaterAttemptSQL(row, `later.state in `+DeliveryTakenStatesSQL)
 }
 
 // MentionAttemptIsTheMentionsSQL is true of a pending attempt the delivery sweep owes, or will owe
@@ -226,16 +202,14 @@ func MentionDeliveredAfterSQL(comment, target, attempt string) string {
 // (MentionAttemptStandsSQL), inside the limit that the relay sends it by (DeliveryIntent.RetryDeadline):
 // RoleMaxTryAge from the first try of a role's, and otherwise MentionSweepWindow from its creation.
 func MentionAttemptIsTheMentionsSQL(row string) string {
-	return `(` + MentionAttemptStandsSQL(row) + ` and coalesce((
-		select min(` + RoleTriesEndSQL("tried") + `) from delivery_intents tried
-		where ` + IntentAttemptSQL("tried", row) + `
-	), ` + row + `.created_at + ` + MentionSweepWindowInterval + `) > now())`
+	return `(` + MentionAttemptStandsSQL(row) + ` and coalesce(` + RoleTriesEndSQL(row) + `, ` +
+		row + `.created_at + ` + MentionSweepWindowInterval + `) > now())`
 }
 
-// RoleTriesEndSQL is when the tries of the post for a role in the delivery_intents row named row end, RoleMaxTryAge
-// after the first one. It is null for a post that no try began for, and for one to no role.
+// RoleTriesEndSQL is when the tries of the attempt named row end, where it is for a role: RoleMaxTryAge after the
+// first one. It is null for an attempt that no try began for, and for one to no role.
 func RoleTriesEndSQL(row string) string {
-	return `(case when ` + row + `.target like 'role:%' then ` + row + `.first_tried_at + ` + secondsInterval(RoleMaxTryAge) + ` end)`
+	return `(case when ` + row + `.target like 'role:%' then ` + row + `.send_first_tried_at + ` + secondsInterval(RoleMaxTryAge) + ` end)`
 }
 
 // DeliveryClaimFreeRowSQL is DeliveryClaimFreeSQL over the row named row, for a predicate that
@@ -251,10 +225,9 @@ func mentionAttemptPastClaimLapseSQL(row string) string {
 
 // OwedMentionAttemptSQL is true of a pending attempt the relay sends now: the mention's, created
 // at least DeliveryClaimLapse ago (mentionAttemptPastClaimLapseSQL), and held by no sender, so an
-// attempt its own process opened is left to that process for its first minute. An attempt a build
-// before the delivery intents left with no intent of its own is adopted by the outbox's intent
-// pass, which gives it the intent the relay sends it under (adoptOldBuildAttempts in
-// internal/dispatch/outbox); the delivery sweep's settle passes read it too.
+// attempt its own process opened is left to that process for its first minute. The delivery sweep
+// reads it to end the attempts of a post that can reach nobody (UndeliverableDeliveries in
+// internal/dispatch/api/conversations).
 func OwedMentionAttemptSQL(row string) string {
 	return `(` + mentionAttemptPastClaimLapseSQL(row) + ` and ` + DeliveryClaimFreeRowSQL(row) + `)`
 }
@@ -276,23 +249,18 @@ func MentionAbandonedSQL(row string) string {
 	return `(not ` + MentionAttemptIsTheMentionsSQL(row) + ` and ` + DeliveryClaimFreeRowSQL(row) + `)`
 }
 
-// OwedTopicFamily and OwedAnySession are the two words of event_delivery.owed_keys that name no subject:
-// what an event still owes once the outbox's last record of it was written (recordBatch and
-// owedKeys in internal/dispatch/outbox). OwedTopicFamily is a send to the event's owner's topic
-// family, the notifications.dispatch. subjects of its issue, document or project, which reach
-// every session that follows them. OwedAnySession is the session an event whose recipient read
-// failed may still owe a copy, unnamed because the read that would name it did not answer. Every
-// other word is a subject: notifications.agent.<session>, a send to that session, whichever form
-// the copy goes on - a copy on Dispatch's form, notifications.dispatch.agent.<project>.<session>,
-// is owed as notifications.agent.<session> - or a role's topic in the old form, which names no
-// project (contracts.RoleTopicPrefix), whichever form the copy goes on: a role route not reached
-// yet, whatever session holds the role - the holder is read when a copy asks (MentionCopyRolesSQL),
-// as the outbox reads it again at each batch, so a holder that changed between the record and the
-// copy is the one asked about.
-const (
-	OwedTopicFamily = "topic-family"
-	OwedAnySession  = "any-session"
-)
+// OwedTopicFamily is the one word of event_delivery.owed_keys that names no subject: what an event
+// still owes once the outbox's last record of it was written (recordBatch and owedKeys in
+// internal/dispatch/outbox). It is a send to the event's owner's topic family, the
+// notifications.dispatch. subjects of its issue, document or project, which reach every session
+// that follows them. Every other word is a subject: notifications.agent.<session>, a send to that
+// session, whichever form the copy goes on - a copy on Dispatch's form,
+// notifications.dispatch.agent.<project>.<session>, is owed as notifications.agent.<session> - or a
+// role's topic in the old form, which names no project (contracts.RoleTopicPrefix), whichever form
+// the copy goes on: a role route not reached yet, whatever session holds the role - the holder is
+// read when a copy asks (MentionCopyRolesSQL), as the outbox reads it again at each batch, so a
+// holder that changed between the record and the copy is the one asked about.
+const OwedTopicFamily = "topic-family"
 
 const readByABatchSQL = `n.published_at is distinct from n.created_at and (n.payload ->> 'pending') is distinct from 'true'`
 
@@ -303,9 +271,8 @@ const readByABatchSQL = `n.published_at is distinct from n.created_at and (n.pay
 // doc names). It waits while an earlier event of the same owner - an issue, a document or a
 // project, spelled as the outbox orders an owner's events - is unpublished, is no pending
 // subscription command, and still owes a send that session may take before the copy: one to the
-// owner's topic family, which any session may follow and the outbox cannot know which do, one to
-// that very key, or one to a session its failed recipient read did not name (OwedAnySession). The
-// earliest such event is the one read. A role route an earlier event still owes holds the copy
+// owner's topic family, which any session may follow and the outbox cannot know which do, or one to
+// that very key. The earliest such event is the one read. A role route an earlier event still owes holds the copy
 // only when the role's holder is that session, which this statement cannot read:
 // MentionCopyRuleSQL reads MentionCopyRolesSQL's rows for those routes beside it, in the same
 // statement, when this one answers no row.
@@ -371,7 +338,7 @@ const MentionCopyHolderSQL = `select k.id, k.publish_error
 		  and (k.owed_keys is null
 		       or k.owed_seq is null
 		       or k.owed_seq < o.last_seq
-		       or k.owed_keys && array['` + OwedTopicFamily + `', '` + OwedAnySession + `', $2::text]::text[])
+		       or k.owed_keys && array['` + OwedTopicFamily + `', $2::text]::text[])
 		order by k.id
 		limit 1`
 

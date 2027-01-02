@@ -12,13 +12,13 @@ import (
 	"testing"
 )
 
-func archivedBase(t *testing.T, pin string) string {
+func archivedBase(t *testing.T) string {
 	t.Helper()
-	const archiveName = "legion_release_one_base_42f3fd73"
+	const archiveName = "legion_release_one_base_7619cffb"
 	const helper = "packages/envoy-client/test/base-release-reader.ts"
 	helperCommit := regexp.MustCompile(`(?m)^export const BASE_RELEASE_COMMIT = "([0-9a-f]{40})";`).FindSubmatch(readRepositoryFile(t, helper))
-	if len(helperCommit) != 2 || string(helperCommit[1]) != pin {
-		t.Fatalf("%s must name %s as BASE_RELEASE_COMMIT", helper, pin)
+	if len(helperCommit) != 2 || string(helperCommit[1]) != PayloadReaderCommit {
+		t.Fatalf("%s must name %s as BASE_RELEASE_COMMIT", helper, PayloadReaderCommit)
 	}
 	declarations := readRepositoryFile(t, "bazel/archives.MODULE.bazel")
 	var archive []byte
@@ -28,9 +28,9 @@ func archivedBase(t *testing.T, pin string) string {
 			break
 		}
 	}
-	if !bytes.Contains(archive, []byte(`strip_prefix = "legion-`+pin+`"`)) ||
-		!bytes.Contains(archive, []byte(`"https://github.com/cybermonklabs/legion/archive/`+pin+`.tar.gz"`)) {
-		t.Fatalf("%s in bazel/archives.MODULE.bazel must fetch %s at %s", archiveName, pinName, pin)
+	if !bytes.Contains(archive, []byte(`strip_prefix = "legion-`+PayloadReaderCommit+`"`)) ||
+		!bytes.Contains(archive, []byte(`"https://github.com/cybermonklabs/legion/archive/`+PayloadReaderCommit+`.tar.gz"`)) {
+		t.Fatalf("%s in bazel/archives.MODULE.bazel must fetch %s", archiveName, PayloadReaderCommit)
 	}
 	rootRunfile := os.Getenv("RELEASE_ONE_BASE_ROOT_PACKAGE_JSON")
 	if rootRunfile == "" {
@@ -49,12 +49,12 @@ func archivedBase(t *testing.T, pin string) string {
 	return filepath.Dir(rootRunfile)
 }
 
-func requireArchivedReaders(t *testing.T, base, pin string) {
+func requireArchivedReaders(t *testing.T, base string) {
 	t.Helper()
 	const digestFile = "testdata/archived-readers-sha256.txt"
 	pinned := readLocalFile(t, digestFile)
-	if !bytes.Contains(pinned, []byte("git archive "+pin+" ")) {
-		t.Fatalf("%s must hold the digest that its command gives for %s", digestFile, pin)
+	if !bytes.Contains(pinned, []byte("git archive "+PayloadReaderCommit+" ")) {
+		t.Fatalf("%s must hold the digest that its command gives for %s", digestFile, PayloadReaderCommit)
 	}
 	var paths []string
 	if err := filepath.WalkDir(base, func(path string, entry fs.DirEntry, err error) error {
@@ -80,6 +80,6 @@ func requireArchivedReaders(t *testing.T, base, pin string) {
 		fmt.Fprintf(digest, "%x  %s\n", sha256.Sum256(readBaseFile(t, base, path)), path)
 	}
 	if got := digest.Sum(nil); !bytes.HasSuffix(pinned, fmt.Appendf(nil, "\n%x\n", got)) {
-		t.Fatalf("the %d archived reader files and manifests (digest %x) are not the files of %s in %s", len(paths), got, pin, digestFile)
+		t.Fatalf("the %d archived reader files and manifests (digest %x) are not the files of %s in %s", len(paths), got, PayloadReaderCommit, digestFile)
 	}
 }

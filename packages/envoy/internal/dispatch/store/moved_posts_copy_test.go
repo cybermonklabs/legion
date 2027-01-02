@@ -41,7 +41,7 @@ func movedPostsBeforeTheCopy(t *testing.T) (*store.Store, storetest.MessageShape
 	if _, err := database.Pool.Exec(ctx, `update search_upkeep_state set marking = true, activated_at = now() where id`); err != nil {
 		t.Fatalf("activate the search upkeep, without which a later migration refuses the texts that wait: %v", err)
 	}
-	if err := database.Migrate(ctx); err != nil {
+	if err := storetest.MigrateWithTheCopyOpen(ctx, database); err != nil {
 		t.Fatalf("apply this release's migrations: %v", err)
 	}
 	return database, shapes
@@ -76,7 +76,7 @@ const copiedDifferences = `
 			or exists (select from comment_mentions n where n.comment_id = m.id and n.target = m.target and n.added_at is null)),
 		('attempts', (select jsonb_agg(to_jsonb(d) - ('{message_id}'::text[] || ` + projectKeysOfAttempts + `) || jsonb_build_object('session_id', nullif(d.session_id, '')) order by d.attempt)
 				from message_deliveries d where d.message_id = m.id)
-			is not distinct from (select jsonb_agg(to_jsonb(d) - ('{comment_id,target,resolve_error,queues_unknown_session,write_receipt,write_receipt_at,write_receipt_promised_at,send_event_id,send_event_owner,send_event_seq,send_key,send_queued_at,send_tries,send_first_tried_at,send_next_try_at,send_last_error,send_holder,send_holder_epoch,send_ended_at,send_outcome,send_receipt_event_id,send_ended_envelopes}'::text[] || ` + projectKeysOfAttempts + `) order by d.attempt)
+			is not distinct from (select jsonb_agg(to_jsonb(d) - ('{comment_id,target,resolve_error,queues_unknown_session,write_receipt,write_receipt_at,write_receipt_promised_at,reached_at,send_event_id,send_event_owner,send_event_seq,send_key,send_queued_at,send_tries,send_first_tried_at,send_next_try_at,send_last_error,send_holder,send_holder_epoch,send_ended_at,send_outcome,send_receipt_event_id,send_ended_envelopes}'::text[] || ` + projectKeysOfAttempts + `) order by d.attempt)
 				from comment_deliveries d where d.comment_id = m.id and d.target = m.target)),
 		('take', exists (select from message_deliveries d where d.message_id = m.id and d.accepted_at is not null)
 			= exists (select from comment_acceptances a where a.comment_id = m.id)),
@@ -457,7 +457,7 @@ func TestTheReleasePassLeavesNoRowOfAMessageInSearchItems(t *testing.T) {
 	exec("the base's messages", `insert into messages (id, issue_key, author, body)
 		select `+id+`::uuid, 'MOVED-1', '{"kind":"user","id":"alice"}', 'fathom' from generate_series(1, $1::int) n`, held)
 	worker("the base's rows of them", "fathom", 1, held)
-	if err := database.Migrate(ctx); err != nil {
+	if err := storetest.MigrateWithTheCopyOpen(ctx, database); err != nil {
 		t.Fatalf("apply this release's migrations: %v", err)
 	}
 
@@ -520,7 +520,7 @@ func TestOnlyAMovedPostThatRunsOutOfTimeFailsTheReleasePass(t *testing.T) {
 			if first := queryOne[string](t, ctx, database, "the queue's first row", `select kind from search_items_queue order by id limit 1`); first != "issue" {
 				t.Fatalf("the queue begins with a row of kind %s, want the issue's", first)
 			}
-			if err := database.Migrate(ctx); err != nil {
+			if err := storetest.MigrateWithTheCopyOpen(ctx, database); err != nil {
 				t.Fatalf("apply this release's migrations: %v", err)
 			}
 			exec(`
@@ -555,6 +555,7 @@ func TestTheCopyLetsGoOfAPostWhileAnotherOfItsBatchIsHeld(t *testing.T) {
 	t.Parallel()
 	for _, count := range []int{1, 4} {
 		t.Run(fmt.Sprintf("%d holders", count), func(t *testing.T) {
+			t.Parallel()
 			ctx := testwait.Context(t)
 			database := store.OpenMigratedTestStoreForTest(t, storetest.MovedPostsBaseMigration)
 			exec := func(sql string, args ...any) {
@@ -574,7 +575,7 @@ func TestTheCopyLetsGoOfAPostWhileAnotherOfItsBatchIsHeld(t *testing.T) {
 				exec(`insert into messages (id, issue_key, author, body)
 					values ($1, $2, '{"kind":"user","id":"alice"}', 'A post.')`, post, issue)
 			}
-			if err := database.Migrate(ctx); err != nil {
+			if err := storetest.MigrateWithTheCopyOpen(ctx, database); err != nil {
 				t.Fatal(err)
 			}
 			holders := make([]pgx.Tx, count)

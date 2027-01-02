@@ -132,8 +132,8 @@ var personSessionsQuery = `
 		) later
 	) select session from sessions where asserted`
 
-// personNodeTies reads the nodes that the person wrote and those that were delivered to one of the sessions that the
-// parameter sessions lists.
+// personNodeTies reads the nodes that the person wrote and the comments that reached one of the sessions that the parameter
+// sessions lists. A comment can stand in it more than once.
 func personNodeTies(sessions string) string {
 	return `
 	with ties as (
@@ -142,11 +142,8 @@ func personNodeTies(sessions string) string {
 		`t.to_kind = '`+graphstore.KindPerson+`' and t.to_id = $1 and t.kind = '`+graphstore.TupleAuthoredBy+`'`) + `
 		) current where asserted
 		union all
-		select from_kind, from_id, '` + graphstore.TupleDeliveredTo + `' from (
-			` + graphstore.CurrentTupleRead(`t.to_id, t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
-		`t.to_kind = '`+graphstore.KindSession+`' and t.kind = '`+graphstore.TupleDeliveredTo+`'
-			  and t.to_id = any(`+sessions+`::text[])`) + `
-		) current where asserted
+		select '` + graphstore.KindComment + `', reached.comment_id::text, '` + graphstore.TupleDeliveredTo + `'
+		from comment_reached_sessions reached where reached.session_id = any(` + sessions + `::text[])
 	)`
 }
 
@@ -156,8 +153,9 @@ var tieStoredJoin, _ = refs.StoredNodeJoin("tie.from_kind", "tie.from_id")
 
 // personPageShownHidingQuery asks for a node that the reader sees by the rules of personNodesHidingQuery, so that a person
 // whose every node is hidden is answered as one who isn't there. It asks for every kind, those that the list leaves out too.
-// A comment and a message go by the row of the comment, since the node of a direct post doesn't name the session that wrote it.
-// The node of any other kind stores all that its own rule asks for.
+// A comment goes by its own row, and a direct one shows nobody, because it is on no list. A message goes by the row of its comment,
+// since the node of a direct post doesn't name the session that wrote it. The node of any other kind stores all that its own
+// rule asks for.
 var personPageShownHidingQuery = personNodeTies("$4") + `
 	select exists (
 		select 1 from graph_nodes
@@ -168,7 +166,10 @@ var personPageShownHidingQuery = personNodeTies("$4") + `
 		` + tieStoredJoin + `
 		where ` + refs.VisibleNode("tie.from_kind", "tie.from_id", "$2") + `
 		  and ` + personNodeNotGone + `
-		  and (case when tie.from_kind in ('` + graphstore.KindComment + `', '` + graphstore.KindMessage + `')
+		  and (case tie.from_kind
+		    when '` + graphstore.KindComment + `'
+		    then exists (select 1 from ` + store.RowByKey("comments", "c", "id", store.CastableUUID("tie.from_id")) + ` where ` + access.ItemClause("c", "$3") + `)
+		    when '` + graphstore.KindMessage + `'
 		    then exists (select 1 from ` + store.RowByKey("comments", "c", "id", store.CastableUUID("tie.from_id")) + ` where ` + access.PostClause("c", "$3") + `)
 		    else exists (select 1 from graph_nodes n where n.kind = tie.from_kind and n.id = tie.from_id
 		      and ` + access.StoreNodeClause("n", "$3") + `

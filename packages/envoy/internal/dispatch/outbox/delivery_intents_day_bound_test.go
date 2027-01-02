@@ -8,8 +8,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestAnUntriedIntentPastItsBoundGivesUpAndTheLaterOnesGoOn: the relay's bound on an intent no
@@ -107,5 +111,75 @@ func TestAnUntriedIntentPastItsBoundGivesUpAndTheLaterOnesGoOn(t *testing.T) {
 	}
 	if publishedAt(t, rig.database, first) != nil {
 		t.Fatalf("the first message's event %d was published while the test held it back", first)
+	}
+}
+
+// A relay can end with its post still waiting and no time recorded for the next try, and then nobody tells the intent pass
+// of that post. The outbox here never gets a LISTEN connection, nothing is written after the post, and the outbox's clock
+// moves once, by the wait that the pass chose.
+func TestAPostThatItsRelayLeavesWaitingGoesOnWithNobodyToWakeThePass(t *testing.T) {
+	t.Parallel()
+	const session = "s-quiet-hour"
+	for _, row := range []struct {
+		name        string
+		age         time.Duration
+		reads, then time.Duration
+		inTheTry    bool
+		state       string
+		sends       int
+	}{
+		{
+			name:  "its first day ends during its first try",
+			reads: model.IntentMaxRetryAge - time.Minute, then: model.IntentMaxRetryAge + time.Minute, inTheTry: true,
+			state: model.IntentSent, sends: 1,
+		},
+		{
+			name: "the pass reads its bound as passed before the relay does",
+			age:  model.IntentSendWindow + time.Hour, reads: -2 * time.Hour,
+			state: model.IntentFailed,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			relayClock, stamp := clocktest.New(time.Now()), storetest.NewBatchGate()
+			listener := newStandInListener(t, map[string]string{session: answersStored}, nil)
+			rig := newRelayRig(t, listener, onClockTraced(t, relayClock, stamp))
+			post := rig.mention(t, "s-quiet-hour, a word.", nil, "session:"+session)
+			intent := requireCommittedIntents(t, rig.database, post, 1)[0]
+			ageIntent(t, rig.database, intent.ID, row.age)
+			goesOn := func() { relayClock.Set(intent.CreatedAt.Add(row.then)) }
+			relayClock.Set(intent.CreatedAt.Add(row.reads))
+			if row.inTheTry {
+				stamp.Arm(func(data pgx.TraceQueryStartData) bool {
+					return strings.Contains(data.SQL, "set send_first_tried_at = coalesce(")
+				}, func(context.Context, *pgx.Conn) { goesOn() })
+			}
+
+			deps := rig.deps(t)
+			deps.Publisher = nil
+			deps.Listen = func(ctx context.Context) (*pgx.Conn, error) {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			outbox, timers, waits := New(deps), clocktest.New(time.Time{}), make(chan time.Duration, 8)
+			outbox.clock = timers
+			setAfterIntentPassArmed(t, outbox, func(wait time.Duration) { waits <- wait })
+			t.Cleanup(runOn(t, outbox))
+
+			wait := testwait.Receive(t, "the pass that left the post waiting to choose when it comes back", waits)
+			if held, sends := intentByID(t, rig.database, intent.ID), listener.allSends(); held.State != model.IntentPending || len(sends) != 0 {
+				t.Fatalf("the first pass left %+v with the sends %v, want the post waiting and nothing sent", held, sends)
+			}
+			if !row.inTheTry {
+				goesOn()
+			}
+			timers.Advance(wait)
+			if settled := awaitIntentSettled(t, rig.database, intent.ID); settled.State != row.state {
+				t.Errorf("the post ended as %+v, want it %s", settled, row.state)
+			}
+			if sends := listener.sendsUnder(intent.DedupeID); len(sends) != row.sends {
+				t.Errorf("the listener took %v under the post's key, want %d sends", sends, row.sends)
+			}
+		})
 	}
 }
