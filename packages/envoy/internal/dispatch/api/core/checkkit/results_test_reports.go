@@ -465,7 +465,7 @@ func (e TestReportEvidence) Report() *displaymodel.CheckReport {
 	report := &displaymodel.CheckReport{
 		Commit: e.Head.Commit, PullRequest: e.Head.Number, State: answer.State, Reason: answer.Reason,
 		RunID: answer.RunID, RunAttempt: answer.RunAttempt, RunKind: answer.RunKind,
-		Workflow: answer.Workflow, Publisher: answer.Publisher, TestedCommit: answer.TestedCommit,
+		TestedCommit: answer.TestedCommit,
 		Tests: make([]displaymodel.CheckReportTest, 0, len(answer.Tests)), MissingTests: answer.MissingTests, RunURL: e.RunURL(),
 	}
 	for _, test := range answer.Tests {
