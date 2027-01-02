@@ -57,13 +57,15 @@ func (a CarryAnswer) Name() string {
 // AnswerOf reads the conflict worker's answer got for pair as the merge gate's acceptance carry
 // reads it, with #7549's guard: an answer for another range, with an error or with no
 // conflict_merges list is unread, and a missing base_merges_only key reads BaseMergesOnly false,
-// which, where the answer is not forward-merge-only, names the resolution unread.
+// which, where the answer is not forward-merge-only, names the resolution unread. An answer for
+// another range or with an error is a read that failed for now; the worker that gives an answer
+// with no list or key gives it again until it changes.
 func AnswerOf(pair conflicts.ForwardMergePair, got conflicts.ForwardMergeAnswer) CarryAnswer {
 	switch {
 	case got.Pair != pair:
-		return CarryAnswer{Unread: "the conflict worker answered another range"}
+		return CarryAnswer{Unread: "the conflict worker answered another range", Retry: true}
 	case got.Error != "":
-		return CarryAnswer{Unread: "the conflict worker answered " + got.Error}
+		return CarryAnswer{Unread: "the conflict worker answered " + got.Error, Retry: true}
 	case got.ConflictMerges == nil:
 		return CarryAnswer{Unread: "the conflict worker's answer has no conflict_merges list"}
 	case !got.ForwardMergeOnly && !got.DecidesBaseMergesOnly():
@@ -95,8 +97,9 @@ func (d *decider) readBase() (Base, error) {
 
 // ask reads the conflict worker's answer for every range of pairs, each from an earlier commit to
 // the head, in one Carries call in the order of their commits' text, so one decision always makes
-// the same request, and records each answer. A pair the reader leaves out is unread.
-// Where the base is unread, every pair is unread and the worker is not asked.
+// the same request, and records each answer. A pair the reader leaves out is unread, as a read that
+// failed for now. Where the base is unread, every pair is unread, for now where the base is, and
+// the worker is not asked.
 func (d *decider) ask(pairs []conflicts.ForwardMergePair) error {
 	if d.answers == nil {
 		d.answers = make(map[conflicts.ForwardMergePair]CarryAnswer, len(pairs))
@@ -110,7 +113,7 @@ func (d *decider) ask(pairs []conflicts.ForwardMergePair) error {
 	}
 	if base.Unread != "" {
 		for _, pair := range pairs {
-			d.answers[pair] = CarryAnswer{Unread: "the base " + orNone(base.Ref) + " is unread: " + base.Unread}
+			d.answers[pair] = CarryAnswer{Unread: "the base " + orNone(base.Ref) + " is unread: " + base.Unread, Retry: base.Retry}
 		}
 		return nil
 	}
@@ -125,7 +128,7 @@ func (d *decider) ask(pairs []conflicts.ForwardMergePair) error {
 	for _, pair := range pairs {
 		answer, ok := answers[pair]
 		if !ok {
-			answer = CarryAnswer{Unread: "the conflict worker left the range unanswered"}
+			answer = CarryAnswer{Unread: "the conflict worker left the range unanswered", Retry: true}
 		}
 		d.answers[pair] = answer
 	}
@@ -146,14 +149,20 @@ func (d *decider) carry(commit string) (*Carry, bool) {
 	return &Carry{From: commit, Answer: answer.Name()}, true
 }
 
-// noCarry names why what, a record at commit, does not count at the head.
+// noCarry names why what, a record at commit, does not count at the head. Each caller lists what it
+// names as a missing item, so where a read that failed for now is why, noCarry keeps the first such
+// item as the decision's Retry (spec R27).
 func (d *decider) noCarry(what, commit string) string {
 	answer, asked := d.answers[d.carryPair(commit)]
 	switch {
 	case !asked:
 		return fmt.Sprintf("%s is at %s, not at %s", what, short(commit), d.head10())
 	case answer.Unread != "":
-		return fmt.Sprintf("the carry of %s from %s to %s is unread: %s", what, short(commit), d.head10(), answer.Unread)
+		detail := fmt.Sprintf("the carry of %s from %s to %s is unread: %s", what, short(commit), d.head10(), answer.Unread)
+		if answer.Retry && d.decision.Retry == "" {
+			d.decision.Retry = detail
+		}
+		return detail
 	}
 	ref := ""
 	if d.base != nil {

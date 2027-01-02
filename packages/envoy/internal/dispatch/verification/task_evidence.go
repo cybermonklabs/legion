@@ -45,15 +45,16 @@ func (d *decider) taskEvidence() error {
 			unattested = d.unattestedWhenMade(a, *task)
 		}
 		var refused string
+		offending := d.refusedElsewhere(*task, elsewhere, decided.Producer)
 		switch {
 		case !made:
 			refused = fmt.Sprintf("task %s (%s): report %s was made for %s", task.ID, role, deciding.Receipt, madeFor(a))
 		case len(unattested) > 0:
 			refused = fmt.Sprintf("task %s (%s): report %s was made by a task that did not attest %s", task.ID, role, deciding.Receipt,
 				strings.Join(unattested, ", "))
-		case elsewhere != nil && !(attester(*task) && d.attestsInputsOn(*task, elsewhere, decided.Producer)):
+		case offending != nil:
 			refused = fmt.Sprintf("task %s (%s): report %s names %s#%d, not #%d", task.ID, role, deciding.Receipt,
-				elsewhere.Repository, elsewhere.Number, d.pr.Number)
+				offending.Repository, offending.Number, d.pr.Number)
 		case acceptance && (named != nil || record.Carried == nil && d.took(a, decided.Producer)):
 			record.Kind, record.Detail = KindAcceptance, "task "+task.ID+" (acceptance): pass"
 			acceptances = append(acceptances, record)
@@ -150,16 +151,33 @@ func (d *decider) namedHere(pull *report.ResultPullRequest) bool {
 	return pull != nil && pull.Number == d.pr.Number && strings.EqualFold(pull.Repository, d.pr.Repo)
 }
 
-func (d *decider) namedElsewhere(a *workflowstore.TaskAttempt, launch uint64) *report.ResultPullRequest {
-	if named := workflowstore.ResultPullRequest(a); named != nil && !d.namedHere(named) {
-		return named
-	}
-	for _, made := range a.Launches {
-		if uint64(made.Number) != launch || made.Placement == nil || made.Placement.PullRequest <= 0 {
-			continue
+func (d *decider) namedElsewhere(a *workflowstore.TaskAttempt, launch uint64) []*report.ResultPullRequest {
+	var elsewhere []*report.ResultPullRequest
+	add := func(pull *report.ResultPullRequest) {
+		if pull == nil || d.namedHere(pull) || slices.ContainsFunc(elsewhere, func(seen *report.ResultPullRequest) bool {
+			return seen.Number == pull.Number && strings.EqualFold(seen.Repository, pull.Repository)
+		}) {
+			return
 		}
-		if placed := (&report.ResultPullRequest{Repository: made.Placement.Repository, Number: made.Placement.PullRequest}); !d.namedHere(placed) {
-			return placed
+		elsewhere = append(elsewhere, pull)
+	}
+	add(workflowstore.ResultPullRequest(a))
+	for _, made := range a.Launches {
+		if uint64(made.Number) == launch && made.Placement != nil && made.Placement.PullRequest > 0 {
+			add(&report.ResultPullRequest{Repository: made.Placement.Repository, Number: made.Placement.PullRequest})
+		}
+	}
+	return elsewhere
+}
+
+// refusedElsewhere is the first pull request of elsewhere that decides nothing for the pull request:
+// a report whose report or launch names a pull request counts only where that pull request is the
+// decided one, or the own pull request of every task the attesting task attests (spec R25 (2)), so
+// a report that also names a third pull request counts nothing (spec R25).
+func (d *decider) refusedElsewhere(task workflowstore.PlanTask, elsewhere []*report.ResultPullRequest, producer *workflowstore.TaskAttempt) *report.ResultPullRequest {
+	for _, pull := range elsewhere {
+		if !attester(task) || !d.attestsInputsOn(task, pull, producer) {
+			return pull
 		}
 	}
 	return nil

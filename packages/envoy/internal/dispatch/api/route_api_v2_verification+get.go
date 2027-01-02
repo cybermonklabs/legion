@@ -26,20 +26,25 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"and an acceptance task's report at the head, or carried to it, as the acceptance, each with its session, attempt and report. " +
 			"It counts a report only where the merge gate counts it. " +
 			"A checking task's report other than an acceptance is missing where its attempt was made for another role or type than its task has now, where the attempt did not have as attested inputs the work its task attests now, " +
-			"or where the report or its launch names another pull request, except a testing or review task's report on the own pull request of each task it attests, where each is an input of the work that binds this pull request (a task that work needs); " +
+			"or where the report or its launch names another pull request, except a testing or review task's report where each pull request that it and its launch name is this one or the own pull request of each task it attests, where each is an input of the work that binds this pull request (a task that work needs); " +
 			"only a testing or review task's report counts as an attestation, and any other checking task's report that passes counts as a check. " +
 			"An acceptance task's report counts only where its attempt was made for its task's role and type, neither it nor its launch names another pull request, and it or its launch names this pull request or, where neither names one, its attempt took an attempt of the task whose attempt binds this pull request as an input, directly or through the attempts it took, when it was made (a later attempt of that task, such as a CI fix, keeps it). " +
 			"Each other acceptance report the merge gate counts is missing, whether or not another counts. " +
 			"An acceptance report that counts is counted also where the merge gate's acceptance fails; where the merge gate decided the work and its acceptance fails, the decision reports that an acceptance pass the merge gate needs is missing, whether or not an acceptance counts. " +
 			"A work task that no testing or review task of the plan attests is missing, and a Legion pull request needs an acceptance task's report at the head or carried to it. " +
 			"Under a plan of steps an attestation record that names another pull request counts only for a task that this pull request's own tasks need, that is none of them, and that a daemon run names on that pull request: the needed task's own pull request. " +
+			"An attestation record whose attesting step names a pull request other than this one and that own pull request counts nothing. " +
+			"Of one attester's records that count, the newest pass at the head or carried to it counts, past a newer pass that does not reach the head, and a newer record that is not a pass is missing as that record. " +
 			"A check result an agent recorded at the head as carried from an earlier commit names that commit in carried.from and agent in carried.answer. " +
 			"An attestation or acceptance at an earlier commit counts at the head only where the conflict worker answers, in one read for every such range, that only merges of the base lead from that commit to the head: " +
 			"forward_merge_only for clean merges, or base_merges_only where a merge resolved a conflict, which carried.answer names beside the earlier commit in carried.from. " +
 			"The base is the repository's default branch at the commit Dispatch holds for it (the merge window's base_sha, unless a newer pushed tip of that branch is kept), " +
-			"or, for a pull request on another branch, the stored head of the one open pull request of the same repository whose head branch that is and whose head repository Dispatch has proven, where no newer push of that branch is kept. " +
-			"A joined input's report counts only where the worker's answer carries it to the head: the decision reads no joined head or merge candidate from GitHub, so a joined delivery whose evidence needs its merge candidate's tree reads that content missing. " +
+			"or, for a pull request on another branch, the stored head of the one open pull request of the same repository whose head branch that is and whose head repository Dispatch has proven, where no newer push of that branch is kept; " +
+			"where no such pull request is open, the base is the commit Dispatch holds for that branch: its newest kept push, or the base commit that the pull request's own row read at its current head, base branch and event, and the two must agree where both are held. " +
+			"A base branch that two events of one second named differently is unread until GitHub is read again. " +
+			"A joined input's report counts only where the worker's answer carries it to the head: the decision reads no joined head or merge candidate from GitHub, and it names no missing merge candidate content, which the merge gate reads from that tree. " +
 			"A carry the worker refuses, leaves unanswered or cannot read, or against a base Dispatch cannot read, counts nothing, and the missing item names why. " +
+			"Where that item rests on a read that failed for now (the contents token, the worker's call, an answer with an error or for another range, a range left out, or a base branch unread until GitHub is read again), the route still names it, and the verification writer stores and posts nothing and keeps its mark to decide again later. " +
 			"missing lists each item the decision found missing, with its kind and a detail that names it. pass is true when missing is empty. " +
 			"Any other record at another commit than the head counts nothing. " +
 			"Each read of a decision made for the read is its own statement, so one answer can join records read at two moments, and the route stores nothing of it. " +

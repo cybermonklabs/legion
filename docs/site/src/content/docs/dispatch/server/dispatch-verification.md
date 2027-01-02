@@ -70,9 +70,15 @@ A decision that fails to read answers that caller `500 INTERNAL` and no detail o
 An attestation or acceptance made at an earlier commit counts at the head only where the conflict worker answers that only merges of the base lead from that commit to the head.
 The decision asks the worker once for every such range, through the forward-merge read that the merge gate and the merge window use, with a contents token of the repository.
 The base is the repository's default branch at the commit that Dispatch holds for it (the merge window's `base_sha`, unless a newer pushed tip of that branch is kept), or, for a pull request whose base is another branch, the stored head of the one open pull request of the same repository whose head branch is that branch and whose head repository Dispatch has proven, where no newer push of that branch is kept.
+Where no such pull request is open, the base is the commit that Dispatch holds for that branch: its newest kept push, or the base commit that the pull request's own row read at its current head, base branch and event.
+Where both are held and they differ, or a push deleted the branch, the base is unread.
+Where two events of one second named different base branches of the pull request, its base is unread until GitHub is read again.
 A carried record names the earlier commit in `carried.from` and the answer in `carried.answer`: `forward_merge_only` for clean merges of the base, or `base_merges_only` where a merge of the base resolved a conflict.
 A task's report on a joined input counts only where the worker's answer carries it to the head.
 A testing or review task's report that names the own pull request of the task it attests counts for the pull request that joins that task, as a task the joined work needs.
+Where the report or its launch names a third pull request, one that is neither the decided pull request nor the attested task's own, the report counts nothing and the missing item names that pull request.
+Under a plan of steps, an attestation record whose attesting step names such a third pull request counts nothing.
+Of one attester's records that count, the newest pass at the head or carried to it counts, past a newer pass at a commit that the head does not hold; a newer record that is not a pass is missing as that record.
 The decision reads no joined head or merge candidate from GitHub, and it does not ask for the merge candidate's tree that the merge gate compares with a joined delivery's inputs: the worker's answer alone decides whether a joined input's report counts.
 Only attestations and acceptances carry.
 A passing report of a checking task that attests nothing counts as a check only at the commit it reports: at a later head it is missing, as no check's pass carries.
@@ -82,6 +88,9 @@ Where the delivery task's report does not reach the head, the decision still jud
 An ordinary commit carries nothing.
 A carry that the worker refuses, leaves unanswered or cannot read, an answer that lacks `conflict_merges`, an older worker's answer that is not a clean merge, no worker, and a base that Dispatch cannot read all carry nothing, and the missing item names why, such as `the carry of the attestation from 1111111111 to 2222222222 is unread: the base main is unread: Dispatch holds no commit of main`.
 Dispatch asks the worker nothing when it cannot read the base.
+Some of these reads failed only for now: the contents token, the worker's call, an answer with an error or for another range, a range that the worker left out, and a base branch that is unread until GitHub is read again.
+Where a missing item rests on such a read, the route still names it, and the verification writer stores and posts nothing at that head and keeps the issue's mark, with its usual wait, to decide again later.
+No worker, a name that is not a repository, an older worker's answer and every other unread base carry nothing at each try, so the writer stores and posts that failure.
 
 ## The verification writer
 

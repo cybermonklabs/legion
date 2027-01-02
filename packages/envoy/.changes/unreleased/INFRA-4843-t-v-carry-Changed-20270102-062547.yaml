@@ -5,20 +5,24 @@ body: |-
   worker answers that only merges of the base lead from that commit to the head:
   `forward_merge_only`, or `base_merges_only` for a merge that resolved a conflict. It asks the
   worker once for each decision. The base is the default branch at the commit that Dispatch holds,
-  or the stored head of the pull request whose head branch the base is. Each carried record names
-  the earlier commit in `carried.from` and the answer in the new field `carried.answer`. A carry
-  that the worker refuses or cannot read, or that has a base that Dispatch cannot read, counts
-  nothing, and the missing item says why. A task's report on a joined input also counts only where
+  or the stored head of the pull request whose head branch the base is, or, where no such pull
+  request is open, the branch's kept push or the base commit on the pull request's own row. Each
+  carried record names the earlier commit in `carried.from` and the answer in the new field
+  `carried.answer`. A carry that the worker refuses or cannot read, or that has a base that Dispatch
+  cannot read, counts nothing, and the missing item says why. Where that read failed only for now
+  (the token, the worker's call, an answer with an error, or a base branch that two events of one
+  second named differently), the verification writer posts nothing and decides again later. A report
+  whose report or launch names a third pull request counts nothing. Of one attester's records, the
+  newest pass that reaches the head counts. A task's report on a joined input also counts only where
   the worker carries it: the decision no longer reads the joined head or the merge candidate from
   GitHub, nor asks for the merge candidate's tree. A check's pass still needs a result at the head:
   a passing report of a checking task that attests nothing does not carry. An acceptance carries
   only where its report or launch names the pull request. A testing or review report on a joined
   input's own pull request counts for the pull request that joins it. Under a plan of steps, an
-  attestation of a task that the pull request's own tasks need counts where it names that task's
-  own pull request, the one that a daemon run of the task names. Where the delivery task's report
-  does not reach the head, the decision still names every other missing item. Each task report's
-  source names its plan and version and its launch; each step record's source names its plan
-  generation.
+  attestation of a task that the pull request's own tasks need counts where it names that task's own
+  pull request, the one that a daemon run of the task names. Where the delivery task's report does
+  not reach the head, the decision still names every other missing item. Each task report's source
+  names its plan and version and its launch; each step record's source names its plan generation.
 time: 2027-01-02T06:25:47Z
 custom:
   Issue: INFRA-4843

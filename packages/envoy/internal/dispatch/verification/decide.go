@@ -289,8 +289,11 @@ func (d *decider) legionEvidence() error {
 	step, commit, accepted, refused := d.acceptance()
 	var pairs []conflicts.ForwardMergePair
 	for _, want := range wanted {
-		if want.newest != nil && want.newest.Verdict == workflowstore.VerdictPass {
-			pairs = d.addPair(pairs, attestedHead(want.newest))
+		for _, record := range want.records {
+			if record.Verdict != workflowstore.VerdictPass {
+				break
+			}
+			pairs = d.addPair(pairs, attestedHead(record))
 		}
 	}
 	if accepted {
@@ -316,7 +319,7 @@ func (d *decider) legionEvidence() error {
 type wantedAttestation struct {
 	task        string
 	attester    workflowstore.PlanAttester
-	newest      *workflowstore.Attestation
+	records     []*workflowstore.Attestation
 	noAttesters bool
 }
 
@@ -350,7 +353,7 @@ func (d *decider) attestations(plan *workflowstore.Plan) ([]wantedAttestation, e
 		}
 		for _, attester := range *task.Attesters {
 			wanted = append(wanted, wantedAttestation{task: task.ID, attester: attester,
-				newest: d.newestAttestation(plan, attestations, task.ID, attester)})
+				records: d.countingAttestations(plan, attestations, task.ID, attester)})
 		}
 	}
 	return wanted, nil
@@ -411,42 +414,58 @@ func (d *decider) carriedTasks(plan *workflowstore.Plan, own []string) ([]workfl
 	return carried, complete
 }
 
-func (d *decider) newestAttestation(plan *workflowstore.Plan, attestations []workflowstore.Attestation, task string, attester workflowstore.PlanAttester) *workflowstore.Attestation {
-	var newest *workflowstore.Attestation
+func (d *decider) countingAttestations(plan *workflowstore.Plan, attestations []workflowstore.Attestation, task string, attester workflowstore.PlanAttester) []*workflowstore.Attestation {
+	var records []*workflowstore.Attestation
 	for i := range attestations {
 		a := &attestations[i]
-		if a.Generation != plan.Generation || a.Task != task || a.Attester != attester.Task || a.Place != attester.Place || !d.countsFor(a) {
-			continue
-		}
-		if newest == nil || newerAttestation(a, newest) {
-			newest = a
+		if a.Generation == plan.Generation && a.Task == task && a.Attester == attester.Task && a.Place == attester.Place && d.countsFor(a) {
+			records = append(records, a)
 		}
 	}
-	return newest
+	slices.SortStableFunc(records, func(a, b *workflowstore.Attestation) int {
+		switch {
+		case newerAttestation(a, b):
+			return -1
+		case newerAttestation(b, a):
+			return 1
+		}
+		return 0
+	})
+	return records
 }
 
 func (d *decider) attestation(sessions map[string]string, want wantedAttestation) {
-	task, attester, newest := want.task, want.attester, want.newest
+	task, attester := want.task, want.attester
 	if want.noAttesters {
 		d.miss(KindAttestation, "the plan records no attesters for task %s", task)
 		return
 	}
 	step := "step " + strconv.Itoa(attester.Place) + " of task " + attester.Task
 	id := task + "/" + attester.Task + "." + strconv.Itoa(attester.Place)
-	if newest == nil {
+	if len(want.records) == 0 {
 		d.miss(KindAttestation, "task %s: %s has no attestation record at %s", task, step, d.head10())
 		return
 	}
+	// R25 (2) asks for a passing attestation: the newest pass that reaches the head decides, past a
+	// newer pass at a commit the head does not hold, and a newer failure still fails.
+	var newest *workflowstore.Attestation
+	var carried *Carry
+	for _, record := range want.records {
+		at := attestedHead(record)
+		if record.Verdict != workflowstore.VerdictPass {
+			d.miss(KindAttestation, "task %s: %s attested %s at %s", task, step, record.Verdict, short(at))
+			return
+		}
+		if from, counts := d.carry(at); counts {
+			newest, carried = record, from
+			break
+		}
+	}
+	if newest == nil {
+		d.miss(KindAttestation, "task %s: %s: %s", task, step, d.noCarry("the attestation", attestedHead(want.records[0])))
+		return
+	}
 	at := attestedHead(newest)
-	if newest.Verdict != workflowstore.VerdictPass {
-		d.miss(KindAttestation, "task %s: %s attested %s at %s", task, step, newest.Verdict, short(at))
-		return
-	}
-	carried, counts := d.carry(at)
-	if !counts {
-		d.miss(KindAttestation, "task %s: %s: %s", task, step, d.noCarry("the attestation", at))
-		return
-	}
 	// The source names the plan generation as well as the step, so a read of the stored decision
 	// identifies the record after the plan changes (spec R31).
 	source := "step " + newest.Step + ", plan generation " + strconv.FormatInt(newest.Generation, 10)
@@ -459,7 +478,19 @@ func (d *decider) attestation(sessions map[string]string, want wantedAttestation
 
 func (d *decider) countsFor(a *workflowstore.Attestation) bool {
 	if a.PullRequest != nil {
-		return d.names(a.PullRequest) || d.namesNeededTasksPull(a)
+		needed := d.namesNeededTasksPull(a)
+		if !d.names(a.PullRequest) && !needed {
+			return false
+		}
+		// The attesting run read its pull request's checks: one on a pull request that is neither
+		// this one nor the needed task's own that the attestation names decides nothing (spec R25).
+		for _, step := range d.steps {
+			if step.ID == a.Step && step.PullRequest != nil && !d.names(step.PullRequest) &&
+				!(needed && step.PullRequest.Number == a.PullRequest.Number && strings.EqualFold(step.PullRequest.Repo, a.PullRequest.Repo)) {
+				return false
+			}
+		}
+		return true
 	}
 	attesterRead, taskNamesPR := false, false
 	for _, step := range d.steps {

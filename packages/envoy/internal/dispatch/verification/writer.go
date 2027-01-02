@@ -354,6 +354,15 @@ func openPullsAt(ctx context.Context, q store.Queryer, repo, head string) ([]ope
 // window-fact triggers mark a change of which pull requests decide there. Each deciding pull request
 // is decided twice, in separate reads, and the head is stable only where both reads agree: Decide's
 // reads are separate statements, so one read can join records of two moments.
+// retryOf answers a decision that rests on a read that failed for now as an error, so the writer
+// stores and posts nothing for the head and keeps the issue owed with its wait (spec R27).
+func retryOf(repo string, number int, issue string, decision Decision) error {
+	if decision.Retry == "" {
+		return nil
+	}
+	return fmt.Errorf("decide %s#%d for %s: a read failed for now: %s", repo, number, issue, decision.Retry)
+}
+
 func (w *Writer) planHead(ctx context.Context, q store.Queryer, key openHead) (*headPlan, error) {
 	pulls, err := openPullsAt(ctx, q, key.repo, key.head)
 	if err != nil {
@@ -368,6 +377,9 @@ func (w *Writer) planHead(ctx context.Context, q store.Queryer, key openHead) (*
 			if decided.Decision, err = Decide(ctx, w.Reader, decided.Issue, pr); err != nil {
 				return nil, fmt.Errorf("decide %s#%d for %s: %w", key.repo, pull.number, decided.Issue, err)
 			}
+			if err := retryOf(key.repo, pull.number, decided.Issue, decided.Decision); err != nil {
+				return nil, err
+			}
 		}
 		plan.prs = append(plan.prs, decided)
 	}
@@ -379,6 +391,9 @@ func (w *Writer) planHead(ctx context.Context, q store.Queryer, key openHead) (*
 		again, err := Decide(ctx, w.Reader, decided.Issue, pr)
 		if err != nil {
 			return nil, fmt.Errorf("decide %s#%d for %s again: %w", key.repo, decided.Number, decided.Issue, err)
+		}
+		if err := retryOf(key.repo, decided.Number, decided.Issue, again); err != nil {
+			return nil, err
 		}
 		if !sameDecision(decided.Decision, again) {
 			plan.stable = false

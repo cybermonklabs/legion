@@ -155,14 +155,19 @@ func (v *VerificationReader) CarryBase(ctx context.Context, pr verification.PR) 
 // Carries asks the conflict worker, in one ForwardMerges call against base with a contents token of
 // repo, whether only merges of base lead along each range of pairs, as the merge gate's acceptance
 // carry asks it (acceptanceCarries), and reads each answer with its guards (verification.AnswerOf).
-// With no worker, no token or a failed call, each pair is unread, with no error.
+// With no worker, no token or a failed call, each pair is unread, with no error. A failed token or
+// call is a read that failed for now (CarryAnswer.Retry), so the decision that rests on it is made
+// again later; no worker and a name that is not a repository are not.
 func (v *VerificationReader) Carries(ctx context.Context, repo, base string, pairs []conflicts.ForwardMergePair) (map[conflicts.ForwardMergePair]verification.CarryAnswer, error) {
 	answers := make(map[conflicts.ForwardMergePair]verification.CarryAnswer, len(pairs))
-	unread := func(reason string) (map[conflicts.ForwardMergePair]verification.CarryAnswer, error) {
+	unreadFor := func(reason string, retry bool) (map[conflicts.ForwardMergePair]verification.CarryAnswer, error) {
 		for _, pair := range pairs {
-			answers[pair] = verification.CarryAnswer{Unread: reason}
+			answers[pair] = verification.CarryAnswer{Unread: reason, Retry: retry}
 		}
 		return answers, nil
+	}
+	unread := func(reason string) (map[conflicts.ForwardMergePair]verification.CarryAnswer, error) {
+		return unreadFor(reason, false)
 	}
 	if len(pairs) == 0 {
 		return answers, nil
@@ -177,12 +182,12 @@ func (v *VerificationReader) Carries(ctx context.Context, repo, base string, pai
 	token, err := v.gate.contentsToken(ctx, owner, name, repo)
 	if err != nil {
 		v.gate.S.Log().Info("dispatch: verification: the carry read has no contents token", "repo", repo, "error", docs.LoggedFault(err))
-		return unread("Dispatch holds no contents token of " + repo)
+		return unreadFor("Dispatch holds no contents token of "+repo, true)
 	}
 	response, err := v.gate.worker.ForwardMerges(ctx, conflicts.ForwardMergeRequest{Repo: repo, FetchToken: token, Base: base, Pairs: pairs})
 	if err != nil {
 		v.gate.S.Log().Info("dispatch: verification: the conflict worker did not answer a carry", "repo", repo, "base", base, "error", docs.LoggedFault(err))
-		return unread("the conflict worker did not answer")
+		return unreadFor("the conflict worker did not answer", true)
 	}
 	for i, pair := range pairs {
 		if i < len(response.Answers) {
