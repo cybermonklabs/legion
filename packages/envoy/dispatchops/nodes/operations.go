@@ -28,7 +28,7 @@ var List = routing.Declare(Operations, routing.Operation[ListInput, ListAnswer]{
 			"on lists the lenses that stand on a node. " +
 			"person lists what a person wrote and what reached a session of theirs. " +
 			"An item has the same form however it was asked for, but for a decision. " +
-			"Read by ref, it comes with its name and its state alone. Read with issue and kind=decision, it has its text and all that it decided in the object decision, and no object block.",
+			"Read with issue and kind=decision, which lists the open questions too, it has its text and all that it decided in the object decision, and no object block. Read by ref, it has no object decision.",
 	},
 	Policy: routing.Policy{
 		Resource:     "nodes",

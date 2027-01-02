@@ -25,7 +25,7 @@ var Paging = resource.PagedBy(keyset.Order{
 type ListInput struct {
 	routing.Chain
 	resource.TokenPage
-	Ref     []string `query:"ref,explode" doc:"The dispatch:// address of each node to read, at most 200. An address that names nothing is listed with the state gone. A decision comes with its name and its state alone."`
+	Ref     []string `query:"ref,explode" doc:"The dispatch:// address of each node to read, at most 200. An address that names nothing is listed with the state gone. A decision comes without the object decision."`
 	Issue   string   `query:"issue" doc:"The key of an issue: lists its nodes of the one kind, or the one state, that the request names beside it."`
 	Kind    string   `query:"kind" enum:"constraint,decision,risk,finding,lens" doc:"With issue alone."`
 	State   string   `query:"state" enum:"proposed" doc:"With issue alone: its nodes of every kind that wait to be settled."`

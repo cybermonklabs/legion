@@ -34,8 +34,9 @@ func TestTheV2PersonNodesAreACrossProjectListInTheEnvelope(t *testing.T) {
 	type pageV2 struct {
 		Items  []graph.PersonNodeForTest `json:"items"`
 		Total  int                       `json:"total"`
-		Limit  int                       `json:"limit"`
-		Offset int                       `json:"offset"`
+		Next   *string                   `json:"next"`
+		Limit  *int                      `json:"limit"`
+		Offset *int                      `json:"offset"`
 	}
 	read := func(target string) pageV2 {
 		t.Helper()
@@ -52,20 +53,27 @@ func TestTheV2PersonNodesAreACrossProjectListInTheEnvelope(t *testing.T) {
 	}
 
 	every := read("/api/v2/nodes?person=bob")
-	if every.Total != 2 || len(every.Items) != 2 || every.Limit != 50 || every.Offset != 0 ||
+	if every.Total != 2 || len(every.Items) != 2 || every.Next != nil || every.Limit != nil || every.Offset != nil ||
 		!strings.HasPrefix(every.Items[0].Href, "/issues/"+second.Key+"/") {
-		t.Fatalf("bob's nodes = %+v, want his two comments, the newer first, in the envelope at limit 50, offset 0", every)
+		t.Fatalf("bob's nodes = %+v, want his two comments, the newer first, with no next page and no offset", every)
 	}
 	if paged := read("/api/v2/nodes?person=bob&limit=1&offset=1"); paged.Total != 2 || len(paged.Items) != 1 ||
-		paged.Items[0].ID != every.Items[1].ID || paged.Limit != 1 || paged.Offset != 1 {
+		paged.Items[0].ID != every.Items[1].ID || paged.Limit == nil || *paged.Limit != 1 || paged.Offset == nil || *paged.Offset != 1 {
 		t.Fatalf("bob's nodes at limit 1, offset 1 = %+v, want the second of %+v", paged, every.Items)
 	}
-	if read("/api/v2/nodes?person=bob&limit=200").Limit != 200 {
-		t.Fatal("a limit of 200, the bound, is not taken")
+	first := read("/api/v2/nodes?person=bob&limit=1")
+	if first.Total != 2 || len(first.Items) != 1 || first.Items[0].ID != every.Items[0].ID || first.Next == nil {
+		t.Fatalf("bob's nodes at limit 1 = %+v, want the first of %+v and the address of the next page", first, every.Items)
+	}
+	if last := read(*first.Next); last.Total != 2 || len(last.Items) != 1 || last.Items[0].ID != every.Items[1].ID || last.Next != nil {
+		t.Fatalf("the page behind bob's first node = %+v, want the second of %+v and no next page", last, every.Items)
+	}
+	if most := read("/api/v2/nodes?person=bob&limit=200"); len(most.Items) != 2 {
+		t.Fatalf("a limit of 200, the bound, lists %+v, want both comments", most)
 	}
 	past := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/nodes?person=bob&limit=201", nil, "alice")
-	if past.Code != http.StatusBadRequest || apitest.ResponseCode(t, past) != "INVALID_LIMIT" {
-		t.Fatalf("a limit of 201: status=%d body=%s, want 400 INVALID_LIMIT", past.Code, past.Body.String())
+	if past.Code != http.StatusBadRequest || apitest.ResponseCode(t, past) != "INVALID_INPUT" {
+		t.Fatalf("a limit of 201: status=%d body=%s, want 400 INVALID_INPUT", past.Code, past.Body.String())
 	}
 
 	if one := read("/api/v2/nodes?person=bob&project=PAGE"); one.Total != 1 || len(one.Items) != 1 ||
@@ -85,8 +93,8 @@ func TestTheV2PersonNodesAreACrossProjectListInTheEnvelope(t *testing.T) {
 
 	for _, target := range []string{"/api/v2/nodes", "/api/v2/nodes?person=", "/api/v2/nodes?person=+"} {
 		unnamed := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-		if unnamed.Code != http.StatusBadRequest || apitest.ResponseCode(t, unnamed) != "INVALID_QUERY" {
-			t.Fatalf("GET %s: status=%d body=%s, want 400 INVALID_QUERY", target, unnamed.Code, unnamed.Body.String())
+		if unnamed.Code != http.StatusBadRequest || apitest.ResponseCode(t, unnamed) != "INVALID_INPUT" {
+			t.Fatalf("GET %s: status=%d body=%s, want 400 INVALID_INPUT", target, unnamed.Code, unnamed.Body.String())
 		}
 	}
 	if nobody := read("/api/v2/nodes?person=nobody-at-all"); nobody.Total != 0 || len(nobody.Items) != 0 {
@@ -203,31 +211,44 @@ func requirePersonNodesFollowTheGraph(t *testing.T, handler http.Handler, databa
 		{graphstore.KindComment, both, "authored_by delivered_to"},
 		{graphstore.KindComment, nodeless, "authored_by"},
 	}
-	ofOneTime := []row{
-		{graphstore.KindLens, lens, "authored_by"},
-		{graphstore.KindLensBlock, finding, "authored_by"},
-		{graphstore.KindRisk, risk, "authored_by"},
-		{graphstore.KindConstraint, constraint, "authored_by"},
-		{graphstore.KindConstraint, onIssue, "authored_by"},
+	const v1Finding, v2Finding = graphstore.KindLensBlock, "finding"
+	ofOneTime := func(findingKind string) []row {
+		rows := []row{
+			{graphstore.KindLens, lens, "authored_by"},
+			{findingKind, finding, "authored_by"},
+			{graphstore.KindRisk, risk, "authored_by"},
+			{graphstore.KindConstraint, constraint, "authored_by"},
+			{graphstore.KindConstraint, onIssue, "authored_by"},
+		}
+		slices.SortFunc(rows, func(a, b row) int {
+			return cmp.Or(strings.Compare(a.kind, b.kind), strings.Compare(b.id, a.id))
+		})
+		return rows
 	}
-	slices.SortFunc(ofOneTime, func(a, b row) int {
-		return cmp.Or(strings.Compare(a.kind, b.kind), strings.Compare(b.id, a.id))
-	})
 	for _, page := range []struct {
 		person, project, reader string
-		want                    []row
+		comments                []row
+		ofOneTime               func(findingKind string) []row
 	}{
-		{"dave", "", "alice", slices.Concat(comments, ofOneTime)},
-		{"dave", "", "carol", append(slices.Clone(comments), row{graphstore.KindConstraint, onIssue, "authored_by"})},
-		{"dave", "OTHER", "alice", comments[:1]},
-		{"dave", "PAGE", "alice", slices.Concat(comments[1:], ofOneTime)},
-		{"erin", "", "alice", nil},
+		{"dave", "", "alice", comments, ofOneTime},
+		{"dave", "", "carol", comments, func(string) []row { return []row{{graphstore.KindConstraint, onIssue, "authored_by"}} }},
+		{"dave", "OTHER", "alice", comments[:1], nil},
+		{"dave", "PAGE", "alice", comments[1:], ofOneTime},
+		{"erin", "", "alice", nil, nil},
 	} {
 		targets := []string{"/api/v2/nodes?person=" + page.person + "&project=" + page.project}
 		if page.project == "" {
 			targets = []string{"/api/v1/people/" + page.person + "/nodes", "/api/v2/nodes?person=" + page.person}
 		}
 		for _, target := range targets {
+			want := slices.Clone(page.comments)
+			if page.ofOneTime != nil {
+				findingKind := v1Finding
+				if strings.HasPrefix(target, "/api/v2/") {
+					findingKind = v2Finding
+				}
+				want = append(want, page.ofOneTime(findingKind)...)
+			}
 			response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, page.reader)
 			if response.Code != http.StatusOK {
 				t.Fatalf("GET %s as %s: status=%d body=%s, want 200", target, page.reader, response.Code, response.Body.String())
@@ -246,8 +267,8 @@ func requirePersonNodesFollowTheGraph(t *testing.T, handler http.Handler, databa
 					t.Errorf("GET %s as %s opens the comment on a document at %q, want %q", target, page.reader, item.Href, want)
 				}
 			}
-			if !slices.Equal(got, page.want) || answer.Total != len(page.want) {
-				t.Errorf("GET %s as %s lists %d rows of %d:\n%v\nwant:\n%v", target, page.reader, len(got), answer.Total, got, page.want)
+			if !slices.Equal(got, want) || answer.Total != len(want) {
+				t.Errorf("GET %s as %s lists %d rows of %d:\n%v\nwant:\n%v", target, page.reader, len(got), answer.Total, got, want)
 			}
 		}
 	}

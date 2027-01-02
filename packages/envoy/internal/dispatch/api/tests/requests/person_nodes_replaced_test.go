@@ -3,7 +3,9 @@
 package requests_test
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"math"
@@ -29,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -257,7 +260,7 @@ func replacedReadPersonNodes(s *api.ServerForTest, ctx context.Context, caller, 
 
 func replacedPersonNodesHandler(t *testing.T, served *api.ServerForTest) http.Handler {
 	t.Helper()
-	answer := func(w http.ResponseWriter, r *http.Request, login string, projects []string, page core.PageQueryForTest, enveloped bool) {
+	answer := func(w http.ResponseWriter, r *http.Request, login string, projects []string, limit, offset int) {
 		credential, _, ok := api.ServerAdmittedCallerForTest(served, w, r)
 		if !ok {
 			return
@@ -266,20 +269,16 @@ func replacedPersonNodesHandler(t *testing.T, served *api.ServerForTest) http.Ha
 		if !ok {
 			return
 		}
-		read, shown, err := replacedReadPersonNodes(served, r.Context(), caller, credential, login, projects, page.Limit, page.Offset)
+		read, shown, err := replacedReadPersonNodes(served, r.Context(), caller, credential, login, projects, limit, offset)
 		if err != nil {
 			api.ServerWriteHandlerErrorForTest(served, w, r, err)
 			return
 		}
-		if !shown && !enveloped {
+		if !shown {
 			core.WriteErrorForTest(w, r, apicode.NotFound, "not found")
 			return
 		}
 		graph.PersonNodeTitleTreesForTest(read.Rows, texttrees.Wanted(r))
-		if enveloped {
-			core.WriteJSON(w, http.StatusOK, core.NewPageForTest(read.Rows, read.Total, page))
-			return
-		}
 		core.WriteJSON(w, http.StatusOK, read)
 	}
 	handlers := map[string]http.HandlerFunc{
@@ -289,11 +288,7 @@ func replacedPersonNodesHandler(t *testing.T, served *api.ServerForTest) http.Ha
 				api.ServerWriteHandlerErrorForTest(served, w, r, err)
 				return
 			}
-			answer(w, r, r.PathValue("login"), []string{}, core.PageQueryForTest{Limit: limit, Offset: offset}, false)
-		},
-		"/api/v2/nodes": func(w http.ResponseWriter, r *http.Request) {
-			query := core.V2QueryForTest[graph.PersonNodesV2QueryForTest](r)
-			answer(w, r, *query.Person, append([]string{}, query.Project...), graph.PersonNodesV2QueryPageQueryForTest(&query), true)
+			answer(w, r, r.PathValue("login"), append([]string{}, r.URL.Query()["project"]...), limit, offset)
 		},
 	}
 	mux := http.NewServeMux()
@@ -480,6 +475,87 @@ func personNodesDifference(got, want string) string {
 	return fmt.Sprintf("at byte %d answers\n…%s…\nwhere the replaced statement answers\n…%s…", at, around(got), around(want))
 }
 
+type personNodeList struct {
+	rows  []graph.PersonNodeForTest
+	total int
+	next  string
+}
+
+func personNodeListOf(t *testing.T, answer *httptest.ResponseRecorder) (list personNodeList) {
+	t.Helper()
+	if answer.Code == http.StatusNotFound {
+		return list
+	}
+	if answer.Code != http.StatusOK {
+		t.Fatalf("a list of a person's nodes answers %d %s", answer.Code, answer.Body.String())
+	}
+	read := apitest.DecodeBody[struct {
+		graph.PersonNodesForTest
+		Items []graph.PersonNodeForTest `json:"items"`
+		Next  *string                   `json:"next"`
+	}](t, answer)
+	list.rows, list.total = slices.Concat(read.Rows, read.Items), read.Total
+	for index := range list.rows {
+		row := &list.rows[index]
+		if row.Kind == graphstore.KindLensBlock {
+			row.Kind = "finding"
+		}
+		row.Title, row.TitlePiece, row.NamedDocument = text.HeadRunes(row.Title, 100), false, model.NamedDocument{}
+	}
+	if read.Next != nil {
+		list.next = *read.Next
+	}
+	return list
+}
+
+func (list personNodeList) inTheListsOrder() personNodeList {
+	slices.SortStableFunc(list.rows, func(a, b graph.PersonNodeForTest) int {
+		return cmp.Or(b.CreatedAt.Compare(a.CreatedAt), strings.Compare(a.Kind, b.Kind), strings.Compare(b.ID, a.ID))
+	})
+	return list
+}
+
+func (list personNodeList) lines(t *testing.T) []string {
+	t.Helper()
+	lines := make([]string, len(list.rows))
+	for index, row := range list.rows {
+		line, err := json.Marshal(row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines[index] = string(line)
+	}
+	return lines
+}
+
+func walkedPersonNodes(t *testing.T, send func(target string) *httptest.ResponseRecorder, address string) personNodeList {
+	t.Helper()
+	walked := personNodeListOf(t, send(address))
+	for next := walked.next; next != ""; {
+		page := personNodeListOf(t, send(next))
+		if len(page.rows) == 0 || page.total != walked.total {
+			t.Fatalf("the page at %s holds %d nodes of %d, and the first page said %d", next, len(page.rows), page.total, walked.total)
+		}
+		walked.rows, next = append(walked.rows, page.rows...), page.next
+	}
+	return walked
+}
+
+func firstDifference(got, want []string) string {
+	for at := range max(len(got), len(want)) {
+		lineOf := func(lines []string) string {
+			if at < len(lines) {
+				return lines[at]
+			}
+			return "nothing"
+		}
+		if lineOf(got) != lineOf(want) {
+			return fmt.Sprintf("at %d %s, where the replaced statement has %s", at, lineOf(got), lineOf(want))
+		}
+	}
+	return "none"
+}
+
 func TestAPageLeavesOutAKeptCommentThatARepairByHandTookAway(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
@@ -536,23 +612,46 @@ func TestThePersonNodesAnswerAsTheStatementTheyReplaced(t *testing.T) {
 	rig := &testserver.IdentityRig{BrokerTokenRig: *testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: testserver.NewIdentityListener(t)})}
 	issue := seedReplacedPersonNodes(t, rig.Handler, rig.Database)
 	replaced := replacedPersonNodesHandler(t, rig.Served)
+	send := func(to http.Handler, reader, target string, trees bool) *httptest.ResponseRecorder {
+		request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, reader)
+		if trees {
+			request.Header.Set(texttrees.Header, "1")
+		}
+		response := httptest.NewRecorder()
+		to.ServeHTTP(response, request)
+		return response
+	}
 	same := func(reader, target string, trees bool) *httptest.ResponseRecorder {
 		t.Helper()
-		send := func(to http.Handler) *httptest.ResponseRecorder {
-			request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, reader)
-			if trees {
-				request.Header.Set(texttrees.Header, "1")
-			}
-			response := httptest.NewRecorder()
-			to.ServeHTTP(response, request)
-			return response
-		}
-		got, want := send(rig.Handler), send(replaced)
+		got, want := send(rig.Handler, reader, target, trees), send(replaced, reader, target, trees)
 		if got.Code != want.Code || got.Body.String() != want.Body.String() {
 			t.Errorf("GET %s as %s (trees %t): status=%d, want %d; %s", target, reader, trees, got.Code, want.Code,
 				personNodesDifference(got.Body.String(), want.Body.String()))
 		}
 		return want
+	}
+
+	nodeListSame := func(reader, person, projects string) {
+		t.Helper()
+		replacedRows := send(replaced, reader, "/api/v1/people/"+person+"/nodes?limit=200"+projects, false)
+		want := personNodeListOf(t, replacedRows).inTheListsOrder()
+		address := "/api/v2/nodes?person=" + person + projects
+		for _, form := range []struct {
+			what, query string
+		}{
+			{"whole", "&limit=200"},
+			{"at offset 0", "&limit=200&offset=0"},
+			{"page by page", fmt.Sprintf("&limit=%d", max(7, want.total/8))},
+		} {
+			got := walkedPersonNodes(t, func(target string) *httptest.ResponseRecorder { return send(rig.Handler, reader, target, false) }, address+form.query)
+			if strings.Contains(form.query, "offset=") {
+				got = got.inTheListsOrder()
+			}
+			if got.total != want.total || !slices.Equal(got.lines(t), want.lines(t)) {
+				t.Errorf("GET %s as %s, read %s, lists %d of %d; the replaced statement lists %d of %d; the first difference: %s",
+					address+form.query, reader, form.what, len(got.rows), got.total, len(want.rows), want.total, firstDifference(got.lines(t), want.lines(t)))
+			}
+		}
 	}
 
 	seen := map[string]bool{}
@@ -562,35 +661,31 @@ func TestThePersonNodesAnswerAsTheStatementTheyReplaced(t *testing.T) {
 		totals := map[list]int{}
 		for _, reader := range readers {
 			for _, person := range persons {
-				addresses := []string{"/api/v1/people/" + person + "/nodes?", "/api/v2/nodes?person=" + person + "&"}
+				filters := []string{""}
 				if person == "bob" {
-					for _, projects := range []string{"project=" + replacedOpenProject, "project=" + replacedHiddenProject,
-						"project=" + replacedOpenProject + "&project=" + replacedHiddenProject, "project=NONE"} {
-						addresses = append(addresses, addresses[1]+projects+"&")
-					}
+					filters = append(filters, "&project="+replacedOpenProject, "&project="+replacedHiddenProject,
+						"&project="+replacedOpenProject+"&project="+replacedHiddenProject, "&project=NONE")
 				}
-				for _, address := range addresses {
-					whole := same(reader, address+"limit=200", false)
-					if whole.Code != http.StatusOK {
-						seen[fmt.Sprintf("%s reads %s: %d", reader, person, whole.Code)] = true
-						continue
-					}
-					read := apitest.DecodeBody[struct {
-						graph.PersonNodesForTest
-						Items []graph.PersonNodeForTest `json:"items"`
-					}](t, whole)
-					rows := slices.Concat(read.Rows, read.Items)
-					if len(rows) != read.Total {
-						t.Fatalf("GET %slimit=200 as %s holds %d rows of %d, so the comparison leaves rows out", address, reader, len(rows), read.Total)
-					}
-					totals[list{reader, address}] = read.Total
-					for _, row := range rows {
-						seen["kind "+row.Kind], seen["state "+row.State], seen["visibility "+row.Visibility] = true, true, true
-						seen["relations "+strings.Join(row.Relations, " ")] = true
-						seen["on a document"] = seen["on a document"] || strings.HasPrefix(row.Href, "/projects/")
-						seen["on an issue"] = seen["on an issue"] || strings.HasPrefix(row.Href, "/issues/") && row.Kind == graphstore.KindComment
-						seen["edited"], seen["deleted"] = seen["edited"] || row.EditedAt != nil, seen["deleted"] || row.DeletedBy != nil
-					}
+				for _, projects := range filters {
+					nodeListSame(reader, person, projects)
+				}
+				address := "/api/v1/people/" + person + "/nodes?"
+				whole := same(reader, address+"limit=200", false)
+				if whole.Code != http.StatusOK {
+					seen[fmt.Sprintf("%s reads %s: %d", reader, person, whole.Code)] = true
+					continue
+				}
+				read := apitest.DecodeBody[graph.PersonNodesForTest](t, whole)
+				if len(read.Rows) != read.Total {
+					t.Fatalf("GET %slimit=200 as %s holds %d rows of %d, so the comparison leaves rows out", address, reader, len(read.Rows), read.Total)
+				}
+				totals[list{reader, address}] = read.Total
+				for _, row := range read.Rows {
+					seen["kind "+row.Kind], seen["state "+row.State], seen["visibility "+row.Visibility] = true, true, true
+					seen["relations "+strings.Join(row.Relations, " ")] = true
+					seen["on a document"] = seen["on a document"] || strings.HasPrefix(row.Href, "/projects/")
+					seen["on an issue"] = seen["on an issue"] || strings.HasPrefix(row.Href, "/issues/") && row.Kind == graphstore.KindComment
+					seen["edited"], seen["deleted"] = seen["edited"] || row.EditedAt != nil, seen["deleted"] || row.DeletedBy != nil
 				}
 			}
 		}
