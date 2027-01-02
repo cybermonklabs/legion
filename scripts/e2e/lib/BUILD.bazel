@@ -794,6 +794,7 @@ with_tools_test(
     name = "gofmt",
     size = "small",
     args = ["scripts/e2e/lib"],
+    command_case = True,
     test = ":gofmt_command",
     tools = [
         "gofmt",

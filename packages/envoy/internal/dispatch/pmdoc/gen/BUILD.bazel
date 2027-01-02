@@ -93,6 +93,7 @@ with_tools_test(
         "--out",
         "$${TEST_TMPDIR}/pmdoc-differential",
     ],
+    command_case = True,
     data = [
         "args.ts",
         "differential.sh",
