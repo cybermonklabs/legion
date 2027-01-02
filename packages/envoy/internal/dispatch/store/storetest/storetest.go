@@ -122,6 +122,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/statements/kindstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
@@ -1406,8 +1407,9 @@ func productionSettings(name, what string, run func(statement string) error) err
 }
 
 // createDatabase creates name from template and sets JIT and the role's statement timeout on
-// one admin connection. It registers the drop as soon as creation succeeds, even if a later
-// setting fails, and returns the connection before its caller reports an error.
+// one admin connection. It registers the drop, and before it the read of the kinds that the test
+// left (kindstest.Check), as soon as creation succeeds, even if a later setting fails, and returns
+// the connection before its caller reports an error.
 func createDatabase(t testing.TB, name, template string, timing *cloneTiming) (createErr, settingsErr error) {
 	end, bounded := testdb.ConnectEnd(t)
 	connection, err := acquireAdminUntil(end, bounded, timing)
@@ -1426,6 +1428,7 @@ func createDatabase(t testing.TB, name, template string, timing *cloneTiming) (c
 		return err, nil
 	}
 	testcleanup.Add(t, func() { dropDatabase(name) })
+	kindstest.Check(t, databaseURL(shared.server, name))
 	what := "the clone " + name
 	if template == emptyTemplate {
 		what = name

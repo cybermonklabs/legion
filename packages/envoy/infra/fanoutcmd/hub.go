@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 
@@ -22,6 +23,9 @@ import (
 const (
 	askLimit = 2 * time.Second
 	askPause = 250 * time.Millisecond
+	// noteAsks is how often a note is asked for before the command believes that there is none. Each time a server
+	// taken at random answers, and that can be a leader that cannot open the note's storage block.
+	noteAsks = 5
 	// leadAsks is how often a server is asked to take a lead that it does not take. A server that is away
 	// hands the lead to any other, so each more ask is one more turn of the lead for nothing.
 	leadAsks = 5
@@ -127,16 +131,11 @@ func (s *side) note(ctx context.Context, slice int) (n note, found bool, err err
 	if n.subject, err = signkey.Subject(slice); err != nil {
 		return note{}, false, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
-	defer cancel()
-	stored, err := s.js.GetLastMsg("KV_"+native.FanoutBucket, n.subject, nats.DirectGet(), nats.Context(ctx))
-	if errors.Is(err, nats.ErrMsgNotFound) {
-		return note{}, false, nil
-	}
+	stored, err := s.newest(ctx, n.subject)
 	if err != nil {
 		return note{}, false, fmt.Errorf("it is unknown whether %s holds a note: %w", n.key, s.refusal(err))
 	}
-	if stored.Header.Get("KV-Operation") != "" {
+	if stored == nil || stored.Header.Get("KV-Operation") != "" {
 		return note{}, false, nil
 	}
 	if n.sign, err = native.DecodeFanoutSign(stored.Data); err != nil {
@@ -144,6 +143,43 @@ func (s *side) note(ctx context.Context, slice int) (n note, found bool, err err
 	}
 	n.revision, n.notedAt, n.answers = stored.Sequence, stored.Time, map[string]signkey.Answer{}
 	return n, true, nil
+}
+
+// newest gives the newest message on subject in the bucket of the notes, and nil where there is none. The
+// operator's login may read there only by a direct get, which any server answers, also one that is behind. So the
+// leader has to name the same number, which it does as it refuses a write that it can never take. That write is
+// empty, so nobody could take it for a note. A leader that cannot open the message's storage block answers as if
+// there were none, so no answer takes back a number that a server has shown.
+func (s *side) newest(ctx context.Context, subject string) (*nats.RawStreamMsg, error) {
+	ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
+	defer cancel()
+	var newest *nats.RawStreamMsg
+	var number uint64
+	var unconfirmed error
+	for {
+		for range noteAsks {
+			shown, err := s.js.GetLastMsg("KV_"+native.FanoutBucket, subject, nats.DirectGet(), nats.Context(ctx))
+			if err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
+				return nil, cmp.Or(unconfirmed, err)
+			}
+			if shown != nil && shown.Sequence > number {
+				newest, number = shown, shown.Sequence
+			}
+			if number != 0 {
+				break
+			}
+		}
+		_, err := s.js.PublishMsg(nats.NewMsg(subject), nats.ExpectLastSequencePerSubject(math.MaxInt64), nats.Context(ctx))
+		if bus.NamedLastSequence(err) == number && (number != 0 || bus.WrongLastSequenceAtZero(err)) {
+			return newest, nil
+		}
+		if unconfirmed == nil || ctx.Err() == nil {
+			unconfirmed = fmt.Errorf("the highest number that a server shows is %d, and the leader does not confirm it: %w", number, err)
+		}
+		if clock.Real().Sleep(ctx, askPause) != nil {
+			return nil, unconfirmed
+		}
+	}
 }
 
 // end ends n on the revision at which it was read, so that a note written since stays. Where the answer

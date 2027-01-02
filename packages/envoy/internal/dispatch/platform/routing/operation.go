@@ -77,13 +77,17 @@ func Generated[I, O any](op Operation[I, O]) Operation[I, O] {
 }
 
 // OperationRef names one operation: a module declares at most one operation for a method and an
-// unversioned path.
+// unversioned path. Path is under InternalRoot where the operation is served there alone, so a module can
+// declare one operation for /api/v2 and another for its own programs at the same path.
 type OperationRef struct {
 	Method, Path string
 }
 
 // Ref is the operation's name within its module.
 func (op Operation[I, O]) Ref() OperationRef {
+	if op.Policy.Versions == OnlyInternal {
+		return OperationRef{Method: op.Huma.Method, Path: InternalRoot + op.Huma.Path}
+	}
 	return OperationRef{Method: op.Huma.Method, Path: op.Huma.Path}
 }
 
@@ -95,9 +99,10 @@ func (op Operation[I, O]) Ref() OperationRef {
 // operation's types and its forms state together, as the server's decoder and a route row read them:
 // Query is a zero value of the decoder's own query type, which is made from the input's. ServedBefore
 // says that the server served the operation's address before the operation took it over
-// (Binding.AtServedAddress), and Reader is who reads the request at the version that At placed the
-// operation at. Register registers the operation
-// of facts on an API that serves nothing, for the document: its handler answers nothing.
+// (Binding.AtServedAddress), HumaReadsV2 that its decoder gave the /api/v2 address of these up
+// (Binding.HumaReadsV2), and Reader is who reads the request at the version that At placed the
+// operation at. Register registers the operation of facts on an API that serves nothing, for the
+// document: its handler answers nothing.
 type OperationFacts struct {
 	Ref      OperationRef
 	Module   string
@@ -110,6 +115,7 @@ type OperationFacts struct {
 
 	Generated    bool
 	ServedBefore bool
+	HumaReadsV2  bool
 	Reader       Reader
 
 	Register func(api huma.API, facts OperationFacts)
@@ -119,7 +125,8 @@ type OperationFacts struct {
 type Reader int
 
 const (
-	// ReadByHuma is an address that was not served before the operation: Huma reads and checks the input.
+	// ReadByHuma is an address that was not served before the operation, or that the decoder gave up
+	// (Binding.HumaReadsV2): Huma reads and checks the input.
 	ReadByHuma Reader = iota + 1
 	// ReadByDecoder is an address that was: the server's decoder reads it, and answers as it did.
 	ReadByDecoder
@@ -129,6 +136,9 @@ const (
 )
 
 func (op Operation[I, O]) Facts() OperationFacts {
+	if field := overwritten(op.Huma); field != "" {
+		op.refuse(fmt.Errorf("its Huma states %s, which its types, its policy or the server state in its place", field))
+	}
 	shape := op.input()
 	facts := OperationFacts{
 		Ref: op.Ref(), Module: op.module, Huma: op.Huma, Policy: op.Policy, Defaults: op.defaults, Generated: op.generated,
@@ -150,14 +160,34 @@ func (op Operation[I, O]) Facts() OperationFacts {
 	return facts
 }
 
-func (op Operation[I, O]) answers() (AnswerSet, error) {
-	form := op.Answers
-	answers := AnswerSet{
-		Headers: form.Headers, Nullable: form.Nullable, Advice: form.Advice, OtherAdvice: form.OtherAdvice, Also: form.Also, Refusals: form.Refusals,
-		Opaque: form.Opaque, OpaqueContentTypes: form.OpaqueContentTypes, NoETag: form.NoETag, TaggedAtV1: form.TaggedAtV1,
+// overwritten is a field of operation that the binding and the document write themselves, whatever
+// operation states, or "".
+func overwritten(operation huma.Operation) string {
+	if operation.RequestBody != nil && operation.RequestBody.Required {
+		return "RequestBody.Required"
 	}
-	typ, err := answerType(reflect.TypeFor[O]())
+	kept := huma.Operation{
+		Method: operation.Method, Path: operation.Path, DefaultStatus: operation.DefaultStatus,
+		RequestBody: operation.RequestBody, SkipValidateBody: operation.SkipValidateBody,
+		Summary: operation.Summary, Description: operation.Description, Tags: operation.Tags, Deprecated: operation.Deprecated, ExternalDocs: operation.ExternalDocs,
+	}
+	stated, read := reflect.ValueOf(operation), reflect.ValueOf(kept)
+	for index := range stated.NumField() {
+		if !stated.Field(index).IsZero() && read.Field(index).IsZero() {
+			return stated.Type().Field(index).Name
+		}
+	}
+	return ""
+}
+
+func (op Operation[I, O]) answers() (AnswerSet, error) {
+	answers := AnswerSet{AnswerForm: op.Answers}
+	output := reflect.TypeFor[O]()
+	typ, err := answerType(output)
 	if err != nil {
+		return answers, err
+	}
+	if answers.Headers, err = outputHeaders(output, op.Answers.Headers); err != nil {
 		return answers, err
 	}
 	if typ != nil && typ.Kind() == reflect.Pointer {
@@ -166,9 +196,31 @@ func (op Operation[I, O]) answers() (AnswerSet, error) {
 	if typ != nil {
 		answers.Response = reflect.Zero(typ).Interface()
 	}
-	_, answersBody := reflect.TypeFor[O]().FieldByName("Body")
+	_, answersBody := output.FieldByName("Body")
 	answers.Status = cmp.Or(op.Huma.DefaultStatus, map[bool]int{true: http.StatusOK, false: http.StatusNoContent}[answersBody])
 	return answers, nil
+}
+
+// outputHeaders is stated with each header that a field of output sends, described by its doc tag. Huma
+// sends each field but Status, Body and an embedded one, under the field's own name where it has no header
+// tag. The document states an ETag nowhere (AnswerSet.NoETag), and a hidden field asks to stay out of it.
+func outputHeaders(output reflect.Type, stated map[string]string) (map[string]string, error) {
+	headers := maps.Clone(stated)
+	for _, field := range reflect.VisibleFields(output) {
+		name := cmp.Or(field.Tag.Get("header"), field.Name)
+		if field.Anonymous || !field.IsExported() || name == "Status" || name == "Body" || name == "ETag" || field.Tag.Get("hidden") == "true" || headers[name] != "" {
+			continue
+		}
+		description := field.Tag.Get("doc")
+		if description == "" {
+			return nil, fmt.Errorf("its output sends the header %s, of which the document would say nothing: describe it in the field's doc tag", name)
+		}
+		if headers == nil {
+			headers = map[string]string{}
+		}
+		headers[name] = description
+	}
+	return headers, nil
 }
 
 func (op Operation[I, O]) input() inputShape {
@@ -206,6 +258,8 @@ func (facts OperationFacts) At(version int) (OperationFacts, bool) {
 	}
 	facts.Huma = registered
 	switch {
+	case version == 2 && facts.HumaReadsV2:
+		facts.Reader = ReadByHuma
 	case facts.readByModule():
 		facts.Reader = ReadByModule
 	case facts.ServedBefore:
@@ -240,46 +294,29 @@ func servedPath(policy Policy, path string, version int) string {
 	if policy.TestHook && version == 2 {
 		return TestHookV2Pattern("/api/v1" + path)
 	}
+	if policy.Versions == OnlyInternal {
+		return InternalRoot + path
+	}
 	return "/api/v" + strconv.Itoa(version) + path
 }
 
 // Registration is the Huma operation to register at version's path, with the operation ID that the
-// document gives that path and its own copy of each map and slice, and false where the operation is
-// not served at that version. /api/v2 serves every test hook under one /api/v2/_test, at the hook's
-// own path without its _test segment.
+// document gives that path and its own tags and body, and false where the operation is not served at
+// that version. /api/v2 serves every test hook under one /api/v2/_test, at the hook's own path without
+// its _test segment. An operation of Dispatch's own programs (OnlyInternal) has one address, under
+// InternalRoot, and is in everything else an operation of version 2.
 func (facts OperationFacts) Registration(version int) (huma.Operation, bool) {
-	if facts.Policy.Versions == OnlyInternal || version == 1 && facts.Policy.Versions == OnlyV2 {
+	if version == 1 && (facts.Policy.Versions == OnlyV2 || facts.Policy.Versions == OnlyInternal) {
 		return huma.Operation{}, false
 	}
 	registered := facts.Huma
 	registered.Path = servedPath(facts.Policy, facts.Huma.Path, version)
 	registered.OperationID = OperationID(registered.Method, registered.Path)
-	registered.Errors = slices.Clone(registered.Errors)
-	registered.Middlewares = slices.Clone(registered.Middlewares)
 	registered.Tags = slices.Clone(registered.Tags)
-	registered.Metadata = maps.Clone(registered.Metadata)
-	registered.Extensions = maps.Clone(registered.Extensions)
-	registered.Callbacks = maps.Clone(registered.Callbacks)
-	registered.Servers = slices.Clone(registered.Servers)
-	registered.Security = slices.Clone(registered.Security)
-	registered.Parameters = make([]*huma.Param, 0, len(facts.Huma.Parameters))
-	for _, param := range facts.Huma.Parameters {
-		copied := *param
-		registered.Parameters = append(registered.Parameters, &copied)
-	}
 	if facts.Huma.RequestBody != nil {
 		body := *facts.Huma.RequestBody
 		body.Content = maps.Clone(body.Content)
 		registered.RequestBody = &body
-	}
-	if facts.Huma.Responses != nil {
-		registered.Responses = make(map[string]*huma.Response, len(facts.Huma.Responses))
-		for status, response := range facts.Huma.Responses {
-			copied := *response
-			copied.Content = maps.Clone(copied.Content)
-			copied.Headers = maps.Clone(copied.Headers)
-			registered.Responses[status] = &copied
-		}
 	}
 	return registered, true
 }

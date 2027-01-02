@@ -104,7 +104,7 @@ describe("dispatch task start: monotonic deadline regressions", () => {
     if (!result.ok) {
       expect(result.reason).toContain("timed out");
     }
-    expect(callCount).toBe(7);
+    expect(callCount).toBe(12);
     expect(clock.now()).toBeGreaterThanOrEqual(TASK_START_TIMEOUT_MS);
   });
 
@@ -130,7 +130,7 @@ describe("dispatch task start: monotonic deadline regressions", () => {
     if (!result.ok) {
       expect(result.reason).toContain("timed out");
     }
-    expect(callCount).toBe(7);
+    expect(callCount).toBe(12);
     expect(clock.now()).toBeGreaterThanOrEqual(TASK_START_TIMEOUT_MS);
   });
 
@@ -160,10 +160,10 @@ describe("dispatch task start: monotonic deadline regressions", () => {
     }
 
     const lastDelay = delays[delays.length - 1];
-    expect(lastDelay).toBe(64_000);
+    expect(lastDelay).toBe(10_000);
 
     const prevDelaySum = delays.slice(0, -1).reduce((a, b) => a + b, 0);
-    expect(prevDelaySum).toBe(63_000);
+    expect(prevDelaySum).toBe(85_000);
 
     expect(lastDelay).toBeGreaterThan(TASK_START_TIMEOUT_MS - prevDelaySum);
   });
@@ -221,15 +221,34 @@ describe("dispatch task start: retry exhaustion with deadline", () => {
     if (!result.ok) {
       expect(result.reason).toContain("timed out");
     }
-    expect(callCount).toBe(7);
-    expect(reuse).toEqual(Array(7).fill(false));
-    expect(delays[0]).toBe(1000);
-    expect(delays[1]).toBe(2000);
-    expect(delays[2]).toBe(4000);
-    expect(delays[3]).toBe(8000);
-    expect(delays[4]).toBe(16000);
-    expect(delays[5]).toBe(32000);
+    expect(callCount).toBe(12);
+    expect(reuse).toEqual(Array(12).fill(false));
+    expect(delays).toEqual([1_000, 2_000, 4_000, 8_000, ...Array(8).fill(10_000)]);
   });
+
+  test.each([60_000, 75_000])(
+    "a Dispatch that is back after %d ms gives the task to the same call",
+    async (back) => {
+      const clock = createFakeTimers();
+
+      const result = await authenticatedTaskStart(
+        SESSION_ID,
+        async () => ({ config: { url: "http://localhost:9999", credential: fakeCredential() } }),
+        [],
+        async () =>
+          clock.now() < back
+            ? new Response("unavailable", { status: 503 })
+            : new Response(JSON.stringify(VALID_200_BODY), { status: 200 }),
+        async (ms) => {
+          clock.advance(ms);
+        },
+        clock.timer
+      );
+
+      expect(result.ok).toBe(true);
+      expect(clock.now() - back).toBeLessThanOrEqual(10_000);
+    }
+  );
 
   test("429 retries until deadline then reports timed out", async () => {
     const clock = createFakeTimers();
@@ -253,7 +272,7 @@ describe("dispatch task start: retry exhaustion with deadline", () => {
     if (!result.ok) {
       expect(result.reason).toContain("timed out");
     }
-    expect(callCount).toBe(7);
+    expect(callCount).toBe(12);
   });
 
   test("network error retries until deadline", async () => {
@@ -278,7 +297,7 @@ describe("dispatch task start: retry exhaustion with deadline", () => {
     if (!result.ok) {
       expect(result.reason).toContain("timed out");
     }
-    expect(callCount).toBe(7);
+    expect(callCount).toBe(12);
   });
 });
 

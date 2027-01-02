@@ -224,6 +224,7 @@ export function createDocumentConnection({
   };
   const WebSocketPolyfill = class extends globalThis.WebSocket {
     constructor(socketUrl: string, protocols?: string | string[]) {
+      // arch: sends id=web-document-edit in="Dispatch web page" to="Dispatch server" via="WebSocket (ws or wss)" crosses="Document operations and updates between editors" direction="two-way"
       super(socketUrl, protocols);
       clearFocusTimer();
       silent = { opened: false, until: Date.now() + handshakeMs };

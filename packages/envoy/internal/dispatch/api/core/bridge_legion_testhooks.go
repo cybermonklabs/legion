@@ -24,8 +24,6 @@ func DeliveryHubNotePayloadForTest(v *deliveryHubNote) string { return v.payload
 
 func DeliveryLiveSpecIssueForTest(v *deliveryLiveSpec) string { return v.issue }
 
-type GoingMutationKeyForTest = GoingMutationKey
-
 const ReportSessionRefusalForTest = reportSessionRefusal
 
 const TelemetryNotConfiguredForTest = telemetryNotConfigured

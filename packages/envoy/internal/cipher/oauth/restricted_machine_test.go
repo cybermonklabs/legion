@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -79,6 +80,7 @@ func TestARestrictedMembersMachineTradeIsNamedToItsOneProject(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			access := newFakeAccess()
 			access.kinds[person] = projectaccess.MemberRestricted
+			access.public = []string{project}
 			f := newExchangeFixture(t, func(cfg *oauth.Config) {
 				cfg.Exchange.Projects = access
 				cfg.AccessLifetime = c.lifetime
@@ -112,6 +114,8 @@ func TestARestrictedMembersMachineTradeIsNamedToItsOneProject(t *testing.T) {
 			}
 			status, body = f.machineTrade(t, machine, "SECRET", key)
 			refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request", "The token names a project its person cannot see: SECRET.")
+			status, body = f.machineTrade(t, machine, "PRIV", key)
+			refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request", "The token names the private project PRIV, and a restricted member's machine login names a public one")
 		})
 	}
 }
@@ -123,6 +127,7 @@ func TestARestrictedTokensLifetimeCountsFromItsProjectCheck(t *testing.T) {
 	fake.Set(fake.Now().Add(-hold))
 	access := newFakeAccess()
 	access.kinds[person] = projectaccess.MemberRestricted
+	access.public = []string{project}
 	f := newExchangeFixture(t, func(cfg *oauth.Config) {
 		cfg.Exchange.Projects = access
 		cfg.Exchange.Clock = fake
@@ -198,6 +203,37 @@ func TestARestrictedTokensLifetimeCountsFromItsProjectCheck(t *testing.T) {
 	}
 }
 
+func TestARestrictedMembersMachineLoginNamesAPublicProjectByAFreshAnswerAlone(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		what       string
+		change     func(*projectaccesstest.Server)
+		status     int
+		code, says string
+	}{
+		{"nothing has changed", func(*projectaccesstest.Server) {}, http.StatusOK, "", ""},
+		{"the project has turned private", func(d *projectaccesstest.Server) { d.SetRow("OPEN", privateFor(servedBob)) },
+			http.StatusBadRequest, "invalid_request", "The token names the private project OPEN"},
+		{"Dispatch does not answer about projects", func(d *projectaccesstest.Server) { d.SetProjectsDown(true) },
+			http.StatusServiceUnavailable, "temporarily_unavailable", "Dispatch could not be asked whether the token's person sees the projects it names"},
+	} {
+		t.Run(row.what, func(t *testing.T) {
+			t.Parallel()
+			f, d := newLoginsFixture(t)
+			bob := f.machineLogin(t, servedBob, "bob-box")
+			status, body := bob.trade(t, f, "OPEN")
+			f.requireNames(t, status, body, oauthwire.ProjectScopeNamed, []string{"OPEN"}, `{}`)
+			row.change(d.standIn)
+			before := f.count(t, "oauth_access_tokens")
+			status, body = bob.trade(t, f, "OPEN")
+			expectTrade(t, "the renewal while the broker still remembers that OPEN is public", status, body, row.status, row.code, row.says)
+			if row.status != http.StatusOK {
+				expectNothingMinted(t, f.exchangeFixture, "the renewal", before)
+			}
+		})
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestAMachineTradeOfAPersonNotRestrictedKeepsThePersonScope(t *testing.T) {
 	t.Parallel()
@@ -205,6 +241,7 @@ func TestAMachineTradeOfAPersonNotRestrictedKeepsThePersonScope(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			access := newFakeAccess()
 			access.kinds[person] = kind
+			access.public = []string{project}
 			f := newExchangeFixture(t, func(cfg *oauth.Config) {
 				cfg.Exchange.Projects = access
 				cfg.AccessLifetime = time.Hour
@@ -217,7 +254,7 @@ func TestAMachineTradeOfAPersonNotRestrictedKeepsThePersonScope(t *testing.T) {
 			}{
 				{"", nil},
 				{project, []string{project}},
-				{"PRIV " + project, []string{project, "PRIV"}},
+				{"PRIV " + project, []string{project}},
 			} {
 				status, body := f.machineTrade(t, machine, c.asked, key)
 				token := accessTokenOf(t, status, body)
@@ -235,6 +272,7 @@ func TestARestrictedMembersTradeIsRefusedWhenDispatchRefusesOrNamesAnUnknownKind
 	t.Parallel()
 	access := newFakeAccess()
 	access.kinds[person] = projectaccess.MemberRestricted
+	access.public = []string{project}
 	f := newExchangeFixture(t, func(cfg *oauth.Config) { cfg.Exchange.Projects = access })
 	key := newKey(t)
 	machine := f.devBoxToken(t, key, person)
@@ -262,6 +300,7 @@ func TestASelectedAccessClockKeepsTheRestrictedLifetimeClamp(t *testing.T) {
 	selected := clocktest.New(time.Now().UTC().Truncate(time.Second).Add(2 * time.Hour))
 	access := newFakeAccess()
 	access.kinds[person] = projectaccess.MemberRestricted
+	access.public = []string{project}
 	f := newExchangeFixture(t, func(c *oauth.Config) {
 		c.AccessLifetime = time.Hour
 		c.AccessTokenNow, c.IntrospectionNow = selected.Now, selected.Now
