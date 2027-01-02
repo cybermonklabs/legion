@@ -18,9 +18,8 @@ import (
 )
 
 // The sight walk's rows are dealt to its parts by the route list and two tables. The rows that take
-// longest have their part in sightHeavyRows, which measured times decide, except that of GET
-// /api/v1/issues/{key}/decisions: part 2 compares no call without it. Every other row gets one by
-// its turn (sightTurns), so a new row needs no entry. Every row is in exactly one part, and the
+// longest have their part in sightHeavyRows, which measured times decide; every other row gets one
+// by its turn (sightTurns), so a new row needs no entry. Every row is in exactly one part, and the
 // same list of rows always gives the same parts, whatever a runner's load is. sightWalkDeal deals
 // the rows, dealProblems holds a deal to its list of rows (each row in exactly one part, no part
 // empty, no part a row of no list), and sightDealShape holds the deal's shape to what the route
@@ -50,7 +49,7 @@ var sightHeavyRows = map[string]int{
 	"GET /api/v1/issues/{key}/artifacts":      9,
 	"GET /api/v1/issues/{key}/asks":           8,
 	"GET /api/v1/issues/{key}/comments":       9,
-	"GET /api/v1/issues/{key}/decisions":      2,
+	"GET /api/v1/issues/{key}/decisions":      7,
 	"GET /api/v1/issues/{key}/events":         8,
 	"GET /api/v1/issues/{key}/messages":       6,
 	"GET /api/v1/issues/{key}/references":     12,
