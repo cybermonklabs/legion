@@ -361,16 +361,12 @@ test.each([
     grow: (size: number) => "word\n\n".repeat(size),
     full: 20_000,
   },
-])(
-  "$name are written at a cost proportional to their length",
-  (shape) => {
-    const read = new Map<string, PMNode>();
-    const written = parsedWithinCostBounds(`the writing of ${shape.name}`, shape, (body) => {
-      const doc = read.get(body) ?? engine.parseMarkdown(body);
-      read.set(body, doc);
-      return engine.serializeMarkdown(doc);
-    });
-    expect(written.trim()).toBe(shape.grow(shape.full).trim());
-  },
-  300_000
-);
+])("$name are written at a cost proportional to their length", (shape) => {
+  const read = new Map<string, PMNode>();
+  const written = parsedWithinCostBounds(`the writing of ${shape.name}`, shape, (body) => {
+    const doc = read.get(body) ?? engine.parseMarkdown(body);
+    read.set(body, doc);
+    return engine.serializeMarkdown(doc);
+  });
+  expect(written.trim()).toBe(shape.grow(shape.full).trim());
+});
