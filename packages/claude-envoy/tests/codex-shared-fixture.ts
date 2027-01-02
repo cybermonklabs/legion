@@ -114,7 +114,7 @@ export function sharedCodexFixture() {
   })
   const makeSocketDirectory = temporaryDirectories(socketPrefix, {
     root: socketRoot("the shared-Codex fixture's tool socket", (parent) =>
-      socketPathRefusal(join(parent, `${socketPrefix}-XXXXXX`, "codex-envoy-XXXXXX", "tools.sock")),
+      socketPathRefusal(join(parent, `${socketPrefix}-XXXXXX`, "codex-envoy-tools-XXXXXX", "sock")),
     ),
   })
   return {

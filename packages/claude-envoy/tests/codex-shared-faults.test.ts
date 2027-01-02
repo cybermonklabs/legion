@@ -16,7 +16,7 @@ import * as sessionSettings from "@legion/envoy-client/session-settings"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import * as envoyTransport from "@legion/envoy-client/transport"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
-import { restoreEnvironment } from "@legion/test-fixtures/environment"
+import { captureEnvironment, restoreEnvironment } from "@legion/test-fixtures/environment"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import {
@@ -67,6 +67,12 @@ const controlPrefix = "codex-control"
 const controlDirectory = temporaryDirectories(controlPrefix, {
   root: socketRoot("codex-shared-faults.test.ts's control socket", (parent) =>
     socketPathRefusal(join(parent, `${controlPrefix}-XXXXXX`, "control.sock")),
+  ),
+})
+const toolsPrefix = "codex-shared-tools"
+const toolSockets = temporaryDirectories(toolsPrefix, {
+  root: socketRoot("codex-shared-faults.test.ts's tool sockets", (parent) =>
+    socketPathRefusal(join(parent, `${toolsPrefix}-XXXXXX`, "codex-envoy-tools-XXXXXX", "sock")),
   ),
 })
 const readsAnything = process.getuid?.() === 0
@@ -130,10 +136,12 @@ describe("an Envoy tool call under the shared app server", () => {
     const owner = { pid: process.pid, seq: 1, started: null }
     writeFileSync(join(directory, "1.json"), JSON.stringify(owner))
     const handled: unknown[] = []
+    const restore = captureEnvironment(["TMPDIR"])
+    process.env["TMPDIR"] = toolSockets()
     const close = await serveSharedCodexTools(directory, owner, async (call) => {
       handled.push(call)
       return "ok"
-    })
+    }).finally(restore)
     try {
       const signal = AbortSignal.timeout(5_000)
       expect(
@@ -771,7 +779,7 @@ describe("a shared owner's standby startup failures", () => {
       env: {
         PATH: process.env["PATH"] ?? "",
         HOME: directory,
-        TMPDIR: process.env["TMPDIR"] ?? directory,
+        TMPDIR: toolSockets(),
         PLUGIN_DATA: stateDirectory,
         XDG_RUNTIME_DIR: directory,
         ENVOY_CONFIG_FILE: config,
@@ -1269,7 +1277,7 @@ describe("a standby still waiting for ownership when Codex stops the app server"
         env: {
           PATH: process.env["PATH"] ?? "",
           HOME: directory,
-          TMPDIR: process.env["TMPDIR"] ?? directory,
+          TMPDIR: toolSockets(),
           PLUGIN_DATA: stateDirectory,
           XDG_RUNTIME_DIR: directory,
           ENVOY_CONFIG_FILE: config,

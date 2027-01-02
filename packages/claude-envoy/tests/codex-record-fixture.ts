@@ -404,6 +404,13 @@ export function codexConversations() {
       socketPathRefusal(join(root, "codex-record-queue-XXXXXX", "queue.sock")),
     ),
   })
+  const makeToolSockets = temporaryDirectories("codex-record-tools-", {
+    root: socketRoot("the Codex plugin server's tool socket", (root) =>
+      socketPathRefusal(
+        join(root, "codex-record-tools-XXXXXX", "codex-envoy-tools-XXXXXX", "sock"),
+      ),
+    ),
+  })
 
   return (
     thread: string,
@@ -419,6 +426,7 @@ export function codexConversations() {
     } = {},
   ) => {
     const root = makeDirectory()
+    const toolSockets = makeToolSockets()
     const home = join(root, "codex-home")
     const state = join(root, "plugin-data")
     const queue = join(root, "queue")
@@ -753,6 +761,7 @@ exit "$(cat "$call/exit")"
       PATH: process.env["PATH"] ?? "",
       HOME: root,
       XDG_RUNTIME_DIR: root,
+      TMPDIR: toolSockets,
       CODEX_HOME: home,
       PLUGIN_DATA: state,
       ENVOY_NATS_URL: hub.url,

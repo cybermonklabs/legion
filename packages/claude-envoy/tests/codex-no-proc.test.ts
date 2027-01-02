@@ -57,7 +57,7 @@ const PS_ARGS: {
 const { root, moduleRoot, standInPs, noProcPreload, runCodexHook } = noProcFixture()
 const socketDirectory = temporaryDirectories("codex-stop-sock", {
   root: socketRoot("codex-no-proc.test.ts's shared-owner socket", (parent) =>
-    socketPathRefusal(join(parent, "codex-stop-sock-XXXXXX", "codex-envoy-XXXXXX", "tools.sock")),
+    socketPathRefusal(join(parent, "codex-stop-sock-XXXXXX", "codex-envoy-tools-XXXXXX", "sock")),
   ),
 })
 const saved = { ...processReads }
@@ -419,6 +419,7 @@ function startEnvoyChannel(
         HOME: join(data, "home"),
         PATH: process.env["PATH"] ?? "",
         PLUGIN_DATA: data,
+        TMPDIR: socketDirectory(),
         ...NO_TRANSPILER_CACHE,
       },
       stderr: "pipe",
@@ -858,6 +859,7 @@ await runCodexEnvoyServer()
       HOME: join(data, "home"),
       PATH: process.env["PATH"] ?? "",
       PLUGIN_DATA: data,
+      TMPDIR: socketDirectory(),
       ...NO_TRANSPILER_CACHE,
     },
     stdin: "pipe",

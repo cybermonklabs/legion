@@ -266,7 +266,8 @@ private="$(mktemp -d "$runs.$$.$started.XXXXXX")" ||
   unknown "Could not make a folder in /dev/shm for the Codex login and config"
 work="$(mktemp -d)"
 export CODEX_HOME="$work/codex"
-mkdir -p "$CODEX_HOME" "$work"/{first,second,overview} "$private"/{secrets,shell_snapshots}
+export TMPDIR="$work/tmp"
+mkdir -p "$CODEX_HOME" "$TMPDIR" "$work"/{first,second,overview} "$private"/{secrets,shell_snapshots}
 ln -s -- "$private"/{auth.json,config.toml,.credentials.json,secrets,shell_snapshots} "$CODEX_HOME"
 socket="envoy-smoke-${work##*.}"
 trap cleanup EXIT
