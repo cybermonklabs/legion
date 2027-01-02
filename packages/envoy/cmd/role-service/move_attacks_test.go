@@ -71,7 +71,7 @@ func TestARoleOfLegionKeepsTheSmallGroupBackWhateverTheFirstReadingSays(t *testi
 			onStack(t, func(t *testing.T, r *moveRig) {
 				r.world.Group = bus.RoleGroupSmall
 				for store := range 2 {
-					r.world.Notes.Put(store, bus.RoleGroupSmall, roles.Group{Side: roles.GroupListener, Number: 7, Roles: []string{"ACME.reviewer", "INFRA.legion-infra-12-architect"}})
+					r.world.Notes.Put(store, bus.RoleGroupSmall, roles.Group{Side: roles.GroupListener, Number: 7, Roles: []string{"ACME.reviewer", "legion-infra-12-architect"}})
 				}
 				end := r.callSilentAtFirst(first.stores, append([]string{"--group=small"}, toService[1:]...)...)
 				if end.word != "blocked" || r.writes != 0 {

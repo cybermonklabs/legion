@@ -339,7 +339,7 @@ func TestARoleOfLegionKeepsTheSmallGroupFromTheRoleService(t *testing.T) {
 		r.world.Group = bus.RoleGroupSmall
 		small := func(side roles.GroupSide, started time.Time, number uint64) {
 			for store := range 2 {
-				record := roles.Group{Side: side, Number: number, StartedAt: started, Roles: []string{"ACME.reviewer", "INFRA.legion-infra-12-architect"}}
+				record := roles.Group{Side: side, Number: number, StartedAt: started, Roles: []string{"ACME.reviewer", "legion-infra-12-architect"}}
 				if !started.IsZero() {
 					record.Goal = roles.GroupService
 				}
@@ -350,7 +350,7 @@ func TestARoleOfLegionKeepsTheSmallGroupFromTheRoleService(t *testing.T) {
 		small(roles.GroupListener, time.Time{}, 7)
 		end := r.call(there...)
 		require.Equal(t, "blocked", end.word, end.out)
-		require.Contains(t, end.out, "INFRA.legion-infra-12-architect")
+		require.Contains(t, end.out, "legion-infra-12-architect")
 		require.NotContains(t, end.out, "ACME.reviewer")
 		require.Zero(t, r.writes)
 
