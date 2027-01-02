@@ -213,7 +213,7 @@ func linksOut(created, kinds string) string {
 			  and (r.to_kind <> 'block' or ` + unhiddenKind(BlockNodeKind, `block_target.node_id`, closureSeen) +
 		` and ` + unhiddenKind(string(ItemAsk), `block_target.ask_id`, closureSeen) + `)
 			  and (r.to_kind not in ` + itemBlockKinds + ` or ` + VisibleEnd(itemBlockTargets, `r.to_kind`, `r.to_id`, true, closureSeen) + `)
-		)` + oneRowPerNode(`not exists (select 1 from own x where x.kind = f.node_kind and x.id = f.node_id)`, movedDocument)
+		)` + oneRowPerNode(`(f.node_kind, f.node_id) not in (select x.kind, x.id from own x where x.id is not null)`, movedDocument)
 }
 
 const citingBlock = `holder.ref_key || '#' || r.block_id`

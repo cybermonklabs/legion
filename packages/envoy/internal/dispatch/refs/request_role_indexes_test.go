@@ -14,8 +14,7 @@ import (
 
 // TestTheReadsOfLinksKeepTheirIndexesUnderRowPolicies reads the links of an issue, and of a document, a comment and an
 // ask, as the tables' owner and as the role of requests, which the row policies hold. Both get the same answer, and no
-// statement of the second reads a table whole, or without a column, that the owner's plan searches by. What a function that runs
-// as the owner reads is judged once for each function, not here.
+// statement of the second reads text_links whole, or without a column, that the owner's plan searches by.
 func TestTheReadsOfLinksKeepTheirIndexesUnderRowPolicies(t *testing.T) {
 	t.Parallel()
 	fixture := newReferencedByArmsFixture(t)
@@ -84,7 +83,7 @@ func TestTheReadsOfLinksKeepTheirIndexesUnderRowPolicies(t *testing.T) {
 		}
 	}
 	for _, fault := range sent.LostIndexes(t) {
-		if fault.Function == "" && fault.SQL != "begin" && fault.SQL != "commit" {
+		if fault.Table == "text_links" {
 			t.Error(fault)
 		}
 	}

@@ -895,7 +895,7 @@ func edgesTargetCounts(t *testing.T, q store.Queryer, query Query) map[string]in
 	for _, table := range edgesLinkTables {
 		var count int
 		if err := q.QueryRow(context.Background(), `select count(*) from `+table+`
-			where (to_kind = $1 and to_id = $2) or (to_kind = $3 and to_id in (`+blocks+`))`,
+			where (to_kind = $1 and to_id = $2) or (`+graphstore.FactKindSQL("to_kind", "to_id")+` = $3 and to_id in (`+blocks+`))`,
 			query.Kind, query.ID, blockKind, query.ID).Scan(&count); err != nil {
 			t.Fatalf("count the rows of %s that end at %s %s or at one of its current blocks: %v", table, query.Kind, query.ID, err)
 		}
@@ -939,7 +939,7 @@ func blockLinkCounts(t *testing.T, q store.Queryer, subject edgesSubject) map[st
 	rows, err := q.Query(context.Background(), `
 		select link, count(*) filter (where to_id = any($2)), count(*) filter (where not to_id = any($2))
 		from (
-			select 'text_links', to_id from text_links where to_kind = $1
+			select 'text_links', to_id from text_links where `+graphstore.FactKindSQL("to_kind", "to_id")+` = $1
 			union all select 'comments', replies_to_block from comments
 			where replies_to_block is not null
 			and $1 = case when replies_to_block like 'ask/%' then 'ask_block' else 'comment_block' end
