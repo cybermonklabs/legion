@@ -5,14 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -22,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func highestTuple(t *testing.T, database *store.Store) int64 {
@@ -367,8 +364,6 @@ func TestAStaleWriteCannotAssertAParentANewerEditReplaced(t *testing.T) {
 	requireTheVersionWriteIsFenced(t, database, service)
 	requireTheUploadIsFenced(t, database, service)
 	requireTheTickIsFenced(t, database, service)
-	requireTheBackfillIsFenced(t, database)
-
 }
 
 func nextVersionRow(t *testing.T, database *store.Store, artifactID, markdown string) int {
@@ -411,17 +406,6 @@ func requireWaitingAtTheOwner(t *testing.T, writer, running string) {
 	}
 	if strings.Contains(running, "document_blocks ") || strings.Contains(running, "block_refs") || strings.Contains(running, "graph_") {
 		t.Errorf("%s waits at %q, a projection or store write: the owner comes before any of them", writer, running)
-	}
-}
-
-func requireWaitingAtTheOwedRow(t *testing.T, writer, running string) {
-	t.Helper()
-	t.Logf("%s waits behind the held document_block_versions row at: %s", writer, running)
-	if !strings.Contains(running, "document_block_versions") {
-		t.Errorf("%s waits at %q, want it waiting at the document_block_versions row", writer, running)
-	}
-	if strings.Contains(running, "document_blocks ") || strings.Contains(running, "block_refs") || strings.Contains(running, "graph_") {
-		t.Errorf("%s waits at %q, a projection or store write: the fence must be reached before any of them", writer, running)
 	}
 }
 
@@ -606,97 +590,4 @@ func requireTheTickIsFenced(t *testing.T, database *store.Store, service *Servic
 	}
 	<-ticked
 	requireNothingBelowTheRevision(t, database, writer, fenced, before, own, newer)
-}
-
-func requireTheBackfillIsFenced(t *testing.T, database *store.Store) {
-	t.Helper()
-	ctx := context.Background()
-	const writer = "the backfill command (graphcensus.Backfill)"
-	const own, newer = 1, 2
-	var document, refKey string
-	if err := database.Pool.QueryRow(ctx, `
-		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-		values ('CORE-1', 'CORE', 'fenced-backfill', 'fenced-backfill.md', 'doc', false, '{"kind":"user","id":"alice"}')
-		returning id::text, ref_key
-	`).Scan(&document, &refKey); err != nil {
-		t.Fatalf("create the backfill's document: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		insert into artifact_versions (artifact_id, number, markdown, authors)
-		values ($1, $2, 'Written before the store existed.', '[{"kind":"user","id":"alice"}]')
-	`, document, own); err != nil {
-		t.Fatalf("write version %d of the backfill's document: %v", own, err)
-	}
-	for _, blockID := range []string{"deleted", "kept"} {
-		if _, err := database.Pool.Exec(ctx, `
-			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
-			values ($1::uuid, $2, $3, 'paragraph', '', $4, $5, now())
-		`, document, blockID, refKey+"#"+blockID, "Block "+blockID+".", own); err != nil {
-			t.Fatalf("write block %s of the backfill's document: %v", blockID, err)
-		}
-	}
-	deleted, kept := refKey+"#deleted", refKey+"#kept"
-
-	holder, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the version write the backfill races: %v", err)
-	}
-	defer holder.Rollback(ctx)
-	for _, statement := range []struct {
-		what, sql string
-		args      []any
-	}{
-		{"take the owed row", `select 1 from document_block_versions where artifact_id = $1 for no key update`, []any{document}},
-		{"write version 2", `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, $2, 'Version 2 drops a block.', '[{"kind":"user","id":"alice"}]')`, []any{document, newer}},
-		{"store version 2 as the revision", `update document_block_versions set version = $2 where artifact_id = $1`, []any{document, newer}},
-		{"delete the block version 2 drops", `delete from document_blocks where artifact_id = $1 and block_id = 'deleted'`, []any{document}},
-	} {
-		if _, err := holder.Exec(ctx, statement.sql, statement.args...); err != nil {
-			t.Fatalf("the version write could not %s: %v", statement.what, err)
-		}
-	}
-
-	const application = "fenced-backfill"
-	backfiller := storetest.SingleConnectionNamed(t, database, application)
-	type backfillAnswer struct {
-		report graphcensus.BackfillReport
-		err    error
-	}
-	answered := make(chan backfillAnswer, 1)
-	go func() {
-		report, err := graphcensus.Backfill(ctx, backfiller, io.Discard)
-		answered <- backfillAnswer{report, err}
-	}()
-	pid := storetest.LockWaitingBackend(t, database, application, answered)
-	if early, done := storetest.WaitForQueuedBehind(t, holder, pid, answered); done {
-		t.Fatalf("%s answered (report %#v, err %v) without waiting on the owed row", writer, early.report, early.err)
-	}
-	requireWaitingAtTheOwedRow(t, writer, statementOf(t, database, pid))
-	if err := holder.Commit(ctx); err != nil {
-		t.Fatalf("commit the version write the backfill races: %v", err)
-	}
-	answer := testwait.Receive(t, writer+" to finish once the owed row was released", answered)
-	if answer.err != nil {
-		t.Fatalf("%s: %v", writer, answer.err)
-	}
-
-	var nodes, tuples int64
-	if err := database.Pool.QueryRow(ctx, `
-		select (select count(*) from graph_nodes where kind = $1 and id = $2),
-		       (select count(*) from graph_tuples where from_kind = $1 and from_id = $2)
-	`, refs.BlockNodeKind, deleted).Scan(&nodes, &tuples); err != nil {
-		t.Fatalf("read what the store holds of %s: %v", deleted, err)
-	}
-	if nodes != 0 || tuples != 0 {
-		t.Errorf("%s committed %d node(s) and %d tuple(s) for block %s at version %d, below the stored revision %d, which deleted it while the backfill waited",
-			writer, nodes, tuples, deleted, own, newer)
-	}
-	held, err := graphstore.CurrentOut(ctx, database.Pool, refs.BlockNodeKind, kept, []string{graphstore.TupleInDocument})
-	if err != nil {
-		t.Fatalf("read the document %s is in: %v", kept, err)
-	}
-	if len(held) != 1 || held[0].ToID != refKey {
-		t.Errorf("%s left block %s, which version %d kept, in %+v, want one in_document tuple to %s: the race proves nothing if the backfill wrote no block",
-			writer, kept, newer, held, refKey)
-	}
 }

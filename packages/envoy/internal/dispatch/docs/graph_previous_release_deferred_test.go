@@ -2,7 +2,6 @@ package docs
 
 import (
 	"context"
-	"io"
 	"testing"
 	"time"
 
@@ -26,12 +25,11 @@ func TestADeferredVersionThePreviousReleaseIndexesReachesTheStore(t *testing.T) 
 	`); err != nil {
 		t.Fatalf("seed the comments and the route: %v", err)
 	}
-	if _, err := graphcensus.Backfill(ctx, database, io.Discard); err != nil {
-		t.Fatalf("backfill the comments and the route: %v", err)
-	}
+	writeCommentNodes(t, database)
 
 	document := writeDocumentThroughTheRequestPath(t, service, database, "deferred", deferredList(deferredItems))
 	settle(t, database, document)
+	writeObjectNodes(t, database)
 	if rows := countRows(t, database, "document_blocks", document); rows != 0 {
 		t.Fatalf("the request wrote %d block rows, want none: the document is past the in-request bound and this test proves nothing", rows)
 	}

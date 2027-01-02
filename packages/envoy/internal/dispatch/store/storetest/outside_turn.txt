@@ -47,15 +47,7 @@ internal/dispatch/docs.(*Service).windowItem
 internal/dispatch/docs.(*roomLockWaits).tryUnderLock
 internal/dispatch/docs.(*settlement).run
 internal/dispatch/docs.drainCopiedBatch
-internal/dispatch/graphcensus.StateOrphanedGone
-internal/dispatch/graphcensus.StateStaleLensesGone
-internal/dispatch/graphcensus.markStaleBatch
-internal/dispatch/graphcensus.writeBlockBatch
-internal/dispatch/graphcensus.writeBlockRefBatch
 internal/dispatch/graphcensus.writeCommentBatch
-internal/dispatch/graphcensus.writeEndedPreventions
-internal/dispatch/graphcensus.writeObjectBatch
-internal/dispatch/graphcensus.writeScopeBatch
 internal/dispatch/mergebot/mergebotstore.(*Store).RecordGroup
 internal/dispatch/mergebot/mergebotstore.(*Store).transition
 internal/dispatch/mergewindow.publicationJournal.reserveCheckWrite

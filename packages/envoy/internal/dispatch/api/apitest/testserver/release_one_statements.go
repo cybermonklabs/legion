@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/filltest"
@@ -26,9 +25,6 @@ func (rig *ReleaseOneRig) PassEachJob(t *testing.T) {
 	ctx := context.Background()
 	if err := api.ServerSettleOwedDeliveriesForTest(rig.Served, ctx); err != nil {
 		t.Errorf("the delivery sweep's pass: %v", err)
-	}
-	if _, err := graphcensus.WriteOwedObjectNodes(ctx, rig.Database, 1); err != nil {
-		t.Errorf("the graph census's object nodes: %v", err)
 	}
 	recorder, ok := api.ServerDepsForTest(rig.Served).Docs.(ContentWriteRecorder)
 	if !ok {

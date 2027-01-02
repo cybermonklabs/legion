@@ -6,17 +6,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -65,7 +65,7 @@ func TestAPatchForARunThatChangesNoFieldNamesNoChange(t *testing.T) {
 	}
 }
 
-func TestAPatchForARunGivesAnIssueWithNoNodeTheNodeTheBackfillGivesIt(t *testing.T) {
+func TestAPatchForARunGivesAnIssueWithNoNodeTheNodeOfItsRow(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	server := testserver.DirectServer(deps)
@@ -119,15 +119,22 @@ func TestAPatchForARunGivesAnIssueWithNoNodeTheNodeTheBackfillGivesIt(t *testing
 		return node, strings.Join(append([]string{row}, lines...), "\n"), len(lines)
 	}
 
-	takeNode("before the backfill")
-	if _, err := graphcensus.Backfill(ctx, database, io.Discard); err != nil {
-		t.Fatalf("backfill: %v", err)
+	takeNode("before the node of its row is written")
+	var creator model.Actor
+	var createdAt time.Time
+	if err := database.Pool.QueryRow(ctx, `select created_by, created_at from issues where key = $1`, issue).Scan(&creator, &createdAt); err != nil {
+		t.Fatalf("read who created the issue and when: %v", err)
 	}
-	backfilled, backfilledShape, stated := shape("the backfill wrote")
-	t.Logf("the issue's node as the backfill writes it:\n%s", backfilledShape)
-	if !backfilled.MadeBy.SameAs(alice) || backfilled.SourceEvent != graphstore.NoEvent || stated != 3 {
-		t.Fatalf("the backfill made the issue's node by %+v under event %d, stating %d base attributes, want alice, its creator, at the sentinel, stating its visibility, state and project",
-			backfilled.MadeBy, backfilled.SourceEvent, stated)
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		return graphstore.Write(ctx, tx, []graphstore.Node{graphstore.IssueNode(issue, "RON", creator, createdAt)}, nil)
+	}); err != nil {
+		t.Fatalf("write the node of the issue's row: %v", err)
+	}
+	ofRow, ofRowShape, stated := shape("of its row")
+	t.Logf("the node of the issue's row:\n%s", ofRowShape)
+	if !ofRow.MadeBy.SameAs(alice) || ofRow.SourceEvent != graphstore.NoEvent || stated != 3 {
+		t.Fatalf("the node of the issue's row is made by %+v under event %d, stating %d base attributes, want alice, its creator, at the sentinel, stating its visibility, state and project",
+			ofRow.MadeBy, ofRow.SourceEvent, stated)
 	}
 	takeNode("as the older pod left it")
 
@@ -140,8 +147,8 @@ func TestAPatchForARunGivesAnIssueWithNoNodeTheNodeTheBackfillGivesIt(t *testing
 	}
 	node, patchedShape, _ := shape("the PATCH wrote")
 	t.Logf("the issue's node as the PATCH writes it:\n%s", patchedShape)
-	if patchedShape != backfilledShape {
-		t.Errorf("the PATCH under the run made the issue's node\n%s\nwant the node the backfill makes of the same row\n%s", patchedShape, backfilledShape)
+	if patchedShape != ofRowShape {
+		t.Errorf("the PATCH under the run made the issue's node\n%s\nwant the node of its row\n%s", patchedShape, ofRowShape)
 	}
 	if node.SourceEvent == graphstore.NoEvent {
 		t.Errorf("the PATCH left the issue's node at the sentinel, want it caused by the PATCH's issue.updated")

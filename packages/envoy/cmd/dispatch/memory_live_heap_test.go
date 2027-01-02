@@ -144,7 +144,7 @@ func TestCollectionsSkipsALogLineInsideATraceLine(t *testing.T) {
 }
 
 // TestPassInFindsEachLineOfThePasses writes the block-index pass's tick, its
-// reconciliation error, a skipped document's error and the object pass's line with each handler a
+// reconciliation error, a skipped document's error and the moved posts' line with each handler a
 // build of the server writes them with, at the start of a line and inside a collection's trace line under
 // GODEBUG=gctrace=1: passIn finds each one written after the window opened, and neither
 // a tick written before it nor another line.
@@ -157,7 +157,7 @@ func TestPassInFindsEachLineOfThePasses(t *testing.T) {
 		tick := form.line(t, opened.Add(time.Second), slog.LevelInfo, "dispatch: block index", slog.Int("documents", 3), slog.Int("items", 7))
 		failed := form.line(t, opened.Add(time.Second), slog.LevelError, "dispatch: block index reconciliation", slog.String("error", "context deadline exceeded"))
 		skipped := form.line(t, opened.Add(time.Second), slog.LevelError, "dispatch: block index skipped a document it could not index", slog.String("document", "INFRA-1/spec"), slog.String("error", "unknown node"))
-		objects := form.line(t, opened.Add(time.Second), slog.LevelInfo, "dispatch: object pass", slog.Int("object_nodes", 1))
+		moved := form.line(t, opened.Add(time.Second), slog.LevelInfo, "dispatch: moved posts", slog.Int("comment_nodes", 1))
 		before := form.line(t, opened.Add(-time.Second), slog.LevelInfo, "dispatch: block index", slog.Int("documents", 3), slog.Int("items", 7))
 		other := form.line(t, opened.Add(time.Second), slog.LevelInfo, "dispatch: listening", slog.String("addr", "127.0.0.1:8766"))
 		for _, row := range []struct {
@@ -170,8 +170,8 @@ func TestPassInFindsEachLineOfThePasses(t *testing.T) {
 			{"the reconciliation error inside a collection's line", inside(failed), true},
 			{"a skipped document", skipped, true},
 			{"a skipped document inside a collection's line", inside(skipped), true},
-			{"the object pass", objects, true},
-			{"the object pass inside a collection's line", inside(objects), true},
+			{"the moved posts' tick", moved, true},
+			{"the moved posts' tick inside a collection's line", inside(moved), true},
 			{"a tick before the window opened", before + inside(before), false},
 			{"another line of the server", other + inside(other), false},
 		} {

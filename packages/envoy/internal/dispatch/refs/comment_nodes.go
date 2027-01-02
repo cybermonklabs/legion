@@ -171,15 +171,12 @@ func scanCommentRows(rows pgx.Rows) ([]commentRow, error) {
 }
 
 type CommentWrite struct {
-	Nodes          []graphstore.Node
-	Tuples         []graphstore.Tuple
-	ids            []string
-	baseAttributes int64
+	Nodes  []graphstore.Node
+	Tuples []graphstore.Tuple
+	ids    []string
 }
 
 func (w CommentWrite) Comments() int { return len(w.ids) }
-
-func (w CommentWrite) BaseAttributes() int64 { return w.baseAttributes }
 
 func (w CommentWrite) Queue(b *store.WriteBatch) {
 	graphstore.QueueWrite(b, w.Nodes, w.Tuples)
@@ -209,10 +206,6 @@ func commentWriteOf(batch []commentRow) CommentWrite {
 			write.Tuples = append(write.Tuples, facts...)
 		}
 		write.ids = append(write.ids, row.id)
-		write.baseAttributes += 2
-		if row.project != "" || len(row.parties) > 0 {
-			write.baseAttributes++
-		}
 	}
 	return write
 }
