@@ -179,13 +179,19 @@ type searchResultsFixture struct {
 	oldest   map[string]string
 }
 
-const searchResultsItem = `
+var searchResultsItem = searchResultsItemWith("")
+
+func searchResultsItemWith(join string) string {
+	return `
 			from generate_series(1, $4::int) n
 			cross join lateral (
 			  select case when n % 2 = 1 then $1::text else $2::text end as key,
 			         jsonb_build_object('kind', 'user', 'id', case when n % 4 = 0 then 'bob' else 'alice' end) as author,
 			         $3::timestamptz + make_interval(mins => n) as at
-			) item`
+			) item
+			` + join + `
+			where item.key = $5`
+}
 
 func searchResultsVectorSQL(dimension, n string) string {
 	return apitest.PairVectorSQL("("+dimension+") + 1",
@@ -241,7 +247,9 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 	defer stop()
 	apitest.CreateTestProject(t, handler, searchResultsProjects[:]...)
 	ctx := context.Background()
-	items := []any{searchResultsProjects[0], searchResultsProjects[1], searchResultsBase, searchResultsItems}
+	itemsOf := func(project string) []any {
+		return []any{searchResultsProjects[0], searchResultsProjects[1], searchResultsBase, searchResultsItems, project}
+	}
 	type corpusStep struct {
 		what, statement string
 		arguments       []any
@@ -268,55 +276,53 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 		})
 		return written.RowsAffected(), err
 	}
-	if err := write([]corpusStep{
-		{"the issues", `
+	const each = searchResultsItems / int64(len(searchResultsProjects))
+	written := make(chan error)
+	beside := func(steps ...corpusStep) {
+		go func() { written <- write(steps, rows) }()
+	}
+	for _, project := range searchResultsProjects {
+		beside(corpusStep{"the issues", `
 			insert into issues (key, project_key, number, title, status, created_by, rank, created_at, updated_at)
 			select item.key || '-' || n, item.key, n,
 			       case when n = 1 then 'Wombat wombat wombat census' else 'Wombat census ' || n end,
 			       case when n % 3 = 0 then 'done' else 'todo' end, item.author, lpad(n::text, 20, '0'), item.at, item.at` +
-			searchResultsItem, items, searchResultsItems},
-	}, rows); err != nil {
+			searchResultsItem, itemsOf(project), each})
+	}
+	if err := errors.Join(<-written, <-written); err != nil {
 		t.Fatal(err)
 	}
-	messages := make(chan error, 1)
-	go func() {
-		messages <- write([]corpusStep{
-			{"the messages", `
+	for _, project := range searchResultsProjects {
+		items := itemsOf(project)
+		beside(corpusStep{"the messages", `
 			insert into messages (issue_key, author, body, created_at)
 			select item.key || '-' || n, item.author,
 			       case when n = 1 then 'Tapir tapir tapir.' else 'A tapir sighting, ' || n || '.' end, item.at` +
-				searchResultsItem, items, searchResultsItems},
-		}, rows)
-	}()
-	err := write([]corpusStep{
-		{"the documents", `
+			searchResultsItem, items, each})
+		beside(corpusStep{"the documents", `
 			insert into artifacts (project_key, issue_key, slug, name, kind, created_by, created_at)
 			select item.key, case when n % 4 in (1, 2) then item.key || '-' || n end,
 			       'ibex-notes-' || n, 'Ibex notes ' || n || '.md', 'doc', item.author, item.at` +
-			searchResultsItem, items, searchResultsItems},
-		{"their versions", `
+			searchResultsItem, items, each},
+			corpusStep{"their versions", `
 			insert into artifact_versions (artifact_id, number, markdown, authors, created_at)
 			select a.id, 1, case when a.slug = 'ibex-notes-1' then E'# Ibex notes\n\nIbex ibex ibex.\n'
 			                     else '# Notes ' || split_part(a.slug, '-', 3) || E'\n\nAn ibex sighting.\n' end,
 			       '[]', a.created_at
-			from artifacts a where a.slug like 'ibex-notes-%'
-		`, nil, searchResultsItems},
-		{"the comments", `
+			from artifacts a where a.slug like 'ibex-notes-%' and a.project_key = $1
+		`, []any{project}, each},
+			corpusStep{"the comments", `
 			insert into comments (issue_key, artifact_id, author, body, created_at)
 			select case when n % 4 <> 3 then item.key || '-' || n end, a.id, item.author,
 			       case when n = 1 then 'Okapi okapi okapi.' else 'An okapi sighting, ' || n || '.' end, item.at` +
-			searchResultsItem + `
-			left join artifacts a on n % 4 = 3 and a.slug = 'ibex-notes-' || n
-		`, items, searchResultsItems},
-		{"the asks", `
+				searchResultsItemWith(`left join artifacts a on n % 4 = 3 and a.slug = 'ibex-notes-' || n`), items, each},
+			corpusStep{"the asks", `
 			insert into asks (issue_key, artifact_id, author, question, created_at)
 			select case when n % 4 <> 3 then item.key || '-' || n end, a.id, item.author,
 			       case when n = 1 then 'Quokka quokka quokka?' else 'A quokka count, ' || n || '?' end, item.at` +
-			searchResultsItem + `
-			left join artifacts a on n % 4 = 3 and a.slug = 'ibex-notes-' || n
-		`, items, searchResultsItems},
-	}, rows)
-	if err := errors.Join(err, <-messages); err != nil {
+				searchResultsItemWith(`left join artifacts a on n % 4 = 3 and a.slug = 'ibex-notes-' || n`), items, each})
+	}
+	if err := errors.Join(<-written, <-written, <-written, <-written); err != nil {
 		t.Fatal(err)
 	}
 	withEmbeddingsGraphsBuiltAfter(t, ctx, database, func() {
@@ -712,22 +718,21 @@ func searchAnswersMainsRowsOnTheOneKeywordList(t *testing.T, fixture searchResul
 		// reference locks embeddings against every other reader (readMeaningReferences).
 		original := reference(t, key)
 		var reading sync.Mutex
+		var whole *apitest.StatementAnswer
 		var added []string
-		var addedRead bool
-		addedOf := func(t *testing.T) []string {
+		wholeOf := func(t *testing.T) (apitest.StatementAnswer, []string) {
 			t.Helper()
 			reading.Lock()
 			defer reading.Unlock()
-			if !addedRead {
-				whole := parameters
-				(*searchkit.SearchParametersLimitForTest(&whole)) = 1 << 20
-				reachable := apitest.ReadStatementAnswer(t, ctx, fixture.database, live,
-					testserver.Bm25ReadAnswered(t, ctx, fixture.database, whole, bind(whole)), settings)
-				requireWholeAnswer(t, reachable)
-				added = re9AddedIssues(t, ctx, fixture.database, reachable.Items, original.Items, (*searchkit.SearchParametersTextForTest(&parameters)))
-				addedRead = true
+			if whole == nil {
+				unpaged := parameters
+				(*searchkit.SearchParametersLimitForTest(&unpaged)) = 1 << 20
+				answer := apitest.ReadStatementAnswer(t, ctx, fixture.database, live,
+					testserver.Bm25ReadAnswered(t, ctx, fixture.database, unpaged, bind(unpaged)), settings)
+				added = re9AddedIssues(t, ctx, fixture.database, answer.Items, original.Items, (*searchkit.SearchParametersTextForTest(&parameters)))
+				whole = &answer
 			}
-			return added
+			return *whole, added
 		}
 		for _, offset := range offsetsOf(filter) {
 			t.Run(fmt.Sprintf("%s, %s, %s, offset %d", statement.name, scope, filter.name, offset), func(t *testing.T) {
@@ -735,7 +740,8 @@ func searchAnswersMainsRowsOnTheOneKeywordList(t *testing.T, fixture searchResul
 				page := parameters
 				(*searchkit.SearchParametersOffsetForTest(&page)) = offset
 				arguments := testserver.Bm25ReadAnswered(t, ctx, fixture.database, page, bind(page))
-				added := addedOf(t)
+				reachable, added := wholeOf(t)
+				requireWholeAnswer(t, reachable)
 				want := original.Page(offset, (*searchkit.SearchParametersLimitForTest(&page)))
 				if !statement.meaning && *searchkit.SearchParametersKindsForTest(&page) == 0 && testserver.SearchPathOf(t, fixture.database, page) == searchkit.SearchBM25WideForTest {
 					want.Reachable = min(want.Total, searchkit.SearchKeywordListRows)
