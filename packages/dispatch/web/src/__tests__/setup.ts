@@ -77,15 +77,26 @@ afterEach(() => {
   }
 });
 
-const TODAYS_CONVERSATION_KEYS = ["alice", "bob", "carol"].map(
-  (login) => `dispatch.conversation.page:${login}`
-);
+const TEST_LOGINS = ["alice", "bob", "carol"];
+
+const TODAYS_CONVERSATION_KEYS = TEST_LOGINS.map((login) => `dispatch.conversation.page:${login}`);
+
+const ISSUE_PAGE_KEYS = TEST_LOGINS.map((login) => `dispatch.issue.page:${login}`);
+
+const todaysIssuePageKeys = new Set<string>();
 
 beforeEach(() => {
   for (const key of TODAYS_CONVERSATION_KEYS) window.localStorage.setItem(key, "today");
+  for (const key of ISSUE_PAGE_KEYS) {
+    if (window.localStorage.getItem(key) !== null) continue;
+    window.localStorage.setItem(key, "tabs");
+    todaysIssuePageKeys.add(key);
+  }
 });
 afterEach(() => {
   for (const key of TODAYS_CONVERSATION_KEYS) window.localStorage.removeItem(key);
+  for (const key of todaysIssuePageKeys) window.localStorage.removeItem(key);
+  todaysIssuePageKeys.clear();
 });
 
 class WebSocketStub {
