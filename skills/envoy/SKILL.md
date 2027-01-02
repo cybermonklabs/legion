@@ -96,6 +96,7 @@ A lookup, publish or delivery failure does not release a role claim. The role-cl
 | `pr.<n>` with `closed` and `merged: true` | The pull request merged. Read `merge_commit_sha`. |
 | `merge_state` | The pull request head conflicts with its base. Each session subscribed to `pr.<n>.>` gets one event per conflicting head in its own inbox. |
 
+Read `skill://envoy/references/wait-commands.md` before a shell script waits for checks or a GitHub event.
 Read `skill://envoy/references/check-settlement.md` before you write or review code that orders settlements of one commit.
 
 ## Roles and team topics
