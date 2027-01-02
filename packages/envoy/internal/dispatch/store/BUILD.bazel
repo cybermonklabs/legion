@@ -94,6 +94,7 @@ _GENERATED_SQL = [
 _DELIVERY_COLUMNS = [
     "TestAChangedEventKeepsItsDeliveryAndRefreshesItsSchedule",
     "TestAControllerFeedEventHasItsStateAndItsPlaceInTheQueue",
+    "TestAnEditBesideAnOpenSettlementPutsNoSentEventBackInTheQueue",
     "TestTheColumnDropRefusesADatabaseWhoseOlderSearchWorkWaits",
     "TestTheColumnDropRefusesAHeldReaderWithoutPartialChange",
     "TestTheEventLogHoldsNoDeliveryColumn",
