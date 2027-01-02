@@ -199,6 +199,7 @@ func TestABlockReadsAndWritesAloneAsInItsDocument(t *testing.T) {
 		written := writeOne(t, codec, doctext.Run{Blocks: whole.Blocks, Place: doctext.Whole})
 		labels := pmdoc.FootnoteDefinitionLabels(documentOf(whole.Blocks))
 		var parts []string
+		var offsets []pmdoc.BlockOffset
 		var counts doctext.Counts
 		for index, block := range whole.Blocks {
 			run := doctext.Run{Blocks: []*pmdoc.Node{block}, Place: doctext.Inside, Footnotes: labels, Before: whole.Blocks[:index]}
@@ -212,6 +213,11 @@ func TestABlockReadsAndWritesAloneAsInItsDocument(t *testing.T) {
 				continue
 			}
 			parts = append(parts, alone.Markdown)
+			for _, offset := range alone.Offsets {
+				offset.From += written.Starts[index]
+				offset.To += written.Starts[index]
+				offsets = append(offsets, offset)
+			}
 			piece.Markdown = alone.Markdown
 			read := readOne(t, codec, piece)
 			if read.Refused != nil || read.Open {
@@ -222,6 +228,9 @@ func TestABlockReadsAndWritesAloneAsInItsDocument(t *testing.T) {
 		}
 		if joined := strings.Join(parts, "\n"); joined != written.Markdown {
 			t.Errorf("%s: the blocks written alone make %q, want %q", name, joined, written.Markdown)
+		}
+		if !reflect.DeepEqual(offsets, written.Offsets) {
+			t.Errorf("%s: the offsets of the blocks written alone are %+v, want %+v", name, offsets, written.Offsets)
 		}
 		if again := readOne(t, codec, doctext.Piece{Markdown: written.Markdown, Source: doctext.Stored, Place: doctext.Whole}); counts.Elements != again.Counts.Elements {
 			t.Errorf("%s: the blocks alone count %d elements, want the document's %d", name, counts.Elements, again.Counts.Elements)

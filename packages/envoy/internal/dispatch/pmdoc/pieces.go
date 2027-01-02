@@ -350,14 +350,15 @@ func (form PieceForm) standInsBefore(before []*Node) []*Node {
 	}
 	stands := []*Node{standInParagraph()}
 	for _, block := range before {
+		stand := standInParagraph()
 		switch {
 		case isList(block):
-			item := &Node{Type: "list_item", Attrs: Attrs{Core: tightListItemCore}, Children: []*Node{standInParagraph()}}
-			block = &Node{Type: block.Type, Attrs: block.Attrs, Children: []*Node{item}}
-		case markerClass(block) != blockEmptyParagraph:
-			block = standInParagraph()
+			item := &Node{Type: "list_item", Attrs: Attrs{Core: tightListItemCore}, Children: []*Node{stand}}
+			stand = &Node{Type: block.Type, Attrs: Attrs{Core: block.Attrs.Core}, Children: []*Node{item}}
+		case markerClass(block) == blockEmptyParagraph:
+			stand = &Node{Type: "paragraph"}
 		}
-		stands = append(stands, block)
+		stands = append(stands, stand)
 	}
 	return stands
 }

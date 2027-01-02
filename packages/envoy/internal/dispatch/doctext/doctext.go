@@ -15,8 +15,9 @@ import (
 const EditorWriter = 1001
 
 // The errors of a Codec's method. The method then answers for no piece and no run, so a caller stores
-// nothing and passes the error on. ErrNoAnswer holds for both others. A call that ends in ErrLimit
-// ends in it again. A call that ends in ErrUnavailable can be made again later.
+// nothing and passes the error on. ErrNoAnswer holds for both others. ErrLimit says that the call
+// passed its limit of time or memory: the same call can pass it again, and a busy machine can also be
+// the cause. A call that ends in ErrUnavailable can be made again later.
 var (
 	ErrNoAnswer    = errors.New("the code that reads and writes Markdown gave no answer")
 	ErrLimit       = fmt.Errorf("%w: the call passed its limit of time or memory", ErrNoAnswer)
