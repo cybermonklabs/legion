@@ -75,6 +75,7 @@ func markEvents(event *model.Event) (int, []model.Event) {
 type markDismissals struct {
 	dismiss, restore inboxDismissRows
 	read             []string
+	readReplies      []string
 	issues, asks     []string
 	cutoffs          []*string
 }
@@ -218,7 +219,7 @@ func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 		if err := capCutoffs(ctx, tx, dismissals.cutoffs...); err != nil {
 			return err
 		}
-		if err := core.LockPersonMarks(ctx, tx, login, core.MarksAlone); err != nil {
+		if err := core.LockPersonMarks(ctx, tx, login); err != nil {
 			return err
 		}
 		if found == nil {
@@ -276,6 +277,7 @@ type markTargets struct {
 	threads          inboxReadThreads
 	projects         []string
 	dismiss, restore markPass
+	conversations    []string
 	ownersAlone      bool
 }
 
@@ -300,9 +302,14 @@ func readMarkTargets(
 	if err != nil {
 		return markTargets{}, err
 	}
+	answered, err := conversationsOfReplies(ctx, tx, login, dismissals.readReplies)
+	if err != nil {
+		return markTargets{}, err
+	}
 	return markTargets{
 		threads: threads, projects: append(projects, threads.threadProjects()...),
-		dismiss: dismiss, restore: restore, ownersAlone: len(dismissals.read) > 0,
+		conversations: slices.Concat(dismiss.read.agentRoots, restore.read.agentRoots, answered),
+		dismiss:       dismiss, restore: restore, ownersAlone: len(dismissals.read) > 0,
 	}, nil
 }
 
@@ -317,13 +324,10 @@ func lockMarkTargets(ctx context.Context, tx pgx.Tx, login string, found markTar
 	if err := lockInboxProjects(ctx, tx, found.projects); err != nil {
 		return err
 	}
-	if err := lockInboxAgentRoots(ctx, tx, found.dismiss.read.agentRoots); err != nil {
+	if err := lockInboxAgentRoots(ctx, tx, found.conversations); err != nil {
 		return err
 	}
-	if err := lockInboxThreads(ctx, tx, login, found.threads); err != nil {
-		return err
-	}
-	return lockInboxAgentThreads(ctx, tx, login, slices.Concat(found.dismiss.read.agentRoots, found.restore.read.agentRoots))
+	return lockInboxThreads(ctx, tx, login, found.threads)
 }
 
 var markProjects = `

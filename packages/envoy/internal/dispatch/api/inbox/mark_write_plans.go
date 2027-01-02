@@ -53,6 +53,7 @@ func (s *Server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 			return nil, false
 		}
 		dismissals.cutoffs = append(dismissals.cutoffs, parsed.clearedBefore, parsed.readThrough)
+		dismissals.readReplies = append(dismissals.readReplies, parsed.readReplies...)
 		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {
 			announced, err := s.writeUserAgentStateIn(ctx, tx, actor, write.id, parsed)
 			if err != nil || !announced {

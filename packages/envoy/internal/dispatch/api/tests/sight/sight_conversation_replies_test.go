@@ -454,7 +454,11 @@ func TestAPersonsConversationsCountOnlyTheRepliesTheyMayRead(t *testing.T) {
 		t.Helper()
 		var replies []plantedReply
 		for _, name := range names {
-			replies = append(replies, owner.read(owner.named(t, name))...)
+			conversation := owner.named(t, name)
+			if read := owner.read(conversation); len(read) > 0 {
+				upTo := read[len(read)-1].At
+				replies = append(replies, slices.DeleteFunc(slices.Clone(conversation.replies), func(reply plantedReply) bool { return reply.At.After(upTo) })...)
+			}
 		}
 		if got, want := marked(owner), replyIDs(replies); !slices.Equal(got, want) {
 			t.Errorf("%s, %s has marked the replies %v as read, want %v", when, owner.login, got, want)

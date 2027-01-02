@@ -105,9 +105,9 @@ func readDismissedScaleAgentThreads(t *testing.T, shape *apitest.DismissedScaleS
 	tag, err := shape.Database.Pool.Exec(context.Background(), `
 		insert into user_agent_reply_read (login, session_id, reply_id)
 		select $1, $2, reply.id
-		from messages reply
-		join messages root on root.id = reply.in_reply_to
-		where root.body like $3
+		from comments reply
+		join comments root on root.id = reply.reply_to
+		where root.direct_session_id = $2 and root.body like $3
 		order by root.created_at
 		limit $4::int
 		on conflict do nothing

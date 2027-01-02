@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 # gazelle:build_tags testhooks
 
@@ -6,6 +6,7 @@ go_library(
     name = "marks",
     srcs = [
         "bridge_testhooks.go",
+        "conversations.go",
         "documents.go",
         "threads.go",
     ],
@@ -14,6 +15,18 @@ go_library(
     deps = [
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "marks_test",
+    srcs = ["conversations_test.go"],
+    embed = [":marks"],
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres_dispatch"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store/storetest",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
