@@ -12,6 +12,7 @@ go_library(
         "//packages/envoy/dispatchwire/tools",
         "//packages/envoy/internal/dispatchcli",
         "//packages/envoy/internal/dispatchcli/corecmd",
+        "//packages/envoy/internal/dispatchcli/processcmd",
         "//packages/envoy/internal/dispatchcli/projectcmd",
     ],
 )
