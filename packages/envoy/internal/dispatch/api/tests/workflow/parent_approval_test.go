@@ -390,6 +390,28 @@ func TestParentApprovalTakesNonWeakerChangesToExistingChecks(t *testing.T) {
 			}), http.StatusCreated)
 		f.RequireReview(t, verification.Artifact.ID, 1)
 	})
+	t.Run("carried parent check that becomes CI's", func(t *testing.T) {
+		t.Parallel()
+		f := testserver.NewParentApprovalFixture(t)
+		controlled := strings.Replace(f.Check("read-check", apitest.ParentApprovalReadCheck), "}\n", ` negative_control="Break the read and watch it fail."}`+"\n", 1)
+		parent := f.Verification(t, f.Parent.Key, strings.Replace(controlled, "#read-check", "#carried", 1))
+		if review := apitest.ReviewDocument(t, f.Rig.Handler, parent.Artifact.ID, "alice", "approved", ""); review.Version != 2 {
+			t.Fatalf("alice's review of the parent check with a negative control = %+v, want version 2", review)
+		}
+		child := f.Child(t, f.ParentRequirementRef())
+		for _, job := range []string{"ci", apitest.CiCheckRun} {
+			verification := f.Verification(t, child.Key, strings.Replace(controlled, ` run="Read the archive entry."`, ` ci_check="`+job+`"`, 1))
+			response := f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, map[string]any{
+				"verification_version": verification.Version.Number, "carries": map[string]string{"read-check": f.ParentCheckRef()},
+			})
+			if job == "ci" {
+				apitest.RequireTaken(t, "the parent check becomes the whole-suite job ci's", response, http.StatusConflict)
+				continue
+			}
+			apitest.RequireTaken(t, "the parent check only becomes CI's", response, http.StatusCreated)
+			f.RequireReview(t, verification.Artifact.ID, verification.Version.Number)
+		}
+	})
 }
 
 // A child check that the parent architect approved becomes CI's: the next Verification version
@@ -397,7 +419,7 @@ func TestParentApprovalTakesNonWeakerChangesToExistingChecks(t *testing.T) {
 // proved by CI carries no run. The parent architect's approval carries over that version with no
 // person, no ask and no approve call. A version that also gives the check both marks is not carried,
 // and the parent architect approves it with no person. A version that also changes the check's
-// negative control still needs a person.
+// negative control, or that names the whole-suite job ci, still needs a person.
 func TestParentApprovalTakesAChildCheckThatOnlyBecomesCIs(t *testing.T) {
 	const control = ` negative_control="Break the read and watch it fail."`
 	for _, row := range []struct {
@@ -412,6 +434,9 @@ func TestParentApprovalTakesAChildCheckThatOnlyBecomesCIs(t *testing.T) {
 		{"another negative control", func(converted string) string {
 			return strings.Replace(converted, control, ` negative_control="Watch the read pass."`, 1)
 		}, false, false},
+		{"the whole-suite job ci", func(converted string) string {
+			return strings.Replace(converted, `ci_check="`+apitest.CiCheckRun+`"`, `ci_check="ci"`, 1)
+		}, false, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -423,7 +448,7 @@ func TestParentApprovalTakesAChildCheckThatOnlyBecomesCIs(t *testing.T) {
 				f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, map[string]any{"verification_version": 1}), http.StatusCreated)
 			converted := row.edit(strings.Replace(ordinary, ` run="Read the archive entry."`, ` ci_check="`+apitest.CiCheckRun+`"`, 1))
 			next := f.Verification(t, child.Key, converted)
-			if next.Version.Number != 2 || !strings.Contains(testserver.DocumentMarkdown(t, f.Rig.Handler, first.Artifact.ID), `ci_check="`+apitest.CiCheckRun+`"`) {
+			if next.Version.Number != 2 || !strings.Contains(testserver.DocumentMarkdown(t, f.Rig.Handler, first.Artifact.ID), ` ci_check="`) {
 				t.Fatalf("the converted Verification = version %d, want version 2 holding the ci_check", next.Version.Number)
 			}
 			if row.carried {
@@ -441,9 +466,9 @@ func TestParentApprovalTakesAChildCheckThatOnlyBecomesCIs(t *testing.T) {
 			reviews := apitest.ListReviews(t, f.Rig.Handler, first.Artifact.ID)
 			f.RequireNoAsk(t, child.Key)
 			if !row.took {
-				apitest.RequireTaken(t, "a person approves a check whose negative control changed", response, http.StatusConflict)
+				apitest.RequireTaken(t, "a person approves a check that did not only become CI's", response, http.StatusConflict)
 				if code, reason := testserver.RefusalOf(t, response); code != "PARENT_APPROVAL_NEEDS_PERSON" || !strings.Contains(reason, `"read-check"`) {
-					t.Fatalf("the changed negative control = %s: %s, want PARENT_APPROVAL_NEEDS_PERSON naming read-check", code, reason)
+					t.Fatalf("the check that did not only become CI's = %s: %s, want PARENT_APPROVAL_NEEDS_PERSON naming read-check", code, reason)
 				}
 				if len(reviews) != 1 || reviews[0].Version != 1 {
 					t.Fatalf("the refusal changed the Verification reviews: %+v, want the parent's review of version 1 alone", reviews)

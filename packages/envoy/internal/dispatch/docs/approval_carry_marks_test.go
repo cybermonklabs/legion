@@ -164,6 +164,7 @@ func TestAnApprovalCarriesOverAnEditOfHowItsWorkRuns(t *testing.T) {
 		{"a check with no run gains a ci_check", runsDocument("", `surface="cli" when="before_merge"`+control, firstWords, secondCheck, ""), runsDocument("", becomeCI, firstWords, secondCheck, ""), false},
 		{"the first check gains a ci_check and keeps its run", controlled, runsDocument("", firstCheck+control+` ci_check="go-test"`, firstWords, secondCheck, ""), false},
 		{"the first check becomes CI's under ci-ok", controlled, runsDocument("", `surface="cli" when="before_merge"`+control+` ci_check="ci-ok"`, firstWords, secondCheck, ""), false},
+		{"the first check becomes the whole-suite job ci's", controlled, runsDocument("", `surface="cli" when="before_merge"`+control+` ci_check="ci"`, firstWords, secondCheck, ""), false},
 		{"the first check becomes CI's and its when changes", controlled, runsDocument("", `surface="cli" when="after_merge"`+control+` ci_check="go-test"`, firstWords, secondCheck, ""), false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -395,6 +396,7 @@ func TestACheckThatOnlyBecomesCIsKeepsItsApprovedAssertion(t *testing.T) {
 		{"the check becomes CI's and its surface changes", ordinary, `surface="browser" when="before_merge"` + control + ` ci_check="go-test"`, firstWords, false},
 		{"the check becomes CI's and gains a ci_repo", ordinary, ci + ` ci_repo="acme/widgets"`, firstWords, false},
 		{"the check becomes CI's under ci-ok", ordinary, runless + ` ci_check="ci-ok"`, firstWords, false},
+		{"the check becomes the whole-suite job ci's", ordinary, runless + ` ci_check="ci"`, firstWords, false},
 		{"the check becomes CI's after the merge", ordinary, `surface="cli" when="after_merge"` + control + ` ci_check="go-test"`, firstWords, false},
 		{"a CI check names another job", ci, runless + ` ci_check="go-vet"`, firstWords, false},
 		{"a CI check loses its ci_check and takes a run", ci, ordinary, firstWords, false},
