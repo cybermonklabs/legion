@@ -111,7 +111,7 @@ func compiledBehind(tb testing.TB, wrappers []string) (string, []string) {
 	key := strings.Join(wrappers, "\x00")
 	foundBehindMu.Lock()
 	defer foundBehindMu.Unlock()
-	if known, ok := foundBehind[key]; false && ok && isCompiled(known) {
+	if known, ok := foundBehind[key]; ok {
 		return known, nil
 	}
 	refused := make([]string, 0, len(wrappers))
