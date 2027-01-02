@@ -3,18 +3,27 @@ package checkkit
 import (
 	"context"
 	"fmt"
-
+	"net/http"
 	"slices"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
+
+// RefuseCommitAtCut answers a read of an issue's checks at a past time that names a commit in at with its refusal, and says
+// whether it did.
+func RefuseCommitAtCut(w http.ResponseWriter, r *http.Request) bool {
+	return core.RefuseAtCut(w, r, apiform.RefuseAtCut(r, "at",
+		"a read of the results at a past time compares no result with a commit, because where a commit stands is a GitHub read now"))
+}
 
 // The index can be written after the cut and records no write time, so it cannot prove a version or digest at the cut.
 func (s *Server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifact, trees *texttrees.Reader) ([]displaymodel.CheckBlock, error) {
@@ -38,8 +47,7 @@ func (s *Server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifac
 	return checks, nil
 }
 
-func checkAtTheCut(ctx context.Context, check *displaymodel.CheckBlock, index int, ci bool) {
-	place := asof.ElementsOf("/checks")(index)
+func checkAtTheCut(ctx context.Context, check *displaymodel.CheckBlock, place string, ci bool) {
 	asof.LeaveOut(ctx, place+"/version", place+"/sha256")
 	asof.LeaveOut(ctx, place+"/compared_with", place+"/compared_nothing", place+"/pass_stands")
 	asof.LeaveOut(ctx, place+"/repo")

@@ -636,7 +636,7 @@ func (s *Server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if refuseResultsCommitAtCut(w, r) {
+	if checkkit.RefuseCommitAtCut(w, r) {
 		return
 	}
 	query := r.URL.Query()

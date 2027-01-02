@@ -82,7 +82,10 @@ type ResultsView struct {
 	ExcludeResults bool   `json:"-" dispatch:"private"`
 	QueueWriters   bool   `json:"-" dispatch:"private"`
 	EveryResult    bool   `json:"-" dispatch:"private"`
-	resultBases    bool
+	// PlaceAtACut gives the JSON pointer, in an answer at a past time, of the check at an index of those the view keeps, or ""
+	// for one that the answer leaves out. Without it they are the elements of /checks.
+	PlaceAtACut func(index int) string `json:"-" dispatch:"private"`
+	resultBases bool
 }
 
 func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {
@@ -225,6 +228,10 @@ func (s *Server) DiscoverIssueChecks(
 			checks = checks[index : index+1]
 		}
 	}
+	placeAtACut := view.PlaceAtACut
+	if placeAtACut == nil {
+		placeAtACut = asof.ElementsOf("/checks")
+	}
 	for index := range checks {
 		check := &checks[index]
 		if atCut {
@@ -232,7 +239,9 @@ func (s *Server) DiscoverIssueChecks(
 			if view.Standing {
 				keepResultsThatMayStand(check)
 			}
-			checkAtTheCut(ctx, check, index, ci)
+			if place := placeAtACut(index); place != "" {
+				checkAtTheCut(ctx, check, place, ci)
+			}
 		} else if view.Standing {
 			keepStandingResults(check)
 		}
