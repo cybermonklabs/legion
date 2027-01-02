@@ -139,7 +139,8 @@ A Legion issue pod does not run that whole package either: the shared issue prom
 When you add, remove, rename or move a package of `packages/daemon` or `packages/envoy`, run `bazel run //:gazelle` in the same change to update its `BUILD.bazel`.
 
 Daemon packages run in CI as the `go_test` targets Gazelle writes.
-On a pull request, `.github/workflows/ci.yaml` selects them by the Bazel package of each changed file (`.github/scripts/ci-required.py`): the required `ci` job and its `package-part` jobs run the small tests.
+On a pull request, `.github/workflows/ci.yaml` selects them by the Bazel package of each changed file (`.github/scripts/ci-required.py`): the required `ci` job and its `package-part` jobs run the small tests,
+and the medium tests tagged `requires-userns` or `requires-docker`, which the merge train's pod cannot run.
 Full CI runs the medium, large and enormous ones; without the build service it leaves out the shards of `daemon_test`, which then wait for the merge (`.github/scripts/ci-larger-parts.py`); [`CONTRIBUTING.md`](../../CONTRIBUTING.md) says when it runs.
 So a new, renamed or moved daemon package needs no CI edit beyond its `BUILD.bazel`.
 

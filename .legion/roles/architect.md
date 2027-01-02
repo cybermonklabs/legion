@@ -27,7 +27,7 @@
   Exclude `ci-ok`.
   When the CI check has `when="before_merge"`, also exclude test jobs and test legs (for example, `test-arm64 (3)`).
 
-  - On a pull request, `ci` runs the vets of the changed Go modules, the small, non-manual tests of each changed Bazel package, and the tests of other packages that `.github/scripts/ci-required.py` selects.
+  - On a pull request, `ci` runs the vets of the changed Go modules, the small, non-manual tests of each changed Bazel package and its medium, non-manual tests tagged `requires-userns` or `requires-docker`, and the tests of other packages that `.github/scripts/ci-required.py` selects.
     It runs no other test that the change reaches, so a green run does not show that those pass, whatever their size.
     No pull request label changes these filters.
 

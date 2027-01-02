@@ -132,7 +132,7 @@ Do this only where the later migration can run a second time and brings back no 
 `//packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration_test` counts the shared-buffer blocks that the migration of an empty database hits or reads; it times nothing, and its result is cached on its inputs.
 It fails above the bound, which is the figure of the recorded calibration (`cmd/coldmigration/calibration/calibration.json`) for that time, rounded down to a thousand.
 It fails too while that calibration measured another baseline than the newest of the set, because a block of a baseline takes less time than a block of the files that it replaces.
-`store_calibration_test` refuses such a set too, because the required check `ci` runs only the small tests of the packages that a change touches, and a new baseline touches this package and not that of `coldmigration_test`.
+`store_calibration_test` refuses such a set too, because the required check `ci` runs of the packages that a change touches only the small tests and the medium tests tagged `requires-userns` or `requires-docker`, and a new baseline touches this package and not that of `coldmigration_test`.
 `calibration_test` makes the same check for a change of `calibration.json` alone, which touches the package of the calibration and not this one.
 `ci` does not run `coldmigration_test` for a new migration, because a count above the bound would then stop every author of one.
 A calibration times the migration in three CI jobs, each on a runner of its own, with the race detector on as in the store's tests (`cmd/coldmigration/calibration.workflow.yaml`); the job with the lowest figure counts.

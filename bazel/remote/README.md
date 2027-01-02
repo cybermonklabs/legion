@@ -32,7 +32,7 @@ Keep the file outside this checkout: every file of the checkout is an input of t
 
 ## GitHub Actions
 
-On a pull request, the GitHub Actions workflow runs the small tests that the comparison base's `.github/scripts/ci-required.py` selects for the change, on the head merged into its base branch; [Running tests with Bazel](../../docs/testing/running-tests-with-bazel.md) says what a merge bot staging push and `Main cache` run.
+On a pull request, the GitHub Actions workflow runs the small tests, and the medium tests tagged `requires-userns` or `requires-docker`, that the comparison base's `.github/scripts/ci-required.py` selects for the change, on the head merged into its base branch; [Running tests with Bazel](../../docs/testing/running-tests-with-bazel.md) says what a merge bot staging push and `Main cache` run.
 When the step has the secret below and an OIDC token, the comparison base's `.github/scripts/ci-required.py` also selects the docs site's checks on each pull request that is not a draft, as `CONTRIBUTING.md` says under "Pull requests and merging".
 Without the secret, as on a pull request from a fork or from Dependabot, it adds none of them to every pull request, since the runner has no cache for the build's inputs; a change in `docs/site` still selects that package's small tests.
 Once the secret is set, a docs site build that fails on `main` fails the `ci` of every such pull request until a change takes `//docs/site:build` out with `KNOWN_FAILURES`, as `CONTRIBUTING.md` says.

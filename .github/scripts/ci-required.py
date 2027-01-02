@@ -3,6 +3,10 @@
 
 Required mode needs GITHUB_WORKSPACE to point to the comparison base checkout.
 
+Required mode also selects each medium, non-manual test of a changed package that carries a tag of RUNNER_TAGS, the
+tests that medium mode leaves out: the merge train's pod gives a test neither Docker nor an unprivileged user namespace,
+and the required job's runner gives both.
+
 ci-required.py graph-key SHA prints the key of SHA's inputs of the Bazel graph of the tests that the selection takes
 from a graph (dispatch_graph), and ci-required.py graph-saved SHA prints true when the graph in the file that
 LEGION_DISPATCH_GRAPH names has those inputs. ci-required.py graph SHA, with GITHUB_WORKSPACE checked out at SHA, writes
@@ -362,6 +366,7 @@ BUILD_SERVICE_REQUIRED = {'//docs/site:typecheck', '//docs/site:build'}
 GO_MOD_TIDY = '//bazel/go:check_go_mod_tidy'
 GO_WORK_SUM = '//bazel/go:check_go_work_sum'
 WORKSPACE_GUARDS = ('//bazel/go:check_go_modules_listed', '//bazel/go:check_go_pins', GO_WORK_SUM)
+RUNNER_TAGS = frozenset({'requires-docker', 'requires-userns'})
 
 KNOWN_FAILURES = {
 }
@@ -1007,7 +1012,7 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
         rules = 'kind(".* rule$", $pool)'
     else:
         sizes = {'required': '^small$', 'required medium': '^medium$', 'larger': '^(medium|large|enormous)$',
-                 'medium': '^medium$'}[mode]
+                 'medium': '^medium$', 'runner': '^medium$'}[mode]
         rules = f'attr(size, "{sizes}", kind(".*_test rule$", $pool))'
     query = f'let pool = {pool} in {rules} ' + r'union filter(":BUILD(\.bazel)?$", $pool)'
     query_flags = ['--lockfile_mode=error'] if mode == 'medium' else []
@@ -1030,10 +1035,10 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
         elif entry['type'] == 'RULE' and rule['ruleClass'].endswith('_test'):
             tags = rule_tags(rule)
             if (package in changed or named_by(related, label) or extra) and 'manual' not in tags:
-                blocked = tags & {'requires-userns', 'requires-docker'} if mode == 'medium' else set()
+                blocked = tags & RUNNER_TAGS if mode == 'medium' else set()
                 if blocked:
                     skipped[label] = ', '.join(sorted(blocked))
-                else:
+                elif mode != 'runner' or tags & RUNNER_TAGS:
                     labels.add(label)
         else:
             sys.exit(f'Unexpected Bazel target: {row!r}')
@@ -1819,6 +1824,7 @@ def select(base, head, mode='required'):
     chosen = related | reached | readers
     others = chosen | extra_tests.union(workspace_tests)
     guarded = {label for label in kept if not named_by(others, label) and label[2:].partition(':')[0] not in pool}
+    runner = query_labels(packages, 'runner') if mode == 'required' else set()
     labels = query_labels(pool, mode, related=chosen | guarded, extra_tests=extra_tests.union(workspace_tests))
     # The small query above leaves out a medium test of GRAPH_TESTS, which the required job also runs (ci.yaml's
     # test_sizes): take each that the graph reached, and its shards, as that query takes a related test.
@@ -1849,6 +1855,7 @@ def select(base, head, mode='required'):
         labels.difference_update(guarded, shards)
         if removed:
             labels.update(route_tests(head, new_tree))
+        labels |= runner
         vet_native_modules(native, paths, status_pipe)
         required = ALWAYS_REQUIRED | (BUILD_SERVICE_REQUIRED if build_service() else set())
         check_kept((ALWAYS_REQUIRED | BUILD_SERVICE_REQUIRED).intersection(KNOWN_FAILURES), new_tree.keys())

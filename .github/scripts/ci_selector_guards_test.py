@@ -124,7 +124,13 @@ emit() {
 case "$*" in
     *'let held = '*) ./rule-bazel "$@" ;;
     *'attr(size,'*)
-        emit results
+        case "$*" in
+            *--lockfile_mode=error*) emit results ;;
+            *'attr(size, "^medium$"'*)
+                QUERY="$*" awk 'match($0, /"name": "[^":]*:/) && index(ENVIRON["QUERY"], substr($0, RSTART + 9, RLENGTH - 9) "*")' results
+                ;;
+            *) emit results ;;
+        esac
         case "$*" in
             *'//bazel/go:check_go_'*)
                 pattern=${*#*'attr(size, "'}
@@ -1068,6 +1074,51 @@ go_test rule //pkg:userns_test_shard_1
             '//pkg:docker_test', '//pkg:native_test', '//pkg:userns_test_shard_1', '//pkg:userns_test_shard_2',
         ])
         self.assertNotIn('Not run in train pod', larger.stderr)
+
+    def test_required_runs_each_medium_test_of_a_changed_package_that_the_train_pod_cannot_run(self):
+        userns = ['go-case-cap', 'requires-userns', 'x86_64']
+        lookalikes = ['no requires-userns', 'requires-userns-fixture', 'requires-docker,optional', 'x-requires-docker']
+        rules = {
+            'pkg': [['go_test', 'unit_test', [], 'small'], ['go_test', 'native_test', [], 'medium'],
+                    ['go_test', 'userns_test', userns, 'medium'], ['go_test', 'userns_test_shard_2', userns, 'medium'],
+                    ['go_test', 'docker_test', ['requires-docker'], 'medium'],
+                    ['go_test', 'manual_test', ['manual', 'requires-userns'], 'medium'],
+                    ['go_test', 'large_test', ['requires-userns'], 'large'],
+                    ['go_test', 'enormous_test', ['requires-docker'], 'enormous'],
+                    ['go_test', 'lookalike_test', lookalikes, 'medium']],
+            'pkg/nested': [['go_test', 'nested_test', [], 'small'],
+                           ['go_test', 'nested_userns_test', ['requires-userns'], 'medium']],
+        }
+        self.write('bazel', QUERY_BAZEL)
+        (self.root / 'bazel').chmod(0o755)
+        self.write('bazel-rules.fixture', json.dumps(rules))
+        self.base = self.commit()
+        heads = {}
+        for path in ('pkg/data.txt', 'pkg/nested/data.txt'):
+            self.git('checkout', '-q', '--detach', self.base)
+            self.write(path, 'changed')
+            heads[path] = self.commit()
+        self.comparison('')
+        selected = ['//pkg:docker_test', '//pkg:unit_test', '//pkg:userns_test', '//pkg:userns_test_shard_2']
+        nested = ['//pkg/nested:nested_test', '//pkg/nested:nested_userns_test']
+        for path, expected in (('pkg/data.txt', selected), ('pkg/nested/data.txt', nested)):
+            with self.subTest(path=path):
+                self.git('checkout', '-q', '--detach', heads[path])
+                result = self.select(heads[path])
+                self.assertEqual(expected, result.stdout.splitlines())
+                self.assertIn(f'Required: {len(expected)} targets', result.stderr)
+
+    def test_a_selected_gazelle_test_must_stay_small_although_it_becomes_a_runner_test(self):
+        (self.root / 'gazelle').unlink()
+        self.write('bazel', QUERY_BAZEL)
+        (self.root / 'bazel').chmod(0o755)
+        self.write('bazel-rules.fixture', json.dumps({'': [['sh_test', 'gazelle_test', ['requires-userns'], 'medium']]}))
+        self.base = self.commit()
+        self.write('BUILD.bazel', 'changed')
+        head = self.commit()
+        self.comparison('')
+        result = self.select(head, fails=True)
+        self.assertIn('Required test is not a small nonmanual test rule: //:gazelle_test', result.stderr)
 
     def test_medium_skips_a_docs_only_change_even_when_root_has_medium_tests(self):
         self.write('docs/testing.md')
