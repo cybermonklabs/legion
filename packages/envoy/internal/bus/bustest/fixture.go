@@ -64,12 +64,13 @@ func MarkPrivateProjectsSynced(js natsgo.JetStreamContext) error {
 		return fmt.Errorf("open %s: %w", topology.PrivateProjectsBucket, err)
 	}
 	value := []byte(time.Now().UTC().Format(time.RFC3339Nano))
-	before, err := kv.Get(bus.PrivateProjectsSyncedKey)
-	switch {
-	case err == nil:
-		_, err = kv.Update(bus.PrivateProjectsSyncedKey, value, before.Revision())
-	case errors.Is(err, natsgo.ErrKeyNotFound):
-		_, err = kv.Create(bus.PrivateProjectsSyncedKey, value)
+	var last uint64
+	before, err := js.GetLastMsg("KV_"+topology.PrivateProjectsBucket, "$KV."+topology.PrivateProjectsBucket+"."+bus.PrivateProjectsSyncedKey)
+	if err == nil {
+		last = before.Sequence
+	}
+	if err == nil || errors.Is(err, natsgo.ErrMsgNotFound) {
+		_, err = kv.Update(bus.PrivateProjectsSyncedKey, value, last)
 	}
 	if err != nil {
 		return fmt.Errorf("write %s in %s: %w", bus.PrivateProjectsSyncedKey, topology.PrivateProjectsBucket, err)

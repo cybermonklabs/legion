@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestAStartReadThatIsNotAnsweredWaits(t *testing.T) {
@@ -48,4 +50,29 @@ func TestAStartReadThatIsNotAnsweredWaits(t *testing.T) {
 
 	relay.Stall()
 	listener.waitHealthy(t)
+}
+
+func TestTheV1RoutesStayClosedUntilTheFirstReadsEnd(t *testing.T) {
+	t.Parallel()
+	const subject = "$JS.API.STREAM.INFO.KV_" + native.PresenceBucket
+	uri := testnats.URL(t)
+	listenertest.Provision(t, uri, nil)
+	relay := parttest.StartStallRelay(t, uri)
+	relay.Stall(subject)
+	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), relay.Relayed, "box-first-reads-unanswered")
+	testwait.Next(t, "the start's read of the running sessions to reach NATS", &relay.Swallowed, func(read string) bool { return read == subject })
+	const while = "NATS left its first read of the running sessions unanswered"
+	requireLiveAndStarting(t, listener, while)
+	lookup := func() (int, string) {
+		return callListener(t, listener.port, http.MethodGet, "/v1/registry/ses_x", "")
+	}
+	if status, body := lookup(); status != http.StatusServiceUnavailable || !strings.Contains(body, `"service_starting"`) {
+		t.Fatalf("a lookup while %s = %d %s, want 503 service_starting", while, status, body)
+	}
+
+	relay.Stall()
+	listener.waitHealthy(t)
+	if status, body := lookup(); strings.Contains(body, `"service_starting"`) {
+		t.Fatalf("a lookup once the listener is healthy = %d %s", status, body)
+	}
 }
