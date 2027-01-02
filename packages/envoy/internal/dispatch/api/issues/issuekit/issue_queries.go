@@ -10,7 +10,6 @@ import (
 
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/jackc/pgx/v5"
 
@@ -26,11 +25,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 func IssueStatusOrderSQL(column string, placeOutside bool) string {
@@ -200,54 +197,12 @@ func (a *AdvancesScan) Resolve() []model.IssueAdvance {
 	return entries
 }
 
-func LabelKey(label string) string {
-	return strings.Map(LeastFold, label)
-}
-
-func LeastFold(r rune) rune {
-	least := r
-	for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
-		least = min(least, f)
-	}
-	return least
-}
-
 func normalizeIssueLabels(values []string) ([]string, error) {
-	return NormalizeLabels(values, callerLabelLimit)
+	return core.NormalizeLabels(values, callerLabelLimit)
 }
-
-type labelLimit func(key string) (units int, counted bool)
 
 func callerLabelLimit(string) (int, bool) {
 	return contracts.IssueLabelMax, true
-}
-
-func NormalizeLabels(values []string, limit labelLimit) ([]string, error) {
-	counted := 0
-	for _, value := range values {
-		if _, counts := limit(strings.ToLower(strings.TrimSpace(value))); counts {
-			counted++
-		}
-	}
-	if counted > contracts.MaxIssueLabels {
-		return nil, apiform.CountExceeded(apicode.LabelsInput, "labels", counted, contracts.MaxIssueLabels)
-	}
-	labels := make([]string, 0, len(values))
-	seen := make(map[string]struct{}, len(values))
-	for _, value := range values {
-		label := strings.TrimSpace(value)
-		units, _ := limit(strings.ToLower(label))
-		if length := text.Units16(label); length == 0 || (units > 0 && length > units) {
-			return nil, core.Errorf(apicode.LabelsInput, "each label must be 1 to %d characters", units)
-		}
-		key := LabelKey(label)
-		if _, duplicate := seen[key]; duplicate {
-			continue
-		}
-		seen[key] = struct{}{}
-		labels = append(labels, label)
-	}
-	return labels, nil
 }
 
 type ActorDecodeCache map[string]*model.Actor
@@ -424,6 +379,23 @@ func IssueRowFormAt(ctx context.Context, progress bool) IssueRowForm {
 	return IssueRowForm{Progress: progress, AtCut: atCut, Eligibility: core.ContextAPIVersion(ctx) == core.ApiV2}
 }
 
+// EligibilityApart takes the eligibility out of the row where its statement on q may run in a database role of requests, and
+// reports whether it did. The caller then reads what holds the issue beside the row, on all of its blockers
+// (store.ReadUnmetBlockers).
+func (form IssueRowForm) EligibilityApart(q core.Queryer) (row IssueRowForm, apart bool) {
+	apart = form.Eligibility && store.MayRunAsRequest(q)
+	form.Eligibility = form.Eligibility && !apart
+	return form, apart
+}
+
+// EligibilityOf is the eligibility of an issue that unmet holds. It names the blockers that the reader sees and counts one
+// that the reader does not see.
+func EligibilityOf(unmet store.UnmetBlockers) model.IssueEligibility {
+	eligibility := model.NewIssueEligibility(unmet.Seen)
+	*eligibility.Eligible = !unmet.Hold()
+	return eligibility
+}
+
 func (form IssueRowForm) Scan(row pgx.Row) (model.Issue, model.IssueProgress, error) {
 	if !form.Eligibility {
 		return ScanIssueRow(row)
@@ -589,9 +561,17 @@ func (s *Server) LoadIssueWithProgress(ctx context.Context, q core.Queryer, key 
 }
 
 func LoadIssueForm(ctx context.Context, q core.Queryer, key string, form IssueRowForm, visibility ...any) (model.Issue, model.IssueProgress, error) {
+	form, apart := form.EligibilityApart(q)
 	issue, progress, err := form.Scan(q.QueryRow(ctx, IssueRowStatements[form], append([]any{key}, visibility...)...))
 	if err != nil {
 		return model.Issue{}, model.IssueProgress{}, err
+	}
+	if apart {
+		unmet, err := store.ReadUnmetBlockers(ctx, q, key)
+		if err != nil {
+			return model.Issue{}, model.IssueProgress{}, err
+		}
+		issue.IssueEligibility = EligibilityOf(unmet)
 	}
 	rows, err := q.Query(ctx, IssueExternalLinksStatement, key)
 	if err != nil {
@@ -604,4 +584,12 @@ func LoadIssueForm(ctx context.Context, q core.Queryer, key string, form IssueRo
 	}
 	issue.ExternalLinks = links
 	return issue, progress, nil
+}
+
+func TextsForViewer[T any](ctx context.Context, everyRow, limited T) (texts T, viewerArgument []any) {
+	viewer, held := core.ViewerFrom(ctx)
+	if !held || access.SeesEveryRow(viewer) {
+		return everyRow, nil
+	}
+	return limited, []any{string(access.VisibilityArgument(viewer))}
 }

@@ -143,7 +143,7 @@ type heldForFullMembersKey struct{}
 // CallerAfterWait reads ctx's caller again after a wait and repeats what HoldForFullMembers asked of them. It answers the
 // context to go on with.
 func (s *Server) CallerAfterWait(ctx context.Context) (context.Context, error) {
-	ctx, viewer, err := SnapshotViewerOf(ctx, s.Database())
+	ctx, viewer, err := s.readCallerAgain(ctx)
 	if err == nil {
 		err = heldMemberRefusal(ctx, viewer)
 	}

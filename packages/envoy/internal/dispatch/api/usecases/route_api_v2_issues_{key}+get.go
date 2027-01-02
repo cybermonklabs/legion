@@ -18,7 +18,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight:      routing.SightPath,
-		OwnerRules: []ownerrule.Rule{store.OwnerCountsIssueRuns},
+		OwnerRules: []ownerrule.Rule{store.OwnerCountsIssueRuns, store.OwnerReadsIssueEligibility},
 		Read:       core.AnswersAtACut(core.ReadNoHistory, apiissues.IssueReadAtACutText),
 		Judge:      &routing.JudgeAdmission{Queries: []url.Values{{}, {"exclude": {"artifacts"}}}},
 		Description: "Read one issue: its own fields, and artifacts, its documents, files and images in " +
@@ -84,7 +84,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"The read gives " + apiissues.CheckInMemberText + " (check_in is also the member of the issue lists' include=check_in " +
 			"and of the answer of a PATCH of check_in); and " + apiissues.CheckInRemindersText + ". " +
 			"milestones gives the current milestones by order then id, [] when none. Each milestone keeps its ordered " +
-			"task keys and lists the ones that have left the selected plan in missing_tasks. Dispatch reads these " +
+			"task keys and lists the ones that have left the selected plan in missing_tasks. issues lists readable " +
+			"member keys and issue_details gives their summaries. omitted_issues counts unreadable members. " +
+			"waits_for gives milestone IDs, readable issue keys and readable ask IDs, with omitted_issues and " +
+			"omitted_asks for unreadable waits. ask_details gives the current title, state, recipient and issue for " +
+			"each readable ask wait. expected_at, expected_first_at, expected_set_at and expected_set_by give " +
+			"the current delivery estimate, first estimate, recording time and writer. Dispatch reads these " +
 			"members only when include= names them. 404 ISSUE_NOT_FOUND for an issue " +
 			"that does not exist. include=blocker_evidence adds the facts needed to check when a code dependency merged. " +
 			"It includes the issue's creation time and each move out of done through the returned last_seq. " +

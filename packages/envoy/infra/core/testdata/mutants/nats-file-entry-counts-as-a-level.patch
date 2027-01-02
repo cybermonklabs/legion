@@ -5,12 +5,12 @@
 # must fail: TestFileEntryOfAFileWithAccountsAndNoLevel
 --- a/packages/envoy/infra/core/login_level.go
 +++ b/packages/envoy/infra/core/login_level.go
-@@ -142,7 +142,7 @@
- 		})
+@@ -196,7 +196,7 @@
+ 		return 0, false, fmt.Errorf("auth.conf: it holds one of the judge's two marks without the other: the queue %q in a subscribe entry, and %q at the end of auth_users", natslevel.JudgeQueue, natslevel.JudgeName)
  	}
  	_, namesFile := read.metadata[natslayout.FileEntryKey]
 -	marked := read.metadata != nil && (!namesFile || len(read.metadata) > 1)
 +	marked := read.metadata != nil && (namesFile || len(read.metadata) >= 0)
  	if !queued && !marked && len(keys) == len(names) {
- 		return 0, false, nil
- 	}
+ 		if !judged {
+ 			return 0, false, nil

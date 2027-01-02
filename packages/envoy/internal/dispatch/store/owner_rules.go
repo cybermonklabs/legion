@@ -58,7 +58,28 @@ func requireBatchRules(ctx context.Context, batch *pgx.Batch) error {
 const (
 	switchToOwnerSQL = `select set_config('role', 'none', true)`
 	switchBackSQL    = `select ` + keptRoleSQL
+	lockAsOwnerSQL   = `set local role none`
 )
+
+// BeginLocked opens a transaction as BeginSet does, with lock, one LOCK statement, behind settings in the message of
+// the begin, where the tables' owner takes it under rule. On a request pool it comes before the statement that gives the
+// transaction its reader and its role, which takes the snapshot of a repeatable-read transaction. So such a transaction
+// reads nothing older than its lock, on a request pool as on the system pool.
+func (p *Pool) BeginLocked(ctx context.Context, options pgx.TxOptions, settings string, rule ownerrule.Rule, lock string) (pgx.Tx, error) {
+	if err := checkOwnerRule(ctx, rule); err != nil {
+		return nil, err
+	}
+	if statementClasses.of(lock).class != Lock || strings.Contains(lock, ";") {
+		return nil, fmt.Errorf("store: BeginLocked takes one LOCK statement, not %q", lock)
+	}
+	if err := p.guard(ctx); err != nil {
+		return nil, err
+	}
+	if settings != "" {
+		settings += "; "
+	}
+	return p.conn.BeginTx(ctx, BeginOptions{TxOptions: options, Settings: settings + lockAsOwnerSQL + "; " + lock})
+}
 
 // AsOwner runs a declared operation on the same transaction and gives back the role that the transaction got at its start.
 // It does not ask the database for the role again, since a second answer could differ from the first.
@@ -150,6 +171,20 @@ func requestRoleOf(tx pgx.Tx) *txRole {
 // transaction.
 func RunsAsRequest(tx pgx.Tx) bool { return requestRoleOf(tx) != nil }
 
+// MayRunAsRequest reports whether a statement on q may run in a database role of requests, whose reader the row policies can
+// hide rows from. In doubt it says yes.
+func MayRunAsRequest(q Queryer) bool {
+	switch q := q.(type) {
+	case nil, ownerReads, ownerStatements:
+		return false
+	case pgx.Tx:
+		return RunsAsRequest(q)
+	case *Pool:
+		return q.IsRequest()
+	}
+	return true
+}
+
 // OwnerReadProvider preserves a Queryer decorator's accounting and bounds during an owner-authorized read.
 type OwnerReadProvider interface {
 	WithOwnerReads(context.Context, ownerrule.Rule, func(Queryer) error) error
@@ -180,13 +215,13 @@ func AsOwnerIn(ctx context.Context, q Queryer, rule ownerrule.Rule, fn func(Quer
 }
 
 // QueueReadAsOwner queues the reads that queue puts on b to run as the tables' owner, where b is a batch that its
-// caller sends on tx with other reads, so the change of role costs no round trip. A read that fails aborts tx, and
-// the rollback gives the role back.
-func QueueReadAsOwner(ctx context.Context, tx pgx.Tx, b *pgx.Batch, rule ownerrule.Rule, queue func(b *pgx.Batch)) error {
+// caller sends on q with other reads, so the change of role costs no round trip. A read that fails aborts the
+// transaction of the batch, and the rollback gives the role back.
+func QueueReadAsOwner(ctx context.Context, q Queryer, b *pgx.Batch, rule ownerrule.Rule, queue func(b *pgx.Batch)) error {
 	if err := checkOwnerRule(ctx, rule); err != nil {
 		return err
 	}
-	if requestRoleOf(tx) == nil {
+	if !MayRunAsRequest(q) {
 		queue(b)
 		return nil
 	}

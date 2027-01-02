@@ -38,6 +38,10 @@ func TestDispatchConnectionsPerPodIsTheServers(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, store.LeaseCallersFor(mask), leaseCallersFor(mask), word)
 		require.Equal(t, store.ConnectionsFor(mask, store.PoolSizes{}), dispatchRoleDemand(mask, nil), word)
+		if mask.Has(roles.API) {
+			requests, _ := store.SharedPartsFor(mask, store.PoolSizes{})
+			require.Equal(t, requests, dispatchRequestPoolConnections, "the request pool of %s", word)
+		}
 		for i, row := range &dispatchPoolTable {
 			require.Equal(t, server[i].FloorFor(mask), row.floorFor(mask), "%s floor for %s", row.name, word)
 			require.Equal(t, server[i].DefaultFor(mask), row.defaultFor(mask), "%s default for %s", row.name, word)
@@ -73,7 +77,7 @@ func TestTheREADMEsConnectionBaselineFitsCurrentAndRollback(t *testing.T) {
 	text := string(readme)
 	const replicas, pods = 2, 5
 	bridgeReleaseConnections := map[string]int{"64.4.0": 144, "65.7.0": 145, "65.8.0": 145, "65.9.0": 145, "66.1.0": 144}
-	const today = 800 - 165 - postgresReservedConnections
+	const today = 800 - 171 - postgresReservedConnections
 	perProcess := max(store.ConnectionsPerProcess, slices.Max(slices.Collect(maps.Values(bridgeReleaseConnections))))
 
 	block := regexp.MustCompile("(?s)```yaml\n(connectionBudget:\n.*?)```").FindStringSubmatch(text)
