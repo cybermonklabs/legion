@@ -750,10 +750,11 @@ func requireGroupedReturnBrief(t *testing.T, setup groupedReturnSetup, worker at
 			t.Errorf("the implementer session %s of A got %q %d times, want exactly one:\n%s", worker.saved.Session, text, n, worker.message)
 		}
 	}
-	_, encoded, _ := strings.Cut(worker.message, "\n\nTask report identity: ")
+	brief, encoded, _ := strings.Cut(worker.message, "\n\nTask report identity: ")
 	encoded, _, _ = strings.Cut(encoded, "\n")
 	var identity reportTaskIdentity
-	if err := json.Unmarshal([]byte(encoded), &identity); err != nil || identity.Issue != r.key || identity.Run != returned ||
+	if err := json.Unmarshal([]byte(encoded), &identity); err != nil || identity.Issue != "" && identity.Issue != r.key ||
+		identity.Run != returned || !strings.Contains(brief, " of "+r.key+" as implementer.") ||
 		worker.worker.issue != r.key || worker.saved.Issue != r.key {
 		t.Fatalf("the brief of A does not name returned attempt %s in source issue %s: %+v (%v)\n%s", returned, r.key, identity, err, worker.message)
 	}
