@@ -67,7 +67,7 @@ test("the control shows 1h when the oldest blocking ask opened ninety minutes ag
     ask("ask-oldest", { created_at: "2026-09-11T00:00:00Z" }),
   ];
   try {
-    expect(blockedOnYouText(needsYou(asks, [], "alice"))).toBe(
+    expect(blockedOnYouText(needsYou(asks, [], "alice", []))).toBe(
       "Blocked on you: 2 items, oldest 1h"
     );
   } finally {
@@ -82,10 +82,10 @@ test("a request whose time cannot be read still counts, and the control's age co
     new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString()
   );
 
-  expect(blockedOnYouText(needsYou([], [unreadable, threeHoursAgo], "alice"))).toBe(
+  expect(blockedOnYouText(needsYou([], [unreadable, threeHoursAgo], "alice", []))).toBe(
     "Blocked on you: 2 items, oldest 3h"
   );
-  expect(blockedOnYouText(needsYou([], [unreadable], "alice"))).toBe("Blocked on you: 1 item");
+  expect(blockedOnYouText(needsYou([], [unreadable], "alice", []))).toBe("Blocked on you: 1 item");
 });
 
 test("an expired credential request is neither counted nor the oldest", () => {
@@ -99,10 +99,10 @@ test("an expired credential request is neither counted nor the oldest", () => {
     state: "expired" as const,
   };
 
-  expect(blockedOnYouText(needsYou([], [pending, expired], "alice"))).toBe(
+  expect(blockedOnYouText(needsYou([], [pending, expired], "alice", []))).toBe(
     "Blocked on you: 1 item, oldest 3h"
   );
-  expect(needsYou([], [expired], "alice").count).toBe(0);
+  expect(needsYou([], [expired], "alice", []).count).toBe(0);
 });
 
 test("the count is the reader's own questions, and no question before the login resolves", () => {
@@ -114,6 +114,18 @@ test("the count is the reader's own questions, and no question before the login 
     ask("ask-agent", { waiting_on: "agent" }),
   ];
 
-  expect(needsYou(asks, [request("record-1", "yesterday")], undefined).count).toBe(1);
-  expect(needsYou(asks, [], "alice").count).toBe(1);
+  expect(needsYou(asks, [request("record-1", "yesterday")], undefined, []).count).toBe(1);
+  expect(needsYou(asks, [], "alice", []).count).toBe(1);
+});
+
+test("a command-bar plan that waits for the reader counts, and an older one is the oldest", () => {
+  const now = spyOn(Date, "now").mockReturnValue(Date.parse("2026-09-11T05:00:00Z"));
+  const asks = [ask("ask-mine", { created_at: "2026-09-11T04:00:00Z" })];
+  try {
+    expect(blockedOnYouText(needsYou(asks, [], "alice", [{ at: "2026-09-11T02:00:00Z" }]))).toBe(
+      "Blocked on you: 2 items, oldest 3h"
+    );
+  } finally {
+    now.mockRestore();
+  }
 });

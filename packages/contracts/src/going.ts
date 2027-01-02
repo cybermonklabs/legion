@@ -1,3 +1,4 @@
+import type { SearchOwner } from "./dispatch-api.generated";
 import type { DisplayTree } from "./dispatch-api-core";
 
 export const GOING_EVENT_TEXT = "text";
@@ -24,8 +25,6 @@ export const GOING_ERROR_ANSWER_DID_NOT_ARRIVE = "ANSWER_DID_NOT_ARRIVE";
 
 export const GOING_ERROR_NO_MODEL_CONFIGURED = "NO_MODEL_CONFIGURED";
 
-export const GOING_ERROR_AGENT_UNAVAILABLE = "AGENT_UNAVAILABLE";
-
 export const GOING_ERROR_ANSWER_FAILED = "ANSWER_FAILED";
 export const GOING_ERROR_ANSWER_STOPPED = "ANSWER_STOPPED";
 export const GOING_ERROR_ANSWER_SUPERSEDED = "ANSWER_SUPERSEDED";
@@ -39,6 +38,16 @@ export const GOING_ERROR_SEARCH_FAILED = "SEARCH_FAILED";
 export const GOING_ERROR_SERVER_BUSY = "SERVER_BUSY";
 export const GOING_ERROR_SERVER_RESTARTED = "SERVER_RESTARTED";
 
+export const GOING_GRANT_END_CODES = [
+  "SESSION_ENDED",
+  "SIGN_IN_EXPIRED",
+  "TOKEN_REVOKED",
+  "TOKEN_EXPIRED",
+  "MEMBERSHIP_ENDED",
+  "SOURCE_LOST",
+  "SCOPE_MISSING",
+] as const;
+
 export const GOING_ANSWER_WORD_MAX = 120;
 
 export const GOING_HIT_RUNE_MAX = 1000;
@@ -50,8 +59,6 @@ export const GOING_SEARCH_MAX = 1;
 export const GOING_MODEL_CALL_MAX = 2;
 
 export const GOING_WORDS_MAX = 2000;
-
-export const GOING_RUN_MS = 1_200_000;
 
 export const GOING_RUN_HEADER = "Dispatch-Going-Run";
 
@@ -69,6 +76,7 @@ export interface GoingItemEvent {
     readonly id: string;
     readonly href: string;
     readonly title: string;
+    readonly owner?: SearchOwner;
   };
 }
 

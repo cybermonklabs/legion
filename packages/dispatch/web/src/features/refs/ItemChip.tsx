@@ -9,11 +9,18 @@ import { issueSummaryQuery } from "./reference-queries";
 export function ItemChip({
   hover,
   issue,
+  reads = true,
+  title,
+  titled = true,
 }: {
   readonly hover?: string;
   readonly issue: string;
+  readonly reads?: boolean;
+  readonly title?: string | undefined;
+  readonly titled?: boolean;
 }): ReactNode {
-  const summary = useQuery(issueSummaryQuery(issue)).data;
+  const summary = useQuery({ ...issueSummaryQuery(issue), enabled: reads }).data;
+  const named = summary?.title ?? title;
   return (
     <span
       className={`not-prose inline-flex max-w-full items-center gap-1 rounded-md border px-1 align-middle text-sm font-normal whitespace-nowrap no-underline ${borderDefault} ${surfaceMutedBg}`}
@@ -26,16 +33,16 @@ export function ItemChip({
     >
       <span className={`shrink-0 font-semibold ${textPrimaryOnSurface}`}>{issue}</span>
       {summary === undefined ? null : (
-        <>
-          <StatusMark status={summary.status} testId="item-chip-status" />
-          <span
-            className={`min-w-0 truncate ${textSecondaryOnSurface}`}
-            data-testid="item-chip-title"
-          >
-            {summary.title}
-          </span>
-        </>
+        <StatusMark status={summary.status} testId="item-chip-status" />
       )}
+      {titled && named !== undefined ? (
+        <span
+          className={`min-w-0 truncate ${textSecondaryOnSurface}`}
+          data-testid="item-chip-title"
+        >
+          {named}
+        </span>
+      ) : null}
     </span>
   );
 }

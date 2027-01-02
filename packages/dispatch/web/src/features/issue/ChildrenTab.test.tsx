@@ -5,7 +5,10 @@ import { act, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { settle } from "../../__tests__/fake-clock";
 import { ApiError, api } from "../../api/client";
+import { resetPagePlan, setPagePlan } from "../going/page/page-plan";
+import { changePlan, planRow } from "../going/plan-card/plan-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { PlanDrawingPage } from "../refs/Planned";
 import { ChildrenTab } from "./ChildrenTab";
 
 beforeAll(async () => {
@@ -101,7 +104,9 @@ function renderChildren() {
   return render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
-        <ChildrenTab issue={issue} />
+        <PlanDrawingPage>
+          <ChildrenTab issue={issue} />
+        </PlanDrawingPage>
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -197,5 +202,43 @@ test("an issue with no children draws no map, and reads none", async () => {
     expect(getIssueMap).not.toHaveBeenCalled();
   } finally {
     view.unmount();
+  }
+});
+
+test("the Children tab draws a child's planned change at that child, and the plan's new children after the list", async () => {
+  const githubRest = spyOn(api, "githubRest").mockRejectedValue(
+    new ApiError(404, { code: "GITHUB_APP_NOT_INSTALLED", error: "no installation" })
+  );
+  const view = renderChildren();
+  try {
+    act(() => {
+      setPagePlan({
+        edits: {},
+        plan: changePlan([
+          planRow(0, { issue: "CORE-3", item: "CORE-3" }),
+          planRow(1, {
+            after: { parent: "CORE-1", title: "Parse footnotes" },
+            class: "create_plain",
+            issue: undefined,
+            item: "CORE",
+          }),
+        ]),
+        runId: "run-1",
+        ticks: {},
+        values: {},
+      });
+    });
+    const items = screen.getByRole("list").children;
+    expect(items).toHaveLength(2);
+    expect(items[0]).not.toHaveTextContent("P1");
+    expect(items[1]).toHaveTextContent("P1");
+    expect(screen.getByTestId("going-planned-new")).toHaveTextContent("Parse footnotes");
+    expect(screen.getByTestId("going-planned-new").closest("ul")).toBeNull();
+  } finally {
+    act(() => {
+      resetPagePlan();
+    });
+    view.unmount();
+    githubRest.mockRestore();
   }
 });

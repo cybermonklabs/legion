@@ -31,6 +31,13 @@ export const ROUTES = [
     screen: "inbox",
   },
   {
+    id: "command-bar",
+    paths: ["/command-bar", "/command-bar/:id"],
+    module: "features/going/history/HistoryPage.tsx",
+    component: "HistoryPage",
+    load: "lazy",
+  },
+  {
     id: "unsent-edits",
     paths: ["/unsent-edits", "/unsent-edits/:artifactId"],
     module: "features/kept-edits/KeptEditsPage.tsx",

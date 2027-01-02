@@ -20,6 +20,7 @@ test("the rail's Inbox is named Inbox until its count has answered and at 0, and
           navigationOpen={false}
           onOpenNavigation={() => {}}
           project="CORE"
+          search={{ onOpen: () => {}, open: false }}
           user={USER}
         />
       </MemoryRouter>

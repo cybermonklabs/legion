@@ -125,6 +125,7 @@ interface WriteSpecBase<D, K> {
   readonly key?: string;
   readonly file?: File;
   readonly endsWithSession?: boolean;
+  readonly signInEnds?: boolean;
   readonly keyed?: false;
   readonly stored?: false;
   readonly takesPlaceOf?: number;
@@ -264,6 +265,7 @@ export class Writes {
           : (spec.write ?? ((bounds: WriteBounds) => api.send(request, bounds))),
       endsAfterMs: spec.endsAfterMs,
       endsWithSession: spec.endsWithSession,
+      signInEnds: spec.signInEnds === true,
       file: spec.file,
       follows: pressFollowsWrite(pressAtStart(spec.press), spec.kind.mayHaveLanded),
       inline: spec.inline,
@@ -833,6 +835,7 @@ export class Writes {
     const decided = (): Promise<void> =>
       writeUnderKey(attempt, entry.write.key, {
         carried: this.#carried.get(entry.write.key) ?? null,
+        signInEnds: entry.signInEnds === true,
         login: entry.write.login,
         leftOpen: (unseen) => {
           if (current()) this.#update(entry, { ...entry.write, unseen });
