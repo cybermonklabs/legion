@@ -37,6 +37,7 @@ go_test(
         "//packages/envoy/cirecord",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/dispatchops/grants",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/going/agentwire",

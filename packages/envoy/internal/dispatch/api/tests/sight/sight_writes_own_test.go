@@ -174,6 +174,7 @@ func (w *sightWalk) own(writer sightCaller, person string, past *sightPast) {
 	w.try(writer, "", sightWrite{step: "an own push address", method: post, pattern: push, path: push, body: apitest.PushTestBody(apitest.PushTestEndpoint, "Phone"), headers: map[string]string{"Origin": apitest.TestServerURL}})
 	ask("the own push address removed", remove, push+"/{id}", push+"/"+apitest.PushTestEndpointID, nil)
 	ask("an own sign-in ended", remove, "/api/v2/me/signins/{id}", "/api/v2/me/signins/"+uuid.NewString(), nil)
+	ask("an own grant ended", remove, "/api/v2/me/grants/{id}", "/api/v2/me/grants/machine_login."+uuid.NewString(), nil)
 	ask("an own machine login ended", remove, "/api/v2/machine-logins/{id}", "/api/v2/machine-logins/"+uuid.NewString(), nil)
 }
 

@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchops/grants"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -272,6 +273,10 @@ var brokerRelayRequests = []brokerRelayRequest{
 	{"POST /api/v2/machine-login-lookups", "/api/v2/machine-login-lookups", map[string]any{"code": brokerFixedMachineCode}, brokercall.MachineLookup},
 	{"GET /api/v2/machine-logins", "/api/v2/machine-logins", nil, brokercall.MachineLogins},
 	{"DELETE /api/v2/machine-logins/{id}", "/api/v2/machine-logins/" + brokerFixedLogin, nil, brokercall.RevokeMachineLogin},
+	{"GET /api/v2/me/grants", "/api/v2/me/grants", nil, brokercall.Grants},
+	{"DELETE /api/v2/me/grants/{id}", "/api/v2/me/grants/credential." + brokerFixedGrant, nil, grants.EndCredential},
+	{"DELETE /api/v2/me/grants/{id}", "/api/v2/me/grants/machine_login." + brokerFixedLogin, nil, grants.EndMachineLogin},
+	{"DELETE /api/v2/me/grants/{id}", "/api/v2/me/grants/sign_in." + brokerFixedSignIn, nil, grants.EndSignIn},
 	{"GET /api/v2/me/signins", "/api/v2/me/signins", nil, brokercall.SignIns},
 	{"DELETE /api/v2/me/signins/{id}", "/api/v2/me/signins/" + brokerFixedSignIn, nil, brokercall.RevokeSignIn},
 }

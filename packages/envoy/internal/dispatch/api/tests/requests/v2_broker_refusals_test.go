@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/dispatchops/grants"
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/brokercall"
 
@@ -253,6 +254,13 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 			want: apicode.ApproverIsGroup, message: "the approver must be a person, not a group", members: map[string]any{"answer_id": "answer-1"},
 		},
 		{
+			name: "a grant list the broker refuses, as a person's grant", v2Route: "GET /api/v2/me/grants",
+			v2Path: "/api/v2/me/grants", v1Method: http.MethodGet, v1Path: "/api/v1/credential-grants?approver=me",
+			call: brokercall.Grants, status: http.StatusBadRequest,
+			body: `{"code":"APPROVER_IS_GROUP","error":"approver names a person, not a group","answer_id":"answer-1"}`,
+			want: apicode.ApproverIsGroup, message: "the approver must be a person, not a group", members: map[string]any{"answer_id": "answer-1"},
+		},
+		{
 			name: "Dispatch's own token, expired", v2Route: "GET /api/v2/credential-grants",
 			v2Path: "/api/v2/credential-grants", v1Method: http.MethodGet, v1Path: "/api/v1/credential-grants?approver=me",
 			call: brokercall.Grants, status: http.StatusUnauthorized,
@@ -263,6 +271,15 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 		{
 			name: "a grant that keeps moving", v2Route: "DELETE /api/v2/credential-grants/{id}",
 			v2Path: "/api/v2/credential-grants/grant1", v1Method: http.MethodPost, v1Path: "/api/v1/credential-grants/grant1/revoke",
+			call: brokercall.RevokeGrant, status: http.StatusConflict,
+			body:    `{"code":"GRANT_MOVING","error":"the grant moved while it was revoked; send it again","answer_id":"answer-3"}`,
+			want:    apicode.GrantMoving,
+			message: "the grant moved to another box each time the revoke read it, so nothing was revoked: run the same revoke again",
+			members: map[string]any{"answer_id": "answer-3"},
+		},
+		{
+			name: "a grant that keeps moving, as a person's grant", v2Route: "DELETE /api/v2/me/grants/{id}",
+			v2Path: "/api/v2/me/grants/credential.11111111-1111-4111-8111-111111111111", v1Method: http.MethodPost, v1Path: "/api/v1/credential-grants/grant1/revoke",
 			call: brokercall.RevokeGrant, status: http.StatusConflict,
 			body:    `{"code":"GRANT_MOVING","error":"the grant moved while it was revoked; send it again","answer_id":"answer-3"}`,
 			want:    apicode.GrantMoving,
@@ -357,6 +374,13 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 			want: apicode.NotApprover, message: "you may not decide or manage this credential record", members: map[string]any{"answer_id": "answer-9"},
 		},
 		{
+			name: "a machine login the caller did not approve, as a person's grant", v2Route: "DELETE /api/v2/me/grants/{id}",
+			v2Path: "/api/v2/me/grants/machine_login.22222222-2222-4222-8222-222222222222", v1Method: http.MethodPost, v1Path: v1StandInForAnEndedRevoke,
+			call: brokercall.RevokeMachineLogin, status: http.StatusForbidden,
+			body: `{"code":"NOT_APPROVER","error":"not the approver of this machine login","answer_id":"answer-9"}`,
+			want: apicode.NotApprover, message: "you may not decide or manage this credential record", members: map[string]any{"answer_id": "answer-9"},
+		},
+		{
 			name: "Dispatch's own account, past the broker's rate", v2Route: "GET /api/v2/me/signins",
 			v2Path: "/api/v2/me/signins", v1Method: http.MethodGet, v1Path: v1StandInForAnEndedList,
 			call: brokercall.SignIns, status: http.StatusTooManyRequests, retryAfter: "7",
@@ -370,6 +394,14 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 			call: brokercall.RevokeSignIn, status: http.StatusNotFound,
 			body: `{"code":"NOT_FOUND","error":"no sign-in of that person has that id","answer_id":"answer-11"}`,
 			want: apicode.SigninNotFound, message: "the secrets broker holds no sign-in with this id", members: map[string]any{"answer_id": "answer-11"},
+			v1Code: "NOT_FOUND", v1Message: "the secrets broker holds no record with this id",
+		},
+		{
+			name: "a sign-in of anyone else's, as a person's grant", v2Route: "DELETE /api/v2/me/grants/{id}",
+			v2Path: "/api/v2/me/grants/sign_in.33333333-3333-4333-8333-333333333333", v1Method: http.MethodPost, v1Path: v1StandInForAnEndedRevoke,
+			call: grants.EndSignIn, status: http.StatusNotFound,
+			body: `{"code":"NOT_FOUND","error":"no sign-in of that person has that id","answer_id":"answer-11"}`,
+			want: apicode.CredentialGrantNotFound, message: "the secrets broker holds no credential grant with this id", members: map[string]any{"answer_id": "answer-11"},
 			v1Code: "NOT_FOUND", v1Message: "the secrets broker holds no record with this id",
 		},
 		{
@@ -492,6 +524,8 @@ func TestAV2CredentialRouteAnswersTheBrokersKeySetOutageWithItsRetryAfter(t *tes
 		{"a machine-login lookup", "POST /api/v2/machine-login-lookups", "/api/v2/machine-login-lookups", map[string]any{"code": code}, brokercall.MachineLookup},
 		{"the machine-login list", "GET /api/v2/machine-logins", "/api/v2/machine-logins", nil, brokercall.MachineLogins},
 		{"a machine login's revoke", "DELETE /api/v2/machine-logins/{id}", "/api/v2/machine-logins/cred1", nil, brokercall.RevokeMachineLogin},
+		{"the list of a person's grants", "GET /api/v2/me/grants", "/api/v2/me/grants", nil, brokercall.Grants},
+		{"the end of a person's grant", "DELETE /api/v2/me/grants/{id}", "/api/v2/me/grants/credential.11111111-1111-4111-8111-111111111111", nil, grants.EndCredential},
 		{"the sign-in list", "GET /api/v2/me/signins", "/api/v2/me/signins", nil, brokercall.SignIns},
 		{"a sign-in's revoke", "DELETE /api/v2/me/signins/{id}", "/api/v2/me/signins/signin1", nil, brokercall.RevokeSignIn},
 	} {

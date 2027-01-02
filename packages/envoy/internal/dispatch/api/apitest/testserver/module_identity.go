@@ -10,6 +10,7 @@ import (
 
 var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDrive{
 	"GET /api/v2/machine-logins": {Target: "/api/v2/machine-logins", FromMemory: apitest.NoBroker, Status: http.StatusNotFound},
+	"GET /api/v2/me/grants":      {Target: "/api/v2/me/grants", FromMemory: apitest.NoBroker, Status: http.StatusNotFound},
 	"GET /api/v2/me/signins":     {Target: "/api/v2/me/signins", FromMemory: apitest.NoBroker, Status: http.StatusNotFound},
 	"GET /api/v2/users":          {Target: "/api/v2/users", Statement: apitest.StatementOf(`\bselect\s+email,\s*name\s+from\s+people\s+order\s+by\s+email\b`)},
 })

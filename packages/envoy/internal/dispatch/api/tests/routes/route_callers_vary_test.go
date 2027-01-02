@@ -289,6 +289,15 @@ var callerValueChecks = []callerValueCheck{
 			send.Target = callerfixture.CallerFilled(t, v.mount.Pattern, map[string]string{"session_id": ofPublic}, nil)
 			return v.Send(t, send, v.built.Target)
 		}},
+	{code: apicode.RestrictedMember, check: "the end of a person's grant (grantHandlers.end)",
+		value: "the kind that the id in the path names", why: "a restricted member ends no grant of a secret, and ends a machine login or a sign-in where the secrets broker lets them",
+		mounts:  []string{"DELETE /api/v2/me/grants/{id}"},
+		witness: callerMounted{mount: "DELETE /api/v2/me/grants/{id}"},
+		vary: func(t *testing.T, v callerVary) callerfixture.CallerReply {
+			send := callerSendRekeyed(v.built.Send)
+			send.Target = strings.Replace(send.Target, "/credential.", "/machine_login.", 1)
+			return v.Send(t, send, v.built.Target)
+		}},
 	callerAuthority("GET /api/v2/projects", "the query's include=default_assignee, the person each project defaults to, which only a credential holding person reads",
 		func(t *testing.T, v callerVary) callerfixture.CallerReply {
 			return v.Send(t, callerQueryEdited(v.built.Send, func(query url.Values) { query.Del("include") }), v.built.Target)

@@ -81,6 +81,8 @@ func TestEveryBrokerRouteNotesTheActingAgentWhereItActs(t *testing.T) {
 		{http.MethodDelete, "/api/v2/credential-grants/grant1", nil, ""},
 		{http.MethodGet, "/api/v2/machine-logins", nil, ""},
 		{http.MethodDelete, "/api/v2/machine-logins/cred1", nil, ""},
+		{http.MethodGet, "/api/v2/me/grants", nil, ""},
+		{http.MethodDelete, "/api/v2/me/grants/credential.11111111-1111-4111-8111-111111111111", nil, ""},
 		{http.MethodGet, "/api/v2/me/signins", nil, ""},
 		{http.MethodDelete, "/api/v2/me/signins/signin1", nil, ""},
 		{http.MethodGet, "/api/v2/settings/credential-broker", nil, `{"machine_code_page":false,"dispatch_sign_in":false}`},
@@ -98,8 +100,12 @@ func TestEveryBrokerRouteNotesTheActingAgentWhereItActs(t *testing.T) {
 			if on.Code != http.StatusOK && on.Code != http.StatusNoContent {
 				t.Fatalf("with broker: status = %d, want success: %s", on.Code, on.Body.String())
 			}
-			if got := brokerCalls.Load() - calls; got != 1 {
-				t.Fatalf("with broker: %d broker calls, want 1", got)
+			want := int32(1)
+			if route.path == "/api/v2/me/grants" {
+				want = int32(len(testserver.V2BrokerCalls["GET /api/v2/me/grants"]))
+			}
+			if got := brokerCalls.Load() - calls; got != want {
+				t.Fatalf("with broker: %d broker calls, want %d", got, want)
 			}
 
 			off := apitest.AgentRequest(t, unconfigured.handler, route.method, target, route.body, unconfigured.token)

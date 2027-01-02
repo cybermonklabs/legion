@@ -347,6 +347,28 @@ func credentialTourSteps() []TourStep {
 			Missing: []TourMissing{{Param: "id", Value: "no-such-login", Code: apicode.MachineLoginNotFound}},
 		},
 		{
+			Method: http.MethodGet, Pattern: "/me/grants", Status: http.StatusOK,
+			Setup: func(_ *testing.T, tour *RouteTour) TourRequest {
+				granted := time.Date(2026, time.November, 19, 0, 0, 0, 0, time.UTC)
+				tour.Secrets.Answer(http.MethodGet, "/v1/grants", http.StatusOK, cipherwire.ApproverGrantsResponse{Grants: []cipherwire.ApproverGrantResp{
+					{GrantID: uuid.NewString(), Granted: "automatic", Names: []string{"TOUR_SECRET"}, CreatedAt: granted},
+				}})
+				tour.Secrets.Answer(http.MethodGet, "/v1/launcher-credentials", http.StatusOK,
+					cipherwire.LauncherCredentialsResponse{Credentials: apitest.TourMachineLogins("alice")})
+				tour.Secrets.Answer(http.MethodGet, "/v1/person-signins", http.StatusOK, cipherwire.PersonSignInsResponse{SignIns: []cipherwire.PersonSignInResp{
+					{SignInID: uuid.NewString(), Machine: "tour-machine", Thumbprint: "tour-thumbprint", CreatedAt: granted, LastUsedAt: granted},
+				}})
+				return TourRequest{Query: url.Values{"limit": {"1"}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodDelete, Pattern: "/me/grants/{id}", Status: http.StatusNoContent,
+			Setup: func(*testing.T, *RouteTour) TourRequest {
+				return TourRequest{Path: map[string]string{"id": "credential." + uuid.NewString()}, As: alice}
+			},
+			Missing: []TourMissing{{Param: "id", Value: "no-such-grant", Code: apicode.CredentialGrantNotFound}},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/me/signins", Status: http.StatusOK,
 			Setup: func(*testing.T, *RouteTour) TourRequest { return TourRequest{As: alice} },
 		},

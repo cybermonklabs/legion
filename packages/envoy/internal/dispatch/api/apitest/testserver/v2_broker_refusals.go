@@ -3,6 +3,7 @@
 package testserver
 
 import (
+	"github.com/sjawhar/envoy/dispatchops/grants"
 	"github.com/sjawhar/envoy/internal/dispatch/brokercall"
 )
 
@@ -15,6 +16,8 @@ var V2BrokerCalls = map[string][]brokercall.Call{
 	"POST /api/v2/machine-login-lookups":         {brokercall.MachineLookup},
 	"GET /api/v2/machine-logins":                 {brokercall.MachineLogins},
 	"DELETE /api/v2/machine-logins/{id}":         {brokercall.RevokeMachineLogin},
+	"GET /api/v2/me/grants":                      {brokercall.Grants, brokercall.MachineLogins, brokercall.SignIns},
+	"DELETE /api/v2/me/grants/{id}":              {grants.EndCredential, grants.EndMachineLogin, grants.EndSignIn},
 	"GET /api/v2/me/signins":                     {brokercall.SignIns},
 	"DELETE /api/v2/me/signins/{id}":             {brokercall.RevokeSignIn},
 }
