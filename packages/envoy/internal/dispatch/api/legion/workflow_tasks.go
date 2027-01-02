@@ -156,8 +156,6 @@ type taskAnswerWithEvents struct {
 
 var errTaskTeamIssue = core.Errorf(apicode.RunReportForbidden, "the executing daemon must name its own team's issue")
 
-var errTakeCaller = core.Errorf(apicode.RunReportForbidden, "only a project's proven daemon, or the proven current architect of an issue for its own team, takes a task")
-
 type taskTeam struct {
 	issue            string
 	run              string
@@ -191,7 +189,7 @@ func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 			return
 		}
 		if team.architect = writer.ProvenSession(); team.architect == "" {
-			s.WriteHandlerError(w, r, errTakeCaller)
+			s.WriteHandlerError(w, r, core.ErrTakeCaller)
 			return
 		}
 	}
@@ -209,7 +207,7 @@ func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 	if team.architect != "" {
 		led, err := core.ReadTaskTeamOfArchitect(ctx, tx, team.architect, writer.CallerProject.Key())
 		if err == nil && led.Issue == "" {
-			err = errTakeCaller
+			err = core.ErrTakeCaller
 		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)

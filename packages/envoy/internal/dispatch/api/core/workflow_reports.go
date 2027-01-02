@@ -49,6 +49,8 @@ var (
 	ErrReportSession = Errorf(apicode.RunReportForbidden, reportSessionRefusal)
 
 	ErrReportStale = Errorf(apicode.RunReportConflict, "the run or launch is not current")
+
+	ErrTakeCaller = Errorf(apicode.RunReportForbidden, "only a project's proven daemon, or the proven current architect of an issue for its own team, takes a task")
 )
 
 func (writer IssueWriter) provesReportSession() bool {
