@@ -410,7 +410,8 @@ export default function PlanPanel({
     const shown = entry.rows.filter(keptTask);
     return shown.length === 0 ? [] : [shown];
   });
-  const shownLegion = kept === undefined ? legionRows : [];
+  const shownLegion =
+    kept === undefined ? legionRows : legionRows.filter((rows) => rows.task === addressed);
 
   const blocksHeld = plan === undefined || blocks.data !== undefined;
   const waiting = !blocksHeld || steps.pending;

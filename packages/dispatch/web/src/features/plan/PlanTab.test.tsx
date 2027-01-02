@@ -1011,6 +1011,35 @@ test("the words of ?q= keep only the steps that hold them, and say so where none
   expect(screen.queryByTestId("plan-task")).toBeNull();
 });
 
+test("the step named by ?task= stays with its runs open where the words of ?q= are not in it, and the other steps stay kept out", async () => {
+  const listSteps = spyOn(api, "listSteps").mockResolvedValue({
+    issue: "CORE-1",
+    tasks: [
+      {
+        ...defaultFlow,
+        document: currentDocument,
+        task: "t1",
+        steps: [
+          stepRecord({ id: "addressed-run", task: "t1", step: 1, plan_document: currentDocument }),
+        ],
+      },
+    ],
+  });
+  try {
+    renderTab(
+      publishedPlan,
+      [taskBlock("t0", [], 0), taskBlock("t1", ["t0"], 5)],
+      "/issues/CORE-1/plan?task=t1&q=absent"
+    );
+    const card = within(await screen.findByTestId("plan-task"));
+    expect(await card.findByRole("table", { name: "Steps of task t1" })).toBeDefined();
+    expect(cardKeys()).toEqual(["t1"]);
+    expect(screen.queryByTestId("plan-no-match")).toBeNull();
+  } finally {
+    listSteps.mockRestore();
+  }
+});
+
 function childTask(block: string, position: number, needs: readonly string[] = []) {
   const id = `CORE-2/plan-md#${block}`;
   return {

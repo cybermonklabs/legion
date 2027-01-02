@@ -254,6 +254,22 @@ test("?q= keeps the tasks that hold its words, at the places the whole plan give
   expect(stepRows().map((row) => row.getAttribute("data-plan-task"))).toEqual(["t1"]);
 });
 
+test("?task= keeps its step, or the run of a task the plan does not hold, with its runs open where ?q= keeps nothing, and the address keeps ?q=", async () => {
+  for (const name of ["t1", "old"]) {
+    restore?.();
+    const path = `/issues/CORE-1/plan?task=${name}&q=NOTHING-HOLDS-THIS`;
+    renderPanel({ path });
+    await waitFor(() => expect(pressed(PLAN_WORDS.tasks)).toBe("true"));
+    expect(await screen.findByRole("table", { name: `Steps of task ${name}` })).toBeDefined();
+    expect(
+      stepRows().map(
+        (row) => row.getAttribute("data-plan-task") ?? row.getAttribute("data-plan-run-task")
+      )
+    ).toEqual([name]);
+    expect(screen.getByTestId("address").textContent).toBe(path);
+  }
+});
+
 test("an issue with no plan task and no run says so, with no switch", async () => {
   renderPanel({ blocks: [], issue: issueDetails(), runs: { issue: "CORE-1", tasks: [] } });
   expect(await screen.findByText(EMPTY_STATE_LINES.plan)).toBeDefined();
