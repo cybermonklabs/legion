@@ -93,7 +93,7 @@ func authorizeIssueArchitectDisplay(ctx context.Context, q core.Queryer, writer 
 		if err != nil {
 			return err
 		}
-		if holder.Role == core.SpecWriterArchitectRole && holder.DaemonProven {
+		if holder.Role != "" && holder.DaemonProven {
 			return nil
 		}
 	}
