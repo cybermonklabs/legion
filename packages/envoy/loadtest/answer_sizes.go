@@ -6,9 +6,9 @@ import (
 	"net/http"
 )
 
-// readAnswer reads an answer to its end, and counts its bytes as its server sent them, before any
+// readSentAnswer reads an answer to its end, and counts its bytes as its server sent them, before any
 // gunzip: production's request line counts an answer the same way.
-func readAnswer(resp *http.Response) (body []byte, sent int64, err error) {
+func readSentAnswer(resp *http.Response) (body []byte, sent int64, err error) {
 	text, wire, err := answerText(resp)
 	if err != nil {
 		return nil, wire.n, err

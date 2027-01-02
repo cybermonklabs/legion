@@ -381,7 +381,7 @@ func (a *api) send(ctx context.Context, method, path string, w who, contentType 
 		case opts.unread && resp.StatusCode/100 == 2:
 			res.decoded, res.bytes, err = countAnswer(resp)
 		default:
-			res.body, res.bytes, err = readAnswer(resp)
+			res.body, res.bytes, err = readSentAnswer(resp)
 			res.decoded = int64(len(res.body))
 		}
 		_ = resp.Body.Close()
