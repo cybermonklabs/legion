@@ -264,6 +264,7 @@ func (l *Listener) accept() {
 	defer l.wg.Done()
 	var delay time.Duration
 	for {
+		// arch: receives id=agent-daemon-worker at="Legion daemon"
 		nc, err := l.ln.Accept()
 		if err != nil {
 			if errors.Is(err, net.ErrClosed) || l.isClosed() {

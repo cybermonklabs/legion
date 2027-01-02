@@ -7,18 +7,18 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
-	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natsholdwire"
 )
 
 type HoldView struct {
-	read    func(ctx context.Context) (natshold.Reading, bool, error)
+	read    func(ctx context.Context) (natsholdwire.Reading, bool, error)
 	keys    []ed25519.PublicKey
 	floor   *signedrecord.Floor
 	metrics *Metrics
 }
 
-func NewHoldView(read func(ctx context.Context) (natshold.Reading, bool, error), keys []ed25519.PublicKey, floor *signedrecord.Floor, metrics *Metrics) *HoldView {
+func NewHoldView(read func(ctx context.Context) (natsholdwire.Reading, bool, error), keys []ed25519.PublicKey, floor *signedrecord.Floor, metrics *Metrics) *HoldView {
 	if read == nil {
 		return nil
 	}
@@ -55,7 +55,7 @@ func (v *HoldView) phase(ctx context.Context) (natsgrant.OperatorPhase, error) {
 	return phase, nil
 }
 
-func (v *HoldView) verified(row natshold.Reading, found bool) (natsgrant.OperatorPhase, ReadResult, error) {
+func (v *HoldView) verified(row natsholdwire.Reading, found bool) (natsgrant.OperatorPhase, ReadResult, error) {
 	if !found {
 		return "", NoRow, errNoHoldRow
 	}

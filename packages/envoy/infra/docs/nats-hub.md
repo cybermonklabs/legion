@@ -492,18 +492,20 @@ user and the session user are named by their inputs in the same refusals, as
 as the listener's user repeating it, as `listener "<h>": name repeats users[<index>]`, naming
 `users`, since that entry is the one to rename.
 
-Last, a hub refuses a user whose publish rules admit either stream barrier,
-`notifications.envoy.hold.barrier` or `notifications.envoy.mailbox.hold.barrier`, which only the
-held operator publishes, or either flow-control form of the retired store `envoy_context_records`,
+Last, a hub refuses a user whose publish rules admit a stream barrier,
+`notifications.envoy.hold.barrier`, `notifications.envoy.mailbox.hold.barrier` or, for `<n>` from 0
+to 3, `notifications.envoy.mailbox.role.<n>.hold.barrier`, which only the held operator publishes, or
+either flow-control form of the retired store `envoy_context_records`,
 `$JS.FC.KV_envoy_context_records.>` and `$JS.FC._.*.KV_envoy_context_records.>`, as
-`users[1]: its publish rules admit notifications.envoy.hold.barrier, notifications.envoy.mailbox.hold.barrier, $JS.FC.KV_envoy_context_records.>, $JS.FC._.*.KV_envoy_context_records.>, which every static user of the hub must be refused: deny each explicitly in publish.deny`,
-naming the listener's input or `sessionUser` for those two users. An allow that overlaps one of
-them passes beside an explicit deny of each it admits, judged by nats-server's own matcher: a deny
-that covers only part of a subject leaves the rest of it admitted. Every user the hub builds from a
-kind passes; a `permissions` user that publishes `>` needs all four denies (the example in
-[A NATS hub, in YAML](#a-nats-hub-in-yaml)). So every render a hub applies, and the one a refused
-reload leaves a server on, refuses all four to every static user. No hub refuses a user over the
-three role-lease keys, `$KV.envoy_role_leases.dropped.rebuilt.>`,
+`users[1]: its publish rules admit notifications.envoy.hold.barrier, …, which every static user of the hub must be refused: deny each explicitly in publish.deny`,
+naming each subject that they admit, and the listener's input or `sessionUser` for those two users.
+An allow that overlaps one of them passes beside an explicit deny of each it admits, judged by
+nats-server's own matcher: a deny that covers only part of a subject leaves the rest of it admitted.
+Every user the hub builds from a kind passes; a `permissions` user that publishes `>` needs a deny of
+each (the example in [A NATS hub, in YAML](#a-nats-hub-in-yaml)), where
+`notifications.envoy.mailbox.role.*.hold.barrier` covers the barriers of role mail. So every render a
+hub applies, and the one a refused reload leaves a server on, refuses each of them to every static
+user. No hub refuses a user over the three role-lease keys, `$KV.envoy_role_leases.dropped.rebuilt.>`,
 `$KV.envoy_role_leases.hold.barrier` and `$KV.envoy_role_leases.accounts.moved`, which the held
 operator alone writes; `envoy-infra barrier-read --role-lease-keys` refuses a user that admits one
 (`envoy-infra barrier-read` and `step-read`).
@@ -642,11 +644,11 @@ outside the writer hold: the operator's grant holds a stream create or update on
 held. The topology table does not declare `ENVOY_NOTIFICATIONS`, nor the buckets
 `envoy_session_consumers`, `envoy_interests`, `envoy_roles`, `envoy_sessions`,
 `envoy_known_sessions`, `envoy_ci_state`, `legion_agents` and `envoy_dpop_proofs`, so the Job cannot
-make them. The same holds for six stores of the role service: the buckets `envoy_role_leases`,
-`envoy_role_succession`, `envoy_role_groups`, `envoy_role_groups_copy` and `envoy_role_outcomes`, and the stream
-`ENVOY_ROLE_MAILBOXES`. Before you set the two settings to `true`, the hub must hold every store that
+make them. The same holds for nine stores of the role service: the buckets `envoy_role_leases`,
+`envoy_role_succession`, `envoy_role_groups`, `envoy_role_groups_copy` and `envoy_role_outcomes`, and the streams
+`ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3`. Before you set the two settings to `true`, the hub must hold every store that
 a running program needs. When one of these stores except `envoy_session_consumers` and the role
-service's six is missing later:
+service's nine is missing later:
 
 1. Set `BROKER_NATS_STREAMS_OPERATOR_MADE` to `false`, and the hub's `streamsOperatorMade` input too.
 2. Make the store. [`envoy-infra buckets create`](buckets.md) makes a copied bucket. The start of the
@@ -668,7 +670,7 @@ No program's start makes `envoy_session_consumers`, with the settings on or off:
 grant holds its create, and only while the hold is held. A listener needs that bucket only with
 `ENVOY_CONSUMER_NAMES=fresh`.
 
-Nor does a program's start make the role service's six stores, and no grant in this repository holds
+Nor does a program's start make the role service's nine stores, and no grant in this repository holds
 their create, the operator's while the hold is held included. So make them with a login of your
 deployment that may, before the role service starts
 ([Move to the role service, and back](../../cmd/role-service/README.md#move-to-the-role-service-and-back)).
@@ -686,7 +688,8 @@ With `--set native` or `--set one` the Job also makes `ENVOY_MAILBOXES`, the str
 Before that run, each auth service that answers the hub's sign-ins runs a release that declares the stream, since the Job's rights come from the auth service that answers it.
 An older one that answers refuses the Job, and the run fails with the refused call in its error.
 At [login level](#the-login-level) 8 or higher, no auth service that offers only lower levels can answer.
-With [`accountLayout: native`](#the-layout-of-new-servers) the Job also waits for an auth service whose release carries that layout, since this release's refuses each sign-in there with `layout_unknown`.
+With [`accountLayout: native`](#the-layout-of-new-servers) the Job also needs an auth service that answers such servers, [as a second set or as the only one](#two-sets-of-servers).
+An older release refuses each sign-in there with `layout_unknown`.
 
 Where the Job makes fan-out's readers of `ENVOY_NOTIFICATIONS`, it also turns on two settings of that stream, `deny_delete` and `deny_purge`.
 Nothing is to be set on the Job for that.
@@ -912,9 +915,13 @@ The auth service decides a login at the hub by tables of its own: the row of the
 its log, records and cutovers, the mail path of each session with its changes and kept refusals, the
 list of projects of each session on `native`, the key of the connections' labels, and the ended pods,
 accounts, paths, tokens, credentials and bindings whose connections are cut.
-Three more tables stand beside them.
+Five more tables stand beside them.
 `login_database` has one row with the id of the database, and each new database gets an id of its own.
-`login_contacts` is for the addresses at which a copy of the login has asked the broker, and `old_path` has one row, for the time at which the old mail path ends for every session: nothing uses these two yet.
+Nothing uses the other four yet.
+`login_contacts` is for the addresses at which a copy of the login has asked the broker.
+`old_path` has one row, for the time at which the old mail path ends for every session.
+`signin_list_positions` is for how far the login has applied the list of ends that a sign-in service signs.
+`signin_list_ends` is for each record that such a list has ended, for good.
 `BROKER_NATS_LOGIN_DATABASE_URL` names the Postgres database that all these tables stand in.
 Unset, they stand in the broker's own database, and rows that are there stay.
 
@@ -1018,13 +1025,18 @@ each, with the same seed files and entries. A request belongs to the set over wh
 
 - **On the new servers** each program gets the account that the layout names for it. One that has no
   account there is refused `no_account`.
-- **Each set answers only servers of its own layout.** A server in `BROKER_NATIVE_NATS_URLS` that does not
-  name the step `native`, and one in `BROKER_NATS_URLS` that does, has each client refused `layout_unknown`.
-- **Each set lets in the sessions of its own paths.** The new servers let in sessions on `native` alone.
-  Today's let in both paths until `BROKER_NATS_PATHS_LET_IN` is `legacy`. The path that the session's
-  token was told counts. So a program that is too old for `native`, in a session that is on it, still gets
-  its two subscribes without mail at today's servers, and nothing at the new ones. Every other sign-in at
-  the wrong set is refused `path_not_here`, and the refusal leaves nothing stored.
+
+- **Each set answers only servers of its own layout.**
+  While both are set, a server in `BROKER_NATIVE_NATS_URLS` that does not name the step `native`, and one in `BROKER_NATS_URLS` that does, has each client refused `layout_unknown`.
+  With `BROKER_NATS_URLS` alone, the broker answers each server by the layout that it names ([When today's servers go](#when-todays-servers-go)).
+
+- **Each set lets in the sessions of its own paths.**
+  The new servers let in sessions on `native` alone.
+  Today's let in both paths until `BROKER_NATS_PATHS_LET_IN` is `legacy`.
+  The path that the session's token was told counts.
+  So while both are set, a program that is too old for `native`, in a session that is on it, still gets its two subscribes without mail at today's servers, and nothing at the new ones.
+  Every other sign-in at the wrong set is refused `path_not_here`, and the refusal leaves nothing stored.
+
 - **A fault of one set stops no sign-in on the other.** The start, the health of a copy and its rollout
   go by today's servers alone, because the same copy gives out every secret. A new set that is away, or
   refuses the service, is tried again until it answers.
@@ -1090,17 +1102,97 @@ No token and no setting of the broker tells an agent where a set of servers is. 
 address, so an agent changes servers only with a new start. While the new servers are away, an agent on
 `native` cannot sign in, and it does not return to today's servers by itself.
 
-**To take the sessions back**, go the other way round. Move them to `legacy` and start their hosts with
-today's address. Then empty `BROKER_NATS_PATHS_LET_IN`. Go back further, as above, 16 minutes later. While a
-session is on the new servers, run no older release and leave `BROKER_NATIVE_NATS_URLS` set. Without
-either, the session's sign-ins end within 15 minutes. A move can then also be finished while the session
-still has a connection from before it, and two programs of one session could take its mail.
+**To take the sessions back**, go the other way round.
+Move them to `legacy` and start their hosts with today's address.
+Then empty `BROKER_NATS_PATHS_LET_IN`.
+Go back further, as above, 16 minutes later.
+While today's servers still run and a session is on the new ones, run no older release and leave `BROKER_NATIVE_NATS_URLS` set.
+Without either, the session's sign-ins end within 15 minutes.
+A move can then also be finished while the session still has a connection from before it, and two programs of one session could take its mail.
 
-The broker does not start with a list that leaves out `legacy`, or with `native` offered where no server
-lets it in.
+The broker does not start with a list that leaves out `legacy`.
+Nor does it start with `native` offered, `BROKER_NATS_PATHS_LET_IN` at `legacy` and `BROKER_NATIVE_NATS_URLS` unset.
 
 **Memory.** At worst a copy holds 2,048 more waiting requests of 32 KiB each for the second set, so give
 the pod 64 MiB more.
+
+#### When today's servers go
+
+Then `BROKER_NATS_URLS` names the new servers, and there is no second list.
+The broker answers them as it did under `BROKER_NATIVE_NATS_URLS`, since each of them names the step `native`.
+
+1. The release whose guide has this section runs on every auth pod.
+   With the settings of step 4, an older one refuses every sign-in at the new servers `layout_unknown`, and its pods still report healthy.
+
+2. New sessions start on `native`.
+   Each copy of the broker that gives out tokens has `BROKER_NATS_SESSION_PROFILES=legacy,native`, `BROKER_NATS_NEW_SESSION_PATH=native`, a line in `BROKER_NATS_NATIVE_INSTALL`, and no `BROKER_NATS_NATIVE_SESSIONS`.
+   By default, a new session gets a token for `legacy`, and the new servers refuse it `path_not_here` each time.
+   To test this, start one new session with the address of the new servers, and see it sign in there.
+
+3. Every session, and every program that you still need, has left today's servers.
+   Programs that are too old for `native` cannot leave first: step 6 is for them.
+   A session whose id [`native` cannot name](#a-sessions-mail-path) stays on `legacy`, and has no server left.
+   Many programs have no account on the new servers, among them the listeners, the daemon and ClickHouse, and are refused there `no_account`.
+   [The layout of new servers](#the-layout-of-new-servers) lists who has one.
+   Do not go on while you need one of the others: it would have no server left.
+   Then wait 16 minutes more.
+
+4. In one change, write the address of the new servers into `BROKER_NATS_URLS`.
+   Where the broker cuts connections, write their names into `BROKER_NATS_SERVER_NAMES` too.
+   Without a `connection-cut` entry in `BROKER_NATS_SERVICES`, leave the names out, or the broker does not start.
+   In the same change, take `BROKER_NATIVE_NATS_URLS`, `BROKER_NATIVE_NATS_SERVER_NAMES` and `BROKER_NATS_PATHS_LET_IN` away.
+   The broker does not start while one of these three stands in the way, and its error names the setting.
+   `BROKER_NATS_STREAMS_OPERATOR_MADE` may stay as it is: at a server that names the step `native`, no program but the topology Job gets a right to make streams.
+
+5. Restart every copy of the broker with these settings.
+   From then on no copy answers today's servers, so nobody can sign in there.
+
+6. At once after that, let the address of today's servers lead to the new ones, and switch today's servers off.
+   Until then, a program that is too old for `native` gets no answer to its sign-in.
+   Do not do this before step 5 is done.
+   While a copy still names both lists, such an address gives it two connections to the same servers, and the one for today's list refuses every sign-in that it gets with `layout_unknown`.
+   So about half of the sign-ins would fail.
+
+**To go back**, in this order:
+
+1. Start today's servers, and let their address lead to them again.
+   If both lists came back first, about half of the sign-ins would fail, as in step 6.
+
+2. At once after that, give all the settings of step 4 their values from before it, in one change, and restart every copy.
+   Until then nobody answers today's servers.
+
+3. Only then run an older release that knows these settings, or start programs at today's servers again.
+   With one list, the older release refuses every sign-in at the new servers `layout_unknown`.
+
+What else changes with step 4:
+
+- **Why the 16 minutes.**
+  A copy with the new names alone finishes an end once the new servers have answered.
+  A connection that still stood at today's servers would stay until its login ends, 15 minutes at most.
+
+- **If today's servers go before the settings,** connections at the new ones are still cut within 10 seconds.
+  But no end is finished, and each counts in `broker_nats_cut_overdue_total` as `server_silent`, until every copy has the new names.
+  A copy that restarts meanwhile is ready after 10 seconds.
+
+- **The series of the new servers lose the label `hub="native"`,** and the log line of each sign-in there loses the field `hub`.
+  An alert or a search that asks for it finds nothing any more, so change it with the settings.
+
+- **The writer hold is asked for nowhere then,** also with `BROKER_NATS_HOLD_READ=true`, since it says nothing of a server that names the step `native`.
+
+- **A new server without its tag counts as one of today's.**
+  With both lists, such a server has each client refused `layout_unknown`.
+  With one, its programs are placed in the account of `BROKER_NATS_ACCOUNT`, and sessions on `legacy` get in too.
+
+- **A program that is too old for `native`** knows today's address alone, and so does one that names no path when it asks for its token.
+  From step 5 on it cannot sign in, until that address leads to the new servers.
+  A connection that it still has at today's servers is no longer cut when its right ends, and stays until its login ends, 15 minutes at most.
+  At the new servers it gets in if its session is stored on `native`, with the same two subscribes as before, and no right to send.
+  As at today's servers, such a sign-in can store which paths the program can run and when the session was last used, and it changes no path.
+  In a session that is stored on `legacy`, or has no stored path, the program is refused `path_not_here`, and the refusal stores no path.
+  While the stored path cannot be read, the refusal is `path_try_again`.
+
+- **The broker's own wakes** (`broker-wake`) have no account on the new servers.
+  Without `BROKER_ENVOY_WAKE_NATS_URLS` they go to `BROKER_NATS_URLS`, and are refused there `no_account`.
 
 ### A session's mail path
 
@@ -2158,8 +2250,9 @@ A user that needs the bare create keeps that reach.
 
 ### The stream barriers' release
 
-The release that adds the stream barriers' deny changes every grant built on the listener grant (above), and from it every hub refuses to render a static user whose publish rules admit either stream barrier or either flow-control form of `envoy_context_records` without an explicit deny of each ([The hub's users](#the-hubs-users)).
-So before a hub's pin moves to it, give each hand-written `permissions` user whose allow covers one of the four, such as one that publishes `>`, an explicit deny of each.
+The release that adds the stream barriers' deny changes every grant built on the listener grant (above), and from it every hub refuses to render a static user whose publish rules admit a stream barrier or either flow-control form of `envoy_context_records` without an explicit deny of each ([The hub's users](#the-hubs-users)).
+So before a hub's pin moves to it, give each hand-written `permissions` user whose allow covers one of these subjects, such as one that publishes `>`, an explicit deny of each.
+The release that lays role mail into four streams adds the barriers of role mail, so such a user whose allow covers one of those needs an explicit deny of `notifications.envoy.mailbox.role.*.hold.barrier` too.
 The upgrade:
 
 - replaces each `gcp:NatsHub` VM that renders a user built on the listener grant, once, with the outage above;
@@ -2460,7 +2553,7 @@ tailnet auth key from a secret config value. `example-hub`, `example-project`, t
 `example.invalid` images and each `<...>` are placeholders for your own values. Its users are
 `example-host-a`, the host whose listener the module's YAML example
 runs; `example-operator`, a client with permissions of its own, which publishes every subject but
-those its seven denies name: the two stream barriers and both flow-control forms of `envoy_context_records`, each of which
+those its eight denies name: the stream barriers, where one deny covers those of role mail, and both flow-control forms of `envoy_context_records`, each of which
 the hub refuses every static user unless it denies them explicitly, and the three role-lease keys,
 which `envoy-infra barrier-read --role-lease-keys` holds every static user to; and `example-dispatch`, the user
 `envoy-dispatch` shares with its listener. It runs a listener of its own, whose seed is in the secret `example-hub-listener-seed`, and admits a client presenting no
@@ -2516,6 +2609,7 @@ resources:
               deny:
                 - "notifications.envoy.hold.barrier"
                 - "notifications.envoy.mailbox.hold.barrier"
+                - "notifications.envoy.mailbox.role.*.hold.barrier"
                 - "$JS.FC.KV_envoy_context_records.>"
                 - "$JS.FC._.*.KV_envoy_context_records.>"
                 - "$KV.envoy_role_leases.dropped.rebuilt.>"
@@ -2810,7 +2904,7 @@ A step refuses the hub's own session listener, given by `listener` or `tailnet` 
 A step refuses a `clickHouse` user, naming `accountLayout`, the step and the user's index (`users[<i>]`), never its name: the step would write it into `CLIENTS`, where its subscription of every reply inbox would receive every other client's replies, so at a step the event store's reader connects through the auth service, which places it.
 A step also refuses, naming the user, a static user whose publish rules admit catch-up's session subjects, `envoy.catchup.v1.*.session.>`, which only a session's own native user, outside `CLIENTS`, may publish on.
 It refuses in the same way a static user whose publish rules admit one of the operator's three calls to the read service, `envoy.catchup.v1.report.operator`, `envoy.catchup.v1.give_again.operator` and `envoy.catchup.v1.set_place.operator`, which only the operator's login may publish on, or a subject under `envoy.catchup.v1.move_end.>`, which only the move tool's may.
-So on a hub with a step, a `permissions` user that publishes `>` needs a deny of these subjects beside the four denies every hub requires, and `envoy.catchup.v1.>` denies them all; a hub with no step asks for no such deny.
+So on a hub with a step, a `permissions` user that publishes `>` needs a deny of these subjects beside the denies every hub requires, and `envoy.catchup.v1.>` denies them all; a hub with no step asks for no such deny.
 A hub that has a step already needs these denies before it takes a release that asks for them.
 A step also refuses a static user whose publish rules, less their denies, admit a call that changes what fan-out keeps or takes a message from it.
 What fan-out keeps is its two stores, `envoy_fanout` and `envoy_fanout_liveness`, and its 24 readers: `fanout-rows-<slice>` on `KV_envoy_fanout`, and `fanout-log-<slice>` and `fanout-oldlog-<slice>` on `ENVOY_NOTIFICATIONS`, with the slices 0 to 7.
@@ -2851,10 +2945,12 @@ At either step the account that holds `ENVOY_MAILBOXES` exports the live names o
 `CatchupStreamSubjects` supplies capture-validation facts, not stream provisioning; the notification stream captures `notifications.envoy.list.*`, `notifications.envoy.deadletter.*.*` and `notifications.envoy.notice.>` only once the topology Job has added them (`ENVOY_TOPOLOGY_ADD_LANES`).
 
 `ROLE`, the account of the role service's storage identity, has no JetStream: each entry of `natsgrant.RoleStorage` that a store answers is a same-name service import from the account that holds the store, and the watch on the leases delivers through the one inbox prefix that the leases' account exports to it.
-Its store `ENVOY_ROLE_MAILBOXES` moves into `MAILBOXES` at the containment cut, and `KV_envoy_role_groups`, `KV_envoy_role_groups_copy` and `KV_envoy_role_outcomes` into `STORE`.
+Nothing crosses from `ROLE` to the live subject of a session: the role service's other login, `role-service` in `CLIENTS`, tells a session that mail waits.
+Its stores `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3` move into `MAILBOXES` at the containment cut, and `KV_envoy_role_groups`, `KV_envoy_role_groups_copy` and `KV_envoy_role_outcomes` into `STORE`.
 At that cut `CLIENTS` imports of the role service's stores only the requests that a listener's entry allows (`natsgrant.RoleListener`): the info and the stored-message get of `KV_envoy_role_groups` and `KV_envoy_role_groups_copy`, and the info of `KV_envoy_role_leases`, `KV_envoy_role_succession`, `KV_envoy_role_outcomes` and each of `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3`.
-Those four streams do not exist yet: `MAILBOXES` answers so, and a listener on a hub without a role service needs that answer.
+On a hub without a role service those four streams do not exist: `MAILBOXES` answers so, and a listener needs that answer.
 A listener that reads who serves a role needs these imports on every server before it starts: [Move to the role service, and back](../../cmd/role-service/README.md#move-to-the-role-service-and-back) has the order.
+While the hold is held, the operator may also purge each of the four streams, since a stream refuses a barrier as long as the one of an earlier hold is in it.
 
 `MOVETOOL` is the account of the tool that moves a session between message paths, and it holds that tool's login alone.
 It has no JetStream: each call of the login on a store (`natsgrant.SessionMove`) is a same-name service import into it from the account that holds that store, and it imports `$JS.API.INFO`, which the login does not hold, as each account without JetStream does.
@@ -2935,8 +3031,6 @@ Four accounts have stores, and no program stands in them:
 | `STORE` | `KV_envoy_fanout`, `KV_envoy_fanout_liveness`, `KV_envoy_session_records`, `KV_envoy_role_outcomes` |
 
 Role mail stands in the four numbered streams alone.
-The role service's storage login can store mail in them there, and it cannot read or clear it yet: `natsgrant.RoleStorage` still names `ENVOY_ROLE_MAILBOXES`, which stands on no new server.
-Do not run the role service on such servers before that right names the four.
 
 Each of them also holds its operator user and a place for the login of its backup, `backup-<account>`, and has a reader account, `READER_<account>`.
 
