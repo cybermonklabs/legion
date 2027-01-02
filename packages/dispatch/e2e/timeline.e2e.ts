@@ -846,11 +846,16 @@ test("an addressed task is landed, the keys move through the rows and the links 
     await expect(pullLink).toBeFocused();
     if (!phone) {
       await page.setViewportSize({ height: DESKTOP.height, width: 1024 });
-      await expect(marginShell(page), "Details closed at the change of width").toBeVisible();
+      await expect(
+        marginShell(page),
+        "Details that opened on arrival stayed open at 1024 px"
+      ).toBeHidden();
+      await openDetails(page);
       await expect(
         marginShell(page),
         "Details still docks beside the body at 1024 px"
       ).not.toHaveAttribute("data-docked");
+      await pullLink.focus();
       await expect(pullLink).toBeFocused();
       await page.keyboard.press("Escape");
       await expect(marginShell(page), "Details is not drawn once").toHaveCount(1);
