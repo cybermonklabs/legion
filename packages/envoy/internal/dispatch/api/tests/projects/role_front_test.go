@@ -82,7 +82,12 @@ func enforcedFront(t *testing.T) rolefront.Front {
 // holding groups, one copy per entry of copies; no copy at all where copies is nil.
 func (r roleFrontRig) asService(method, target string, body any, subject string, copies ...[]string) *httptest.ResponseRecorder {
 	r.t.Helper()
-	request := apitest.NewAgentRequest(r.t, method, target, body, r.issuer.MintAs(r.t, subject))
+	return r.asToken(method, target, body, r.issuer.MintAs(r.t, subject), copies...)
+}
+
+func (r roleFrontRig) asToken(method, target string, body any, token string, copies ...[]string) *httptest.ResponseRecorder {
+	r.t.Helper()
+	request := apitest.NewAgentRequest(r.t, method, target, body, token)
 	for _, groups := range copies {
 		request.Header.Add(rolefront.Header, strings.Join(groups, ","))
 	}
@@ -125,11 +130,16 @@ var frontRoutes = map[string]frontRoute{
 
 func (route frontRoute) send(r roleFrontRig, subject string, copies ...[]string) *httptest.ResponseRecorder {
 	r.t.Helper()
+	return route.sendToken(r, r.issuer.MintAs(r.t, subject), copies...)
+}
+
+func (route frontRoute) sendToken(r roleFrontRig, token string, copies ...[]string) *httptest.ResponseRecorder {
+	r.t.Helper()
 	var body any
 	if route.body != nil {
 		body = route.body(r)
 	}
-	return r.asService(route.method, route.target, body, subject, copies...)
+	return r.asToken(route.method, route.target, body, token, copies...)
 }
 
 func frontAdmitted(response *httptest.ResponseRecorder) bool {
@@ -176,6 +186,38 @@ func TestEachServiceRoleIsTheListItReplaces(t *testing.T) {
 			missing := route.send(enforce, frontListed)
 			if code := apitest.RefusalCode(missing.Body.Bytes()); missing.Code != http.StatusUnauthorized || code != apicode.Unauthorized.Name() {
 				t.Errorf("enforce: the listed subject with no x-theorem-roles answered %d %s, want 401 %s", missing.Code, apitest.FirstLine(missing.Body.String()), apicode.Unauthorized.Name())
+			}
+		})
+	}
+}
+
+// TestUnderEnforceAServiceTokenWithNoSubjectIsRefusedOnEveryRoleRoute: under
+// DISPATCH_ROLE_FRONT=enforce, a verified service-account token with no sub claim, or a blank one,
+// is 401 OIDC_TOKEN_INVALID on the route of each service role, though x-theorem-roles holds that
+// role and the token carries an email: the email is not the subject. Control: the same token with
+// a subject is taken.
+func TestUnderEnforceAServiceTokenWithNoSubjectIsRefusedOnEveryRoleRoute(t *testing.T) {
+	t.Parallel()
+	enforce := newRoleFrontRig(t, enforcedFront(t))
+	mint := func(subject string, drop bool) string {
+		claims := enforce.issuer.Claims(subject, apitest.ServiceTokenAudience)
+		claims["email"], claims["email_verified"] = "group-feed@project.iam.gserviceaccount.com", true
+		if drop {
+			delete(claims, "sub")
+		}
+		return enforce.issuer.Mint(t, enforce.issuer.Signing, claims)
+	}
+	for _, role := range frontServiceRoles {
+		route := frontRoutes[role]
+		t.Run(role, func(t *testing.T) {
+			for name, token := range map[string]string{"no sub": mint("", true), "an empty sub": mint("", false), "a blank sub": mint("  ", false)} {
+				response := route.sendToken(enforce, token, []string{frontGroup(role)})
+				if code := apitest.RefusalCode(response.Body.Bytes()); response.Code != http.StatusUnauthorized || code != apicode.OIDCTokenInvalid.Name() {
+					t.Errorf("enforce: a token with %s and the role %s answered %d %s, want 401 %s", name, role, response.Code, apitest.FirstLine(response.Body.String()), apicode.OIDCTokenInvalid.Name())
+				}
+			}
+			if held := route.sendToken(enforce, mint(frontUnlisted, false), []string{frontGroup(role)}); !frontAdmitted(held) {
+				t.Errorf("enforce: the same token with a subject and the role %s answered %d %s, want the route to take it", role, held.Code, apitest.FirstLine(held.Body.String()))
 			}
 		})
 	}

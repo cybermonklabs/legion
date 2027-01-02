@@ -40,13 +40,14 @@ var _ = declareSettingGroup(settingGroup{
 				"unique ID, as its service account: a list names it `<unique ID>=google`. Startup refuses it beside a bare " +
 				"`DISPATCH_OIDC_ISSUER` URL, beside an entry named `google`, and beside an entry of Google's issuer URL. " +
 				"Under `DISPATCH_ROLE_FRONT=enforce`, a Google ID token whose `email` is a workload principal " +
-				"(`DISPATCH_ROLE_PRINCIPAL_PREFIX`), or that carries no `email`, is refused `401 OIDC_TOKEN_INVALID`: " +
-				"a workload principal acts only through the front's mapping of its Kubernetes token."},
+				"(`DISPATCH_ROLE_PRINCIPAL_PREFIX`), that carries no `email`, or whose `email_verified` is not true, is refused " +
+				"`401 OIDC_TOKEN_INVALID`: a workload principal acts only through the front's mapping of its Kubernetes token."},
 		{Name: roleFrontSetting, Default: "off", Required: "no",
 			Description: "`enforce` makes the role front decide the roles of service accounts: the Envoy and Open Policy Agent front " +
 				"that checks each caller's token and sets the header `x-theorem-roles` to the addresses of its groups that " +
 				"hold the caller, after it removes any copy that the client sent. Under `enforce`, a verified service-account token is " +
-				"refused `401 UNAUTHORIZED` when its request does not carry that header exactly once, or carries it in another " +
+				"refused `401 OIDC_TOKEN_INVALID` when it carries no `sub` (its `email` is never taken for it), and `401 UNAUTHORIZED` " +
+				"when its request does not carry that header exactly once, or carries it in another " +
 				"form than comma-separated lowercase addresses; the roles in it take the place " +
 				"of `DISPATCH_ACCESS_ACCOUNTS` (role `access-read`), `DISPATCH_PROJECT_REPOSITORY_READERS` (`repo-read`), " +
 				"`DISPATCH_SESSION_MOVE_CONSUMERS` and the legacy watch (`session-move`) and `DISPATCH_PRIVACY_STORES` (exactly one " +

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -44,12 +45,20 @@ func (s *Server) AdmitsLegacySessionMove(caller model.Actor) bool {
 	return s.Deps.SessionMoveLegacy.Admits(caller)
 }
 
-const workloadPrincipalRefusal = "service-account token rejected (a Google ID token of a workload principal, or of no email: " +
-	"a workload principal acts only through the role front's mapping of its Kubernetes token)"
+const (
+	workloadPrincipalRefusal = "service-account token rejected (a Google ID token of a workload principal, or of no verified email: " +
+		"a workload principal acts only through the role front's mapping of its Kubernetes token)"
+	noSubjectRefusal = "service-account token rejected (no subject: Dispatch records the caller by the token's subject, " +
+		"and an email is not a subject)"
+)
 
-func (s *Server) frontRoles(r *http.Request, issuer, email string) (rolefront.Roles, error) {
-	if oidc.CanonicalIssuer(issuer) == oidc.GoogleIssuer {
-		if _, workload := s.Deps.RoleFront.WorkloadPrincipal(email); workload || email == "" {
+func (s *Server) frontRoles(r *http.Request, claims oidc.Claims, extra serviceTokenClaims) (rolefront.Roles, error) {
+	if strings.TrimSpace(claims.Subject) == "" {
+		slog.Warn("dispatch: service-account token rejected", "reason", "no-subject")
+		return rolefront.Roles{}, Errorf(apicode.OIDCTokenInvalid, "%s", noSubjectRefusal)
+	}
+	if oidc.CanonicalIssuer(claims.Issuer) == oidc.GoogleIssuer {
+		if _, workload := s.Deps.RoleFront.WorkloadPrincipal(extra.Email); workload || extra.Email == "" || !extra.emailVerified() {
 			slog.Warn("dispatch: service-account token rejected", "reason", "workload-principal")
 			return rolefront.Roles{}, Errorf(apicode.OIDCTokenInvalid, "%s", workloadPrincipalRefusal)
 		}

@@ -722,16 +722,22 @@ var (
 
 // serviceTokenClaims are the verified claims beyond oidc.Claims read from a Kubernetes projected
 // service-account token to key its database-time charge: its jti, else the bound pod's uid
-// under kubernetes.io; and a Google ID token's email, which the role front's refusal of a workload
-// principal reads.
+// under kubernetes.io; and a Google ID token's email and email_verified, which the role front's
+// refusal of a workload principal reads.
 type serviceTokenClaims struct {
-	JTI        string `json:"jti"`
-	Email      string `json:"email"`
-	Kubernetes struct {
+	JTI           string          `json:"jti"`
+	Email         string          `json:"email"`
+	EmailVerified json.RawMessage `json:"email_verified"`
+	Kubernetes    struct {
 		Pod struct {
 			UID string `json:"uid"`
 		} `json:"pod"`
 	} `json:"kubernetes.io"`
+}
+
+func (c serviceTokenClaims) emailVerified() bool {
+	raw := string(c.EmailVerified)
+	return raw == "true" || raw == `"true"`
 }
 
 // tokenID is the token's own key for database-time charging: its verified jti, else its bound
@@ -784,7 +790,7 @@ func (s *Server) ServiceTokenActor(r *http.Request, token string) (model.Actor, 
 	credential := serviceAccountCredential
 	switch {
 	case s.Deps.RoleFront.Enforced():
-		roles, err := s.frontRoles(r, claims.Issuer, extra.Email)
+		roles, err := s.frontRoles(r, claims, extra)
 		if err != nil {
 			return model.Actor{}, false, err
 		}
