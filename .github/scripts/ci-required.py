@@ -281,7 +281,7 @@ SANDBOX_GIT_READS = re.compile(
     r'(?:packages|docs|deploy|scripts|\.github)/.+|BUILD(?:\.bazel)?|MODULE\.bazel(?:\.lock)?|REPO\.bazel|'
     r'\.bazel(?:rc|version)|bazel/(?:ci_tools\.bzl|tree_files\.bzl|'
     r'go/(?:all_files|workspace_packages_repository|workspace_sources)\.bzl|'
-    r'sh/(?:BUILD\.bazel|defs\.bzl|harness\.sh)|tools/(?:BUILD\.bazel|defs\.bzl|with-tools\.sh))'
+    r'sh/(?:BUILD\.bazel|deadline\.bzl|defs\.bzl|harness\.sh)|tools/(?:BUILD\.bazel|defs\.bzl|with-tools\.sh))'
 )
 SANDBOX_GIT_READERS = {'scripts/no-sandbox-git-reads': {'no_sandbox_git_reads_test'}}
 PATH_READERS = {API_DOCUMENT: API_DOCUMENT_READERS, MIGRATION: MIGRATION_READERS, E2E_PROGRAM: E2E_PROGRAM_READERS,
