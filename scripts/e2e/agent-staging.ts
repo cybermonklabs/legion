@@ -1841,9 +1841,8 @@ async function kill(issue: string, who: string, role: string): Promise<unknown> 
   let signal = "KILL";
   let pids: number[] = [];
   if (who === "agent") {
-    const work = await workOf(issue);
-    const keys = agentsIn(work, role);
-    pids = (await runningIn(issue, work, processes))
+    const keys = agentsIn(await workOf(issue), role);
+    pids = programsIn(processes)
       .filter((each) => keys.includes(each.agent))
       .flatMap((each) => each.pids);
   } else if (who === "envoy-agent") {
