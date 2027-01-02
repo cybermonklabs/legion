@@ -203,7 +203,7 @@ func TestTheServiceStartsWithProgramsOnlyWhereNoAgentCanBeOne(t *testing.T) {
 		{"an account of a cluster as one of Google", named(identity.Account{Kind: google.Kind, Address: agentAccount}), `the account "` + agentAccount + `"`},
 		{"an account in another writing", named(inCluster("example-agents/agent-session")), `the account "example-agents/agent-session"`},
 		{"the address of a person", named(identity.Account{Kind: google.Kind, Address: "ada@example.com"}), `the account "ada@example.com"`},
-		{"a project's name for its id", func(p *Programs, _ *Deps) { p.GoogleProjects = []string{"example-project", "Example Project"} }, `the Google Cloud project "Example Project"`},
+		{"the name of a project for its id", func(p *Programs, _ *Deps) { p.GoogleProjects = []string{"example-project", "Example Project"} }, `the Google Cloud project "Example Project"`},
 		{"nobody knows which pods have ended", func(_ *Programs, deps *Deps) { deps.Ended = nil }, "which pods have ended"},
 		{"nobody has the key of the labels", func(_ *Programs, deps *Deps) { deps.Label = nil }, "the key of the labels"},
 	} {
