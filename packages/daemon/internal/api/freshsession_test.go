@@ -144,6 +144,15 @@ func ended(t *testing.T, h *harness, token claim.Token) {
 	}
 }
 
+func holdingItsSlot(start func(t *testing.T, h *harness) claim.Token) func(t *testing.T, h *harness) claim.Token {
+	return func(t *testing.T, h *harness) claim.Token {
+		t.Helper()
+		token := start(t, h)
+		slotOf(t, h, "LEGION-209")
+		return token
+	}
+}
+
 type freshSessionCase struct {
 	name     string
 	issue    string
@@ -161,18 +170,18 @@ func freshSessionCases() []freshSessionCase {
 		},
 		{
 			name: "a phase worker whose session the daemon ended", issue: "LEGION-209", role: claim.RoleImplementer, facts: 1, launches: true,
-			start: endedImplementer,
+			start: holdingItsSlot(endedImplementer),
 		},
 		{
 			name: "a phase worker an operator stopped", issue: "LEGION-209", role: claim.RoleImplementer, facts: 1, launches: true,
-			start: func(t *testing.T, h *harness) claim.Token {
+			start: holdingItsSlot(func(t *testing.T, h *harness) claim.Token {
 				t.Helper()
 				token := readyImplementer(t, h)
 				if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil); recorder.Code != http.StatusOK {
 					t.Fatalf("stop = %d, want 200; body %s", recorder.Code, recorder.Body)
 				}
 				return token
-			},
+			}),
 		},
 		{
 			name: "an exhausted phase worker", issue: "LEGION-209", role: claim.RoleImplementer, facts: 1,
@@ -350,6 +359,7 @@ func TestAFreshSessionLeavesAStoppedWorkersWaitingIssueAbleToGetASlot(t *testing
 			t.Parallel()
 			h, records := freshSessionWorkflow(t)
 			token := stoppedWaitingImplementer(t, h)
+			spawns := len(h.runtime.CallsOf("Spawn"))
 			line, facts := freshSessionLine(t, h, records)
 			if owed, owes := facts.Owed["LEGION-209"]; owes {
 				t.Fatalf("LEGION-209 already owes its worker the start %+v, so what this case asks of the route is already there", owed)
@@ -363,18 +373,22 @@ func TestAFreshSessionLeavesAStoppedWorkersWaitingIssueAbleToGetASlot(t *testing
 			if recorder.Code != http.StatusOK && recorder.Code != http.StatusAccepted {
 				t.Fatalf("the fresh session = %d, want 200 or 202; body %s", recorder.Code, recorder.Body)
 			}
-			want := string(token) + " is back in a new session, and the task of its phase " +
+			want := string(token) + " stays queued with its recorded session ses_implementer left behind, and the start of its phase " +
 				"implementing waits for an admission slot of LEGION-209, which holds none; `read_state` (`legion claims list`) shows its state"
 			if note := freshSessionNote(t, recorder); note != want {
-				t.Fatalf("the answer says %q, want %q: the agent runs again, the phase was restarted, and its task waits for the slot", note, want)
+				t.Fatalf("the answer says %q, want %q: the phase was restarted, and its start waits for the slot", note, want)
 			}
-			if after := h.stored(token); after.Session != "" || after.SessionFile != "" {
-				t.Errorf("the fresh session left session %q (%q) on the claim, want both forgotten", after.Session, after.SessionFile)
+			startEnded(h, token)
+			if after := h.stored(token); after.State != supervise.StateQueued || after.Session != "" || after.SessionFile != "" {
+				t.Errorf("the claim is %s recording session %q (%q), want it queued with both forgotten", after.State, after.Session, after.SessionFile)
+			}
+			if got := len(h.runtime.CallsOf("Spawn")); got != spawns {
+				t.Errorf("the fresh session made %d spawns, want the %d before it: the issue holds no slot", got, spawns)
 			}
 			line, facts = freshSessionLine(t, h, records)
 			owed, owes := facts.Owed["LEGION-209"]
 			if !owes {
-				t.Fatal("LEGION-209 owes its worker no start after the fresh session: that row is the whole of what puts an issue standing in a worker phase in the waiting line, so admission would never offer it a slot and the worker would come back to an issue that never runs")
+				t.Fatal("LEGION-209 owes its worker no start after the fresh session: that row is the whole of what puts an issue standing in a worker phase in the waiting line, so admission would never offer it a slot and the worker would never start")
 			}
 			if owed.Role != claim.RoleImplementer || owed.Phase != phase.Implementing || owed.Generation != 1 {
 				t.Errorf("the start LEGION-209 owes is %+v, want the implementer's own, stamped implementing at generation 1", owed)
@@ -417,7 +431,7 @@ func TestAFreshSessionStartsTheClaimWhenThePhaseRestartIsRefused(t *testing.T) {
 			name  string
 			start func(t *testing.T, h *harness) claim.Token
 		}{
-			{"a claim whose session the daemon ended", endedImplementer},
+			{"a claim whose session the daemon ended", holdingItsSlot(endedImplementer)},
 			{"a ready worker owing no task", readyImplementer},
 		} {
 			t.Run(door.name+": "+tc.name, func(t *testing.T) {
