@@ -99,12 +99,13 @@ func TestATieToAnotherIssueIsRefusedOnEveryWritePath(t *testing.T) {
 	}
 	var rows int
 	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from block_refs where artifact_id = $1 and block_id = 'b1' and (to_id = $2 or to_id like $3)
+		select count(*) from text_links
+		where from_kind = 'artifact' and from_id = $1 and block_id = 'b1' and kind <> 'mentions' and (to_id = $2 or to_id like $3)
 	`, browser.Id, foreignAsk, other.Key+"/%").Scan(&rows); err != nil {
 		t.Fatalf("count the browser's rows into %s: %v", other.Key, err)
 	}
 	if rows != 0 {
-		t.Errorf("the browser's decision holds %d block_refs rows into %s, want none", rows, other.Key)
+		t.Errorf("the browser's decision holds %d ties into %s, want none", rows, other.Key)
 	}
 	requireDecidedBy(t, database, "the browser's tied decision", address, "alice")
 }

@@ -1223,8 +1223,9 @@ func TestNoDecisionReadListsALinkOfWhichOnlyTheFactStands(t *testing.T) {
 	if len(linked) != 1 || len(linked[0].Shaped) != 1 || !slices.Equal(linked[0].FromAsk, []string{ask}) || len(marked) != 1 {
 		t.Fatalf("control: with its links the decision reads %+v, and among the marks of the spec %+v", linked, marked)
 	}
-	apitest.SeedExec(t, database, "take the decision's links out of its text",
-		`delete from text_links where from_kind = 'artifact' and block_id = 'd1' and kind in ('shaped', 'from_ask')`)
+	apitest.SeedExec(t, database, "take the decision's links out of its text and leave their facts", `
+		delete from text_links using set_config('dispatch.copy_mirrors', 'on', true)
+		where from_kind = 'artifact' and block_id = 'd1' and kind in ('shaped', 'from_ask')`)
 	for _, kind := range []string{graphstore.TupleShaped, graphstore.TupleFromAsk} {
 		if stands := apitest.CurrentTies(t, database, node, kind); len(stands) != 1 {
 			t.Fatalf("the fact %s of %s stands %d times, want once", kind, node, len(stands))
