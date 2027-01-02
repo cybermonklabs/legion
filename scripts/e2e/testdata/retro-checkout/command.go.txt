@@ -1,0 +1,231 @@
+//go:build e2e
+
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
+)
+
+func checkout643Prompt(l *liveRoots, p *corev1.Pod, role string, generation uint64, reviewed, squash string) {
+	l.t.Helper()
+	prompt := sandbox.LauncherPrivateDir + "/" + shimwire.GenerationDir(generation) + "/" + runtime.SystemPromptFile
+	checkout630Read(l, p, role, `set -eu
+for value in "$2" "$3" checkout630-original-report original-producer; do grep -Fq -- "$value" "$1"; done
+if grep -Fq -- "$4" "$1"; then exit 1; else test "$?" -eq 1; fi`, prompt, reviewed, l.repo.String()+"#5", squash)
+}
+
+func checkout643Refused(err error, reviewed string) bool {
+	var mismatch runtime.MissingCheckout
+	return errors.As(err, &mismatch) && mismatch.CheckoutMismatchRevision() == reviewed &&
+		errors.Is(err, runtime.ErrNoProcessStarted) && strings.Contains(err.Error(), "does not contain its reviewed parent")
+}
+
+func checkout643Earlier(l *liveRoots, p *corev1.Pod, old, seeded []string, shared, earlier, badPath, beforeBad, readFiles string) {
+	l.t.Helper()
+	if now := checkout630Observation(l, p, "architect"); now[4] != old[4] || now[5] != old[5] || now[6] != old[6] ||
+		checkout630Read(l, p, "architect", `cd "$1" && cat reviewed.txt checkout630-issue-edit.txt`, shared) != earlier {
+		l.t.Fatal("the earlier issue process, revision or edits changed")
+	}
+	if now := checkout630Observation(l, p, "tester"); now[4] != seeded[4] || now[5] != seeded[5] || now[6] != seeded[6] ||
+		checkout630Read(l, p, "tester", readFiles, badPath, "checkout630-wrong-edit.txt") != beforeBad {
+		l.t.Fatal("the wrong-provenance witness process, revision or edits changed")
+	}
+}
+
+// The isolated driver accepts only the role orders it makes. The installed launcher must report an open ACP session.
+// The fixture never starts a turn, registers a live Dispatch claim, or sends a report.
+type checkout643Runs struct {
+	mu      sync.Mutex
+	ordered map[uint64]string
+	opened  map[uint64]string
+}
+
+func (r *checkout643Runs) Ordered(_ context.Context, token claim.Token, podUID string, generation uint64, resume string) error {
+	if slot, ok := token.Slot(); !ok || slot != claim.Agent(claim.RoleRetro) || podUID == "" || resume != "" || generation < 201 || generation > 203 {
+		return errors.New("unexpected fixture command order")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.ordered == nil {
+		r.ordered = make(map[uint64]string, 3)
+		r.opened = make(map[uint64]string, 2)
+	}
+	r.ordered[generation] = podUID
+	return nil
+}
+
+func (r *checkout643Runs) AgentStateTold(_ claim.Token, podUID string, _ uint64, child shimwire.LauncherChild) {
+	if child.Agent == nil || child.Agent.Session == "" || child.Agent.Conversation == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.ordered[child.Generation] == podUID && podUID != "" {
+		r.opened[child.Generation] = podUID
+	}
+}
+
+func (*checkout643Runs) TurnEnded(context.Context, claim.Token, string, shimwire.LauncherTurnEnded) error {
+	return errors.New("unexpected turn in a session-open-only fixture")
+}
+
+func (*checkout643Runs) ReportsLate(claim.Token, []shimwire.LauncherLateReport) {}
+
+func (*checkout643Runs) CallLimits() shimwire.LauncherCallLimits {
+	return shimwire.LauncherCallLimits{}
+}
+
+func (r *checkout643Runs) observations(generation uint64) (ordered, opened string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.ordered[generation], r.opened[generation]
+}
+
+type checkout643AdapterStart struct {
+	Generation, Workspace, Cwd, StartTime, Review string
+	PID                                           int
+}
+
+type checkout643SessionRequest struct {
+	Generation, Method, Cwd           string
+	Receipt, Producer, Pull, Original bool
+}
+
+func checkout643AwaitCommand(l *liveRoots, p *corev1.Pod, runs *checkout643Runs, generation uint64, stem string) (checkout643AdapterStart, checkout643SessionRequest) {
+	l.t.Helper()
+	deadline, cancel := context.WithTimeout(l.ctx, 45*time.Second)
+	defer cancel()
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		if ordered, open := runs.observations(generation); ordered == string(p.UID) && open == ordered {
+			startText := checkout630Read(l, p, "tester", `cat "$1.start"`, stem)
+			sessionText := checkout630Read(l, p, "tester", `test ! -e "$1.forbidden" && cat "$1.sessions"`, stem)
+			var start checkout643AdapterStart
+			var session checkout643SessionRequest
+			if json.Unmarshal([]byte(startText), &start) != nil || json.Unmarshal([]byte(sessionText), &session) != nil ||
+				start.Generation != fmt.Sprint(generation) || session.Generation != start.Generation || start.PID < 2 || start.StartTime == "" ||
+				session.Method != "session/new" || !session.Receipt || !session.Producer || !session.Pull || !session.Original {
+				l.t.Fatalf("generation %d has no matching adapter start, ACP open and original input evidence", generation)
+			}
+			return start, session
+		}
+		select {
+		case <-deadline.Done():
+			l.t.Fatalf("generation %d: installed launcher did not report an open command session", generation)
+		case <-tick.C:
+		}
+	}
+}
+
+func checkout643Directories(start checkout643AdapterStart, session checkout643SessionRequest, expected string) bool {
+	return start.Cwd == expected && start.Workspace == expected && session.Cwd == expected
+}
+
+func checkout643Commands(l *liveRoots, p *corev1.Pod, composer *prompts.Composer, state string, runs *checkout643Runs, bad runtime.SpawnSpec, shared, badPath, base, reviewed, squash, beforeBad, readFiles string) {
+	l.t.Helper()
+	l.t.Log("CHECKOUT_PHASE command-observer")
+	from := os.Getenv("CHECKOUT643_ACP_PRELOAD")
+	if !filepath.IsAbs(from) {
+		l.t.Fatal("CHECKOUT643_ACP_PRELOAD must name the private observer staged by the runner")
+	}
+	body, err := os.ReadFile(from)
+	if err != nil || len(body) == 0 || len(body) > 8192 {
+		l.t.Fatal("the source-checked runner did not stage the bounded preload")
+	}
+	observations := filepath.Join(shared, ".checkout643-acp")
+	preload := filepath.Join(observations, "observe.cjs")
+	checkout630Read(l, p, "tester", `set -eu; umask 022; mkdir -m 1777 "$1"; printf '%s' "$3" > "$2"`, observations, preload, string(body))
+	configure := func(spec *runtime.SpawnSpec) string {
+		stem := filepath.Join(observations, fmt.Sprint(spec.Generation))
+		spec.Env["NODE_OPTIONS"] = "--require=" + preload
+		spec.Env["CHECKOUT643_ACP_OBSERVATION"] = stem
+		spec.Env["CHECKOUT643_EXPECT_REVIEW"] = reviewed
+		spec.Env["CHECKOUT643_FORBID_REVISION"] = squash
+		spec.Env["ANTHROPIC_BASE_URL"] = "http://127.0.0.1:1"
+		spec.Env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
+		return stem
+	}
+	assertAbsent := func(stem string) {
+		checkout630Read(l, p, "tester", `set -eu; test -s "$1"; test ! -e "$2.start"; test ! -e "$2.sessions"; test ! -e "$2.forbidden"`, preload, stem)
+	}
+	l.t.Log("CHECKOUT_PHASE command-refusal-no-adapter")
+	badStem := configure(&bad)
+	assertAbsent(badStem)
+	_, err = l.rt.Spawn(l.ctx, bad)
+	if !checkout643Refused(err, reviewed) {
+		l.t.Fatalf("command wrong-provenance arm did not reach the installed typed checkout refusal: %v", err)
+	}
+	assertAbsent(badStem)
+	if ordered, open := runs.observations(bad.Generation); ordered != string(p.UID) || open != "" {
+		l.t.Fatal("command refusal lacked the real launcher order or opened an adapter session")
+	}
+	if got := checkout630Read(l, p, "tester", readFiles, badPath, "checkout630-wrong-edit.txt"); got != beforeBad {
+		l.t.Fatal("command refusal changed the unrelated checkout")
+	}
+
+	l.t.Log("CHECKOUT_PHASE command-fresh")
+	const key = "generated/retro/1/default/build"
+	fresh := checkout630Spec(l, composer, state, key, base, reviewed, squash, 202, true)
+	want, err := workspace.TaskDir(shared, fresh.TaskWorktree.Name)
+	if err != nil || want == shared || want == badPath {
+		l.t.Fatal("the independent expected task directory is not distinct")
+	}
+	freshStem := configure(&fresh)
+	loc, err := l.rt.Spawn(l.ctx, fresh)
+	if err != nil || loc.Sandbox == nil || loc.Sandbox.PodUID != string(p.UID) {
+		l.t.Fatalf("the fresh command retrospective did not start in its original pod: %v", err)
+	}
+	start, session := checkout643AwaitCommand(l, p, runs, fresh.Generation, freshStem)
+	if !checkout643Directories(start, session, want) || start.Review != reviewed {
+		l.t.Fatal("the installed adapter cwd, LEGION_WORKSPACE, ACP session directory or reviewed head is wrong")
+	}
+	const heads = `set -eu; cd "$1"; git rev-parse HEAD; jj --ignore-working-copy log --no-graph -r '@-' -T 'commit_id ++ "\n"'`
+	if got := checkout630Read(l, p, "tester", heads, start.Cwd); got != reviewed+"\n"+reviewed {
+		l.t.Fatal("the observed adapter directory does not contain the reviewed Git and Jujutsu parent")
+	}
+	assertAbsent(badStem)
+	if _, open := runs.observations(bad.Generation); open != "" {
+		l.t.Fatal("the refused generation reported an adapter session after the positive sibling opened")
+	}
+	l.t.Logf("RAN command-refusal-no-adapter uid=%s generation=%d head=%s files=unchanged sibling-generation=%d", p.UID, bad.Generation, reviewed, fresh.Generation)
+	l.t.Logf("RAN command-fresh uid=%s generation=%d pid:start=%d:%s cwd=%s LEGION_WORKSPACE=%s ACP-%s=%s HEAD=%s jj-parent=%s pull=%s#5 receipt=checkout630-original-report", p.UID, fresh.Generation, start.PID, start.StartTime, start.Cwd, start.Workspace, session.Method, session.Cwd, reviewed, reviewed, l.repo)
+	if err := l.rt.Stop(l.ctx, loc); err != nil {
+		l.t.Fatal(err)
+	}
+
+	l.t.Log("CHECKOUT_PHASE command-wrong-directory")
+	control := checkout630Spec(l, composer, state, key, base, reviewed, squash, 203, true)
+	control.TaskWorktree = nil
+	control.InPlaceOfResume = true
+	controlStem := configure(&control)
+	loc, err = l.rt.Spawn(l.ctx, control)
+	if err != nil || loc.Sandbox == nil || loc.Sandbox.PodUID != string(p.UID) {
+		l.t.Fatalf("the wrong-directory control failed before it opened an adapter: %v", err)
+	}
+	wrongStart, wrongSession := checkout643AwaitCommand(l, p, runs, control.Generation, controlStem)
+	if !checkout643Directories(wrongStart, wrongSession, shared) || checkout643Directories(wrongStart, wrongSession, want) || wrongStart.Review != reviewed ||
+		checkout630Read(l, p, "tester", heads, wrongStart.Cwd) != squash+"\n"+squash {
+		l.t.Fatal("the successful shared-directory control did not independently falsify the reviewed-directory assertion")
+	}
+	assertAbsent(badStem)
+	checkout630Read(l, p, "tester", `test ! -e "$1.forbidden" && test ! -e "$2.forbidden"`, freshStem, controlStem)
+	l.t.Logf("RAN command-wrong-directory uid=%s generation=%d cwd=%s LEGION_WORKSPACE=%s ACP-%s=%s expected=%s HEAD=%s jj-parent=%s", p.UID, control.Generation, wrongStart.Cwd, wrongStart.Workspace, wrongSession.Method, wrongSession.Cwd, want, squash, squash)
+}
