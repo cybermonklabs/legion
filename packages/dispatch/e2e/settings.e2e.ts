@@ -56,6 +56,11 @@ function readsDefaultAssignees(url: URL): boolean {
   );
 }
 
+function projectListRead(address: string): boolean {
+  const url = new URL(address);
+  return url.pathname === "/api/v2/projects" && !url.searchParams.has("include");
+}
+
 function writeAnswerRow(answer: Record<string, unknown>): Record<string, unknown> {
   const { write_recipients: recipients, ...row } = answer;
   expect(recipients).toEqual({
@@ -248,9 +253,11 @@ test("a late answer to a default repository save does not undo a default another
     const heard = page.waitForResponse(
       async (response) =>
         response.request().method() === "GET" &&
-        new URL(response.url()).pathname === "/api/v1/projects" &&
-        ((await response.json()) as { default_repo?: string; key: string }[]).some(
-          (project) => project.key === "CORE" && project.default_repo === "acme/widgets"
+        projectListRead(response.url()) &&
+        (
+          (await response.json()) as { items: { default_repository?: string; key: string }[] }
+        ).items.some(
+          (project) => project.key === "CORE" && project.default_repository === "acme/widgets"
         )
     );
     await putProjectDefaultRepository("CORE", "acme/widgets");
@@ -260,9 +267,7 @@ test("a late answer to a default repository save does not undo a default another
     const answered = answerTo(page, "PATCH", coreProject);
     const readAgain = answered.then(() =>
       page.waitForResponse(
-        (response) =>
-          response.request().method() === "GET" &&
-          new URL(response.url()).pathname === "/api/v1/projects"
+        (response) => response.request().method() === "GET" && projectListRead(response.url())
       )
     );
     held.resolve();

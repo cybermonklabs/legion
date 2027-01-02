@@ -1732,7 +1732,7 @@ async function pickIntoP3Lane(others: readonly IssueSummary[], p1 = Promise.reso
       reads[level] = Promise.withResolvers();
       await act(async () => {
         onlineManager.setOnline(false);
-        read.reject(new NetworkError("/api/v1/issues", new TypeError("Failed to fetch")));
+        read.reject(new NetworkError("/api/v2/issues", new TypeError("Failed to fetch")));
         await settle();
       });
       await afterFrameAndTasks();

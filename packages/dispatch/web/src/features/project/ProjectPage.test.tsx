@@ -90,7 +90,6 @@ function renderPage(
 ) {
   const { list: boardIssues } = answerBoardReads([]);
   answerRequests(
-    http.get("/api/v1/issues", () => Response.json([])),
     http.get("/api/v2/dashboard-builds", () =>
       Response.json({
         items: [{ entry: "/assets/index-current.js", serving: true }],

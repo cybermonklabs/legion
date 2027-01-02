@@ -17,6 +17,7 @@ import type {
   IssueAskRow,
   IssueAskThreadRow,
   IssueReferencesAnswer,
+  IssueSummary,
   IssueSummaryPage,
   MessageRead,
   NewIssueSettings,
@@ -95,6 +96,7 @@ import { beginRead, endRead } from "../lib/read-observation";
 import type { DeleteRoute } from "./delete-routes";
 import { noteDispatchTime } from "./dispatch-clock";
 import { noteEndedRoute } from "./event-compatibility";
+import { everyIssueInOwnSlots, issuePage } from "./issue-pages";
 import { setDispatchOrigins } from "./origins";
 import {
   type Answer,
@@ -1681,7 +1683,10 @@ export class DispatchApiClient {
   }
 
   listProjects() {
-    return this.read("/api/v1/projects", {});
+    return everyListRow(
+      (page) => this.read("/api/v2/projects", {}, page),
+      (project) => project.key
+    );
   }
 
   getProjectAccess(project: string) {
@@ -1792,26 +1797,26 @@ export class DispatchApiClient {
     );
   }
 
-  async listIssues(
-    query: Omit<Query<"/api/v1/issues", "get">, "project"> & { project?: string } = {}
-  ) {
-    const answer = await this.read(
-      "/api/v1/issues",
-      {},
-      {
+  listIssues(
+    query: Omit<Query<"/api/v2/issues", "get">, "limit" | "offset" | "project"> & {
+      project?: string;
+    } = {}
+  ): Promise<IssueSummary[]> {
+    return everyIssueInOwnSlots((page) =>
+      this.listIssuePage({
         ...query,
         project: query.project === undefined ? undefined : [query.project],
-      }
+        ...page,
+      })
     );
-    return Array.isArray(answer) ? answer : (answer.issues ?? []);
   }
+
   async listIssuePage(
-    query: Query<"/api/v1/issues", "get"> & { limit: number; offset: number }
+    query: Query<"/api/v2/issues", "get"> & { limit: number; offset: number }
   ): Promise<IssueSummaryPage> {
-    const answer = await this.read("/api/v1/issues", {}, query);
-    if (Array.isArray(answer)) throw notOfferedYetError();
-    return answer;
+    return issuePage(await this.read("/api/v2/issues", {}, query));
   }
+
   search(
     query: string,
     options: Omit<Query<"/api/v2/search-results", "get">, "q"> = {},
