@@ -71,7 +71,10 @@ func (w *ownedWakes) all() []string {
 // TestAnOwnedEventThatKeepsFailingTellsItsArchitectOnceAndIsRetriedOn checks that an event of a
 // Legion issue that intake retries without end reaches the issue's architect once it has failed past
 // the give-up bound: 21 deliveries and an hour. The event is returned for retry at each delivery, a
-// restart tells nothing again, and an event of an issue that no Legion tree records tells nobody.
+// restart tells nothing again, and an event of an issue that no Legion tree records tells nobody. An
+// outside issue that the daemon tracks gets no notice either: only its own project's daemon writes
+// its notices. While no architect can take the notice, a failed delivery tells nothing, and the first
+// one after an architect can take it tells it once.
 func TestAnOwnedEventThatKeepsFailingTellsItsArchitectOnceAndIsRetriedOn(t *testing.T) {
 	t.Parallel()
 	example := dependencyWakeExample(t)
@@ -101,20 +104,32 @@ func TestAnOwnedEventThatKeepsFailingTellsItsArchitectOnceAndIsRetriedOn(t *test
 			wake := ListenerWake{Kind: ListenerWakeRole, Role: "legion-tt-tt-1-implementer", Kept: true, At: delivery.metadata.Timestamp}
 			run.acknowledgeTaskSource(t.Context(), delivery, &delivery.metadata, decodedMessage{Fact: wake}, run.position(&delivery.metadata, false))
 		}}
+	outside := dispatchEvent("TT-1")
+	outside.name, outside.issue = "a Dispatch event of the tracked outside issue OT-1", "OT-1"
+	outside.subject, outside.data = strings.ReplaceAll(envelope.Topic, "TT", "OT"), bytes.ReplaceAll(example, []byte("TT"), []byte("OT"))
+	vacant := dispatchEvent("TT-1")
+	vacant.name = "a Dispatch event of TT-1 while no architect can take its notice"
 	for _, row := range []struct {
 		source source
 		owned  bool
+		vacant bool
 	}{
-		{dispatchEvent("TT-1"), true},
-		{retainedWake, true},
-		{dispatchEvent("TT-2"), false},
+		{source: dispatchEvent("TT-1"), owned: true},
+		{source: retainedWake, owned: true},
+		{source: dispatchEvent("TT-2")},
+		{source: outside},
+		{source: vacant, owned: true, vacant: true},
 	} {
 		t.Run(row.source.name, func(t *testing.T) {
 			t.Parallel()
 			raw := migratedPool(t)
 			recordIssue(t, raw, "TT", "TT-1")
+			recordIssue(t, raw, "OT", "OT-1")
 			logs := &lockedBuffer{}
 			spec := returnSpec(t, logs)
+			spec.OutsideIssue = func(key string) bool { return key == "OT-1" }
+			takes := !row.vacant
+			spec.ArchitectTakesNotice = func(context.Context, string) (bool, error) { return takes, nil }
 			stored := time.Date(2027, 1, 2, 9, 0, 0, 0, time.UTC)
 			clock := clocktest.New(stored)
 			spec.Clock = clock
@@ -166,7 +181,12 @@ func TestAnOwnedEventThatKeepsFailingTellsItsArchitectOnceAndIsRetriedOn(t *test
 				want = 1
 			}
 			deliver(uint64(spec.GiveUpDeliveries) + 1)
-			requireTold("after the 22nd failed delivery an hour after the event was stored,", want)
+			if row.vacant {
+				requireTold("after the 22nd failed delivery an hour after the event was stored, while no architect can take the notice,", 0)
+				takes = true
+			} else {
+				requireTold("after the 22nd failed delivery an hour after the event was stored,", want)
+			}
 			deliver(uint64(spec.GiveUpDeliveries) + 2)
 			requireTold("after the 23rd failed delivery,", want)
 			run = newRun()
