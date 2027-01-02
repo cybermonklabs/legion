@@ -1,0 +1,41 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "movecheck",
+    srcs = [
+        "legion.go",
+        "movecheck.go",
+        "read.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/movecheck",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/natscensus",
+        "//packages/envoy/natsversion",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "movecheck_test",
+    srcs = [
+        "legion_test.go",
+        "movecheck_test.go",
+        "read_test.go",
+    ],
+    deps = [
+        ":movecheck",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/natscensus",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/natsversion",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_server_v2//server",
+        "@com_github_stretchr_testify//require",
+    ],
+)

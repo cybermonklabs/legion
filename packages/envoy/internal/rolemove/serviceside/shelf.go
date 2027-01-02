@@ -35,13 +35,14 @@ func (s *shelf) newest(subject string) (atleader.Found, bool) {
 }
 
 func (s *shelf) catchUp(ctx context.Context, shows func() bool) (listed atleader.State, lost []string, err error) {
+	var patience atleader.Patience
 	for compared := 0; ; {
 		if err := s.readOn(ctx); err != nil {
 			return listed, nil, err
 		}
 		if !shows() {
-			if atleader.Pause(ctx) != nil {
-				return listed, nil, fmt.Errorf("the leader of %s shows nothing of a cutoff that it confirmed before: %w", s.from.Name, ctx.Err())
+			if err := patience.Pause(ctx); err != nil {
+				return listed, nil, fmt.Errorf("the leader of %s shows nothing of a cutoff that it confirmed before: %w", s.from.Name, err)
 			}
 			continue
 		}
@@ -58,8 +59,11 @@ func (s *shelf) catchUp(ctx context.Context, shows func() bool) (listed atleader
 			}
 			differs = err
 		}
-		if compared++; compared == comparisons || atleader.Pause(ctx) != nil {
+		if compared++; compared == comparisons {
 			*s = *newShelf(s.from, s.prefix, s.keeps)
+			return listed, nil, differs
+		}
+		if atleader.Pause(ctx) != nil {
 			return listed, nil, differs
 		}
 	}
