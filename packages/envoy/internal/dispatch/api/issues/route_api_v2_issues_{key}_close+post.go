@@ -22,7 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/close", Caller: routing.Caller{Kind: routing.CallerIssueCloser}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
-		OwnerRules: []ownerrule.Rule{store.OwnerJudgesChecks},
+		OwnerRules: []ownerrule.Rule{store.OwnerFindsMovedRankOrders, store.OwnerJudgesChecks},
 		Description: "Close the issue with {request_id, expected_revision, reason?, comment?}. The request_id is a UUID and expected_revision " +
 			"is the issue's last_seq. A close without a reason asks for a verified close. It takes a person, the issue's proven project daemon, or " +
 			"the current proven architect session of the issue or of an issue above it in its Legion tree. " +

@@ -43,12 +43,6 @@ func (d *Document) targets() []any {
 // openRequestOf is the test of an open approval request that names one of the documents of $1.
 var openRequestOf = `a.kind = 'approval' and ` + rows.RowOpenOf(`a`) + ` and jsonb_path_query_array(a.approval, '$.documents[*].artifact_id') ?| $1::text[]`
 
-// DocumentsOfOpenRequests is the query for the ids, as text, of the documents that the open approval
-// requests of issue $1 name in the store. A request belongs to the issue of the documents it names.
-var DocumentsOfOpenRequests = `
-		select named->>'artifact_id' from asks request, jsonb_array_elements(request.approval->'documents') named
-		where request.issue_key = $1 and request.kind = 'approval' and ` + rows.RowOpenOf(`request`)
-
 const newestRequest = `
 		order by a.created_at desc, a.id desc limit 1`
 
