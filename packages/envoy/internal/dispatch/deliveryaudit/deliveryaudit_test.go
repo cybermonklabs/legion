@@ -630,7 +630,7 @@ func seedHistory(t *testing.T) (*rig, history) {
 	h.released = r.comment(t, "/api/v1/issues/"+h.releasedIssue+"/comments", "alice", "", map[string]any{"body": "Anyone?"})
 
 	// (f) A comment on a project document a session wrote.
-	h.document = r.call(t, http.MethodPost, "/api/v1/projects/ACME/artifacts", "", "s-writer", map[string]any{
+	h.document = r.call(t, http.MethodPost, "/api/v2/artifacts?project=ACME", "", "s-writer", map[string]any{
 		"name": "plan.md", "content": "The plan ships on Friday.\n",
 	}, http.StatusCreated)["artifact"].(map[string]any)["id"].(string)
 	h.documentComment = r.comment(t, "/api/v1/artifacts/"+h.document+"/comments", "alice", "", map[string]any{

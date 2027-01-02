@@ -180,7 +180,7 @@ func TestSessionAnswersListsAReplyInTheSessionsCommentThread(t *testing.T) {
 func TestSessionAnswersListsACommentOnADocumentTheSessionWrote(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewAnswersFixture(t)
-	uploaded := apitest.SessionRequest(t, f.Handler, http.MethodPost, "/api/v1/projects/ANS/artifacts", map[string]any{
+	uploaded := apitest.SessionRequest(t, f.Handler, http.MethodPost, "/api/v2/artifacts?project=ANS", map[string]any{
 		"name": "Rollout plan", "content": "# Rollout plan\n\nShip on Friday.\n", "actor": apitest.AnswersActor(apitest.AnswersSession),
 	})
 	if uploaded.Code != http.StatusCreated {
@@ -214,7 +214,7 @@ func TestSessionAnswersListsACommentOnADocumentTheSessionWrote(t *testing.T) {
 func TestSessionAnswersListsAPersonsReplyInAThreadOnADocumentTheSessionWrote(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewAnswersFixture(t)
-	uploaded := apitest.SessionRequest(t, f.Handler, http.MethodPost, "/api/v1/projects/ANS/artifacts", map[string]any{
+	uploaded := apitest.SessionRequest(t, f.Handler, http.MethodPost, "/api/v2/artifacts?project=ANS", map[string]any{
 		"name": "Rollout plan", "content": "# Rollout plan\n\nShip on Friday.\n", "actor": apitest.AnswersActor(apitest.AnswersSession),
 	})
 	if uploaded.Code != http.StatusCreated {

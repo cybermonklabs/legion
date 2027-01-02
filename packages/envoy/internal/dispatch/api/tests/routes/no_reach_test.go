@@ -424,7 +424,7 @@ func seedTwoProjects(t *testing.T, broker *testserver.BrokerTokenRig) crossProje
 	other := apitest.RequireCreatedIssue(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": "OTH", "title": "Another project's issue", "spec": "Other.\n"}, "alice"))
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A project's own issue", "Introduction.\n\nTarget passage.\n")
-	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
+	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key,
 		map[string]any{"name": "design.md", "content": "A design of this project.\n"}, "alice")
 	if uploaded.Code != http.StatusCreated {
 		t.Fatalf("seed a document: status=%d body=%s", uploaded.Code, uploaded.Body.String())

@@ -33,7 +33,7 @@ var seededTables = []seededTable{
 	{"projects", "POST /api/v1/projects"},
 	{"people", "the test's person, whom the earlier build records at its first request (header identity)"},
 	{"issues", "POST /api/v1/issues, twice"},
-	{"artifacts", "each issue's spec, and the project's own document (POST /api/v1/projects/{key}/artifacts)"},
+	{"artifacts", "each issue's spec, and the project's own document (an upload to the project)"},
 	{"artifact_versions", "the first version of each of those documents"},
 	{"document_blocks", "the blocks of each of those documents"},
 	{"block_refs", "the blocks of one issue's spec that cite the other issue and its spec"},
@@ -173,7 +173,7 @@ func seedAgentCall(t *testing.T, p *dispatchProcess, method, path string, body a
 
 func seedProjectDocument(t *testing.T, p *dispatchProcess, project, name, markdown string) string {
 	t.Helper()
-	answer := p.call(t, http.MethodPost, "/api/v1/projects/"+project+"/artifacts",
+	answer := p.call(t, http.MethodPost, p.ownedDocuments(t, "project", project),
 		jsonBody(t, map[string]string{"name": name, "content": markdown}), http.StatusCreated)
 	var uploaded struct {
 		Artifact struct {

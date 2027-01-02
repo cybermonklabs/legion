@@ -27,14 +27,14 @@ func TestEachV2ArtifactRowCarriesTheFactsOfItsNewestVersion(t *testing.T) {
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	issue := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
-	artifacts := "/api/v1/issues/" + issue.Key + "/artifacts"
+	artifacts := "/api/v2/artifacts?issue=" + issue.Key
 	first := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", "# Notes\n\nThe first draft.\n")
-	secondDraft := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
+	secondDraft := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 		"name": "notes.md", "content": "# Notes\n\nThe second draft, which says a good deal more than the first.\n",
 		"precondition": apitest.UploadBase(t, handler, first.Artifact.ID),
 	}, "alice")
 	if secondDraft.Code != http.StatusCreated {
-		t.Fatalf("upload the second draft under /api/v2: %d %s", secondDraft.Code, secondDraft.Body.String())
+		t.Fatalf("upload the second draft: %d %s", secondDraft.Code, secondDraft.Body.String())
 	}
 	uploaded := apitest.DecodeBody[struct {
 		Artifact map[string]json.RawMessage `json:"artifact"`
@@ -68,7 +68,7 @@ func TestEachV2ArtifactRowCarriesTheFactsOfItsNewestVersion(t *testing.T) {
 	unsized, none := stored("unsized-bin"), stored("unversioned-bin")
 	apitest.SeedExec(t, database, "a version that records no size", `insert into artifact_versions (artifact_id, number) values ($1, 1)`, unsized)
 
-	listed := apitest.DecodeBody[core.PageForTest[map[string]json.RawMessage]](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/artifacts", nil, "alice"))
+	listed := apitest.DecodeBody[core.PageForTest[map[string]json.RawMessage]](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts?issue="+issue.Key, nil, "alice"))
 	rows := map[string]apitest.NewestVersionFacts{}
 	for _, row := range listed.Items {
 		var id string
@@ -268,19 +268,22 @@ func TestAV2UploadWhoseAnswerCannotBeReadStoresNothing(t *testing.T) {
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	issue := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
-	v1Uploads := "/api/v1/issues/" + issue.Key + "/artifacts"
-	first := apitest.MultipartRequest(t, handler, v1Uploads, map[string]string{"name": "log.txt"}, "log.txt", "text/plain", []byte("The log's first day.\n"), "alice")
+	uploads := "/api/v2/artifacts?issue=" + issue.Key
+	first := apitest.MultipartRequest(t, handler, uploads, map[string]string{"name": "log.txt"}, "log.txt", "text/plain", []byte("The log's first day.\n"), "alice")
 	if first.Code != http.StatusCreated {
 		t.Fatalf("upload the log: %d %s", first.Code, first.Body.String())
 	}
-	log := apitest.DecodeBody[apitest.UploadedArtifact](t, first).Artifact.ID
+	firstDay := apitest.DecodeBody[apitest.UploadedArtifact](t, first)
+	log := firstDay.Artifact.ID
 	upload := func(t *testing.T, key string) *httptest.ResponseRecorder {
 		t.Helper()
-		body, bodyType, err := apitest.MultipartUpload(map[string]string{"name": "log.txt"}, "log.txt", "text/plain", []byte("The log's second day.\n"))
+		body, bodyType, err := apitest.MultipartUpload(
+			map[string]string{"name": "log.txt", "precondition": apitest.EncodeUploadBase(t, apitest.VersionBase(t, firstDay.Version))},
+			"log.txt", "text/plain", []byte("The log's second day.\n"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		request := httptest.NewRequest(http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", body)
+		request := httptest.NewRequest(http.MethodPost, uploads, body)
 		request.Header.Set("Content-Type", bodyType)
 		request.Header.Set("X-Dispatch-User", "alice")
 		request.Header.Set(contracts.IdempotencyKeyHeader, key)
@@ -314,7 +317,7 @@ func TestAV2UploadWhoseAnswerCannotBeReadStoresNothing(t *testing.T) {
 	if versions, events := stored(t); versions != 1 || events != 0 {
 		t.Fatalf("the failed upload left the log %d versions and %d version events, want 1 and 0", versions, events)
 	}
-	if control := apitest.MultipartRequest(t, handler, v1Uploads, map[string]string{"name": "other.txt"}, "other.txt", "text/plain",
+	if control := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "other.txt"}, "other.txt", "text/plain",
 		[]byte("Another log.\n"), "alice"); control.Code != http.StatusCreated {
 		t.Fatalf("the /api/v1 upload, which reads nothing back, under the same trigger: %d %s, want 201", control.Code, control.Body.String())
 	}

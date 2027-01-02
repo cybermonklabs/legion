@@ -38,7 +38,7 @@ func NewCloseAsksFixtureSettlingAfter(t *testing.T, settle time.Duration) apites
 	settleDocuments("the spec")
 	apitest.AwaitIndexedAskBlock(t, handler, f.Spec, "close-decision", "Ship it?")
 	f.BlockAsk = apitest.RequireBlockAsk(t, handler, f.Issue, f.Spec, "close-decision")
-	uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+f.Issue+"/artifacts", map[string]any{
+	uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+f.Issue, map[string]any{
 		"actor": apitest.SessionActor(), "name": "spec-record.md", "content": apitest.CloseDecision,
 	})
 	if uploaded.Code != http.StatusCreated {

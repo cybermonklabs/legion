@@ -112,13 +112,13 @@ func (p sightPlanter) plantAgentsWork(session string, issue sightSeeded) {
 	}), http.StatusCreated, "planted90handoff")
 	p.keep("handoff", handoff.ID)
 	p.callHandoff(issue.Key, handoff.ID)
-	document, _ := p.wrote("the agent's document", p.signed(http.MethodPost, on+"/artifacts", map[string]any{
+	document, _ := p.wrote("the agent's document", p.signed(http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 		"name": "planted90document.md", "content": "# Draft\n\nA draft." + p.f.Plant("planted90draft", "the text of a document by that agent", issue.Key) + "\n",
 	}), http.StatusCreated, "planted90draft")
 	p.f.Plant("planted90document", "the name of that document", issue.Key)
 	p.keep("artifact", document.Artifact.ID)
 
-	for path, word := range map[string]string{on + "/artifacts": "planted90upload", "/api/v1/agents/" + session + "/artifacts": "planted90sessionfile"} {
+	for path, word := range map[string]string{"/api/v2/artifacts?issue=" + issue.Key: "planted90upload", "/api/v2/artifacts?agent=" + session: "planted90sessionfile"} {
 		p.f.Plant(word, "the name of a file that agent uploaded", path)
 		response := httptest.NewRecorder()
 		p.f.Rig.Handler.ServeHTTP(response, p.f.HiddenAgent.Broker.PresentingUpload(p.t, path, p.f.HiddenAgent.Token, word+".txt", "text/plain", []byte("A file.\n")))

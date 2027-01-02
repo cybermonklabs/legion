@@ -153,7 +153,7 @@ func testAnUnchangedPointerIsNotRefusedWhenItsTargetIsRetyped(t *testing.T) {
 		t.Fatalf("a pointer to a requirement: status=%d body=%s, want 201", response.Code, response.Body.String())
 	}
 
-	testserver.EditSpec(t, handler, issue.Key, []map[string]any{{"op": "retype", "block": "r1", "type": "callout"}})
+	testserver.EditSpecFrom(t, handler, issue.Key, apitest.UploadBase(t, handler, issue.PrimaryArtifactID), []map[string]any{{"op": "retype", "block": "r1", "type": "callout"}})
 	testserver.EditIssueDocument(t, handler, issue.Key, "checks-md", []map[string]any{{"op": "insert", "after": "end", "markdown": "More.\n"}})
 	if response := uploadChecks(t, handler, issue.Key, claimMarkdown("c1", r1)+"\nReworded.\n"); response.Code != http.StatusCreated {
 		t.Fatalf("a replacement keeping the pointer: status=%d body=%s, want 201", response.Code, response.Body.String())

@@ -48,7 +48,7 @@ func TestADocumentWritesReadOfItsWritersGrantsIsInItsObservedAuthTime(t *testing
 			parent := apitest.CreateSpecIssue(t, handler, "CORE", "# Scope")
 			child := apitest.CreateChildIssue(t, handler, "CORE", parent.Key, "# Part")
 			for _, issue := range []model.Issue{parent, child} {
-				path := "/api/v1/issues/" + issue.Key + "/artifacts"
+				path := "/api/v2/artifacts?issue=" + issue.Key
 				if response := apitest.DispatchRequest(t, handler, http.MethodPost, path, map[string]any{
 					"name": "plan.md", "precondition": apitest.UploadBaseNamed(t, handler, path, "plan.md"),
 					"content": ":::plan_task{#build}\nBuild the part.\n:::\n",
@@ -61,7 +61,7 @@ func TestADocumentWritesReadOfItsWritersGrantsIsInItsObservedAuthTime(t *testing
 				t.Fatal(err)
 			}
 			defer restore()
-			request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+parent.Key+"/artifacts/plan-md/edits", map[string]any{
+			request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2/artifacts/"+apitest.IssueDocumentID(t, handler, parent.Key, "plan-md")+"/edits", map[string]any{
 				"summary": "Add a task", "delete_count": 0,
 				"ops": []map[string]any{{"op": "insert", "after": "end",
 					"markdown": ":::plan_task{#after-build needs=\"dispatch://" + child.Key + "/artifact/plan-md#b-build\"}\nUse the build.\n:::\n"}},

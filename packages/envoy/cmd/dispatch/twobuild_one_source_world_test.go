@@ -184,7 +184,7 @@ func (s *oneSourceServers) newWorld(t *testing.T, through *dispatchProcess, name
 			ID string `json:"id"`
 		} `json:"artifact"`
 	}
-	notes := through.call(t, http.MethodPost, "/api/v1/projects/"+w.project+"/artifacts",
+	notes := through.call(t, http.MethodPost, through.ownedDocuments(t, "project", w.project),
 		jsonBody(t, map[string]string{"name": "notes.md", "content": "A document of the project's own.\n"}), http.StatusCreated)
 	if err := json.Unmarshal(notes, &uploaded); err != nil || uploaded.Artifact.ID == "" {
 		t.Fatalf("read the upload of the notes back: %v: %s", err, notes)

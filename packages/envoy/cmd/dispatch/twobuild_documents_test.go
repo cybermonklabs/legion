@@ -682,10 +682,9 @@ func TestTwoReleasesEditAPictureAfterEachOther(t *testing.T) {
 	t.Run("a link set and removed again", func(t *testing.T) {
 		t.Parallel()
 		const name = "picture.md"
-		uploads := "/api/v1/issues/" + issue + "/artifacts"
 		uploadReadOn := func(reader, writer documentSide, picture string) string {
-			body := excerptUploadBody(t, reader.process, uploads, name, document(picture))
-			answer := writer.process.send(t, http.MethodPost, uploads, body, asUser(dispatchTestLogin))
+			body := excerptUploadBody(t, reader.process, reader.process.ownedDocuments(t, "issue", issue), name, document(picture))
+			answer := writer.process.send(t, http.MethodPost, writer.process.ownedDocuments(t, "issue", issue), body, asUser(dispatchTestLogin))
 			return decodeExcerptUpload(t, issue, name, answer).ID
 		}
 		artifactID := uploadReadOn(previous, previous, plain)
@@ -807,7 +806,7 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 					}
 				}()
 				holder := createExcerptIssue(t, writer.process, project, "Corpus documents")
-				artifacts := "/api/v1/issues/" + holder + "/artifacts"
+				artifacts := writer.process.ownedDocuments(t, "issue", holder)
 				for index := worker; index < len(files); index += workers {
 					file := files[index]
 					step = "reading " + file
@@ -1774,7 +1773,7 @@ func removalCases(t *testing.T, builds *twoBuilds, p *dispatchProcess, project, 
 			ID string `json:"id"`
 		} `json:"artifact"`
 	}
-	if err := json.Unmarshal(p.call(t, http.MethodPost, "/api/v1/projects/"+project+"/artifacts",
+	if err := json.Unmarshal(p.call(t, http.MethodPost, p.ownedDocuments(t, "project", project),
 		jsonBody(t, map[string]string{"name": "Runbook of " + label + ".md"}), http.StatusCreated), &projectDocument); err != nil {
 		t.Fatalf("read the project document %s made: %v", label, err)
 	}
@@ -1923,7 +1922,7 @@ func TestTwoBuildsRemoveOnlyAnUntouchedDocumentAndRestoreNone(t *testing.T) {
 func requirePreviousUploadIsNew(t *testing.T, builds *twoBuilds, issue, name, removedID string) {
 	t.Helper()
 	const words = "Written by the previous build after the removal."
-	answer := builds.previous().send(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts",
+	answer := builds.previous().send(t, http.MethodPost, builds.previous().ownedDocuments(t, "issue", issue),
 		documentUpload(t, name, "# Again\n\n"+words+"\n"), asUser(dispatchTestLogin))
 	if answer.status != http.StatusCreated {
 		t.Errorf("the %s answers the upload under the name of the document the %s removed with %s, want 201",
@@ -2039,7 +2038,7 @@ func documentUpload(t *testing.T, name, markdown string) string {
 
 func uploadVersionedDocument(t *testing.T, p *dispatchProcess, issue, name, markdown string) (string, int) {
 	t.Helper()
-	uploads := "/api/v1/issues/" + issue + "/artifacts"
+	uploads := p.ownedDocuments(t, "issue", issue)
 	uploaded := p.call(t, http.MethodPost, uploads, excerptUploadBody(t, p, uploads, name, markdown), http.StatusCreated)
 	id, version, err := uploadedDocument(uploaded)
 	if err != nil || id == "" || version == 0 {

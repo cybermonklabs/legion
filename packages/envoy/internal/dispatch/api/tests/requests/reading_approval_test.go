@@ -189,7 +189,7 @@ func writeReadingSpec(t *testing.T, handler http.Handler, database *store.Store,
 	first, latest := fixture.Approval.Version+1, fixture.Approval.Version+versions
 	var advice *testserver.TestWriteAdvice
 	if upload {
-		uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+fixture.IssueKey+"/artifacts", map[string]any{
+		uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+fixture.IssueKey, map[string]any{
 			"actor": apitest.SessionActor(), "name": "spec.md", "content": write.upload(t, testserver.DocumentMarkdown(t, handler, fixture.ArtifactID)),
 			"precondition": apitest.UploadBase(t, handler, fixture.ArtifactID),
 		})

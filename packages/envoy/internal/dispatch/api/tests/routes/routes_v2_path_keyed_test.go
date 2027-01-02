@@ -28,7 +28,7 @@ func TestEveryPathKeyedBehaviourHoldsOnV2(t *testing.T) {
 	t.Run("an upload to a closed issue is refused before its body is parsed", func(t *testing.T) {
 		const unreadable = `{"name": "late.md", "content": `
 		upload := func(key string) *httptest.ResponseRecorder {
-			request := httptest.NewRequest(http.MethodPost, "/api/v2/issues/"+key+"/artifacts", strings.NewReader(unreadable))
+			request := httptest.NewRequest(http.MethodPost, "/api/v2/artifacts?issue="+key, strings.NewReader(unreadable))
 			request.Header.Set("Content-Type", "application/json")
 			request.Header.Set("X-Dispatch-User", "alice")
 			request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
@@ -81,7 +81,7 @@ func TestEveryPathKeyedBehaviourHoldsOnV2(t *testing.T) {
 			project := tour.ProjectOf(t, issue)
 			return []write{
 				{"issue", http.MethodPatch, "/api/v2/issues/" + issue.Key, map[string]any{"title": "Retitled by a scoped token"}},
-				{"project", http.MethodPost, "/api/v2/projects/" + project + "/artifacts", map[string]any{"name": "scoped.md", "content": "# Scoped"}},
+				{"project", http.MethodPost, "/api/v2/artifacts?project=" + project, map[string]any{"name": "scoped.md", "content": "# Scoped"}},
 				{"artifact", http.MethodPost, "/api/v2/artifacts/" + issue.Document + "/comments", map[string]any{"body": "A scoped remark."}},
 				{"ask", http.MethodPatch, "/api/v2/asks/" + tour.Ask(t, issue), map[string]any{"question": "Which way now?"}},
 				{"comment", http.MethodPut, "/api/v2/comments/" + tour.Comment(t, issue) + "/state", map[string]any{"state": "resolved"}},

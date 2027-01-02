@@ -57,7 +57,7 @@ func WindowOwedOwners(t testing.TB, deps core.Deps) {
 
 func UploadSearchDocument(t *testing.T, handler http.Handler, issueKey, name, body string) model.Artifact {
 	t.Helper()
-	uploaded := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issueKey+"/artifacts", map[string]string{"name": name},
+	uploaded := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issueKey, map[string]string{"name": name},
 		"body.md", "text/markdown", []byte(body), "alice")
 	if uploaded.Code != http.StatusCreated {
 		t.Fatalf("upload %s: status=%d body=%.200s", name, uploaded.Code, uploaded.Body.String())

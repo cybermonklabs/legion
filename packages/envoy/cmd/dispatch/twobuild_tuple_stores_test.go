@@ -246,7 +246,7 @@ type tupleStore struct {
 	release      func()
 }
 
-type tupleDocument struct{ id, refKey, issue, slug, name string }
+type tupleDocument struct{ id, refKey, issue, name string }
 
 func (d tupleDocument) blocks() []string {
 	switch d.name {
@@ -267,8 +267,8 @@ func (s *tupleStore) add(t *testing.T, id string) {
 		return
 	}
 	document := tupleDocument{id: id}
-	if err := s.builds.database.Pool.QueryRow(t.Context(), `select ref_key, issue_key, slug, name from artifacts where id = $1::uuid`, id).Scan(
-		&document.refKey, &document.issue, &document.slug, &document.name); err != nil {
+	if err := s.builds.database.Pool.QueryRow(t.Context(), `select ref_key, issue_key, name from artifacts where id = $1::uuid`, id).Scan(
+		&document.refKey, &document.issue, &document.name); err != nil {
 		t.Fatalf("read the document %s of the %s: %v", id, s.name, err)
 	}
 	s.documents = append(s.documents, document)
@@ -504,9 +504,10 @@ func (s *tupleStore) served(t *testing.T, labels tupleLabels, cut int) []string 
 		lines = append(lines, fmt.Sprintf("%s, %s: %d %s", what, when, answer.status, labels.answer(t, answer.body)))
 	}
 	for _, document := range s.documents {
-		text := maps.Clone(past)
+		blocks, text := maps.Clone(past), maps.Clone(past)
+		blocks.Set("include", "blocks")
 		text.Set("include", "text,blocks")
-		read("the blocks of "+document.refKey, "/api/v1/issues/"+document.issue+"/artifacts/"+document.slug+"/blocks", past)
+		read("the blocks of "+document.refKey, "/api/v2/artifacts/"+document.id, blocks)
 		read("the text of "+document.refKey, "/api/v2/artifacts/"+document.id, text)
 	}
 	if cut < 0 {

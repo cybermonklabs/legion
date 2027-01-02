@@ -333,7 +333,7 @@ func TestTheFileSearchSettingDecidesWhetherASearchFindsAnUploadedFile(t *testing
 	}
 	header := asUser(dispatchTestLogin)
 	header.Set("Content-Type", writer.FormDataContentType())
-	answer := unset.send(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", form.String(), header)
+	answer := unset.send(t, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, form.String(), header)
 	var uploaded struct {
 		Artifact struct{ ID, Kind string } `json:"artifact"`
 	}

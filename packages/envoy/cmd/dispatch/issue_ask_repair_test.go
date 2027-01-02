@@ -198,7 +198,7 @@ func TestTheStartedServersRepairPassLeavesASecondDefinitionResolved(t *testing.T
 	if root, _ := first.createIssueIn(t, "ACME", "The root of The Spec", "# The Spec\n\nThe design of the written account.\n"); root != "ACME-1" {
 		t.Fatalf("the first issue of ACME is %s, want ACME-1", root)
 	}
-	uploaded := first.call(t, http.MethodPost, "/api/v1/issues/ACME-1/artifacts",
+	uploaded := first.call(t, http.MethodPost, "/api/v2/artifacts?issue=ACME-1",
 		`{"name":"terms.md","content":"# Terms\n\n- **session**: One conversation of an agent, with its id, in which the agent does its work.\n"}`,
 		http.StatusCreated)
 	var terms struct {

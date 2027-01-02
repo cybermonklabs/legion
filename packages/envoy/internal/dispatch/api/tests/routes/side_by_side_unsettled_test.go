@@ -60,7 +60,7 @@ func TestEachHookTheRunSendsNothingLeavesADocumentThatOwesItsSettlement(t *testi
 			t.Parallel()
 			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{TestHooks: true})
 			issue := apitest.CreateArtifactIssue(t, handler)
-			created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+			created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]string{
 				"name": "unsettled.md", "content": "before\n",
 			}, "alice")
 			if created.Code != http.StatusCreated {

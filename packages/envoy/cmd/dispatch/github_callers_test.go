@@ -168,7 +168,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			ID string `json:"id"`
 		} `json:"artifact"`
 	}
-	if created := call(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", string(verification), http.StatusCreated); json.Unmarshal(created, &issueDocument) != nil || issueDocument.Artifact.ID == "" {
+	if created := call(t, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, string(verification), http.StatusCreated); json.Unmarshal(created, &issueDocument) != nil || issueDocument.Artifact.ID == "" {
 		t.Fatalf("decode the results read's Verification document %s", created)
 	}
 	if _, err := database.Pool.Exec(t.Context(), `
@@ -200,7 +200,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	created := call(t, http.MethodPost, "/api/v1/issues/"+botIssue.Key+"/artifacts", string(botVerification), http.StatusCreated)
+	created := call(t, http.MethodPost, "/api/v2/artifacts?issue="+botIssue.Key, string(botVerification), http.StatusCreated)
 	var botDocument struct {
 		Artifact struct {
 			ID string `json:"id"`

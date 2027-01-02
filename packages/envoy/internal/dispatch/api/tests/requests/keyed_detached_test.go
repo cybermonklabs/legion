@@ -256,16 +256,15 @@ func TestTheBackgroundWaitWaitsForARunningKeyedHandler(t *testing.T) {
 //
 //nolint:paralleltest // it sets the environment variable TMPDIR of the whole process (t.Setenv in unspooled).
 func TestAnInFlightRepeatIsJudgedWithoutSpoolingItsBody(t *testing.T) {
-	const pattern = "/api/v1/issues/{key}/artifacts"
+	const pattern = "/api/v2/artifacts"
 	rig := testserver.NewKeyedRigAt(t, pattern, testserver.AnswerRun)
 	body := `{"name":"big.bin","content":"` + strings.Repeat("a", 2<<20) + `"}`
-	first := httptest.NewRequest(http.MethodPost, "/api/v1/issues/UP-1/artifacts", strings.NewReader(body))
+	first := httptest.NewRequest(http.MethodPost, "/api/v2/artifacts?issue=UP-1", strings.NewReader(body))
 	first.Header.Set("Content-Type", "application/json")
-	first.SetPathValue("key", "UP-1")
 	testserver.HoldRequestKey(t, rig.Database, apitest.HeldKey{Login: "alice", Key: "slow-upload", Request: first, Pattern: pattern})
 
 	sent := &apitest.CountingBody{Reader: strings.NewReader(body)}
-	repeat := httptest.NewRequest(http.MethodPost, "/api/v1/issues/UP-1/artifacts", sent)
+	repeat := httptest.NewRequest(http.MethodPost, "/api/v2/artifacts?issue=UP-1", sent)
 	repeat.Header.Set("Content-Type", "application/json")
 	repeat.Header.Set("X-Dispatch-User", "alice")
 	repeat.Header.Set(contracts.IdempotencyKeyHeader, "slow-upload")

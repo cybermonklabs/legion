@@ -38,6 +38,7 @@ type AsOfWorld struct {
 	Parent, child, other                                      string
 	spec, notes, verification, Removed, handbook, withdrawn   string
 	notesSlug, handbookSlug, uploadSlug                       string
+	uploadBase                                                map[string]string
 	threadRoot, longComment                                   string
 	delivered, editedMessage                                  string
 	approval                                                  string
@@ -153,7 +154,7 @@ func SeedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *A
 
 	handbook := apitest.DecodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`
-	}](t, apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects/"+apitest.AsOfProject+"/artifacts", map[string]string{
+	}](t, apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/artifacts?project="+apitest.AsOfProject, map[string]string{
 		"name": "handbook.md", "content": "# Handbook\n\nThe " + apitest.AsOfSearchWord + " handbook.\n",
 	}, "alice")).Artifact
 	w.handbook, w.handbookSlug = handbook.ID, handbook.Slug
@@ -163,12 +164,13 @@ func SeedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *A
 		map[string]any{"question": "Does the handbook name the cut?"})).ID
 	w.withdrawn = apitest.AsOfUpload(t, handler, "/api/v1/projects/"+apitest.AsOfProject, "withdrawn.md", "# Withdrawn\n\nA document withdrawn before the cut.\n").ID
 	apitest.MarkDeleted(t, database, w.withdrawn, 1)
-	upload := apitest.MultipartRequest(t, handler, "/api/v1/agents/"+apitest.AsOfAgentSession+"/artifacts", map[string]string{"name": "brief.txt"},
+	upload := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?agent="+apitest.AsOfAgentSession, map[string]string{"name": "brief.txt"},
 		"brief.txt", "text/plain", []byte("The brief as first sent."), "alice")
 	if upload.Code != http.StatusCreated {
 		t.Fatalf("upload the agent's brief: status=%d body=%s", upload.Code, upload.Body.String())
 	}
-	w.uploadSlug = apitest.DecodeBody[apitest.UploadedArtifact](t, upload).Artifact.Slug
+	brief := apitest.DecodeBody[apitest.UploadedArtifact](t, upload)
+	w.uploadSlug, w.uploadBase = brief.Artifact.Slug, apitest.VersionBase(t, brief.Version)
 	w.startedStep = uuid.NewString()
 	apitest.PutStepOK(t, handler, w.Parent, w.startedStep, apitest.ImplementerStart(apitest.DaemonSessionOf(apitest.AsOfProject)))
 	return w
@@ -262,7 +264,8 @@ func (w *AsOfWorld) WriteAfterTheCut(t *testing.T, database *store.Store, handle
 		"summary": "The handbook after the cut",
 	}, "alice")
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.handbook+"/comments", map[string]any{"body": "A remark after the cut."}, "alice")
-	if again := apitest.MultipartRequest(t, handler, "/api/v1/agents/"+apitest.AsOfAgentSession+"/artifacts", map[string]string{"name": "brief.txt"},
+	if again := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?agent="+apitest.AsOfAgentSession,
+		map[string]string{"name": "brief.txt", "precondition": apitest.EncodeUploadBase(t, w.uploadBase)},
 		"brief.txt", "text/plain", []byte("The brief as sent again after the cut."), "alice"); again.Code != http.StatusCreated {
 		t.Fatalf("upload the agent's brief again: status=%d body=%s", again.Code, again.Body.String())
 	}

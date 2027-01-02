@@ -65,7 +65,7 @@ Help with the document
 	sharedDoc := tour.IssueDocument(t, issue.Key, shared, "# First version\n")
 	overlapDoc := tour.IssueDocument(t, issue.Key, overlap, "# Written in the overlap\n")
 	outsideDoc := tour.IssueDocument(t, issue.Key, outside, "# Written by a different session\n")
-	owner := "/api/v1/issues/" + issue.Key + "/artifacts"
+	owner := "/api/v2/artifacts?issue=" + issue.Key
 	for _, content := range []string{"# Second version\n", "# Third version\n", "# Fourth version\n"} {
 		apitest.WantStatus(t, "upload the next version", apitest.DispatchRequest(t, tour.Handler, http.MethodPost, owner, map[string]any{
 			"name": shared, "content": content, "precondition": apitest.UploadBaseNamed(t, tour.Handler, owner, shared),

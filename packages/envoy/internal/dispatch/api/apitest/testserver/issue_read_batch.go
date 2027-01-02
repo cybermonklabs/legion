@@ -40,7 +40,7 @@ func BuildFullIssueRead(t *testing.T, handler http.Handler) apitest.FullIssueRea
 	UploadIssueDocument(t, handler, issue.Key, "Design notes.md", "# Design\n\nSecond.\n")
 	awaiting := UploadIssueDocument(t, handler, issue.Key, "Rollout plan.md", "# Rollout\n\nFirst.\n")
 	UploadIssueDocument(t, handler, issue.Key, "Rollout plan.md", "# Rollout\n\nSecond.\n")
-	if response := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts",
+	if response := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue.Key,
 		map[string]string{"name": "notes.txt"}, "notes.txt", "text/plain", []byte("a file, not a document\n"), "alice",
 	); response.Code != http.StatusCreated {
 		t.Fatalf("upload the issue's file: status=%d body=%s", response.Code, response.Body.String())

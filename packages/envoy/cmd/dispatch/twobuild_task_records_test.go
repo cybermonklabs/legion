@@ -27,12 +27,9 @@ func requireCLITaskRecords(t *testing.T, cli cliBuild, server *dispatchProcess, 
 	if !strings.Contains(published.stdout, "Uploaded plan.md as version 1") {
 		t.Fatalf("dispatch artifact --name plan.md did not report version 1:\n%s", published)
 	}
-	var planDocument struct {
-		ID string `json:"id"`
-	}
-	getJSON(t, server, "/api/v1/issues/"+issue+"/artifacts/plan.md", &planDocument)
+	plan := server.documentNamed(t, server.ownedDocuments(t, "issue", issue), "plan.md")
 	seedAgentCall(t, server, http.MethodPut, "/api/v1/issues/"+issue+"/plans/"+uuid.NewString(), map[string]any{
-		"actor": daemon, "generation": 1, "source": "owner", "artifact_id": planDocument.ID, "version": 1,
+		"actor": daemon, "generation": 1, "source": "owner", "artifact_id": plan, "version": 1,
 		"tasks": []map[string]any{{"id": "build", "steps": []string{"implementer"}, "needs": []string{}}},
 	}, http.StatusOK)
 	started := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)

@@ -48,7 +48,7 @@ func typedNodesActor() map[string]string {
 
 func uploadTypedSpec(t *testing.T, p *dispatchProcess, issue, content string) {
 	t.Helper()
-	artifacts := "/api/v1/issues/" + issue + "/artifacts"
+	artifacts := p.ownedDocuments(t, "issue", issue)
 	body := map[string]any{"name": "spec.md", "content": content, "actor": typedNodesActor(), "precondition": p.uploadBase(t, artifacts, "spec.md")}
 	if answer := p.send(t, http.MethodPost, artifacts, jsonBody(t, body), agentBearer()); answer.status != http.StatusCreated {
 		t.Fatalf("the agent's upload of the spec of %s: %s", issue, answer)

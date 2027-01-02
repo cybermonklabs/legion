@@ -12,7 +12,7 @@ import (
 
 func CreateIssueDocument(t *testing.T, handler http.Handler, issueKey, name, content string) model.Artifact {
 	t.Helper()
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/artifacts", map[string]string{
+	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issueKey, map[string]string{
 		"name": name, "content": content,
 	}, "alice")
 	if created.Code != http.StatusCreated {

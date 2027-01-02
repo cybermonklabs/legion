@@ -55,7 +55,7 @@ func keepsEntries(t *testing.T, p *dispatchProcess, issue string) map[string]kee
 func keepsUpload(t *testing.T, p *dispatchProcess, issue, name, content string) string {
 	t.Helper()
 	body := map[string]any{"name": name, "content": content, "actor": map[string]string{"kind": "session", "id": keepsSession}}
-	answer := p.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", jsonBody(t, body), agentBearer())
+	answer := p.send(t, http.MethodPost, p.ownedDocuments(t, "issue", issue), jsonBody(t, body), agentBearer())
 	var created struct {
 		Artifact struct {
 			ID string `json:"id"`

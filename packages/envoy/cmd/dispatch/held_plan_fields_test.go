@@ -46,7 +46,7 @@ func TestAServerCreatesTheHeldPlanFieldsOnlyWhereItsSettingIsOn(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			answer := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(body), asUser(dispatchTestLogin))
+			answer := process.send(t, http.MethodPost, "/api/v2/artifacts?issue="+key, string(body), asUser(dispatchTestLogin))
 			var written struct {
 				Error    string `json:"error"`
 				Artifact struct {

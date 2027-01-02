@@ -130,7 +130,7 @@ func (f *namedPersonFixture) MarkdownMentionResponse(t *testing.T, version strin
 	f.MakePrivate(t, project)
 	switch {
 	case strings.HasPrefix(route.Path, "/artifacts/"):
-		document := f.Send(t, http.MethodPost, "/api/v1/projects/"+project+"/artifacts",
+		document := f.Send(t, http.MethodPost, "/api/v2/artifacts?project="+project,
 			map[string]string{"name": "notes.md", "content": "# Notes\n\nA project document."}, apitest.AccessOwner)
 		apitest.NamedPersonStatus(t, "seed mention target document", document, http.StatusCreated)
 		id = apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, document).Artifact.ID
@@ -154,7 +154,7 @@ func (f namedPersonFixture) SeedTargets(t *testing.T) apitest.NamedPersonTargets
 	apitest.NamedPersonStatus(t, "answer ask", f.Send(t, http.MethodPost, "/api/v1/asks/"+answered+"/answer",
 		map[string]any{"text": "The notes are ready.", "expected_edited_at": nil}, apitest.AccessRestricted), http.StatusOK)
 
-	document := f.Send(t, http.MethodPost, "/api/v1/projects/"+apitest.NamedPersonProject+"/artifacts",
+	document := f.Send(t, http.MethodPost, "/api/v2/artifacts?project="+apitest.NamedPersonProject,
 		map[string]string{"name": "notes.md", "content": "# Notes\n\nA project document."}, apitest.AccessOwner)
 	apitest.NamedPersonStatus(t, "create project document", document, http.StatusCreated)
 	docID := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, document).Artifact.ID

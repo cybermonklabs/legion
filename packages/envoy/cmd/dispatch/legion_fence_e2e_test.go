@@ -347,7 +347,7 @@ func TestTheServedFenceRefusesADeposedDaemonsWrites(t *testing.T) {
 			if err != nil {
 				t.Fatalf("build the upload: %v", err)
 			}
-			return served.daemonWrite(t, servedFenceA, http.MethodPost, "/api/v1/issues/"+uploadIssue+"/artifacts", epoch,
+			return served.daemonWrite(t, servedFenceA, http.MethodPost, "/api/v2/artifacts?issue="+uploadIssue, epoch,
 				http.Header{"Content-Type": {bodyType}}, body.String())
 		}
 	}

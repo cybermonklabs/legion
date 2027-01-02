@@ -438,6 +438,9 @@ func TestABrokerTokensWriteWhoseBodyEndsLateAsksTheBrokerAgain(t *testing.T) {
 				transport.takes = 2 * access.DefaultCredentialCheckForTest
 			}, status: http.StatusCreated},
 		} {
+			if row.upload && version != "/api/v2" {
+				continue
+			}
 			t.Run(row.name+" on "+version, func(t *testing.T) {
 				t.Parallel()
 				fake := clocktest.New(time.Now())
@@ -458,7 +461,7 @@ func TestABrokerTokensWriteWhoseBodyEndsLateAsksTheBrokerAgain(t *testing.T) {
 				tail, written := 1, `select count(*) from comments`
 				if row.upload {
 					write = func() *http.Request {
-						return caller.PresentingUpload(t, version+"/issues/"+issue+"/artifacts", token, "late.txt", "text/plain", bytes.Repeat([]byte("late "), 200))
+						return caller.PresentingUpload(t, "/api/v2/artifacts?issue="+issue, token, "late.txt", "text/plain", bytes.Repeat([]byte("late "), 200))
 					}
 					tail, written = 600, `select count(*) from artifacts`
 				}
@@ -541,7 +544,7 @@ func TestAWritesCallerIsJudgedAgainOnceASecond(t *testing.T) {
 		{"whose parts come over three seconds and a half", 100 * time.Millisecond, 4},
 	} {
 		t.Run("an upload "+row.name, func(t *testing.T) {
-			request := caller.PresentingUpload(t, "/api/v2/issues/"+issue+"/artifacts", token, "late.txt", "text/plain", bytes.Repeat([]byte("late "), 200))
+			request := caller.PresentingUpload(t, "/api/v2/artifacts?issue="+issue, token, "late.txt", "text/plain", bytes.Repeat([]byte("late "), 200))
 			sent, err := io.ReadAll(request.Body)
 			if err != nil {
 				t.Fatal(err)

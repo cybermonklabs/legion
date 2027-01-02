@@ -53,8 +53,7 @@ func TestAPrivateProjectsDaemonPostsOnItsIssuesForAPersonWhoDoesNotSeeThem(t *te
 		{"a comment on v1", "/api/v1/issues/" + issue + "/comments", remark},
 		{"a comment on v2", "/api/v2/issues/" + issue + "/comments", remark},
 		{"a notice", "/api/v2/issues/" + issue + "/notice-comments", notice},
-		{"a file on v1", "/api/v1/issues/" + issue + "/artifacts", nil},
-		{"a file on v2", "/api/v2/issues/" + issue + "/artifacts", nil},
+		{"a file", "/api/v2/artifacts?issue=" + issue, nil},
 	} {
 		send := func(token, key string) *httptest.ResponseRecorder {
 			t.Helper()

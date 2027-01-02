@@ -47,7 +47,7 @@ func SeedSpecFormTree(t *testing.T, handler http.Handler, database *store.Store,
 
 func UploadFormDocument(t *testing.T, handler http.Handler, issue, name, markdown string) model.Artifact {
 	t.Helper()
-	owner := "/api/v1/issues/" + issue + "/artifacts"
+	owner := "/api/v2/artifacts?issue=" + issue
 	response := apitest.SessionRequest(t, handler, http.MethodPost, owner, map[string]any{
 		"name": name, "content": markdown, "actor": apitest.SessionActor(),
 		"precondition": apitest.UploadBaseNamed(t, handler, owner, name),

@@ -144,9 +144,10 @@ func (r owedSpecRig) InsertIn(artifactID, after, markdown string) *httptest.Resp
 
 func (r owedSpecRig) UploadChecks(markdown string) *httptest.ResponseRecorder {
 	r.t.Helper()
-	return r.Post("/artifacts", map[string]any{
+	uploads := "/api/v2/artifacts?issue=" + r.Issue
+	return apitest.DispatchRequest(r.t, r.Handler, http.MethodPost, uploads, map[string]any{
 		"name": "checks.md", "content": markdown,
-		"precondition": apitest.UploadBaseNamed(r.t, r.Handler, "/api/v1/issues/"+r.Issue+"/artifacts", "checks.md"),
+		"precondition": apitest.UploadBaseNamed(r.t, r.Handler, uploads, "checks.md"),
 	}, "alice")
 }
 

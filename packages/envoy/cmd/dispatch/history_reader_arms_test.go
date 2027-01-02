@@ -221,30 +221,6 @@ func (a *costArm) count(t *testing.T, statement string, args ...any) int64 {
 	return counted
 }
 
-func (p *dispatchProcess) documentUpload(t *testing.T, issue, name, content, login string) string {
-	t.Helper()
-	upload := map[string]any{"name": name, "content": content}
-	answer := p.send(t, http.MethodGet, "/api/v1/issues/"+issue+"/artifacts/"+url.PathEscape(name)+"/text", "", asUser(login))
-	switch answer.status {
-	case http.StatusNotFound:
-	case http.StatusOK:
-		var document struct {
-			Token string `json:"token"`
-		}
-		if err := json.Unmarshal(answer.body, &document); err != nil || document.Token == "" {
-			t.Fatalf("read the token of %s's document %s: %v: %s", issue, name, err, answer)
-		}
-		upload["precondition"] = map[string]string{"document": document.Token}
-	default:
-		t.Fatalf("read %s's document %s: %s", issue, name, answer)
-	}
-	body, err := json.Marshal(upload)
-	if err != nil {
-		t.Fatalf("encode the upload of %s: %v", name, err)
-	}
-	return string(body)
-}
-
 func costTableOf(t *testing.T, readings []costReading) {
 	t.Helper()
 	t.Log("reading\tshape\tarm\tp50 ms\tp95 ms\tp99 ms\truns")
@@ -324,8 +300,12 @@ func seedReadCostHistory(t *testing.T, arm *costArm) string {
 
 func costUploadDocumentAs(t *testing.T, arm *costArm, login, issue, name, content string) string {
 	t.Helper()
-	body := arm.server.documentUpload(t, issue, name, content, login)
-	answer := arm.server.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", body, asUser(login))
+	uploads := arm.server.ownedDocuments(t, "issue", issue)
+	upload := map[string]any{"name": name, "content": content}
+	if base := arm.server.uploadBase(t, uploads, name); base != nil {
+		upload["precondition"] = base
+	}
+	answer := arm.server.send(t, http.MethodPost, uploads, encodeJSON(t, upload), asUser(login))
 	if answer.status != http.StatusCreated {
 		t.Fatalf("%s: upload %s as %s: status %d: %s", arm.name, name, login, answer.status, answer.body)
 	}

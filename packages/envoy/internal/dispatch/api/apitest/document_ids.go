@@ -36,20 +36,20 @@ func (listed addressedDocuments) at(slug string) string {
 // As in a dispatch:// address, slug can be a document's file name.
 func IssueDocumentID(t testing.TB, handler http.Handler, key, slug string) string {
 	t.Helper()
-	return documentIDIn(t, handler, "/api/v2/issues/"+key+"/artifacts?include_deleted=true", slug)
+	return documentIDIn(t, handler, "/api/v2/artifacts?issue="+key+"&include_deleted=true", slug)
 }
 
 // ProjectDocumentID is the id of the document at slug that belongs to the project and to no issue, a
 // deleted one included. As in a dispatch:// address, slug can be the document's file name.
 func ProjectDocumentID(t testing.TB, handler http.Handler, key, slug string) string {
 	t.Helper()
-	return documentIDIn(t, handler, "/api/v2/projects/"+key+"/artifacts?issue=none&include_deleted=true", slug)
+	return documentIDIn(t, handler, "/api/v2/artifacts?project="+key+"&issue=none&include_deleted=true", slug)
 }
 
 // ConversationFileID is the id of the file at slug in the conversation of the session.
 func ConversationFileID(t testing.TB, handler http.Handler, sessionID, slug string) string {
 	t.Helper()
-	return documentIDIn(t, handler, "/api/v2/agents/"+sessionID+"/artifacts", slug)
+	return documentIDIn(t, handler, "/api/v2/artifacts?agent="+sessionID, slug)
 }
 
 func documentIDIn(t testing.TB, handler http.Handler, list, slug string) string {

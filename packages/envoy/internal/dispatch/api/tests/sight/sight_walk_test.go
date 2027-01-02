@@ -54,7 +54,7 @@ func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.Proj
 	empty := apitest.ProjectFixture{Key: "EMPTY", Ask: uuid.NewString(), Comment: uuid.NewString(), Message: uuid.NewString(), Result: uuid.NewString()}
 	empty.Issue = apitest.CreatedIssue(t, "file EMPTY's issue", rig.AsPerson(t, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": "EMPTY", "title": "Empty work", "spec": "# Spec\n\nAn empty project's passage."})).Key
-	document := rig.AsPerson(t, http.MethodPost, "/api/v1/projects/EMPTY/artifacts", map[string]any{
+	document := rig.AsPerson(t, http.MethodPost, "/api/v2/artifacts?project=EMPTY", map[string]any{
 		"name": "notes.md", "content": "# Notes\n\nAn empty project's document.",
 	})
 	empty.Document = apitest.DecodeBody[struct {

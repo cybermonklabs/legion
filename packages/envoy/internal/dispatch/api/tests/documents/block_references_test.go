@@ -198,7 +198,7 @@ func TestABlocksChangedVersionMovesOnlyWithItsText(t *testing.T) {
 	requireBlocks("Q edited", map[string]int{"ship_it": edited.Number, p: edited.Number, q: movedQ.Number, r: 1})
 	requireTexts("Q edited", movedQ.Number, map[string]*string{q: new("Q moves.")})
 
-	deleted := testserver.EditSpec(t, handler, issue.Key, []map[string]any{{"op": "delete", "block": "ship_it"}})
+	deleted := testserver.EditSpecFrom(t, handler, issue.Key, apitest.UploadBase(t, handler, spec), []map[string]any{{"op": "delete", "block": "ship_it"}})
 	versionAt[deleted.Number] = deleted.CreatedAt
 	requireBlocks("callout deleted", map[string]int{q: movedQ.Number, r: 1})
 	requireTexts("callout deleted", deleted.Number, map[string]*string{"ship_it": nil, p: nil})
@@ -593,7 +593,7 @@ func TestADeletedBlockLeavesEveryListAndReturnsWithItsID(t *testing.T) {
 	}
 	requireListed("cited", true)
 
-	testserver.EditSpec(t, handler, core.Key, []map[string]any{{"op": "delete", "block": "ship_it"}})
+	testserver.EditSpecFrom(t, handler, core.Key, apitest.UploadBase(t, handler, core.PrimaryArtifactID), []map[string]any{{"op": "delete", "block": "ship_it"}})
 	requireListed("block deleted", false)
 
 	testserver.EditSpec(t, handler, core.Key, []map[string]any{{"op": "insert", "after": "end", "markdown": apitest.ShipIt("Ship it.")}})
@@ -1217,7 +1217,7 @@ func TestAPinnedReferenceToADeletedBlockSaysItWasRemoved(t *testing.T) {
 	specRef := "dispatch://" + issue.Key + "/spec"
 	apitest.CreateReferenceAPIComment(t, handler, issue.Key, "Decided in "+blockRef+"@v2.")
 	testserver.EditSpec(t, handler, issue.Key, []map[string]any{{"op": "replace", "find": "Ship it.", "with": "Ship it now."}})
-	deleted := testserver.EditSpec(t, handler, issue.Key, []map[string]any{{"op": "delete", "block": "ship_it"}})
+	deleted := testserver.EditSpecFrom(t, handler, issue.Key, apitest.UploadBase(t, handler, issue.PrimaryArtifactID), []map[string]any{{"op": "delete", "block": "ship_it"}})
 
 	response := apitest.GraphRequest(t, handler, url.Values{"to": {blockRef + "@v2"}})
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"edges":[]`) {

@@ -409,7 +409,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 	t.Run("a file-picker upload committed after its client closed during the key read", func(t *testing.T) {
 		t.Parallel()
 		rig := newHeldCancelRig(t, testserver.TestServerOptions{})
-		const route = "/api/v1/agents/{session_id}/artifacts"
+		const route = "/api/v2/artifacts"
 		upload := func(ctx context.Context) *http.Request {
 			body, contentType, err := apitest.MultipartUpload(
 				map[string]string{"name": "closed-picker.txt", "upload_source": "file-picker"},
@@ -417,7 +417,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			request := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+apitest.AgentSession+"/artifacts", body).WithContext(ctx)
+			request := httptest.NewRequest(http.MethodPost, "/api/v2/artifacts?agent="+apitest.AgentSession, body).WithContext(ctx)
 			request.Header.Set("Content-Type", contentType)
 			request.Header.Set("X-Dispatch-User", "alice")
 			request.Header.Set(contracts.IdempotencyKeyHeader, "closed-picker-upload")

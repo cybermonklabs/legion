@@ -411,7 +411,7 @@ func TestIssueTimelineReadsNewestVersionOfSelectedPlanDocument(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	testserver.SetDefaultRepository(t, rig.Handler, rig.ProjectOf(t, rig.Issue), "example/widgets")
 	rig.IssueDocument(t, rig.Issue.Key, "plan.md", "# No workflow tasks here\n")
-	owner := "/api/v1/issues/" + rig.Issue.Key + "/artifacts"
+	owner := "/api/v2/artifacts?issue=" + rig.Issue.Key
 	const name = "workflow.md"
 	doc := rig.IssueDocument(t, rig.Issue.Key, name, ":::plan_task{#work}\nThe originally selected label\n:::\n")
 	apitest.WantStatus(t, "select a plan document other than the plan role holder", rig.Call(t,

@@ -77,7 +77,7 @@ func TestTheNewTypesAreWrittenWithTheirNodesInOneWrite(t *testing.T) {
 		"::::decision{#d1" + shaped + "}\nREST for every service.\n\n" +
 		":::reading{#g1}\nThe agent reads the answer as REST for every service.\n:::\n::::\n"
 	before := apitest.LatestVersion(t, database, spec.Id).Number
-	apitest.RequireAgentWrite(t, "the agent's upload of the spec", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	apitest.RequireAgentWrite(t, "the agent's upload of the spec", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 		"actor": apitest.SessionActor(), "name": "spec.md", "content": content, "precondition": apitest.UploadBase(t, handler, spec.Id),
 	}), http.StatusCreated)
 	written := apitest.LatestVersion(t, database, spec.Id).Number
@@ -147,7 +147,7 @@ func TestAnEditMovesAShapedTieAnEarlierBuildHungOnTheAskBlockToTheAsk(t *testing
 		t.Fatalf("the seed leaves the shaped %s (%v) on the ask's node %s, want none", apitest.TuplesText(history), err, askID)
 	}
 
-	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts/spec/edits", map[string]any{
+	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+spec.Id+"/edits", map[string]any{
 		"ops":   []map[string]any{{"op": "replace", "find": "The spec opens with prose.", "with": "The spec opens with words."}},
 		"actor": apitest.SessionActor(), "summary": "reword the opening",
 	})

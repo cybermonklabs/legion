@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -13,6 +15,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
+
+var ownerAddress = regexp.MustCompile(`^/api/v[12]/(issue|project|agent)s/([^/?]+)(?:/artifacts)?$`)
+
+// ArtifactsOf is the address that lists the artifacts of owner and takes its uploads, such as
+// /api/v2/artifacts?issue=<key>. owner is that address or the owner's own, /api/v1/issues/<key>.
+func ArtifactsOf(owner string) string {
+	return ownerAddress.ReplaceAllString(owner, "/api/v2/artifacts?$1=$2")
+}
+
+// VersionBase is the precondition of an upload that replaces version, as the answer to the upload of
+// version states it.
+func VersionBase(t testing.TB, version model.Version) map[string]string {
+	t.Helper()
+	if version.Token == nil {
+		t.Fatalf("the answer states no token of version %d", version.Number)
+	}
+	return map[string]string{"document": *version.Token}
+}
 
 func UploadBase(t testing.TB, handler http.Handler, artifactID string) map[string]string {
 	t.Helper()
@@ -33,31 +53,30 @@ func UploadBaseField(t *testing.T, handler http.Handler, artifactID string) stri
 	return EncodeUploadBase(t, UploadBase(t, handler, artifactID))
 }
 
-func UploadBaseNamed(t testing.TB, handler http.Handler, ownerPath, name string) map[string]string {
+func UploadBaseNamed(t testing.TB, handler http.Handler, owner, name string) map[string]string {
 	t.Helper()
-	artifactID := ArtifactIDNamed(t, handler, ownerPath, name)
+	artifactID := ArtifactIDNamed(t, handler, owner, name)
 	if artifactID == "" {
 		return nil
 	}
 	return UploadBase(t, handler, artifactID)
 }
 
-func ArtifactIDNamed(tb testing.TB, handler http.Handler, ownerPath, name string) string {
+// ArtifactIDNamed is the id of the standing artifact that owner holds under name, its slug or its file
+// name, or "" where owner holds none. A project holds what no issue of it does.
+func ArtifactIDNamed(tb testing.TB, handler http.Handler, owner, name string) string {
 	tb.Helper()
-	listed := DispatchRequest(tb, handler, http.MethodGet, ownerPath, nil, "alice")
+	query := url.Values{"slug": {name}}
+	artifacts := ArtifactsOf(owner)
+	if strings.Contains(artifacts, "?project=") {
+		query.Set("issue", "none")
+	}
+	target := WithQuery(artifacts, query.Encode())
+	listed := DispatchRequest(tb, handler, http.MethodGet, target, nil, "alice")
 	if listed.Code != http.StatusOK {
-		tb.Fatalf("list %s: status=%d body=%s", ownerPath, listed.Code, listed.Body.String())
+		tb.Fatalf("list %s: status=%d body=%s", target, listed.Code, listed.Body.String())
 	}
-	ofTheProject := strings.Contains(ownerPath, "/projects/")
-	for _, artifact := range DecodeBody[[]model.Artifact](tb, listed) {
-		if ofTheProject == (artifact.IssueKey != nil) {
-			continue
-		}
-		if artifact.Name == name || artifact.Slug == name {
-			return artifact.ID
-		}
-	}
-	return ""
+	return DecodeBody[addressedDocuments](tb, listed).at(name)
 }
 
 type UploadPreconditionConflict struct {
@@ -78,7 +97,7 @@ func UploadedVersionCount(t *testing.T, database *store.Store, artifactID string
 
 func PostUpload(t *testing.T, handler http.Handler, issueKey string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
-	return DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/artifacts", body, "alice")
+	return DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issueKey, body, "alice")
 }
 
 func CounterSampleLine(t *testing.T, registry *metrics.Registry, name string) string {

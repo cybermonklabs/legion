@@ -309,7 +309,7 @@ func (rig *RewriteRig) RunRow(id string) apitest.RewriteRun {
 
 func (rig *RewriteRig) UploadBlock(markdown string) string {
 	rig.T.Helper()
-	response := apitest.AgentRequest(rig.T, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/artifacts", map[string]any{
+	response := apitest.AgentRequest(rig.T, rig.Handler, http.MethodPost, "/api/v2/artifacts?issue="+rig.Issue, map[string]any{
 		"name": "rollout.md", "content": markdown, "actor": map[string]any{"kind": "session", "id": apitest.AskWriter},
 	}, "agent-token")
 	if response.Code != http.StatusCreated {

@@ -251,7 +251,7 @@ func TestAShapedTupleTiesADecisionToEachSpecNodeItShaped(t *testing.T) {
 			shapedTime(later), covered, untouched.Number)
 	}
 
-	testserver.EditSpec(t, handler, issue.Key, []map[string]any{{"op": "delete", "block": "r4"}})
+	testserver.EditSpecFrom(t, handler, issue.Key, apitest.UploadBase(t, handler, spec.Id), []map[string]any{{"op": "delete", "block": "r4"}})
 	if changed := textChangedAt(t, database, spec, "r1"); changed != changedAfter {
 		t.Fatalf("the version that deleted the fourth requirement left the first one's text alone and moved its text-change time from %s to %s",
 			changedAfter, changed)

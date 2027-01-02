@@ -16,9 +16,10 @@ func makeTypedDocument(t *testing.T, p *dispatchProcess, built, issue, title str
 	if err != nil {
 		t.Fatalf("encode the create of %q: %v", title, err)
 	}
-	answer := p.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", string(body), asUser(dispatchTestLogin))
+	uploads := p.ownedDocuments(t, "issue", issue)
+	answer := p.send(t, http.MethodPost, uploads, string(body), asUser(dispatchTestLogin))
 	if answer.status != http.StatusCreated {
-		t.Fatalf("%s: POST /api/v1/issues/%s/artifacts of %q answers %s, want 201", built, issue, title, answer)
+		t.Fatalf("%s: POST %s of %q answers %s, want 201", built, uploads, title, answer)
 	}
 	var made struct {
 		Artifact struct {

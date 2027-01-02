@@ -108,7 +108,7 @@ func (p *unreadableProof) seedIssue(t *testing.T, project, childProject, title s
 	key := openAPILiveJSON[created](t, p.create(t, "/api/v1/issues", map[string]any{
 		"project": project, "title": title, "spec": unreadableSpec, "force": true,
 	})).Key
-	p.create(t, "/api/v1/issues/"+key+"/artifacts", map[string]any{"name": "verification.md", "content": unreadableVerification})
+	p.create(t, "/api/v2/artifacts?issue="+key, map[string]any{"name": "verification.md", "content": unreadableVerification})
 	child := openAPILiveJSON[created](t, p.create(t, "/api/v1/issues", map[string]any{
 		"project": childProject, "title": title + ", checked by its parent", "parent": key, "force": true,
 	})).Key
@@ -412,7 +412,7 @@ func (p *unreadableProof) issue(t *testing.T, project, parent, title string, ver
 		t.Fatalf("the issue %q of %s was answered with no key or no spec", title, project)
 	}
 	if verified {
-		p.create(t, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{"name": "verification.md", "content": unreadableVerification})
+		p.create(t, "/api/v2/artifacts?issue="+issue.Key, map[string]any{"name": "verification.md", "content": unreadableVerification})
 	}
 	return issue.Key, issue.Spec
 }
@@ -664,7 +664,7 @@ func unreadableConversationRetractions(t *testing.T, rig *e2eRig, servers [2]*e2
 				if err != nil {
 					t.Fatal(err)
 				}
-				path := "/api/v1/agents/" + unreadablePersonSession + "/artifacts"
+				path := "/api/v2/artifacts?agent=" + unreadablePersonSession
 				header := caller.headers(t, http.MethodPost, path)
 				header.Set("Content-Type", writer.FormDataContentType())
 				upload := proof.server.send(t, proof.server.caller, http.MethodPost, e2eCanonical+path, header, form.String())

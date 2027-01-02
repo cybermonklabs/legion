@@ -726,20 +726,12 @@ func runtimeSeedResultsFallbacks(h *mergeBotRuntime, numbers ...int) {
 	for _, number := range numbers {
 		issue, _ := h.issueOf(number)
 		key := fmt.Sprintf("ACME-%d", issue)
-		var documents []struct{ ID, Name string }
-		body := h.process.call(t, "GET", "/api/v1/issues/"+key+"/artifacts", "", 200)
-		if err := json.Unmarshal(body, &documents); err != nil {
-			t.Fatalf("read %s's uploaded verification document: %v", key, err)
+		var documents struct{ Items []struct{ ID string } }
+		body := h.process.call(t, "GET", "/api/v2/artifacts?slug=verification.md&issue="+key, "", 200)
+		if err := json.Unmarshal(body, &documents); err != nil || len(documents.Items) != 1 {
+			t.Fatalf("read %s's one uploaded verification document: %v: %s", key, err, body)
 		}
-		var artifact string
-		for _, document := range documents {
-			if document.Name == "verification.md" {
-				if artifact != "" {
-					t.Fatalf("%s has more than one verification.md", key)
-				}
-				artifact = document.ID
-			}
-		}
+		artifact := documents.Items[0].ID
 		blocks := []string{"c1"}
 		if issue == gateBranchIssue {
 			blocks = []string{fmt.Sprintf("b%d", gateBranchGap), fmt.Sprintf("b%d", gateBranchOverflow)}

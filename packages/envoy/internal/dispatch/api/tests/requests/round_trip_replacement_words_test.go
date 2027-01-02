@@ -16,7 +16,7 @@ func TestARoundTripWithoutNewDocumentRefusesInTheReplacementUploadsOwnWords(t *t
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateArtifactIssue(t, handler)
-	uploads := "/api/v1/issues/" + issue.Key + "/artifacts"
+	uploads := "/api/v2/artifacts?issue=" + issue.Key
 	for index, test := range testserver.RoundTripRefusals(t) {
 		if test.Scope != apitest.UploadScope {
 			continue

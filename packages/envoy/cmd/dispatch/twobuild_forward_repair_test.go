@@ -315,7 +315,7 @@ func requireForwardRepairDocument(t *testing.T, process *dispatchProcess, artifa
 
 func uploadForwardRepairDocument(t *testing.T, process *dispatchProcess, key, name, content string) string {
 	t.Helper()
-	answer := process.call(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts",
+	answer := process.call(t, http.MethodPost, process.ownedDocuments(t, "issue", key),
 		jsonBody(t, map[string]string{"name": name, "content": content}), http.StatusCreated)
 	var uploaded struct {
 		Artifact struct {

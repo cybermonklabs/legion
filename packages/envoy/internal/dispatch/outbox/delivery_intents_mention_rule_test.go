@@ -80,7 +80,7 @@ func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 	// anchor's quote resolves in.
 	documentCredit := func(t *testing.T, rig *relayRig) map[string]any {
 		claimIssue(t, rig.database, relayIssue, model.Actor{Kind: "session", ID: "s-d4-claimant"})
-		uploaded := dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/issues/"+relayIssue+"/artifacts",
+		uploaded := dispatchAs(t, rig.handler, http.MethodPost, "/api/v2/artifacts?issue="+relayIssue,
 			map[string]any{"name": "notes.md", "content": "# Notes\n\nThe order the publisher keeps.\n"})
 		if uploaded.Code != http.StatusCreated {
 			t.Fatalf("upload the issue's document: status=%d body=%s", uploaded.Code, uploaded.Body.String())
