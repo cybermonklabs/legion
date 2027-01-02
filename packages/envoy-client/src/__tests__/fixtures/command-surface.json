@@ -151,7 +151,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/whoami",
+          "path": "/api/v2/me",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1214,7 +1214,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/delivery-rank",
+          "path": "/api/v2/delivery-rank",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1474,7 +1474,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/whoami",
+          "path": "/api/v2/me",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1922,7 +1922,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/whoami",
+          "path": "/api/v2/me",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2161,7 +2161,7 @@
       "outcome": "error",
       "text": [
         "dispatch issues was not called: 1 problem",
-        "- --all takes every matching issue in one unpaged read, so it cannot be combined with --limit or --offset: name --all on its own, or page with --limit and --offset",
+        "- --all takes every matching issue, so it cannot be combined with --limit or --offset: name --all on its own, or page with --limit and --offset",
         "- Allowed flags: --project, --project-file, --status, --status-file, --parent, --parent-file, --label, --label-file, --priority, --updated-since, --updated-since-file, --route-status, --route-status-file, --limit, --offset, --all, --no-all, --json, --no-json, --help, --dry-run",
         "- Example: dispatch issues --project PROJ --limit 250 --offset 250"
       ]
@@ -2177,7 +2177,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues?limit=250&offset=250&project=PROJ",
+          "path": "/api/v2/issues?limit=250&offset=250&project=PROJ",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2406,7 +2406,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v2/projects/CORE/issues?limit=200&offset=0&status=todo",
+          "path": "/api/v2/issues?limit=200&offset=0&project=CORE&status=todo",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2426,7 +2426,7 @@
         },
         {
           "method": "POST",
-          "path": "/api/v1/delivery-rank",
+          "path": "/api/v2/delivery-rank",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2452,7 +2452,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/whoami",
+          "path": "/api/v2/me",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2817,7 +2817,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/whoami",
+          "path": "/api/v2/me",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2897,7 +2897,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1/coverage",
+          "path": "/api/v2/issues/DSP-1/coverage",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3590,7 +3590,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/whoami",
+          "path": "/api/v2/me",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3600,7 +3600,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1/results",
+          "path": "/api/v2/issues/DSP-1/checks?limit=200&offset=0",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3694,7 +3694,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/whoami",
+          "path": "/api/v2/me",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3791,7 +3791,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/projects/CORE/spec-sources",
+          "path": "/api/v2/projects/CORE/spec-sources?limit=200&offset=0",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3990,7 +3990,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/whoami",
+          "path": "/api/v2/me",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -4001,7 +4001,7 @@
       ],
       "outcome": "result",
       "text": [
-        "Session session-1 acts for person@example.com: issues you create without an assignee are assigned to person@example.com."
+        "Session session-1 acts for person@example.com: issues you create without an assignee are assigned to person@example.com. Its credential holds the scope person."
       ]
     }
   ]

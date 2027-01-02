@@ -15,7 +15,7 @@ The runner-bound tests of .github/scripts/ci-larger-parts.py, the shards that on
 go to the parts runner-bound-1 to runner-bound-K, dealt as its hosted_parts() deals them. Those jobs
 test every size of test; the others run only the small tests. build-parts, for disk-cache.yaml,
 which builds the parts one after another on one machine and runs no test, puts them all in
-runner-bound-1 instead, so that it builds their test binary once.
+runner-bound-1 instead, so that it builds each of their test binaries once.
 A target below no named directory belongs to `rest`, so a new package needs no edit here.
 It fails, and prints no list, unless the files hold each selected target exactly once.
 

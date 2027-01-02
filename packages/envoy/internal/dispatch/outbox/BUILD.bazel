@@ -206,23 +206,31 @@ ROLE_ONCE = {
     "outbox_role_once_looked_up_test": "TestALookedUpRoleMessageArrivesOnce",
 }
 
+# Each half of a part of role_orders_test.go.
 # keep
 ROLE_ORDERS = {
-    "outbox_role_orders_messages_test": "TestNoOrderLosesOrRepeatsARolesMessage",
-    "outbox_role_orders_carried_messages_test": "TestNoOrderLosesOrRepeatsARolesCarriedMessage",
-    "outbox_role_orders_beside_follower_test": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfAFollower",
-    "outbox_role_orders_beside_follower_lost_test": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfAFollowerAfterALostAnswer",
-    "outbox_role_orders_beside_route_test": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfARoute",
-    "outbox_role_orders_beside_route_lost_test": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfARouteAfterALostAnswer",
-    "outbox_role_orders_before_follower_test": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfAFollower",
-    "outbox_role_orders_before_follower_lost_test": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfAFollowerAfterALostAnswer",
-    "outbox_role_orders_before_route_test": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfARoute",
-    "outbox_role_orders_before_route_lost_test": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfARouteAfterALostAnswer",
-    "outbox_role_orders_before_looked_up_route_lost_test": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfALookedUpRouteAfterALostAnswer",
-    "outbox_role_orders_ended_follower_test": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfAFollower",
-    "outbox_role_orders_ended_follower_lost_test": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfAFollowerAfterALostAnswer",
-    "outbox_role_orders_ended_route_test": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfARoute",
-    "outbox_role_orders_ended_route_lost_test": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfARouteAfterALostAnswer",
+    "outbox_role_orders_%s_%s_test" % (part, half): test + where
+    for part, test in {
+        "messages": "TestNoOrderLosesOrRepeatsARolesMessage",
+        "carried_messages": "TestNoOrderLosesOrRepeatsARolesCarriedMessage",
+        "beside_follower": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfAFollower",
+        "beside_follower_lost": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfAFollowerAfterALostAnswer",
+        "beside_route": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfARoute",
+        "beside_route_lost": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfARouteAfterALostAnswer",
+        "before_follower": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfAFollower",
+        "before_follower_lost": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfAFollowerAfterALostAnswer",
+        "before_route": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfARoute",
+        "before_route_lost": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfARouteAfterALostAnswer",
+        "before_looked_up_route_lost": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfALookedUpRouteAfterALostAnswer",
+        "ended_follower": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfAFollower",
+        "ended_follower_lost": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfAFollowerAfterALostAnswer",
+        "ended_route": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfARoute",
+        "ended_route_lost": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfARouteAfterALostAnswer",
+    }.items()
+    for half, where in {
+        "holder_read": "WhereTheHolderIsRead",
+        "no_holder_read": "WhereNoHolderIsRead",
+    }.items()
 }
 
 go_library(
@@ -252,8 +260,10 @@ go_library(
         "oldest_unsent.go",
         "owed.go",
         "owed_plans.go",
+        "own_subject.go",
         "plan_chains.go",
         "prior_sends.go",
+        "private_copies.go",
         "publisher.go",
         "recipients.go",
         "replaced_sessions.go",
@@ -274,7 +284,10 @@ go_library(
         "write_recipients.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/outbox",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/dispatchwire/report",
@@ -319,6 +332,7 @@ go_test(
         "answer_parties_test.go",
         "ask_answer_cases_test.go",
         "ask_opened_test.go",
+        "attempt_locks_hooks_test.go",
         "attempt_test.go",
         "background_pass_test.go",
         "backlog_claims_test.go",
@@ -409,12 +423,14 @@ go_test(
         "owed_projection_test.go",
         "owed_state_test.go",
         "owed_test.go",
+        "own_subject_test.go",
         "owner_group_record_test.go",
         "owner_lane_test.go",
         "payload_decode_hooks_test.go",
         "payload_decode_test.go",
         "prior_sends_hooks_test.go",
         "prior_sends_test.go",
+        "private_copies_test.go",
         "protected_projects_test.go",
         "publish_order_delivery_model_test.go",
         "publish_order_model_test.go",
@@ -824,6 +840,7 @@ filegroup(
             "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
             model,
         ],
+        command_case = True,
         data = [
             "//tests/models:publish_order_model_reads",
             "//tools/models/cmd/models",
@@ -865,6 +882,7 @@ filegroup(
             "typecheck",
             "packages/envoy/internal/dispatch/outbox/publishorder/" + source,
         ],
+        command_case = True,
         data = [
             ":publish_order_model",
             "//:bazel_pins",
@@ -958,7 +976,6 @@ filegroup(
             anchored([test]),
         ],
         deadline = 60,
-        services = ["postgres"],
         shared = True,
         tags = ["cpu:4"],
     )

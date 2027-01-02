@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  The daemon writes the conversation of every agent of an issue to Envoy's registry of Legion agents, whatever
+  the name of the agent's claim: an agent in a free place of the issue's pod (`place-<n>`), the agent of a task
+  that names no agent (`task-` and 24 hex digits), a plan agent with a name of its own, and an agent under the
+  name of another role. Before, the daemon logged `its token ... names no agent of role ...` and wrote no entry
+  for such an agent, and the conversation backfill skipped such a session. The token must still name the
+  conversation's project and issue.
+
+  **Order of the update:** update the Envoy listener first. A listener of an earlier release refuses these
+  entries, and the daemon writes a refused entry again only at its next start.
+time: 2027-01-02T06:34:47Z
+custom:
+  Issue: INFRA-8609

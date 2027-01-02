@@ -1,0 +1,8 @@
+kind: Removed
+body: |-
+  Envoy's MCP bridge (`cmd/mcp`, which logs as `envoy-mcp`) is gone. No Envoy image held it, so only a deployment that builds it from source and runs it has to act: it needs a publisher of its own for the messages that the bridge sent, such as those of WhatsApp.
+
+  The package `internal/bus/kvrecords`, which wrote the records of a NATS bucket to signed files, is gone too. No command used it, so the steps for rotating the hold signing key in `infra/README.md` no longer look for such files.
+time: 2027-01-02T05:27:25Z
+custom:
+  Issue: INFRA-8588

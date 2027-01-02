@@ -10,7 +10,7 @@ It also holds the message of the copy Dispatch queues for a session no store hol
 `TestTheListenersDispatchFramesAreWhatDispatchWrites` (`internal/dispatch/envoy/listener_fixtures_test.go`) writes it, and fails once the types or the client write otherwise.
 That test fills in the envelope of a frame on an event's route itself, with the event's type as its summary and no `in_reply_to`, so a change of what the outbox puts there does not fail it.
 A frame whose name ends in `, its text left out` is the small copy that Dispatch stores of a frame too large to keep whole (`model.StandInFrame`).
-`TestPublicTaskWakeSubscriptionConcealsThePrivateActor` and `TestASessionReceivesAReasonOnlyWithAccessToTheIssueItWasGivenOn` (`internal/dispatch/api/tests/sight/private_project_rig_test.go`) compare the event of each frame that the listener's tests of those names read with the event the running Dispatch publishes, without the ids and times that differ on each run.
+`TestPublicTaskWakeSubscriptionConcealsThePrivateActor` and `TestASessionReceivesAReasonOnlyWithAccessToTheIssueItWasGivenOn` (`internal/dispatch/api/tests/sight/private_project_rig_test.go`) compare the event of each frame that the listener's tests of those names read with the event the running Dispatch publishes while every project is public, without the ids and times that differ on each run.
 `dispatch-outbox-frames.json` holds the frames of the tests that read more of the envelope than that: its `in_reply_to`, its `source_session`, or the words that the outbox puts in its summary.
 `TestTheListenersOutboxFramesAreWhatTheOutboxWrites` (`internal/dispatch/outbox/routed_copy_hooks_test.go`) writes it with the outbox's own `Envelope`, and fails once the outbox writes otherwise.
 The two files hold no frame of the same name: `dispatchFrame` reads both and refuses one.
@@ -36,6 +36,7 @@ These hold the listener's own answers that Dispatch's tests read: the send route
 A send's error is cut to the listener's own prefix, which names what went wrong; the stalled read's error is kept whole, with the session's id in it written as `ses_fixture_target`.
 The stalled read's answer also says how long the listener waited for the bucket before it gave that answer, which Dispatch's test holds under Dispatch's own windows.
 `TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored` compares the whole of `send-maybe-stored-answers.json` with the answers of its rows, so a row whose subtest is gone fails it, and `-update` writes the file only when both subtests ran.
+`TestAKeyedLookupFailureDoesNotClaimTheMessageMayBeStored` reads the same file for the two answers of a send with an idempotency key.
 Each test fails once the listener answers otherwise, and writes its file again with `-update`, from `packages/envoy`, then the formatter from the repository root:
 
 ```sh

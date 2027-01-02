@@ -67,6 +67,10 @@ A round that finds a tree it does not hold gives its tree locks back at its save
 `issue-rank` comes before `document-room` and `spec-terms`.
 A PATCH that moves an issue's rank takes `issue-rank` after its last owner lock (`openIssueWrite`), then the rooms of the issue's documents when it closes an issue with an open ask, and `spec-terms` when it also moves the issue under a spec root.
 
+`source-value` comes after the owner locks and `issue-rank`, and before `delivery-change-log`.
+Only SQL takes it: an insert of an issue or of a link in its triggers, and a write of a pull request in `lock_unfound_item_sources`, before its first write of a head or a delivery row.
+A write that takes values of several tables takes the keys of issues first and then the addresses, each in the ascending order of its keys.
+
 `document-room` comes before `spec-terms`.
 A version write takes its document's room, and takes its spec root's `spec-terms` only when it carries an approval under that root, as a settlement that carries an approval does.
 With `spec-terms` first, a version write under a spec root would take its root's terms before its room, and one that carries no approval would wait for terms it never reads.
@@ -86,7 +90,7 @@ The published order is `Order` in `order.go`.
 ## How callers take their rows
 
 A take that waits (`Take.waits`: neither a try nor a take that a statement embeds) lifts the role's default `statement_timeout` for its wait alone, and keeps a bound that its transaction or its session set of its own, unless that bound equals the default the connection recorded, which reads as no bound (`lockwait.go`), so a holder that rightly holds a lock past the default fails no waiter.
-So each of these takes waits past the default: those of `access` (`access-group-name`, `group-owner`, `slack-channels`, `session-owner`, `session-tie`), `prioritystore` (`priority-rank`) and the dashboard (`dashboard-assets`); delivery's link reads (`pull-request-link-read`) of the window's park (through `lockParkableLinkReadsOf`), its deploy waits (`deploy-program-set` shared, then `deploy-program`, through `lockDeployProgram`) and, in a `testhooks` build alone, its session groups (`delivery-session-groups`, through `lockSessionGroups`); docs' room lock (`document-room`, through `lockDocumentRoom`, the opening of a room append, and `withRoomTx` when its caller waits, where it tries otherwise) and its project's copied asks (`project-copies`, through `lockProjectCopies`, which waits where no room is held and tries where one is); and the merge window's post budget (`merge-window-post-budget`, through `lockPostBudget`).
+So each of these takes waits past the default: those of `access` (`access-group-name`, `group-owner`, `slack-channels`, `session-owner`, `session-tie`), `prioritystore` (`priority-rank`) and the dashboard (`dashboard-assets`); delivery's link reads (`pull-request-link-read`) of the window's park (through `lockParkableLinkReadsOf`), its deploy waits (`deploy-program-set` shared, then `deploy-program`, through `lockDeployProgram`) and, in a `testhooks` build alone, its session groups (`delivery-session-groups`, through `lockSessionGroups`); docs' room lock (`document-room`, through `lockDocumentRoom`, the opening of a room append, and `withRoomTx` when its caller waits, where it tries otherwise) and its project's copied asks (`project-copies`, through `lockProjectCopies`, which waits where no room is held and tries where one is); the merge window's post budget (`merge-window-post-budget`, through `lockPostBudget`); the GitHub snippet cache's publication (`github-snippet-cache`, through `LockGitHubSnippetCache`); and a GitHub send share's counts (`github-send-allowances`, through `LockGitHubSendAllowances`, the Locker that delivery and cievents hand `githubsend`).
 Two of docs' waits lift the default the same way through `store`'s `QueueLockWait` rather than a take of this package: the owner lock that `lockArtifactOwner` takes through `store.HoldOwnerAndRead` (in a turn's opening it is a try, and the queue does the waiting), and the settlement's row fence (`lockSettlementFence`, a `for no key update` read of the document's block versions).
 A third, the lock of a project's documents (`project-artifacts`, through `LockProjectArtifacts`), lifts it through `store.LockAdvisory`, which is a try in a turn's opening too.
 Delivery's locks of a head write and of the pass over stored pull requests go the same way: `repository-default-branch` (through `LockRepositoryHeadWrites`, and exclusive in the write of the branch) and `pull-request-link-read` (through `lockHeadLinkReadOf` and `lockStoredPullRequestHeads`).
@@ -96,7 +100,10 @@ The lift of each of these waits, those that go through `store` included, also se
 
 - `delivery-change-log`: a group write, which only a `testhooks` build has, queues its take ahead of the write, on the write's own batch, and tracks it there (`Batch.Track`, through delivery's `queueLockChanges`), so the registry times the take and records its hold as it does for a take sent alone.
 
-- `document-room`: a settlement during the document service's shutdown waits for the room's lock at most 100 ms, under a `lock_timeout` of its own that it sets in a savepoint and gives back after the take, and answers an error while the lock stays held (`docs`' `lockSettlementCursor`); outside a shutdown a settlement waits for the lock as any take does.
+- `document-room`: a settlement that something waits for takes the room's lock under a `lock_timeout` of its own, which it sets in a savepoint and gives back after the take, and answers an error while the lock stays held (`docs`' `lockDocumentRoomWithin`).
+  During the document service's shutdown it waits at most 100 ms.
+  Before a close, an accept or a reject it waits for what is left of the 3 s that their settlements have together.
+  Any other settlement waits for the lock as any take does.
 
 - `search-coverage-counts`: the counts loop's fold and each group's recount take it inside a transaction of their own (`embedqueue`), each holding the lock through that whole transaction; the issue-state refresh before a recount takes no `search-coverage-counts` lock.
 

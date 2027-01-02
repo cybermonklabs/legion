@@ -1,0 +1,30 @@
+kind: Added
+body: |-
+  The agent session that a check-in names answers it with a report:
+  `POST /api/v2/issues/{key}/check-in/reports` with `check_in_id` and `fields` (`overall`,
+  `finished`, `doing` and `from_you` as lists of short texts, `blocked` as a list of `what` and
+  `cause`, and `tasks` as a list of a task of the issue's plan and its line). Dispatch writes the
+  report's text from the fields as a reply in the check-in's thread, a comment like any other: one
+  item of `finished`, `doing` or `from_you` stands after its label, two or more stand as a list
+  under it, and the task lines stand under the label `Tasks:`. A paused check-in takes a
+  report. The report counts for the due time of the newest reminder to the session, and before
+  its first reminder for the next due time; a check-in has one report for each due time. A report
+  refused with `400 INVALID_INPUT` names each missing part in one answer: an empty overall line, a
+  task under way with neither a line nor a blocked item, a `doing` with no item that says
+  something while a task is under way, a blocked item with no cause, and a line or a blocked item
+  that names a task not every reader of the issue sees. A report names and counts only the tasks
+  that every reader of the issue sees, by the rule of the issue's steps. The answer's
+  `advice.check_in_report` says what the report could say better, among it an item of over 25
+  words and more than 5 items in `finished`, `doing` or `from_you`, and Dispatch keeps the report as it was sent. Each answer that gives the
+  comment gives `check_in_report` (`check_in_id`, `due_at`, and `fields` as the answer's text reads
+  back, absent where an edit left no report); a delete's answer gives `check_in_id` and `due_at`
+  alone. The comment's events carry `check_in_report` with `check_in_id` and
+  `due_at` alone, and `server.started`'s `emits_fields` names it for `comment.created`,
+  `comment.edited`, `comment.resolved` and `comment.deleted`. New refusal code: `CHECK_IN_REPORTED` (409, with the first report's `comment_id`
+  and `due_at` in the body). `CHECK_IN_REMOVED` (also for the old id of a check-in moved to another
+  thread), `CHECK_IN_OTHER_SESSION` and `ISSUE_CLOSED` refuse a report as they refuse a reminder. A
+  repeat under an Idempotency-Key gives its kept answer only while the check-in names the session,
+  else `403 CHECK_IN_OTHER_SESSION`.
+time: 2027-01-01T21:33:49Z
+custom:
+  Issue: INFRA-10248

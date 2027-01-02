@@ -217,3 +217,6 @@ document-words|tried|transaction|document=00000000-0000-4000-8000-000000000001|a
 # captured at c67bbc91ab6a (standalone SQL capture on an isolated database)
 person-nodes-session|exclusive|transaction|value=fixture-session|advisory|2788006724|43|2|ExclusiveLock
 person-nodes-person|exclusive|transaction|value=alice|advisory|302767787|125|2|ExclusiveLock
+# captured at 27891442ab42 (standalone SQL capture on an isolated database)
+source-value|exclusive|transaction|issue=ACME-1|advisory|1397052244|3374959623|2|ExclusiveLock
+source-value|shared|transaction|issue=ACME-1|advisory|1397052244|3374959623|2|ShareLock

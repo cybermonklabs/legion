@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { DispatchDocuments } from "../../owner-proxy/__tests__/fixtures/dispatch-documents.ts";
 import { sha256Hex } from "../../owner-proxy/graph/frontmatter.ts";
 import { recordSlug } from "../../owner-proxy/graph/record-doc.ts";
+import { windowEvents } from "../events.ts";
 import {
   A0,
   A1,
@@ -52,11 +53,55 @@ test("check-shadow with no entries is unknown, never pass", async () => {
 
 test.each([
   ["commits", { commits: [] }, "no commit of acme/graph from"],
-  ["Dispatch events", { events: [] }, "/api/v1/events/log holds no event from"],
+  ["Dispatch events", { events: [] }, "/api/v2/events holds no event from"],
 ])("check-shadow that read no %s is unknown, never pass", async (_, over, words) => {
   const r = await run(shadowArgs(writeRuns(), writeSnapshot()), { ...over, records: SHADOW });
   expect(r.output).toContain(`UNKNOWN: ${words}`);
   expect(r.code).toBe(2);
+});
+
+test("the event search respects the log's last written cursor", async () => {
+  const rows = [
+    { id: 1, created_at: "2026-12-10T00:00:00Z" },
+    { id: 9, created_at: "2026-12-10T00:01:00Z" },
+    { id: 12, created_at: "2026-12-10T12:01:00Z" },
+    { id: 15, created_at: "2026-12-10T12:12:00Z" },
+  ].map((row) => ({ ...row, type: "artifact.version" }));
+  const refused: number[] = [];
+  const events = await windowEvents(
+    async (path) => {
+      const url = new URL(path, "https://dispatch.example");
+      expect(url.pathname).toBe("/api/v2/events");
+      const after = Number(url.searchParams.get("after"));
+      if (after > 15) {
+        refused.push(after);
+        return { status: 400, body: { code: "POSITION_INVALID" } };
+      }
+      const matches = rows.filter((row) => row.id > after);
+      if (url.searchParams.get("sort") === "-id") matches.reverse();
+      const limit = Number(url.searchParams.get("limit"));
+      return {
+        status: 200,
+        body: { items: matches.slice(0, limit), total: null, limit, offset: 0 },
+      };
+    },
+    new Date("2026-12-10T12:00:00Z"),
+    new Date("2026-12-10T12:05:00Z")
+  );
+  expect(events.map(({ id }) => id)).toEqual([12]);
+  expect(refused).toEqual([]);
+});
+
+test("a global event page with null items and total represents an empty log", async () => {
+  const events = await windowEvents(
+    async (path) => {
+      expect(new URL(path, "https://dispatch.example").pathname).toBe("/api/v2/events");
+      return { status: 200, body: { items: null, total: null, limit: 1, offset: 0 } };
+    },
+    new Date(SINCE),
+    new Date(UNTIL)
+  );
+  expect(events).toEqual([]);
 });
 
 test("check-decide fails on an act outside the four", async () => {

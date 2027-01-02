@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "listenerwire",
     srcs = [
+        "answer_key.go",
         "check_wait.go",
         "delegation_only_token_generated.go",
         "delivery_ready_generated.go",
@@ -31,6 +32,7 @@ go_test(
     name = "listenerwire_test",
     size = "small",
     srcs = [
+        "answer_key_test.go",
         "delivery_ready_test.go",
         "dispatch_endpoints_vectors_test.go",
         "envelope_blank_fields_test.go",
@@ -47,6 +49,7 @@ go_test(
         "stored_header_block_test.go",
     ],
     data = glob(["testdata/headerblocks/*.json"]) + [
+        "testdata/answer_keys.json",
         "//packages/contracts:fixtures/envelope-blank-fields.json",
         "//packages/contracts:fixtures/envoy-native/dispatch-endpoints.json",
         "//packages/contracts:fixtures/legion-wake-report/delivery-ready.json",

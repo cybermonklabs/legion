@@ -113,14 +113,6 @@ func TestSubscriptionAcceptanceAnswersAtItsBoundDuringAHeldHandshake(t *testing.
 	}
 }
 
-func untilPending(t *testing.T, sub *nats.Subscription, what string) {
-	t.Helper()
-	testwait.Until(t, what+" (the last read is how many messages the inbox held)", func() (int, bool) {
-		pending, _, _ := sub.Pending()
-		return pending, pending > 0
-	})
-}
-
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // each answer has a wall-clock bound, heldBound and heldMargin.
