@@ -102,21 +102,31 @@ func TestAProgramAloneHearsItsMailAndAnswersAtNative(t *testing.T) {
 			got = append(got, string(m.Data))
 		}
 	}
+	const warmUp = "first"
+	next := func(what string, sub *natsgo.Subscription) *natsgo.Msg {
+		return testwait.Until(t, what, func() (*natsgo.Msg, bool) {
+			for {
+				m, err := sub.NextMsg(1)
+				if err != nil {
+					return nil, false
+				}
+				if string(m.Data) != warmUp {
+					return m, true
+				}
+			}
+		})
+	}
 
 	for from, s := range c.servers {
 		storing := rigJetStream(t, fanout.connect(t, s.url).Conn)
 		for to := range at {
 			testwait.Until(t, "the program's mail reaches it", func() (int, bool) {
-				_, err := storing.Publish(rigContext(t), mail, []byte("first"))
+				_, err := storing.Publish(rigContext(t), mail, []byte(warmUp))
 				require.NoError(t, err)
 				n, _, err := at[to].mail.Pending()
 				require.NoError(t, err)
 				return n, n > 0
 			})
-		}
-		testwait.Span(t, noAnswer, "the first copies reach every server")
-		for to := range at {
-			drain(at[to].mail)
 		}
 		once := "once from " + c.names[from]
 		_, err := storing.Publish(rigContext(t), mail, []byte(once))
@@ -126,26 +136,47 @@ func TestAProgramAloneHearsItsMailAndAnswersAtNative(t *testing.T) {
 		calls, err := serving.QueueSubscribeSync(call, natsgrant.CatchupQueue)
 		require.NoError(t, err)
 		require.NoError(t, serving.Flush())
-		testwait.Until(t, "the read service hears the program's call", func() (int, bool) {
-			require.NoError(t, asker.PublishRequest(call, answer, []byte("first")))
-			n, _, err := calls.Pending()
-			require.NoError(t, err)
-			return n, n > 0
+		testwait.Until(t, "the read service's answers reach both accounts on every server", func() (reached int, all bool) {
+			require.NoError(t, asker.PublishRequest(call, answer, []byte(warmUp)))
+			for {
+				question, err := calls.NextMsg(1)
+				if err != nil {
+					break
+				}
+				require.NoError(t, question.Respond([]byte(warmUp)))
+			}
+			for to := range at {
+				for _, sub := range []*natsgo.Subscription{at[to].answers, at[to].atSessions} {
+					n, _, err := sub.Pending()
+					require.NoError(t, err)
+					reached += min(n, 1)
+				}
+			}
+			return reached, reached == 2*len(at)
 		})
-		testwait.Span(t, noAnswer, "the first calls arrive")
-		drain(calls)
 		require.NoError(t, asker.PublishRequest(call, answer, []byte(once)))
-		question, err := calls.NextMsg(noAnswer)
-		require.NoError(t, err)
+		question := next("the read service hears the program's question", calls)
 		require.Equal(t, once, string(question.Data))
 		require.NoError(t, question.Respond([]byte(once)))
 		require.NoError(t, serving.Flush())
+		type heard struct {
+			what string
+			by   *natsgo.Subscription
+		}
+		var copies []heard
+		for to, name := range c.names {
+			copies = append(copies, heard{"the mail of the program on " + name, at[to].mail}, heard{"the answer to the program on " + name, at[to].answers},
+				heard{"the answer in the account of the agents on " + name, at[to].atSessions})
+		}
+		for _, first := range copies {
+			require.Equal(t, once, string(next(first.what, first.by).Data), first.what)
+		}
 		testwait.Span(t, noAnswer, "a second copy comes as fast as the first")
 		require.Empty(t, drain(calls), "the read service heard one call twice")
+		for _, second := range copies {
+			require.Empty(t, drain(second.by), "%s came twice", second.what)
+		}
 		for to := range at {
-			require.Equal(t, []string{once}, drain(at[to].mail), "the mail of the program on %s", c.names[to])
-			require.Equal(t, []string{once}, drain(at[to].answers), "the answer to the program on %s", c.names[to])
-			require.Equal(t, []string{once}, drain(at[to].atSessions), "the answer in the account of the agents on %s", c.names[to])
 			drain(at[to].atClients)
 		}
 		require.NoError(t, calls.Unsubscribe())
