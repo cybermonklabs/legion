@@ -327,7 +327,7 @@ function RunDetails({
   const { expanded, press } = useRunsFold(arrival, replaced);
   return (
     <div className="min-w-0 space-y-2" data-plan-task={task?.id} data-testid="plan-runs">
-      <div className="flex text-sm font-medium">
+      <div className="flex">
         <DisclosureButton onClick={press} open={expanded} size="page">
           {task === undefined ? (
             label

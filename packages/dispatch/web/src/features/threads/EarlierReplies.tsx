@@ -21,7 +21,7 @@ export function EarlierReplies({
   }
   return (
     <>
-      <div className={`flex text-sm font-medium ${textPrimaryOnSurface}`}>
+      <div className={`flex ${textPrimaryOnSurface}`}>
         <DisclosureButton aria-controls={foldId} onClick={onToggle} open={open} size="page">
           {open ? "Show fewer replies" : earlierRepliesLabel(count)}
         </DisclosureButton>

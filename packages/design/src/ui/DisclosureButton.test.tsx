@@ -44,7 +44,7 @@ test("a dense disclosure button keeps a 44 px press square by touch without a 44
   );
 });
 
-test("a page disclosure button is 36 px high on a phone and 28 px from 768 px, and else a dense one", () => {
+test("a page disclosure button is 36 px high on a phone and 28 px from 768 px, states its words' size and weight, and else is a dense one", () => {
   const { rerender } = render(
     <DisclosureButton dense open={false}>
       Today
@@ -58,7 +58,12 @@ test("a page disclosure button is 36 px high on a phone and 28 px from 768 px, a
     </DisclosureButton>
   );
   const page = [...button.classList];
-  expect(page.filter((name) => !dense.includes(name)).sort()).toEqual(["md:min-h-7", "min-h-9"]);
+  expect(page.filter((name) => !dense.includes(name)).sort()).toEqual([
+    "font-medium",
+    "md:min-h-7",
+    "min-h-9",
+    "text-sm",
+  ]);
   expect(dense.filter((name) => !page.includes(name))).toEqual(["min-h-7"]);
   expect(button.hasAttribute("data-design-dense")).toBe(true);
 });
