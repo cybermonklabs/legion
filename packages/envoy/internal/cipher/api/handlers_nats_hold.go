@@ -146,7 +146,7 @@ func holdRowAnswer(row natshold.Row) holdRow {
 type holdRefusal struct {
 	// The refusal's code: bad_request, too_large, bad_signature, bad_transition, not_operator,
 	// service_ended, no_row, gen_mismatch, hold_mismatch, row_exists, below_floor, clock_skew,
-	// kubernetes_account, cut_off or issuer_unavailable.
+	// kubernetes_account or issuer_unavailable.
 	Error string `json:"error"`
 	// What was refused.
 	Message string `json:"message"`

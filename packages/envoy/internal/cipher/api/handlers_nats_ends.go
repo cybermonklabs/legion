@@ -176,7 +176,7 @@ func (s *server) endNATSService(w http.ResponseWriter, r *http.Request, operator
 	if len(confirms) > 0 {
 		slog.Info(operatorActMessage, "act", act, field, end.Record, "by", operator, "at", at, "confirms", confirms)
 	}
-	if len(confirms) < 2 {
+	if atBroker != nil || atLogin != nil {
 		writeEndUnconfirmed(w, end, confirms, atBroker, atLogin)
 		return
 	}
