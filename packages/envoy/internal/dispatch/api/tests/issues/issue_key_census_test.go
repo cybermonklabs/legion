@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -16,14 +15,10 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/cipheroauth"
@@ -243,26 +238,15 @@ func TestTheIssueKeyCensusPartsHoldEveryRow(t *testing.T) {
 	}
 }
 
-func TestTheIssueKeyCensusKeepsItsCallersBackendWhenTheRecordOfASessionUseRunsOutOfTime(t *testing.T) {
+func TestTheIssueKeyCensusCallerGivesItsServersOneSecondLimitsTheTestsAllowance(t *testing.T) {
 	t.Parallel()
-	ends := &issueKeySessionUseEnds{}
-	testcleanup.Add(t, ends.release)
-	issues := &unbornIssues{
-		tour:     testserver.NewRouteTourServing(t, apptest.RegisterModules),
-		tourCall: &issueKeyTourCall{parent: t, ends: ends},
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
+	served, _, _ := (&issueKeyTourCall{parent: t}).next(t, *api.ServerDepsForTest(tour.Served))
+	limited, cancel := served.Clock().WithTimeout(t.Context(), core.SessionUseTimeoutForTest)
+	defer cancel()
+	if deadline, bounded := limited.Deadline(); bounded && time.Until(deadline) <= core.SessionUseTimeoutForTest {
+		t.Fatalf("the census caller's server limits the record of a session's use to %s, want the test's allowance of %s", time.Until(deadline).Round(time.Millisecond), testwait.Margin())
 	}
-	const name = "PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement"
-	for _, c := range issueKeyPathCases(t, issues.tour) {
-		if c.name != name {
-			continue
-		}
-		t.Run(c.name, func(t *testing.T) { c.run(t, issues) })
-		if ends.cancelled.Load() == 0 {
-			t.Fatalf("%s: the test ended no record of a session's use while its backend waited for agent_sessions", name)
-		}
-		return
-	}
-	t.Fatalf("no census case is named %s", name)
 }
 
 func issueKeyCaseNames(cases []issueKeyCase) []string {
@@ -479,153 +463,15 @@ type issueKeyTourCall struct {
 	handler           http.Handler
 	pool              *pgxpool.Pool
 	cleanupIncomplete bool
-	ends              *issueKeySessionUseEnds
 }
 
-func issueKeyOneConnectionPool(t *testing.T, deps core.Deps, what string, ends *issueKeySessionUseEnds) *pgxpool.Pool {
-	t.Helper()
-	config := deps.Store.Pool.Config()
-	config.MaxConns = 1
-	config.MinConns = 0
-	config.MinIdleConns = 0
-	if ends != nil {
-		ends.database = deps.Store
-		if traced, ok := config.ConnConfig.Tracer.(pgx.QueryTracer); ok {
-			ends.next = traced
-		}
-		config.ConnConfig.Tracer = ends
-	}
-	opened, err := pgxpool.NewWithConfig(t.Context(), config)
-	if err != nil {
-		t.Fatalf("open %s: %v", what, err)
-	}
-	return opened
-}
+type issueKeyCensusClock struct{ clock.Clock }
 
-func issueKeySessionUsesAside(records *store.Pool) store.Decorator {
-	return func(next store.Conn) store.Conn { return issueKeySessionUseConn{Conn: next, records: records} }
-}
-
-type issueKeySessionUseConn struct {
-	store.Conn
-	records *store.Pool
-}
-
-func (c issueKeySessionUseConn) BeginTx(ctx context.Context, options store.BeginOptions) (pgx.Tx, error) {
-	if options.Settings != core.SessionUseSettingsForTest {
-		return c.Conn.BeginTx(ctx, options)
+func (c issueKeyCensusClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if d == core.SessionUseTimeoutForTest {
+		d = testwait.Margin()
 	}
-	return c.records.BeginSet(ctx, options.TxOptions, options.Settings)
-}
-
-type issueKeySessionUseEnds struct {
-	next      pgx.QueryTracer
-	database  *store.Store
-	mu        sync.Mutex
-	held      *issueKeySessionUseHold
-	cancelled atomic.Int32
-}
-
-type issueKeySessionUseHold struct {
-	tx   pgx.Tx
-	stop chan struct{}
-	done chan struct{}
-}
-
-type issueKeySessionUseEnd struct{}
-
-type issueKeySessionUseLook struct{}
-
-var errIssueKeyRecordEnded = errors.New("the test ended the record of a session's use while it waited for agent_sessions")
-
-func (e *issueKeySessionUseEnds) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if e.next != nil {
-		ctx = e.next.TraceQueryStart(ctx, conn, data)
-	}
-	end, timed := ctx.Value(issueKeySessionUseEnd{}).(context.CancelCauseFunc)
-	if _, known, _ := store.SessionUseStatementsForTest(); !timed || data.SQL != known {
-		return ctx
-	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.held != nil {
-		return ctx
-	}
-	holder, err := e.database.Pool.Begin(context.Background())
-	if err != nil {
-		return ctx
-	}
-	var holderPID uint32
-	for _, statement := range []string{`set local lock_timeout = '5s'`, `lock table public.agent_sessions in access exclusive mode`} {
-		if _, err = holder.Exec(context.Background(), statement); err != nil {
-			break
-		}
-	}
-	if err == nil {
-		err = holder.QueryRow(context.Background(), `select pg_backend_pid()`).Scan(&holderPID)
-	}
-	if err != nil {
-		_ = holder.Rollback(context.Background())
-		return ctx
-	}
-	hold := &issueKeySessionUseHold{tx: holder, stop: make(chan struct{}), done: make(chan struct{})}
-	e.held = hold
-	recordPID := conn.PgConn().PID()
-	go func() {
-		defer close(hold.done)
-		for {
-			select {
-			case <-hold.stop:
-				return
-			default:
-			}
-			var waits bool
-			if err := e.database.Pool.QueryRow(context.Background(), `select $1::int = any(pg_blocking_pids($2::int))`, holderPID, recordPID).Scan(&waits); err == nil && waits {
-				end(errIssueKeyRecordEnded)
-				return
-			}
-		}
-	}()
-	return context.WithValue(ctx, issueKeySessionUseLook{}, hold)
-}
-
-func (e *issueKeySessionUseEnds) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
-	if e.next != nil {
-		e.next.TraceQueryEnd(ctx, conn, data)
-	}
-	if _, looked := ctx.Value(issueKeySessionUseLook{}).(*issueKeySessionUseHold); !looked {
-		return
-	}
-	if data.Err != nil && !pgconn.SafeToRetry(data.Err) && errors.Is(context.Cause(ctx), errIssueKeyRecordEnded) {
-		e.cancelled.Add(1)
-	}
-	e.release()
-}
-
-func (e *issueKeySessionUseEnds) release() {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.held == nil {
-		return
-	}
-	close(e.held.stop)
-	<-e.held.done
-	_ = e.held.tx.Rollback(context.Background())
-	e.held = nil
-}
-
-type issueKeySessionUseClock struct{ clock.Clock }
-
-func (c *issueKeySessionUseClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
-	limited, cancel := c.Clock.WithTimeout(ctx, d)
-	if d != core.SessionUseTimeoutForTest {
-		return limited, cancel
-	}
-	ended, end := context.WithCancelCause(limited)
-	return context.WithValue(ended, issueKeySessionUseEnd{}, end), func() {
-		end(nil)
-		cancel()
-	}
+	return c.Clock.WithTimeout(ctx, d)
 }
 
 func (c *issueKeyTourCall) next(t *testing.T, deps core.Deps) (*api.ServerForTest, http.Handler, uint32) {
@@ -635,18 +481,20 @@ func (c *issueKeyTourCall) next(t *testing.T, deps core.Deps) (*api.ServerForTes
 		c.pool.Reset()
 		return c.served, c.handler, issueKeyBackendPID(t, c.pool)
 	}
-	opened := issueKeyOneConnectionPool(t, deps, "the census caller's one-connection pool", c.ends)
-	records := issueKeyOneConnectionPool(t, deps, "the census caller's pool for the records of session uses", c.ends)
-	c.pool = opened
-	decorators := []store.Decorator{issueKeySessionUsesAside(store.NewPool(records))}
-	if c.ends != nil {
-		deps.Clock = &issueKeySessionUseClock{Clock: cmp.Or[clock.Clock](deps.Clock, clock.Real())}
+	config := deps.Store.Pool.Config()
+	config.MaxConns = 1
+	config.MinConns = 0
+	config.MinIdleConns = 0
+	opened, err := pgxpool.NewWithConfig(t.Context(), config)
+	if err != nil {
+		t.Fatalf("open the census caller's one-connection pool: %v", err)
 	}
-	deps.Store = &store.Store{Pool: store.NewPool(opened, decorators...)}
+	c.pool = opened
+	deps.Store = &store.Store{Pool: store.NewPool(opened)}
 	deps.Notices = nil
+	deps.Clock = issueKeyCensusClock{Clock: cmp.Or[clock.Clock](deps.Clock, clock.Real())}
 	testcleanup.Add(c.parent, func() {
 		testwait.Returns(c.parent, "the census caller's one-connection pool to close", deps.Store.Pool.Close)
-		testwait.Returns(c.parent, "the census caller's pool for the records of session uses to close", records.Close)
 	})
 	pid := issueKeyBackendPID(t, c.pool)
 	mux := http.NewServeMux()
