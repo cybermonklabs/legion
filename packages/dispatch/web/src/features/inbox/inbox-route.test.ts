@@ -124,6 +124,17 @@ test("the inbox drops filter values, sorts and groupings it does not know", () =
   expect(parseInboxSearch("?project=+,CORE")).toEqual({ filters: { project: ["CORE"] } });
 });
 
+test("labels round-trip as repeated parameters after the other fields, whole and once each", () => {
+  const route = { filters: { label: ["needs review, soon", "Frontend"], priority: ["P1"] } };
+  const path = buildInboxPath(route);
+  expect(path).toBe("/?priority=P1&label=needs+review%2C+soon&label=Frontend");
+  expect(parseInboxSearch(path.slice(1))).toEqual(route);
+  expect(parseInboxSearch("?label=Frontend&label=+frontend+&label=&label=none")).toEqual({
+    filters: { label: ["Frontend", "none"] },
+  });
+  expect(buildInboxPath({ filters: { label: [] } })).toBe("/");
+});
+
 test("an older `?show=dismissed` reads as Done", () => {
   expect(parseInboxSearch("?show=dismissed")).toEqual({ show: "done" });
   expect(parseInboxSearch("?show=dismissed&q=ship")).toEqual({ q: "ship", show: "done" });
