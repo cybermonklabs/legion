@@ -143,6 +143,7 @@ import {
 import { firstTextTimingPlugin } from "./first-text-timing";
 import { saveInputBeforeTeardown } from "./flush-input";
 import { foldAnchor, openSourceAround, scrollAnchorIntoView } from "./fold-anchor";
+import { footnoteHandlers } from "./footnote-writer";
 import { hardBreakHandlers } from "./hard-break-before-html";
 import { insertMenuPlugin } from "./insert-menu";
 import { type EditorLineHosts, lineHostsPlugin, setLineHosts } from "./line-hosts";
@@ -198,6 +199,7 @@ import {
 } from "./reference-picker";
 import type { EditorReferences } from "./reference-titles";
 import { applyParseRemarkPlugins } from "./remark-plugins";
+import { rootHandlers } from "./root-writer";
 import { type ScrollerLabels, scrollerNamesPlugin } from "./scroller-names";
 import {
   connectWithLocalUndo,
@@ -693,6 +695,8 @@ async function theConstruction(
           dispatchMark: dispatchMarkHandler,
           ...hardBreakHandlers,
           ...autolinkHandlers,
+          ...footnoteHandlers,
+          ...rootHandlers,
         },
         join: [...(prev.join ?? []), nonInterruptingSublistJoin],
       }));
