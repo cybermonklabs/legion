@@ -13,7 +13,7 @@ The list from `skill://dispatch-decision-support` is not reference material: use
 - **A quick read, with no word limit.** Sometimes you need the space to give proper context.
   Even an expert has not followed your task. Explain the details that they need to catch up.
 
-- **Deletion as its own option.** When you ask whether existing items should stay, where they should go, who should own them or how to repair them, also offer to delete them.
+- **Deletion as its own option.** When you ask whether existing items should stay, where they should go, who should own them or how to repair them, also offer to delete the ones that no rule or requirement keeps.
   Say what stops when they are gone.
   Disabling or muting an item does not delete it: where those are possible, offer them as options apart from deletion.
   Offer no option, an open one included, that deletes, disables or mutes an item that a rule or a requirement keeps.
