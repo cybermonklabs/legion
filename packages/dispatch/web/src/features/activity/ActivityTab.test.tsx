@@ -781,6 +781,20 @@ test("a page of older events that Dispatch refuses offers no Retry, and Load old
   });
 });
 
+test("Retry of older events, pressed with a key, hands its focus to the last row once Dispatch refuses the read", async () => {
+  await withOlderRead(async ({ fail, getIssueEvents, pinOf, user }) => {
+    await fail();
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    expect(retry).toHaveFocus();
+    getIssueEvents.mockRejectedValue(refusal());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(retry).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(screen.getByText("Could not load older activity.")).toBeInTheDocument();
+    expect(pinOf(1)).toHaveFocus();
+  });
+});
+
 test("Load older pressed without a connection hands the focus to the first row it adds", async () => {
   await withOlderRead(async ({ land, pinOf }) => {
     await land(message(0), message(-1));

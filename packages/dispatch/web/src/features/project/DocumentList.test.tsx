@@ -357,6 +357,30 @@ test.each([
   }
 );
 
+test("Retry of more documents, pressed with a key, leaves the focus in the list once Dispatch refuses the read", async () => {
+  layOutRows();
+  const { listProjectArtifacts, view } = renderList(others(120));
+  const failure = (status: number) => new ApiError(status, { code: "TEST", error: "no" });
+  try {
+    await screen.findByRole("list", { name: "120 project documents" });
+    listProjectArtifacts.mockRejectedValueOnce(failure(503));
+    act(() => scrollToRow(40));
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    listProjectArtifacts.mockRejectedValue(failure(403));
+    act(() => retry.focus());
+    await userEvent.setup().keyboard("{Enter}");
+    await waitFor(() => expect(retry).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(screen.getByText("Could not load more documents.")).toBeInTheDocument();
+    expect(screen.getByRole("list", { name: "120 project documents" })).toContainElement(
+      document.activeElement as HTMLElement
+    );
+  } finally {
+    view.unmount();
+    listProjectArtifacts.mockRestore();
+  }
+});
+
 test("when the last page takes Retry away, the focus goes to that page's first document", async () => {
   layOutRows();
   const user = userEvent.setup();

@@ -714,6 +714,27 @@ describe("a subagent's transcript", () => {
     expect(reads).toBe(2);
   });
 
+  test("Try again returns focus to its transcript when Dispatch refuses the read", async () => {
+    const answers = [503, 403];
+    const view = openLiveView(
+      () => {
+        throw new ApiError(answers.shift() ?? 403, { code: "TEST" });
+      },
+      ENTRIES,
+      [SESSION],
+      { inMain: true }
+    );
+    view.frame(subagents(1, scout()));
+    const child = await openFromPill(/Map the relay/u);
+    const again = await within(child).findByRole("button", { name: "Try again" });
+    act(() => again.focus());
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(again).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(within(child).getByText("Could not read this subagent's transcript.")).toBeVisible();
+    expect(child).toHaveFocus();
+  });
+
   test("a transcript that Dispatch refuses says so in words and offers no Try again", async () => {
     const view = openLiveView(() => {
       throw new ApiError(403, { code: "FORBIDDEN" });

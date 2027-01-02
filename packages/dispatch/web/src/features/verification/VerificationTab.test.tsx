@@ -7,11 +7,12 @@ import type {
   ResultCommitStands,
 } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { inABrowser } from "../../__tests__/app-query-client";
 import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { expectWords, pressHeld } from "../../__tests__/held-press";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
@@ -231,6 +232,41 @@ test.each([
     await act(async () => answer.reject(unread()));
     expect(control).not.toHaveAttribute("aria-disabled");
     expectWords(control, { name: "Retry earlier results", words: "Retry" });
+  }
+);
+
+test.each(["refused", "answered"] as const)(
+  "Retry earlier results pressed with a key gives the focus to a part that stays once its read is %s",
+  async (ending) => {
+    const newest = result({ observed: "Newest evidence" });
+    const older = result({ id: "older-result", observed: "Older evidence" });
+    const { getIssueResults, view } = renderTab(
+      verification,
+      [{ ...check("c1", [newest]), result_count: 2 }],
+      [check("c1", [newest, older])]
+    );
+    restore = () => {
+      getIssueResults.mockRestore();
+      view.unmount();
+    };
+    const user = userEvent.setup();
+    const show = await screen.findByRole("button", { name: "Show 1 earlier result" });
+    getIssueResults.mockRejectedValueOnce(new ApiError(503, { code: "TEST", error: "no" }));
+    await user.click(show);
+    const retry = await screen.findByRole("button", { name: "Retry earlier results" });
+    if (ending === "refused") {
+      getIssueResults.mockRejectedValue(new ApiError(403, { code: "TEST", error: "no" }));
+    }
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(retry).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    if (ending === "refused") {
+      expect(screen.getByRole("alert")).toHaveTextContent("Could not load the earlier results.");
+    } else {
+      expect(screen.getByText("Older evidence")).toBeInTheDocument();
+    }
+    expect(screen.getByRole("button", { name: "Hide earlier results" })).toHaveFocus();
   }
 );
 

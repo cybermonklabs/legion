@@ -3,6 +3,7 @@ import type { GraphEdge } from "@legion/contracts";
 import { onlineManager } from "@tanstack/react-query";
 import { act, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode, referencedByPageAt } from "../../__tests__/graph-fixture";
 import { ApiError } from "../../api/client";
 import { warmMarkdownRenderer } from "./markdown-engine";
@@ -183,6 +184,23 @@ for (const form of FORMS) {
     } finally {
       act(() => onlineManager.setOnline(true));
     }
+  });
+}
+
+for (const form of FORMS) {
+  test(`${form.name}: Retry of a first page, pressed with a key, leaves the focus on the page once Dispatch refuses the read`, async () => {
+    const user = userEvent.setup();
+    const reads = stubReads();
+    reads.page.mockRejectedValueOnce(new ApiError(503, { code: "TEST", error: "no" }));
+    openList(form, reads);
+    const retry = await within(panel()).findByRole("button", { name: "Retry" });
+    reads.page.mockRejectedValueOnce(new ApiError(403, { code: "FORBIDDEN", error: "no" }));
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(retry).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(within(panel()).getByText("Referenced by unavailable.")).toBeInTheDocument();
+    expect(document.body).not.toHaveFocus();
   });
 }
 
