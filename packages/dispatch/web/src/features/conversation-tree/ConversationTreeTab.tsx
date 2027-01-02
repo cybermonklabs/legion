@@ -1648,7 +1648,7 @@ function ReadersTree({
                       {section}
                     </div>
                   )}
-                  {entries.length === 0 ? null : (
+                  {entries.length === 0 && !contentsInSheet ? null : (
                     <div className={`mb-2 ${contents.above}`}>
                       <Collapsible label={TREE_WORDS.contents}>{map}</Collapsible>
                     </div>

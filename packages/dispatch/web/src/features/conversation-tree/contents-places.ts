@@ -1,7 +1,7 @@
-import { CONTENTS_BESIDE } from "../issue-page/frame-places";
+import { CONTENTS_ABOVE, CONTENTS_BESIDE } from "../issue-page/frame-places";
 
 export const CONTENTS_BY_THE_FRAME = {
-  above: "@min-[57.5rem]/tab:hidden max-[1024px]:hidden!",
+  above: CONTENTS_ABOVE,
   beside: CONTENTS_BESIDE,
 };
 export const CONTENTS_BY_THE_TAB = {

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  On the one issue page, from 1025 px wide, where the Conversation tab is too narrow for Contents
+  beside the tree, the tree now always shows the folded Contents line above its rows, also for a
+  conversation with no Contents entries, and the loading frame keeps that line's height. So the
+  tree's first row no longer comes 36 px away from where the frame's first bar stood.
+time: 2027-01-02T14:02:53Z
+custom:
+  Issue: INFRA-1253

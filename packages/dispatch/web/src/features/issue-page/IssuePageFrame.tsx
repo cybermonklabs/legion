@@ -4,7 +4,12 @@ import type { ReactNode } from "react";
 import { pagePaneBg } from "../../theme/classes";
 import { pageLineBorder } from "../../theme/shell-classes";
 import { useComingDockWidth } from "./dock-width";
-import { CONTENTS_BESIDE, type IssueLoadingProps, PAGE_INSET } from "./frame-places";
+import {
+  CONTENTS_ABOVE,
+  CONTENTS_BESIDE,
+  type IssueLoadingProps,
+  PAGE_INSET,
+} from "./frame-places";
 import { useFrameShown, useLoadingHold } from "./issue-loading";
 
 const HEAD_INSET = "px-3 min-[761px]:px-6";
@@ -135,7 +140,8 @@ function BarsUnderTabs({ contents }: { readonly contents: boolean }): ReactNode 
           ))}
         </div>
       ) : null}
-      <div className="min-w-0 flex-1 pt-3">
+      <div className="min-w-0 flex-1 pt-3" data-testid="issue-loading-rows">
+        {contents ? <div className={`mb-2 h-7 ${CONTENTS_ABOVE}`} /> : null}
         {ROWS.map(([title, words]) => (
           <div className="flex flex-col gap-2 pb-4 pl-6" key={`${title} ${words}`}>
             <Skeleton className={title} />

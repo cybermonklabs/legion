@@ -1396,6 +1396,10 @@ function placesOf(all: Locator): Promise<Place[]> {
   );
 }
 
+function pageTopOf(one: Locator): Promise<number> {
+  return one.evaluate((node) => node.getBoundingClientRect().top + window.scrollY);
+}
+
 interface HeldLoad {
   readonly end: () => Promise<void>;
   readonly letIssueCome: () => void;
@@ -1442,6 +1446,9 @@ test("the loading frame stands where the issue page comes, through both of its w
       .locator('[data-testid="issue-loading-head"] > div')
       .or(main.locator('[data-testid="issue-loading-body"] > div:first-child'));
     const contents = main.getByTestId("issue-loading-contents");
+    const rows = main.getByTestId("issue-loading-rows");
+    const firstBar = rows.locator('[aria-hidden="true"]').first();
+    const tab = page.getByTestId("tree-tab");
     const words = main.getByRole("status").filter({ hasText: /^Loading issue…$/ });
 
     const expectOneFrame = async (width: number): Promise<void> => {
@@ -1451,6 +1458,8 @@ test("the loading frame stands where the issue page comes, through both of its w
       const first = await placesOf(parts);
       expect(first, `the frame draws other parts at ${width} px`).toHaveLength(4);
       const beside = await placesOf(contents.filter({ visible: true }));
+      const barTop = await pageTopOf(firstBar);
+      const lineTop = await pageTopOf(rows.locator("> :first-child"));
 
       load.letScriptRun();
       await expect(issuePage(page), "the page's script did not run").toBeAttached();
@@ -1492,6 +1501,15 @@ test("the loading frame stands where the issue page comes, through both of its w
         beside.map(({ right }) => Math.round(right)),
         `Contents comes where the frame draws none, or elsewhere, at ${width} px`
       ).toEqual(column.map(({ right }) => Math.round(right) - 12));
+      if (width === 1280) {
+        const rowTop = await pageTopOf(tab.getByRole("treeitem").first());
+        const folded = tab.getByRole("button", { exact: true, name: "Contents" });
+        const inShort = (await pageTopOf(folded.filter({ visible: true }))) - lineTop;
+        expect(
+          Math.abs(rowTop - inShort - barTop),
+          `the tree's first row stands ${rowTop - inShort - barTop} px below the frame's first bar at ${width} px, past the ${inShort} px that In short takes above Contents`
+        ).toBeLessThanOrEqual(2);
+      }
     };
 
     for (const width of hasTouch ? [820, 764, 390] : [1440, 1280, 1024, 820, 768, 764, 390]) {
