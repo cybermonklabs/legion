@@ -251,6 +251,28 @@ func WriteDocumentText(ctx context.Context, documents API, artifactID, markdown 
 	if err != nil {
 		return WrittenText{}, err
 	}
+	return queueWrittenText(ctx, tx, ledger, documents, artifactID, stored, actor, summary)
+}
+
+// WritePreparedText writes prepared as the text of the document artifactID, which the transaction
+// created, and queues it as the document's first version, unnamed: what WriteDocumentText does for a
+// created document, for a caller that prepared the text before its transaction (Service.PrepareSeed).
+// It answers ErrSeedOvertaken where an install of another block schema overtook the text
+// (Service.SeedPrepared). The caller then ends the transaction, prepares the text again and begins
+// another.
+func WritePreparedText(ctx context.Context, documents API, artifactID string, prepared PreparedSeed, actor model.Actor) (WrittenText, error) {
+	tx, joined := txFromContext(ctx)
+	if !joined {
+		return WrittenText{}, errUnjoined
+	}
+	stored, err := documents.SeedPrepared(ctx, artifactID, prepared, actor)
+	if err != nil {
+		return WrittenText{}, err
+	}
+	return queueWrittenText(ctx, tx, ledgerFrom(ctx), documents, artifactID, stored, actor, nil)
+}
+
+func queueWrittenText(ctx context.Context, tx pgx.Tx, ledger *Ledger, documents API, artifactID string, stored Stored, actor model.Actor, summary *string) (WrittenText, error) {
 	version, err := ledger.QueueVersion(ctx, artifactID, stored, []model.Actor{actor}, summary)
 	if err != nil {
 		return WrittenText{}, err

@@ -162,6 +162,52 @@ func TestAnIssueCreateTwoInstallsOvertakeStoresWhatACreateMadeAfterThemStores(t 
 	}
 }
 
+type countedPreparations struct {
+	docs.API
+	prepare func()
+}
+
+func (counted countedPreparations) PrepareSeed(ctx context.Context, markdown string) (docs.PreparedSeed, error) {
+	counted.prepare()
+	return counted.API.PrepareSeed(ctx, markdown)
+}
+
+//nolint:paralleltest // It installs block schemas for the whole process (pmdoctest.UseBlockSchema).
+func TestAnImportThatAnInstallOvertakesPreparesItsTextAgainWithNoLock(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	apitest.CreateTestProject(t, handler, "SCHEMA")
+	service := deps.Docs.(*docs.Service)
+	checks, prepared := 0, 0
+	service.OnWriteSchemaCheckForTest(func() {
+		if checks++; checks == 1 {
+			if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
+				t.Errorf("install during the import's check: %v", err)
+			}
+		}
+	})
+	testcleanup.Add(t, func() { service.OnWriteSchemaCheckForTest(nil) })
+	serving := api.ServerDepsForTest(served)
+	serving.Docs = countedPreparations{API: serving.Docs, prepare: func() {
+		prepared++
+		if otherTransactionHolds(t, database, store.OwnerLockNamespace, store.ProjectOwner("SCHEMA").LockKey()) {
+			t.Errorf("preparation %d of the import's text began while the create held its project lock", prepared)
+		}
+	}}
+	issue := apitest.RequireCreatedIssue(t, apitest.CreateIssueRequest(t, handler, map[string]any{
+		"external": "owner/repo#41", "project": "SCHEMA", "title": "An import", "spec": ":::callout{#c1}\nRecord each offset.\n:::\n",
+	}))
+	if prepared != 2 {
+		t.Errorf("the import prepared its text %d times, want once under each schema", prepared)
+	}
+	if got := testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID); !strings.Contains(got, `kind="note"`) {
+		t.Errorf("the import stored %q, want the spelling of the installed schema", got)
+	}
+	if versions := apitest.DocumentVersions(t, handler, issue.PrimaryArtifactID); len(versions) != 1 {
+		t.Errorf("the import stored %d versions, want one", len(versions))
+	}
+}
+
 // Once its client has gone, an issue create that an install overtakes ends with its request's
 // context error, runs no further duplicate gate and stores nothing.
 //

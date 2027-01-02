@@ -27,8 +27,8 @@ type heldSeedDocs struct {
 	reached, resume chan struct{}
 }
 
-func (held heldSeedDocs) SeedText(ctx context.Context, artifact, markdown string, actor model.Actor) (docs.Stored, error) {
-	stored, err := held.API.SeedText(ctx, artifact, markdown, actor)
+func (held heldSeedDocs) SeedPrepared(ctx context.Context, artifact string, prepared docs.PreparedSeed, actor model.Actor) (docs.Stored, error) {
+	stored, err := held.API.SeedPrepared(ctx, artifact, prepared, actor)
 	held.reached <- struct{}{}
 	<-held.resume
 	return stored, err
