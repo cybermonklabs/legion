@@ -226,8 +226,12 @@ work from each other every ten minutes.
 ## If you run Envoy
 
 Update Envoy's read service, `envoy-catchup`, to release 104.0.0 or later before the programs take a new `envoy-follow`.
-An older one never says whether a newer copy of a program runs, and without that word the command changes no topic. The
-messages of its topics still come, after half a minute at most, but some can then be missing without a `gap`.
+An older one never says whether a newer copy of a program runs. After about half a minute the command goes on without
+that word, but it changes no topic:
+
+- messages can be missing without a `gap`
+- a program still gets the messages of a topic that its new version leaves out
+- a new program gets no messages at all
 
 Wherever programs run, set `ENVOY_CATCHUP_OLD_MAIL_GIB` to 2 or more in each replica of Envoy's read service,
 `envoy-catchup`. One of them then reads old mail for all programs and agents. Two kinds of programs need it:

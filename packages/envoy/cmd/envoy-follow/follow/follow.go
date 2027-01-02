@@ -17,13 +17,20 @@
 // it came, and until that gap stands before it. It also waits while the list holds a topic of another copy. That copy
 // can come back until then, find its topic on the list, and never learn of a message that this one has confirmed. A gap
 // passes the messages that wait, since the library says nothing new of the list until the program has taken the gap.
+// Two lists with the same topics do not show a list between them that lacked one, so the first list after the sign-in
+// of another copy brings a gap too.
 //
 // One copy of a program does the work at a time: the one that started last. Each asks Envoy for a newer one before each
 // POST and before each change of the list, since what an older copy confirmed would never reach the newer one. A copy
 // that has heard of a newer one hands on nothing until it hears that the newer one has ended, and ends itself after ten
 // minutes, also while Envoy is silent. A copy that has heard of none hands on messages of its own topics without a fresh
-// word of Envoy. A gap, a message of another topic and a change of the list wait for that word, and so does each message
-// that stands behind such a gap or message.
+// word of Envoy, and the gaps that the command makes itself, since those confirm nothing to Envoy. A gap that Envoy
+// brings, a message of another topic and a change of the list wait for that word, and so does each message that stands
+// behind such a gap or message.
+//
+// A read service before release 104.0.0 never gives that word. So after 30 seconds without one the command says so and
+// hands on all that comes, also while the list holds a topic of another copy: a program that stands still is worse than
+// a gap that is not told. It still changes no list, and gives none where Envoy asks for the whole one.
 //
 // A program's rights name no project, so today the library never says to it that a project is gone
 // (nativeclient.WordProjectGone) or that mail of one can be missing (nativeclient.SessionNews.Missing). The host answers

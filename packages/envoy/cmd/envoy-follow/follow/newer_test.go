@@ -70,7 +70,7 @@ func TestNewerCopy_WhatACopyHandsOnAfterEachWord(t *testing.T) {
 					if !slices.Equal(asked, []time.Duration{one.maxAge}) {
 						t.Errorf("%s: the command asks for a word of the age %v, want %v", what, asked, one.maxAge)
 					}
-					time.Sleep(time.Minute)
+					time.Sleep(20 * time.Second)
 					synctest.Wait()
 					l.wantsAnswers("it", one.want...)
 					if got := len(l.bodies()); got != len(one.want) {
@@ -300,15 +300,20 @@ func TestNewerCopy_AnOlderCopyLeavesTheListToTheNewerOne(t *testing.T) {
 
 func TestNewerCopy_WithoutAWordTheCommandGoesOnAfterAShortTime(t *testing.T) {
 	const lack = "Envoy does not say whether a newer copy of this program runs. Until it does, messages can be missing without a gap"
+	ofDropped := under(7, dropped, "e-0")
+	envoys := nativeclient.Item{Mail: &nativeclient.SessionItem{Gap: &nativeclient.SessionGap{Gap: native.SessionMailPageGap{GapID: "envoys"}}}}
 	for name, row := range map[string]struct {
 		handled uint64
 		list    []string
+		first   *nativeclient.Item
 		want    []string
 		ends    []string
 	}{
-		"a gap is due":                        {6, []string{pushes}, []string{`"kind":"gap"`, "e-1", "e-2"}, nil},
-		"another copy's topic is on the list": {8, []string{pushes, dropped}, []string{"e-1", "e-2"}, []string{"end " + dropped}},
-		"both":                                {6, []string{pushes, dropped}, []string{`"kind":"gap"`, "e-1", "e-2"}, []string{"end " + dropped}},
+		"a gap is due":                        {6, []string{pushes}, nil, []string{`"kind":"gap"`, "e-1", "e-2"}, nil},
+		"another copy's topic is on the list": {8, []string{pushes, dropped}, nil, []string{"e-1", "e-2"}, []string{"end " + dropped}},
+		"both":                                {6, []string{pushes, dropped}, nil, []string{`"kind":"gap"`, "e-1", "e-2"}, []string{"end " + dropped}},
+		"a message of another copy's topic":   {8, []string{pushes, dropped}, &ofDropped, []string{"e-0", "e-1", "e-2"}, []string{"end " + dropped}},
+		"a gap that Envoy brings":             {8, []string{pushes}, &envoys, []string{`"kind":"gap"`, "e-1", "e-2"}, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -316,6 +321,9 @@ func TestNewerCopy_WithoutAWordTheCommandGoesOnAfterAShortTime(t *testing.T) {
 				l.says(false, false)
 				l.host.Tell(nativeclient.Word{Kind: nativeclient.WordLastHandled, LogID: "log", LogSeq: row.handled})
 				l.host.Save(t.Context(), nativeclient.SessionNews{List: at(7, row.list...)}, func(error) {})
+				if row.first != nil {
+					l.gives("first", *row.first)
+				}
 				l.gives("one", under(7, "notifications.github.acme.app.push", "e-1"))
 				time.Sleep(20 * time.Second)
 				if synctest.Wait(); len(l.bodies()) != 0 || l.said(lack) != 0 {
@@ -420,7 +428,7 @@ func TestNewerCopy_AGapOfAListWaitsForAFreshWord(t *testing.T) {
 				l.says(isKnown, isKnown)
 				var stored []error
 				l.host.Save(t.Context(), nativeclient.SessionNews{Gap: &nativeclient.SessionGap{Gap: native.SessionMailPageGap{GapID: "g-1"}}}, func(err error) { stored = append(stored, err) })
-				time.Sleep(time.Minute)
+				time.Sleep(20 * time.Second)
 				if synctest.Wait(); len(stored) != 0 || len(l.bodies()) != 0 {
 					t.Errorf("the library hears %v of the gap, and the program gets %q", stored, l.bodies())
 				}
