@@ -110,6 +110,7 @@ type Deps struct {
 	Store             *store.Store
 	HarnessReader     harnessProvenanceReader
 	HarnessSessions   HarnessSessions
+	AnswerTransfer    AnswerTransferEvidence
 	TestHarnessAgents map[string]string
 	Identity          identity.Identity
 	// IdentityCache is the process's identity cache: the personal tokens this server resolves are
@@ -690,6 +691,7 @@ type DepsInput struct {
 	ProjectRepositoryReaders []ServiceSubject
 	// SessionMoveConsumers is DISPATCH_SESSION_MOVE_CONSUMERS. See Deps.SessionMoveConsumers.
 	SessionMoveConsumers   []ServiceSubject
+	AnswerTransfer         AnswerTransferEvidence
 	ExclusionRosterReaders map[string]string
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
 	SearchHedgeAfter  time.Duration
@@ -906,6 +908,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		DeployRecorderRows:           input.DeployRecorderRows,
 		ProjectRepositoryReaders:     input.ProjectRepositoryReaders,
 		SessionMoveConsumers:         input.SessionMoveConsumers,
+		AnswerTransfer:               input.AnswerTransfer,
 		ExclusionRosterReaders:       input.ExclusionRosterReaders,
 		SearchHedgeAfter:             input.SearchHedgeAfter,
 		SearchAddedIssues:            input.SearchAddedIssues,

@@ -72,7 +72,8 @@ func (s *server) resolveDeliveryTarget(ctx context.Context, route model.Route, d
 		return deliveryTarget{sessionID: target.SessionID, title: target.Title,
 			forkSession: id, harness: harness, resolveError: fmt.Sprintf("session %s (%s) does not advertise %s", target.SessionID, target.Title, delivery)}
 	}
-	return deliveryTarget{sessionID: target.SessionID, title: target.Title, forkSession: id, harness: harness}
+	return deliveryTarget{sessionID: target.SessionID, title: target.Title, forkSession: id, harness: harness,
+		stoppedAnswer: target.State == dispatchenvoy.StateStopped}
 }
 
 type deliveryTarget struct {
@@ -81,6 +82,7 @@ type deliveryTarget struct {
 	unheldRole                     string
 	forkSession                    uuid.UUID
 	harness                        bool
+	stoppedAnswer                  bool
 }
 
 type handoffRedirect[A any] struct {
@@ -93,7 +95,7 @@ func unknownSessionTarget(sessionID string, err error) deliveryTarget {
 	if !dispatchenvoy.HandsOff(err) {
 		return answer
 	}
-	return deliveryTarget{sessionID: sessionID, redirect: &handoffRedirect[deliveryTarget]{listenerAnswer: answer}}
+	return deliveryTarget{sessionID: sessionID, stoppedAnswer: true, redirect: &handoffRedirect[deliveryTarget]{listenerAnswer: answer}}
 }
 
 func unheldRoleTarget(roleToken string, err error) deliveryTarget {
@@ -104,7 +106,7 @@ func unheldRoleTarget(roleToken string, err error) deliveryTarget {
 		}
 		return answer
 	}
-	return deliveryTarget{redirect: &handoffRedirect[deliveryTarget]{keepForRole: roleToken, listenerAnswer: answer}}
+	return deliveryTarget{stoppedAnswer: true, redirect: &handoffRedirect[deliveryTarget]{keepForRole: roleToken, listenerAnswer: answer}}
 }
 
 func advertisesDelivery(target dispatchenvoy.Session, delivery string) bool {

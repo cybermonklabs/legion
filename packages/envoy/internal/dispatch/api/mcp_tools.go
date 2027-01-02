@@ -41,7 +41,9 @@ func mcpTools(kind string) []*mcp.Tool {
 		}
 		tools = append(tools, &mcp.Tool{Name: name, Description: spec.Description, InputSchema: spec.InputSchema})
 	}
-	if kind != "session" {
+	if kind == "session" {
+		tools = append(tools, mcpAnswerToolSpec)
+	} else {
 		tools = append(tools, mcpResultTool(kind))
 	}
 	return tools
@@ -59,6 +61,9 @@ func mcpToolSpec(name string) (toolspec.DispatchTool, bool) {
 func mcpRouteAllowed(method, pattern string) bool {
 	if method == http.MethodGet && slices.Contains(mcpReadPatterns, pattern) {
 		return true
+	}
+	if method == http.MethodPost && answerCallbackRoute(pattern) != "" {
+		return strings.HasPrefix(pattern, "/api/v2/")
 	}
 	if method == http.MethodPost && pattern == mcpRelatedPattern {
 		return true
@@ -86,6 +91,8 @@ func (s *server) executeMCPTool(ctx context.Context, caller mcpCaller, name, cal
 	var call mcpRouteCall
 	var err error
 	switch name {
+	case mcpAnswerTool:
+		call, err = s.mcpReplyCall(caller, raw)
 	case "submit_rewrite", "record_definitions":
 		if caller.run == nil || name != mcpResultTool(caller.run.Kind).Name {
 			return mcpError("the run does not grant this tool")

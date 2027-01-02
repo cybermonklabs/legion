@@ -257,6 +257,13 @@ type StoppedMoveOwner struct {
 	Unsupported bool   `json:"unsupported,omitempty"`
 }
 
+const StoppedAnswerRegistrationView = "stopped-answer-registration"
+
+type StoppedAnswerRegistration struct {
+	SessionID string `json:"session_id"`
+	Principal string `json:"principal"`
+}
+
 type SessionRegistration struct {
 	SessionID        string       `json:"session_id"`
 	State            SessionState `json:"state"`

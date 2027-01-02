@@ -41,6 +41,7 @@ type ResolvedMention struct {
 	unheldRole       string
 	forkSession      uuid.UUID
 	harness          bool
+	stoppedAnswer    bool
 }
 
 func (s *server) resolveMentionTarget(ctx context.Context, target, delivery string) ResolvedMention {
@@ -55,7 +56,7 @@ func resolvedMention(target, delivery string, found deliveryTarget) ResolvedMent
 	item := ResolvedMention{
 		Target: target, Delivery: delivery, ResolveError: found.resolveError,
 		title: found.title, attemptSessionID: found.sessionID, unheldRole: found.unheldRole,
-		forkSession: found.forkSession, harness: found.harness,
+		forkSession: found.forkSession, harness: found.harness, stoppedAnswer: found.stoppedAnswer,
 	}
 	if found.redirect != nil {
 		item.redirect = &handoffRedirect[ResolvedMention]{
@@ -115,6 +116,17 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 		return sendOutcome{failure: "could not read the receiving session's audience"}
 	}
 	d.frame = frame
+	if target.harness && target.redirect == nil && target.Delivery != "btw" && target.SessionID != nil {
+		return s.sendHarnessAnswerDelivery(ctx, d)
+	}
+	if target.stoppedAnswer && !d.connectedOnly {
+		if outcome, handled := s.sendStoppedAnswerDelivery(ctx, d); handled {
+			return outcome
+		}
+	}
+	if err := s.recordLegacyAnswerDelivery(ctx, d); err != nil {
+		return sendOutcome{failure: "the delivery cannot use an unkeyed writer"}
+	}
 	if target.redirect != nil && target.redirect.keepForRole != "" {
 		return s.publishForRole(ctx, d)
 	}
@@ -712,6 +724,7 @@ func (s *server) commitMentionRetryIntent(
 }
 
 type commentReplyInput struct {
+	answerRequest
 	Actor        *model.Actor `json:"actor"`
 	Target       *string      `json:"target"`
 	Attempt      int          `json:"attempt" required:"true"`
@@ -781,8 +794,19 @@ func (s *server) replyComment(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, input commentReplyInput) {
-	actor, ok := s.requireActor(w, r, input.Actor)
-	if !ok {
+	ctx := r.Context()
+	caller, human, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return
+	}
+	if input.answerRequest.supplied() && answerBinding(caller).Session == "" {
+		writeError(w, r, apicode.ReplyForbidden, "the reply requires a bound session credential")
+		return
+	}
+	actor, err := recordedActor(r, caller, human, input.Actor)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	if actor.Kind != "session" || input.Attempt < 1 || (input.Body == nil) == (input.Error == nil) {
@@ -811,8 +835,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	var roleReply roleHolderReply
-	var err error
-	if fitsIntegerColumn(input.Attempt) {
+	if !input.answerRequest.supplied() && fitsIntegerColumn(input.Attempt) {
 		roleReply, err = s.roleHolderReplyOf(r, actor, r.PathValue("id"), `
 		select m.target, d.session_id
 		from comment_mentions m
@@ -827,10 +850,13 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		}
 	}
 
-	kept, err := s.keptMentionReplier(r.Context(), r.PathValue("id"), input.Attempt, input.Target)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	var kept keptRoleReplier
+	if !input.answerRequest.supplied() {
+		kept, err = s.keptMentionReplier(r.Context(), r.PathValue("id"), input.Attempt, input.Target)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
@@ -838,6 +864,19 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	defer tx.Rollback(r.Context())
+	answer, err := s.authorizeAnswer(ctx, tx, caller, input.answerRequest, listenerwire.AnswerCommentReply,
+		r.PathValue("id"), input.Target, input.Attempt, input.Body != nil && input.Error == nil && input.ReplyToBlock == nil && input.Quote == nil && input.Occurrence == nil)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if answer.replay != "" {
+		s.replayReservedComment(w, r, tx, answer.replay, actor)
+		return
+	}
+	if answer.key != "" && input.Target == nil {
+		input.Target = &answer.grant.Recipient
+	}
 	comment, err := s.lockedCommentAllowingClosed(r.Context(), tx, r.PathValue("id"))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -945,7 +984,13 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			}
 		}
 	}
-	if !attemptIsFor(deref(attempt.SessionID), actor.ID) && !intentNamesActor && !roleReply.allows(attempt.Target) {
+	if answer.key == "" {
+		if _, err := s.authorizeAnswer(ctx, tx, caller, answerRequest{}, listenerwire.AnswerCommentReply, comment.ID, &target, input.Attempt, false); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	if answer.key == "" && !attemptIsFor(deref(attempt.SessionID), actor.ID) && !intentNamesActor && !roleReply.allows(attempt.Target) {
 		writeError(w, r, apicode.ReplyForbidden, replyForbiddenSession)
 		return
 	}
@@ -961,6 +1006,30 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 		attempt = pinned
+	}
+	if answer.key != "" {
+		if attempt.ReplyID != nil {
+			replay, err := answer.existing(ctx, tx)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			if replay != "" {
+				s.replayReservedComment(w, r, tx, replay, actor)
+				return
+			}
+			writeError(w, r, apicode.ReplyForbidden, "the earlier reply has not been bound to the permanent answer")
+			return
+		}
+		replay, err := answer.reserve(ctx, tx, plan.id)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if replay != "" {
+			s.replayReservedComment(w, r, tx, replay, actor)
+			return
+		}
 	}
 	if attempt.ReplyID != nil {
 		reply, err := s.loadComment(r.Context(), tx, *attempt.ReplyID)
@@ -1114,6 +1183,12 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		}
 		return queueAnsweredDelivery(b, answered, actor, event.CreatedAt, event.ID)
 	}); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := recordProtectedCallback(ctx, tx, answer, caller,
+		listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: comment.ID},
+		target, input.Attempt, deref(attempt.SessionID), reply.ID); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

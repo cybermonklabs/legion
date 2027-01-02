@@ -235,10 +235,26 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		replay: mounted.Replay, reread: mounted.Reread, resumes: mounted.Resumes, refuse: mounted.RefuseKey,
 		authorizeStoredSuccess: mounted.AuthorizeStoredSuccess,
 	}
+	answerRoute := answerCallbackRoute(pattern)
 	return func(w http.ResponseWriter, r *http.Request) {
 		key, present, err := requestKeyHeader(r)
 		if present && mounted.AuthorizeRequestKey != nil && !mounted.AuthorizeRequestKey(w, r) {
 			return
+		}
+		if answerRoute != "" && present && err == nil {
+			permanent, err := s.usesPermanentAnswer(r, answerRoute, mounted.BodyLimit)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			if permanent {
+				if _, refused := r.Context().Value(goingRunRefusedKey{}).(goingRunRefused); refused {
+					writeGoingRequestNotFound(w, r)
+					return
+				}
+				run(w, r)
+				return
+			}
 		}
 		route := base
 		if mounted.KeyedFor != nil {

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // Namespace prefixes every Legion name.
@@ -339,12 +340,13 @@ type Wait struct {
 // defaults to true. A submit with no delivery id gets one, so only a client that names one can
 // repeat it safely. Source is acp, envoy or dispatch, acp by default.
 type SubmitParams struct {
-	SessionID  string             `json:"sessionId"`
-	Prompt     []acp.ContentBlock `json:"prompt"`
-	DeliveryID string             `json:"deliveryId,omitempty"`
-	Wake       *bool              `json:"wake,omitempty"`
-	Source     string             `json:"source,omitempty"`
-	Meta       acp.Meta           `json:"_meta,omitempty"`
+	SessionID    string                     `json:"sessionId"`
+	Prompt       []acp.ContentBlock         `json:"prompt"`
+	DeliveryID   string                     `json:"deliveryId,omitempty"`
+	Wake         *bool                      `json:"wake,omitempty"`
+	Source       string                     `json:"source,omitempty"`
+	Meta         acp.Meta                   `json:"_meta,omitempty"`
+	AnswerOrigin *listenerwire.AnswerOrigin `json:"answerOrigin,omitempty"`
 }
 
 // SubmitResult answers MethodSubmit once the input is committed: its seq, whether its delivery id

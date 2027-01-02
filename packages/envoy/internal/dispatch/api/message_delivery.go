@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleholder"
 )
 
@@ -622,6 +623,7 @@ func (s *server) storedSessionTitle(ctx context.Context, sessionID string) strin
 const roleHolderWait = roleholder.KeptRoleWindow
 
 type messageReplyInput struct {
+	answerRequest
 	Actor          *model.Actor                       `json:"actor"`
 	Attempt        int                                `json:"attempt" required:"true"`
 	Body           *string                            `json:"body"`
@@ -681,8 +683,19 @@ func (s *server) replyMessage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, input messageReplyInput, followUp bool, followUpErr error) {
-	actor, ok := s.requireActor(w, r, input.Actor)
-	if !ok {
+	ctx := r.Context()
+	caller, human, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return
+	}
+	if input.answerRequest.supplied() && answerBinding(caller).Session == "" {
+		writeError(w, r, apicode.ReplyForbidden, "the reply requires a bound session credential")
+		return
+	}
+	actor, err := recordedActor(r, caller, human, input.Actor)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	if actor.Kind != "session" || input.Attempt < 1 || (input.Body == nil) == (input.Error == nil) {
@@ -719,12 +732,11 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		s.writeHandlerError(w, r, followUpErr)
 		return
 	}
-	if s.answerDefinitionFrame(w, r, actor, input) {
+	if !input.answerRequest.supplied() && s.answerDefinitionFrame(w, r, actor, input) {
 		return
 	}
 	var roleReply roleHolderReply
-	var err error
-	if fitsIntegerColumn(input.Attempt) {
+	if !input.answerRequest.supplied() && fitsIntegerColumn(input.Attempt) {
 		roleReply, err = s.roleHolderReplyOf(r, actor, r.PathValue("id"), `
 		select coalesce(m.target, ''), d.session_id
 		from messages m left join message_deliveries d on d.message_id = m.id and d.attempt = $2
@@ -736,10 +748,13 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		}
 	}
 
-	kept, err := s.keptMessageReplier(r.Context(), r.PathValue("id"), input.Attempt)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	var kept keptRoleReplier
+	if !input.answerRequest.supplied() {
+		kept, err = s.keptMessageReplier(r.Context(), r.PathValue("id"), input.Attempt)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
@@ -747,6 +762,17 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	defer tx.Rollback(r.Context())
+	answer, err := s.authorizeAnswer(ctx, tx, caller, input.answerRequest, listenerwire.AnswerMessageReply,
+		r.PathValue("id"), nil, input.Attempt, input.Body != nil && input.Error == nil && !followUp && input.CommandOutcome == nil &&
+			input.InReplyToBlock == nil && input.Quote == nil && input.Occurrence == nil)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if answer.replay != "" {
+		s.replayReservedMessage(w, r, tx, answer.replay, actor)
+		return
+	}
 	message, err := s.loadMessage(r.Context(), tx, "", r.PathValue("id"))
 	if err != nil {
 		writeError(w, r, apicode.MessageNotFound, "message not found")
@@ -814,7 +840,13 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 	}
-	if !attemptIsFor(attempt.SessionID, actor.ID) && !intentNamesActor && !roleReply.allows(messageTarget(message.Target)) {
+	if answer.key == "" {
+		if _, err := s.authorizeAnswer(ctx, tx, caller, answerRequest{}, listenerwire.AnswerMessageReply, message.ID, nil, input.Attempt, false); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	if answer.key == "" && !attemptIsFor(attempt.SessionID, actor.ID) && !intentNamesActor && !roleReply.allows(messageTarget(message.Target)) {
 		writeError(w, r, apicode.ReplyForbidden, replyForbiddenSession)
 		return
 	}
@@ -826,6 +858,30 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 		attempt.SessionID = actor.ID
+	}
+	if answer.key != "" {
+		if attempt.ReplyID != nil {
+			replay, err := answer.existing(ctx, tx)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			if replay != "" {
+				s.replayReservedMessage(w, r, tx, replay, actor)
+				return
+			}
+			writeError(w, r, apicode.ReplyForbidden, "the earlier reply has not been bound to the permanent answer")
+			return
+		}
+		replay, err := answer.reserve(ctx, tx, plan.id)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if replay != "" {
+			s.replayReservedMessage(w, r, tx, replay, actor)
+			return
+		}
 	}
 	if input.CommandOutcome != nil && (!model.IsCommandLine(message.Body) || attempt.AcceptedAt == nil || attempt.SessionID != actor.ID) {
 		writeError(w, r, apicode.ReplyForbidden, "command_outcome requires the original session of an accepted direct command Send or Aside")
@@ -909,6 +965,12 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 				session: attempt.SessionID, was: attempt.State,
 			}, actor, answered.CreatedAt, answered.ID)
 		}); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if err := recordProtectedCallback(ctx, tx, answer, caller,
+			listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: message.ID},
+			messageTarget(message.Target), input.Attempt, attempt.SessionID, reply.ID); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

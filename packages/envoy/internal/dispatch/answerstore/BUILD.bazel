@@ -1,0 +1,22 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "answerstore",
+    srcs = ["store.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/answerstore",
+    visibility = ["//packages/envoy/internal/dispatch:__subpackages__"],
+    deps = ["@com_github_jackc_pgx_v5//:pgx"],
+)
+
+go_test(
+    name = "answerstore_test",
+    srcs = ["store_test.go"],
+    embed = [":answerstore"],
+    data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],
+    tags = ["manual"],
+    deps = [
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)

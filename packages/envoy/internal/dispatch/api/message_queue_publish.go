@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func (s *server) mayQueueForUnknownSession(
@@ -33,6 +34,12 @@ func (s *server) queueForUnknownSession(
 	ctx context.Context, message model.Message, pending pendingMessageDelivery, key string,
 	wanted contracts.ExpectsReply, failure string,
 ) (sendOutcome, error) {
+	if err := s.recordLegacyAnswerDelivery(ctx, resolvedDelivery{
+		route: messageTarget(message.Target), post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: message.ID},
+		attempt: pending.attempt, idempotencyKey: key,
+	}); err != nil {
+		return sendOutcome{failure: "the delivery cannot use an unkeyed writer"}, nil
+	}
 	frame, err := s.sessionAudienceFrame(ctx, pending.frame, "")
 	if err != nil {
 		return sendOutcome{failure: queueFailure(failure, err)}, nil

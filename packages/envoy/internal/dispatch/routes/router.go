@@ -110,6 +110,7 @@ type AppContextOptions struct {
 	Store                        *store.Store
 	HarnessReader                *pgxpool.Pool
 	HarnessSessions              api.HarnessSessions
+	AnswerTransfer               api.AnswerTransferEvidence
 	TestHarnessAgents            map[string]string
 	AgentTokens                  *auth.SharedAgentTokens
 	CIStamps                     api.CIStamps
@@ -291,6 +292,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		IssueCreateScope:             opts.IssueCreateScope,
 		OutageIssueProjects:          opts.OutageIssueProjects,
 		DeployRecorderRows:           opts.DeployRecorderRows,
+		AnswerTransfer:               opts.AnswerTransfer,
 		ProjectRepositoryReaders:     opts.ProjectRepositoryReaders,
 		SessionMoveConsumers:         opts.SessionMoveConsumers,
 		ExclusionRosterReaders:       opts.ExclusionRosterReaders,

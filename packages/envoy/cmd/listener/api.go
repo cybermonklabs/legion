@@ -1544,6 +1544,50 @@ func writeStoppedMoveOwner(ctx context.Context, w http.ResponseWriter, r *http.R
 	}
 }
 
+func writeStoppedAnswerRegistration(ctx context.Context, w http.ResponseWriter, r *http.Request, d *listenerDeps, target legionHandoffTarget) {
+	if refusal := dispatchFieldRefusal(r, d.dispatchPrincipal, "stopped answer registration"); refusal != "" {
+		writeJSONError(w, http.StatusForbidden, refusal)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	if !d.handoff.mayHandOff(target) {
+		writeJSONError(w, http.StatusNotFound, "the route has no stopped answer worker")
+		return
+	}
+	agent, answers, err := d.handoff.answeringAgent(ctx, target)
+	if err != nil {
+		writeBusUnavailable(w, err)
+		return
+	}
+	if agent == nil || !answers {
+		writeJSONError(w, http.StatusNotFound, "the route has no stopped answer worker")
+		return
+	}
+	if refusal := target.hold.agentRefusal(*agent); refusal != nil {
+		writePrivateHoldError(w, refusal)
+		return
+	}
+	_, _, err = liveSessionEntry(ctx, d.clk(), d.sessions, agent.SessionID, roleHolderReadBound(), notGone, d.sessions.RefreshFromLeader)
+	switch {
+	case err == nil:
+		writeJSONError(w, http.StatusConflict, "the answer worker has a live registration")
+		return
+	case !errors.Is(err, nats.ErrKeyNotFound):
+		writeBusUnavailable(w, err)
+		return
+	}
+	known, found, err := d.known.Read(ctx, agent.SessionID)
+	if err != nil {
+		writeBusUnavailable(w, err)
+		return
+	}
+	if !found || !known.PrincipalRecorded || known.Principal == "" {
+		writeJSONError(w, http.StatusConflict, "the stopped answer worker has no authenticated registration")
+		return
+	}
+	writeJSON(w, http.StatusOK, listenerwire.StoppedAnswerRegistration{SessionID: agent.SessionID, Principal: known.Principal})
+}
+
 func writeUnshownSession(ctx context.Context, w http.ResponseWriter, scope *edgeScope, sessions *session.SessionRegistry, sessionID string, entry session.SessionEntry) (written bool) {
 	shown, err := scope.showsConfirmed(ctx, sessions, sessionID, entry)
 	if err != nil {
@@ -1618,10 +1662,15 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			defer cancel()
 			writeStoppedMoveOwner(ctx, w, r, d, sessionID)
 			return
+		case listenerwire.StoppedAnswerRegistrationView:
+			ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
+			defer cancel()
+			writeStoppedAnswerRegistration(ctx, w, r, d, legionHandoffTarget{session: sessionID, hold: d.privateProjects.holdOf(r)})
+			return
 		case "":
 		default:
 			writeJSONError(w, http.StatusBadRequest, "view must be "+sessionRegistrationView+
-				", "+listenerwire.LiveMoveRegistrationView+" or "+listenerwire.StoppedMoveOwnerView, "view")
+				", "+listenerwire.LiveMoveRegistrationView+", "+listenerwire.StoppedMoveOwnerView+" or "+listenerwire.StoppedAnswerRegistrationView, "view")
 			return
 		}
 		accept := sessionIsLive
@@ -2433,6 +2482,18 @@ func roleGetHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			if hidden {
 				result = roles.Resolution{State: roles.Unclaimed}
 			}
+		}
+		if r.URL.Query().Get("view") == listenerwire.StoppedAnswerRegistrationView {
+			if refusal := dispatchFieldRefusal(r, d.dispatchPrincipal, "stopped answer registration"); refusal != "" {
+				writeJSONError(w, http.StatusForbidden, refusal)
+				return
+			}
+			if result.State == roles.Live {
+				writeJSONError(w, http.StatusConflict, "the role has a live holder")
+				return
+			}
+			writeStoppedAnswerRegistration(ctx, w, r, d, legionHandoffTarget{roleToken: role, hold: d.privateProjects.holdOf(r)})
+			return
 		}
 		if result.State != roles.Live {
 			writeJSON(w, http.StatusNotFound, roleLookupRefusal(ctx, d, role, result))

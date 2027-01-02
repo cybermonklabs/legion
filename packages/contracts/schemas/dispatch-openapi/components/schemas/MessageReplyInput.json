@@ -10,6 +10,15 @@
         }
       ]
     },
+    "answer_delivery": {
+      "type": "string"
+    },
+    "answer_key": {
+      "type": "string"
+    },
+    "answer_recipient": {
+      "type": "string"
+    },
     "attempt": {
       "type": "integer"
     },

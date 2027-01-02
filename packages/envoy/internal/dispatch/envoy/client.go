@@ -913,6 +913,34 @@ func (c *Client) StoppedMoveOwner(ctx context.Context, sessionID string) (listen
 	return owner, nil
 }
 
+// StoppedAnswerRegistration resolves the stopped worker that would receive a Dispatch handoff.
+// A 404 means the route has no stopped worker. A worker with missing identity is a refusal.
+func (c *Client) StoppedAnswerRegistration(ctx context.Context, sessionID, role string) (listenerwire.StoppedAnswerRegistration, error) {
+	route := "/v1/registry/" + url.PathEscape(sessionID)
+	if role != "" {
+		route = "/v1/roles/" + url.PathEscape(role)
+	}
+	response, err := c.get(ctx, route, "?view="+listenerwire.StoppedAnswerRegistrationView)
+	if err != nil {
+		return listenerwire.StoppedAnswerRegistration{}, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusNotFound {
+		return listenerwire.StoppedAnswerRegistration{}, ErrNotFound
+	}
+	if response.StatusCode != http.StatusOK {
+		return listenerwire.StoppedAnswerRegistration{}, unavailableGetStatus(response, route)
+	}
+	var registration listenerwire.StoppedAnswerRegistration
+	if err := json.NewDecoder(response.Body).Decode(&registration); err != nil {
+		return listenerwire.StoppedAnswerRegistration{}, fmt.Errorf("%w: decode stopped answer registration: %v", ErrUnavailable, err)
+	}
+	if registration.SessionID == "" || registration.Principal == "" || sessionID != "" && registration.SessionID != sessionID {
+		return listenerwire.StoppedAnswerRegistration{}, fmt.Errorf("%w: invalid stopped answer registration", ErrUnavailable)
+	}
+	return registration, nil
+}
+
 // SessionPlugin reads plugin telemetry without adding fields to the session roster.
 func (c *Client) SessionPlugin(ctx context.Context, sessionID string) (plugin, version string, err error) {
 	info, err := c.readSessionInfo(ctx, sessionID, includeUnresponsive)

@@ -99,10 +99,10 @@ func queueMentionIntents(
 
 func queueLatestEventDeliveryIntent(b *store.WriteBatch, intent deliveryIntentInsert, ids *[]string) {
 	b.Queue("insert delivery intent", `
-		insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`)
+		insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`, answer_eligible)
 		select
 			$1, $2, $3, $4, e.id, $5, e.seq,
-			$6, $7, $8, $9, $10, now()
+			$6, $7, $8, $9, $10, now(), true
 		from events e
 		where e.id = `+store.LatestEventID+`
 		returning id::text
@@ -123,8 +123,8 @@ func insertDeliveryIntentTx(
 	ctx context.Context, tx pgx.Tx, intent deliveryIntentInsert, eventID *int64, eventSeq int64, claimedAt time.Time,
 ) (id string, inserted bool, err error) {
 	err = tx.QueryRow(ctx, `
-		insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+		insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`, answer_eligible)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, true)
 		on conflict (post_kind, post_id, target, attempt) do nothing
 		returning id::text
 	`,

@@ -302,7 +302,9 @@ func TestMCPWriteGoesThroughRequestKeys(t *testing.T) {
 		}), proof.Header)
 	}
 	fork := mcpSessionFixture(t, harness, &session, true)
-	mcpStartFixture(t, harness, fork, 1, "reply-1", 3)
+	mcpSQL(t, harness, `insert into events(session_id,seq,kind,author,epoch,body)
+		values($1,1,'turn_started','driver',3,'{"kind":"assigned","turn":1}')`, fork)
+	mcpStartFixture(t, harness, fork, 2, "reply-1", 3)
 	const words = "MCP reached the mounted comment route once."
 	status, body := post(fork, fork, "reply-1", words)
 	requireMCPResult(t, status, body, false)

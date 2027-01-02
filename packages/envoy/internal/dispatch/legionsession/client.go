@@ -17,6 +17,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/legionacp"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const connectBound = 2 * time.Second
@@ -51,6 +52,8 @@ type StartRequest struct {
 type Input struct {
 	DeliveryID, Text string
 	Wake             bool
+	Source           string
+	AnswerOrigin     *listenerwire.AnswerOrigin
 }
 
 var (
@@ -173,7 +176,7 @@ func (c *ACPClient) Submit(ctx context.Context, sid uuid.UUID, in Input) (int64,
 		return 0, false, err
 	}
 	p := legionacp.SubmitParams{SessionID: sid.String(), DeliveryID: in.DeliveryID,
-		Prompt: []acp.ContentBlock{acp.TextBlock(in.Text)}, Wake: &in.Wake}
+		Prompt: []acp.ContentBlock{acp.TextBlock(in.Text)}, Wake: &in.Wake, Source: in.Source, AnswerOrigin: in.AnswerOrigin}
 	ctx, cancel := context.WithTimeout(ctx, connectBound)
 	defer cancel()
 	resp, err := request[legionacp.SubmitResult](ctx, c, legionacp.MethodSubmit, p)

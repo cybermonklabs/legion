@@ -228,6 +228,9 @@ func (s *server) requireMessageV2(w http.ResponseWriter, r *http.Request, id str
 }
 
 func requireBearerCaller(w http.ResponseWriter, r *http.Request, refusal apicode.Code, message string) bool {
+	if caller, ok := r.Context().Value(mcpCallerKey{}).(mcpCaller); ok && caller.run == nil && caller.actor.Proven {
+		return true
+	}
 	if strings.TrimSpace(r.Header.Get("Authorization")) == "" {
 		writeError(w, r, refusal, message)
 		return false

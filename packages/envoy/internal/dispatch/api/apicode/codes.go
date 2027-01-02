@@ -588,6 +588,9 @@ var (
 	// offending member, explaining the effect of omitting with when it is missing.
 	ReplaceFields         = both("REPLACE_FIELDS", http.StatusBadRequest)
 	ReplyForbidden        = both("REPLY_FORBIDDEN", http.StatusForbidden)
+	AnswerKeyMismatch     = both("ANSWER_KEY_MISMATCH", http.StatusUnprocessableEntity)
+	AnswerKeyOtherTarget  = both("ANSWER_KEY_OTHER_TARGET", http.StatusConflict)
+	AnswerPostDeleted     = both("ANSWER_POST_DELETED", http.StatusGone)
 	RequestBodyUnreadable = both("REQUEST_BODY_UNREADABLE", http.StatusBadRequest)
 	RequestTooLarge       = both("REQUEST_TOO_LARGE", http.StatusRequestEntityTooLarge)
 	TreeNodeTooLarge      = v2Only("TREE_NODE_TOO_LARGE", http.StatusRequestEntityTooLarge)

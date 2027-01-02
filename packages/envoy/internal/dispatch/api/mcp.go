@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/sjawhar/envoy/internal/dispatch/answerstore"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/legionacp"
 )
@@ -24,9 +26,12 @@ const (
 
 type mcpCaller struct {
 	resolvedCaller
-	session  uuid.UUID
-	run      *harnessRun
-	deadline time.Time
+	session       uuid.UUID
+	run           *harnessRun
+	deadline      time.Time
+	turn          mcpTurn
+	answerTarget  string
+	answerAttempt int
 }
 
 type mcpCallerKey struct{}
@@ -120,17 +125,37 @@ func (s *server) serveMCP(w http.ResponseWriter, r *http.Request) {
 	if message.Method == "tools/call" {
 		meta, _ := message.Params["_meta"].(map[string]any)
 		call := mcpCallParams{Meta: meta}
-		if status, err := s.mcpProvenance(ctx, caller, call); err != nil {
+		if status, err := s.mcpProvenance(ctx, &caller, call); err != nil {
 			code := "UNAUTHORIZED"
 			switch status {
 			case http.StatusConflict:
 				code = "STALE_HARNESS_CALL"
+			case http.StatusForbidden:
+				code = "REPLY_FORBIDDEN"
 			case http.StatusServiceUnavailable:
 				s.log().Warn("Dispatch could not read MCP provenance", "error", err)
 				code, err = "HARNESS_READER_UNAVAILABLE", fmt.Errorf("Dispatch could not read harness call provenance")
 			}
 			WriteJSON(w, status, map[string]string{"code": code, "error": err.Error()})
 			return
+		}
+		tool, _ := message.Params["name"].(string)
+		if !caller.turn.allows(tool, message.Params["arguments"]) {
+			WriteJSON(w, http.StatusForbidden, map[string]string{"code": "REPLY_FORBIDDEN", "error": "this harness turn does not authorize the tool or reply destination"})
+			return
+		}
+		if tool == mcpAnswerTool {
+			arguments, _ := message.Params["arguments"].(map[string]any)
+			target, attempt, err := s.authorizeMCPReply(ctx, caller, arguments)
+			if err != nil {
+				if errors.Is(err, answerstore.ErrForbidden) {
+					writeError(w, r, apicode.ReplyForbidden, "the harness session has no live grant for this reply")
+				} else {
+					s.writeHandlerError(w, r, err)
+				}
+				return
+			}
+			caller.answerTarget, caller.answerAttempt = target, attempt
 		}
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
