@@ -109,7 +109,7 @@ test(
       `import { createWriter as whole } from ${JSON.stringify(join(headless, "gen", "writer.js"))};
 export async function createWriter(blockSchema) {
   const write = await whole(blockSchema);
-  return (doc) => write(doc).replace("\\\\", "");
+  return async (doc) => (await write(doc)).replace("\\\\", "");
 }
 `
     );
@@ -140,7 +140,7 @@ test.each(["page-writer.js", "headless-writer.js"])(
     const item = { type: "list_item", content: [paragraph, noId] };
     expect(await write(doc({ type: "hr" }))).toBe("***\n");
     expect(await write(doc(paragraph))).toBe("a\n");
-    expect(async () => write(doc({ type: "bullet_list", content: [item] }))).toThrow();
+    await expect(write(doc({ type: "bullet_list", content: [item] }))).rejects.toThrow();
     expect(await write(doc(paragraph))).toBe("a\n");
   },
   limit
