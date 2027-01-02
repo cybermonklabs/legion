@@ -26,7 +26,7 @@ env -u DISPATCH_LISTEN_FD "$1" migrate &
 step=$!
 [[ -z $stopped ]] || stop_step
 while wait "$step"; status=$?; kill -0 "$step" 2>/dev/null; do :; done
-trap - TERM INT
+trap 'exit 143' TERM INT
 [[ -z $stopped ]] || exit 143
 ((status == 0)) || exit "$status"
 export DISPATCH_MIGRATE_STEP=on
