@@ -2109,7 +2109,7 @@ test("maps an ask resolution to the authenticated API", async () => {
   });
 
   expect(requests.map((request) => [request.init.method, new URL(request.url).pathname])).toEqual([
-    ["PUT", "/api/v2/asks/ask-1/state"],
+    ["PATCH", "/api/v2/asks/ask-1"],
   ]);
   expect(requestBody(requests[0] as RecordedRequest)).toEqual({
     actor,

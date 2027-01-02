@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  `dispatch ask`, `dispatch answer` and `dispatch resolve-ask` write at the addresses that Dispatch's
+  `/api/v2` keeps for them: `POST /api/v2/asks`, `POST /api/v2/answers` and `PATCH /api/v2/asks/{id}`.
+  They need a Dispatch server that serves these addresses. `dispatch proxy` names the command to use
+  for a raw write to each of them.
+
+  When the same answer stands already, `dispatch answer` says so, and says that nothing was recorded.
+time: 2027-01-02T11:00:00Z
+custom:
+  Issue: INFRA-10469

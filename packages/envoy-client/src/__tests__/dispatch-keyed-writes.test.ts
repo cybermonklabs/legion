@@ -439,7 +439,6 @@ describe("DispatchClient's writes", () => {
       "releaseIssueClaim",
       "reportUnsubscribeRequest",
       "reportWorkflowRun",
-      "resolveAsk",
       "retractResult",
       "sendRoute",
       "unfollowAsk",

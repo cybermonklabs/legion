@@ -51,7 +51,12 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
     commands: ["answer", "review"],
     showAllProxyCommands: true,
   },
-  { method: "PATCH", pattern: "/api/v2/asks/{id}", commands: ["edit-ask"] },
+  {
+    method: "PATCH",
+    pattern: "/api/v2/asks/{id}",
+    commands: ["edit-ask", "resolve-ask"],
+    showAllProxyCommands: true,
+  },
   {
     method: "PUT",
     pattern: "/api/v2/asks/{id}/state",

@@ -137,6 +137,7 @@ import {
   type ArchitectureSource,
   type ArtifactUploadV2,
   type ArtifactV2,
+  type AskEditV2,
   type AskFollower,
   type AskThread,
   type AskV2,
@@ -149,6 +150,7 @@ import {
   type DirectPostInput,
   type DispatchLimitSet,
   type EditArtifactResponseV2,
+  type EditAskV2Input,
   type FinishedIssue,
   type GivenAnswer,
   type IssueListItemV2,
@@ -177,7 +179,6 @@ import {
   type RecordCheckInReminderInput,
   type RecordedCheckInReminder,
   type ReferenceSummaryV2,
-  type ResolveAskStateInput,
   type SchemaRead,
   type SessionCheckInsView,
   type StepTask,
@@ -2575,8 +2576,11 @@ export class DispatchClient {
     return this.#json("GET", ["api", "v1", "projects", project, "spec-sources"]);
   }
 
-  async resolveAsk(id: string, input: ResolveAskStateInput): Promise<AskWriteV2> {
-    return this.#write("PUT", ["api", "v2", "asks", id, "state"], WRITE_ROWS.resolveAsk, input);
+  async resolveAsk(
+    id: string,
+    input: Pick<EditAskV2Input, "state" | "reason" | "actor">
+  ): Promise<AskEditV2> {
+    return this.#write("PATCH", ["api", "v2", "asks", id], WRITE_ROWS.resolveAsk, input);
   }
 
   async answerAsk(
