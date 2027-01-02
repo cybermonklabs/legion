@@ -68,12 +68,21 @@ function isRealDir(dir) {
   }
 }
 
-// Whether every directory from the store root down to dir is a directory and no link.
+// Whether every directory from the store root down to dir is a directory and no link: false when one is not there, a
+// link or no directory. Any other error (a directory it cannot search) throws, so the repository fails, never reads
+// as absent (review pass 4).
 function realStoreDir(root, dir) {
   let at = root;
   for (const part of path.relative(root, dir).split(path.sep)) {
     at = path.join(at, part);
-    if (!isRealDir(at)) return false;
+    let stat;
+    try {
+      stat = fs.lstatSync(at);
+    } catch (error) {
+      if (error.code === "ENOENT") return false;
+      throw error;
+    }
+    if (!stat.isDirectory()) return false;
   }
   return true;
 }
@@ -256,15 +265,18 @@ function engineHashes(root) {
   }
 }
 
-// The repositories that have a directory in the store, under any engine: [{ repo, repositoryId }], by name and ID.
-export function storeRepositories(root) {
+// The repositories that have a directory in the store, under any engine: [{ repo, repositoryId }], by name and ID. A
+// directory of the walk that cannot be read (other than one that is not there) adds its error's code to errors, so the
+// census and gc name what discovery could not see (review pass 4).
+export function storeRepositories(root, { errors = [] } = {}) {
   const found = new Map();
   for (const engine of engineHashes(root)) {
     const walk = (dir, parts) => {
       let names;
       try {
         names = fs.readdirSync(dir, { withFileTypes: true });
-      } catch {
+      } catch (error) {
+        if (error.code !== "ENOENT") errors.push(errorReason(error));
         return;
       }
       for (const d of names) {
@@ -510,7 +522,8 @@ export async function storeState(root, { isWithdrawn, waitSeconds } = {}) {
   if (!isDir(root)) return { state: "no-store", repositories: [], failed: [] };
   const repositories = [];
   const failed = [];
-  for (const { repo, repositoryId } of storeRepositories(root))
+  const discovery = [];
+  for (const { repo, repositoryId } of storeRepositories(root, { errors: discovery }))
     try {
       const s = await withLockFile(
         storeLockPath(root, repo, repositoryId),
@@ -549,6 +562,8 @@ export async function storeState(root, { isWithdrawn, waitSeconds } = {}) {
     } catch (error) {
       failed.push({ repo, repositoryId, error: errorReason(error) });
     }
+  // A store directory discovery could not read: repositories there may be missing from this census.
+  for (const error of discovery) failed.push({ repo: null, repositoryId: null, error });
   const state = failed.length > 0 ? "partial" : repositories.length === 0 ? "empty" : "ok";
   return { state, repositories, failed };
 }

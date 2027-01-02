@@ -61,7 +61,8 @@ function lockWaitSeconds(env) {
 export async function collectStore(root, { isWithdrawn, waitSeconds, engineHash } = {}) {
   const repositories = [];
   const failed = [];
-  for (const { repo, repositoryId } of storeRepositories(root))
+  const discovery = [];
+  for (const { repo, repositoryId } of storeRepositories(root, { errors: discovery }))
     try {
       repositories.push(
         await collectRepository(root, repo, repositoryId, { isWithdrawn, waitSeconds, engineHash })
@@ -69,6 +70,8 @@ export async function collectStore(root, { isWithdrawn, waitSeconds, engineHash 
     } catch (error) {
       failed.push({ repo, repositoryId, error: errorReason(error) });
     }
+  // A store directory discovery could not read: repositories there may be missing from this pass.
+  for (const error of discovery) failed.push({ repo: null, repositoryId: null, error });
   return {
     state: failed.length > 0 ? "partial" : "ok",
     repositories,

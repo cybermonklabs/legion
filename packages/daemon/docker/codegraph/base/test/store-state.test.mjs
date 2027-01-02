@@ -417,3 +417,46 @@ test("a bases directory that cannot be read: the census and gc name the reposito
   const after = run(["store-state", "--json"], e);
   assert.equal(after.json.state, "ok", "CONTROL: readable again, the census is ok");
 });
+
+// FreshReview6812 pass 4: with one engine directory of a repository unreadable, discovery dropped the error and the walk
+// below the root read the failed lstat as absence, so the census said ok with one base of two.
+test("an engine directory that cannot be read: the census and gc fail with its code, and report no partial read", () => {
+  const e = env({ CODEGRAPH_BASES_GC_LOOP: "off" });
+  const store = e.CODEGRAPH_BASES_STORE;
+  fakeBase(store, gen(2), 2, MiB);
+  fakeBase(store, gen(3), 3, MiB, ENGINE2);
+  const engineDir = path.join(store, ENGINE2);
+  fs.chmodSync(engineDir, 0o000);
+  try {
+    assert.throws(
+      () => fs.readdirSync(engineDir),
+      { code: "EACCES" },
+      "CONTROL: the engine directory cannot be read"
+    );
+    const census = run(["store-state", "--json"], e);
+    assert.equal(census.code, 1, census.stdout);
+    assert.equal(census.json.state, "partial");
+    const rows = census.json.failed.map((f) => [f.repo, f.repositoryId, f.error]);
+    assert.ok(
+      rows.some(([repo, id, error]) => repo === REPO && id === ID && error === "EACCES"),
+      `the repository it could not read whole is a failed row: ${JSON.stringify(rows)}`
+    );
+    assert.ok(
+      rows.some(([repo, id, error]) => repo === null && id === null && error === "EACCES"),
+      `the directory discovery could not read is a failed row: ${JSON.stringify(rows)}`
+    );
+    assert.deepEqual(
+      census.json.repositories,
+      [],
+      "a repository it could not read whole is not reported"
+    );
+    const gc = run(["gc"], e);
+    assert.equal(gc.code, 1, gc.stdout);
+    assert.ok(
+      gc.json.failed.some((f) => f.repo === REPO && f.error === "EACCES"),
+      `gc names the repository it could not read: ${gc.stdout}`
+    );
+  } finally {
+    fs.chmodSync(engineDir, 0o755);
+  }
+});
