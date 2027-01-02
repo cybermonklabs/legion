@@ -32,10 +32,11 @@ type Milestone struct {
 	ExpectedSetBy   *model.Actor   `json:"expected_set_by" required:"true"`
 }
 
-// MilestoneWaits holds the milestones and issues that one milestone waits for.
+// MilestoneWaits holds the milestones, issues and asks that one milestone waits for.
 type MilestoneWaits struct {
 	Milestones []string `json:"milestones" nullable:"false"`
 	Issues     []string `json:"issues" nullable:"false"`
+	Asks       []string `json:"asks" nullable:"false"`
 }
 
 // IssueMilestones reads the issue's milestones now or at the given time.
@@ -119,12 +120,16 @@ func PutMilestone(ctx context.Context, tx pgx.Tx, issue string, before *Mileston
 		if milestone.Tasks == nil {
 			milestone.Tasks = []string{}
 		}
+		if milestone.WaitsFor.Asks == nil {
+			milestone.WaitsFor.Asks = []string{}
+		}
 		wasDone, done := before.DoneAt, milestone.DoneAt
 		doneChanged := wasDone != done && (wasDone == nil || done == nil || !wasDone.Equal(*done))
 		wasDue, due := before.DueDate, milestone.DueDate
 		dueChanged := wasDue != due && (wasDue == nil || due == nil || *wasDue != *due)
 		waitsChanged := !slices.Equal(before.WaitsFor.Milestones, milestone.WaitsFor.Milestones) ||
-			!slices.Equal(before.WaitsFor.Issues, milestone.WaitsFor.Issues)
+			!slices.Equal(before.WaitsFor.Issues, milestone.WaitsFor.Issues) ||
+			!slices.Equal(before.WaitsFor.Asks, milestone.WaitsFor.Asks)
 		for _, field := range []struct {
 			name    string
 			value   any

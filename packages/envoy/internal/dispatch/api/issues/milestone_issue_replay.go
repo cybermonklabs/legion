@@ -6,18 +6,20 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type keptMilestoneIssues struct {
+type keptMilestoneLinks struct {
 	Issues        []string           `json:"issues"`
 	IssueDetails  []MilestoneIssue   `json:"issue_details"`
+	AskDetails    []MilestoneAsk     `json:"ask_details"`
 	OmittedIssues int                `json:"omitted_issues"`
 	WaitsFor      MilestoneWaitsRead `json:"waits_for"`
 	DroppedIssues []string           `json:"dropped_issues"`
 }
 
-func projectKeptMilestoneIssues(ctx context.Context, q store.Queryer, members map[string]json.RawMessage) (bool, error) {
+func projectKeptMilestoneLinks(ctx context.Context, q store.Queryer, members map[string]json.RawMessage) (bool, error) {
 	var listed []json.RawMessage
 	if err := json.Unmarshal(members["milestones"], &listed); err != nil {
 		return false, err
@@ -36,7 +38,8 @@ func projectKeptMilestoneIssues(ctx context.Context, q store.Queryer, members ma
 		}
 	}
 	keys := map[string]bool{}
-	decoded := make([]keptMilestoneIssues, len(records))
+	askIDs := map[string]bool{}
+	decoded := make([]keptMilestoneLinks, len(records))
 	for i, raw := range records {
 		held := &decoded[i]
 		if err := json.Unmarshal(*raw, held); err != nil {
@@ -50,14 +53,21 @@ func projectKeptMilestoneIssues(ctx context.Context, q store.Queryer, members ma
 		for _, detail := range held.IssueDetails {
 			keys[detail.Key] = true
 		}
+		for _, id := range held.WaitsFor.Asks {
+			askIDs[id] = true
+		}
 	}
 	summaries, err := milestoneIssueSummaries(ctx, q, keys)
 	if err != nil {
 		return false, err
 	}
+	asks, err := milestoneAskSummaries(ctx, q, askIDs)
+	if err != nil {
+		return false, err
+	}
 	changed := false
 	for i, raw := range records {
-		projected, hidden, err := decoded[i].project(*raw, summaries)
+		projected, hidden, err := decoded[i].project(*raw, summaries, asks)
 		if err != nil {
 			return false, err
 		}
@@ -74,7 +84,7 @@ func projectKeptMilestoneIssues(ctx context.Context, q store.Queryer, members ma
 	return true, err
 }
 
-func (held keptMilestoneIssues) project(raw json.RawMessage, summaries map[string]MilestoneIssue) (json.RawMessage, bool, error) {
+func (held keptMilestoneLinks) project(raw json.RawMessage, summaries map[string]MilestoneIssue, asks map[string]MilestoneAsk) (json.RawMessage, bool, error) {
 	issues := visibleMilestoneIssues(held.Issues, summaries)
 	waits := visibleMilestoneIssues(held.WaitsFor.Issues, summaries)
 	dropped := visibleMilestoneIssues(held.DroppedIssues, summaries)
@@ -82,9 +92,25 @@ func (held keptMilestoneIssues) project(raw json.RawMessage, summaries map[strin
 		_, visible := summaries[detail.Key]
 		return !visible
 	})
+	visibleAsks, _ := visibleMilestoneAsks(held.WaitsFor.Asks, asks)
+	askDetails := make([]MilestoneAsk, 0, len(held.AskDetails))
+	recipientHidden := false
+	for _, detail := range held.AskDetails {
+		current, visible := asks[detail.ID]
+		if !visible {
+			continue
+		}
+		if detail.Recipient != nil && !core.StringPointersEqual(detail.Recipient, current.Recipient) {
+			detail.Recipient = nil
+			recipientHidden = true
+		}
+		askDetails = append(askDetails, detail)
+	}
+	omittedAsks := len(held.WaitsFor.Asks) - len(visibleAsks)
 	omitted := len(held.Issues) - len(issues)
 	omittedWaits := len(held.WaitsFor.Issues) - len(waits)
-	if omitted == 0 && omittedWaits == 0 && len(dropped) == len(held.DroppedIssues) && len(details) == len(held.IssueDetails) {
+	if omitted == 0 && omittedWaits == 0 && omittedAsks == 0 && !recipientHidden &&
+		len(dropped) == len(held.DroppedIssues) && len(details) == len(held.IssueDetails) && len(askDetails) == len(held.AskDetails) {
 		return raw, false, nil
 	}
 	var fields map[string]json.RawMessage
@@ -93,9 +119,11 @@ func (held keptMilestoneIssues) project(raw json.RawMessage, summaries map[strin
 	}
 	held.WaitsFor.Issues = waits
 	held.WaitsFor.OmittedIssues += omittedWaits
+	held.WaitsFor.Asks = visibleAsks
+	held.WaitsFor.OmittedAsks += omittedAsks
 	changed := map[string]any{
 		"issues": issues, "omitted_issues": held.OmittedIssues + omitted,
-		"issue_details": details, "waits_for": held.WaitsFor,
+		"issue_details": details, "ask_details": askDetails, "waits_for": held.WaitsFor,
 	}
 	if len(dropped) == 0 {
 		delete(fields, "dropped_issues")

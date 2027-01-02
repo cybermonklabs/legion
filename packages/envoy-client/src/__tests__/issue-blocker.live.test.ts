@@ -288,10 +288,15 @@ describe.skipIf(!dispatchStackEnabled)(
         expect(cleared.stdout).not.toContain("deadline set by");
       }, 5_000);
 
-      test("set and list print member issues and both kinds of waits", async () => {
+      test("set and list print member issues and milestone, issue and ask waits", async () => {
         await asPerson("POST", "/api/v2/projects", { key: "CROSS", name: "Cross-project work" });
         const { key } = await createIssue("MILE", "Publish a guide");
         const { key: member } = await createIssue("CROSS", "Review the guide");
+        const question = "Can we publish the guide?";
+        const ask = await asPerson<{ id: string }>("POST", `/api/v1/issues/${member}/asks`, {
+          question,
+          options: [{ label: "Yes" }, { label: "No" }],
+        });
         await seed(key, { prototype: { name: "Prototype" } });
         const saved = await prints(
           key,
@@ -305,20 +310,32 @@ describe.skipIf(!dispatchStackEnabled)(
           "--wait-for-milestone",
           "prototype",
           "--wait-for-issue",
-          member
+          member,
+          "--wait-for-ask",
+          ask.id
         );
         expect(saved).toContain("waits for milestones prototype");
         expect(saved).toContain(`waits for issues ${member}`);
+        expect(saved).toContain(`waits for asks ${ask.id}`);
         const listed = await prints(key, "list", `issues ${member}`);
         expect(listed).toContain("waits for milestones prototype");
         expect(listed).toContain(`waits for issues ${member}`);
+        expect(listed).toContain(`waits for asks ${ask.id}`);
         const stored = (await read(key)).milestones.find((row) => row.id === "first-eval");
         expect(stored?.issues).toEqual([member]);
-        expect(stored?.waits_for).toMatchObject({ milestones: ["prototype"], issues: [member] });
+        expect(stored?.waits_for).toMatchObject({
+          milestones: ["prototype"],
+          issues: [member],
+          asks: [ask.id],
+        });
+        expect(stored?.ask_details).toMatchObject([
+          { id: ask.id, title: question, state: "open", issue_key: member },
+        ]);
         await prints(key, "set", "Updated first-eval", ...id, "--clear-issues", "--clear-waits");
         const cleared = (await read(key)).milestones.find((row) => row.id === "first-eval");
         expect(cleared?.issues).toEqual([]);
-        expect(cleared?.waits_for).toMatchObject({ milestones: [], issues: [] });
+        expect(cleared?.waits_for).toMatchObject({ milestones: [], issues: [], asks: [] });
+        expect(cleared?.ask_details).toEqual([]);
       }, 5_000);
 
       test("set, list, move and clear an expected delivery time", async () => {

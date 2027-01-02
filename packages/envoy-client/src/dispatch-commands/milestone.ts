@@ -28,6 +28,10 @@ function showMilestone(row: MilestoneRead): string {
       parts.push(`waits for milestones ${waits.milestones.join(", ")}`);
     if (waits.issues.length > 0) parts.push(`waits for issues ${waits.issues.join(", ")}`);
     if (waits.omitted_issues > 0) parts.push(`${waits.omitted_issues} waiting issues omitted`);
+    const asks = waits.asks ?? [];
+    if (asks.length > 0) parts.push(`waits for asks ${asks.join(", ")}`);
+    const omittedAsks = waits.omitted_asks ?? 0;
+    if (omittedAsks > 0) parts.push(`${omittedAsks} waiting asks omitted`);
   }
   if (row.expected_at) {
     parts.push(`expected delivery ${row.expected_at}`);
@@ -55,8 +59,10 @@ export async function milestoneCommand(context: CommandContext): Promise<Dispatc
   );
   const waitForMilestones = optionalStringArray(args, "wait_for_milestones");
   const waitForIssues = optionalStringArray(args, "wait_for_issues");
+  const waitForAsks = optionalStringArray(args, "wait_for_asks");
   const clearWaits = args["clear_waits"] === true;
-  const hasWaits = waitForMilestones !== undefined || waitForIssues !== undefined;
+  const hasWaits =
+    waitForMilestones !== undefined || waitForIssues !== undefined || waitForAsks !== undefined;
   const expectedAt = optionalString(args, "expected_at");
   const clearExpected = args["clear_expected"] === true;
   const expectedChange = clearExpected ? null : expectedAt;
@@ -77,7 +83,7 @@ export async function milestoneCommand(context: CommandContext): Promise<Dispatc
   }
   if (clearWaits && hasWaits) {
     throw new ToolInputError("dispatch_milestone", [
-      "Use --clear-waits on its own or give the waits to keep with --wait-for-milestone or --wait-for-issue.",
+      "Use --clear-waits on its own or give the waits to keep with --wait-for-milestone, --wait-for-issue or --wait-for-ask.",
     ]);
   }
   if (clearExpected && expectedAt !== undefined) {
@@ -114,7 +120,13 @@ export async function milestoneCommand(context: CommandContext): Promise<Dispatc
         ? Object.fromEntries(setFields.map((field) => [field, args[field]]))
         : {}),
       ...(hasWaits || clearWaits
-        ? { waits_for: { milestones: waitForMilestones ?? [], issues: waitForIssues ?? [] } }
+        ? {
+            waits_for: {
+              milestones: waitForMilestones ?? [],
+              issues: waitForIssues ?? [],
+              asks: waitForAsks ?? [],
+            },
+          }
         : {}),
       ...(expectedChange === undefined ? {} : { expected_at: expectedChange }),
       ...(action === "done" || action === "reopen" ? { done: action === "done" } : {}),
