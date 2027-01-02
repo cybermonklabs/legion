@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -28,6 +29,9 @@ func TestAKeyColumnComesWithTheReadRolesRight(t *testing.T) {
 	migrations := slices.DeleteFunc(slices.Clone(shippedMigrations(t)), func(m pgmigrate.Migration) bool { return m.Baseline != nil || m.Name < slices.Min(named) })
 	st := openMigratedTestStore(t, migrationBefore(t, migrations[0].Version))
 	before := readUnreadColumns(t, st.Pool, "the migrations before "+migrations[0].Name)
+	var scripts, reads int
+	var migrationWall, censusWall, migrationAcquire, censusAcquire time.Duration
+	var migrationOpens, censusOpens int64
 	controlled := false
 	for _, migration := range migrations {
 		if migration.Name == control {
@@ -51,16 +55,31 @@ func TestAKeyColumnComesWithTheReadRolesRight(t *testing.T) {
 		if migration.NonTransactional {
 			statements = pgmigrate.Statements(migration.SQL)
 		}
+		beforeMigration := st.Pool.Stat()
+		migrationStarted := time.Now()
 		for _, statement := range statements {
 			execScript(t, t.Context(), st, "apply "+migration.Name, statement)
 		}
+		migrationWall += time.Since(migrationStarted)
+		afterMigration := st.Pool.Stat()
+		migrationOpens += afterMigration.NewConnsCount() - beforeMigration.NewConnsCount()
+		migrationAcquire += afterMigration.AcquireDuration() - beforeMigration.AcquireDuration()
+		scripts += len(statements)
+		censusStarted := time.Now()
 		unread := readUnreadColumns(t, st.Pool, migration.Name)
+		censusWall += time.Since(censusStarted)
+		afterCensus := st.Pool.Stat()
+		censusOpens += afterCensus.NewConnsCount() - afterMigration.NewConnsCount()
+		censusAcquire += afterCensus.AcquireDuration() - afterMigration.AcquireDuration()
+		reads++
 		fresh := slices.DeleteFunc(slices.Clone(unread), func(column string) bool { return slices.Contains(before, column) })
 		if len(fresh) != 0 && slices.Contains(named, migration.Name) {
 			t.Errorf("%s adds %v and gives dispatch_reader no right to read them", migration.Name, fresh)
 		}
 		before = unread
 	}
+	t.Logf("COLUMN_RIGHTS_CONNECTIONS migrations=%d scripts=%d censuses=%d migration-new=%d census-new=%d migration-wall=%s census-wall=%s migration-acquire=%s census-acquire=%s",
+		len(migrations), scripts, reads, migrationOpens, censusOpens, migrationWall, censusWall, migrationAcquire, censusAcquire)
 	if !controlled {
 		t.Errorf("no migration is named %s, so the control did not run", control)
 	}
