@@ -802,6 +802,7 @@ func (s *server) startRefusals(routes []core.ApiRoute) []string {
 	refuse("api.Register: the route table holds a route that states TargetsPathIssue and is no comment create: ", requestkit.MisplacedIssueTargets(routes))
 	refuse("api.Register: the route table holds a write that doesn't say what its kept answer names (KeptAnswer): ", unstatedKeptAnswers(routes))
 	refuse("api.Register: the route table holds a write whose kept answer names an issue or a project and that answers from a record too: ", recoveredNamingWrites(routes))
+	refuse("api.Register: the route table holds a write that says its binding judges each repeat (KeptJudged) and has no AuthorizeStoredSuccess: ", unjudgedRepeats(routes))
 	return refused
 }
 
