@@ -851,7 +851,8 @@ The listener's other calls on the bucket are the bucket stream's info, create an
 that is a subject's reach.
 The same grants hold the `envoy_last_seen` bucket, every session's last-seen record: the bucket stream's info, create and update, and a write and a read by key of every session's `seen.*` record (`natsgrant.LastSeen`).
 A hub's users gain it only when envoy-infra renders their grant again; a pod whose grant lacks it serves all the same, keeping last-seen in its own process, and opens the bucket once the grant carries it ("Start" above).
-The grant reads each of the listener's other buckets by key too, a direct get on the key's own subject, and on every bucket but `envoy_presence` it refuses a get by revision, a direct get on the stream's bare subject.
+The grant reads each of the listener's other buckets but `envoy_presence` by key too, a direct get on the key's own subject, and refuses a get by revision there, a direct get on the stream's bare subject.
+On `envoy_presence` it is the other way round: the grant refuses the direct get on a key's own subject, so the listener reads a key from the stream's leader, by a stream message get, and it allows the direct get on the bare subject, which reads many keys at once.
 So the listener reads back each write it must stamp, the lease's acquiring write and a session registration in `envoy_sessions`, by key, and counts it as its own only at the revision it wrote;
 another revision there means a newer write landed first, except that a registration's read back that finds an older revision or no record, which a copy behind the stream's leader can answer, reads the key again from the leader, a stream message get the grant holds on `envoy_sessions` (`session.SessionRegistry`'s `recordSeen`).
 A grant that allows the bucket and refuses the machine's lease key gives no delivery without a lease: the listener tries the key again and stays not ready.
