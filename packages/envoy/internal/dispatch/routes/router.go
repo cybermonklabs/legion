@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -203,6 +204,10 @@ var addressWords = sync.OnceValue(func() *logform.Words {
 	for _, route := range api.DeclaredRoutes() {
 		patterns = append(patterns, route.Pattern)
 	}
+	for route := range EndedV2Routes {
+		_, pattern, _ := strings.Cut(route, " ")
+		patterns = append(patterns, pattern)
+	}
 	return logform.WordsOf(patterns...)
 })
 
@@ -213,7 +218,7 @@ func (r *router) writeNoRoute(w http.ResponseWriter, req *http.Request) {
 	call := req.Method + " " + req.URL.Path
 	code, message, hint := apicode.NotFound, "no route for "+call, "GET /api/v2 lists every route"
 	successor, endedV2 := r.ctx.endedV2.successorOf(req)
-	endedV1 := underAPIV1(req) && !awaitsAPIV1Route(req)
+	endedV1 := underAPIV1(req)
 	switch {
 	case endedV2:
 		code = apicode.APIRouteEnded

@@ -23,6 +23,7 @@ import {
   type AgentStreamWorkEnd,
   agentStreamPlanUpdate,
   TOOL_STARTS_KEPT,
+  WAITING_RESULTS_KEPT,
 } from "./agent-stream-tools";
 
 const SUBJECT = "agentstream.s1.frames";
@@ -709,7 +710,9 @@ describe("a call whose work runs on in the background", () => {
     | { readonly result: string; readonly at: number; readonly work: readonly string[] }
     | { readonly ended: AgentStreamWorkEnd }
     | { readonly listed: readonly AgentStreamHostJob[] }
-    | { readonly settled: readonly AgentStreamHostJob[] };
+    | { readonly settled: readonly AgentStreamHostJob[] }
+    | { readonly clock: number }
+    | { readonly over: true };
 
   const background: AgentStreamToolDescriber = {
     ...execute,
@@ -724,7 +727,11 @@ describe("a call whose work runs on in the background", () => {
     status,
   });
   const run = (steps: readonly Step[], starts?: ReadonlyMap<string, number>) => {
-    const { published, publisher } = harness({ ...background, started: (id) => starts?.get(id) });
+    const { advance, published, publisher } = harness({
+      ...background,
+      started: (id) => starts?.get(id),
+    });
+    let clock = 1_000;
     for (const step of steps) {
       if ("result" in step) {
         publisher.record(
@@ -734,7 +741,11 @@ describe("a call whose work runs on in the background", () => {
         );
       } else if ("ended" in step) publisher.workEnded(SUBJECT, [step.ended]);
       else if ("listed" in step) publisher.hostJobs(SUBJECT, () => step.listed, true);
-      else publisher.hostJobs(SUBJECT, () => step.settled);
+      else if ("settled" in step) publisher.hostJobs(SUBJECT, () => step.settled);
+      else if ("clock" in step) {
+        advance(step.clock - clock);
+        clock = step.clock;
+      } else publisher.endWork(SUBJECT);
     }
     const read = (frames: readonly AgentStreamFrame[]) => {
       const rows: Record<string, readonly string[]> = {};
@@ -758,6 +769,7 @@ describe("a call whose work runs on in the background", () => {
     status: AgentStreamWorkEnd["status"] = "completed",
     endedAt?: number
   ) => ({ ended: { at, id, status, ...(endedAt !== undefined && { endedAt }) } });
+  const over = (at: number) => [{ clock: at }, { over: true }] as const;
 
   test.each([
     [
@@ -900,6 +912,58 @@ describe("a call whose work runs on in the background", () => {
       { c1: ["in_progress@60"], c2: ["in_progress@100", "failed@900"] },
       { c1: ["in_progress@60"], c2: ["failed@900"] },
     ],
+    [
+      "reads incomplete from the session's end, and gives way live to a recorded end of its run that comes after it",
+      [
+        started("c1"),
+        started("c2"),
+        ...over(500),
+        end("job-c1", 1_500),
+        end("job-c2", 1_600, "failed", 400),
+      ],
+      {
+        c1: ["in_progress@60", "incomplete@500", "completed@1500"],
+        c2: ["in_progress@60", "incomplete@500", "failed@400"],
+      },
+      { c1: ["completed@1500"], c2: ["failed@400"] },
+    ],
+    [
+      "keeps a recorded end that came before the session's end",
+      [started("c1"), end("job-c1", 90), ...over(500)],
+      { c1: ["in_progress@60", "completed@90"] },
+      { c1: ["completed@90"] },
+    ],
+    [
+      "keeps each run's end when its job's id runs again: neither a session's end nor a recorded end of one run ends the other",
+      [
+        started("c1"),
+        ...over(500),
+        { at: 700, result: "c2", work: ["job-c1"] },
+        ...over(1_200),
+        { ended: { at: 1_500, id: "job-c1", startedAt: 650, status: "completed" } },
+      ],
+      {
+        c1: ["in_progress@60", "incomplete@500"],
+        c2: ["in_progress@700", "incomplete@1200", "completed@1500"],
+      },
+      { c1: ["incomplete@500"], c2: ["completed@1500"] },
+    ],
+    [
+      "takes the end the host's list gives after the session's end, also when the list is read on a restart",
+      [
+        started("c1"),
+        started("c2"),
+        ...over(500),
+        { clock: 1_000 },
+        { listed: [{ ...job("job-c1", 55, "completed"), endedAt: 800 }] },
+        { settled: [{ ...job("job-c2", 55, "failed"), endedAt: 900 }] },
+      ],
+      {
+        c1: ["in_progress@60", "incomplete@500", "completed@800"],
+        c2: ["in_progress@60", "incomplete@500", "failed@900"],
+      },
+      { c1: ["completed@800"], c2: ["failed@900"] },
+    ],
   ] as const)("%s", (_name, steps, live, replay) => {
     expect(run(steps)).toEqual({ live, replay });
   });
@@ -972,8 +1036,18 @@ describe("a call whose work runs on in the background", () => {
     expect(wrong.slice(0, 2)).toEqual([]);
   });
 
-  test("when more calls wait than the ring holds, a call that ended leaves them before one that runs, which still ends live", () => {
-    const more = AGENT_STREAM_LIMITS.historyMessages - 1;
+  test("while more calls run than the ring holds, the oldest of them still ends live", () => {
+    const steps = Array.from({ length: AGENT_STREAM_LIMITS.historyMessages + 1 }, (_, index) =>
+      started(`c${index}`)
+    );
+    expect(run([...steps, end("job-c0", 300)]).live.c0).toEqual([
+      "in_progress@60",
+      "completed@300",
+    ]);
+  });
+
+  test("when more calls wait than the publisher keeps, a call that ended leaves them before one that runs, which still ends live", () => {
+    const more = WAITING_RESULTS_KEPT - 1;
     const steps = [
       started("c0"),
       started("c1"),

@@ -1,9 +1,8 @@
 import { useLocation } from "react-router-dom";
-
+import { COMPACT_VIEWPORT_QUERY, useMediaQuery } from "../../hooks/useDialog";
 import { useConversationHere } from "../conversation-tree/tree-here";
 import { type MarginDrawer, useMarginDrawer } from "../issue-page/margin-slot";
 import { routeHasMargin } from "../refs/page-routes";
-import { COMPACT_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { clampMarginWidth, DEFAULT_MARGIN_WIDTH } from "./margin-width";
 
 export const MARGIN_COLUMN_CLASS = "xl:relative xl:order-3 xl:block xl:shrink-0";

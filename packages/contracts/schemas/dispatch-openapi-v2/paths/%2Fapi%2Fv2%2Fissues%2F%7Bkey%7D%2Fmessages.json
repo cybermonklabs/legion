@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "List an issue's message threads, oldest first: the root messages of the issue, a targeted one listed like any other. Each thread is one row: its root message's own fields at top level, with the root's delivery attempts in deliveries, and replies, every message replying to it, oldest first, each with its own attempts. limit 1 to 200 (default 50) and offset; {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
+    "description": "List an issue's message threads, oldest first: the root messages of the issue, a targeted one listed like any other. It holds a post that was a message, a post to a recipient that came through a message route, and a person's comment on the issue that names one recipient alone, with a delivery; every other comment is on GET /api/v2/issues/{key}/comments alone. Each thread is one row: its root message's own fields at top level, with the root's delivery attempts in deliveries, and replies, every message replying to it, oldest first, each with its own attempts. limit 1 to 200 (default 50) and offset; {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
     "operationId": "getApiV2IssuesByKeyMessages",
     "parameters": [
       {
@@ -343,7 +343,6 @@
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
-      "RECOVERY_UNREADABLE": 503,
       "REQUEST_BODIES_BUSY": 503,
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,

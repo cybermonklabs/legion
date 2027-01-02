@@ -287,6 +287,14 @@ const (
 	// the caller's authorization, establish the current CI attempt, or make, read or keep its check
 	// subscription, so it returned no settlement; the caller waits again.
 	CodeCheckWaitUnavailable = "check_wait_unavailable"
+	// CodeCheckWaitsCallerFull: the caller, one person or service, holds the most open
+	// GET /v1/github/checks/wait waits that the listener serves one caller, so the listener opened
+	// no wait for this request; the caller asks again after the answer's Retry-After.
+	CodeCheckWaitsCallerFull = "check_waits_caller_full"
+	// CodeCheckWaitsFull: the listener holds the most open GET /v1/github/checks/wait waits that it
+	// serves, so it opened no wait for this request; the caller asks again after the answer's
+	// Retry-After.
+	CodeCheckWaitsFull = "check_waits_full"
 )
 
 // IsCode reports whether code is one of the codes above, which are every code a listener writes.
@@ -340,6 +348,8 @@ var codes = map[string]struct{}{
 	CodePathElsewhere:             {},
 	CodePathUnknown:               {},
 	CodeCheckWaitUnavailable:      {},
+	CodeCheckWaitsCallerFull:      {},
+	CodeCheckWaitsFull:            {},
 }
 
 const (

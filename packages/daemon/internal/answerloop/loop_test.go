@@ -1612,6 +1612,73 @@ func TestAReplyARetryMayPostIsKeptForALaterPass(t *testing.T) {
 	}
 }
 
+func TestAnAnswerToAMessageAtAnEndedAddressIsPostedOnItsComment(t *testing.T) {
+	const ended = `{"code":"API_ROUTE_ENDED","error":"this address of Dispatch's API ended"}`
+	message := func(issue, target any) intake.Handoff {
+		event := person
+		var key *string
+		if named, ok := issue.(string); ok {
+			key = &named
+		}
+		return dispatchHandoff("ses_tester", frame("message.created", event, key,
+			map[string]any{"id": "m-1", "issue_key": issue, "body": "Why plum?", "target": target}, map[string]any{"attempt": 2, "mode": "btw"}))
+	}
+	for _, tc := range []struct {
+		name   string
+		asked  intake.Handoff
+		target string
+	}{
+		{"a message to the agent's session", message("LEGION-9", "session:ses_tester"), "session:ses_tester"},
+		{"a message to the agent's role", message("LEGION-9", "role:"+string(testerToken)), "role:" + string(testerToken)},
+		{"a message on the conversation page", message(nil, "session:ses_tester"), "session:ses_tester"},
+		{"a message whose event names no target", message("LEGION-9", nil), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			r.conversation("ses_tester", testerToken, 0)
+			stand := newStandIn(t, func(w http.ResponseWriter, req request) {
+				w.Header().Set("Content-Type", "application/json")
+				if strings.HasPrefix(req.Path, "/api/v2/messages/") {
+					w.WriteHeader(http.StatusGone)
+					_, _ = w.Write([]byte(ended))
+					return
+				}
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write([]byte(`{"id":"reply"}`))
+			})
+			var logs bytes.Buffer
+			r.cfg.Log = slog.New(slog.NewJSONHandler(&logs, nil))
+			r.cfg.Dispatch = dispatch.New(stand.URL, dispatchtest.Contract, dispatch.BearerTransport("dispatch-token", nil))
+			r.restart()
+			r.receive(tc.asked)
+			r.drain()
+			q := r.only()
+			agent := map[string]any{"kind": "session", "id": "ses_tester"}
+			text := "Plum, from Why plum?\n\n" + intake.AnswerMarker + q.ID + " -->"
+			want := []request{{"POST", "/api/v2/messages/m-1/replies", map[string]any{"actor": agent, "attempt": float64(2), "body": text}}}
+			if tc.target != "" {
+				want = append(want, request{"POST", "/api/v2/comments/m-1/replies",
+					map[string]any{"actor": agent, "attempt": float64(2), "target": tc.target, "body": text}})
+			}
+			if got := stand.posts(); !reflect.DeepEqual(got, want) {
+				t.Fatalf("Dispatch posts:\n%s\nwant:\n%s", describe(got), describe(want))
+			}
+			if tc.target != "" {
+				if q.State != store.QuestionPosted || len(r.rec.passed) != 0 {
+					t.Fatalf("question = %s, passed on %+v; want it posted and nothing passed on", q.State, r.rec.passed)
+				}
+				return
+			}
+			if q.State != store.QuestionDropped || len(r.rec.passed) != 1 || r.rec.passed[0].Reason != string(ReasonPostRefused) {
+				t.Fatalf("question = %s, passed on %+v; want it passed on once as post_refused", q.State, r.rec.passed)
+			}
+			if !strings.Contains(logs.String(), "answer Dispatch message m-1 as a comment: the message's event names no target") {
+				t.Fatalf("log = %s; want the message and its missing target named", logs.String())
+			}
+		})
+	}
+}
+
 func issueMention(id string) (intake.Handoff, string) {
 	return dispatchHandoff("ses_tester", frame("comment.created", person, new("LEGION-9"),
 		map[string]any{"id": id, "issue_key": "LEGION-9", "body": "@tester why " + id + "?"},

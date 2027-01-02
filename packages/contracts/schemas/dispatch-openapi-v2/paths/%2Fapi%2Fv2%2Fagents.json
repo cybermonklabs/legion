@@ -183,6 +183,7 @@
       "min_limit": 0
     },
     "x-refusal-codes": {
+      "ACTOR_SESSION_MISMATCH": 403,
       "APPROVE_ONLY_TOKEN": 403,
       "ASSIGNMENTS_UNAVAILABLE": 503,
       "ASSIGNMENT_FENCING": 503,
