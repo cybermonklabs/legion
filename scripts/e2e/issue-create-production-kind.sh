@@ -50,6 +50,7 @@ else
   fi
   [[ $image == *@sha256:* ]] || { echo 'the head worker image must be named by digest' >&2; exit 2; }
 fi
+driver_image=${image_id:-$image}
 control_commit=54ed7d627a989ab343bead5a5b2dc527861b2267
 project=ICPROBE
 person=kind-proof-operator@example.com
@@ -139,6 +140,17 @@ if [ -n "$local_image" ]; then
     ([.status.id] + [.status.repoDigests[]? | sub("^.*@"; "")] | any(. == $id)) or
     ($spec.rootfs.diff_ids == $docker.RootFS.Layers and $spec.created == $docker.Created and $spec.config == $docker.Config)
   ' <<<"$node_image_info" >/dev/null || fail 'kind loaded a different worker image'
+  loaded_tag=$(jq -er --arg suffix ":$head" '
+    [.status.repoTags[]? | select(endswith($suffix))] |
+    if length == 1 then .[0] else empty end
+  ' <<<"$node_image_info") || fail 'kind did not report one worker tag for the checkout commit'
+  manifest_digest=$(kind_sandbox_deadline 120 docker exec "$kind_node" ctr -n k8s.io images ls |
+    awk -v ref="$loaded_tag" '$1 == ref { print $3 }') || fail 'cannot read the worker manifest digest from kind'
+  [[ $manifest_digest =~ ^sha256:[0-9a-f]{64}$ ]] || fail 'kind did not report one worker manifest digest'
+  image="${loaded_tag%:*}@$manifest_digest"
+  kind_sandbox_deadline 120 docker exec "$kind_node" ctr -n k8s.io images tag "$loaded_tag" "$image" >/dev/null ||
+    fail 'cannot add the digest reference for the local worker image'
+  kind_sandbox_await_image "$kind_node" "$image" || fail 'the kind node does not resolve the local worker digest'
 else
   kind_sandbox_load_image "$image"
 fi
@@ -218,7 +230,7 @@ docker run --rm --name "$kind_cluster-driver" --network "container:$pg" --user "
   -e LEGION_E2E_SCOPE_OTHER_DAEMON_TOKEN_FILE="$other_daemon_token" -e LEGION_E2E_ISSUE_CREATE_SCOPE_BUNDLE="$scope_bundle" \
   -e LEGION_E2E_ISSUE_CREATE_SCOPE_CONTROL="$scope_control" \
   -e LEGION_E2E_RACE="${LEGION_E2E_RACE:-}" \
-  -e GOFLAGS="${GOFLAGS:-}" -e CGO_ENABLED=1 --entrypoint /bin/bash "$image" -c \
+  -e GOFLAGS="${GOFLAGS:-}" -e CGO_ENABLED=1 --entrypoint /bin/bash "$driver_image" -c \
   'set -euo pipefail; root=$1; test=$2; . "$root/scripts/e2e/lib/live-rig.sh"; live_rig_proof "issue-create production" issue-create-production "^$test\$" "$ISSUE_CREATE_PRODUCTION_EVIDENCE_DIR" pass standin' \
   issue-create-production "$root" "$test"
 proof=$evidence/proof.log
@@ -250,6 +262,7 @@ if [ "$scope" = false ] && [ -n "${ISSUE_CREATE_PRODUCTION_SUMMARY:-}" ]; then
   [[ $listener_sha =~ ^[0-9a-f]{40}$ && $grants_sha =~ ^[0-9a-f]{40}$ ]] ||
     fail 'the listener and grants evidence must name full source commits'
   jq -en --arg sha "$head" --arg project "$project" --arg image_id "${image_id:-${image##*@}}" \
+    --arg worker_digest "${image##*@}" \
     --arg control "$control_commit" --arg patch_sha256 "$control_patch_digest" \
     --arg listener "$listener_sha" --arg grants "$grants_sha" \
     --argjson registrations "$registrations" --argjson tests "$evidence_cases" \
@@ -264,7 +277,8 @@ if [ "$scope" = false ] && [ -n "${ISSUE_CREATE_PRODUCTION_SUMMARY:-}" ]; then
       ($old[0].probe_key | issue_key) as $probe |
       ($new[0].controller_key | issue_key) as $created |
       ($new[0].controller_session | actor_session) as $session |
-      {sha: $sha, project: $project, worker_image_id: $image_id, daemon_sha: $sha, broker_sha: $sha,
+      {sha: $sha, project: $project, worker_image_id: $image_id, worker_digest: $worker_digest,
+        daemon_sha: $sha, broker_sha: $sha,
         listener_sha: $listener, grants_sha: $grants, broker_registrations: $registrations, tests: $tests,
         control: {dispatch_sha: $control, patch_sha256: $patch_sha256, probe_issue: $probe,
           probe_done: true, checks: ($old[0] | verdicts)},
