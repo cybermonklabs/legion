@@ -468,7 +468,7 @@ async function startSession(
       }
       return new Response("unavailable", { status: 503 });
     }
-    const accept = url.pathname.match(/^\/api\/v1\/messages\/([^/]+)\/deliveries\/(\d+)\/accept$/);
+    const accept = url.pathname.match(/^\/api\/v2\/messages\/([^/]+)\/deliveries\/(\d+)\/state$/);
     if (accept !== null) {
       const messageID = accept[1] as string;
       const stored = sends.get(messageID);
@@ -504,7 +504,7 @@ async function startSession(
         replies: [],
       });
     }
-    if (/^\/api\/v1\/messages\/[^/]+\/reply$/.test(url.pathname)) {
+    if (/^\/api\/v2\/messages\/[^/]+\/replies$/.test(url.pathname)) {
       return Response.json({}, { status: 201 });
     }
     if (url.pathname === "/v1/messages/send") {
@@ -895,12 +895,13 @@ export default function (pi) {
       return until(
         what,
         () =>
-          requests.find((request) => request.path === `/api/v1/messages/${messageID}/reply`)?.body,
+          requests.find((request) => request.path === `/api/v2/messages/${messageID}/replies`)
+            ?.body,
         closed
       );
     },
     replied(messageID) {
-      return requests.some((request) => request.path === `/api/v1/messages/${messageID}/reply`);
+      return requests.some((request) => request.path === `/api/v2/messages/${messageID}/replies`);
     },
     async lateBtw(label) {
       const body = `BTW-${label}-${randomUUID().slice(0, 8)}`;

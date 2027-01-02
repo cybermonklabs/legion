@@ -448,6 +448,7 @@ function storedAttempt(
 type AcceptAnswer =
   | {
       readonly accepted: true;
+      readonly isRepeat?: true;
       readonly delivery?: "aside" | "steer";
       readonly body?: string | null;
     }
@@ -459,7 +460,7 @@ const acceptOnce =
   (count: number): AcceptAnswer =>
     count === 1
       ? { accepted: true, ...(body !== undefined && { body }) }
-      : { code: "ACCEPT_ALREADY_ACCEPTED", status: 409 };
+      : { accepted: true, isRepeat: true, ...(body !== undefined && { body }) };
 
 function acceptResponse(
   attempt: number,
@@ -479,6 +480,7 @@ function acceptResponse(
     ...storedAttempt(attempt, answer.delivery ?? "steer", messageID),
     accepted_as: "user_turn",
     session_id: sessionID,
+    ...(answer.isRepeat && { already_accepted: true }),
   };
   const body = answer.body === undefined ? DIRECT_MESSAGE_BODY : answer.body;
   return new Response(JSON.stringify(body === null ? accepted : { ...accepted, body }), {
@@ -607,9 +609,9 @@ async function bootDirectSession(
   const replyWaiters: { readonly count: number; readonly resolve: () => void }[] = [];
   globalThis.fetch = standInFetch(async (input, init) => {
     const url = new URL(input.toString());
-    if (url.pathname.startsWith("/api/v1/messages/")) {
+    if (/^\/api\/v[12]\/messages\//.test(url.pathname)) {
       const authorization = new Headers(init?.headers).get("Authorization");
-      if ((init?.method ?? "GET") === "POST" && url.pathname.endsWith("/accept")) {
+      if (init?.method === "PUT" && url.pathname.endsWith("/state")) {
         const messageID = url.pathname.split("/").at(-4) ?? "";
         await options.beforeAccept?.(messageID);
         accepts.push({
@@ -635,7 +637,7 @@ async function bootDirectSession(
       }
       if (fromEndedRow()) return new Response(JSON.stringify({}), { status: 201 });
       posts.push(`${init?.method ?? "GET"} ${url.pathname}`);
-      if ((init?.method ?? "GET") === "POST" && url.pathname.endsWith("/reply")) {
+      if ((init?.method ?? "GET") === "POST" && url.pathname.endsWith("/replies")) {
         replies.push({ body: JSON.parse(init?.body?.toString() ?? "null"), path: url.pathname });
         for (const waiter of replyWaiters.splice(0)) {
           if (replies.length >= waiter.count) waiter.resolve();
@@ -657,7 +659,7 @@ async function bootDirectSession(
       const id = url.pathname.split("/").at(-1) ?? "";
       const send = stored.get(id);
       if (send !== undefined) {
-        const isAnswered = replies.some(({ path }) => path.endsWith(`/${id}/reply`));
+        const isAnswered = replies.some(({ path }) => path.endsWith(`/${id}/replies`));
         return Response.json(storedMessage(id, send, isAnswered, options.sessionID));
       }
       return Response.json({ code: "NOT_FOUND", error: "message not found" }, { status: 404 });
@@ -1755,7 +1757,7 @@ describe("the live view's stop", () => {
       const { error } = z.object({ error: z.string() }).parse(replies[0]?.body);
       expect(replies).toEqual([
         {
-          path: `/api/v1/messages/${refused}/reply`,
+          path: `/api/v2/messages/${refused}/replies`,
           body: {
             actor: { id: session, kind: "session" },
             attempt: 1,
@@ -1879,7 +1881,7 @@ describe("the live view's stop", () => {
       expect(inputs).toHaveLength(100);
       expect(replies).toEqual([
         {
-          path: `/api/v1/messages/${shellID}/reply`,
+          path: `/api/v2/messages/${shellID}/replies`,
           body: {
             actor: { id: session, kind: "session" },
             attempt: 1,
@@ -1949,11 +1951,11 @@ describe("the live view's stop", () => {
       await settled("the pre-accept refusal of the shell-looking model input", replied(1));
       expect(posts).toEqual([
         `GET /api/v1/messages/${refused}`,
-        `POST /api/v1/messages/${refused}/reply`,
+        `POST /api/v2/messages/${refused}/replies`,
       ]);
       expect(replies).toEqual([
         {
-          path: `/api/v1/messages/${refused}/reply`,
+          path: `/api/v2/messages/${refused}/replies`,
           body: {
             actor: { id: session, kind: "session" },
             attempt: 1,
@@ -2018,7 +2020,7 @@ describe("the live view's stop", () => {
     expect(inputs).toHaveLength(100);
     expect(replies).toHaveLength(refused.length);
     for (const messageID of refused) {
-      const path = `/api/v1/messages/${messageID}/reply`;
+      const path = `/api/v2/messages/${messageID}/replies`;
       expect(replies.filter((reply) => reply.path === path)).toEqual([
         {
           path,
@@ -3712,8 +3714,8 @@ describe("envoy OMP extension", () => {
         )
       ).toBe("accepts");
       expect(accepts.map((accept) => accept.path)).toEqual([
-        `/api/v1/messages/${NEXT_MESSAGE_ID}/deliveries/1/accept`,
-        `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
+        `/api/v2/messages/${NEXT_MESSAGE_ID}/deliveries/1/state`,
+        `/api/v2/messages/${DIRECT_MESSAGE_ID}/deliveries/1/state`,
       ]);
       expect(sends).toEqual([]);
       expect(repliesFor("received")).toEqual(["card", "first", "second"]);
@@ -3821,7 +3823,7 @@ describe("envoy OMP extension", () => {
       expect(unhandled).toEqual([]);
       expect(sends.map((send) => send.content)).toEqual([...bodies.values()]);
       expect(accepts.map((accept) => accept.path)).toEqual(
-        [...bodies.keys()].map((id) => `/api/v1/messages/${id}/deliveries/1/accept`)
+        [...bodies.keys()].map((id) => `/api/v2/messages/${id}/deliveries/1/state`)
       );
       expect(repliesFor("nak")).toEqual([]);
     } finally {
@@ -3930,7 +3932,7 @@ describe("envoy OMP extension", () => {
     expect(held?.at).toBeLessThan(times.saved);
     expect(free?.at).toBeGreaterThan(times.saved);
     expect(delivery.sends).toEqual([DIRECT_MESSAGE_BODY]);
-    expect(delivery.accepts).toEqual([`/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`]);
+    expect(delivery.accepts).toEqual([`/api/v2/messages/${DIRECT_MESSAGE_ID}/deliveries/1/state`]);
     expect(delivery.answers).toEqual(["received"]);
   });
 
@@ -3944,7 +3946,7 @@ describe("envoy OMP extension", () => {
     expect(after.map(({ count }) => count).at(-1)).toBe(0);
     expect(after.every(({ at, count }) => at > times.saved && Number(count) < 3)).toBe(true);
     expect(delivery.accepts.toSorted()).toEqual(
-      messages.map((id) => `/api/v1/messages/${id}/deliveries/1/accept`)
+      messages.map((id) => `/api/v2/messages/${id}/deliveries/1/state`)
     );
     expect(delivery.answers).toEqual(["received", "received", "received"]);
   });
@@ -3995,7 +3997,7 @@ describe("envoy OMP extension", () => {
       }
     };
     const accepted = (index: number) =>
-      accepts.filter(({ path }) => path === `/api/v1/messages/${id(index)}/deliveries/1/accept`)
+      accepts.filter(({ path }) => path === `/api/v2/messages/${id(index)}/deliveries/1/state`)
         .length;
     const push = fixture.entries.push;
     const unsaved = Promise.withResolvers<void>();
@@ -4334,7 +4336,7 @@ describe("envoy OMP extension", () => {
         await settled("the accepted Send's reply", replied(1));
         expect(replies).toEqual([
           {
-            path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
+            path: `/api/v2/messages/${DIRECT_MESSAGE_ID}/replies`,
             body: {
               actor: { id: "ses_delivery", kind: "session" },
               attempt: 1,
@@ -4355,7 +4357,7 @@ describe("envoy OMP extension", () => {
       const queued = window === "behind a held card";
       const slug = queued ? "btw-return-queued" : "btw-return-reading";
       const body = `Can this ship? (${slug})`;
-      const replyPath = `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`;
+      const replyPath = `/api/v2/messages/${DIRECT_MESSAGE_ID}/replies`;
       const reading = Promise.withResolvers<void>();
       const releaseRead = Promise.withResolvers<void>();
       const acceptingNext = Promise.withResolvers<void>();
@@ -4530,7 +4532,7 @@ describe("envoy OMP extension", () => {
         await clock.stepping("the host to leave", left, 60_000);
         expect(await outage.pass(clock, replies)).toEqual([
           {
-            path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
+            path: `/api/v2/messages/${DIRECT_MESSAGE_ID}/replies`,
             body: {
               actor: { id: "ses_delivery", kind: "session" },
               attempt: 1,
@@ -4553,8 +4555,8 @@ describe("envoy OMP extension", () => {
     const replyingSend = Promise.withResolvers<void>();
     const releaseReply = Promise.withResolvers<void>();
     const asideBody = "The aside Dispatch confirmed";
-    const sendReply = `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`;
-    const asideReply = `/api/v1/messages/${NEXT_MESSAGE_ID}/reply`;
+    const sendReply = `/api/v2/messages/${DIRECT_MESSAGE_ID}/replies`;
+    const asideReply = `/api/v2/messages/${NEXT_MESSAGE_ID}/replies`;
     let host = "ses_delivery";
     let started = false;
     let sendAccepted = false;
@@ -4782,7 +4784,7 @@ describe("envoy OMP extension", () => {
         expect(readFileSync(output, "utf8")).toBe("once\n");
         expect(resumed.replies).toEqual([
           {
-            path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
+            path: `/api/v2/messages/${DIRECT_MESSAGE_ID}/replies`,
             body: {
               actor: { kind: "session", id: "ses_delivery" },
               attempt: 1,
@@ -4792,7 +4794,7 @@ describe("envoy OMP extension", () => {
           },
         ]);
         expect(original.accepts.map(({ path }) => path)).toEqual([
-          `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
+          `/api/v2/messages/${DIRECT_MESSAGE_ID}/deliveries/1/state`,
         ]);
         if (resumed !== original) expect(resumed.accepts).toEqual([]);
         expect(resumed.inputs).toEqual([]);
@@ -4852,7 +4854,7 @@ describe("envoy OMP extension", () => {
           expect(accepts).toHaveLength(1);
           expect(replies).toEqual([
             {
-              path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
+              path: `/api/v2/messages/${DIRECT_MESSAGE_ID}/replies`,
               body: {
                 actor: { id: "ses_delivery", kind: "session" },
                 attempt: 1,
@@ -4882,7 +4884,7 @@ describe("envoy OMP extension", () => {
     const cwd = makeCommandDirectory();
     const slug = "confirmed-shell-unreturned-deadline";
     const body = "!touch ran";
-    const replyPath = `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`;
+    const replyPath = `/api/v2/messages/${DIRECT_MESSAGE_ID}/replies`;
     const broker = stubBroker(slug);
     try {
       const { session, answers, confirmedAt, frame, inbox, release } = await queueConfirmedCommand(
@@ -5147,7 +5149,7 @@ describe("envoy OMP extension", () => {
     });
     const replyStarted = Promise.withResolvers<void>();
     const releaseReply = Promise.withResolvers<void>();
-    const replyPath = `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`;
+    const replyPath = `/api/v2/messages/${DIRECT_MESSAGE_ID}/replies`;
     const requests: { readonly search: string; readonly body: unknown }[] = [];
     const dispatchFetch = rowFetch();
     globalThis.fetch = standInFetch(async (input, init) => {
@@ -5317,10 +5319,10 @@ describe("envoy OMP extension", () => {
       expect(readFileSync(join(cwd, "runs"), "utf8")).toBe("once\n");
       expect(existsSync(join(other, "runs"))).toBe(false);
       expect(accepts.map(({ path }) => path)).toEqual([
-        `/api/v1/messages/${NEXT_MESSAGE_ID}/deliveries/1/accept`,
-        `/api/v1/messages/${following}/deliveries/1/accept`,
+        `/api/v2/messages/${NEXT_MESSAGE_ID}/deliveries/1/state`,
+        `/api/v2/messages/${following}/deliveries/1/state`,
       ]);
-      const replyPath = `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`;
+      const replyPath = `/api/v2/messages/${DIRECT_MESSAGE_ID}/replies`;
       expect(replies.filter(({ path }) => path === replyPath)).toEqual([
         {
           path: replyPath,
@@ -5427,7 +5429,7 @@ describe("envoy OMP extension", () => {
       );
       expect(original.replies).toEqual([
         {
-          path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
+          path: `/api/v2/messages/${DIRECT_MESSAGE_ID}/replies`,
           body: {
             actor: { kind: "session", id: "ses_delivery" },
             attempt: 1,
@@ -5454,7 +5456,7 @@ describe("envoy OMP extension", () => {
     const releaseFlush = Promise.withResolvers<void>();
     const posting = Promise.withResolvers<void>();
     const releaseReply = Promise.withResolvers<void>();
-    const replyPath = `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`;
+    const replyPath = `/api/v2/messages/${DIRECT_MESSAGE_ID}/replies`;
     let shouldHoldFlush = () => false;
     const { accepts, agent, context, fixture, inputs, replies } = await bootDirectSession(slug, {
       accept: (count) => ({ accepted: true, body: count === 1 ? body : DIRECT_MESSAGE_BODY }),
@@ -5509,8 +5511,8 @@ describe("envoy OMP extension", () => {
       expect(answers(returned)).toEqual(["received"]);
       expect(requests).toEqual([expect.any(String)]);
       expect(accepts.map(({ path }) => path)).toEqual([
-        `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
-        `/api/v1/messages/${NEXT_MESSAGE_ID}/deliveries/1/accept`,
+        `/api/v2/messages/${DIRECT_MESSAGE_ID}/deliveries/1/state`,
+        `/api/v2/messages/${NEXT_MESSAGE_ID}/deliveries/1/state`,
       ]);
 
       releaseReply.resolve();
@@ -10575,7 +10577,7 @@ describe("envoy OMP extension", () => {
               topics: [`notifications.role.${role}`],
             });
           }
-          if ((init?.method ?? "GET") === "POST" && path.endsWith("/reply")) {
+          if ((init?.method ?? "GET") === "POST" && path.endsWith("/replies")) {
             replies.push(JSON.parse(init?.body?.toString() ?? "null"));
           }
           return responseWithRegistration(input, init, {});
@@ -17375,7 +17377,7 @@ describe("envoy OMP extension", () => {
       if (path === "/v1/interests/subscribe") {
         registrations.push(JSON.parse(init?.body?.toString() ?? "{}"));
       }
-      if (path === "/api/v1/messages/11111111-1111-4111-8111-111111111111/reply") {
+      if (path === "/api/v2/messages/11111111-1111-4111-8111-111111111111/replies") {
         calls.push(`fetch ${path}`);
         replies.push(JSON.parse(init?.body?.toString() ?? "{}"));
         replyPosted.resolve();
@@ -17449,7 +17451,7 @@ describe("envoy OMP extension", () => {
     expect(calls).toEqual([
       "publish _INBOX.btw received",
       "runEphemeralTurn",
-      "fetch /api/v1/messages/11111111-1111-4111-8111-111111111111/reply",
+      "fetch /api/v2/messages/11111111-1111-4111-8111-111111111111/replies",
     ]);
   });
 
@@ -17469,7 +17471,7 @@ describe("envoy OMP extension", () => {
           delivery: consumerDelivery("ses_delivery", { streamID: TEST_STREAM_ID }),
         });
       }
-      if (path === "/api/v1/comments/33333333-3333-4333-8333-333333333333/reply") {
+      if (path === "/api/v2/comments/33333333-3333-4333-8333-333333333333/replies") {
         replies.push({
           path,
           body: JSON.parse(init?.body?.toString() ?? "{}"),
@@ -17499,7 +17501,7 @@ describe("envoy OMP extension", () => {
     expect(fixture.deliveries).toEqual([]);
     expect(replies).toEqual([
       {
-        path: "/api/v1/comments/33333333-3333-4333-8333-333333333333/reply",
+        path: "/api/v2/comments/33333333-3333-4333-8333-333333333333/replies",
         body: {
           actor: { id: "ses_delivery", kind: "session" },
           attempt: 1,
@@ -17511,7 +17513,7 @@ describe("envoy OMP extension", () => {
   });
 
   describe("a reply that landed with no answer", () => {
-    const REPLY = "/api/v1/comments/33333333-3333-4333-8333-333333333333/reply";
+    const REPLY = "/api/v2/comments/33333333-3333-4333-8333-333333333333/replies";
     const LANDED = "envoy: a reply landed on Dispatch, which gave no copy of its answer";
 
     async function btwLanded(
@@ -17630,7 +17632,7 @@ describe("envoy OMP extension", () => {
           delivery: consumerDelivery("ses_delivery", { streamID: TEST_STREAM_ID }),
         });
       }
-      if (path.endsWith("/reply")) {
+      if (path.endsWith("/replies")) {
         const key = new Headers(init?.headers).get("Idempotency-Key") ?? "";
         replies.push({ key, body: JSON.parse(init?.body?.toString() ?? "{}") });
         return key === replies[0]?.key ? keyInFlight() : response({});
@@ -17852,10 +17854,11 @@ describe("envoy OMP extension", () => {
           authorization: `Bearer ${DISPATCH_TOKEN}`,
           key: expect.stringMatching(/^[A-Za-z0-9._:-]{1,128}$/),
           body: {
+            state: "accepted",
             actor: { id: "ses_delivery", kind: "session" },
             ...expectedDirectSendTiming(accepts[0]?.body),
           },
-          path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
+          path: `/api/v2/messages/${DIRECT_MESSAGE_ID}/deliveries/1/state`,
         },
       ]);
       expect(fixture.userMessages).toEqual([{ content: DIRECT_MESSAGE_BODY, options: {} }]);
@@ -18103,14 +18106,15 @@ describe("envoy OMP extension", () => {
       });
     }
 
-    for (const [name, code, isTaken] of [
-      ["another frame already took it", "ACCEPT_ALREADY_ACCEPTED", true],
-      ["a later attempt superseded it", "ACCEPT_SUPERSEDED", false],
+    for (const [name, accept, isTaken] of [
+      ["another frame already took it", { accepted: true, isRepeat: true }, true],
+      ["another attempt was taken", { code: "ACCEPT_ALREADY_ACCEPTED", status: 409 }, true],
+      ["a later attempt superseded it", { code: "ACCEPT_SUPERSEDED", status: 409 }, false],
     ] as const) {
       test(`stays a card when ${name}`, async () => {
         const { accepts, agent, delivered, fixture, posts, recordedWhenDelivered } =
           await bootDirectSession(`direct-accept-refused-${name}`, {
-            accept: () => ({ code, status: 409 }),
+            accept: () => accept,
             storedBefore: { body: DIRECT_MESSAGE_BODY, isTaken },
           });
 
@@ -18169,9 +18173,9 @@ describe("envoy OMP extension", () => {
           () => answers(`${slug}-replay`).includes("done") || sends.length > 0
         );
         expect(sends).toEqual([]);
-        expect([...accepts.map((accept) => `POST ${accept.path}`), ...takes]).toEqual([
+        expect([...accepts.map((accept) => `PUT ${accept.path}`), ...takes]).toEqual([
           kind === "message"
-            ? `POST /api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`
+            ? `PUT /api/v2/messages/${DIRECT_MESSAGE_ID}/deliveries/1/state`
             : `PUT /api/v2/comments/${DIRECT_MESSAGE_ID}/deliveries/1/state`,
         ]);
         expect(posts).toEqual([]);
@@ -18227,8 +18231,8 @@ describe("envoy OMP extension", () => {
       );
 
       expect(accepts.map((accept) => accept.path)).toEqual([
-        `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
-        `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
+        `/api/v2/messages/${DIRECT_MESSAGE_ID}/deliveries/1/state`,
+        `/api/v2/messages/${DIRECT_MESSAGE_ID}/deliveries/1/state`,
       ]);
       expect(accepts[1]?.key).toBe(accepts[0]?.key as string);
       expect(fixture.deliveries).toEqual([]);
@@ -18247,7 +18251,7 @@ describe("envoy OMP extension", () => {
       await delivered(1);
 
       expect(accepts.map((accept) => accept.path)).toEqual([
-        `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/2/accept`,
+        `/api/v2/messages/${DIRECT_MESSAGE_ID}/deliveries/2/state`,
       ]);
       expect(fixture.userMessages).toEqual([]);
       expect(fixture.deliveries).toHaveLength(1);
@@ -18339,8 +18343,8 @@ describe("envoy OMP extension", () => {
       await delivered(2);
 
       expect(accepts.map((accept) => accept.path)).toEqual([
-        ...Array<string>(4).fill(`/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`),
-        `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/2/accept`,
+        ...Array<string>(4).fill(`/api/v2/messages/${DIRECT_MESSAGE_ID}/deliveries/1/state`),
+        `/api/v2/messages/${DIRECT_MESSAGE_ID}/deliveries/2/state`,
       ]);
       expect(accepts[4]?.key).not.toBe(accepts[0]?.key as string);
       expect(fixture.deliveries).toHaveLength(1);
@@ -19019,7 +19023,7 @@ describe("envoy OMP extension", () => {
                 body: reply,
                 ...(outcome === undefined ? {} : { command_outcome: outcome }),
               },
-              path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
+              path: `/api/v2/messages/${DIRECT_MESSAGE_ID}/replies`,
             },
           ]);
         });
@@ -19073,7 +19077,7 @@ describe("envoy OMP extension", () => {
                 body: "/new runs only in the session's own terminal; nothing was sent.",
                 command_outcome: "refused",
               },
-              path: `/api/v1/messages/${NEXT_MESSAGE_ID}/reply`,
+              path: `/api/v2/messages/${NEXT_MESSAGE_ID}/replies`,
             },
           ]);
         });
@@ -19270,6 +19274,7 @@ describe("envoy OMP extension", () => {
 
         expect(accepts.map((accept) => accept.body)).toEqual([
           {
+            state: "accepted",
             actor: { id: "ses_delivery", kind: "session" },
             ...expectedDirectSendTiming(accepts[0]?.body),
           },
@@ -19277,7 +19282,7 @@ describe("envoy OMP extension", () => {
         await settled("the accepted picture Send's closure reply", replied(1));
         expect(replies).toEqual([
           {
-            path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
+            path: `/api/v2/messages/${DIRECT_MESSAGE_ID}/replies`,
             body: {
               actor: { id: "ses_delivery", kind: "session" },
               attempt: 1,
@@ -19292,7 +19297,7 @@ describe("envoy OMP extension", () => {
       test("returns a typed Send after a deferred accept under the session that began it", async () => {
         const slug = "typed-input-accept-reply-session";
         const body = "/new";
-        const replyPath = `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`;
+        const replyPath = `/api/v2/messages/${DIRECT_MESSAGE_ID}/replies`;
         const broker = stubBroker(slug);
         const accepted = Promise.withResolvers<AcceptAnswer>();
         const acceptRequested = Promise.withResolvers<void>();
@@ -19327,6 +19332,7 @@ describe("envoy OMP extension", () => {
 
           expect(accepts.map((accept) => accept.body)).toEqual([
             {
+              state: "accepted",
               actor: { id: "ses_delivery", kind: "session" },
               ...expectedDirectSendTiming(accepts[0]?.body),
             },
@@ -19608,7 +19614,7 @@ describe("envoy OMP extension", () => {
               body: "!printf hi\n\n```\nhi\n```",
               command_outcome: "ran",
             },
-            path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
+            path: `/api/v2/messages/${DIRECT_MESSAGE_ID}/replies`,
           },
         ]);
 
@@ -19763,7 +19769,7 @@ describe("envoy OMP extension", () => {
           }
 
           expect(accepts.map((accept) => accept.path)).toEqual(
-            acceptOrder.map((messageID) => `/api/v1/messages/${messageID}/deliveries/1/accept`)
+            acceptOrder.map((messageID) => `/api/v2/messages/${messageID}/deliveries/1/state`)
           );
           expect(replies.find((reply) => reply.path.includes(NEXT_MESSAGE_ID))?.body).toMatchObject(
             {
@@ -20205,6 +20211,7 @@ describe("envoy OMP extension", () => {
 
           expect(accepts.map((accept) => accept.body)).toEqual([
             {
+              state: "accepted",
               actor: { id: "ses_delivery", kind: "session" },
               ...expectedDirectSendTiming(accepts[0]?.body),
             },
@@ -20265,7 +20272,7 @@ describe("envoy OMP extension", () => {
               body: "!printf hi\n\n```\nhi\n```",
               command_outcome: "ran",
             },
-            path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
+            path: `/api/v2/messages/${DIRECT_MESSAGE_ID}/replies`,
           },
         ]);
         expect(streamFrames()).toHaveLength(1);
@@ -20359,13 +20366,13 @@ describe("envoy OMP extension", () => {
                 body: "!printf hi\n\n```\nhi\n```",
                 command_outcome: "ran",
               },
-              path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
+              path: `/api/v2/messages/${DIRECT_MESSAGE_ID}/replies`,
             },
           ]);
-          expect(presented.filter((one) => one.path.endsWith("/reply"))).toEqual([
+          expect(presented.filter((one) => one.path.endsWith("/replies"))).toEqual([
             {
               signedAs: "ses_delivery",
-              path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
+              path: `/api/v2/messages/${DIRECT_MESSAGE_ID}/replies`,
             },
           ]);
           expect(accepts.map((accept) => sessionSignedAs(minted, accept.authorization))).toEqual([
@@ -20409,10 +20416,10 @@ describe("envoy OMP extension", () => {
           expect(replies.map((reply) => reply.body.actor)).toEqual([
             { id: "ses_delivery", kind: "session" },
           ]);
-          expect(broker.presented.filter((one) => one.path.endsWith("/reply"))).toEqual([
+          expect(broker.presented.filter((one) => one.path.endsWith("/replies"))).toEqual([
             {
               signedAs: "ses_delivery",
-              path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
+              path: `/api/v2/messages/${DIRECT_MESSAGE_ID}/replies`,
             },
           ]);
 
@@ -20454,8 +20461,8 @@ describe("envoy OMP extension", () => {
           expect(heldInAccept).toEqual(["ses_delivery"]);
 
           expect(accepts.map((accept) => accept.path)).toEqual([
-            `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
-            `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
+            `/api/v2/messages/${DIRECT_MESSAGE_ID}/deliveries/1/state`,
+            `/api/v2/messages/${DIRECT_MESSAGE_ID}/deliveries/1/state`,
           ]);
           expect(accepts[1]?.key).toBe(accepts[0]?.key as string);
           expect(accepts.map((accept) => broker.signedAs(accept.authorization))).toEqual([
@@ -20470,13 +20477,13 @@ describe("envoy OMP extension", () => {
                 body: "!printf hi\n\nThe command was not run: this session is no longer the one open here.",
                 command_outcome: "not_sent",
               },
-              path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
+              path: `/api/v2/messages/${DIRECT_MESSAGE_ID}/replies`,
             },
           ]);
-          expect(broker.presented.filter((one) => one.path.endsWith("/reply"))).toEqual([
+          expect(broker.presented.filter((one) => one.path.endsWith("/replies"))).toEqual([
             {
               signedAs: "ses_delivery",
-              path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
+              path: `/api/v2/messages/${DIRECT_MESSAGE_ID}/replies`,
             },
           ]);
         } finally {
@@ -20628,7 +20635,7 @@ describe("envoy OMP extension", () => {
 
     describe("a delivery whose session the host leaves", () => {
       const notSent = "The message was not sent: this session is no longer the one open here.";
-      const replyPath = `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`;
+      const replyPath = `/api/v2/messages/${DIRECT_MESSAGE_ID}/replies`;
       const actor = { id: "ses_delivery", kind: "session" };
       const moveHost = async (fixture: PiFixture, to: string): Promise<void> => {
         await fixture.handlers.get("session_switch")?.({ reason: "new" }, sessionContext(to));
@@ -20675,7 +20682,7 @@ describe("envoy OMP extension", () => {
         await until("the person's line to reach the host", () => inputs.length === 1);
 
         expect(accepts.map((accept) => accept.body)).toEqual([
-          { actor, ...expectedDirectSendTiming(accepts[0]?.body) },
+          { state: "accepted", actor, ...expectedDirectSendTiming(accepts[0]?.body) },
         ]);
         expect(inputs).toEqual([
           { options: { tag: DIRECT_MESSAGE_ID }, text: DIRECT_MESSAGE_BODY },
@@ -20813,7 +20820,9 @@ describe("envoy OMP extension", () => {
             { id: "ses_delivery", kind: "session" },
           ]);
           expect(
-            broker.presented.filter((one) => one.path.endsWith("/reply")).map((one) => one.signedAs)
+            broker.presented
+              .filter((one) => one.path.endsWith("/replies"))
+              .map((one) => one.signedAs)
           ).toEqual(["ses_delivery"]);
           expect(broker.traded.filter((id) => id === "ses_delivery")).toEqual(["ses_delivery"]);
         } finally {
@@ -20843,7 +20852,7 @@ describe("envoy OMP extension", () => {
         await settled("the original session's reply", replied(1));
 
         expect(accepts.map((accept) => accept.body)).toEqual([
-          { actor, ...expectedDirectSendTiming(accepts[0]?.body) },
+          { state: "accepted", actor, ...expectedDirectSendTiming(accepts[0]?.body) },
         ]);
         expect(replies).toEqual([
           { path: replyPath, body: { actor, attempt: 1, body: MOVED_ACCEPTED_SEND_REPLY } },
@@ -21098,7 +21107,9 @@ describe("envoy OMP extension", () => {
             { id: "ses_delivery", kind: "session" },
           ]);
           expect(
-            broker.presented.filter((one) => one.path.endsWith("/reply")).map((one) => one.signedAs)
+            broker.presented
+              .filter((one) => one.path.endsWith("/replies"))
+              .map((one) => one.signedAs)
           ).toEqual(["ses_delivery"]);
           expect(broker.traded.filter((id) => id === "ses_delivery")).toEqual(["ses_delivery"]);
         } finally {
@@ -21186,7 +21197,7 @@ describe("envoy OMP extension", () => {
       await settled("the original session's reply", replied(1));
       expect(replies).toEqual([
         {
-          path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
+          path: `/api/v2/messages/${DIRECT_MESSAGE_ID}/replies`,
           body: {
             actor: { id: "ses_delivery", kind: "session" },
             attempt: 1,
@@ -25300,7 +25311,7 @@ describe("envoy OMP extension", () => {
     globalThis.fetch = standInFetch(async (input, init) => {
       if (
         new URL(input.toString()).pathname ===
-        "/api/v1/messages/11111111-1111-4111-8111-111111111111/reply"
+        "/api/v2/messages/11111111-1111-4111-8111-111111111111/replies"
       ) {
         replies.push(JSON.parse(init?.body?.toString() ?? "{}"));
         posted.resolve();
@@ -25343,7 +25354,7 @@ describe("envoy OMP extension", () => {
     const replies: unknown[] = [];
     let posted = Promise.withResolvers<void>();
     globalThis.fetch = standInFetch(async (input, init) => {
-      if (/^\/api\/v1\/messages\/[^/]+\/reply$/.test(new URL(input.toString()).pathname)) {
+      if (/^\/api\/v2\/messages\/[^/]+\/replies$/.test(new URL(input.toString()).pathname)) {
         replies.push(JSON.parse(init?.body?.toString() ?? "{}"));
         posted.resolve();
       }
@@ -25403,7 +25414,7 @@ describe("envoy OMP extension", () => {
     globalThis.fetch = standInFetch(async (input, init) => {
       const path = new URL(input.toString()).pathname;
       if (path === "/v1/sessions/ses_delivery") return deregistration.promise;
-      if (path === "/api/v1/messages/11111111-1111-4111-8111-111111111111/reply") {
+      if (path === "/api/v2/messages/11111111-1111-4111-8111-111111111111/replies") {
         replies.push(JSON.parse(init?.body?.toString() ?? "{}"));
       }
       return responseWithRegistration(input, init, {});
@@ -25444,7 +25455,7 @@ describe("envoy OMP extension", () => {
     globalThis.fetch = standInFetch(async (input, init) => {
       if (
         new URL(input.toString()).pathname ===
-        "/api/v1/messages/44444444-4444-4444-8444-444444444444/reply"
+        "/api/v2/messages/44444444-4444-4444-8444-444444444444/replies"
       ) {
         replies.push(JSON.parse(init?.body?.toString() ?? "{}"));
         posted.resolve();

@@ -266,10 +266,13 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   On the relay the message's frame stays open for that time.
   On native the `owed` record of the answer also holds the delivery that it answers, so Envoy hears at once that the message is handled, and later mail does not wait.
   The next start sends an answer that is still owed, whether or not its message comes again, and the completion follows once Dispatch has the answer or has refused it for good.
-  Each try is one request: the function gives `post` the options of a client that sends no second one, since the client's own tries would come on top of the waits.
-  Two cases are left to the client: it asks once more with a renewed sign-in, and about every three seconds, for up to 20 seconds, while Dispatch still works on a request with the same key.
-  Dispatch's `reply` routes answer a repeat for the same attempt with the first reply that they stored, so sending again posts nothing twice there.
+  A try is one request in all but three cases: the client's own repeats are off, since they would come on top of the waits.
+  The client asks once more with a renewed sign-in, and about every three seconds, for up to 20 seconds, while Dispatch still works on a request with the same key.
+  It repeats a second answer to a comment without `follow_up` where Dispatch refuses that key, and with it again where a newer build marked the reply `duplicate`: `POST /api/v2/comments/{id}/replies` does not know the key yet, and both go with the move to `POST /api/v2/deliveries/{id}/replies`.
+  A failure report is a follow-up on no build, so it goes without the key.
+  Dispatch's `replies` routes answer a repeat for the same attempt with the first reply, so sending again posts nothing twice.
   A follow-up on a message is known by its text: Dispatch stores the same words of the same session under the same answer once.
+  Every answer goes to `/api/v2` under its key with `:v2` added, since Dispatch refuses for good a key that an earlier build used at `/api/v1`.
   Claude Code and Codex save the answer to a side question and the outcome of a command before they send it, as an `owed` record with one idempotency key.
   If the process ends before Dispatch has it, the next one that gets the message sends exactly that text under that key.
   It asks the model nothing again, and it does not say that the outcome is not known.

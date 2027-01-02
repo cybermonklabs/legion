@@ -80,7 +80,7 @@ afterAll(async () => {
 })
 const turnDirectory = temporaryDirectories("claude-envoy-turns")
 const MESSAGE = "33333333-3333-4333-8333-333333333333"
-const REPLY_URL = `https://dispatch.test/api/v1/messages/${MESSAGE}/reply`
+const REPLY_URL = `https://dispatch.test/api/v2/messages/${MESSAGE}/replies`
 const REPLY_LANDED = new DispatchWriteLandedError(IDEMPOTENCY_KEY_COMMITTED, 409, "POST", REPLY_URL)
 const PICTURE = `dispatch://agent/${SESSION}/artifact/blue-png@v1`
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2])
@@ -1496,8 +1496,8 @@ test("an accept that landed with no answer back keeps the card, saying the accep
   const landed = new DispatchWriteLandedError(
     IDEMPOTENCY_KEY_COMMITTED,
     409,
-    "POST",
-    `https://dispatch.test/api/v1/messages/${MESSAGE}/deliveries/1/accept`,
+    "PUT",
+    `https://dispatch.test/api/v2/messages/${MESSAGE}/deliveries/1/state`,
   )
   const session = await harness({
     link: mod.link,

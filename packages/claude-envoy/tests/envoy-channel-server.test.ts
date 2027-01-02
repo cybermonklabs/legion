@@ -442,14 +442,14 @@ async function paneSendHarness(
           await options.pictureGate
           return new Response(null, { status: 404 })
         }
-        const repliedTo = /^\/api\/v1\/messages\/([^/]+)\/reply$/.exec(path)?.[1]
+        const repliedTo = /^\/api\/v2\/messages\/([^/]+)\/replies$/.exec(path)?.[1]
         if (request.method === "POST" && repliedTo !== undefined) {
           replies.push({ messageId: repliedTo, query: search, request: read })
           const { replyGate } = options
           await (typeof replyGate === "function" ? replyGate(repliedTo) : replyGate)
           return Response.json({})
         }
-        const commentReplied = /^\/api\/v1\/comments\/[^/]+\/(?:direct-replies|reply)$/.test(path)
+        const commentReplied = /^\/api\/v2\/comments\/[^/]+\/(?:direct-)?replies$/.test(path)
         if (request.method === "POST" && commentReplied) {
           commentReplies.push({ path, query: search, request: read })
           return Response.json({})
@@ -471,12 +471,13 @@ async function paneSendHarness(
           const delivery = { attempt: 1, session_id: "ses_claude", state: "sent", accepted_at }
           return Response.json({ message: { id: readId, body: "", deliveries: [delivery] } })
         }
-        const messageId = /^\/api\/v1\/messages\/([^/]+)\/deliveries\/1\/accept$/.exec(path)?.[1]
-        if (request.method !== "POST" || messageId === undefined) {
+        const messageId = /^\/api\/v2\/messages\/([^/]+)\/deliveries\/1\/state$/.exec(path)?.[1]
+        if (request.method !== "PUT" || messageId === undefined) {
           return new Response(`unexpected request: ${request.method} ${path}`, { status: 404 })
         }
+        const accepted: unknown = await request.json()
         const { handled } = await savedBy(optionsOn, stateDirectory, identity.id)
-        accepts.push({ messageId, request: read, handled })
+        accepts.push({ messageId, request: accepted, handled })
         if (options.acceptGate?.messageId === messageId) await options.acceptGate.waiting
         return Response.json({
           message_id: messageId,
@@ -669,6 +670,7 @@ for (const first of ["Send", "card"] as const) {
         messageIds.map((messageId, i) => ({
           messageId,
           request: {
+            state: "accepted",
             actor: { id: recipient, kind: "session" },
             ...expectedRelayTiming(
               accepts[i]?.request,
@@ -763,11 +765,11 @@ for (const [name, frame, route] of [
   [
     "an issue comment's mention",
     { owner: { direct_session_id: null, issue_key: "CORE-1", artifact_id: null } },
-    "reply",
+    "replies",
   ],
 ] as const) {
   // If this test fails because it is brittle, delete it.
-  test(`a session answers ${name} at /api/v1/comments/{id}/${route}`, async (optionsOn) => {
+  test(`a session answers ${name} at /api/v2/comments/{id}/${route}`, async (optionsOn) => {
     const { commentReplies, nats, stop } = await paneSendHarness(optionsOn)
     try {
       relayed(
@@ -785,7 +787,7 @@ for (const [name, frame, route] of [
       await waitFor(async () => commentReplies.length === 1, "the answer")
 
       expect(commentReplies.map(({ path }) => path)).toEqual([
-        `/api/v1/comments/${DIRECT_POST}/${route}`,
+        `/api/v2/comments/${DIRECT_POST}/${route}`,
       ])
       expect(commentReplies[0]?.request).toMatchObject({ attempt: 1, body: SIDE_ANSWER })
     } finally {
@@ -1310,6 +1312,7 @@ test("a /clear keeps queued Sends out of the new session before and after Dispat
       {
         messageId: FIRST_SEND,
         request: {
+          state: "accepted",
           actor: { kind: "session", id: oldId },
           ...expectedRelayTiming(accepts[0]?.request, preparedStoredAt),
         },
@@ -1318,6 +1321,7 @@ test("a /clear keeps queued Sends out of the new session before and after Dispat
       {
         messageId: SECOND_SEND,
         request: {
+          state: "accepted",
           actor: { kind: "session", id: oldId },
           ...expectedRelayTiming(accepts[1]?.request, acceptingStoredAt),
         },
@@ -1326,6 +1330,7 @@ test("a /clear keeps queued Sends out of the new session before and after Dispat
       {
         messageId: newSend,
         request: {
+          state: "accepted",
           actor: { kind: "session", id: nextId },
           ...expectedRelayTiming(accepts[2]?.request, newStoredAt),
         },
@@ -1881,6 +1886,7 @@ it("a closed Claude Code relay refuses an accepted slash command before settling
     )
     expect(accepts.map(({ request }) => request)).toEqual([
       {
+        state: "accepted",
         actor: { kind: "session", id: recipient },
         ...expectedRelayTiming(accepts[0]?.request, storedAt),
       },
@@ -2682,7 +2688,7 @@ it("the Codex server names itself to Dispatch as codex-envoy and its release", a
     expect(sent).toEqual([
       { path: "/api/v1/whoami", userAgent: `codex-envoy/${codexPkg.version}` },
       {
-        path: "/api/v1/messages/44444444-4444-4444-8444-444444444444/reply",
+        path: "/api/v2/messages/44444444-4444-4444-8444-444444444444/replies",
         userAgent: `codex-envoy/${codexPkg.version}`,
       },
     ])
@@ -2764,7 +2770,7 @@ test("a session answers Dispatch under the User-Agent it was started with", asyn
 
       expect(sent).toEqual([
         {
-          path: "/api/v1/messages/44444444-4444-4444-8444-444444444444/reply",
+          path: "/api/v2/messages/44444444-4444-4444-8444-444444444444/replies",
           userAgent: want,
           auth: `Bearer ${DISPATCH_TOKEN}`,
           body: {
@@ -2774,7 +2780,7 @@ test("a session answers Dispatch under the User-Agent it was started with", asyn
           },
         },
         {
-          path: "/api/v1/messages/66666666-6666-4666-8666-666666666666/reply",
+          path: "/api/v2/messages/66666666-6666-4666-8666-666666666666/replies",
           userAgent: want,
           auth: `Bearer ${DISPATCH_TOKEN}`,
           body: {
@@ -2900,7 +2906,7 @@ it("a replacement Claude session posts the reply without the old command's outco
 
     expect(sent).toEqual([
       {
-        url: `/api/v1/messages/${id}/reply?follow_up=true`,
+        url: `/api/v2/messages/${id}/replies?follow_up=true`,
         body: {
           actor: { kind: "session", id: "ses_after_clear" },
           attempt: 1,
@@ -2955,7 +2961,7 @@ it("a rejected frame's report that landed with no answer back is not said to be 
     ).toBe(false)
 
     const lines = written.mock.calls.map((call) => String(call[0]))
-    expect(replies).toEqual(["/api/v1/messages/44444444-4444-4444-8444-444444444444/reply"])
+    expect(replies).toEqual(["/api/v2/messages/44444444-4444-4444-8444-444444444444/replies"])
     expect(lines.filter((line) => line.includes("could not report"))).toEqual([])
     expect(
       lines.filter((line) =>

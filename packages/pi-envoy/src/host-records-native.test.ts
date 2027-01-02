@@ -1762,7 +1762,7 @@ describe("a move from the relay to the native path", () => {
           await host.endTurn();
           await settle();
         }
-        const accept = isDispatchSlow ? holdRequest(host.dispatch, "/accept") : undefined;
+        const accept = isDispatchSlow ? holdRequest(host.dispatch, "/state") : undefined;
         const word = envoy.library.give("m-1", personMail({ body: WORDS, mode }));
         await settleUntil(() => host.typed.length > 1 || accept?.isAsked() === true);
         if (isBusy) await host.endTurn();
@@ -1779,7 +1779,7 @@ describe("a move from the relay to the native path", () => {
     "a Stop after Oh My Pi wrote a message that had waited as the path moved does not say that it did not run",
     inRow(async () => {
       const { host, envoy, raw } = await queuedAtTheMove("stopped-after-the-move");
-      const accept = holdRequest(host.dispatch, "/accept");
+      const accept = holdRequest(host.dispatch, "/state");
       const word = envoy.library.give("m-1", raw);
       await settle();
       await host.step();

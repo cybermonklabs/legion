@@ -1,3 +1,7 @@
+const REPLIES = /^\/api\/v2\/(?:messages|comments)\/[^/]+\/(?:direct-)?replies$/;
+
+type LostTake = "KEY_COMMITTED" | "KEY_REUSED";
+
 interface StoredAttempt {
   readonly resource: "message" | "comment";
   readonly id: string;
@@ -6,6 +10,7 @@ interface StoredAttempt {
   readonly mode: string;
   readonly target: string;
   acceptKey: string | null | undefined;
+  lostTake: LostTake | undefined;
   state: "sent" | "failed";
   error: string | null;
   replied: boolean;
@@ -20,12 +25,13 @@ interface Reply extends Record<string, unknown> {
 export class RecordedDispatch {
   readonly replies: { readonly path: string; readonly body: Reply }[] = [];
   readonly accepts: string[] = [];
+  readonly takeKeys: (string | null)[] = [];
   readonly reads: string[] = [];
   silent = false;
   refusesReads: { readonly status: 401 | 403 | 404; readonly code: string } | undefined;
   refusesReplies: { readonly status: 403 | 503; readonly code: string } | undefined;
   keepsRefusals = false;
-  refusesTakes: { readonly status: 401 | 503; readonly code: string } | undefined;
+  refusesTakes: { readonly status: 401 | 422 | 503; readonly code: string } | undefined;
   readonly refusedReplies: { readonly code: string; readonly body: Reply }[] = [];
   readsWaitFor: Promise<void> | undefined;
   repliesWaitFor: Promise<void> | undefined;
@@ -68,6 +74,7 @@ export class RecordedDispatch {
     const kept = this.#attempts.get(key);
     const stored: StoredAttempt = {
       acceptKey: undefined,
+      lostTake: undefined,
       state: "sent",
       error: null,
       replied: false,
@@ -94,6 +101,12 @@ export class RecordedDispatch {
     if (stored !== undefined) Object.assign(stored, { state: "failed", error });
   }
 
+  losesTakes(code: LostTake): void {
+    for (const attempt of this.#attempts.values()) {
+      if (attempt.acceptKey !== undefined) attempt.lostTake = code;
+    }
+  }
+
   takesStop(withdrawn: readonly string[]): void {
     for (const id of withdrawn) {
       const latest = this.#of(id).at(-1);
@@ -111,7 +124,9 @@ export class RecordedDispatch {
     const sent = this.oncePerMessage ? this.#of(stored.id) : [stored];
     const taken = sent.find(({ acceptKey }) => acceptKey !== undefined);
     if (taken !== undefined) {
-      return taken === stored && taken.acceptKey === key ? undefined : "ACCEPT_ALREADY_ACCEPTED";
+      if (taken !== stored) return "ACCEPT_ALREADY_ACCEPTED";
+      if (taken.acceptKey === key) return taken.lostTake;
+      return stored.resource === "message" ? undefined : "ACCEPT_ALREADY_ACCEPTED";
     }
     if (sent.at(-1) !== stored) return "ACCEPT_SUPERSEDED";
     if (stored.state === "failed") return "ACCEPT_FAILED";
@@ -127,6 +142,7 @@ export class RecordedDispatch {
     headers: Record<string, string>
   ): Response {
     this.accepts.push(`${id}#${attempt}`);
+    this.takeKeys.push(key);
     if (this.refusesTakes !== undefined) {
       const { status, code } = this.refusesTakes;
       return Response.json({ code, error: "the take is refused" }, { status, headers });
@@ -137,10 +153,15 @@ export class RecordedDispatch {
     }
     const code = this.#refusal(stored, key);
     if (code !== undefined) {
-      return Response.json({ code, error: "not accepted" }, { status: 409, headers });
+      const status = code === "KEY_REUSED" ? 422 : 409;
+      return Response.json({ code, error: "not accepted" }, { status, headers });
     }
-    stored.acceptKey = key;
-    return Response.json({ ...this.#row(stored), body: stored.body }, { headers });
+    const isRepeat = stored.acceptKey !== undefined && stored.acceptKey !== key;
+    if (!isRepeat) stored.acceptKey = key;
+    return Response.json(
+      { ...this.#row(stored), body: stored.body, ...(isRepeat && { already_accepted: true }) },
+      { headers }
+    );
   }
 
   #row(stored: StoredAttempt) {
@@ -194,12 +215,14 @@ export class RecordedDispatch {
       issue_key: null,
       reply_block: null,
     };
-    return latest.resource === "comment"
-      ? Response.json({ comment: { ...post, artifact_id: null }, replies: [] }, { headers })
-      : Response.json(
-          { message: { ...post, in_reply_to: null, target: latest.target }, replies: [] },
-          { headers }
-        );
+    if (latest.resource === "comment") {
+      const comment = { ...post, artifact_id: null, mentions: [], resolved: false };
+      return Response.json({ comment, replies: [] }, { headers });
+    }
+    return Response.json(
+      { message: { ...post, in_reply_to: null, target: latest.target }, replies: [] },
+      { headers }
+    );
   }
 
   #reply(
@@ -231,9 +254,9 @@ export class RecordedDispatch {
     if (path === null || id === undefined) return undefined;
     const key = new Headers(init?.headers).get("Idempotency-Key");
     const headers: Record<string, string> = key === null ? {} : { "Idempotency-Key": key };
-    const accept = /^deliveries\/(\d+)\/(?:accept|state)$/.exec(path[2] ?? "");
+    const accept = /^deliveries\/(\d+)\/state$/.exec(path[2] ?? "");
     if (accept !== null) return this.#accept(id, Number(accept[1]), key, headers);
-    if (init?.method === "POST" && (path[2] === "reply" || path[2] === "direct-replies")) {
+    if (init?.method === "POST" && REPLIES.test(url.pathname)) {
       const body = JSON.parse(init.body?.toString() ?? "{}") as Reply;
       const refusal = this.#refusedKeys.get(key ?? "") ?? this.refusesReplies;
       if (refusal !== undefined) {

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // LEGION-271, acceptance 7's other half. A timeout resolving the target sent nothing, so its
@@ -184,5 +185,70 @@ func TestARetryOfAMentionWhoseReceiptWasMissedIsDeliveredAgain(t *testing.T) {
 	}
 	if state != "sent" || duplicate {
 		t.Fatalf("retried mention attempt = %s/duplicate=%v, want sent and no duplicate", state, duplicate)
+	}
+}
+
+func answeredMention(t *testing.T) (http.Handler, *store.Store, string, func(path, key string) *httptest.ResponseRecorder) {
+	t.Helper()
+	listener, _ := apitest.ClosedIssueListener(t)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "An answer sent again", "before")
+	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
+		"body": "Look at this.", "mentions": []map[string]any{{"target": "session:s1"}},
+	}))
+	if settled := testserver.SettledCommentDeliveries(t, database, comment.ID); len(settled) != 1 || settled[0].State != "sent" {
+		t.Fatalf("the mention's attempts = %#v, want attempt 1 sent", settled)
+	}
+	return handler, database, comment.ID, func(path, key string) *httptest.ResponseRecorder {
+		t.Helper()
+		return apitest.KeyedSessionRequest(t, handler, http.MethodPost, path, map[string]any{
+			"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "target": "session:s1", "body": "Looked.",
+		}, key)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAnAnswerOnACommentSentAgainToItsNewRouteUnderAKeyOfItsOwnIsStoredOnce(t *testing.T) {
+	t.Parallel()
+	handler, _, comment, answer := answeredMention(t)
+	const key = "5f0c1c1e-7f0b-4d0e-9a51-0b1c2d3e4f50"
+	first := answer("/api/v1/comments/"+comment+"/reply", key)
+	if first.Code != http.StatusCreated {
+		t.Fatalf("the answer at its old route: status=%d body=%s, want 201", first.Code, first.Body.String())
+	}
+	stored := apitest.DecodeBody[model.Comment](t, first).ID
+
+	again := "/api/v2/comments/" + comment + "/replies"
+	if same := answer(again, key); same.Code != http.StatusUnprocessableEntity || apitest.ResponseCode(t, same) != "KEY_REUSED" {
+		t.Fatalf("the answer at its new route under the old route's key: status=%d body=%s, want 422 KEY_REUSED", same.Code, same.Body.String())
+	}
+	for range 2 {
+		response := answer(again, key+":v2")
+		if response.Code != http.StatusOK || apitest.DecodeBody[model.Comment](t, response).ID != stored {
+			t.Fatalf("the answer at its new route under a key of its own: status=%d body=%s, want 200 and reply %s", response.Code, response.Body.String(), stored)
+		}
+	}
+	if thread := apitest.ReadCommentThread(t, handler, comment); len(thread.Replies) != 1 || thread.Replies[0].ID != stored {
+		t.Fatalf("the comment's replies = %+v, want the one stored reply %s", thread.Replies, stored)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAnAnswerRefusedForItsQueryKeyUsesUpNoIdempotencyKey(t *testing.T) {
+	t.Parallel()
+	handler, database, comment, answer := answeredMention(t)
+	const key = "5f0c1c1e-7f0b-4d0e-9a51-0b1c2d3e4f50"
+	path := "/api/v2/comments/" + comment + "/replies"
+	if refused := answer(path+"?no_such_key=true", key); refused.Code != http.StatusBadRequest || apitest.ResponseCode(t, refused) != "QUERY_KEY_UNKNOWN" {
+		t.Fatalf("the answer with an unknown query key: status=%d body=%s, want 400 QUERY_KEY_UNKNOWN", refused.Code, refused.Body.String())
+	}
+	if held := apitest.CountRows(t, database, "select count(*) from request_keys where idempotency_key = $1", key); held != 0 {
+		t.Fatalf("the refused answer holds its Idempotency-Key in %d rows, want none", held)
+	}
+	if thread := apitest.ReadCommentThread(t, handler, comment); len(thread.Replies) != 0 {
+		t.Fatalf("the refused answer left the replies %+v, want none", thread.Replies)
+	}
+	if taken := answer(path, key); taken.Code != http.StatusCreated {
+		t.Fatalf("the same answer without the unknown key: status=%d body=%s, want 201", taken.Code, taken.Body.String())
 	}
 }

@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `directReply`, and `deliveryReply` for a direct post, send the answer to
+  `POST /api/v2/comments/{id}/direct-replies`. An answer that an earlier release could not send goes
+  out after the update and is stored once. `dispatch comment --reply-to` prints what it printed
+  before. Only an error line that names the request shows the new address.
+time: 2027-01-02T05:35:00Z
+custom:
+  Issue: INFRA-10465

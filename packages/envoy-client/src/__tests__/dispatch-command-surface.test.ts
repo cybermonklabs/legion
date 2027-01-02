@@ -446,7 +446,7 @@ function answerFor(
     if (rest.startsWith("followers")) return new Response(null, { status: 204 });
   }
   if (segments[2] === "messages" && segments.length >= 4) {
-    if (rest === "reply" && method === "POST") {
+    if (rest === "replies" && method === "POST") {
       const sent = JSON.parse(String(body)) as { body: string };
       return response(
         { ...messageBody(), issue_key: null, in_reply_to: UUID, body: sent.body },

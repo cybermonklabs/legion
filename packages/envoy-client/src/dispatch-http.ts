@@ -1,6 +1,5 @@
 import { isFinalRefusal, TradeRetryingError } from "@legion/cipher-client/token-errors";
 import type {
-  AcceptedMessageDelivery,
   AcceptSuggestionResponse,
   Actor,
   Advised,
@@ -131,6 +130,7 @@ import {
 } from "@legion/contracts";
 import { KNOWN_SESSIONS_MAX } from "@legion/contracts/dispatch-api-constants";
 import {
+  type AcceptedMessageDeliveryV2,
   type AgentStateRow,
   type AnswerAskStateInput,
   type ApprovalRequestV2,
@@ -264,6 +264,7 @@ export interface AcceptedCommentDelivery {
   readonly session_id: string | null;
   readonly accepted_as?: string;
   readonly accepted_at?: string;
+  readonly already_accepted?: boolean;
 }
 
 export interface DirectReplyInput {
@@ -2857,7 +2858,7 @@ export class DispatchClient {
   ): Promise<WithWriteRecipients<DirectReplyRead>> {
     return this.#write(
       "POST",
-      ["api", "v1", "comments", id, "direct-replies"],
+      ["api", "v2", "comments", id, "direct-replies"],
       WRITE_ROWS.directReply,
       input,
       { query: options.followUp === true ? { follow_up: "true" } : undefined }
@@ -2871,7 +2872,7 @@ export class DispatchClient {
   ): Promise<WithWriteRecipients<MessageReplyResult>> {
     return this.#write(
       "POST",
-      ["api", "v1", "messages", id, "reply"],
+      ["api", "v2", "messages", id, "replies"],
       WRITE_ROWS.messageReply,
       input,
       { query: options.followUp === true ? { follow_up: "true" } : undefined }
@@ -2884,16 +2885,31 @@ export class DispatchClient {
     input: Readonly<Record<string, unknown>>,
     options: { readonly followUp?: boolean; readonly direct?: boolean; readonly key?: string } = {}
   ): Promise<void> {
-    const route =
-      resource === "message"
-        ? ["messages", id, "reply"]
-        : options.direct === true
-          ? ["comments", id, "direct-replies"]
-          : ["comments", id, "reply"];
-    await this.#write("POST", ["api", "v1", ...route], WRITE_ROWS.deliveryReply, input, {
-      key: options.key,
-      query: options.followUp === true ? { follow_up: "true" } : undefined,
-    });
+    const { body } = input;
+    const makesFollowUp = options.followUp === true && body !== undefined;
+    const route = options.direct === true ? "direct-replies" : "replies";
+    const key = options.key === undefined ? undefined : `${options.key}:v2`;
+    const send = (request: Pick<WriteOptions, "key" | "query">) =>
+      this.#write<{ readonly duplicate?: boolean }>(
+        "POST",
+        ["api", "v2", `${resource}s`, id, route],
+        WRITE_ROWS.deliveryReply,
+        input,
+        request
+      );
+    if (!makesFollowUp) {
+      await send({ key });
+      return;
+    }
+    const followUp = { key, query: { follow_up: "true" } };
+    try {
+      await send(followUp);
+    } catch (error) {
+      if (!queryKeyUnknown(error, "follow_up")) throw error;
+      const plain = await send({ key: key === undefined ? undefined : `${key}:plain` });
+      const newerBuildAnsweredBetween = plain.duplicate === true;
+      if (newerBuildAnsweredBetween) await send(followUp);
+    }
   }
 
   async getMessage(issue: string, id: string, read: AsOfRead = {}): Promise<MessageRead> {
@@ -2964,14 +2980,18 @@ export class DispatchClient {
       readonly plugin_receipt_to_accept_ms: number;
     },
     retainedKey?: string
-  ): Promise<AcceptedMessageDelivery> {
+  ): Promise<AcceptedMessageDeliveryV2> {
     const proof = input.firstHandling;
-    const body = proof === undefined ? input : { actor: input.actor, first_handling: proof.token };
     return this.#write(
-      "POST",
-      ["api", "v1", "messages", id, "deliveries", String(attempt), "accept"],
+      "PUT",
+      ["api", "v2", "messages", id, "deliveries", String(attempt), "state"],
       WRITE_ROWS.acceptMessageDelivery,
-      timing === undefined ? body : { ...body, ...timing },
+      {
+        state: "accepted",
+        actor: input.actor,
+        ...timing,
+        ...(proof === undefined ? {} : { first_handling: proof.token }),
+      },
       { beforeSend, key: proof?.key ?? retainedKey, saysWait: proof !== undefined }
     );
   }

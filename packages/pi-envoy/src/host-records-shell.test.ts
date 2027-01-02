@@ -137,7 +137,7 @@ describe("a person's shell command runs at most once", () => {
 
   const expectToldNotKnown = (dispatch: RecordedDispatch): void => {
     expect(dispatch.replies.map(({ path }) => path)).toEqual([
-      `/api/v1/messages/${RECORDED_MESSAGE}/reply`,
+      `/api/v2/messages/${RECORDED_MESSAGE}/replies`,
     ]);
     expect(["ran", "refused", "not_sent"]).not.toContain(dispatch.replies[0]?.body.command_outcome);
   };
@@ -672,7 +672,7 @@ describe("a person's shell command runs at most once", () => {
         const body = kind === "shell" ? "!echo run >> runs" : "/compact";
         const raw = personMail({ body });
         const label = `${kind}-${at.replaceAll(" ", "-")}`;
-        const first = dispatchReaching("accept", reached);
+        const first = dispatchReaching("state", reached);
         const journal = new ConfirmedJournal();
         const killed = await bootRecordedHost(`killed-${label}`, journal, {
           cwd,
@@ -695,7 +695,7 @@ describe("a person's shell command runs at most once", () => {
         if (runs === 0) {
           const answer = dispatch.answer.bind(dispatch);
           dispatch.answer = (url, init) => {
-            if (/\/deliveries\/1\/accept$/.test(url.pathname)) {
+            if (/\/deliveries\/1\/state$/.test(url.pathname)) {
               retakes += 1;
               return Response.json({ code: "ACCEPT_STALE", error: "too late" }, { status: 409 });
             }
@@ -765,7 +765,7 @@ describe("a person's shell command runs at most once", () => {
         const label = `command-given-${kind}-${runs}`;
         const isPost = kind === "post";
         const raw = personMail({ post: isPost, body: RUNLINE });
-        const first = dispatchReaching(isPost ? "state" : "accept", "stored");
+        const first = dispatchReaching("state", "stored");
         const journal = new ConfirmedJournal();
         const killed = await bootRecordedHost(label, journal, { cwd, dispatch: first.dispatch });
         const before = journal.reopened();

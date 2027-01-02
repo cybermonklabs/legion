@@ -525,7 +525,7 @@ async function checkNativePhaseWait(
   const dispatchToken = fixtureSecret("dispatch")
   const acceptDispatchMessage = keyedLayer(async (request: Request) => {
     if (
-      request.method !== "POST" ||
+      request.method !== "PUT" ||
       request.headers.get("Authorization") !== `Bearer ${dispatchToken}`
     ) {
       return new Response(null, { status: 403 })
@@ -543,7 +543,7 @@ async function checkNativePhaseWait(
     hostname: loopbackHost(),
     async fetch(request) {
       switch (new URL(request.url).pathname) {
-        case `/api/v1/messages/${dispatchMessageId}/deliveries/1/accept`:
+        case `/api/v2/messages/${dispatchMessageId}/deliveries/1/state`:
           return acceptDispatchMessage(request)
         case "/fixture/hook-stdout":
           hookAtStdout.resolve()
