@@ -292,7 +292,7 @@ func (r *restartRig) replacedElsewhere(t *testing.T) {
 
 func (r *restartRig) vanishes(t *testing.T) {
 	t.Helper()
-	if err := r.harness.client.JS().DeleteConsumer(bus.Stream, r.info(t).Name); err != nil {
+	if err := deleteStoredConsumer(t, r.admin, r.info(t).Name); err != nil {
 		t.Fatalf("delete the session's consumer: %v", err)
 	}
 }

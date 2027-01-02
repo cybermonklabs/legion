@@ -852,7 +852,10 @@ describe("Dispatch pictures", () => {
   test("a linked Dispatch picture at a version is drawn inside the link's one anchor, whose click it is", async () => {
     const view = render(
       withQueries(
-        linkedBody("![shot.png](dispatch://CORE-1/artifact/shot-png@v1)", 'https://u.com "lt"')
+        <>
+          {linkedBody("![shot.png](dispatch://CORE-1/artifact/shot-png@v1)", 'https://u.com "lt"')}
+          <PictureViewerHost />
+        </>
       )
     );
 
@@ -863,7 +866,9 @@ describe("Dispatch pictures", () => {
       expect(shot.closest("a")?.getAttribute("title")).toBe("lt");
       expect(view.container.querySelectorAll("a")).toHaveLength(1);
       const click = new MouseEvent("click", { bubbles: true, button: 0, cancelable: true });
-      shot.dispatchEvent(click);
+      act(() => {
+        shot.dispatchEvent(click);
+      });
       expect(click.defaultPrevented).toBe(false);
       expect(document.querySelector('[data-testid="picture-lightbox"]')).toBeNull();
     } finally {

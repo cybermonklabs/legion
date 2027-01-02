@@ -40,21 +40,6 @@ var indexRows = []keptRows{
 
 func keptTable(name, table string) string { return "kept_" + name + "_" + table }
 
-// withoutTriggers runs statement with no trigger and no foreign key: the tuples take no delete otherwise.
-func withoutTriggers(t *testing.T, database *store.Store, statement string, args ...any) {
-	t.Helper()
-	ctx := context.Background()
-	if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, statement, args...)
-		return err
-	}); err != nil {
-		t.Fatalf("run %.200s: %v", strings.Join(strings.Fields(statement), " "), err)
-	}
-}
-
 func writableColumns(t *testing.T, database *store.Store, table string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -74,7 +59,7 @@ func writableColumns(t *testing.T, database *store.Store, table string) []string
 // A request of several statements takes no argument, so the document's id stands in their text.
 func inOneRequest(t *testing.T, database *store.Store, document, statements string) {
 	t.Helper()
-	withoutTriggers(t, database, strings.ReplaceAll(statements, "$1", "'"+document+"'"))
+	storetest.PastTheTriggersWithoutTimeout(t, database, strings.ReplaceAll(statements, "$1", "'"+document+"'"))
 }
 
 func keepRows(t *testing.T, database *store.Store, document, name string, kept []keptRows) {

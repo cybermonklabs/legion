@@ -101,17 +101,18 @@ func TestAnAbsentKeyNeedsAnIndexOfTheSettledStore(t *testing.T) {
 	for form, read := range map[string]struct {
 		stream  string
 		subject string
+		unnamed error
 		value   func(*Store) (bus.StreamValue, error)
 	}{
-		"record": {recordsStream, recordsSubject + "session.ses_a", func(s *Store) (bus.StreamValue, error) {
+		"record": {recordsStream, recordsSubject + "session.ses_a", bus.ErrNoStreamID, func(s *Store) (bus.StreamValue, error) {
 			got, err := s.ReadRecord(t.Context(), "session.ses_a")
 			return got.Value, err
 		}},
-		"bucket": {"KV_" + native.FanoutBucket, "$KV.envoy_fanout.owner.4", func(s *Store) (bus.StreamValue, error) {
+		"bucket": {"KV_" + native.FanoutBucket, "$KV.envoy_fanout.owner.4", bus.ErrStreamIdentityChanged, func(s *Store) (bus.StreamValue, error) {
 			got, err := s.readBucket(t.Context(), native.FanoutBucket, "owner.4")
 			return got.Value, err
 		}},
-		"list": {bus.Stream, native.SessionListPrefix + "ses_a", func(s *Store) (bus.StreamValue, error) {
+		"list": {bus.Stream, native.SessionListPrefix + "ses_a", bus.ErrStreamIdentityChanged, func(s *Store) (bus.StreamValue, error) {
 			got, err := s.ReadList(t.Context(), "ses_a")
 			return got.Value, err
 		}},
@@ -125,7 +126,7 @@ func TestAnAbsentKeyNeedsAnIndexOfTheSettledStore(t *testing.T) {
 			{"above_end", []string{index("records-a", 12, "")}, bus.ErrStreamWentBack},
 			{"older_leader", []string{index("records-a", 3, "")}, bus.ErrStreamWentBack},
 			{"other_store", []string{index("records-b", 9, "")}, bus.ErrStreamIdentityChanged},
-			{"unnamed_store", []string{index("", 9, "")}, bus.ErrStreamIdentityChanged},
+			{"unnamed_store", []string{index("", 9, "")}, read.unnamed},
 			{"older_leader_after_a_listing", []string{index("records-a", 9, `"`+read.subject+`":1`), missing, index("records-a", 3, "")}, bus.ErrStreamWentBack},
 		} {
 			t.Run(form+"/"+row.name, func(t *testing.T) {

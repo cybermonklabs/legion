@@ -118,6 +118,28 @@ func TestAKeeperThatCannotReachTheDatabaseSaysSoOnlyWhenTurnsAreUnsaved(t *testi
 	r.wantRow(file, "{\"n\":1}\n{\"n\":2}\n", "once the database is back")
 }
 
+func TestTheKeeperOfCodexSaysThatTheConversationIsNotSaved(t *testing.T) {
+	t.Parallel()
+	r := newRunKeeperRig(t)
+	k := r.codexKeeper("", 1)
+	misses := missesOf(k)
+	rollout := filepath.Join(r.state, codexHomeDir, "sessions", "2026", "12", "31", "rollout-2026-12-31T00-41-25-"+codexThread+".jsonl")
+	r.opens(k)(codexThread)
+	write(t, rollout, "{\"n\":1}\n", time.Now())
+	r.save(k)
+	wantLastMiss(t, *misses, "after the first save", "")
+	appended := k.appendRow
+	k.appendRow = func(context.Context, *ompsessions.Conn, string, int64, []byte, time.Time) error {
+		return errors.New("the database takes no write")
+	}
+	appendTo(t, rollout, "{\"n\":2}\n")
+	r.save(k)
+	wantLastMiss(t, *misses, "while the database takes no write", "the database takes no write")
+	k.appendRow = appended
+	r.save(k)
+	wantLastMiss(t, *misses, "once the database takes writes again", "")
+}
+
 func TestAResumedConversationThatIsSavedIsNotUnsavedWhileTheStoreIsAway(t *testing.T) {
 	t.Parallel()
 	const saved = "{\"n\":1}\n"

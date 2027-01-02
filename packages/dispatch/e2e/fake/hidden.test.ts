@@ -136,7 +136,7 @@ test("an endpoint listed again later is judged where it first answers, and each 
 });
 
 test("the advice names replacing only for a group the scenario spreads", () => {
-  const ownStates = getEndpoint("/api/v1/agents/states", () => ({}) as never);
+  const ownStates = getEndpoint("/api/v2/agents/states", () => ({}) as never);
   const direct = hiddenEndpoints([agentStates, ownStates], "states");
   const spread = hiddenEndpoints([...threadEndpoints, ownStates], "states");
 

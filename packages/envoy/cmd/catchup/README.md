@@ -256,14 +256,20 @@ A replica reads each call of `list` as it comes, and only then lets it wait for 
 
 | Calls of `list` | Carried out at one time | Held, those that wait among them | How long one waits |
 | --- | --- | --- | --- |
-| Sign-ins | 1,792 | 32,768 calls and 64 MiB | 7 seconds from its arrival, for its place and for the group below together |
+| Sign-ins | 256, the newest first | 32,768 calls and 64 MiB | 7 seconds from its arrival, for its place and for the group below together |
 | Changes and ends | 256 | 8,192 calls and 16 MiB | 1 second |
 
 - A call that finds no place in that time is `unavailable`, and one that comes while as many are held as may be is `unavailable` at once.
 
+- Of the sign-ins that wait for a place, the one that came last gets the next one.
+  In the order of arrival, each would get its place shortly before its 7 seconds are over and then lack the time for its work, so while more come than a replica can carry out, nobody would get in.
+  One that waited for its group goes to the front of the line. One that is refused asks again after 2 to 10 seconds and is then among the newest.
+
 - A sign-in of a session with a list first waits until the server has the numbers of the log around that list in memory.
   These come in groups of 1,000, one reading serves all who wait for the same group, and a sign-in gives its place back meanwhile.
   A replica reads at most four groups at one time: three for sign-ins, and one for all other calls, which need it only after a loss in the log.
+  Groups that wait are read in the order of the log, and behind the highest again from the lowest, so that the server loads each block of the log once for all its groups.
+  A group stays in the line when its sign-in is refused, so that a later try finds it read.
 
 - Sign-ins read and write the stores on shares of their own too, and no other call waits for their question after the state of a store,
   so many sessions that come back at one time keep no change and no end from the stores.
@@ -400,6 +406,9 @@ Four duties have one holder at a time among the replicas. Its word stands in the
   From then on a session without a copy counts as a new one.
   One with a copy waits for no other, since its own heartbeat, `list` or `mail` compares it.
   A `receipt` or a `refuse` that comes before one of these is `unavailable`, but the losses that such a receipt names are ended all the same.
+  Session records from a backup also lack the name of each session that was replaced since.
+  So for new records the duty then goes over all sessions once more, and gives each replaced name back to the session at the end of its handovers.
+  Only after that does the key say for which stores the comparison is done.
 - **`backlog`** reads the [old mail](#old-mail) of all sessions.
 
 ## Old mail
@@ -558,7 +567,7 @@ It finds no break itself. It writes when the last record was stored, and the rea
 | `envoy_catchup_cases_total` | What an operator has to know, by `case`. The log has at most one line a minute for each case, with the session of the finding that wrote it. `build_refused` names no session, and has one line until the build is served again or the reason changes |
 | `envoy_catchup_duty_held` | 1 in the replica that holds the `duty` `renewal`, `lists`, `looks` or `backlog` |
 | `envoy_catchup_duty_last_run_timestamp_seconds` | When this replica last ended a run of the `duty`; 0 where it never did, and always for `backlog`, which has no end. A pass of `renewal` that ended early, since the log took nothing, is no run |
-| `envoy_catchup_lists_uncompared` | Sessions whose list the replica could not compare with the log yet, although it has tried all lists; 0 while it does not hold the duty `lists` |
+| `envoy_catchup_lists_uncompared` | Sessions whose list the replica could not compare with the log yet, or whose name it could not give back to the session that replaced them, although it has tried all; 0 while it does not hold the duty `lists` |
 | `envoy_catchup_lists_total` | Lists and handovers that the replica wrote or compared by itself, by `what`: `renewed`, `handed_over`, `repaired`, `taken_over`, `compared`. `repaired` and `taken_over` count only where the store confirmed the replica's own write |
 | `envoy_catchup_oldest_owed_seconds` | [How long the oldest copy has waited](#mail-that-waits) that a session is owed whose host could take it; the highest value of the sessions whose heartbeats this replica hears, and 0 where none waits |
 
@@ -641,7 +650,7 @@ Whether a replica itself reaches the store shows in the newest of its `written` 
 
 The [alert rules](../../alerts/README.md) with the owner `catchup` read these series.
 `envoy_catchup_away` fires when no replica has seen an own record of the last 90 seconds, or none serves its series while the Deployment is meant to run.
-`envoy_catchup_lists_uncompared` fires when `envoy_catchup_lists_uncompared` stands above 0 for ten minutes: the lists of that many sessions could not be compared with the log, and these sessions can hear `unavailable` for each call until they are.
+`envoy_catchup_lists_uncompared` fires when `envoy_catchup_lists_uncompared` stands above 0 for ten minutes: the lists of that many sessions could not be compared with the log, or their names not be given back to the sessions that replaced them, and these sessions can hear `unavailable` for each call until they are.
 `envoy_catchup_renewal_late` fires when for ten minutes the newest `envoy_catchup_duty_last_run_timestamp_seconds{duty="renewal"}` of all replicas has been more than an hour old, or none serves it while the Deployment is meant to run: the lists of all sessions end 72 hours after their last write.
 It fires so where the passes stop, and where each one ends early since the log takes nothing.
 It fires too for as long as the hub has no `envoy_session_records`, so it may watch a stack only once that store stands there.

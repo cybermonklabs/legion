@@ -1,8 +1,12 @@
 import { describe, expect, onTestFinished, setSystemTime, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { type AddressInfo, createServer, type Socket } from "node:net";
 import {
   CHECK_STATES_UNSETTLED,
   DISPATCH_ASKS_HEADER,
+  type DispatchApiMethod,
+  type GraphEdge,
+  type GraphNode,
   type IssueSummary,
   type ItemBlocks,
   type Sleep,
@@ -11,12 +15,13 @@ import {
   TRANSACTION_TIMEOUT,
   WRITE_CONFLICT,
 } from "@legion/contracts";
+import type { MilestoneRead } from "@legion/contracts/dispatch-api-v2";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { holdDeadlines } from "@legion/test-fixtures/held-deadlines";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { version as envoyClientVersion } from "../../package.json" with { type: "json" };
-import { hang, type KeyedLayerOptions, keyedLayer } from "../../test/keyed-layer";
+import { hang, type KeyedLayerOptions, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import { newProofEachTime, spendsEachProof } from "../../test/spent-proofs";
 import { bearerCredential, type RequestCredential } from "../bearer";
@@ -32,6 +37,7 @@ import {
   DispatchNoRouteError,
   DispatchServiceError,
   DispatchUnreachableError,
+  DispatchWriteLandedError,
   type DispatchWriteRetry,
   DispatchWriteUnsettledError,
   type SearchOptions,
@@ -43,6 +49,20 @@ interface RecordedRequest {
   readonly url: string;
   readonly init: RequestInit;
 }
+
+const { base: noRouteAnswers } = JSON.parse(
+  readFileSync(
+    new URL("../../../contracts/fixtures/no_route_answers.json", import.meta.url),
+    "utf8"
+  )
+) as {
+  readonly base: readonly {
+    readonly method: "GET" | DispatchApiMethod;
+    readonly path: string;
+    readonly status: number;
+    readonly body: unknown;
+  }[];
+};
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -602,11 +622,15 @@ describe("DispatchClient", () => {
       read(),
       read(),
       jsonResponse(
-        routeAnswer("POST /api/v2/artifacts/{id}/asks", {
-          artifact_id: "artifact-1",
-          question: "The runbook is ready for readers. How should we publish it?",
-          urgency: "med",
-        })
+        routeAnswer(
+          "POST /api/v2/artifacts/{id}/asks",
+          {
+            artifact_id: "artifact-1",
+            question: "The runbook is ready for readers. How should we publish it?",
+            urgency: "med",
+          },
+          201
+        )
       ),
       read(),
       jsonResponse(
@@ -618,7 +642,10 @@ describe("DispatchClient", () => {
       jsonResponse(
         routeAnswer("POST /api/v2/artifacts/{id}/comments", { artifact_id: "artifact-1" })
       ),
-      ...Array.from({ length: 5 }, read),
+      read(),
+      ...Array.from({ length: 3 }, () =>
+        jsonResponse({ node: { kind: "issue" }, items: [], total: 0 })
+      ),
     ]);
     const client = new DispatchClient(
       "http://dispatch.test",
@@ -642,12 +669,10 @@ describe("DispatchClient", () => {
       actor,
     });
     await client.getArtifactEvents("artifact-1");
-    await client.getIssueReferences("CORE-1");
     await client.getReferences({ to: "dispatch://CORE-1/ask/ask-1" });
     await client.getReferences({
       from: "dispatch://CORE/artifact/runbook-md",
       kind: ["mentions", "attached_to"],
-      since: 918,
     });
     await client.getReferences({ to: "dispatch://CORE-1", kind: [] });
 
@@ -663,10 +688,9 @@ describe("DispatchClient", () => {
       "/api/v2/artifacts/artifact-1/comments",
       "/api/v2/artifacts/artifact-1/comments",
       "/api/v1/artifacts/artifact-1/events?after=0&limit=200",
-      "/api/v1/issues/CORE-1/references?versions=latest",
-      "/api/v1/references?to=dispatch%3A%2F%2FCORE-1%2Fask%2Fask-1",
-      "/api/v1/references?from=dispatch%3A%2F%2FCORE%2Fartifact%2Frunbook-md&kind=mentions%2Cattached_to&since=918",
-      "/api/v1/references?to=dispatch%3A%2F%2FCORE-1",
+      "/api/v2/references?to=dispatch%3A%2F%2FCORE-1%2Fask%2Fask-1&limit=200",
+      "/api/v2/references?from=dispatch%3A%2F%2FCORE%2Fartifact%2Frunbook-md&kind=mentions%2Cattached_to&limit=200",
+      "/api/v2/references?to=dispatch%3A%2F%2FCORE-1&limit=200",
     ]);
     expect(requestBody(requests[1] as RecordedRequest)).toEqual({
       name: "runbook.md",
@@ -682,7 +706,9 @@ describe("DispatchClient", () => {
 
   test("getReferences writes dependency_kind only when the query names a dependency kind", async () => {
     const { fetchImpl, requests } = fakeFetch(
-      Array.from({ length: 3 }, () => jsonResponse({ node: { kind: "component" }, edges: [] }))
+      Array.from({ length: 3 }, () =>
+        jsonResponse({ node: { kind: "component" }, items: [], total: 0 })
+      )
     );
     const client = new DispatchClient(
       "http://dispatch.test",
@@ -701,10 +727,121 @@ describe("DispatchClient", () => {
     expect(
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
     ).toEqual([
-      "/api/v1/references?from=dispatch%3A%2F%2FACME%2Fcomponent%2Fweb&kind=depends_on&dependency_kind=runtime",
-      "/api/v1/references?to=dispatch%3A%2F%2FACME%2Fcomponent%2Fserver&dependency_kind=build",
-      "/api/v1/references?from=dispatch%3A%2F%2FACME%2Fcomponent%2Fweb&kind=depends_on",
+      "/api/v2/references?from=dispatch%3A%2F%2FACME%2Fcomponent%2Fweb&kind=depends_on&dependency_kind=runtime&limit=200",
+      "/api/v2/references?to=dispatch%3A%2F%2FACME%2Fcomponent%2Fserver&dependency_kind=build&limit=200",
+      "/api/v2/references?from=dispatch%3A%2F%2FACME%2Fcomponent%2Fweb&kind=depends_on&limit=200",
     ]);
+  });
+
+  describe("getReferences reads a list of links to its end", () => {
+    const nodeOf = (kind: GraphNode["kind"], ref: string): GraphNode => ({
+      kind,
+      id: ref,
+      ref,
+      made_by: [],
+      made_at: "2026-09-01T00:00:00Z",
+      changed_by: [],
+      changed_at: "2026-09-01T00:00:00Z",
+      parent: null,
+      parent_version: null,
+    });
+    const issue = nodeOf("issue", "dispatch://DSP-1");
+    const linked = (index: number, direction: GraphEdge["direction"] = "in"): GraphEdge => ({
+      kind: "mentions",
+      direction,
+      node: nodeOf("issue", `dispatch://DSP-${index + 2}`),
+      excerpt: { text: `Issue ${index}` },
+      created_at: new Date(Date.UTC(2026, 8, 1, 0, 0, 1000 - index)).toISOString(),
+      source_seq: index,
+    });
+    const reader = (answer: (query: URLSearchParams) => object) => {
+      const asked: string[] = [];
+      const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+        const target = new URL(String(url));
+        asked.push(target.pathname + target.search);
+        return jsonResponse(answer(target.searchParams));
+      };
+      const client = new DispatchClient(
+        "http://dispatch.test",
+        bearerCredential("secret"),
+        fetchImpl as typeof fetch
+      );
+      return { asked, client };
+    };
+    const first = "/api/v2/references?to=dispatch%3A%2F%2FDSP-1&limit=200";
+
+    test("page by page, where the server lists links", async () => {
+      const edges = Array.from({ length: 401 }, (_, index) => linked(index));
+      const { asked, client } = reader((query) => {
+        const offset = Number(query.get("offset"));
+        return { node: issue, items: edges.slice(offset, offset + 200), total: edges.length };
+      });
+
+      expect(await client.getReferences({ to: "dispatch://DSP-1" })).toEqual({
+        node: issue,
+        edges,
+      });
+      expect(asked).toEqual([first, `${first}&offset=199`, `${first}&offset=398`]);
+    });
+
+    test("again from its start when it changed between two pages, and refuses a list that keeps changing", async () => {
+      const edges = Array.from({ length: 201 }, (_, index) => linked(index));
+      let moves = 0;
+      const issueAfter = (count: number) => ({ ...issue, parent_version: count });
+      const listed = (movesAtMost: number) =>
+        reader((query) => {
+          const offset = Number(query.get("offset"));
+          if (offset > 0 && moves < movesAtMost) {
+            moves += 1;
+            edges.unshift(linked(1000 + moves));
+          }
+          return {
+            node: issueAfter(moves),
+            items: edges.slice(offset, offset + 200),
+            total: edges.length,
+          };
+        }).client.getReferences({ to: "dispatch://DSP-1" });
+
+      expect(await listed(1)).toEqual({ node: issueAfter(1), edges });
+      expect(edges).toHaveLength(202);
+      moves = 0;
+      await expect(listed(Number.POSITIVE_INFINITY)).rejects.toThrow(
+        "The list /api/v2/references changed during each of 3 readings"
+      );
+    });
+
+    test.each([
+      ["to", "in"],
+      ["from", "out"],
+    ] as const)(
+      "by its next address, newest link first, where the server lists the things that hold the links (%s)",
+      async (key, direction) => {
+        const block = nodeOf("block", "dispatch://DSP-1/spec#b-2");
+        const [twice, once] = [linked(1, direction), linked(2, direction)];
+        const older = { ...linked(3, direction), node: twice.node };
+        const linkOf = ({ direction: _, node: __, ...link }: GraphEdge) => link;
+        const head = { to: null, from: null, [key]: issue, total: null };
+        const next = `/api/v2/references?${key}=dispatch%3A%2F%2FDSP-1&limit=200&page=second`;
+        const { asked, client } = reader((query) =>
+          query.has("page")
+            ? { ...head, items: [{ node: once.node, links: [linkOf(once)] }], next: null }
+            : {
+                ...head,
+                items: [
+                  { node: twice.node, links: [linkOf(twice), { ...linkOf(older), at: block }] },
+                ],
+                next,
+              }
+        );
+        const ref = "dispatch://DSP-1";
+
+        expect(await client.getReferences(key === "to" ? { to: ref } : { from: ref })).toEqual({
+          node: issue,
+          edges: [twice, once, { ...older, block }],
+        });
+        expect(asked).toEqual([next.replace("&page=second", ""), next]);
+      }
+    );
   });
   // If this test fails because it is brittle, delete it.
   test("reads the live text under Dispatch-Asks and a version without it, and refuses a stored file as a version", async () => {
@@ -805,11 +942,15 @@ describe("DispatchClient", () => {
       read(),
       read(),
       jsonResponse(
-        routeAnswer("POST /api/v2/issues/{key}/asks", {
-          issue_key: "DSP-1",
-          question: "Choose",
-          urgency: "med",
-        })
+        routeAnswer(
+          "POST /api/v2/issues/{key}/asks",
+          {
+            issue_key: "DSP-1",
+            question: "Choose",
+            urgency: "med",
+          },
+          201
+        )
       ),
       jsonResponse(
         routeAnswer("POST /api/v1/issues/{key}/comments", { issue_key: "DSP-1", body: "Review" })
@@ -828,7 +969,7 @@ describe("DispatchClient", () => {
       read(),
       read(),
       read(),
-      jsonResponse(routeAnswer("POST /api/v1/artifacts/{id}/edits", { applied: 0 })),
+      jsonResponse(routeAnswer("POST /api/v2/artifacts/{id}/edits", { applied: 0 })),
       read(),
       read(),
       jsonResponse({ last_seq: 4 }),
@@ -880,7 +1021,7 @@ describe("DispatchClient", () => {
       "/api/v1/artifacts/artifact-1",
       "/api/v1/artifacts/artifact-1/text",
       "/api/v1/artifacts/artifact-1/versions/2",
-      "/api/v1/artifacts/artifact-1/edits",
+      "/api/v2/artifacts/artifact-1/edits",
       "/api/v1/asks/ask-1",
       "/api/v1/issues/DSP-1/comments",
       "/api/v2/issues/DSP-1?exclude=artifacts",
@@ -3235,6 +3376,73 @@ describe("a request a Dispatch process answers with no route", () => {
     }
   );
 
+  const directPost = "00000000-0000-4000-8000-000000000000";
+  for (const [name, route, ask] of [
+    ["a read", undefined, async (client) => (await client.listProjects())[0]],
+    [
+      "a direct post",
+      "POST /api/v2/agents/s-fixture/comments",
+      (client) => client.agentComment("s-fixture", { body: "Is it?", delivery: "steer" }),
+    ],
+    [
+      "a take of a direct post",
+      `PUT /api/v2/comments/${directPost}/deliveries/1/state`,
+      (client) => client.acceptCommentDelivery(directPost, 1, { actor }),
+    ],
+    [
+      "an answer to a direct post",
+      `POST /api/v1/comments/${directPost}/direct-replies`,
+      (client) => client.directReply(directPost, { actor, attempt: 1, body: "It is." }),
+    ],
+  ] as const satisfies readonly (readonly [
+    string,
+    string | undefined,
+    (client: DispatchClient) => Promise<unknown>,
+  ])[]) {
+    // If this test fails because it is brittle, delete it.
+    test(`${name} waits 1, 2 and 4 s and is sent again the same on each answer the older build recorded at a path it does not serve`, async () => {
+      expect(noRouteAnswers.length).toBeGreaterThan(0);
+      if (route !== undefined) {
+        expect(noRouteAnswers.map(({ method, path }) => `${method} ${path}`)).toContain(route);
+      }
+      const served = {
+        id: directPost,
+        comment_id: directPost,
+        reply_to: directPost,
+        body: "Served.",
+        delivery: "steer",
+        attempt: 1,
+        items: [{ key: "CORE", body: "Served." }],
+        total: 1,
+      };
+      for (const { method, path, status, body } of noRouteAnswers) {
+        const recorded = `the answer recorded at ${method} ${path}`;
+        const { fetchImpl, requests } = fakeFetch([
+          jsonResponse(body, status),
+          jsonResponse(body, status),
+          jsonResponse(body, status),
+          jsonResponse(served),
+        ]);
+        const wait = recordedSleep();
+        const client = new DispatchClient(
+          "http://dispatch.test",
+          bearerCredential("secret"),
+          fetchImpl,
+          { sleep: wait.sleep }
+        );
+
+        expect(await ask(client), recorded).toMatchObject({ body: served.body });
+        const sent = requests.map(({ init, url }) => [init.method, url, init.body]);
+        expect(sent, recorded).toEqual(Array(4).fill(sent[0]));
+        expect(wait.waits, recorded).toHaveLength(3);
+        for (const [index, base] of [1_000, 2_000, 4_000].entries()) {
+          expect(wait.waits[index], recorded).toBeGreaterThanOrEqual(base * 0.75);
+          expect(wait.waits[index], recorded).toBeLessThanOrEqual(base * 1.25);
+        }
+      }
+    });
+  }
+
   test("ends a no-route retry sequence with DispatchNoRouteError", async () => {
     const { fetchImpl, requests } = fakeFetch(
       Array.from({ length: 4 }, () => noRoute("GET", "/api/v2/issues/DSP-1/handoffs"))
@@ -3313,8 +3521,8 @@ describe("a request a Dispatch process answers with no route", () => {
   });
 });
 
-describe("an /api/v2 refusal typed application/problem+json", () => {
-  const route = "/api/v2/merge-bot/shadow";
+describe("a refusal typed application/problem+json", () => {
+  const route = "/api/internal/merge-bot/shadow";
   const problemOf = (
     members: { readonly code: string; readonly error: string },
     status: number,
@@ -3766,6 +3974,211 @@ describe("write recipients negotiation", () => {
   });
 });
 
+describe("milestone writes", () => {
+  const path = "/api/v2/issues/DSP-1";
+  const milestone = {
+    id: "first-eval",
+    name: "First evaluation",
+    order: Number.MAX_SAFE_INTEGER + 1,
+    tasks: [] as string[],
+    issues: [],
+    issue_details: [],
+    ask_details: [],
+    omitted_issues: 0,
+    waits_for: { milestones: [], issues: [], asks: [], omitted_issues: 0, omitted_asks: 0 },
+    expected_at: null,
+    expected_first_at: null,
+    expected_set_at: null,
+    expected_set_by: null,
+    missing_tasks: [],
+    done_at: null,
+    due_date: null,
+    due_date_by: null,
+    due_date_set_at: null,
+    updated_at: "2026-12-01T00:00:00Z",
+    updated_by: actor,
+  } satisfies MilestoneRead;
+
+  function listen(reply: (attempt: number, key: string) => Response | Promise<Response>) {
+    const requests: {
+      method: string;
+      path: string;
+      key: string;
+      prefer: string | null;
+      body: unknown;
+    }[] = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        const key = request.headers.get("Idempotency-Key") ?? "";
+        requests.push({
+          method: request.method,
+          path: new URL(request.url).pathname,
+          key,
+          prefer: request.headers.get("Prefer"),
+          body: await request.json(),
+        });
+        return reply(requests.length, key);
+      },
+    });
+    onTestFinished(() => server.stop(true));
+    return { requests, url: server.url.href };
+  }
+
+  const tasks = ["T2"];
+  const writtenMilestone = { ...milestone, created: false, tasks, dropped_tasks: ["T1"] };
+  const recipients = { known: true, items: [], event_ids: [] };
+  const acknowledged = (record: typeof milestone) => ({
+    key: "DSP-1",
+    status: "in_progress",
+    due_date: null,
+    milestones: [],
+    milestones_change: { [milestone.id]: record },
+    write_recipients: recipients,
+  });
+  test("PATCH takes the stored milestone from milestones_change", async () => {
+    const { requests, url } = listen((_attempt, key) =>
+      Response.json(acknowledged(writtenMilestone), { headers: { "Idempotency-Key": key } })
+    );
+    const client = new DispatchClient(url, bearerCredential("secret"));
+    expect(
+      await client.putMilestone("DSP-1", milestone.id, { actor, name: milestone.name })
+    ).toEqual({
+      ...writtenMilestone,
+      write_recipients: recipients,
+    });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({
+      method: "PATCH",
+      path,
+      prefer: 'return=representation; include="dispatch-recipients"',
+      body: { actor, milestones: { [milestone.id]: { name: milestone.name } } },
+    });
+  });
+
+  test.each(["other key", "wrong id"])(
+    "PATCH refuses a stored change under the %s",
+    async (problem) => {
+      const answer = acknowledged(writtenMilestone);
+      const changes =
+        problem === "other key"
+          ? { other: writtenMilestone }
+          : { [milestone.id]: { ...writtenMilestone, id: "other" } };
+      const { url } = listen((_attempt, key) =>
+        Response.json(
+          { ...answer, milestones_change: changes },
+          { headers: { "Idempotency-Key": key } }
+        )
+      );
+      const client = new DispatchClient(url, bearerCredential("secret"));
+      await expect(
+        client.putMilestone("DSP-1", milestone.id, { actor, name: milestone.name })
+      ).rejects.toBeInstanceOf(DispatchWriteLandedError);
+    }
+  );
+
+  test("PATCH refuses a stored change for another issue", async () => {
+    const { url } = listen((_attempt, key) =>
+      Response.json(
+        { ...acknowledged(writtenMilestone), key: "DSP-2" },
+        { headers: { "Idempotency-Key": key } }
+      )
+    );
+    const client = new DispatchClient(url, bearerCredential("secret"));
+    await expect(
+      client.putMilestone("DSP-1", milestone.id, { actor, name: milestone.name })
+    ).rejects.toBeInstanceOf(DispatchWriteLandedError);
+  });
+
+  test("a milestone update refuses a successful response that echoes its bearer token", async () => {
+    const token = fixtureSecret("mile");
+    const { requests, url } = listen((_attempt, key) =>
+      Response.json(acknowledged({ ...writtenMilestone, name: token }), {
+        headers: { "Idempotency-Key": key },
+      })
+    );
+    const client = new DispatchClient(url, bearerCredential(token));
+
+    await expect(
+      client.putMilestone("DSP-1", milestone.id, { actor, name: milestone.name })
+    ).rejects.toBeInstanceOf(DispatchCredentialEchoError);
+    expect(requests).toHaveLength(1);
+  });
+
+  test("a milestone removal refuses an escaped proof echoed from an earlier request", async () => {
+    const token = fixtureSecret("mile");
+    const earlierProof = fixtureSecret("earlier");
+    const laterProof = fixtureSecret("later");
+    const credential: RequestCredential = {
+      scheme: "DPoP",
+      headers: () => ({
+        Authorization: `DPoP ${token}`,
+        DPoP: requests.length === 0 ? earlierProof : laterProof,
+      }),
+      secret: () => token,
+    };
+    const escaped = `\\u${earlierProof.charCodeAt(0).toString(16).padStart(4, "0")}${earlierProof.slice(1)}`;
+    const { requests, url } = listen((attempt, key) =>
+      attempt === 1
+        ? keyInFlight()
+        : new Response(
+            JSON.stringify(acknowledged({ ...milestone, name: earlierProof })).replace(
+              earlierProof,
+              escaped
+            ),
+            { headers: { "Content-Type": "application/json", "Idempotency-Key": key } }
+          )
+    );
+    const client = new DispatchClient(url, credential, fetch, {
+      writeRetry: fakeClock().writeRetry,
+    });
+
+    await expect(client.removeMilestone("DSP-1", milestone.id, { actor })).rejects.toBeInstanceOf(
+      DispatchCredentialEchoError
+    );
+    expect(requests).toHaveLength(2);
+  });
+
+  test("removal is sent again under the same key after the first HTTP attempt times out", async () => {
+    const first = Promise.withResolvers<void>();
+    const stalled = Promise.withResolvers<Response>();
+    const { requests, url } = listen((attempt, key) => {
+      if (attempt === 1) {
+        first.resolve();
+        return stalled.promise;
+      }
+      return Response.json(acknowledged(milestone), { headers: { "Idempotency-Key": key } });
+    });
+    onTestFinished(() => stalled.resolve(new Response(null, { status: 503 })));
+    let cut: (() => void) | undefined;
+    const client = new DispatchClient(url, bearerCredential("secret"), fetch, {
+      writeRetry: {
+        ...DISPATCH_WRITE_RETRY,
+        pause: async () => {},
+        armSilence: (_ms, fire) => {
+          cut = fire;
+          return () => {
+            cut = undefined;
+          };
+        },
+      },
+    });
+    const written = settled(
+      "the removal",
+      client.removeMilestone("DSP-1", milestone.id, { actor }).catch((error: unknown) => error)
+    );
+    await settled("the first removal request", first.promise);
+    expect(cut).toBeDefined();
+    cut?.();
+
+    expect(await written).toEqual({ ...milestone, write_recipients: recipients });
+    expect(requests).toHaveLength(2);
+    expect(requests[0]?.key).toBeTruthy();
+    expect(requests[1]).toEqual(requests[0]);
+  });
+});
+
 interface SilentAsk {
   readonly socket: Socket;
   readonly credential: string;
@@ -4062,13 +4475,14 @@ describe("a read that gets no answer is asked once more", () => {
     expect(dispatch.asks).toHaveLength(2);
   });
 
-  test("but never where the POST reserves a session's move", async () => {
+  test.each([
+    ["POST", "/api/v2/session-moves"],
+    ["PUT", "/api/internal/session-moves/01a2bc51-bd73-7543-b1ba-33a9a14a88c2"],
+  ] as const)("but never where %s %s reserves a session's move", async (method, path) => {
     const deadlines = holdDeadlines(DISPATCH_TOOL_DEADLINE_MS);
     onTestFinished(deadlines.restore);
     const dispatch = await heldDispatch();
-    const move = dispatch.client
-      .sendRoute("POST", "/api/v2/session-moves", "{}")
-      .catch((error: unknown) => error);
+    const move = dispatch.client.sendRoute(method, path, "{}").catch((error: unknown) => error);
     await dispatch.asked(1);
     expect(dispatch.armed()).toEqual([]);
     deadlines.end();

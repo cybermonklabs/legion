@@ -3828,7 +3828,7 @@ describe("the saved time of a follow", () => {
 describe("a topic that is asked for again after a person asked to remove it", () => {
   const topic = "notifications.dispatch.issue.INFRA-99";
 
-  test("the removal ends it where it arrives only after a restart, and the agent is shown the removal", async () => {
+  test("the topic stays where the removal arrives only after a restart, and the agent is shown the removal", async () => {
     const sessionID = "ses_rows_asked_again";
     const label = "rows-asked-again-removal";
     const listener = createListenerModel();
@@ -3868,7 +3868,7 @@ describe("a topic that is asked for again after a person asked to remove it", ()
         shown: second.fixture.deliveries.filter((delivery) =>
           JSON.stringify(delivery).includes(label)
         ).length,
-      }).toEqual({ restored: true, followed: false, row: false, shown: 1 });
+      }).toEqual({ restored: true, followed: true, row: true, shown: 1 });
     } finally {
       await scheduler.settled("p2's shutdown", second.shutdown());
     }

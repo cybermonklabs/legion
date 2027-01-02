@@ -134,7 +134,7 @@ for (const verb of ["list", "mail"] as const)
         )
         .run();
       const { call } = rig.last(verb);
-      rig.advance(pause);
+      expect(rig.advance(pause).last(verb).call).toBeGreaterThan(call);
       const refusal = { code: "unavailable", retry_after_ms: named } as const;
       rig.event({ kind: "answer", call, answer: { request_id: "older", refusal } }).run();
       const tries = rig.calls(verb).length;
@@ -160,7 +160,8 @@ for (const verb of ["list", "mail"] as const) {
     saveAll(rig);
     rig.event(asks(rig, 1)).run();
     const { call } = rig.last(verb);
-    return refused(rig.advance(pause), call, named);
+    expect(rig.advance(pause).last(verb).call).toBeGreaterThan(call);
+    return refused(rig, call, named);
   };
   const expectNext = (rig: Rig, at: number): void => {
     const tries = rig.calls(verb).length;

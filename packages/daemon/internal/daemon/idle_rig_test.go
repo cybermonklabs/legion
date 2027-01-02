@@ -52,6 +52,8 @@ const idleRigLinger = 72 * time.Hour
 
 const idleRigStopGrace = 60 * time.Second
 
+const idleRigFreePlaces = 1
+
 const idleRigFastPodLoadSettle = time.Millisecond
 
 const idleRigOutboxSweep = time.Second
@@ -821,6 +823,7 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 	}
 	tools := r.toolsDir()
 	opts.Conns, opts.StreamURL, opts.Store, opts.RoleApps, opts.ProjectReleaseHolds = listener, address, st, roleApps, held
+	opts.FreePlaces = idleRigFreePlaces
 	opts.LaunchersClosed = listener.Closed()
 	opts.Tokens = idleRigTokens{}
 	opts.GitHubBundles = appauth.GitHubBundles(idleRigBundleTokens{}, func(repo ghrepo.Repository) bool { return strings.EqualFold(repo.String(), liveRepo) },

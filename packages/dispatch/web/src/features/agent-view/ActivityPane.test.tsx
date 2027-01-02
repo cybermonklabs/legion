@@ -458,11 +458,11 @@ describe("the pills", () => {
   test("the arrow points to where the list opens, and back down while it is open", async () => {
     render(pillsPage({ plan: PLAN }));
     const pill = screen.getByRole("button", { name: /1\/4 done/u });
-    const arrow = pill.querySelector("svg:not([data-pill-mark])")?.parentElement;
-    expect(arrow).toHaveClass("rotate-180");
+    const arrow = pill.querySelector("svg:not([data-pill-mark])");
+    expect(arrow).toHaveAttribute("data-icon", "chevron-up");
     await userEvent.click(pill);
     await screen.findByRole("dialog", { name: "To-do" });
-    expect(arrow).not.toHaveClass("rotate-180");
+    expect(arrow).toHaveAttribute("data-icon", "chevron-down");
   });
 
   test("a list that is open when the work is cleared keeps its rows until the reader closes it", async () => {

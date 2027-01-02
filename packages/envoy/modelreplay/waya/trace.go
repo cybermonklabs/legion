@@ -1,4 +1,56 @@
-// Package waya replays the traces of the way-A model, module wayA of tests/models/way-a/way_a.qnt, against real code.
+// Package waya replays the traces of the way-A model, module wayA of tests/models/way-a/way_a.qnt and the modules that
+// join two of its cases, against real code.
+//
+// The tests of this package give the steps of fan-out to real code on a cluster of three servers: to the loop of a
+// slice, to its start after a recovery with the pass over old mail, and to the writer of copies. A gate holds each write
+// until the model has its step, so the writes reach the stores in the model's order. After each such step the store
+// must hold what the model holds: a copy or a gap with its message, the copy before it and its condition, a row with its
+// copy, its message and its list, and the two numbers of the slice's place. The live tests of internal/catchup/calls
+// carry out the steps of the read service.
+//
+// A trace with a step that no arm takes is refused before its first step. The tests named here cover such steps of
+// fan-out; they are in internal/fanout/slice where no other package is named.
+//   - mboxRestore: TestARecoveryDrawsBothValuesAndMakesLostCopiesAgain in recovery_live_test.go.
+//   - logCut: TestALogThatLosesItsEndStopsTheRunningSliceAndEachNewOwner and
+//     TestTheNextLookFindsEachNumberThatAnotherMessageTook in log_loss_live_test.go.
+//   - logRestore is carried out only as the step recover of module wayARecovery.
+//   - bucketLoss: TestALostBucketEndsARunningOwnerWithoutARowOrAGap in loss_live_test.go and
+//     TestAFirstRowAfterALostBucketKeepsTheUnreadCopiesInTheChain in lost_bucket_live_test.go.
+//   - take, dropTaken, loseIndex and rowLandsNoNumber are states inside a server that a test cannot bring about at a
+//     step. Of the same kind are fill (TestFullStoreEndsTheCopyAndHoldsItsSession in hold_live_test.go of
+//     internal/fanout/copywrite), damage (TestASessionGoesOnBehindANewestCopyThatNobodyCanRead in
+//     damaged_copy_live_test.go) and leaderLag (TestARefusalOfALaggingLeaderIsRepeatedOnTheOwnNumber in
+//     slice_live_test.go).
+//   - resend: TestALateCopyIsRefusedAfterItsSecondWrite in unanswered_live_test.go of internal/fanout/copywrite.
+//   - close, loseP, readList and barrier concern private projects. A slice is given who may see a message.
+//   - writeKeys and storeRest belong to an owner that writes its keys in one batch, which fan-out does not do.
+//   - reconnectAt and readIds are carried out only for a process that then takes the slice, and tick only as 72 hours in
+//     which no slice runs: the servers and a running slice have clocks of their own.
+//   - expire, expireCopy, loseStart, unreadable, readable, repair, room, catchUp and takeBackup, a rowBack to an
+//     earlier row, and numberedGap and unheardCopy of module wayAStays are not carried out either, and this comment
+//     names no test for them.
+//
+// The replay does not compare times, the body and the message id of a copy, what a slice keeps in memory, what it reads
+// (followTail shows only in the place that comes after it), or the look at the log that a place records. A row or a
+// place that changes no number of the model lands at once. The slice writes the two numbers of its place together and
+// the model one after the other, so each step compares its own number, and a place below it may land first. Before a
+// copy, a gap or a row lands, the slice has the time for its next looks at the log, and no place that it sends may pass
+// what is not stored yet. The model of a recovery has no step for a row or a place, and its copies keep the identity
+// under which the log stored the message, which the real ones do not say: there the test waits for the row and the
+// place, and compares the log numbers of the copies.
+//
+// The design promises that a session owed a gap for its row and a gap for mail that ended is told of both before its
+// next mail, and no order between the two. The model fixes one only because it writes one entry per step, so the replay
+// takes the two gaps of one takeover in either order.
+//
+// A list entry holds the slice's place until the session's row names it, so a running slice names a list as soon as it
+// reads it, also while an earlier message of the session is not copied yet. The model has no such row of a session that
+// is not marked, so the replay takes a later list of the session there, and the model's search shows nothing of it.
+// TestANewOwnerCopiesMailBelowTheListThatTheRowNames in early_list_live_test.go shows a takeover from such a row, and
+// TestARefusedRowTakesTheLaterCopyAndKeepsItsOwnList in late_copy_live_test.go a refused one.
+//
+// An owner that sees another claim on its slice ends by its own rule and sends nothing more, so the last row of a former
+// owner waits at the gate from before the takeover.
 package waya
 
 import (
@@ -11,22 +63,28 @@ import (
 	"github.com/sjawhar/envoy/modelreplay"
 )
 
-// Trace is one run of the model: the state it starts from and its steps in order.
-type Trace struct {
+// TraceOf is one run of a model with the state S: the state it starts from and its steps in order.
+type TraceOf[S any] struct {
 	Name  string
-	Start State
-	Steps []Step
+	Start S
+	Steps []StepOf[S]
 }
 
-// Step is one action of the model with the states before and after it.
-type Step struct {
+// StepOf is one action of a model with the states before and after it.
+type StepOf[S any] struct {
 	Index         int
 	Action        string
 	Picks         modelreplay.Record
-	Before, After State
+	Before, After S
 }
 
-// State holds every variable of the model.
+// Trace is one run of module wayA.
+type Trace = TraceOf[State]
+
+// Step is one action of module wayA.
+type Step = StepOf[State]
+
+// State holds every variable of module wayA.
 type State struct {
 	Env      Env                `model:"env"`
 	Log      Log                `model:"log"`
@@ -380,23 +438,26 @@ func Read(r io.Reader) (Trace, error) {
 	return Decode(raw)
 }
 
-// Decode gives each variable of each state its Go type, and refuses a state whose variables or fields are not the model's.
-func Decode(raw modelreplay.Trace) (Trace, error) {
+// Decode decodes a trace of module wayA.
+func Decode(raw modelreplay.Trace) (Trace, error) { return DecodeAs[State](raw) }
+
+// DecodeAs gives each variable of each state its Go type, and refuses a state whose variables or fields are not those of S.
+func DecodeAs[S any](raw modelreplay.Trace) (TraceOf[S], error) {
 	if len(raw.States) == 0 {
-		return Trace{}, errors.New("the trace has no states")
+		return TraceOf[S]{}, errors.New("the trace has no states")
 	}
-	trace := Trace{Name: raw.Name, Steps: make([]Step, 0, len(raw.States)-1)}
+	trace := TraceOf[S]{Name: raw.Name, Steps: make([]StepOf[S], 0, len(raw.States)-1)}
 	before := &trace.Start
 	for i, state := range raw.States {
-		var after State
+		var after S
 		if err := decode(state.Vars, reflect.ValueOf(&after).Elem()); err != nil {
-			return Trace{}, fmt.Errorf("state %d (%s): %w", state.Index, state.Action, err)
+			return TraceOf[S]{}, fmt.Errorf("state %d (%s): %w", state.Index, state.Action, err)
 		}
 		if i == 0 {
 			trace.Start = after
 			continue
 		}
-		trace.Steps = append(trace.Steps, Step{
+		trace.Steps = append(trace.Steps, StepOf[S]{
 			Index: state.Index, Action: state.Action, Picks: state.NondetPicks, Before: *before, After: after,
 		})
 		before = &trace.Steps[i-1].After

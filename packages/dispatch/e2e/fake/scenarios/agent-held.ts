@@ -1,6 +1,5 @@
-import type { MessageWithTrees } from "../../../web/src/api/types";
 import { answers, type Endpoint } from "../endpoint";
-import { agentConversation, sessionMessage } from "../endpoints/agent-messages";
+import { agentConversation, type DirectPost, directPost } from "../endpoints/agent-messages";
 import { agentEndpoints, agentStates } from "../endpoints/agents";
 import { shellEndpoints } from "../endpoints/shell";
 import { agentSession, person, world } from "../world";
@@ -15,12 +14,12 @@ const PLANNER = agentSession({
 });
 
 export function agentHeldScenario(): Scenario {
-  const sent: MessageWithTrees[] = [];
+  const sent: DirectPost[] = [];
   const send: Endpoint = {
     answer: (_world, ask) => {
       const { body = "" } = JSON.parse(String(ask.body ?? "{}")) as { body?: string };
       const id = `019a2c01-0000-7000-8000-${String(sent.length + 1).padStart(12, "0")}`;
-      const message = sessionMessage({
+      const post = directPost({
         at: new Date().toISOString(),
         attempts: [{ envelope_id: `envelope-${id}` }],
         author: { id: "alice", kind: "user", proven: true },
@@ -28,11 +27,11 @@ export function agentHeldScenario(): Scenario {
         id,
         session: PLANNER.session_id,
       });
-      sent.push(message);
-      return answers(message, 201);
+      sent.unshift(post);
+      return answers(post, 201);
     },
     method: "POST",
-    path: "/api/v1/agents/{session_id}/messages",
+    path: "/api/v2/agents/{session_id}/comments",
   };
   return {
     agentFrames: [
@@ -53,7 +52,7 @@ export function agentHeldScenario(): Scenario {
     description: "a live agent busy in a turn; a Send here says after 10 s why it waits",
     endpoints: [
       send,
-      agentConversation(() => sent.map((message) => ({ message, replies: [] }))),
+      agentConversation(() => sent.map((post) => ({ ...post, replies: [], unread: false }))),
       ...shellEndpoints,
       ...agentEndpoints,
       agentStates,

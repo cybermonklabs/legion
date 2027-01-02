@@ -48,8 +48,10 @@ const SessionsTotalHeader = "Envoy-Total"
 //
 // Limit 0 asks for every matching session in one answer, from one read of the listener's session
 // copy: the complete set, each session once. IncludeUnresponsive adds the sessions that run with no
-// entry in that copy, which name no directory and no machine. They are read after the copy, so a
-// session that registers again during the request can be missing. A Limit from 1 to
+// entry in that copy, which name no directory and no machine, and those of them that the listener
+// had no time to ask whether they run. Both kinds come from that one read, so a session that
+// registers again during the request is not lost between them. One that registers while the listener
+// waits for its answer is still left out where nobody answers for it. A Limit from 1 to
 // MaxSessionPageLimit asks for the first Limit matching sessions in the order of their session_id, and the answer's
 // SessionsTotalHeader holds how many matched (SessionsTotal). An answer holds every matching
 // session when its query has no Limit, or when its total equals its row count. No answer continues

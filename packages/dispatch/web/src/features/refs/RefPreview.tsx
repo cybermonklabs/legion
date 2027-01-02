@@ -19,6 +19,10 @@ import { PriorityBadge } from "../../components/list/priority";
 import { StatusPill } from "../../components/list/status";
 import { PANEL_ATTRIBUTE } from "../../components/panel-attribute";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { statusText } from "../../lib/issue-status";
+import * as previewCard from "../../lib/ref-preview-card";
+import { REF_PREVIEW_CARD_ID, refPreviewCardContains } from "../../lib/ref-preview-card";
+import { valueStore } from "../../lib/value-store";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   card,
@@ -27,7 +31,6 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { issuePriority } from "../issue/issue-priority";
-import { statusText } from "../project/board-model";
 import { AgentName } from "./AgentName";
 import { type BlockItemKind, itemOfBlock } from "./block-reference";
 import { focusedCopyOf } from "./focus-copies";
@@ -36,8 +39,6 @@ import { renderWithEngine } from "./markdown-engine";
 import { PostPreview } from "./PostBody";
 import { EditedMark } from "./PostMarks";
 import { type PostDeletion, postDeletion } from "./post-marks";
-import * as previewCard from "./ref-preview-card";
-import { REF_PREVIEW_CARD_ID, refPreviewCardContains } from "./ref-preview-card";
 import { REF_PREVIEW_CLOSE_DELAY_MS, REF_PREVIEW_OPEN_DELAY_MS } from "./ref-preview-timing";
 import { ReferenceHostIs } from "./reference-host";
 import {
@@ -78,22 +79,18 @@ interface PreviewState {
   readonly target: PreviewTarget;
 }
 
-let state: PreviewState | undefined;
+const preview = valueStore<PreviewState | undefined>(undefined);
 const dismissed = new WeakSet<Element>();
 let openTimer = 0;
 let closeTimer = 0;
-const subscribers = new Set<() => void>();
 
 function setState(next: PreviewState | undefined): void {
-  if (next?.target !== state?.target) {
+  if (next?.target !== preview.get()?.target) {
     window.clearTimeout(openTimer);
     window.clearTimeout(closeTimer);
   }
   if (next?.phase === "open") dismissed.delete(next.target.anchor);
-  state = next;
-  for (const notify of subscribers) {
-    notify();
-  }
+  preview.set(next);
 }
 
 const refPreview = {
@@ -106,6 +103,7 @@ const refPreview = {
     );
   },
   leave(): void {
+    const state = preview.get();
     if (state === undefined) {
       return;
     }
@@ -123,11 +121,12 @@ const refPreview = {
     setState({ phase: "open", target: { anchor, route } });
   },
   blur(anchor: HTMLElement): void {
-    if (state?.target.anchor === anchor) {
+    if (preview.get()?.target.anchor === anchor) {
       setState(undefined);
     }
   },
   reposition(): void {
+    const state = preview.get();
     if (state !== undefined) {
       setState({ ...state });
     }
@@ -138,18 +137,16 @@ export function closeRefPreview(): void {
   setState(undefined);
 }
 
-function subscribe(notify: () => void): () => void {
-  subscribers.add(notify);
-  return () => {
-    subscribers.delete(notify);
-  };
-}
-
 function triggerOf(node: EventTarget | null): HTMLElement | null {
   return node instanceof Element ? node.closest<HTMLElement>(TRIGGER_SELECTOR) : null;
 }
 
+function anchorWhileOpen(state: PreviewState | undefined): HTMLElement | undefined {
+  return state?.phase === "open" ? state.target.anchor : undefined;
+}
+
 function inHoverZone(node: EventTarget | null): boolean {
+  const state = preview.get();
   return (
     state !== undefined && (triggerOf(node) === state.target.anchor || refPreviewCardContains(node))
   );
@@ -245,7 +242,7 @@ function attachTriggers(): () => void {
     if (!inHoverZone(event.target) || inHoverZone(event.relatedTarget)) {
       return;
     }
-    const anchor = state?.phase === "open" ? state.target.anchor : undefined;
+    const anchor = anchorWhileOpen(preview.get());
     if (
       anchor !== undefined &&
       anchorWas?.anchor === anchor &&
@@ -654,7 +651,8 @@ function CommentPreview({ route }: { route: DispatchReferenceRoute }): ReactNode
           "comment",
           comment.comment.id,
           comment.comment.issue_key,
-          comment.comment.question_document
+          comment.comment.question_document,
+          comment.comment.author.kind
         )}
         tree={comment.comment.body_tree}
         wholeText
@@ -668,24 +666,26 @@ function MessagePreview({ route }: { route: DispatchReferenceRoute }): ReactNode
   if (message === undefined) {
     return <Heading>{shortForm(route)}</Heading>;
   }
+  // Every message is a comment with the same id, so its read is the comment's.
+  const post = message.comment;
   return (
     <>
       <Heading>
-        <AgentName actor={message.message.author} kind="static" />
-        <HeadingEdited at={message.message.edited_at} deleted={postDeletion(message.message)} />
+        <AgentName actor={post.author} kind="static" />
+        <HeadingEdited at={post.edited_at} deleted={postDeletion(post)} />
       </Heading>
       <Body
         taskComments={WHOLE_TEXT}
-        deleted={postDeletion(message.message)}
-        markdown={message.message.body}
+        deleted={postDeletion(post)}
+        markdown={post.body}
         source={textSourceOf(
-          "message",
-          message.message.id,
-          message.message.issue_key,
-          message.message.question_document,
-          message.message.author.kind
+          "comment",
+          post.id,
+          post.issue_key,
+          post.question_document,
+          post.author.kind
         )}
-        tree={message.message.body_tree}
+        tree={post.body_tree}
         wholeText
       />
     </>
@@ -758,29 +758,30 @@ function PreviewCard({ target }: { target: PreviewTarget }): ReactNode {
 }
 
 export function RefPreviewHost(_props: { surface?: DispatchReadingSurface }): ReactNode {
-  const current = useSyncExternalStore(subscribe, () => state);
+  const current = useSyncExternalStore(preview.subscribe, preview.get);
   const queryClient = useQueryClient();
 
   useEffect(() => {
     const detachTriggers = attachTriggers();
     const onKeyDown = (event: KeyboardEvent) => {
       if (inputMethodKey(event)) return;
-      if (event.key === "Escape" && state?.phase === "open") {
+      const anchor = anchorWhileOpen(preview.get());
+      if (event.key === "Escape" && anchor !== undefined) {
         const part = document.activeElement?.closest(`[${PANEL_ATTRIBUTE}]`) ?? null;
-        if (part !== null && !part.contains(state.target.anchor)) return;
+        if (part !== null && !part.contains(anchor)) return;
         event.preventDefault();
         event.stopPropagation();
-        const anchor = state.target.anchor;
         closeRefPreview();
         dismissed.add(anchor);
       }
     };
     const onScroll = (event: Event) => {
-      if (state?.phase !== "open") {
+      const anchor = anchorWhileOpen(preview.get());
+      if (anchor === undefined) {
         return;
       }
       if (
-        document.activeElement === state.target.anchor ||
+        document.activeElement === anchor ||
         event.timeStamp - lastInputAt > READER_INPUT_GRACE_MS
       ) {
         refPreview.reposition();
@@ -815,7 +816,7 @@ export function RefPreviewHost(_props: { surface?: DispatchReadingSurface }): Re
     return () => observer.disconnect();
   }, [queryClient, target]);
 
-  const openAnchor = current?.phase === "open" ? current.target.anchor : undefined;
+  const openAnchor = anchorWhileOpen(current);
   useEffect(() => {
     if (openAnchor === undefined) {
       return;

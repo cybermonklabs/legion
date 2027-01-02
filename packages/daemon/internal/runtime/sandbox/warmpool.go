@@ -230,15 +230,17 @@ func (r *Runtime) warmPoolSize(repo ghrepo.Repository) int {
 }
 
 // guestLaunch is the launch a warm pod of repo named name is built from (launch.pool): an issue
-// pod's kind in the microVM with the virtual block, for repo and no issue, with every issue role
-// and no plan's slot.
+// pod's kind in the microVM with the virtual block, for repo and no issue, with every issue role,
+// the free places and no plan's slot.
 func (r *Runtime) guestLaunch(repo ghrepo.Repository, name string) launch {
 	v := r.sandboxConfig.Virtual
-	return launch{
+	l := launch{
 		spec: runtime.SpawnSpec{Repository: repo}, name: name, kind: issuePod{},
-		microVM: r.sandboxConfig.MicroVM, virtual: v, roles: issuePod{}.roles(r.issueRoles),
+		microVM: r.sandboxConfig.MicroVM, virtual: v, roles: slices.Clone(issuePod{}.roles(r.issueRoles)), agentRoles: map[claim.Agent]claim.Role{},
 		gitCacheURL: gitCacheRepository(v.GitCache, repo), gh: r.tools.GH, pool: true,
 	}
+	r.addFreePlaces(&l, nil)
+	return l
 }
 
 // guestManifest is the Sandbox of the warm pod of repo named name, Suspended until its pool Secret
@@ -437,7 +439,7 @@ func (r *Runtime) makeGuest(ctx context.Context, repo ghrepo.Repository, taken m
 		return fmt.Errorf("write warm pod %s's pool Secret: %w", name, err)
 	}
 	// No annotation is named: a merge patch's null annotations would remove the repository's.
-	if _, err := r.mergePatch(creating, s, modeRunning, map[string]*string{}); err != nil {
+	if _, err := r.mergePatch(creating, s, modeRunning, map[string]*string{}, false); err != nil {
 		return fmt.Errorf("start warm pod %s: %w", name, err)
 	}
 	r.log.Info("sandbox runtime: made a warm pod", "sandbox", name, "repo", repo.String())
@@ -454,7 +456,7 @@ func (r *Runtime) adopts(l launch) bool {
 	_, issue := l.kind.(issuePod)
 	return issue && l.virtual != nil && l.microVM != nil && !l.spec.KeepIssueVolume && r.warmPoolSize(l.spec.Repository) > 0 &&
 		len(l.spec.Issue) <= maxNameLength && l.name == SandboxName(l.spec.Claim) &&
-		slices.Equal(l.roles, issuePod{}.roles(r.issueRoles))
+		slices.Equal(l.roles, r.guestLaunch(l.spec.Repository, l.name).roles)
 }
 
 // readyGuests are the warm pods of repo an issue may adopt now, in name order: no issue has

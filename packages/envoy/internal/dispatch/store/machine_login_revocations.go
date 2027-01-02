@@ -11,7 +11,7 @@ import (
 const machineLoginApprovalsLockSQL = `select %s(hashtextextended('machine_login_approvals:' || lower(btrim($1)), 0))`
 
 func LockMachineLoginApprovals(ctx context.Context, tx pgx.Tx, email string) error {
-	if err := ExecLockWait(ctx, tx, fmt.Sprintf(machineLoginApprovalsLockSQL, "pg_advisory_xact_lock"), email); err != nil {
+	if err := LockAdvisory(ctx, tx, AdvisoryLock{Key: `hashtextextended('machine_login_approvals:' || lower(btrim($1)), 0)`, Arg: email}); err != nil {
 		return fmt.Errorf("wait for a person's machine-login approvals in flight: %w", err)
 	}
 	return nil

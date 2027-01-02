@@ -11,7 +11,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -21,8 +20,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/cipheroauth"
-	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/cipherfake"
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
@@ -41,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -55,9 +54,11 @@ func borrowedOperations(prefix string, scene apitest.DelegationScene) []apitest.
 	}
 	operations = append(operations,
 		apitest.DelegationOperation{Name: "own conversation reply", Method: http.MethodPost, Path: prefix + "/messages/" + scene.Conversation + suffix,
-			Kind: "message", Event: "message.answered", Body: map[string]any{"attempt": 1, "body": "The subject answers its conversation."}},
+			Kind: "comment", Event: "comment.answered", Body: map[string]any{"attempt": 1, "body": "The subject answers its conversation."}},
 		apitest.DelegationOperation{Name: "own conversation follow-up", Method: http.MethodPost, Path: prefix + "/messages/" + scene.Conversation + suffix + "?follow_up=true",
-			Kind: "message", Event: "message.answered", Body: map[string]any{"attempt": 1, "body": "The subject adds to its conversation."}})
+			Kind: "comment", Event: "comment.answered", Body: map[string]any{"attempt": 1, "body": "The subject adds to its conversation."}},
+		apitest.DelegationOperation{Name: "direct post reply", Method: http.MethodPost, Path: prefix + "/comments/" + scene.Conversation + "/direct-replies",
+			Kind: "comment", Event: "comment.answered", Body: map[string]any{"attempt": 1, "body": "The subject answers the post under its comment."}})
 	markdown, file, related := "/markdown/round-trip", "/markdown/file-round-trip", "/related"
 	if prefix == "/api/v2" {
 		markdown, file, related = "/markdown-round-trips", "/markdown-file-round-trips", "/related-searches"
@@ -198,7 +199,7 @@ func borrowedRequest(t *testing.T, rig *testserver.DelegationAPIRig, operation a
 func borrowedRaiseRequest(t *testing.T, rig *testserver.DelegationAPIRig, epoch int64) *http.Request {
 	t.Helper()
 	return rig.Caller.Presenting(t, http.MethodPut, "/api/v2/projects/ACME/legion/fence",
-		rig.BrokerFixture.Daemon.AccessToken, map[string]any{"epoch": epoch})
+		rig.DaemonToken, map[string]any{"epoch": epoch})
 }
 
 func borrowedRaise(t *testing.T, rig *testserver.DelegationAPIRig, epoch int64) {
@@ -300,7 +301,7 @@ func TestABorrowedTokensWriteIsTheDaemons(t *testing.T) {
 				t.Run(template.Name, func(t *testing.T) {
 					borrowedRaise(t, shared, 2)
 					key := fmt.Sprintf("borrowed-%s-%d", version, index)
-					rig := delegationSecondSubject(t, shared, key, ciphertest.DelegationAccount)
+					rig := shared.ActingFor(cipherfake.Token{Session: key, Person: shared.Person})
 					operation := borrowedOperation(t, rig, project, "/api/"+version, index)
 					borrowedTie(t, rig, false)
 					before := borrowedSnapshot(t, rig)
@@ -330,7 +331,7 @@ func TestABorrowedTokensWriteIsTheDaemons(t *testing.T) {
 					})
 					t.Run("fence zero without a header", func(t *testing.T) {
 						apitest.SeedExec(t, rig.Database, "restore the fence to zero", `delete from legion_fences where project_key = 'ACME'`)
-						fresh := delegationSecondSubject(t, shared, key+"-zero", ciphertest.DelegationAccount)
+						fresh := shared.ActingFor(cipherfake.Token{Session: key + "-zero", Person: shared.Person})
 						operation := borrowedOperation(t, fresh, project, "/api/"+version, index)
 						borrowedTie(t, fresh, false)
 						var before map[string]string
@@ -358,7 +359,7 @@ func TestTheSessionsOwnTokenIgnoresTheFence(t *testing.T) {
 			project := testserver.SeedProject(t, rig.BrokerTokenRig, "ACME", "The session's own token")
 			borrowedRaise(t, rig, 2)
 			borrowedTie(t, rig, false)
-			own, caller := delegationOrdinarySubjectToken(t, rig)
+			own, caller := rig.SubjectsOwnToken(t)
 			operation := delegationOperations("/api/"+version, apitest.DelegationScene{ProjectFixture: project})[0]
 			response := rig.Serve(caller.Presenting(t, operation.Method, operation.Path, own, operation.Body))
 			apitest.RequireDelegationStatus(t, operation.Name, response, http.StatusCreated)
@@ -563,7 +564,7 @@ func TestARaiseOvertakesABorrowedTokensWrite(t *testing.T) {
 					t.Fatal(err)
 				}
 				if point.name == beforeTie {
-					_, err = hold.Exec(t.Context(), `select pg_advisory_xact_lock(hashtext($1), hashtext($2::text))`, store.SessionOwnerLock, rig.Person)
+					_, err = advisorystore.LockSessionOwners([]string{rig.Person}).Exec(t.Context(), hold)
 				} else {
 					err = rig.Deps.Events.LockOwners(t.Context(), hold, model.Event{IssueKey: &project.Issue})
 				}
@@ -692,10 +693,11 @@ func TestABorrowedTokenRevokedWhileTheSessionsRecordWaits(t *testing.T) {
 				const narrowerPerson = "borrowed-narrowed@example.com"
 				apitest.SeedExec(t, rig.Database, "a person with no project access", `insert into people (email, member_kind) values ($1, 'restricted')`, narrowerPerson)
 				fake := clocktest.New(time.Now())
-				fixture := rig.BrokerFixture.Broker
+				standIn := httptest.NewServer(rig.Fake)
+				testcleanup.Add(t, standIn.Close)
 				var narrow, unreachable atomic.Bool
 				var introspections atomic.Int64
-				proxy := apitest.StandInProxy(t, fixture.URL)
+				proxy := apitest.StandInProxy(t, standIn.URL)
 				proxy.ModifyResponse = func(response *http.Response) error {
 					if response.Request.URL.Path != ciphertoken.IntrospectPath {
 						return nil
@@ -728,7 +730,7 @@ func TestABorrowedTokenRevokedWhileTheSessionsRecordWaits(t *testing.T) {
 				testcleanup.Add(t, broker.Close)
 				verifier, err := ciphertoken.New(ciphertoken.Options{
 					BrokerURL: broker.URL,
-					Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", apitest.AccountTokenFile(t, fixture.UIToken)),
+					Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", apitest.AccountTokenFile(t, apitest.CredentialTestAccountToken)),
 					Origins:   []string{apitest.TestServerURL}, Replay: dpopreplay.NewDPoPProofs(rig.Database.Pool), Address: auth.ForwardedAddress,
 					ServesDelegation: true, Now: fake.Now,
 				})
@@ -747,8 +749,7 @@ func TestABorrowedTokenRevokedWhileTheSessionsRecordWaits(t *testing.T) {
 				if err := hold.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&holder); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := hold.Exec(t.Context(), `select pg_advisory_xact_lock(hashtext($1), hashtext($2::text))`,
-					store.SessionOwnerLock, rig.Person); err != nil {
+				if _, err := advisorystore.LockSessionOwners([]string{rig.Person}).Exec(t.Context(), hold); err != nil {
 					t.Fatal(err)
 				}
 				observed, spent := testserver.AuthCounts(t, registry), testserver.AuthSum(t, registry, core.AuthBrokerTokenForTest)
@@ -761,24 +762,7 @@ func TestABorrowedTokenRevokedWhileTheSessionsRecordWaits(t *testing.T) {
 				waits := time.Now()
 				switch change {
 				case "revoked":
-					form := url.Values{"token": {rig.Token}, "client_id": {cipheroauth.ExchangeClientID}}
-					request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, fixture.URL+"/v1/oauth/revoke", strings.NewReader(form.Encode()))
-					if err != nil {
-						t.Fatal(err)
-					}
-					request.Header.Set("Authorization", "Bearer "+fixture.UIToken)
-					request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-					revoked, err := http.DefaultClient.Do(request)
-					if err != nil {
-						t.Fatal(err)
-					}
-					_ = revoked.Body.Close()
-					if revoked.StatusCode != http.StatusOK {
-						t.Fatalf("revoke the borrowed token: status=%d; want 200", revoked.StatusCode)
-					}
-					if fixture.Introspect(t, rig.Token).Active {
-						t.Fatal("the revoked token remains active at the broker")
-					}
+					rig.Fake.RevokeToken(rig.Token)
 				case "authority narrowed":
 					narrow.Store(true)
 				case "broker unreachable":

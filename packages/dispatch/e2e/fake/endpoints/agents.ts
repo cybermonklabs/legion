@@ -1,4 +1,4 @@
-import type { AgentStateRow } from "../../../web/src/api/types";
+import type { AgentStateRow } from "@legion/contracts";
 import { type Endpoint, getEndpoint, UnmodelledQuery } from "../endpoint";
 import type { AgentSession } from "../world";
 
@@ -22,9 +22,9 @@ export const agentEndpoints: readonly Endpoint[] = [
         right.last_seen - left.last_seen || left.session_id.localeCompare(right.session_id)
     )
   ),
-  getEndpoint("/api/v1/me/asks/by-session", (world) => ({ sessions: [...world.asksBySession] })),
+  getEndpoint("/api/v2/me/asks/by-session", (world) => ({ sessions: [...world.asksBySession] })),
   getEndpoint(
-    "/api/v1/agents/pods",
+    "/api/v2/agents/pods",
     (world, ask) => {
       const ids = ask.query.getAll("id");
       namedAgents(ids, []);
@@ -55,7 +55,7 @@ function stateOf(session: AgentSession): AgentStateRow {
 }
 
 export const agentStates = getEndpoint(
-  "/api/v1/agents/states",
+  "/api/v2/agents/states",
   (world, ask) => {
     const requestedIds = ask.query.getAll("id");
     const requestedRoles = ask.query.getAll("role");

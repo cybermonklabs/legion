@@ -275,7 +275,7 @@ func requireCutOnceItGoesOn(t *testing.T, s *cutStand, still time.Duration, path
 		conn, again        *nats.Conn
 		signedInAgain      time.Time
 		to, from           *mail
-		mailAgain          nativeMail
+		mailAgain          sessionMail
 
 		asked  pathAsked
 		row    int64
@@ -411,7 +411,7 @@ func TestFrozenListChangeUsesExpiryWithoutAFalseProof(t *testing.T) {
 		url, beside, token      string
 		conn, again             *nats.Conn
 		signedIn, signedInAgain time.Time
-		mailAgain               nativeMail
+		mailAgain               sessionMail
 	}
 	var sessions []*held
 	for transport, urls := range map[string][2]string{"tcp": {stoppedHub.URL(), besideHub.URL()}, "websocket": {stoppedHub.WebSocketURL(), besideHub.WebSocketURL()}} {

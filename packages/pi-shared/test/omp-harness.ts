@@ -10,6 +10,7 @@ import type { DeliveryAnswer } from "@legion/envoy-client/transport";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
+import { killProcess, processesWhere } from "@legion/test-fixtures/process-end";
 import { readStandinBody } from "@legion/test-fixtures/standin-body";
 import { LONGEST_TIMER_MS, settled, span, timeLeft, until } from "@legion/test-fixtures/wait";
 import { Terminal } from "@xterm/headless";
@@ -60,7 +61,26 @@ export async function ompRoot(
   const kept = await keptParseCache(binary);
   await seedParseCache(kept, home);
   cleanup.push(() => keepParseCache(kept, home));
+  cleanup.push(() => endProcessesOf(home));
   return { root, home, workspace, sessions };
+}
+
+async function endProcessesOf(home: string): Promise<void> {
+  if (!existsSync("/proc/self/environ")) return;
+  const ofHome = () => processesWhere((pid) => environmentOf(pid).includes(`HOME=${home}`));
+  await until(`every process whose HOME is ${home} to end`, () => {
+    const left = ofHome();
+    for (const owned of left) killProcess(owned);
+    return left.length === 0 && ofHome().length === 0;
+  });
+}
+
+function environmentOf(pid: number): string[] {
+  try {
+    return readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
+  } catch {
+    return [];
+  }
 }
 
 export function serveStandin(

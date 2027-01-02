@@ -1,6 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 
-import type { ApiError, WriteRequest } from "../../api/client";
+import type { ApiError, WriteMethod, WriteRequest } from "../../api/client";
 import { isConflict } from "./conflicts";
 import { adoptEarlierDocumentWrite } from "./earlier-document-write";
 import type { Attempt, RetryWords } from "./keyed-write";
@@ -26,7 +26,11 @@ export interface WriteKind<D, K = D> {
   readonly kept: Shape<K>;
   readonly keep?: (detail: D) => K;
   readonly restore?: (kept: K) => D;
-  readonly resume?: (detail: D, request: WriteRequest | null) => Attempt<unknown> | undefined;
+  readonly resume?: (
+    detail: D,
+    request: WriteRequest | null,
+    carried: WriteMethod | null
+  ) => Attempt<unknown> | undefined;
   readonly adopts?: (kept: KeptWrite) => KeptWrite | undefined;
   readonly checksOnTakeUp?: (detail: D) => boolean;
   readonly recoverInIndicator?: (detail: D) => boolean;
@@ -68,7 +72,15 @@ export interface WriteKind<D, K = D> {
 
 export type AnyKind = WriteKind<unknown, unknown>;
 
-export const kinds = new Map<string, AnyKind>();
+const kinds = new Map<string, AnyKind>();
+
+export function kindNamed(name: string): AnyKind | undefined {
+  return kinds.get(name);
+}
+
+export function everyKind(): Iterable<AnyKind> {
+  return kinds.values();
+}
 
 export function defineWriteKind<D, K = D>(kind: WriteKind<D, K>): WriteKind<D, K> {
   kinds.set(kind.name, kind as AnyKind);

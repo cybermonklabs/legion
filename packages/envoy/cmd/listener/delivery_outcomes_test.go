@@ -754,7 +754,7 @@ func returnRun(t *testing.T, c relayEndCase) {
 	run := c.rig.runOf(t, c.open)
 	_, deadline := c.rig.pauseOn(t, c.standIn, c.sessionID)
 	name, _ := bus.SessionConsumerName(c.sessionID)
-	if err := c.rig.harness.client.JS().DeleteConsumer(bus.Stream, name, natsgo.Context(testwait.Context(t))); err != nil {
+	if err := deleteStoredConsumer(t, c.rig.harness.client.Conn, name); err != nil {
 		t.Fatalf("delete the consumer of %s: %v", c.sessionID, err)
 	}
 	c.rig.fake.Set(deadline)

@@ -168,7 +168,10 @@ describe.skipIf(!dispatchStackEnabled)(
       ]);
 
       expect(lines[0]).toEndWith(`: ${SAME_AS_A_QUESTION}`);
-      expect(lines[1]).toBe(MEANING_HEADER);
+      expect(lines[1]).toBe(
+        "Not compared with earlier answers: the comparison is switched off on this Dispatch server."
+      );
+      expect(lines[2]).toBe(MEANING_HEADER);
       expect(lines.join("\n")).toContain(`- ASKS-1 [in_progress] ${EARLIER} → `);
       expect(lines.join("\n")).not.toContain(`- ${key} [`);
     });

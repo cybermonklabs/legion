@@ -377,7 +377,7 @@ func (w *sightWalk) sent(part int) {
 	var unplaced []string
 	for _, name := range slices.Sorted(maps.Keys(w.routes)) {
 		route := w.routes[name]
-		if route.Method == http.MethodGet || strings.Contains(route.Pattern, "~test") || strings.Contains(route.Pattern, "/_test") {
+		if route.Method == http.MethodGet || sightTestHook(route) {
 			continue
 		}
 		_, tried := w.judge.proving[name]
@@ -401,7 +401,7 @@ func (w *sightWalk) sent(part int) {
 
 func (w *sightWalk) direct() {
 	w.t.Helper()
-	const pattern = "/agents/{session_id}/messages"
+	const messages, comments = "/agents/{session_id}/messages", "/agents/{session_id}/comments"
 	const post, get = http.MethodPost, http.MethodGet
 	const hidden = testserver.SightHiddenAgentSession
 	var outsidersAgent sightCaller
@@ -413,9 +413,13 @@ func (w *sightWalk) direct() {
 		outsidersAgent,
 		w.unseeing,
 	) {
-		for _, version := range []string{"/api/v1", "/api/v2"} {
-			on := version + "/agents/" + hidden + "/messages"
-			sent := w.try(writer, "", sightWrite{step: "a direct message to the hidden agent", method: post, pattern: version + pattern, path: on,
+		for _, one := range []struct{ version, pattern, step string }{
+			{"/api/v1", messages, "a direct message to the hidden agent"},
+			{"/api/v2", messages, "a direct message to the hidden agent"},
+			{"/api/v2", comments, "a direct comment to the hidden agent"},
+		} {
+			pattern, on := one.version+one.pattern, one.version+strings.Replace(one.pattern, "{session_id}", hidden, 1)
+			sent := w.try(writer, "", sightWrite{step: one.step, method: post, pattern: pattern, path: on,
 				body: map[string]any{"body": "A direct word.", "delivery": "btw"}, sent: []string{hidden}, pair: true})
 			testserver.AwaitBackgroundWrites(w.t, w.tour.Served)
 			message := sightMadeID(sent)
@@ -427,9 +431,9 @@ func (w *sightWalk) direct() {
 			if answered.Code != http.StatusCreated {
 				w.t.Errorf("seed the hidden agent's answer to %s: %d %.300s", writer.who, answered.Code, answered.Body.String())
 			}
-			w.try(writer, "", sightWrite{step: "the own direct message, once the hidden agent has answered it", method: get, pattern: version + "/messages/{id}", path: version + "/messages/" + message, sent: []string{hidden}, later: true})
-			w.try(writer, "", sightWrite{step: "the conversation with the hidden agent, once it has answered", method: get, pattern: version + pattern, path: on, sent: []string{hidden}, later: true})
-			w.try(w.member, "", sightWrite{step: "the conversation of " + writer.who + " with the hidden agent", method: get, pattern: version + pattern, path: on, sent: []string{hidden}, later: true})
+			w.try(writer, "", sightWrite{step: "the own direct message, once the hidden agent has answered it", method: get, pattern: one.version + "/messages/{id}", path: one.version + "/messages/" + message, sent: []string{hidden}, later: true})
+			w.try(writer, "", sightWrite{step: "the conversation with the hidden agent, once it has answered", method: get, pattern: pattern, path: on, sent: []string{hidden}, later: true})
+			w.try(w.member, "", sightWrite{step: "the conversation of " + writer.who + " with the hidden agent", method: get, pattern: pattern, path: on, sent: []string{hidden}, later: true})
 		}
 	}
 }

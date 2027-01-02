@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 const (
@@ -37,7 +38,7 @@ func (p *pacedLaunchRig) podLacksTheRole() *supervision {
 		spawns := p.rt.CallsOf("Spawn")
 		token := spawns[len(spawns)-1].Spec.Claim
 		p.rt.ScriptPodDrift(token, breaking("the pod was built without this role")...)
-		return &runtime.AwaitingPodRound{Pod: *podUpdateLocator(token, p.issue, podWithoutTheRole), Reason: "the pod was built without this role"}
+		return runtime.NoProcessStarted(&runtime.AwaitingPodRound{Pod: *podUpdateLocator(token, p.issue, podWithoutTheRole), Reason: "the pod was built without this role"})
 	}
 	return p.supervisionOf(p.sup)
 }
@@ -204,6 +205,7 @@ func (p *pacedLaunchRig) podsAreBuiltForTheirLaunch(held func(claim.Token) bool)
 			held = func(slot claim.Token) bool { return slot == token || slices.Contains(retros, slot) }
 			p.rt.ScriptIssuePod(p.issue, pod)
 		}
+		pod, _ = p.rt.IssuePod(p.issue)
 		process := podUpdateLocator(token, p.issue, pod)
 		process.Incarnation, process.Sandbox.Generation = runtime.SandboxIncarnation(pod, generation), generation
 		if held(token) {
@@ -211,7 +213,7 @@ func (p *pacedLaunchRig) podsAreBuiltForTheirLaunch(held func(claim.Token) bool)
 			return nil
 		}
 		p.rt.ScriptPodDrift(token, breaking("the pod was built without this role")...)
-		return &runtime.AwaitingPodRound{Pod: *process, Reason: "the pod was built without this role"}
+		return runtime.NoProcessStarted(&runtime.AwaitingPodRound{Pod: *process, Reason: "the pod was built without this role"})
 	}
 	p.rt.OnSpawn = func(context.Context) error { return enter("Spawn", p.rt.ScriptSpawn) }
 	p.rt.OnResume = func(context.Context) error { return enter("Resume", p.rt.ScriptResume) }
@@ -343,6 +345,37 @@ func TestARetroAtWorkAndOneThatWaitsRunInThePodOfOneRound(t *testing.T) {
 	}
 }
 
+func TestAWithdrawnRetroHoldsUpNoRoundOfThePodMadeAgain(t *testing.T) {
+	t.Parallel()
+	for name, root := range map[string]string{"a root": "", "a child": closedRetroRoot} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := newTwoRetrosRig(t, root)
+			p.podsAreBuiltForTheirLaunch(func(claim.Token) bool { return false })
+			s := p.supervisionOf(p.sup)
+			p.waitsForItsPodsRound()
+			p.takeTheClose(verifiedClose)
+			p.runTheClosesStops()
+			p.dispatch.change(func() { p.dispatch.snapshot.Attempts[0].Current = false })
+			p.rt.ScriptIssuePod(p.issue, "pod-made-again")
+			p.nextPacedRead(p.dispatch.asked())
+			testwait.Eventually(t, "the sweeps to replace the pod the other retro waits on", func() bool {
+				s.sweepOnce(p.ctx)
+				return p.replacements() == 1
+			})
+			p.nextPacedRead(p.dispatch.asked())
+			launch := p.secondLaunch()
+			worker, found, err := p.st.ReadClaim(p.ctx, launch.Claim)
+			if err != nil || !found || worker.Locator == nil || launch.ProcessGeneration != worker.Generation {
+				t.Fatalf("after the round the other retro's claim is %+v with launch %+v, found %t, %v; want its process running", worker, launch, found, err)
+			}
+			if p.supervises() {
+				t.Fatal("the supervisor still holds the machine of the withdrawn retro")
+			}
+		})
+	}
+}
+
 func TestAWorkerThatIsNoRetroWaitsForNoRoundOnceItsIssueCloses(t *testing.T) {
 	t.Parallel()
 	p := newProducingLaunchRig(t)
@@ -355,6 +388,20 @@ func TestAWorkerThatIsNoRetroWaitsForNoRoundOnceItsIssueCloses(t *testing.T) {
 	p.sweep(s)
 	if n := p.replacements(); n != 0 {
 		t.Fatalf("the sweeps replaced the closed issue's pod %d times for a worker that starts no more, want never", n)
+	}
+}
+
+func TestATaskRoundWaitReturnsItsPodReadError(t *testing.T) {
+	t.Parallel()
+	p := newProducingLaunchRig(t)
+	p.podLacksTheRole()
+	refuse := p.rt.OnSpawn
+	readErr := errors.New("the pod read failed")
+	p.rt.OnSpawn = func(ctx context.Context) error {
+		return errors.Join(refuse(ctx), readErr)
+	}
+	if err := p.deliver(); !errors.Is(err, readErr) {
+		t.Fatalf("a round wait with a pod read error returned %v, want the read error", err)
 	}
 }
 
@@ -412,4 +459,263 @@ func TestADispatchThatDoesNotAnswerEndsNoRetrosWait(t *testing.T) {
 	p.nextReadFails()
 	p.dispatch.change(func() { p.dispatch.unread = nil })
 	p.runsAfterTheRound(s)
+}
+
+func (p *pacedLaunchRig) holdsTheOpening(of claim.Token) (release func()) {
+	p.t.Helper()
+	late := make(chan struct{})
+	p.sup.beforeDecision = func(token claim.Token, ev supervise.Event) {
+		if _, open := ev.(supervise.PodUpdateOpen); open && token == of {
+			<-late
+		}
+	}
+	return func() {
+		close(late)
+		p.decides(of)
+	}
+}
+
+func (p *pacedLaunchRig) decides(token claim.Token) {
+	p.t.Helper()
+	decided := make(chan struct{})
+	p.sup.drained(token, decided)
+	testwait.Receive(p.t, "the claim to decide what was posted to it", decided)
+}
+
+func TestARetroThatTakesItsPodRoundsOpeningAfterTheRoundEndedLeavesThatRound(t *testing.T) {
+	t.Parallel()
+	p := newTwoRetrosRig(t, "")
+	p.podsAreBuiltForTheirLaunch(func(claim.Token) bool { return false })
+	s := p.supervisionOf(p.sup)
+	p.waitsForItsPodsRound()
+	p.takeTheClose(verifiedClose)
+	p.runTheClosesStops()
+	late, other := p.launch().Claim, p.secondLaunch().Claim
+	release := p.holdsTheOpening(late)
+	testwait.Eventually(t, "the round to replace the pod before one retro takes its opening", func() bool {
+		s.sweepOnce(p.ctx)
+		p.decides(other)
+		s.plan.clock.(*heldClock).advance(podUpdateGrace)
+		return p.replacements() == 1
+	})
+	p.rt.ScriptIssuePod(p.issue, "")
+	release()
+	for range 3 {
+		p.sweep(s)
+		s.plan.clock.(*heldClock).advance(podUpdateGrace)
+	}
+	m, held := p.sup.Machine(late)
+	if !held {
+		t.Fatalf("the round let the machine of the retro %s go before it took the round's opening", late)
+	}
+	if c := m.View().Claim; c.UpdateRound != "" {
+		t.Fatalf("the retro %s took the opening of update round %q after the round ended, and records that round after three sweeps (state %s, waiting on %+v); want it out of the round, as the retro that took the opening in time is",
+			late, c.UpdateRound, c.State, c.AwaitsPod)
+	}
+	p.nextPacedRead(p.dispatch.asked())
+	p.bothRunAfterOneRound(s)
+}
+
+func (p *pacedLaunchRig) podsAreReplacedFromOutside() (replace func(pod string, withTheRole bool)) {
+	p.t.Helper()
+	var mu sync.Mutex
+	pod, withRole := podWithoutTheRole, false
+	p.rt.ScriptIssuePod(p.issue, pod)
+	enter := func(call string, script func(...fake.SpawnResult)) error {
+		mu.Lock()
+		defer mu.Unlock()
+		calls := p.rt.CallsOf(call)
+		token, generation := calls[len(calls)-1].Spec.Claim, calls[len(calls)-1].Spec.Generation
+		in, runs := pod, withRole
+		if p.replacements() > 0 {
+			in, runs = "pod-after-round-1", true
+			p.rt.ScriptIssuePod(p.issue, in)
+		}
+		process := podUpdateLocator(token, p.issue, in)
+		process.Incarnation, process.Sandbox.Generation = runtime.SandboxIncarnation(in, generation), generation
+		if runs {
+			p.rt.ScriptPodGone(token, false)
+			script(fake.SpawnResult{Locator: *process})
+			return nil
+		}
+		p.rt.ScriptPodDrift(token, breaking("the pod was built without this role")...)
+		return runtime.NoProcessStarted(&runtime.AwaitingPodRound{Pod: *process, Reason: "the pod was built without this role"})
+	}
+	p.rt.OnSpawn = func(context.Context) error { return enter("Spawn", p.rt.ScriptSpawn) }
+	p.rt.OnResume = func(context.Context) error { return enter("Resume", p.rt.ScriptResume) }
+	return func(next string, withTheRole bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		pod, withRole = next, withTheRole
+		p.rt.ScriptIssuePod(p.issue, next)
+	}
+}
+
+func TestTwoRetrosThatWaitForAPodReplacedFromOutsideStartOnceOneOfThemIsLost(t *testing.T) {
+	t.Parallel()
+	p := newTwoRetrosRig(t, "")
+	replace := p.podsAreReplacedFromOutside()
+	s := p.supervisionOf(p.sup)
+	p.waitsForItsPodsRound()
+	p.takeTheClose(verifiedClose)
+	p.runTheClosesStops()
+	kept, lost := p.launch().Claim, p.secondLaunch().Claim
+	replace("pod-from-outside", false)
+	p.rt.ScriptPodGone(lost, true)
+	p.dispatch.change(func() { p.dispatch.snapshot.Tasks[1].Cancelled = true })
+	p.nextPacedRead(p.dispatch.asked())
+	if k, l := p.awaitedPod(kept), p.awaitedPod(lost); k != "pod-from-outside" || l != podWithoutTheRole {
+		t.Fatalf("premise: after the pod was replaced from outside, the retro still run waits on %q and the lost retro on %q; want %q and the old pod %q",
+			k, l, "pod-from-outside", podWithoutTheRole)
+	}
+	for range 5 {
+		p.sweep(s)
+		s.plan.clock.(*heldClock).advance(podUpdateGrace)
+	}
+	if n := p.replacements(); n != 1 {
+		t.Fatalf("five sweeps replaced the closed issue's pod %d times while one retro waits on the pod that replaced the old one from outside and the lost retro's wait names the old pod; want one round over the new pod",
+			n)
+	}
+	p.nextPacedRead(p.dispatch.asked())
+	if c, found, err := p.st.ReadClaim(p.ctx, kept); err != nil || !found || podOf(c.Locator) != "pod-after-round-1" {
+		t.Fatalf("after the round over the pod from outside the retro's claim is %+v, found %t, %v; want its process in pod-after-round-1", c, found, err)
+	}
+}
+
+// TestACancelledRetroInTheRoundOfAPodThatIsGoneHoldsNoOtherRetro cancels one of two retros that joined the update round of
+// a pod which is then replaced from outside. No read starts the cancelled one again, so the sweep has to end its wait.
+func TestACancelledRetroInTheRoundOfAPodThatIsGoneHoldsNoOtherRetro(t *testing.T) {
+	t.Parallel()
+	const outside, after = "pod-from-outside", "pod-after-round-1"
+	p := newTwoRetrosRig(t, "")
+	replace := p.podsAreReplacedFromOutside()
+	s := p.supervisionOf(p.sup)
+	p.sup.deps.TaskStartDue, p.w.life = p.w.taskStartDue, p.ctx
+	p.waitsForItsPodsRound()
+	p.takeTheClose(verifiedClose)
+	p.runTheClosesStops()
+	kept, lost, round := p.launch().Claim, p.secondLaunch().Claim, supervise.PodRound(podWithoutTheRole)
+	for _, token := range []claim.Token{kept, lost} {
+		m, held := p.sup.Machine(token)
+		if !held {
+			t.Fatalf("premise: the supervisor holds no machine of the waiting retro %s", token)
+		}
+		if err := m.Handle(p.ctx, supervise.PodUpdateOpen{Claim: token, Round: round, Reasons: "the pod was built without this role"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	replace(outside, false)
+	p.rt.ScriptPodGone(lost, true)
+	p.dispatch.change(func() { p.dispatch.snapshot.Tasks[1].Cancelled = true })
+	p.nextPacedRead(p.dispatch.asked())
+	if k, l := p.awaitedPod(kept), p.awaitedPod(lost); k != outside || l != podWithoutTheRole {
+		t.Fatalf("premise: after the cancel the retro still to run waits on %q and the cancelled one on %q; want %q and %q", k, l, outside, podWithoutTheRole)
+	}
+	testwait.Eventually(t, "the retro still to run to start in the pod of a round over the pod from outside", func() bool {
+		p.sweep(s)
+		s.plan.clock.(*heldClock).advance(podUpdateGrace)
+		select {
+		case <-p.applied:
+		default:
+		}
+		c, found, err := p.st.ReadClaim(p.ctx, kept)
+		return err == nil && found && podOf(c.Locator) == after
+	})
+	if n := p.replacements(); n != 1 {
+		t.Fatalf("the sweeps replaced the pod %d times, want one round over the pod from outside", n)
+	}
+}
+
+func (p *pacedLaunchRig) awaitedPod(token claim.Token) string {
+	m, held := p.sup.Machine(token)
+	if !held {
+		return "no machine"
+	}
+	pod, _ := m.AwaitsPod()
+	return podOf(pod)
+}
+
+func (p *pacedLaunchRig) startIsHeldByItsPod() *supervise.Machine {
+	p.t.Helper()
+	p.sup.deps.TaskStartDue, p.w.life = p.w.taskStartDue, p.ctx
+	read := intake.IssueHint{Issue: p.issue, Revision: pacedLaunchRevision, Event: 1, Kind: "task.readiness_changed"}
+	p.w.taskIssues.offer(p.ctx, read, p.w.taskIssues.retryAfter(p.ctx, read))
+	testwait.Receive(p.t, "the read to reach the launch", p.applied)
+	m, held := p.sup.Machine(p.launch().Claim)
+	if !held {
+		p.t.Fatal("premise: the supervisor let the held start's machine go")
+	}
+	if pod, _ := m.AwaitsPod(); podOf(pod) != podWithoutTheRole {
+		p.t.Fatalf("premise: the held start waits on %+v, want the issue's pod %s", pod, podWithoutTheRole)
+	}
+	return m
+}
+
+// TestAStartInTheRoundOfAPodThatIsGoneWaitsForTheNewPod replaces the pod from outside while the task's start is in the
+// update round of that pod, and the new pod has no slot for the task either. The start meets the new pod at its next
+// read, so the round of the new pod gives both workers of the issue their places.
+func TestAStartInTheRoundOfAPodThatIsGoneWaitsForTheNewPod(t *testing.T) {
+	t.Parallel()
+	const outside = "pod-from-outside"
+	p := newProducingLaunchRig(t)
+	replace := p.podsAreReplacedFromOutside()
+	s := p.supervisionOf(p.sup)
+	m := p.startIsHeldByItsPod()
+	round := supervise.PodRound(podWithoutTheRole)
+	if err := m.Handle(p.ctx, supervise.PodUpdateOpen{Claim: m.View().Token, Round: round, Reasons: "the pod was built without this role"}); err != nil {
+		t.Fatal(err)
+	}
+	replace(outside, false)
+	architect := mustClaimToken(t, p.issue, claim.RoleArchitect)
+	if _, err := p.st.OpenTreeLifecycle(p.ctx, p.project, p.issue, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatal(err)
+	}
+	other, _, err := createPinnedForTest(t, p.sup, p.ctx, supervise.Claim{Token: architect, Project: p.project, Issue: p.issue, Tree: p.issue,
+		Role: claim.RoleArchitect, State: supervise.StateQueued})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Handle(p.ctx, supervise.RequestSpawn{Claim: architect}); !errors.Is(err, runtime.ErrAwaitingPodRound) {
+		t.Fatalf("premise: the architect's start answered %v, want it to wait for its pod's round", err)
+	}
+	if pod, _ := other.AwaitsPod(); podOf(pod) != outside {
+		t.Fatalf("premise: the architect's start waits on %+v, want the new pod %s", pod, outside)
+	}
+	p.nextPacedRead(p.dispatch.asked())
+	if pod, _ := m.AwaitsPod(); m.View().Claim.UpdateRound != round || podOf(pod) != outside {
+		t.Fatalf("after its next read the task's start is in round %q and waits on %+v; want it in round %q still, and its start on the issue's live pod %s",
+			m.View().Claim.UpdateRound, pod, round, outside)
+	}
+	const after = "pod-after-round-1"
+	testwait.Eventually(t, "both workers of the issue to start in the pod of one round", func() bool {
+		p.sweep(s)
+		s.plan.clock.(*heldClock).advance(podUpdateGrace)
+		select {
+		case <-p.applied:
+		default:
+		}
+		return podOf(m.Claim().Locator) == after && podOf(other.Claim().Locator) == after
+	})
+	for range 3 {
+		p.sweep(s)
+		s.plan.clock.(*heldClock).advance(podUpdateGrace)
+	}
+	if n := p.replacements(); n != 1 {
+		t.Fatalf("the sweeps replaced the pod %d times, want one round for both workers", n)
+	}
+}
+
+func TestATaskStartHeldForAPodThatIsReplacedFromOutsideWithNoRoundStartsInTheNewPod(t *testing.T) {
+	t.Parallel()
+	p := newProducingLaunchRig(t)
+	replace := p.podsAreReplacedFromOutside()
+	s := p.supervisionOf(p.sup)
+	worker := p.startIsHeldByItsPod().View().Token
+	replace("pod-from-outside", true)
+	p.rt.ScriptPodGone(worker, true)
+	p.sweep(s)
+	testwait.Receive(t, "the walk to have the held start read again", p.applied)
+	if c, found, err := p.st.ReadClaim(p.ctx, worker); err != nil || !found || podOf(c.Locator) != "pod-from-outside" {
+		t.Fatalf("after its pod was replaced from outside with no round open, the held start's claim is %+v, found %t, %v; want its process in the new pod", c, found, err)
+	}
 }

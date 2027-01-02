@@ -61,7 +61,7 @@ func (s *Server) githubAccount(w http.ResponseWriter, r *http.Request, disconnec
 			}
 			connection, err = s.Deps.GitHubConnections.Unlink(r.Context(), principal, provider)
 		} else {
-			connection, err = s.Deps.GitHubConnections.Account(r.Context(), principal)
+			connection, err = s.Deps.GitHubConnections.AccountOn(r.Context(), s.StoreOf(r.Context()).Pool, principal)
 		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)

@@ -1,9 +1,15 @@
+import type {
+  Artifact,
+  ExternalLink,
+  IssueDetails,
+  UserIssueState,
+  UserState,
+} from "@legion/contracts";
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { Button, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useId, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
-
 import { issueCheckInQuery } from "../../api/check-ins";
 import {
   AGENT_LIST_REFILLING,
@@ -18,13 +24,6 @@ import { mergeIssue } from "../../api/issue-cache";
 import { userStateQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import { readWithinBound } from "../../api/read-bound";
-import type {
-  Artifact,
-  ExternalLink,
-  IssueDetails,
-  UserIssueState,
-  UserState,
-} from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
 import { ARM_ON_PRESS, useFocusPlace } from "../../components/focus-place";
 import { HeadingEditor, headingBox } from "../../components/HeadingEditor";
@@ -42,7 +41,10 @@ import {
 import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { useKeymap } from "../../hooks/keymap";
+import { useMediaQuery } from "../../hooks/useDialog";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
+import { issueStatuses, openIssueStatuses, statusText } from "../../lib/issue-status";
 import { badgePrimary, borderStrongHover, pageWaitingChip } from "../../theme/classes";
 import {
   borderTransparent,
@@ -58,17 +60,11 @@ import {
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
-import { issueStatuses, openIssueStatuses, statusText } from "../project/board-model";
 import { AgentName, useCachedAgentText } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
-import { IssueReferencedBy } from "../refs/IssueReferencedBy";
 import { buildIssuePath, THREADS_TAB } from "../refs/page-routes";
 import { EVENT_FRESH } from "../refs/reference-queries";
-import { useReferencedByMargin } from "../refs/referenced-by-pages";
-import { buildDispatchReference } from "../refs/routes";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
-import { useKeymap } from "../shell/keymap";
-import { useMediaQuery } from "../shell/useDialog";
 import { doubtedNote, writeFailure } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { ApprovalSteps } from "./ApprovalSteps";
@@ -159,7 +155,6 @@ export function IssueHeader({
   const [parentEditing, setParentEditing] = useState(false);
   const [routeUnread, setRouteUnread] = useState<{ route: string; seq: number } | null>(null);
   const [subscribersOpen, setSubscribersOpen] = useState(false);
-  const [referencesOpen, setReferencesOpen] = useState(false);
   const smViewport = useMediaQuery(SM_VIEWPORT_QUERY);
   const agentText = useCachedAgentText();
   const { search } = useLocation();
@@ -374,9 +369,6 @@ export function IssueHeader({
     apiErrorCodeIn(updateIssue.error, titleRefusals)
       ? updateIssue.error.message
       : null;
-  const issueReference = buildDispatchReference({ key: issue.key, kind: "issue" });
-  const referencesPanelId = useId();
-  const referencesListed = useReferencedByMargin(issueReference, "header");
   const titleId = useId();
   const pullRequests: ExternalLink[] = [];
   const otherLinks: ExternalLink[] = [];
@@ -506,7 +498,6 @@ export function IssueHeader({
               {(label) => (
                 <MultiSelect
                   ariaDisabled={statusHeld}
-                  chevron={false}
                   emptyMessage="No status matches that."
                   menuKeys
                   label="Status"
@@ -521,8 +512,8 @@ export function IssueHeader({
                   options={selectableStatuses}
                   restoreFocusTo={statusMenu.restoreFocusTo}
                   searchLabel="Search statuses"
-                  triggerClassName="flex cursor-pointer items-center self-stretch rounded-full px-2 outline-none sm:px-3 xl:px-2 refused:cursor-not-allowed refused:opacity-50"
                   triggerDescribedBy={statusSaving ? statusSavingId : undefined}
+                  triggerLook="bare"
                   value={shownStatus}
                 >
                   {label}
@@ -698,17 +689,6 @@ export function IssueHeader({
                 {subscribersCounted ? String(subscriberList.length) : "Subscribers"}
               </Button>
             </HeaderDetailsRow>
-            <HeaderDetailsRow id="referenced-by" label="Referenced by">
-              <Button
-                aria-controls={referencesPanelId}
-                aria-expanded={referencesOpen}
-                onClick={() => setReferencesOpen((open) => !open)}
-              >
-                {referencesListed === undefined
-                  ? "Referenced by"
-                  : `Referenced by (${referencesListed})`}
-              </Button>
-            </HeaderDetailsRow>
             <HeaderDetailsRow id="parent" label="Parent">
               <IssueParentDetails
                 drafts={drafts}
@@ -763,13 +743,6 @@ export function IssueHeader({
               ownerLabel={issue.key}
               subscribers={subscriberList}
               unsubscribing={unsubscribe.isPending ? unsubscribe.variables : undefined}
-            />
-          ) : null}
-          {referencesOpen ? (
-            <IssueReferencedBy
-              className="mt-3"
-              reference={issueReference}
-              toggle={{ id: referencesPanelId }}
             />
           ) : null}
         </HeaderDetailsPanel>

@@ -1981,9 +1981,9 @@ func TestSubscribeHandlerWritesAnUnchangedInterestOnce(t *testing.T) {
 	}
 }
 
-func openLastSeenBucket(t *testing.T) (bus.KeyValue, nats.KeyValue) {
+func openLastSeenBucket(t *testing.T, url string) (bus.KeyValue, nats.KeyValue) {
 	t.Helper()
-	conn := testnats.Connect(t, testnats.URL(t))
+	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
@@ -2007,7 +2007,7 @@ func TestARegistrationBesideAHangingLastSeenBucketAnswersWithinItsBudget(t *test
 	t.Parallel()
 	const sessionID, budget = "ses_seen_hanging", 20 * time.Second
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	seen, _ := openLastSeenBucket(t)
+	seen, _ := openLastSeenBucket(t, testnats.URL(t))
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
 	sessions.SetLastSeenBucket(bus.NewKeyValue(hangingSeenKV{KeyValue: seen.Legacy(), released: release}, seen.WatchHandle(), seen.Streams()))
@@ -2048,7 +2048,7 @@ func TestALastSeenTimeFromTheBucketIsHiddenFromACallerWhoMayNotSeeTheSessionsPro
 		t.Run(reader, func(t *testing.T) {
 			t.Parallel()
 			rig, token := newSnapshotRig(t, namesPRIV)
-			seen, _ := openLastSeenBucket(t)
+			seen, _ := openLastSeenBucket(t, testnats.URL(t))
 			rig.deps.sessions.SetLastSeenBucket(seen)
 			path := "/v1/registry/" + target + "?include=unresponsive"
 			probing, release := holdSnapshotProbe(t, rig)
@@ -2076,7 +2076,7 @@ func TestALastSeenTimeFromTheBucketIsHiddenFromACallerWhoMayNotSeeTheSessionsPro
 			if err := json.Unmarshal(held.Value(), &record); err != nil || record.At == 0 {
 				t.Fatalf("UNKNOWN: the last-seen record of %s names no time (%v): %s", target, err, held.Value())
 			}
-			if at := rig.deps.sessions.LastSeen(t.Context(), target); at != record.At {
+			if at := rig.deps.sessions.LastSeenEntry(t.Context(), target).UpdatedAt; at != record.At {
 				t.Fatalf("UNKNOWN: the registry answers last seen %d for the stopped %s, not its record's %d, so the route reads no record", at, target, record.At)
 			}
 			release()

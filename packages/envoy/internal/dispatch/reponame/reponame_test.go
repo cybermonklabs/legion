@@ -64,3 +64,29 @@ func TestPathReadsARepositoryWithASpaceAroundItAndRefusesEveryOtherPathAsItCame(
 		}
 	}
 }
+
+func TestKeyReadsARepositoryWithASpaceAroundItAndRefusesEveryOtherValueAsItCame(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ raw, want string }{
+		{raw: "acme/widgets", want: "acme/widgets"},
+		{raw: "Acme/Widgets.git", want: "acme/widgets"},
+		{raw: " acme/widgets\n", want: "acme/widgets"},
+		{raw: "acme /widgets"},
+		{raw: "acme/widgets/extra"},
+		{raw: "/widgets"},
+		{raw: "acme"},
+		{raw: ""},
+	} {
+		owner, name, err := Key(row.raw)
+		if row.want == "" {
+			want := `repo must name a repository "owner/name" (got "` + row.raw + `")`
+			if err == nil || err.Error() != want {
+				t.Errorf("Key(%q) = %q, %q, %v; want the error %s", row.raw, owner, name, err, want)
+			}
+			continue
+		}
+		if err != nil || owner+"/"+name != row.want {
+			t.Errorf("Key(%q) = %q, %q, %v; want %s", row.raw, owner, name, err, row.want)
+		}
+	}
+}

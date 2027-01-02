@@ -7,9 +7,14 @@ import type {
   OpenAsk,
   Suggestions,
 } from "@legion/contracts";
-import { ASK_URGENCIES, isIdPrefix } from "@legion/contracts";
+import { ASK_URGENCIES, isIdPrefix, sleep } from "@legion/contracts";
 import { textHead } from "../ask-answer";
-import { type AsOfRead, type DispatchClient, DispatchServiceError } from "../dispatch-http";
+import {
+  type AskOwner,
+  type AsOfRead,
+  type DispatchClient,
+  DispatchServiceError,
+} from "../dispatch-http";
 import { issueTopic, type Owner, parseDispatchRef } from "../dispatch-owner";
 import { DECISION_SUPPORT_LINE, declinedAskLines, relatedCheckLines } from "../related-check";
 import { askStateLines } from "../search-answer";
@@ -23,11 +28,18 @@ import {
   renderAdvice,
 } from "./advice";
 import { leftOutWords } from "./as-of";
+import {
+  compareAsk,
+  notComparedLines,
+  repeatedAskResult,
+  type SaidOfComparison,
+} from "./ask-comparison";
 import { askQuestionWithRef } from "./check";
 import {
   asObject,
   type CommandContext,
   type DispatchToolResult,
+  defined,
   optionalBoolean,
   optionalNumber,
   optionalString,
@@ -304,6 +316,8 @@ async function previousAnswers(
   }
 }
 
+const MEANING_CHECK_STARTS_WITHIN_MS = 11_000;
+
 export async function askCommand(context: CommandContext): Promise<DispatchToolResult> {
   const {
     args,
@@ -315,6 +329,8 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
     resolveDocument,
     writePictures,
     issue,
+    newClient,
+    elapsedMs,
   } = context;
   const anchorArgs = asObject(args.anchor);
   const owner = documentOwner();
@@ -334,9 +350,8 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
   const under = optionalString(args, "under");
   const after = optionalString(args, "after");
   const respondsTo = optionalString(args, "responds_to");
-  const question = await writePictures(owner, askQuestionWithRef(args));
-  const askInput = {
-    question,
+  const written = {
+    question: askQuestionWithRef(args),
     ...(Array.isArray(options)
       ? { options: options as NonNullable<CreateAskInput["options"]> }
       : {}),
@@ -348,10 +363,31 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
     ...(respondsTo === undefined ? {} : { responds_to: respondsTo }),
     actor,
   };
-  const ask =
+  const target: AskOwner =
     resolved?.owner.kind === "project"
-      ? await client.artifactAsk(resolved.artifact.id, askInput)
-      : await client.ask(issue(), askInput);
+      ? { kind: "document", id: resolved.artifact.id }
+      : { kind: "issue", issue: await client.resolveIssue(issue()) };
+  let compared: SaidOfComparison;
+  let notMade: string | undefined;
+  if (optionalBoolean(args, "force") === true) {
+    compared = { force: true, ...defined("comparison", optionalString(args, "refusal")) };
+  } else {
+    const comparison = await client.outsideDeadline(() =>
+      compareAsk(newClient(), target, written, input.sleep ?? sleep)
+    );
+    if (comparison.kind === "repeat") return repeatedAskResult(comparison);
+    compared = comparison.input;
+    notMade = comparison.notMade;
+  }
+  const askInput = {
+    ...written,
+    question: await writePictures(owner, written.question),
+    ...compared,
+  };
+  const ask =
+    target.kind === "document"
+      ? await client.artifactAsk(target.id, askInput)
+      : await client.ask(target.issue, askInput);
   refuseUnplacedAsk(ask, under, respondsTo);
   const askOwner =
     ask.issue_key !== null
@@ -362,17 +398,20 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
   const asked = waitsOnPerson(ask);
   const askedLine = `Asked ${ask.id} on ${askOwner.label}${ask.under === undefined ? "" : ` under ${ask.under}`} (urgency ${ask.urgency})${asked === undefined ? "" : `, waiting on ${asked}`}: ${ask.question}`;
   const project = resolved?.artifact.project ?? (ask.issue_key ?? "").replace(/-[0-9]+$/, "");
-  const advice = await comparedByMeaning(
-    context,
-    {
-      line: askedLine,
-      project,
-      issue: ask.issue_key,
-      document: resolved?.artifact.id,
-      checked: { text: ask.question },
-    },
-    ask.advice
-  );
+  const advice =
+    elapsedMs() > MEANING_CHECK_STARTS_WITHIN_MS
+      ? ask.advice
+      : await comparedByMeaning(
+          context,
+          {
+            line: askedLine,
+            project,
+            issue: ask.issue_key,
+            document: resolved?.artifact.id,
+            checked: { text: ask.question },
+          },
+          ask.advice
+        );
   const checkLines = relatedCheckLines(advice?.suggestions, {
     project,
     text: stringArg(args, "question"),
@@ -390,6 +429,7 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
     {
       text: [
         askedLine,
+        ...notComparedLines(ask, compared, notMade),
         ...checkLines,
         DECISION_SUPPORT_LINE,
         ...declinedLines,

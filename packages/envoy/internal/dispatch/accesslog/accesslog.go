@@ -172,6 +172,8 @@ type recorder struct {
 	commit                                           string
 	priorities                                       prioritiesLabels
 	prioritiesLastWrite                              time.Time
+	dryRun                                           bool
+	comparison                                       []slog.Attr
 	clock                                            clock.Clock
 	start                                            time.Time
 	stream                                           streamFacts
@@ -377,6 +379,8 @@ const (
 
 	fieldAdvancesForm = "advances_form"
 
+	fieldDryRun = "dry_run"
+
 	fieldStreamHoldStartMS = "stream_hold_start_ms"
 	fieldStreamHoldMS      = "stream_hold_ms"
 
@@ -397,6 +401,7 @@ const (
 	fieldEditDocumentBytes = "edit_document_bytes"
 	fieldEditAgain         = "edit_again_under_lock"
 	fieldEditLoadedTwice   = "edit_loaded_twice"
+	fieldEditRuns          = "edit_runs"
 
 	fieldRequestID = "request_id"
 
@@ -499,10 +504,10 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		if aborted && !closedByClient {
 			observed = http.StatusInternalServerError
 		}
-		rec.observer.observe(rec.method, rec.route, observed, observedEnd.Sub(rec.start))
+		rec.observer.observe(rec.method, rec.observedRoute(), observed, observedEnd.Sub(rec.start))
 	}
 	if rec.observer != nil && overloadRefusal != "" {
-		rec.observer.refused(rec.method, rec.route, status, overloadRefusal)
+		rec.observer.refused(rec.method, rec.observedRoute(), status, overloadRefusal)
 	}
 	if rec.observer != nil && rec.priorities.api != 0 {
 		observed := status
@@ -599,6 +604,10 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	if advancesForm != "" {
 		attrs = append(attrs, slog.String(fieldAdvancesForm, advancesForm))
 	}
+	if rec.dryRun {
+		attrs = append(attrs, slog.Bool(fieldDryRun, true))
+	}
+	attrs = append(attrs, rec.comparison...)
 	if rec.stream.streamed {
 		attrs = rec.streamAttrs(attrs, returned, aborted)
 	} else if rec.stream.end != "" {

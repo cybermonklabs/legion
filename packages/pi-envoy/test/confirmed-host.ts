@@ -553,7 +553,7 @@ export async function bootRecordedHost(
     await fixture.handlers.get(name)?.(event, context);
   };
   const finishSwitch = async (next: ConfirmedJournal, reason: "new" | "resume"): Promise<void> => {
-    moveTo(next);
+    if (journal !== next) moveTo(next);
     await emit("session_switch", { reason });
     await settle();
   };
@@ -650,6 +650,11 @@ export async function bootRecordedHost(
       return answer;
     });
 
+  const shown = (text: string) =>
+    fixture.deliveries.filter(
+      ({ content, customType }) => customType === "envoy-message" && content.includes(text)
+    );
+
   return {
     dispatch,
     registrations,
@@ -658,10 +663,9 @@ export async function bootRecordedHost(
     typed,
     aborts: () => aborts,
     journal: () => journal,
-    shown: (text: string) =>
-      fixture.deliveries.filter(
-        ({ content, customType }) => customType === "envoy-message" && content.includes(text)
-      ),
+    shown,
+    shownBesideWakes: () =>
+      shown("").filter(({ content }) => !content.includes("arrived with no turn to read")),
     listed: (topic: string) => listed.get(journal.sessionId)?.has(topic) === true,
     listedTopics: (): readonly string[] => [...(listed.get(journal.sessionId) ?? [])],
     queued: (tag: string) => queued.some((input) => input.tag === tag),

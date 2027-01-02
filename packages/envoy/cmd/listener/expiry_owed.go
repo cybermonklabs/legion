@@ -51,14 +51,14 @@ func ciReceiptOf(subject string, reference contracts.GitHubCIReceipt, sequence u
 }
 
 func (m *sessionRelays) oldestOwed(ctx context.Context, sessionID, streamID string, from uint64) (uint64, error) {
-	expiry, err := m.cfg.known.ReadExpiry(ctx, sessionID)
+	record, err := m.cfg.known.ReadWhole(ctx, sessionID)
 	if errors.Is(err, session.ErrKnownSessionsUnavailable) || errors.Is(err, kvchunk.ErrDamaged) {
 		return 0, nil
 	}
 	if err != nil {
 		return 0, err
 	}
-	return expiry.OldestOwed(streamID, from), nil
+	return record.Expiry.OldestOwed(streamID, from), nil
 }
 
 func (m *sessionRelays) expiryCandidate(sessionID, streamID string, stored bus.StoredMessage, frame copyrules.StoredFrame) session.ExpiryCandidate {

@@ -38,18 +38,30 @@ func (s *server) observedState(w http.ResponseWriter, r *http.Request) (State, b
 }
 
 func (s *server) recordState(w http.ResponseWriter, r *http.Request, key string, named claim.Token) (Issue, bool, bool) {
+	ctx, cancel := context.WithTimeout(r.Context(), s.stateBound)
+	defer cancel()
+	r = r.WithContext(ctx)
 	var issue Issue
 	var recorded bool
-	_, ok := s.boundedSnapshot(w, r, "api: record source failed", nil, func(ctx context.Context, tx pgx.Tx) (State, error) {
+	ok := s.readSnapshot(w, r, ctx, "api: record source failed", nil, func(ctx context.Context, tx pgx.Tx) error {
 		state, err := s.state.Record(ctx, tx, key)
 		if err != nil {
-			return State{}, err
+			return err
 		}
 		if issue, recorded = state.Issues[key]; recorded && named != "" {
 			err = s.describeCompletion(ctx, tx, &issue, key, named)
 		}
-		return state, err
+		return err
 	})
+	if ok && recorded && r.URL.Query().Get("view") == goalView {
+		issues := map[string]Issue{key: issue}
+		if failure := s.readNativeGoalPlans(ctx, issues); failure != nil {
+			s.logRequestFailure(r, failure.logCause, "api: record task source failed")
+			s.refuse(w, r, http.StatusBadGateway, "record task state unavailable")
+			return Issue{}, false, false
+		}
+		issue = issues[key]
+	}
 	return issue, recorded, ok
 }
 
@@ -113,11 +125,15 @@ func (s *server) readSnapshot(w http.ResponseWriter, r *http.Request, reading co
 }
 
 func (s *server) stateRoute(w http.ResponseWriter, r *http.Request) {
+	if views := r.URL.Query()["view"]; len(views) == 1 && views[0] == goalView {
+		s.goalStateRoute(w, r)
+		return
+	}
 	observed, others := stateViewOf(r)
 	if others != nil {
 		if skipped, logged := s.otherViews.admit(s.now()); logged {
-			s.log.Warn("api: the request's view is not the one view the state has, so it gets the whole state; a later version may refuse such a request",
-				"views", others, "onlyView", observedView, "caller", r.RemoteAddr, "skipped", skipped)
+			s.log.Warn("api: the request's state view is unrecognized, so it gets the whole state; a later version may refuse such a request",
+				"views", others, "onlyView", observedView, "goalView", goalView, "caller", r.RemoteAddr, "skipped", skipped)
 		}
 	}
 	if observed {
@@ -135,7 +151,50 @@ func (s *server) stateRoute(w http.ResponseWriter, r *http.Request) {
 	s.writeAnswer(w, r, AnswerState, http.StatusOK, state)
 }
 
+func (s *server) goalStateRoute(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), s.stateBound)
+	defer cancel()
+	r = r.WithContext(ctx)
+	root, _ := claim.Token(r.Header.Get(StateClaimHeader)).Issue()
+	state, ok := s.boundedSnapshot(w, r, "api: goal state source failed", s.flowSnapshotVersion(), func(ctx context.Context, tx pgx.Tx) (State, error) {
+		state, _, err := s.state.State(ctx, tx)
+		return state, err
+	})
+	if !ok {
+		return
+	}
+	issues := make(map[string]Issue)
+	if issue := state.Issues[root]; issue.Goal != nil && claim.IsTreeRoot(root, issue.Tree) {
+		for key, member := range state.Issues {
+			if member.Tree == root {
+				issues[key] = member
+			}
+		}
+	}
+	if failure := s.readNativeGoalPlans(ctx, issues); failure != nil {
+		s.logRequestFailure(r, failure.logCause, "api: goal task source failed")
+		s.writeAnswer(w, r, AnswerRefusal, http.StatusBadGateway, GoalTasksRefusal{
+			Error: goalTasksUnavailable, Reason: failure.clientReason})
+		return
+	}
+	state.Issues = issues
+	s.writeAnswer(w, r, AnswerState, http.StatusOK, state)
+}
+
+const goalTasksUnavailable = "goal task state unavailable"
+
+// GoalTasksRefusal is the goal state's 502 where it cannot take the plans and tasks of the root's
+// tree from Dispatch. `error` is always goalTasksUnavailable, the one sentence the Oh My Pi goal
+// reader matches on (readGoalState in packages/pi-shared/src/goal-context.ts). `reason` is the
+// daemon's own sentence for what stands in the way (goalTasksFailure), so the architect's goal
+// context can say it. A caller below the plan-moves entry is served the bare refusal (shapeAnswer).
+type GoalTasksRefusal struct {
+	Error  string `json:"error"`
+	Reason string `json:"reason,omitempty"`
+}
+
 const observedView = "observed"
+const goalView = "goal"
 
 func stateViewOf(r *http.Request) (observed bool, others []string) {
 	views, asked := r.URL.Query()["view"]

@@ -66,6 +66,13 @@
       "format": "date-time",
       "type": "string"
     },
+    "tested_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "tester": {
       "enum": [
         "github",
@@ -89,6 +96,7 @@
     "tree",
     "started_at",
     "ended_at",
+    "tested_at",
     "verdict",
     "members",
     "pushes",

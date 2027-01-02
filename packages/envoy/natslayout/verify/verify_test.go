@@ -87,6 +87,10 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 			grant = natsgrant.ConsumerAge()
 		case natsgrant.KindConsumerDrill:
 			grant = natsgrant.ConsumerDrill()
+		case natsgrant.KindWakeAdvisories:
+			var err error
+			grant, err = natsgrant.WakeAdvisories(natslayout.AccountWord(natslayout.JetStreamAccount), []string{"legion-go-P1-wake", "legion-go-P1-wake-project", natsgrant.SessionWatchDurable})
+			require.NoError(t, err)
 		case natsgrant.KindCaptureRead:
 			grant = natsgrant.CaptureRead()
 		case natsgrant.KindSessionWatch:
@@ -382,6 +386,21 @@ var (
 	readerLogReset      = "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.fanout-log-0"
 	dispatchOccupant    = natslayout.Occupant{Kind: natsgrant.KindDispatch, User: natscred.ServiceUser}
 )
+
+func TestNoIdentityDeletesOrPurgesTheNotificationStream(t *testing.T) {
+	t.Parallel()
+	for _, step := range []natslayout.Step{firstHold, containment} {
+		in := productionInput(t, step)
+		require.NotEmpty(t, in.Grants, "the census reads no grant at %s", step)
+		for _, grants := range []Grants{in.Grants, in.CutWriters} {
+			for occupant, grant := range grants {
+				for _, call := range []string{notificationsDelete, "$JS.API.STREAM.PURGE.ENVOY_NOTIFICATIONS"} {
+					require.False(t, publishes(grant, call), "%s at %s holds %s", occupantName(occupant), step, call)
+				}
+			}
+		}
+	}
+}
 
 type verifierRow struct {
 	name    string
