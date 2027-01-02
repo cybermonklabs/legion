@@ -38,6 +38,7 @@ const MANY_ENTRIES: IssueDetails = {
       slug: `notes-${number}`,
     })),
   ],
+  blocked_by: keysFrom2(LISTED),
   blocks: keysFrom2(LISTED),
   components: {
     ids: numbered(LISTED).map((number) => `panel-${number}`),
@@ -53,6 +54,7 @@ const MANY_ENTRIES: IssueDetails = {
     })),
     ...numbered(LISTED).map((number) => ({ url: `https://github.com/acme/web/issues/${number}` })),
   ],
+  needs: keysFrom2(LISTED),
 };
 
 const MANY_PEOPLE: IssueCollaborators = {
@@ -114,6 +116,10 @@ function rowLinks(box: HTMLElement): readonly Element[] {
 
 const GROUP_LISTS: readonly (readonly [string, GroupList])[] = [
   [PROPERTY_LABELS.blocks, { entries: rowLinks, open: () => drawnRow(PROPERTY_LABELS.blocks) }],
+  [
+    PROPERTY_LABELS.blocked_by,
+    { entries: rowLinks, open: () => drawnRow(PROPERTY_LABELS.blocked_by) },
+  ],
   [
     PROPERTY_LABELS.pull_request,
     { entries: rowLinks, open: () => drawnRow(PROPERTY_LABELS.pull_request) },

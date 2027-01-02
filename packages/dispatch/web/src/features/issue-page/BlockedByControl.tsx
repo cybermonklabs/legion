@@ -4,13 +4,14 @@ import { type FormEvent, type ReactNode, type RefObject, useEffect, useRef } fro
 import { Link } from "react-router-dom";
 import { heldField } from "../../components/held-press";
 import { StatusGlyph } from "../../components/list/status";
+import { ListMoreControl } from "../../components/ShowMore";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
 import { pageFailedText } from "../../theme/classes";
 import { linkText, pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { statusText } from "../project/board-model";
 import { buildIssuePath } from "../refs/page-routes";
-import { NoValue } from "./details-leaves";
+import { NoValue, useGroupListPages } from "./details-leaves";
 import { blockedByControlName } from "./details-names";
 import { FormActions, formHelp } from "./IssueFieldForms";
 import { neededIssues } from "./needed-issues";
@@ -53,6 +54,7 @@ export function BlockedByControl({
   const input = useRef<HTMLInputElement>(null);
   const control = useRef<HTMLButtonElement>(null);
   const row = useRef<HTMLDivElement>(null);
+  const pages = useGroupListPages<HTMLDivElement>();
   const isClosed = issue.closed_at !== null;
   const closedId = isClosed ? "issue-blocked-by-closed" : undefined;
   useEffect(() => {
@@ -83,9 +85,12 @@ export function BlockedByControl({
         {blockers.length === 0 ? (
           <NoValue />
         ) : (
-          blockers.map((key) => (
-            <IssueLine issueKey={key} key={key} status={statusOf(key)} title={titleOf(key)} />
-          ))
+          <div className="contents" ref={pages.list}>
+            {blockers.slice(0, pages.drawn).map((key) => (
+              <IssueLine issueKey={key} key={key} status={statusOf(key)} title={titleOf(key)} />
+            ))}
+            <ListMoreControl more={pages.more(blockers.length)} />
+          </div>
         )}
         {isClosed || editing ? null : (
           <PaletteScope name="page">

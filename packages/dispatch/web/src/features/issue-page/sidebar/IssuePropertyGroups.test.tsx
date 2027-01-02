@@ -651,12 +651,18 @@ test("the blocked-by editor opened again draws no refusal from the attempt befor
   }
 });
 
-test("closing Where it sits keeps the blocked-by editor, its typed list and a refusal that lands after the close", async () => {
+test("closing Where it sits keeps the blocked-by editor and its typed list, and a refusal that lands after the close unfolds it to say the refusal", async () => {
   const user = userEvent.setup();
   const { patchIssue, restore } = stubIssueApi();
   const saving = Promise.withResolvers<Issue>();
   patchIssue.mockImplementationOnce(() => saving.promise);
-  const { queryClient, unmount } = renderDetails();
+  const calls: DrawerCall[] = [];
+  const { queryClient, unmount } = renderDetails(
+    undefined,
+    undefined,
+    detailsQueryClient(),
+    refusalPanel(calls)
+  );
 
   try {
     await user.click(
@@ -684,7 +690,16 @@ test("closing Where it sits keeps the blocked-by editor, its typed list and a re
     );
     await waitFor(() => expect(queryClient.isMutating()).toBe(0));
 
-    await user.click(where);
+    await waitFor(() =>
+      expect(
+        groupFold("where"),
+        "the refusal that landed while Where it sits was closed left it closed"
+      ).toHaveAttribute("aria-expanded", "true")
+    );
+    expect(
+      calls.filter(({ cause }) => cause === "refusal"),
+      "the refusal opened a Details that was open already"
+    ).toEqual([]);
     expect(
       screen.queryAllByLabelText("Issues CORE-1 waits on"),
       "closing Where it sits threw away the open blocked-by editor"
@@ -1893,6 +1908,7 @@ function numbered(stem: string, count: number): string[] {
 
 const MANY_ENTRIES: IssueDetails = {
   ...withNotes(GROUP_MANY - 1),
+  blocked_by: keysFrom2(GROUP_MANY),
   blocks: keysFrom2(GROUP_MANY),
   components: {
     ids: numbered("panel-", 15),
@@ -1910,6 +1926,7 @@ const MANY_ENTRIES: IssueDetails = {
       url: `https://github.com/acme/web/issues/${number}`,
     })),
   ],
+  needs: keysFrom2(GROUP_MANY),
 };
 
 const MANY_PINS = [
@@ -2018,6 +2035,7 @@ test.each(PAGED_LISTS)(
 
 const PAGED_ROWS: readonly (readonly [string, (user: UserEvent) => Promise<HTMLElement>])[] = [
   [PROPERTY_LABELS.blocks, () => drawnRow(PROPERTY_LABELS.blocks)],
+  [PROPERTY_LABELS.blocked_by, () => drawnRow(PROPERTY_LABELS.blocked_by)],
   [PROPERTY_LABELS.pull_request, () => drawnRow(PROPERTY_LABELS.pull_request)],
   [PROPERTY_LABELS.external_links, () => drawnRow(PROPERTY_LABELS.external_links)],
   [PROPERTY_LABELS.files, (user) => openFiles(user, GROUP_MANY)],

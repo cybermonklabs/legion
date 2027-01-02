@@ -11,6 +11,7 @@ import { pageFailedText } from "../../../theme/classes";
 import { pressClearance, pressClearanceAround } from "../../../theme/shell-classes";
 import { useFailedReadLine } from "../../conversation/failed-read-line";
 import { DueDateControl, type DueDateControlFailure } from "../../issue/DueDateControl";
+import { RowFailureReport } from "../../issue/HeaderDetails";
 import { IssuePriorityLine } from "../../priorities/IssuePriorityLine";
 import { buildDispatchReference } from "../../refs/routes";
 import { BlockedByControl, IssueLine } from "../BlockedByControl";
@@ -86,6 +87,9 @@ export function WhereItSitsGroup({
   const [blockedByEditing, setBlockedByEditing] = useState(false);
   const [blockedByDraft, setBlockedByDraft] = useState("");
   const blockedByWrite = useIssueBlockedBy(issue.key, () => setBlockedByEditing(false));
+  const blockedByFailed =
+    blockedByWrite.error !== undefined || blockedByWrite.unansweredLine !== undefined;
+  const [advancesFailure, setAdvancesFailure] = useState<string | null>(null);
   const blocks = issue.blocks ?? [];
   const blocksRow = useRef<HTMLDivElement>(null);
   const parentRow = useRef<HTMLDivElement>(null);
@@ -113,7 +117,7 @@ export function WhereItSitsGroup({
       ...whereLinks(),
       HEADING.current
     );
-  const titles = useRelationTitles(relationKeys(issue), reading, toBlocks);
+  const titles = useRelationTitles(relationKeys(issue), reading);
   const dueDateValue = useRef<HTMLDivElement>(null);
   const dueDateRetry = useRetryHandOff(() =>
     firstUsable(
@@ -143,10 +147,16 @@ export function WhereItSitsGroup({
   const tasks = issue.progress?.tasks;
   return (
     <PropertyGroup fold={fold} id={groupId("where")} title={GROUP_TITLES.where}>
-      <Property label={PROPERTY_LABELS.advances} marks={rowMarks(PROPERTY_LABELS.advances)}>
+      <Property
+        label={PROPERTY_LABELS.advances}
+        marks={rowMarks(PROPERTY_LABELS.advances, "advances")}
+      >
         <div className="contents" data-testid="issue-advances">
-          <IssuePriorityLine disabled={isClosed} inRow issue={issue} />
+          <RowFailureReport onFailure={setAdvancesFailure}>
+            <IssuePriorityLine disabled={isClosed} inRow issue={issue} />
+          </RowFailureReport>
         </div>
+        {advancesFailure === null ? null : <OpensDetailsAt row="advances" />}
       </Property>
       <Property label={PROPERTY_LABELS.parent} marks={rowMarks(PROPERTY_LABELS.parent, "parent")}>
         <div
@@ -238,6 +248,7 @@ export function WhereItSitsGroup({
             titleOf={titles.titleOf}
             write={blockedByWrite}
           />
+          {blockedByFailed ? <OpensDetailsAt row="blocked-by" /> : null}
           {blockers.length === 0 ? null : <TitlesFailedLine issue={issue} to={toBlockedBy} />}
         </div>
       </Property>
