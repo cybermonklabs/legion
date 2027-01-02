@@ -35,6 +35,9 @@ export type Services = {
   dispatchToken: string;
 };
 
+/** The machine of each service at Envoy, which its login at NATS names. */
+export const machines = { listener: "agent-system", dispatch: "agent-system-dispatch" };
+
 export const random = () => Buffer.from(crypto.getRandomValues(new Uint8Array(24))).toString("hex");
 
 export function keep(file: string, text: string): string {
@@ -117,23 +120,35 @@ async function natsPort(listen: string, port: number): Promise<number> {
   return behind;
 }
 
-/** Starts PostgreSQL and NATS, which every other service needs. */
-export async function startStores(settings: ServicesSettings) {
+/** Starts PostgreSQL and NATS, which every other service needs. With logins, NATS admits only whom the broker admits. */
+export async function startStores(settings: ServicesSettings, logins = false) {
   const { processes, built, directory, listen, ports } = settings;
   const postgres = settings.postgres ?? (await startPostgres(processes, directory));
   const store = join(directory, "nats");
   const nats = `nats://${near(listen)}:${ports.nats}`;
   const natsAt = `${await natsPort(listen, ports.nats)}`;
+  const natsKeys = join(directory, "nats-keys");
+  const seed = join(natsKeys, "static.seed");
+  if (logins) mkdirSync(natsKeys, { mode: 0o700 });
+  const login = logins ? ["-callout-keys", natsKeys, "-callout-static-seed", seed] : [];
+  const buckets = [join(built, "bin/fixturebuckets"), "-url", nats];
   const ready = () =>
-    run([join(built, "bin/fixturebuckets"), "-url", nats, "-ci-evidence", "-private-projects"]);
+    run(
+      [...buckets, "-ci-evidence", "-private-projects"],
+      logins ? { env: { FIXTUREBUCKETS_NKEY_SEED_FILE: seed } } : {}
+    );
   const [databases] = await Promise.all([
     makeDatabases(postgres),
     processes.start("nats", {
-      argv: [join(built, "bin/natsd"), "-a", near(listen), "-p", natsAt, "-store_dir", store],
+      argv: [
+        join(built, "bin/natsd"),
+        ...["-a", near(listen), "-p", natsAt, "-store_dir", store],
+        ...login,
+      ],
       healthy: ready,
     }),
   ]);
-  return { postgres, databases, nats };
+  return { postgres, databases, nats, natsKeys };
 }
 
 /** Starts the listener and Dispatch over these stores and makes the project. */
@@ -166,7 +181,7 @@ export async function startServices(
       ENVOY_HOST_BRIDGE: near(listen),
       ENVOY_API_TOKEN: listenerToken,
       ENVOY_GITHUB_WEBHOOK_SECRET: settings.webhookSecret,
-      ENVOY_MACHINE_ID: "agent-system",
+      ENVOY_MACHINE_ID: machines.listener,
       ...settings.listenerEnv,
     },
     healthy: answers(`${listener}/readyz`),
@@ -192,7 +207,7 @@ export async function startServices(
       DISPATCH_PROOF_ORIGINS: origins(dispatch, settings.names?.dispatch, ports.dispatch),
       ENVOY_URL: listener,
       ENVOY_TOKEN: listenerToken,
-      ENVOY_MACHINE_ID: "agent-system-dispatch",
+      ENVOY_MACHINE_ID: machines.dispatch,
       ...settings.dispatchEnv,
     },
     healthy: answers(`${dispatch}/healthz`),
@@ -213,5 +228,6 @@ export async function startServices(
   );
   await call("PATCH", `/api/v2/projects/${project}`, { default_repository: repository });
   tell(`Dispatch serves ${dispatch} with the project ${project} of ${repository}`);
-  return { ...stores, listener, listenerToken, dispatch, dispatchToken };
+  const { natsKeys: _, ...kept } = stores;
+  return { ...kept, listener, listenerToken, dispatch, dispatchToken };
 }
