@@ -1,0 +1,63 @@
+**Outcome:** A list in a quote keeps its items as close together or as far apart as they are, whatever stands below it, when a person saves a page in Dispatch. So do the lists in the footnotes and panels in or around that quote.
+
+**Why:** The parser counts blank lines below a quoted list as lines of the list, so they set its spacing. The page's Markdown writer did not know that. It spread tight items apart where a quote, another list or a footnote followed, and it drew spaced items together between two items and at the end of the quote. In a tight item, a paragraph below such a list or footnote ran into its last words. INFRA-10563, cause 11 of its plan.
+
+**Change:**
+
+- Below a list in a quote, the page and the headless engine write as many blank lines as its spacing needs: none for a tight list before a quote, a list or a footnote, and up to three in a panel.
+- The same holds between two items, and where the list ends its quote, its footnote or its panel.
+- An item that holds such a list keeps its own spacing: a blank line that belongs to the inner list no longer counts for it.
+- In a tight item, a paragraph, a table or an underlined heading stays apart from the list or the footnote above it. Where that list ends in a block of HTML, nothing has to stay apart; the engine's own reader says what such a block is.
+- A text that reads back right today keeps its bytes.
+
+The rules are in `packages/proof-editor/src/quoted-list-spacing.ts`. `markdown-writer.ts` only lists them. The root step wraps the footnote handler that the writer holds, because a join is asked only between two blocks, and a list can end a footnote that ends its quote.
+
+**Proven by:** `tests/written-lists.test.ts` writes each form with the headless engine, reads it back as an equal document, and gets the same text from a live editor. Broken on purpose in 60 ways, one at a time, the code fails a test in 57 of them. The other three are conditions for an item that opens with a footnote. They change a text only once #22544 is merged too, where they keep right texts as they are.
+
+The change was also compared with the writer below it (#22303 and #22261 without this change) on generated texts, each written and read back:
+
+| Texts | Read back right before, same bytes now | Read back right before, other bytes now | Wrong before, right now | Wrong before and now |
+|---|---|---|---|---|
+| 181,968 short dense lists, quotes, panels and footnotes | 42,051 | 0 | 53,858 | 86,059 |
+| 299,102 random nests | 194,396 | 0 | 10,464 | 94,242 |
+| The dense texts, with #22544 on both sides | 73,252 | 54, all still right | 88,571 | 20,091 |
+| Other random nests, with #22544 on both sides | 255,621 | 10, all still right | 38,769 | 4,755 |
+
+What stays wrong is, in the samples that I read, almost all of the causes under "Not proven". On the 113,638 stored and generated texts of the issue's comparison, at `7169611a33`, the 68,881 that read alike on `main`'s base keep their bytes, and 1,300 that had lost only their spacing read back right in the page and in Go.
+
+Very large documents take about as long as before: nine shapes of 24,000 to 312,000 characters took 0.2 to 0.9 s before and 0.2 to 1.0 s now, at most 0.17 s more, and time grows in line with size (both writers in turns, in the pod). A list of 4,000 items that each end in `<b>` takes 2.2 s, and took 0.6 s.
+
+**Not proven:**
+
+- Two other kinds of lost spacing stay until #22544 lands, which carries their repair: an inner item that opens with a block below text, such as `- a` over `  - > q`, and two blocks in a panel or a footnote of a tight item. They are causes 40 and 41 of the plan. Joined with the next commit of #22544, `966d582603`, 2,400 of the 2,406 texts that still lose only spacing here read back right.
+- An item that opens with a block is cause 43, which a later pull request of the plan carries. An empty item, and an item that opens with a rule or a list, are of #22544. With #22544 merged too, 64 generated texts that read back right get one more blank line and still read back right.
+- A few lists still lose their spacing where only blank lines just before a panel's closing line showed it (about 20 of 7,500 random nests).
+- The branch also carries #22261. With its reader, four of the 113,638 texts that hold a link definition in an item that opens with a block read back differently. This change writes them byte for byte as the writer without it does. They are cause 43 of the plan.
+- One of the 113,638 texts is now refused by Go: a tight list that ends a footnote in a quote, with a quote right below. The page writes it right, and Go's own writer then spreads the list and refuses the result. Before, the page spread that list itself. The repair belongs to Go's writer.
+- All texts run once more after the next merge of #22303, and the counts follow as a comment.
+
+## Read it from here
+
+The branch stands on #22303 (`09c88348a1`), which is not on `main` yet, with #22261 (`4c3451c7b9`, which holds `main`) merged in. This pull request's own change is these six files and three lines that its checks needed after the merge (`route-budgets.json`, `hard-break-before-html.test.ts`, `page-writer.test.ts`): `git diff 09c88348a1 93c38d591a09671b915f5ea45745d3a31017443c -- packages/proof-editor/ARCHITECTURE.md packages/proof-editor/src/markdown-writer.ts packages/proof-editor/src/quoted-list-spacing.ts packages/proof-editor/tests/written-lists.test.ts packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json packages/envoy/.changes/unreleased/lists-in-quotes-keep-their-spacing-Fixed-20270102-053100.yaml`. It must not merge before #22303.
+
+Chain: #22303 at `09c88348a1e8e3584b39704109bad8b2d096ab1d`, then #22261 at `4c3451c7b9dc16bbf74c87e907655b6a755eea9a`.
+
+## Contract change census
+
+The changed contract is the Markdown that the editor and the headless engine write for lists in quotes and footnotes. The searches are `git grep` at the head over `packages`, `scripts`, `plugins`, `tools` and `docs`.
+
+- **Producers:** `src/lib.ts` (the page) and `src/lib-headless.ts`. Both take their settings from `markdownWriterSettings` in `src/markdown-writer.ts`, where the new join and handlers stand. The web app's `PriorityDescription.tsx` takes the page's text from `src/lib.ts`.
+- **Callers of the headless writer** (`serializeMarkdown`): the web app's `markdown-serializer.ts`, and `gen.ts` and `compare-writers.ts` of `pmdoc/gen`. None holds a spelling of its own.
+- **Readers of the text:** Go's `pmdoc.Parse` and the editor. Neither changes: both read the new blank lines as the spacing they say.
+- **Readers of the fixtures** (`rendered_by_milkdown`): Go's `render_test.go` and the web app's `pmdoc-fixtures.ts`. Fifteen documents of `pmdoc/testdata/fixtures.json` hold the new spelling. None read back right before, 10 do now, and the other 5 need repairs of other pull requests.
+- **Rollout:** no order. An older page goes on writing as before, and every reader takes both spellings.
+
+## Verification
+
+- At `93c38d591a09671b915f5ea45745d3a31017443c`: `bun test tests/written-lists.test.ts tests/hard-break-before-html.test.ts` in `packages/proof-editor`: 250 pass, 0 fail. `tsgo --noEmit` and `biome format` of the changed files: clean.
+- At `9a8a649e66f8ebc079d9790887d0804a49d6498d`, before the last repair: `//packages/proof-editor:bun_test`, `//packages/proof-editor:typecheck`, `//packages/envoy/internal/dispatch/pmdoc/gen:check`, `//packages/envoy/internal/dispatch/pmdoc:pmdoc_test` and `//packages/dispatch:bun_test_web_main`: 171 of 171 tests pass.
+- The repair since then changes no byte of 10,685 generated texts.
+
+No `before_merge` check of the issue is bound to this branch.
+
+Checks: `dispatch results --issue INFRA-10563`, at 93c38d591a09671b915f5ea45745d3a31017443c.

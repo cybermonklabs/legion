@@ -1,0 +1,8 @@
+fix(dispatch): ask the reader what a block of HTML is beside a list
+
+A pattern told a block of HTML from inline HTML by its first line, and it
+was wrong both ways. Where a list ended in inline HTML with a line break,
+the paragraph below ran into the last item. Where it ended in a tag whose
+`>` stood on a later line, and where a block of HTML stood below a list, a
+blank line spread a tight list. The writer now asks the engine's own
+reader about that first line. HTML behind a checkbox counts as words.
