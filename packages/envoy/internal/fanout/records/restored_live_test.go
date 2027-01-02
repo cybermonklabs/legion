@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
+	"github.com/sjawhar/envoy/internal/fanout/look"
 	"github.com/sjawhar/envoy/internal/fanout/oldlog"
 	"github.com/sjawhar/envoy/internal/fanout/records"
 	"github.com/sjawhar/envoy/internal/fanout/route"
@@ -183,6 +184,21 @@ func (r *rig) places(at uint64) {
 	}
 }
 
+func (r *rig) comparisonEnds() {
+	r.t.Helper()
+	testwait.Until(r.t, "the finished comparison of the lists", func() (string, bool) {
+		at, duty, err := r.store.ReadDuty(r.ctx, stores.DutyLists)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		done, err := stores.DecodeCompared(duty.DoneFor)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		return fmt.Sprintf("%+v", duty), done != nil && done.RecordsID == at.StoreID && len(duty.Open) == 0
+	})
+}
+
 func (r *rig) compares() {
 	r.t.Helper()
 	info, err := r.js.StreamInfo(native.MailboxStream, nats.Context(r.ctx))
@@ -235,17 +251,7 @@ func TestLiveMailOfANameThatTheBackupLacksReachesTheSessionThatReplacedIt(t *tes
 	}
 	reaches("before the comparison")
 	r.places(place)
-	testwait.Until(t, "the finished comparison of the lists", func() (string, bool) {
-		at, duty, err := r.store.ReadDuty(r.ctx, stores.DutyLists)
-		if err != nil {
-			t.Fatal(err)
-		}
-		done, err := stores.DecodeCompared(duty.DoneFor)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return fmt.Sprintf("%+v", duty), done != nil && done.RecordsID == at.StoreID && len(duty.Open) == 0
-	})
+	r.comparisonEnds()
 	_, held, err := r.store.ReadReplaced(r.ctx, newest)
 	if err != nil {
 		t.Fatal(err)
@@ -300,6 +306,19 @@ func TestLiveMailOfAReplacedSessionReachesItsSuccessorByTheLogAlone(t *testing.T
 	}
 }
 
+func (r *rig) renewLog(through uint64) {
+	r.t.Helper()
+	loss, revision, err := r.rows.ReadLoss(r.ctx, native.FanoutLossStoreLog)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	loss.Value, loss.Before, loss.Through = id.New(), loss.Value, through
+	if answer, err := r.rows.WriteLoss(r.ctx, native.FanoutLossStoreLog, loss, revision); err != nil || answer.Outcome != state.Stored {
+		r.t.Fatalf("the log's new loss value: %+v %v", answer, err)
+	}
+	r.logID = look.Identity{Stream: loss.StreamID, Loss: loss.Value}.String()
+}
+
 // The reader is behind, and its mark lies between the handover to it and the list with which the replaced session came
 // back. Every place is past both.
 func TestLiveAHandoverBelowEveryPlaceIsFoundForASessionThatIsBehind(t *testing.T) {
@@ -312,6 +331,20 @@ func TestLiveAHandoverBelowEveryPlaceIsFoundForASessionThatIsBehind(t *testing.T
 	r.replacedAfterTheBackup(replaced, reader)
 	at := r.list(other)
 	r.list(replaced)
+	r.places(r.list(other))
+	starts := func(cfg records.Config) (bool, []route.ListEntry, error) {
+		entries, err := oldlog.NewWalker(records.New(cfg)).At(r.ctx, reader, native.FanoutBehind{LogID: r.logID, LogSeq: at})
+		return slices.ContainsFunc(entries, func(e route.ListEntry) bool { return e.Session == replaced && e.Successor == reader }), entries, err
+	}
+	shared := r.cfg
+	shared.Handovers = records.NewHandovers()
+	if found, entries, err := starts(shared); found || err != nil {
+		t.Errorf("with every place above it the handover of %s is found: %+v %v", replaced, entries, err)
+	}
+	r.renewLog(at)
+	if found, entries, err := starts(shared); !found || err != nil {
+		t.Errorf("under a new loss value of the log, which lowers each place, the session starts from %+v %v, want the handover of %s to it too", entries, err, replaced)
+	}
 	r.places(r.list(other))
 	mark := native.FanoutBehind{
 		LogID: r.logID, LogSeq: at, List: json.RawMessage(`{}`), ListLogSeq: r.of[reader][0].Seq, ListLogID: r.logID,
@@ -339,9 +372,14 @@ func TestLiveAHandoverBelowEveryPlaceIsFoundForASessionThatIsBehind(t *testing.T
 		if !stored.returned {
 			relay.Fail(bustest.LastRead, testnats.KVSubject(native.FanoutBucket, key), -1)
 		}
-		entries, err := oldlog.NewWalker(records.New(cfg)).At(r.ctx, reader, native.FanoutBehind{LogID: r.logID, LogSeq: at})
-		if err != nil || !slices.ContainsFunc(entries, func(e route.ListEntry) bool { return e.Session == replaced && e.Successor == reader }) {
+		if found, entries, err := starts(cfg); err != nil || !found {
 			t.Errorf("with a mark that %s the session starts from %+v %v, want the handover of %s to it too", stored.what, entries, err, replaced)
 		}
+	}
+
+	r.compares()
+	r.comparisonEnds()
+	if found, entries, err := starts(r.cfg); err != nil || !found {
+		t.Errorf("after the comparison the session that is still behind starts from %+v %v, want the handover of %s too, which has come back since", entries, err, replaced)
 	}
 }

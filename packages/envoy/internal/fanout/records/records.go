@@ -223,7 +223,7 @@ func (r *Reader) closed(ctx context.Context, s stored) (stored, error) {
 }
 
 func (r *Reader) before(ctx context.Context, s stored) (before stored, stands bool, err error) {
-	if s.Entry.WriteBefore == "" {
+	if s.Entry.WriteBefore == "" || s.Origin.Before >= s.Entry.Seq {
 		return stored{}, false, nil
 	}
 	list, err := r.atNumber(ctx, s.Origin.Before)
@@ -246,15 +246,15 @@ func (r *Reader) inRow(ctx context.Context, session, logID string) ([]stored, er
 }
 
 // inLog gives the newest entry that the log or the session's row names. The row of a session of another slice can
-// name an older one, and a search of the log can miss one.
+// name an older one, and a search of the log can miss one. A row that cannot be read hides nothing of the log.
 func (r *Reader) inLog(ctx context.Context, session, logID string) ([]stored, error) {
-	named, err := r.inRow(ctx, session, logID)
-	if err != nil {
-		return nil, err
+	named, unread := r.inRow(ctx, session, logID)
+	if unread != nil && !errors.Is(unread, oldlog.ErrListUnreadable) {
+		return nil, unread
 	}
 	newest, err := r.cfg.Log.Newest(ctx, native.SessionListPrefix+session)
-	if errors.Is(err, nats.ErrMsgNotFound) || err == nil && len(named) > 0 && named[0].Entry.Seq >= newest.Seq {
-		return named, nil
+	if errors.Is(err, nats.ErrMsgNotFound) || err == nil && unread == nil && len(named) > 0 && named[0].Entry.Seq >= newest.Seq {
+		return named, unread
 	}
 	list, err := decoded(newest, err)
 	if err != nil {
