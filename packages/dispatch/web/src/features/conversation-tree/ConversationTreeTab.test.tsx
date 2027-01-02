@@ -10,6 +10,7 @@ import { MemoryRouter } from "react-router-dom";
 import { comeBackFromAnotherPage } from "../../__tests__/came-back";
 import { displayTree } from "../../__tests__/display-trees";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { issueAsksQuery } from "../../api/queries";
@@ -1175,7 +1176,7 @@ test("a read again keeps the selection, the folds, the open field with its words
 test("j and k move the selection, a accepts and r rejects the selected proposal", async () => {
   const given = server();
   await withTree(given, async ({ row, user }) => {
-    await user.click(row(R1).querySelector<HTMLElement>(":scope > div") ?? row(R1));
+    await user.click(row(R1));
     expect(row(R1).getAttribute("aria-selected")).toBe("true");
     await user.keyboard("j");
     expect(row(C1).getAttribute("aria-selected")).toBe("true");
@@ -2601,18 +2602,42 @@ const wordsOf = (row: HTMLElement): HTMLElement => {
   return words;
 };
 
-test("with a mouse, a second press on the words of the reader's own selected row puts the caret at their end; the first press only selects, and a second press on another author's proposal, or one that ends a selection of words, only selects", async () => {
+test("one press of the mouse on the words of a row the reader may edit opens them with the caret where the press landed, as on a phone: a post of theirs, a question of theirs, a proposal of an agent", async () => {
   const back = atWidth(1440);
+  const viewport = installIntersectionObserver(() => ({ height: 20, visible: 20 }));
+  const own = conversationPage(
+    sampleNodes().map((node) => (node.id === IDS.q2 ? { ...node, author: [READER] } : node))
+  );
+  try {
+    await withTree(server(own), async ({ row, user }) => {
+      for (const id of [POST, Q2, R1]) {
+        const text = own.nodes.find((node) => node.id === id.split("/")[1])?.text ?? "";
+        const target = await within(wordsOf(row(id))).findByText(text, { selector: "p" });
+        await user.pointer({ keys: "[MouseLeft]", offset: 7, target });
+        const box = within(row(id)).getByRole<HTMLTextAreaElement>("textbox", {
+          name: TREE_WORDS.editLabel,
+        });
+        expect(document.activeElement, id).toBe(box);
+        expect(box.value).toBe(text);
+        expect([box.selectionStart, box.selectionEnd], id).toEqual([7, 7]);
+        await user.keyboard("{Escape}");
+        await waitFor(() => expect(within(row(id)).queryByRole("textbox")).toBeNull());
+      }
+    });
+  } finally {
+    viewport.restore();
+    back();
+  }
+});
+
+test("a press that selects words, one with Shift held, one beside the words and one on another person's post only select the row", async () => {
+  const back = atWidth(1440);
+  const viewport = installIntersectionObserver(() => ({ height: 20, visible: 20 }));
   try {
     await withTree(server(), async ({ row, user }) => {
-      const field = (id: string) =>
-        within(row(id)).queryByRole<HTMLTextAreaElement>("textbox", { name: TREE_WORDS.editLabel });
+      const field = () => screen.queryByRole("textbox", { name: TREE_WORDS.editLabel });
       const postText = samplePage().nodes.find((node) => node.id === IDS.post)?.text ?? "";
-      await user.click(wordsOf(row(POST)));
-      expect(row(POST).getAttribute("aria-selected")).toBe("true");
-      expect(field(POST), "the first press only selects").toBeNull();
-
-      const words = within(wordsOf(row(POST))).getByText(postText);
+      const words = await within(wordsOf(row(POST))).findByText(postText, { selector: "p" });
       await user.pointer([
         { keys: "[MouseLeft>]", offset: 0, target: words },
         { offset: postText.length },
@@ -2620,29 +2645,25 @@ test("with a mouse, a second press on the words of the reader's own selected row
       ]);
       expect(window.getSelection()?.toString()).toBe(postText);
       window.getSelection()?.removeAllRanges();
-      expect(field(POST), "a press that ends a selection of words").toBeNull();
+      expect(field(), "a press that ends a selection of words").toBeNull();
 
-      await user.click(wordsOf(row(POST)));
-      const box = await waitFor(() => {
-        const found = field(POST);
-        if (found === null) throw new Error("the second press opened no field");
-        return found;
-      });
-      expect(document.activeElement).toBe(box);
-      expect(box.value).toBe(postText);
-      expect(box.selectionStart).toBe(postText.length);
-      await user.keyboard("{Escape}");
-      await waitFor(() => expect(field(POST)).toBeNull());
+      await user.keyboard("{Shift>}");
+      await user.click(words);
+      await user.keyboard("{/Shift}");
+      window.getSelection()?.removeAllRanges();
+      expect(field(), "a press with Shift held").toBeNull();
+
       await user.click(row(POST));
-      expect(field(POST), "a second press beside the words only selects").toBeNull();
+      expect(row(POST).getAttribute("aria-selected")).toBe("true");
+      expect(field(), "a press beside the words").toBeNull();
 
-      await user.click(wordsOf(row(R1)));
-      await user.click(wordsOf(row(R1)));
-      expect(row(R1).getAttribute("aria-selected")).toBe("true");
-      expect(field(R1), "another author's proposal opens with Edit only").toBeNull();
+      await user.click(wordsOf(row(REPLY2)));
+      expect(row(REPLY2).getAttribute("aria-selected")).toBe("true");
+      expect(field(), "another person's post").toBeNull();
       expect(document.querySelector("[data-tree-line]")).toBeNull();
     });
   } finally {
+    viewport.restore();
     back();
   }
 });

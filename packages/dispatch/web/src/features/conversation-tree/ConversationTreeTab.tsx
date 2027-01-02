@@ -47,6 +47,7 @@ import {
 import { type ConversationNode, conversationTreeKey, nodeAddress } from "./conversation-wire";
 import { useKeepTreePlace } from "./keep-tree-place";
 import { rowLineKey } from "./kept-lines";
+import { openAtPress, pressedWords } from "./pressed-place";
 import { ROW_ATTRIBUTE } from "./row-name";
 import { useNodesWithSentAnswers } from "./sent-answers";
 import { keptRows, sameLists, servedRowsOf, useSameItems, useSteadyHands } from "./steady-rows";
@@ -1213,20 +1214,19 @@ function ReadersTree({
     }
     const again = (press === undefined ? selected : press.selected) === id;
     const row = tree.rows.get(id);
-    const onWords = target.closest("[data-tree-words]") !== null;
-    const selecting = window.getSelection()?.isCollapsed === false;
+    const words = pressedWords(event);
     pressedRow.current = id;
-    if (press?.touch === true && onWords && !selecting) {
+    if (words !== null) {
       const line = lineOf.get(id);
       if (line !== undefined && reopens(line)) {
-        flushSync(() => {
+        openAtPress(words, event, () => {
           setSelected(id);
           lines.reopen(line.key);
         });
         return;
       }
       if (line === undefined && row !== undefined && row.kind !== "answer" && mayEdit(row)) {
-        flushSync(() => startEdit(row));
+        openAtPress(words, event, () => startEdit(row));
         return;
       }
     }
@@ -1236,8 +1236,7 @@ function ReadersTree({
       flushSync(enter);
       return;
     }
-    if (row === undefined || !onWords || selecting || !wroteBy(row, reader)) return;
-    startEdit(row);
+    if (row?.kind === "answer" && words !== null) startEdit(row);
   };
 
   const onFocus = (event: FocusEvent<HTMLDivElement>) => {
