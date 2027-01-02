@@ -1065,6 +1065,7 @@ export function ThreadCard({
             <QueryError
               message={offer.failure.message}
               onRetry={offer.failure.retryable ? onRetryAction : undefined}
+              retryRef={failureLeft}
               retrying={pending}
             />
           </div>

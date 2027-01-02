@@ -102,9 +102,14 @@ function endsBlock(
 
 function sentencesAround(text: string, from: number, to: number): { from: number; to: number } {
   const marked = text.slice(from, to);
-  const blank = marked.trim() === "";
-  const first = sentenceAt(text, blank ? from - 1 : from + marked.search(/\S/));
-  const last = sentenceAt(text, blank ? to : from + marked.trimEnd().length - 1);
+  const first = sentenceAt(
+    text,
+    /^(?:\n|\s*$)/.test(marked) ? from - 1 : from + marked.search(/\S/)
+  );
+  const last = sentenceAt(
+    text,
+    /(?:\n|^\s*)$/.test(marked) ? to : from + marked.trimEnd().length - 1
+  );
   return { from: first?.from ?? from, to: last?.to ?? to };
 }
 

@@ -3,7 +3,6 @@ import { Button, SegmentedControl } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
-  type Ref,
   type RefCallback,
   type RefObject,
   useCallback,
@@ -124,13 +123,13 @@ export function ConversationPin({
 }
 
 function RefusedAct({
+  controlLeft,
   failure,
-  noteRef,
   onDiscard,
   onRetry,
 }: {
+  readonly controlLeft: RefCallback<HTMLElement>;
   readonly failure: CommentActionFailure;
-  readonly noteRef: Ref<HTMLSpanElement>;
   readonly onDiscard: (discard: HTMLElement) => void;
   readonly onRetry: () => void;
 }): ReactNode {
@@ -139,7 +138,7 @@ function RefusedAct({
       // biome-ignore lint/plugin/literal-style: a refused act's note lies over the first words of its turn, never in flow, so nothing moves with it; z-10 keeps it over those words and under the head's notes (z-20) and its More menu (z-30)
       className={`absolute top-full right-0 z-10 flex w-max max-w-64 flex-wrap items-center gap-x-2 rounded-md border px-2 py-1 md:max-w-96 ${pageHairBorder} ${pagePaperBg}`}
       data-inbox-turn-refusal=""
-      ref={noteRef}
+      ref={controlLeft}
     >
       <span className={`text-xs wrap-anywhere ${dangerText}`} role="alert">
         {failure.message}
@@ -151,6 +150,7 @@ function RefusedAct({
             armHeldClick(event);
             onRetry();
           }}
+          ref={controlLeft}
           variant="link"
         >
           Retry
@@ -237,7 +237,7 @@ function ThreadActs({
       {offer.failure === undefined || !refusalShown ? null : (
         <RefusedAct
           failure={offer.failure}
-          noteRef={controlLeft}
+          controlLeft={controlLeft}
           onDiscard={(discard) => {
             const act = (named: string) => box.current?.querySelector<HTMLElement>(named);
             const own = act(`[data-thread-act="${failure?.kind}"]`);

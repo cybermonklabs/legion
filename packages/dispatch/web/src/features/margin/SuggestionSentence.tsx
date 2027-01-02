@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Fragment, type ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 
 import { heldIssueQuery } from "../../api/queries";
 import type { Comment, Suggestion } from "../../api/types";
@@ -15,7 +15,7 @@ import {
 import { linkText } from "../../theme/shell-classes";
 import { useIssuePageChoice } from "../issue-page/choice";
 import { MarkdownBody } from "../refs/MarkdownBody";
-import { buildProjectPath, inConversationTree } from "../refs/page-routes";
+import { buildProjectPath, conversationIsTree, inConversationTree } from "../refs/page-routes";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { commentInDocument, documentAddress, OPEN_IN_DOCUMENT } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
@@ -53,9 +53,10 @@ function newWords(
   { replace_with }: Suggestion
 ): string {
   if (kind === "insert") return marked;
-  if (inCodeBlock) return atBlockEdge ? replace_with.replace(/\n+$/, "") : replace_with;
-  if (/[^ \t\n]/.test(replace_with)) return replace_with;
-  return atBlockEdge ? "" : withoutLineBreaks(replace_with);
+  const written = replace_with.replace(/\r\n?/g, "\n");
+  if (inCodeBlock) return atBlockEdge ? written.replace(/\n+$/, "") : written;
+  if (/[^ \t\n]/.test(written)) return written.replace(/^[ \t\n]+|[ \t\n]+$/g, withoutLineBreaks);
+  return atBlockEdge ? "" : withoutLineBreaks(written);
 }
 
 export function SuggestionSentence({
@@ -126,6 +127,7 @@ export function SuggestionDocumentLink({
   const queryClient = useQueryClient();
   const open = useDocumentOpen(comment.anchor?.artifact_id);
   const [page] = useIssuePageChoice();
+  const { search } = useLocation();
   const issue = useQuery({
     ...heldIssueQuery(queryClient, comment.issue_key ?? undefined),
     enabled: false,
@@ -143,11 +145,9 @@ export function SuggestionDocumentLink({
         ? undefined
         : documentAddress(item, issue.data?.artifacts);
   if (open || address === undefined) return null;
+  const namesItsPage = owner.kind === "issue" && (page === "outline" || conversationIsTree(search));
   return (
-    <Link
-      className={className}
-      to={owner.kind === "issue" && page === "outline" ? inConversationTree(address) : address}
-    >
+    <Link className={className} to={namesItsPage ? inConversationTree(address) : address}>
       {OPEN_IN_DOCUMENT}
     </Link>
   );

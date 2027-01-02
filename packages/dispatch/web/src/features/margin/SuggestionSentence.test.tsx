@@ -151,9 +151,12 @@ test.each([
   ["rests.\n\nBo reads", "sits. Bo reads", "removed rests. Bo reads added sits. Bo reads"],
   ["every \n Friday", "Monday", "removed every Friday added Monday"],
   ["Friday", "Monday\n\nand  Tuesday", "removed Friday added Monday and  Tuesday"],
+  ["Friday", "Monday\n", "removed Friday added Monday"],
+  ["Friday", "\nMonday\r\n", "removed Friday added Monday"],
+  ["Friday", "Monday \n", "removed Friday added Monday "],
   ["two  three", "two three", "removed two  three added two three"],
 ])(
-  "the mark %j with the new text %j has one space for each line break and keeps every other space: %s",
+  "the mark %j with the new text %j has one space for each line break between words and keeps every other space: %s",
   (marked, replaceWith, change) => {
     expect(drawn(open("replace", marked), replaceWith).text).toBe(`The deploy runs on ${change}.`);
   }

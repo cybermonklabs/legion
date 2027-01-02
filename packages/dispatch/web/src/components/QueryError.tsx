@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from "react";
+import { type ReactNode, type Ref, useState } from "react";
 
 import { AGENT_LIST_REFILLING, canReadAgain, isAgentListRefilling } from "../api/client";
 import { dangerText, textSecondaryOnSurface } from "../theme/shell-classes";
@@ -13,6 +13,7 @@ export interface QueryErrorProps {
   onRetry?: () => unknown;
   retryLabel?: string;
   retryName?: string;
+  retryRef?: Ref<HTMLButtonElement>;
   retrying?: boolean;
   tone?: string;
 }
@@ -34,6 +35,7 @@ export function QueryError({
   onRetry,
   retryLabel = "Retry",
   retryName,
+  retryRef,
   retrying = false,
   tone = dangerText,
 }: QueryErrorProps): ReactNode {
@@ -63,6 +65,7 @@ export function QueryError({
               aria-label={retryName}
               className="font-medium underline refused:cursor-not-allowed refused:opacity-50"
               {...retryPress}
+              ref={retryRef}
               type="button"
             >
               {retryLabel}

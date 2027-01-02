@@ -149,10 +149,11 @@ function renderCard(
   queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   }),
-  wrapper?: ComponentType<{ children: ReactNode }>
+  wrapper?: ComponentType<{ children: ReactNode }>,
+  address = "/"
 ) {
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[address]}>
       <QueryClientProvider client={queryClient}>
         <EditableCard
           actionFailure={undefined}
@@ -1508,7 +1509,7 @@ test.each(
 );
 
 test.each(WITHOUT_ACCEPT)(
-  "a refused Accept offers no Retry while %s, and says nothing of one",
+  "a refused Accept offers no Retry while %s, says nothing of one, and a focus on it goes to the card",
   (why) => {
     const actionFailure = {
       id: "root-1",
@@ -1520,12 +1521,14 @@ test.each(WITHOUT_ACCEPT)(
     openWithSentences(root);
     const view = renderCard(suggestionThread(), { actionFailure });
     try {
-      expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
+      const retry = screen.getByRole("button", { name: "Retry" });
       expect(screen.getByText("Not saved. Retry sends it again.")).toBeVisible();
+      act(() => retry.focus());
 
       openWithoutAccept(why, root);
       expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
       expect(screen.getByText("Not saved.")).toBeVisible();
+      expect(screen.getByTestId("margin-comment-root-1")).toHaveFocus();
     } finally {
       view.unmount();
     }
@@ -1551,6 +1554,30 @@ test.each([
     expect(screen.queryByRole("button", ACCEPT)).toBeNull();
     expect(screen.getByText(said)).toBeVisible();
     expect(screen.queryAllByRole("button", { name: "Retry" })).toHaveLength(retries);
+  } finally {
+    view.unmount();
+  }
+});
+
+test.each([
+  ["?conversation=tree", "/issues/CORE-1/spec?comment=root-1&conversation=tree"],
+  ["", "/issues/CORE-1/spec?comment=root-1"],
+])("on an issue's Children tab at %j, the link to the document is %s", (search, href) => {
+  const queryClient = newQueryClient();
+  queryClient.setQueryData(issueQuery("CORE-1").queryKey, {
+    artifacts: [
+      { id: "artifact-1", issue_key: "CORE-1", kind: "doc", primary: true, slug: "spec" },
+    ],
+  } as IssueDetails);
+  const view = renderCard(
+    suggestionThread(),
+    {},
+    queryClient,
+    undefined,
+    `/issues/CORE-1/children${search}`
+  );
+  try {
+    expect(screen.getByRole("link", IN_DOCUMENT).getAttribute("href")).toBe(href);
   } finally {
     view.unmount();
   }

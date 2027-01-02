@@ -337,7 +337,7 @@ Each concern goes through one module (paths under `web/src/`):
   Its focus goes to the first new row, else to a control that stays (`features/issue-page/first-new-row.ts`).
   The page moves to that place, unless the reader scrolled after the press or, where no press waits for its rows, the reader does not see the button: it stands outside the window, or behind the title or the box at the foot.
 
-- Focus where a control goes away without a press of the reader: a thread card that stays in its place takes the focus when a read or another person removes its reply box or its failed action's line (`features/margin/ThreadCard.tsx`); where the reader's own press removes them, that press places the focus (`causedByReader`).
+- Focus where a control goes away without a press of the reader: a thread card that stays in its place takes the focus when a read or another person removes its reply box, its failed action's line or the Retry in that line (`features/margin/ThreadCard.tsx`); where the reader's own press removes them, that press places the focus (`causedByReader`).
   The focus on a failed action's line goes in the issue page's facts to Resolve or Reopen, else to Pin (`features/issue-page/FocusedNodeFacts.tsx`), and in the Threads tab to the turn, as does the focus on an action that is offered no more (`features/issue-threads/ThreadActions.tsx`).
   The focus on the Accept of a suggestion goes to the card when a change of the document takes Accept away (`features/margin/ThreadCard.tsx`).
   The focus on the Retry of a comment thread's failed read, and in a reply box that goes before its thread was ever read, goes to the thread's first turn, in the Inbox and in the Threads tab (`features/inbox/ThreadBody.tsx`).
@@ -345,6 +345,9 @@ Each concern goes through one module (paths under `web/src/`):
   The focus on a kept draft that the composer offers goes to its field (`features/conversation/MentionComposer.tsx`).
 
 - When the margin's list draws a thread card in another place, a focus in the card goes along (`features/margin/ThreadList.tsx`).
+
+- The margin's cards stand beside their text, but in the sheet at the bottom of a narrower window they stand one below the other, in the order of the text (`CardsBesideText` in `features/margin/card-stack.ts`).
+  That sheet hangs from the window's bottom edge, so its top moves up as its list grows: a card's distance from its text would grow with the height that it causes, and the layout would never settle.
 
 ## Layout
 

@@ -251,18 +251,21 @@ test("inline code is no code block", () => {
   ).toEqual({ after: " first.", before: "Run ", kind: "replace", marked: "init", quoted: "init" });
 });
 
-test("a line break that goes from a code block has the lines beside it", () => {
-  expect(sentencesOf(code(words("a := 1"), words("\n", suggests("s")), words("b := 2"))).s).toEqual(
-    {
+test.each(["\n", "\n  ", "  \n", "\nif b:", "\nif b:\n"])(
+  "the mark %j in a code block has the lines beside it",
+  (marked) => {
+    expect(
+      sentencesOf(code(words("x()\na := 1"), words(marked, suggests("s")), words("b := 2\ny()"))).s
+    ).toEqual({
       after: "b := 2",
       before: "a := 1",
       inCodeBlock: true,
       kind: "replace",
-      marked: "\n",
-      quoted: "\n",
-    }
-  );
-});
+      marked,
+      quoted: marked,
+    });
+  }
+);
 
 test("a table cell with a number alone is a sentence", () => {
   const cell = (...content: ProseMirrorNode[]) =>

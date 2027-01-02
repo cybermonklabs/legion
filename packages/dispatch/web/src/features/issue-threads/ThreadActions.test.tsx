@@ -554,7 +554,7 @@ test("a read that shows what a stopped Accept left open takes its line away, and
   expect(turn).toHaveFocus();
 });
 
-test("while the thread's read fails, a stopped Accept keeps its words and offers no Retry, and a good read brings Accept and its Retry back", async () => {
+test("while the thread's read fails, a stopped Accept keeps its words and offers no Retry, a good read brings Accept and its Retry back, and a focus on that Retry goes to the turn when a read fails again", async () => {
   const client = seeded(ANCHORED, { closed_at: null });
   const read = spyOn(api, "getComment").mockRejectedValue(new ApiError(503, { error: "down" }));
   spyOn(api, "acceptComment").mockRejectedValue(
@@ -580,6 +580,14 @@ test("while the thread's read fails, a stopped Accept keeps its words and offers
   await readAgain(client);
   await waitFor(() => expect(offered()).toEqual([true, true, false]));
   expect(words()).toContain("may have been saved");
+
+  const retry = screen.getByRole("button", { name: RETRY_ACCEPT });
+  const turn = retry.closest("[data-inbox-thread-turn]");
+  act(() => retry.focus());
+  read.mockRejectedValue(new ApiError(503, { error: "down" }));
+  await readAgain(client);
+  await waitFor(() => expect(offered()).toEqual([false, false, true]));
+  expect(turn).toHaveFocus();
 });
 
 const paneFocus = () => {
