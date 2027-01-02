@@ -445,7 +445,7 @@ func TestIssueTreeContainerPlacementUsesTheIndexedDocumentRevision(t *testing.T)
 	}
 	whole := apitest.StoredBlockText(t, database, issue.PrimaryArtifactID, "quoted")
 	apitest.SeedExec(t, database, "store a container revision beyond the tree's indexed stamp", `
-		insert into document_block_texts (artifact_id,block_id,version,text) values ($1::uuid,$2,2,$3)`,
+		insert into document_block_texts (artifact_id,block_id,version,kept_text) values ($1::uuid,$2,2,$3)`,
 		issue.PrimaryArtifactID, holder, "````\n  "+whole+"\n````")
 	apitest.RequireIndexedAt(t, database, issue.PrimaryArtifactID, 1)
 	documentRef := apitest.QmArtifactRefKey(t, database, issue.PrimaryArtifactID)
