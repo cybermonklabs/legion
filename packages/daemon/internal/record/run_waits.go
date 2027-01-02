@@ -23,7 +23,7 @@ type RunWait struct {
 	Session       string     `json:"session"`
 	TakenEntry    int64      `json:"takenEntry"`
 	TakenDelivery string     `json:"takenDelivery,omitempty"`
-	Blockers      []string   `json:"blockers,omitzero"`
+	Blockers      []string   `json:"blockers,omitempty"`
 	EndedAt       *time.Time `json:"endedAt,omitempty"`
 	EndCause      string     `json:"endCause,omitempty"`
 	EndedBy       string     `json:"endedBy,omitempty"`
