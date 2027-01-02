@@ -5,11 +5,13 @@ go_library(
     srcs = [
         "held.go",
         "js.go",
+        "jsnumber.go",
         "jsonparse.go",
         "jstext.go",
         "jsvalue.go",
         "logtext.go",
         "parse.go",
+        "rm.go",
         "whatwgurl.go",
         "zod.go",
     ],
