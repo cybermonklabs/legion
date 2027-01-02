@@ -1,17 +1,12 @@
 import { beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
-import type {
-  Agent,
-  Ask,
-  AskRead,
-  GraphReferences,
-  IssueReferenceSummary,
-} from "@legion/contracts";
+import type { Agent, Ask, AskRead, GraphReferences } from "@legion/contracts";
 import type { OfferedReference } from "@legion/proof-editor";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
+import { type IssueWithDocuments, seedLinkedIssue } from "../../__tests__/linked-issues";
 import { displayTree } from "../../__tests__/display-trees";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
@@ -91,7 +86,7 @@ const askRead: AskRead = {
   route_status_reason: null,
 };
 
-const summary: IssueReferenceSummary = {
+const summary: IssueWithDocuments = {
   documents: [
     {
       id: "artifact-1",
@@ -111,23 +106,21 @@ const summary: IssueReferenceSummary = {
     },
   ],
   key: "CORE-1",
-  project: "CORE",
   status: "testing",
   title: "Ship the release",
 };
 
-const referenced: IssueReferenceSummary = {
+const referenced: IssueWithDocuments = {
   documents: [],
   key: "CORE-2",
-  project: "CORE",
   status: "in_progress",
   title: "Fix the thing",
 };
 
 function seededQueryClient(): QueryClient {
   const queryClient = createQueryClient();
-  queryClient.setQueryData(["issue-summary", "CORE-1"], summary);
-  queryClient.setQueryData(["issue-summary", "CORE-2"], referenced);
+  seedLinkedIssue(queryClient, summary);
+  seedLinkedIssue(queryClient, referenced);
   queryClient.setQueryData(["references", "questions", "artifact", artifact.id], {
     document: artifact.id,
     questions: [{ ask: ask.id, block_id: "q2", reference: `dispatch://CORE-1/ask/${ask.id}` }],
@@ -230,7 +223,7 @@ test("an issue target carries its status and its name, its title the key, and fo
     });
 
     act(() => {
-      queryClient.setQueryData(["issue-summary", "CORE-2"], { ...referenced, status: "done" });
+      seedLinkedIssue(queryClient, { ...referenced, status: "done" });
     });
     await waitFor(() =>
       expect(editors[0]?.references?.targets.get("CORE-2")).toEqual({

@@ -17,6 +17,7 @@ import { onlineManager, QueryClient, type QueryKey } from "@tanstack/react-query
 // biome-ignore lint/style/noRestrictedImports: Back must change the query without moving the pointer resting over the row, which user-event's click would move.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { linkedIssues, seedLinkedIssue } from "../../__tests__/linked-issues";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -858,16 +859,15 @@ test.each(
   );
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   for (const key of ["CORE-1", "CORE-2"]) {
-    client.setQueryData(["issue-summary", key], {
+    seedLinkedIssue(client, {
       documents: [],
       key,
-      project: "CORE",
       status: "in_progress",
       title: "Cut the release",
     });
   }
   restores.push(
-    spyOn(api, "getIssueSummary").mockImplementation(() => Promise.withResolvers<never>().promise)
+    spyOn(linkedIssues, "read").mockImplementation(() => Promise.withResolvers<never>().promise)
   );
   const { unmount } = renderInbox("/?show=done", { client });
   try {

@@ -1,11 +1,12 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import type { AuthenticatedUser, IssueReferenceSummary } from "@legion/contracts";
+import type { AuthenticatedUser } from "@legion/contracts";
 import type { PageOfPersonNode, PersonNode } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { type IssueWithDocuments, linkedIssues } from "../../__tests__/linked-issues";
 import { displayTree } from "../../__tests__/display-trees";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressWithoutConnection } from "../../__tests__/held-press";
@@ -20,10 +21,9 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-const named: IssueReferenceSummary = {
+const named: IssueWithDocuments = {
   documents: [],
   key: "CORE-9",
-  project: "CORE",
   status: "in_progress",
   title: "Warm the cache",
 };
@@ -44,7 +44,7 @@ test("a node's line is drawn through the renderer, its marks drawn and a referen
     offset: 0,
     total: 1,
   });
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(named);
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(named);
   const view = render(
     <QueryClientProvider
       client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
@@ -244,10 +244,9 @@ test("a row whose comment its author deleted keeps its place as the deleted line
 
 for (const whole of [true, false]) {
   test(`a ${whole ? "whole" : "piece"} node's line reads its references by the extent the person nodes read names`, async () => {
-    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue({
       documents: [],
       key: "CORE-1",
-      project: "CORE",
       status: "in_progress",
       title: "Cut the release",
     });
@@ -290,7 +289,7 @@ test("Show more is busy and takes no second press while the next page is out, an
   const listPersonNodes = spyOn(api, "listPersonNodes").mockImplementation(async (_login, page) =>
     page?.offset === 0 ? first : next.promise
   );
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(named);
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(named);
   const view = render(
     <QueryClientProvider
       client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
@@ -340,7 +339,7 @@ test("Show more pressed without a connection leaves its focus on the page once t
       total: 2,
     })
   );
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(named);
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(named);
   const view = render(
     <QueryClientProvider
       client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}

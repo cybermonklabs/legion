@@ -1,17 +1,12 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import type {
-  Artifact,
-  AskRead,
-  DisplayTree,
-  IssueReferenceSummary,
-  IssueReferenceSummaryDocument,
-} from "@legion/contracts";
+import type { Artifact, AskRead, DisplayTree } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the `error` events below are a picture failing to load, which user-event has no form for.
 import { act, fireEvent, waitFor, within } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
+import { type IssueWithDocuments, linkedIssues } from "../../__tests__/linked-issues";
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { displayTree } from "../../__tests__/display-trees";
 import { issueSummary, pictureDocument } from "../../__tests__/document-rows";
@@ -102,7 +97,7 @@ test("the preserving document paint keeps a standalone paragraph outlet through 
   }
 });
 
-const picture: IssueReferenceSummaryDocument = {
+const picture: IssueWithDocuments["documents"][number] = {
   id: "artifact-shot",
   kind: "image",
   latest_version: 2,
@@ -135,7 +130,7 @@ describe("Dispatch pictures", () => {
 
   beforeEach(() => {
     records.push(
-      spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
+      spyOn(linkedIssues, "read").mockImplementation(async (key) => ({
         ...issueSummary([
           picture,
           { ...picture, id: "artifact-notes", name: "notes.pdf", slug: "notes-pdf" },
@@ -350,9 +345,7 @@ describe("Dispatch pictures", () => {
   });
 
   test("a Dispatch picture that pins no version shows its latest version inline", async () => {
-    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
-      issueSummary([picture])
-    );
+    const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(issueSummary([picture]));
     const view = render(
       withQueries(
         <MarkdownBody
@@ -375,9 +368,7 @@ describe("Dispatch pictures", () => {
   });
 
   test("a version-less picture whose latest version fails to load draws the next version", async () => {
-    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
-      issueSummary([picture])
-    );
+    const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(issueSummary([picture]));
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const view = render(
       <QueryClientProvider client={queryClient}>
@@ -412,7 +403,7 @@ describe("Dispatch pictures", () => {
   });
 
   test("a picture line that pins no version and names a document reads as its reference", async () => {
-    const notes: IssueReferenceSummaryDocument = {
+    const notes: IssueWithDocuments["documents"][number] = {
       id: "artifact-notes",
       kind: "doc",
       latest_version: 4,
@@ -420,7 +411,7 @@ describe("Dispatch pictures", () => {
       primary: false,
       slug: "notes-md",
     };
-    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issueSummary([notes]));
+    const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(issueSummary([notes]));
     const view = render(
       withQueries(
         <MarkdownBody
@@ -482,9 +473,7 @@ describe("Dispatch pictures", () => {
   });
 
   test("a plain reference whose thumbnail cannot load drops it and keeps the title", async () => {
-    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
-      issueSummary([picture])
-    );
+    const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(issueSummary([picture]));
     const view = render(
       withQueries(
         <MarkdownBody
@@ -513,7 +502,7 @@ describe("Dispatch pictures", () => {
   });
 
   test("a plain reference to a non-image artifact shows no thumbnail", async () => {
-    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
+    const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(
       issueSummary([{ ...picture, kind: "file", name: "notes.pdf", slug: "notes-pdf" }])
     );
     const view = render(
@@ -535,7 +524,7 @@ describe("Dispatch pictures", () => {
   });
 
   test("a version that is no picture falls back to the reference's title", async () => {
-    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
+    const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(
       issueSummary([{ ...picture, kind: "file", name: "notes.pdf", slug: "notes-pdf" }])
     );
     const view = render(
@@ -562,7 +551,7 @@ describe("Dispatch pictures", () => {
 
   test("ten pictures that pin a version of one issue's files share one read of the issue", async () => {
     const files = Array.from({ length: 10 }, (_, index) => pictureDocument(`shot-${index}`));
-    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issueSummary(files));
+    const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(issueSummary(files));
     getIssueSummary.mockClear();
     const view = render(
       withQueries(
@@ -589,7 +578,7 @@ describe("Dispatch pictures", () => {
 
   test("a long-named picture is drawn and an explicit link to a long-named document opens it", async () => {
     const slug = "a".repeat(2683);
-    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
+    const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(
       issueSummary([{ ...picture, kind: "doc", name: "design.md", slug }])
     );
     const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
@@ -624,7 +613,7 @@ describe("Dispatch pictures", () => {
 
   test("a bare dashboard URL past the bounds stays a plain link; an author's link to it still opens the document", async () => {
     const slug = "a".repeat(2683);
-    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
+    const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(
       issueSummary([
         { ...picture, kind: "doc", name: "design.md", slug },
         { ...picture, id: "artifact-plan", kind: "doc", name: "plan.md", slug: "plan-md" },
@@ -672,7 +661,7 @@ describe("Dispatch pictures", () => {
   });
 
   test("a rendered Plan link keeps its task address when the reference status arrives", async () => {
-    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issueSummary([]));
+    const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(issueSummary([]));
     const view = render(
       withQueries(
         <MarkdownBody
@@ -697,7 +686,7 @@ describe("Dispatch pictures", () => {
   test.each(["/issues/CORE-1/plan?task=t2", "dispatch://CORE-1/plan"])(
     "an absent Plan target stays unlinked when retained Markdown changes the task from %s",
     async (initialHref) => {
-      const getIssueSummary = spyOn(api, "getIssueSummary").mockRejectedValue(
+      const getIssueSummary = spyOn(linkedIssues, "read").mockRejectedValue(
         new ApiError(404, { code: "NOT_FOUND", error: "no issue" })
       );
       const view = render(
@@ -758,7 +747,7 @@ describe("Dispatch pictures", () => {
 
   test("a dispatch:// URL left as text past the bounds stays plain; an author's dispatch:// link with its own words still opens", async () => {
     const slug = "a".repeat(2683);
-    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
+    const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(
       issueSummary([
         { ...picture, kind: "doc", name: "design.md", slug },
         { ...picture, id: "artifact-plan", kind: "doc", name: "plan.md", slug: "plan-md" },
@@ -877,7 +866,7 @@ describe("Dispatch pictures", () => {
   });
 
   test("a linked Dispatch picture whose link goes nowhere opens in full, and names its own page where it fails", async () => {
-    const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => {
+    const getIssueSummary = spyOn(linkedIssues, "read").mockImplementation(async (key) => {
       if (key === "CORE-1") return issueSummary([picture]);
       throw new ApiError(404, { code: "NOT_FOUND", error: `No issue ${key}` });
     });
@@ -910,8 +899,8 @@ describe("Dispatch pictures", () => {
   });
 
   test("a linked Dispatch picture that pins no version is its short form inside the link until its latest version is read", async () => {
-    const summaryRead = Promise.withResolvers<IssueReferenceSummary>();
-    const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(
+    const summaryRead = Promise.withResolvers<IssueWithDocuments>();
+    const getIssueSummary = spyOn(linkedIssues, "read").mockImplementation(
       () => summaryRead.promise
     );
     const view = render(
@@ -1516,7 +1505,7 @@ test("a bare dispatch ask reference renders an inline link to the ask route with
 
 test("a block reference reads as the headline of its text: the pinned version's, opening that version, or the current one, opening the block", async () => {
   await warmMarkdownRenderer();
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(
     issueSummary([
       { ...picture, id: "spec", kind: "doc", name: "Design.md", primary: true, slug: "design-md" },
     ])
@@ -1747,7 +1736,7 @@ test("two references in one body each resolve their own inline link and title, r
     slug: "runbook-md",
   });
   const getIssue = spyOn(api, "getIssue");
-  const getIssueSummary = spyOn(api, "getIssueSummary");
+  const getIssueSummary = spyOn(linkedIssues, "read");
   const getArtifactText = spyOn(api, "getArtifactText");
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
@@ -1822,7 +1811,7 @@ for (const [name, markdown, language] of [
 }
 
 test("a link at an old file address keeps its words, adds no read, and is quoted as it was written", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issueSummary([]));
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(issueSummary([]));
   const address = "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1";
   const bare = `${window.location.origin}${address}`;
   const markdown = `see [the shot](${address}), ${bare} and \`${address}\``;
@@ -1847,8 +1836,8 @@ test("a link at an old file address keeps its words, adds no read, and is quoted
 });
 
 test("a reader who is refused the file of a picture at an old address sees the caption alone", async () => {
-  const issue = Promise.withResolvers<IssueReferenceSummary>();
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockReturnValue(issue.promise);
+  const issue = Promise.withResolvers<IssueWithDocuments>();
+  const getIssueSummary = spyOn(linkedIssues, "read").mockReturnValue(issue.promise);
   const view = render(
     withQueries(
       <MarkdownBody
@@ -2385,7 +2374,7 @@ describe("A long body parsed in the worker", () => {
 
   test("a pending body reads the extent of its literal markdown, not a different reference text", async () => {
     const worker = installFakeParseWorker();
-    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issueSummary([]));
+    const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(issueSummary([]));
     const markdown = `\ufeffCORE-1 cites CORE-1 ${"pending ".repeat(400)}`;
     const view = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} wholeText />);
     const element = markdownElement(view.container);
@@ -2513,9 +2502,7 @@ describe("A long body parsed in the worker", () => {
 
   test("rebuilds a body holding a picture, which its own parser writes a null title for", async () => {
     const worker = installFakeParseWorker();
-    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
-      issueSummary([picture])
-    );
+    const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(issueSummary([picture]));
     const markdown = longBody(
       "A picture over a list\n\n![shot.png](dispatch://CORE-1/artifact/shot-png@v1)"
     );
@@ -2977,7 +2964,7 @@ describe("A long body parsed in the worker", () => {
 
   for (const wholeText of [true, false]) {
     test(`a failed reconciliation of a ${wholeText ? "whole text links a key past its byte order mark" : "piece keeps a key right after its byte order mark as text and links a later one"}`, async () => {
-      const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issueSummary([]));
+      const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(issueSummary([]));
       const view = render(
         <MarkdownBody taskComments={WHOLE_TEXT} markdown="See CORE-1." preservePaintedNodes />
       );
@@ -3658,10 +3645,9 @@ describe("the task form's comment", () => {
 });
 
 test("a body drawn with chips draws each link to an issue as its chip, and any other reference as its words", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue({
     documents: [],
     key: "DEMO-7",
-    project: "DEMO",
     status: "done",
     title: "Map the lunar craters",
   });
@@ -3688,10 +3674,9 @@ test("a body drawn with chips draws each link to an issue as its chip, and any o
 });
 
 test("a body drawn with chips keeps pictures linked to the issue before and after its text chip", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue({
     documents: [],
     key: "DEMO-7",
-    project: "DEMO",
     status: "done",
     title: "Map the lunar craters",
   });
@@ -3728,10 +3713,9 @@ test("a body drawn with chips keeps pictures linked to the issue before and afte
 });
 
 test("a body drawn with chips draws an issue's chip at its first link, and a later link to it as its words", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue({
     documents: [],
     key: "DEMO-7",
-    project: "DEMO",
     status: "done",
     title: "Map the lunar craters",
   });
@@ -3763,10 +3747,9 @@ test("a body drawn with chips draws an issue's chip at its first link, and a lat
 });
 
 test("a body drawn with chips draws the chip in place of its link's words formatted in part, and a later link keeps its own", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue({
     documents: [],
     key: "DEMO-7",
-    project: "DEMO",
     status: "done",
     title: "Map the lunar craters",
   });
@@ -3796,10 +3779,9 @@ test("a body drawn with chips draws the chip in place of its link's words format
 });
 
 test("a body drawn with chips keeps the punctuation after a chip against it, on its line", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue({
     documents: [],
     key: "DEMO-7",
-    project: "DEMO",
     status: "done",
     title: "Map the lunar craters",
   });
@@ -3884,10 +3866,9 @@ test("a time link draws the words the model wrote, not words made from its insta
 
 test("a time link whose words are an issue's key draws that issue's chip, with the time on hover", async () => {
   await warmMarkdownRenderer();
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue({
     documents: [],
     key: "DEMO-17",
-    project: "DEMO",
     status: "backlog",
     title: "PDF export: fonts missing on mobile",
   });
@@ -3946,7 +3927,7 @@ test("a link whose title is cut draws no second full stop after its …, and dra
     text,
     text_tree: displayTree(text),
   };
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issueSummary([]));
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(issueSummary([]));
   const read = Promise.withResolvers<Awaited<ReturnType<typeof api.getReferences>>>();
   const getReferences = spyOn(api, "getReferences").mockReturnValue(read.promise);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });

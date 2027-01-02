@@ -1,10 +1,9 @@
-import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { StatusMark } from "../../components/list/status";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { borderDefault, surfaceMutedBg, textSecondaryOnSurface } from "../../theme/shell-classes";
-import { issueSummaryQuery } from "./reference-queries";
+import { issueSummaryQuery, useReferenceQuery } from "./reference-queries";
 
 export function ItemChip({
   hover,
@@ -13,7 +12,7 @@ export function ItemChip({
   readonly hover?: string;
   readonly issue: string;
 }): ReactNode {
-  const summary = useQuery(issueSummaryQuery(issue)).data;
+  const summary = useReferenceQuery(issueSummaryQuery(issue))?.data;
   return (
     <span
       className={`not-prose inline-flex max-w-full items-center gap-1 rounded-md border px-1 align-middle text-sm font-normal whitespace-nowrap no-underline ${borderDefault} ${surfaceMutedBg}`}

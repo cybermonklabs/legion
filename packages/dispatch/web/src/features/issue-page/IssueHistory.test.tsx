@@ -41,6 +41,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { type ComponentProps, type ReactNode, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
+import { seedLinkedIssue } from "../../__tests__/linked-issues";
 import { commentDeliveryFields, movedThreads } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { onFakeClock, settle as settleTurns, tick } from "../../__tests__/fake-clock";
@@ -3138,10 +3139,9 @@ test("a handoff's prose field draws a reference as its target's status mark and 
   try {
     unmount = (
       await drawHandoffs(near, ["handoff-1"], (queryClient) =>
-        queryClient.setQueryData(["issue-summary", "CORE-2"], {
+        seedLinkedIssue(queryClient, {
           documents: [],
           key: "CORE-2",
-          project: "CORE",
           status: "in_progress",
           title: "Warm the cache",
         })

@@ -4,6 +4,7 @@ import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
+import { linkedIssues } from "../../__tests__/linked-issues";
 import { snippetSource } from "../../__tests__/display-trees";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { renderWithQueries } from "../../__tests__/query-provider";
@@ -330,10 +331,9 @@ test("a preview marks the runs the server matched, from the snippet's own tree",
 });
 
 test("a hit inside a reference's own words is drawn inside the reference, in the surface's class", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue({
     documents: [],
     key: "CORE-1",
-    project: "CORE",
     status: "in_progress",
     title: "Design decision",
   });

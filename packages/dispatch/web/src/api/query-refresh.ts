@@ -805,7 +805,8 @@ function readyRequests(state: SchedulerState, queryClient: QueryClient): Query[]
       else driveAfter(state, queryClient, hash, wait);
       continue;
     }
-    const request = inboxHalf ? "inbox" : query.meta?.readsTogether === true ? "together" : hash;
+    const together = query.meta?.readsTogether;
+    const request = inboxHalf ? "inbox" : typeof together === "string" ? together : hash;
     const queries = requests.get(request);
     if (queries === undefined) requests.set(request, [query]);
     else queries.push(query);

@@ -11,6 +11,7 @@ import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
+import { linkedIssues } from "../../__tests__/linked-issues";
 import { disarm } from "../../__tests__/armed-press";
 import { controlBar } from "../../__tests__/chips-line";
 import { displayTree } from "../../__tests__/display-trees";
@@ -1074,10 +1075,9 @@ test("an issue only other nodes link to shows Referenced by (1) before the secti
     members: [],
     truncated: false,
   };
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue({
     documents: [],
     key: "CORE-1",
-    project: "CORE",
     status: "in_progress",
     title: "Ship the parser",
   });
@@ -1131,10 +1131,9 @@ async function withAddressedRow(
   answer: IssueReferences,
   check: (link: HTMLElement) => void
 ): Promise<void> {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue({
     documents: [],
     key: "CORE-2",
-    project: "CORE",
     status: "in_progress",
     title: "Cut the release",
   });

@@ -13,7 +13,7 @@ import { DraftNaming } from "../refs/agent-registry";
 import { draftReading, useLoadedEngine } from "../refs/parsed-references";
 import { inLinkWords } from "../refs/party-references";
 import { RefLink } from "../refs/RefLink";
-import { issueSummaryQuery, summarySpec, useReferenceQuery } from "../refs/reference-queries";
+import { issueSpecQuery, specOf, useReferenceQuery } from "../refs/reference-queries";
 import { RecordIssue } from "../refs/role-holders";
 import { type DispatchReferenceRoute, referenceHref } from "../refs/routes";
 import { documentSourceOf, readTextReferences, type TextSource } from "../refs/text-references";
@@ -67,17 +67,15 @@ export function useDraftPills(draft: string, source: DraftSource): readonly Refe
     () => readTextReferences(text, {}, { wholeText: true }).needs.questions,
     [text]
   );
-  const specOf =
+  const specNeeded =
     source !== undefined && "needsSpecOf" in source && writesQuestion
       ? source.needsSpecOf
       : undefined;
-  const issueSummary = useReferenceQuery(
-    specOf === undefined ? undefined : issueSummaryQuery(specOf)
-  );
+  const spec = useReferenceQuery(specNeeded === undefined ? undefined : issueSpecQuery(specNeeded));
   const { reading } = useTextReferences(
     text,
     source !== undefined && "needsSpecOf" in source
-      ? documentSourceOf(summarySpec(issueSummary?.data)?.id, source.needsSpecOf)
+      ? documentSourceOf(specOf(spec?.data)?.id, source.needsSpecOf)
       : source,
     { wholeText: true }
   );

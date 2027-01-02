@@ -1,11 +1,8 @@
-import type {
-  Artifact,
-  IssueReferenceSummary,
-  IssueReferenceSummaryDocument,
-  Version,
-} from "@legion/contracts";
+import type { Artifact, Version } from "@legion/contracts";
 import type { ArtifactReadV2, ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import { http, type RequestHandler } from "msw";
+import type { LinkedDocument } from "../api/linked-records";
+import type { IssueWithDocuments } from "./linked-issues";
 
 export function documentRow({ versions, ...record }: Artifact): ArtifactV2 {
   const newest = [...(versions ?? [])].sort((left, right) => left.number - right.number).at(-1);
@@ -60,7 +57,7 @@ export function documentReadHandler(
   });
 }
 
-export function pictureDocument(slug: string): IssueReferenceSummaryDocument {
+export function pictureDocument(slug: string): LinkedDocument {
   return {
     id: `artifact-${slug}`,
     kind: "image",
@@ -71,13 +68,10 @@ export function pictureDocument(slug: string): IssueReferenceSummaryDocument {
   };
 }
 
-export function issueSummary(
-  documents: readonly IssueReferenceSummaryDocument[]
-): IssueReferenceSummary {
+export function issueSummary(documents: readonly LinkedDocument[]): IssueWithDocuments {
   return {
     documents: [...documents],
     key: "CORE-1",
-    project: "CORE",
     status: "in_progress",
     title: "Core one",
   };

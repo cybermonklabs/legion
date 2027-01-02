@@ -24,7 +24,6 @@ import type {
   Handoff,
   IssueAskRow,
   IssueAskThreadRow,
-  IssueReferenceSummary,
   Message,
   MessageDelivery,
   MessageRead,
@@ -48,6 +47,11 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import { type ReactNode, useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
+import {
+  type IssueWithDocuments,
+  linkedIssues,
+  seedLinkedIssue,
+} from "../../__tests__/linked-issues";
 import {
   commentDeliveryFields,
   commentThreadPage,
@@ -591,10 +595,9 @@ function QuoteFromSpec(): ReactNode {
 function quoteViewerClient() {
   const client = newQueryClient();
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-  client.setQueryData<IssueReferenceSummary>(["issue-summary", "CORE-1"], {
+  seedLinkedIssue(client, {
     documents: [],
     key: "CORE-1",
-    project: "CORE",
     status: "in_progress",
     title: "Audit order",
   });
@@ -5870,10 +5873,9 @@ for (const order of ["oldest", "newest"] as const) {
 
 test("a message that is nothing but a reference shows its card", async () => {
   const user = userEvent.setup();
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue({
     documents: [],
     key: "CORE-2",
-    project: "CORE",
     status: "in_progress",
     title: "The other issue",
   });

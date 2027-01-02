@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
-import type { DisplayTree, IssueReferenceSummary, Project } from "@legion/contracts";
+import type { DisplayTree, Project } from "@legion/contracts";
 import {
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
@@ -27,6 +27,7 @@ import type { UserEvent } from "@testing-library/user-event";
 import type { Window as HappyDOMWindow } from "happy-dom";
 import { type ReactNode, useState } from "react";
 import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
+import { type IssueWithDocuments, linkedIssues } from "../../__tests__/linked-issues";
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { controlBar } from "../../__tests__/chips-line";
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
@@ -93,17 +94,16 @@ beforeEach(() => {
 });
 afterEach(realClock);
 
-let getIssueSummary: Mock<typeof api.getIssueSummary>;
+let getIssueSummary: Mock<typeof linkedIssues.read>;
 
 beforeEach(() => {
-  getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation((key) =>
+  getIssueSummary = spyOn(linkedIssues, "read").mockImplementation((key) =>
     Promise.resolve({
       documents: [],
       key,
-      project: key.split("-")[0] ?? "",
       status: "todo",
       title: `Instrument ${key}`,
-    } satisfies IssueReferenceSummary)
+    } satisfies IssueWithDocuments)
   );
 });
 

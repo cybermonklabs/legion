@@ -4,13 +4,13 @@ import type {
   AskRead,
   CommentRead,
   GraphReferences,
-  IssueReferenceSummary,
   MessageWithTrees,
   ReferenceTarget,
 } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
+import { type IssueWithDocuments, linkedIssues } from "../../__tests__/linked-issues";
 import { movedMessage } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -63,7 +63,7 @@ const COMMENT_BODY = "Hold the deploy until the mirror replays the whole ledger.
 const MESSAGE_BODY = "The mirror finished its replay at noon.";
 const QUESTION = "Should the mirror replay the ledger before the deploy?";
 
-const CORE_1: IssueReferenceSummary = {
+const CORE_1: IssueWithDocuments = {
   documents: [
     {
       id: "artifact-notes",
@@ -75,7 +75,6 @@ const CORE_1: IssueReferenceSummary = {
     },
   ],
   key: "CORE-1",
-  project: "CORE",
   status: "in_progress",
   title: "Replay the mirror",
 };
@@ -266,7 +265,7 @@ beforeEach(() => {
         ? Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "no block" }))
         : Promise.resolve(read);
     }),
-    spyOn(api, "getIssueSummary").mockResolvedValue(CORE_1),
+    spyOn(linkedIssues, "read").mockResolvedValue(CORE_1),
     spyOn(api, "getProjectDocumentSummary").mockResolvedValue({
       id: "artifact-runbook",
       kind: "doc",

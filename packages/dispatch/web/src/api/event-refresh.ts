@@ -10,7 +10,6 @@ import type {
   GraphReferences,
   InboxRow,
   IssueDetails,
-  IssueReferenceSummary,
   IssueReferencesAnswer,
   IssueSummary,
   MyRepliesResponse,
@@ -39,6 +38,7 @@ import { isArtifactDeleted } from "./client";
 import { doneIssuesKey } from "./done-issues";
 import { issueRowsIn } from "./issue-list-refresh";
 import { issueQueryListKey } from "./issue-query";
+import type { LinkedDocument, LinkedIssue } from "./linked-records";
 import { pageReadRefreshTargets } from "./page-read-refresh";
 import {
   agentCommentsQuery,
@@ -184,7 +184,17 @@ function contentTargets(
     { queryKey: ["artifact"], when: document },
     { queryKey: ["artifact-ref"], when: document },
     { queryKey: ["doc-summary"], when: document },
+    { queryKey: ["issue-document"], when: document },
     { queryKey: QUESTION_MAPS, when: map },
+  ];
+}
+
+function linkedDocuments(issue: string, client: QueryClient | undefined): { id: string }[] {
+  const spec = client?.getQueryData<LinkedIssue>(["issue-summary", issue])?.primary_artifact_id;
+  const named = client?.getQueriesData<LinkedDocument>({ queryKey: ["issue-document", issue] });
+  return [
+    ...(spec === undefined ? [] : [{ id: spec }]),
+    ...(named ?? []).flatMap(([, document]) => document ?? []),
   ];
 }
 
@@ -192,7 +202,7 @@ function cachedIssueDocumentIds(issue: string, client: QueryClient | undefined):
   return [
     ...new Set(
       [
-        ...(client?.getQueryData<IssueReferenceSummary>(["issue-summary", issue])?.documents ?? []),
+        ...linkedDocuments(issue, client),
         ...(client?.getQueryData<IssueDetails>(["issue", issue])?.artifacts ?? []),
         ...(client?.getQueryData<IssueDetails>(["issue", issue, "full"])?.artifacts ?? []),
         ...(client?.getQueryData<Artifact[]>(["artifacts", issue]) ?? []),
@@ -238,6 +248,15 @@ function issueSummaryOf(key: string, event: DispatchEvent): RefreshTarget {
   return event.type === "issue.created"
     ? target
     : { ...target, when: (_data, query) => !answeredNotFound(query) };
+}
+
+function issueDocumentsOf(key: string, versioned?: string): RefreshTarget {
+  const target = { queryKey: ["issue-document", key] } as const;
+  if (versioned === undefined) return target;
+  return {
+    ...target,
+    when: (data) => field(data, "id") === undefined || field(data, "id") === versioned,
+  };
 }
 
 function inboxRowsOf(key: string, matches?: (row: InboxRow) => boolean): RefreshTarget {
@@ -992,6 +1011,7 @@ function issueWriteTargets(
   if (titleOrStatus) {
     targets.push(issueSummaryOf(key, event));
   }
+  if (created) targets.push(issueDocumentsOf(key));
   if (created || closed || titleOrStatus) {
     targets.push({ queryKey: ["agents", "issue-picker"] });
   }
@@ -1809,7 +1829,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push(
       { queryKey: ["artifacts", key] },
       { queryKey: ["comments", key] },
-      issueSummaryOf(key, event),
+      issueDocumentsOf(
+        key,
+        event.type === "artifact.version" ? event.payload.artifact_id : undefined
+      ),
       { queryKey: ["issue", key, "coverage"] },
       { queryKey: ["issue", key, "results"] }
     );
@@ -1837,7 +1860,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push(
       { queryKey: ["artifacts", key] },
       { queryKey: ["artifact", id] },
-      issueSummaryOf(key, event),
+      issueDocumentsOf(key),
       ...referencePanel(issueReference)
     );
     if (event.type === "artifact.removed" || event.type === "artifact.restored") {
@@ -1856,7 +1879,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       { queryKey: ["artifacts", key] },
       { queryKey: ["artifact", event.payload.artifact_id] },
       { queryKey: ["decisions", key] },
-      issueSummaryOf(key, event),
+      issueDocumentsOf(key),
       ...referencePanel(issueReference)
     );
     return targets;

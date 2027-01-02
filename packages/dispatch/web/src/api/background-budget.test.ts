@@ -118,7 +118,7 @@ function page(): DispatchQueryClient {
 }
 
 const issueQuery = (key: string) => ({
-  queryFn: () => createApiClient().getIssueSummary(key),
+  queryFn: () => createApiClient().getIssueMap(key),
   queryKey: ["issue", key],
   retry: false,
   staleTime: 30_000,
@@ -221,9 +221,9 @@ test("a person's reads start at once while the budget is empty, and pay what the
   const own = sent.slice(before).filter(({ read }) => read !== "background");
   expect(own.map(({ path }) => path).sort()).toEqual([
     "/api/v1/issues",
-    "/api/v1/issues/CORE-58/summary",
-    "/api/v1/issues/CORE-59/summary",
-    "/api/v1/issues/NEW-1/summary",
+    "/api/v1/issues/CORE-58/map",
+    "/api/v1/issues/CORE-59/map",
+    "/api/v1/issues/NEW-1/map",
   ]);
   for (const read of own) expect(at - read.at).toBeLessThanOrEqual(50);
 
@@ -231,8 +231,8 @@ test("a person's reads start at once while the budget is empty, and pay what the
   expect(owedRefreshes(client)).toBe(0);
   const background = sent.filter(({ read }) => read === "background").map(({ path }) => path);
   expect(background).toHaveLength(58);
-  expect(background).not.toContain("/api/v1/issues/CORE-58/summary");
-  expect(background).not.toContain("/api/v1/issues/CORE-59/summary");
+  expect(background).not.toContain("/api/v1/issues/CORE-58/map");
+  expect(background).not.toContain("/api/v1/issues/CORE-59/map");
 });
 
 test("each read past the burst starts later, one after another, and none is lost", async () => {
@@ -367,7 +367,7 @@ test("each further request of a background read claims a start of its own, and i
   const client = page();
   const api = createApiClient();
   const observer = new QueryObserver(client, {
-    queryFn: async () => [await api.listAgents(), await api.getIssueSummary("CORE-1")].length,
+    queryFn: async () => [await api.listAgents(), await api.getIssueMap("CORE-1")].length,
     queryKey: ["two requests"],
     retry: 1,
     retryDelay: 100,
@@ -400,7 +400,7 @@ test("a list's refresh waits before it starts, for a start for each page, and a 
   const observer = new InfiniteQueryObserver(client, {
     getNextPageParam: (_last, pages) => pages.length,
     initialPageParam: 0,
-    queryFn: ({ pageParam }) => createApiClient().getIssueSummary(`PAGE-${pageParam}`),
+    queryFn: ({ pageParam }) => createApiClient().getIssueMap(`PAGE-${pageParam}`),
     queryKey: ["issue", "pages"],
     retry: false,
   });
@@ -433,7 +433,7 @@ test("a read that an event names takes the budget's next start while a list of t
   const list = new InfiniteQueryObserver(client, {
     getNextPageParam: (_last, pages) => pages.length,
     initialPageParam: 0,
-    queryFn: ({ pageParam }) => createApiClient().getIssueSummary(`PAGE-${pageParam}`),
+    queryFn: ({ pageParam }) => createApiClient().getIssueMap(`PAGE-${pageParam}`),
     queryKey: ["issue", "pages"],
     retry: false,
   });
@@ -675,7 +675,7 @@ test("a person's next page that cancels a list's refresh leaves the refresh owed
   const observer = new InfiniteQueryObserver(client, {
     getNextPageParam: (_last, pages) => pages.length,
     initialPageParam: 0,
-    queryFn: ({ pageParam }) => createApiClient().getIssueSummary(`PAGE-${pageParam}`),
+    queryFn: ({ pageParam }) => createApiClient().getIssueMap(`PAGE-${pageParam}`),
     queryKey: ["people", "nodes"],
   });
   stops.push(observer.subscribe(() => undefined));
@@ -747,7 +747,7 @@ test("reads that an event names start first, and in each part what people write,
     ["issue", "NAMED-SHOWN"],
     ["conversation-tree", "NAMED-WORDS"],
   ]) {
-    const queryFn = () => createApiClient().getIssueSummary(queryKey[1] ?? "");
+    const queryFn = () => createApiClient().getIssueMap(queryKey[1] ?? "");
     stops.push(new QueryObserver(client, { queryFn, queryKey }).subscribe(() => undefined));
   }
   const offScreen = [
@@ -822,7 +822,7 @@ test("a read that an event names while its answer is out starts first once that 
   let answer = Promise.resolve();
   const named = {
     queryFn: async () => {
-      const issue = await createApiClient().getIssueSummary("NAMED");
+      const issue = await createApiClient().getIssueMap("NAMED");
       await answer;
       return issue;
     },
@@ -861,7 +861,7 @@ test.each([
       ["conversation-tree", "TREE"],
       ["issue-summary", "CORE-1"],
     ]) {
-      const queryFn = () => createApiClient().getIssueSummary(queryKey[1] ?? "");
+      const queryFn = () => createApiClient().getIssueMap(queryKey[1] ?? "");
       stops.push(new QueryObserver(client, { queryFn, queryKey }).subscribe(() => undefined));
     }
     await advance(3_000);

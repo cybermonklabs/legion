@@ -3,6 +3,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { linkedIssues } from "../../../__tests__/linked-issues";
 import { renderWithQueries } from "../../../__tests__/query-provider";
 import { api } from "../../../api/client";
 import { PriorityEditor } from "../../../components/list/priority";
@@ -12,7 +13,7 @@ import { TableBlock } from "./TableBlock";
 
 let summaries: { mockRestore: () => void } | undefined;
 beforeEach(() => {
-  summaries = spyOn(api, "getIssueSummary").mockImplementation(async (key: string) => ({
+  summaries = spyOn(linkedIssues, "read").mockImplementation(async (key: string) => ({
     documents: [],
     key,
     project: "DEMO",

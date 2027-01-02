@@ -43,6 +43,7 @@ import {
 import { createPortal } from "react-dom";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
+import { linkedIssues } from "../../__tests__/linked-issues";
 import { codeHighlightsSettled } from "../../__tests__/code-highlights";
 import { movedThreads } from "../../__tests__/comment-fixture";
 import { correction } from "../../__tests__/correction-feed";
@@ -1186,10 +1187,9 @@ test("f steps through a row's chips, links and then the controls no key presses"
   setViewport(1440);
   const user = userEvent.setup();
   const writeText = spyOn({ writeText: async (_text: string) => undefined }, "writeText");
-  const summary = spyOn(api, "getIssueSummary").mockResolvedValue({
+  const summary = spyOn(linkedIssues, "read").mockResolvedValue({
     documents: [],
     key: "CORE-7",
-    project: "CORE",
     status: "in_progress",
     title: "Ship the flag",
   });

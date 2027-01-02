@@ -3,6 +3,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { linkedIssues } from "../../__tests__/linked-issues";
 import { issueSummary, pictureDocument } from "../../__tests__/document-rows";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
@@ -766,7 +767,7 @@ test("an upload refused with an empty reason still says that it failed", async (
 
 test("a picture that names the file of an upload has its address once the upload answers, also where the page read the issue before", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issueSummary([]));
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(issueSummary([]));
   const reported: (string | undefined)[] = [];
   const stop = watchPicturePath(
     queryClient,

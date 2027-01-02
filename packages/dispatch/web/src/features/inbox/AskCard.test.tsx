@@ -18,6 +18,7 @@ import { act, fireEvent, type RenderResult, render, waitFor, within } from "@tes
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
+import { linkedIssues } from "../../__tests__/linked-issues";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { holdNotifications } from "../../__tests__/commits";
 import { precedes } from "../../__tests__/document-order";
@@ -1896,10 +1897,9 @@ test("an unread reply is never folded away", async () => {
 });
 
 test("a reply that is nothing but a reference shows its card", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue({
     documents: [],
     key: "CORE-2",
-    project: "CORE",
     status: "in_progress",
     title: "The other issue",
   });

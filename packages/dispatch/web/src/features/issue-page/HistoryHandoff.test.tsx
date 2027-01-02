@@ -5,6 +5,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
+import { linkedIssues } from "../../__tests__/linked-issues";
 import { displayTree } from "../../__tests__/display-trees";
 import {
   type IntersectionControl,
@@ -30,7 +31,7 @@ const LISTED: HandoffSummary = {
 };
 
 let getHandoff: Mock<typeof api.getHandoff> | undefined;
-let summaries: Mock<typeof api.getIssueSummary> | undefined;
+let summaries: Mock<typeof linkedIssues.read> | undefined;
 let names: Mock<typeof api.getReferenceTargets> | undefined;
 beforeEach(() => {
   getHandoff = undefined;
@@ -305,7 +306,7 @@ describe("a handoff's values are drawn as lists and keys", () => {
   test("H5: each shape of the captured bodies draws every key", async () => {
     await warmMarkdownRenderer();
     expect(capturedBodies.length, "the fixture holds the captured shapes").toBeGreaterThan(5);
-    summaries = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
+    summaries = spyOn(linkedIssues, "read").mockImplementation(async (key) => ({
       documents: [],
       key,
       project: "ACME",

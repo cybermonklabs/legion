@@ -6,13 +6,17 @@ import type {
   DispatchEvent,
   DocumentReferenceSummary,
   GraphReferences,
-  IssueReferenceSummary,
   ReferenceQuestions,
   Version,
 } from "@legion/contracts";
 import { type Query, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import { memo, type ReactNode, StrictMode } from "react";
+import {
+  type IssueWithDocuments,
+  linkedIssues,
+  seedLinkedIssue,
+} from "../../__tests__/linked-issues";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
@@ -753,8 +757,8 @@ const LATE_READ = `/api/v1/comments/${LATE_COMMENT}`;
 const HELD_ISSUE_SUMMARY_READ = "/api/v1/issues/CORE-3/summary";
 const LATE_ISSUE_SUMMARY_READ = "/api/v1/issues/CORE-2/summary";
 
-function bareIssueSummary(key: string, title: string): IssueReferenceSummary {
-  return { documents: [], key, project: "CORE", status: "in_progress", title };
+function bareIssueSummary(key: string, title: string): IssueWithDocuments {
+  return { documents: [], key, status: "in_progress", title };
 }
 
 test("pinned spec block links share the page's opening reads and retry only a failed slug summary on focus", async () => {
@@ -780,7 +784,7 @@ test("pinned spec block links share the page's opening reads and retry only a fa
   ].map((pin) => {
     const live = `dispatch://${pin.key}/spec#b-${pin.id}`;
     const reference = `${live}@v${pin.version}`;
-    const summary: IssueReferenceSummary = {
+    const summary: IssueWithDocuments = {
       ...bareIssueSummary(pin.key, `The work of ${pin.key}`),
       documents: [
         {
@@ -831,7 +835,7 @@ test("pinned spec block links share the page's opening reads and retry only a fa
   const refused = issueSummaryRead("CORE-1");
   const answered = Promise.withResolvers<void>();
   const reads = refuseFirstRead(refused, bodies, answered.promise);
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => {
+  const getIssueSummary = spyOn(linkedIssues, "read").mockImplementation(async (key) => {
     const pin = pins.find((candidate) => candidate.key === key);
     if (pin === undefined) throw new Error(`this row has no summary for ${key}`);
     return pin.summary;
@@ -1015,7 +1019,7 @@ test("an issue a body names while a question map is out is read in the one last 
 test("an event's refresh of an issue's summary goes alone while a question map is out, and the held reads wait for the map", async () => {
   await warmMarkdownRenderer();
   const client = appClient();
-  client.setQueryData(["issue-summary", "CORE-3"], bareIssueSummary("CORE-3", "The work"));
+  seedLinkedIssue(client, bareIssueSummary("CORE-3", "The work"));
   const renamed = {
     actor: { id: "bob", kind: "user" },
     created_at: "2026-12-12T00:00:00Z",
@@ -1045,7 +1049,7 @@ test("an event's refresh of an issue's summary goes alone while a question map i
       refreshQueries(client, eventRefreshTargets(renamed, "alice"));
     });
     await waitFor(() =>
-      expect(client.getQueryData<IssueReferenceSummary>(["issue-summary", "CORE-3"])?.title).toBe(
+      expect(client.getQueryData<IssueWithDocuments>(["issue-summary", "CORE-3"])?.title).toBe(
         "The work, renamed"
       )
     );
@@ -1213,7 +1217,7 @@ function deletedDocumentsMember(
   for (const key of ["CORE-1", "CORE-2"]) {
     if (read !== issueSummaryRead(key)) continue;
     const listed = restored ? DELETED_DOCUMENTS.filter((document) => document.issue === key) : [];
-    const summary: IssueReferenceSummary = {
+    const summary: IssueWithDocuments = {
       documents: listed.map(({ id, name, slug }) => ({
         id,
         kind: "doc",
@@ -1223,7 +1227,6 @@ function deletedDocumentsMember(
         slug,
       })),
       key,
-      project: "CORE",
       status: "in_progress",
       title: `The work of ${key}`,
     };

@@ -2299,6 +2299,94 @@ test("a related-item check ends on its caller's abort, and at a read's deadline 
     expect(await unanswered).toBeInstanceOf(RequestTimeoutError);
   });
 });
+test("the issues that links name are one list read, and an issue it leaves out is in no answer", async () => {
+  const row = {
+    key: "CORE-1",
+    primary_artifact_id: "spec-1",
+    status: "done" as const,
+    title: "Core one",
+  };
+  const stub = stubFetch(() =>
+    Response.json({ items: [{ ...row, labels: [], rank: "a" }], next: null, total: 1 })
+  );
+
+  const answer = await createApiClient(stub.fetch).getLinkedIssues(["CORE-1", "CORE-404"]);
+
+  expect([...answer]).toEqual([["CORE-1", row]]);
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v2/issues?key=CORE-1&key=CORE-404&limit=2",
+  ]);
+});
+
+const linkedRow = (slug: string, name: string, more: object = {}) => ({
+  id: `document-${slug}`,
+  kind: "doc",
+  latest_version: 3,
+  name,
+  primary: false,
+  slug,
+  ...more,
+});
+
+test.each<[string, object[], string | undefined]>([
+  ["the document at that slug", [linkedRow("notes-md", "Renamed.md")], "document-notes-md"],
+  ["the only one of that file name", [linkedRow("old", "notes-md")], "document-old"],
+  [
+    "the one at that slug before one of that file name",
+    [linkedRow("old", "notes-md"), linkedRow("notes-md", "Renamed.md")],
+    "document-notes-md",
+  ],
+  [
+    "none of two that share the file name",
+    [linkedRow("a", "notes-md"), linkedRow("b", "notes-md")],
+    undefined,
+  ],
+  [
+    "none at a retired document's slug",
+    [linkedRow("notes-md", "notes.md", { retired: true })],
+    undefined,
+  ],
+  [
+    "the only standing one of that file name",
+    [linkedRow("a", "notes-md", { retired: true }), linkedRow("b", "notes-md")],
+    "document-b",
+  ],
+  ["none of an issue that has none there", [], undefined],
+])("a link's document is %s", async (_case, items, found) => {
+  const stub = stubFetch(() =>
+    Response.json({ items, limit: 200, offset: 0, total: items.length })
+  );
+
+  const document = await createApiClient(stub.fetch).getLinkedDocument("CORE-1", "notes-md");
+
+  expect(document?.id).toBe(found);
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v2/issues/CORE-1/artifacts?slug=notes-md&limit=200&offset=0",
+  ]);
+});
+
+test("a link's document is found past the first page of those that share its file name", async () => {
+  const rows = [
+    ...Array.from({ length: 200 }, (_, index) =>
+      linkedRow(`old-${index}`, "notes-md", { retired: true })
+    ),
+    linkedRow("notes-md", "Renamed.md"),
+  ];
+  const stub = stubFetch(({ path }) => {
+    const offset = Number(new URLSearchParams(path.split("?")[1]).get("offset"));
+    return Response.json({
+      items: rows.slice(offset, offset + 200),
+      limit: 200,
+      offset,
+      total: rows.length,
+    });
+  });
+
+  const document = await createApiClient(stub.fetch).getLinkedDocument("CORE-1", "notes-md");
+
+  expect(document).toEqual(linkedRow("notes-md", "Renamed.md") as never);
+});
+
 test("API client reaches project artifact and owner-scoped document endpoints", async () => {
   const stub = stubFetch((request) =>
     request.path.startsWith("/api/v1/artifacts/artifact-1/asks?")
@@ -2322,7 +2410,6 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
   );
   await api.getProjectArtifact("CORE", "design-notes");
   await api.getProjectDocumentSummary("CORE", "design notes.md");
-  await api.getIssueSummary("CORE-1");
   await api.listArtifactAsks("artifact-1", "open");
   await api.createArtifactAsk("artifact-1", { question: "Ship?" }, keyed("write-1"));
   await api.listArtifactComments("artifact-1");
@@ -2337,7 +2424,6 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
     ["POST", "/api/v1/projects/CORE/artifacts"],
     ["GET", "/api/v1/projects/CORE/artifacts/design-notes"],
     ["GET", "/api/v1/projects/CORE/artifacts/design%20notes.md/summary"],
-    ["GET", "/api/v1/issues/CORE-1/summary"],
     ["GET", "/api/v1/artifacts/artifact-1/asks?state=open"],
     ["POST", "/api/v1/artifacts/artifact-1/asks"],
     ["GET", "/api/v1/artifacts/artifact-1/comments"],

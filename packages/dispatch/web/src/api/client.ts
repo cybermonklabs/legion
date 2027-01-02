@@ -94,6 +94,12 @@ import type { DeleteRoute } from "./delete-routes";
 import { noteDispatchTime } from "./dispatch-clock";
 import { noteEndedRoute } from "./event-compatibility";
 import { everyIssue, type IssueFilters, type IssuePage, type IssuePageQuery } from "./issue-pages";
+import {
+  type LinkedDocument,
+  type LinkedIssue,
+  linkedDocument,
+  linkedIssue,
+} from "./linked-records";
 import { setDispatchOrigins } from "./origins";
 import {
   type Answer,
@@ -1940,8 +1946,18 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}/map", { key });
   }
 
-  getIssueSummary(key: string) {
-    return this.read("/api/v1/issues/{key}/summary", { key });
+  async getLinkedIssues(keys: readonly string[]): Promise<ReadonlyMap<string, LinkedIssue>> {
+    const query = { key: [...keys], limit: keys.length };
+    const { items } = await this.get("/api/v2/issues", {}, query, { trees: false });
+    return new Map((items ?? []).map((issue) => [issue.key, linkedIssue(issue)]));
+  }
+
+  async getLinkedDocument(key: string, slug: string): Promise<LinkedDocument | null> {
+    const rows = await everyListRow(
+      (page) => this.read("/api/v2/issues/{key}/artifacts", { key }, { slug, ...page }),
+      (row) => row.id
+    );
+    return linkedDocument(rows, slug);
   }
 
   async patchIssue(key: string, input: Body<"/api/v1/issues/{key}", "patch">, bounds: WriteBounds) {

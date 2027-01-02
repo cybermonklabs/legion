@@ -4,6 +4,7 @@ import type { QueryClient } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps the motion hold's bare pointermove over the hidden list and its pointerleave, which user-event has no form for: its hover sends a fixed mouse sequence to a row, which the list's hand would hold.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { linkedIssues } from "../../__tests__/linked-issues";
 import { disarm } from "../../__tests__/armed-press";
 import { backdropOf } from "../../__tests__/dialog-backdrop";
 import { jump, onFakeClock } from "../../__tests__/fake-clock";
@@ -88,7 +89,7 @@ test.each(["page", "drawer"])(
       .mockResolvedValue([changed]);
     const getAsk = mockAskReads([ask]);
     const getIssue = mockIssueReads();
-    const getSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
+    const getSummary = spyOn(linkedIssues, "read").mockImplementation(async (key) => ({
       documents: [],
       key,
       project: "CORE",
@@ -133,10 +134,9 @@ test("a short Inbox row shares one plain projection between its control and prev
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([ask]);
   const getAsk = mockAskReads([ask]);
   const getIssue = mockIssueReads();
-  const getSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+  const getSummary = spyOn(linkedIssues, "read").mockResolvedValue({
     documents: [],
     key: "CORE-2",
-    project: "CORE",
     status: "in_progress",
     title: "The other issue",
   });

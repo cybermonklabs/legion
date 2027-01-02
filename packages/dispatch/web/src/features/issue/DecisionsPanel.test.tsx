@@ -16,6 +16,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
+import { linkedIssues } from "../../__tests__/linked-issues";
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock, settle } from "../../__tests__/fake-clock";
@@ -641,7 +642,7 @@ test("an open question and the Change's name read their text's plain-text projec
     open_questions: [],
   };
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue(view);
-  const summary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
+  const summary = spyOn(linkedIssues, "read").mockImplementation(async (key) => ({
     documents: [],
     key,
     project: "CORE",
@@ -686,7 +687,7 @@ test("a shaped block's link reads its first line as plain words, never by the bl
     text: "## Keep the notices queryable\n\nIt is cheap.",
   });
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue(view);
-  const summary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
+  const summary = spyOn(linkedIssues, "read").mockImplementation(async (key) => ({
     documents: [],
     key,
     project: "CORE",
@@ -935,7 +936,7 @@ test("a decision's references are read from its own markdown, not from the words
       text: `## Read the keys\n\nIt answers [the earlier ask](dispatch://CORE-1/ask/${askId}), and a \`CORE-9\`-style key names the issue it shaped.`,
     })
   );
-  const summary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
+  const summary = spyOn(linkedIssues, "read").mockImplementation(async (key) => ({
     documents: [],
     key,
     project: "CORE",

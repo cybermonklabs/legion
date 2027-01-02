@@ -6,10 +6,10 @@ import type {
   CommentRead,
   DocumentReferenceSummary,
   GraphReferences,
-  IssueReferenceSummary,
-  IssueReferenceSummaryDocument,
   ReferenceQuestions,
 } from "@legion/contracts";
+import { MAX_ISSUE_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
+import type { PageOfArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import {
   type FetchStatus,
   type QueryClient,
@@ -26,13 +26,16 @@ import {
 } from "@tanstack/react-query";
 import { useContext } from "react";
 import { ApiError, api, isNoRoute, isNotOfferedYet } from "../../api/client";
-import { artifactAtAddress } from "../../api/issue-cache";
+import { type LinkedDocument, type LinkedIssue, linkedDocument } from "../../api/linked-records";
 import { routeUrl } from "../../api/paths";
 import { owesRefresh } from "../../api/query-refresh";
 import { isDocumentBlock, itemOfBlock } from "./block-reference";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import {
   type ReadsTogether,
+  type RowList,
+  readRow,
+  rowAddress,
   useHoldReadsTogether,
   useReadsTogether,
 } from "./reference-reads-together";
@@ -80,7 +83,10 @@ export const REFERENCE_READ = {
   retryOnMount: notAnsweredMissing,
 } as const;
 
+type AnswerReader = (body: never) => unknown;
+
 interface SingleReadMarks {
+  readonly answer?: AnswerReader;
   readonly enables?: true;
   readonly unannounced?: true;
 }
@@ -89,10 +95,11 @@ export function singleRead(
   pattern: string,
   params: Readonly<Record<string, string | undefined>>,
   query?: Readonly<Record<string, string | undefined>>,
-  { enables, unannounced }: SingleReadMarks = {}
+  { answer, enables, unannounced }: SingleReadMarks = {}
 ): {
   meta?: {
     readonly referenceRead: string;
+    readonly referenceReadAnswer?: AnswerReader;
     readonly referenceReadEnables?: true;
     readonly referenceReadUnannounced?: true;
   };
@@ -102,10 +109,24 @@ export function singleRead(
   return {
     meta: {
       referenceRead: routeUrl(pattern, params, query),
+      ...(answer === undefined ? {} : { referenceReadAnswer: answer }),
       ...(enables === undefined ? {} : { referenceReadEnables: enables }),
       ...(unannounced === undefined ? {} : { referenceReadUnannounced: unannounced }),
     },
   };
+}
+
+interface ReadRow {
+  readonly id: string;
+  readonly list: RowList<unknown>;
+}
+
+function singleRow(
+  list: RowList<unknown>,
+  id: string | undefined
+): { meta?: { readonly referenceRead: string; readonly referenceReadRow: ReadRow } } {
+  if (id === undefined || id === "") return {};
+  return { meta: { referenceRead: rowAddress(list, id), referenceReadRow: { id, list } } };
 }
 
 export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefined }>(
@@ -115,6 +136,8 @@ export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefi
   const read = options.meta?.referenceRead;
   if (together === undefined || typeof read !== "string") return options;
   const enables = options.meta?.referenceReadEnables === true;
+  const answer = options.meta?.referenceReadAnswer as ((body: unknown) => unknown) | undefined;
+  const row = options.meta?.referenceReadRow as ReadRow | undefined;
   const freshness =
     options.meta?.referenceReadUnannounced === true
       ? {}
@@ -122,7 +145,7 @@ export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefi
   return {
     ...options,
     ...freshness,
-    meta: { ...options.meta, readsTogether: true },
+    meta: { ...options.meta, readsTogether: row?.list.route ?? "references" },
     queryFn: (context: QueryFunctionContext) => {
       const own = context.client.getQueryState(context.queryKey);
       const refresh = own?.data !== undefined;
@@ -149,7 +172,9 @@ export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefi
           );
         if (sibling !== undefined) return sibling.state.data;
       }
-      return together.read(read, enables, refresh);
+      if (row !== undefined) return together.readRow(row.list, row.id, refresh);
+      const body = together.read(read, enables, refresh);
+      return answer === undefined ? body : body.then(answer);
     },
   } as TOptions;
 }
@@ -199,14 +224,42 @@ export function answerStillOut(
   return result.status === "error" && result.fetchStatus === "fetching";
 }
 
+const ISSUES_BY_KEY: RowList<LinkedIssue> = {
+  filter: "key",
+  most: MAX_ISSUE_PAGE_LIMIT,
+  read: (keys) => api.getLinkedIssues(keys),
+  route: "/api/v2/issues",
+};
+
 export const issueSummaryQuery = (key: string | undefined) =>
   queryOptions({
     queryKey: ["issue-summary", key],
-    queryFn: () => api.getIssueSummary(key ?? ""),
-    ...singleRead("/api/v1/issues/{key}/summary", { key }),
+    queryFn: () => readRow(ISSUES_BY_KEY, key ?? ""),
+    ...singleRow(ISSUES_BY_KEY, key),
     staleTime: Number.POSITIVE_INFINITY,
     refetchOnWindowFocus: refetchFailedOnFocus,
   });
+
+export const issueDocumentQuery = (key: string | undefined, slug: string | undefined) => {
+  const readWhole = () => api.getLinkedDocument(key ?? "", slug ?? "");
+  return queryOptions({
+    queryKey: ["issue-document", key, slug],
+    queryFn: readWhole,
+    ...singleRead(
+      "/api/v2/issues/{key}/artifacts",
+      { key },
+      { slug },
+      {
+        answer: ({ items, total }: PageOfArtifactV2) => {
+          const rows = items ?? [];
+          return rows.length < total ? readWhole() : linkedDocument(rows, slug ?? "");
+        },
+      }
+    ),
+    staleTime: Number.POSITIVE_INFINITY,
+    refetchOnWindowFocus: refetchFailedOnFocus,
+  });
+};
 
 export const documentSummaryQuery = (project: string | undefined, slug: string | undefined) =>
   queryOptions({
@@ -351,10 +404,7 @@ export function questionReferences(
   return questions;
 }
 
-export type ReferenceArtifact = Pick<
-  IssueReferenceSummaryDocument,
-  "id" | "kind" | "latest_version" | "name"
->;
+export type ReferenceArtifact = Pick<LinkedDocument, "id" | "kind" | "latest_version" | "name">;
 
 export function agentReferenceArtifact(artifact: Artifact): ReferenceArtifact {
   return {
@@ -369,8 +419,13 @@ type FourSlotQueryKey = (string | undefined)[];
 
 type FourSlotQueryTypes = {
   issue: {
-    raw: IssueReferenceSummary;
-    data: IssueReferenceSummary;
+    raw: LinkedIssue;
+    data: LinkedIssue;
+    key: FourSlotQueryKey;
+  };
+  issueDocument: {
+    raw: LinkedDocument | null;
+    data: LinkedDocument | null;
     key: FourSlotQueryKey;
   };
   messageQueryResult: {
@@ -422,10 +477,12 @@ export function useFourSlotReferenceQuery<TSlot extends FourSlotQuerySlot>(
   return selection === undefined ? undefined : { slot: selection.slot, result };
 }
 
-export function summarySpec(
-  summary: IssueReferenceSummary | undefined
-): IssueReferenceSummaryDocument | undefined {
-  return (summary?.documents ?? []).find((document) => document.primary);
+const SPEC_SLUG = "spec";
+
+export const issueSpecQuery = (key: string | undefined) => issueDocumentQuery(key, SPEC_SLUG);
+
+export function specOf(document: LinkedDocument | null | undefined): LinkedDocument | undefined {
+  return document?.primary === true ? document : undefined;
 }
 
 export function blockReferenceOf(route: DispatchReferenceRoute | undefined): string | undefined {
@@ -487,12 +544,13 @@ export function useBlockDocument(
       ? undefined
       : route;
   const project = named?.kind === "document" ? named : undefined;
-  const issueKey =
-    named !== undefined && named.kind !== "document" && "key" in named ? named.key : undefined;
-  const issue = useQuery({
-    ...issueSummaryQuery(issueKey),
+  const ofIssue = named?.kind === "spec" || named?.kind === "artifact" ? named : undefined;
+  const issueDocument = useQuery({
+    ...(ofIssue?.kind === "artifact"
+      ? issueDocumentQuery(ofIssue.key, ofIssue.slug)
+      : issueSpecQuery(ofIssue?.key)),
     ...REFERENCE_READ,
-    enabled: issueKey !== undefined,
+    enabled: ofIssue !== undefined,
   });
   const projectDocument = useQuery({
     ...documentSummaryQuery(project?.project, project?.slug),
@@ -503,9 +561,9 @@ export function useBlockDocument(
     case "document":
       return projectDocument.data;
     case "spec":
-      return summarySpec(issue.data);
+      return specOf(issueDocument.data);
     case "artifact":
-      return artifactAtAddress(issue.data?.documents, named.slug);
+      return issueDocument.data ?? undefined;
     default:
       return undefined;
   }

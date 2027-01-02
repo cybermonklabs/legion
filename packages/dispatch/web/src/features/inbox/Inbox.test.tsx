@@ -34,6 +34,7 @@ import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { flushSync } from "react-dom";
 import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
+import { linkedIssues } from "../../__tests__/linked-issues";
 import { disarm } from "../../__tests__/armed-press";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import {
@@ -12555,7 +12556,7 @@ test("Inbox list summaries are batched while the selected approval's document is
     .mockResolvedValueOnce(rows)
     .mockResolvedValue([changed, approval]);
   const restoreReads = mockReviewColumnReads(rows);
-  const getSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
+  const getSummary = spyOn(linkedIssues, "read").mockImplementation(async (key) => ({
     documents: [],
     key,
     project: "CORE",

@@ -148,8 +148,6 @@ export type {
   IssuePriority,
   IssueProgress,
   IssueRankInput,
-  IssueReferenceSummary,
-  IssueReferenceSummaryDocument,
   IssueReferences,
   IssueReferencesAnswer,
   IssueSteps,

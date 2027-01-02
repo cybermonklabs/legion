@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { type ComponentProps, type ComponentType, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
+import { linkedIssues } from "../../__tests__/linked-issues";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { snippetTree } from "../../__tests__/display-trees";
 import {
@@ -1858,7 +1859,7 @@ for (const order of ["oldest", "newest"] as const) {
 }
 
 function answerIssueSummaries() {
-  return spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
+  return spyOn(linkedIssues, "read").mockImplementation(async (key) => ({
     documents: [],
     key,
     project: "CORE",

@@ -14,6 +14,7 @@ import {
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { BrowserRouter, MemoryRouter, useLocation, useNavigationType } from "react-router-dom";
+import { linkedIssues } from "../../__tests__/linked-issues";
 import { controlBar, layOutBar } from "../../__tests__/chips-line";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
@@ -1003,10 +1004,9 @@ test("a row's chevron says whether the row is open, and keeps the focus as it op
 });
 
 test("a closed row runs a description's paragraphs together, a reference read as its key", async () => {
-  const summary = spyOn(api, "getIssueSummary").mockResolvedValue({
+  const summary = spyOn(linkedIssues, "read").mockResolvedValue({
     documents: [],
     key: "CORE-1",
-    project: "CORE",
     status: "in_progress",
     title: "Ship the parser",
   });
@@ -1054,7 +1054,7 @@ test("a closed row draws its description's excerpt from the tree the priorities 
 test("a closed row's excerpt names its references from the priorities read and reads none of them", async () => {
   const never = () => new Promise<never>(() => {});
   const reads = [
-    spyOn(api, "getIssueSummary").mockImplementation(never),
+    spyOn(linkedIssues, "read").mockImplementation(never),
     spyOn(api, "getAsk").mockImplementation(never),
     spyOn(api, "getComment").mockImplementation(never),
   ];

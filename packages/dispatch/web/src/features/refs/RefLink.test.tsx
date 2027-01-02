@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
-import type { IssueReferenceSummary } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
+import { type IssueWithDocuments, linkedIssues } from "../../__tests__/linked-issues";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ApiError, api } from "../../api/client";
@@ -9,7 +9,7 @@ import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { WHOLE_TEXT } from "./task-comments";
 
-const summary: IssueReferenceSummary = {
+const summary: IssueWithDocuments = {
   documents: [
     {
       id: "core-spec",
@@ -37,7 +37,6 @@ const summary: IssueReferenceSummary = {
     },
   ],
   key: "CORE-1",
-  project: "CORE",
   status: "in_progress",
   title: "Ship the release",
 };
@@ -50,7 +49,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   spies.push(
-    spyOn(api, "getIssueSummary").mockResolvedValue(summary),
+    spyOn(linkedIssues, "read").mockResolvedValue(summary),
     spyOn(api, "getReferences").mockResolvedValue({
       edges: [],
       node: graphNode({
@@ -151,8 +150,8 @@ for (const picture of [
 }
 
 test("a linked picture follows its text reference from a pending spec lookup to the pinned version", async () => {
-  const read = Promise.withResolvers<IssueReferenceSummary>();
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(() => read.promise);
+  const read = Promise.withResolvers<IssueWithDocuments>();
+  const getIssueSummary = spyOn(linkedIssues, "read").mockImplementation(() => read.promise);
   const reference = "dispatch://CORE-1/spec#b-p1@v3";
   const view = body(
     `See [![badge](https://example.com/badge.png)](${reference}) and [the target](${reference}).`
@@ -178,8 +177,8 @@ test("a linked picture follows its text reference from a pending spec lookup to 
 });
 
 test("a linked picture stays drawn when its issue lookup changes from pending to missing", async () => {
-  const read = Promise.withResolvers<IssueReferenceSummary>();
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(() => read.promise);
+  const read = Promise.withResolvers<IssueWithDocuments>();
+  const getIssueSummary = spyOn(linkedIssues, "read").mockImplementation(() => read.promise);
   const reference = "dispatch://CORE-404";
   const view = body(
     `See [![badge](https://example.com/badge.png)](${reference}) and [the target](${reference}).`
