@@ -1,7 +1,4 @@
-import { createRequire } from "node:module";
 import type * as TypeScript from "typescript";
-
-const require = createRequire(import.meta.url);
 
 export function javascriptCell(code: string): {
   ts: typeof TypeScript;

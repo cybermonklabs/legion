@@ -1,6 +1,5 @@
 #!/usr/bin/env bun
 import { appendFile, readFile, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
 import type * as TypeScript from "typescript";
 import { isDispatchDocumentEdit } from "./dispatch-routes";
 import { ClassificationFixture, matchesClassification } from "./forward-classification";
@@ -229,8 +228,6 @@ async function multipartEvidence(
     return { parts: [], incomplete: "malformed" };
   }
 }
-
-const require = createRequire(import.meta.url);
 
 function ambiguousJsonMembers(raw: string): DispatchWriteLine["bodyIncomplete"] {
   const ts: typeof TypeScript = require("typescript");
