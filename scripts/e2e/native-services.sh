@@ -322,6 +322,35 @@ PROBE_BROKER="$broker_url" PROBE_ISSUER="$dispatch_identity_issuer_url" PROBE_SE
 grep -q '"event":"token","path":"native"' "$evidence/logs/session.log" || fail "the session's token names another path than native"
 pass
 
+server_process_of() {
+  case $1 in
+    envoy-[123]) echo "nats${1#envoy-}" ;;
+    native-[123]) echo "native${1#native-}" ;;
+    *) fail "no server of this run is named $1" ;;
+  esac
+}
+starts_again() {
+  local process number url pid_name
+  process=$(server_process_of "$1")
+  number=${1##*-}
+  case $1 in
+    envoy-*)
+      url=${urls[number - 1]}
+      start_process "$process" "$work/bin/natsd" -a 127.0.0.1 -p "${url##*:}" -n "$1" -store_dir "$work/nats-store-$number" \
+        -cluster "nats://127.0.0.1:${route_ports[number - 1]}" -cluster_name envoy-local -routes "$routes" \
+        -callout-keys "$callout" -callout-static-seed "$seed"
+      ;;
+    native-*)
+      url=${native_urls[number - 1]}
+      sed "s|^listen: .*|listen: \"127.0.0.1:${url##*:}\"|" "$work/native/server-$number.conf" >"$work/native/server-$number-again.conf"
+      start_process "$process" "$work/bin/natsd" -c "$work/native/server-$number-again.conf"
+      ;;
+  esac
+  pid_name=${process}_pid
+  pids+=("${!pid_name}")
+  await_start "$process" "${!pid_name}" 60 "$1 to take clients again" bash -c "exec 3<>/dev/tcp/127.0.0.1/${url##*:}"
+}
+
 if [ -n "$stay" ]; then
   python3 -I - "$stay.tmp" <<PY
 import json, sys
@@ -329,7 +358,7 @@ json.dump({
     "servers": "$servers", "broker": "$broker_url", "issuer": "$dispatch_identity_issuer_url", "tokens": "$work", "bin": "$work/bin",
     "agent": "$(account agent)", "registrar": "$(account registrar)", "seedFile": "$seed",
     "nativeServers": "$native_servers", "mailSeedFile": "$work/native/MAILBOXES.seed", "recordsSeedFile": "$work/native/STORE.seed", "clientsSeedFile": "$work/native/CLIENTS.seed",
-    "enrolAudience": "$broker_audience", "exchangeAudience": "$exchange_audience", "hasFanout": True,
+    "enrolAudience": "$broker_audience", "exchangeAudience": "$exchange_audience", "hasFanout": True, "stopsServers": True,
 }, open(sys.argv[1], "w"))
 PY
   mv "$stay.tmp" "$stay"
@@ -353,7 +382,29 @@ PY
       mv "$work/native-stores-made.tmp" "$work/native-stores-made"
       note "the topology job ran again for the native servers and ended with $code"
     fi
-    sleep 1 &
+    # A case stops one NATS server by its name, and starts it again with its store and its port.
+    if [ -s "$work/server-stop" ]; then
+      read -r server_name signal <"$work/server-stop"
+      rm -f "$work/server-stop"
+      server_process=$(server_process_of "$server_name")
+      pid_name=${server_process}_pid
+      signalled_at=$(date +%s%3N)
+      kill "-$signal" -- "-${!pid_name}" 2>/dev/null || note "$server_name was gone before it got $signal"
+      wait "${!pid_name}" 2>/dev/null || true
+      printf '%s %s\n' "$signalled_at" "$(date +%s%3N)" >"$work/server-stopped.tmp"
+      mv "$work/server-stopped.tmp" "$work/server-stopped"
+      note "$server_name got $signal and is gone"
+    fi
+    if [ -s "$work/server-start" ]; then
+      read -r server_name <"$work/server-start"
+      rm -f "$work/server-start"
+      started_from=$(date +%s%3N)
+      starts_again "$server_name"
+      printf '%s %s\n' "$started_from" "$(date +%s%3N)" >"$work/server-started.tmp"
+      mv "$work/server-started.tmp" "$work/server-started"
+      note "$server_name takes clients again"
+    fi
+    sleep 0.2 &
     wait "$!"
   done
 fi
