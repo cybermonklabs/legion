@@ -65,10 +65,6 @@ func placeTrials() []placeTrial {
 			ops: replace("The baker wakes. The baker lights the oven.", "The baker wakes. The baker lights the oven."),
 		},
 		{
-			name: "replace, the whole paragraph, with itself and an image right behind it, where the quote stands twice", markdown: between("cat cat"), quote: "cat",
-			ops: replace("cat cat", "cat cat![A cat](cat.png)"),
-		},
-		{
 			name: "replace, the whole paragraph, with a word of the quote in bold", markdown: bakeryAfter, quote: "The baker lights the oven,",
 			ops: replace(bakery, "The kettle boils at dawn. The **baker** lights the oven, and all is well."),
 		},

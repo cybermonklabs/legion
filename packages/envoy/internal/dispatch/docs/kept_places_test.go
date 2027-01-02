@@ -522,7 +522,7 @@ func TestASuggestionGoesBackOnlyWhereItsWholeBlockReadsAsBefore(t *testing.T) {
 			t.Parallel()
 			quote := cmp.Or(test.quote, "must")
 			before := withSuggestionOn(t, numberedBlocks(t, test.markdown+"\n"), quote)
-			if marked := commentedWords(before, "s0"); !slices.Equal(marked, []string{quote}) {
+			if _, marked, _ := pmdoc.FindMark(before, string(MarkSuggestion), "s0"); marked != quote {
 				t.Fatalf("the mark stands on %q before the edit, want %q", marked, quote)
 			}
 			for _, keeper := range []pmdoc.PlaceKeeper{{}, {DistinctIDs: true}} {
@@ -536,6 +536,27 @@ func TestASuggestionGoesBackOnlyWhereItsWholeBlockReadsAsBefore(t *testing.T) {
 				}
 				if got != want {
 					t.Errorf("the edit leaves\n%s\nwant\n%s", got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestACommentKeepsItsOffsetWhereAnImageComesOrGoesBehindTheText(t *testing.T) {
+	t.Parallel()
+	const plain, image = "cat cat\n\n", "cat cat![A cat](cat.png)\n\n"
+	for name, texts := range map[string][2]string{"the image comes": {plain, image}, "the image goes": {image, plain}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			before, after := numberedBlocks(t, texts[0]+"One.\n"), numberedBlocks(t, texts[1]+"Two.\n")
+			place := everyTextblock(before)[0].Content
+			place.From += len("cat ")
+			place.To = place.From + len("cat")
+			before = withCommentOn(before, "c0", place)
+			for _, keeper := range []pmdoc.PlaceKeeper{{}, {DistinctIDs: true}} {
+				want := []string{"b1" + fmt.Sprintf(" %d %q", place.From-1, "cat")}
+				if held := wordsOfEachBlock(keeper.KeepPlaces(before, after), "c0"); !slices.Equal(held, want) {
+					t.Errorf("the comment stands on %q, want %q", held, want)
 				}
 			}
 		})
