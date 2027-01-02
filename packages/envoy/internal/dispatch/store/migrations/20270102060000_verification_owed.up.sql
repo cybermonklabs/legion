@@ -3,14 +3,13 @@
 -- one answer of whether the writer's check run stands at a head.
 --
 -- verification_owed holds one row for each issue whose open pull requests the writer owes a
--- decision. Every mark goes through verification_owe, one upsert: it adds the row, or moves a row
--- that stands to its next generation (gen), due at once with no failure. So the table holds one row
--- for each owed issue however often its inputs change, whether or not a writer runs. The writer
--- deletes a row, or backs it off, only where both its id and its generation are still the ones it
--- read, so a mark made while it decided is never lost. A new row starts at generation 1 again, and
--- its new id tells it from the row it replaces. No foreign key: a mark takes no lock on the issue's
--- row. The triggers that call verification_owe come in the migrations after this one, one migration
--- for each input table, since each takes that table's SHARE ROW EXCLUSIVE lock.
+-- decision. Input writes append to verification_owed_pending without taking the issue mark's row
+-- lock. At commit the deferred trigger drains the transaction's keys in issue order and advances
+-- each issue's generation once, due at once with no failure. A writer settles a mark only when
+-- both its id and its generation still match the row it read. A new row starts at generation 1,
+-- and its id distinguishes it from the row it replaces. No foreign key takes a lock on the issue.
+-- The triggers on the input tables come later, one migration per table, since each takes the
+-- table's SHARE ROW EXCLUSIVE lock.
 --
 -- verification_writer_scope holds one row: the GitHub App and the repositories (lower-case, sorted)
 -- that the owed marks were last prepared for. A writer whose App or repositories differ marks every
@@ -31,12 +30,19 @@ create table verification_owed (
     id bigint generated always as identity primary key,
     issue_key text not null unique,
     gen bigint not null default 1,
+    xact_id xid8 not null default pg_current_xact_id(),
     due_at timestamptz not null default now(),
     -- failures counts the writer's failed rounds of the mark, a small number.
     -- squawk-ignore prefer-bigint-over-int
     failures integer not null default 0 check (failures >= 0)
 );
 create index verification_owed_due on verification_owed (due_at, id);
+
+create table verification_owed_pending (
+    xact_id xid8 not null default pg_current_xact_id(),
+    issue_key text not null
+);
+create index verification_owed_pending_xact on verification_owed_pending (xact_id);
 
 create table verification_writer_scope (
     id boolean primary key default true check (id),
@@ -73,7 +79,7 @@ create index verification_decisions_head on verification_decisions (lower(repo),
 do $$
 begin
   if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
-    grant select (id, issue_key, gen, due_at, failures) on verification_owed to dispatch_reader;
+    grant select (id, issue_key, gen, xact_id, due_at, failures) on verification_owed to dispatch_reader;
     grant select (id, app_id, repos, prepared_at) on verification_writer_scope to dispatch_reader;
     grant select (revision, repo, number, head_sha, issue_key, pass, legion_pr, counted, missing, decided_at)
       on verification_decisions to dispatch_reader;
@@ -97,18 +103,43 @@ create trigger verification_decisions_append_only
   before update or delete on verification_decisions
   for each row execute function verification_decisions_append_only();
 
--- verification_owe marks an issue owed and wakes the writer, in the caller's transaction: it adds
--- the issue's row, or moves the row to its next generation, due at once with no failure. A null or
--- empty key marks nothing.
+-- verification_owe queues a mark without locking the issue's standing mark. A null or empty key
+-- queues nothing.
 create function verification_owe(p_issue text) returns void language plpgsql as $$
 begin
   if p_issue is null or p_issue = '' then
     return;
   end if;
-  insert into verification_owed as owed (issue_key) values (p_issue)
-  on conflict (issue_key) do update set gen = owed.gen + 1, due_at = now(), failures = 0;
-  perform pg_notify('dispatch_verification_owed', '');
+  insert into verification_owed_pending (issue_key) values (p_issue);
 end $$;
+
+create function verification_owe_keys(p_keys text[]) returns setof text
+language sql immutable as $$
+  select distinct issue_key from unnest(p_keys) pending(issue_key) where issue_key <> ''
+$$;
+
+create function verification_flush_owed() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+begin
+  with pending as (
+    delete from verification_owed_pending where xact_id = new.xact_id returning issue_key
+  )
+  insert into verification_owed as owed (issue_key, xact_id)
+  select issue_key, new.xact_id
+  from verification_owe_keys(array(select issue_key from pending)) keys(issue_key)
+  order by issue_key collate "C"
+  on conflict (issue_key) do update set gen = owed.gen + 1, due_at = now(), failures = 0,
+    xact_id = excluded.xact_id
+  where owed.xact_id is distinct from excluded.xact_id;
+  if found then
+    perform pg_notify('dispatch_verification_owed', '');
+  end if;
+  return null;
+end $$;
+revoke all on function verification_flush_owed() from public;
+
+create constraint trigger verification_flush_owed after insert on verification_owed_pending
+  deferrable initially deferred for each row execute function verification_flush_owed();
 
 -- verification_owe_head marks the issue of each open pull request of a repository at one head. The
 -- run at a head is decided by every pull request that decides there, so a change of which pull

@@ -183,11 +183,8 @@ func (r *writerRig) wantConclusion(head, want, why string) {
 	}
 }
 
-// TestRepeatedInputWritesKeepOneMarkPerIssue: while no writer runs, repeated input writes of two
-// issues leave one row for each issue, and each committed write moves that row's generation. A
-// write that marks a row in its backoff makes it due at once, with no failure. A write that rolls
-// back leaves the mark and the evidence as they were, though the mark moved inside its transaction.
-// A writer with no repository takes no mark.
+// TestRepeatedInputWritesKeepOneMarkPerIssue checks that committed inputs advance a single mark,
+// reset its backoff, and leave no trace on rollback.
 func TestRepeatedInputWritesKeepOneMarkPerIssue(t *testing.T) {
 	r := newWriterRig(t)
 	r.writer.Repos = nil
@@ -235,8 +232,8 @@ func TestRepeatedInputWritesKeepOneMarkPerIssue(t *testing.T) {
 	if err := tx.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if inside.rows != 1 || inside.gen <= before.gen {
-		t.Fatalf("inside the write's transaction %s's mark reads %+v, want its one row moved past generation %d", issue1, inside, before.gen)
+	if inside != before {
+		t.Fatalf("before commit %s's mark reads %+v, want it as before, %+v", issue1, inside, before)
 	}
 	if after := r.markOf(issue1); after != before {
 		t.Fatalf("a write that rolled back left %s's mark at %+v, want it as before, %+v", issue1, after, before)

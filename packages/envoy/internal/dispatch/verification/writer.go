@@ -96,20 +96,20 @@ const openIssueHeads = `
 	from pull_request_heads h
 	where h.state = 'open' and lower(h.repo) = any($1::text[])`
 
-// oweIssues marks owed, through verification_owe and in the order of their keys, each issue that
-// owns an open pull request of the repositories $1 and meets the condition where (over heads), or
-// every such issue where where is empty.
 func oweIssues(where string) string {
 	if where != "" {
 		where = " and (" + where + ")"
 	}
 	return `
-		select verification_owe(owed.issue)
-		from (
+		insert into verification_owed as o (issue_key)
+		select owed.issue from (
 			select distinct heads.issue
 			from (` + openIssueHeads + `) heads (repo, number, head_sha, issue)
 			where heads.issue is not null` + where + `
-			order by heads.issue) owed`
+		) owed
+		order by owed.issue collate "C"
+		on conflict (issue_key) do update set gen = o.gen + 1, due_at = now(), failures = 0,
+			xact_id = excluded.xact_id`
 }
 
 // undecidedHead holds for a head with no stored decision, or with no confirmed run of Dispatch
@@ -143,9 +143,6 @@ const undecidedHead = `
 // that owns an open pull request whose head is undecided (undecidedHead), so a decision whose post
 // never went out is posted, and a restart with nothing changed holds no merge. Later passes of the
 // writer mark nothing.
-//
-// Every mark goes through verification_owe, the upsert that input writes use, so an issue that is
-// already owed keeps its one row. No mark is deleted here.
 func (w *Writer) catchUp(ctx context.Context, lease *pgxpool.Conn) error {
 	if len(w.Repos) == 0 {
 		return nil
@@ -684,25 +681,34 @@ func (w *Writer) settleMarks(ctx context.Context, q *pgxpool.Conn, works []*issu
 	}
 	if len(againIDs) > 0 {
 		if _, err := q.Exec(ctx, `
+			with locked as (
+				select o.id, o.gen from verification_owed o
+				join unnest($1::bigint[], $2::bigint[]) v (id, gen) using (id, gen)
+				order by o.issue_key collate "C" for update of o)
 			update verification_owed o set failures = 0
-			from unnest($1::bigint[], $2::bigint[]) v (id, gen)
-			where (o.id, o.gen) = (v.id, v.gen)`, againIDs, againGens); err != nil {
+			from locked l where (o.id, o.gen) = (l.id, l.gen)`, againIDs, againGens); err != nil {
 			return fmt.Errorf("keep the superseded marks due: %w", err)
 		}
 	}
 	if len(waitIDs) > 0 {
 		if _, err := q.Exec(ctx, `
-			update verification_owed o set due_at = v.due, failures = o.failures + 1
-			from unnest($1::bigint[], $2::bigint[], $3::timestamptz[]) v (id, gen, due)
-			where (o.id, o.gen) = (v.id, v.gen)`, waitIDs, waitGens, waitDue); err != nil {
+			with locked as (
+				select o.id, o.gen, v.due from verification_owed o
+				join unnest($1::bigint[], $2::bigint[], $3::timestamptz[]) v (id, gen, due) using (id, gen)
+				order by o.issue_key collate "C" for update of o)
+			update verification_owed o set due_at = l.due, failures = o.failures + 1
+			from locked l where (o.id, o.gen) = (l.id, l.gen)`, waitIDs, waitGens, waitDue); err != nil {
 			return fmt.Errorf("keep the failed marks: %w", err)
 		}
 	}
 	if len(doneIDs) > 0 {
 		if _, err := q.Exec(ctx, `
+			with locked as (
+				select o.id, o.gen from verification_owed o
+				join unnest($1::bigint[], $2::bigint[]) v (id, gen) using (id, gen)
+				order by o.issue_key collate "C" for update of o)
 			delete from verification_owed o
-			using unnest($1::bigint[], $2::bigint[]) v (id, gen)
-			where (o.id, o.gen) = (v.id, v.gen)`, doneIDs, doneGens); err != nil {
+			using locked l where (o.id, o.gen) = (l.id, l.gen)`, doneIDs, doneGens); err != nil {
 			return fmt.Errorf("delete the served marks: %w", err)
 		}
 	}
