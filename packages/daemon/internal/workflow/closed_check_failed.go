@@ -63,8 +63,11 @@ func (e *Engine) keepClosedCheckFailure(ctx context.Context, tx pgx.Tx, fact int
 		Text:  fmt.Sprintf("Dispatch recorded failure %s at commit %s.", fact.ResultID, fact.Commit),
 		Check: fact.Check, Result: fact.ResultID, Head: fact.Commit, ReportedAt: fact.RecordedAt}
 	defect.ID, err = e.store.PutDefect(ctx, tx, defect)
-	if err != nil || offer == nil {
+	if err != nil {
 		return err
+	}
+	if offer == nil {
+		return e.queueOrdinaryStatus(ctx, tx, issue.Key, "in_progress", issue.DispatchStatus, "")
 	}
 	return offer(defect)
 }
