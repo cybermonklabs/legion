@@ -607,7 +607,8 @@ func (w *Writer) publishRepo(ctx context.Context, lease *pgxpool.Conn, repo stri
 			}
 			continue
 		}
-		if !run.carries(w.AppID, post) {
+		// FAULT no-repost: a head that has a run of Dispatch verification is never posted again.
+		if run.id == 0 && !run.carries(w.AppID, post) {
 			posts = append(posts, headPost{HeadPost: post, PRs: pullRevisions(plan.prs)})
 			handed = append(handed, plan.head)
 		}
