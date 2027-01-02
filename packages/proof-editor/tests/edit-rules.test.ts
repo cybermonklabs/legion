@@ -100,29 +100,51 @@ test.each([
   expect(writtenIn(answer).map((written) => written.blocks)).toEqual([blocks]);
 });
 
-test.each([
-  ["a heading", { type: "heading", attrs: { blockId: "h1", level: 2 }, content: [words("Old end")] }, "## Old end\n"],
-  [
-    "a list item that its own sign opens",
+const HEADING = {
+  type: "heading",
+  attrs: { blockId: "h1", level: 2 },
+  content: [words("Old end")],
+};
+
+const LIST = {
+  type: "bullet_list",
+  attrs: { blockId: "l1", spread: false },
+  content: [
     {
-      type: "bullet_list",
-      attrs: { blockId: "l1", spread: false },
-      content: [
-        {
-          type: "list_item",
-          attrs: { blockId: "i1", label: "•", listType: "bullet", spread: false, checked: null },
-          content: [paragraph("p1", words("Old end"))],
-        },
-      ],
+      type: "list_item",
+      attrs: { blockId: "i1", label: "•", listType: "bullet", spread: false, checked: null },
+      content: [paragraph("p1", words("Old end"))],
     },
-    "- Old end\n",
   ],
-])("new words with a sign are text at the start of %s", (_, block, stored) => {
-  const answer = replaced([block], [stored], { find: "Old", with: "- item" });
+};
+
+test.each([
+  ["a heading", HEADING, "## Old end\n", "- item"],
+  ["a list item", LIST, "- Old end\n", "# item"],
+])("another block's sign is text at the start of %s", (_, block, stored, said) => {
+  const answer = replaced([block], [stored], { find: "Old", with: said });
   const [{ blocks, markdown, same }] = writtenIn(answer);
   expect({ blocks, same }).toEqual({ blocks: [block.type], same: true });
   const [{ blocks: back }] = text.readPieces([{ markdown, place: "opening", source: "stored" }]);
-  expect(back.map(({ textContent }) => textContent)).toEqual(["- item end"]);
+  expect(back.map(({ textContent }) => textContent)).toEqual([`${said} end`]);
+});
+
+test.each([
+  ["a heading", HEADING, "## Old end\n", "# item"],
+  ["a list item", LIST, "- Old end\n", "- item"],
+])("the block's own sign is refused at the start of %s", (_, block, stored, said) => {
+  const answer = replaced([block], [stored], { find: "Old", with: said });
+  const reason = expect.stringContaining("would carry it twice");
+  expect(answer).toMatchObject({ is: "refused", refused: { refusal: { field: "with", reason } } });
+});
+
+test.each([
+  ["foo\\_bar", "a foo_bar b", "a new b"],
+  ["\\[x]", "a [x] b", "a new b"],
+  ["31\\. May", "on 31. May here", "on new here"],
+])("a quote with the stored backslashes, %p, finds its place", (find, said, wanted) => {
+  const answer = replaced([paragraph("p1", words(said))], [`${said}\n`], { find, with: "new" });
+  expect(writtenIn(answer).map(({ markdown }) => markdown)).toEqual([`${wanted}\n`]);
 });
 
 test("HTML that opens a block is refused for a part of a paragraph too", () => {

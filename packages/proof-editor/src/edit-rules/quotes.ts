@@ -24,6 +24,7 @@ import { EditRefused, invalidOp, Lacking, type Run } from "./run.js";
 const HEADING_MARKER = /^#{1,6} +/;
 const ITEM_MARKER = /^[ \t]*(?:([0-9]{1,9}[.)])|[-*+])[ \t]+/;
 const TASK_BOX = /^\[([ xX])\][ \t]+/;
+const ESCAPED_SIGN = /\\[!-/:-@[-`{-~]/;
 const NUMERIC_REFERENCE = /&#(?:[0-9]{1,7}|[xX][0-9a-fA-F]{1,6});/;
 const NAMED_REFERENCE = /&[A-Za-z][A-Za-z0-9]{0,31};/g;
 const CELLS: ReadonlySet<string> = new Set(["table_cell", "table_header"]);
@@ -96,7 +97,9 @@ function rendered(run: Run, written: string): FlatText | undefined {
   if (reading.kind !== "answered" && reading.refused !== undefined) return undefined;
   const text = new FlatText(run.schema.topNodeType.create(null, reading.blocks));
   if (text.text === written) return undefined;
-  return text.holdsMarkup() || resolvesAReference(run, written) ? text : undefined;
+  const isMarkdown =
+    text.holdsMarkup() || ESCAPED_SIGN.test(written) || resolvesAReference(run, written);
+  return isMarkdown ? text : undefined;
 }
 
 function* literally(quote: string): Generator<Reading> {

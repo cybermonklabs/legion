@@ -260,5 +260,6 @@
 {"name":"new-words-are-text-at-the-end-of-a-paragraph","markdown":"We met here.\n","ops":[{"op":"replace","find":"here.","with":"- there"}],"asText":[0]}
 {"name":"new-words-are-text-at-the-start-of-a-heading","markdown":"## Old end\n","ops":[{"op":"replace","find":"Old","with":"> New"}],"asText":[0]}
 {"name":"new-words-are-text-in-a-table-cell","markdown":"| one two | b |\n| --- | --- |\n| c | d |\n","ops":[{"op":"replace","find":"two","with":"# three"}],"asText":[0]}
-{"name":"new-words-are-text-at-the-start-of-a-list-item","markdown":"- Old end\n","ops":[{"op":"replace","find":"Old","with":"- New"}],"asText":[0]}
+{"name":"new-words-are-text-at-the-start-of-a-list-item","markdown":"- Old end\n","ops":[{"op":"replace","find":"Old","with":"# New"}],"asText":[0]}
+{"name":"replace-repeats-the-marker-for-a-part","markdown":"- Old end\n","ops":[{"op":"replace","find":"Old","with":"- New"}]}
 {"name":"new-words-are-text-at-the-start-of-a-numbered-item","markdown":"1. 30. May here\n","ops":[{"op":"replace","find":"30.","with":"31."}],"asText":[0]}

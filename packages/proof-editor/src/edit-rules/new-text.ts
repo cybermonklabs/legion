@@ -148,8 +148,7 @@ function withoutTheMarker(
   run: Run,
   find: string,
   found: FoundQuote,
-  words: string,
-  isText: boolean
+  words: string
 ): { readonly words: string; readonly level?: number } {
   const own = ownMarker(run, found);
   const marker = markerAtTheStart(words);
@@ -168,7 +167,6 @@ function withoutTheMarker(
       `with ${quoted(words)} is the selected item's marker with no text after it, which would empty the item; give the item's new text after the marker, or pass an empty with to delete the item's text on purpose`
     );
   }
-  if (isText) return { words };
   const rendered = markerRendered(run, found, own);
   throw invalidOp(
     "with",
@@ -270,8 +268,7 @@ export function readNewText(
   const { block, start, from, to } = found;
   const edges = { start: from === start, end: to === start + block.content.size };
   const sent = withoutDroppedSpace(find, asked, matched);
-  const isText = standOnPartOfALine(sent, edges);
-  const { words, level } = withoutTheMarker(run, find, found, sent, isText);
+  const { words, level } = withoutTheMarker(run, find, found, sent);
   const box = opensATask(run, found) ? CHECKBOX.exec(words) : null;
   const markdown = words.slice(box?.[0].length ?? 0);
   if (box !== null && trimmed(markdown) === "") {

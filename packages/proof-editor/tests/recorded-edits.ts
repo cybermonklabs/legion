@@ -15,6 +15,7 @@ import type {
   Unit,
 } from "../src/edit-rules/messages.js";
 import { withBlockIds } from "../src/editor/schema/block-ids.js";
+import { type Misread, misreads, withoutUnwrittenMarks } from "../src/read-back.js";
 import type { ServerText } from "../src/server-text.js";
 
 interface RecordedOp extends Omit<AgentChange, "index"> {
@@ -291,6 +292,19 @@ function blockOf(doc: ProseMirrorNode, id: unknown): readonly ProseMirrorNode[] 
   return found;
 }
 
+function misreadsIn(
+  text: ServerText,
+  doc: ProseMirrorNode,
+  block: ProseMirrorNode
+): readonly Misread[] {
+  const [writing] = text.writeRuns([
+    { blocks: [block], place: "inside", footnotes: labelsIn(doc), readBack: true },
+  ]);
+  if (!("read" in writing) || writing.read === undefined) return [];
+  const among = (blocks: readonly ProseMirrorNode[]) => doc.type.create(null, blocks);
+  return [...misreads(among([withoutUnwrittenMarks(block)]), among(writing.read))];
+}
+
 function misreadBefore(
   text: ServerText,
   start: ProseMirrorNode,
@@ -302,9 +316,18 @@ function misreadBefore(
   const misread = written.children
     .slice(where.from, where.from + nodes.length)
     .filter((node) => misreadOf(text, written, [node], "inside"));
+  const known = new Set<string>();
+  const nameOf = ({ block, reason }: Misread) => JSON.stringify([block.attrs.blockId, reason]);
+  for (const stale of start.children.flatMap((block) => misreadsIn(text, start, block))) {
+    if (stale.block.attrs.blockId) known.add(nameOf(stale));
+  }
   return (
     misread.length > 0 &&
-    misread.every(({ attrs }) => misreadOf(text, start, blockOf(start, attrs.blockId), "inside"))
+    misread.every((node) => {
+      if (misreadOf(text, start, blockOf(start, node.attrs.blockId), "inside")) return true;
+      const inside = misreadsIn(text, written, node);
+      return inside.length > 0 && inside.every((each) => known.has(nameOf(each)));
+    })
   );
 }
 
