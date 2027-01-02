@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"slices"
 	"strings"
@@ -135,6 +136,8 @@ type quietActors struct {
 	timers    *quiettest.ManualTimers
 	atespace  string
 	project   string // the project's claim token
+	// logs holds the log of the quiet decision and the actor runtime; a test that fails prints it.
+	logs *syncBuffer
 
 	mu      sync.Mutex
 	issues  map[string]string // the issue of each actor, by its UID
@@ -161,7 +164,12 @@ func newQuietActors(t *testing.T) *quietActors {
 	}
 	q := &quietActors{t: t, ctx: ctx, pool: pool, st: st, client: atefakeClient(t), p: &plan{project: project, ownJobPods: &ownJobPods{}},
 		verifier: &actorVerifier{}, launchers: &quiettest.Launchers{}, timers: &quiettest.ManualTimers{}, atespace: atespace, project: project,
-		issues: map[string]string{}}
+		issues: map[string]string{}, logs: &syncBuffer{}}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the log of the quiet decision and the actor runtime:\n%s", q.logs.String())
+		}
+	})
 	cfg := config.Config{
 		Project: testpg.Project, Bind: "127.0.0.1", WorkerStreamPort: 13372, WorkerStopTimeout: 45 * time.Second,
 		Runtime: config.Runtime{Name: config.RuntimeActors, Actors: testActorsBlock()},
@@ -170,12 +178,17 @@ func newQuietActors(t *testing.T) *quietActors {
 	if err != nil {
 		t.Fatal(err)
 	}
-	opts := prepareActors(cfg, overrides{}, reads, quietLogger(), q.p).options(resumedClient{Client: q.client, q: q}, st, nil)
+	opts := prepareActors(cfg, overrides{}, reads, q.log(), q.p).options(resumedClient{Client: q.client, q: q}, st, nil)
 	opts.Verifier, opts.IssueRoles = q.verifier, []claim.Role{claim.RoleTester}
 	if q.rt, err = actors.New(opts); err != nil {
 		t.Fatal(err)
 	}
 	return q
+}
+
+// log writes to the rig's logs.
+func (q *quietActors) log() *slog.Logger {
+	return slog.New(slog.NewTextHandler(q.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 }
 
 // tester is the claim of the tester of the issue.
@@ -310,7 +323,7 @@ func (q *quietActors) serve(hello shimwire.LauncherHello, token claim.Token) {
 // daemon's write of a wake into the owner record, and waits for its boot read.
 func (q *quietActors) decider() (*quiet.Decider, *workflowRuntime) {
 	q.t.Helper()
-	cfg, ok := quietConfig(q.rt, q.p.ownJobPods, quietLogger())
+	cfg, ok := quietConfig(q.rt, q.p.ownJobPods, q.log())
 	if !ok {
 		q.t.Fatal("the daemon runs no quiet decision for the actor runtime")
 	}
