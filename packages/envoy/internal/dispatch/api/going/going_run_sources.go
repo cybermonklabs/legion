@@ -652,8 +652,6 @@ func (a *AgentListener) earlierTurns(ctx context.Context, run string, reader mod
 		case sight.Listed && !sight.Hidden:
 			sources.record(sight.madeFrom)
 		default:
-			turn.Reply = ""
-			turns[i].Withheld = true
 		}
 		turns[i].EarlierTurn = turn
 		turns[i].Outside = slices.Contains(outside, turn.ID)
