@@ -3560,7 +3560,7 @@ func (a *Admission) capHold(entry record.LineEntry, held record.SlotHolders, fac
 			return record.PassedCap
 		}
 	}
-	if capped < a.cap {
+	if capped <= a.cap {
 		return ""
 	}
 	return record.PassedCap
