@@ -1,5 +1,5 @@
-import type { Artifact } from "@legion/contracts";
 import { type RefObject, useEffect, useMemo, useRef } from "react";
+import type { ShownArtifact } from "../../api/read-shapes";
 import { COMPACT_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import type { MarginComposer } from "./CommentsTab";
 import { scrollMarginTo, useCardHold } from "./useCardHold";
@@ -18,7 +18,7 @@ interface UseMarginListenersOptions {
   setTab: (tab: MarginTab) => void;
   sheetExpanded: boolean;
   tab: MarginTab;
-  visibleArtifact: Artifact | undefined;
+  visibleArtifact: ShownArtifact | undefined;
 }
 
 export function useMarginListeners({

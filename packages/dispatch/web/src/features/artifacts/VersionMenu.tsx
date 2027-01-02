@@ -2,6 +2,7 @@ import type { Version } from "@legion/contracts";
 import { type ReactNode, useState } from "react";
 import { relativeTimeLabel } from "../../components/list/relative-time";
 import { MultiSelect } from "../../components/MultiSelect";
+import type { OlderVersions } from "./useVersionPages";
 
 const ALL_VERSIONS = "all";
 
@@ -13,6 +14,7 @@ export function VersionMenu({
   approvedVersion,
   hasCurrent,
   label,
+  older,
   onOpenChange,
   onPick,
   open,
@@ -22,6 +24,7 @@ export function VersionMenu({
   readonly approvedVersion?: number | undefined;
   readonly hasCurrent: boolean;
   readonly label: string;
+  readonly older?: OlderVersions | undefined;
   readonly onOpenChange: (open: boolean) => void;
   readonly onPick: (version: number | undefined) => void;
   readonly open: boolean;
@@ -41,11 +44,16 @@ export function VersionMenu({
 
   return (
     <MultiSelect
+      afterOptions={older?.afterOptions}
       emptyMessage="No version matches that."
       label={label}
       mode="single"
       onOpenChange={(next) => {
-        if (!next) {
+        if (next) {
+          // A list that opened whole stays whole when an older page brings a named version.
+          setAll(named.length === 0);
+          older?.onScrollEnd?.();
+        } else {
           setAll(false);
           setSearching(false);
         }
@@ -60,6 +68,7 @@ export function VersionMenu({
         onPick(picked === "" ? undefined : Number(picked));
       }}
       onQueryChange={(query) => setSearching(query.trim() !== "")}
+      onScrollEnd={older?.onScrollEnd}
       open={open}
       optionDetail={(option) => {
         const version = byNumber.get(option);
@@ -69,7 +78,7 @@ export function VersionMenu({
       }}
       optionLabel={(option) => {
         if (option === "") return "Current";
-        if (option === ALL_VERSIONS) return `All versions (${versions.length})`;
+        if (option === ALL_VERSIONS) return `All versions (${older?.count ?? versions.length})`;
         const version = byNumber.get(option);
         return version === undefined ? `Version ${option}` : versionLabel(version);
       }}
