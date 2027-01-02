@@ -1111,7 +1111,7 @@ async function resumeWindow(
   if (!first) throw new Error("no page live socket");
   const keys = changeB ? [a.key, b.key] : [a.key];
   const beforeEvents = (
-    await Promise.all(keys.map((key) => getIssueEvents(key, { limit: 1, sort: "-seq" })))
+    await Promise.all(keys.map((key) => getIssueEvents(key, { limit: 1, order: "desc" })))
   ).flat();
   const head = Math.max(0, ...beforeEvents.map((event) => event.id));
   const from = requests.length;
@@ -1126,7 +1126,7 @@ async function resumeWindow(
   const links = await settledQuestions(a.primary_artifact_id, [block]);
   if (changeB) await settledQuestions(b.primary_artifact_id, ["qb2"]);
   const gap = (
-    await Promise.all(keys.map((key) => getIssueEvents(key, { limit: 100, sort: "-seq" })))
+    await Promise.all(keys.map((key) => getIssueEvents(key, { limit: 100, order: "desc" })))
   )
     .flat()
     .filter((event) => event.id > head)
@@ -1188,11 +1188,11 @@ async function rotationWindow(world: ResumePage, block: string) {
   const resumed = sockets[socketIndex];
   if (!resumed) throw new Error("no resumed socket");
   const received = sockets.slice(0, socketIndex).flatMap(({ events }) => events.map(Number));
-  const [newest] = await getIssueEvents(a.key, { limit: 1, sort: "-seq" });
+  const [newest] = await getIssueEvents(a.key, { limit: 1, order: "desc" });
   if (newest === undefined) throw new Error("the shown issue has no event before rotation");
   await writeVersion(a.primary_artifact_id, questionBlock(block));
   const links = await settledQuestions(a.primary_artifact_id, [block]);
-  const live = (await getIssueEvents(a.key, { limit: 100, sort: "-seq" }))
+  const live = (await getIssueEvents(a.key, { limit: 100, order: "desc" }))
     .filter((event) => event.id > newest.id)
     .map((event) => String(event.id));
   await expect

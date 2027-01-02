@@ -496,9 +496,9 @@ test.describe("inbox selection", () => {
   }) => {
     await createProject({ key: "CORE", name: "Core" });
     const issue = await createIssue({ project: "CORE", title: "Two asks, two bands" });
-    const deferred = await createAsk(issue.key, { question: "Alpha decision" }, session);
     const handedBack = await createAsk(issue.key, { question: "Beta decision" }, session);
     await createComment(issue.key, { ask_id: handedBack.id, body: "Looking into it." });
+    const deferred = await createAsk(issue.key, { question: "Alpha decision" }, session);
     const context = await asUser(browser, "alice");
     try {
       const page = await context.newPage();
