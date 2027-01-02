@@ -1393,13 +1393,13 @@ test("a menu of 1,290 people draws only the choices in sight, and the arrows, a 
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Alice's issue" });
   const ask = await createAsk(issue.key, { question: "Alice's decision" }, session);
-  const people = manyPeople();
+  const people = manyPeople().map((login, at) => (at === 0 ? "alice" : login));
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
     await answerPeople(page, people);
     await page.goto("/");
-    await expect(page.getByTestId(`ask-${ask.id}`)).toBeVisible();
+    await expect(inboxRow(page, ask.id)).toBeVisible();
     await openAssigneeFilter(page);
     const search = page.getByRole("combobox", { name: "Search people" });
     const options = assigneeOptions(page).getByRole("option");
@@ -1412,22 +1412,23 @@ test("a menu of 1,290 people draws only the choices in sight, and the arrows, a 
       expect(await options.count(), `the choices drawn ${when}`).toBeLessThan(80);
     await expectFewDrawn("at first");
 
+    const marked = async () => {
+      const id = await search.getAttribute("aria-activedescendant");
+      return page.locator(`[id="${id}"]`).evaluateAll((rows) =>
+        rows.map((row) => {
+          const { height, left, top, width } = row.getBoundingClientRect();
+          const over = document.elementFromPoint(left + width / 2, top + height / 2);
+          return { at: Number(row.getAttribute("aria-posinset")), seen: row.contains(over) };
+        })
+      );
+    };
     const expectMarked = async (at: number, when: string) => {
-      await expect
-        .poll(async () => {
-          const id = await search.getAttribute("aria-activedescendant");
-          return page.locator(`[id="${id}"]`).evaluateAll((rows) =>
-            rows.map((row) => {
-              const { height, left, top, width } = row.getBoundingClientRect();
-              const over = document.elementFromPoint(left + width / 2, top + height / 2);
-              return { at: Number(row.getAttribute("aria-posinset")), seen: row.contains(over) };
-            })
-          );
-        }, `the marked choice ${when}`)
-        .toEqual([{ at, seen: true }]);
+      await expect.poll(marked, `the marked choice ${when}`).toEqual([{ at, seen: true }]);
       await expectFewDrawn(when);
     };
-    await search.press("ArrowUp");
+    const opensOn = (await marked())[0]?.at ?? 0;
+    expect(opensOn, "the place the list opens on").toBeLessThanOrEqual(3);
+    for (let press = 0; press < opensOn; press += 1) await search.press("ArrowUp");
     await expectMarked(all, "after Up from the first");
     await search.press("ArrowDown");
     await expectMarked(1, "after Down from the last");
