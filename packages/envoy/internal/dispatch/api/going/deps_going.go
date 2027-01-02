@@ -14,9 +14,7 @@ type GoingDepsInput struct {
 	// AnswerModel is the model the Answerer asks; see Deps.AnswerModel.
 	AnswerModel string
 	// Decider serves typed decisions; see Deps.Decider.
-	Decider *core.Decider
-	// WritesChanges says the agent has a model that writes a planned change's missing words; see
-	// Deps.WritesChanges.
+	Decider       *core.Decider
 	WritesChanges bool
 	// WebSearch searches the web for a run, through the provider the operator configured
 	// (cmd/dispatch: DISPATCH_WEB_SEARCH_KIND); nil means this server has no web search, which it

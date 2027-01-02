@@ -17,10 +17,7 @@ type GoingDeps struct {
 	// operator compares deployments; "" where no model is configured.
 	AnswerModel string
 	// Decider serves typed decisions on the leased command-bar socket.
-	Decider *Decider
-	// WritesChanges says that the agent has a model that writes the words of a planned change that
-	// the person did not give (cmd/dispatch: DISPATCH_COMMAND_BAR_MODEL_KIND). A server with it and a
-	// Decider turns command-bar requests into plans.
+	Decider       *Decider
 	WritesChanges bool
 	WebSearch     websearch.Provider
 	// WouldDeliver says whether a change's event would reach an agent session, and on which owner
