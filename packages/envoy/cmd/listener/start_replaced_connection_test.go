@@ -6,7 +6,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -22,49 +21,6 @@ import (
 
 func TestEachTryOfAStartStepUsesTheClientsCurrentConnection(t *testing.T) {
 	t.Parallel()
-
-	t.Run("the wait for the copied buckets", func(t *testing.T) {
-		t.Parallel()
-		uri := testnats.URL(t)
-		logs := &cmdtest.LockedBuffer{}
-		logger := logging.NewWithWriter("test-machine", logs)
-		client := parttest.ConnectOn(t, uri, logger)
-		start := time.Now()
-		fake := clocktest.New(start)
-		done := make(chan error, 1)
-		go func() {
-			done <- awaitCopiedBucketsOn(t.Context(), logger, client.JS, []string{bus.CIStateBucket}, &missingBuckets{}, fake)
-		}()
-		fake.AwaitArmedAt(t, "the wait's second read", start.Add(bucketWaitInterval))
-
-		parttest.ReplaceConnection(t, client)
-		conn := testnats.Connect(t, uri)
-		t.Cleanup(conn.Close)
-		js, err := conn.JetStream(testnats.MaxWait(t))
-		if err != nil {
-			t.Fatalf("open JetStream as the operator: %v", err)
-		}
-		config, _ := bus.CopiedBucketConfig(bus.CIStateBucket, 1)
-		if _, err := js.CreateKeyValue(&config); err != nil {
-			t.Fatalf("create the CI state bucket: %v", err)
-		}
-		fake.Set(start.Add(bucketWaitInterval))
-		testwait.Until(t, "the wait to end once its bucket is there", func() ([]time.Time, bool) {
-			select {
-			case err := <-done:
-				if err != nil {
-					t.Fatalf("the wait for the copied buckets = %v, want nil once the bucket is there", err)
-				}
-				return nil, true
-			default:
-			}
-			armed := fake.Armed()
-			if len(armed) > 0 {
-				t.Fatalf("the wait asks again at %v with its bucket there and the client on a new connection, want it ended:\n%s", armed, logs.String())
-			}
-			return armed, false
-		})
-	})
 
 	t.Run("a store's open", func(t *testing.T) {
 		t.Parallel()
@@ -130,17 +86,17 @@ func TestEachTryOfAStartStepUsesTheClientsCurrentConnection(t *testing.T) {
 		if err != nil {
 			t.Fatalf("create the CI copies stream: %v", err)
 		}
-		relay := startSubjectStallRelay(t, uri)
-		relay.stall(subject)
+		relay := parttest.StartStallRelay(t, uri)
+		relay.Stall(subject)
 		logs := &cmdtest.LockedBuffer{}
 		logger := logging.NewWithWriter("test-machine", logs)
-		client := parttest.ConnectOn(t, relay.relayed, logger)
+		client := parttest.ConnectOn(t, relay.Relayed, logger)
 		done := make(chan *cirun.CopyEpoch, 1)
 		go func() {
 			done <- cirun.OpenCopyEpoch(t.Context(), cirun.CopyEpochConfig{Start: startup.New(startup.Config{Logger: logger}), Client: client, Logger: logger})
 		}()
-		testwait.Next(t, "the first try's read to reach NATS", &relay.swallowed, func(read string) bool { return read == subject })
-		relay.stall()
+		testwait.Next(t, "the first try's read to reach NATS", &relay.Swallowed, func(read string) bool { return read == subject })
+		relay.Stall()
 		parttest.ReplaceConnection(t, client)
 		epoch, opened := testwait.Within(done, triesOnTheNewConnectionWithin)
 		if !opened {

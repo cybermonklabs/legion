@@ -587,13 +587,8 @@ func ControllerRoleToken(project string) string {
 	return ${controllerRoleToken}
 }
 
-// MessageNotSentPrefix opens the error of the 503 with which POST /v1/messages/send and POST
-// /v1/messages/publish say that nothing was stored: the message failed before it reached the stream, the
-// stream was full or does not capture its topic (bus.ErrSubjectNotDeployed), or what the listener had to
-// read before it could send gave no answer. The same message may be sent again. Generated from
-// MESSAGE_NOT_SENT_PREFIX in packages/contracts, which envoy-client's transport reads to tell this answer
-// from a 5xx after which the message may have been stored, so the listener and the client cannot word it
-// apart.
+// MessageNotSentPrefix opens the error of a 503 that says that this send stored nothing, so the same
+// message may be sent again. Generated from MESSAGE_NOT_SENT_PREFIX in packages/contracts.
 const MessageNotSentPrefix = ${JSON.stringify(MESSAGE_NOT_SENT_PREFIX)}
 
 // DeliveryDuplicateWindow is how long a repeated delivery is recognised as a duplicate, by the
@@ -1535,11 +1530,10 @@ const ListenerCallTimeout = ${LISTENER_CALL_TIMEOUT_MS} * time.Millisecond
 const ListenerCallRetryDelay = ${LISTENER_CALL_RETRY_DELAY_MS} * time.Millisecond
 const ListenerCallAttempts = ${LISTENER_CALL_ATTEMPTS}
 
-// BusUnansweredPrefix opens the error of the 503 the listener answers when its message bus did not
-// answer a request, except a send that stored nothing for certain, which opens with
-// MessageNotSentPrefix. Generated from
-// BUS_UNANSWERED_PREFIX in packages/contracts, which envoy-client's isBusUnanswered reads, so the
-// words the listener writes and the words a client tells that answer by cannot drift apart.
+// BusUnansweredPrefix opens the error of a 503 that says that the message bus did not answer, so nobody
+// knows whether the request was carried out. A send that certainly stored nothing opens with
+// MessageNotSentPrefix, and a send whose earlier attempt is still being stored has a prefix of its own.
+// Generated from BUS_UNANSWERED_PREFIX in packages/contracts.
 const BusUnansweredPrefix = ${JSON.stringify(BUS_UNANSWERED_PREFIX)}
 
 // DispatchLoginHeader is the request header a page puts on every write it makes, naming the login

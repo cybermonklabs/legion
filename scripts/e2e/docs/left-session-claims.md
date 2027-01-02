@@ -2,7 +2,7 @@
 
 - `left-session-claims.sh`
 
-  the daemon releases the Dispatch claim of a session it has left behind, a move out of the workflow releases the claim of its tree's session, and a release that leaves a claim says why in the issue's record (dispatch://INFRA-3144's `c-live-proof`), driven against the real Dispatch server and the real Envoy listener this checkout builds, on a database of its own with its events and the listener on a `nats-server` of the run's own, and the whole daemon booted with `dispatch_url` at it, over a PostgreSQL the caller names, through the real `dispatch` CLI:
+  the daemon releases the Dispatch claim of a session it has left behind, a move out of the workflow releases the claim of its tree's session, and a release that leaves a claim says why in the issue's record (dispatch://INFRA-3144's `c-live-proof`), driven against the real Dispatch server and the real Envoy listener this checkout builds, on a database of its own with its events and the listener on a NATS server in the driver's process, and the whole daemon booted with `dispatch_url` at it, over a PostgreSQL the caller names, through the real `dispatch` CLI:
   after the controller's `fresh_session`, an architect session the listener has dropped loses its claim of the root to an `issue.released` under the daemon's own session;
   a move to `backlog` releases the claim of the tree's session the same way, and the issue's record names no `claimLeft`;
   a move to `backlog` leaves a person's claim, and the record names `claimLeft` with holder `user:smoke` and reason `person`, which the record route serves no caller below the `claim-left` contract entry.
@@ -28,11 +28,13 @@ before them the script refuses a host with no `bun` or no `node_modules` (`requi
 | `driver` | a test binary of `TestLeftSessionClaimsLive` (`internal/daemon/left_session_claims_live_test.go`, `-tags e2e`) |
 | `proof` | the three steps below, each printing what it drove and what it read back between its own `== <name>` and `ok <name>`, or `FAIL <name> at <assertion>` |
 
-The rig is the person-handover proofs' (`internal/daemon/person_handover_scratch_dispatch_test.go`), with `newPersonHandoverRigOn` at the script's broker and checkout:
+The rig is the person-handover proofs' (`internal/daemon/person_handover_scratch_dispatch_test.go`), with `newPersonHandoverRigOn` at the script's checkout and at a broker of the driver's own:
 the real Dispatch server `packages/envoy` builds, with the agent token the daemon's `dispatch_token_file` carries, the trusted identity header a person's act goes through, its events on the broker and a database of its own;
 and the daemon in the driver's process, booted through `run` with `dispatch_url` at that server, reading those events, on a database of its own, with a cap of three and the design gate off, so a root's design gate opens with no approval.
+The driver starts that broker in its own process (`testnats.StartEndingServiceLogins`), and it ends the logins of services, as the role service requires.
+The script's `nats-server` carries nothing of the proof: its address in `LEGION_E2E_NATS_URL` only tells the driver that a script runs it.
 Dispatch judges a session's claim by that session's record in the Envoy registry, which it reads from the listener by id, and refuses to judge one whose listener does not answer (`ClaimBlockedBy` and `FetchHolderLiveness` in `packages/envoy/internal/dispatch/api/issues/issuekit/issue_claim.go`).
-So the driver starts the Envoy listener `packages/envoy` builds on the same broker first (`startIdleRigListener`), and starts Dispatch with `ENVOY_URL` at it.
+So the driver starts the Envoy listener `packages/envoy` builds on the driver's broker first (`startIdleRigListener`), and starts Dispatch with `ENVOY_URL` at it.
 A session comes up as a pane's plugins bring it up: registered with the daemon (`POST /legion/v1/claims/register`) under a session the step names, then on the broker, where it opens its stream and writes its presence, which the listener then reads `live`.
 Its process ends as it takes that presence back, after which `GET /v1/registry/<id>?include=unresponsive`, the read Dispatch makes, answers 404, and Dispatch reads the session gone.
 Each claim of a session is the real `dispatch` CLI (`bun packages/envoy-client/bin/dispatch.ts`) run as that session, as [`handoff-records.sh`](./handoff-records.md#handoff-recordssh) runs it;

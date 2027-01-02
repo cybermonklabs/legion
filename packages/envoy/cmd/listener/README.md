@@ -28,7 +28,7 @@ What they share is at the message servers:
 - `envoy_ci_state` holds the record of each pull request commit's checks.
   A listener claims a settlement in that record before it publishes it, so two listeners publish one result.
 
-- Dispatch's answers to the questions on those checks come through one durable consumer, `listener-ci-repairs`, which every listener reads (`ci_repairs.go`).
+- Dispatch's answers to the questions on those checks come through one durable consumer, `listener-ci-repairs`, which every listener reads (`internal/listener/cirun/ci_repairs.go`).
   Each answer reaches one of them.
 
 - `envoy_merge_state` holds what the listeners know of each followed pull request.
@@ -42,7 +42,7 @@ What a session is, whether it runs and which topics it follows, the listener rea
 Who holds a role, it asks the role service.
 It keeps no store of its own for either (`internal/programcalls`).
 
-Dispatch's requests over NATS reach one of the listeners that have `ENVOY_DISPATCH_ENDPOINTS=on`, through a queue group (`dispatch_endpoints.go`).
+Dispatch's requests over NATS reach one of the listeners that have `ENVOY_DISPATCH_ENDPOINTS=on`, through a queue group (`internal/listener/dispatchendpoints`).
 
 ### Graceful stop order
 
@@ -67,7 +67,7 @@ A stop takes at most 23 s, so give the pod a `terminationGracePeriodSeconds` of 
 
 ## Start: what ends it and what it waits out
 
-From `main` until `/v1` serves, each failure of the start falls in one of three groups, by what decides it (`start_rule.go`).
+From `main` until `/v1` serves, each failure of the start falls in one of three groups, by what decides it (`internal/listener/startup/start_rule.go`).
 This section is the one statement of that rule; the code and the other guides point here.
 A failure that fits more than one group is judged in one order at every step: a credential still refused at the connect's last try, an answer from the cluster's state, the grant's refusal, a connection limit, a NATS that does not answer, the account's or the server's state, another stream holding the subjects of a bucket or the notification stream, then anything else (`startStep.classify`).
 One check is asked before that order, at the CI events stream's step alone (`startHook`): a missing stream with `ENVOY_STREAMS_OPERATOR_MADE=1`.
@@ -159,7 +159,7 @@ ECS replaces an `aws:WebhookListener` task whose health check keeps failing: tha
   While the start waits out a refused credential (`nats credential refused: …`); and once the listener serves, when a NATS flush fails (`nats unavailable`) or the watcher of `envoy_ci_state` has stopped (`CI KV watcher unavailable: …`).
 
 Every answer carries `oidc` and `google`: `false` until the listener has read that token issuer, `true` after, `null` for a pair not configured.
-They never decide the status (`issuer_health.go`).
+They never decide the status (`internal/listener/callers/issuer_health.go`).
 With `ENVOY_DISPATCH_ENDPOINTS=on` it also carries `dispatch_endpoints`: whether the server holds the listener's subscriptions to Dispatch's requests, which does not decide the status either.
 A listener that has not read an issuer yet answers that issuer's tokens `503` with `Retry-After: 1` and the code `identity_unchecked` (`refuseIdentityToken`), a check made in `apiAuth` before any route runs.
 

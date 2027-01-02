@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -10,33 +9,12 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/listener/healthtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-type readyzAnswer struct {
-	code   int
-	status string
-	err    string
-}
-
-func readReadyz(t *testing.T, response *http.Response) readyzAnswer {
-	t.Helper()
-	defer response.Body.Close()
-	var body struct {
-		Status string `json:"status"`
-		Error  string `json:"error"`
-	}
-	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
-		return readyzAnswer{code: response.StatusCode, status: fmt.Sprintf("no JSON body: %v", err)}
-	}
-	if got := response.Header.Get("Content-Type"); got != "application/json" {
-		t.Errorf("/readyz Content-Type = %q, want application/json", got)
-	}
-	return readyzAnswer{code: response.StatusCode, status: body.Status, err: body.Error}
-}
-
-func getReadyz(t *testing.T, ctx context.Context, p *listenerProcess, what string) readyzAnswer {
+func getReadyz(t *testing.T, ctx context.Context, p *listenerProcess, what string) healthtest.Readyz {
 	t.Helper()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(p.port)+"/readyz", nil)
 	if err != nil {
@@ -46,7 +24,7 @@ func getReadyz(t *testing.T, ctx context.Context, p *listenerProcess, what strin
 	if err != nil {
 		t.Fatalf("GET /readyz %s: %v\n%s", what, err, p.Output.String())
 	}
-	return readReadyz(t, response)
+	return healthtest.ReadReadyz(t, response)
 }
 
 func TestHealthzReadyzOfTheListenerBinaryAnswers200OnlyOnceV1Serves(t *testing.T) {
@@ -60,9 +38,9 @@ func TestHealthzReadyzOfTheListenerBinaryAnswers200OnlyOnceV1Serves(t *testing.T
 	starting := 0
 	testwait.Until(t, "/readyz to answer 200 serving", func() (string, bool) {
 		switch got := getReadyz(t, ctx, listener, "before /v1 serves"); got {
-		case readyzAnswer{code: http.StatusServiceUnavailable, status: "starting"}:
+		case healthtest.Readyz{Code: http.StatusServiceUnavailable, Status: "starting"}:
 			starting++
-		case readyzAnswer{code: http.StatusOK, status: "serving"}:
+		case healthtest.Readyz{Code: http.StatusOK, Status: "serving"}:
 			return "", true
 		default:
 			t.Fatalf("/readyz answered %+v, want 503 starting or 200 serving", got)
@@ -88,10 +66,10 @@ func TestHealthzReadyzAnswers503WhileTheBusIsDownAndServingOnceItIsBack(t *testi
 	listener := startListenerProcess(t, promptListenerBinary(t), uri, "readyz-bus-cut", "ENVOY_INSTANCE_ID="+instance)
 	listener.waitHealthy(t)
 	ctx := testwait.Context(t)
-	starting := readyzAnswer{code: http.StatusServiceUnavailable, status: "starting"}
-	serving := readyzAnswer{code: http.StatusOK, status: "serving"}
-	unavailable := readyzAnswer{code: http.StatusServiceUnavailable, status: "unavailable", err: "nats unavailable"}
-	until := func(what string, want, before readyzAnswer) {
+	starting := healthtest.Readyz{Code: http.StatusServiceUnavailable, Status: "starting"}
+	serving := healthtest.Readyz{Code: http.StatusOK, Status: "serving"}
+	unavailable := healthtest.Readyz{Code: http.StatusServiceUnavailable, Status: "unavailable", Err: "nats unavailable"}
+	until := func(what string, want, before healthtest.Readyz) {
 		t.Helper()
 		testwait.Until(t, fmt.Sprintf("/readyz %s to answer %+v", what, want), func() (string, bool) {
 			got := getReadyz(t, ctx, listener, what)

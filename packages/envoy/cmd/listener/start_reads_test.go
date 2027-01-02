@@ -19,8 +19,8 @@ func TestAStartReadThatIsNotAnsweredWaits(t *testing.T) {
 	t.Parallel()
 	const stream = "ENVOY_CI_COPIES"
 	uri := testnats.URL(t)
-	relay := startSubjectStallRelay(t, uri)
-	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), relay.relayed, "box-copies-unanswered", ciLaneListenerEnv("ENVOY_GITHUB_CI_COPIES=on")...)
+	relay := parttest.StartStallRelay(t, uri)
+	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), relay.Relayed, "box-copies-unanswered", ciLaneListenerEnv("ENVOY_GITHUB_CI_COPIES=on")...)
 	testwait.WithinPolling(t, testwait.Bounded(t, time.Hour, 30*time.Second), 200*time.Millisecond,
 		"the start to wait for its copied buckets, which come before the read", func() bool {
 			code, status, missing := healthzMissing(t, listener.port)
@@ -28,9 +28,9 @@ func TestAStartReadThatIsNotAnsweredWaits(t *testing.T) {
 		})
 
 	const subject = "$JS.API.STREAM.INFO." + stream
-	relay.stall(subject)
+	relay.Stall(subject)
 	listenertest.Provision(t, uri, nil)
-	testwait.Next(t, "the start's read of "+stream+" to reach NATS", &relay.swallowed, func(read string) bool { return read == subject })
+	testwait.Next(t, "the start's read of "+stream+" to reach NATS", &relay.Swallowed, func(read string) bool { return read == subject })
 	const line = "CI copies stream read failed; retrying"
 	const while = "NATS left its read of " + stream + " unanswered"
 	failures := func() []map[string]any {
@@ -46,6 +46,6 @@ func TestAStartReadThatIsNotAnsweredWaits(t *testing.T) {
 	}
 	requireLiveAndStarting(t, listener, while)
 
-	relay.stall()
+	relay.Stall()
 	listener.waitHealthy(t)
 }

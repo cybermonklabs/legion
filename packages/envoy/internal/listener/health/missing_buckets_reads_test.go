@@ -1,4 +1,4 @@
-package main
+package health
 
 import (
 	"context"
@@ -30,8 +30,8 @@ func TestABucketStaysMissingThroughAFailedReadUntilAReadFindsIt(t *testing.T) {
 	}
 	logs := &cmdtest.LockedBuffer{}
 	logger := logging.NewWithWriter("test-machine", logs)
-	missing := &missingBuckets{}
-	buckets := listenerCopiedBuckets(true)
+	missing := &MissingBuckets{}
+	buckets := CopiedBuckets(true)
 
 	checkCopiedBuckets(context.Background(), logger, js, buckets, missing)
 	if got := missing.list(); !slices.Equal(got, []string{bus.CIStateBucket}) {
@@ -85,7 +85,7 @@ func TestTheBucketReadsRunTogetherAndEndWithTheirContext(t *testing.T) {
 		t.Fatalf("jetstream: %v", err)
 	}
 	buckets := bus.CopiedBuckets()
-	missing := &missingBuckets{}
+	missing := &MissingBuckets{}
 	missing.observe(bucketReads{missing: []string{bus.CIStateBucket}})
 	logs := &cmdtest.LockedBuffer{}
 	ctx, cancel := context.WithCancel(context.Background())

@@ -1,4 +1,4 @@
-package main
+package health
 
 import (
 	"context"
@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/listener/healthtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -35,11 +36,11 @@ func TestABucketDeletedBetweenTheStartsWaitAndItsOpenHoldsTheStart(t *testing.T)
 	}
 	logs := &cmdtest.LockedBuffer{}
 	logger := logging.NewWithWriter("test-machine", logs)
-	missing := &missingBuckets{}
+	missing := &MissingBuckets{}
 	clk := clocktest.New(time.Now())
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	wait := func() error {
-		return awaitCopiedBucketsOn(ctx, logger, func() natsgo.JetStreamContext { return js }, listenerCopiedBuckets(true), missing, clk)
+		return awaitCopiedBucketsOn(ctx, logger, func() natsgo.JetStreamContext { return js }, CopiedBuckets(true), missing, clk)
 	}
 	if err := wait(); err != nil {
 		t.Fatalf("the start's wait with the bucket there: %v", err)
@@ -52,7 +53,7 @@ func TestABucketDeletedBetweenTheStartsWaitAndItsOpenHoldsTheStart(t *testing.T)
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		store, err := openExisting(wait, func() (*cistore.Store, error) {
+		store, err := OpenExisting(wait, func() (*cistore.Store, error) {
 			store, err := cistore.Open(ctx, conn, logger, cistore.WithReplicas(1))
 			tries <- err
 			return store, err
@@ -82,7 +83,7 @@ func TestABucketDeletedBetweenTheStartsWaitAndItsOpenHoldsTheStart(t *testing.T)
 	if len(tries) != 0 {
 		t.Fatal("the store was opened again while its bucket was missing, want the open to wait")
 	}
-	requireBucketMissing(t, js, bus.CIStateBucket, "while the open waits")
+	healthtest.RequireBucketMissing(t, js, bus.CIStateBucket, "while the open waits")
 	if !strings.Contains(logs.String(), missingBucketLine) {
 		t.Fatalf("the wait never logged %q:\n%s", missingBucketLine, logs.String())
 	}

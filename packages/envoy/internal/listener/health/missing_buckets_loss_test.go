@@ -1,4 +1,4 @@
-package main
+package health
 
 import (
 	"context"
@@ -27,7 +27,7 @@ func TestACopiedBucketReadLostWithItsConnectionIsReadAgainAtTheNextTick(t *testi
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	missing := &missingBuckets{}
+	missing := &MissingBuckets{}
 	logs := &logtest.Buffer{}
 	logger := logging.NewWithWriter("test-machine", logs)
 	checkCopiedBuckets(context.Background(), logger, js, []string{bucket}, missing)

@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/listener/dispatchendpoints"
+	"github.com/sjawhar/envoy/internal/listener/health"
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
@@ -33,13 +35,13 @@ type listenerParts struct {
 	server         *http.Server
 	profile        *http.Server
 	client         *bus.Client
-	caches         []listenerCache
+	caches         []health.Cache
 	loops          []<-chan struct{}
 	stopCheckWaits context.CancelFunc
 	stopPasses     context.CancelFunc
 	stopPushes     context.CancelFunc
 	stopPrograms   context.CancelFunc
-	endpoints      *dispatchEndpoints
+	endpoints      *dispatchendpoints.Endpoints
 	stopIntake     context.CancelFunc
 	intakeDone     <-chan struct{}
 	stopMonitor    context.CancelFunc
@@ -77,7 +79,7 @@ func stopListener(logger *logging.Logger, parts listenerParts) {
 	if err := parts.server.Shutdown(ctx); err != nil {
 		logger.Warn("http shutdown error", slog.String("error", err.Error()))
 	}
-	parts.endpoints.stop(ctx)
+	parts.endpoints.Stop(ctx)
 	if parts.stopPrograms != nil {
 		parts.stopPrograms()
 	}
@@ -96,7 +98,7 @@ func stopListener(logger *logging.Logger, parts listenerParts) {
 		}
 	}
 	for _, c := range parts.caches {
-		c.cache.StopWatch()
+		c.StopWatch()
 	}
 	if err := parts.client.Drain(stopClientDrain); err != nil {
 		logger.Warn("nats drain error", slog.String("error", err.Error()))

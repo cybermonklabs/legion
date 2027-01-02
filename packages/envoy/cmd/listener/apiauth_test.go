@@ -13,7 +13,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/listener/callers"
 	"github.com/sjawhar/envoy/internal/listener/callerstest"
+	"github.com/sjawhar/envoy/internal/listener/health"
 	"github.com/sjawhar/envoy/internal/listener/parttest"
+	"github.com/sjawhar/envoy/internal/listener/startup"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -101,8 +103,9 @@ func TestAPIAuthAndHealthzServeWhileGoogleDiscoveryFails(t *testing.T) {
 		handler.ServeHTTP(recorder, callerstest.BearerRequest("/v1/sessions", "Bearer "+bearer))
 		return recorder
 	}
-	var starting atomic.Pointer[listenerDeps]
-	healthz := healthzHandler(&starting, nil, func(health *listenerwire.Health) { callers.IssuerHealth(auth, health) })
+	var starting atomic.Pointer[health.Parts]
+	healthz := http.NewServeMux()
+	health.RegisterProbeRoutes(healthz, &starting, nil, startup.New(startup.Config{Logger: auth.Logger}), func(health *listenerwire.Health) { callers.IssuerHealth(auth, health) })
 	wantIssuers := func(oidcRead, googleRead bool) {
 		t.Helper()
 		recorder := httptest.NewRecorder()

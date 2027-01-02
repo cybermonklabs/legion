@@ -1,12 +1,8 @@
-["TestACacheLeftOnAReplacedConnectionIsStillRebuiltBySelfHealth"]	270
-["TestACopiedBucketReadLostWithItsConnectionIsReadAgainAtTheNextTick"]	270
 ["TestADefaultListenerOnASingleServerCreatesEverythingAtOneCopyAndItsNextStartWritesNothing"]	270
 ["TestAGitHubBodyReadFailureIsLogged"]	270
-["TestAKVPingARunningClientsCloseCutOffIsUnhealthy"]	270
 ["TestAListenerWithTheCILaneUnsetPublishesWhatItPublishedBefore"]	270
 ["TestAListenerWithoutAGitHubRouteLeavesTheCIBucketAlone"]	270
 ["TestAListenerWithoutTheRegistryGrantServesAndAnswersItsRoutes503"]	270
-["TestAMissingBucketDoesNotHideAnotherFailureFromHealthz"]	270
 ["TestAProjectedTokenOfASilentKeySetIsAnswered503"]	270
 ["TestARequestBodyOverTheLimitIsRefused"]	270
 ["TestASlackBodyStillHasTheServersReadTimeout"]	270
@@ -16,7 +12,6 @@
 ["TestBrokerTokenBindsEveryWriteRouteToTheSessionItNames"]	270
 ["TestEveryAdmittedRequestCountsItsCredential"]	270
 ["TestEveryWebhookRouteReadsAgainstTheListenersOneBodyBudget"]	270
-["TestHealthzReadyzAnswersAFrozenBus503AtItsBudget"]	270
 ["TestHealthzReadyzOfTheListenerBinaryAnswers200OnlyOnceV1Serves"]	270
 ["TestListenerProxyPortKeepsInheritedIPv6WildcardMode"]	270
 ["TestListenerProxyPortPreservesCloseWrite"]	270
@@ -30,13 +25,7 @@
 ["TestNoBrokerTokenWritesTheLegionAgentRegistry"]	270
 ["TestRenameFansOutUnderTheFormerName"]	270
 ["TestRenameUnsetPublishesTheCurrentNameAlone"]	270
-["TestRunSelfHealthMonitor_ExitsAfterThreeRebuildsThatLeaveAFault"]	270
-["TestRunSelfHealthMonitor_KeepsRunningThroughFaultsEachRebuildRepairs"]	270
-["TestRunSelfHealthMonitor_RebuildsTerminalWatcher"]	270
-["TestRunSelfHealthMonitor_ShutdownCutProbeLogsNothing"]	270
-["TestRunSelfHealthMonitor_TakesNoTickOnceStopped"]	270
 ["TestSlackAnswerClockExpiresWithoutMovingItsSignatureClock"]	270
-["TestTheBucketReadsRunTogetherAndEndWithTheirContext"]	270
 ["TestTheHubsTailnetEntranceRefusesACallerWithoutABrokerTokenUnlessTheFlagKeepsItOpen"]	270
 ["TestTheLegionDaemonsRegistryWritesAreTakenByTheRealMux"]	270
 ["TestTheListenerBinaryHoldsProjectedTokensToItsListAndCountsThem"]	270

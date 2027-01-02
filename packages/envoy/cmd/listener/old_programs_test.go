@@ -62,7 +62,7 @@ func TestAProgramTooOldToReceiveMessagesIsToldWhatToInstallWhateverTheListenersS
 	}
 
 	routes := http.NewServeMux()
-	registerV1Routes(routes, &listenerDeps{}, logger)
+	registerV1Routes(routes, v1Parts{}, logger)
 	gate.Open(routes)
 	wantTold("that serves, with a wrong credential", "a-retired-token")
 	wantTold("that serves, with the right credential", listenerTestToken)

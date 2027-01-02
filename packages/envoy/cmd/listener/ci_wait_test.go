@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/listener/callers"
 	"github.com/sjawhar/envoy/internal/listener/callerstest"
+	"github.com/sjawhar/envoy/internal/listener/checkwait"
 	"github.com/sjawhar/envoy/internal/listener/checkwaittest"
 	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -57,7 +58,6 @@ func TestCIWaitDrainsHTTPWhenAnAccountReadStalls(t *testing.T) {
 			defer cancelShutdown()
 			var logs logtest.Buffer
 			logger := logging.NewWithWriter("ci-wait-account-shutdown", &logs)
-			deps := &listenerDeps{client: client, checkWaitShutdown: shutdown}
 			broker := ciphertokentest.NewStubBroker(t)
 			caller := ciphertokentest.NewCaller(t)
 			grant := callerstest.SessionAnswer("ses_wait_shutdown", "caller@example.com", caller.JKT())
@@ -67,7 +67,7 @@ func TestCIWaitDrainsHTTPWhenAnAccountReadStalls(t *testing.T) {
 			auth := callers.Auth{Logger: logger}
 			auth.Brokers = listenerBrokerTokensOver(t, broker.Server.URL, &callerstest.ProofsInMemory{}, func(opts *ciphertoken.Options) { opts.Account = account })
 			mux := http.NewServeMux()
-			registerV1Routes(mux, deps, logger)
+			registerV1Routes(mux, v1Parts{checkWait: checkwait.Config{Client: client, Logger: logger, Stopping: shutdown}}, logger)
 			server := httptest.NewServer(callers.Admit(auth, mux))
 			t.Cleanup(server.Close)
 			t.Cleanup(func() { close(account.release) })

@@ -1,4 +1,4 @@
-package main
+package health
 
 import (
 	"io"
@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/listener/healthtest"
 	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/listener/startup"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -24,18 +25,18 @@ import (
 func TestHealthzReadyzAnswers503UntilTheV1GateOpens(t *testing.T) {
 	t.Parallel()
 	gate := startup.NewGate("v1", logging.NewWithWriter("test-machine", io.Discard))
-	var served atomic.Pointer[listenerDeps]
-	handler := readyzHandler(gate, &served)
-	get := func() readyzAnswer {
+	var served atomic.Pointer[Parts]
+	handler := ReadyzHandler(gate, &served)
+	get := func() healthtest.Readyz {
 		recorder := httptest.NewRecorder()
 		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/readyz", nil))
-		return readReadyz(t, recorder.Result())
+		return healthtest.ReadReadyz(t, recorder.Result())
 	}
-	if got := get(); got != (readyzAnswer{code: http.StatusServiceUnavailable, status: "starting"}) {
+	if got := get(); got != (healthtest.Readyz{Code: http.StatusServiceUnavailable, Status: "starting"}) {
 		t.Errorf("/readyz while /v1 is closed = %+v, want 503 starting", got)
 	}
 	gate.Open(http.NewServeMux())
-	if got := get(); got != (readyzAnswer{code: http.StatusServiceUnavailable, status: "starting"}) {
+	if got := get(); got != (healthtest.Readyz{Code: http.StatusServiceUnavailable, Status: "starting"}) {
 		t.Errorf("/readyz once the gate is open, before /v1's dependencies are published = %+v, want 503 starting", got)
 	}
 	client, err := bus.Connect([]string{testnats.URL(t)}, bus.WithName(t.Name()))
@@ -43,8 +44,8 @@ func TestHealthzReadyzAnswers503UntilTheV1GateOpens(t *testing.T) {
 		t.Fatalf("connect the listener's bus: %v", err)
 	}
 	t.Cleanup(client.Close)
-	served.Store(&listenerDeps{client: client})
-	if got := get(); got != (readyzAnswer{code: http.StatusOK, status: "serving"}) {
+	served.Store(&Parts{Client: client})
+	if got := get(); got != (healthtest.Readyz{Code: http.StatusOK, Status: "serving"}) {
 		t.Errorf("/readyz once /v1 is open and its bus answers = %+v, want 200 serving", got)
 	}
 }
@@ -69,20 +70,20 @@ func TestHealthzReadyzAnswers503UntilTheCICacheServesOnceAndThenStaysServingThro
 		kvwatch.WithNow(watchClock.Now), kvwatch.WithRequestWait(parttest.UntilGiveUp(t)))
 	gate := startup.NewGate("v1", logger)
 	gate.Open(http.NewServeMux())
-	var served atomic.Pointer[listenerDeps]
-	served.Store(&listenerDeps{client: client, ciStore: ci})
-	handler := readyzHandler(gate, &served)
-	get := func() readyzAnswer {
+	var served atomic.Pointer[Parts]
+	served.Store(&Parts{Client: client, CIStore: ci})
+	handler := ReadyzHandler(gate, &served)
+	get := func() healthtest.Readyz {
 		recorder := httptest.NewRecorder()
 		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/readyz", nil))
-		return readReadyz(t, recorder.Result())
+		return healthtest.ReadReadyz(t, recorder.Result())
 	}
-	serving := readyzAnswer{code: http.StatusOK, status: "serving"}
+	serving := healthtest.Readyz{Code: http.StatusOK, Status: "serving"}
 
 	if ci.CacheServable() {
 		t.Fatal("the CI cache is servable with its first fill held, so this test covers nothing")
 	}
-	if got, want := get(), (readyzAnswer{code: http.StatusServiceUnavailable, status: "starting", err: "ci cache refilling"}); got != want {
+	if got, want := get(), (healthtest.Readyz{Code: http.StatusServiceUnavailable, Status: "starting", Err: "ci cache refilling"}); got != want {
 		t.Fatalf("/readyz with /v1 open and the bus answering before the CI cache's first fill = %+v, want %+v", got, want)
 	}
 
@@ -113,13 +114,13 @@ func TestHealthzReadyzAnswersAFrozenBus503AtItsBudget(t *testing.T) {
 	gate := startup.NewGate("v1", logging.NewWithWriter("test-machine", io.Discard))
 	gate.Open(http.NewServeMux())
 	fake := clocktest.New(time.Unix(0, 0))
-	var served atomic.Pointer[listenerDeps]
-	served.Store(&listenerDeps{client: client, clock: fake})
-	handler := readyzHandler(gate, &served)
+	var served atomic.Pointer[Parts]
+	served.Store(&Parts{Client: client, clock: fake})
+	handler := ReadyzHandler(gate, &served)
 	serve := func() <-chan *httptest.ResponseRecorder {
 		return routeAnswer(t, handler, httptest.NewRequest(http.MethodGet, "/readyz", nil))
 	}
-	if got := readReadyz(t, testwait.Receive(t, "/readyz with the bus answering", serve()).Result()); got != (readyzAnswer{code: http.StatusOK, status: "serving"}) {
+	if got := healthtest.ReadReadyz(t, testwait.Receive(t, "/readyz with the bus answering", serve()).Result()); got != (healthtest.Readyz{Code: http.StatusOK, Status: "serving"}) {
 		t.Fatalf("/readyz with the bus answering = %+v, want 200 serving", got)
 	}
 
@@ -131,8 +132,8 @@ func TestHealthzReadyzAnswersAFrozenBus503AtItsBudget(t *testing.T) {
 		t.Fatalf("/readyz with the bus frozen armed %v on the listener's clock, want its budget alone, due at its arrival plus %s: %v", armed, healthzBudget, budgetEnd)
 	}
 	fake.Set(budgetEnd)
-	want := readyzAnswer{code: http.StatusServiceUnavailable, status: "unavailable", err: "nats unavailable"}
-	if got := readReadyz(t, testwait.Receive(t, "/readyz with the bus frozen to answer at its budget", answered).Result()); got != want {
-		t.Fatalf("/readyz with the bus frozen = %+v, want 503 unavailable with the error %q", got, want.err)
+	want := healthtest.Readyz{Code: http.StatusServiceUnavailable, Status: "unavailable", Err: "nats unavailable"}
+	if got := healthtest.ReadReadyz(t, testwait.Receive(t, "/readyz with the bus frozen to answer at its budget", answered).Result()); got != want {
+		t.Fatalf("/readyz with the bus frozen = %+v, want 503 unavailable with the error %q", got, want.Err)
 	}
 }
