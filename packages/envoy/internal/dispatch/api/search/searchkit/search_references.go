@@ -81,7 +81,7 @@ func (s *Server) searchReferences(ctx context.Context, parameters SearchParamete
 			err = SearchFailed(ctx, SearchEndedAt(err, bound))
 		}
 	}()
-	reads, viewer, err := s.openSnapshot(ctx, s.SearchReads(parameters).within(bound), searchReferencesScan...)
+	reads, viewer, err := s.openSnapshot(ctx, s.SearchReads(ctx, parameters).within(bound), searchReferencesScan...)
 	if err != nil {
 		return displaymodel.SearchResponse{}, false, err
 	}
