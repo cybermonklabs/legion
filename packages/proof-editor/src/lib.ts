@@ -150,6 +150,7 @@ import {
   blockSchemaPlugins,
   codeBlockSchemaExt,
   configureDispatchLinks,
+  coveredCellsWrittenSchema,
   dispatchMarkPlugins,
   frontmatterSchema,
   linkedImagePastePlugin,
@@ -193,7 +194,6 @@ import {
 import type { EditorReferences } from "./reference-titles";
 import { applyParseRemarkPlugins } from "./remark-plugins";
 import { type ScrollerLabels, scrollerNamesPlugin } from "./scroller-names";
-import { readAsStored, withoutUnstoredMarks } from "./stored-reading";
 import {
   connectWithLocalUndo,
   connectWithSharedUndo,
@@ -203,6 +203,7 @@ import {
   withLocalUndoKeys,
   withSharedUndoKeys,
 } from "./shared-undo";
+import { readAsStored, withoutUnstoredMarks } from "./stored-reading";
 import { tabStaysPlugin } from "./tab-stays";
 import {
   liveTableCellSchemas,
@@ -599,6 +600,7 @@ async function theConstruction(
     .use(transfersPlugin)
     .use(blockIdPlugins)
     .use(sublistOnMarkerLineSchema)
+    .use(coveredCellsWrittenSchema)
     .use(liveTableCellSchemas)
     .use(noneInHeaderCells)
     .use(history)

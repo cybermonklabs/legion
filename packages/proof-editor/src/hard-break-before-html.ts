@@ -39,7 +39,7 @@ function interruptsParagraph(html: string, alone: boolean): boolean {
   );
 }
 
-function indexIn(parent: Parent, node: Break | Html, state: State): number {
+export function indexIn(parent: Parent, node: unknown, state: State): number {
   const index = state.indexStack[state.indexStack.length - 1] ?? -1;
   return parent.children[index] === node
     ? index
@@ -165,7 +165,11 @@ function engineKeepsLine(above: string, line: string): boolean {
   return rest.length === 0 && paragraph?.type === "paragraph" && paragraph.position?.end.line === 3;
 }
 
-function changesParagraph(line: string, above: string | undefined, quoted: boolean): boolean {
+export function changesParagraph(
+  line: string,
+  above: string | undefined,
+  quoted: boolean
+): boolean {
   return (
     opensGoldmarkOnlyBlock(line, true) ||
     (quoted && goReadsAsDirective(line)) ||
