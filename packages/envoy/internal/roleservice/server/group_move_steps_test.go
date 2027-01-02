@@ -236,8 +236,9 @@ func (b *moveBench) runs(t *testing.T, m *rolemove.Mover, stops func(rolemove.De
 		if d.Cause != "" {
 			t.Logf("the mover to the %s: %s", m.State.Goal, d.Cause)
 		}
-		if wait := time.Until(d.Until); wait > 0 {
-			if m.State.Step == rolemove.StepAhead && paced != m.State.Own.Number {
+		wait := time.Until(d.Until)
+		if m.State.Step == rolemove.StepAhead && (wait > 0 || len(d.Actions) > 0) {
+			if paced != m.State.Own.Number {
 				paced = m.State.Own.Number
 				b.helper.note = m.State.Own
 				if b.open {
@@ -247,7 +248,12 @@ func (b *moveBench) runs(t *testing.T, m *rolemove.Mover, stops func(rolemove.De
 				}
 				b.open = true
 			}
-			b.passes(t, m, time.Until(d.Until))
+			if len(d.Actions) > 0 {
+				b.passes(t, m, longestCopyAhead)
+			}
+		}
+		if wait = time.Until(d.Until); wait > 0 {
+			b.passes(t, m, wait)
 		}
 		if len(d.Actions) > 0 {
 			m.Act(ctx)
@@ -267,7 +273,10 @@ func (b *moveBench) runs(t *testing.T, m *rolemove.Mover, stops func(rolemove.De
 	}
 }
 
-const longestRealWait = 2 * time.Second
+const (
+	longestRealWait  = 2 * time.Second
+	longestCopyAhead = time.Minute
+)
 
 func (b *moveBench) passes(t *testing.T, m *rolemove.Mover, wait time.Duration) {
 	t.Helper()
