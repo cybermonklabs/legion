@@ -486,6 +486,30 @@ class JudgeTest(unittest.TestCase):
         self.assertEqual(sum(call["model"] == second for call in self.calls), 3)
         self.assertEqual(len(self.judgment_writes()), 2)
 
+    def test_a_tuning_score_sends_no_held_out_text_to_either_judge(self):
+        model, second, held_text = "openai/gpt-4", "cohere/parcel-judge", "held out parcel"
+        held_item, held_hit = "issue:ACME-14", "issue:ACME-13"
+        contents = data(agent("A001", pool={ITEM: 3}, opened=[ITEM], unreadable=[]),
+                        agent(self.held_id, text=held_text, pool={held_item: 3}, opened=[held_item], unreadable=[]))
+        self.put("set-v1.jsonl.gz", contents)
+        self.put("judge2-sample-v1.jsonl", json_lines(*(
+            {"pair": f"{qid}|{key}", "model": OTHER_MODEL, "score": 3}
+            for qid, key in (("A001", ITEM), (self.held_id, held_item)))))
+        baseline = self.directory / "baseline.gz"
+        write_rows(baseline, *(
+            {"id": qid, "mode": mode, "ts": STAMP, "status": 200, "took_ms": 4, "degraded": None,
+             "results": [[key, key[6:]]]}
+            for mode in ("full", "keywords_only") for qid, key in (("A001", EXTRA_A), (self.held_id, held_hit))
+        ))
+        out, _ = self.score("--half", "tuning", "--judge-model", model, "--second-judge", second,
+                            "--baseline", str(baseline), line=answer(self.held_id, EXTRA_B))
+        asked = [(call["model"], call["messages"][1]["content"]) for call in self.calls]
+        self.assertNotIn(held_text, str(asked))
+        query, prompt = read_set(contents, ISSUE).queries[0], JudgePrompt.parse(PROMPT)
+        self.assertCountEqual(asked, [(judge, prompt.fill(query, f"Issue ACME-{number} [todo]: Parcel {number}"))
+                                      for judge, number in ((model, 1), (model, 2), (second, 1))])
+        self.assertIn("3 judge calls; 0 unjudged pairs", out)
+
     def test_new_judge_grades_raw_baseline_hits_but_only_scored_trial_hits(self):
         excluded = "issue:ACME-4"
         self.routes[f"/api/v2/issues/{REFERENCE_SET_ISSUE}"]["children"] = [{"key": "ACME-4"}]

@@ -1,6 +1,7 @@
 import { hashKey, type MutationKey } from "@tanstack/react-query";
 
-import type { Write } from "./write-store";
+import { kindNamed } from "./write-kind";
+import type { Write } from "./write-rows";
 
 const NO_WRITES: readonly Write[] = Object.freeze([]);
 
@@ -19,7 +20,7 @@ export type WritePick =
 
 export const EVERY_WRITE: WritePick = { every: true };
 
-export type GroupPick = Exclude<WritePick, { readonly every: true }>;
+type GroupPick = Exclude<WritePick, { readonly every: true }>;
 
 function groupOf(pick: GroupPick): string {
   if ("id" in pick) return `id:${pick.id}`;
@@ -32,6 +33,29 @@ function groupOf(pick: GroupPick): string {
   if ("destination" in pick) return `destination:${pick.destination}`;
   if ("named" in pick) return `named:${hashKey(pick.named)}`;
   return `under:${hashKey(pick.under)}`;
+}
+
+function picksOf(write: Write): GroupPick[] {
+  const picks: GroupPick[] = [
+    { id: write.id },
+    { key: write.key },
+    { pressedKey: write.pressedKey },
+    { kind: write.kind },
+  ];
+  if (write.subject !== undefined) picks.push({ subject: write.subject });
+  if (write.target !== undefined) picks.push({ target: write.target });
+  if (write.status === "late") picks.push({ late: true });
+  const kind = kindNamed(write.kind);
+  const destination = kind?.destination?.(write.detail);
+  if (destination !== undefined) picks.push({ destination });
+  const name = kind?.named?.(write.detail);
+  if (name !== undefined) {
+    picks.push({ named: name });
+    for (let length = 0; length <= name.length; length += 1) {
+      picks.push({ under: name.slice(0, length) });
+    }
+  }
+  return picks;
 }
 
 interface Group {
@@ -54,15 +78,10 @@ export function together(groups: readonly (readonly Write[])[]): readonly Write[
 }
 
 export class WriteGroups {
-  readonly #picksOf: (write: Write) => readonly GroupPick[];
   readonly #told = new Map<number, { readonly write: Write; readonly groups: readonly string[] }>();
   #rows: readonly Write[] | undefined = NO_WRITES;
   readonly #listeners = new Set<() => void>();
   readonly #groups = new Map<string, Group>();
-
-  constructor(picksOf: (write: Write) => readonly GroupPick[]) {
-    this.#picksOf = picksOf;
-  }
 
   rows(): readonly Write[] {
     return this.#everyWrite();
@@ -101,7 +120,7 @@ export class WriteGroups {
     for (const [id, write] of changes) {
       const before = this.#told.get(id);
       if (before?.write === write) continue;
-      const groups = write === undefined ? [] : this.#picksOf(write).map(groupOf);
+      const groups = write === undefined ? [] : picksOf(write).map(groupOf);
       for (const name of before?.groups ?? []) {
         const group = this.#groups.get(name);
         if (group === undefined || groups.includes(name)) continue;

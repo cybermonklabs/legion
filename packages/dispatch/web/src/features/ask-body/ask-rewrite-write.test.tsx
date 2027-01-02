@@ -1,15 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
-import { QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import { keptBeforeReload, keptWriteOf, reloadWith } from "../../__tests__/reloaded-write";
+import { closePage, keptBeforeReload, keptWriteOf, reload } from "../../__tests__/reloaded-write";
 import { answerRoute } from "../../__tests__/send-answers";
 import { ApiError, type WriteBounds, type WriteRequest } from "../../api/client";
 import type { AskRewriteAnswer } from "../../api/types";
 import "../writes/kinds";
-import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import type { Writes } from "../writes/write-store";
 
 type RewriteRoute = (
   id: string,
@@ -47,26 +44,7 @@ const never = () => new Promise<never>(() => {});
 const keyReused = () =>
   Promise.reject(new ApiError(422, { code: "KEY_REUSED", error: "the key names another write" }));
 
-let page: { readonly unmount: () => void; readonly writes: Writes } | undefined;
-
-function closePage(): void {
-  page?.unmount();
-  page?.writes.clear();
-  page = undefined;
-}
-
 afterEach(closePage);
-
-function reload(key: string, kept: Record<string, unknown>, pressedAgo?: number): void {
-  closePage();
-  const { client, writes } = reloadWith(key, kept, pressedAgo);
-  const { unmount } = render(
-    <QueryClientProvider client={client}>
-      <PendingWritesIndicator />
-    </QueryClientProvider>
-  );
-  page = { unmount, writes };
-}
 
 async function keptByTheEarlierPage() {
   const before = answerRoute<RewriteRoute>("POST", EARLIER_REQUEST.path).mockImplementation(never);

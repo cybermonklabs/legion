@@ -264,7 +264,7 @@ type columns struct {
 	parts, rewrites, backlinks            []pgtype.UndecodedBytes
 	reviews, requests, versions           []pgtype.UndecodedBytes
 	threads, answers, threadRanks, agents []pgtype.UndecodedBytes
-	titles, trees                         []pgtype.UndecodedBytes
+	titles, checkIns, trees               []pgtype.UndecodedBytes
 }
 
 func (c *columns) targets(counting bool) []any {
@@ -276,7 +276,7 @@ func (c *columns) targets(counting bool) []any {
 		&c.visibility, &c.entries, &c.asks, &c.replies, &c.sides, &c.askBlocks, &c.commentBlocks,
 		&c.edits, &c.followers, &c.reaches, &c.parts, &c.rewrites, &c.backlinks,
 		&c.reviews, &c.requests, &c.versions,
-		&c.threads, &c.answers, &c.threadRanks, &c.agents, &c.titles,
+		&c.threads, &c.answers, &c.threadRanks, &c.agents, &c.titles, &c.checkIns,
 		&c.trees)
 }
 
@@ -409,6 +409,9 @@ func scanPage(rows pgx.Rows, built statement) (Page, error) {
 		if err := each(part.raw, 0, part.into); err != nil {
 			return Page{}, err
 		}
+	}
+	if err := each(c.checkIns, -1, ofIndex(threads, "thread", func(index int, record Record) { page.Threads[index].CheckIn = record })); err != nil {
+		return Page{}, err
 	}
 	page.Gates = Gates{Reviews: records(types, c.reviews), Requests: records(types, c.requests), Versions: records(types, c.versions)}
 	page.Titles = records(types, c.titles)

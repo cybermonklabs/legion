@@ -3,11 +3,11 @@
 # must fail: TestWithoutTheSettingTheBrokerHasOneSet
 --- a/packages/envoy/cmd/cipherd/main.go
 +++ b/packages/envoy/cmd/cipherd/main.go
-@@ -646,6 +646,7 @@
+@@ -650,6 +650,7 @@
  		service, err := natscallout.Start(ctx, calloutSettings(cfg.NATS), deps)
  		fatal(err)
  		callout.today.Store(service)
 +		deps.Metrics.On("native")
  		if cfg.NATS.NativeURLs != nil {
- 			go callout.answerNewServers(ctx, cfg.NATS, onNewServers(deps))
+ 			go callout.answerNewServers(ctx, cfg.NATS, onNewServers(deps), startCut)
  		}
