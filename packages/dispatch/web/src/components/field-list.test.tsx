@@ -56,6 +56,7 @@ test.each([
 
 test("an option that holds the focus keeps it when its list grows from 100 options to 101", () => {
   const view = render(<ScrolledChoices values={numbered(100)} />);
+  Object.defineProperty(screen.getByTestId("box"), "clientHeight", { value: 288 });
   const option = screen.getByRole("option", { name: "label-090" });
   option.focus();
   expect(document.activeElement).toBe(option);

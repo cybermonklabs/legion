@@ -2,7 +2,7 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 // biome-ignore lint/style/noRestrictedImports: the turn of a wheel and the press that moves no focus below are events user-event has no form for.
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 
 import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../__tests__/input-method-keys";
 import { panelOf, pickNamed } from "../__tests__/list-picks";
