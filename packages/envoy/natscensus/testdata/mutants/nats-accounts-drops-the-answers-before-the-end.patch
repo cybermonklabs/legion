@@ -4,13 +4,13 @@
 # must fail: TestLiveAccountsOfARefusedReadComeWithWhatTheServerNamed/that_the_end_of_the_time_cuts_off_after_two_answers_about_an_account
 --- a/packages/envoy/natscensus/census.go
 +++ b/packages/envoy/natscensus/census.go
-@@ -409,6 +409,9 @@
+@@ -404,6 +404,9 @@
  
  func (r reader) one(ctx context.Context, server, subject string, body any) (answer, error) {
- 	raws, err := r.ask(ctx, server, subject, body)
+ 	heard, err := r.ask(ctx, server, subject, body)
 +	if err != nil {
 +		return answer{}, err
 +	}
- 	answers := make([]answer, 0, len(raws))
- 	for _, raw := range raws {
- 		a, malformed := decodeAnswer(raw)
+ 	answers := make([]answer, 0, len(heard))
+ 	for _, a := range heard {
+ 		if a.Server.Name != server {

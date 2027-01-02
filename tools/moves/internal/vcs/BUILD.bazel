@@ -20,6 +20,7 @@ _JJ_CASES = anchored([
     "TestDetectTakesTheInnermostCheckout",
     "TestJJAdapter",
     "TestJJMissingOriginTargetSaysToFetch",
+    "TestJJNoIdentityRemedyLeavesThePersonsOwnConfig",
 ])
 
 go_test(
@@ -36,6 +37,7 @@ go_test(
     args = ["-test.skip=" + _JJ_CASES],  # keep
     deadline = 60,  # keep
     embed = [":vcs"],
+    shards = 1,  # keep
     shared_inner = True,  # keep
     deps = [
         "//tools/moves/internal/gitx",

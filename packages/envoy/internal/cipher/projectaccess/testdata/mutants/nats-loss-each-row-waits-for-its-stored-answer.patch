@@ -1,0 +1,15 @@
+# nats-loss-each-row-waits-for-its-stored-answer: each row of a list gets a second of its own for the stored answer, so a slow database holds the list for as many seconds as it has rounds of rows.
+# package: ./internal/cipher/requests/
+# must fail: TestASlowDatabaseHoldsAListForOneBoundInAll/the_pending_list
+# must fail: TestASlowDatabaseHoldsAListForOneBoundInAll/the_grant_list
+--- a/packages/envoy/internal/cipher/requests/machine_read.go
++++ b/packages/envoy/internal/cipher/requests/machine_read.go
+@@ -3081,7 +3081,7 @@
+ func (m *Machine) ownRowsClock(ctx context.Context) (context.Context, context.CancelFunc) {
+ 	whole, cancelWhole := m.clock().WithTimeout(ctx, listOwnRowsBound+listStoredBound)
+ 	own, cancel := m.clock().WithTimeout(whole, listOwnRowsBound)
+-	return withAccessMemo(projectaccess.KeptWithin(m.clock(), own, whole)), func() { cancel(); cancelWhole() }
++	return withAccessMemo(own), func() { cancel(); cancelWhole() }
+ }
+ 
+ // listRowsAtOnce is how many of a list's rows are read at once: each of the reader's own rows, and

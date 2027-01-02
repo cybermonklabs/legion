@@ -1,0 +1,5 @@
+kind: Fixed
+body: '`PUT /api/v2/comments/{id}/state` with the state `open` on a reply, or on a comment under a question, answers `400 INVALID_COMMENT`, as `POST /api/v1/comments/{id}/reopen` does. It answered `200` while the thread stayed resolved. A repeated `accepted` or `rejected` now succeeds for the writer who accepted or rejected the suggestion, and for no other writer, also after another writer reopened and resolved its thread. `POST /api/v2/me/capability-checks` judges these calls the same way.'
+time: 2026-12-31T10:35:00Z
+custom:
+  Issue: comment-state-refusals

@@ -7,9 +7,9 @@ import type {
 } from "@legion/contracts/dispatch-api-v2";
 
 import { ApiError, api } from "../../api/client";
+import { conversationTreeKey } from "./conversation-tree-key";
 import {
   type CreateOperation,
-  conversationTreeKey,
   hasChecksOf,
   type NodeOperation,
   type NodeOperationsAnswer,

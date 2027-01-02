@@ -14,8 +14,9 @@ metadata:
    If Dispatch rejects the search input, correct the input and run the search again.
 
 2. **Reach people through Dispatch only.**
-   Read `skill://dispatch-decision-support` in a fresh reader before asking a person.
-   `dispatch ask` and `dispatch issue` print a pointer to it.
+   Read `skill://dispatch-decision-support` in a fresh reader before asking a person, and use its list to decide whether and what to ask.
+   Post none of that list, nor a summary of it, where the person reads: not in the ask, its thread, a comment, a message or a document the ask links.
+   `dispatch ask` and `dispatch issue` print a pointer to the skill.
    Read `skill://asking-well` before asking a person.
    Use an ask when work needs their answer or approval.
    A terminal `ask` form holds the session's turn until someone answers it at that terminal.

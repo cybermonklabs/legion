@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -550,11 +551,11 @@ func workerOf(t *testing.T, r *Runtime, spec runtime.SpawnSpec) corev1.Container
 
 func configuredWorkerOverlays(t *testing.T, raw string, generation uint64) string {
 	t.Helper()
-	files := strings.Split(raw, ":")
-	if last := files[len(files)-1]; filepath.Dir(last) != generationDir(generation) {
-		t.Fatalf("worker PI_CONFIG_FILES = %q, want the last overlay in the private generation directory", raw)
+	settings, configured, _ := strings.Cut(raw, ":")
+	if want := generationDir(generation) + "/" + runtime.OMPWorkerSettingsFile; settings != want {
+		t.Fatalf("PI_CONFIG_FILES = %q, want %s first: a file after it wins over it", raw, want)
 	}
-	return strings.Join(files[:len(files)-1], ":")
+	return configured
 }
 
 func envOf(container corev1.Container) map[string]string {
@@ -1014,6 +1015,53 @@ func TestEachRolesAgentIsToldAStateHomeOfItsOwn(t *testing.T) {
 	}
 }
 
+// buildLockOf is the pod's CodeGraph build lock as @bopstack/pi-codegraph and the image's codegraph read it from env.
+func buildLockOf(env map[string]string) string {
+	if lock := env["CODEGRAPH_BUILD_LOCK"]; lock != "" {
+		return lock
+	}
+	if state := env["XDG_STATE_HOME"]; state != "" {
+		return state + "/codegraph/build.lock"
+	}
+	return env["HOME"] + "/.local/state/codegraph/build.lock"
+}
+
+// Each role has an XDG_STATE_HOME of its own, so the pod names one CodeGraph build lock for all of them; the warm-up
+// that a role's shim starts inherits the role's environment and passes the lock on (workspace.codegraphEnvironment).
+func TestEachRolesAgentTakesThePodsOneCodegraphBuildLock(t *testing.T) {
+	t.Parallel()
+	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock := launcher.CodegraphBuildLock
+	if state := TreeRoot + "/scratch/state"; !strings.HasPrefix(lock, state+"/") || !slices.Contains(launcher.ProtectedPaths, state) {
+		t.Errorf("the pod's build lock %q lies outside %s, or the volume trimmer may remove %s", lock, state, state)
+	}
+	for _, root := range launcher.ReclaimableRoots {
+		if overlaps(lock, root.Path) {
+			t.Errorf("the pod's build lock %q lies in %s, which the volume trimmer empties", lock, root.Path)
+		}
+	}
+	roles := r.launcherRoles()
+	if len(roles) < 2 {
+		t.Fatalf("the pod runs the roles %v, want at least two to share the lock", roles)
+	}
+	for _, role := range roles {
+		worker := workerOf(t, r, roleSpec(t, role))
+		env := envOf(worker)
+		if got := buildLockOf(env); got != lock {
+			t.Errorf("%s's agent takes the CodeGraph build lock %q, want the pod's one lock %q", role, got, lock)
+		}
+		if overlaps(lock, env["XDG_STATE_HOME"]) {
+			t.Errorf("%s: the pod's build lock %q lies in the role's own XDG_STATE_HOME %q", role, lock, env["XDG_STATE_HOME"])
+		}
+		if mount := mountHolding(worker, lock); mount == nil || mount.Name != issueVolume || mount.SubPath != "" {
+			t.Errorf("%s: the pod's build lock %q is on mount %+v, want the issue volume's own mount at %s", role, lock, mount, TreeRoot)
+		}
+	}
+}
+
 func roleSpec(t *testing.T, role claim.Role) runtime.SpawnSpec {
 	t.Helper()
 	if role == claim.RoleController {
@@ -1150,7 +1198,7 @@ func TestTheRuntimeTellsTheShimEveryScratchDirectoryItMakes(t *testing.T) {
 			t.Errorf("the shim makes %s, which the runtime sets to %q; want an absolute path under %s", name, dir, TreeRoot)
 		}
 	}
-	theirOwn := []string{"LEGION_WORKSPACE", "UV_PYTHON_INSTALL_DIR", "UV_CACHE_DIR", "PUBLIC_LEAK_CHECK"}
+	theirOwn := []string{"LEGION_WORKSPACE", "UV_PYTHON_INSTALL_DIR", "UV_CACHE_DIR", "PUBLIC_LEAK_CHECK", "CODEGRAPH_BUILD_LOCK"}
 	for name, value := range env {
 		if !strings.HasPrefix(value, TreeRoot+"/") || slices.Contains(made, name) || slices.Contains(theirOwn, name) {
 			continue
@@ -1425,6 +1473,7 @@ func expectStaticEnvironmentReservations(t testing.TB, what string, carried, res
 		"GIT_CONFIG_KEY_11", "GIT_CONFIG_VALUE_11", "GIT_CONFIG_KEY_12", "GIT_CONFIG_VALUE_12",
 		"DISPATCH_TOKEN_FILE",
 		runtime.SystemPromptArmsVariable,
+		"LEGION_TASK_WORKTREE_NAME", "LEGION_TASK_WORKTREE_REVISION",
 	}
 	reservedOnly = append(reservedOnly, unset...)
 	for _, name := range reservedOnly {
@@ -1478,6 +1527,7 @@ func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 			opts.DispatchURL, opts.Dispatch = brokerDispatchFor(tc.agentSecrets)
 			opts.AgentSecrets = tc.agentSecrets
 			opts.TestPostgres = true
+			opts.NativeNATSURLs = []string{"wss://a.example.com:443"}
 			opts.Pod.Env = map[string]string{"PI_CONFIG_FILES": "/etc/legion-operator/overlay.yml"}
 			opts.GitHubRepositoryCredential = taskRepositoryCredential
 			r, err := configure(opts)
@@ -1501,6 +1551,32 @@ func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 				unset = []string{"DISPATCH_URL"}
 			}
 			expectStaticEnvironmentReservations(t, "the worker container", told, r.specOwned(), unset...)
+		})
+	}
+}
+
+func TestEachAgentOfAPodIsToldTheNativeNATSServersExactlyWhereTheyAreConfigured(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		urls []string
+		want string
+	}{
+		"configured":     {[]string{"wss://a.example.com:443", "wss://b.example.com:443"}, "wss://a.example.com:443,wss://b.example.com:443"},
+		"not configured": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			opts := goldenOptions()
+			opts.NativeNATSURLs = tc.urls
+			r, err := configure(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for role, spec := range map[string]runtime.SpawnSpec{"a worker": workerSpec(t), "a Claude Code worker": claudeWorkerSpec(t), "the controller": controllerSpec(t)} {
+				got, set := envOf(workerOf(t, r, spec))["ENVOY_NATIVE_NATS_URL"]
+				if got != tc.want || set != (tc.want != "") {
+					t.Errorf("%s is told ENVOY_NATIVE_NATS_URL=%q (set: %t), want %q", role, got, set, tc.want)
+				}
+			}
 		})
 	}
 }
@@ -1546,6 +1622,7 @@ func TestAPodIsToldTheIssueKeyItStampsItsCommitsWith(t *testing.T) {
 func TestHandedAddressesAreEveryAddressAPodCarries(t *testing.T) {
 	t.Parallel()
 	opts := testOptions()
+	opts.NativeNATSURLs = []string{"wss://a.example.com:443", "wss://b.example.com:443"}
 	opts.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour, ExchangeAudience: testExchangeAudience}
 	opts.DispatchURL, opts.Dispatch = brokerDispatchFor(opts.AgentSecrets)
 	r, err := configure(opts)
@@ -1877,7 +1954,7 @@ func TestTheOperatorsPodReachesEveryPodLegionRuns(t *testing.T) {
 			}
 			agent := tc.agent
 			for _, want := range opts.Pod.VolumeMounts {
-				if tc.name == "root" || tc.name == "worker" {
+				if tc.name != "probe" {
 					want = homeMountsView([]corev1.VolumeMount{want})[0]
 				}
 				if !slices.ContainsFunc(agent.VolumeMounts, func(m corev1.VolumeMount) bool { return reflect.DeepEqual(m, want) }) {
@@ -1885,7 +1962,7 @@ func TestTheOperatorsPodReachesEveryPodLegionRuns(t *testing.T) {
 				}
 			}
 			got := envOf(agent)["PI_CONFIG_FILES"]
-			if tc.name == "root" || tc.name == "worker" {
+			if tc.name != "probe" {
 				got = configuredWorkerOverlays(t, got, 1)
 			}
 			if want := opts.Pod.Env["PI_CONFIG_FILES"]; got != want {
@@ -2064,6 +2141,7 @@ func TestNewRefusesAProvidersSecretThatIsNoLaunchSecret(t *testing.T) {
 func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
+	opts.NativeNATSURLs = []string{"wss://a.example.com:443"}
 	opts.ProviderKeys = map[string]string{"ANTHROPIC_API_KEY": "anthropic"}
 	opts.TestPostgres = true
 	opts.Pod.Env = map[string]string{"PI_CONFIG_FILES": "/etc/legion-operator/overlay.yml"}
@@ -2119,8 +2197,6 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 				}
 				probe := r.probeManifest("legion-probe", ImageProbe{Contract: 5}, time.Time{}).Spec.PodTemplate.Spec
 				carry(probe, containerNamed(t, probe, probeContainer))
-				// A warm pod carries the pool's own volumes, its pool token and its store token,
-				// which no issue's own pod does.
 				guest := r.guestManifest(warmRepo, poolSandboxName(r.project, warmRepo, 0)).Spec.PodTemplate.Spec
 				carry(guest, containerNamed(t, guest, issuePod{}.container()))
 			}
@@ -2133,7 +2209,9 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 					volumes[name] = true
 				}
 			}
-			mounts[TestPGLogFile] = true
+			for _, bound := range []string{TestPGLogFile, LauncherPrivateDir, StateDir, GHConfigDir, AgentSecretsKeyDir} {
+				mounts[bound] = true
+			}
 			exchange := agentSecrets.ExchangeAudience != ""
 			for _, list := range []struct {
 				name    string
@@ -2164,11 +2242,12 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 
 func TestImageOwnedPathsCoverWhatAPodRunsFromTheImage(t *testing.T) {
 	t.Parallel()
-	for _, used := range []string{
+	paths := []string{
 		defaultAgent, envoyPlugin, legionPlugin, testOptions().Tools.Legion,
 		ompProfileDir + "/plugins/node_modules", ompAgentDir + "/agent.db", ompAgentDir + "/models.db",
-		claudeBun, claudePluginDir, claudeCodePin + "/package.json", claudeCodePin + "/package-lock.json",
-	} {
+		claudeBun, claudePluginDir,
+	}
+	for _, used := range append(paths, claudeCodePinSources(t)...) {
 		if !slices.ContainsFunc(imageOwnedPaths(), func(owned string) bool {
 			return used == owned || strings.HasPrefix(used, owned+"/")
 		}) {
@@ -2425,7 +2504,7 @@ func checkNoMetadataEndpoint(t *testing.T, pod corev1.PodSpec) {
 	}
 	for _, c := range slices.Concat(pod.InitContainers, pod.Containers) {
 		for _, mount := range c.VolumeMounts {
-			if mount.Name == workloadIdentityTokenVolume || mount.MountPath == WorkloadIdentityDir || mount.MountPath == ControllerWorkloadIdentityDir {
+			if mount.Name == workloadIdentityTokenVolume || mount.MountPath == WorkloadIdentityDir {
 				t.Errorf("%s mounts %+v", c.Name, mount)
 			}
 		}
@@ -3053,7 +3132,7 @@ func TestTheControllerPodRunsInTheProjectsSandbox(t *testing.T) {
 						t.Errorf("the controller's launcher runs %q, want %s %s", c.Command, flag, value)
 					}
 				}
-				const tokenDir = "/var/run/legion/workload-identity"
+				const tokenDir = "/var/run/legion/roles/workload-identity"
 				tokenFile := tokenDir + "/" + launcher.WorkloadIdentityTokenFile
 				if mount := mountHolding(c, tokenFile); mount == nil || mount.Name != workloadIdentityTokenVolume || !mount.ReadOnly || mount.MountPath != tokenDir {
 					t.Errorf("the controller's token file %s is held by %+v, want the read-only mount of %s at %s", tokenFile, mount, workloadIdentityTokenVolume, tokenDir)
@@ -3332,6 +3411,7 @@ func TestAClaudePodsAgentCommandIsClaudeCodeUnderTheBridge(t *testing.T) {
 				"--replay-user-messages",
 				"--thinking-display", "summarized",
 				"--permission-mode", "bypassPermissions",
+				"--system-prompt-snapshot", "off",
 				"--strict-mcp-config", "--mcp-config", generationDir(spec.Generation) + "/claude-mcp.json",
 				"--plugin-dir", recorder.root,
 			}
@@ -3453,7 +3533,7 @@ func TestARecordedSessionIsHeldToItsHarnesssRule(t *testing.T) {
 			t.Errorf("prepare resuming %s = %v, want a refusal naming the file and its expected directory", file, err)
 		}
 	}
-	named := claudeConfigDir(claim.Agent(claim.RoleTester)) + "/projects/--cwd--/2026-09-23T12-00-00-000Z_0198.jsonl"
+	named := rolestart.ClaudeConfigDir(claim.Agent(claim.RoleTester)) + "/projects/--cwd--/2026-09-23T12-00-00-000Z_0198.jsonl"
 	if _, err := resuming(named); err == nil ||
 		!strings.Contains(err.Error(), "not named for a Claude Code session id") {
 		t.Errorf("prepare of a Claude claim resuming %s = %v, want it refused as no session id", named, err)

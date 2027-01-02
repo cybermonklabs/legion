@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -6,7 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	pg_query "github.com/pganalyze/pg_query_go/v6"
 	pgquery "github.com/wasilibs/go-pgquery"
+	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 const stampGuardCandidateRows = `select row_number() over () as fixture_id, kinds.kind, ids.id, numbers.n, flags.flag, row_values.row, source_states.source_present
@@ -222,4 +226,21 @@ func TestNamedSessionKeepsTextPayloadAndFallbackConditions(t *testing.T) {
 			t.Errorf("unsupported session identity %q was accepted", on)
 		}
 	}
+}
+
+func addRelations(m protoreflect.Message, into map[string]bool) {
+	if relation, ok := m.Interface().(*pg_query.RangeVar); ok {
+		into[relation.GetRelname()] = true
+	}
+	m.Range(func(field protoreflect.FieldDescriptor, value protoreflect.Value) bool {
+		switch {
+		case field.IsList() && field.Message() != nil:
+			for i := range value.List().Len() {
+				addRelations(value.List().Get(i).Message(), into)
+			}
+		case field.Message() != nil && !field.IsMap():
+			addRelations(value.Message(), into)
+		}
+		return true
+	})
 }

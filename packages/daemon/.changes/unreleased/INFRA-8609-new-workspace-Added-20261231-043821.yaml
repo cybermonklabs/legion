@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+    A Claude Code agent that takes its tasks by command, and whose conversation goes on with a new
+    disk, hears once, in front of its next prompt, that its workspace was made anew and that the files
+    and commits that it had not pushed are gone.
+time: 2026-12-31T04:38:21Z
+custom:
+    Issue: INFRA-8609

@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -26,7 +27,7 @@ import (
 func TestFlowDeliveryAtRecordedOutcome(t *testing.T) {
 	t.Parallel()
 	r := newFlowDelivery(t, phase.Merging)
-	r.merge("webhook", r.githubAt)
+	r.merge("webhook", r.githubAt, true)
 	r.wantDelivery(r.run, r.now)
 	for _, row := range []struct {
 		age  time.Duration
@@ -55,11 +56,11 @@ func TestFlowDeliveryAtRecordedOutcome(t *testing.T) {
 func TestFlowDeliveryRecordedOnce(t *testing.T) {
 	t.Parallel()
 	r := newFlowDelivery(t, phase.Implementing)
-	r.merge("webhook", r.githubAt)
+	r.merge("webhook", r.githubAt, true)
 	first := r.now
 	r.wantDelivery(r.run, first)
 	r.now = r.now.Add(time.Minute)
-	r.merge("webhook", r.githubAt)
+	r.merge("webhook", r.githubAt, true)
 	r.wantDelivery(r.run, first)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		_, err := seedIssueAt(ctx, tx, r.records, r.issue, phase.Merging)
@@ -72,6 +73,27 @@ func TestFlowDeliveryRecordedOnce(t *testing.T) {
 		r.issue.Project, r.issue.Key).Scan(&deliveries); err != nil || deliveries != 1 {
 		t.Fatalf("delivery count: got %d (%v), want 1", deliveries, err)
 	}
+}
+
+func TestLegacyProductionConfigDoesNotScheduleAPhaseCheckOnMerge(t *testing.T) {
+	t.Parallel()
+	r := newFlowDelivery(t, phase.Merging)
+	cfg := engineConfig(config.Config{Project: r.issue.Project,
+		Projects: map[string]config.Project{r.issue.Project: {ProductionCheck: claim.RoleTester}}}, "", nil)
+	cfg.Repositories, cfg.Clock = testRepositories, func() time.Time { return r.now }
+	r.engine = workflow.New(r.records, cfg, quietLogger(), workflowtest.Core)
+	r.merge("intermediate merge", r.githubAt, false)
+	r.wantDelivery(r.run, r.now)
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		checks, err := r.records.ProductionChecksOfIssue(ctx, tx, r.issue.Key)
+		if err != nil {
+			return err
+		}
+		if len(checks) != 0 {
+			t.Fatalf("the merge created %d automatic production checks, want none: %+v", len(checks), checks)
+		}
+		return nil
+	})
 }
 
 type flowDeliveryRig struct {
@@ -133,7 +155,7 @@ func (r *flowDeliveryRig) fact(id string, fact intake.Fact) {
 	}
 }
 
-func (r *flowDeliveryRig) merge(id string, mergedAt time.Time) {
+func (r *flowDeliveryRig) merge(id string, mergedAt time.Time, final bool) {
 	r.t.Helper()
 	if _, err := r.pool.Exec(r.t.Context(), `update pull_requests set state = 'merged', head_sha = 'head', base = 'main', merge_sha = 'merge', merged_at = $3
 		where repo = $1 and number = $2`, r.issue.Repo, r.number, mergedAt); err != nil {
@@ -144,7 +166,7 @@ func (r *flowDeliveryRig) merge(id string, mergedAt time.Time) {
 		if err != nil || issue == nil {
 			return fmt.Errorf("read %s for %s: %v", r.issue.Key, id, err)
 		}
-		return r.engine.TakeMerge(ctx, tx, *issue, "default", r.issue.Repo, r.number, true)
+		return r.engine.TakeMerge(ctx, tx, *issue, "default", r.issue.Repo, r.number, final)
 	}); err != nil {
 		r.t.Fatalf("take the merge for %s: %v", id, err)
 	}

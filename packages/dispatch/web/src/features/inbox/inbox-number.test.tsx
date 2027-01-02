@@ -66,7 +66,6 @@ function renderShellAt(width: number): void {
     asOf: "2026-12-20T00:00:00Z",
   });
   api.getCredentialPending = async () => ONE_CREDENTIAL_REQUEST;
-  api.getAsksWaitingCount = async () => ({ count: 0 });
   api.listMyReplies = async (query) => ({
     as_of: "2026-12-20T00:00:00Z",
     limit: query.limit ?? 0,
@@ -84,7 +83,7 @@ function renderShellAt(width: number): void {
   api.listCommentThreads = async () => commentThreadPage([]);
   api.listAgents = async () => [];
   api.listAgentStates = statesOf(() => []);
-  api.getIssueSubscribers = async () => [];
+  api.getIssueSubscribers = async () => ({ rows: [] });
   api.listProjectArchitectureSources = async () => [];
 
   const queryClient = new QueryClient({

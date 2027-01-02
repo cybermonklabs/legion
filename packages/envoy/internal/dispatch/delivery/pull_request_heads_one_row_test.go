@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
 	"flag"
 	"fmt"
@@ -76,15 +77,15 @@ func TestASecondSpellingWritesTheOneRowOfItsPullRequest(t *testing.T) {
 		}, formerH2},
 		{"the insert before an attribution alone", func(ctx context.Context, pool *store.Pool) error {
 			_, err := pool.Exec(ctx, insertHeadForAttribution, second, number, formerH2, "legion/work", "main", "open",
-				later, later, AttributionRuleVersion, nil, "none", AttributionRuleVersion)
+				later, AttributionRuleVersion, nil, "none", AttributionRuleVersion, true)
 			return err
 		}, formerH1},
 		{"the previous release's upsert alone", func(ctx context.Context, pool *store.Pool) error {
 			_, err := pool.Exec(ctx, previousReleaseHeadWrite, second, number, formerH2, later)
-			if store.ReadSQLState(err).Is(pgerrcode.UniqueViolation) {
-				return nil
+			if !store.ReadSQLState(err).Is(pgerrcode.UniqueViolation) {
+				return fmt.Errorf("the index lets the statement of the release before write: %w", err)
 			}
-			return err
+			return nil
 		}, formerH1},
 	} {
 		t.Run(writer.name, func(t *testing.T) {
@@ -110,7 +111,7 @@ func previousReleaseWriteOf(ctx context.Context, pool *store.Pool, repo string, 
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, previousReleaseHeadWrite, stored, number, formerH1, at)
+		_, err = tx.Exec(ctx, previousReleaseHeadWrite, cmp.Or(stored, repo), number, formerH1, at)
 		return err
 	})
 }

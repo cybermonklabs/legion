@@ -12,7 +12,8 @@ import (
 	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -45,7 +46,7 @@ func TestARenewedLiveSocketReadDeadlineLiftsTheOneItsTimerApplied(t *testing.T) 
 	t.Parallel()
 	served, client := upgradedPair(t)
 	deadlines := clocktest.New(time.Now())
-	socket := api.NewLiveSocketForTest(t.Context(), served, nil, deadlines)
+	socket := access.NewLiveSocketForTest(t.Context(), served, nil, deadlines)
 	testcleanup.Add(t, core.LiveSocketStopReadDeadlineFuncForTest(socket))
 
 	const wait = time.Second

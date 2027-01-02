@@ -158,7 +158,8 @@ jobs:
         run: |
           set -euo pipefail
           # Equal to ci.yaml's build phase, which //:disk_cache_flags_test holds it to, except for
-          # --disk_cache and the repository cache this job restores and ci.yaml's job does not.
+          # --disk_cache and the repository cache this job restores and ci.yaml's job does not, and
+          # ci.yaml's --remote_download_regex, which sets what Bazel downloads and no action's key.
           bazel_flags=(--config=ci --remote_download_minimal
             --flaky_test_attempts=1
             --package_path=%workspace%

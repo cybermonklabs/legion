@@ -11,7 +11,7 @@ body: |-
   node's visibility when the write names none, and `project` there is refused with
   `400 VISIBILITY_WIDER_THAN_PARENT`, naming both nodes.
 
-  Dispatch adds a lens (`POST /api/v1/issues/{key}/lenses`), its findings, a risk, a constraint and
+  Dispatch adds a lens (`POST /api/v2/issues/{key}/lenses`), its findings, a risk, a constraint and
   the pointers between them (`prevented_by` from a risk to the checks that prevent it,
   `constrained_by` from a block to its constraints). A risk's `prevented_by` may point at a check of
   any issue of the risk's project, and a check of another project, or a check of a retired

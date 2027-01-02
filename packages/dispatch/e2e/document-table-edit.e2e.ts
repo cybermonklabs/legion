@@ -19,7 +19,14 @@ import {
   withinFive,
   withPeer,
 } from "./document-pages";
-import { connectedDot, documentEditor, documentTransport, expectMark, placeCaret } from "./editor";
+import {
+  connectedDot,
+  documentEditor,
+  documentTexts,
+  documentTransport,
+  expectMark,
+  placeCaret,
+} from "./editor";
 import { expectOpeningLanded, focusRow } from "./issue-page-g";
 import { refPicker } from "./ref-picker";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
@@ -285,9 +292,10 @@ test("insert: the spec of a closed issue offers no menu", async ({ page }) => {
   await expect(blank).toHaveText("");
   await blank.click();
   await page.keyboard.press("/");
-  await expect(insertButton(page)).toBeHidden();
-  await expect(insertMenu(page)).toHaveCount(0);
-  await expect(blank).toHaveText("");
+  const reading = { behindDialog: true };
+  await expect(insertButton(page, reading)).toBeHidden();
+  await expect(insertMenu(page, reading)).toHaveCount(0);
+  await expect(documentEditor(page, reading).locator(":scope > p").nth(1)).toHaveText("");
   await expectSaved(page, document, paragraphsWithEmptyLine);
 });
 
@@ -790,7 +798,9 @@ test("two readers: deleting each remaining body row keeps a table that still sav
     }).toPass(withinFive);
     await placeCaret(peer, "before", after);
     await peer.keyboard.type("Peerword ");
-    await expect(documentEditor(page)).toContainText(`Peerword ${after}`, withinFive);
+    await expect
+      .poll(() => documentTexts(documentEditor(page)), withinFive)
+      .toEqual([expect.stringContaining(`Peerword ${after}`)]);
     await placeCaret(page, "before", after);
     await page.keyboard.type("Savedword ");
     await expect(documentEditor(peer)).toContainText("Savedword", withinFive);

@@ -28,21 +28,37 @@ type Client struct {
 	http  *http.Client
 }
 
+// NewClient answers a client of the ClickHouse at base. It opens a new connection for each statement,
+// because ClickHouse can stop reading a connection at rest without the client seeing it close.
 func NewClient(base string, login Login) *Client {
-	return &Client{url: strings.TrimRight(base, "/") + "/", login: login, http: &http.Client{Timeout: requestTimeout}}
+	return newClient(base, login, newTransport())
 }
 
 func NewClientAt(base string, login Login, address string) *Client {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport := newTransport()
 	transport.Proxy = nil
-	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+	dial := transport.DialContext
 	transport.DialContext = func(ctx context.Context, network, hostPort string) (net.Conn, error) {
 		_, port, err := net.SplitHostPort(hostPort)
 		if err != nil {
 			return nil, err
 		}
-		return dialer.DialContext(ctx, network, net.JoinHostPort(address, port))
+		return dial(ctx, network, net.JoinHostPort(address, port))
 	}
+	return newClient(base, login, transport)
+}
+
+func newTransport() *http.Transport {
+	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+	return &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		DialContext:         dialer.DialContext,
+		TLSHandshakeTimeout: 10 * time.Second,
+		DisableKeepAlives:   true,
+	}
+}
+
+func newClient(base string, login Login, transport *http.Transport) *Client {
 	return &Client{url: strings.TrimRight(base, "/") + "/", login: login, http: &http.Client{Timeout: requestTimeout, Transport: transport}}
 }
 

@@ -63,11 +63,13 @@ go_test(
         }
         for command, builds in _BINARIES.items()
     ])},  # keep
+    shards = 1,  # keep
     shared_inner = True,  # keep
     target_compatible_with = ["@platforms//os:linux"],  # keep
     deps = [
         "//packages/envoy/cievidence",
         "//packages/envoy/consumernames",
+        "//packages/envoy/dispatchlog",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",

@@ -369,7 +369,7 @@ type launcherReport struct {
 func TestRegisterLauncherHelper(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("AGENT_SECRETS_LAUNCHER_HELPER") == "" {
-		t.Skip("subprocess helper")
+		t.Fatal("AGENT_SECRETS_LAUNCHER_HELPER is unset: the parent sets it when it starts this child")
 	}
 	binary := os.Getenv("AGENT_SECRETS_LAUNCHER_BINARY")
 	run := func(args ...string) (int, string, string) {
@@ -859,7 +859,7 @@ type rootAboveReport struct {
 func TestRegisterAcceptsARootAboveTheLauncherHelper(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv); it sets a package variable the package's other tests read (nearestLauncher, through fixedLauncher and stubLauncher).
 	if os.Getenv("AGENT_SECRETS_ROOT_ABOVE_HELPER") == "" {
-		t.Skip("subprocess helper")
+		t.Fatal("AGENT_SECRETS_ROOT_ABOVE_HELPER is unset: the parent sets it when it starts this child")
 	}
 	launcher := fixedLauncher(t)
 	above := parentPID(t, launcher)

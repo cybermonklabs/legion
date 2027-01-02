@@ -173,7 +173,7 @@ func newFormerLeader(t *testing.T, url string) *formerLeader {
 		}
 	}
 	answer(f.inbox+".info", f.infos.Subject(), `"subjects_filter"`, func() string {
-		return fmt.Sprintf(`{"total":0,"state":{"messages":1,"last_seq":%d,"subjects":{}},"cluster":{"leader":"former","replicas":[{"name":"other","current":true}]}}`, f.end.Load())
+		return fmt.Sprintf(`{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":%q},"total":0,"state":{"messages":1,"last_seq":%d,"subjects":{}},"cluster":{"leader":"former","replicas":[{"name":"other","current":true}]}}`, bus.Stream, f.end.Load())
 	})
 	answer(f.inbox+".read", f.reads.Subject(), `"next_by_subj"`, func() string { return `{"error":{"code":404,"err_code":10037,"description":"no message found"}}` })
 	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {

@@ -1,7 +1,7 @@
 import type { IssueMapResponse } from "@legion/contracts";
 import { queryOptions } from "@tanstack/react-query";
 
-import { EVENT_FRESH } from "../features/refs/reference-target";
+import { EVENT_FRESH } from "../features/refs/reference-queries";
 import { type ApiError, api, isMapTooLarge } from "./client";
 
 export const issueMapQuery = (key: string) =>

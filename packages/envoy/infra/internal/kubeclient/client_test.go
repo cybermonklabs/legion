@@ -2,14 +2,17 @@ package kubeclient_test
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 
 	"github.com/stretchr/testify/require"
@@ -18,6 +21,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/sjawhar/envoy/infra/internal/kubeclient"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func TestExplicitKubeconfigNeverFallsBackToAmbientCredentials(t *testing.T) {
@@ -90,15 +94,40 @@ func TestAServerAddressWithUserInformationIsRefusedAndNotPrinted(t *testing.T) {
 	}
 }
 
-type roundTrip func() (*http.Response, error)
-
-func (r roundTrip) RoundTrip(*http.Request) (*http.Response, error) { return r() }
+// A request got no whole answer where its connection fails before the answer or within it. A refusal is an
+// answer.
+func TestARequestWithoutAWholeAnswerIsUnanswered(t *testing.T) {
+	t.Parallel()
+	answer := func(code int, body io.Reader) roundtrip.Func {
+		return func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: code, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(body)}, nil
+		}
+	}
+	for name, row := range map[string]struct {
+		transport  roundtrip.Func
+		unanswered bool
+	}{
+		"connection refused":        {func(*http.Request) (*http.Response, error) { return nil, syscall.ECONNREFUSED }, true},
+		"connection lost within it": {answer(http.StatusOK, iotest.ErrReader(io.ErrUnexpectedEOF)), true},
+		"forbidden":                 {answer(http.StatusForbidden, strings.NewReader("{}")), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			client, err := kubernetes.NewForConfig(&rest.Config{Host: "http://hub.example", Transport: row.transport})
+			require.NoError(t, err)
+			_, err = kubeclient.StatefulSet(t.Context(), client, "hub", "example")
+			require.Error(t, err)
+			require.Equal(t, row.unanswered, kubeclient.Unanswered(err), err)
+		})
+	}
+	require.NoError(t, kubeclient.WithoutAddress(nil))
+}
 
 // client-go sends a read again after a reset, and gives the next error in a wrapper of its own.
 func TestAReadThatWasSentAgainDoesNotPrintTheAddress(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		faults := []error{syscall.ECONNRESET, syscall.ECONNREFUSED}
-		client, err := kubernetes.NewForConfig(&rest.Config{Host: "http://hub.example/CANARY", Transport: roundTrip(func() (*http.Response, error) {
+		client, err := kubernetes.NewForConfig(&rest.Config{Host: "http://hub.example/CANARY", Transport: roundtrip.Func(func(*http.Request) (*http.Response, error) {
 			fault := faults[0]
 			faults = faults[1:]
 			return nil, fault

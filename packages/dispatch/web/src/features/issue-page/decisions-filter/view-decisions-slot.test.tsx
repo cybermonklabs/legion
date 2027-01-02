@@ -1,8 +1,7 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import type { ArtifactBlock, Comment, IssueAskRow, IssueDecisions } from "@legion/contracts";
 import { act, cleanup, type RenderResult, render, waitFor } from "@testing-library/react";
-
 import { api } from "../../../api/client";
-import type { ArtifactBlock, Comment, IssueAskRow, IssueDecisions } from "../../../api/types";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { answeredAsk } from "../../inbox/ask-card-fixture";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";

@@ -16,6 +16,7 @@ const (
 	TupleAnswer      = "answer"
 	TupleSelected    = "selected"
 	TupleAnsweredAt  = "answered_at"
+	TupleAnswerAct   = "answer_act"
 	TupleResolution  = "resolution"
 	TupleAnsweredBy  = "answered_by"
 	TupleDecidedBy   = "decided_by"
@@ -70,22 +71,14 @@ func AskFacts(id, project string, parties []string, author model.Actor, at time.
 	return nodes, tuples, marked
 }
 
-func AskClaims(id string, places AskPlaces, who model.Actor, at time.Time, event int64) []Claim {
-	relations := askRelations(places)
-	claims := make([]Claim, 0, len(relations))
-	for _, relation := range relations {
-		claims = append(claims, Claim{
-			FromKind: KindAsk, FromID: id, Kind: relation.kind,
-			ToKind: KindArtifact, ToID: relation.address,
-			At: at, Who: who, SourceEvent: event,
-		})
-	}
-	return claims
+type askRelation struct {
+	kind    LinkKind
+	address string
 }
 
-func askRelations(places AskPlaces) [3]struct{ kind, address string } {
-	return [3]struct{ kind, address string }{
-		{TupleAnchoredTo, places.Anchor}, {TupleOwnedBy, places.Owner}, {TuplePartOf, places.Document},
+func askRelations(places AskPlaces) [3]askRelation {
+	return [3]askRelation{
+		{LinkAnchoredTo, places.Anchor}, {LinkOwnedBy, places.Owner}, {LinkPartOf, places.Document},
 	}
 }
 
@@ -101,11 +94,9 @@ func AskRowNode(id string, marked bool) (nodeKind, nodeAddress *string) {
 // conversation tree it was written under: the issue itself, or an ask, a comment, a message or
 // another node of that issue. An ask's other part_of is the document its block stands in
 // (askRelations), which an ask in a document's text holds; such an ask takes no place in the tree.
-// AskClaims retracts every other part_of of its ask, and only the restore of an ask block in a
-// document calls it, so it never reaches an ask that holds this tuple.
 func PlacedUnder(kind, id, toKind, toID string, who model.Actor, at time.Time, event int64) Tuple {
 	return Tuple{
-		FromKind: kind, FromID: id, Kind: TuplePartOf, ToKind: toKind, ToID: toID,
+		FromKind: kind, FromID: id, Kind: LinkPartOf, ToKind: toKind, ToID: toID,
 		At: at, Who: who, SourceEvent: event, Asserted: true,
 	}
 }
@@ -119,7 +110,7 @@ const TupleRespondsTo = "responds_to"
 // toKind/toID.
 func RespondedTo(kind, id, toKind, toID string, who model.Actor, at time.Time, event int64) Tuple {
 	return Tuple{
-		FromKind: kind, FromID: id, Kind: TupleRespondsTo, ToKind: toKind, ToID: toID,
+		FromKind: kind, FromID: id, Kind: LinkRespondsTo, ToKind: toKind, ToID: toID,
 		At: at, Who: who, SourceEvent: event, Asserted: true,
 	}
 }

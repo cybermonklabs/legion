@@ -29,9 +29,3 @@ make "$@" DESTDIR="$output" install
 
 install -m 0644 COPYING "$output$prefix/COPYING"
 install -m 0644 debian/copyright "$output$prefix/copyright"
-cat > "$output$prefix/source.txt" <<EOF
-Debian git source package $version: https://snapshot.debian.org/package/git/$version/
-Legion's patch and build script: packages/daemon/docker/virtual-git in
-https://github.com/cybermonklabs/legion at the image's org.opencontainers.image.revision.
-License terms: $prefix/COPYING and $prefix/copyright.
-EOF

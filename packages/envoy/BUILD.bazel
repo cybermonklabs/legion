@@ -4,7 +4,6 @@ load("@rules_oci//oci:defs.bzl", "oci_image", "oci_load")  # keep
 load("@rules_pkg//pkg:mappings.bzl", "pkg_attributes", "pkg_files")  # keep
 load("@rules_pkg//pkg:tar.bzl", "pkg_tar")  # keep
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
-load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/go:defs.bzl", "all_files", "go_test")  # keep
 load("//bazel/go:module_seed.bzl", "go_module_seed")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
@@ -210,7 +209,6 @@ _INTAKE_INPUTS_ARM64 = {
             variable: "$(rlocationpath %s)" % label
             for variable, label in inputs.items()
         },
-        services = ["nats_jetstream"] if runtime_test else [],
         tagged = "intake_image",
         tags = ["block-network"] + (["x86_64"] if arch == "amd64" else []),
         target_compatible_with = (["@platforms//cpu:x86_64"] if runtime_test else []) + ["@platforms//os:linux"],
@@ -220,11 +218,12 @@ _INTAKE_INPUTS_ARM64 = {
         ],
         deps = ["//packages/envoy/internal/testimage"] + ([
             "//packages/envoy/internal/cmdtest",
+            "//packages/envoy/internal/intake/delivery",
             "//packages/envoy/internal/intake/intaketest",
+            "//packages/envoy/internal/intake/queue/queuetest",
             "//packages/envoy/internal/testport",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/listenerwire",
-            "@com_github_nats_io_nats_go//:nats_go",
         ] if runtime_test else []),
     )
     for arch, inputs, runtime_test in [
@@ -353,44 +352,6 @@ with_tools_test(
 )
 
 # keep
-tree_files(
-    name = "go_list_files",
-    srcs = [":tree"],
-    name_suffixes = [
-        ".F",
-        ".S",
-        ".c",
-        ".cc",
-        ".cpp",
-        ".cxx",
-        ".f",
-        ".f90",
-        ".for",
-        ".go",
-        ".h",
-        ".hh",
-        ".hpp",
-        ".hxx",
-        ".m",
-        ".s",
-        ".swig",
-        ".swigcxx",
-        ".sx",
-        ".syso",
-    ],
-    names = [
-        "go.mod",
-        "go.sum",
-    ],
-    visibility = [
-        "//packages/daemon:__pkg__",
-        "//packages/daemon/internal/api:__pkg__",
-        "//packages/daemon/internal/fault:__pkg__",
-        "//packages/envoy/infra:__pkg__",
-    ],
-)
-
-# keep
 workspace_sources(
     name = "squawk_migrations_files",
     kind = "migrations",
@@ -499,20 +460,28 @@ static_binaries(
     ],
 )
 
+_CALLOUT_SESSION_BINARIES = {
+    "//packages/envoy/cmd/cipher": "agent-secrets",
+    "//packages/envoy/cmd/cipher-helper": "agent-secrets-helper",
+    "//packages/envoy/cmd/cipherd": "broker",
+    "//packages/envoy/cmd/dev-oidc-issuer": "dev-oidc-issuer",
+    "//packages/envoy/cmd/listener": "listener",
+    "//packages/envoy/cmd/natsprobe": "natsprobe",
+    "//packages/envoy/internal/testnats/cmd/fixturebuckets": "fixturebuckets",
+    "//packages/envoy/internal/testnats/cmd/natsd": "natsd",
+}
+
 # keep
 static_binaries(
     name = "callout_binaries",
-    binaries = {
-        "//packages/envoy/cmd/cipher": "agent-secrets",
-        "//packages/envoy/cmd/cipher-helper": "agent-secrets-helper",
-        "//packages/envoy/cmd/cipherd": "broker",
-        "//packages/envoy/cmd/dev-oidc-issuer": "dev-oidc-issuer",
-        "//packages/envoy/cmd/dispatch": "dispatch",
-        "//packages/envoy/cmd/listener": "listener",
-        "//packages/envoy/cmd/natsprobe": "natsprobe",
-        "//packages/envoy/internal/testnats/cmd/fixturebuckets": "fixturebuckets",
-        "//packages/envoy/internal/testnats/cmd/natsd": "natsd",
-    },
+    binaries = _CALLOUT_SESSION_BINARIES | {"//packages/envoy/cmd/dispatch": "dispatch"},
+    visibility = ["//scripts:__pkg__"],
+)
+
+# keep
+static_binaries(
+    name = "callout_session_binaries",
+    binaries = _CALLOUT_SESSION_BINARIES,
     visibility = ["//scripts:__pkg__"],
 )
 
@@ -520,9 +489,11 @@ static_binaries(
 static_binaries(
     name = "delivery_intents_binaries",
     binaries = {
+        "//packages/envoy/cmd/cipherd": "broker",
         "//packages/envoy/cmd/dev-oidc-issuer": "dev-oidc-issuer",
         "//packages/envoy/cmd/dispatch:dispatch_test_plain": "dispatch",
         "//packages/envoy/cmd/listener": "listener",
+        "//packages/envoy/cmd/role-service": "role-service",
         "//packages/envoy/internal/testnats/cmd/fixturebuckets": "fixturebuckets",
         "//packages/envoy/internal/testnats/cmd/natsd": "natsd",
     },
@@ -579,18 +550,6 @@ go_srcs(
     name = "listener_go_srcs",
     visibility = ["//packages/envoy/internal/listenertest:__pkg__"],
     deps = ["//packages/envoy/cmd/listener"],
-)
-
-# keep
-go_srcs(
-    name = "dispatch_listener_go_srcs",
-    visibility = [
-        "//packages/envoy/infra/core:__pkg__",
-    ],
-    deps = [
-        "//packages/envoy/cmd/dispatch",
-        "//packages/envoy/cmd/listener",
-    ],
 )
 
 # keep

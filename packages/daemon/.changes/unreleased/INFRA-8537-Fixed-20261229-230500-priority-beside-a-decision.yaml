@@ -1,0 +1,25 @@
+kind: Fixed
+body: |-
+  A changed priority no longer undoes a decision about the same issue that the daemon stores at the
+  same moment. Before, a person's answer, a tester's pass or a reviewer's approval could be lost
+  when it committed while the daemon recorded a priority from an event or from Dispatch's listing,
+  and the priority could be lost in the reverse order. A listing that shows another change of a
+  queued issue no longer undoes an answer either, and the answer no longer undoes that change.
+
+  An issue keeps the priority of the newest event or listing that the daemon read. Before, an older
+  one that the daemon recorded last could put an older priority back, and a running issue kept it
+  until its priority changed again.
+
+  An issue that the daemon admits, starts or resumes also keeps that decision when anything else is
+  recorded about it at the same moment, such as a person's answer, a stop, a design gate registration
+  or a finished step. Before, its status could fall back to `todo`, its architect could be started
+  twice, or a parked root could miss the priority that Dispatch showed while it came back.
+
+  A role whose turn began before its issue was admitted again can no longer move the new run back to
+  an earlier phase. Before, such a move could end a child that waited for a slot in a tree of its
+  own: the daemon recorded the child as done, though its work was not finished. A move back that a
+  role asks for as soon as its turn begins is judged by the run that this turn belongs to. A role
+  whose place another agent took before its move back is read moves nothing.
+time: 2026-12-29T23:05:00Z
+custom:
+  Issue: INFRA-8537

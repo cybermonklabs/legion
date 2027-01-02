@@ -20,6 +20,7 @@ import {
   getArtifact,
   getIssue,
 } from "./api";
+import { readsBlocks } from "./document-reads";
 import { expectStillOnBody, scrollOffsets } from "./frames";
 import {
   type PlanOrderSeed,
@@ -142,7 +143,7 @@ async function expectPlainView(page: Page, where: string): Promise<void> {
   ).toEqual([]);
 }
 
-const BLOCKS_READ = "**/api/v1/artifacts/*/blocks";
+const BLOCKS_READ = (url: URL) => readsBlocks(url);
 
 async function expectNothingBeforeTheBlocks(page: Page, path: string): Promise<void> {
   const held = Promise.withResolvers<void>();
@@ -470,12 +471,12 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
     const box = await boxOf(planBody(page), "the view's box at 1440 px");
     expect(box.width, "the view's box is not 1300 px wide at 1440 px").toBeCloseTo(1300, 0);
     expect(
-      Math.abs(box.y - (await boxOf(column, "the issue's column")).y - 22),
-      "the view's box is not 22 px under the view row at 1440 px"
+      Math.abs(box.y - (await boxOf(column, "the issue's column")).y - 24),
+      "the view's box is not 24 px under the view row at 1440 px"
     ).toBeLessThanOrEqual(1);
-    await expect(planBody(page), "the view's box does not keep 120 px under the chart").toHaveCSS(
+    await expect(planBody(page), "the view's box does not keep 32 px under the chart").toHaveCSS(
       "margin-bottom",
-      "120px"
+      "32px"
     );
     await expectPlainView(page, "the chart");
 
@@ -499,8 +500,8 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
       expect(chips.length, `at ${width} px the chart draws no statement chip`).toBeGreaterThan(0);
       expect(
         chips
-          .map((chip) => chip.height - 2)
-          .filter((lines) => Math.abs(lines - 18 * Math.max(1, Math.round(lines / 18))) > 0.5),
+          .map((chip) => chip.height - 4)
+          .filter((lines) => Math.abs(lines - 16 * Math.max(1, Math.round(lines / 16))) > 0.5),
         `at ${width} px a statement chip's border is taller than its lines`
       ).toEqual([]);
     }
@@ -550,9 +551,9 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
     ).toBeLessThanOrEqual(
       (await boxOf(tree(page).locator("[data-node-row]").first(), "the first step")).y + 1
     );
-    await expect(planBody(page), "the view's box does not keep 120 px under the steps").toHaveCSS(
+    await expect(planBody(page), "the view's box does not keep 32 px under the steps").toHaveCSS(
       "margin-bottom",
-      "120px"
+      "32px"
     );
     await expectPlainView(page, "the steps");
 
@@ -565,12 +566,12 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
       .toEqual(stepped);
     const phoneBox = await boxOf(planBody(page), "the view's box at 390 px");
     expect(
-      Math.abs(phoneBox.y - (await boxOf(column, "the issue's column")).y - 10),
-      "the view's box is not 10 px under the view row at 390 px"
+      Math.abs(phoneBox.y - (await boxOf(column, "the issue's column")).y - 12),
+      "the view's box is not 12 px under the view row at 390 px"
     ).toBeLessThanOrEqual(1);
     expect(
-      Math.abs(phoneBox.width - 342),
-      "the view's box is not 342 px wide at 390 px"
+      Math.abs(phoneBox.width - 346),
+      "the view's box is not 346 px wide at 390 px"
     ).toBeLessThanOrEqual(1);
     await assertPageFits(page);
     await planView(page, "chart").click();
@@ -1238,7 +1239,7 @@ test("a late Plan chart address after a reader act and a live focus loss keeps f
     const blocks = Promise.withResolvers<void>();
     let held = 0;
     await page.route(
-      (url) => url.pathname === `/api/v1/artifacts/${plan.artifact.id}/blocks`,
+      (url) => readsBlocks(url, plan.artifact.id),
       async (route) => {
         held += 1;
         await blocks.promise;

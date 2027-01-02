@@ -3,6 +3,7 @@
 package going_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -11,6 +12,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,9 +22,12 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
@@ -144,7 +150,11 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 	})
 
 	t.Run("changed_item_requires_a_fresh_review_without_writing", func(t *testing.T) {
-		w := testserver.NewCommandWitness(t)
+		claimClock := clocktest.New(time.Now())
+		w := testserver.NewCookieCommandWitnessOn(t, testserver.TestServerOptions{
+			Store:           storetest.Open(t),
+			GoingClaimClock: claimClock,
+		})
 		issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original tide chart")
 		before := w.Issues(t)
 		path, client := w.Propose(t, "Rename the tide chart", apitest.E4Rename(t, issue, "Published tide chart"))
@@ -165,9 +175,34 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 			apitest.RequireCommandStatus(t, "re-review via PUT /api/v2/going-runs/{id}/plan-review", res, http.StatusOK)
 		}
 		w.Unchanged(t, afterBob)
-		claim, err := client.Claim(t.Context(), agentwire.ClaimRequest{Instance: "stale-review-witness"})
-		if err != nil || claim.Run != nil {
-			t.Fatalf("stale approval released work to a worker: %+v, %v", claim.Run, err)
+		type claimReply struct {
+			answer agentwire.ClaimAnswer
+			err    error
+		}
+		claimed := make(chan claimReply, 1)
+		go func() {
+			answer, err := client.Claim(t.Context(), agentwire.ClaimRequest{Instance: "stale-review-witness"})
+			claimed <- claimReply{answer: answer, err: err}
+		}()
+		const idleClaimWait = 25 * time.Second
+		deadlines := testwait.UntilBeforeAnswer(t, "the idle claim timer to arm", "the stale worker claim", claimed, func() ([]time.Time, bool) {
+			armed := claimClock.Armed()
+			return armed, len(armed) != 0
+		})
+		wantDeadline := claimClock.Now().Add(idleClaimWait)
+		if !slices.Equal(deadlines, []time.Time{wantDeadline}) {
+			t.Fatalf("worker claim timers = %v, want one at %v (idle wait %v)", deadlines, wantDeadline, idleClaimWait)
+		}
+		claimClock.Advance(idleClaimWait - time.Nanosecond)
+		select {
+		case early := <-claimed:
+			t.Fatalf("worker claim ended before its idle deadline: %+v, %v", early.answer.Run, early.err)
+		default:
+		}
+		claimClock.Advance(time.Nanosecond)
+		claim := testwait.Receive(t, "the stale worker claim to end at its idle deadline", claimed)
+		if claim.err != nil || claim.answer.Run != nil {
+			t.Fatalf("stale approval released work to a worker: %+v, %v", claim.answer.Run, claim.err)
 		}
 		fresh := w.ReadPlan(t, path)
 		if fresh.Version == shown.Version || fresh.State != "waiting" || len(fresh.Rows) != 1 || fresh.Rows[0].State != "waiting" {
@@ -179,6 +214,7 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 		}
 		res = w.Review(t, path, fresh, apitest.CommandTick{Row: 0, Tick: true})
 		apitest.RequireCommandStatus(t, "approve the refreshed version", res, http.StatusOK)
+		claimClock.MoveAtEachArm(t)
 		apitest.ApplyCommandRows(t, client, fresh.Run, []int{0})
 		apitest.E4IssueTitle(t, w.Alice, issue, "", "Published tide chart")
 	})
@@ -205,24 +241,120 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 		before := w.Issues(t)
 		run, step := apitest.ClaimCommandRows(t, client, plan.Run, []int{0, 1})
 		create := run.Rows[0]
-		res, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
-			Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &create.PlanRow, Tool: create.Tool, Arguments: create.Arguments})
-		var failure struct{ Code string }
-		if err != nil || res.Status != http.StatusConflict || json.Unmarshal(res.Body, &failure) != nil || failure.Code != "POSSIBLE_DUPLICATE" {
-			t.Fatalf("the real issue-create route did not refuse the duplicate: HTTP %d %s, %v", res.Status, res.Body, err)
+		createRequest := agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+			Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &create.PlanRow, Tool: create.Tool, Arguments: create.Arguments}
+		res, firstFrame := apitest.AgentSocketCallAnswer(t, client, createRequest)
+		failedBody := `{"code":"POSSIBLE_DUPLICATE","message":"possible duplicate of ` + apitest.DecodeBody[struct{ Key string }](t, bobCreated).Key + `: ` + title + `"}`
+		if res.Status != http.StatusConflict || string(res.Body) != failedBody || res.ContentType != "application/json" ||
+			res.Cut || res.Replayed || res.ETag != "" || res.Decision != nil {
+			t.Fatalf("the real issue-create route did not preserve its failed landing answer: %+v body=%q", res, res.Body)
 		}
+		requireLandings := func(want int) {
+			t.Helper()
+			landings, err := goingplan.Landings(t.Context(), w.Db.Pool, run.ID)
+			if err != nil || len(landings) != want {
+				t.Fatalf("persisted failed/skipped landings = %+v, %v; want %d", landings, err, want)
+			}
+			for i, landing := range landings {
+				status, body, contentType, state := http.StatusConflict, failedBody, "application/json", "failed"
+				if i == 1 {
+					status, body, contentType, state = http.StatusFailedDependency, `{"code":"ROW_SKIPPED","message":"Change 1 was not made, and this one needs it."}`, "", "skipped"
+				}
+				if landing.Plan != plan.Number || landing.Row != i || landing.Step != step+i || landing.Call != 1 ||
+					landing.Answer.Status != status || string(landing.Answer.Body) != body || landing.Answer.ContentType != contentType ||
+					landing.Answer.Cut || landing.Answer.Replayed || landing.Answer.ETag != "" || landing.Answer.Decision != nil ||
+					landing.Effect != nil || landing.Reversal != nil {
+					t.Fatalf("persisted landing %d changed its refusal or acquired an effect: %+v body=%q", i, landing, landing.Answer.Body)
+				}
+				var persistedState string
+				if err := w.Db.Pool.QueryRow(t.Context(), `select state from going_plan_rows where run_id=$1 and plan=$2 and row=$3`,
+					run.ID, plan.Number, i).Scan(&persistedState); err != nil || persistedState != state {
+					t.Fatalf("row %d state = %q, %v; want %q", i, persistedState, err, state)
+				}
+			}
+		}
+		requireLandings(1)
+		replay, replayFrame := apitest.AgentSocketCallAnswer(t, client, createRequest)
+		if replay.Status != res.Status || replay.ContentType != res.ContentType || !bytes.Equal(replay.Body, res.Body) ||
+			!bytes.Equal(replayFrame, firstFrame) {
+			t.Fatalf("same-key failed replay changed its sent bytes: first=%q replay=%q", firstFrame, replayFrame)
+		}
+		requireLandings(1)
 		move := run.Rows[1]
-		_, err = client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
-			Step: step + 1, Call: 1, Kind: agentwire.KindRoute, Row: &move.PlanRow, Tool: move.Tool, Arguments: move.Arguments})
-		apitest.RequireAgentCode(t, err, agentwire.CodeRowSkipped)
+		moveRequest := agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+			Step: step + 1, Call: 1, Kind: agentwire.KindRoute, Row: &move.PlanRow, Tool: move.Tool, Arguments: move.Arguments}
+		skipped := apitest.AgentSocketCall(t, client, agentwire.CallCall, moveRequest)
+		const skippedFrame = `{"error":{"code":"ROW_SKIPPED","message":"Change 1 was not made, and this one needs it."}}`
+		if string(skipped) != skippedFrame {
+			t.Fatalf("live skipped-row frame = %q, want %q", skipped, skippedFrame)
+		}
+		requireLandings(2)
+		skippedReplay := apitest.AgentSocketCall(t, client, agentwire.CallCall, moveRequest)
+		const skippedReplayFrame = `{"error":{"code":"ROW_SKIPPED","message":"a required change did not land"}}`
+		if string(skippedReplay) != skippedReplayFrame {
+			t.Fatalf("replayed skipped-row frame = %q, want %q", skippedReplay, skippedReplayFrame)
+		}
+		_, err := client.Call(t.Context(), moveRequest)
+		apitest.RequireAgentCode(t, err, apicode.AgentRowSkipped.FrameName())
+		_, finalReplayFrame := apitest.AgentSocketCallAnswer(t, client, createRequest)
+		if !bytes.Equal(finalReplayFrame, firstFrame) {
+			t.Fatalf("failed-row replay after the dependent skip changed bytes: first=%q replay=%q", firstFrame, finalReplayFrame)
+		}
+		requireLandings(2)
 		w.Unchanged(t, before)
 		read := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
 		apitest.RequireCommandStatus(t, "read the run", read, http.StatusOK)
-		told := apitest.DecodeBody[api.GoingRunWithPlanForTest](t, read).Plan
+		told := apitest.DecodeBody[going.GoingRunWithPlanForTest](t, read).Plan
 		if told == nil || told.Titles[child] != "Put the fare chart at the gangway" || told.Titles[destination] != "Passenger communications" ||
 			!strings.HasPrefix(told.Rows[0].Reason, "possible duplicate of ") || told.Rows[1].Reason != "Change 1 was not made, and this one needs it." {
 			t.Fatalf("the person is not told why the rows failed: %s", read.Body)
 		}
+	})
+
+	t.Run("renamed_canonical_refusal_keeps_its_v2_landing_code", func(t *testing.T) {
+		w := testserver.NewCommandWitness(t)
+		root := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry route ownership")
+		child := w.NewChild(t, "Harbour route ownership", root)
+		before := w.Issues(t)
+		change := agentwire.PlanChange{Tool: "dispatch_issue_update", Arguments: apitest.CommandJSON(t, map[string]string{
+			"issue": root, "parent": child,
+		})}
+		path, client := w.Propose(t, "Move the ferry route under its harbour child", change)
+		plan := w.ReadPlan(t, path)
+		apitest.RequireCommandStatus(t, "approve the parent move", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+		run, step := apitest.ClaimCommandRows(t, client, plan.Run, []int{0})
+		row := run.Rows[0]
+		request := agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1,
+			Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments}
+		answer, firstFrame := apitest.AgentSocketCallAnswer(t, client, request)
+		want := `{"code":"ISSUE_CYCLE","message":"would create a cycle: ` + root + ` → ` + child + ` → ` + root + `"}`
+		if answer.Status != http.StatusConflict || string(answer.Body) != want || answer.ContentType != "application/json" ||
+			answer.Cut || answer.Replayed {
+			t.Fatalf("canonical v2 parent-cycle refusal changed its landing spelling: %+v body=%q", answer, answer.Body)
+		}
+		landings, err := goingplan.Landings(t.Context(), w.Db.Pool, run.ID)
+		if err != nil || len(landings) != 1 {
+			t.Fatalf("canonical cycle landings = %+v, %v; want one failed landing", landings, err)
+		}
+		landing := landings[0]
+		if landing.Plan != plan.Number || landing.Row != 0 || landing.Step != step || landing.Call != 1 ||
+			landing.Answer.Status != http.StatusConflict || string(landing.Answer.Body) != want ||
+			landing.Answer.ContentType != "application/json" || landing.Effect != nil || landing.Reversal != nil {
+			t.Fatalf("stored canonical cycle refusal = %+v body=%q", landing, landing.Answer.Body)
+		}
+		_, replayFrame := apitest.AgentSocketCallAnswer(t, client, request)
+		if !bytes.Equal(firstFrame, replayFrame) {
+			t.Fatalf("same-key canonical cycle replay changed bytes: first=%q replay=%q", firstFrame, replayFrame)
+		}
+		var state string
+		var count int
+		err = w.Db.Pool.QueryRow(t.Context(), `select state,
+			(select count(*) from going_plan_landings where run_id=$1)
+			from going_plan_rows where run_id=$1 and plan=$2 and row=0`, run.ID, plan.Number).Scan(&state, &count)
+		if err != nil || state != "failed" || count != 1 {
+			t.Fatalf("cycle replay changed the failed row: state=%q landings=%d err=%v", state, count, err)
+		}
+		w.Unchanged(t, before)
 	})
 }
 
@@ -295,6 +427,14 @@ func refusedTurns(t *testing.T, registry *metrics.Registry, outcome string) int 
 		}
 	}
 	return 0
+}
+
+func awaitConnections(t *testing.T, database *store.Store, what string, want int32) {
+	t.Helper()
+	testwait.Until(t, what, func() (int32, bool) {
+		acquired := database.Pool.Stat().AcquiredConns()
+		return acquired, acquired == want
+	})
 }
 
 // A busy issue refuses the write of an approved row by either limit, with nothing stored. The row
@@ -385,8 +525,8 @@ func TestABusyIssueNeverEndsAnApprovedRow(t *testing.T) {
 // every row waits for its next try.
 func TestApprovedRowsBehindABusyIssueKeepToTheirConnections(t *testing.T) {
 	t.Parallel()
-	const rows, runsPerPerson = api.GoingCallSlotsForTest + 4, 3
-	database := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) { config.MaxConns = 3 * api.GoingCallSlotsForTest })
+	const rows, runsPerPerson = going.GoingCallSlotsForTest + 4, 3
+	database := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) { config.MaxConns = 3 * going.GoingCallSlotsForTest })
 	w := testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{Store: database})
 	registry := metrics.New()
 	w.Db.Pool.RegisterTurnMetrics(registry)
@@ -425,18 +565,15 @@ func TestApprovedRowsBehindABusyIssueKeepToTheirConnections(t *testing.T) {
 	}
 	testwait.Until(t, "each row that runs to wait with the one connection that guards its run, and one of them in Postgres with a second", func() (waitingRows, bool) {
 		now := waitingRows{w.Db.Pool.WritersInMemoryForTest(), w.Db.Pool.Stat().AcquiredConns()}
-		return now, now == waitingRows{api.GoingCallSlotsForTest - 1, api.GoingCallSlotsForTest + 1}
+		return now, now == waitingRows{going.GoingCallSlotsForTest - 1, going.GoingCallSlotsForTest + 1}
 	})
 	limits.Wait = 50 * time.Millisecond
 	w.Db.Pool.SetTurnLimitsForTest(limits)
 	testwait.Until(t, "the busy issue to refuse each row that runs", func() (int, bool) {
 		refused := refusedTurns(t, registry, "expired")
-		return refused, refused >= api.GoingCallSlotsForTest
+		return refused, refused >= going.GoingCallSlotsForTest
 	})
-	testwait.Until(t, "no row to hold a connection between two tries", func() (int32, bool) {
-		acquired := w.Db.Pool.Stat().AcquiredConns()
-		return acquired, acquired == 0
-	})
+	awaitConnections(t, w.Db, "no row to hold a connection between two tries", 0)
 	hold.Release()
 	for range rows {
 		testwait.Receive(t, "an approved row to end", ended).requireCarriedOut(t)
@@ -498,9 +635,66 @@ func TestTheNextRowWaitsForARowThatABusyIssueRefuses(t *testing.T) {
 	}
 }
 
+type undoCall struct{}
+
+type undoClock struct {
+	*clocktest.Fake
+	mu     sync.Mutex
+	pause  time.Time
+	limits atomic.Int32
+}
+
+func (c *undoClock) Sleep(ctx context.Context, d time.Duration) error {
+	if ctx.Value(undoCall{}) != nil {
+		ends := c.Now().Add(d)
+		c.mu.Lock()
+		c.pause = ends
+		c.mu.Unlock()
+	}
+	return c.Fake.Sleep(ctx, d)
+}
+
+func (c *undoClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	limited, cancel := c.Fake.WithTimeout(ctx, d)
+	return limited, c.counted(ctx, cancel)
+}
+
+func (c *undoClock) WithTimeoutCause(ctx context.Context, d time.Duration, cause error) (context.Context, context.CancelFunc) {
+	limited, cancel := c.Fake.WithTimeoutCause(ctx, d, cause)
+	return limited, c.counted(ctx, cancel)
+}
+
+func (c *undoClock) WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc) {
+	limited, cancel := c.Fake.WithDeadline(ctx, at)
+	return limited, c.counted(ctx, cancel)
+}
+
+func (c *undoClock) WithDeadlineCause(ctx context.Context, at time.Time, cause error) (context.Context, context.CancelFunc) {
+	limited, cancel := c.Fake.WithDeadlineCause(ctx, at, cause)
+	return limited, c.counted(ctx, cancel)
+}
+
+func (c *undoClock) counted(ctx context.Context, cancel context.CancelFunc) context.CancelFunc {
+	if ctx.Value(undoCall{}) == nil {
+		return cancel
+	}
+	c.limits.Add(1)
+	ended := sync.OnceFunc(func() { c.limits.Add(-1) })
+	return func() {
+		cancel()
+		ended()
+	}
+}
+
+func (c *undoClock) pausesIn(armed []time.Time) (time.Time, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.pause, slices.ContainsFunc(armed, c.pause.Equal)
+}
+
 type busyUndo struct {
 	testserver.CommandDocumentFixture
-	pauses   *clocktest.Fake
+	pauses   *undoClock
 	registry *metrics.Registry
 	hold     *lockstep.Hold
 	run      string
@@ -508,7 +702,7 @@ type busyUndo struct {
 
 func undoBehindABusyIssue(t *testing.T) busyUndo {
 	t.Helper()
-	pauses := clocktest.New(time.Now())
+	pauses := &undoClock{Fake: clocktest.New(time.Now())}
 	f := testserver.SeedCommandDocument(t, testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{Clock: pauses}))
 	registry := metrics.New()
 	f.Db.Pool.RegisterTurnMetrics(registry)
@@ -521,9 +715,11 @@ func undoBehindABusyIssue(t *testing.T) busyUndo {
 	}
 }
 
-func (f busyUndo) pausing() []time.Time {
-	now := f.pauses.Now()
-	return slices.DeleteFunc(f.pauses.Armed(), func(at time.Time) bool { return !at.After(now) || at.After(now.Add(3*time.Second)) })
+func (f busyUndo) reverse(ctx context.Context) *httptest.ResponseRecorder {
+	answer := httptest.NewRecorder()
+	f.Alice.ServeHTTP(answer, httptest.NewRequest(http.MethodPut, f.run+"/reversal", nil).
+		WithContext(context.WithValue(ctx, undoCall{}, true)))
+	return answer
 }
 
 func TestAnUndoWhoseCallerLeavesWhileItWaitsIsNotCarriedOut(t *testing.T) {
@@ -534,28 +730,27 @@ func TestAnUndoWhoseCallerLeavesWhileItWaitsIsNotCarriedOut(t *testing.T) {
 	ended := make(chan struct{})
 	go func() {
 		defer close(ended)
-		f.Alice.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPut, f.run+"/reversal", nil).WithContext(caller))
+		f.reverse(caller)
 	}()
-	testwait.Until(t, "the undo to pause after the busy issue refused a try", func() (int, bool) {
+	testwait.Until(t, "the undo to pause after the busy issue refused a try (the tries refused, and the clock's timers)", func() (string, bool) {
 		select {
 		case <-ended:
 			t.Fatal("the undo ended while its issue was busy and its caller waited")
 		default:
 		}
 		refused := refusedTurns(t, f.registry, "expired")
-		return refused, refused >= 1 && len(f.pausing()) > 0
+		armed := f.pauses.Armed()
+		_, pauses := f.pauses.pausesIn(armed)
+		return fmt.Sprintf("%d refused, timers %v", refused, armed), refused >= 1 && pauses
 	})
 	leave()
 	testwait.Receive(t, "the undo to end once its caller left", ended)
-	testwait.Until(t, "the undo whose caller left to hold no connection", func() (int32, bool) {
-		acquired := f.Db.Pool.Stat().AcquiredConns()
-		return acquired, acquired == 0
-	})
-	if left := f.pausing(); len(left) > 0 {
-		t.Errorf("the undo whose caller left tries again at %v", left)
+	awaitConnections(t, f.Db, "the undo whose caller left to hold no connection", 0)
+	if again, pauses := f.pauses.pausesIn(f.pauses.Armed()); pauses {
+		t.Errorf("the undo whose caller left tries again at %v", again)
 	}
 	f.hold.Release()
-	f.pauses.Advance(core.GoingCallTimeForTest)
+	f.pauses.Advance(going.GoingCallTimeForTest)
 	f.RequireSuggestions(t, 1, 1)
 	apitest.RequireCommandStatus(t, "undo the run for a caller who stays", apitest.ReverseCommand(f.Alice, f.run), http.StatusOK)
 	f.RequireSuggestions(t, 1, 0)
@@ -568,7 +763,7 @@ func TestABusyIssueNeverEndsTheUndoOfARow(t *testing.T) {
 	f := undoBehindABusyIssue(t)
 	pauses, registry := f.pauses, f.registry
 	undone := make(chan *httptest.ResponseRecorder, 1)
-	go func() { undone <- apitest.ReverseCommand(f.Alice, f.run) }()
+	go func() { undone <- f.reverse(t.Context()) }()
 	still := func() {
 		select {
 		case early := <-undone:
@@ -582,20 +777,50 @@ func TestABusyIssueNeverEndsTheUndoOfARow(t *testing.T) {
 			refused := refusedTurns(t, registry, "expired")
 			return refused, refused >= try
 		})
-		testwait.Until(t, "the undo to pause before its next try", func() ([]time.Time, bool) {
+		testwait.Until(t, "the undo to pause before its next try (the clock's timers)", func() ([]time.Time, bool) {
 			still()
-			pausing := f.pausing()
-			return pausing, len(pausing) > 0
+			armed := pauses.Armed()
+			_, waits := pauses.pausesIn(armed)
+			return armed, waits
 		})
-		testwait.Until(t, "the undo to hold no connection between two tries", func() (int32, bool) {
-			acquired := f.Db.Pool.Stat().AcquiredConns()
-			return acquired, acquired == 0
-		})
+		awaitConnections(t, f.Db, "the undo to hold no connection between two tries", 0)
+		if limits := pauses.limits.Load(); limits != 0 {
+			t.Errorf("while the undo pauses, %d limits of its call run on the server's clock, want none", limits)
+		}
 		if try == 3 {
+			*api.ServerGoingTurnLimitForTest(f.Server) = 0
 			f.hold.Release()
 		}
-		pauses.Advance(core.GoingCallTimeForTest)
+		pauses.AdvanceWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) { return pauses.pausesIn(armed) })
 	}
 	apitest.RequireCommandStatus(t, "undo the run once its issue is free", testwait.Receive(t, "the undo to end", undone), http.StatusOK)
 	f.RequireSuggestions(t, 1, 0)
+}
+
+// The undo of a row that a later writer changed restores nothing and only keeps its receipt. A busy
+// issue refuses that write, and the undo answers the refusal.
+func TestTheUndoOfAChangedRowNamesTheRefusalOfABusyIssueInItsDocument(t *testing.T) {
+	t.Parallel()
+	w := newHeaderCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original tide chart")
+	path, client := w.Propose(t, "Rename the tide chart", apitest.E4Rename(t, issue, "Published tide chart"))
+	plan := w.ReadPlan(t, path)
+	apitest.RequireCommandStatus(t, "approve the rename", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	apitest.ApplyCommandRows(t, client, plan.Run, []int{0})
+	apitest.RequireCommandStatus(t, "Bob renames it after the run", apitest.DispatchRequest(t, w.Bob, http.MethodPatch, "/api/v2/issues/"+issue,
+		map[string]string{"title": "Bob's tide chart"}, ""), http.StatusOK)
+
+	limits := w.Db.Pool.TurnLimits()
+	waits := limits
+	waits.Wait = 100 * time.Millisecond
+	w.Db.Pool.SetTurnLimitsForTest(waits)
+	hold := apitest.HoldIssueElsewhere(t, storetest.SecondProcess(t, w.Db), issue)
+	refused := apitest.ReverseCommand(w.Alice, path)
+	if code := apitest.RefusalCode(refused.Body.Bytes()); refused.Code != http.StatusTooManyRequests || code != apicode.EditQueueFull.Name() {
+		t.Errorf("the undo behind a busy issue answered HTTP %d %s, want 429 EDIT_QUEUE_FULL", refused.Code, refused.Body)
+	}
+	hold.Release()
+	w.Db.Pool.SetTurnLimitsForTest(limits)
+	apitest.RequireCommandStatus(t, "the same undo once its issue is free", apitest.ReverseCommand(w.Alice, path), http.StatusOK)
+	apitest.E4IssueTitle(t, w.Alice, issue, "", "Bob's tide chart")
 }

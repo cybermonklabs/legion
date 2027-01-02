@@ -6,10 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -92,7 +94,7 @@ func TestAgentCreateAskRejectsUnknownPersonWithoutWriting(t *testing.T) {
 	response := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Who?", "asked_of": "unknown@example.com", "actor": apitest.SessionActor(),
 	}, "agent-token")
-	apitest.ExpectRefusal(t, "unknown recipient", response, http.StatusBadRequest, "ASSIGNEE_NOT_ALLOWED")
+	apitest.RequireRefused(t, response, http.StatusBadRequest, "ASSIGNEE_NOT_ALLOWED")
 	var count int
 	if err := database.Pool.QueryRow(context.Background(), `select count(*) from asks where issue_key=$1`, issue.Key).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("asks after refusal: count=%d err=%v", count, err)
@@ -149,7 +151,7 @@ func TestUnassignedAndExplicitAssigneeAreRejected(t *testing.T) {
 	response := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": "CORE", "title": "Conflicting assignment", "unassigned": true, "assignee": "bob", "actor": apitest.SessionActor(),
 	}, "agent-token")
-	apitest.ExpectRefusal(t, "unassigned with assignee", response, http.StatusBadRequest, "INVALID_ISSUE")
+	apitest.RequireRefused(t, response, http.StatusBadRequest, "INVALID_ISSUE")
 	var count int
 	if err := database.Pool.QueryRow(context.Background(), `select count(*) from issues where project_key='CORE'`).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("issues after refusal: count=%d err=%v", count, err)
@@ -187,7 +189,7 @@ func TestUnassignedConflictIsRefusedForAnExistingExternalIssue(t *testing.T) {
 	key := apitest.DecodeBody[apitest.AssigneeIssue](t, first).Key
 	base["unassigned"], base["assignee"] = true, "bob@example.com"
 	conflict := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/issues", base, "agent-token")
-	apitest.ExpectRefusal(t, "conflicting re-import", conflict, http.StatusBadRequest, "INVALID_ISSUE")
+	apitest.RequireRefused(t, conflict, http.StatusBadRequest, "INVALID_ISSUE")
 	base["assignee"] = nil
 	unchanged := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/issues", base, "agent-token")
 	if unchanged.Code != http.StatusOK || apitest.DecodeBody[apitest.AssigneeIssue](t, unchanged).Key != key {
@@ -203,21 +205,41 @@ func TestUnassignedConflictIsRefusedForAnExistingExternalIssue(t *testing.T) {
 func TestAgentReadsThePeopleDirectory(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
-	response := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/people", nil, "agent-token")
-	if response.Code != http.StatusOK {
-		t.Fatalf("people: %d %s", response.Code, response.Body.String())
+	for _, path := range []string{"/api/v1/people", "/api/v2/users"} {
+		if response := apitest.AgentRequest(t, handler, http.MethodGet, path, nil, "agent-token"); response.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d %s", path, response.Code, response.Body.String())
+		}
 	}
 	if _, err := database.Pool.Exec(context.Background(), `insert into people (email, name) values ('sam.one@example.com','Sam One'), ('sam.two@example.com','Sam Two')`); err != nil {
 		t.Fatal(err)
 	}
-	response = apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/people", nil, "agent-token")
-	if response.Code != http.StatusOK {
-		t.Fatalf("people after sign-ins: %d %s", response.Code, response.Body.String())
+	for _, directory := range []struct {
+		path, email string
+		people      func(*httptest.ResponseRecorder) []map[string]any
+	}{
+		{"/api/v1/people", "email", func(r *httptest.ResponseRecorder) []map[string]any {
+			return apitest.DecodeBody[[]map[string]any](t, r)
+		}},
+		{"/api/v2/users", "login", func(r *httptest.ResponseRecorder) []map[string]any {
+			return apitest.DecodeBody[core.PageForTest[map[string]any]](t, r).Items
+		}},
+	} {
+		t.Run(directory.path, func(t *testing.T) {
+			response := apitest.AgentRequest(t, handler, http.MethodGet, directory.path, nil, "agent-token")
+			if response.Code != http.StatusOK {
+				t.Fatalf("people after sign-ins: %d %s", response.Code, response.Body.String())
+			}
+			requirePeopleDirectory(t, directory.people(response), directory.email)
+			anonymous := apitest.DispatchRequest(t, handler, http.MethodGet, directory.path, nil, "")
+			if anonymous.Code != http.StatusUnauthorized {
+				t.Fatalf("anonymous people: %d %s", anonymous.Code, anonymous.Body.String())
+			}
+		})
 	}
-	var people []map[string]any
-	if err := json.Unmarshal(response.Body.Bytes(), &people); err != nil {
-		t.Fatal(err)
-	}
+}
+
+func requirePeopleDirectory(t *testing.T, people []map[string]any, emailMember string) {
+	t.Helper()
 	if len(people) == 0 {
 		t.Fatal("people directory is empty")
 	}
@@ -226,7 +248,7 @@ func TestAgentReadsThePeopleDirectory(t *testing.T) {
 		if len(person) != 2 {
 			t.Fatalf("directory entry: %#v", person)
 		}
-		email, ok := person["email"].(string)
+		email, ok := person[emailMember].(string)
 		if !ok {
 			t.Fatalf("email missing: %#v", person)
 		}
@@ -245,9 +267,5 @@ func TestAgentReadsThePeopleDirectory(t *testing.T) {
 	}
 	if len(found) != 2 {
 		t.Fatalf("people with shared first name = %#v", people)
-	}
-	anonymous := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/people", nil, "")
-	if anonymous.Code != http.StatusUnauthorized {
-		t.Fatalf("anonymous people: %d %s", anonymous.Code, anonymous.Body.String())
 	}
 }

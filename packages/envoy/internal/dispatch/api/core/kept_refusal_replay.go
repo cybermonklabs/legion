@@ -1,53 +1,40 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
+	"log/slog"
+	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-func replayedAnswer(form apirefusal.Form, status int, stored []byte, kept *apirefusal.ProblemRepresentation) (body []byte, problem bool, err error) {
-	if kept != nil {
-		restored, err := kept.Restore(status, stored)
-		if err != nil {
-			return nil, false, fmt.Errorf("restore a kept problem: %w", err)
-		}
-		return restored, true, nil
+// projectKeptRefusal leaves a kept refusal its status and its code alone for a caller who doesn't see every project.
+// Its words can name a hidden item, and they can quote what the request sent: a rule that looked for hidden names in
+// them would tell the sender which of the names exist. A 404 keeps its words, since every caller gets those for a row
+// that isn't there. The routes that change an issue have a rule of their own (ProjectKeptIssueKeys).
+func (s *Server) projectKeptRefusal(ctx context.Context, status int, body []byte) ([]byte, error) {
+	route, mounted := MountedRoute(ctx)
+	if !mounted || status < http.StatusBadRequest || status == http.StatusNotFound ||
+		route.Sight != routing.SightPath && route.Sight != routing.SightProjectSettings ||
+		answersIssue(route.Shape) || refusesOverIssues(route.Shape, status) {
+		return body, nil
 	}
-	if status/100 == 2 || form != apirefusal.V2Problem {
-		return stored, false, nil
-	}
-	var parsed apirefusal.ErrorBody
-	if json.Unmarshal(stored, &parsed) != nil || parsed.Code == "" {
-		return stored, false, nil
-	}
-	code, _ := apicode.ByName(parsed.Code)
-	restated, err := apirefusal.ProblemOf(parsed.Code, apirefusal.Title(code, status), status, withProblemInvocationSteps(stored))
+	misses, err := CallerMissesProject(ctx, s.Deps.Store.Pool)
 	if err != nil {
-		return stored, false, nil
+		slog.WarnContext(ctx, "dispatch: omit the reason of a kept refusal whose reader is unverified", "route", RouteName(ctx), "error", err)
+	} else if !misses {
+		return body, nil
 	}
-	return restated, true, nil
-}
-
-func withProblemInvocationSteps(stored []byte) []byte {
-	members, err := apirefusal.ObjectMembers(stored)
-	if err != nil {
-		return stored
+	var refusal struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
 	}
-	plain, problem := apirefusal.InvocationStepsMember(apirefusal.V2), apirefusal.InvocationStepsMember(apirefusal.V2Problem)
-	held := slices.ContainsFunc(members, func(member apirefusal.Member) bool { return member.Name == problem })
-	restated := make([]apirefusal.Member, 0, len(members))
-	for _, member := range members {
-		if member.Name == plain {
-			if held {
-				continue
-			}
-			member.Name, held = problem, true
-		}
-		restated = append(restated, member)
+	if err := json.Unmarshal(body, &refusal); err != nil {
+		return nil, fmt.Errorf("decode a kept refusal: %w", err)
 	}
-	return apirefusal.JoinMembers(restated)
+	refusal.Error = keptRefusalText
+	alone, err := json.Marshal(refusal)
+	return append(alone, '\n'), err
 }

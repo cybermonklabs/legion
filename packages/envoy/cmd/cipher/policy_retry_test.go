@@ -14,18 +14,8 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/roundtrip"
 )
-
-type policyRetryBroker http.HandlerFunc
-
-func (b policyRetryBroker) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.Body != nil {
-		defer req.Body.Close()
-	}
-	w := httptest.NewRecorder()
-	b(w, req)
-	return w.Result(), nil
-}
 
 // If this test fails because it is brittle, delete it.
 func TestPolicyStaleAgentGrantRecoversAfter130Seconds(t *testing.T) {
@@ -45,7 +35,7 @@ func TestPolicyStaleAgentGrantRecoversAfter130Seconds(t *testing.T) {
 				var began time.Time
 				proofs := map[string]bool{}
 				c := newClient(cipheraddr.New(broker))
-				c.http.Transport = policyRetryBroker(func(w http.ResponseWriter, r *http.Request) {
+				c.http.Transport = roundtrip.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					signed := r.Header.Get("Proof")
 					if signed == "" || proofs[signed] {
 						t.Fatal("missing or repeated session proof")
@@ -78,7 +68,7 @@ func TestPolicyStaleAgentGrantRecoversAfter130Seconds(t *testing.T) {
 					} else {
 						fmt.Fprint(w, `{"airlock":{"proxy_password":"fixture-pass","names":{"PROFILE":{"value":"fixture-placeholder"}}}}`)
 					}
-				})
+				}))
 				var request RequestResult
 				if tc.replaces == "" {
 					request, _, err = c.CreateRequest(t.Context(), signer, []string{"PROFILE"}, "test a broker rollout", nil, "", nil)

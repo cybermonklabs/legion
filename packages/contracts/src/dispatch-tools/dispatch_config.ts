@@ -16,8 +16,7 @@ export function dispatch_config() {
       "For either source setting, use an existing branch name, not a commit, HEAD or a refs/ path. On SOURCE_ACCESS, check GitHub App access and the branch name. " +
       "Adding an architecture source imports nothing until the scheduled import or dispatch architecture-sync. Changing its branch keeps existing components until import. " +
       "Removing an architecture source removes its components. Other sources stay. On SOURCE_NOT_FOUND, list the sources to check the repository name. " +
-      "Structured values are JSON objects with the setting's fields; server-owned read-only fields may be sent back and are dropped. Any other key, including actor, is refused, since this session is always the writer. " +
-      "Delivery JSON replaces the whole record, so read the current value first; omitted optional fields are cleared. " +
+      "Structured values are JSON objects with the setting's fields. Any other key, including actor, is refused, since this session is always the writer. " +
       "gated-steps is read-only: the daemon publishes its configured steps at every boot. " +
       "new-issue takes a JSON object with string label and session; unset restores the environment defaults. " +
       "Enable proven-sessions only after the project's daemon " +

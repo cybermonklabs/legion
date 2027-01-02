@@ -29,7 +29,7 @@ func publishCaptured(t *testing.T, fixture publishfixture.Fixture, sent []byte) 
 	server := httptest.NewServer(replay)
 	defer server.Close()
 
-	taken, err := New(server.URL, "capture-token").Publish(context.Background(), request.Topic, request.Message,
+	taken, err := newTestPublisher(server, "capture-token").Publish(context.Background(), request.Topic, request.Message,
 		json.RawMessage(request.Payload), request.DedupeKey)
 	bodies := replay.Received()
 	if len(bodies) != 1 {

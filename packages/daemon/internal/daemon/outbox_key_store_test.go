@@ -115,7 +115,7 @@ func TestANoticeOfAReplacedStoreGoesUnderAKeyTheOldStoresRowNeverHad(t *testing.
 	var keys []string
 	for _, name := range []string{"the replaced store", "the store made afresh"} {
 		runner := streamOutbox(t, server.URL, func() time.Time { return clock })
-		enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, clock))
+		enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Reason: "escalated"}, clock))
 		id := noticeRowID(t, runner.pool)
 		ids, keys = append(ids, id), append(keys, rowKey(t, runner.pool, id))
 		if err := runner.RunOnce(context.Background()); err != nil {
@@ -150,7 +150,7 @@ func TestARetriedRowGoesOutUnderItsFirstKeyAndTheStreamDropsTheRetry(t *testing.
 	t.Cleanup(server.Close)
 	clock := time.Now().UTC()
 	runner := streamOutbox(t, server.URL, func() time.Time { return clock })
-	enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, clock))
+	enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Reason: "escalated"}, clock))
 	id := noticeRowID(t, runner.pool)
 	key := rowKey(t, runner.pool, id)
 	if err := runner.RunOnce(context.Background()); err != nil {
@@ -184,7 +184,7 @@ func TestTwoRowsOfOneTransactionGoOutUnderTwoKeys(t *testing.T) {
 	runner := streamOutbox(t, server.URL, func() time.Time { return clock })
 	if err := store.Transact(context.Background(), runner.pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, issue := range []string{"LEGION-2", "LEGION-3"} {
-			if err := runner.records.Enqueue(ctx, tx, mustOutboxRow(t, issue, record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, clock)); err != nil {
+			if err := runner.records.Enqueue(ctx, tx, mustOutboxRow(t, issue, record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Reason: "escalated"}, clock)); err != nil {
 				return err
 			}
 		}
@@ -236,7 +236,7 @@ func TestARestoredRowTheOldStorePublishedGoesOutUnderItsKeyAgain(t *testing.T) {
 	t.Cleanup(server.Close)
 	clock := time.Now().UTC()
 	old := streamOutbox(t, server.URL, func() time.Time { return clock })
-	enqueueOutbox(t, old.pool, old.records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, clock))
+	enqueueOutbox(t, old.pool, old.records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Reason: "escalated"}, clock))
 	id := noticeRowID(t, old.pool)
 	key := rowKey(t, old.pool, id)
 	var kind, issue, payload string
@@ -416,7 +416,7 @@ func TestAStoredNoticeOfAnAttemptAfterARefusalFindsItsRow(t *testing.T) {
 		t.Fatalf("UNKNOWN: publishes under %v, the holder took %v; want the attempt after the refusal delivered under %s, so the stored notice tests nothing",
 			keys, service.takenKeys(), retried)
 	}
-	published := listener.publishes()[1]
+	published := listener.publishAt(t, 1)
 	sent := outboxPublish{topic: published.Topic, message: published.Message, key: retried, payload: json.RawMessage(*published.Payload)}
 	never := sent
 	never.key = record.AfterRefusals(first, 2)

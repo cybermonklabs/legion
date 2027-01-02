@@ -10,18 +10,15 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func DetailReach(t *testing.T, handler http.Handler, key string) string {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("read %s: status=%d body=%s", key, response.Code, response.Body.String())
-	}
-	issue := DecodeBody[RoutedIssue](t, response)
-	return ReachText(issue.RouteStatus, issue.RouteHolder)
+	_, reach := ReadIssuePart[model.IssueRouteReach](t, handler, key, "reach", "alice")
+	return ReachText(reach.RouteStatus, reach.RouteHolder)
 }
 
 func HeldRosterListener(t *testing.T) (url string, calls *atomic.Int32, release func()) {

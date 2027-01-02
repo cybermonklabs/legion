@@ -5,7 +5,8 @@ import userEvent from "@testing-library/user-event";
 import { keptWrites } from "./__tests__/kept-sends-harness";
 import { ApiError, api } from "./api/client";
 import { aliceWrite, renderApp } from "./app-sign-out-fixture";
-import { plainWrite, writesOf } from "./features/writes/write-store";
+import { writesOf } from "./features/writes/useWrites";
+import { plainWrite } from "./features/writes/write-store";
 
 test("a lapsed tab's sign-in page says which writes leaving it drops, beside them and on its link: a machine login code's lookup, and an upload whose file the tab could not store", async () => {
   const user = userEvent.setup();
@@ -15,7 +16,7 @@ test("a lapsed tab's sign-in page says which writes leaving it drops, beside the
       dispatch_sign_in: false,
       machine_code_page: true,
     }),
-    spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] }),
+    spyOn(api, "getMachineLogins").mockResolvedValue([]),
   ];
   const lookup = spyOn(api, "lookupMachineCredential").mockImplementation(
     () => Promise.withResolvers<never>().promise

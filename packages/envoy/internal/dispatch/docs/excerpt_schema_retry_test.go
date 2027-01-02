@@ -110,8 +110,8 @@ func TestTheExcerptWorkerRetriesAnOvertakenOnlyDocumentWithoutAnotherWake(t *tes
 				t.Fatalf("the overtaken only document's worker retry deadline = %+v, want a deadline at %v without another wake", report, retry)
 			}
 			requireOvertakenExcerptUncounted(t, service, id, logs)
-			if stage == "during_read" && builds != 2 {
-				t.Fatalf("the overtaken read built %d times, want its read and one retry", builds)
+			if stage == "during_read" && builds != 3 {
+				t.Fatalf("the overtaken read built %d times, want its read and one more after each of two installs", builds)
 			}
 			service.OnResidentBuildForTest(nil)
 			served := pmdoc.ServedSchema()
@@ -146,10 +146,9 @@ func TestAnExcerptReadAnInstallRespellsCountsNoFailureBeforeTheStablePass(t *tes
 	for _, renderer := range []struct {
 		name  string
 		stamp int
-		want  int
 	}{
-		{name: "current_renderer", stamp: pmdoc.RendererVersion, want: 0},
-		{name: "older_renderer", stamp: pmdoc.RendererVersion - 1, want: 1},
+		{name: "current_renderer", stamp: pmdoc.RendererVersion},
+		{name: "older_renderer", stamp: pmdoc.RendererVersion - 1},
 	} {
 		t.Run(renderer.name, func(t *testing.T) {
 			useCalloutKindUncreatable(t)
@@ -191,37 +190,28 @@ func TestAnExcerptReadAnInstallRespellsCountsNoFailureBeforeTheStablePass(t *tes
 			if err != nil || !strings.Contains(markdown, calloutKindDefault) || markdown == stored {
 				t.Fatalf("the installed schema reads %q (%v), want a callout spelling different from stored %q", markdown, err, stored)
 			}
-			if documents, full, err := service.ReconcileReferenceExcerpts(t.Context()); err != nil || documents != renderer.want || full {
-				t.Fatalf("the stable-schema excerpt pass = %d documents, full %t (%v), want %d", documents, full, err, renderer.want)
-			}
-			if renderer.want == 0 {
-				if !isOwed(t, service.store, id) || excerptFreshnessOf(t, service.store, id) != nil {
-					t.Error("the genuine current-renderer mismatch cleared the debt or recorded freshness")
-				}
-				if backoff, attempts := backoffAttempts(t, service.store, id); backoff != version || attempts != 1 {
-					t.Errorf("the stable current-renderer mismatch left backoff version %d, attempts %d, want version %d, one attempt", backoff, attempts, version)
-				}
-				return
+			if documents, full, err := service.ReconcileReferenceExcerpts(t.Context()); err != nil || documents != 1 || full {
+				t.Fatalf("the stable-schema excerpt pass = %d documents, full %t (%v), want 1", documents, full, err)
 			}
 			if isOwed(t, service.store, id) {
-				t.Error("the stable older-renderer pass left the document owed")
+				t.Error("the stable-schema excerpt pass left the document owed")
 			}
 			if freshness := excerptFreshnessOf(t, service.store, id); freshness == nil || *freshness != version {
-				t.Errorf("the stable older-renderer pass recorded freshness %v, want version %d", freshness, version)
+				t.Errorf("the stable-schema excerpt pass recorded freshness %v, want version %d", freshness, version)
 			}
 			var text string
 			if err := service.store.Pool.QueryRow(t.Context(), `select excerpt_text from refs where from_kind = 'artifact' and from_id = $1`, id).Scan(&text); err != nil || text != "Read dispatch://DOC-1 here." {
-				t.Errorf("the stable older-renderer pass stored excerpt %q (%v), want the installed schema's mention", text, err)
+				t.Errorf("the stable-schema excerpt pass stored excerpt %q (%v), want the installed schema's mention", text, err)
 			}
 			if backoff, attempts := backoffAttempts(t, service.store, id); backoff != 0 || attempts != 0 {
-				t.Errorf("the stable older-renderer pass left backoff version %d, attempts %d, want none", backoff, attempts)
+				t.Errorf("the stable-schema excerpt pass left backoff version %d, attempts %d, want none", backoff, attempts)
 			}
 		})
 	}
 }
 
 //nolint:paralleltest // It installs block schemas for the whole process (pmdoctest.UseBlockSchema).
-func TestAColdCurrentRendererRespellingKeepsTheStableExcerptMismatch(t *testing.T) {
+func TestAVersionThatNamesTheServedSchemaKeepsItsExcerptMismatch(t *testing.T) {
 	useCalloutKindUncreatable(t)
 	writer, id, version, _, _ := newExcerptSchemaRetryService(t, ":::callout{#c1}\nRead dispatch://DOC-1 here.\n:::\n")
 	var stored string
@@ -230,6 +220,11 @@ func TestAColdCurrentRendererRespellingKeepsTheStableExcerptMismatch(t *testing.
 		t.Fatalf("the cold oracle's stored version = %q, renderer %d (%v), want the old spelling with current renderer %d", stored, stamp, err, pmdoc.RendererVersion)
 	}
 	installRespellingSchema(t)
+	if tag, err := writer.store.Pool.Exec(t.Context(), `update artifact_version_forms f set schema_digest = $3
+		from artifact_versions v where v.id = f.version_id and v.artifact_id = $1 and v.number = $2`,
+		id, version, pmdoc.ServedSchema().Digest()); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("make the version name the served schema: %v, %v", tag, err)
+	}
 	cold := newExcerptService(t, writer.store, nil)
 	if cold.srv.GetDoc(id) != nil {
 		t.Fatal("the cold oracle already has a resident document")
@@ -241,10 +236,10 @@ func TestAColdCurrentRendererRespellingKeepsTheStableExcerptMismatch(t *testing.
 		t.Fatalf("the cold stable-schema excerpt pass = %d documents, full %t (%v), want no record", documents, full, err)
 	}
 	if !isOwed(t, cold.store, id) || excerptFreshnessOf(t, cold.store, id) != nil {
-		t.Error("the cold current-renderer mismatch cleared its debt or recorded freshness")
+		t.Error("the mismatch under the served schema cleared its debt or recorded freshness")
 	}
 	if backoff, attempts := backoffAttempts(t, cold.store, id); backoff != version || attempts != 1 {
-		t.Errorf("the cold current-renderer mismatch left backoff version %d, attempts %d, want version %d, one attempt", backoff, attempts, version)
+		t.Errorf("the mismatch under the served schema left backoff version %d, attempts %d, want version %d, one attempt", backoff, attempts, version)
 	}
 	if cold.srv.GetDoc(id) != nil {
 		t.Error("the cold oracle opened a resident document")

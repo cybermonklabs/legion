@@ -23,7 +23,7 @@ import (
 type HeldBackBody struct {
 	t          *testing.T
 	Connection net.Conn
-	reader     *bufio.Reader
+	Reader     *bufio.Reader
 	Sent       int
 }
 
@@ -50,7 +50,7 @@ func SendPartOfBody(t *testing.T, address, method, target string, header http.He
 	if _, err := connection.Write(first); err != nil {
 		t.Fatalf("send %d bytes of the %d-byte body before reading the answer: %v", len(first), size, err)
 	}
-	return &HeldBackBody{t: t, Connection: connection, reader: bufio.NewReader(connection), Sent: head.Len() + len(first)}
+	return &HeldBackBody{t: t, Connection: connection, Reader: bufio.NewReader(connection), Sent: head.Len() + len(first)}
 }
 
 func (b *HeldBackBody) Finish(rest []byte) (*http.Response, []byte) {
@@ -63,7 +63,7 @@ func (b *HeldBackBody) Finish(rest []byte) (*http.Response, []byte) {
 
 func (b *HeldBackBody) Answer() (*http.Response, []byte) {
 	b.t.Helper()
-	response, err := http.ReadResponse(b.reader, nil)
+	response, err := http.ReadResponse(b.Reader, nil)
 	if err != nil {
 		b.t.Fatalf("read the answer: %v", err)
 	}
@@ -81,7 +81,7 @@ func (b *HeldBackBody) ClosedByServer() bool {
 	if err := b.Connection.SetReadDeadline(bound); err != nil {
 		b.t.Fatal(err)
 	}
-	_, err := b.reader.ReadByte()
+	_, err := b.Reader.ReadByte()
 	return errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET)
 }
 

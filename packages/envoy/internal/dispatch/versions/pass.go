@@ -59,6 +59,11 @@ type Gate func(ctx context.Context, q Querier) (lacking []string, err error)
 // imports this one, so Pass takes the wait from its caller.
 type LockWait func(ctx context.Context, tx pgx.Tx, sql string, args ...any) error
 
+// RoomTry tries the room lock of document artifactID for tx's transaction without waiting, and
+// answers whether it was granted; the lock ends with tx. docs.TryLockDocumentRoom is the one
+// that a deployment passes.
+type RoomTry func(ctx context.Context, tx pgx.Tx, artifactID string) (bool, error)
+
 // PassLimits bound one call of Pass: the documents it claims, the changes it writes (a repoint
 // counts as one), and the bytes of version text it reads to compute deltas. A document gets at
 // least one change of a call that reaches it.
@@ -79,18 +84,17 @@ type SweepFinish struct {
 
 // PassReport is what one call of Pass did. Changed counts the rows it changed, each demoted row
 // and each member a repoint moved, and Repointed the members among them. Skipped counts the
-// documents whose room another transaction held or that a save reached after their rows were
-// read, and Failed those whose work an error rolled back, named in FailedArtifacts. OwedLeft
-// counts the owed marks left, and ClaimableLeft those no live claim holds. SweepMarked counts the
-// documents this call's sweep marked owed, and FinishedSweep is set on the one call whose sweep
-// finished. Waiting names the live processes the gate named, for which the call wrote nothing.
+// documents whose room another transaction held, that a save reached after their rows were read
+// or a version of which waits for its search words, and Failed those whose work an error rolled
+// back, named in FailedArtifacts. OwedLeft counts the owed marks left, and ClaimableLeft those no
+// live claim holds. SweepMarked counts the documents this call's sweep marked owed, and
+// FinishedSweep is set on the one call whose sweep finished. Waiting names the live processes the
+// gate named, for which the call wrote nothing.
 type PassReport struct {
 	Documents, Changed, Repointed, Skipped, Failed, OwedLeft, ClaimableLeft, SweepMarked int
 	FinishedSweep                                                                        *SweepFinish
 	FailedArtifacts, Waiting                                                             []string
 }
-
-var beforeWrite func(artifactID string)
 
 const touchIssueSlotStatement = `
 	select public.search_upkeep_touch_issues(array(
@@ -109,18 +113,18 @@ const sweepBatch = 500
 //  3. claims up to limits.Documents owed marks, oldest first, and for each claimed document,
 //     while limits.Rows and limits.TextBytes are not spent, reads its rows, computes the deltas
 //     of the changes plan answers outside any transaction, and writes them in one transaction
-//     under the document's room lock (pg_try_advisory_xact_lock(hashtext(id)), the key of
-//     docs.lockDocumentRoom), which it skips the document for when another transaction holds it
-//     or a version was written since its rows were read. The transaction reads each changed
-//     version back through artifact_version_text and checks every member it wrote against its
-//     top, and deletes the mark, where its stamp is the one claimed, once the document has no
-//     change left. An error rolls back that document alone, whose claim then lapses after
-//     claimFor. A write that demotes a version takes the search upkeep's slot of the document's
-//     issue first (search_upkeep_touch_issues), which each demotion's trigger holds: it waits
-//     for the slot with no room lock held, and it never waits for the room lock, so it can stand
-//     in no cycle of the two with a write that takes the slot first and then the room;
+//     under the document's room lock, which tryRoom tries in that transaction, and which it skips
+//     the document for when another transaction holds it or a version was written since its rows
+//     were read. The transaction reads each changed version back through artifact_version_text
+//     and checks every member it wrote against its top, and deletes the mark, where its stamp is
+//     the one claimed, once the document has no change left. An error rolls back that document
+//     alone, whose claim then lapses after claimFor. A write that demotes a version takes the
+//     search upkeep's slot of the document's issue first (search_upkeep_touch_issues), which each
+//     demotion's trigger holds: it waits for the slot with no room lock held, and it never waits
+//     for the room lock, so it can stand in no cycle of the two with a write that takes the slot
+//     first and then the room;
 //  4. clears the claim of each document it claimed and did not finish.
-func Pass(ctx context.Context, db DB, gate Gate, wait LockWait, limits PassLimits, logger *slog.Logger) (PassReport, error) {
+func Pass(ctx context.Context, db DB, gate Gate, wait LockWait, tryRoom RoomTry, limits PassLimits, logger *slog.Logger) (PassReport, error) {
 	var report PassReport
 	lacking, err := gate(ctx, db)
 	if err != nil {
@@ -149,7 +153,7 @@ func Pass(ctx context.Context, db DB, gate Gate, wait LockWait, limits PassLimit
 			continue
 		}
 		report.Documents++
-		outcome, err := passDocument(ctx, db, wait, mark, &budget)
+		outcome, err := passDocument(ctx, db, wait, tryRoom, mark, &budget)
 		switch {
 		case err != nil:
 			report.Failed++
@@ -179,22 +183,13 @@ func Pass(ctx context.Context, db DB, gate Gate, wait LockWait, limits PassLimit
 		if err := db.QueryRow(ctx, `select marked from artifact_version_pass_sweep`).Scan(&total); err != nil {
 			return report, fmt.Errorf("read what the version pass's sweep marked: %w", err)
 		}
-		left, err := recordLeft(ctx, db)
+		left, err := recordLeft(ctx, db, Left)
 		if err != nil {
 			return report, err
 		}
 		report.FinishedSweep = &SweepFinish{Marked: total, Left: left}
 	}
 	return report, nil
-}
-
-// SweepFinished reports whether the version pass has marked every stored document owed.
-func SweepFinished(ctx context.Context, q Querier) (bool, error) {
-	var finished bool
-	if err := q.QueryRow(ctx, `select finished_at is not null from artifact_version_pass_sweep`).Scan(&finished); err != nil {
-		return false, fmt.Errorf("read whether the version pass's sweep has finished: %w", err)
-	}
-	return finished, nil
 }
 
 type passBudget struct {
@@ -390,7 +385,7 @@ type demotion struct {
 	length int
 }
 
-func passDocument(ctx context.Context, db DB, wait LockWait, mark ownedMark, budget *passBudget) (documentOutcome, error) {
+func passDocument(ctx context.Context, db DB, wait LockWait, tryRoom RoomTry, mark ownedMark, budget *passBudget) (documentOutcome, error) {
 	rows, err := readPlanRows(ctx, db, mark.artifactID)
 	if err != nil {
 		return documentOutcome{}, err
@@ -401,7 +396,7 @@ func passDocument(ctx context.Context, db DB, wait LockWait, mark ownedMark, bud
 		if len(rows) > 0 {
 			newest = rows[len(rows)-1].number
 		}
-		return writeDocument(ctx, db, wait, mark, newest, nil, nil, readBack{}, true)
+		return writeDocument(ctx, db, wait, tryRoom, mark, newest, nil, nil, readBack{}, true)
 	}
 	byNumber := make(map[int]passRow, len(rows))
 	for _, row := range rows {
@@ -427,10 +422,8 @@ func passDocument(ctx context.Context, db DB, wait LockWait, mark ownedMark, bud
 		demotions[c.number] = d
 	}
 	check := readBackAfter(rows, taken)
-	if beforeWrite != nil {
-		beforeWrite(mark.artifactID)
-	}
-	return writeDocument(ctx, db, wait, mark, rows[len(rows)-1].number, taken, demotions, check, len(taken) == len(changes))
+	beforeWrite(mark.artifactID)
+	return writeDocument(ctx, db, wait, tryRoom, mark, rows[len(rows)-1].number, taken, demotions, check, len(taken) == len(changes))
 }
 
 func takeChanges(ctx context.Context, q Querier, artifactID string, changes []change, rows map[int]passRow, budget *passBudget) ([]change, map[int]string, error) {
@@ -534,7 +527,7 @@ func takeIssueSlot(ctx context.Context, tx pgx.Tx, wait LockWait, artifactID str
 	return wait(ctx, tx, touchIssueSlotStatement, artifactID)
 }
 
-func writeDocument(ctx context.Context, db DB, wait LockWait, mark ownedMark, newest int, taken []change, demotions map[int]demotion, check readBack, done bool) (documentOutcome, error) {
+func writeDocument(ctx context.Context, db DB, wait LockWait, tryRoom RoomTry, mark ownedMark, newest int, taken []change, demotions map[int]demotion, check readBack, done bool) (documentOutcome, error) {
 	tx, err := db.Begin(ctx)
 	if err != nil {
 		return documentOutcome{}, fmt.Errorf("begin the version pass's write of document %s: %w", mark.artifactID, err)
@@ -545,18 +538,23 @@ func writeDocument(ctx context.Context, db DB, wait LockWait, mark ownedMark, ne
 			return documentOutcome{}, fmt.Errorf("take the search upkeep's slot of document %s: %w", mark.artifactID, err)
 		}
 	}
-	var locked bool
-	var highest int
-	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock(hashtext($1))`, mark.artifactID).Scan(&locked); err != nil {
+	locked, err := tryRoom(ctx, tx, mark.artifactID)
+	if err != nil {
 		return documentOutcome{}, fmt.Errorf("lock the room of document %s: %w", mark.artifactID, err)
 	}
 	if !locked {
 		return documentOutcome{skipped: true}, nil
 	}
-	if err := tx.QueryRow(ctx, `select coalesce(max(number), 0) from artifact_versions where artifact_id = $1::uuid`, mark.artifactID).Scan(&highest); err != nil {
-		return documentOutcome{}, fmt.Errorf("read the newest version of document %s: %w", mark.artifactID, err)
+	highest, err := NewestNumber(ctx, tx, mark.artifactID)
+	if err != nil {
+		return documentOutcome{}, err
 	}
-	if highest != newest {
+	var withoutWords bool
+	if err := tx.QueryRow(ctx, `select exists (select from artifact_versions where artifact_id = $1::uuid and number = any($2::integer[]) and search is null)`,
+		mark.artifactID, slices.Collect(maps.Keys(demotions))).Scan(&withoutWords); err != nil {
+		return documentOutcome{}, fmt.Errorf("read whether a version of document %s waits for its words: %w", mark.artifactID, err)
+	}
+	if highest != newest || withoutWords {
 		return documentOutcome{skipped: true}, nil
 	}
 
@@ -679,8 +677,8 @@ func Left(ctx context.Context, q Querier) (int, error) {
 	return left, nil
 }
 
-func recordLeft(ctx context.Context, db DB) (int, error) {
-	left, err := Left(ctx, db)
+func recordLeft(ctx context.Context, db DB, count func(context.Context, Querier) (int, error)) (int, error) {
+	left, err := count(ctx, db)
 	if err != nil {
 		return 0, err
 	}
@@ -710,18 +708,12 @@ func CountLeft(ctx context.Context, db DB) (left int, counted bool, err error) {
 	if len(took) == 0 {
 		return 0, false, nil
 	}
-	if !took[0] {
-		left, err = recordLeft(ctx, db)
-		return left, err == nil, err
+	count := Left
+	if took[0] {
+		count = countOwedLeft
 	}
-	left, err = countOwedLeft(ctx, db)
-	if err != nil {
-		return 0, false, err
-	}
-	if _, err := db.Exec(ctx, `update artifact_version_pass_sweep set left_rows = $1, left_at = now()`, left); err != nil {
-		return 0, false, fmt.Errorf("record the rows the version pass owes: %w", err)
-	}
-	return left, true, nil
+	left, err = recordLeft(ctx, db, count)
+	return left, err == nil, err
 }
 
 func countOwedLeft(ctx context.Context, q Querier) (int, error) {

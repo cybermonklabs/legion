@@ -12,6 +12,7 @@ import {
   API_ROUTE_PATTERN,
   DISPATCH_API_METHODS,
   isSessionMoveAPIPath,
+  isSessionMoveRoute,
 } from "@legion/contracts/dispatch-tools";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { brokerTokenFor } from "./broker-credential";
@@ -52,7 +53,7 @@ const TRADE_REFUSED = { status: 502, code: "PROXY_TRADE_REFUSED" } as const;
 const DISPATCH_UNREACHABLE = { status: 502, code: "PROXY_DISPATCH_UNREACHABLE" } as const;
 
 const SENDS =
-  "The proxy sends a GET whose path starts with /api/, a GET whose path is /metrics, and a POST to /api/v1/issues/<key>/comments that carries an Idempotency-Key header, and nothing else.";
+  "The proxy sends a GET whose path starts with /api/, a GET whose path is /metrics, a GET whose path is /assets/<name>.js.map, and a POST to /api/v2/issues/<key>/comments or /api/v1/issues/<key>/comments that carries an Idempotency-Key header, and nothing else.";
 
 const HOP_BY_HOP = new Set([
   "connection",
@@ -76,7 +77,9 @@ const NOT_COPIED = new Set([
   "content-length",
 ]);
 
-const COMMENT_PATH = /^\/api\/v1\/issues\/[^/]+\/comments$/;
+const COMMENT_PATH = /^\/api\/v[12]\/issues\/[^/]+\/comments$/;
+
+const SOURCE_MAP_PATH = /^\/assets\/[A-Za-z0-9._-]+\.js\.map$/;
 
 class Tally {
   requests = 0;
@@ -283,7 +286,7 @@ function elsewhereRefusal(target: string, path: string): string | undefined {
 }
 
 function sendsTo(path: string): boolean {
-  return path.startsWith("/api/") || path === "/metrics";
+  return path.startsWith("/api/") || path === "/metrics" || SOURCE_MAP_PATH.test(path);
 }
 
 function methodRefusal(method: string, path: string, key: string | undefined): string | undefined {
@@ -291,7 +294,7 @@ function methodRefusal(method: string, path: string, key: string | undefined): s
   if (method === "GET") {
     return sendsTo(path)
       ? undefined
-      : `${SENDS} ${quoted} is neither under /api/ nor exactly /metrics. Read a route of /api/v1 with dispatch api --path <path>.`;
+      : `${SENDS} ${quoted} is not under /api/, and is neither /metrics nor /assets/<name>.js.map. Read a route of /api/v1 or /api/v2 with dispatch api --path <path>.`;
   }
   if (method === "POST" && COMMENT_PATH.test(path)) {
     return (key ?? "").trim() !== ""
@@ -303,15 +306,21 @@ function methodRefusal(method: string, path: string, key: string | undefined): s
     if (row !== undefined) {
       const choices = row.showAllProxyCommands ? row.commands : row.commands.slice(0, 1);
       const commands = choices.map((command) => `dispatch ${command}`).join(" or ");
-      return `${SENDS} ${method} ${quoted} is another write. Send it with ${commands}.`;
+      const unwritten = row.fieldsNoCommandWrites ?? [];
+      const except =
+        unwritten.length === 0 ? "" : `, which does not write ${unwritten.join(" or ")}`;
+      return `${SENDS} ${method} ${quoted} is another write. Send it with ${commands}${except}.`;
     }
     if (method === "POST" && isSessionMoveAPIPath(path)) {
       return `${SENDS} Send this session move directly with dispatch api --method POST --path ${path} --body-file -.`;
     }
-    if (!API_ROUTE_PATTERN.test(path)) {
-      return `${SENDS} ${method} ${quoted} is another write, outside /api/v1, and no dispatch command sends it.`;
+    if (!API_ROUTE_PATTERN.test(path) || isSessionMoveRoute(path)) {
+      return `${SENDS} ${method} ${quoted} is another write, and no dispatch command sends it.`;
     }
-    return `${SENDS} ${method} ${quoted} is another write, and no named dispatch command sends it. Send it with dispatch api --method ${method} --path <path>.`;
+    if (path.startsWith("/api/v2")) {
+      return `${SENDS} ${method} ${quoted} is another write. Send it with its own dispatch command, if dispatch --help lists one, or with dispatch api --method ${method} --path <path>, which does not repeat a write after a lost answer.`;
+    }
+    return `${SENDS} ${method} ${quoted} is another write. If a dispatch command does it (dispatch --help lists them), use that command. If none does, send it with dispatch api --method ${method} --path <path>.`;
   }
   return `${SENDS} ${method} is no method it sends. Read the route with a GET, or with dispatch api.`;
 }
@@ -329,7 +338,7 @@ function outboundRefusal(url: URL, dispatch: URL, base: string): string | undefi
   ) {
     return undefined;
   }
-  return `${SENDS} The URL it would send for ${JSON.stringify(path)} is neither under /api/ nor exactly /metrics of the Dispatch server, has a fragment, or holds a percent-encoded / or \\ (%2F or %5C, in either case), which Dispatch's server can decode into another route. Name the route's own path, or read it with dispatch api.`;
+  return `${SENDS} The URL it would send for ${JSON.stringify(path)} is none of these paths of the Dispatch server, has a fragment, or holds a percent-encoded / or \\ (%2F or %5C, in either case), which Dispatch's server can decode into another route. Name the route's own path, or read it with dispatch api.`;
 }
 
 function connectionNamed(value: string | null | undefined): Set<string> {
@@ -445,7 +454,7 @@ async function serve(
     } catch (error) {
       throw new TradeRefused(tradeFailureReason(error));
     }
-    const token = (presented.Authorization ?? "").replace(/^DPoP /, "");
+    const token = (presented["Authorization"] ?? "").replace(/^DPoP /, "");
     const fresh = !tally.tokens.has(token);
     tally.tokens.add(token);
     const answer = await fetch(url, {

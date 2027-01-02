@@ -4,6 +4,7 @@ A remote can accept a request and never answer, so product code bounds issuer IO
 `packages/envoy/internal/oidc` bounds each discovery attempt by `discoveryAttemptTimeout` (10 s), each code exchange, refresh request and revocation by `TokenTimeout` (10 s), and each key-set read by `Keys.FetchTimeout` (10 s by default).
 The listener bounds its identity check by `identityBudget` (4 s), so an unavailable issuer produces a 503 before the server's write deadline.
 `packages/envoy/internal/ciphertoken` bounds each introspection of a broker token by `introspectTimeout` (5 s), so a broker that cannot be reached produces a 503 `BROKER_UNAVAILABLE`.
+Dispatch's DPoP proof store (`packages/envoy/internal/dispatch/store/dpopreplay`) bounds each spend of a proof by `proofSpendTimeout` (2 s), so a proof store that does not answer produces a 503 `PROOF_STORE_UNAVAILABLE`.
 Dispatch's listener client (`packages/envoy/internal/dispatch/envoy`) ends each call to the Envoy listener `CallWindow` (5 s) after it starts, so a quiet listener is a receipt timeout; a test that holds a call at its stand-in listener must not mistake a slow machine for a quiet listener.
 The claim lease on a delivery attempt (`model.DeliveryClaimLapse`, a minute) rests on that window: nothing renews a claim while its one try is held, and once the claim has lapsed the delivery sweep sends the attempt again.
 A test that measures an issuer's or a broker's answer, not these bounds, must not mistake a slow local issuer or stub broker for an outage.
@@ -34,9 +35,21 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   The arm then reaches each discovery attempt, key-set read and `IssuerSet.Boot` try of those issuers.
   `ciphertest.NewRig`'s doc names each bound it moves to the test's give-up.
 
-- Give `ciphertoken.Options.WaitArm` `testwait.BoundArm(t)` when the verifier asks the test's own stub broker (`ciphertokentest.StubBroker`), as `StubBrokerTokens` in `internal/dispatch/api/apitest` does.
-  An armed verifier's default client has no `Client.Timeout`; the arm holds through the read of the answer's body and is released when the introspection returns.
+- Give `ciphertoken.Options.WaitArm` an arm that ends each introspection at the later of its own bound and the test's give-up when a verifier built in a test asks that test's stub broker (`ciphertokentest.StubBroker`), as `StubBrokerTokens` in `internal/dispatch/api/apitest` does with `stubBrokerArm`.
+  Do not give it `testwait.BoundArm(t)`: that arm ends each introspection at the give-up alone, so each request with a broker token that needs a fresh introspection after the give-up gets 503 `BROKER_UNAVAILABLE` at once from a stub broker that answers.
+  When an introspection runs out on `stubBrokerArm`, the verifier's error carries `the test binary is out of time for broker introspection`.
+  A verifier's default client has no `Client.Timeout`; the arm holds through the read of the answer's body and is released when the introspection returns.
   `TestAnUnarmedIntrospectionEndsAtFiveSecondsBeforeALateBrokerAnswers` keeps the bound itself, with no arm.
+
+- Build the DPoP proof store with `dpopreplay.NewArmedDPoPProofs(pool, testwait.BoundArm(t))` when a test spends proofs on its own database and does not measure `proofSpendTimeout`, as `newAgentBearerRigWithCheck` in `internal/dispatch/routes` does.
+  The arm replaces the 2 s bound with the test's give-up, so a slow machine is not answered as a store that does not answer.
+  `StubBrokerTokens` in `internal/dispatch/api/apitest`, the delegation and person-identity rigs in `apitest/testserver`, and the judge fixture in `api/tests/writes` build theirs with `dpopreplay.NewPatientDPoPProofsForTest`, which only a build with the `testhooks` tag has, and which gives each spend 20 s in place of the 2 s bound.
+  `TestTheSpendGivesUpAtItsTimeout` and the held-lock case of `TestAProofStoreThatHangsRefusesWithinItsBound` keep the bound itself, with `dpopreplay.NewDPoPProofs`.
+
+- Dispatch's own verifier (`brokerTokenVerifier` in `packages/envoy/cmd/dispatch`) arms both of those waits, the introspection and the proof's spend, from `DISPATCH_TEST_BROKER_TOKEN_GIVE_UP` (`brokerTokenGiveUpArm`).
+  Give a Dispatch process that a test starts `DISPATCH_TEST_BROKER_TOKEN_GIVE_UP`, the written form of `clock.DeadlineAt(testwait.GiveUpAt(t))`, when the process checks broker tokens against the test's own stub broker and database, as `auth_series_multiprocess_test.go` does.
+  An in-process test that builds the verifier from a `bootConfig` calls `giveUpBrokerTokenAt` instead, as `TestDispatchReadsItsProofOrigins` does: only a file with the `testhooks` tag can name the field `BrokerTokenGiveUp`.
+  The production build refuses the setting, and a released build older than the setting keeps both bounds.
 
 - Give `secrets.SlackLogin.WaitArm` an arm when a test of the minter's answers runs it against the test's own stand-in Slack and database, as `newSlackFixture` in `packages/envoy/internal/cipher/secrets` does with `slackFixtureArm`.
   That arm ends each span at the later of the span's own bound and the test's give-up (`testwait.GiveUpAt`), not at the give-up alone as `testwait.BoundArm` does: the retry's decision reads the refresh's deadline (`retryFits`), so a refresh cut short near the end of a run would send no retry where production sends one.
@@ -50,7 +63,7 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   The process gives it to its listener client as `envoy.WithCallDeadline`, which a client the test builds itself takes directly: each call's window then ends at the test's give-up, and the transport keeps net/http's default dial and handshake bounds.
   `TestASendsWindowRunsOnTheClientsClock` keeps the window itself, with no deadline.
   A send held past the window can be held past the claim lease too.
-  A test whose premise is that only the held send delivers its attempt also gives the process `DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL` at the span left to its give-up, or the longest duration under `-timeout 0`, as that test does (`sweepPastGiveUp`): the maintenance loop, whose pass ends with the delivery sweep, then makes no pass before the test gives up.
+  A test whose premise is that only the held send delivers its attempt also gives the process `DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL` at the span left to its give-up, or the longest duration under `-timeout 0`, as that test does (`sweepPastGiveUp`): the maintenance loop and the delivery sweep's loop, which both take that interval, then make no pass before the test gives up.
 
 - Give a Dispatch process that a test starts `DISPATCH_TEST_OIDC_GIVE_UP`, the written form of `clock.DeadlineAt(testwait.GiveUpAt(t))`, when the process reads the test's own issuer, as `cookieSignIn` and `TestAProcessStartedWhileTheSignInIssuerIsDownServesAgentTokensAndSignsInLater` do.
   The process then ends each discovery attempt, key-set read and token request of the OIDC readers it builds (the sign-in flow, the service-account token issuers and Identity-Aware Proxy's key set) at that moment, in place of each one's 10 s bound.
@@ -60,7 +73,7 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   `appContextFor` gives the membership of the identity it builds `clocktest.TimeoutsAtGiveUp(t, clock.Real())`.
   Unset, every read and refresh in the process keeps its own bound.
 
-- A test that cuts a request knows that Dispatch has had the cut while the route's handler runs from the line that `dispatchd-test`, the build with `-tags testhooks`, writes when a request's context ends before its handler returns (`reportsContextEnd` in `packages/envoy/internal/dispatch/api`).
+- A test that cuts a request knows that Dispatch has had the cut while the route's handler runs from the line that `dispatchd-test`, the build with `-tags testhooks`, writes when a request's context ends before its handler returns (`ReportsContextEnd` in `packages/envoy/internal/dispatch/api`).
   No other build writes it.
   The line names the request's method, path and remote address, and no listener send.
   No request sends a delivery itself: its write commits a delivery intent, and the outbox's relay sends it after the commit on a context of its own, in whichever process holds the publisher hold (`relay_intent.go`), so a cut request cannot end that send.
@@ -79,8 +92,12 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
 - The in-process legacy CI-polling fixture also sets `boot.CIReconcilePassDeadline` to `clock.DeadlineAt(testwait.GiveUpAt(t))`: its record writes inherit the pass context, so a writer clock cannot extend the pass's deadline.
   The loop keeps its polling interval and mode-read retry spacing; production keeps its interval-bound pass.
 
+- A server test that counts the CI repair's reads of GitHub gives its server a `DISPATCH_TEST_CI_REPAIR_PASS_LIMIT` that no pass reaches, such as a minute.
+  A repair pass otherwise ends one delivery reconcile interval after it starts.
+  With a test's short interval on a busy machine, that end can fall between GitHub's answer and its storing, and the next pass then reads the same object again.
+
 - A test that publishes the events a process consumes, as the listener publishes them, does not measure the bus's publish bound either.
-  `bus.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))` and `bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))` hold each publish's bound (`publishBound`, 5 s on the wall clock) to the give-up: `Publish` and a core publish arm it on the client's clock, and a stored publish on the acknowledgement clock.
+  `bus.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))` and `bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))` hold each publish's bound (`PublishBound`, 5 s on the wall clock) to the give-up: `Publish` and a core publish arm it on the client's clock, and a stored publish on the acknowledgement clock.
   `cmd/dispatch`'s `connectEventPublisher` and `cmd/listener`'s `eventPublisherBounds`, which its `connectPublisher` takes, give a client these options; the client of the process under test takes them only in a test that measures none of its bounds.
   A raw nats.go JetStream publish takes `natsgo.Context(testwait.Context(t))`, or its JetStream context `testnats.MaxWait(t)`, in place of the 5 s or 10 s wait it would otherwise have.
 
@@ -130,7 +147,7 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   It clears `BROKER_TEST_SECOND` in its broker environments and authenticates an unrelated inactive-token request before starting the six-second future-hold window.
   The released-producer test also clears `BROKER_TEST_SECOND` and polls an authenticated inactive-token read at a one-second pace after each released-broker start until the broker completes its issuer read (retrying `503 ISSUER_UNAVAILABLE`), without arming that released binary.
   Its released-broker starts use `NoWaitForListening` and wait on `broker listening` and `token exchange`.
-  For every release, the released-producer test opts into `projectaccesstest.NewReleasedServer`, which accepts both `/api/v1/projects/{key}/membership` and the old `/api/v1/access/projects/{key}` on the same authenticated handler and mutable fixture state.
-  The candidate-broker verifier test uses `NewServer`, which refuses the old route.
+  For every release, the released-producer test opts into `projectaccesstest.NewReleasedServer`, so `/api/v2/projects/{key}/membership`, `/api/v1/projects/{key}/membership` and the old `/api/v1/access/projects/{key}` read the same mutable state through one authenticated handler.
+  The candidate-broker verifier test uses `NewServer`, which refuses the old routes.
   The released verifier still runs inside that window with its whole-second guard.
   Its `BROKER_TEST_RELEASED_CLIENT` input must name the actual selected release's verifier bundle; a build recipe or matching stamp alone proves no executable provenance.

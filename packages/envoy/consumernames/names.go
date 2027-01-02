@@ -1,6 +1,7 @@
 package consumernames
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -36,26 +37,24 @@ const (
 )
 
 type Config struct {
-	Store             Store
-	Server            Server
-	Prefix            func(logical string) string
-	Fixed             func(logical string) string
-	Metadata          func(logical string) map[string]string
-	Adopt             func(ctx context.Context, logical string, info *jetstream.ConsumerInfo) error
-	Floor             func(*jetstream.ConsumerInfo) uint64
-	StreamID          func(ctx context.Context) (string, error)
-	RecordFloor       func(ctx context.Context, logical string, floor uint64) (uint64, error)
-	MissingRecord     func(ctx context.Context, logical string) error
-	Owner             string
-	Observe           func(Operation, Outcome)
-	Now               func() time.Time
-	SettleAge         time.Duration
-	Poll              time.Duration
-	CreateBound       time.Duration
-	CheckKey          func(logical string) error
-	NativeFirstCreate bool
-	NoDelete          bool
-	Reserved          func(ctx context.Context, logical string, op Op) error
+	Store       Store
+	Server      Server
+	Prefix      func(logical string) string
+	Fixed       func(logical string) string
+	Metadata    func(logical string) map[string]string
+	Adopt       func(ctx context.Context, logical string, info *jetstream.ConsumerInfo) error
+	Floor       func(*jetstream.ConsumerInfo) uint64
+	StreamID    func(ctx context.Context) (string, error)
+	RecordFloor func(ctx context.Context, logical string, floor uint64, created time.Time) (uint64, error)
+	Owner       string
+	Observe     func(Operation, Outcome)
+	Now         func() time.Time
+	SettleAge   time.Duration
+	Poll        time.Duration
+	CreateBound time.Duration
+	CheckKey    func(logical string) error
+	Found       func(ctx context.Context, info *jetstream.ConsumerInfo)
+	FoundNone   func(ctx context.Context)
 }
 
 type StepError struct {
@@ -82,13 +81,6 @@ func stepError(logical string, operation Operation, physical string, err error) 
 	return &StepError{Logical: logical, Operation: operation, Physical: physical, Err: err}
 }
 
-func (n *Names) reserved(ctx context.Context, sel Selection) error {
-	if n.cfg.Reserved == nil {
-		return nil
-	}
-	return n.cfg.Reserved(ctx, sel.Logical, *sel.Record.Op)
-}
-
 type Names struct {
 	cfg Config
 }
@@ -113,15 +105,16 @@ func New(cfg Config) *Names {
 }
 
 type Selection struct {
-	Logical  string
-	Record   Record
-	Revision uint64
-	Exists   bool
-	State    StoreState
-	Info     *jetstream.ConsumerInfo
-	Missing  bool
-	Created  bool
-	Deleted  *Deletion
+	Logical   string
+	Record    Record
+	Revision  uint64
+	Exists    bool
+	State     StoreState
+	Info      *jetstream.ConsumerInfo
+	Missing   bool
+	Unsettled bool
+	Created   bool
+	Deleted   *Deletion
 }
 
 func (s Selection) with(record Record, revision uint64) Selection {
@@ -129,11 +122,18 @@ func (s Selection) with(record Record, revision uint64) Selection {
 	return s
 }
 
+// CreateRequest is how Ensure makes a current that is missing. StartDoubted says that the start in the
+// record can be a number of another stream: then only a last floor of this stream comes before First, and
+// Lower still lowers it. Placed says that First knows the place, and that what the record and the store hold
+// is from before it.
 type CreateRequest struct {
-	Create     CreateFunc
-	First      func(ctx context.Context) (Start, error)
-	Lower      uint64
-	ExactFirst bool
+	Create       CreateFunc
+	First        func(ctx context.Context) (Start, error)
+	Lower        uint64
+	StartDoubted bool
+	Placed       bool
+
+	leavesReplace bool
 }
 
 const MaxConflicts = 16
@@ -171,31 +171,38 @@ func (n *Names) observeErr(op Operation, err error) {
 }
 
 func (n *Names) Select(ctx context.Context, logical string) (Selection, error) {
-	return n.selectRecord(ctx, logical, nil, nil, 0, markMissing)
+	return n.selectRecord(ctx, logical, CreateRequest{}, markMissing)
+}
+
+// SelectStanding is Select for a caller that may not create now, while a later call will. A replace whose
+// candidate the server does not hold stays open with the start that it saved, and the answer is the
+// current that it was to replace: a Select gives the replace up, and that start with it.
+func (n *Names) SelectStanding(ctx context.Context, logical string) (Selection, error) {
+	return n.selectRecord(ctx, logical, CreateRequest{leavesReplace: true}, markMissing)
 }
 
 func (n *Names) SelectExisting(ctx context.Context, logical string, create CreateFunc) (Selection, error) {
-	return n.selectRecord(ctx, logical, create, nil, 0, markMissing)
+	return n.selectRecord(ctx, logical, CreateRequest{Create: create}, markMissing)
 }
 
 func (n *Names) Resolve(ctx context.Context, logical string) (Selection, error) {
-	return n.selectRecord(ctx, logical, nil, nil, 0, skipCurrent)
+	return n.selectRecord(ctx, logical, CreateRequest{}, skipCurrent)
 }
 
 type currentRead int
 
 const (
 	skipCurrent currentRead = iota
+	deleteCurrent
 	markMissing
 	createMissing
 )
 
-func (n *Names) selectRecord(ctx context.Context, logical string, create CreateFunc, first func(context.Context) (Start, error), lower uint64, current currentRead) (Selection, error) {
+func (n *Names) selectRecord(ctx context.Context, logical string, req CreateRequest, current currentRead) (Selection, error) {
 	if err := n.checkKey(logical); err != nil {
 		return Selection{}, err
 	}
-	var waitingSince time.Time
-	var waitingFor string
+	var absent settleWait
 	var settled *Deletion
 	for conflicts := 0; ; {
 		sel, err := n.read(ctx, logical)
@@ -204,12 +211,7 @@ func (n *Names) selectRecord(ctx context.Context, logical string, create CreateF
 			return sel, err
 		}
 		if op := sel.Record.Op; op != nil {
-			next, err := n.settleOp(ctx, sel, create, func(candidate string) bool {
-				if candidate != waitingFor {
-					waitingFor, waitingSince = candidate, n.cfg.Now()
-				}
-				return n.cfg.Now().Sub(waitingSince) >= n.cfg.SettleAge
-			})
+			next, err := n.settleOp(ctx, sel, req, current, &absent)
 			if next.Deleted != nil {
 				settled = next.Deleted
 			}
@@ -230,11 +232,12 @@ func (n *Names) selectRecord(ctx context.Context, logical string, create CreateF
 			}
 			sel = next
 		}
-		if sel.Record.Current == "" || current == skipCurrent || sel.Info != nil {
+		if sel.Record.Current == "" || current == skipCurrent || current == deleteCurrent || sel.Info != nil {
 			return sel, nil
 		}
 		info, err := n.info(ctx, logical, sel.Record.Current)
 		if err == nil {
+			n.found(ctx, info)
 			sel.Info = info
 			return sel, nil
 		}
@@ -242,16 +245,17 @@ func (n *Names) selectRecord(ctx context.Context, logical string, create CreateF
 			n.observeErr(OperationSelect, err)
 			return sel, err
 		}
-		if create == nil || current == markMissing {
-			sel.Missing = true
+		told := n.gone(ctx, sel, sel.Record.Current)
+		if req.Create == nil || current == markMissing {
+			sel.Missing, sel.Unsettled = true, !told
 			return sel, nil
 		}
-		start, err := n.missingStart(ctx, sel, first, lower)
+		start, err := n.missingStart(ctx, sel, req)
 		if err != nil {
 			n.observeErr(OperationMissingCurrent, err)
 			return sel, err
 		}
-		created, err := n.reserve(ctx, sel, start, create, OperationMissingCurrent)
+		created, err := n.reserve(ctx, sel, start, req.Create, OperationMissingCurrent)
 		created.Deleted = settled
 		if errors.Is(err, ErrConflict) {
 			if conflicts++; conflicts > MaxConflicts {
@@ -282,12 +286,6 @@ func (n *Names) read(ctx context.Context, logical string) (Selection, error) {
 	case err == nil:
 		return sel.with(record, revision), nil
 	case errors.Is(err, ErrNoRecord):
-		if n.cfg.MissingRecord != nil {
-			if err := n.cfg.MissingRecord(ctx, logical); err != nil {
-				n.observe(OperationSelect, OutcomeRefused)
-				return sel, err
-			}
-		}
 		return sel, nil
 	default:
 		n.observeErr(OperationSelect, err)
@@ -326,9 +324,50 @@ func (n *Names) safeStart(ctx context.Context, sel Selection) (uint64, error) {
 	return 0, fmt.Errorf("selection of %s names a missing consumer and no safe start is known: %w", sel.Logical, ErrNoSafeStart)
 }
 
-func (n *Names) missingStart(ctx context.Context, sel Selection, first func(context.Context) (Start, error), lower uint64) (Start, error) {
-	if first != nil && lower > 0 {
-		start, err := first(ctx)
+func (n *Names) gone(ctx context.Context, sel Selection, name string) (told bool) {
+	now, err := n.read(ctx, sel.Logical)
+	if err != nil {
+		return false
+	}
+	current, op := now.Record.Current, now.Record.Op
+	replaces := op != nil && op.Kind == OpReplace && op.Candidate != current
+	_, abandoned := now.Record.abandonedUntil(name)
+	if told = !replaces && (current == "" || current == name || op != nil && op.Kind == OpCreate) || abandoned; told {
+		n.foundNone(ctx)
+	}
+	return told
+}
+
+func (n *Names) found(ctx context.Context, info *jetstream.ConsumerInfo) {
+	if n.cfg.Found != nil {
+		n.cfg.Found(ctx, info)
+	}
+}
+
+func (n *Names) foundNone(ctx context.Context) {
+	if n.cfg.FoundNone != nil {
+		n.cfg.FoundNone(ctx)
+	}
+}
+
+func (n *Names) missingStart(ctx context.Context, sel Selection, req CreateRequest) (Start, error) {
+	if req.Placed {
+		return req.First(ctx)
+	}
+	if req.StartDoubted {
+		start, known, err := n.lastFloorStart(ctx, sel.Record, sel.Record.Current)
+		switch {
+		case err != nil:
+			return Start{}, err
+		case !known:
+			return req.First(ctx)
+		case req.Lower > 0:
+			start = min(start, req.Lower)
+		}
+		return Start{Seq: start}, nil
+	}
+	if req.First != nil && req.Lower > 0 {
+		start, err := req.First(ctx)
 		switch {
 		case err != nil:
 			return start, err
@@ -343,7 +382,7 @@ func (n *Names) missingStart(ctx context.Context, sel Selection, first func(cont
 func (n *Names) Ensure(ctx context.Context, logical string, req CreateRequest) (Selection, bool, error) {
 	var settled *Deletion
 	for conflicts := 0; ; {
-		sel, err := n.selectRecord(ctx, logical, req.Create, req.First, req.Lower, createMissing)
+		sel, err := n.selectRecord(ctx, logical, req, createMissing)
 		if sel.Deleted != nil {
 			settled = sel.Deleted
 		}
@@ -351,6 +390,7 @@ func (n *Names) Ensure(ctx context.Context, logical string, req CreateRequest) (
 		if err != nil || sel.Record.Current != "" {
 			return sel, sel.Created, err
 		}
+		n.foundNone(ctx)
 		start, err := n.startFor(ctx, sel, req)
 		if err != nil {
 			return sel, false, err
@@ -367,24 +407,25 @@ func (n *Names) Ensure(ctx context.Context, logical string, req CreateRequest) (
 }
 
 func (n *Names) startFor(ctx context.Context, sel Selection, req CreateRequest) (Start, error) {
-	if sel.Exists && sel.Record.Start > 0 {
+	if req.Placed {
+		return req.First(ctx)
+	}
+	if sel.Exists && sel.Record.Start > 0 && !req.StartDoubted {
 		start := sel.Record.Start
 		if req.Lower > 0 && req.Lower < start {
 			start = req.Lower
 		}
 		return Start{Seq: start}, nil
 	}
-	if sel.State.ReplayFrom > 0 {
-		return Start{Seq: sel.State.ReplayFrom}, nil
+	from := sel.State.ReplayFrom
+	if from > 0 && !req.StartDoubted {
+		return Start{Seq: from}, nil
 	}
 	start, err := req.First(ctx)
 	if err != nil {
 		return Start{}, err
 	}
-	if req.ExactFirst || n.cfg.NativeFirstCreate && start.Native != "" {
-		return start, nil
-	}
-	if b := sel.State.Boundary; b > 0 {
+	if b := cmp.Or(from, sel.State.Boundary); b > 0 {
 		switch {
 		case start.Native == NativeAll:
 		case start.Native != "" || start.Seq > b:
@@ -403,9 +444,6 @@ func (n *Names) reserve(ctx context.Context, sel Selection, start Start, create 
 		n.observeErr(operation, err)
 		return next, err
 	}
-	if err := n.reserved(ctx, next); err != nil {
-		return next, err
-	}
 	return n.launch(ctx, next, create, operation)
 }
 
@@ -421,9 +459,6 @@ func (n *Names) Replace(ctx context.Context, sel Selection, start uint64, create
 	next, err := n.write(ctx, sel, record)
 	if err != nil {
 		n.observeErr(OperationReplace, err)
-		return next, err
-	}
-	if err := n.reserved(ctx, next); err != nil {
 		return next, err
 	}
 	if start == 0 {
@@ -447,9 +482,6 @@ func (n *Names) launch(ctx context.Context, sel Selection, create CreateFunc, op
 		case errors.Is(err, ErrConsumerLimit):
 			record := sel.Record.clone()
 			switch {
-			case n.cfg.NoDelete:
-				n.observe(operation, OutcomeLimit)
-				return sel, stepError(sel.Logical, operation, op.Candidate, err)
 			case attempt == 0:
 				record = n.settleRetired(ctx, sel.Logical, record, true)
 			case op.Kind == OpReplace && op.Old != "" && !predecessorDeleted:
@@ -523,11 +555,7 @@ func (n *Names) reserveFresh(ctx context.Context, sel Selection, record Record, 
 	retry := *sel.Record.Op
 	retry.Candidate, retry.Native, retry.ReservedAt, retry.Owner, retry.CreateWithin = FreshName(n.cfg.Prefix(sel.Logical)), native, n.cfg.Now(), n.cfg.Owner, n.cfg.CreateBound
 	record.Op = &retry
-	next, err := n.write(ctx, sel, record)
-	if err != nil {
-		return next, err
-	}
-	return next, n.reserved(ctx, next)
+	return n.write(ctx, sel, record)
 }
 
 func (n *Names) abandonCandidate(record Record, op Op) Record {
@@ -631,8 +659,9 @@ type Deletion struct {
 }
 
 // Delete deletes logical's current consumer: it reserves the delete, reads the consumer's floor
-// (from listed when that is the current's info), records it (Config.RecordFloor) and writes the
-// start after it, deletes the consumer, and clears the current. The record and its start stay.
+// (from listed when that is the current's info), records it with the time at which the consumer was
+// created (Config.RecordFloor) and writes the start after it, deletes the consumer, and clears the
+// current. The record and its start stay.
 // A floor that cannot be read stops the call, and is never taken as 0. It answers the floor it
 // recorded, whether the server deleted the current, and the current's info the floor was read
 // from (Deletion). An earlier call's open delete that this call's Step 0 finishes (settleDelete)
@@ -660,7 +689,7 @@ func (n *Names) Delete(ctx context.Context, logical string, listed *jetstream.Co
 }
 
 func (n *Names) deleteOnce(ctx context.Context, logical string, listed *jetstream.ConsumerInfo) (Deletion, error) {
-	sel, err := n.selectRecord(ctx, logical, nil, nil, 0, skipCurrent)
+	sel, err := n.selectRecord(ctx, logical, CreateRequest{}, deleteCurrent)
 	var settled Deletion
 	if sel.Deleted != nil {
 		settled = *sel.Deleted
@@ -676,7 +705,10 @@ func (n *Names) deleteOnce(ctx context.Context, logical string, listed *jetstrea
 		if err := n.Owns(logical, listed); err != nil {
 			return settled, err
 		}
-	} else if _, err := n.info(ctx, logical, current); err != nil && !errors.Is(err, ErrNotFound) {
+		n.found(ctx, listed)
+	} else if read, err := n.info(ctx, logical, current); err == nil {
+		n.found(ctx, read)
+	} else if !errors.Is(err, ErrNotFound) {
 		return settled, err
 	}
 	record := sel.Record.clone()
@@ -690,7 +722,7 @@ func (n *Names) deleteOnce(ctx context.Context, logical string, listed *jetstrea
 	}
 	before := sel.Record.Start
 	var deletion Deletion
-	if sel, deletion.Info, err = n.recordDeleteFloor(ctx, sel, info); err != nil {
+	if sel, deletion.Info, err = n.recordDeleteFloor(ctx, sel, info, deleteCurrent); err != nil {
 		return settled, err
 	}
 	if sel.Record.Start != before || deletion.Info != nil {
@@ -741,7 +773,7 @@ func (n *Names) RecordLastFloor(ctx context.Context, logical, name string, floor
 }
 
 func (n *Names) Cleanup(ctx context.Context, logical string) (int, *Deletion, error) {
-	sel, err := n.selectRecord(ctx, logical, nil, nil, 0, skipCurrent)
+	sel, err := n.selectRecord(ctx, logical, CreateRequest{}, skipCurrent)
 	if err != nil || len(sel.Record.Retired) == 0 {
 		return 0, sel.Deleted, err
 	}

@@ -22,7 +22,7 @@ func FileIssue(t *testing.T, handler http.Handler) string {
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
 	}
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]string{
 		"project": "FILES", "title": "Issue", "spec": "# Files",
 	}, "alice")
 	if response.Code != http.StatusCreated {

@@ -7,6 +7,8 @@ go_library(
         "listener.go",
         "metricfilters.go",
         "nats.go",
+        "nats_authorization.go",
+        "nats_config.go",
         "rendering.go",
     ],
     importpath = "github.com/sjawhar/envoy/infra/aws/rendering",
@@ -14,8 +16,8 @@ go_library(
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/contracts",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/natslayout",
     ],
 )
 
@@ -25,13 +27,53 @@ go_test(
     srcs = [
         "listener_test.go",
         "metricfilters_test.go",
+        "nats_authorization_test.go",
+        "nats_config_test.go",
     ],
     deadline = 60,  # keep
     embed = [":rendering"],
     deps = [
         "//packages/envoy/infra/core",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/testexec",
+        "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_stretchr_testify//require",
-    ],
+    ] + select({
+        "@rules_go//go/platform:aix": [
+            "@com_github_nats_io_nats_server_v2//server",
+        ],
+        "@rules_go//go/platform:android": [
+            "@com_github_nats_io_nats_server_v2//server",
+        ],
+        "@rules_go//go/platform:darwin": [
+            "@com_github_nats_io_nats_server_v2//server",
+        ],
+        "@rules_go//go/platform:dragonfly": [
+            "@com_github_nats_io_nats_server_v2//server",
+        ],
+        "@rules_go//go/platform:freebsd": [
+            "@com_github_nats_io_nats_server_v2//server",
+        ],
+        "@rules_go//go/platform:illumos": [
+            "@com_github_nats_io_nats_server_v2//server",
+        ],
+        "@rules_go//go/platform:ios": [
+            "@com_github_nats_io_nats_server_v2//server",
+        ],
+        "@rules_go//go/platform:linux": [
+            "@com_github_nats_io_nats_server_v2//server",
+        ],
+        "@rules_go//go/platform:netbsd": [
+            "@com_github_nats_io_nats_server_v2//server",
+        ],
+        "@rules_go//go/platform:openbsd": [
+            "@com_github_nats_io_nats_server_v2//server",
+        ],
+        "@rules_go//go/platform:solaris": [
+            "@com_github_nats_io_nats_server_v2//server",
+        ],
+        "//conditions:default": [],
+    }),
 )

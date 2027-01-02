@@ -1,54 +1,18 @@
 import type { AgentStreamResponder } from "./agent-stream";
-import type {
-  DeliveryMeasuresResponse,
-  DeliveryPipelineResponse,
-  DeliveryTimelineWithMeasures,
-  LegionBoardResponse,
-  LegionIssueResponse,
-} from "./dispatch-api.generated";
+import type { LegionBoardResponse, LegionIssueResponse } from "./dispatch-api.generated";
 import type { DispatchEvent } from "./dispatch-api-events";
 
-export type DeliveryLiveWindow =
-  | { readonly preset: 7 | 14 | 28 | 84 }
-  | { readonly from: string; readonly to: string };
-
 export type DeliveryLiveView =
-  | { readonly kind: "timeline"; readonly window: DeliveryLiveWindow; readonly query: string }
-  | { readonly kind: "measures"; readonly window: DeliveryLiveWindow; readonly query: string }
-  | { readonly kind: "pipeline"; readonly at?: string }
   | { readonly kind: "legion"; readonly project: string }
   | { readonly kind: "legion_issue"; readonly issue: string };
 
-export type DeliveryLiveList = "prs" | "runs" | "session_groups";
-interface DeliveryLiveMapFields {
-  readonly issue_titles: DeliveryTimelineWithMeasures["issue_titles"];
-  readonly session_titles: DeliveryTimelineWithMeasures["session_titles"];
-  readonly session_pr_counts: DeliveryTimelineWithMeasures["session_pr_counts"];
-  readonly components: DeliveryTimelineWithMeasures["components"];
-}
-export type DeliveryLiveMap = keyof DeliveryLiveMapFields;
-export type DeliveryLiveCounts = "facet_counts" | "color_counts";
-
 export interface DeliveryLiveRevs {
-  readonly items: Readonly<Partial<Record<DeliveryLiveList, Readonly<Record<string, string>>>>>;
-  readonly maps: Readonly<Partial<Record<DeliveryLiveMap, Readonly<Record<string, string>>>>>;
-  readonly counts: Readonly<
-    Partial<Record<DeliveryLiveCounts, Readonly<Record<string, Readonly<Record<string, string>>>>>>
-  >;
+  readonly items: Readonly<Record<string, never>>;
+  readonly maps: Readonly<Record<string, never>>;
+  readonly counts: Readonly<Record<string, never>>;
   readonly fields: Readonly<Record<string, string>>;
 }
 export interface DeliveryLiveRevChanges {
-  readonly items?: Readonly<
-    Partial<Record<DeliveryLiveList, Readonly<Record<string, string | null>>>>
-  >;
-  readonly maps?: Readonly<
-    Partial<Record<DeliveryLiveMap, Readonly<Record<string, string | null>>>>
-  >;
-  readonly counts?: Readonly<
-    Partial<
-      Record<DeliveryLiveCounts, Readonly<Record<string, Readonly<Record<string, string | null>>>>>
-    >
-  >;
   readonly fields?: Readonly<Record<string, string>>;
 }
 
@@ -86,12 +50,7 @@ export interface LiveUnsubscribe {
 }
 export type LiveClientFrame = LiveSubscribe | LiveUnsubscribe;
 
-export type DeliveryLiveBody =
-  | DeliveryTimelineWithMeasures
-  | DeliveryMeasuresResponse
-  | DeliveryPipelineResponse
-  | LegionBoardResponse
-  | LegionIssueResponse;
+export type DeliveryLiveBody = LegionBoardResponse | LegionIssueResponse;
 
 export interface DeliveryLiveSnapshot {
   readonly type: "snapshot";
@@ -101,33 +60,16 @@ export interface DeliveryLiveSnapshot {
   readonly body: DeliveryLiveBody;
   readonly revs: DeliveryLiveRevs;
 }
-export interface DeliveryLiveItemChanges<L extends DeliveryLiveList> {
-  readonly upsert: NonNullable<DeliveryTimelineWithMeasures[L]>;
-  readonly remove: readonly string[];
-}
 export interface DeliveryLiveDelta {
   readonly type: "delta";
   readonly sub: string;
   readonly seq: string;
   readonly changed_at: string | null;
   readonly set: Readonly<Record<string, unknown>>;
-  readonly items: { readonly [L in DeliveryLiveList]?: DeliveryLiveItemChanges<L> };
-  readonly maps: {
-    readonly [M in DeliveryLiveMap]?: Readonly<
-      Record<string, NonNullable<DeliveryLiveMapFields[M]>[string] | null>
-    >;
-  };
-  readonly counts: Readonly<
-    Partial<
-      Record<DeliveryLiveCounts, Readonly<Record<string, Readonly<Record<string, number | null>>>>>
-    >
-  >;
+  readonly items: Readonly<Record<string, never>>;
+  readonly maps: Readonly<Record<string, never>>;
+  readonly counts: Readonly<Record<string, never>>;
   readonly revs: DeliveryLiveRevChanges;
-}
-export interface DeliveryLiveFreshness {
-  readonly type: "freshness";
-  readonly freshness: DeliveryTimelineWithMeasures["freshness"];
-  readonly stale: readonly string[];
 }
 export interface LiveEventsStart {
   readonly type: "events_start";
@@ -169,7 +111,6 @@ export interface LiveHeartbeat {
 export type LiveServerFrame =
   | DeliveryLiveSnapshot
   | DeliveryLiveDelta
-  | DeliveryLiveFreshness
   | LiveEventsStart
   | LiveEventFrame
   | LiveAgentFrame

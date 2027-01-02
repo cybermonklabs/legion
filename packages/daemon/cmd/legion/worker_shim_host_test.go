@@ -356,6 +356,45 @@ func TestWorkerShimHostAnswersEachOp(t *testing.T) {
 			t.Errorf("the prepare-review act answered %q, want the refusal naming the repository %q it was given", said, "widgets")
 		}
 	})
+
+	t.Run("workspace provision-task mismatch", func(t *testing.T) {
+		t.Parallel()
+		layout := fixturegit.NewIssueLayout(t, "legion/WIDGETS-42", "widgets-42")
+		state := filepath.Join(layout.Root, "state")
+		issue, err := workspace.Location(state, ghrepo.MustParse("acme/widgets"), "WIDGETS-42")
+		if err != nil {
+			t.Fatal(err)
+		}
+		const name = "legion/WIDGETS-42.blocked"
+		blocked, err := workspace.TaskLocation(issue, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(blocked.Dir, []byte("the workspace is obstructed"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		head := layout.Do(layout.Issue, "git", "rev-parse", "HEAD")
+		wanted := paneuser.WorkspaceRequest{
+			Act: paneuser.ActProvisionTask, Workspace: daemon.WorkspaceAt(issue), TaskWorkspace: name,
+			Head: head, Tools: map[string]string{"git": fixturegit.CompiledGit(t), "jj": layout.JJ},
+		}
+		h := startHelper(t, hostEnviron(t), paneuser.OpWorkspace)
+		h.ask(paneuser.Request{Op: paneuser.OpWorkspace, Path: os.Getenv("PATH"), Body: body(t, wanted)})
+		var done paneuser.ActLine
+		oneAnswer(t, h, &done)
+		if done.Kind != paneuser.LineDone || done.Error == "" || done.MissingHead == nil || *done.MissingHead != head || done.Workspace.Dir != "" {
+			t.Fatalf("opening obstructed task %s returned %+v, want a terminal checkout mismatch at %s", blocked.Dir, done, head)
+		}
+
+		wanted.Head = ""
+		h = startHelper(t, hostEnviron(t), paneuser.OpWorkspace)
+		h.ask(paneuser.Request{Op: paneuser.OpWorkspace, Path: os.Getenv("PATH"), Body: body(t, wanted)})
+		var revisionless map[string]any
+		oneAnswer(t, h, &revisionless)
+		if errText, _ := revisionless["error"].(string); revisionless["kind"] != paneuser.LineDone || errText == "" || revisionless["missing_head"] != "" {
+			t.Errorf("revisionless checkout obstruction returned %v, want a terminal error with an explicit empty missing_head", revisionless)
+		}
+	})
 }
 
 func TestWorkerShimHostEndsItsGroupWhenItsInputCloses(t *testing.T) {

@@ -12,10 +12,9 @@ It gives a line's fields with its `message` and `severity` among them, as `packa
 `line_fields` reads any of three forms: slog's text line (`time=… level=… msg="…" key=value`), slog's JSON object with a string `level` and `msg`, and the JSON object of `logging.NewCloudHandler` with a string `severity` and `message`.
 A line of slog's forms has its `msg` as `message` and its `level` as `severity`, with slog's `WARN` named `WARNING`; a text line's values are strings.
 A text line with a repeated field name is refused whole, including a repeated `msg`, so a later field cannot disguise another message as the line the reader wants.
-The writers of one server do not share one form, so a reader takes every form.
-`json_line_fields` is the reader of this checkout's own server, and reads every form as `line_fields` does.
+This checkout's server writes the last of the three alone, and `json_line_fields`, the reader of its lines, reads no other form.
 
-The program can read a build other than the head, so the reader takes every form.
+`card_questions.py` can read a build other than the head, so it takes every form through `line_fields`.
 A program outside `scripts/e2e` puts this directory on `sys.path` relative to its own file and sets `sys.dont_write_bytecode`, so no `__pycache__` is written beside the module.
 
 `test_dispatch_log_line.py` (`//scripts/e2e/lib:dispatch_log_line_test`) reads the lines captured in `testdata/dispatch-log` (two local starts, and slog JSON lines of their records), and the near misses `dispatch-log-line.test.ts` holds the TypeScript readers to.

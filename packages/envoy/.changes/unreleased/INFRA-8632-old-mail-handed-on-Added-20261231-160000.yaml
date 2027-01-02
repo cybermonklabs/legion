@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  Each replica of Envoy's read service gives old mail now, not only the one that reads it. A replica
+  that does not hold the duty `backlog` hands such a `mail` on to the one that does, on
+  `envoy.catchup.v1.old_mail.service.<session>.<context>`; that one sends the page to the session,
+  and one word comes back. The grant of `catchup-answer` has three new lines for that. On a hub
+  whose auth service does not give them yet, old mail comes only from the replica that reads it, and
+  everything else goes on. `envoy_catchup_calls_total` has the new outcome `handed_on` for `mail`.
+time: 2026-12-31T16:00:00Z
+custom:
+    Issue: INFRA-8632

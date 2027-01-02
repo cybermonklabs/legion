@@ -18,15 +18,13 @@ mkdir "$workdir/issues"
 
 list_issue_keys "$project" "$workdir/keys"
 
-# shellcheck disable=SC2016 # $id is jq's variable, not a shell expansion
-readonly issue_summary="$times"'{key, title, created_at: (.created_at | t), updated_at: (.updated_at | t), closed_at: (.closed_at | t), status, project,
-  spec_artifact: .primary_artifact_id,
-  versions: ((.primary_artifact_id as $id | .artifacts[]? | select(.id == $id) | [.versions[] | {number, created_at: (.created_at | t)}]) // [])}'
+readonly issue_summary='{key, title, created_at: (.created_at | t), updated_at: (.updated_at | t), closed_at: (.closed_at | t), status, project}'
 while read -r key; do
-  get "/issues/$(uri "$key")" | jq "$issue_summary" >"$workdir/issues/$key.json"
+  read_issue "$key" "$issue_summary"
 done <"$workdir/keys"
 
-projects="$(get /projects | jq -c '[.[].key]')"
+list_rows /projects key "$workdir/projects"
+projects="$(jq -sc 'map(.key)' "$workdir/projects")"
 
 # shellcheck disable=SC2016 # $row, $key and the rest are jq's variables, not shell expansions
 readonly close_reason='
@@ -39,7 +37,7 @@ def refs($projects):
       | select(($token | sub("-[0-9]+$"; "")) as $prefix | any($projects[]; . == $prefix))
       | {offset, key: $token}) ];
 $row[0].closed_at as $closed
-| ([.[] | .message | select(.body != null and $closed != null and (.created_at | t) <= $closed)]
+| ([.[] | select(.body != null and $closed != null and (.created_at | t) <= $closed)]
    | sort_by(.created_at | t) | last) as $reason
 | ($reason.body // "") as $body
 | ($body | refs($projects)) as $refs
@@ -65,8 +63,8 @@ $row[0].closed_at as $closed
 while read -r key; do
   row="$workdir/issues/$key.json"
   [[ "$(jq -r .status "$row")" == "done" ]] || continue
-  get "/issues/$(uri "$key")/messages" |
-    jq -c --arg key "$key" --argjson projects "$projects" --slurpfile row "$row" "$times$close_reason" >>"$workdir/closes.jsonl"
+  list_rows "/issues/$(uri "$key")/messages" id "$workdir/messages"
+  jq -sc --arg key "$key" --argjson projects "$projects" --slurpfile row "$row" "$times$close_reason" "$workdir/messages" >>"$workdir/closes.jsonl"
 done <"$workdir/keys"
 
 jq -sc 'map(select(.kind == "pair")) | group_by([.closed, .survivor] | sort) | map(sort_by(.closed_at) | .[0] + {closes: length})
@@ -101,7 +99,7 @@ while read -r pair; do
 done <"$workdir/found.jsonl"
 
 titles() {
-  list_events "$1" "$workdir/events"
+  list_events "$1" "$workdir/events" || return
   jq -sc "$times"'[.[] | select(.type == "issue.created" or .type == "issue.updated") | {created_at: (.created_at | t), title: .payload.title}]
     | reduce .[] as $e ([]; if (last | .title) == $e.title then . else . + [$e] end)' "$workdir/events"
 }

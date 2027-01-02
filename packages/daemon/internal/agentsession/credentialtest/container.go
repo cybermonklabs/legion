@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/docker/docker/api/types/container"
+	"github.com/moby/moby/api/types/container"
 	"github.com/testcontainers/testcontainers-go"
 	tcexec "github.com/testcontainers/testcontainers-go/exec"
 )
@@ -41,7 +41,7 @@ func Run(t *testing.T, guest string, files []File, env ...string) {
 	t.Helper()
 	image := os.Getenv("LEGION_TEST_CREDENTIAL_IMAGE")
 	if image == "" {
-		if os.Getenv("GO_TEST_RUN_FROM_BAZEL") == "1" {
+		if os.Getenv("TEST_SRCDIR") != "" {
 			t.Fatal("credential container image was not declared")
 		}
 		t.Skip("run with the Bazel credential container target")

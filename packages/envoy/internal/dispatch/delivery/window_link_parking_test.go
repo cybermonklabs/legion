@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package delivery
 
 import (
@@ -33,8 +35,8 @@ func TestAParkedLinkReadRunsAfterReopen(t *testing.T) {
 					t.Fatal("a parked link must end after a merge without reading GitHub")
 				}
 			}
-			if wake := nextNotification(t, wakes, "the refresh wake that makes the parked link read due"); wake.Payload != parkedLinkRepo {
-				t.Fatalf("making the link read due woke %+v, want %s", wake, parkedLinkRepo)
+			if wake := nextNotification(t, wakes, "the refresh wake that makes the parked link read due"); wake.Payload != "" {
+				t.Fatalf("making the link read due woke %+v, want no repository's name in it", wake)
 			}
 		})
 	}
@@ -109,7 +111,7 @@ func TestParkingDoesNotLoseARacingFirstHeadWrite(t *testing.T) {
 					storeLinks(t, ctx, pool, "LINK-2", []string{parkedLinkURL})
 				}
 				backend := windowFirstBackend{table: "pg_advisory_xact_lock", pids: make(chan uint32, 1)}
-				r.pool = storetest.Traced(t, pool, backend, nil)
+				r.pool = withoutGivingWay(storetest.Traced(t, pool, backend, nil))
 				parked := make(chan error, 1)
 				go func() { parked <- r.parkLinkReads(ctx, repo) }()
 				early := awaitParkingRace(t, pool, backend.pids, parked)
@@ -123,15 +125,15 @@ func TestParkingDoesNotLoseARacingFirstHeadWrite(t *testing.T) {
 					}
 				}
 			} else {
-				pause := &pauseAfterQuery{sql: store.PullRequestHeadsLock, paused: make(chan struct{}), release: make(chan struct{})}
+				pause := &pauseAfterQuery{sql: parkLockedLinkReads, paused: make(chan struct{}), release: make(chan struct{})}
 				release := sync.OnceFunc(func() { close(pause.release) })
 				r.pool = storetest.Traced(t, pool, pause, nil)
 				defer release()
 				parked := make(chan error, 1)
 				go func() { parked <- r.parkLinkReads(ctx, repo) }()
-				testwait.Receive(t, "the park's advisory lock", pause.paused)
+				testwait.Receive(t, "the park to have its locks", pause.paused)
 				backend := windowFirstBackend{table: "pg_advisory_xact_lock", pids: make(chan uint32, 1)}
-				writer := storetest.Traced(t, pool, backend, nil)
+				writer := withoutGivingWay(storetest.Traced(t, pool, backend, nil))
 				written := make(chan error, 1)
 				go func() { written <- UpsertPullRequestHead(ctx, writer, nil, firstParkingTestHead()) }()
 				if awaitParkingRace(t, pool, backend.pids, written) {
@@ -157,27 +159,11 @@ func TestParkingDoesNotLoseARacingFirstHeadWrite(t *testing.T) {
 	}
 }
 
-func awaitParkingRace(t *testing.T, pool *store.Pool, pids <-chan uint32, done <-chan error) bool {
-	t.Helper()
-	pid := testwait.Receive(t, "the racing backend", pids)
-	early := false
-	testwait.Until(t, "the racing backend to wait or finish", func() (bool, bool) {
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatal(err)
-			}
-			early = true
-			return true, true
-		default:
-		}
-		var waiting bool
-		if err := pool.QueryRow(t.Context(), `select cardinality(pg_blocking_pids($1)) > 0`, pid).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		return waiting, waiting
-	})
-	return early
+func withoutGivingWay(pool *store.Pool) *store.Pool {
+	limits := pool.TurnLimits()
+	limits.GiveWay = 0
+	pool.SetTurnLimitsForTest(limits)
+	return pool
 }
 
 func parkingTestRepo(t *testing.T) windowRepo {

@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/fanouttest/fill.go b/packages/envoy/internal/fanout/fanouttest/fill.go
+--- a/packages/envoy/internal/fanout/fanouttest/fill.go
++++ b/packages/envoy/internal/fanout/fanouttest/fill.go
+@@ -533,7 +533,7 @@
+ 	r.OldSessions, r.OldBlocks, r.OldBlocksRead = 0, 0, nil
+ 	var firsts []uint64
+ 	for i, of := range r.Firsts {
+-		if memberName(i) == server {
++		if i == 0 {
+ 			firsts = of
+ 		}
+ 	}

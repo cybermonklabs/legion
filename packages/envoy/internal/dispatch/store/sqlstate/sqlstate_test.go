@@ -67,16 +67,18 @@ func TestSQLStateReadsEachClassAsThePrefixDid(t *testing.T) {
 		members  []string
 		unlisted string
 	}{
+		{pgerrcode.CardinalityViolation, State.CardinalityViolation, pgerrcode.IsCardinalityViolation, []string{pgerrcode.CardinalityViolation}, "ZZZ"},
 		{pgerrcode.DataException, State.DataException, pgerrcode.IsDataException, []string{pgerrcode.InvalidTextRepresentation}, "P07"},
 		{pgerrcode.IntegrityConstraintViolation, State.IntegrityConstraintViolation, pgerrcode.IsIntegrityConstraintViolation, []string{pgerrcode.UniqueViolation}, "ZZZ"},
 		{pgerrcode.TransactionRollback, State.TransactionRollback, pgerrcode.IsTransactionRollback, []string{pgerrcode.SerializationFailure, pgerrcode.DeadlockDetected}, "ZZZ"},
+		{pgerrcode.ProgramLimitExceeded, State.ProgramLimitExceeded, pgerrcode.IsProgramLimitExceeded, []string{pgerrcode.ProgramLimitExceeded, pgerrcode.StatementTooComplex}, "ZZZ"},
 		{pgerrcode.ObjectNotInPrerequisiteState, State.ObjectNotInPrerequisiteState, pgerrcode.IsObjectNotInPrerequisiteState, []string{pgerrcode.LockNotAvailable, pgerrcode.ObjectInUse}, "ZZZ"},
 		{pgerrcode.ConnectionException, State.ConnectionException, pgerrcode.IsConnectionException, []string{pgerrcode.ConnectionFailure}, "ZZZ"},
 		{pgerrcode.InsufficientResources, State.InsufficientResources, pgerrcode.IsInsufficientResources, []string{pgerrcode.TooManyConnections}, "ZZZ"},
 		{pgerrcode.OperatorIntervention, State.OperatorIntervention, pgerrcode.IsOperatorIntervention, []string{pgerrcode.QueryCanceled, pgerrcode.AdminShutdown}, "ZZZ"},
 		{pgerrcode.SystemError, State.SystemError, pgerrcode.IsSystemError, []string{pgerrcode.IOError}, "P03"},
 		{pgerrcode.SyntaxErrorOrAccessRuleViolation, State.SyntaxErrorOrAccessRuleViolation, pgerrcode.IsSyntaxErrororAccessRuleViolation, []string{pgerrcode.UndefinedColumn, pgerrcode.InsufficientPrivilege}, "ZZZ"},
-		{pgerrcode.ProgramLimitExceeded, State.ProgramLimitExceeded, pgerrcode.IsProgramLimitExceeded, []string{pgerrcode.ProgramLimitExceeded, pgerrcode.StatementTooComplex}, "ZZZ"},
+		{pgerrcode.PLpgSQLError, State.PLpgSQLError, pgerrcode.IsPLpgSQLError, []string{pgerrcode.RaiseException}, "ZZZ"},
 	} {
 		t.Run(tt.class, func(t *testing.T) {
 			prefix := tt.class[:2]
@@ -88,32 +90,6 @@ func TestSQLStateReadsEachClassAsThePrefixDid(t *testing.T) {
 				if got, want := tt.classify(Of(code)), strings.HasPrefix(code, prefix); got != want {
 					t.Errorf("class %s for %q = %v, want %v (the old prefix check)", prefix, code, got, want)
 				}
-			}
-		})
-	}
-}
-
-func TestTextNamesSQLStateFindsTheCodeAPrintedErrorNames(t *testing.T) {
-	t.Parallel()
-	two := "first SQLSTATE " + pgerrcode.UniqueViolation + "; second SQLSTATE " + pgerrcode.QueryCanceled
-	for _, tt := range []struct {
-		name, text string
-		codes      []string
-		want       bool
-	}{
-		{"first of two codes", two, []string{pgerrcode.UniqueViolation}, true},
-		{"second of two codes", two, []string{pgerrcode.QueryCanceled}, true},
-		{"a list names any one of its codes", two, []string{pgerrcode.UndefinedColumn, pgerrcode.QueryCanceled}, true},
-		{"neither code", two, []string{pgerrcode.UndefinedColumn}, false},
-		{"a code with no SQLSTATE before it names none", "SQLSTATE: missing; code " + pgerrcode.QueryCanceled, []string{pgerrcode.QueryCanceled}, false},
-		{"fewer than five characters", "SQLSTATE " + pgerrcode.QueryCanceled[:4], []string{pgerrcode.QueryCanceled}, false},
-		{"no SQLSTATE", "the statement failed", []string{pgerrcode.QueryCanceled}, false},
-		{"code prefix of a longer word", "SQLSTATE " + pgerrcode.QueryCanceled + "X", []string{pgerrcode.QueryCanceled}, false},
-		{"marker suffix of a longer word", "NOTSQLSTATE " + pgerrcode.QueryCanceled, []string{pgerrcode.QueryCanceled}, false},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := InText(tt.text, tt.codes...); got != tt.want {
-				t.Errorf("InText(%q, %q) = %v, want %v", tt.text, tt.codes, got, tt.want)
 			}
 		})
 	}
