@@ -1,11 +1,12 @@
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
-import { onlineManager } from "@tanstack/react-query";
+import { onlineManager, type Query } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { changedLines, drawnOutside } from "../../__tests__/drawn-outside";
 import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { focusedName, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
@@ -37,12 +38,14 @@ import type {
   IssueDetails,
   MessageRead,
   PriorityRow,
+  UserState,
 } from "../../api/types";
 import { pressOfSave, pressSaveStarts } from "../../components/focus-place";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import asksOpenBody from "../dashboard/fixtures/asks-open.json";
 import planning from "../dashboard/fixtures/legion-issue/planning.json";
 import { decision } from "../decision-card/decision-fixture";
+import { conversationItemId, pinnedItemMarker } from "../issue/pins";
 import { Margin } from "../margin/Margin";
 import { DESKTOP_WIDTH } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -90,6 +93,7 @@ function openOutlinePage({
   at = "/issues/CORE-1",
   details = false,
   of = issue,
+  pinned = {},
   firstRead = () => Promise.resolve(of),
 }: {
   answers?: () => { mockRestore(): void }[];
@@ -97,6 +101,7 @@ function openOutlinePage({
   details?: boolean;
   firstRead?: () => Promise<IssueDetails>;
   of?: IssueDetails;
+  pinned?: UserState;
 } = {}) {
   const getIssue = spyOn(api, "getIssue").mockImplementation(firstRead);
   const restoreReads = stubViewRowReads([
@@ -104,7 +109,7 @@ function openOutlinePage({
     getIssue,
     spyOn(api, "listIssues").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
-    spyOn(api, "getMyState").mockResolvedValue({}),
+    spyOn(api, "getMyState").mockResolvedValue(pinned),
     spyOn(api, "getInbox").mockResolvedValue([]),
     spyOn(api, "getIssueCollaborators").mockResolvedValue({
       agents: [],
@@ -1044,6 +1049,38 @@ const ROW_ANSWERS: Partial<Record<keyof typeof api, (id: string) => unknown>> = 
   }),
 };
 
+const PINNED: UserState = {
+  "CORE-1": {
+    dismissed: [
+      conversationItemId("comment", "head-a"),
+      conversationItemId("message", "message-a"),
+      conversationItemId("ask", asksOpenBody[1]?.id ?? ""),
+    ].map(pinnedItemMarker),
+    last_read_seq: 0,
+    pinned: false,
+    seq: 0,
+  },
+};
+
+const ASKS_APPROVAL: IssueDetails = {
+  ...WITH_DOCUMENTS,
+  artifacts: [
+    {
+      ...SPEC_DOCUMENT,
+      approval: {
+        at: "2026-11-25T10:00:00Z",
+        by: { id: "alice", kind: "user" },
+        carries_version: null,
+        latest_version: 2,
+        state: "stale",
+        version: 1,
+      },
+    },
+    PLAN,
+    VERIFICATION,
+  ],
+};
+
 const PAGE_LINE = "Could not refresh this issue. Showing what was last loaded.";
 const DECISIONS_LINE = "Could not refresh the decisions. Showing what was last loaded.";
 
@@ -1158,7 +1195,7 @@ const answerAgain = (method: MethodName) =>
 
 const PAGE_CHOICE = userPreferenceStorageKey("alice", "issue.page");
 
-function openWithRows(view: string, details = false) {
+function openWithRows(view: string, details = false, of = WITH_DOCUMENTS) {
   window.localStorage.setItem(PAGE_CHOICE, "outline");
   const page = openOutlinePage({
     answers: () =>
@@ -1169,7 +1206,8 @@ function openWithRows(view: string, details = false) {
       }),
     at: `/issues/CORE-1/${view}`,
     details,
-    of: WITH_DOCUMENTS,
+    of,
+    ...(details ? { pinned: PINNED } : {}),
   });
   trackQueryFetches(page.queryClient);
   act(() =>
@@ -1221,6 +1259,74 @@ test.each(ROWS)(
       await page.readAgain(queryKey);
       expect(said()).toEqual([unread]);
       expect(shown()).not.toContain(words);
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+const OWN_VIEWS = [
+  "dashboard",
+  "conversation",
+  "spec",
+  "verification",
+  "plan",
+  "decisions",
+  "threads",
+] as const;
+
+const ROW_LISTS: ReadonlySet<unknown> = new Set([
+  "artifact",
+  "asks",
+  "comments",
+  "decisions",
+  "events",
+  "handoffs",
+  "issue",
+  "issue-messages",
+  "me",
+]);
+
+const readAlone = (query: Query, queryFn: Query["options"]["queryFn"]) =>
+  act(async () => {
+    await query.fetch({ ...query.options, queryFn }).catch(() => undefined);
+    await afterFrameAndTasks();
+  });
+
+test.each(OWN_VIEWS)(
+  "%s alone loses what it draws when one of the reads of the page is refused",
+  async (at) => {
+    const page = openWithRows(at, true, ASKS_APPROVAL);
+    try {
+      const outside = () =>
+        drawnOutside(
+          screen.getByTestId("issue-column").firstElementChild,
+          screen.getByTestId("issue-history")
+        );
+      const words = ROWS.filter((row) => row.at === at).map((row) => row.words);
+      await waitFor(() => {
+        for (const word of words) expect(shown()).toContain(word);
+      });
+      await act(afterFrameAndTasks);
+      const before = outside();
+      const reads = page.queryClient.getQueryCache().findAll({
+        predicate: ({ observers, queryKey: [list, , part], state }) =>
+          ROW_LISTS.has(list) &&
+          part !== "full" &&
+          observers.length > 0 &&
+          state.data !== undefined,
+      });
+      const changed: Record<string, readonly string[]> = {};
+      for (const read of reads) {
+        const { queryFn } = read.options;
+        await readAlone(read, () => Promise.reject(refusal()));
+        const lines = changedLines(before, outside());
+        if (lines.length > 0) changed[read.queryHash] = lines;
+        await readAlone(read, queryFn);
+        const left = changedLines(before, outside());
+        if (left.length > 0) changed[`${read.queryHash} answered`] = left;
+      }
+      expect(changed).toEqual({});
     } finally {
       page.restore();
     }
