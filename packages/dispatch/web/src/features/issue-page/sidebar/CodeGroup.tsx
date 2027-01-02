@@ -194,13 +194,21 @@ export function CodeGroup({
           </RepoControl>
         </div>
       </Property>
-      <Property label={PROPERTY_LABELS.components} marks={rowMarks(PROPERTY_LABELS.components)}>
+      <Property
+        label={PROPERTY_LABELS.components}
+        marks={rowMarks(PROPERTY_LABELS.components, "components")}
+      >
         <div
           className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"
           ref={componentPages.list}
         >
           <div className="contents" data-node-words="">
-            <IssueComponentsLine inRow issue={issue} limit={componentPages.drawn}>
+            <IssueComponentsLine
+              inRow
+              issue={issue}
+              limit={componentPages.drawn}
+              whenRefused={<OpensDetailsAt row="components" />}
+            >
               {saySources}
             </IssueComponentsLine>
           </div>

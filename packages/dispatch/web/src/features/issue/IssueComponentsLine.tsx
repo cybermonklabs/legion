@@ -90,6 +90,7 @@ export function IssueComponentsLine({
   inRow = false,
   issue,
   limit,
+  whenRefused,
 }: {
   children?: (sources: ComponentSources) => ReactNode;
   inRow?: boolean;
@@ -98,6 +99,7 @@ export function IssueComponentsLine({
     "components" | "components_reason_tree" | "key" | "project" | "status" | "title"
   >;
   limit?: number;
+  whenRefused?: ReactNode;
 }): ReactNode {
   const tooltips = useTooltips();
   const page = usePageWords();
@@ -280,6 +282,7 @@ export function IssueComponentsLine({
           )}
         </ComponentPicker>
       )}
+      {write.error === null ? null : whenRefused}
       {write.error === null ? null : (
         <span
           className={`${value} text-xs ${page === null ? dangerText : pageFailedText}`}

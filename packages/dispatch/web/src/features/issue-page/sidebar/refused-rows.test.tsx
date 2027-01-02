@@ -11,11 +11,12 @@ import { primarySpec } from "../../../api/issue-cache";
 import { legionIssueQuery } from "../../../api/legion-issue";
 import { issueQuery, userStateQuery } from "../../../api/queries";
 import { DispatchQueryClient } from "../../../api/query-client";
-import type { Issue, IssueDetails, UserState } from "../../../api/types";
+import type { ArchitectureSource, Issue, IssueDetails, UserState } from "../../../api/types";
 import { userPreferenceStorageKey } from "../../../hooks/userPreference";
 import configuredFalse from "../../dashboard/fixtures/legion-issue/configured-false.json";
 import { assigneeControlName } from "../../issue/AssigneeControl";
 import { dueDateControlName, dueDateTextControlName } from "../../issue/DueDateControl";
+import { componentsControlName } from "../../issue/IssueComponentsLine";
 import { labelsControlName } from "../../issue/IssueLabels";
 import { stateForIssue } from "../../issue/pins";
 import { repoControlName, repoTextControlName } from "../../issue/RepoControl";
@@ -25,7 +26,7 @@ import { ReferenceNamesProvider } from "../../refs/reference-names";
 import { emptyDetailsReads } from "../details-reads-fixture";
 import { DETAILS_ROW_ATTRIBUTE, type DetailsRow } from "../details-rows";
 import type { IssueField } from "../IssueFieldForms";
-import { patchAnswer } from "../issue-fixtures";
+import { narrowIssue, patchAnswer, sessionClaim } from "../issue-fixtures";
 import {
   DETAILS_ATTRIBUTE,
   type MarginDrawer,
@@ -37,6 +38,7 @@ import { PROPERTY_GROUP_NAMES, type PropertyGroupName } from "../page-structure"
 import { ANSWER_LINES, CONTROL_LABELS } from "../page-words";
 import { PROPERTY_LABELS } from "../property-labels";
 import { FollowingReaderActsProvider } from "../reader-acts";
+import { architecture } from "../shared-controls-fixture";
 import { useIssueHeaderWrites } from "../useIssueHeaderWrites";
 import { IssuePropertyGroups } from "./IssuePropertyGroups";
 
@@ -51,6 +53,19 @@ const issue: IssueDetails = {
 const CONTROL_NAME_WORDS = { ANSWER_LINES, CONTROL_LABELS };
 
 const ROLE_ROUTE = "role:legion-controller-core";
+
+const architectureSource: ArchitectureSource = {
+  branch: "main",
+  components: 1,
+  created_at: "2026-09-10T00:00:00Z",
+  created_by: { id: "alice", kind: "user" },
+  enabled: true,
+  last_commit: "3be61df5be90",
+  last_error: null,
+  last_sync_at: "2026-09-17T00:00:00Z",
+  project: "CORE",
+  repo: "legion/legion",
+};
 
 const FOLDS = userPreferenceStorageKey("alice", "issue.property-groups");
 
@@ -144,20 +159,34 @@ function renderDrawer(calls: DrawerCall[]) {
   );
 }
 
-function stubIssueApi() {
-  const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
+function stubIssueApi(details: IssueDetails = issue) {
+  const getIssue = spyOn(api, "getIssue").mockResolvedValue(details);
   const projectLabels = spyOn(api, "getProjectLabels").mockResolvedValue({ labels: [] });
   const reads = emptyDetailsReads();
+  const sources = spyOn(api, "listProjectArchitectureSources").mockResolvedValue([
+    architectureSource,
+  ]);
+  const tree = spyOn(api, "getArchitecture").mockResolvedValue(architecture);
   const patchIssue = answerIssuePatches().mockImplementation(async (_key, input) =>
-    patchAnswer(issue, input)
+    patchAnswer(details, input)
+  );
+  const release = spyOn(api, "releaseIssueClaim").mockResolvedValue(
+    narrowIssue({ ...details, claim: null })
   );
   return {
-    patchIssue,
+    hold: (held: Promise<Issue>) => {
+      patchIssue.mockImplementationOnce(() => held);
+      release.mockImplementationOnce(() => held);
+    },
+    sent: () => patchIssue.mock.calls.length + release.mock.calls.length,
     restore: () => {
-      getIssue.mockRestore();
-      projectLabels.mockRestore();
-      reads.restore();
+      release.mockRestore();
       patchIssue.mockRestore();
+      tree.mockRestore();
+      sources.mockRestore();
+      reads.restore();
+      projectLabels.mockRestore();
+      getIssue.mockRestore();
       window.localStorage.removeItem(FOLDS);
     },
   };
@@ -177,86 +206,148 @@ function drawer(): Element | null {
   return document.querySelector(`aside[${DETAILS_ATTRIBUTE}]`);
 }
 
-const REFUSED_WRITES: readonly (readonly [
-  DetailsRow,
-  PropertyGroupName,
-  (user: UserEvent) => Promise<void>,
-])[] = [
+interface RefusedWrite {
+  readonly details?: IssueDetails;
+  readonly group: PropertyGroupName;
+  readonly saysWhy: boolean;
+  readonly start: (user: UserEvent) => Promise<void>;
+}
+
+const REFUSED_WRITES: readonly (readonly [DetailsRow, RefusedWrite])[] = [
   [
     "labels",
-    "labels",
-    async (user) => {
-      await user.click(
-        within(await waitFor(() => rowAt("labels"))).getByRole("button", {
-          name: labelsControlName("CORE-1", {
-            labels: ["bug"],
-            saving: false,
-            words: CONTROL_NAME_WORDS,
-          }),
-        })
-      );
-      await user.click(await screen.findByRole("option", { name: "bug" }));
-      await user.keyboard("{Escape}");
+    {
+      group: "labels",
+      saysWhy: false,
+      start: async (user) => {
+        await user.click(
+          within(await waitFor(() => rowAt("labels"))).getByRole("button", {
+            name: labelsControlName("CORE-1", {
+              labels: ["bug"],
+              saving: false,
+              words: CONTROL_NAME_WORDS,
+            }),
+          })
+        );
+        await user.click(await screen.findByRole("option", { name: "bug" }));
+        await user.keyboard("{Escape}");
+      },
     },
   ],
   [
     "assignee",
-    "people",
-    async (user) => {
-      await waitFor(() => rowAt("assignee"));
-      await pick(user, assigneeControlName("CORE-1"), "Unassigned");
+    {
+      group: "people",
+      saysWhy: true,
+      start: async (user) => {
+        await waitFor(() => rowAt("assignee"));
+        await pick(user, assigneeControlName("CORE-1"), "Unassigned");
+      },
+    },
+  ],
+  [
+    "claim",
+    {
+      details: { ...issue, claim: sessionClaim },
+      group: "people",
+      saysWhy: true,
+      start: async (user) => {
+        await user.click(
+          await screen.findByRole("button", { name: "Release the claim on CORE-1" })
+        );
+      },
     },
   ],
   [
     "route",
-    "people",
-    async (user) => {
-      await user.click(await screen.findByRole("button", { name: "Messages default to no route" }));
-      await user.click(await screen.findByLabelText(PROPERTY_LABELS.route));
-      await user.paste(ROLE_ROUTE);
-      await user.click(screen.getByRole("button", { name: CONTROL_LABELS.save_route }));
+    {
+      group: "people",
+      saysWhy: true,
+      start: async (user) => {
+        await user.click(
+          await screen.findByRole("button", { name: "Messages default to no route" })
+        );
+        await user.click(await screen.findByLabelText(PROPERTY_LABELS.route));
+        await user.paste(ROLE_ROUTE);
+        await user.click(screen.getByRole("button", { name: CONTROL_LABELS.save_route }));
+      },
     },
   ],
   [
     "parent",
-    "where",
-    async (user) => {
-      await user.click(
-        within(await waitFor(() => rowAt("parent"))).getByRole("button", {
-          name: CONTROL_LABELS.set_parent,
-        })
-      );
-      await user.click(await screen.findByLabelText(PROPERTY_LABELS.parent));
-      await user.paste("CORE-9");
-      await user.click(screen.getByRole("button", { name: CONTROL_LABELS.save_parent }));
+    {
+      group: "where",
+      saysWhy: true,
+      start: async (user) => {
+        await user.click(
+          within(await waitFor(() => rowAt("parent"))).getByRole("button", {
+            name: CONTROL_LABELS.set_parent,
+          })
+        );
+        await user.click(await screen.findByLabelText(PROPERTY_LABELS.parent));
+        await user.paste("CORE-9");
+        await user.click(screen.getByRole("button", { name: CONTROL_LABELS.save_parent }));
+      },
     },
   ],
   [
     "due-date",
-    "where",
-    async (user) => {
-      await user.click(
-        await screen.findByRole("button", {
-          name: dueDateTextControlName("CORE-1", { dueDate: null, words: CONTROL_NAME_WORDS }),
-        })
-      );
-      await user.click(await screen.findByLabelText(dueDateControlName("CORE-1")));
-      await user.paste("2026-12-10");
-      await user.keyboard("{Enter}");
+    {
+      group: "where",
+      saysWhy: true,
+      start: async (user) => {
+        await user.click(
+          await screen.findByRole("button", {
+            name: dueDateTextControlName("CORE-1", { dueDate: null, words: CONTROL_NAME_WORDS }),
+          })
+        );
+        await user.click(await screen.findByLabelText(dueDateControlName("CORE-1")));
+        await user.paste("2026-12-10");
+        await user.keyboard("{Enter}");
+      },
     },
   ],
   [
     "repository",
-    "code",
-    async (user) => {
-      await user.click(
-        await screen.findByRole("button", {
-          name: repoTextControlName("CORE-1", { resolvedRepo: null, words: CONTROL_NAME_WORDS }),
-        })
-      );
-      await user.click(await screen.findByRole("combobox", { name: repoControlName("CORE-1") }));
-      await user.paste("acme/web");
-      await user.keyboard("{Enter}");
+    {
+      group: "code",
+      saysWhy: true,
+      start: async (user) => {
+        await user.click(
+          await screen.findByRole("button", {
+            name: repoTextControlName("CORE-1", {
+              resolvedRepo: null,
+              words: CONTROL_NAME_WORDS,
+            }),
+          })
+        );
+        await user.click(await screen.findByRole("combobox", { name: repoControlName("CORE-1") }));
+        await user.paste("acme/web");
+        await user.keyboard("{Enter}");
+      },
+    },
+  ],
+  [
+    "components",
+    {
+      group: "code",
+      saysWhy: true,
+      start: async (user) => {
+        await user.click(
+          await screen.findByRole("button", {
+            name: componentsControlName("CORE-1", {
+              components: issue.components,
+              saving: false,
+              words: CONTROL_NAME_WORDS,
+            }),
+          })
+        );
+        await user.click(
+          await screen.findByRole("option", { name: "dispatch-server · Dispatch server" })
+        );
+        screen.getByRole("combobox", { name: "Search components" }).focus();
+        await user.keyboard("{Escape}");
+      },
     },
   ],
 ];
@@ -265,18 +356,25 @@ function refused(): ApiError {
   return new ApiError(400, { code: "INVALID_ISSUE", error: "refused" });
 }
 
+function expectWhyInRow(row: DetailsRow, { saysWhy }: RefusedWrite): void {
+  if (!saysWhy) return;
+  const alert = within(rowAt(row)).getByRole("alert");
+  expect(alert, "the row does not say Dispatch's reason").toHaveTextContent("refused");
+  expect(alert, "the row's reason is not in sight").toBeVisible();
+}
+
 test.each(REFUSED_WRITES)(
   "a refused %s write that lands while Details is shut opens Details at its row",
-  async (row, _group, start) => {
+  async (row, write) => {
     const user = userEvent.setup();
-    const { patchIssue, restore } = stubIssueApi();
+    const { hold, restore, sent } = stubIssueApi(write.details);
     const held = Promise.withResolvers<Issue>();
-    patchIssue.mockImplementationOnce(() => held.promise);
+    hold(held.promise);
     const calls: DrawerCall[] = [];
     const { unmount } = renderDrawer(calls);
     try {
-      await start(user);
-      await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+      await write.start(user);
+      await waitFor(() => expect(sent()).toBe(1));
       await user.click(screen.getByRole("button", { name: "Close Details" }));
       expect(drawer(), "the reader's close left Details open").toHaveAttribute("hidden");
 
@@ -289,6 +387,7 @@ test.each(REFUSED_WRITES)(
       );
       expect(drawer(), "Details is still shut after the refusal").not.toHaveAttribute("hidden");
       expect(rowAt(row), "the refused write's row is not in sight").toBeVisible();
+      expectWhyInRow(row, write);
     } finally {
       unmount();
       restore();
@@ -298,31 +397,32 @@ test.each(REFUSED_WRITES)(
 
 test.each(REFUSED_WRITES)(
   "a refused %s write that lands while Details is open and its group folded unfolds the group",
-  async (row, group, start) => {
+  async (row, write) => {
     const user = userEvent.setup();
-    const { patchIssue, restore } = stubIssueApi();
+    const { hold, restore, sent } = stubIssueApi(write.details);
     const held = Promise.withResolvers<Issue>();
-    patchIssue.mockImplementationOnce(() => held.promise);
+    hold(held.promise);
     const calls: DrawerCall[] = [];
     const { unmount } = renderDrawer(calls);
     try {
-      await start(user);
-      await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
-      await user.click(groupFold(group));
-      expect(groupFold(group), "the reader's fold left the group open").toHaveAttribute(
+      await write.start(user);
+      await waitFor(() => expect(sent()).toBe(1));
+      await user.click(groupFold(write.group));
+      expect(groupFold(write.group), "the reader's fold left the group open").toHaveAttribute(
         "aria-expanded",
         "false"
       );
 
       await act(async () => held.reject(refused()));
       await waitFor(() =>
-        expect(groupFold(group), "the refusal left the row's group folded").toHaveAttribute(
+        expect(groupFold(write.group), "the refusal left the row's group folded").toHaveAttribute(
           "aria-expanded",
           "true"
         )
       );
       expect(drawer(), "the refusal shut Details").not.toHaveAttribute("hidden");
       expect(rowAt(row), "the refused write's row is not in sight").toBeVisible();
+      expectWhyInRow(row, write);
     } finally {
       unmount();
       restore();
@@ -332,15 +432,15 @@ test.each(REFUSED_WRITES)(
 
 test("a refused assignee says Dispatch's reason in its row once Details opens at it", async () => {
   const user = userEvent.setup();
-  const { patchIssue, restore } = stubIssueApi();
+  const { hold, restore, sent } = stubIssueApi();
   const held = Promise.withResolvers<Issue>();
-  patchIssue.mockImplementationOnce(() => held.promise);
+  hold(held.promise);
   const calls: DrawerCall[] = [];
   const { unmount } = renderDrawer(calls);
   try {
     await waitFor(() => rowAt("assignee"));
     await pick(user, assigneeControlName("CORE-1"), "Unassigned");
-    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(sent()).toBe(1));
     await user.click(groupFold("people"));
     await user.click(screen.getByRole("button", { name: "Close Details" }));
 
