@@ -28,7 +28,8 @@ envoy-exit 1 role claim other
 ! stdout .
 stderr 'not now'
 
-# Spec 310: the command reads GET /session before each write, so each call starts with it.
+# Spec 310: the command reads GET /session before each write, so each call starts with it: the
+# pin, and the write's own read (role-claim.txtar, topic-follow.txtar).
 fake-expect socket socket-expect.json
 
 # The whole send line, with the message on stdin. The body names the socket's session as
@@ -233,9 +234,9 @@ Is main green?
 [{"status":307,"headers":{"Location":["${ELSEWHERE_URL}/v1/roles/lead"]}}]
 -- socket-expect.json --
 [
-  {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["team.infra.all"]}},
-  {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["team.infra.all"]}},
-  {"method":"GET","path":"/session"}, {"method":"POST","path":"/role","body":{"role":"other"}}
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["team.infra.all"]}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["team.infra.all"]}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/role","body":{"role":"other"}}
 ]
 -- listener-expect.json --
 [
