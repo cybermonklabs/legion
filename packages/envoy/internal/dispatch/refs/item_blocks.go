@@ -1469,12 +1469,12 @@ func WriteItemWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID stri
 	if err != nil {
 		return false, err
 	}
-	blocks, windowContext, indexed, found, err := itemWindowText(ctx, tx, kind, tables, itemID, stored)
+	blocks, windowContext, found, err := itemWindowText(ctx, tx, kind, tables, itemID, stored)
 	if err != nil || !found {
 		return false, err
 	}
 	ids, aligned := currentItemBlockIDs(stored, blocks)
-	if !indexed || !aligned {
+	if !aligned {
 		return false, markItemBlocksOwed(ctx, tx, kind, tables, itemID)
 	}
 	return true, writeWindows(ctx, tx, kind.WindowKind(), kind.WindowOwnerKey(itemID),
@@ -1488,8 +1488,7 @@ func WriteItemWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID stri
 // under its question, which is what gives an option and an answer their meaning - "eu, for
 // latency" is found by a reader asking which region was chosen only through the question it
 // answers. A comment on a document stands on no issue and has no context: its blocks are embedded
-// with their own text alone. found is false when the item is gone, and indexed is false where the
-// index read another body than the stored one.
+// with their own text alone. found is false when the item is gone.
 //
 // A comment's two texts are one statement rather than two reads of the same row
 // by the same key: this path runs once per comment and ask write now that no write of
@@ -1505,30 +1504,26 @@ func WriteItemWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID stri
 // is api's lock table, which queues each of them behind a held owner lock (LockItemOwner,
 // TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites). A new writer of the row takes
 // that lock, or the text read here can move under the windows written from it.
-func itemWindowText(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTables, itemID string, stored []itemblocks.Stored) (blocks []itemblocks.Block, title string, indexed, found bool, err error) {
+func itemWindowText(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTables, itemID string, stored []itemblocks.Stored) ([]itemblocks.Block, string, bool, error) {
 	if kind == ItemAsk {
 		read, found, err := askForParts(ctx, tx, itemID)
 		if err != nil || !found {
-			return nil, "", false, false, err
+			return nil, "", false, err
 		}
-		return AskParts(read.ask), read.ask.Question, true, true, nil
+		return AskParts(read.ask), read.ask.Question, true, nil
 	}
-	var body, indexedSum string
+	var body, title string
 	switch err := tx.QueryRow(ctx, `
-		select t.body, coalesce(i.title, ''), coalesce(s.body_sha256, '') from `+tables.items+` t
+		select t.body, coalesce(i.title, '') from `+tables.items+` t
 		left join issues i on i.key = t.issue_key
-		left join `+tables.state+` s on s.`+tables.item+` = t.id
 		where t.id = $1::uuid
-	`, itemID).Scan(&body, &title, &indexedSum); {
+	`, itemID).Scan(&body, &title); {
 	case errors.Is(err, pgx.ErrNoRows):
-		return nil, "", false, false, nil
+		return nil, "", false, nil
 	case err != nil:
-		return nil, "", false, false, fmt.Errorf("read the text of %s %s for its windows: %w", kind, itemID, err)
+		return nil, "", false, fmt.Errorf("read the text of %s %s for its windows: %w", kind, itemID, err)
 	}
-	if indexedSum != itemblocks.BodySHA256(body) {
-		return nil, title, false, true, nil
-	}
-	return blocksAsStored(body, stored), title, true, true, nil
+	return blocksAsStored(body, stored), title, true, nil
 }
 
 func (i ItemIndex) blocksOf(body, bodySum string) []itemblocks.Block {

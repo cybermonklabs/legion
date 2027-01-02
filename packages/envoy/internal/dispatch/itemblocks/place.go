@@ -15,59 +15,42 @@ const placeWork, hashWork = 16 << 20, 512
 // Place is where the blocks stand that body was divided into when their hashes were stored, in
 // body order, also where Split divides body otherwise now. It reads no Markdown: a block starts on
 // the first line with words after the block before it, and ends where the hash of its text is its
-// own. Two things are in no block and can stand before the first one: a byte order mark, and the
-// definitions of links. So each line under a definition is tried too, one without `]:` and one with
-// it in turn: the first line that is no definition is most often the first one without. ok is false
-// where the hashes are not those of body's blocks, or finding them takes more work than placeWork,
-// which leaves every such line of about 170 lines of text a try, and fewer of a longer text.
+// own. The definition of a link is in no block, and can be all that stands before the first one. ok is
+// false where the hashes are not those of body's blocks, or finding them takes more work than placeWork.
 func Place(body string, hashes []string) (spans []Span, ok bool) {
+	if spans, ok := placeFrom(body, 0, hashes); ok {
+		return spans, true
+	}
 	lines := strings.Count(body, "\n") + strings.Count(body, "\r") + 1
-	tries := 3 + placeWork/(len(body)+lines*hashWork)
-	for try, from := range firstLines(body) {
-		if try == tries {
-			break
-		}
-		if spans, ok := placeFrom(body, from, hashes); ok {
-			return spans, true
+	tries := 1 + placeWork/(len(body)+lines*hashWork)
+	starts := startsUnderDefinitions(body)
+	for _, named := range []bool{false, true} {
+		for _, from := range starts {
+			line := body[from:]
+			if ending := strings.IndexAny(line, "\r\n"); ending >= 0 {
+				line = line[:ending]
+			}
+			if strings.Contains(line, "]:") != named {
+				continue
+			}
+			if tries == 0 {
+				return nil, false
+			}
+			tries--
+			if spans, ok := placeFrom(body, from, hashes); ok {
+				return spans, true
+			}
 		}
 	}
 	return nil, false
 }
 
-func firstLines(body string) []int {
-	firsts, from := []int{0}, 0
-	if rest, marked := strings.CutPrefix(body, "\ufeff"); marked {
-		from = lineOfWords(body, len(body)-len(rest))
-		firsts = append(firsts, from)
-	}
-	var plain, named []int
-	for _, start := range startsUnderDefinitions(body, from) {
-		line := body[start:]
-		if ending := strings.IndexAny(line, "\r\n"); ending >= 0 {
-			line = line[:ending]
-		}
-		if strings.Contains(line, "]:") {
-			named = append(named, start)
-		} else {
-			plain = append(plain, start)
-		}
-	}
-	for index := range max(len(plain), len(named)) {
-		for _, starts := range [][]int{plain, named} {
-			if index < len(starts) {
-				firsts = append(firsts, starts[index])
-			}
-		}
-	}
-	return firsts
-}
-
-func startsUnderDefinitions(body string, from int) []int {
+func startsUnderDefinitions(body string) []int {
 	var starts []int
-	definition := false
+	from, definition := 0, false
 	for {
 		from = lineOfWords(body, from)
-		definition = definition || strings.HasPrefix(strings.TrimLeft(body[from:], " \t"), "[")
+		definition = definition || strings.HasPrefix(strings.TrimLeft(body[from:], "\ufeff \t"), "[")
 		ending := strings.IndexAny(body[from:], "\r\n")
 		if !definition || ending < 0 {
 			return starts
