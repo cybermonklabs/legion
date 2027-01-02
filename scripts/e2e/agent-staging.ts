@@ -18,7 +18,7 @@ const usage = `agent-staging.ts: faults in the network of a staging deployment o
   agent-staging.ts do ISSUE kill agent|envoy-agent|launcher [ROLE]
   agent-staging.ts do ISSUE end-pod|lose-pod
   agent-staging.ts do ISSUE say TEXT [ROLE]
-  agent-staging.ts do ISSUE daemon stop|start|restart
+  agent-staging.ts do ISSUE daemon stop|start|restart|pause|resume
   agent-staging.ts do ISSUE restart CLAIM N
   agent-staging.ts read ISSUE work|pod|agents|conversation|saved|published|log|setting [ROLE]
   agent-staging.ts read ISSUE starts|reports|daemon
@@ -41,7 +41,7 @@ const turnWait = 60_000;
 
 const doors = ["dispatch", "envoy", "model", "daemon"] as const;
 type Door = (typeof doors)[number];
-const actions = ["count", "delay", "lose-answer", "status", "hold", "refuse"] as const;
+const actions = ["count", "delay", "lose-answer", "status", "hold", "late", "refuse"] as const;
 type Action = (typeof actions)[number];
 type Order = {
   owner: string;
@@ -239,6 +239,21 @@ class PassThrough {
     return one;
   }
 
+  private handOn(
+    { upstream }: Entrance,
+    { method, url, headers }: http.IncomingMessage,
+    body: Buffer,
+    record: Published | undefined
+  ) {
+    const to = { host: upstream.hostname, port: upstream.port || 80, method, path: url, headers };
+    const onward = http.request(to, (answer) => {
+      if (record) record.status = answer.statusCode ?? null;
+      answer.resume();
+    });
+    onward.on("error", (error) => console.error("a late message was not handed on:", error));
+    onward.end(body);
+  }
+
   listen() {
     return this.entrances.map((entrance) =>
       entrance.door === "daemon" ? this.streamDoor(entrance) : this.requestDoor(entrance)
@@ -276,7 +291,8 @@ class PassThrough {
     return server.listen(listen);
   }
 
-  private requestDoor({ door, listen, upstream }: Entrance): http.Server {
+  private requestDoor(entrance: Entrance): http.Server {
+    const { door, listen, upstream } = entrance;
     const server = http.createServer(async (request, response) => {
       const chunks: Buffer[] = [];
       let fault: Fault | undefined;
@@ -322,6 +338,12 @@ class PassThrough {
               error: { type: "agent_staging", message: `a fault answers ${fault.value}` },
             })
           );
+        case "late": {
+          const body = Buffer.concat(chunks);
+          fault.waiting.add(() => this.handOn(entrance, request, body, record));
+          response.writeHead(200, { "content-type": "application/json" });
+          return void response.end("{}");
+        }
         case "delay":
           await Bun.sleep(fault.value * 1000);
           break;
@@ -765,11 +787,14 @@ type Claim = {
 const findConfig = `f=''; for c in /proc/[0-9]*/cmdline; do a=$(tr '\\0' '\\n' 2>/dev/null <"$c") || continue
     case $a in *legion*start*) f=$(printf '%s\\n' "$a" | sed -n -e 's/^--config=//p' -e '/^--config$/{n;p;}')
       [ -z "$f" ] || break;; esac; done; [ -n "$f" ] || exit 1`;
+const asOperator = `t=$(sed -n 's/^operator_token_file: *//p' "$f"); [ -n "$t" ] || exit 1
+    exec legion "$@" --config "$f" --operator-token-file "$t"`;
+function operator(...words: string[]): Promise<string> {
+  const script = `${findConfig}; ${asOperator}`;
+  return kubectl("exec", daemonName(), "--", "sh", "-c", script, "sh", ...words);
+}
 async function claimsOf(...only: string[]): Promise<Claim[]> {
-  const script = `${findConfig}; t=$(sed -n 's/^operator_token_file: *//p' "$f"); [ -n "$t" ] || exit 1
-    exec legion claims list --json --config "$f" --operator-token-file "$t" "$@"`;
-  const said = await kubectl("exec", daemonName(), "--", "sh", "-c", script, "sh", ...only);
-  return JSON.parse(said).claims;
+  return JSON.parse(await operator("claims", "list", "--json", ...only)).claims;
 }
 
 function slotOf(claim: Claim, issue: string): string | undefined {
@@ -1288,11 +1313,17 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
   }
 }
 
+async function holderOf(issue: string, role: string): Promise<string | undefined> {
+  const claims = await claimsOf("--issue", issue);
+  return claims.find((each) => slotOf(each, issue) === role)?.session;
+}
+
 async function say(issue: string, text: string, role: string) {
   const work = await workOf(issue);
-  const to = agentsIn(work, role)
-    .map((agent) => sessionOf(work, agent))
-    .findLast((session) => session !== null);
+  const to =
+    agentsIn(work, role)
+      .map((agent) => sessionOf(work, agent))
+      .findLast((session) => session !== null) ?? (await holderOf(issue, role));
   if (!to || text === "") throw new Error(`there is no session of the ${role}, or no text for it`);
   await dispatch("comment", "--issue", issue, "--body", text, "--mention", `session:${to}`);
 }
@@ -1327,7 +1358,7 @@ async function kill(issue: string, who: string, role: string): Promise<unknown> 
 function orderOf(issue: string, words: string[], options: Record<string, string>): Order {
   const [door, action = "", ...rest] = words;
   const [, name, value] =
-    /^(count|lose-answer|hold|refuse|delay(?=:[1-9])|status(?=:[45]\d\d$))(?::(\d+))?$/.exec(
+    /^(count|lose-answer|hold|late|refuse|delay(?=:[1-9])|status(?=:[45]\d\d$))(?::(\d+))?$/.exec(
       action
     ) ?? [];
   if (!doors.includes(door as Door) || !name || rest.length > 0)
@@ -1341,6 +1372,7 @@ function orderOf(issue: string, words: string[], options: Record<string, string>
     throw new Error(
       "the door daemon takes count and refuse alone, without --from, --match or --body"
     );
+  if (name === "late" && door !== "envoy") throw new Error("the door envoy alone takes late");
   for (const pattern of [match, body]) if (pattern) new RegExp(pattern);
   return {
     owner: issue,
@@ -1407,6 +1439,12 @@ async function call(argv: string[]): Promise<unknown> {
       const [what, who = "", role = "implementer"] = words;
       if (what === "kill") return kill(issue, who, role);
       if (what === "say") return say(issue, who, role);
+      if (what === "daemon" && (who === "pause" || who === "resume")) {
+        const reason =
+          who === "pause" ? ["--reason", `a run of agent-staging.ts for ${issue}`] : [];
+        await operator("project", who, ...reason);
+        return;
+      }
       if (what === "daemon") return turnDaemon(who);
       if (what === "restart") {
         if (!/^[1-9]\d*$/.test(role)) throw new Error("restart wants the number of a start");
@@ -1490,6 +1528,7 @@ async function selfTest() {
     "dispatch status:200",
     "x refuse",
     "daemon hold",
+    "dispatch late",
   ])
     try {
       order(words);
@@ -1618,6 +1657,22 @@ async function selfTest() {
     ]
   );
 
+  const waits = (key: string) => JSON.stringify({ ...direct, idempotency_key: key });
+  const told = (key: string) => through.published.find((one) => one.key === key)?.status;
+  const reached: string[] = [];
+  upstream.on("request", (request) => reached.push(request.url ?? ""));
+  await fault("envoy late", { times: "1" });
+  same("a late message", await send(envoyPort, "/v1/late", waits("g")), "200 {}");
+  same(
+    "the one after it",
+    await send(envoyPort, "/v1/next", waits("h")),
+    `200 POST /v1/next ${waits("h")}`
+  );
+  same("what came before the end", [reached, told("g"), told("h")], [["/v1/next"], null, 200]);
+  through.off("T-1");
+  for (let n = 0; n < 200 && told("g") === null; n++) await Bun.sleep(5);
+  same("what came late", [reached, told("g")], [["/v1/next", "/v1/late"], 200]);
+
   let podsRead = Promise.withResolvers<void>();
   const slow = new PassThrough([{ door: "dispatch", listen: 0, upstream: to(upstream) }], () =>
     podsRead.promise.then(() => new Map())
@@ -1668,6 +1723,19 @@ async function selfTest() {
     entrancesOf("dispatch=8781=http://d:8766  daemon=8784=http://l:1").map((one) => one.door),
     ["dispatch", "daemon"]
   );
+
+  const daemonFiles = mkdtempSync(join(tmpdir(), "agent-staging-"));
+  const config = join(daemonFiles, configKey);
+  writeFileSync(config, "project: T\noperator_token_file: /run/token\n");
+  writeFileSync(join(daemonFiles, "legion"), '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o755 });
+  const words = ["project", "pause", "--reason", "two words"];
+  const says = ["sh", "-c", `f=$1; shift; ${asOperator}`, "sh", config, ...words];
+  same(
+    "an order of the operator",
+    (await run(says, { PATH: `${daemonFiles}:${process.env.PATH}` })).split("\n"),
+    [...words, "--config", config, "--operator-token-file", "/run/token", ""]
+  );
+  rmSync(daemonFiles, { recursive: true });
 
   const home = (agent: string) => ({ XDG_STATE_HOME: `${stateDir}/${agent}` });
   const settings = { LEGION_ROLE: "implementer", LEGION_GENERATION: "3" };
