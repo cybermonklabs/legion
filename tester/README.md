@@ -14,3 +14,4 @@ Not for a merge. Each patch plants one change that the guard must refuse, or mus
 - `upfast/` and `gofast.sh <times|0|1> <full commit>`: 16 breaks of the check of owner functions, each judged by the old form of its six tests (`old_form.go.txt`) and by the form at the commit, and four timed runs of the whole target.
 - `up24d17/`: three cases for the merge of main into #20832 (0ce1b6cf5c). `store_unplugged` takes the read of the kinds out of `store_test.go`; the patch of that name in `p24/` no longer fits.
 - `rec30/`: the list of what to run or carry at that merge, and the text of the record of `c-kinds`. `cmp15.py <old log> <new log>` compares two runs of one group, case by case.
+- `es/plant.py`: a new command with no words, in both lists of commands without a declaration, run against `dispatch-command.test.ts` in a scratch copy of the head.

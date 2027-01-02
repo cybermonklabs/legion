@@ -2,20 +2,21 @@ Run at this head, 0ce1b6cf5c, on the cluster with `bazel test`, in four groups: 
 
 Why a new run: this head merges main at cd01f1d739 into db28236ccc. One import in store/store_test.go was settled by hand, and that file reads the kinds of each test database of package store.
 
-- A new node kind, link kind or declared command with no statement is refused by name: node_none ("node/courier has no line in ..."), link_none and graph_link_none (the same for link/escorted_by), command_none ("dispatch_mute does not say which job it does").
+- A new node kind, a link kind in a declared list, or a declared command, with no statement, is refused by name: node_none ("node/courier has no line in ..."), link_none and graph_link_none (the same for link/escorted_by), command_none ("dispatch_mute does not say which job it does").
 - With the statement of an existing one, too: node_copy ("node/comment and node/courier say the same thing"), link_copy (link/escorted_by and link/followed_by), command_copy (dispatch_mute and dispatch_unfollow).
 - A command with a statement of its own that names no nearest one is refused: command_alone ("dispatch_mute is a new command").
 - Commands that stand in a list and have no declaration are refused when they name no nearest one, give no reason, name a command that does not exist, or have the sentence of another command.
+- Such a command with an empty or blank sentence is refused too, and the failure shows its name. I ran this in the pod on the files of this head (`bun test src/__tests__/dispatch-command.test.ts`), in both lists. With a sentence of its own the same entry passes. A sentence that is only a full stop also passes: I note it, and it is no fault of this change.
 - The lines settled by hand: with the read of the kinds taken out of store_test.go, store_table_classes_test fails at TestAKindLeftInACopyOfTheTemplateFailsItsTest (store_unplugged). On the unchanged tree it passes.
 - A kind that a test of graphstore or of refs leaves in its database is refused by name (left_in_database, left_by_a_small_test).
-- main brings no migration in these 48 commits. I searched its change and found no new kind, table, view or `dispatch` command, and no test that makes a database past the read of the kinds.
+- main brings no migration in these 48 commits. I searched its change and found no new kind in a declared list, no new table, view or `dispatch` command, and no test that makes a database past the read of the kinds.
 
 The unchanged tree: 13 of the 14 test targets pass in all four groups. The other one, bun_test_dispatch, passes in two. In the two others it was red beside 13 other targets:
-- Once its tests say that the time budget of the target was used up. I ran the file of these tests by itself: all 35 pass. With a budget used up from the start, the same tests fail.
+- Once its tests say that the time budget of the target was used up. I ran the file of these tests by itself: all 35 pass. With a budget used up from the start, four of them and the check for left-over files fail in each of seven runs. The other two fail in some runs on a slow processor, through retries that the test before left behind, and never both in one run.
 - Once it is only a time-out, and no test is named. That it had the same cause is my conclusion, not something that the log shows.
 - In the cases that must pass it takes 20 to 23 s. The architect read `ci` at this head: it passed.
 
-Not seen, and named as non-goals in version 5 of the spec: a command that dispatch-cli.ts handles before its parser and that stands in no list (cli_branch passes the tests), and two different sentences that mean one thing. The reviewer of a pull request judges both.
+Not seen, and named as non-goals in version 5 of the spec: a new link kind that stands in no declared list, if no small test leaves one in its database; a command that dispatch-cli.ts handles before its parser and that stands in no list (cli_branch passes the tests); and two different sentences that mean one thing. The reviewer of a pull request judges these.
 
 Open on purpose, and not a pass of R1: `issues` and `parent-approve` do not say their job in their first sentence at this head. The tests cannot see that. A small pull request of this issue gives both sentences back after this one, and the issue does not close before it.
 
