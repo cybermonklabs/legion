@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
@@ -45,7 +44,7 @@ func podsHandler(t *testing.T, envoyURL string, reader core.PodReader) http.Hand
 		Store:       database,
 		Identity:    apitest.HeaderIdentity(database),
 		AgentTokens: apitest.SharedAgentTokens(t, "agent-token"),
-		Envoy:       envoy.New(envoyURL),
+		Envoy:       testserver.DirectoryAt(t, envoyURL),
 		PodView:     reader,
 	}
 	mux := http.NewServeMux()

@@ -322,7 +322,8 @@ func TestAgentsListenerUnavailableAnswerHoldsNoTokenOfTheListenersURL(t *testing
 	t.Parallel()
 	const token = "madeUpEnvoyToken0123"
 	envoyURL := "http://" + token + "@" + testport.Refused(t)
-	response := apitest.DispatchRequest(t, testserver.AgentsHandler(t, envoyURL), http.MethodGet, "/api/v1/agents", nil, "alice")
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: envoyURL, SessionsAtListener: true})
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents", nil, "alice")
 	body := response.Body.String()
 	if response.Code != http.StatusServiceUnavailable || !strings.Contains(body, `"code":"ENVOY_UNAVAILABLE"`) {
 		t.Fatalf("status %d: %s, want 503 ENVOY_UNAVAILABLE", response.Code, body)

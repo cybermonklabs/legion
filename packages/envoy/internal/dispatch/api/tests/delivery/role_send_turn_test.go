@@ -381,6 +381,9 @@ func TestAStopAfterATryThatSentNothingKeepsItsCause(t *testing.T) {
 			t.Run(row.name+", "+kind, func(t *testing.T) {
 				t.Parallel()
 				rig := newRoleSendRig(t)
+				holder := envoytest.Live(roleHolder, "Holder")
+				holder.Capabilities = []string{"aside"}
+				rig.reads.Set(holder)
 				listener := rig.atListener(t, rig.reads.Envoy)
 				post := testserver.SeedKeptAttempt(t, rig.server, rig.database, rig.issue, kind, row.target).Post
 				rig.reads.set(row.read)

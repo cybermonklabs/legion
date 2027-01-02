@@ -500,9 +500,9 @@ func answersGoldenAttempt(t *testing.T, entry []byte, attempt int, session strin
 		t.Fatalf("the golden entry %s holds no one attempt (%v)", entry, err)
 	}
 	element := held.V1[0]
+	element = bytes.Replace(element, []byte(`"envelope-`+session+`-1"`), fmt.Appendf(nil, `"%032x"`, attempt), 1)
 	if attempt != 1 {
 		element = bytes.Replace(element, []byte(`"attempt": 1,`), fmt.Appendf(nil, `"attempt": %d,`, attempt), 1)
-		element = bytes.Replace(element, []byte(`"envelope-`+session+`-1"`), fmt.Appendf(nil, `"envelope-%s-%d"`, session, attempt), 1)
 	}
 	return encodeReadAsBefore(t, element)
 }
