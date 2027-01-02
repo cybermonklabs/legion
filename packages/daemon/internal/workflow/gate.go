@@ -676,9 +676,6 @@ func (e *Engine) personHandover(ctx context.Context, tx pgx.Tx, fact intake.Disp
 		return handoverDecision{}, err
 	}
 	if stored != nil {
-		if stored.StoppedBy != "" || parkedVerificationRoot(*stored) {
-			return handoverDecision{kind: handoverHeld, root: stored}, nil
-		}
 		if live, err := record.TreeLive(ctx, e.store, tx, *stored, e.cfg.Steps); err != nil || live {
 			return handoverDecision{}, err
 		}

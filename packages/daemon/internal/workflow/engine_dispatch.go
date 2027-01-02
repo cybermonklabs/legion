@@ -445,8 +445,8 @@ func parkStopActor(fact intake.DispatchIssue) string {
 func TodoMoveClearsStop(issue record.Issue, fact intake.DispatchIssue) bool {
 	return fact.Status == "todo" && !fact.Observed && fact.OutdatedBy == 0 && !staleOwnEcho(fact) &&
 		(fact.StatusChanged || statusMoved(&issue, fact)) &&
-		(fact.DispatchUser() != "" || !claim.IsTreeRoot(issue.Key, issue.Tree) &&
-			(fact.PersonAskedOwnStatus() || controllerStatusWrite(fact)))
+		(fact.DispatchUser() != "" || fact.PersonAskedOwnStatus() ||
+			!claim.IsTreeRoot(issue.Key, issue.Tree) && controllerStatusWrite(fact))
 }
 
 // authorizedStoppedTodo is a todo that clears a stop: an authorized move back to todo of a stopped
