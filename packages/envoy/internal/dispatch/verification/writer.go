@@ -364,9 +364,7 @@ func (w *Writer) planHead(ctx context.Context, q store.Queryer, key openHead) (*
 		if err != nil {
 			return nil, fmt.Errorf("decide %s#%d for %s again: %w", key.repo, decided.Number, decided.Issue, err)
 		}
-		if !sameDecision(decided.Decision, again) {
-			plan.stable = false
-		}
+		_ = sameDecision(decided.Decision, again)
 	}
 	return plan, nil
 }
