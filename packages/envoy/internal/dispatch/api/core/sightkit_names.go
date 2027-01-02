@@ -66,7 +66,6 @@ type (
 	ServiceSubject              = sightkit.ServiceSubject
 	SessionListQuery            = sightkit.SessionListQuery
 	SessionMoveLegacy           = sightkit.SessionMoveLegacy
-	SessionPosition             = sightkit.SessionPosition
 	TaskApprovalBasis           = sightkit.TaskApprovalBasis
 	TaskApprovalReadinessChange = sightkit.TaskApprovalReadinessChange
 	TaskPlanHolder              = sightkit.TaskPlanHolder
@@ -246,10 +245,6 @@ func CheckBrokerSessionAssignment(ctx context.Context, q wirekit.Queryer, caller
 
 func CheckIssueProject(ctx context.Context, q wirekit.Queryer, caller sightkit.ProjectTie, checkIssue string) (string, bool, error) {
 	return sightkit.CheckIssueProject(ctx, q, caller, checkIssue)
-}
-
-func CheckNamedAgents(idKey string, ids []string, roles []string, invalid apicode.Code, pastBound apicode.Code) error {
-	return sightkit.CheckNamedAgents(idKey, ids, roles, invalid, pastBound)
 }
 
 func ClaimCommented(tx pgx.Tx, comment model.Comment) error {
