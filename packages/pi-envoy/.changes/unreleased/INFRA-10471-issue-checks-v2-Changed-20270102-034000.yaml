@@ -18,9 +18,6 @@ body: |-
   `dispatch` commands refuse an identifier (of an issue, a project, a document, a check, a commit, a
   result, a comment or a session) with a control character before its last visible character. They send
   no request and exit 2.
-
-  With `--as-of`, or with a token that carries a past time, the command reads
-  `GET /api/v1/issues/{key}/results` as before.
 time: 2027-01-02T03:40:00Z
 custom:
   Issue: INFRA-10471

@@ -11750,16 +11750,19 @@ describe("executeDispatchTool", () => {
     expect(details).toMatchObject({ issue: "DSP-42", checks: 205, results: 0 });
   });
 
+  const cut = "2026-11-10T12:00:00Z";
+  const leavingOut =
+    (...absent: readonly string[]) =>
+    (request: number) => ({
+      [DISPATCH_AS_OF_HEADER]: cut,
+      [DISPATCH_AS_OF_ABSENT_HEADER]: absent[request - 1] ?? "",
+    });
+
   test("dispatch_results reads the checks of a past time to the last page, and names what each page leaves out", async () => {
-    const cut = "2026-11-10T12:00:00Z";
-    const absent = ["/items/0/version", "/items/3/sha256"];
     const { asked, read } = await readManyChecks(
       { as_of: cut, json: true },
       () => 205,
-      (request) => ({
-        [DISPATCH_AS_OF_HEADER]: cut,
-        [DISPATCH_AS_OF_ABSENT_HEADER]: absent[request - 1] ?? "",
-      })
+      leavingOut("/items/0/version", "/items/3/sha256")
     );
 
     const { text, warnings } = await read;
@@ -11770,7 +11773,21 @@ describe("executeDispatchTool", () => {
       Array.from({ length: 205 }, (_, at) => `k${at + 1}`)
     );
     expect(warnings).toEqual([
-      `Left out at ${cut}: the document version of each check, the digest of the words of each check`,
+      `Left out at ${cut}: the digest of the words of each check, the document version of each check`,
+    ]);
+  });
+
+  test("dispatch_results names what the reading it prints left out, and nothing of a reading it threw away", async () => {
+    const { asked, read } = await readManyChecks(
+      { as_of: cut, json: true },
+      (request) => (request === 1 ? 205 : 206),
+      leavingOut("/items/0/ci", "/items/0/repo", "/items/0/version", "/items/3/sha256")
+    );
+
+    const { warnings } = await read;
+    expect(asked).toHaveLength(4);
+    expect(warnings).toEqual([
+      `Left out at ${cut}: the digest of the words of each check, the document version of each check`,
     ]);
   });
 

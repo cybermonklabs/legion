@@ -76,6 +76,25 @@ describe("a refusal of a read at a cut is printed in words", () => {
     }
   }
 
+  test("a server that does not know as_of at the address yet: no check is printed, and a later release is named", async () => {
+    const run = await standIn.run([...READ_FORMS.results, "--as-of", CUT], {
+      refuseAtCut: () =>
+        Response.json(
+          {
+            code: "QUERY_KEY_UNKNOWN",
+            error: 'this route does not declare the query key "as_of"',
+            key: "as_of",
+          },
+          { status: 400 }
+        ),
+    });
+    expect(run.code).toBe(1);
+    expect(output(run)).not.toContain("before_merge");
+    expect(output(run)).toContain(
+      `gives no answer as of ${CUT}: this Dispatch server does not answer that address at a past time yet, and a later release of it does. Nothing was read from it. Dispatch said: this route does not declare the query key "as_of"`
+    );
+  });
+
   test("a search the keyword table does not reach yet names the time it reaches", async () => {
     const run = await standIn.run([...READ_FORMS.search, "--as-of", CUT], {
       refuseAtCut: () => {

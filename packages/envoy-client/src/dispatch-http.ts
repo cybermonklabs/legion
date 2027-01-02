@@ -54,7 +54,6 @@ import type {
   Handoff,
   HandoffSummary,
   Issue,
-  IssueCheckResults,
   IssueCoverage,
   IssuePriority,
   IssueRouteStatus,
@@ -765,7 +764,7 @@ interface RequestRead extends DocumentRead {
   readonly noRouteStands?: boolean;
 }
 
-export type IssueResults = Omit<IssueCheckResults, "checks"> & {
+export type IssueResults = Pick<IssueChecksV2, "issue" | "verification_artifact_id"> & {
   readonly checks: readonly CheckV2[];
 };
 
@@ -829,6 +828,9 @@ function asOfRefusalWords(
   filledThrough: string | null
 ): string | undefined {
   const said = `Dispatch said: ${refusal.message}`;
+  if (queryKeyUnknown(refusal, "as_of")) {
+    return `${route} gives no answer as of ${cut}: this Dispatch server does not answer that address at a past time yet, and a later release of it does. Nothing was read from it. ${said}`;
+  }
   switch (refusal.code) {
     case DISPATCH_AS_OF_NOT_SERVED:
       return `${route} gives no answer as of ${cut}: it holds no history, or it cannot read one of its parameters at a past time. ${said}`;
@@ -2664,15 +2666,25 @@ export class DispatchClient {
     const asked = at === undefined ? {} : { at };
     const path = ["api", "v2", "issues", key, "checks"];
     let around = { issue: key, verification_artifact_id: "" };
+    let leftOut: string[] = [];
+    const pageRead: AsOfRead = {
+      asOf: read.asOf,
+      answeredAt: (cut) => read.answeredAt?.(cut),
+      absent: (pointers) => {
+        leftOut.push(...pointers.map((pointer) => pointer.replace(/\/\d+(?=\/|$)/gu, "/*")));
+      },
+    };
     const checks = await everyRow(
       async (page) => {
-        const answer = await this.#read<IssueChecksV2>(path, { ...asked, ...page }, read);
+        if (page.offset === 0) leftOut = [];
+        const answer = await this.#read<IssueChecksV2>(path, { ...asked, ...page }, pageRead);
         around = answer;
         return answer;
       },
       ({ block_id }) => block_id,
       listMoved(path)
     );
+    if (leftOut.length > 0) read.absent?.([...new Set(leftOut)].sort());
     const { issue: shown, verification_artifact_id } = around;
     return { checks, issue: shown, verification_artifact_id };
   }

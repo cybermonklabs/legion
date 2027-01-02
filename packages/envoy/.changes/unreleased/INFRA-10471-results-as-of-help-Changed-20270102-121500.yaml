@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The help that Dispatch serves for `dispatch results` says which version of the Verification document
+  gives the checks at a past time (`--as-of`): the version that was approved by that time, or its newest
+  version at that time where none was or where no approval of it counts.
+time: 2027-01-02T12:15:00Z
+custom:
+  Issue: INFRA-10471
