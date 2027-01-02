@@ -23,6 +23,10 @@ type TaskCheckFailure struct {
 	Check      string `json:"check,omitempty"`
 	Task       string `json:"task,omitempty"`
 	Attempt    string `json:"attempt,omitempty"`
+	// EarlierKey is the key of the row's send to a recipient that the row left before it chose
+	// its next one (ClearFirstTaskNoticePublish). The next send takes it where the listener serves
+	// the role, so a copy the listener hands on from the earlier recipient and the send are one.
+	EarlierKey string `json:"earlier_key,omitempty"`
 }
 
 type ConflictDelivery struct {

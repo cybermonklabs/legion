@@ -287,10 +287,13 @@ func KeepTaskCheckFailureRecipient(ctx context.Context, tx pgx.Tx, row OutboxRow
 	return nil
 }
 
-// ClearFirstTaskNoticePublish lets an unattempted recipient be chosen after a definite refusal.
+// ClearFirstTaskNoticePublish lets an unattempted recipient be chosen after a definite refusal, or
+// after the recipient it went to ended. It keeps the cleared send's key as the check's earlier key.
 func ClearFirstTaskNoticePublish(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
 	tag, err := tx.Exec(ctx, `update outbox set first_publish = null,
-		payload = jsonb_set(payload, '{role}', coalesce(first_publish->'queued_role', payload->'role'))
+		payload = jsonb_set(payload, '{role}', coalesce(first_publish->'queued_role', payload->'role')),
+		task_check_failure = case when task_check_failure is null or first_publish->>'dedupe_key' is null then task_check_failure
+			else task_check_failure || jsonb_build_object('earlier_key', first_publish->>'dedupe_key') end
 		where id = $1 and `+heldUnder("$2"), row.ID, row.LeaseToken)
 	if err != nil {
 		return err

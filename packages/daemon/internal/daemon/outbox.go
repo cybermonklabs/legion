@@ -202,19 +202,9 @@ func (r *outbox) sendAttemptTo(ctx context.Context, row record.OutboxRow, topic,
 	if selected != nil {
 		row.TaskCheckFailure = selected
 	}
-	// A CI notice takes its key at its first send, from the session it goes to. When the notice
-	// moves to the next launch after that session ended, it keeps that key: the listener may hold
-	// the first send's copy unread and hand it to the role's next holder under that key, and it
-	// drops a repeat under one key for one holder, so the successor is told once either way.
-	var key string
-	if row.TaskCheckFailure != nil && row.FirstPublish == nil {
-		key = taskCheckFailureSendKey(row, target.Session, row.Refusals)
-	} else {
-		var err error
-		key, err = r.sendKey(ctx, row)
-		if err != nil {
-			return notify.Published{}, err
-		}
+	key, err := r.sendKeyTo(ctx, row, target)
+	if err != nil {
+		return notify.Published{}, err
 	}
 	if row.FirstPublish == nil || row.FirstPublish.TaskNoticeTarget.Session == "" {
 		if err := r.heldBack(ctx, topic, key); err != nil {
@@ -239,6 +229,35 @@ func (r *outbox) sendAttemptTo(ctx context.Context, row record.OutboxRow, topic,
 		}
 	}
 	return published, err
+}
+
+// sendKeyTo is the key a send of row to target goes out under. A CI notice takes its key at its
+// first send, from the session it goes to. Where the listener serves the role, a notice that moves
+// on to the next session keeps the key it went out under before: the listener hands the unread
+// role messages of a session that ended to the role's next holder under their keys, and it drops a
+// repeat under one key for one holder, so the next session is told once whether or not the copy
+// was handed over. Where the role service serves the role, the notice goes out under a key of the
+// next session: the role service answers a key it took before with what it recorded for it, which
+// would tell nobody new where the earlier session read the notice.
+func (r *outbox) sendKeyTo(ctx context.Context, row record.OutboxRow, target record.TaskNoticeTarget) (string, error) {
+	check := row.TaskCheckFailure
+	if check == nil || row.FirstPublish != nil && (row.FirstPublish.TaskNoticeTarget.Session != "" || target.Session == "") {
+		return r.sendKey(ctx, row)
+	}
+	earlier := check.EarlierKey
+	if row.FirstPublish != nil {
+		earlier = row.FirstPublish.DedupeKey
+	}
+	if earlier != "" && target.Role != "" {
+		holder, err := r.notices.RoleHolder(ctx, target.Role)
+		if err != nil {
+			return "", err
+		}
+		if holder.Side != notify.RoleService {
+			return earlier, nil
+		}
+	}
+	return taskCheckFailureSendKey(row, target.Session, row.Refusals), nil
 }
 
 type undecidedTaskNoticeSend struct{ error }
@@ -291,7 +310,7 @@ func (r *outbox) sendPublication(ctx context.Context, row record.OutboxRow, topi
 		published, err = r.notices.Publish(ctx, topic, first.Message, payload, first.DedupeKey)
 	}
 	if row.TaskCheckFailure != nil && notify.IsRoleServiceRefusal(err) && row.LeaseToken != "" {
-		next := record.AfterRefusals(record.KeyBeforeRefusals(first.DedupeKey), row.Refusals+1)
+		next := taskCheckFailureSendKey(row, session, row.Refusals+1)
 		counting, cancel := pg.BoundAfterAcquire(ctx, firstPublishAcquire, firstPublishWrite)
 		defer cancel()
 		if countErr := store.Transact(counting, r.pool, func(ctx context.Context, tx pgx.Tx) error {
