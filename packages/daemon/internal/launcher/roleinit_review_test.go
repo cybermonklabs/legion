@@ -167,6 +167,7 @@ func TestAnAuthenticatedReviewerStartReadsTheRecordedComparison(t *testing.T) {
 
 func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
 	t.Parallel()
+	caseStart := time.Now()
 	requireRoleNamespaces(t)
 	plan := newReviewStagePlan(t)
 	encoded, err := json.Marshal(plan)
@@ -181,9 +182,17 @@ func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
 		GidMappings:                []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getgid(), Size: 1}},
 		GidMappingsEnableSetgroups: false,
 	}
+	childStart := time.Now()
 	output, err := stage.CombinedOutput()
+	t.Logf("reviewer phases: parent-start=%s preparation=%s child=%s",
+		caseStart.UTC().Format(time.RFC3339Nano), childStart.Sub(caseStart), time.Since(childStart))
 	if err != nil {
 		t.Fatalf("the stage: %v\n%s", err, output)
+	}
+	for line := range strings.SplitSeq(string(output), "\n") {
+		if strings.HasPrefix(line, "reviewer phases: ") {
+			t.Log(line)
+		}
 	}
 	report := reported(string(output))
 	for _, want := range []struct{ key, value, why string }{
@@ -440,12 +449,15 @@ func (s *reviewStage) roleEnv(workspaceDir, head string, extra ...string) []stri
 }
 
 func runReviewStage(t *testing.T, plan reviewStagePlan) error {
+	stageStart := time.Now()
 	s, err := layOutReviewStage(t, plan)
 	if err != nil {
 		return err
 	}
+	fmt.Printf("reviewer phases: stage-start=%s layout=%s\n", stageStart.UTC().Format(time.RFC3339Nano), time.Since(stageStart))
 	fmt.Printf("stage workspace=%s\nstage base=%s\nstage first=%s\nstage tmpdir-before=%s\n", s.located.Dir, s.base, s.first, presence(s.tmp))
 	generation := func(role, label, workspaceDir, head string, extra ...string) error {
+		generationStart := time.Now()
 		process, err := newRoleProcess(RoleInitConfig{
 			RoleCover: s.cover, Role: role, Generation: 1,
 			Argv:   []string{s.self, "-test.run=^TestReviewAgentHelper$"},
@@ -454,13 +466,18 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 		if err != nil {
 			return err
 		}
+		configured := time.Now()
 		if err := process.start(); err != nil {
 			return err
 		}
+		started := time.Now()
 		var status []byte
 		testwait.Returns(t, label+"'s role-init to report its shim's status", func() { status, _ = io.ReadAll(process.status) })
 		_ = process.status.Close()
+		statusRead := time.Now()
 		testwait.Returns(t, label+"'s role-init to exit after its status", func() { _ = process.cmd.Wait() })
+		fmt.Printf("reviewer phases: %s offset=%s prepare=%s start=%s status=%s wait=%s\n",
+			label, generationStart.Sub(stageStart), configured.Sub(generationStart), started.Sub(configured), statusRead.Sub(started), time.Since(statusRead))
 		reportedStatus := "none"
 		if parsed := parseStatus(status); parsed != nil {
 			reportedStatus = strconv.Itoa(parsed.ExitStatus())
