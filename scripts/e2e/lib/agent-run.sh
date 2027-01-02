@@ -1,5 +1,7 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2154
+# shellcheck source=scripts/e2e/lib/agent-target.sh
+. "${BASH_SOURCE[0]%/*}/agent-target.sh"
 unknown() { printf 'UNKNOWN %s\n' "$*" >&2; exit 2; }
 runner() { bun "$root/scripts/e2e/staging-run.ts" "$1" --run-dir "$dir" "${@:2}"; }
 staging() { env STAGING_RUN_MANIFEST="$dir/manifest.json" "$AGENT_STAGING" "$@"; }
