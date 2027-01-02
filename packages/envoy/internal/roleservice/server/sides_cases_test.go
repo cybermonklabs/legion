@@ -248,14 +248,52 @@ func (p *programs) eachActAfterAStop(t *testing.T, holder *session, connection s
 	require.NotContains(t, now, given, "the list once every act succeeded")
 }
 
-// awaitEveryCopy returns once each stream that a program uses has a current copy on each server.
+// awaitEveryCopy returns once each stream that a program uses, and each consumer of it, has a current copy on each of its
+// servers. Without the consumers, the next server could stop while one of them has a single current copy left. Nobody
+// answers for it then.
 func (p *programs) awaitEveryCopy(t *testing.T) {
 	t.Helper()
-	for stream := range p.stream.StreamNames() {
+	for _, stream := range p.names(t, "STREAM.NAMES") {
 		if stream != bustest.MarkerStream {
 			testnats.AwaitStreamCopies(t, p.stream, stream, len(p.cluster.Servers))
+			for _, consumer := range p.names(t, "CONSUMER.NAMES."+stream) {
+				p.awaitCopiesOfConsumer(t, stream, consumer)
+			}
 		}
 	}
+}
+
+// names asks again each second. The answer to a request can be lost with a server that stops.
+func (p *programs) names(t *testing.T, list string) []string {
+	t.Helper()
+	return testwait.Until(t, "the answer to "+list, func() ([]string, bool) {
+		var page struct {
+			Error              *nats.APIError
+			Total              int
+			Streams, Consumers []string
+		}
+		answer, err := p.admin.Request("$JS.API."+list, nil, time.Second)
+		if err != nil || json.Unmarshal(answer.Data, &page) != nil || page.Error != nil {
+			return nil, false
+		}
+		names := append(page.Streams, page.Consumers...)
+		return names, len(names) == page.Total
+	})
+}
+
+func (p *programs) awaitCopiesOfConsumer(t *testing.T, stream, consumer string) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("each copy of the consumer %s of %s to be current", consumer, stream), func() (string, bool) {
+		info, err := p.stream.ConsumerInfo(stream, consumer, nats.MaxWait(time.Second))
+		switch {
+		case errors.Is(err, nats.ErrConsumerNotFound):
+			return "", true
+		case err != nil:
+			return err.Error(), false
+		}
+		behind := slices.ContainsFunc(info.Cluster.Replicas, func(r *nats.PeerInfo) bool { return r.Offline || !r.Current })
+		return fmt.Sprintf("leader %q, a copy is behind: %t", info.Cluster.Leader, behind), info.Cluster.Leader != "" && !behind
+	})
 }
 
 // untilDone repeats an act until it succeeds after the stop. Each answer before that is a success or "try again".
