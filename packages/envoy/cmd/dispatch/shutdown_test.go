@@ -2131,9 +2131,12 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	}
 	if !options.WithoutStep {
 		stepBegan := time.Now()
+		endWatch := watchStep(t, databaseURL)
+		defer endWatch()
 		if err := testdispatchstep.Run(testwait.Context(t), binary, cmd); err != nil {
 			t.Fatalf("the step before the server: %v", err)
 		}
+		endWatch()
 		t.Logf("TIMING step %d ms", time.Since(stepBegan).Milliseconds())
 	}
 	if held != nil {
@@ -2889,4 +2892,64 @@ func logTiming(t testing.TB, what string, of any) {
 	if began, held := timingStarts.Load(of); held {
 		t.Logf("TIMING %s %d ms", what, time.Since(began.(time.Time)).Milliseconds())
 	}
+}
+
+var lockWaitsLogged sync.Once
+
+const stepSessionsSQL = `select a.pid, coalesce(a.datname, ''), coalesce(a.application_name, ''), coalesce(a.state, ''), a.backend_type,
+	coalesce(a.wait_event_type, ''), coalesce(a.wait_event, ''), pg_blocking_pids(a.pid)::text,
+	coalesce(extract(epoch from clock_timestamp() - a.xact_start)::numeric(9,2)::text, ''),
+	coalesce(extract(epoch from clock_timestamp() - a.query_start)::numeric(9,2)::text, ''),
+	left(regexp_replace(a.query, '\s+', ' ', 'g'), 260)
+	from pg_stat_activity a
+	where a.pid <> pg_backend_pid() and a.backend_type = 'client backend'
+		and (a.datname = current_database() or a.state <> 'idle' or cardinality(pg_blocking_pids(a.pid)) > 0)
+	order by a.datname = current_database() desc, a.pid`
+
+func watchStep(t testing.TB, databaseURL string) func() {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	var end sync.Once
+	go func() {
+		defer close(done)
+		conn, err := pgx.Connect(ctx, databaseURL)
+		if err != nil {
+			t.Logf("TIMING watch: %v", err)
+			return
+		}
+		defer func() { _ = conn.Close(context.Background()) }()
+		lockWaitsLogged.Do(func() {
+			for _, statement := range []string{`alter system set log_lock_waits = on`, `alter system set deadlock_timeout = '200ms'`, `select pg_reload_conf()`} {
+				if _, err := conn.Exec(ctx, statement); err != nil {
+					t.Logf("TIMING watch: %s: %v", statement, err)
+				}
+			}
+		})
+		began := time.Now()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(250 * time.Millisecond):
+			}
+			if time.Since(began) < time.Second {
+				continue
+			}
+			rows, err := conn.Query(ctx, stepSessionsSQL)
+			if err != nil {
+				return
+			}
+			sessions, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
+				var pid int32
+				var text [10]string
+				err := row.Scan(&pid, &text[0], &text[1], &text[2], &text[3], &text[4], &text[5], &text[6], &text[7], &text[8], &text[9])
+				return fmt.Sprintf("pid=%d db=%.60s app=%s state=%s type=%s wait=%s/%s blockedby=%s xact=%ss query=%ss %s", pid, text[0], text[1], text[2], text[3], text[4], text[5], text[6], text[7], text[8], text[9]), err
+			})
+			if err != nil {
+				return
+			}
+			t.Logf("TIMING sample at %d ms, %s:\n%s", time.Since(began).Milliseconds(), time.Now().UTC().Format("15:04:05.000"), strings.Join(sessions, "\n"))
+		}
+	}()
+	return func() { end.Do(func() { cancel(); <-done }) }
 }
