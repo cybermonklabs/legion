@@ -40,9 +40,11 @@ function comment(
     artifact_id: null,
     ask_id: null,
     body: `comment ${fields.id}`,
+    broadcast_id: null,
     deleted_at: null,
     deleted_by: null,
     deliveries: [],
+    direct_session_id: null,
     edited_at: null,
     issue_key: ISSUE,
     mentions: [],
@@ -129,7 +131,7 @@ function standIn(placement: Placement): URL {
       }
       const url = new URL(request.url);
       const [, issue, list] = /^\/api\/v1\/issues\/([^/]+)\/(\w+)$/.exec(url.pathname) ?? [];
-      if (issue !== ISSUE || !["comments", "messages", "asks"].includes(list ?? "")) {
+      if (issue !== ISSUE || !["comments", "asks"].includes(list ?? "")) {
         return Response.json({ code: "NOT_FOUND", error: "not found" }, { status: 404 });
       }
       if (url.searchParams.get("order") === null) {
@@ -155,7 +157,7 @@ async function run(placement: Placement): Promise<{ code: number; lines: unknown
       probe,
       ...["--url", standIn(placement).href, "--bearer-file", token, "--issue", ISSUE],
       ...["--walk", ISSUE, "--weigh", NO_ISSUE, "--time-comments", ISSUE],
-      ...["--time-messages", ISSUE, "--time-asks", ISSUE],
+      ...["--time-asks", ISSUE],
     ],
     { stderr: "inherit", stdout: "pipe" }
   );

@@ -23,7 +23,7 @@ type MdastNode = {
   position?: unknown;
 };
 
-interface LinkedImageData {
+export interface LinkedImageData {
   link?: string;
   linkTitle?: string | null;
 }

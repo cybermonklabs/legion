@@ -147,6 +147,21 @@ test("the page keeps the plain spelling of a mark beside an emoji", async () => 
 });
 
 const READS_BACK = {
+  "a letter of two units between two marks": [
+    "**(x)**&#x1D400;**(y)**",
+    "*(x)*&#x20BB7;*(y)*",
+    "~~x🎉~~&#x1D400;~~🎉y~~",
+    "**(x)**&#x20BB7;~~(y)~~",
+    "**(x)**&#x1D400;&#x20BB7;**(y)**",
+    "[**(x)**&#x20BB7;**(y)**](u)",
+    "| **(x)**&#x20BB7;**(y)** |\n| - |",
+    "# **(x)**&#x1D400;**(y)**",
+    "**(x)**\\\\&#x1D400;**(y)**",
+  ],
+  "a code that stands as text in code": [
+    "**(x)**&#x1D400;**(y)** `&#xD835;&#xDC00;` `&#x92;` `&#xDC02;`",
+    "**(x)**`&#xD835;&#xDC00;`**(y)**",
+  ],
   "a letter behind a backslash": [
     "\\\\a*_*",
     "\\\\a**_**",
@@ -203,6 +218,27 @@ test("a control character beside a mark stays plain, since its reference reads a
     }
   });
 });
+
+test.each(["\u007f", "\u0085", "\u0092", "\u000b", "\ufdd0", "\u{1fffe}"])(
+  "%j beside a mark stays as it is, since no reference reads as it",
+  async (character) => {
+    const besides = MARKS.slice(0, 3).flatMap((mark) => [
+      [...words("(x)", mark), ...words(`${character}y`)],
+      [...words(`y${character}`), ...words("(x)", mark)],
+      [...words("(x)", mark), ...words(character), ...words("(y)", mark)],
+      [...words("a"), ...words(`${character}b${character}`, mark), ...words("c")],
+    ]);
+    await onThePage((written) => {
+      for (const paragraph of besides) {
+        const text = written(documentOf([paragraph]));
+        const count = (within: string) => within.split(character).length;
+        expect(count(engine.parseMarkdown(text).textContent), text).toBe(
+          count(documentFromJSON(engine.schema, documentOf([paragraph])).textContent)
+        );
+      }
+    });
+  }
+);
 
 test("a paragraph that reads back in neither spelling keeps its escapes", async () => {
   await onThePage((written) => {
