@@ -4,9 +4,11 @@ package checks_test
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -178,16 +180,17 @@ func TestTheLineOfACheckIsTodaysReadOfIt(t *testing.T) {
 		at     []string
 		past   []*time.Time
 		stands map[string]string
+		shown  map[string]string
 	}{
 		{open, []string{"", apitest.FormerB, apitest.FormerA, linesLanded}, openPast, map[string]string{
 			"never": "no", "passed": "yes", "failed": "no", "blocked": "no", "disputed": "unknown pass_and_fail", "elsewhere": "no no_pull_request_on_branches",
 			"carried": "yes", "withdrawn": "no", "job": "yes", "reworded": "no", "later": "no no_result",
-		}},
+		}, map[string]string{"never": "no-result", "passed": "passed", "failed": "failed", "disputed": "failed", "carried": "passed", "withdrawn": "retracted", "reworded": "older"}},
 		{merged, []string{"", linesLanded, linesLater}, []*time.Time{mergedPast}, map[string]string{
 			"landed": "yes", "broke": "no fail", "unread": "unknown not_placed", "unlanded": "no no_result", "unrun": "no no_result", "trunk": "yes",
 			"behind": "yes", "repaired": "yes", "tied": "unknown same_recorded_time", "tied-unplaced": "unknown same_recorded_time", "changed": "no no_result",
 			"live": "yes", "stale": "unknown no_result_from_deploy", "undeployed": "unknown no_deploy",
-		}},
+		}, map[string]string{"behind": "older", "unlanded": "older", "changed": "older"}},
 	} {
 		for _, trees := range []bool{true, false} {
 			for _, at := range issue.at {
@@ -203,6 +206,12 @@ func TestTheLineOfACheckIsTodaysReadOfIt(t *testing.T) {
 					}
 					if got := strings.TrimSpace(line.PassStands.Answer + " " + line.PassStands.Reason); got != want {
 						t.Errorf("check %s stands %q, want %q", check, got, want)
+					}
+				}
+				shown := testserver.PageStates(slices.Collect(maps.Values(lines)))
+				for check, want := range issue.shown {
+					if shown[check] != want {
+						t.Errorf("the page shows %s as %q, want %q", check, shown[check], want)
 					}
 				}
 				if len(lines) != len(issue.stands) {
@@ -342,6 +351,8 @@ func TestALineLearnsThePullRequestThatGitHubAloneKnows(t *testing.T) {
 	pass := testserver.RecordStored(t, handler, issue, "unheard", apitest.HeadCommit)
 	testserver.ForgetCommitPullReads(t, served)
 	standIn.Fake.Answers(apitest.OpenPullAt(76, issue))
+	testserver.AwaitSettledDocuments(t, database)
+	before := apitest.CountStoredRows(t, database)
 	for _, readOnly := range []bool{true, false} {
 		read, err := checkkit.Of(served.Server).ReadChecks(t.Context(), checkkit.ChecksAsk{Issue: issue, ReadOnly: readOnly})
 		heads := read.Heads(t.Context(), "/check_heads")
@@ -351,8 +362,30 @@ func TestALineLearnsThePullRequestThatGitHubAloneKnows(t *testing.T) {
 		if stands := heads[0].PassStands; stands.Answer != model.PassStandsYes || len(stands.Subjects) != 1 || !slices.Equal(stands.Subjects[0].Results, []string{pass.ID}) {
 			t.Errorf("unheard stands %+v (read only: %t), want yes by %s at the head that GitHub names", stands, readOnly, pass.ID)
 		}
+		if after := apitest.CountStoredRows(t, database); (after == before) != readOnly {
+			t.Errorf("the store holds %+v after the read and %+v before it (read only: %t)", after, before, readOnly)
+		}
 	}
 	r.beside(t, issue, "", false, nil)
+}
+
+func TestACheckWithHeadsHoldsEachMemberOfACheckButItsResults(t *testing.T) {
+	t.Parallel()
+	members := func(of reflect.Type) []string {
+		var names []string
+		for field := range of.Fields() {
+			if name, _, _ := strings.Cut(field.Tag.Get("json"), ","); name != "-" {
+				names = append(names, name)
+			}
+		}
+		slices.Sort(names)
+		return names
+	}
+	want := slices.DeleteFunc(append(members(reflect.TypeFor[displaymodel.CheckBlock]()), "ci_results"), func(name string) bool { return name == "results" })
+	slices.Sort(want)
+	if got := members(reflect.TypeFor[displaymodel.CheckWithHeads]()); !slices.Equal(got, want) {
+		t.Errorf("a check with heads holds\n\t%v\nwant\n\t%v", got, want)
+	}
 }
 
 func TestCheckLinesShareWhatGitHubAnsweredWithTheOtherReadsOfARequest(t *testing.T) {

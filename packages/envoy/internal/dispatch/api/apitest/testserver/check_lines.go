@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -59,6 +61,11 @@ func CheckFormsBesideToday(t *testing.T, read CheckLinesRead) (map[string]displa
 		}
 		if want := read.todaysLine(today, standing[index], lines[index]); !reflect.DeepEqual(lines[index], want) {
 			t.Errorf("the line of check %v of %s (at %q) is\n\t%s\nwant\n\t%s", today["block_id"], read.Issue, read.At, objectText(lines[index]), objectText(want))
+		}
+	}
+	if read.AsOf == nil {
+		if got, want := PageStates(forms.Lines), PageStates(todaysStates(t, whole)); !maps.Equal(got, want) {
+			t.Errorf("the lines of %s (at %q) show the states\n\t%v\nand today's checks\n\t%v", read.Issue, read.At, got, want)
 		}
 	}
 	byLine, byHeads := map[string]displaymodel.CheckLine{}, map[string]displaymodel.CheckWithHeads{}
@@ -181,6 +188,108 @@ func (read CheckLinesRead) todaysLine(whole, standing, line checkObject) checkOb
 		want["deciding_results"] = append(want["deciding_results"].([]any), todaysDeciding(result))
 	}
 	return want
+}
+
+// todaysStates is today's whole checks as lines that hold every result.
+func todaysStates(t *testing.T, whole []checkObject) []displaymodel.CheckLine {
+	t.Helper()
+	rows := make([]checkObject, len(whole))
+	for index, today := range whole {
+		results := []any{}
+		for _, result := range checkObjects(today["results"]) {
+			results = append(results, todaysDeciding(result))
+		}
+		rows[index] = maps.Clone(today)
+		rows[index]["deciding_results"] = results
+	}
+	text, err := json.Marshal(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []displaymodel.CheckLine
+	if err := json.Unmarshal(text, &lines); err != nil {
+		t.Fatal(err)
+	}
+	return lines
+}
+
+// PageStates is the state that the issue page shows for each check, by the rules of its
+// statement-rules.ts. The page counts the checks that passed and the statements that are met from these.
+func PageStates(checks []displaymodel.CheckLine) map[string]string {
+	var named *displaymodel.DecidingResult
+	for _, check := range checks {
+		for _, result := range pageStanding(check) {
+			if result.CommitSHA != "" && !wordsMoved(result) && (named == nil || result.CreatedAt.After(named.CreatedAt)) {
+				named = &result
+			}
+		}
+	}
+	states := make(map[string]string, len(checks))
+	for _, check := range checks {
+		state, commit := pageState(check)
+		if named != nil && (state == "passed" || state == "failed") && commit != named.CommitSHA {
+			state = "older"
+		}
+		states[check.BlockID] = state
+	}
+	return states
+}
+
+func pageState(check displaymodel.CheckLine) (state, commit string) {
+	stands := check.PassStands
+	unknown := stands.Answer == model.PassStandsUnknown
+	if unknown && stands.Reason != model.PassStandsReasonPassAndFail && (check.CIUnread || stands.Reason == model.PassStandsReasonReadFailed) {
+		return "unreadable", ""
+	}
+	if (check.Subject == "production" || check.Subject == "graph") && check.When != docs.CheckWhenBeforeMerge && stands.Reason != model.PassStandsReasonNoResult {
+		if unknown {
+			return "unmarked", ""
+		}
+		for _, result := range check.DecidingResults {
+			if len(stands.Results) != 0 && result.ID == stands.Results[0] {
+				commit = result.CommitSHA
+			}
+		}
+		if stands.Answer == model.PassStandsYes {
+			return "passed", commit
+		}
+		return "failed", commit
+	}
+	standing := pageStanding(check)
+	for _, result := range standing {
+		if !wordsMoved(result) && result.CommitAnswer == model.CommitAtBasis {
+			if result.Verdict == "pass" {
+				return "passed", result.CommitSHA
+			}
+			return "failed", result.CommitSHA
+		}
+	}
+	switch {
+	case !slices.ContainsFunc(check.DecidingResults, func(result displaymodel.DecidingResult) bool { return result.NotCounted == "" }):
+		return "no-result", ""
+	case stands.Answer == model.PassStandsYes:
+		return "passed", ""
+	case unknown:
+		return "unmarked", ""
+	case len(standing) == 0:
+		return "retracted", ""
+	case wordsMoved(standing[0]) || standing[0].CommitAnswer == model.CommitOtherCommit:
+		return "older", ""
+	}
+	return "failed", standing[0].CommitSHA
+}
+
+// pageStanding is the results of check that count and are not retracted, newest first.
+func pageStanding(check displaymodel.CheckLine) []displaymodel.DecidingResult {
+	standing := slices.DeleteFunc(slices.Clone(check.DecidingResults), func(result displaymodel.DecidingResult) bool {
+		return result.NotCounted != "" || result.RetractedAt != nil
+	})
+	slices.SortStableFunc(standing, func(one, other displaymodel.DecidingResult) int { return other.CreatedAt.Compare(one.CreatedAt) })
+	return standing
+}
+
+func wordsMoved(result displaymodel.DecidingResult) bool {
+	return result.CheckWordsMoved != nil && *result.CheckWordsMoved
 }
 
 func todaysDeciding(result checkObject) checkObject {
