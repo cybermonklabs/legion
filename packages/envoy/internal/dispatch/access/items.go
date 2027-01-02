@@ -169,7 +169,7 @@ func ConversationClause(alias, viewerParam string) string {
 // viewer is held to nothing else, so the clause judges them there: to build the parties of each of thousands of conversations
 // takes longer than to read them.
 func ConversationClauseAmongAsked(alias, viewerParam string) string {
-	writer := writingSession(alias + ".author")
+	writer := WritingSession(alias + ".author")
 	return clause("ConversationClauseAmongAsked", `(case when `+ViewerFlag(viewerParam, "open")+` and `+alias+`.direct_session_id is not null and `+alias+`.reply_to is null
 		then `+alias+`.direct_session_id = (`+viewerParam+`::jsonb->>'session') or (`+SessionClauseAmongAsked(alias+`.direct_session_id`, viewerParam)+`
 			and (`+writer+` is null or `+SessionClauseAmongAsked(writer, viewerParam)+`)

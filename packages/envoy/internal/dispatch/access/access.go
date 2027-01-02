@@ -468,7 +468,7 @@ func AskedSessions(sessions, viewerParam string) string {
 // columns direct_session_id and author: the one that each is addressed to, and the one that wrote it. An author that another
 // session wrote for is not among them, and the clause judges it by itself.
 func FirstPostSessions(relation string) string {
-	return `select direct_session_id from ` + relation + ` union all select ` + writingSession("author") + ` from ` + relation
+	return `select direct_session_id from ` + relation + ` union all select ` + WritingSession("author") + ` from ` + relation
 }
 
 // SessionClauseAmongAsked is PartyClause of the session sessionExpr alone, for a statement that holds AskedSessions. It judges a
