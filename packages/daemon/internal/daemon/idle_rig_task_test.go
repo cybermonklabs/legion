@@ -475,11 +475,12 @@ func (w *idleRigTaskWork) confirmLaunch(issue, attempt string, number uint64, rw
 		return
 	}
 	durable := req.URL.Query().Get("report_write_route") == report.DurableWriteRoute
-	placement, refused := w.recordLaunch(issue, attempt, number, binding, durable)
+	placement, refused, published := w.recordLaunch(issue, attempt, number, binding, durable)
 	if refused != "" {
 		w.refuse(rw, req, http.StatusConflict, refused)
 		return
 	}
+	published()
 	if w.holdLaunch != nil && w.holdLaunch(req, issue, attempt, number) {
 		return
 	}
@@ -490,21 +491,21 @@ func (w *idleRigTaskWork) confirmLaunch(issue, attempt string, number uint64, rw
 	w.answer(rw, req, confirmation)
 }
 
-func (w *idleRigTaskWork) recordLaunch(issue, attempt string, number uint64, binding report.Binding, durable bool) (report.Placement, string) {
+func (w *idleRigTaskWork) recordLaunch(issue, attempt string, number uint64, binding report.Binding, durable bool) (report.Placement, string, func()) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	key := issue + "/" + attempt
 	task := w.attempts[key]
 	given := slices.IndexFunc(w.held[issue], func(given idleRigTaskGiven) bool { return given.key == task })
 	if given < 0 {
-		return report.Placement{}, fmt.Sprintf("the attempt %s is no attempt of a task the fake holds", attempt)
+		return report.Placement{}, fmt.Sprintf("the attempt %s is no attempt of a task the fake holds", attempt), nil
 	}
 	if refused := taskFakeBindStale(w.held[issue][given], attempt, binding); refused != "" {
-		return report.Placement{}, refused
+		return report.Placement{}, refused, nil
 	}
 	rows := w.launches[key]
 	if refused := taskFakeBindRefusal(rows, number); refused != "" {
-		return report.Placement{}, refused
+		return report.Placement{}, refused, nil
 	}
 	at := slices.IndexFunc(rows, func(row dispatch.WorkflowLaunch) bool { return row.Number == number })
 	route := ""
@@ -517,21 +518,30 @@ func (w *idleRigTaskWork) recordLaunch(issue, attempt string, number uint64, bin
 			BindingID: binding.BindingID, Placement: &placement, ReportWriteRoute: route})
 		slices.SortFunc(rows, func(a, b dispatch.WorkflowLaunch) int { return cmp.Compare(a.Number, b.Number) })
 		w.launches[key] = rows
-		return placement, ""
+		return placement, "", w.launchChangedLocked(issue, attempt)
 	}
 	row := rows[at]
 	if refused := taskFakeRebindStale(row, binding); refused != "" {
-		return report.Placement{}, refused
+		return report.Placement{}, refused, nil
 	}
 	if row.BindingID != binding.BindingID || row.ReportWriteRoute != route || row.Session != "" && binding.Session != "" && row.Session != binding.Session ||
 		row.Agent != "" && binding.AgentKey != "" && row.Agent != binding.AgentKey {
-		return report.Placement{}, fmt.Sprintf("launch %d is bound as %s for the session %q, not as %s for %q", number, row.BindingID, row.Session, binding.BindingID, binding.Session)
+		return report.Placement{}, fmt.Sprintf("launch %d is bound as %s for the session %q, not as %s for %q", number, row.BindingID, row.Session, binding.BindingID, binding.Session), nil
 	}
-	if row.Session == "" && binding.Session != "" {
-		row.Session, row.Agent = binding.Session, binding.AgentKey
+	if row.Session != "" || binding.Session == "" {
+		return *row.Placement, "", func() {}
 	}
+	row.Session, row.Agent = binding.Session, binding.AgentKey
 	rows[at] = row
-	return *row.Placement, ""
+	return *row.Placement, "", w.launchChangedLocked(issue, attempt)
+}
+
+func (w *idleRigTaskWork) launchChangedLocked(issue, attempt string) func() {
+	key := issue + "/" + attempt
+	if !slices.ContainsFunc(w.launches[key], func(row dispatch.WorkflowLaunch) bool { return row.Session != "" }) {
+		return func() {}
+	}
+	return w.taskChangedLocked(issue, w.attempts[key], map[string]string{"kind": "system", "id": "legion-launch-execution"})
 }
 
 func (w *idleRigTaskWork) retireLaunch(issue, attempt string, number uint64, rw http.ResponseWriter, req *http.Request) {
@@ -539,6 +549,8 @@ func (w *idleRigTaskWork) retireLaunch(issue, attempt string, number uint64, rw 
 		return
 	}
 	result, cancel := req.URL.Query().Get("result"), req.URL.Query().Get("cancel") == "true"
+	published := func() {}
+	defer func() { published() }()
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	rows := w.launches[issue+"/"+attempt]
@@ -576,6 +588,7 @@ func (w *idleRigTaskWork) retireLaunch(issue, attempt string, number uint64, rw 
 	}
 	row.Retired, row.EndResult = true, result
 	rows[at] = row
+	published = w.launchChangedLocked(issue, attempt)
 	w.answer(rw, req, report.Retirement{Result: result})
 }
 

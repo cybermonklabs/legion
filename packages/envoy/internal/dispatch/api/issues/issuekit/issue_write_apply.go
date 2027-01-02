@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
@@ -52,8 +53,13 @@ func (w *issueWrite) writeRows(ctx context.Context) (*IssueWriteResult, error) {
 			return nil, err
 		}
 		if corrected != nil && (before.ResolvedRepo == nil || !strings.EqualFold(*before.ResolvedRepo, *corrected)) {
-			if err := workflowstore.RestartTasksForRepository(ctx, tx, key, *corrected); err != nil {
+			if w.rows.endedRuns, err = workflowstore.RestartTasksForRepository(ctx, tx, key, *corrected); err != nil {
 				return nil, err
+			}
+			if len(w.rows.endedRuns) > 0 {
+				if err := checkkit.OweCIAttesters(ctx, tx, key); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
@@ -357,6 +363,13 @@ func (w *issueWrite) queueChange(ctx context.Context) (*IssueWriteResult, error)
 		return nil, err
 	}
 	w.changing.appended = append(w.changing.appended, event)
+	for _, task := range w.rows.endedRuns {
+		ended, err := w.server.QueueEvent(ledger, RunChanged(key, task))
+		if err != nil {
+			return nil, err
+		}
+		w.changing.appended = append(w.changing.appended, ended)
+	}
 	if kind == model.IssueClosed && w.change.payload.Reason != nil {
 		supplement := w.change.payload
 		supplement.Changed = []string{}

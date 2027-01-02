@@ -32,8 +32,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"no run holds one, and duration_seconds null too where that end is before that start, a time " +
 			"Dispatch cannot count; failed_steps counts its step records of kind step that failed; attempts counts " +
 			"its runs; failures counts its runs of kind step that failed, a step record whose result is failed or " +
-			"a task attempt whose report Dispatch decided as fail, so it counts what failed_steps counts and the " +
-			"failed task attempts beside it; and fixes counts its runs that name a fix_check, the runs that fixed a " +
+			"a task attempt whose report Dispatch decided as fail where no ended step record holds that run, so it " +
+			"counts what failed_steps counts and those task attempts beside it; and fixes counts its runs that name a fix_check, the runs that fixed a " +
 			"failed CI check; experiment and " +
 			"variant are the experiment a draw put the issue in and the variant it drew there, as the step records " +
 			"of its newest run name them, each null where they name none. planned_or_rated=true keeps only an " +

@@ -49,6 +49,7 @@ go_library(
         "//packages/envoy/cievidence",
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchbody/lineending",
+        "//packages/envoy/dispatchwire/report",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/contracts",

@@ -289,7 +289,7 @@ var (
 	}
 	WorkflowTaskAttemptKeysFill = Row{
 		Name: "workflow-task-attempt-keys-fill", Key: single(literal(WorkflowTaskAttemptKeysFillKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
-		Guards:        "The release pass that copies workflow task attempt keys and advances the durable cursor.",
+		Guards:        "The release pass of an earlier release that copies workflow task attempt keys and advances the durable cursor.",
 		Why:           "Concurrent release passes wait without a transaction so the active runner can commit each batch and release source row locks.",
 		KeyCapturedAt: "75581d57f00",
 		Statements:    []Statement{{Tried, Session, migrationSQL}}, unlockSQL: migrationUnlock,

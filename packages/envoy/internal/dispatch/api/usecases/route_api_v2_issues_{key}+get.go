@@ -64,8 +64,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"/ws/live legion_issue view of it carries. In legion, configured is whether that project names a Legion " +
 			"daemon, state is null where the daemon does not record the issue, read is the newest read of the daemon, " +
 			"{at, ok, error}, for a caller who does not see every project the newest one about projects they see, " +
-			"or null where none was recorded, and runs_revision counts the tuples of its runs, 0 with no " +
-			"run, and grows with each write of a run that stores something new; a write sent again leaves it. " +
+			"or null where none was recorded, and runs_revision, 0 until the issue has a run or an attempt of a task, " +
+			"grows with each write of a run that stores something new, and can grow without one. " +
 			"In state, phase_since is when Dispatch stored the phase, and phase_start_seen is false where that phase is " +
 			"the first that Dispatch stored for the issue; roles has one entry for each role with a claim, [] when none " +
 			"has one; slot is the index of the slot the issue holds, or null; waiting_line is {place, length}, place " +

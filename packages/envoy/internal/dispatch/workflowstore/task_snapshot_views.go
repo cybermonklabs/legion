@@ -232,7 +232,7 @@ func (w *TaskWorkflow) KeepStepsByWriter(visible func(model.Actor) bool) {
 	}
 	kept := make([]TaskAttempt, 0, len(w.Attempts))
 	for _, attempt := range w.Attempts {
-		if attempt.Step != nil && attempt.PlanID == "" {
+		if attempt.Step != nil && attempt.TaskKey == "" {
 			record, shown := records[attempt.ID]
 			if !shown {
 				continue
@@ -255,7 +255,14 @@ func (w *TaskWorkflow) FilterTaskTeamIdentity(visible func(string) bool) {
 		attempt := &w.Attempts[i]
 		if attempt.TeamProject != "" && attempt.TeamProject != w.Project && !visible(attempt.TeamProject) {
 			attempt.TeamProject, attempt.TeamIssue, attempt.TeamRun = "", "", ""
-			attempt.CustodyPrevious = nil
+			attempt.CustodyPrevious, attempt.PreparedPlacement, attempt.Definition.Agent = nil, nil, ""
+			for j := range attempt.Launches {
+				launch := &attempt.Launches[j]
+				launch.Session, launch.Agent, launch.Placement = "", "", nil
+			}
+			if attempt.Report != nil {
+				attempt.Report.Session = ""
+			}
 			if slot := w.Slot(attempt.TaskKey); slot != nil && slot.Attempt == attempt.ID {
 				slot.TeamRun = ""
 			}

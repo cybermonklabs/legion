@@ -276,6 +276,69 @@ func TestIssueTimelineKeepsPrivateNativePass(t *testing.T) {
 	requireTimelineTaskCompletion(t, outsider, true, closed)
 }
 
+func TestIssueTimelineHidesTheEndOfAPrivateRecordOfAVisiblePass(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	private := rig.RouteTour.Project(t)
+	testserver.MakeDependencyNoticeProjectPrivate(t, rig.RouteTour, private)
+	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
+	team := uuid.NewString()
+	attempt := rig.Take(t, "work", team)
+	worker := rig.Worker(t, "session-visible-native-pass")
+	binding := rig.Confirm(t, attempt, team, worker)
+	apitest.WantStatus(t, "record a passing task report", rig.Submit(t, attempt, binding, worker, report.Facts{
+		Summary: "Built the widget", Verdict: "pass", Commit: apitest.TaskWorkflowHead, Body: "{}",
+	}), http.StatusOK)
+	visible := timelineCompletionClock(t, timelineTaskByKey(t, timelineAnswer(t, rig.RouteTour, rig.Issue.Key, "bob"), "work"))
+	recorded := apitest.DatabaseClock(t, rig.Database)
+	started := recorded.Add(-time.Hour)
+	if visible == nil || !recorded.After(*visible) {
+		t.Fatalf("the private record must end after the visible run, at %v, got %v", visible, recorded)
+	}
+	apitest.WantStatus(t, "record the run as a step", rig.Call(t, http.MethodPut, "/steps/"+attempt, rig.Daemon, map[string]any{
+		"task": "work", "step": 1, "kind": "step", "role": "implementer", "generation": 1,
+		"started_at": started, "ended_at": recorded, "result": "passed", "session": "private-recorder",
+	}), http.StatusOK)
+	apitest.SeedExec(t, rig.Database, "the record is of a daemon of a private project",
+		`update workflow_nodes set made_by = jsonb_build_object('kind', 'session', 'id', 'legion-daemon:' || $2::text) where kind = 'step' and id = $1`, attempt, private)
+	owner := timelineTaskByKey(t, timelineAnswer(t, rig.RouteTour, rig.Issue.Key, "alice"), "work")
+	outsider := timelineTaskByKey(t, timelineAnswer(t, rig.RouteTour, rig.Issue.Key, "bob"), "work")
+	if len(owner.Runs) != 1 || len(outsider.Runs) != 1 || owner.Runs[0].Session != "private-recorder" || outsider.Runs[0].Session != "session-visible-native-pass" {
+		t.Fatalf("each reader must see the run in the form they may see: owner %+v, outsider %+v", owner.Runs, outsider.Runs)
+	}
+	t.Logf("the outsider's run ends %s, done_at is %s; the private record ends %s", outsider.Runs[0].EndedAt, outsider.DoneAt, recorded)
+	requireTimelineTaskCompletion(t, owner, true, &recorded)
+	requireTimelineTaskCompletion(t, outsider, true, visible)
+}
+
+func TestIssueTimelineKeepsATaskOpenForThePullRequestOfAHiddenImportedRun(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTour(t)
+	issue, private := tour.Issue(t), tour.ProjectOf(t, tour.Issue(t))
+	testserver.MakeDependencyNoticeProjectPrivate(t, tour, private)
+	tour.WritePlan(t, issue, uuid.NewString(), map[string]any{"source": "default", "generation": 1,
+		"tasks": []map[string]any{{"id": "widget", "steps": []string{"implementer", "reviewer"}}}})
+	start := apitest.DatabaseClock(t, tour.Database).Add(-time.Hour)
+	at := func(minute int) time.Time { return start.Add(time.Duration(minute) * time.Minute) }
+	imported := timelineRun(t, tour, issue, "widget", "first-builder", at(1), map[string]any{"role": "implementer", "step": 1})
+	tour.WriteStep(t, issue, imported, map[string]any{"result": "failed", "ended_at": at(2)})
+	for i, role := range []string{"implementer", "reviewer"} {
+		run := timelineRun(t, tour, issue, "widget", "later-worker", at(3+2*i), map[string]any{"role": role, "step": i + 1})
+		tour.WriteStep(t, issue, run, map[string]any{"result": "passed", "ended_at": at(4 + 2*i)})
+	}
+	const repo, pull = "example/widgets", 31
+	apitest.SeedTaskRun(t, tour.Database, apitest.TaskRun{ID: imported, Issue: issue.Key, TaskKey: "default/widget", Role: "implementer", Type: "implementation",
+		Team: private, Started: at(1), Starts: []apitest.TaskRunStart{{Session: "first-builder", Agent: "widget-builder",
+			Place: report.Placement{Workspace: "issue", PlaceKey: "widgets", Repository: repo, PullRequest: pull}}}})
+	merged := at(8)
+	apitest.WritePullRequestHeads(t, tour.Database, apitest.PullRequestHead{Repo: repo, Number: pull, State: "merged", MergedAt: &merged})
+	passed := at(6)
+	requireTimelineTaskCompletion(t, timelineTaskByKey(t, timelineAnswer(t, tour, issue.Key, "bob"), "widget"), true, &passed)
+	apitest.SeedExec(t, tour.Database, "open the pull request again",
+		`update pull_request_heads set state = 'open', merged_at = null where repo = $1 and number = $2`, repo, pull)
+	requireTimelineTaskCompletion(t, timelineTaskByKey(t, timelineAnswer(t, tour, issue.Key, "bob"), "widget"), false, nil)
+}
+
 func TestIssueTimelineDoesNotUseHiddenMergeTimeToKeepTaskDone(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)
