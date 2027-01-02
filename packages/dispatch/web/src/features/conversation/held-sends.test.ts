@@ -1,4 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { Comment, CommentWithTrees } from "@legion/contracts";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import type { AgentCommentRow } from "@legion/contracts/dispatch-api-v2";
 import {
@@ -22,7 +23,6 @@ import {
 import { lostThenRefused } from "../../__tests__/late-endings";
 import { ApiError, api, commentBodyRequest, NetworkError } from "../../api/client";
 import { agentCommentsQuery } from "../../api/queries";
-import type { Comment, CommentWithTrees } from "../../api/types";
 import { armHeldControl, pressOfWrite } from "../../components/focus-place";
 import { useSending } from "../../hooks/useSending";
 import { INBOX_THREAD_SEND } from "../inbox/inbox-row";

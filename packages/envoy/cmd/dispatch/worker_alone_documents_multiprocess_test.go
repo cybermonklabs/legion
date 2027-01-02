@@ -193,6 +193,21 @@ func (r *workerAloneRig) seedVersionPass() {
 	r.exec(`insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 2, 'The newest version.', '[]')`, id)
 }
 
+func (r *workerAloneRig) seedGraphCopy() {
+	r.t.Helper()
+	if err := pgx.BeginFunc(r.ctx, r.db.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(r.ctx, `set local session_replication_role = replica`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(r.ctx, `
+			insert into priority_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			values ('priority', 'of-before-the-copy', 'priority', 'project', 'live', '{"title": "Of before the copy"}', now(), `+workerAloneActor+`, 0)`)
+		return err
+	}); err != nil {
+		r.t.Fatalf("seed a priority from before the copy: %v", err)
+	}
+}
+
 func (r *workerAloneRig) seedVersionWords() {
 	id := r.seedDocument("version-words", "A text that waits for its words.")
 	for _, table := range []string{"artifact_versions", "document_search"} {

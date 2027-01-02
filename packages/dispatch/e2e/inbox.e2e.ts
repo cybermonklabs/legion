@@ -41,12 +41,14 @@ import {
   askCard,
   askControls,
   backToList,
+  headMenu,
   inboxList,
   inboxPane,
   inboxRow,
   readingView,
 } from "./inbox-pane";
 import { expectInboxCount } from "./inbox-threads";
+import { pressChord } from "./keyboard";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { inboxRead } from "./pick-writes";
 import { spendPageClock } from "./round-trips";
@@ -123,7 +125,7 @@ test("ask cards show urgency accents and copy their session ID, title, and tmux 
     const reference = `dispatch://${issue.key}/ask/${blocking.id}`;
     await expect(blockingCard.getByRole("button", { name: /^Copy / })).toHaveCount(0);
     await blockingCard.locator("[data-ask-card-head] [data-ask-more]").click();
-    const handles = blockingCard.locator("[data-ask-more-menu]");
+    const handles = headMenu(page);
     const copyButtons = handles.getByRole("menuitem", { name: /^Copy / });
     await expect(copyButtons).toHaveCount(4);
     expect(
@@ -1147,11 +1149,9 @@ test("Nothing needs you stays on screen through a focus and a return to the Inbo
       await page.evaluate(() => (window as Window & { emptyStateGone?: number }).emptyStateGone)
     ).toBe(0);
 
-    await page.keyboard.press("g");
-    await page.keyboard.press("s");
+    await pressChord(page, "g", "s");
     await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
-    await page.keyboard.press("g");
-    await page.keyboard.press("i");
+    await pressChord(page, "g", "i");
     await expect(empty).toBeVisible();
     expect(failures).toEqual([]);
   } finally {

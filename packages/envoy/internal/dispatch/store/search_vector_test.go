@@ -40,6 +40,7 @@ func TestTextPastTheSearchVectorLimitIsWrittenAndIndexedFromItsOpening(t *testin
 			t.Errorf("%s: write text past the search vector limit: %v", row.table, err)
 			continue
 		}
+		makeVersionWords(t, store)
 		var opening bool
 		if err := store.Pool.QueryRow(ctx, `select (`+row.vector+`) @@ to_tsquery('english', 'w000001')`).Scan(&opening); err != nil {
 			t.Fatalf("%s: read the vector: %v", row.table, err)

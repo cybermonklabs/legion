@@ -72,7 +72,7 @@ end if;
 `
 
 func (l RowSecurityList) contentSQLTables() []string {
-	names := slices.Clone(contentRelations)
+	names := append(slices.Clone(contentRelations), "answer_agreements")
 	for name, table := range droppedTables {
 		if table.Surface == "content" {
 			names = append(names, name)
@@ -350,7 +350,7 @@ var droppedTables = RowSecurityList{
 
 // contentInstalledRegistry is the registry that the installed content stages were rendered from.
 func contentInstalledRegistry() RowSecurityList {
-	classes := beforeLaterStages(beforeDirectPosts(RowSecurityClasses))
+	classes := beforeAgreements(beforeLaterStages(beforeDirectPosts(RowSecurityClasses)))
 	maps.Copy(classes, droppedTables)
 	return classes
 }

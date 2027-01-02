@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$comment": "Frozen copy of the schema that renderDispatchFrameSchema (scripts/gen-go-dispatch-frame.ts) wrote at commit d32d78ca9f3f664c7cd670bc11b1073ee9bd46f7, the release before direct posts became comments. No generator writes it.",
+  "$comment": "Frozen copy of the schema that renderDispatchFrameSchema (scripts/gen-go-dispatch-frame.ts) wrote at commit 42f3fd732fbc027913c1fac3ba204dd153ce5044, the release before direct posts became comments. No generator writes it.",
   "$defs": {
     "event": {
       "type": "object",

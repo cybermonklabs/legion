@@ -157,6 +157,7 @@ var stampStates = map[string][]string{
 	"comment_watermarks":      {`issue_key = null`},
 	"asks":                    {`issue_key = null`},
 	"artifacts":               {fileOfASession + `, created_by = '{"kind":"user","id":"dave","project":"SEEDB"}'`, fileOfASession + ` then id = '` + movedHandoff + `'`},
+	"agreements":              {`ask_id = null, artifact_id = '` + movedArtifact + `'`, `ask_id = null, artifact_id = '` + sessionFile + `'`},
 	"artifact_reviews":        {`artifact_id = '` + sessionFile + `'`},
 	"artifact_versions":       {`artifact_id = '` + sessionFile + `'`},
 	"decision_keeps":          {`artifact_id = '` + sessionFile + `'`},

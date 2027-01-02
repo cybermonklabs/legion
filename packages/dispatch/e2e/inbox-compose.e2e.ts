@@ -2,8 +2,8 @@
  *  outcomes it draws are the server's own deliveries, its broadcast's exclusions and its
  *  recorder's queued envelope, which only a live server makes */
 import { setTimeout as sleep } from "node:timers/promises";
-
-import type { BroadcastCreated, Comment } from "../web/src/api/types";
+import type { Comment } from "@legion/contracts";
+import type { BroadcastCreated } from "@legion/contracts/dispatch-api-v2";
 import { KEYED_SEND_ATTEMPT_MS, SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import {
   agentRow,

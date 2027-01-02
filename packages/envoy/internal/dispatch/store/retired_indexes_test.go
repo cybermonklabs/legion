@@ -82,7 +82,7 @@ func requireOnlyPerKindGraphs(t *testing.T, store *Store, before map[string]embe
 	}
 }
 
-var narrowIndexes = []string{"public.user_threads_unread", "public.user_threads_dismissed", "public.issues_rank_order"}
+var narrowIndexes = []string{"public.user_threads_unread", "public.user_threads_dismissed", "public.issues_rank_order", "public.comments_artifact_id", "public.user_threads_login_thread_project"}
 
 var repeatKeyIndexes = []string{"public.graph_tuples_once", "public.graph_tuples_value_once"}
 
@@ -128,6 +128,8 @@ var listedRetiredIndexes = []string{
 	"public.user_threads_unread",
 	"public.user_threads_dismissed",
 	"public.issues_rank_order",
+	"public.comments_artifact_id",
+	"public.user_threads_login_thread_project",
 	"public.graph_tuples_once",
 	"public.graph_tuples_value_once",
 	"public.message_deliveries_session_taken",
@@ -137,6 +139,7 @@ var listedRetiredIndexes = []string{
 	"public.embeddings_window_unembedded_since",
 	"public.embeddings_window_embedded_since",
 	"public.embeddings_dead_model",
+	"public.ci_merged_head_runs_pull_request",
 }
 
 func TestIndexRetiredAnswersForTheAllKindGraphAlone(t *testing.T) {
@@ -145,6 +148,7 @@ func TestIndexRetiredAnswersForTheAllKindGraphAlone(t *testing.T) {
 		"public.embeddings_cosine_issue", "public.embeddings_cosine_ask_part",
 		"public.embeddings_cosine_ccnew", "public.embeddings_cosine_ccold", "embeddings_cosine", `"public"."embeddings_cosine"`, "",
 		"public.user_threads_unread_covering", "public.user_threads_dismissed_covering", "public.issues_rank_list_order", "public.graph_tuples_repeat_key",
+		"public.comments_artifact_created", "public.user_threads_login_thread_part",
 	} {
 		if IndexRetired(name) {
 			t.Errorf("IndexRetired(%q) = true; want false", name)

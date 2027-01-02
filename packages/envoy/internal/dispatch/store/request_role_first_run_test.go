@@ -56,9 +56,9 @@ func (c *roleCalls) watch(config *pgxpool.Config) { config.ConnConfig.Tracer = c
 // TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce: a call in the transaction of each file would read the whole
 // catalog more than a hundred times. The one call at the end must not hold a table against its readers, so each table has
 // its open policy by then. The release before stands on no file from openRoleMigration
-// to lastOfOpenRole, and on no later one that names the role, or a function or a policy that one of them makes, or that drops a
-// table, because one of them can name it, or that changes what they made, as those of the direct posts and those that leave the
-// messages do.
+// to lastOfOpenRole, and on no later one that names the role, or a function, a policy or a table that a file it lacks makes, or
+// that drops a table, because one of them can name it, or that changes what they made, as those of the direct posts and those
+// that leave the messages do.
 func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 	t.Parallel()
 	emptyDatabase := func(t *testing.T, calls *roleCalls) *Store {
@@ -72,13 +72,15 @@ func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 		database := storeWithPool(t, copyOfTemplate(t, admin, template), calls.watch)
 		var others []int
 		for _, migration := range shippedMigrations(t) {
-			rests := slices.ContainsFunc([]string{OpenRole, "public.dispatch_session_recorded(", "public.dispatch_search_coverage(", "public.dispatch_search_coverage_facts(", "public.dispatch_project_hidden_private(", "public.dispatch_person_words_form_event_keys(", "alter policy dispatch_search_", "\ndrop table "}, func(made string) bool {
+			rests := slices.ContainsFunc([]string{OpenRole, "public.dispatch_session_recorded(", "public.dispatch_search_coverage(", "public.dispatch_search_coverage_facts(", "public.dispatch_search_items(", "public.dispatch_project_hidden_private(", "public.dispatch_person_words_form_event_keys(", "alter policy dispatch_search_", "\ndrop table ", "public.dispatch_person_words_event_keys(", "public.table_copies"}, func(made string) bool {
 				return strings.Contains(migration.SQL, made)
 			})
 			if migration.Version > lastOfOpenRole && !rests && !strings.Contains(migration.Name, "_direct_post_") && !strings.Contains(migration.Name, "_direct_posts_fill") && !strings.Contains(migration.Name, "_messages_left") {
 				others = append(others, migration.Version)
 			}
 		}
+		agreements := []int{20270101135900, 20270101183000, 20270101183001, 20270101183002}
+		others = slices.DeleteFunc(others, func(version int) bool { return slices.Contains(agreements, version) })
 		if _, err := database.MigrateVersions(t.Context(), nil, others); err != nil {
 			t.Fatal(err)
 		}

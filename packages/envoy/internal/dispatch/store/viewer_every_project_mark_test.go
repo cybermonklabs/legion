@@ -64,7 +64,7 @@ func plantForEveryProject(t *testing.T, database *Store, name string) {
 // TestARowForReadersOfEveryProjectIsReadByThem asks each table of the registry that can hold the mark. While nothing is
 // private every full member sees every project. Once something is, a member whose list lacks a private project reads no such
 // row, and nor does an agent whose list lacks one, although its person sees them all. A limited person never does, whatever
-// projects are on their list. A project beside the mark opens the row to nobody: it asks for both.
+// projects are on their list. A project beside the mark opens the row to nobody else: it asks for both.
 func TestARowForReadersOfEveryProjectIsReadByThem(t *testing.T) {
 	t.Parallel()
 	database, request := openDirectPostStore(t)

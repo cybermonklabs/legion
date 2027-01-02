@@ -48,7 +48,6 @@ const tables = [
   "applied_deliveries",
   "delivery_owed_envelopes",
   "branch_commits",
-  "ci_merged_head_runs",
   "workflow_merge_inclusions",
   "ci_check_runs",
   "ci_event_parked",
@@ -153,6 +152,7 @@ const tables = [
   "reference_excerpt_freshness",
   "reference_excerpt_owed",
   "refs_forms_owed",
+  "table_copy_open",
   // kept for one release: decisions-ref-repair
   "refs_decisions_forms_owed",
   // kept for one release: decisions-ref-repair
@@ -415,11 +415,6 @@ const kept: Readonly<Record<string, Kept>> = {
   dashboard_builds: { class: "server", reason: keptBuildAssets },
   dashboard_assets: { class: "server", reason: keptBuildAssets },
   dashboard_build_assets: { class: "server", reason: keptBuildAssets },
-  event_delivery_rollout: {
-    class: "restored",
-    reason:
-      "whether every event has its delivery state and whether a write of the events' old delivery columns still changes it: the migrations set both, no scenario may change them, and a trigger on the events' deletes (migration 20261229085819) can write the row",
-  },
   server_processes: {
     class: "server",
     reason:
@@ -574,6 +569,11 @@ const kept: Readonly<Record<string, Kept>> = {
       "the one row of the moved posts' copy (migration 20261230200110), which its migration inserts and the moved posts' tick keeps its place in (internal/dispatch/docs/moved_window_marks.go): without it a process of the release before this one is never ready",
   },
   session_projects_filled: { class: "server", reason: "marks a fill done" },
+  table_copies: {
+    class: "server",
+    reason:
+      "one row for each one-time copy of an old table into a new one, which the copy's migration inserts (migration 20270101055100): without it the copy's job has nothing to do, and the foreign key of table_copy_open refuses a save that marks an item there",
+  },
   task_run_starts_fill_unreadable: {
     class: "server",
     reason:

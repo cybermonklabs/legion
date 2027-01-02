@@ -2,7 +2,7 @@
  *  answer, and one writes in the live document editor */
 import { createIssue, createProject, createProjectDocument } from "./api";
 import { documentEditor, holdFirstRequest, placeCaret } from "./editor";
-import { pressOnceTheShellListens } from "./keyboard";
+import { pressChord, pressOnceTheShellListens } from "./keyboard";
 import { modKey } from "./keyboard-palette";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -37,9 +37,7 @@ function scope(page: Page): Locator {
 }
 
 async function openBar(page: Page, keys: readonly string[]): Promise<void> {
-  for (const key of keys) {
-    await page.keyboard.press(key);
-  }
+  await pressChord(page, ...keys);
   await expect(bar(page)).toBeVisible();
 }
 

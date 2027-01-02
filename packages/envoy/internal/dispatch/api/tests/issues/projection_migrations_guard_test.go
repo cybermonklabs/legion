@@ -5,8 +5,6 @@ package issues_test
 import (
 	"fmt"
 	"io/fs"
-	"maps"
-	"slices"
 	"strings"
 	"testing"
 
@@ -26,7 +24,6 @@ func TestNoMigrationWritesAProjectedTable(t *testing.T) {
 	type migration struct{ name, sql string }
 	var suspects []migration
 	var texts []string
-	searchBodies := map[string]string{}
 	for _, entry := range entries {
 		if entry.IsDir() {
 			t.Errorf("unexpected subdirectory in migrations: %s", entry.Name())
@@ -48,9 +45,6 @@ func TestNoMigrationWritesAProjectedTable(t *testing.T) {
 			upCount++
 		} else if strings.HasSuffix(entry.Name(), ".down.sql") {
 			downCount++
-		}
-		if slices.Contains(searchReadFiles, entry.Name()) {
-			maps.Copy(searchBodies, functionBodies(string(body)))
 		}
 		if couldWriteAProjection(string(body)) {
 			suspects = append(suspects, migration{entry.Name(), string(body)})
@@ -75,14 +69,6 @@ func TestNoMigrationWritesAProjectedTable(t *testing.T) {
 		for _, unresolved := range unresolvedDynamicSQL(migrationsReadByHand[name], suspect.sql, report) {
 			if name == openRoleFile && openRoleRuns(suspect.sql, unresolved) {
 				dynamicInventory = append(dynamicInventory, fmt.Sprintf("%s: rights and policies of dispatch_open (%s)", name, unresolved))
-				continue
-			}
-			if name == messageTablesGoneFile && dropsMessageTables(suspect.sql, unresolved) {
-				dynamicInventory = append(dynamicInventory, fmt.Sprintf("%s: triggers and constraints of the message tables (%s)", name, unresolved))
-				continue
-			}
-			if slices.Contains(searchReadFiles, name) && runsJudgedSearchRead(unresolved, searchBodies) {
-				dynamicInventory = append(dynamicInventory, fmt.Sprintf("%s: a select of keyword search from search_items (%s)", name, unresolved))
 				continue
 			}
 			t.Errorf("migration %s holds unresolved dynamic SQL: %s", name, unresolved)

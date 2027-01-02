@@ -504,6 +504,7 @@ func TestAVersionRowAnswersItsWholeVector(t *testing.T) {
 		  from specs`); err != nil {
 		t.Fatalf("seed the issues and their specs: %v", err)
 	}
+	makeVersionWords(t, store)
 	const comment = "7f6ac2b4-5b0a-4c1e-9a43-2d2c6f1d1e01"
 	started := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
 	if _, err := store.Pool.Exec(ctx, `

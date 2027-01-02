@@ -13,7 +13,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
@@ -31,7 +33,7 @@ func closeNewIssueSettingsToRequests(t *testing.T, database *store.Store) {
 func TestNewIssueSettingsNameASessionOnlyToWhoeverSeesIt(t *testing.T) {
 	t.Parallel()
 	const administrator = "administrator@example.com"
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Admins: []string{administrator}}), func(f *testserver.SightFixture) {
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Admins: []string{administrator}}), func(f *routedrives.SightFixture) {
 		saved := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPut, "/api/v2/settings/new-issue",
 			map[string]any{"label": "intake", "session": apitest.SightHiddenSession}, "alice")
 		apitest.RequireTaken(t, "name HIDDEN's session", saved, http.StatusOK)
@@ -55,17 +57,22 @@ func TestNewIssueSettingsNameASessionOnlyToWhoeverSeesIt(t *testing.T) {
 		name            string
 		read            func(path string) *httptest.ResponseRecorder
 		private, public core.NewIssueSettings
+		closed          string
 	}{
-		{"a person on the project", asPerson(apitest.SightControl), named, named},
-		{"a person off the project", asPerson(apitest.SightOutsider), withheld, named},
-		{"an administrator off the project", asPerson(administrator), withheld, named},
-		{"a limited member of another project", asPerson(apitest.SightRestricted), withheld, withheld},
-		{"an agent whose token does not list the project", asAgentOf(apitest.SightControl), withheld, named},
+		{"a person on the project", asPerson(apitest.SightControl), named, named, ""},
+		{"a person off the project", asPerson(apitest.SightOutsider), withheld, named, ""},
+		{"an administrator off the project", asPerson(administrator), withheld, named, ""},
+		{"a limited member of another project", asPerson(apitest.SightRestricted), withheld, withheld, "/api/v1/settings/new-issue"},
+		{"an agent whose token does not list the project", asAgentOf(apitest.SightControl), withheld, named, ""},
 	}
 	paths := []string{"/api/v1/settings/new-issue", "/api/v2/settings/new-issue"}
 	for _, reader := range readers {
 		for _, path := range paths {
 			answer := reader.read(path)
+			if path == reader.closed {
+				apitest.WantAccess(t, reader.name+" reads "+path, answer, http.StatusForbidden, apicode.RestrictedMember)
+				continue
+			}
 			apitest.RequireTaken(t, reader.name+" reads "+path, answer, http.StatusOK)
 			if got := apitest.DecodeBody[core.NewIssueSettings](t, answer); got != reader.private {
 				t.Errorf("beside a private project %s reads %+v at %s, want %+v", reader.name, got, path, reader.private)
@@ -85,6 +92,10 @@ func TestNewIssueSettingsNameASessionOnlyToWhoeverSeesIt(t *testing.T) {
 		}
 		for _, path := range paths {
 			answer := reader.read(path)
+			if path == reader.closed {
+				apitest.WantAccess(t, "with every project public "+reader.name+" reads "+path, answer, http.StatusForbidden, apicode.RestrictedMember)
+				continue
+			}
 			if answer.Code != http.StatusOK || answer.Body.String() != string(want)+"\n" {
 				t.Errorf("with every project public %s reads %d %q at %s, want %q", reader.name, answer.Code, answer.Body, path, want)
 			}
@@ -94,7 +105,7 @@ func TestNewIssueSettingsNameASessionOnlyToWhoeverSeesIt(t *testing.T) {
 
 func TestASaveKeepsTheNewIssueSessionItsWriterCannotSee(t *testing.T) {
 	t.Parallel()
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{NewIssueLabel: "environment", NewIssueSession: apitest.SightHiddenSession}), nil)
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{NewIssueLabel: "environment", NewIssueSession: apitest.SightHiddenSession}), nil)
 	closeNewIssueSettingsToRequests(t, f.Rig.Database)
 	const seenSession = "session-of-SEEN-0001"
 	apitest.SeedExec(t, f.Rig.Database, "place another session in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, seenSession, apitest.SightSeen)
@@ -147,7 +158,7 @@ func TestASaveKeepsTheNewIssueSessionItsWriterCannotSee(t *testing.T) {
 
 func TestALimitedMemberReadsANewIssueSessionOnlyWithALoginOfItThatNamesAProjectTheySee(t *testing.T) {
 	t.Parallel()
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{}), nil)
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{}), nil)
 	const path, session = "/api/v2/settings/new-issue", "session-of-SEEN-0001"
 	apitest.SeedExec(t, f.Rig.Database, "place the session in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, session, apitest.SightSeen)
 	apitest.RequireTaken(t, "name SEEN's session", apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPut, path,
