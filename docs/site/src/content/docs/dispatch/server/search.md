@@ -929,9 +929,13 @@ The related-item check prefers open-issue owners in its own project's list becau
 Near the edge of a time window, or after the write of an offer row failed, `other_project_offers` can differ from what the window's checks show, because offer rows and check rows are written separately and only check rows are retried.
 The related-item and near-copy checks build the text whose terms they score with `search_document_text`, as the stored document vectors are now built, so that the two compare like with like.
 Both weigh a word by the counts kept on `search_items` (`search_word_counts`).
-While a write of the project still waits to be added to those counts, a word that they do not hold is counted in `search_items` itself, so a check finds an item by its new words as soon as the search items worker has written it.
-The count of a word that they already hold follows the worker's write about ten seconds later.
-A project that the counts' walk has not filled yet is counted live, which costs far more, and so is one whose waiting writes add more items than the counts hold, such as a project in its first seconds.
+A write is added to those counts about ten seconds after the search items worker made it.
+For a reader who does not see every project, a check adds the writes that still wait to the counts itself, so its counts are exact, and a line that the reader may not see changes none of them.
+For a reader who sees every project, a word that the counts hold for no item but the checked one is counted in `search_items` itself while a write waits.
+So each check finds an item by its new words as soon as the worker has written it.
+The other counts of a reader who sees every project follow the write with that delay, which can also move a near-copy score across the limit at which a create is refused.
+A project that the counts' walk has not filled yet is counted live, which costs far more.
+So is one with more than 200 waiting writes, for a reader who does not see every project, and one whose waiting writes add more items than the counts hold, such as a project in its first seconds, for a reader who sees every project.
 For a reader who does not see every row, a line of a status comment about an issue of a project that the reader does not see counts as a missing line, in the kept counts and in the live count alike: the count takes the status comment's words from its text without its hidden parts (`StatusCommentCountedSQL`), and the words that stand in for those parts count nowhere.
 It reads the text again only for a status comment that holds a picked word and a word of a hidden project's key, or any picked word where a hidden project's key makes no word; the server and a reader who sees every row send the statements without this step.
 It reads the keys of the projects that the reader does not see as the tables' owner, under the rule that resolves what a caller sees, because the row policies hide such a project from a request, and the count takes the keys as parameters.

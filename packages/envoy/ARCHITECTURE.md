@@ -5709,9 +5709,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Until it does, `api.Register` refuses to start the server and names each index, node kind and visibility that splits a project's readers (`IndexesSplittingReaders`, `internal/dispatch/api/core/requestkit/split_readers.go`).
 
 - The totals of the search word counts alone equal the aggregate of the project's rows once the worker has added the open changes to them (`public.search_word_changes_apply`): no write touches a total, because a total that every batch updates keeps all its old versions while any transaction holds an old snapshot, and each later update then reads through them.
-  While a project has an open change, the term picker counts each word that the totals do not hold in `search_items` itself, and adds the open changes to the number of the project's items (`relatedTermSetOf`), so that no check takes the word of a new item for one that no item holds.
-  Where the open changes add more items than the totals hold, it counts every word live, within the bound of a project that is not filled (`RelatedCountBound`), since a frequent word that the totals lack costs far more.
-  A count that the totals do hold can be too high or too low by the changes that are still open.
+  What the term picker takes off a total, the rows of the checked issue and the hidden lines of status comments, it reads as they stand now.
+  For a reader who does not see every project it therefore adds the project's open changes to the totals in the same statement (`relatedTermShownSetSQL`): each count is exact, and a hidden line changes none, whether it is new, edited or deleted.
+  That read grows with the open changes, so above 200 of them (`relatedOpenChangesMax`) the picker counts every word live, without the hidden lines and within the bound of a project that is not filled (`RelatedCountBound`).
+  The limit is a number of changes and not of their words, since the words of a hidden line must not choose the way of the count.
+  For a reader who sees every project (`relatedTermSetSQL`), while a project has an open change, the picker counts a word in `search_items` itself where the total holds no more than the checked issue's own rows, so that no check takes the word of a new item for one that no other item holds.
+  Where the open changes add more items than the totals hold, it counts every word live for such a reader too, since a frequent word that the totals lack costs far more.
+  Any other count of theirs can be too high or too low by the changes that are still open.
   No total is too high by more than the sum of `removed` over the project's open changes, and `searchTotalFilledSQL`, which must not take a word for more rows than it has, takes that sum off.
   The counts follow a write when the search items worker takes it, and a total follows it with the next pass: they weigh the words a check searches by, and the number of a project's items chooses how a search reads its one keyword list (`keywordListPath`), and a word that stands in enough of them gives that list's search its total (`searchTotalFilledSQL`), so no answer names or returns an item from them.
   Whatever adds changes to the totals or sets a project's totals back takes the pass's lock (`dispatch-search-word-changes`), and an ordinary pass takes it alone.

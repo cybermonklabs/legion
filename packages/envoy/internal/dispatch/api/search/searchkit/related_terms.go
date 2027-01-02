@@ -30,6 +30,8 @@ const (
 	relatedCommonFloor = 10
 
 	relatedItemsCountMax = core.RelatedCommonShare*relatedMatchBudget + 1
+
+	relatedOpenChangesMax = 200
 )
 
 func relatedQOpener(seen int) string {
@@ -178,9 +180,17 @@ func relatedTermPickedOf(lexemes string) string {
 	return `tsvector_to_array(ts_delete(` + picked + `, tsvector_to_array(ts_delete(` + picked + `, ` + lexemes + `))))`
 }
 
-var relatedTermSetSQL = relatedTermSetOf("", "")
+var relatedTermSetSQL = relatedTermSetOf(`coalesce(o.items, 0) <= coalesce(p.items, 0)`, "", `
+  union all
+  select l.lexeme, 0, 0 from unnest($1::text[]) l (lexeme)`, `case when w.total <= w.own and (select k.open from kept k) then (
+         select count(*) from (
+           select 1 from search_items s
+            where s.search @@ quote_literal(w.lexeme)::tsquery and s.project_key = $2
+              and not `+relatedTermRowOwn+`
+            limit `+strconv.Itoa(relatedMatchBudget+1)+`) fresh)
+       else greatest(w.total - w.own, 0) end`)
 
-var relatedTermShownSetSQL = relatedTermSetOf(`,
+var relatedTermShownSetSQL = relatedTermSetOf(`o.changes <= `+strconv.Itoa(relatedOpenChangesMax), `,
 `+relatedHiddenKeysSQL+`,
 unread as materialized (
   select tsvector_to_array(s.search) as stored, c.body
@@ -195,15 +205,19 @@ unread as materialized (
      and not (exists (select from held h where h.kind = s.kind and h.id = s.id) and `+relatedTermRowOwn+`)
 )`, `
   union all
-  select u.lexeme, -1 from unread r cross join lateral unnest(`+relatedTermPickedOf("r.stored")+`) u (lexeme)
+  select u.word, u.change, 0
+    from search_word_changes c cross join lateral unnest(c.words, c.changes) u (word, change)
+   where c.project_key = $2 and u.word = any($1::text[])
   union all
-  select u.lexeme, 1 from unread r
-   cross join lateral unnest(`+relatedTermPickedOf("tsvector_to_array("+relatedStatusCountedVector("r.body")+")")+`) u (lexeme)`)
+  select u.lexeme, -1, 0 from unread r cross join lateral unnest(`+relatedTermPickedOf("r.stored")+`) u (lexeme)
+  union all
+  select u.lexeme, 1, 0 from unread r
+   cross join lateral unnest(`+relatedTermPickedOf("tsvector_to_array("+relatedStatusCountedVector("r.body")+")")+`) u (lexeme)`, `greatest(w.total - w.own, 0)`)
 
-func relatedTermSetOf(unread, changes string) string {
+func relatedTermSetOf(keptWhile, unread, changes, count string) string {
 	return `
 with kept as materialized (
-  select not coalesce(p.listed, false) and coalesce(o.items, 0) <= coalesce(p.items, 0) as answers,
+  select not coalesce(p.listed, false) and ` + keptWhile + ` as answers,
          greatest(coalesce(p.items, 0) + coalesce(o.items, 0), 0)::int as items,
          o.changes > 0 as open
     from (select $2::text as key) k left join search_word_projects p on p.project_key = k.key
@@ -230,29 +244,19 @@ owned as materialized (
     from held h join search_items s on s.kind = h.kind and s.id = h.id
    where s.project_key = $2 and ` + relatedTermRowOwn + `
 )` + unread + `,
-counted as materialized (
-  select w.word, w.items from search_word_counts w where w.project_key = $2 and w.word = any($1::text[])
-),
-changed (lexeme, delta) as (
-  select w.word, w.items from counted w
+weighed as materialized (
+  select c.lexeme, sum(c.total) as total, sum(c.own) as own
+    from (
+  select w.word, w.items, 0 from search_word_counts w where w.project_key = $2 and w.word = any($1::text[])
   union all
-  select l.lexeme, (
-    select count(*)::int from (
-      select 1 from search_items s
-       where s.search @@ quote_literal(l.lexeme)::tsquery and s.project_key = $2
-       limit ` + strconv.Itoa(relatedMatchBudget+1) + `) fresh)
-    from unnest($1::text[]) l (lexeme)
-   where (select k.answers and k.open from kept k)
-     and not exists (select from counted w where w.word = l.lexeme)
-  union all
-  select u.lexeme, -1 from owned r cross join lateral unnest(r.held) u (lexeme)` + changes + `
+  select u.lexeme, 0, 1 from owned r cross join lateral unnest(r.held) u (lexeme)` + changes + `
+    ) c (lexeme, total, own)
+   where (select k.answers from kept k)
+   group by c.lexeme
 )
 select null::text, case when k.answers then k.items end from kept k
 union all
-select c.lexeme, greatest(sum(c.delta), 0)::int
-  from changed c
- where (select k.answers from kept k)
- group by c.lexeme`
+select w.lexeme, (` + count + `)::int from weighed w`
 }
 
 var (

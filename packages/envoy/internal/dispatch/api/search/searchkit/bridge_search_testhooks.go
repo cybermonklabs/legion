@@ -92,6 +92,8 @@ var RelatedKeywordStatementForTest = relatedKeywordStatement
 
 const RelatedMatchBudgetForTest = relatedMatchBudget
 
+const RelatedOpenChangesMaxForTest = relatedOpenChangesMax
+
 var RelatedOtherProjectsSQLForTest = relatedOtherProjectsSQL
 
 type RelatedPickFieldsForTest struct {
