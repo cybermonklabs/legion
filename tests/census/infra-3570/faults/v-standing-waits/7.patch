@@ -1,0 +1,11 @@
+Fault: Dispatch keeps a task wait current after it ended while its launch still runs
+Expect: was ended by its own news, yet Dispatch's task workflow read keeps it
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_waits.go b/packages/envoy/internal/dispatch/workflowstore/task_waits.go
+index 2d38fc98e6ad..6cb88dbb5e99 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_waits.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_waits.go
+@@ -28,3 +28,3 @@ func (w *TaskWorkflow) taskWaitCurrent(wait report.TaskWait) bool {
+ 	attempt := w.Attempt(wait.Attempt)
+-	if wait.EndedAt != nil || attempt == nil || attempt.TaskKey != wait.Task || !w.LaunchAllowed(attempt) {
++	if attempt == nil || attempt.TaskKey != wait.Task || !w.LaunchAllowed(attempt) {
+ 		return false

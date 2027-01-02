@@ -1,0 +1,17 @@
+Fault: the daemon's readers take an imported issue's run wait from the import receipt, which keeps it after the wait really ended
+Expect: after the news of the retained wait: read_record shows wait retained-a as current, but it does not stand now
+diff --git a/packages/daemon/internal/projection/project.go b/packages/daemon/internal/projection/project.go
+index 39d43ea4c6e1..b1ebc59920f4 100644
+--- a/packages/daemon/internal/projection/project.go
++++ b/packages/daemon/internal/projection/project.go
+@@ -224,2 +224,10 @@ func render(ctx context.Context, in Inputs, rows stateRows, showIssue func(strin
+ 		for _, run := range issueRuns {
++			if rows.imported[issue.Key] && run.Wait != nil {
++				var receipt record.RunWait
++				if err := in.Tx.QueryRow(ctx, `select run->'declared_wait' from task_workflow_imports i
++					cross join lateral jsonb_array_elements(i.legacy->'runs') as legacy(run)
++					where i.issue = $1 and run->'declared_wait'->>'id' = $2`, issue.Key, run.Wait.ID).Scan(&receipt); err == nil {
++					run.Wait = &receipt
++				}
++			}
+ 			if run.Wait == nil || run.Wait.EndedAt != nil {

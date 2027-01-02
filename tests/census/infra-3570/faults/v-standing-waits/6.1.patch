@@ -1,0 +1,11 @@
+Fault: the daemon's wait view leaves out the reason of the wait
+Expect: after the declarations: read_record gives wait retained-a the reason "", want
+diff --git a/packages/daemon/internal/api/wait.go b/packages/daemon/internal/api/wait.go
+index 683d174a207f..e8006afb2a63 100644
+--- a/packages/daemon/internal/api/wait.go
++++ b/packages/daemon/internal/api/wait.go
+@@ -53,3 +53,3 @@ func WaitViewOf(run record.Run) *WaitView {
+ 		Task: run.Ref.Task().String(), Kind: run.Ref.Kind(), Position: run.Ref.Position(), Attempt: run.Ref.Starts(), Claim: run.Claim,
+-		WaitingOn: wait.WaitingOn, WakeAt: wait.WakeAt.UTC(), DeclaredAt: wait.DeclaredAt.UTC(),
++		WakeAt: wait.WakeAt.UTC(), DeclaredAt: wait.DeclaredAt.UTC(),
+ 		TakenEntry: wait.TakenEntry, TakenDelivery: wait.TakenDelivery}

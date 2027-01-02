@@ -1,0 +1,18 @@
+Fault: Dispatch's task wait read returns only the first wait of the issue
+Expect: after the declarations: Dispatch's task workflow read leaves out the standing wait
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_waits.go b/packages/envoy/internal/dispatch/workflowstore/task_waits.go
+index 2d38fc98e6ad..6f505c47562f 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_waits.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_waits.go
+@@ -40,3 +40,3 @@ func (w *TaskWorkflow) TaskWaits(ctx context.Context, q store.Queryer) ([]report
+ 	}
+-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (report.TaskWait, error) {
++	waits, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (report.TaskWait, error) {
+ 		wait, err := scanTaskWait(row)
+@@ -45,2 +45,6 @@ func (w *TaskWorkflow) TaskWaits(ctx context.Context, q store.Queryer) ([]report
+ 	})
++	if len(waits) > 1 {
++		waits = waits[:1]
++	}
++	return waits, err
+ }

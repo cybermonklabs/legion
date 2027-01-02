@@ -1,0 +1,11 @@
+Fault: the daemon's wait view dates each declaration at the time of the read
+Expect: after the declarations: read_record dates the declaration of wait retained-a at \S+, want the recorded
+diff --git a/packages/daemon/internal/api/wait.go b/packages/daemon/internal/api/wait.go
+index 683d174a207f..85693192aae4 100644
+--- a/packages/daemon/internal/api/wait.go
++++ b/packages/daemon/internal/api/wait.go
+@@ -53,3 +53,3 @@ func WaitViewOf(run record.Run) *WaitView {
+ 		Task: run.Ref.Task().String(), Kind: run.Ref.Kind(), Position: run.Ref.Position(), Attempt: run.Ref.Starts(), Claim: run.Claim,
+-		WaitingOn: wait.WaitingOn, WakeAt: wait.WakeAt.UTC(), DeclaredAt: wait.DeclaredAt.UTC(),
++		WaitingOn: wait.WaitingOn, WakeAt: wait.WakeAt.UTC(), DeclaredAt: time.Now().UTC(),
+ 		TakenEntry: wait.TakenEntry, TakenDelivery: wait.TakenDelivery}

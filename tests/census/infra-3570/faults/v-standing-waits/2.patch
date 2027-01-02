@@ -1,0 +1,10 @@
+Fault: a caller on a contract before step-run waits still receives the issue's waits key
+Expect: after the declarations: /legion/v1/issues/\S+/record answers a caller on contract \d+ with the key "waits"
+diff --git a/packages/daemon/internal/api/contract_20261209015059_step-run-waits.go b/packages/daemon/internal/api/contract_20261209015059_step-run-waits.go
+index 0a6fdc7a4080..f145524bdffa 100644
+--- a/packages/daemon/internal/api/contract_20261209015059_step-run-waits.go
++++ b/packages/daemon/internal/api/contract_20261209015059_step-run-waits.go
+@@ -30,3 +30,2 @@ func withoutRunWaits(issue Issue) (Issue, bool) {
+ 	changed := len(issue.Waits) != 0
+-	issue.Waits = nil
+ 	return issue, changed
