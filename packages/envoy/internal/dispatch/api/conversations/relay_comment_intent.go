@@ -359,7 +359,7 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		target: target, route: target.Target,
 		post: c.post(),
 		body: comment.Body, idempotencyKey: c.Intent.DedupeID, urgency: c.read.Urgency,
-		wanted: wanted, frame: frame, wake: new(deliveryWake(event)), connectedOnly: connectedOnly, directSend: directSend,
+		wanted: wanted, frame: frame, wake: new(model.DeliveryWake(event)), connectedOnly: connectedOnly, directSend: directSend,
 		project: created.Project, throughRoleService: c.throughRoleService,
 		anyPrivate: state.anyPrivate, protected: state.protected, byLimited: state.byLimited,
 	}

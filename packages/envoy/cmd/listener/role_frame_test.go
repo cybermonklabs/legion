@@ -126,6 +126,7 @@ func TestACopiedRoleMessageCarriesEveryFieldAmongManyKeys(t *testing.T) {
 		Supersedes:        "evt-superseded",
 		Urgency:           "high",
 		ExpectsReply:      contracts.ExpectsReplyRequired,
+		Wake:              new(false),
 		GithubEvent:       "issue_comment",
 		GithubBody:        `{"action":"created","comment":{"body":"every field"}}`,
 		GithubBodyOmitted: &contracts.EnvelopeGithubBodyOmitted{

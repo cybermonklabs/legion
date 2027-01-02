@@ -21,6 +21,12 @@ func TestDispatchDeliveriesCarryWake(t *testing.T) {
 	server.Claim(t, holder.ID, role)
 	client := New(server.URL, WithAccountTokenFile(server.AccountTokenFile(t)))
 	wakes := map[string]*bool{"false": new(false), "true": new(true), "absent": nil}
+	// The listener takes a Dispatch post only by a lower-case UUID.
+	posts := map[string]string{
+		"false":  "7e3f1c52-0a4b-4c8e-9d21-5b6a7c8d9e01",
+		"true":   "7e3f1c52-0a4b-4c8e-9d21-5b6a7c8d9e02",
+		"absent": "7e3f1c52-0a4b-4c8e-9d21-5b6a7c8d9e03",
+	}
 	want := map[string]*bool{}
 	var texts []string
 	for _, name := range []string{"false", "true", "absent"} {
@@ -34,7 +40,7 @@ func TestDispatchDeliveriesCarryWake(t *testing.T) {
 		}
 		published := "a role publish with wake " + name
 		if _, err := client.PublishToRole(testwait.Context(t), RolePublishInput{
-			Role: role, Post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: "wake-post-" + name},
+			Role: role, Post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: posts[name]},
 			Message: published, Payload: json.RawMessage(`{}`), IdempotencyKey: "wake-publish-" + name, Wake: wake,
 		}); err != nil {
 			t.Fatalf("publish for role %s with wake %s: %v", role, name, err)

@@ -51,7 +51,7 @@ func refusedWith(answer *ResolvedMention) SendOutcome {
 }
 
 // resolvedDelivery is one delivery that the relay resolved. wake is the wake flag the delivery
-// carries (deliveryWake); nil writes no field, which the recipient reads as wake.
+// carries (model.DeliveryWake); nil writes no field, which the recipient reads as wake.
 type resolvedDelivery struct {
 	project        string
 	private        bool

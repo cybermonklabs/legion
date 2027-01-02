@@ -5,7 +5,6 @@ package delivery_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -14,6 +13,7 @@ func TestDeliveryWakeRule(t *testing.T) {
 	person := model.Actor{Kind: "user", ID: "alice@example.com"}
 	agent := model.Actor{Kind: "session", ID: "ses_wake_agent"}
 	forSession := model.Actor{Kind: "user", ID: "alice@example.com", Act: &model.ActorAct{Session: "ses_wake_acting"}}
+	workflow := model.Actor{Kind: "system", ID: "dispatch-task-workflow"}
 	for _, row := range []struct {
 		name  string
 		event model.Event
@@ -36,8 +36,9 @@ func TestDeliveryWakeRule(t *testing.T) {
 		{name: "an agent's own message", event: model.Event{Type: model.MessageCreated.Type(), Actor: agent}},
 		{name: "an agent's answer to an ask", event: model.Event{Type: model.AskAnswered.Type(), Actor: agent}},
 		{name: "a comment a person's credential wrote for a session", event: model.Event{Type: model.CommentCreated.Type(), Actor: forSession}},
+		{name: "a comment Dispatch's own workflow wrote", event: model.Event{Type: model.CommentCreated.Type(), Actor: workflow}},
 	} {
-		if got := conversations.DeliveryWakeForTest(row.event); got != row.wake {
+		if got := model.DeliveryWake(row.event); got != row.wake {
 			t.Errorf("the wake of %s (%s by %s %s) is %t, want %t", row.name, row.event.Type, row.event.Actor.Kind, row.event.Actor.ID, got, row.wake)
 		}
 	}
