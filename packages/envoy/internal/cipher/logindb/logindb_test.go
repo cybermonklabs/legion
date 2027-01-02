@@ -125,9 +125,10 @@ func TestAMigrationIsDueWhereTheListAndTheDatabaseDiffer(t *testing.T) {
 
 func TestEachDatabaseHasItsOwnId(t *testing.T) {
 	t.Parallel()
-	idOf := func(login *logindb.Database) (id string) {
+	idOf := func(login *logindb.Database) string {
 		t.Helper()
-		require.NoError(t, login.Pool.QueryRow(t.Context(), `select id::text from login_database`).Scan(&id))
+		id, err := login.ID(t.Context())
+		require.NoError(t, err)
 		return id
 	}
 	first, second, older := open(t, storetest.DatabaseURL(t)), open(t, storetest.DatabaseURL(t)), open(t, storetest.DatabaseURL(t))
