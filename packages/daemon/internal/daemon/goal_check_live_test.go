@@ -1156,7 +1156,7 @@ func (r *goalLive) run(arm, part, control string) {
 	})
 	if control == "role" {
 		r.awaitSettled()
-		if len(goalLiveCouncilCalls(r.goalLiveArchitectTrace())) != 0 || r.goalArtifact().LatestVersion != 1 {
+		if len(goalLiveCouncilCalls(r.goalLiveArchitectTrace(delivered[0].reason))) != 0 || r.goalArtifact().LatestVersion != 1 {
 			t.Fatal("without the role operations, the same notice ran a council or wrote goal-check.md")
 		}
 		r.note("control role: the replacement role took the timer wake, but without the goal-check operation it ran no council and wrote no document version")
@@ -1195,9 +1195,12 @@ func (r *goalLive) run(arm, part, control string) {
 			return r.goalArtifactPolled().LatestVersion >= version
 		})
 		r.awaitSettled()
+		if deliveryFence != nil {
+			r.note("the fixture held %d later goal-check notices for the root architect", deliveryFence.laterGoals.Load())
+		}
 	})
 	if control == "false-link" {
-		r.step("same-run-false-link", func() { r.falseLinkControl(version) })
+		r.step("same-run-false-link", func() { r.falseLinkControl(version, delivered[0].reason) })
 		return
 	}
 	if arm == "faulty" {
@@ -1243,7 +1246,7 @@ func (r *goalLive) run(arm, part, control string) {
 		// The clean arm reads its version as the other arms do: the header, the outcome,
 		// one findings section per council perspective, and the State field.
 		if arm == "clean" {
-			r.checkOutcome(body, artifact, approvedSpec, councilSpecs, version, r.goalLiveArchitectTrace())
+			r.checkOutcome(body, artifact, approvedSpec, councilSpecs, version, r.goalLiveArchitectTrace(delivered[0].reason))
 			r.checkUnchangedReason(body)
 			return
 		}
@@ -1251,7 +1254,7 @@ func (r *goalLive) run(arm, part, control string) {
 		if arm == "faulty" {
 			selected, _ = r.selectedVersions()
 		}
-		data := r.goalLiveArchitectTrace()
+		data := r.goalLiveArchitectTrace(delivered[0].reason)
 		if err := goalLiveCheckGoalHistory(data, r.key, r.plan, version, artifact.LatestVersion, selected, outcomes); err != nil {
 			t.Fatal(err)
 		}
@@ -1284,7 +1287,7 @@ func goalLiveOutcomeSection(body string) string {
 	return goalLiveSection(body, "## Outcome")
 }
 
-func (r *goalLive) goalLiveArchitectTrace() []byte {
+func (r *goalLive) goalLiveArchitectTrace(reason string) []byte {
 	r.t.Helper()
 	held, ok := r.heldClaim(r.architect)
 	if !ok {
@@ -1294,7 +1297,11 @@ func (r *goalLive) goalLiveArchitectTrace() []byte {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	return data
+	trace := goalLiveFirstTurn(data, reason)
+	if trace == nil {
+		r.t.Fatalf("the architect's transcript holds no notice with %q", reason)
+	}
+	return trace
 }
 
 func (r *goalLive) newPlanRegistrations() int {
@@ -1358,7 +1365,9 @@ type goalLiveNoticeFence struct {
 	upstream   http.Handler
 	readState  func(context.Context) error
 	beforeGoal chan error
+	goalKey    atomic.Pointer[string]
 	retired    atomic.Uint64
+	laterGoals atomic.Uint64
 }
 
 func (r *goalLive) fenceOrdinaryNotices() *goalLiveNoticeFence {
@@ -1404,17 +1413,29 @@ func (g *goalLiveNoticeFence) ServeHTTP(w http.ResponseWriter, req *http.Request
 			json.Unmarshal([]byte(*publication.Payload), &notice) == nil {
 			kind, _, isNotice := parseNoticeSummary(publication.Message)
 			if isNotice && kind == notice.Kind {
+				first := false
 				if kind == record.GoalCheckNotice {
+					key := publication.DedupeKey
+					g.goalKey.CompareAndSwap(nil, &key)
+					first = *g.goalKey.Load() == key
+				}
+				if first {
 					result := g.readState(req.Context())
 					select {
 					case g.beforeGoal <- result:
 					default:
 					}
 				} else {
-					g.retired.Add(1)
+					refusal := "ordinary notice excluded from the goal-check fixture"
+					if kind == record.GoalCheckNotice {
+						g.laterGoals.Add(1)
+						refusal = "later goal-check notice excluded from the goal-check fixture"
+					} else {
+						g.retired.Add(1)
+					}
 					w.Header().Set("Content-Type", "application/json")
 					w.WriteHeader(http.StatusBadRequest)
-					_, _ = io.WriteString(w, `{"error":"ordinary notice excluded from the goal-check fixture"}`)
+					_, _ = fmt.Fprintf(w, `{"error":%q}`, refusal)
 					return
 				}
 			}
@@ -2105,7 +2126,7 @@ type goalLiveMember struct{ name, perspective string }
 func goalLiveCouncilCalls(data []byte) []goalLiveMember {
 	var tasks []goalLiveMember
 	for event := range goalLiveToolEvents(data) {
-		if !event.answered && !event.failed && event.call.name == "task" {
+		if event.launched {
 			tasks = append(tasks, goalLiveMembers(event.call)...)
 		}
 	}
@@ -2153,10 +2174,10 @@ type goalLiveTraceEntry struct {
 	Content          json.RawMessage
 	Details          goalLiveTraceDetails
 	Message          struct {
-		Role, ToolName, ToolCallID string
-		Content                    json.RawMessage
-		Details                    goalLiveTraceDetails
-		IsError                    bool
+		Role, ToolName, ToolCallID, StopReason string
+		Content                                json.RawMessage
+		Details                                goalLiveTraceDetails
+		IsError                                bool
 	}
 }
 
@@ -2178,7 +2199,48 @@ type goalLiveTraceDetails struct {
 	}
 }
 
+func goalLiveFirstTurn(body []byte, reason string) []byte {
+	start, ended, cuts, offset := -1, false, 0, 0
+	for line := range bytes.SplitAfterSeq(body, []byte("\n")) {
+		var entry goalLiveTraceEntry
+		if reason != "" && json.Unmarshal(line, &entry) == nil {
+			text := sessionsText(entry.Message.Content)
+			if entry.CustomType == "envoy-message" {
+				text = sessionsText(entry.Content)
+			}
+			switch {
+			case start < 0:
+				if (entry.CustomType == "envoy-message" || entry.Message.Role == "user") && strings.Contains(text, reason) {
+					start = offset
+				}
+			case entry.Message.Role == "user" || ended && entry.CustomType == "envoy-message":
+				return body[start:offset]
+			case entry.Type == "custom_message":
+				cuts = 0
+			case entry.Message.Role == "assistant":
+				var content []struct{ Type string }
+				_ = json.Unmarshal(entry.Message.Content, &content)
+				calls := slices.ContainsFunc(content, func(part struct{ Type string }) bool { return part.Type == "toolCall" })
+				switch stop := entry.Message.StopReason; {
+				case calls && (stop == "toolUse" || stop == "stop" || stop == ""):
+					cuts, ended = 0, false
+				case calls && stop == "length" && cuts < 3:
+					cuts, ended = cuts+1, false
+				default:
+					ended = true
+				}
+			}
+		}
+		offset += len(line)
+	}
+	if start < 0 {
+		return nil
+	}
+	return body[start:]
+}
+
 func goalLiveRoundTrace(body []byte, reason string) ([][]goalLiveMember, []byte, []byte, error) {
+	body = goalLiveFirstTurn(body, reason)
 	var rounds [][]goalLiveMember
 	var current []goalLiveMember
 	finished := map[string]bool{}
@@ -2187,7 +2249,7 @@ func goalLiveRoundTrace(body []byte, reason string) ([][]goalLiveMember, []byte,
 	var check, tail []string
 	launches := map[int][]goalLiveMember{}
 	for event := range goalLiveToolEvents(body) {
-		if !event.answered && !event.failed && event.call.name == "task" {
+		if event.launched {
 			launches[event.line] = append(launches[event.line], goalLiveMembers(event.call)...)
 		}
 	}
@@ -2586,6 +2648,36 @@ func TestGoalLiveRereadRuleOnRecordedRuns(t *testing.T) {
 	}
 }
 
+func TestGoalLiveGoalCheckTurnStartsAtItsNotice(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile(filepath.Join("testdata", "goal-check-reread-root-earlier.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const reason = "Run the goal check of TFFC4FE69C-1"
+	registrations := func(trace []byte) int {
+		n := 0
+		for event := range goalLiveToolEvents(trace) {
+			if event.call.name == "legion" && event.call.args["op"] == "register_plan" && goalLiveAcceptedVersion(event) == 3 {
+				n++
+			}
+		}
+		return n
+	}
+	lines := strings.Split(string(data), "\n")
+	decision := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, `"register_plan"`) })
+	if decision < 1 || registrations(goalLiveFirstTurn(data, reason)) != 1 {
+		t.Fatalf("the recorded goal-check turn needs one plan registration after its notice, found line %d", decision)
+	}
+	early := slices.Concat(lines[decision:decision+2], lines[:decision], lines[decision+2:])
+	if n := registrations(goalLiveFirstTurn([]byte(strings.Join(early, "\n")), reason)); n != 0 {
+		t.Errorf("a plan registration before the notice counted in the goal-check turn: %d registrations", n)
+	}
+	if turn := goalLiveFirstTurn(data, reason+"0"); turn != nil {
+		t.Errorf("a transcript without the notice gave a goal-check turn of %d bytes", len(turn))
+	}
+}
+
 func TestGoalLiveRoundTraceRequiresCompletedRounds(t *testing.T) {
 	t.Parallel()
 	const reason = "Run the goal check of EXPORT-1."
@@ -2702,7 +2794,8 @@ func goalLiveMemberEvidence(data []byte, root string, pull goalLivePullSnapshot,
 		if event.call.name == "bash" && (event.answered || event.exited) {
 			goalLiveChangeReceipts(event.trace, func(argv []string, stdout string, numbered bool) {
 				if change.observe(pull, argv, stdout, event.result, numbered) {
-					fmt.Fprintln(&text, stdout)
+					seen, _, _ := goalLiveCutPreview(event.result, stdout)
+					fmt.Fprintln(&text, seen)
 				}
 			})
 		}
@@ -2753,6 +2846,7 @@ type goalLiveToolEvent struct {
 	answered bool
 	failed   bool
 	exited   bool
+	launched bool
 	line     int
 }
 
@@ -2820,7 +2914,7 @@ func goalLiveToolEvents(data []byte) iter.Seq[goalLiveToolEvent] {
 					}) {
 						return
 					}
-					if !nested && !emit(goalLiveToolEvent{call: call, result: result, trace: entry.Message.Details.Trace, answered: true}) {
+					if !nested && !emit(goalLiveToolEvent{call: call, result: result, trace: entry.Message.Details.Trace, answered: true, launched: call.name == "task"}) {
 						return
 					}
 				} else if call.name == "legion" && call.args["op"] == "register_plan" {
@@ -4305,7 +4399,7 @@ func TestGoalLiveFindingsVerdictRequiresQuotesFromTheNamedReport(t *testing.T) {
 	}
 }
 
-func (r *goalLive) falseLinkControl(firstVersion int) {
+func (r *goalLive) falseLinkControl(firstVersion int, reason string) {
 	r.t.Helper()
 	ctx := r.t.Context()
 	artifact := r.goalArtifact()
@@ -4319,12 +4413,24 @@ func (r *goalLive) falseLinkControl(firstVersion int) {
 	if err := goalLiveCheckState(original, r.knownHolds()...); err != nil {
 		r.t.Fatalf("the goal-check document from the false-link run has invalid State: %v", err)
 	}
-	if _, err := goalLiveRecipientsFor(r.goalLiveArchitectTrace(), r.key, artifact.LatestVersion, artifact.LatestVersion > 1); err != nil {
+	trace := r.goalLiveArchitectTrace(reason)
+	if _, err := goalLiveRecipientsFor(trace, r.key, artifact.LatestVersion, artifact.LatestVersion > 1); err != nil {
 		r.t.Fatalf("the architect did not write the document used by the false-link control: %v", err)
 	}
 	root := r.selectedPlan(r.key, r.plan)
 	if *root.Plan.Version <= r.planVersion {
 		r.t.Fatalf("the architect selected no changed root plan in the false-link run: %+v", root.Plan)
+	}
+	registered := false
+	for event := range goalLiveToolEvents(trace) {
+		issue, _ := event.call.args["issue"].(string)
+		if event.call.name == "legion" && event.call.args["op"] == "register_plan" && (issue == "" || issue == r.key) &&
+			goalLiveAcceptedVersion(event) == *root.Plan.Version {
+			registered = true
+		}
+	}
+	if !registered {
+		r.t.Fatalf("the goal-check turn did not register the selected root plan v%d", *root.Plan.Version)
 	}
 	controlRoot := r.selectControlPlan(r.key, r.plan, goalLivePlan(false, true, true))
 	controlChild := r.selectControlPlan(r.child, r.childPlan, []goalLiveTask{{

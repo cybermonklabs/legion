@@ -94,7 +94,7 @@ func goalLiveEvalEvents(cells []goalLiveEvalCell, yield func(goalLiveToolEvent) 
 				if op.HasError || op.Error != "" || len(taskCalls) == 0 {
 					continue
 				}
-				if !yield(goalLiveToolEvent{call: taskCalls[0]}) {
+				if !yield(goalLiveToolEvent{call: taskCalls[0], launched: true}) {
 					return false
 				}
 				taskCalls = taskCalls[1:]
@@ -104,7 +104,7 @@ func goalLiveEvalEvents(cells []goalLiveEvalCell, yield func(goalLiveToolEvent) 
 				}
 				agents[op.ID] = true
 				call := sessionsCall{name: "task", args: map[string]any{"name": op.ID, "agent": op.Agent}}
-				if !yield(goalLiveToolEvent{call: call}) {
+				if !yield(goalLiveToolEvent{call: call, launched: true}) {
 					return false
 				}
 			case "run":
@@ -180,7 +180,7 @@ func goalLiveWaitRead(call sessionsCall, result, displayed string) (goalLiveTool
 		return goalLiveToolEvent{}, false
 	}
 	result = strings.TrimSuffix(result, "\n\nRan in a copy of the busy session shell; changes here won't persist.")
-	if body := strings.TrimRight(result, "\n"); body == "" || !strings.Contains(displayed, body) {
+	if body := strings.TrimRight(result, "\n"); body == "" || !goalLiveShown(displayed, body) {
 		return goalLiveToolEvent{}, false
 	}
 	return goalLiveToolEvent{call: call, argv: strings.Fields(command), result: result, answered: true}, true
