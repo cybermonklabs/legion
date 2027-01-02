@@ -67,7 +67,7 @@ const { values, positionals } = parseArgs({
   options: {
     binaries: text,
     settings: text,
-    mail: { ...text, default: "open" },
+    mail: { ...text, default: "listener" },
     "without-plugins": { type: "boolean" },
     program: { ...text, default: "omp" },
     model: { ...text, default: process.env.MODEL_GATEWAY_URL ?? "http://127.0.0.1:1" },
