@@ -541,6 +541,15 @@ func (r *joinedMergeRig) requireWaiting(failure string, ids ...string) {
 	}
 }
 
+func (r *joinedMergeRig) requireOnlyNamedMergers() {
+	r.t.Helper()
+	for _, slot := range r.view().Tasks {
+		if slot.Role == string(claim.RoleMerger) && (slot.Ready || slot.LaunchReady || slot.Attempt != "") && !slices.Contains([]string{"m", "deliver", "deliver-e"}, slot.ID) {
+			r.t.Fatalf("an unnamed delivery launched a merger: %+v", slot)
+		}
+	}
+}
+
 func joinedMergeAttempts(view dispatch.WorkflowSnapshot, id string) (attempts, launches int) {
 	for _, attempt := range view.Attempts {
 		if attempt.Definition.ID == id {

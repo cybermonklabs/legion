@@ -60,6 +60,7 @@ func TestANamedMergeHoldsOnlyItsConsumersAndEachConsumerStartsOnceOnTheResultItN
 	heads := map[string]string{}
 	reports := map[string]report.Receipt{}
 	heads["a"], reports["a"] = r.finish("a", a)
+	r.requireOnlyNamedMergers()
 	bBranch := r.startOn(b)
 	heads["b"] = r.repo.Commit(t, bBranch, map[string]string{"b.txt": "b\n"}, "Implement b")
 	if !joinedMergePreparesPull(b, true) {
@@ -139,12 +140,8 @@ func TestANamedMergeHoldsOnlyItsConsumersAndEachConsumerStartsOnceOnTheResultItN
 	useG := r.startOnInput("use-g", "g", dispatch.WorkflowDependencyInput{Attempt: reports["g"].Run, Revision: heads["g"], Evidence: reports["g"].ID})
 	r.finish("use-g", useG)
 
+	r.requireOnlyNamedMergers()
 	view := r.view()
-	for _, slot := range view.Tasks {
-		if slot.Role == string(claim.RoleMerger) && (slot.Ready || slot.Attempt != "") && !slices.Contains([]string{"m", "deliver", "deliver-e"}, slot.ID) {
-			t.Fatalf("an unnamed delivery launched a merger: %+v", slot)
-		}
-	}
 	state := r.closeState()
 	for _, id := range []string{"g", "a", "c", "f", "d"} {
 		if state.missingDelivery(id) {
