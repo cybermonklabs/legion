@@ -18,7 +18,9 @@
 # updates the ConfigMap and restarts the server's container in the same pod, which keeps /data;
 # a commit whose src/ tree equals the live one changes neither; only a change of the rendered
 # server-job.yaml (the image, the entry or any other field; the Job carries its SHA-256), or a
-# failed Job, replaces the Job and its pod.
+# failed Job, replaces the Job and its pod. A ConfigMap that holds another archive than the chosen
+# one is applied whether or not the server restarts (each new build Job and the server's next start
+# read it), and the deploy succeeds only once the server pod both mounts and runs the chosen archive.
 # Last, dispatch/deploy-dispatch.sh gives the service the same URL in cluster dispatch, where Legion
 # issue pods run (CODEGRAPH_QUERY_DISPATCH_CONTEXT= with an empty value skips it).
 set -euo pipefail
@@ -108,18 +110,19 @@ live_pod() { local names; names=$(kc get pods -l "$SELECTOR" --field-selector=st
 # annotations, its Failed condition status, and this deploy's "image entry template-sha256".
 job_action() { if [ -z "$1" ]; then echo create; elif [ "$3" = True ]; then echo "replace: the Job failed"; elif [ "$2" != "$4" ]; then echo "replace: its image, entry or template differs (live: $2; new: $4)"; else echo update; fi; }
 
-# Waits up to 15 minutes until a live server pod is Ready (its /healthz probe passes) and runs the
-# code $sha; prints that pod's name.
+# Waits up to 15 minutes until a live server pod is Ready (its /healthz probe passes), runs the code $sha and mounts
+# the ConfigMap of the code $sha; prints that pod's name.
 wait_ready() {
-  local deadline=$(( $(date +%s) + 900 )) pod ready running
+  local deadline=$(( $(date +%s) + 900 )) pod ready running='' mounted=''
   while :; do
     pod=$(live_pod)
     if [ -n "$pod" ]; then
       ready=$(kc get pod "$pod" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')
       running=$(kc exec "$pod" -c server -- cat /opt/codegraph-query/.code.sha256 2>/dev/null || true)
-      if [ "$ready" = True ] && [ "$running" = "$sha" ]; then echo "$pod"; return 0; fi
+      mounted=$(kc exec "$pod" -c server -- cat /code-archive/code.sha256 2>/dev/null || true)
+      if [ "$ready" = True ] && [ "$running" = "$sha" ] && [ "$mounted" = "$sha" ]; then echo "$pod"; return 0; fi
     fi
-    [ "$(date +%s)" -lt "$deadline" ] || { kc get pods -l "$SELECTOR" -o wide >&2; die "no Ready server pod with code $sha after 15 minutes"; }
+    [ "$(date +%s)" -lt "$deadline" ] || { kc get pods -l "$SELECTOR" -o wide >&2; die "no Ready server pod that runs and mounts code $sha after 15 minutes (last seen: runs ${running:-nothing}, mounts ${mounted:-nothing})"; }
     sleep 10
   done
 }
@@ -167,8 +170,14 @@ else
   if [ -n "$pod" ] && [ "$(code_action "$live_tree" "$tree" "$live_sha" "$running")" = keep ]; then
     echo "deploy.sh: live code commit $live_commit has the same served tree (src/ $tree) as $commit; the ConfigMap and the server stay as they are" >&2
     sha=$live_sha commit=$live_commit
-  elif [ -n "$pod" ] && [ "$running" != "$sha" ]; then
+  fi
+  # The ConfigMap, on its own: an interrupted deploy (or a hand edit) can leave it on another archive than the server's,
+  # which the server's next start and each new build Job would read.
+  if [ "$live_sha" != "$sha" ]; then
+    echo "deploy.sh: ConfigMap codegraph-query-code holds code ${live_sha:-nothing}; applying code $sha" >&2
     apply -f "$work/code-configmap.yaml"
+  fi
+  if [ -n "$pod" ] && [ "$running" != "$sha" ]; then
     # The kubelet swaps a mounted ConfigMap within about a minute; wait for it, then restart the
     # server container (SIGTERM to its shell), which unpacks the new code in the same pod.
     deadline=$(( $(date +%s) + 300 ))
@@ -178,14 +187,12 @@ else
     done
     echo "deploy.sh: restarting the server container of $pod for code $sha" >&2
     kc exec "$pod" -c server -- kill -TERM 1
-  elif [ -z "$pod" ]; then
-    # No live pod (the Job is between pods): the next pod reads the ConfigMap as it starts.
-    apply -f "$work/code-configmap.yaml"
   fi
+  # With no live pod (the Job is between pods), the next pod reads the ConfigMap as it starts.
 fi
 
 pod=$(wait_ready)
-echo "deploy.sh: $pod is Ready with code $commit (sha256 $sha)" >&2
+echo "deploy.sh: $pod is Ready; it runs and mounts code $commit (sha256 $sha)" >&2
 kc get pods -l "$SELECTOR" -o wide
 # The same address in cluster dispatch, for Legion issue pods (dispatch/deploy-dispatch.sh).
 "$here/dispatch/deploy-dispatch.sh"
