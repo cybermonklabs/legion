@@ -11,6 +11,7 @@ go_library(
     srcs = [
         "acceptance.go",
         "attestations.go",
+        "continued_runs.go",
         "issue_plans.go",
         "listed_native_step_keys.go",
         "listed_native_steps.go",
@@ -106,6 +107,7 @@ go_test(
         "native_runs_plan_test.go",
         "plans_join_test.go",
         "plans_oracle_test.go",
+        "plans_over_graph_test.go",
         "plans_test.go",
         "pull_request_acceptance_test.go",
         "pull_request_attestations_test.go",

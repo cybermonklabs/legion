@@ -34,7 +34,7 @@ describe.skipIf(!dispatchStackEnabled)(
     async function requestApproval(specArtifactID: string): Promise<string> {
       const opened = await asMachine<OpenedApprovalRequest>(
         "POST",
-        `/api/v1/artifacts/${specArtifactID}/approval-requests`,
+        `/api/v2/artifacts/${specArtifactID}/approval-requests`,
         { actor: { kind: "session", id: SESSION }, include_verification: true }
       );
       if (opened.ask === null) throw new Error("the approval request opened no ask");
