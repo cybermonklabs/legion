@@ -1,5 +1,6 @@
 module protocol_driver {
   import protocol_state.* from "./protocol_state"
+  export protocol_state.* // Quint 0.35.0 needs this export: README, "Files and modules".
   action acquire(d: str): bool = all {
     drvPhase.get(d) == "idle",
     not(leaseLive),

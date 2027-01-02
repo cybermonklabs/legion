@@ -29,6 +29,5 @@ var RoutePostArtifactsIdRestores = core.DeclareRow(func(s *core.Server) core.Rou
 			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, deletedKindRefusal,
 			{Condition: apicode.RestoreWithheld, Code: apicode.RestoreNotAvailable},
 		},
-		RefusalForm: routing.RefusalProblem,
 	}
 })

@@ -1,6 +1,6 @@
 --- a/tests/models/agentsession/protocol_executor.qnt
 +++ b/tests/models/agentsession/protocol_executor.qnt
-@@ -446,7 +446,7 @@
+@@ -447,7 +447,7 @@
    // or a revoked ticket refuses it.
    action claimLaunch(t: Process): bool = all {
      reservedLaunch.contains(t),

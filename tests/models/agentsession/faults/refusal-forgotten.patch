@@ -1,6 +1,6 @@
 --- a/tests/models/agentsession/protocol_stop.qnt
 +++ b/tests/models/agentsession/protocol_stop.qnt
-@@ -138,7 +138,7 @@
+@@ -139,7 +139,7 @@
    action completeRefused: bool = all {
      stopPending, completing,
      pendingStops' = pendingStops, stopCount' = stopCount, stopCut' = stopCut, childrenDone' = childrenDone, completing' = false,

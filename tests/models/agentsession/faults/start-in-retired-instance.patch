@@ -1,6 +1,6 @@
 --- a/tests/models/agentsession/protocol_executor.qnt
 +++ b/tests/models/agentsession/protocol_executor.qnt
-@@ -5,7 +5,7 @@
+@@ -6,7 +6,7 @@
    def newestWith(cmd: Cmd): int = max(cmd.epoch, newest)
  
    def nextGeneration(i: int): int = if (reaperAlive.get(i)) gen.get(i) else gen.get(i) + 1

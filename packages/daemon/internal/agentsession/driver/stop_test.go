@@ -669,11 +669,11 @@ func TestAReconcileAfterAFailedRunEndsTheCallWithItsKeptProof(t *testing.T) {
 // already handed the attempt's consumed right off to the helper its reaper named, so the right is
 // closed as a handoff and the incarnation owes evidence for it. While the kept proof cannot be
 // written, a stop stays pending with the incarnation owing evidence, and no stop_complete is
-// written. Once the log takes writes again, the stop path's EndProcesses ends the call with the
-// kept proof: that proof does not discharge the handoff, and the driver's result stays the call's
-// one result. This rig's incarnation is fence_only, so the stop then completes at the fence of the
-// old boot, once. The drain that an open outside right holds for an incarnation with group evidence
-// is checked at the log by TestAProvenNotStartedClosesTheRightAPendingStopWaitsOn.
+// written. Once the log takes writes again, the stop path's EndProcesses settles the kept proof:
+// that proof does not discharge the handoff, and the driver's result stays the call's one result.
+// This rig's incarnation is fence_only, so the stop then completes at the fence of the old boot,
+// once, with the handoff kept. The log's side of a consumed right under a pending stop is checked
+// by TestAProvenNotStartedLeavesTheRightAPendingStopWaitsOn.
 func TestAStopAfterMayHaveRunWaitsOnTheHandedOffRight(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, rigOptions{lease: 2 * time.Second, evidence: "fence_only", deferRegistration: true})
@@ -717,9 +717,13 @@ func TestAStopAfterMayHaveRunWaitsOnTheHandedOffRight(t *testing.T) {
 		t.Fatal("the stop completed while the handoff owed evidence")
 	}
 
+	asked := log.ended.Load()
 	log.refuse.Store(false)
 	if _, err := r.exec.EndProcesses(ctx, command.EndProcesses{Session: sid, RequestSeq: request}); !errors.Is(err, command.ErrNoEvidence) {
 		t.Fatalf("EndProcesses answered %v; want ErrNoEvidence from a fence_only incarnation", err)
+	}
+	if log.ended.Load() <= asked {
+		t.Fatal("no not_started write was asked for once the log took writes again; the stop path did not settle the kept proof")
 	}
 	if got := rights(); !slices.Equal(got, []string{"closed/handoff"}) {
 		t.Fatalf("after the stop path the call's rights are %v; want the handoff kept, not discharged by the executor's proof", got)
@@ -744,5 +748,8 @@ func TestAStopAfterMayHaveRunWaitsOnTheHandedOffRight(t *testing.T) {
 	}
 	if completions != 1 {
 		t.Fatalf("the log holds %d stop completions; want one", completions)
+	}
+	if got := rights(); !slices.Equal(got, []string{"closed/handoff"}) {
+		t.Fatalf("after the fence completed the stop the call's rights are %v; want the handoff kept", got)
 	}
 }

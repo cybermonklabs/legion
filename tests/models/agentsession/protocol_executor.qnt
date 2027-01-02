@@ -1,5 +1,6 @@
 module protocol_executor {
   import protocol_state.* from "./protocol_state"
+  export protocol_state.* // Quint 0.35.0 needs this export: README, "Files and modules".
   def stale(cmd: Cmd): bool = cmd.epoch < newest
 
   def newestWith(cmd: Cmd): int = max(cmd.epoch, newest)
