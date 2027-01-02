@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-const threadFollowsLeaveMigration = "20270102034000_thread_follows_leave_the_key_fill"
+const threadFollowsLeaveMigration = "20270102034217_thread_follows_leave_the_key_fill"
 
 var droppedAfterLeaving = map[string]struct{ like, left string }{
 	"comment_thread_follows": {like: "comment_mentions", left: threadFollowsLeaveMigration},

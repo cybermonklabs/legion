@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const threadFollowsDroppedVersion = 20270102035500
+const threadFollowsDroppedVersion = 20270102035541
 
 func TestNothingOfTheDatabaseNamesTheTableOfThreadFollows(t *testing.T) {
 	t.Parallel()

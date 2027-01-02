@@ -1,4 +1,4 @@
--- 20270102035500_drop_comment_thread_follows.up.sql: who follows a thread is a link of the graph, and the table that held it goes.
+-- 20270102035541_drop_comment_thread_follows.up.sql: who follows a thread is a link of the graph, and the table that held it goes.
 --
 -- The table points to comments, so its drop takes ACCESS EXCLUSIVE on comments too, for a catalog-only change. At each
 -- try the migration first waits half a second at most for comments alone, and then does not wait for the table that goes. So a
