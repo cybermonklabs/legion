@@ -7,24 +7,26 @@ import { useErrorControl } from "../../components/PageError";
 import { textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { useDocumentTitle } from "./useDocumentTitle";
 
-export function NotFoundPage({
-  backTo = "/",
-  backLabel = "Back to inbox",
-  detail = "That link doesn't match a page in Dispatch.",
-  reads = [],
-  title = "Page not found",
-}: {
+interface NotFoundWords {
   backLabel?: string;
   backTo?: string;
   detail?: string;
   reads?: readonly PageRead[];
   title?: string;
-} = {}): ReactNode {
-  useDocumentTitle("Not found · Dispatch");
+}
+
+export function NotFoundView({
+  backTo = "/",
+  backLabel = "Back to inbox",
+  detail = "That link doesn't match a page in Dispatch.",
+  heading: Heading,
+  reads = [],
+  title = "Page not found",
+}: NotFoundWords & { heading: "h1" | "h2" }): ReactNode {
   const back = useErrorControl(reads);
   return (
     <section>
-      <h1 className="mb-2 text-xl font-semibold">{title}</h1>
+      <Heading className="mb-2 text-xl font-semibold">{title}</Heading>
       <p className={textSecondaryOnCanvas}>{detail}</p>
       <div className="mt-4 flex">
         <ButtonLink ref={back} render={<Link to={backTo} />} variant="primary">
@@ -33,4 +35,9 @@ export function NotFoundPage({
       </div>
     </section>
   );
+}
+
+export function NotFoundPage(words: NotFoundWords): ReactNode {
+  useDocumentTitle("Not found · Dispatch");
+  return <NotFoundView {...words} heading="h1" />;
 }

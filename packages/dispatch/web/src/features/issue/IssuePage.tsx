@@ -34,7 +34,12 @@ import { type FirstLoadTrigger, firstLoadTrigger, startFirstLoad } from "../../l
 import { useNavigationState, usePageAddress } from "../../lib/page-address";
 import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../../lib/readers-place";
 import { textMutedOnCanvas } from "../../theme/classes";
-import { dangerText, dockedRoom, textPrimaryOnCanvas } from "../../theme/shell-classes";
+import {
+  borderStrong,
+  dangerText,
+  dockedRoom,
+  textPrimaryOnCanvas,
+} from "../../theme/shell-classes";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
 import type { IssueDocumentAddress } from "../conversation/ConversationCards";
@@ -62,7 +67,8 @@ import {
 } from "../refs/page-routes";
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import { buildReferencePath, documentRoute } from "../refs/routes";
-import { NotFoundPage } from "../shell/NotFoundPage";
+import { DismissNotice, FootNotice } from "../shell/FootNotice";
+import { NotFoundPage, NotFoundView } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { VerificationTab } from "../verification/VerificationTab";
@@ -138,6 +144,35 @@ const itemNoun: Record<ItemRoute["kind"], string> = {
   message: "Message",
 };
 
+type FailedRead = Extract<ItemLanding, { kind: "unavailable" }>;
+
+function ItemReadError({ landing, noun }: { landing: FailedRead; noun: string }): ReactNode {
+  return <PageError message={`Couldn't load this ${noun.toLowerCase()}.`} reads={[landing.read]} />;
+}
+
+function ItemReadNotice(read: { landing: FailedRead; noun: string }): ReactNode {
+  const [dismissed, setDismissed] = useState(false);
+  return dismissed ? null : (
+    <FootNotice className={`flex items-center justify-between gap-3 ${borderStrong}`} layer="read">
+      <ItemReadError {...read} />
+      <DismissNotice onDismiss={() => setDismissed(true)} />
+    </FootNotice>
+  );
+}
+
+const missingWords = (route: ItemRoute) => {
+  const noun = itemNoun[route.kind];
+  return {
+    backLabel: `Back to ${route.key}`,
+    backTo: `/issues/${route.key}`,
+    detail: `That link doesn't name ${route.kind === "ask" ? "an" : "a"} ${noun.toLowerCase()} on ${route.key} — it may have been deleted.`,
+    title: `${noun} not found`,
+  };
+};
+
+const readsOfMissing = ({ read }: Extract<ItemLanding, { kind: "missing" }>) =>
+  read === undefined ? [] : [read];
+
 function ItemLandingFailure({
   landing,
   route,
@@ -145,18 +180,10 @@ function ItemLandingFailure({
   landing: Extract<ItemLanding, { kind: "missing" | "unavailable" }>;
   route: ItemRoute;
 }): ReactNode {
-  const noun = itemNoun[route.kind];
   if (landing.kind === "missing") {
-    return (
-      <NotFoundPage
-        backLabel={`Back to ${route.key}`}
-        backTo={`/issues/${route.key}`}
-        reads={landing.read === undefined ? [] : [landing.read]}
-        detail={`That link doesn't name ${route.kind === "ask" ? "an" : "a"} ${noun.toLowerCase()} on ${route.key} — it may have been deleted.`}
-        title={`${noun} not found`}
-      />
-    );
+    return <NotFoundPage {...missingWords(route)} reads={readsOfMissing(landing)} />;
   }
+  const noun = itemNoun[route.kind];
   return (
     <section>
       <h1
@@ -166,7 +193,7 @@ function ItemLandingFailure({
         Couldn&apos;t load this {noun.toLowerCase()}
       </h1>
       <div className="mt-2">
-        <PageError message={`Couldn't load this ${noun.toLowerCase()}.`} reads={[landing.read]} />
+        <ItemReadError landing={landing} noun={noun} />
       </div>
     </section>
   );
@@ -623,12 +650,8 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     queried !== undefined && queriedSettles
       ? queriedLanding(route, queried, landing, itemTab, issue.data)
       : undefined;
-  const queriedAbsent =
-    queried !== undefined &&
-    queriedSettles &&
-    (landing?.kind === "missing" || landing?.kind === "unavailable")
-      ? landing
-      : undefined;
+  const queriedFailure = queriedSettles && landing?.kind === "unavailable" ? landing : undefined;
+  const queriedMissing = queriedSettles && landing?.kind === "missing";
   if (
     route.kind === "issue" &&
     conversationTree === true &&
@@ -702,7 +725,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const sectionClass =
     activeTab === "threads" ? "flex min-h-0 flex-1 flex-col" : footShown ? "min-h-dvh" : undefined;
   const composerDocked =
-    queriedAbsent === undefined && activeTab === "conversation" && conversationTree === false;
+    !queriedMissing && activeTab === "conversation" && conversationTree === false;
   const foot = (
     <div className={composerDocked ? `${dockedRoom} pb-(--docked-room)` : undefined}>
       <IssueFootReferences
@@ -749,7 +772,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       />
     </>
   );
-  if (queried !== undefined && queriedAbsent !== undefined) {
+  if (queried !== undefined && queriedMissing) {
     return (
       <>
         <section className={sectionClass} ref={page}>
@@ -760,7 +783,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             key="absent"
             shown
           >
-            <ItemLandingFailure landing={queriedAbsent} route={queried} />
+            <NotFoundView {...missingWords(queried)} heading="h2" reads={readsOfMissing(landing)} />
           </KeptPanel>
         </section>
         {foot}
@@ -1010,6 +1033,13 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     <>
       {views}
       {foot}
+      {queried !== undefined && queriedFailure !== undefined ? (
+        <ItemReadNotice
+          key={`${queried.kind}/${queried.id}`}
+          landing={queriedFailure}
+          noun={itemNoun[queried.kind]}
+        />
+      ) : null}
     </>
   );
 }

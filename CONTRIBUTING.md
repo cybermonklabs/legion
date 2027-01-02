@@ -82,7 +82,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   So what these rules say of one place holds for the other, and a package that moves between them takes its tests along in one change.
   A change in `packages/envoy` outside `packages/envoy/infra`, or in `dispatch/internal`, runs the vets of both modules where both exist, since each imports packages of the other.
 
-- On a pull request, the selector also selects each small test of `packages/dispatch`, and each test that `GRAPH_TESTS` in the comparison base's `.github/scripts/ci-required.py` names, that reads a changed file in Bazel's graph of those tests' inputs at the comparison base, also where the path goes through targets of another repository.
+- On a pull request, the selector also selects each small test of `packages/dispatch`, and each test that `GRAPH_TESTS` or `DISTANT_TESTS` in the comparison base's `.github/scripts/ci-required.py` names, that reads a changed file in Bazel's graph of those tests' inputs at the comparison base, also where the path goes through targets of another repository.
   `GRAPH_TESTS` names `//packages/daemon/cmd/legiond:legiond_test`, which reads the daemon's `go.mod` and `go.sum` and builds the daemon's packages, and the route censuses that `ROUTE_CENSUSES` names.
   An added file counts as a change to each target of its package, a changed, added or deleted `BUILD` file as a change to each target of the package that holds its directory before the change and of the one that holds it after, and a changelog entry as no change.
   A changed `.bzl` file that a package of that graph loads selects every one of these tests, and so does a changed file that Bazel reads outside the packages of the graph: a module file, a Bazel or Go module file, a file that a module file, a module extension or a repository rule names, or a file that a repository rule read, except a Go file that only `@legion_vet_tags` read.
@@ -91,8 +91,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   CI, `.github/scripts/train-medium.sh` and `bazel/full-suite.sh` take the newest published `legion-envoy` release whose commit is at least a day older than the tested one, or the release that the pins name where that one is newer (`.github/actions/setup-bazel/day-old-release.sh`).
   A CI job whose search for it fails, and any other run, take the release that the pins name.
   Each test that `DISPATCH_TEST_INPUTS` names for a tree must read that tree in the graph, each test that `GRAPH_FILE_READERS` names for a file must read that file, each test that `GRAPH_TESTS` names and each target that `GRAPH_GAPS` names must be in the graph, and a repository rule must read each file that `GRAPH_GAPS` names.
-  Where one does not, the selection prints an error and selects every small test of `packages/dispatch` and each test of `GRAPH_TESTS`.
-  The graph's query takes the tests of `GRAPH_TESTS` by name from those of their packages that the comparison base holds, so a label or a package that the base lacks leaves its test out of the graph and does not fail the query.
+  Where one does not, the selection prints an error and selects every small test of `packages/dispatch` and each test of `GRAPH_TESTS` and `DISTANT_TESTS`.
+  The graph's query takes the tests of `GRAPH_TESTS` and `DISTANT_TESTS` by name from those of their packages that the comparison base holds, so a label or a package that the base lacks leaves its test out of the graph and does not fail the query.
 
 - `.github/workflows/dispatch-graph.yaml` keeps the graph of each commit of `main` under the key of the commit's inputs of the graph and the commit, and then fails where a row does not hold.
   The key holds each path of the tree with its mode, and the content of the Bazel files, the Go module files, the files that the module files, a module extension or a repository rule name, and `ci-required.py`.
@@ -109,6 +109,14 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   So does a label that a change adds to `GRAPH_TESTS` and that names no such test.
   Without such a test, each later selection prints that error and selects every test of the graph.
   The comparison base's selector reads those labels from the tested `ci-required.py` without running it, so `GRAPH_TESTS` stays `{LEGIOND_TEST, *ROUTE_CENSUSES}`, each assigned once as a literal and changed by no other statement.
+
+- `DISTANT_TESTS` names small tests that judge what packages other than their own hold, such as a census of the Go module or the check of a contract, and that a change elsewhere has turned red on `main`.
+  A change that reaches one in that graph runs it, with each of its shards, before the merge.
+  The required `ci` job does not run every small test that a change reaches, because a package that much of a module imports reaches thousands.
+  Each test of the list costs that job up to a second on a change that reaches it, so the list holds at most 30 tests, and each runs for about half a minute at most.
+  When a pull request with a green `ci` turns such a test red on `main`, add the test's label with the repair.
+  A change that removes or renames one fails the selection: first merge a selector that no longer names it.
+  `.github/workflows/dispatch-graph.yaml` fails where the graph of `main` holds no small test at a label of the list.
 
 - `RELATED_TESTS` in the comparison base's `.github/scripts/ci-required.py` names the tests that the selector guards against removal.
   The selector compares each of them that a change selects and, for a change to a `.bzl` file, all of them, without running those that the change does not select.
