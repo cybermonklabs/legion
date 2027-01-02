@@ -20,6 +20,7 @@ export function dispatch_read() {
       "Use issue alone for its summary, or add artifact to summarize one document. Project alone lists documents not attached to an issue. " +
       "Add artifact to project for one document. Use ref to name a specific item. " +
       "Use comment alone to read a comment thread or a direct conversation by its root ID. " +
+      "A message is stored as a comment with the same ID, so comment reads it too. " +
       "Documents lists artifacts. Progress shows completed and total spec checkboxes, including nested ones, and direct children. " +
       "Priority shows the resolved level, with (from KEY) only if inherited. No resolved priority means no line. " +
       "Coverage reports missing checks for marked requirements other than proposals. Once there is a plan, it also reports missing plan tasks. " +

@@ -3,7 +3,7 @@
 # must fail: TestALookCutsWhatARowNamesAndNothingElse
 --- a/packages/envoy/internal/cipher/closer/look.go
 +++ b/packages/envoy/internal/cipher/closer/look.go
-@@ -202,7 +202,7 @@
+@@ -230,7 +230,7 @@
  type connection struct {
  	ID           uint64    `json:"cid"`
  	Start        time.Time `json:"start"`

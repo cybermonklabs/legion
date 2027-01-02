@@ -215,20 +215,29 @@ func checkStore(root string, base *changeBase, store migrationStore, stdout io.W
 }
 
 func leaveOutRenumbered(files fstest.MapFS, head []pgmigrate.Migration) []string {
-	kept := make(map[string]bool, len(head))
+	title := func(file string) string {
+		_, after, _ := strings.Cut(file, "_")
+		return after
+	}
+	ofVersion, inBase := map[string][]string{}, map[string]bool{}
+	for name := range files {
+		file := path.Base(name)
+		inBase[file] = true
+		if version, _, ok := strings.Cut(file, "_"); ok && strings.HasSuffix(name, ".up.sql") {
+			ofVersion[version] = append(ofVersion[version], name)
+		}
+	}
+	kept, added := make(map[string]bool, len(head)), map[string]bool{}
 	for _, migration := range head {
 		kept[migration.Name] = true
-	}
-	ofVersion := map[string][]string{}
-	for name := range files {
-		if version, _, ok := strings.Cut(path.Base(name), "_"); ok && strings.HasSuffix(name, ".up.sql") {
-			ofVersion[version] = append(ofVersion[version], name)
+		if !inBase[migration.Name] {
+			added[title(migration.Name)] = true
 		}
 	}
 	var renumbered []string
 	for _, names := range ofVersion {
 		gone := slices.DeleteFunc(slices.Clone(names), func(name string) bool { return kept[path.Base(name)] })
-		if len(names)-len(gone) != 1 {
+		if len(names)-len(gone) != 1 || slices.ContainsFunc(gone, func(name string) bool { return !added[title(path.Base(name))] }) {
 			continue
 		}
 		for _, name := range gone {

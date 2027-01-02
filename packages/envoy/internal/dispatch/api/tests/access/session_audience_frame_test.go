@@ -14,10 +14,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -38,6 +38,7 @@ func TestSessionDeliveryFramesStripThreadLoginsPerRecipient(t *testing.T) {
 			Event struct {
 				Type    string `json:"type"`
 				Payload struct {
+					ReplyTo      string   `json:"reply_to"`
 					ThreadLogins []string `json:"thread_logins"`
 				} `json:"payload"`
 			} `json:"event"`
@@ -83,6 +84,7 @@ func TestSessionDeliveryFramesStripThreadLoginsPerRecipient(t *testing.T) {
 	}
 	f.MakePrivate(t, "FRAMES")
 	apitest.SeedExec(t, f.Database, "record authenticated session ties", `insert into session_owners (session_id, login) values ('s1', $1), ('s2', $2)`, apitest.AccessRestricted, apitest.AccessOwner)
+	roots := map[string]string{}
 	for _, kind := range []string{"comment", "message"} {
 		path := "/api/v1/issues/" + issue + "/" + kind + "s"
 		root := f.Send(t, http.MethodPost, path, map[string]string{
@@ -95,6 +97,7 @@ func TestSessionDeliveryFramesStripThreadLoginsPerRecipient(t *testing.T) {
 		} else {
 			id = apitest.DecodeBody[model.Message](t, root).ID
 		}
+		roots[kind] = id
 		apitest.SeedExec(t, f.Database, "subscribe without naming the login", `
 			insert into user_threads (login, thread_id, kind, project_key, issue_key, read_through, replied_at, last_reply_id)
 			values ($1, $2, $3, 'FRAMES', $4, now() - interval '1 day', now(), $2)
@@ -120,19 +123,14 @@ func TestSessionDeliveryFramesStripThreadLoginsPerRecipient(t *testing.T) {
 	for _, kind := range []string{"comment", "message"} {
 		for _, session := range []string{"s1", "s2", "s3"} {
 			at := slices.IndexFunc(deliveries, func(frame deliveredFrame) bool {
-				return frame.Target == session && strings.HasPrefix(frame.Payload.Event.Type, kind+".")
+				return frame.Target == session && frame.Payload.Event.Type == "comment.created" &&
+					frame.Payload.Event.Payload.ReplyTo == roots[kind]
 			})
 			if at < 0 {
-				t.Errorf("missing %s frame for %s: %+v", kind, session, deliveries)
+				t.Errorf("missing the frame of the %s reply for %s: %+v", kind, session, deliveries)
 				continue
 			}
 			logins := deliveries[at].Payload.Event.Payload.ThreadLogins
-			if kind == "message" {
-				if len(logins) != 0 {
-					t.Errorf("message frame for %s unexpectedly carries logins %q", session, logins)
-				}
-				continue
-			}
 			if slices.Contains(logins, subscriber) != (session == "s2") || slices.Contains(logins, named) != (session != "s3") || session == "s3" && len(logins) != 0 {
 				t.Errorf("%s frame for %s carries %q; want known names only, full audience for s2 and none for s3", kind, session, logins)
 			}
@@ -211,7 +209,7 @@ func TestTheRelayChecksItsDeadlineAfterReadingTheSessionAudience(t *testing.T) {
 		stored.LastError == nil || !strings.HasPrefix(*stored.LastError, pastBound) {
 		t.Errorf("the intent after the audience query is %+v, want past-bound failure with %q", stored, pastBound)
 	}
-	attempt, err := conversations.LoadCommentDeliveryForTest(ctx, f.Database.Pool, replyID, "session:s1", intent.Attempt)
+	attempt, err := conversationkit.LoadCommentDeliveryForTest(ctx, f.Database.Pool, replyID, "session:s1", intent.Attempt)
 	if err != nil {
 		t.Fatalf("read the audience-held attempt: %v", err)
 	}

@@ -63,9 +63,10 @@ const issueSweptShare = 0.656
 
 // TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion reads two clones of a fixture of
 // production's shape (textversionstest.WriteProductionShape at sizeScale) filled with every row
-// whole (fillTemplateEvents): the template sizeTemplate, before the sweep, and sweptSizeTemplate,
-// the same rows after one whole sweep of the pass (SweepToEnd), which its Fill ran. It has three
-// leaves, each run only where the one before it passed.
+// whole as a fill of a build before this one wrote production's rows (fillSizeTemplate): the
+// template sizeTemplate, before the sweep, and sweptSizeTemplate, the same rows after one whole
+// sweep of the pass (SweepToEnd), which its Fill ran. It has three leaves, each run only where the
+// one before it passed.
 //
 // The first, on a clone of sizeTemplate, holds the fixture to the production figures it stands for
 // (textversionstest.Production) and reads the live bytes a row and an item of each kind, with those

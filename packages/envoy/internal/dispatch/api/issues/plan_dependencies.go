@@ -101,7 +101,7 @@ func (s *Server) queuePlanTaskNotice(ctx context.Context, tx pgx.Tx, ledger *doc
 		return nil, err
 	}
 	var attempt model.CommentDelivery
-	if err := conversationkit.QueueMentionAttempt(ledger, comment.ID, mention, &attempt); err != nil {
+	if err := conversationkit.QueueMentionAttempt(ledger, comment.ID, mention, core.AttemptDelivery{}, &attempt); err != nil {
 		return nil, err
 	}
 	references, err := conversationkit.Of(s.Server).QueueCommentReferences(ctx, tx, ledger, comment, reads)
@@ -114,7 +114,7 @@ func (s *Server) queuePlanTaskNotice(ctx context.Context, tx pgx.Tx, ledger *doc
 		return nil, err
 	}
 	var intents []string
-	if err := conversationkit.QueueMentionIntents(ledger, comment, comment.Mentions, &intents); err != nil {
+	if err := conversationkit.QueueMentionIntents(ledger, comment, comment.Mentions, core.AttemptDelivery{}, &intents); err != nil {
 		return nil, err
 	}
 	return created, nil
