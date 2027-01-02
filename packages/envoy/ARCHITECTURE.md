@@ -520,6 +520,8 @@ The six share one module, which pins their dependency versions, and one image; t
   A run that is cut, or whose write or request comes through late, leaves the session on one side or in an open move that the next run ends: a write names the revision that it read, and a request for a path names the move and the link of the path that it leaves.
   The record is the one order for who serves the session: the command alone writes it, and a listener asks it before each act (`internal/sessionpath`).
   While a move is open nobody serves the session, and its mail is kept.
+  A relay of the session that runs when the move begins ends a moment after its listener has heard of the move, and can bring a message until then, also after that listener has refused a registration.
+  The command reads the place only after the old logins have ended, and from what the server has confirmed, so the new path brings each message that the relay did not get confirmed.
   The record permits the listener to delete the old consumer only after it holds the place and the topics, and from then on the move goes only forward.
   A record that holds a part of a way back to the old path has a version of its own (`native.Transfer.Version`).
   The read service takes both versions: it goes by where the new path begins, with which topics, and since when that place has been known.
@@ -537,6 +539,8 @@ The six share one module, which pins their dependency versions, and one image; t
   That holds only while the listener saw the session within 69 hours: the log drops a message after 72, a dropped one no longer counts as owed, and the stored time can be 2 hours late.
   The consumer's count comes from its server's copy of the log, so the command also reads the last message on each topic at the leader.
   A server that looks for a time passes over a part of the log that it cannot load and says nothing of it, so the command finds a time by the numbers of messages, and a message that the log lists and does not return is an error.
+  A listener's sweep deletes the consumer of a session that has no registration entry and notes its place, and the move then takes the place from that note.
+  The tests in `internal/sessionmove/live` store such sessions by hand, so their listener sweeps once in 24 hours.
   A listener that restarts a delivery deletes the consumer and makes it anew within 10 seconds, so before the command closes a move on the old path, it takes a consumer for gone only after a second look 15 seconds later.
   After the permission it likewise takes the consumer for gone only after two looks, and where the listener does not take the consumer for the session's own, the progress names the cause.
   A dry run finds a missing right to the records by a write that names another stream than its own, which the server refuses before it stores anything.
@@ -3908,7 +3912,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - Before a registration changes anything of the session (its entry, its consumer, its relay, a role claim it releases or renews), the listener reads the session's known-session record from the bucket's leader (`session.KnownSessions.AdmitRegistration`).
   Three registrations write before that admission, and none of them changes the recorded principal.
-  The renewal through an outage (`edgeTopicHold.renewThroughOutage`, `cmd/listener/project_scope.go`) first checks from the session's known-session record, and from the session's entry where the record names no key or cannot be read, whether the caller may register the session (`registrationAuthorityInOutage`, `cmd/listener/mail_authorization.go`), and records no missed renewal of the session's roles for a caller that it refuses.
+  The renewal through an outage (`edgeTopicHold.renewThroughOutage`, `cmd/listener/project_scope.go`) first checks from the session's known-session record, and from the session's entry where the record names no key or cannot be read, whether the caller may register the session (`registrationAuthorityInOutage`, `cmd/listener/mail_authorization.go`), and records no missed renewal of the session's roles for a caller that it answers 403 or where the entry names another caller.
   The other two are first judged as the admission would judge them (`session.KnownSessions.JudgeRegistration`).
   A registration of another principal clears the record and names there the entry that stands, by the admission token (`scope.registration`), so a refused registration reads an entry with another token as a later registration's (`session.UnnamedRecord.Precedes`, `listenerDeps.storedUnderWay`, `cmd/listener/private_projects.go`).
   Where the cleared record names no entry, because there was none or because the read failed, each entry stored since counts as newer.
@@ -3919,7 +3923,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Before the 503 `private_projects_unknown` answer a listener that is not an edge checks who may register the session, by the session's record and, where that names no key or cannot be read, by its entry.
   It refuses a caller that may not with 403, or with 503 `known_record_unreadable` where the entry does not name a caller with a broker token.
   Where the record cannot be read, a broker token that the entry names still has the session's entry and roles renewed.
-  Where the entry cannot be read either, the listener records the missed renewals for a caller with a broker token, and any other caller whose request needs the list changes nothing (`subscribeHandler`).
+  Where the entry cannot be read either, a caller without a broker token whose request needs the list changes nothing (`subscribeHandler`).
+  The missed renewals are recorded then, for such a caller only where the listener's own copy of the entry does not refuse it (`listenerDeps.copiedEntryRefuses`).
+  Every other `503` of the route that comes before the renewal of the session's roles records the missed renewals too, but not for a caller whom the listener's own copy of the entry refuses, at the one place that writes it (`registrationRefusals.refuse`).
   An answer to that outage renews nothing for a caller without the session's own broker token, the shared key included, whose request itself needs the list, for a topic or a holder epoch that it states, while the session's known-session record cannot be read either.
   That check reads the session's record and then its entry, and each read takes at most a quarter of the time that the request has left when it starts (`outageReadShare`), so the session's own token still gets its renewals after a read that nobody answers.
 
@@ -5060,6 +5066,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Before it acts, the resolve looks for a message that is stored under the send's key, as the route does for a keyed send.
   A stored hand-off is answered `handed_off`, and beside a stored copy for the session the resolve hands nothing off.
   It wakes the agent of a stopped session beside such a copy, as the route does: the listener may have handled the copy while the session still ran, and then nothing else tells the agent of it.
+  Where the listener handles that copy only after the repeat, the agent gets the listener's hand-off and the repeat's wake: each reaches another reader, so neither is left out, and at worst a root architect answers twice.
+  A repeat of a message that the stopped session had read wakes its agent too, for nothing: the listener beside Dispatch may not read how far a session has read.
   The resolve stores its own hand-off under that key too, so a repeat on either path finds it.
   A resolve whose hand-off the stream may hold answers the reason `maybe_stored`, also after a panic, so that Dispatch never takes a lost answer for a message that went nowhere.
   A removal takes the topic out of that record too, also for a stopped session whose interest row stands, by the rule of the route's own removal (`reconcileRemoval`).

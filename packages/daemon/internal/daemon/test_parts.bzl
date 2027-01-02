@@ -760,6 +760,49 @@ def daemon_test_parts(daemon_test_env):
         ],
     )
 
+    for n in range(12):
+        with_tools_test(
+            name = "measure_chain_%d" % n,
+            size = "medium",
+            args = [
+                "$(rootpath :rig_binary)",
+                "-test.run",
+                anchored(_STEP_MODELS_CHAIN),
+                "-test.v",
+            ],
+            data = caps.data + native.glob(["testdata/**"]) + PLUGIN_SOURCES + [
+                ":daemon_step_models_chain_plugins",
+                ":rig_binary",
+                "//:go_work",
+                "//packages/daemon/cmd/legion",
+                "//packages/daemon/cmd/legiond",
+                "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+            ],
+            deadline = 120,
+            env = {
+                "GO_TEST_RUN_FROM_BAZEL": "1",
+                "LEGION_TEST_BUILD_BAZEL": "1",
+                "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
+                "LEGION_TEST_BUILD_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
+                "LEGION_TEST_BUILD_LEGIOND": "$(rlocationpath //packages/daemon/cmd/legiond)",
+                "LEGION_TEST_CHAIN_PLUGINS": "$(rlocationpath :daemon_step_models_chain_plugins)",
+            } | caps.env,
+            services = [
+                "nats_jetstream",
+                "postgres",
+            ],
+            tags = ["go-case-cap", "x86_64"],
+            test = "step-models-chain-run.sh",
+            tools = [
+                "bun",
+                "claude",
+                "jj",
+                "jq",
+                "omp",
+                "tmux",
+            ],
+        )
+
     go_test_part(
         name = "daemon_task_lifecycle_test",
         size = "small",
