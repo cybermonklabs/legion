@@ -23,6 +23,7 @@
 use crate::ends::{Ends, Now};
 use crate::fast::{Map, Set};
 use crate::name::Place;
+use crate::netlink::{self, Asked, Netlink};
 use crate::races::{Beside, Change};
 use crate::{Got, mem};
 use std::borrow::Cow;
@@ -483,6 +484,7 @@ pub struct Spans {
     by_family: bool,
     /// Whether the work changed its world ([`Spans::breaks`]).
     is_broken: bool,
+    netlink: Netlink,
     families: HashMap<Root, usize>,
     /// Where the uses are of units that were open together.
     groups: HashMap<Vec<usize>, usize>,
@@ -528,6 +530,7 @@ impl Spans {
             first: 0,
             by_family,
             is_broken: false,
+            netlink: Netlink::default(),
             families: HashMap::new(),
             groups: HashMap::new(),
             programs: HashMap::new(),
@@ -897,6 +900,9 @@ impl Spans {
             }
             if self.is_broken {
                 self.is_elsewhere(target);
+            }
+            if self.netlink.is_held(by) {
+                self.gap(target, "host", b"", netlink::FROM_BEFORE.to_owned());
             }
             self.open.entry(by).or_default().push(target);
             self.openers.insert((by, line.began));
@@ -1380,6 +1386,53 @@ impl Spans {
     /// Notes what was not seen.
     pub fn gap(&mut self, target: usize, kind: &'static str, at: &[u8], what: String) {
         *self.targets[target].gaps.entry(Gap { kind, at: at.to_vec(), what }).or_default() += 1;
+    }
+
+    /// The work makes a netlink socket: a gap, until the recorder knows what it asks ([`crate::netlink`]).
+    pub fn makes_netlink(&mut self, tid: i32) {
+        let target = self.target(tid);
+        self.gap(target, "host", b"", netlink::SILENT.to_owned());
+        if self.netlink.makes(tid, target) {
+            self.gap(target, "host", b"", netlink::FROM_BEFORE.to_owned());
+        }
+    }
+
+    /// The recorder knows what the work asks over this netlink socket.
+    pub fn knows_netlink(&mut self, tid: i32, socket: Option<u64>) {
+        let target = self.target(tid);
+        match self.netlink.asks(tid, socket, target) {
+            Asked::First => {
+                let silent = Gap { kind: "host", at: Vec::new(), what: netlink::SILENT.to_owned() };
+                if let Some(times) = self.targets[target].gaps.get_mut(&silent) {
+                    *times -= 1;
+                    if *times == 0 {
+                        self.targets[target].gaps.remove(&silent);
+                    }
+                }
+            }
+            Asked::Again => {}
+            Asked::FromBefore => self.gap(target, "host", b"", netlink::FROM_BEFORE.to_owned()),
+        }
+    }
+
+    /// Whether the work ever made a netlink socket.
+    pub fn has_netlink(&self) -> bool {
+        !self.netlink.is_empty()
+    }
+
+    /// The work starts a program. Where that gets a netlink socket, it is one that was made before.
+    pub fn hands_netlink(&mut self, tid: i32) {
+        if self.netlink.goes_on(tid) {
+            let target = self.target(tid);
+            self.gap(target, "host", b"", netlink::FROM_BEFORE.to_owned());
+        }
+    }
+
+    /// The work sends these descriptors to some process, or nobody can tell which. Who takes a netlink socket can be anybody.
+    pub fn sends_netlink(&mut self, tid: i32, sent: Option<&[i32]>) {
+        if !self.netlink.is_empty() && sent.is_none_or(|sent| sent.iter().any(|fd| mem::is_netlink(tid, *fd))) {
+            self.gap(SHARED, "host", b"", netlink::FROM_BEFORE.to_owned());
+        }
     }
 
     /// The work changed its world, and each answer of the recorder is one from outside. So each unit that is open now has a gap, and

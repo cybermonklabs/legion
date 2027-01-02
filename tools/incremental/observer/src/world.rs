@@ -28,7 +28,7 @@ use crate::order::{self, Done, Heard, Order, Places};
 use crate::own::{Before, Doer, Found, Owned, Owner, below, join, number_of, split, ups};
 use crate::races::{self, Look as Looked};
 use crate::span::{By, FILE, GONE, Gap, Item, LINK, Mark, NAMES, READ, RUN, SHARED, Spans, UNKNOWN, WRITE, right};
-use crate::{Ask, Digest, Fact, Got, Raced, Seen, Settings, Way, mem, net};
+use crate::{Ask, Digest, Fact, Got, Raced, Seen, Settings, Way, mem, net, netlink};
 use libc::*;
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -255,8 +255,6 @@ struct State {
     closing: Option<Vec<usize>>,
     /// Whether the one look came that only the recorder knows of.
     canary: bool,
-    /// Whether the work ever made a netlink socket.
-    has_netlink: bool,
     /// The processes that set a timer. Its signal ends a wait.
     timers: HashSet<i32>,
     /// Those of whom a call waited too long for another one ([`order`]). The record says so, and no more of their calls wait.
@@ -400,7 +398,6 @@ impl World {
             asks: HashMap::new(),
             closing: None,
             canary: false,
-            has_netlink: false,
             timers: HashSet::new(),
             late: HashSet::new(),
             doings: Arc::default(),
@@ -2096,9 +2093,11 @@ impl World {
             return;
         }
         // They are inputs of whoever asks for the program, and of the program itself, which can be of another family.
+        self.state().spans.hands_netlink(tid);
         let new = self.state().spans.exec(tid);
         if new.is_some() {
             self.state().spans.starts(tid, new);
+            self.state().spans.hands_netlink(tid);
             self.program(tid, path, 0);
             self.hands(tid, path, variables);
             self.state().spans.starts(tid, None);
@@ -3242,14 +3241,10 @@ impl World {
             SYS_fchmodat => sets_rights(args[0], args[1], true),
             SYS_fchmodat2 => sets_rights(args[0], args[1], follows(args[3])),
             SYS_fchownat => sets_rights(args[0], args[1], follows(args[4])),
+            SYS_connect if is_of_netlink(tid, args[1]) => self.gap(tid, "host", netlink::ITS_OWN_WAY.to_owned()),
             SYS_connect => self.peer(call, args[1], args[2]),
-            SYS_sendto => {
-                if mem::sockaddr(tid, args[4], 2).is_ok_and(|family| family == (AF_NETLINK as u16).to_ne_bytes()) {
-                    self.netlink(call, args[1]);
-                } else {
-                    self.peer(call, args[4], args[5]);
-                }
-            }
+            SYS_sendto if is_of_netlink(tid, args[4]) => self.netlink(call, Some(args[4]), args[1], args[2]),
+            SYS_sendto => self.peer(call, args[4], args[5]),
             SYS_sendmsg => self.messages(call, args[1], 1, 56),
             SYS_sendmmsg => self.messages(call, args[1], args[2].min(1024), 64),
             SYS_bind => match mem::sockaddr(tid, args[1], args[2] as usize) {
@@ -3276,6 +3271,7 @@ impl World {
                 let what = What::Address { peer, is_ours: Ok(false), is_low: false };
                 state.asks.insert(tid, Asks { call: *call, by, what, closed: Vec::new() });
             }
+            SYS_setsockopt if args[1] as i32 == SOL_NETLINK => self.gap(tid, "host", netlink::ITS_OWN_WAY.to_owned()),
             // It says it before the socket has an address. Later the kernel takes it no more.
             SYS_setsockopt => match (mem::socket_inode(tid, args[0] as i32), mem::sockaddr(tid, args[3], 4)) {
                 (Some(inode), Ok(says)) => {
@@ -3287,11 +3283,13 @@ impl World {
                 (None, _) => {}
                 (_, Err(error)) => self.unread(call, error),
             },
-            // Nearly every program that makes one asks for the interfaces, and it can do so with a call that never stops.
-            // What else it asks is seen when it is sent.
+            // Nearly every program that makes one asks for the interfaces.
             SYS_socket if args[0] == AF_NETLINK as u64 && args[2] == NETLINK_ROUTE as u64 => {
-                self.state().has_netlink = true;
+                self.state().spans.makes_netlink(tid);
                 self.interfaces(tid);
+            }
+            SYS_socket if [AF_INET, AF_INET6].contains(&(args[0] as i32)) => {
+                self.gap(tid, "network", "a raw socket, which gets what comes for others".to_owned());
             }
             SYS_socket => self.gap(tid, "network", format!("a socket of the family {}", args[0])),
             number if let Some((_, at)) = FROM_A_DESCRIPTOR.iter().find(|(reads, _)| *reads == number) => {
@@ -3353,7 +3351,8 @@ impl World {
                 Err(error) => self.unread(call, error),
             },
             SYS_ioctl if INTERFACES.contains(&args[1]) => self.interfaces(tid),
-            SYS_ioctl if ONLY_ASKS.contains(&args[1]) => {
+            // Of those about a wireless interface each odd one asks.
+            SYS_ioctl if ONLY_ASKS.contains(&args[1]) || (0x8b01..0x8c00).step_by(2).any(|asks| asks == args[1]) => {
                 self.gap(tid, "host", format!("a question about the network, ioctl {:#x}", args[1]));
             }
             SYS_ioctl => self.changes(tid, "host", format!("{SETS}: ioctl {:#x} of the network", args[1])),
@@ -3663,16 +3662,33 @@ impl World {
         }
     }
 
-    /// A request goes to the kernel over a netlink socket. Its kind is in the second half of its first eight bytes.
-    fn netlink(&self, call: &Call, at: u64) {
-        match mem::words::<1>(call.tid, at).map(|[head]| (head >> 32) as u16) {
-            Ok(RTM_GETLINK | RTM_GETADDR) => self.interfaces(call.tid),
-            // Each kind of thing has four requests, one after the other: to make it, to take it away, to ask for it and to set it.
-            Ok(kind) if kind > RTM_GETLINK && kind % 4 == RTM_GETLINK % 4 => {
-                self.gap(call.tid, "host", format!("a question about the network, netlink request {kind}"));
-            }
-            Ok(kind) => self.changes(call.tid, "host", format!("{SETS}: netlink request {kind}")),
-            Err(error) => self.unread(call, error),
+    /// This many bytes go over a netlink socket, to this address if they name one. The C library and Go ask for all interfaces, or for
+    /// all addresses, with a head of sixteen bytes and the family that is no family. That is what the recorder knows.
+    fn netlink(&self, call: &Call, to: Option<u64>, at: u64, len: u64) {
+        // The address is a family of two bytes, two that are nothing, the process, which is 0 for the kernel, and the groups.
+        let of_address = mem::sockaddr(call.tid, to.unwrap_or(0), if to.is_some() { 12 } else { 0 });
+        let (head, to) = match (mem::sockaddr(call.tid, at, len.min(20) as usize), of_address) {
+            (Ok(head), Ok(to)) => (head, to),
+            (Err(error), _) | (_, Err(error)) => return self.unread(call, error),
+        };
+        let Some((start, [family, ..])) = head.split_first_chunk::<16>() else {
+            return self.gap(call.tid, "host", netlink::ITS_OWN_WAY.to_owned());
+        };
+        let word = |at: usize| u32::from_ne_bytes([start[at], start[at + 1], start[at + 2], start[at + 3]]);
+        let (size, kind, flags) = (word(0), word(4) as u16, word(4) >> 16);
+        let is_to_kernel = to.iter().skip(4).all(|byte| *byte == 0);
+        let is_for_all = len <= 20 && *family == AF_UNSPEC as u8 && flags == (NLM_F_REQUEST | NLM_F_DUMP) as u32;
+        if u64::from(size).next_multiple_of(4) < len {
+            self.changes(call.tid, "host", format!("{SETS}: several netlink requests at once"));
+        } else if is_to_kernel && is_for_all && [RTM_GETLINK, RTM_GETADDR].contains(&kind) {
+            let socket = mem::socket_inode(call.tid, call.args[0] as i32);
+            self.state().spans.knows_netlink(call.tid, socket);
+            self.interfaces(call.tid);
+        // Each kind of thing has four requests, one after the other: to make it, to take it away, to ask for it and to set it.
+        } else if kind >= RTM_GETLINK && kind % 4 == RTM_GETLINK % 4 {
+            self.gap(call.tid, "host", format!("a question about the network, netlink request {kind}"));
+        } else {
+            self.changes(call.tid, "host", format!("{SETS}: netlink request {kind}"));
         }
     }
 
@@ -3680,16 +3696,21 @@ impl World {
         // gVisor does not say which socket is one. Then a message without an address can be for it, and is read as one.
         let is_netlink = match mem::socket_name(call.tid, call.args[0] as i32) {
             Ok(name) => name == b"NETLINK",
-            Err(_) => self.state().has_netlink && matches!(mem::words::<1>(call.tid, at), Ok([0])),
+            Err(_) => self.state().spans.has_netlink() && matches!(mem::words::<1>(call.tid, at), Ok([0])),
         };
         if is_netlink {
             for which in 0..many {
-                // The third word of a message says where its parts are, and the first word of a part where that is.
-                let part =
-                    mem::words::<3>(call.tid, at + which * step).and_then(|[_, _, parts]| mem::words(call.tid, parts));
-                match part {
-                    Ok([part]) => self.netlink(call, part),
-                    Err(error) => self.unread(call, error),
+                // A message says where its address is, and where its parts are and how many. A part says where it is and how long.
+                let message = mem::words::<4>(call.tid, at + which * step);
+                let part = message.and_then(|[_, _, parts, _]| mem::words::<2>(call.tid, parts));
+                match (message, part) {
+                    (Ok([to, _, _, 1]), Ok([part, len])) => {
+                        self.netlink(call, Some(to).filter(|to| *to != 0), part, len)
+                    }
+                    (Ok(_), Ok(_)) => {
+                        self.changes(call.tid, "host", format!("{SETS}: several netlink requests at once"));
+                    }
+                    (Err(error), _) | (_, Err(error)) => self.unread(call, error),
                 }
             }
             return;
@@ -3700,9 +3721,12 @@ impl World {
                     if name != 0 {
                         self.peer(call, name, name_len & 0xffff_ffff);
                     }
-                    if parts != 0 && self.mark.is_some() {
-                        let files = mem::sent(call.tid, parts, len);
-                        self.state().spans.sends(files);
+                    if parts != 0 {
+                        let sent = mem::sent(call.tid, parts, len);
+                        let files = self.mark.as_ref().map(|_| mem::files_sent(call.tid, sent.as_deref()));
+                        let mut state = self.state();
+                        files.into_iter().for_each(|files| state.spans.sends(files));
+                        state.spans.sends_netlink(call.tid, sent.as_deref());
                     }
                 }
                 Err(error) => return self.unread(call, error),
@@ -4671,6 +4695,11 @@ fn lacks(is_ours: Result<bool, i32>, address: SocketAddr) -> bool {
 fn may_have_port(tid: i32, port: u16) -> bool {
     let first = mem::text_of(answer::path(FIRST_FREE_PORT)).ok().and_then(|text| text.trim().parse::<u32>().ok());
     first.is_none_or(|first| u32::from(port) >= first) || mem::may_take_any_port(tid)
+}
+
+/// Whether an address that the work gives is one of netlink.
+fn is_of_netlink(tid: i32, at: u64) -> bool {
+    at != 0 && mem::sockaddr(tid, at, 2).is_ok_and(|family| family == (AF_NETLINK as u16).to_ne_bytes())
 }
 
 fn parse_peer(address: &[u8], tid: i32) -> Option<Peer> {

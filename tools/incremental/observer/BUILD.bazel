@@ -93,22 +93,31 @@ rust_binary(
     deps = CRATES + [":build_script"],
 )
 
-# Apart from the others, since together they come too near to the 60 s: src/at_path.rs, which goes through each call at each tree of files.
-program_test(
-    name = "at_path_test",
-    size = "small",
-    args = ["at_path::"],
-    program = ":unit_tests",
-    tags = ["no-remote"],
-)
+# The program's own tests in four parts, since together they come too near to the 60 s: src/at_path.rs goes through each call at each tree of
+# files, and one of its tests takes as long as the others of it. Those two fill 4 CPUs alone.
+LONGEST = "at_path::no_record_of_a_call_holds_where_the_call_gives_something_else"
 
-program_test(
-    name = "observer_test",
-    size = "small",
-    args = ["--skip=at_path::"],
-    program = ":unit_tests",
-    tags = ["no-remote"],
-)
+[
+    program_test(
+        name = name,
+        size = "small",
+        args = args,
+        program = ":unit_tests",
+        tags = ["no-remote"] + (["cpu:4"] if name.startswith("at_path") else []),
+    )
+    for name, args in {
+        "at_path_call_test": [LONGEST],
+        "at_path_test": [
+            "at_path::",
+            "--skip=" + LONGEST,
+        ],
+        "observer_test": [
+            "--skip=at_path::",
+            "--skip=world::",
+        ],
+        "world_test": ["world::"],
+    }.items()
+]
 
 # The modules that the files tests/*.rs share.
 TEST_MODULES = glob(["tests/%s/**/*.rs" % shared for shared in ("common", "forms", "heard", "outside", "small")])
@@ -185,7 +194,7 @@ rust_binary(
     deps = CRATES + [":observer"],
 )
 
-# One target for each file tests/*.rs. cases, signals and signals_traced fill 4 CPUs alone. together runs 1500 works one
+# One target for each file tests/*.rs. cases, signals, signals_traced and sockets fill 4 CPUs alone. together runs 1500 works one
 # after another, and fits in its 60 s only with no other test beside it.
 [
     program_test(
@@ -193,7 +202,7 @@ rust_binary(
         size = "small",
         args = [] if name in ALONE else [name + "::"],
         program = ":%s_tests" % name if name in ALONE else ":shared_tests",
-        tags = ["no-remote"] + (["cpu:4"] if name in ("cases", "signals", "signals_traced", "together") else []),
+        tags = ["no-remote"] + (["cpu:4"] if name in ("cases", "signals", "signals_traced", "sockets", "together") else []),
     )
     for name in ALONE + SHARED
 ]
