@@ -171,7 +171,6 @@ func (startup *startupState) startGitHubLoops() func() {
 		}
 		bot.StagingLeases = mergeBotStagingLeases(leases.jobs[jobMergeBot])
 		slog.Info("dispatch: merge window on", "repositories", mergeWindow, "queue_caps", boot.MergeWindowQueueCaps,
-			"running_holder_limits", boot.MergeWindowRunningHolderLimits,
 			"merge_bot_modes", boot.MergeBotModes, "merge_bot_group_sizes", boot.MergeBotGroupSizes,
 			"ci_gate", boot.MergeWindowCIGate, "worker", redact.URL(boot.MergeWindowWorkerURL))
 		if bot.BuildTester != nil && natsClient != nil {

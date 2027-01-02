@@ -16,9 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -296,7 +296,7 @@ func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testin
 			Broker:      events.NewBroker(),
 			Attributor:  NewAttributor(),
 			WindowRepos: []string{deliveryRepo},
-			WindowCI:    windowLegacyRead(func() (cistore.State, bool, error) { return cistore.State{}, false, nil }),
+			WindowCI:    windowLegacyRead(func() (cirecord.State, bool, error) { return cirecord.State{}, false, nil }),
 		})
 		if err != nil {
 			cancelRun()

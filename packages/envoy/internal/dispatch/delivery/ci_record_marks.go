@@ -13,9 +13,9 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -161,7 +161,7 @@ func recordedPullRequestOwed(gate string) string {
 }
 
 func (w *recordWatch) apply(ctx context.Context, entry jetstream.KeyValueEntry, maxAge time.Duration, seen recordFacts) error {
-	st, kept, err := cistore.DecodeState(kvwatch.JetStreamEntry(entry))
+	st, kept, err := cirecord.DecodeState(kvwatch.JetStreamEntry(entry))
 	if err != nil {
 		w.tuning.log.Warn("dispatch delivery: the CI record watch skipped a record that does not decode", "key", entry.Key(), "error", err)
 		return nil
@@ -185,8 +185,8 @@ func (w *recordWatch) apply(ctx context.Context, entry jetstream.KeyValueEntry, 
 	return nil
 }
 
-func recordOwesMark(st cistore.State, markAll bool) bool {
-	if !cistore.SettlementReady(st) {
+func recordOwesMark(st cirecord.State, markAll bool) bool {
+	if !cirecord.SettlementReady(st) {
 		return true
 	}
 	if markAll {
@@ -208,7 +208,7 @@ type seenSuite struct {
 	attempts map[int]bool
 }
 
-func runsDigest(runs map[string][]cistore.Check) uint64 {
+func runsDigest(runs map[string][]cirecord.Check) uint64 {
 	var digest uint64
 	var buf []byte
 	h := fnv.New64a()
@@ -228,7 +228,7 @@ func runsDigest(runs map[string][]cistore.Check) uint64 {
 func (w *recordWatch) refillRecordFacts(ctx context.Context, kv bus.KeyValue) (seen recordFacts, unread []string, err error) {
 	seen = recordFacts{}
 	_, err = kvwatch.ScanExistingKeysOn(ctx, kv, recordWatchKeys, "CI records' suites", kvwatch.BackoffScanIdleTimeout, w.tuning.clock, w.tuning.log, func(entry kvwatch.Entry) error {
-		if st, kept, err := cistore.DecodeState(entry); err == nil && kept {
+		if st, kept, err := cirecord.DecodeState(entry); err == nil && kept {
 			seen.see(entry.Key, st, entry.Created)
 		}
 		return nil
@@ -236,7 +236,7 @@ func (w *recordWatch) refillRecordFacts(ctx context.Context, kv bus.KeyValue) (s
 	return seen, unread, err
 }
 
-func (f recordFacts) see(key string, st cistore.State, put time.Time) bool {
+func (f recordFacts) see(key string, st cirecord.State, put time.Time) bool {
 	before := f[key]
 	runs := runsDigest(st.Runs)
 	adds := runs != before.runs
