@@ -21,6 +21,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/clock"
 )
 
 // The protocols a Request names.
@@ -36,6 +38,9 @@ const unscripted = "the stand-in model has no reply scripted for this request"
 
 const pieceRunes = 20
 
+// piecesBeforeRest is how many pieces a reply with a Rest sends before it waits.
+const piecesBeforeRest = 3
+
 // Reply is what the stand-in answers one request with.
 type Reply struct {
 	Text          string
@@ -44,6 +49,10 @@ type Reply struct {
 	Hold          <-chan struct{}
 	CutBeforeStop bool
 	ChunkDelay    time.Duration
+	// Rest, when set with a ChunkDelay, keeps what follows the first piecesBeforeRest pieces back
+	// until the test closes it, or until the request is abandoned, so a test reads part of the
+	// reply before the model writes the rest.
+	Rest <-chan struct{}
 }
 
 // Rule answers the requests it matches with its Reply. A request is matched by the first rule,
@@ -143,12 +152,8 @@ func (m *Model) serve(w http.ResponseWriter, r *http.Request) {
 		Model: wire.Model, Text: strings.Join(texts, "\n"), Stream: wire.Stream, Body: body,
 	}
 	reply, scripted := m.answer(request)
-	if reply.Delay > 0 {
-		select {
-		case <-time.After(reply.Delay):
-		case <-r.Context().Done():
-			return
-		}
+	if reply.Delay > 0 && clock.Real().Sleep(r.Context(), reply.Delay) != nil {
+		return
 	}
 	if reply.Hold != nil {
 		select {
@@ -238,7 +243,7 @@ func writeAnthropic(ctx context.Context, w http.ResponseWriter, request Request,
 	}})
 	events.send("content_block_start", map[string]any{"type": "content_block_start", "index": 0, "content_block": map[string]any{"type": "text", "text": ""}})
 	for i, piece := range piecesOf(text, reply.ChunkDelay) {
-		if i > 0 && !events.pause(ctx, reply.ChunkDelay) {
+		if i > 0 && !events.pause(ctx, reply, i) {
 			return
 		}
 		events.send("content_block_delta", map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "text_delta", "text": piece}})
@@ -271,7 +276,7 @@ func writeChat(ctx context.Context, w http.ResponseWriter, request Request, repl
 		delta := map[string]any{"content": piece}
 		if i == 0 {
 			delta["role"] = "assistant"
-		} else if !events.pause(ctx, reply.ChunkDelay) {
+		} else if !events.pause(ctx, reply, i) {
 			return
 		}
 		events.send("", chunk([]any{map[string]any{"index": 0, "delta": delta, "finish_reason": nil}}, nil))
@@ -315,10 +320,18 @@ func (e events) send(name string, v any) {
 	fmt.Fprintf(e.w, "data: %s\n\n", data)
 }
 
-func (e events) pause(ctx context.Context, every time.Duration) bool {
+// pause sends what was written so far and waits reply's ChunkDelay, and before the first piece of
+// its Rest for that too, or until ctx ends, and says whether the stream goes on.
+func (e events) pause(ctx context.Context, reply Reply, piece int) bool {
 	_ = http.NewResponseController(e.w).Flush()
+	if clock.Real().Sleep(ctx, reply.ChunkDelay) != nil {
+		return false
+	}
+	if reply.Rest == nil || piece != piecesBeforeRest {
+		return true
+	}
 	select {
-	case <-time.After(every):
+	case <-reply.Rest:
 		return true
 	case <-ctx.Done():
 		return false

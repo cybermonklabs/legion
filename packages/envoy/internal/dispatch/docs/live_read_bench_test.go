@@ -195,7 +195,7 @@ func benchmarkRendering(tb testing.TB, service *Service, room string, live *crdt
 	tb.Helper()
 	log := live.OpenUpdateLog()
 	testcleanup.Add(tb, log.Close)
-	rendering := service.keepRendering(room, live, log, nil, nil, nil)
+	rendering := service.keepRendering(room, live, log, nil, nil, nil, pmdoc.ServedSchema())
 	rendering.dropLogBase(live)
 	rendering.arm(live)
 	return rendering

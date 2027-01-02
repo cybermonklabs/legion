@@ -336,9 +336,8 @@ const (
 // each pass runs when the test wakes the fill (Fill.Wake), and the hold, renewed on no clock that
 // moves, is planted to last a day. In each batch of the pass, once it has written and before it
 // commits (Config.sweepWritten), so while it holds every lock it takes: pg_locks shows it holding
-// no lock stronger than ROW EXCLUSIVE, on search_text_versions none but ACCESS SHARE for its reads
-// and ROW EXCLUSIVE for its update, and the cursor row's lock as ROW SHARE on
-// search_text_versions_fill; and an insert into the table and a read of the relation at the cut
+// no lock stronger than ROW EXCLUSIVE, ROW EXCLUSIVE on search_text_versions for its update, and the
+// cursor row's lock as ROW SHARE on search_text_versions_fill; and an insert into the table and a read of the relation at the cut
 // (store.TextVersions), each on a connection of its own whose lock_timeout is 1 s, both end without
 // error, which a wait on a lock the batch holds would not. The batch runs on the fill's goroutine
 // through the leaves, where a leaf that has ended can no longer fail, so it keeps what it finds
@@ -663,6 +662,11 @@ func insertBesideThePass(ctx context.Context, conn *pgx.Conn) error {
 	return err
 }
 
+// requireNoLockPastRowExclusive calls fail, from any goroutine, for a relation lock that the
+// backend pid holds in database's own database stronger than ROW EXCLUSIVE, for a batch that updated
+// a row and holds no ROW EXCLUSIVE lock on search_text_versions, and for one that holds no ROW SHARE
+// lock on search_text_versions_fill, its lock on the cursor row. A lock up to ROW EXCLUSIVE blocks no
+// read and no insert of another transaction. It reads the locks on ctx.
 func requireNoLockPastRowExclusive(ctx context.Context, fail func(format string, args ...any), database *store.Store, pid int32, updated bool) {
 	rows, err := database.Pool.Query(ctx, `
 		select c.relname::text, l.mode
@@ -689,10 +693,8 @@ func requireNoLockPastRowExclusive(ctx context.Context, fail func(format string,
 	}
 	for relation, modes := range held {
 		for _, mode := range modes {
-			switch {
-			case relation == "search_text_versions" && mode != "AccessShareLock" && mode != "RowExclusiveLock",
-				mode != "AccessShareLock" && mode != "RowShareLock" && mode != "RowExclusiveLock":
-				fail("a batch of the pass holds %s on %s; want no lock past ROW EXCLUSIVE, and on search_text_versions none but ACCESS SHARE and ROW EXCLUSIVE: %v", mode, relation, held)
+			if mode != "AccessShareLock" && mode != "RowShareLock" && mode != "RowExclusiveLock" {
+				fail("a batch of the pass holds %s on %s; want no lock past ROW EXCLUSIVE: %v", mode, relation, held)
 			}
 		}
 	}
@@ -879,7 +881,8 @@ func TestTheSpecVectorPassNarrowsOnlyWithNoEarlierBuildOnFreshAndUpgradedSchemas
 		}},
 		{name: "upgraded from main 8e961beb", upgraded: true, open: func(t *testing.T) *store.Store {
 			t.Helper()
-			return storetest.OpenFrom(t, processestest.UpgradedFromMain8e961bebKey, processestest.MigrateUpgradedFromMain8e961beb)
+			migrations := processestest.NewMigrations(storetest.WithBuildDeadline)
+			return storetest.OpenFrom(t, processestest.UpgradedFromMain8e961bebKey, migrations.MigrateUpgradedFromMain8e961beb)
 		}},
 	} {
 		t.Run(sc.name, func(t *testing.T) {

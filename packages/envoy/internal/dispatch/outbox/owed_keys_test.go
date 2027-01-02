@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/roleresolution"
 	"github.com/sjawhar/envoy/sessiontiming"
 )
@@ -27,7 +28,7 @@ import (
 // destination NATS refused for good, by an earlier batch (refused_destinations, which the batch
 // reads into batchEvent.delivered) or this one, or a role route reached with nothing to send. An
 // event whose recipient read failed owes model.OwedAnySession besides; one whose row scanned but
-// whose payload does not decode owes nothing, as does a row that did not scan
+// whose actor does not decode owes nothing, as does a row that did not scan
 // (TestAnEventTheOutboxCannotReadOwesNothing records both). Whether the record writes the answer is
 // the outcome's owedKnown, so an answer that owes nothing may be nil or empty alike.
 func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
@@ -36,14 +37,15 @@ func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 	projectTopic := contracts.DispatchIssueSubject("TT", "T-1", "message.created")
 	s1 := contracts.LegacyAgentSubject("s1")
 	noProjectForm, projectForm := dispatchForm(t, contracts.NoProject, "s1"), dispatchForm(t, "TT", "s1")
-	roleTopic := contracts.RoleTopicPrefix + "reviewer"
-	for _, row := range []struct {
+	roleKey, rolePlanned := contracts.RoleTopicPrefix+"reviewer", subjectnamestest.RoleTopic("reviewer")
+	type owedRow struct {
 		name    string
 		event   batchEvent
 		reached []string
 		refused []refusedDestination
 		want    []string
-	}{
+	}
+	rows := []owedRow{
 		{
 			name:  "the topic family and a session's subject, neither reached",
 			event: batchEvent{destinationsOf: []destination{{subject: topic}, {subject: projectTopic}, {subject: s1}}},
@@ -84,18 +86,18 @@ func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 			want: []string{},
 		},
 		{
-			name: "a role route resolved to a holder, recorded as its role topic",
+			name: "a role route resolved to a holder, recorded as the old form of its role topic",
 			event: batchEvent{destinationsOf: []destination{
 				{subject: topic},
-				{subject: roleTopic, role: "reviewer", forward: &roleForward{holder: "ses_holder"}},
+				{subject: rolePlanned, role: "reviewer", forward: &roleForward{holder: "ses_holder"}},
 			}},
 			reached: []string{topic},
-			want:    []string{roleTopic},
+			want:    []string{roleKey},
 		},
 		{
 			name:  "a role route with no holder known",
-			event: batchEvent{destinationsOf: []destination{{subject: roleTopic, role: "reviewer"}}},
-			want:  []string{roleTopic},
+			event: batchEvent{destinationsOf: []destination{{subject: rolePlanned, role: "reviewer"}}},
+			want:  []string{roleKey},
 		},
 		{
 			name: "a role route under a project, recorded as the old form of its role topic",
@@ -130,7 +132,7 @@ func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 		{
 			name: "a role route reached with nothing to send",
 			event: batchEvent{destinationsOf: []destination{
-				{subject: roleTopic, role: "reviewer", forward: &roleForward{holder: "ses_holder", skip: "the holder wrote it"}},
+				{subject: rolePlanned, role: "reviewer", forward: &roleForward{holder: "ses_holder", skip: "the holder wrote it"}},
 			}},
 			want: []string{},
 		},
@@ -140,14 +142,35 @@ func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 			want:  []string{model.OwedAnySession, model.OwedTopicFamily},
 		},
 		{
-			name: "an event whose payload does not decode",
+			name: "an event whose actor does not decode",
 			event: batchEvent{
-				pendingEvent:   pendingEvent{failure: errors.New("the payload does not decode")},
+				pendingEvent:   pendingEvent{failure: errors.New("the actor does not decode")},
 				destinationsOf: []destination{{subject: topic}},
 			},
 			want: []string{},
 		},
-	} {
+	}
+	for _, role := range []string{"reviewer", "legion-test-x-planner"} {
+		old, project := contracts.RoleTopicPrefix+role, contracts.RoleSubject(contracts.RoleProject(role), role)
+		for _, build := range []struct{ planned, recorded string }{{project, old}, {old, project}} {
+			refused := recordedSet{}
+			refused.add(build.recorded)
+			for _, settled := range []struct {
+				how       string
+				delivered recordedSet
+			}{{"reached", recordedSetOf([]string{build.recorded})}, {"refused", refused}} {
+				rows = append(rows, owedRow{
+					name: fmt.Sprintf("%s planned, and recorded %s as %s by the other build", build.planned, settled.how, build.recorded),
+					event: batchEvent{
+						delivered:      settled.delivered,
+						destinationsOf: []destination{{subject: topic}, {subject: build.planned, role: role}},
+					},
+					want: []string{model.OwedTopicFamily},
+				})
+			}
+		}
+	}
+	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			got := owedKeys(&row.event, row.reached, row.refused)
@@ -301,7 +324,7 @@ func TestAnEventNotDueHasWhatItOwesWrittenAgain(t *testing.T) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	earlier := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: alice,
-		Payload: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0202", IssueKey: new("T-1"), Body: "earlier"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0202", IssueKey: new("T-1"), Body: "earlier"}},
 	})
 	publisher := &recordingPublisher{failTopic: "notifications.dispatch.issue.T-1.message.created"}
 	deps := Deps{Store: database, Publisher: publisher, Broker: broker}

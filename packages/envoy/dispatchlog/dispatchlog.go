@@ -1,7 +1,7 @@
-// Package dispatchlog reads Dispatch's log lines in each form they take: slog's text, which the
-// server's default logger writes; slog's JSON, which its own-handler writers and the daemon's
-// receipt logger write; the Cloud JSON form of stderr; and Cloud Logging jsonPayload objects.
-// It has no test-support or internal dependencies, so tools and both Go modules share one reader.
+// Package dispatchlog reads Dispatch's log lines in each form they take: slog's text, slog's JSON,
+// the Cloud JSON form of stderr, and Cloud Logging jsonPayload objects. The writers of one server do
+// not share one form. It has no test-support or internal dependencies, so tools and both Go modules
+// share one reader.
 package dispatchlog
 
 import (

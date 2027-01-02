@@ -149,6 +149,9 @@ func TestMergeBotRedGroupSplitsWhenTheCauseIsUnknown(t *testing.T) {
 			t.Errorf("%s: cause %+v, want unknown", name, c)
 			continue
 		}
+		if own := name != "bytes that are no JSON"; c.UnknownNamesOnlyMembers != own {
+			t.Errorf("%s: cause %+v says that it names only members: %t, want %t", name, c, c.UnknownNamesOnlyMembers, own)
+		}
 		if got, leave := c.Verdict(); got != mergebot.CauseSplits || leave != nil {
 			t.Errorf("%s: verdict %q leaving %v, want %q", name, got, leave, mergebot.CauseSplits)
 		}
@@ -297,8 +300,8 @@ func TestMergeBotRedGroupAnAddedBuildFileReachesTheTargetsOfThePackageAbove(t *t
 func TestMergeBotRedGroupATruncatedFileListLeavesTheCauseUnknown(t *testing.T) {
 	t.Parallel()
 	c := mergebot.FindCause(failureEntries(failedTargets(t, true, aTest)), []mergebot.MemberChange{change(1, "b/b.go"), {Number: 2, Files: []string{"b/c.go"}, Truncated: true}})
-	if c.Unknown == "" {
-		t.Fatal("truncated changes were treated as a known cause")
+	if c.Unknown == "" || !c.UnknownNamesOnlyMembers {
+		t.Fatalf("cause %+v of truncated changes, want an unknown one that names only members", c)
 	}
 	wantVerdict(t, c, mergebot.CauseSplits, nil)
 }
@@ -383,8 +386,8 @@ func TestMergeBotRedGroupNamesNoMemberForAnInfrastructureBuildFailure(t *testing
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			c := mergebot.FindCause(failureEntries(buildFailure(t, tc.class, tc.infra, tc.log)), members)
-			if !strings.Contains(c.Unknown, "//a:a_test") || !strings.Contains(c.Unknown, tc.reason) {
-				t.Fatalf("cause %+v, want an unknown cause naming //a:a_test and %q", c, tc.reason)
+			if !strings.Contains(c.Unknown, "//a:a_test") || !strings.Contains(c.Unknown, tc.reason) || c.UnknownNamesOnlyMembers {
+				t.Fatalf("cause %+v, want an unknown cause that copies //a:a_test and %q", c, tc.reason)
 			}
 			wantVerdict(t, c, mergebot.CauseSplits, nil)
 			beside := failedTargets(t, true, map[string][]string{"//b:b_test": {"b/BUILD.bazel", "b/b.go"}})
@@ -488,9 +491,30 @@ func TestMergeBotRedGroupNamesNoMemberForAnInfrastructureBuildFailure(t *testing
 	t.Run("a file marked infrastructure", func(t *testing.T) {
 		t.Parallel()
 		c := mergebot.FindCause(failureEntries(exited(t, aTest)), members)
-		if !strings.Contains(c.Unknown, "Bazel exited 36") || len(c.Targets) != 1 {
+		if !strings.Contains(c.Unknown, "Bazel exited 36") || len(c.Targets) != 1 || c.UnknownNamesOnlyMembers {
 			t.Fatalf("cause %+v, want unknown for the exit, its failed test kept", c)
 		}
 		wantVerdict(t, c, mergebot.CauseSplits, nil)
 	})
+	for _, row := range []struct {
+		name    string
+		targets []mergebot.FailedTarget
+	}{
+		{"unread memory counters", []mergebot.FailedTarget{{Label: "//a:a_test", Status: "FAILED"}}},
+		{"copied build failure", []mergebot.FailedTarget{{Label: "//a:a_test", Status: "FAILED_TO_BUILD", Class: "worker.NO_RESPONSE"}}},
+		{"no failed target", nil},
+	} {
+		t.Run("targets-only infrastructure with "+row.name, func(t *testing.T) {
+			t.Parallel()
+			file := mergebot.FailedTargetsFile{
+				Version: mergebot.FailedTargetsVersion, TargetsOnly: true,
+				Infrastructure: "runner failure mentioning #42", Targets: row.targets,
+			}
+			c := mergebot.FindCause([]mergebot.FailedJob{{Evidence: mergebot.FailedTargetEvidence{File: &file}}}, members)
+			if !strings.Contains(c.Unknown, file.Infrastructure) || c.UnknownNamesOnlyMembers {
+				t.Fatalf("cause %+v, want the original infrastructure reason with unknown names", c)
+			}
+			wantVerdict(t, c, mergebot.CauseSplits, nil)
+		})
+	}
 }

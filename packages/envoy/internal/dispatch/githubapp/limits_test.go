@@ -599,7 +599,7 @@ func TestALimitNotedAt200NeverCarriesTheQuerysData(t *testing.T) {
 	}}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			limited, _ := GraphQLRateLimit(row.status, row.header, []byte(row.body))
+			limited, _ := GraphQLRateLimit(row.status, row.header, []byte(row.body), time.Now())
 			body, wording := row.wording, ""
 			if row.status/100 == 2 {
 				body, wording = "", row.wording
@@ -693,7 +693,7 @@ func TestA200LimitALoopNotesWrappedBeforeTheClientNeverCarriesTheQuerysData(t *t
 	}}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			limited, _ := GraphQLRateLimit(http.StatusOK, row.header, []byte(row.body))
+			limited, _ := GraphQLRateLimit(http.StatusOK, row.header, []byte(row.body), time.Now())
 			if limited == nil {
 				t.Fatalf("GraphQLRateLimit read no limit in %s", row.body)
 			}

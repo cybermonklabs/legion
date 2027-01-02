@@ -39,7 +39,7 @@ func (holders censusRoles) Holder(context.Context, string) (roleresolution.Sessi
 
 func (censusRoles) LastSeen(string) int64 { return 0 }
 
-type censusStream struct{}
+type censusStream struct{ envoybustest.NoBatches }
 
 func (censusStream) WindowUntil(func() time.Time) envoybustest.Sender { return censusStream{} }
 

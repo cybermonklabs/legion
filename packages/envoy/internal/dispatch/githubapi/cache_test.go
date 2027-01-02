@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -56,7 +55,7 @@ func readTogether(t *testing.T, client *githubapp.Client, cache *responseCache, 
 		go func() {
 			defer done.Done()
 			request := httptest.NewRequest(http.MethodGet, Prefix+path, nil)
-			proxyREST(responses[i], request.WithContext(githubrate.WithCaller(waiter, api.GitHubProxyCaller)), client, nil, cache)
+			proxyREST(responses[i], request.WithContext(githubrate.WithCaller(waiter, GitHubProxyCaller)), client, nil, cache)
 		}()
 		testwait.Receive(t, fmt.Sprintf("reader %d to wait in the cache for the shared answer", i), waiter.joined)
 	}
@@ -132,7 +131,7 @@ func TestProxyCacheDoesNotKeepRefusals(t *testing.T) {
 func cacheRequest(client *githubapp.Client, cache *responseCache, path string) *httptest.ResponseRecorder {
 	response := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, Prefix+path, nil)
-	request = request.WithContext(githubrate.WithCaller(request.Context(), api.GitHubProxyCaller))
+	request = request.WithContext(githubrate.WithCaller(request.Context(), GitHubProxyCaller))
 	proxyREST(response, request, client, nil, cache)
 	return response
 }
@@ -172,7 +171,7 @@ func TestProxyCacheRevalidatesAndDoesNotCountA304(t *testing.T) {
 		t.Fatalf("revalidation headers = %q, want empty, W/\"pull-1\", W/\"pull-1\"", validators)
 	}
 	core, _ := counter.Own("11")
-	if want := map[string]int{api.GitHubProxyCaller: 1}; !maps.Equal(core, want) {
+	if want := map[string]int{GitHubProxyCaller: 1}; !maps.Equal(core, want) {
 		t.Fatalf("a 200 and two 304s counted %v core calls by caller kind, want %v", core, want)
 	}
 }

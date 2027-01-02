@@ -121,6 +121,10 @@ test.each([
         name: label,
         sent: () => createProject.mock.calls.length,
       });
+      expect(screen.getByRole("button", { name: "New project" })).toHaveAttribute(
+        "aria-busy",
+        "true"
+      );
     } finally {
       await act(async () => answer.reject(new ApiError(403, { code: "FORBIDDEN", error: "no" })));
       cleanup();
@@ -462,6 +466,33 @@ test("Clear the default repository of CORE hands the focus on at its press", asy
   }
 });
 
+test("Clear the default repository of CORE, held while a save is out, keeps the focus, and a press sends nothing", async () => {
+  const server = projectServer(withDefault);
+  const write = Promise.withResolvers<void>();
+  const put = spyOn(api, "putProjectDefaultRepository").mockImplementation(
+    async (project, input) => {
+      await write.promise;
+      return server.put(project, input);
+    }
+  );
+  const { done } = renderOverServer(server);
+  const user = userEvent.setup();
+  try {
+    const box = await repositoryBox("CORE");
+    await user.clear(box);
+    await user.type(box, "acme/gadgets");
+    const name = "Clear the default repository of CORE";
+    const clear = screen.getByRole("button", { name });
+    await pressHeld(user, clear, { name, sent: () => put.mock.calls.length, start: box });
+    expect(clear).toHaveAttribute("aria-busy", "true");
+    expect(box.value).toBe("acme/gadgets");
+  } finally {
+    await act(async () => write.resolve());
+    done();
+    put.mockRestore();
+  }
+});
+
 test("a default repository that is not owner/name is refused at the box and sends nothing", async () => {
   const user = userEvent.setup();
   const put = spyOn(api, "putProjectDefaultRepository");
@@ -478,10 +509,13 @@ test("a default repository that is not owner/name is refused at the box and send
       );
       expect(opsBox.value).toBe(typed);
       expect(opsBox).toHaveAttribute("aria-invalid", "true");
+      expect(opsBox).toHaveAccessibleDescription("Write the repository as owner/name.");
     }
     expect(put).not.toHaveBeenCalled();
     await user.type(opsBox, "x");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(opsBox).not.toHaveAttribute("aria-invalid");
+    expect(opsBox).not.toHaveAttribute("aria-describedby");
   } finally {
     done();
     put.mockRestore();

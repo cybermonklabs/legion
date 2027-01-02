@@ -1,17 +1,23 @@
+//go:build testhooks
+
 package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRoute(routeDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/artifacts/_test/rooms",
-	Caller:      callerRule{Kind: callerSignedIn},
-	Sight:       sightDeployment,
+	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:       core.SightDeploymentForAPI,
 	Description: "Test hook: list the documents this process holds a room of.",
-	Handler:     (*server).listResidentRooms,
-	TestHook:    true,
-	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	Shape:       routeShape{Status: http.StatusOK, Response: residentRooms{}},
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).listResidentRooms(arg0, arg1)
+	},
+	TestHook: true,
+	Read:     core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
+	Shape:    core.RouteShape{Status: http.StatusOK, Response: residentRooms{}},
 })

@@ -38,6 +38,70 @@ quiesce() {
   fi
 }
 
+case ${1:-} in
+  -h | --help)
+    cat <<'EOF'
+lists-run.sh: one run of INFRA-7293's read limits (c-limits) in the Kubernetes Job that
+lists-job.yaml describes. It takes its settings from the environment and no argument.
+
+  lists-run.sh -h | --help
+      Print this help.
+  lists-run.sh
+      Clone the repository at LISTS_HARNESS_COMMIT, with LOADTEST_DISPATCH_COMMIT beside it; run
+      stack.sh setup (PostgreSQL 18 from /usr/lib/postgresql/18/bin), start and seed --corpus
+      dispatch-seed; start loadgen roster-front -pad LISTS_PAD on the stack's Postgres port plus
+      2000 and point Dispatch's ENVOY_URL at it; run run-step.sh lists --probe with the
+      routes-INFRA-7293.txt mix; check that Dispatch stored a roster of LISTS_PAD sessions
+      (public.route_roster) since the window began; and judge the window with loadgen accesslog
+      -judge. Then stop the stack and collect its logs.
+
+It uploads to LISTS_BUCKET/LISTS_RUN/, as each is made:
+  run.txt, setup.log, seed.log, seed.meta.json, dispatch-seed.log
+  corpus-dump, corpus-dump.json   under LISTS_CORPUS_DUMP_OUT
+  disk.txt, pg_test_fsync.txt     the disk of the data directory, and its fsync times
+  notify-lock.tsv, wal-io.tsv     the NOTIFY commit lock each second, the WAL's writes each 15 s
+  step.log, TABLES.md, summary.json, meta.json, run.log, dispatch.log.gz   the step's
+  lists.not-run.json              why run-step.sh did not run the step
+  report.md                       each route's verdict, the lock waits and the WAL fsyncs
+  pg-log.tgz, stack-logs.tgz      PostgreSQL's log; the stopped stack's logs, that one included
+  collection.txt                  the routes' exit status, the stop time, and the digests and
+                                  members of the archive
+Its other files (start.log, roster-front.log, report.log and the step's arrivals.json and
+pg-statements.json) go there when the harness fails or the step is set aside: it then stops the stack and uploads
+logs.tgz, with its output, the stack's logs and the step directories, and a finished corpus dump
+that it had not copied.
+
+It exits 0 when every route met the read limits, 3 when at least one did not, and 4 when the
+harness failed, the step was set aside (report.md then judges its log for the record alone), or
+the logs could not be collected, whatever the routes' verdict. A Dispatch whose GET /api/v2/agents
+takes no "after" answers two of the mix's three pages of that list 400, which fails the route.
+
+The environment:
+  LISTS_HARNESS_COMMIT      the 40-hex commit whose loadtest runs; required
+  LOADTEST_DISPATCH_COMMIT  the 40-hex commit Dispatch is built from; required
+  LISTS_RUN                 the run's name: letters, digits, '.', '_' and '-'; required
+  LISTS_CPUS                the container's CPUs, Dispatch's GOMAXPROCS; required
+  LISTS_BUCKET              the gs://<bucket>/<prefix> the results go under; required
+  LISTS_REPO                the repository it clones (default https://github.com/cybermonklabs/legion.git)
+  LISTS_WORK                its scratch directory (default /scratch)
+  LISTS_SESSIONS            the step's registered sessions (default 1000)
+  LISTS_PAD                 the sessions the roster front answers (default 22890)
+  LISTS_EVENTS              the step's writes per second (default 20.6)
+  LISTS_WARMUP              the step's warm-up (default 5m)
+  LISTS_DURATION            the step's window (default 30m)
+  LISTS_CORPUS_DUMP_IN      the gs:// URL of a corpus dump that an earlier run kept, with its .json
+                            beside it: restored, not made again
+  LISTS_CORPUS_DUMP_OUT     1 keeps the corpus as corpus-dump (above); not with LISTS_CORPUS_DUMP_IN
+  LISTS_CORPUS_BOOT_SECONDS how long each of the seed's two long starts of Dispatch may take to
+                            answer /healthz, 1 to 86400 (default 10800)
+  LOADTEST_MAX_BUSY_BEFORE, LOADTEST_QUIET_WAIT
+                            run-step.sh's quiet-box gate (run-step.sh --help)
+It ignores LOADTEST_CORPUS_DUMP_IN and LOADTEST_CORPUS_DUMP_OUT.
+EOF
+    exit 0
+    ;;
+esac
+
 fail() {
   finished=true
   printf 'lists-run: FAILED: %s\n' "$*" >&2

@@ -45,7 +45,7 @@ func TestFirstEnrollmentKeepsItsBaselineAcrossAConcurrentSenderPass(t *testing.T
 	}
 	compared := make(chan error, 1)
 	go func() {
-		_, err := NewSender(cfg).reconcile(ctx, f.clock.Now())
+		_, err := NewSender(cfg).reconcile(ctx)
 		compared <- err
 	}()
 	testwait.Receive(t, "sender reads the empty subscription set", reached)

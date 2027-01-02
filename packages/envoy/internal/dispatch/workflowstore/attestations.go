@@ -406,9 +406,9 @@ func (write AttestationWrite) attributes() (string, []attribute, error) {
 	pull := attestationPull(write.PullRequest)
 
 	var stated []attribute
-	text := func(name, value string) { stated = append(stated, attribute{name, value, value}) }
+	text := func(name, value string) { stated = append(stated, textAttribute(name, value)) }
 	number := func(name string, value int64) {
-		stated = append(stated, attribute{name, value, strconv.FormatInt(value, 10)})
+		stated = append(stated, numberAttribute(name, value))
 	}
 	text(AttributeIssue, write.Issue)
 	if write.Project != "" {

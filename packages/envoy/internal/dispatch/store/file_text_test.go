@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -17,8 +19,9 @@ import (
 )
 
 const (
-	fileTextTableVersion   = 20261224024523
-	fileTextTriggerVersion = 20261224024627
+	fileTextTableVersion       = 20261224024523
+	fileTextTriggerVersion     = 20261224024627
+	fileTextSearchQueueVersion = 20261229151922
 )
 
 type fileTextRow struct {
@@ -121,11 +124,268 @@ func storeFileVersion(t *testing.T, store *Store, objects *filestest.Memory, art
 
 func extractFileTexts(t *testing.T, store *Store, objects files.Store) int {
 	t.Helper()
-	claimed, err := store.ExtractFileTexts(context.Background(), openerOf(objects))
+	result, err := store.ExtractFileTexts(context.Background(), openerOf(objects), FileTextLane{})
 	if err != nil {
 		t.Fatalf("a batch of the file text extractor: %v", err)
 	}
-	return claimed
+	return result.Claimed
+}
+
+// TestEachLaneClaimsItsOwnRowsAndNoRowTwice: the fresh lane (FileTextLane{Since}) claims only the
+// rows owed at or after Since, the backlog lane (Backlog) only the rows owed before it, one at a
+// time (fileTextBacklogBatch) and the latest owed first, and the zero lane every owed row; a row
+// owed at exactly Since is the fresh lane's alone; and a row one lane claimed is claimed by no lane
+// for a minute, though two lanes' predicates, a fresh lane of one process and a backlog lane of
+// another with a later Since, both take it.
+func TestEachLaneClaimsItsOwnRowsAndNoRowTwice(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	seedFileTextIssue(t, store)
+	file := func(name string, owedAgo time.Duration) string {
+		t.Helper()
+		id := seedFileTextArtifact(t, store, "file", name)
+		storeFileVersion(t, store, nil, id, 1, []byte(name+" in its row\n"), true)
+		seedSearchItemsExec(t, store, "when "+name+" became owed", `update file_text set owed_at = now() - $2::interval where artifact_id = $1`, id, owedAgo.String())
+		return id
+	}
+	stored, owed := file("stored-before.txt", time.Hour), file("owed-now.txt", 0)
+	older := file("stored-long-before.txt", 2*time.Hour)
+	start, err := store.FileTextLaneStart(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	since := start.Add(-time.Minute)
+	claimed := func(lane FileTextLane) []string {
+		t.Helper()
+		claims, err := store.claimFileTexts(ctx, lane)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids := make([]string, 0, len(claims))
+		for _, claim := range claims {
+			ids = append(ids, claim.artifactID)
+		}
+		return ids
+	}
+	if got := claimed(FileTextLane{Since: since, Backlog: true}); !slices.Equal(got, []string{stored}) {
+		t.Errorf("the backlog lane claimed %v, want only the latest owed of the files owed before Since, %s", got, stored)
+	}
+	if got := claimed(FileTextLane{Since: since}); !slices.Equal(got, []string{owed}) {
+		t.Errorf("the fresh lane claimed %v, want only the file owed since Since, %s", got, owed)
+	}
+	if got := claimed(FileTextLane{}); !slices.Equal(got, []string{older}) {
+		t.Errorf("the zero lane claimed %v within a minute of the lanes' claims, want only the row neither claimed, %s", got, older)
+	}
+
+	both := file("owed-between.txt", 0)
+	if got := claimed(FileTextLane{Since: since}); !slices.Equal(got, []string{both}) {
+		t.Fatalf("the first process's fresh lane claimed %v, want %s", got, both)
+	}
+	if got := claimed(FileTextLane{Since: start.Add(time.Hour), Backlog: true}); len(got) != 0 {
+		t.Errorf("a later process's backlog lane claimed %v, which the first process's fresh lane claimed within the minute", got)
+	}
+	if got := claimed(FileTextLane{}); len(got) != 0 {
+		t.Errorf("the zero lane claimed %v within the minute of their claims, want none", got)
+	}
+
+	exact := file("owed-at-since.txt", 0)
+	seedSearchItemsExec(t, store, "the row owed at exactly Since", `update file_text set owed_at = $2 where artifact_id = $1`, exact, since)
+	if got := claimed(FileTextLane{Since: since, Backlog: true}); len(got) != 0 {
+		t.Errorf("the backlog lane claimed %v, want none: a row owed at Since is the fresh lane's", got)
+	}
+	if got := claimed(FileTextLane{Since: since}); !slices.Equal(got, []string{exact}) {
+		t.Errorf("the fresh lane claimed %v, want the row owed at exactly Since, %s", got, exact)
+	}
+}
+
+// TestALaneIsDueWhenItsNextRowIs: a lane that owes nothing is due never; one with an unclaimed row
+// is due now; one whose rows are all claimed is due when the first claim ends, a minute after it
+// was made, or later for a row whose read failed; and the backlog lane is due no sooner than its
+// turn, and now for a file owed its search item alone.
+func TestALaneIsDueWhenItsNextRowIs(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	seedFileTextIssue(t, store)
+	since, err := store.FileTextLaneStart(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	require := func(what string, backlog, want bool, atLeast, atMost time.Duration) {
+		t.Helper()
+		wait, owed, err := store.FileTextDue(ctx, FileTextLane{Since: since, Backlog: backlog})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if owed != want || owed && (wait < atLeast || wait > atMost) {
+			t.Errorf("%s: due %v in %v, want %v in %v to %v", what, owed, wait, want, atLeast, atMost)
+		}
+	}
+	exec := func(what, statement string, args ...any) {
+		t.Helper()
+		seedSearchItemsExec(t, store, what, statement, args...)
+	}
+	require("the fresh lane with nothing owed", false, false, 0, 0)
+	require("the backlog lane with nothing owed", true, false, 0, 0)
+
+	files := map[bool]string{}
+	for backlog, name := range map[bool]string{false: "fresh.log", true: "old.log"} {
+		files[backlog] = seedFileTextArtifact(t, store, "file", name)
+		storeFileVersion(t, store, nil, files[backlog], 1, []byte(name+"\n"), true)
+	}
+	exec("the old file's owing", `update file_text set owed_at = $2 where artifact_id = $1`, files[true], since.Add(-time.Hour))
+	for _, backlog := range []bool{false, true} {
+		what := map[bool]string{false: "the fresh lane", true: "the backlog lane"}[backlog]
+		require(what+" with an unclaimed row", backlog, true, -time.Second, 0)
+		exec("a claim", `update file_text set claimed_at = now() - interval '20 seconds' where artifact_id = $1`, files[backlog])
+		require(what+" beside a claim of 20 s ago", backlog, true, 30*time.Second, 40*time.Second)
+		exec("a failed read", fileTextFailedQuery, files[backlog], 1)
+		require(what+" after a failed read", backlog, true, 50*time.Second, time.Minute)
+	}
+	exec("a file owed its item", `insert into file_text_search_owed (artifact_id) values ($1)`, files[false])
+	require("the backlog lane with a file owed its item", true, true, -time.Second, 0)
+	exec("a turn held", `update file_text_backlog_turn set next_at = now() + interval '30 seconds'`)
+	require("the backlog lane before its turn", true, true, 20*time.Second, 30*time.Second)
+	exec("the end of the backlog's work", `delete from file_text_search_owed`)
+	exec("the old file's text", WriteFileText, files[true], 1, "not_text", nil)
+	require("the backlog lane before its turn with nothing owed", true, false, 0, 0)
+}
+
+// TestTheTextFilesTheSearchTableLacksAreOwedTheirItems: OweFileSearchItemsMissing owes the item of
+// a text file whose item the search table lost, as the release before's worker deletes it during a
+// roll, and of no file whose item is there or that is not text, and owes each file once however
+// many times it runs.
+func TestTheTextFilesTheSearchTableLacksAreOwedTheirItems(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	seedFileTextIssue(t, store)
+	kept := seedFileTextArtifact(t, store, "file", "kept.log")
+	storeFileVersion(t, store, nil, kept, 1, []byte("a file whose item stays\n"), true)
+	lost := seedFileTextArtifact(t, store, "file", "lost.log")
+	storeFileVersion(t, store, nil, lost, 1, []byte("a file whose item the release before deleted\n"), true)
+	binary := seedFileTextArtifact(t, store, "file", "dump.bin")
+	storeFileVersion(t, store, nil, binary, 1, []byte("PK\x03\x04\x00\x00 an archive"), true)
+	extractFileTexts(t, store, nil)
+	drainSearchItems(t, store)
+	seedSearchItemsExec(t, store, "the release before's delete of an item", `delete from search_items where kind = 'document' and id = $1`, lost)
+
+	for run, want := range []int64{1, 0} {
+		owed, err := store.OweFileSearchItemsMissing(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if owed != want {
+			t.Errorf("run %d owed %d files, want %d", run+1, owed, want)
+		}
+	}
+	rows, err := store.Pool.Query(ctx, `select artifact_id::text from file_text_search_owed`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owed, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(owed, []string{lost}) {
+		t.Errorf("file_text_search_owed holds %v, want only the text file whose item is gone, %s", owed, lost)
+	}
+}
+
+// TestTheNewestFileOwedItsItemIsQueuedFirst: of the text files owed their search item, the one whose
+// latest version is the newest is queued first, wherever its id falls and whenever it was owed, so
+// a file uploaded during a roll does not wait behind the files stored before it. A file deleted
+// since it was owed, which has no file_text row, comes last.
+//
+// Negative control: a take with no order queues the files as they were owed.
+func TestTheNewestFileOwedItsItemIsQueuedFirst(t *testing.T) {
+	t.Parallel()
+	store := openTestStore(t)
+	seedFileTextIssue(t, store)
+	const (
+		gone  = "00000000-0000-4000-8000-000000000001"
+		older = "00000000-0000-4000-8000-000000000002"
+		newer = "00000000-0000-4000-8000-000000000003"
+	)
+	for id, name := range map[string]string{older: "older.log", newer: "newer.log"} {
+		seedFileTextFileWithID(t, store, id, name)
+		storeFileVersion(t, store, nil, id, 1, []byte(name+"\n"), true)
+	}
+	if claimed := extractFileTexts(t, store, nil); claimed != 2 {
+		t.Fatalf("the extractor's batch claimed %d rows, want both files", claimed)
+	}
+	seedSearchItemsExec(t, store, "the older file's age", `update file_text set owed_at = now() - interval '27 days' where artifact_id = $1`, older)
+	for _, id := range []string{gone, older, newer} {
+		seedSearchItemsExec(t, store, "a file owed its item", `insert into file_text_search_owed (artifact_id) values ($1)`, id)
+	}
+
+	var queued []string
+	for range 4 {
+		result, err := store.queueOwedFileSearchItem(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		queued = append(queued, result.Wrote...)
+	}
+	if want := []string{newer, older, gone}; !slices.Equal(queued, want) {
+		t.Errorf("queueOwedFileSearchItem queued %v over four calls, want the newest first and the deleted file last, %v", queued, want)
+	}
+}
+
+// TestTheBacklogTurnIsOneAtATime: the turn every process's backlog lane shares is taken by one lane
+// at a time, and while it is held, or until the pause its end set has passed, no lane takes it or
+// writes its row; a turn ended with no pause is taken again at once; and the end of a turn whose
+// hold another lane has since taken writes nothing.
+func TestTheBacklogTurnIsOneAtATime(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	take := func(what string, want bool) time.Time {
+		t.Helper()
+		turn, took, err := store.takeFileTextBacklogTurn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if took != want {
+			t.Errorf("%s: took the turn %v, want %v", what, took, want)
+		}
+		return turn
+	}
+	end := func(turn time.Time, pause time.Duration) {
+		t.Helper()
+		if err := store.endFileTextBacklogTurn(ctx, turn, pause); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rowVersion := func() string {
+		t.Helper()
+		var xmin string
+		if err := store.Pool.QueryRow(ctx, `select xmin::text from file_text_backlog_turn`).Scan(&xmin); err != nil {
+			t.Fatal(err)
+		}
+		return xmin
+	}
+
+	first := take("the first lane", true)
+	held := rowVersion()
+	take("another lane while the first holds it", false)
+	if after := rowVersion(); after != held {
+		t.Errorf("a lane that did not take the turn wrote its row (xmin %s, then %s), want no write", held, after)
+	}
+	end(first, 0)
+	second := take("a lane once the turn ended with no pause", true)
+	end(second, time.Hour)
+	take("a lane during the pause", false)
+
+	seedSearchItemsExec(t, store, "the pause's end", `update file_text_backlog_turn set next_at = now()`)
+	late := take("a lane after the pause", true)
+	seedSearchItemsExec(t, store, "the late lane's hold passing", `update file_text_backlog_turn set next_at = now()`)
+	last := take("a lane once the late lane's hold passed", true)
+	end(late, 0)
+	take("a lane while the second still holds the turn, after the late lane's end", false)
+	end(last, 0)
+	take("a lane once the holder ended its turn", true)
 }
 
 func openerOf(objects files.Store) FileObjectOpener {
@@ -144,9 +404,13 @@ func openerOf(objects files.Store) FileObjectOpener {
 // TestFileTextReachesFilesFromBeforeTheChange: files stored before the migration, one with its
 // bytes in its version rows (a server with no bucket) and one with them in the file store, are
 // owed the text of their latest version by the migration, and the extractor writes it, and
-// writes not_text for a binary file; an image and a document are owed nothing. After the
-// migration, a version the previous build inserts, writing no file text, is owed by the trigger,
-// and the extractor's next batch writes its text.
+// writes not_text for a binary file; an image and a document are owed nothing. The search queue's
+// migration, which runs after a release with the extractor may have written that text, queues
+// none of their items, so no person's write waits behind them. OweFileSearchItemsMissing then owes
+// each text file its item in file_text_search_owed; queued one at a time (queueOwedFileSearchItem),
+// both text files reach the search table and the binary file does not. After the migrations, a version the previous
+// build inserts, writing no file text, is owed by the trigger, and the extractor's next batch
+// writes its text, which the search table then holds.
 func TestFileTextReachesFilesFromBeforeTheChange(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -178,6 +442,7 @@ func TestFileTextReachesFilesFromBeforeTheChange(t *testing.T) {
 		}
 	}
 
+	drainSearchItems(t, store)
 	if claimed := extractFileTexts(t, store, objects); claimed != 3 {
 		t.Fatalf("the extractor's batch claimed %d rows, want the 3 the migration owed", claimed)
 	}
@@ -185,10 +450,55 @@ func TestFileTextReachesFilesFromBeforeTheChange(t *testing.T) {
 	requireFileText(t, store, "the file with its bytes in the file store", inStore, 1, "text", "{\"note\":\"a phrase kept in the bucket\"}\n")
 	requireFileText(t, store, "the binary file", binary, 1, "not_text", "")
 
+	if err := store.migrate(ctx, migrationsThrough(t, fileTextSearchQueueVersion)); err != nil {
+		t.Fatalf("migrate through %d: %v", fileTextSearchQueueVersion, err)
+	}
+	var queued int
+	if err := store.Pool.QueryRow(ctx, `select count(*) from search_items_queue where kind = 'document' and item_id = any($1)`,
+		[]string{inRow, inStore, binary}).Scan(&queued); err != nil {
+		t.Fatal(err)
+	}
+	if queued != 0 {
+		t.Errorf("the migration queued %d items of the files whose text was written before it, want none: the backlog lane queues them one at a time", queued)
+	}
+	if owed, err := store.OweFileSearchItemsMissing(ctx); err != nil || owed != 2 {
+		t.Fatalf("OweFileSearchItemsMissing owed %d files (%v), want the two text files", owed, err)
+	}
+	var owedItems []string
+	for range 3 {
+		result, err := store.queueOwedFileSearchItem(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		owedItems = append(owedItems, result.Wrote...)
+	}
+	want := []string{inRow, inStore}
+	slices.Sort(owedItems)
+	slices.Sort(want)
+	if !slices.Equal(owedItems, want) {
+		t.Errorf("queueOwedFileSearchItem queued %v over three calls, want each text file once, %v", owedItems, want)
+	}
+	drainSearchItems(t, store)
+	for what, file := range map[string]struct{ id, text string }{
+		"the file with its bytes in its rows":       {inRow, "-- whose project label differs from its owner\n"},
+		"the file with its bytes in the file store": {inStore, "{\"note\":\"a phrase kept in the bucket\"}\n"},
+	} {
+		if text, _, ok := readSearchItemOf(t, store, file.id); !ok || !strings.Contains(text, file.text) {
+			t.Errorf("%s: search item %q (there: %v), want one holding its file text %q", what, text, ok, file.text)
+		}
+	}
+	if text, _, ok := readSearchItemOf(t, store, binary); ok {
+		t.Errorf("the binary file has the search item %q, want none", text)
+	}
+
 	storeFileVersion(t, store, objects, inStore, 2, []byte("a phrase the previous build stored\n"), false)
 	requireFileText(t, store, "the version the previous build inserted", inStore, 2, "pending", "")
 	extractFileTexts(t, store, objects)
 	requireFileText(t, store, "the version the previous build inserted", inStore, 2, "text", "a phrase the previous build stored\n")
+	drainSearchItems(t, store)
+	if text, _, ok := readSearchItemOf(t, store, inStore); !ok || !strings.Contains(text, "a phrase the previous build stored") {
+		t.Errorf("the version the previous build inserted: search item %q (there: %v), want its file text", text, ok)
+	}
 }
 
 // TestAFileTextRowTakesOnlyAVersionAtLeastItsOwn: the trigger owes a file the text of a version
@@ -258,8 +568,8 @@ func TestAnExtractorThatReadAnOlderVersionDoesNotWriteItsText(t *testing.T) {
 	}
 	done := make(chan batch, 1)
 	go func() {
-		claimed, err := store.ExtractFileTexts(testwait.Context(t), openerOf(objects))
-		done <- batch{claimed, err}
+		result, err := store.ExtractFileTexts(testwait.Context(t), openerOf(objects), FileTextLane{})
+		done <- batch{result.Claimed, err}
 	}()
 	testwait.Receive(t, "the extractor's read of version 1 from the file store", objects.reached)
 	storeFileVersion(t, store, objects.Memory, file, 2, []byte("\x00\x01 a binary version two"), true)
@@ -355,17 +665,19 @@ func TestAFileWhoseBytesCannotBeReadIsReadLessOftenEachTime(t *testing.T) {
 
 // TestAVersionOwedNowIsClaimedBeforeTheBackfill: while the rows the migration owes for files
 // stored before it are still pending, more of them than one batch claims, two versions inserted
-// now by the release before this one are claimed by the extractor's next batch and get their
-// text, though one file comes before every backfilled file in key order and the other after: an
-// upload during the first deploy's backfill waits for one batch, not for the whole backfill. A
-// claim in key order, either way, leaves one of the two owed.
+// after the extractor started, by the release before this one, get their text in the next batch of
+// the fresh lane, though one file comes before every backfilled file in key order and the other
+// after. The batch claims no other row: an upload during the first deploy's backfill waits for none
+// of it.
+//
+// Negative control: a batch that claims whatever is owed reads the backfill's files too.
 func TestAVersionOwedNowIsClaimedBeforeTheBackfill(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, fileTextTableVersion-1)
 	objects := filestest.NewMemory()
 	seedFileTextIssue(t, store)
-	backfill := FileTextBatch + 4
+	backfill := fileTextBatch + 4
 	for index := range backfill {
 		id := fmt.Sprintf("00000000-0000-4000-8000-%012d", index+1)
 		seedFileTextFileWithID(t, store, id, fmt.Sprintf("old-%02d.txt", index))
@@ -374,14 +686,18 @@ func TestAVersionOwedNowIsClaimedBeforeTheBackfill(t *testing.T) {
 	if err := store.migrate(ctx, migrationsThrough(t, fileTextTriggerVersion)); err != nil {
 		t.Fatalf("migrate through %d: %v", fileTextTriggerVersion, err)
 	}
+	since, err := store.FileTextLaneStart(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	const first, last = "00000000-0000-4000-8000-000000000000", "ffffffff-ffff-4fff-bfff-ffffffffffff"
 	for _, id := range []string{first, last} {
 		seedFileTextFileWithID(t, store, id, "new-"+id[:1]+".txt")
 		storeFileVersion(t, store, objects, id, 1, []byte("a version the previous build stored during the backfill\n"), true)
 	}
 
-	if claimed := extractFileTexts(t, store, objects); claimed != FileTextBatch {
-		t.Fatalf("the first batch claimed %d rows, want a full batch of %d of the %d owed", claimed, FileTextBatch, backfill+2)
+	if result, err := store.ExtractFileTexts(ctx, openerOf(objects), FileTextLane{Since: since}); err != nil || result.Claimed != 2 {
+		t.Fatalf("the fresh lane's batch claimed %d rows (%v), want the 2 owed since it started", result.Claimed, err)
 	}
 	requireFileText(t, store, "the version owed after the migration, first in key order", first, 1, "text", "a version the previous build stored during the backfill\n")
 	requireFileText(t, store, "the version owed after the migration, last in key order", last, 1, "text", "a version the previous build stored during the backfill\n")
@@ -389,22 +705,22 @@ func TestAVersionOwedNowIsClaimedBeforeTheBackfill(t *testing.T) {
 	if err := store.Pool.QueryRow(ctx, `select count(*) from file_text where state = 'pending'`).Scan(&pending); err != nil {
 		t.Fatal(err)
 	}
-	if pending != backfill+2-FileTextBatch {
-		t.Fatalf("%d rows are still owed after the first batch, want %d", pending, backfill+2-FileTextBatch)
+	if pending != backfill {
+		t.Fatalf("%d rows are still owed after the fresh lane's batch, want the backfill's %d", pending, backfill)
 	}
 }
 
 // TestTheBackfillReadsTheNewestFilesFirst: the migration owes each file stored before it at the
-// time its latest version was created, so the extractor's first batch over more files than one
-// batch claims takes the newest of them and leaves the oldest owed, whatever their key order: here
-// the oldest files come first in key order, and a backfill owed all at one time would take them.
+// time its latest version was created, so the backlog lane reads the newest first, one a batch,
+// whatever their key order: here the oldest files come first in key order, and a backfill owed all
+// at one time would read them first.
 func TestTheBackfillReadsTheNewestFilesFirst(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, fileTextTableVersion-1)
 	objects := filestest.NewMemory()
 	seedFileTextIssue(t, store)
-	backfill := FileTextBatch + 4
+	const backfill = 4
 	ids := make([]string, backfill)
 	for index := range backfill {
 		ids[index] = fmt.Sprintf("00000000-0000-4000-8000-%012d", index+1)
@@ -416,15 +732,21 @@ func TestTheBackfillReadsTheNewestFilesFirst(t *testing.T) {
 		t.Fatalf("migrate through %d: %v", fileTextTriggerVersion, err)
 	}
 
-	if claimed := extractFileTexts(t, store, objects); claimed != FileTextBatch {
-		t.Fatalf("the first batch claimed %d rows, want a full batch of %d of the %d owed", claimed, FileTextBatch, backfill)
+	since, err := store.FileTextLaneStart(ctx)
+	if err != nil {
+		t.Fatal(err)
 	}
-	oldest := backfill - FileTextBatch
-	for index, id := range ids {
-		row, _ := readFileTextRow(t, store, id)
-		if read := row.state != "pending"; read != (index >= oldest) {
-			t.Errorf("file %d of %d by age (oldest first) is %s after the first batch, want the %d oldest still pending", index+1, backfill, row.state, oldest)
+	var read []string
+	for range backfill {
+		result, err := store.ExtractFileTexts(ctx, openerOf(objects), FileTextLane{Since: since, Backlog: true})
+		if err != nil {
+			t.Fatal(err)
 		}
+		read = append(read, result.Wrote...)
+	}
+	slices.Reverse(ids)
+	if !slices.Equal(read, ids) {
+		t.Errorf("the backlog lane read %v over %d batches, want one file a batch, the newest first: %v", read, backfill, ids)
 	}
 }
 

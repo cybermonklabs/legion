@@ -76,22 +76,53 @@ type bigQueryAnswer struct {
 	} `json:"rows"`
 }
 
+type bigQueryRequest struct {
+	MaxResults      int                  `json:"maxResults"`
+	ParameterMode   string               `json:"parameterMode"`
+	Query           string               `json:"query"`
+	QueryParameters [1]bigQueryParameter `json:"queryParameters"`
+	TimeoutMs       int                  `json:"timeoutMs"`
+	UseLegacySQL    bool                 `json:"useLegacySql"`
+}
+
+type bigQueryParameter struct {
+	Name           string                 `json:"name"`
+	ParameterType  bigQueryParameterType  `json:"parameterType"`
+	ParameterValue bigQueryParameterValue `json:"parameterValue"`
+}
+
+type bigQueryParameterType struct {
+	ArrayType struct {
+		Type string `json:"type"`
+	} `json:"arrayType"`
+	Type string `json:"type"`
+}
+
+type bigQueryParameterValue struct {
+	ArrayValues []bigQueryStringValue `json:"arrayValues"`
+}
+
+type bigQueryStringValue struct {
+	Value string `json:"value"`
+}
+
 func (r *Reader) bigQuery(ctx context.Context, project, query string, ids []string) ([][2]string, error) {
-	values := make([]map[string]string, len(ids))
+	values := make([]bigQueryStringValue, len(ids))
 	for index, id := range ids {
-		values[index] = map[string]string{"value": id}
+		values[index] = bigQueryStringValue{Value: id}
 	}
-	request := map[string]any{
-		"query":         query,
-		"useLegacySql":  false,
-		"parameterMode": "NAMED",
-		"queryParameters": []any{map[string]any{
-			"name":           "ids",
-			"parameterType":  map[string]any{"type": "ARRAY", "arrayType": map[string]string{"type": "STRING"}},
-			"parameterValue": map[string]any{"arrayValues": values},
-		}},
-		"timeoutMs":  10_000,
-		"maxResults": 10_000,
+	parameter := bigQueryParameter{
+		Name:           "ids",
+		ParameterValue: bigQueryParameterValue{ArrayValues: values},
+	}
+	parameter.ParameterType.Type = "ARRAY"
+	parameter.ParameterType.ArrayType.Type = "STRING"
+	request := bigQueryRequest{
+		MaxResults:      10_000,
+		ParameterMode:   "NAMED",
+		Query:           query,
+		QueryParameters: [1]bigQueryParameter{parameter},
+		TimeoutMs:       10_000,
 	}
 	body, err := json.Marshal(request)
 	if err != nil {

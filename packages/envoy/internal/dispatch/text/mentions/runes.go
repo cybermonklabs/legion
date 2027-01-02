@@ -17,6 +17,11 @@ import (
 
 const longestWholeReferenceRunes = 1024
 
+// WindowRunes is how far past its limit HeadRefs needs a text: the longest reference it keeps whole,
+// and one rune that tells whether the text goes on. HeadRefs answers the same for a text and for
+// the text's first limit and WindowRunes runes.
+const WindowRunes = longestWholeReferenceRunes + 1
+
 // HeadRefs is value cut to at most limit runes, ellipsis included, at a place no reference
 // crosses: the cut of a text a reader is shown with its references drawn (an Inbox subject, a
 // candidate's first line, an excerpt), where text.HeadRunes would leave half of one - `CORE-12` of

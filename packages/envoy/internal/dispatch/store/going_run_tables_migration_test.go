@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -90,12 +91,12 @@ func TestTheRunTablesHoldTheirRules(t *testing.T) {
 		seed(t, run, "00000000-0000-4000-8000-0000000000e2")
 		of := "where run_id = '" + run + "'"
 		for _, refusal := range []struct{ what, code, constraint, statement string }{
-			{"a run's state paused", "23514", "going_runs_state_check", `update going_runs set state = 'paused' where id = '` + run + `'`},
-			{"a run's level max", "23514", "going_runs_level_check", `update going_runs set level = 'max' where id = '` + run + `'`},
-			{"a run's mode auto", "23514", "going_runs_mode_check", `update going_runs set mode = 'auto' where id = '` + run + `'`},
-			{"a grant of kind cookie", "23514", "going_run_grants_kind_check", `update going_run_grants set kind = 'cookie' ` + of},
-			{"a grant of a token no row holds", "23503", "going_run_grants_token_id_fkey", `update going_run_grants set kind = 'token', token_id = gen_random_uuid() ` + of},
-			{"an event of sequence 0", "23514", "going_run_events_sequence_check", `update going_run_events set sequence = 0 ` + of},
+			{"a run's state paused", pgerrcode.CheckViolation, "going_runs_state_check", `update going_runs set state = 'paused' where id = '` + run + `'`},
+			{"a run's level max", pgerrcode.CheckViolation, "going_runs_level_check", `update going_runs set level = 'max' where id = '` + run + `'`},
+			{"a run's mode auto", pgerrcode.CheckViolation, "going_runs_mode_check", `update going_runs set mode = 'auto' where id = '` + run + `'`},
+			{"a grant of kind cookie", pgerrcode.CheckViolation, "going_run_grants_kind_check", `update going_run_grants set kind = 'cookie' ` + of},
+			{"a grant of a token no row holds", pgerrcode.ForeignKeyViolation, "going_run_grants_token_id_fkey", `update going_run_grants set kind = 'token', token_id = gen_random_uuid() ` + of},
+			{"an event of sequence 0", pgerrcode.CheckViolation, "going_run_events_sequence_check", `update going_run_events set sequence = 0 ` + of},
 		} {
 			refused(t, refusal.what, refusal.code, refusal.constraint, refusal.statement)
 		}

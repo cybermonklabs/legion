@@ -167,5 +167,5 @@ func TestQueueCapWithoutRequiredCheckKeepsOtherHolds(t *testing.T) {
 	verdicts := evaluate(s, edge{headOf(50), headOf(51)}).Heads
 	requireKind(t, verdicts, 50, mergewindow.Held, "Held by #51", 51)
 	requireKind(t, verdicts, 51, mergewindow.Free, freeTitle(51))
-	requireKind(t, verdicts, 52, mergewindow.NotJudged, "Not judged: the checks of #52 at h52")
+	requireKind(t, verdicts, 52, mergewindow.NotJudged, "Not judged: #52 waits for its checks at h52")
 }

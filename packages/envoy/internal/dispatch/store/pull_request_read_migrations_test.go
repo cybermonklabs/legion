@@ -44,10 +44,11 @@ const catalogOfTheSchema = `
 // migration below them applies them in the order a store migrated from empty does. Such a store,
 // holding an issue, its link to a pull request, the pull request's head row and its timeline row,
 // applies them all, keeps every row, writes no owed read and ends with the schema of a store
-// migrated from empty file by file. That store leaves out the set's baselines
-// (pgmigrate.WithoutBaselines), since the subject is the order the files run in: a store built
-// from a baseline holds some triggers' conditions as pg_dump writes them back, the same meaning in
-// another text.
+// migrated from empty file by file through the same last of them. That store leaves out the set's
+// baselines (pgmigrate.WithoutBaselines), since the subject is the order the files run in: a store
+// built from a baseline holds some triggers' conditions as pg_dump writes them back, the same
+// meaning in another text. Both stores stop at the last of them: each later migration is outside
+// the subject and would run twice more.
 func TestThePullRequestReadMigrationsApplyOverAStoreAtTheMigrationBeforeThem(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -85,8 +86,8 @@ func TestThePullRequestReadMigrationsApplyOverAStoreAtTheMigrationBeforeThem(t *
 	`); err != nil {
 		t.Fatalf("store rows at %d: %v", before, err)
 	}
-	if err := upgraded.Migrate(ctx); err != nil {
-		t.Fatalf("migrate a store at %d: %v", before, err)
+	if err := upgraded.MigrateThrough(ctx, last); err != nil {
+		t.Fatalf("migrate a store at %d through %d: %v", before, last, err)
 	}
 	var recorded []int
 	if err := upgraded.Pool.QueryRow(ctx, `
@@ -111,8 +112,8 @@ func TestThePullRequestReadMigrationsApplyOverAStoreAtTheMigrationBeforeThem(t *
 	}
 
 	fresh := openEmptyTestStore(t)
-	if err := fresh.migrate(ctx, pgmigrate.WithoutBaselines(migrationFiles, "migrations")); err != nil {
-		t.Fatalf("migrate a store from empty, file by file: %v", err)
+	if err := fresh.migrateThrough(ctx, pgmigrate.WithoutBaselines(migrationFiles, "migrations"), last); err != nil {
+		t.Fatalf("migrate a store from empty through %d, file by file: %v", last, err)
 	}
 	var upgradedCatalog, freshCatalog string
 	if err := upgraded.Pool.QueryRow(ctx, catalogOfTheSchema).Scan(&upgradedCatalog); err != nil {

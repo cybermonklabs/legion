@@ -52,7 +52,7 @@ func TestRunnerConsumerSharesThePoisonBoundAcrossReaders(t *testing.T) {
 			t.Parallel()
 			r := newRunnerConsumerRig(t)
 			reader := func() *mergebot.RunnerConsumer {
-				c, err := mergebot.NewRunnerConsumer(r.js, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{
+				c, err := mergebot.NewRunnerConsumer(r.conn, r.js, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{
 					ProjectToken: "infra", Repositories: []string{"acme/widgets"}, AckWait: 2 * time.Minute,
 				})
 				if err != nil {
@@ -67,7 +67,6 @@ func TestRunnerConsumerSharesThePoisonBoundAcrossReaders(t *testing.T) {
 				if err := c.Bind(t.Context()); err != nil {
 					t.Fatal(err)
 				}
-				t.Cleanup(func() { _ = c.Close() })
 				return c
 			}
 			all := make([]*mergebot.RunnerConsumer, readers)
@@ -101,7 +100,7 @@ func TestRunnerConsumerSharesThePoisonBoundAcrossReaders(t *testing.T) {
 func TestRunnerConsumerParksNothingForAHandlerConnectionLoss(t *testing.T) {
 	t.Parallel()
 	r := newRunnerConsumerRig(t)
-	c, err := mergebot.NewRunnerConsumer(r.js, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{
+	c, err := mergebot.NewRunnerConsumer(r.conn, r.js, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{
 		ProjectToken: "infra", Repositories: []string{"acme/widgets"}, AckWait: 2 * time.Minute,
 	})
 	if err != nil {
@@ -141,6 +140,54 @@ func TestRunnerConsumerParksNothingForAHandlerConnectionLoss(t *testing.T) {
 	}
 }
 
+// A statement timeout and a request to cancel answer the same SQLSTATE, 57014, so neither counts
+// toward the poison bound; an error the event's own value causes does.
+func TestAHandlersErrorIsTheStoresWhenPostgresEndedItsStatementOrItsConnection(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	for _, row := range []struct {
+		name string
+		fail func(context.Context, pgx.Tx) error
+		want bool
+	}{
+		{name: "a statement timeout", want: true, fail: func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `set local statement_timeout = 1`); err != nil {
+				return fmt.Errorf("set the statement timeout: %w", err)
+			}
+			_, err := tx.Exec(ctx, `select pg_sleep(60)`)
+			return err
+		}},
+		{name: "a request to cancel", want: true, fail: func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `select pg_cancel_backend(pg_backend_pid()), pg_sleep(60)`)
+			return err
+		}},
+		{name: "a client that left", want: true, fail: func(ctx context.Context, tx pgx.Tx) error {
+			_ = tx.Conn().Close(ctx)
+			return context.Canceled
+		}},
+		{name: "a value the event brought", fail: func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `select 'run-a'::bigint`)
+			return err
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			tx, err := pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+			err = row.fail(t.Context(), tx)
+			if err == nil {
+				t.Fatal("the planted fault did not fail")
+			}
+			if got := mergebot.StoreFailureForTest(tx, err); got != row.want {
+				t.Fatalf("%v is the store's failure = %t, want %t", err, got, row.want)
+			}
+		})
+	}
+}
+
 // The handler times out after 20 s and the durable redelivers after 10 s, not
 // after the two-minute acknowledgement wait. Three failed applies park the
 // event and let the next event apply within the 90 s bound. Replay removes the
@@ -150,7 +197,7 @@ func TestRunnerConsumerParksAPoisonedEventAndReplaysIt(t *testing.T) {
 	r := newRunnerConsumerRig(t)
 	registry := metrics.New()
 	const counter = "envoy_dispatch_merge_bot_runner_events_parked_total"
-	c, err := mergebot.NewRunnerConsumer(r.js, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{
+	c, err := mergebot.NewRunnerConsumer(r.conn, r.js, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{
 		ProjectToken: "infra", Repositories: []string{"acme/widgets"}, AckWait: 2 * time.Minute,
 		Parked: registry.NewCounter(counter, "Runner events parked after their last failed apply"),
 	})
@@ -247,7 +294,7 @@ func TestRunnerConsumerParksNothingForADatabaseOutage(t *testing.T) {
 	t.Parallel()
 	r := newRunnerConsumerRig(t)
 	database, link := cuttableDatabase(t, r.pool)
-	c, err := mergebot.NewRunnerConsumer(r.js, mergebotstore.New(database.Pool), mergebot.RunnerConsumerSettings{
+	c, err := mergebot.NewRunnerConsumer(r.conn, r.js, mergebotstore.New(database.Pool), mergebot.RunnerConsumerSettings{
 		ProjectToken: "infra", Repositories: []string{"acme/widgets"}, AckWait: 2 * time.Minute,
 	})
 	if err != nil {

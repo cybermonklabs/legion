@@ -8,11 +8,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // A mode-off repository's window pass takes no bot judgement from merge_window_judgements. The
-// sequence also numbers the window's stack lending passes (mergewindow.StackLendingChangedPayload),
+// sequence also numbers the window's stack lending passes (model.StackLendingChangedPayload),
 // and the harness's project names the repository, so the pass's first lending event takes one:
 // every value the pass takes must be a lending pass's. The control: the same count sees the one
 // judgement a print-mode pass takes.
@@ -48,7 +49,7 @@ func (w *botWindow) passTakingJudgements(t *testing.T) (taken, lending int64) {
 	w.h.Pass()
 	w.bot.Step(t.Context())
 	if err := w.h.Store.Pool.QueryRow(t.Context(), `select count(distinct (payload->>'pass')::bigint) from events
-		where type = $1 and (payload->>'pass')::bigint > $2`, mergewindow.StackLendingChangedEventType, before).Scan(&lending); err != nil {
+		where type = $1 and (payload->>'pass')::bigint > $2`, model.StackLendingChangedEventType, before).Scan(&lending); err != nil {
 		t.Fatal(err)
 	}
 	return issued() - before, lending

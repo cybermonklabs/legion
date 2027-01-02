@@ -7,13 +7,16 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
-const answerer = `coalesce(user_threads_login(k.answer->>'user'), '')`
+// answerer is the person node an asks row's answer names, as asks.AnswererOf names it. It reads
+// `asks k`.
+var answerer = askrows.RowAnswererOf("k")
 
 func authorNode(actor string) string {
 	return `array_to_string(` + actorAuthor(actor) + `, ':')`
@@ -81,6 +84,35 @@ var commentWriterPeople = `
 	) author (login)
 	where author.login is not null and user_threads_login(author.login) <> ''`
 
+// commentPeople are the people the census holds to a person node, each once: who wrote a comment
+// the store holds (commentWriterPeople), and the people an ask, a decision or a reading of the
+// store names, below.
+//
+// The backfill gives the people comments name their nodes in its comment pass (writeCommentBatch,
+// graphstore.AuthorFacts) and needs no pass of its own for them: a row names its author to that
+// pass.
+//
+// An ask whose row names its node names people too: its author, read as a comment's is
+// (actorPeople; graphstore.AskFacts states its authored_by), and the person whose answer it holds,
+// whose node its answered_by and decided_by point at (asks.Settle). A node is history and never
+// goes, as a session that once followed an ask still owes its node (recordedSessions), so a person
+// whose answer a reopen took off the row is still the person that answer named: every person an
+// ask's answered_by or decided_by ever named, asserted or retracted since, is read here off the
+// store's own log, which holds that answer still. Only an answer the store took names anybody so,
+// and an answer a build before the store wrote and took off again names nobody. The log is read
+// from the person's node through graph_tuples_as_of_in, whose partial predicate the arm states
+// beside its join, so the planner keys the index rather than reading the table whole.
+//
+// Who wrote each decision, reading and ask the store holds an authored_by or decided_by of names
+// people too, and so does every person an ask's answer ever named, and every author of a lens, a
+// finding, a risk or a constraint and of a run whose row is gone (storedAuthors, read as
+// the relation authors names: censusAuthors where the census binds what it read once,
+// inlineAuthors where a statement reads it itself), and so does the owner the server proved of
+// each such writer that is a session (storedOwners).
+//
+// The authors of the runs going_requests holds are read off each row's author by the same two
+// rules as a comment's (actorPeople), since the run's writer (graphstore.InteractionFacts) states
+// its author through graphstore.AuthorFacts as the comment path does.
 func commentPeople(authors string) string {
 	return `
 	select distinct user_threads_login(author.login) as login
@@ -94,7 +126,7 @@ func commentPeople(authors string) string {
 		) ask_author (login)
 		where k.node_kind is not null
 		union all
-		select k.answer->>'user' from asks k where k.node_kind is not null and k.answer is not null
+		select ` + answerer + ` from asks k where k.node_kind is not null and k.answer is not null
 		union all
 		select runner.login
 		from going_requests r

@@ -3,7 +3,7 @@ package legion
 import (
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
@@ -83,11 +83,11 @@ func RoleSessionWorks(title, issue string) bool {
 }
 
 // DaemonSession is whether session is the one the Legion daemon of a project writes as,
-// `legion-daemon:<PROJECT>` (ciphertoken.LegionDaemonSessionPrefix). It has no title, so
+// `legion-daemon:<PROJECT>` (cipheroauth.LegionDaemonSessionPrefix). It has no title, so
 // WorkerTitle rejects it. A title read of it reads every event it wrote and answers nothing
 // (delivery.ResolveSessionTitles), so callers leave it out.
 func DaemonSession(session string) bool {
-	return strings.HasPrefix(session, ciphertoken.LegionDaemonSessionPrefix)
+	return strings.HasPrefix(session, cipheroauth.LegionDaemonSessionPrefix)
 }
 
 // OfProject is whether the session belongs to the project: a controller by the project it names

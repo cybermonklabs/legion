@@ -372,17 +372,6 @@ func heldProjects(ctx context.Context, q store.Queryer, kind string, ids []strin
 	return held, nil
 }
 
-func statedOf(nodes []graphstore.Node) int64 {
-	var stated int64
-	for _, node := range nodes {
-		stated += 2
-		if node.Project != "" || len(node.Parties) > 0 {
-			stated++
-		}
-	}
-	return stated
-}
-
 type objectRow struct {
 	graphstore.Node
 	identity string

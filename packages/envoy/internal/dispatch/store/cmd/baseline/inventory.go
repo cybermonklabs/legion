@@ -96,16 +96,6 @@ func readRecordedCopy(text string) ([]pgmigrate.Recorded, error) {
 	return recorded, nil
 }
 
-// writeInventory writes what the runner's next run does with recorded, the rows of a version
-// table, against set, each line beginning `inventory <label>:`, and answers whether the database
-// is eligible: its runner refuses no row, and, where it records any version, it records every
-// version each baseline of set covers, so the baseline is recorded and never run there. A table
-// that records nothing is eligible: its next run runs the newest baseline.
-//
-// The next run is envoy-dispatch migrate, whose plan, the whole set's, the inventory prints, or a
-// step-off boot. On a database that records versions, such a boot leaves the optional index
-// migrations (deferredIndexVersion in the store), and a baseline that covers one the database
-// lacks, until after it serves.
 func writeInventory(w io.Writer, label string, set []pgmigrate.Migration, recorded []pgmigrate.Recorded) bool {
 	line := func(format string, args ...any) {
 		_, _ = fmt.Fprintf(w, "inventory %s: %s\n", label, fmt.Sprintf(format, args...))

@@ -1,6 +1,8 @@
 package model
 
 import (
+	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 )
@@ -52,5 +54,41 @@ func TestAnIntentsRetryDeadlineIsItsWindowOrItsDayWhereThatComesFirst(t *testing
 		if got := intent.RetryDeadline(row.attemptOpened, row.now); !got.Equal(row.want) {
 			t.Errorf("%s: RetryDeadline() = %s, want %s", row.name, got, row.want)
 		}
+	}
+}
+
+func TestADeliveryFrameKeepsTheBytesOfItsDelivery(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		delivery FrameDelivery
+		want     string
+	}{
+		{"a message", FrameDelivery{Attempt: 2, Mode: "btw"}, `,"delivery":{"attempt":2,"mode":"btw"}}`},
+		{"a mention", FrameDelivery{Attempt: 1, CommentID: "comment-1", Mode: "steer", Target: "role:owner"},
+			`,"delivery":{"attempt":1,"comment_id":"comment-1","mode":"steer","target":"role:owner"}}`},
+	} {
+		event := Event{Type: "message.created"}
+		carried, err := json.Marshal(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		frame, err := json.Marshal(DeliveryFrame{Event: event, Delivery: row.delivery})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := `{"event":` + string(carried) + row.want; string(frame) != want {
+			t.Errorf("%s goes as the frame %s, want %s", row.name, frame, want)
+		}
+	}
+}
+
+func TestATurnAnEarlierReleaseStoppedSaysItsRelayMadeNoSend(t *testing.T) {
+	t.Parallel()
+	first := NewSendTurn(nil)
+	behind := NewSendTurn(first)
+	first.Release(false)
+	if err := behind.Await(t.Context()); !errors.Is(err, ErrSendTurnStopped) || !errors.Is(err, ErrRelayUnsent) {
+		t.Fatalf("Await behind a turn released as not sent answered %v, want %v, which is %v", err, ErrSendTurnStopped, ErrRelayUnsent)
 	}
 }

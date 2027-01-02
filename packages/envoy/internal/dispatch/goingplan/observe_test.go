@@ -161,15 +161,15 @@ func TestE3ObservePlainCreateUsesReturnedKey(t *testing.T) {
 	}
 	checkE3ObservedItem(t, shown, "DSP", "", []string{"issue"})
 	checkE3JSON(t, "before", shown.Before, `null`)
-	checkE3JSON(t, "after (proposed)", shown.After, `{"title":"New parent"}`)
+	checkE3JSON(t, "after (proposed)", shown.After, `{"title":"New parent","assignee":"owner@example.test"}`)
 	row.Observation = shown
-	answer := Response{http.StatusCreated, e3JSON(t, model.Issue{Key: "DSP-106", Project: "DSP", Number: 106, Title: "New parent", Status: "triage"})}
+	answer := Response{http.StatusCreated, e3JSON(t, model.Issue{Key: "DSP-106", Project: "DSP", Number: 106, Title: "New parent", Status: "triage", Assignee: new("owner@example.test")})}
 	landed, err := Observe(e3Context(t), newE3Lookups(t, nil), row, &answer)
 	if err != nil {
 		t.Fatal(err)
 	}
 	checkE3ObservedItem(t, landed, "DSP-106", "DSP-106", []string{"issue"})
-	checkE3JSON(t, "after (returned)", landed.After, `{"key":"DSP-106","title":"New parent","status":"triage"}`)
+	checkE3JSON(t, "after (returned)", landed.After, `{"key":"DSP-106","title":"New parent","status":"triage","assignee":"owner@example.test"}`)
 }
 
 func TestE3ObserveRejectsUnsuccessfulCreate(t *testing.T) {
@@ -187,5 +187,51 @@ func TestE3ObserveRejectsUnsuccessfulCreate(t *testing.T) {
 		if err == nil || landed.Issue != "" {
 			t.Fatalf("status %d made a dependency resolvable: %+v, %v", status, landed, err)
 		}
+	}
+}
+
+func TestObserveKeepsMissingAndNullResponseFields(t *testing.T) {
+	t.Parallel()
+	row := e3Row("dispatch_issue_update", `{"issue":"DSP-17","priority":1,"labels":[],"parent":null,"components":{"mode":"inherit"},"external_links":[],"advances":[],"title":"New title"}`)
+	row.Observation = Observation{Item: "DSP-17", Issue: "DSP-17"}
+	const want = `{"advances":{"ids":[],"revision":0},"components":null,"external_links":null,"labels":null,"parent":null,"priority":null,"priority_from":null,"resolved_priority":null,"title":""}`
+	for _, body := range []string{
+		`{"key":"DSP-17"}`,
+		`{"key":"DSP-17","advances":null,"components":null,"external_links":null,"labels":null,"parent":null,"priority":null,"priority_from":null,"resolved_priority":null,"title":null,"ignored":{"new":true}}`,
+	} {
+		shown, err := Observe(t.Context(), Lookups{}, row, &Response{Status: http.StatusOK, Body: []byte(body)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(shown.After) != want {
+			t.Errorf("response %s gave %s, want %s", body, shown.After, want)
+		}
+	}
+}
+
+func TestObserveRefusesWrongResponseFieldTypes(t *testing.T) {
+	t.Parallel()
+	row := e3Row("dispatch_issue_update", `{"issue":"DSP-17","title":"New title"}`)
+	row.Observation = Observation{Item: "DSP-17", Issue: "DSP-17"}
+	for _, member := range []string{
+		`"title":1`, `"priority":"one"`, `"labels":{}`, `"parent":false`,
+		`"external_links":[1]`, `"advances":{}`, `"advances_revision":"one"`,
+	} {
+		body := `{"key":"DSP-17",` + member + `}`
+		shown, err := Observe(t.Context(), Lookups{}, row, &Response{Status: http.StatusOK, Body: []byte(body)})
+		if err == nil || len(shown.After) != 0 {
+			t.Errorf("response %s gave %+v and %v, want a refusal and no after value", body, shown, err)
+		}
+	}
+}
+
+func TestIssueValuesKeepSelectedEmptyFields(t *testing.T) {
+	t.Parallel()
+	shown := issueValues(&issueSnapshot{}, []string{"title", "labels", "priority", "advances", "rank"})
+	if shown.Title == nil || shown.Parent != nil {
+		t.Fatalf("selected title or omitted parent lost its presence: %+v", shown)
+	}
+	if got := string(e3JSON(t, shown)); got != `{"advances":{"ids":[],"revision":0},"labels":null,"priority":null,"priority_from":null,"rank":"","resolved_priority":null,"title":""}` {
+		t.Fatalf("selected empty fields = %s", got)
 	}
 }

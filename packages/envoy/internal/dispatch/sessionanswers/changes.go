@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -142,6 +143,41 @@ const cursorCheckQuery = `
 	       (select e.created_at from events e where e.id > $1 order by e.id limit 1),
 	       (select count(*) from (select from events e where e.id > $1 and e.id <= $2 limit $3) walked)`
 
+// touchedQuery lists the items an after read touched, by kind and id: 'ask' for an ask's answer
+// and decline, 'comment' and 'message'. It reads two sources.
+//
+// The events after the cursor's event $1 up to the horizon $2, read along the primary key, of any
+// type and any actor: every event whose payload names an item or what an item renders from. An
+// ask's events name the ask (its answer, its decline, its wording, its owner), and an
+// ask.edited or a change of its followers names every comment in its thread too, which renders
+// the ask's question and whether the session owns the ask; a comment's or a suggestion's events
+// name the comment, and a mention's receipt (comment.delivery) the comment it delivered; a
+// message's events name the message and the message it replies to, whose command outcome a reply
+// decides, and a delivery's receipt, an accept and a withdrawal name the message delivered. The
+// read names an event's items whoever wrote it and wherever the outbox published it, so it is held
+// to no topic: the edit of a comment a mention delivered reaches only the comment's route, and a
+// retraction a document's settlement writes reaches only the ask's followers, yet either changes
+// what a session the comment or the answer reached reads. Which items are the session's is the
+// render's to say (renderQuery, reachQuery).
+//
+// The session's own events, the session $5 their actor, change items their payloads name only
+// through a row: a follow-up under a command's waiting notice decides the command's outcome, so
+// a message the session writes names its parent's in_reply_to too, read through messages; a
+// comment the session writes in an ask's thread makes the session a follower of the ask
+// (asks.FollowAuthor), which writes no ask.follower_added, so it names the ask and its thread;
+// a session that renews another session's approval request hands it back (ask.handed_back) and
+// follows it with no ask.follower_added either, so each of the session's own events of an ask
+// names the ask's thread; and a session's reply to a mention brings the mentioned comment into
+// its list (the reply route pins the mention's attempt to the session and marks it sent), which
+// its comment.answered names only as answers. These arms read own, the walked events of the types
+// they read whose actor is the session.
+//
+// The destination arm's events at or below the cursor's event whose publication was not settled
+// at the cursor's read, from their created_at $3 (Position.Unsettled, held to Window before the
+// cursor's event at the earliest, readTouched; null reads none), whose published_destinations
+// now hold the session's topic $4 (destinationTest): an event the outbox published to the session
+// after that read. They are read through events_person_words_destinations, as the full read reads
+// the session's window, from $3 rather than from the window's start.
 var touchedQuery = `
 	with logged as materialized (
 		select e.type, e.actor, e.payload from events e where e.id > $1 and e.id <= $2
@@ -197,7 +233,8 @@ var touchedQuery = `
 	where c.ask_id::text in (select id from named where kind = 'thread' and id is not null)`
 
 var formsTouchedQuery = formsDestination(`distinct case when f.type in ('ask.answered', 'ask.resolved') then 'ask'
-		            when f.type = 'comment.created' then 'comment' else 'message' end, f.id`, "$2", "$1", ` and f.id is not null and f.event <= $3`)
+		            when f.type = 'comment.created' then 'comment' else 'message' end, f.id`, "$2", "$1", `
+		where f.id is not null and f.event <= $3`)
 
 // touchedEvents reads the events that name the items an after read touched, by those ids alone:
 // $4 the touched asks, $5 the touched comments, $6 the touched messages, each kind through the
@@ -220,7 +257,7 @@ func touchedEventsOf(types, ids string) string {
 	return `
 		select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution,
 		       ((` + destinationTest("$2", "$3") + `)
-		        or (` + onForms("$10") + ` and e.created_at >= $2)) as reached
+		        or (` + onForms("$2", "$10::text[]") + `)) as reached
 		from events e
 		where e.type in ` + types + ` and e.payload->>'id' = any(` + ids + `::text[])`
 }
@@ -257,7 +294,7 @@ func reachStatement(commandOutcomes bool) string {
 		select 'answer' as kind, id from answer_ids
 		union all
 		select 'declined', id from decline_ids
-	) x join asks a on a.id::text = x.id` + postOwnerJoins("a", false) + `
+	) x join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID) + ` a on a.id::text = x.id` + postOwnerJoins("a", false) + `
 	where ` + readablePost("$9", false) + `
 	union all
 	select 'comment', x.id from comment_ids x join comments c on c.id::text = x.id` + postOwnerJoins("c", false) + `

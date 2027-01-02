@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -109,8 +109,7 @@ func (r *raceTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.
 }
 
 func (r *raceTracer) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
-	var pgErr *pgconn.PgError
-	if errors.As(data.Err, &pgErr) && pgErr.Code == "42710" {
+	if ReadSQLState(data.Err).Is(pgerrcode.DuplicateObject) {
 		r.mu.Lock()
 		r.duplicates = append(r.duplicates, data.Err.Error())
 		r.mu.Unlock()

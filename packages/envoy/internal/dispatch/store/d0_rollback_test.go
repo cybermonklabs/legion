@@ -126,7 +126,7 @@ func TestTheRollbackScriptsOfD0sTriggersRemoveTheirCommitCost(t *testing.T) {
 	for _, run := range psqlRuns {
 		err := runDownScript(t, store, "20261222175306_task_progress_owe", run)
 		if !ReadSQLState(err).Is(pgerrcode.DependentObjectsStillExist) {
-			t.Fatalf("the function's rollback, run by %s while its triggers stand, answered %v, want 2BP01 (dependent objects still exist)", run.name, err)
+			t.Fatalf("the function's rollback, run by %s while its triggers stand, answered %v, want %s (dependent objects still exist)", run.name, err, pgerrcode.DependentObjectsStillExist)
 		}
 		if recorded := recordedD0Versions(t, store); !slices.Contains(recorded, int64(20261222175306)) {
 			t.Fatalf("after the refused rollback, run by %s, schema_migrations records %v, want 20261222175306 still: the refusal must roll the script back whole", run.name, recorded)

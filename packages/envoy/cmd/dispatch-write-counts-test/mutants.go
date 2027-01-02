@@ -103,8 +103,7 @@ const installSignature = "func InstallEmbeddingsWriteCountsTriggers(ctx context.
 
 const retriedInstall = `func InstallEmbeddingsWriteCountsTriggers(ctx context.Context, pool *Pool) (time.Time, bool, error) {
 	at, created, err := installOnce(ctx, pool)
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "42710" {
+	if ReadSQLState(err).Is(pgerrcode.DuplicateObject) {
 		return installOnce(ctx, pool)
 	}
 	return at, created, err

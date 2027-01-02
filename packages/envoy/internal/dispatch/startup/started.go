@@ -35,11 +35,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Subject is where Dispatch publishes its fleet's build. The TypeScript constant is
-// DISPATCH_SERVER_STARTED_SUBJECT in packages/contracts/src/dispatch-api-limits.ts.
+// Subject is where Dispatch publishes its fleet's build, from the shared contract.
 // JetStream acknowledges the publish because the notification stream serves this subject
 // (bus.StreamSubjects). The stream's duplicate window recognizes a second publish of one announcement.
-const Subject = "notifications.dispatch.server.started"
+const Subject = contracts.DispatchServerStartedSubject
 
 // Source is the envelope source of every Dispatch publish, this one included.
 const Source = "dispatch"
@@ -316,19 +315,26 @@ type pending struct {
 func (a *Announcer) publish(ctx context.Context) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, publishPassTimeout)
 	defer cancel()
-	tx, err := a.deps.Pool.Begin(ctx)
+	conn, err := a.deps.Pool.Acquire(ctx)
 	if err != nil {
 		return false, err
 	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
 	var locked bool
-	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, announceLock).Scan(&locked); err != nil {
-		return false, err
+	if err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1)`, announceLock).Scan(&locked); err != nil {
+		closeCtx, cancelClose := duty.LeaseCall()
+		defer cancelClose()
+		return false, errors.Join(err, conn.Hijack().Close(closeCtx))
 	}
 	if !locked {
+		conn.Release()
 		return false, nil
 	}
-	rows, err := tx.Query(ctx, `
+	defer func() {
+		if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock($1)`, announceLock); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
+			slog.Warn("dispatch: release the announcement publisher's lock", "error", err)
+		}
+	}()
+	rows, err := conn.Query(ctx, `
 		select seq, commit, announced_at, emits, emits_fields from server_build_announcements
 		where published_at is null
 		order by seq`)
@@ -357,14 +363,11 @@ func (a *Announcer) publish(ctx context.Context) (bool, error) {
 			failed = fmt.Errorf("publish %s: %w", item.EventID, err)
 			break
 		}
-		if _, err := tx.Exec(ctx, `update server_build_announcements set published_at = now() where seq = $1`, p.seq); err != nil {
+		if _, err := conn.Exec(ctx, `update server_build_announcements set published_at = now() where seq = $1`, p.seq); err != nil {
 			failed = fmt.Errorf("record %s published: %w", item.EventID, err)
 			break
 		}
 		slog.Info("dispatch: published the server fleet's build", "commit", p.commit, "seq", p.seq, "event_id", item.EventID, "duplicate", duplicate)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return true, errors.Join(failed, err)
 	}
 	return true, failed
 }

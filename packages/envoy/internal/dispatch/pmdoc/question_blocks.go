@@ -66,6 +66,7 @@ func scanBlocks(markdown string, answers bool) *blockScan {
 		unclosedFrontMatter: unclosed,
 		blocks:              []QuestionBlock{},
 		seen:                map[string]struct{}{},
+		waitingTypes:        active.Load().waitingTypes,
 		readAnswers:         answers,
 	}
 	if answers {
@@ -106,6 +107,7 @@ type blockScan struct {
 	unclosedFrontMatter               bool
 	blocks                            []QuestionBlock
 	seen                              map[string]struct{}
+	waitingTypes                      map[string]bool
 	readAnswers                       bool
 	answers                           []AnswerSpan
 }
@@ -444,7 +446,7 @@ func (scan *blockScan) openDirective(parent *scanBlock, line *scanLine, width in
 	if scan.frontMatterHolds(parent) {
 		return nil, false
 	}
-	if TypeWaitsOnPerson(name) {
+	if scan.waitingTypes[name] {
 		scan.record(attrs)
 		scan.recordAnswerSpans(line, len(line.text)-len(text), spans)
 	}

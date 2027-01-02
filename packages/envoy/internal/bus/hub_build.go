@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"sync"
-	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -52,16 +51,6 @@ var errNoConnection = fmt.Errorf("%w: the gate has no connection to the hub to c
 func NewHubGate(service natsversion.Service, connections ...func() *nats.Conn) *HubGate {
 	return newHubGate(func(ctx context.Context, read func(context.Context) (natsversion.HubBuild, error)) error {
 		return natsversion.HubRefusal(ctx, service, read)
-	}, connections)
-}
-
-// NewHubGateForTest is NewHubGate checking rule in place of the hub's own rule, which is unset
-// until a release hold or the first fixed build, for a test of a service on the hub. t keeps it
-// out of a service's own code.
-func NewHubGateForTest(t testing.TB, service natsversion.Service, rule natsversion.HubRule, connections ...func() *nats.Conn) *HubGate {
-	t.Helper()
-	return newHubGate(func(ctx context.Context, read func(context.Context) (natsversion.HubBuild, error)) error {
-		return rule.Refusal(ctx, service, read)
 	}, connections)
 }
 

@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -196,8 +196,8 @@ const dropTheTriggers = `drop trigger if exists embeddings_write_counts_insert o
 	drop trigger if exists embeddings_write_counts_delete on public.embeddings`
 
 func duplicateObject(err error) bool {
-	var pgErr *pgconn.PgError
-	return (errors.As(err, &pgErr) && pgErr.Code == "42710") || (err != nil && strings.Contains(err.Error(), "SQLSTATE 42710"))
+	return store.ReadSQLState(err).Is(pgerrcode.DuplicateObject) ||
+		err != nil && store.TextNamesSQLState(err.Error(), pgerrcode.DuplicateObject)
 }
 
 func caseI(ctx context.Context, c *caseRun) error {
@@ -325,7 +325,7 @@ func caseI(ctx context.Context, c *caseRun) error {
 		if err != nil {
 			return err
 		}
-		if strings.Contains(string(logged), "SQLSTATE 42710") || strings.Contains(string(logged), "already exists") {
+		if store.TextNamesSQLState(string(logged), pgerrcode.DuplicateObject) || strings.Contains(string(logged), "already exists") {
 			duplicates++
 		}
 	}
@@ -396,7 +396,7 @@ func caseI(ctx context.Context, c *caseRun) error {
 	}
 	creators := 0
 	for i, a := range attempts {
-		if a.Error != "" && !strings.Contains(a.Error, "SQLSTATE 42710") {
+		if a.Error != "" && !store.TextNamesSQLState(a.Error, pgerrcode.DuplicateObject) {
 			c.fail("i/race", "racing attempt %d ended in %s, want success or already installed", i+1, a.Error)
 		}
 		if a.Created {

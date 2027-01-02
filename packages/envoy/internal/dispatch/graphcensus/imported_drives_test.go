@@ -159,7 +159,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 	}, {
 		Name: "api/relay_intent.go#settleRelayIntent, over a targeted message", Database: r.database,
-		Sites: []string{"api/relay_intent.go#settleRelayIntent", "api/messages.go#createStoredMessage",
+		Sites: []string{"api/relay_intent.go#settleRelayIntent", "api/messages.go#prepareStoredMessage",
 			"graphstore/people.go#QueueReached", "graphstore/people.go#QueueSessionRecorded"},
 		Drive: func(t *testing.T) {
 			r.message = decoded[model.Message](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/messages", map[string]any{
@@ -256,8 +256,10 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			{graphstore.KindMessage, graphstore.AttributeParties}:    {graphstore.KindMessage},
 		},
 	}, {
-		Name: "api/asks.go#openAsk", Database: r.database,
-		Sites: []string{"api/asks.go#openAsk", "asks/followers.go#Queue", "asks/followers.go#queueFollow"},
+		// A session's ask on the issue: the ask's node, in the issue's project, who asked it, and
+		// the asker's follow, planned in the create's read phase (asks.Open).
+		Name: "a new ask", Database: r.database,
+		Sites: []string{"asks/open.go#Open", "asks/event.go#Append", "asks/followers.go#queue"},
 		Drive: func(t *testing.T) {
 			r.ask = decoded[model.Ask](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/asks", map[string]any{
 				"question": "Which store do the writers take?", "actor": sessionActor("ses_asker"),
@@ -285,32 +287,32 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			{graphstore.KindLens, graphstore.AttributeState}:     {graphstore.KindLens},
 		},
 	}, {
-		Name: "api/server.go#appendCausingEvent", Database: r.database,
-		Sites: []string{"api/server.go#appendCausingEvent", "asks/followers.go#Follow", "asks/followers.go#queueFollow"},
+		Name: "a follow of an ask", Database: r.database,
+		Sites: []string{"asks/event.go#Append", "asks/followers.go#queue"},
 		Drive: func(t *testing.T) {
 			r.request(t, http.MethodPut, "/api/v1/asks/"+r.ask+"/followers/ses_follower",
 				map[string]any{"actor": sessionActor("ses_follower")}, "", http.StatusNoContent)
 		},
 		Counts: merged(sessionNodeCounted, followCounted),
 	}, {
-		Name: "api/reviews.go#openApprovalAsk", Database: r.database,
-		Sites: []string{"api/reviews.go#openApprovalAsk", "asks/followers.go#Queue", "asks/followers.go#queueFollow"},
+		Name: "a new approval request", Database: r.database,
+		Sites: []string{"asks/open.go#Open", "asks/event.go#Append", "asks/followers.go#queue"},
 		Drive: func(t *testing.T) {
 			r.request(t, http.MethodPost, "/api/v1/artifacts/"+r.spec+"/approval-requests",
 				map[string]any{"actor": sessionActor("ses_requester")}, "", http.StatusCreated)
 		},
 		Counts: merged(sessionNodeCounted, objectNodeCounted(graphstore.KindAsk), askAuthorCounted, followCounted),
 	}, {
-		Name: "api/reviews.go#renewApprovalAsk, on a retry", Database: r.database,
-		Sites: []string{"api/reviews.go#renewApprovalAsk", "asks/followers.go#Queue", "asks/followers.go#queueFollow"},
+		Name: "an approval request again, on a retry", Database: r.database,
+		Sites: []string{"asks/followers.go#queue", "asks/followers.go#QueueCaused"},
 		Drive: func(t *testing.T) {
 			r.request(t, http.MethodPost, "/api/v1/artifacts/"+r.spec+"/approval-requests",
 				map[string]any{"actor": sessionActor("ses_retry")}, "", http.StatusOK)
 		},
 		Counts: merged(sessionNodeCounted, followCounted),
 	}, {
-		Name: "api/reviews.go#renewApprovalAsk, handing the request back", Database: r.database,
-		Sites: []string{"api/reviews.go#renewApprovalAsk", "asks/followers.go#Queue", "asks/followers.go#queueFollow"},
+		Name: "an approval request again, handing it back", Database: r.database,
+		Sites: []string{"asks/event.go#Append", "asks/followers.go#queue"},
 		Ready: func(t *testing.T) {
 			r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/artifacts", map[string]any{
 				"name": "spec.md", "content": "# Spec\n\nWhat the writers write, read once more.\n",
@@ -324,8 +326,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Counts: merged(sessionNodeCounted, followCounted),
 	}, {
 		Name: "docs/settlement.go#appendEvents", Database: r.database,
-		Sites: []string{"docs/settlement.go#appendEvents", "docs/ask_blocks.go#createAskBlock", "asks/followers.go#Queue",
-			"asks/followers.go#queueFollow"},
+		Sites: []string{"docs/settlement.go#appendEvents", "asks/open.go#Open", "asks/event.go#Append", "asks/followers.go#queue"},
 		Ready: func(t *testing.T) {
 			r.request(t, http.MethodPost, "/api/v1/artifacts/"+r.notes+"/edits", map[string]any{
 				"actor": sessionActor("ses_editor"),
@@ -430,7 +431,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Counts: map[graphcensus.StoredKind][]string{{graphstore.KindInteraction, graphstore.AttributeState}: {graphstore.KindInteraction}},
 	}, {
 		Name: "api/issue_patch.go#patchIssue, made for a run", Database: r.database,
-		Sites: []string{"api/issue_patch.go#writeIssueAttempt"},
+		Sites: []string{"api/issue_patch.go#prepareIssueWrite"},
 		Ready: func(t *testing.T) { run = r.askRun(t, "Retitle the issue.") },
 		Drive: func(t *testing.T) {
 			r.requestForRun(t, run, http.MethodPatch, "/api/v1/issues/"+r.issue,
@@ -438,8 +439,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: changedByRunCounted(graphstore.KindIssue),
 	}, {
-		Name: "api/asks.go#rewordAsk, made for a run", Database: r.database,
-		Sites: []string{"api/asks.go#writeAskEdit"},
+		Name: "an ask's new words, made for a run", Database: r.database,
+		Sites: []string{"asks/reword.go#planWordsForRun", "asks/event.go#Append"},
 		Ready: func(t *testing.T) {
 			reworded = decoded[model.Ask](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/asks",
 				map[string]any{"question": "Which store does a run reword?"}, "alice", http.StatusCreated)).ID
@@ -489,8 +490,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: changedByRunCounted(graphstore.KindComment),
 	}, {
-		Name: "api/message_corrections.go#deleteMessageAs, made for a run", Database: r.database,
-		Sites: []string{"api/message_corrections.go#deleteMessageAs"},
+		Name: "api/message_corrections.go#deleteMessageAttempt, made for a run", Database: r.database,
+		Sites: []string{"api/message_corrections.go#deleteMessageAttempt"},
 		Ready: func(t *testing.T) {
 			deletedMessage = decoded[model.Message](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/messages",
 				map[string]any{"body": "A message a run deletes."}, "alice", http.StatusCreated)).ID
@@ -613,6 +614,8 @@ func evalSeedDrive(t *testing.T) graphcensus.StoreDrive {
 			}
 		},
 		Counts: merged(newBlockCounted, map[graphcensus.StoredKind][]string{
+			{refs.BlockNodeKind, graphstore.AttributeVisibility}:     {"block"},
+			{refs.BlockNodeKind, graphstore.AttributeProject}:        {"block"},
 			{graphstore.KindComment, graphstore.AttributeVisibility}: {graphstore.KindComment},
 			{graphstore.KindComment, graphstore.AttributeState}:      {graphstore.KindComment},
 			{graphstore.KindComment, graphstore.AttributeProject}:    {graphstore.KindComment},
@@ -623,13 +626,20 @@ func evalSeedDrive(t *testing.T) graphcensus.StoreDrive {
 	}
 }
 
+// The terms that count what several drives here append: a block a version states afresh, with its
+// state, its in_document and its part_of, which the term block counts; a session's
+// node with its two base attributes, made by the first write that records the session, which the
+// term session counts; a run's interaction node, with its base attributes, its words, ends_at and
+// source values and its authored_by, which the term interaction counts, and the one frame value of
+// the run's terminal frame, which the term frame counts; a lens of alice's with its verdict and a
+// finding under it, which the terms lens and lens_finding count; who asked an ask, which the term
+// ask_opened counts beside the ask's other facts its create states; and a session's follow of an
+// ask, which the term ask_follower counts.
 var (
 	newBlockCounted = map[graphcensus.StoredKind][]string{
-		{refs.BlockNodeKind, graphstore.AttributeVisibility}: {"block"},
-		{refs.BlockNodeKind, graphstore.AttributeState}:      {"block"},
-		{refs.BlockNodeKind, graphstore.AttributeProject}:    {"block"},
-		{refs.BlockNodeKind, refs.TupleInDocument}:           {"block"},
-		{refs.BlockNodeKind, graphstore.TuplePartOf}:         {"block"},
+		{refs.BlockNodeKind, graphstore.AttributeState}: {"block"},
+		{refs.BlockNodeKind, refs.TupleInDocument}:      {"block"},
+		{refs.BlockNodeKind, graphstore.TuplePartOf}:    {"block"},
 	}
 	sessionNodeCounted = map[graphcensus.StoredKind][]string{
 		{graphstore.KindSession, graphstore.AttributeVisibility}: {graphstore.KindSession},

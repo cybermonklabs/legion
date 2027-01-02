@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -26,28 +27,28 @@ type DeliveryIntent struct {
 	EventOwner     string
 	EventSeq       int64
 	EventCreatedAt *time.Time
-	Addressee string
-	Reason string
-	Delivery      string
-	ConnectedOnly bool
+	Addressee      string
+	Reason         string
+	Delivery       string
+	ConnectedOnly  bool
 	// DedupeID is the idempotency key the send carries, the one every sender of the intent's
 	// attempt row sends it under: CommentMentionIdempotencyKey for a mention, and the message's id
 	// and mode for a message or a broadcast's copy. A message's Retry in the mode of an earlier
 	// attempt repeats that attempt's key, so two intents of a message can carry one.
-	DedupeID string
-	State string
+	DedupeID      string
+	State         string
 	AttemptCount  int
 	NextAttemptAt *time.Time
-	ClaimedAt *time.Time
+	ClaimedAt     *time.Time
 	// FirstTriedAt is when the relay first tried the intent: the try that finds it null writes it
 	// right before its send. An unsent try clears only the time it wrote while its publisher hold
 	// still stands. A try includes looking up the session, so one that the look-up's answer ends has
 	// a first try and no send. The listener take-over window is counted from it, which an intent
 	// held behind an earlier event of its owner reaches long after its creation.
 	FirstTriedAt *time.Time
-	LastError *string
-	CreatedAt time.Time
-	SettledAt *time.Time
+	LastError    *string
+	CreatedAt    time.Time
+	SettledAt    *time.Time
 	// PastBound is no column of delivery_intents: the outbox reads it from the database's clock
 	// when it selects an intent. The relay decides expiry from the first-try time its claim returns,
 	// since an unsent try may have cleared the time the selection read. The relay also sets it when
@@ -101,6 +102,23 @@ func (intent DeliveryIntent) RetryDeadline(attemptCreatedAt, now time.Time) time
 	return window
 }
 
+// DeliveryFrame is the frame a direct message or a mention goes to its session as: the post's event,
+// and the delivery attempt that carries it, which tells the session how the post reached it.
+type DeliveryFrame struct {
+	Event    Event         `json:"event"`
+	Delivery FrameDelivery `json:"delivery"`
+}
+
+// FrameDelivery is the delivery attempt a DeliveryFrame carries. CommentID and Target are of a
+// mention alone, since a message's event names the message and its target. The members stand in
+// the order of their JSON names, which keeps a frame the same bytes in every release that sends it.
+type FrameDelivery struct {
+	Attempt   int    `json:"attempt"`
+	CommentID string `json:"comment_id,omitempty"`
+	Mode      string `json:"mode"`
+	Target    string `json:"target,omitempty"`
+}
+
 // IntentMaxRetryAge is the bound, from its commit, of an intent a relay first tried inside it
 // (RetryDeadline).
 const IntentMaxRetryAge = 24 * time.Hour
@@ -141,15 +159,6 @@ const (
 	IntentRefused = "refused"
 )
 
-// IntentPostKinds, IntentReasons and IntentStates are every value the post_kind, reason and state
-// checks of delivery_intents allow (migration 20261222210717_delivery_intents), which store's
-// TestEveryEnumerationCheckMatchesItsGoSet holds to these sets.
-var (
-	IntentPostKinds = []string{IntentPostComment, IntentPostMessage, IntentPostBroadcast}
-	IntentReasons   = []string{IntentReasonMention, IntentReasonDirect, IntentReasonBroadcast}
-	IntentStates    = []string{IntentPending, IntentSent, IntentQueued, IntentKept, IntentFailed, IntentRefused}
-)
-
 // DeliveryIntentInsertColumns is the delivery_intents column list every writer of an intent
 // inserts: the six delivery writers of internal/dispatch/api and the outbox's adoption of an
 // attempt a build before the delivery intents left. The remaining columns take their defaults -
@@ -175,6 +184,8 @@ const DeliverySettledChannel = "dispatch_delivery_settled"
 // send window passed before publication. The carrying event backs off and counts another attempt.
 type IntentOutcome struct {
 	LeftToLaterRelease bool
+
+	Unsent bool
 
 	Settled           bool
 	State             string
@@ -259,9 +270,22 @@ type SendTurn struct {
 	sent     bool
 }
 
+// ErrRelayUnsent marks an error a relay (RelayFunc) answers before it sent anything, to the
+// listener or on Dispatch's own queue: the relay made no send.
+var ErrRelayUnsent = errors.New("delivery intent relay: no send was made")
+
+// RelayUnsent is err marked ErrRelayUnsent, the answer of a relay that made no send; an err that
+// carries the mark already is returned as it is.
+func RelayUnsent(err error) error {
+	if errors.Is(err, ErrRelayUnsent) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrRelayUnsent, err)
+}
+
 // ErrSendTurnStopped is what Await answers once an earlier turn of its chain was released as not
-// sent: the relay behind it makes no send.
-var ErrSendTurnStopped = errors.New("delivery intent relay: an earlier intent on its chain did not send, so this one did not either")
+// sent: the relay behind it makes no send (ErrRelayUnsent).
+var ErrSendTurnStopped = RelayUnsent(errors.New("an earlier intent on its chain did not send, so this one did not either"))
 
 // NewSendTurn is the turn of an intent whose chain relays after as the turn of the intent before
 // it, nil for the first intent of the chain.

@@ -39,9 +39,9 @@ func TestSessionAnswersReadsWhatThePublisherRecorded(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `update asks set state = 'answered', answer = $2 where id = $1`, askID, encoded); err != nil {
 		t.Fatalf("answer ask: %v", err)
 	}
-	answered := appendEvent(t, database, broker, model.Event{IssueKey: new("T-1"), Type: "ask.answered", Actor: alice, Payload: model.Ask{
+	answered := appendEvent(t, database, broker, model.Event{IssueKey: new("T-1"), Type: "ask.answered", Actor: alice, Payload: answeredPayload(model.Ask{
 		ID: askID, IssueKey: new("T-1"), Question: "Which database backs the queue?", State: "answered", Answer: &answer,
-	}})
+	})})
 
 	replyOnAsk := func(author model.Actor, body string) (string, model.Event) {
 		t.Helper()
@@ -55,9 +55,7 @@ func TestSessionAnswersReadsWhatThePublisherRecorded(t *testing.T) {
 		`, authorJSON, body, askID).Scan(&id); err != nil {
 			t.Fatalf("create reply: %v", err)
 		}
-		event := appendEvent(t, database, broker, model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: author, Payload: map[string]any{
-			"id": id, "ask_id": askID, "body": body,
-		}})
+		event := appendEvent(t, database, broker, model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: author, Payload: model.CommentEventPayload{Comment: model.Comment{ID: id, AskID: new(askID), Body: body}}})
 		return id, event
 	}
 	seedFollower(t, database, askID, helper.ID)
@@ -65,9 +63,7 @@ func TestSessionAnswersReadsWhatThePublisherRecorded(t *testing.T) {
 	personReplyID, personReply := replyOnAsk(alice, "And the pool size is 4.")
 
 	commentID := seedComment(t, database, "T-1", alice, "Reviewers, please look.", nil)
-	roleComment := appendEvent(t, database, broker, model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: alice, Payload: map[string]any{
-		"id": commentID, "body": "Reviewers, please look.",
-	}})
+	roleComment := appendEvent(t, database, broker, model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: alice, Payload: model.CommentEventPayload{Comment: model.Comment{ID: commentID, Body: "Reviewers, please look."}}})
 
 	deps := withHeldRoles(Deps{Store: database, Publisher: &recordingPublisher{}})
 	if _, err := scanBatch(ctx, deps, unfenced{}, holding(t, deps).instance); err != nil {
@@ -87,7 +83,7 @@ func TestSessionAnswersReadsWhatThePublisherRecorded(t *testing.T) {
 			t.Fatalf("%s reached %v, want the asker's own topic", name, topics)
 		}
 	}
-	if topics := destinations(roleComment); !slices.Contains(topics, contracts.RoleTopicPrefix+"reviewer") || slices.Contains(topics, askerTopic) {
+	if topics := destinations(roleComment); !slices.Contains(topics, roleTopic) || slices.Contains(topics, askerTopic) {
 		t.Fatalf("the routed comment reached %v, want the role's topic and not the asker's", topics)
 	}
 

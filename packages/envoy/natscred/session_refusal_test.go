@@ -48,6 +48,7 @@ type sessionHub struct {
 type tradeAnswer struct {
 	status  int
 	problem string
+	differs string
 }
 
 func newSessionHub(t *testing.T, answers ...tradeAnswer) *sessionHub {
@@ -77,6 +78,9 @@ func newSessionHub(t *testing.T, answers ...tradeAnswer) *sessionHub {
 		body := map[string]any{"access_token": fmt.Sprintf("tok-%d", trade), "token_type": "DPoP", "expires_in": 900}
 		if answer.problem != "" {
 			body["envoy_path_problem"] = answer.problem
+		}
+		if answer.differs != "" {
+			body["envoy_list_differs"] = answer.differs
 		}
 		if answer.status != http.StatusOK {
 			body = map[string]any{"error": "server_error"}
@@ -187,6 +191,23 @@ func TestASessionAsksForATokenAtItsSecondRefusalOnceUntilItIsAdmitted(t *testing
 	handlers.awaitConnected(t, "the admission by the token that the second refusal after an admission asked for", 3)
 	require.Equal(t, refused+2, hub.times("tok-2"), "the logins by the second token after its admission")
 	require.Len(t, hub.asked(), 3)
+}
+
+func TestASessionWithAnotherListDialsOnAndAsksForOneMoreTokenAlone(t *testing.T) {
+	t.Parallel()
+	another := tradeAnswer{status: http.StatusOK, problem: "another_list"}
+	hub := newSessionHub(t, another, another, another)
+	handlers := hostsHandlers(t)
+	option, _ := natscred.Session(hub.client)
+	nc, err := nats.Connect(hub.url, handlers.option, nats.RetryOnFailedConnect(true), option)
+	require.NoError(t, err)
+	t.Cleanup(nc.Close)
+	handlers.awaitFailed(t, 8)
+	require.Len(t, hub.asked(), 2, "the tokens that the session asked for while the other list was held")
+
+	hub.admit("tok-2")
+	handlers.awaitConnected(t, "the admission by the token that was refused before", 1)
+	require.Len(t, hub.asked(), 2)
 }
 
 func TestARefusedFirstConnectionAsksForATokenAtItsSecondRefusal(t *testing.T) {
@@ -415,7 +436,7 @@ func TestALoginWithoutAnAnswerIsNoRefusal(t *testing.T) {
 }
 
 func TestARefusedTokenToTryAgainIsAskedForNoSoonerThanEachHalfMinute(t *testing.T) {
-	hub := newSessionHub(t, tradeAnswer{http.StatusOK, "try_again"}, tradeAnswer{http.StatusOK, "try_again"})
+	hub := newSessionHub(t, tradeAnswer{status: http.StatusOK, problem: "try_again"}, tradeAnswer{status: http.StatusOK, problem: "try_again"})
 	hub.admit("tok-3")
 	handlers := hostsHandlers(t)
 	option, _ := natscred.Session(hub.client)
