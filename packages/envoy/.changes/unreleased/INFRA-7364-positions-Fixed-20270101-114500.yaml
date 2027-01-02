@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A new entry in a long document writes only its own blocks.
+
+  - Each block of a document has a number that orders it. The numbers ran 0, 1, 2 and so on, so one entry near the top of a log wrote the row of every block below it. Now they have gaps. An edit writes the blocks that it adds or moves. Where a gap is full, one edit numbers the whole document again, and the first such edit of a document after this release does so too.
+  - `document.position` of the issue tree (`GET /api/v2/issues/{key}/tree`) still rises through the document, but it is no longer the block's place in `GET /api/v1/artifacts/{id}/blocks`. Sort by it, and do not count with it.
+time: 2027-01-01T11:45:00Z
+custom:
+  Issue: INFRA-7364

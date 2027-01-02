@@ -1,4 +1,14 @@
 import { afterEach, beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
+import type {
+  Agent,
+  ArtifactWithTrees,
+  DispatchEvent,
+  DocumentReferenceSummary,
+  GraphReferences,
+  IssueDetails,
+  IssueReferenceSummary,
+  MessageRead,
+} from "@legion/contracts";
 import {
   focusManager,
   QueryClient,
@@ -11,6 +21,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
+import { issueSummary, pictureDocument } from "../../__tests__/document-rows";
 import { graphNode, graphNodeFields } from "../../__tests__/graph-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { seedChunk } from "../../__tests__/registry-states";
@@ -21,15 +32,6 @@ import { artifactAtAddress } from "../../api/issue-cache";
 import { whoAmIQuery } from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
-import type {
-  Agent,
-  ArtifactWithTrees,
-  DispatchEvent,
-  DocumentReferenceSummary,
-  GraphReferences,
-  IssueReferenceSummary,
-  MessageRead,
-} from "../../api/types";
 import { artifact as artifactFixture } from "../issue-page/decisions-filter/decisions-fixtures";
 import { appClient, refocus } from "../issue-page/window-focus-fixture";
 import { anchoredAsk, comment as commentFixture } from "../margin/margin-fixture";
@@ -37,14 +39,16 @@ import { namesValues } from "./agent-registry";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import {
   agentArtifactQuery,
-  askQuery,
   blockQuery,
-  commentQuery,
   documentSummaryQuery,
   issueSummaryQuery,
+  questionsQuery,
+} from "./reference-queries";
+import {
+  askQuery,
+  commentQuery,
   messageQuery,
   prefetchReference,
-  questionsQuery,
   useReferenceHref,
   useReferenceLabel,
   useReferenceTarget,
@@ -447,6 +451,34 @@ test("hovering an issue warms the full issue and its spec text, which the hover 
     ["artifact", "spec-1", "text"],
   ]);
   expect(reads.getIssueSummary).not.toHaveBeenCalled();
+});
+
+test("hovering an issue a page holds whole warms its spec from that read and refreshes that shape", async () => {
+  const reads = spyReads();
+  const refreshed = Promise.withResolvers<IssueDetails>();
+  reads.getIssue.mockReturnValue(refreshed.promise as never);
+  const queryClient = new QueryClient();
+  const held = {
+    artifacts: [{ id: "spec-1", kind: "doc" }],
+    key: "CORE-1",
+    primary_artifact_id: "spec-1",
+  };
+  const whole = ["issue", "CORE-1", "full"];
+  queryClient.setQueryData(whole, held);
+  prefetchReference(queryClient, { key: "CORE-1", kind: "issue" });
+  await waitFor(() =>
+    expect(reads.getArtifactText, "the warm waited for the refresh").toHaveBeenCalledWith("spec-1")
+  );
+  expect(reads.getIssue).toHaveBeenCalledTimes(1);
+  expect(queryClient.getQueryState(whole)?.fetchStatus).toBe("fetching");
+  refreshed.resolve({ ...held, title: "Revised issue" } as never);
+  await waitFor(() =>
+    expect(queryClient.getQueryData(whole)).toMatchObject({ title: "Revised issue" })
+  );
+  await expectKeys(queryClient, [
+    ["issue", "CORE-1", "full"],
+    ["artifact", "spec-1", "text"],
+  ]);
 });
 
 // If this test fails because it is brittle, delete it.
@@ -966,11 +998,9 @@ test("watchPicturePath reports an image's latest version and follows its summary
     (path) => reported.push(path)
   );
 
-  expect(reported).toEqual(["/api/v1/issues/CORE-1/artifacts/shot-png/versions/2"]);
+  expect(reported).toEqual(["/api/v2/artifacts/shot/versions/2"]);
   queryClient.setQueryData(issueSummaryQuery("CORE-1").queryKey, summary("image", 3));
-  await waitFor(() =>
-    expect(reported.at(-1)).toBe("/api/v1/issues/CORE-1/artifacts/shot-png/versions/3")
-  );
+  await waitFor(() => expect(reported.at(-1)).toBe("/api/v2/artifacts/shot/versions/3"));
   queryClient.setQueryData(issueSummaryQuery("CORE-1").queryKey, summary("doc", 4));
   await waitFor(() => expect(reported.at(-1)).toBeUndefined());
 
@@ -981,6 +1011,31 @@ test("watchPicturePath reports an image's latest version and follows its summary
   stop();
   expect(query?.getObserversCount()).toBe(0);
 });
+
+test.each(["image", "file", "doc"] as const)(
+  "a picture keeps the version that it names where the file is now a %s, and a link has a thumbnail of an image alone",
+  async (kind) => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const reported: (string | undefined)[] = [];
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
+      issueSummary([{ ...pictureDocument("shot-png"), kind, latest_version: 3 }])
+    );
+    const route = { key: "CORE-1", kind: "artifact", slug: "shot-png", version: 1 } as const;
+    const address = "/api/v2/artifacts/artifact-shot-png/versions/1";
+    const stop = watchPicturePath(queryClient, route, (path) => reported.push(path));
+    const link = renderTarget(queryClient, route);
+    try {
+      expect(reported).toEqual([undefined]);
+      await waitFor(() => expect(link.result.current.title).toBe("shot-png"));
+      expect(reported.at(-1)).toBe(address);
+      expect(link.result.current.picture).toBe(kind === "image" ? address : undefined);
+    } finally {
+      link.unmount();
+      stop();
+      getIssueSummary.mockRestore();
+    }
+  }
+);
 
 test("watchPicturePath answers undefined at once for a reference to no artifact", () => {
   const reported: (string | undefined)[] = [];
@@ -1146,7 +1201,7 @@ test("a mounted target follows issue, document, agent artifact and message route
       expect(shown()).toEqual({
         href: "/agents/ses-1/artifacts/face-png",
         missing: false,
-        picture: "/api/v1/agents/ses-1/artifacts/face-png/versions/7",
+        picture: "/api/v2/artifacts/picture-1/versions/7",
         refused: false,
         status: undefined,
         title: "face.png",
@@ -1169,9 +1224,7 @@ test("a mounted target follows issue, document, agent artifact and message route
       )
     );
     expect(hook.result.current.target.title).toBe("face.png");
-    expect(hook.result.current.target.picture).toBe(
-      "/api/v1/agents/ses-1/artifacts/face-png/versions/7"
-    );
+    expect(hook.result.current.target.picture).toBe("/api/v2/artifacts/picture-1/versions/7");
 
     hook.rerender({ route: { kind: "agent-artifact", session: "ses-1", slug: "old-png" } });
     expect(hook.result.current.target.picture).toBeUndefined();
@@ -1309,12 +1362,16 @@ test("an artifact reference finds its document by slug or by its current name, a
   expect(read("shot")).toEqual({ missing: true, title: undefined });
 });
 
-test("artifactAtAddress finds an artifact by slug first, then a document by its name, and nothing else", () => {
+test("artifactAtAddress finds an artifact by slug first, then a document by a name that it alone has, and nothing else", () => {
   const artifacts = [
     { id: "notes", kind: "doc", name: "launch-notes", slug: "notes-md" },
     { id: "shot", kind: "image", name: "shot", slug: "shot-png" },
     { id: "plan", kind: "doc", name: "notes-md", slug: "plan" },
+    { id: "log-1", kind: "doc", name: "log.md", slug: "log-md" },
+    { id: "log-2", kind: "doc", name: "log.md", slug: "log-md-2" },
   ];
+  expect(artifactAtAddress(artifacts, "log.md")).toBeUndefined();
+  expect(artifactAtAddress(artifacts, "log-md-2")?.id).toBe("log-2");
   expect(artifactAtAddress(artifacts, "notes-md")?.id).toBe("notes");
   expect(artifactAtAddress(artifacts, "launch-notes")?.id).toBe("notes");
   expect(artifactAtAddress(artifacts, "shot-png")?.id).toBe("shot");
@@ -1367,4 +1424,20 @@ test("a session the registry lists reads as its title trimmed, one it lists unti
     title: undefined,
   });
   expect(listAgentStates).not.toHaveBeenCalled();
+});
+
+test("hovering an issue whose held answer is old still reads it in the hover's delay", async () => {
+  const reads = spyReads();
+  const queryClient = new QueryClient();
+  queryClient.setQueryData(
+    ["issue", "CORE-1"],
+    { artifacts: [{ id: "spec-1", kind: "doc" }], key: "CORE-1", primary_artifact_id: "spec-1" },
+    { updatedAt: Date.now() - 600_000 }
+  );
+  prefetchReference(queryClient, { key: "CORE-1", kind: "issue" });
+  await expectKeys(queryClient, [
+    ["issue", "CORE-1"],
+    ["artifact", "spec-1", "text"],
+  ]);
+  expect(reads.getIssue, "the hover left its held answer unrefreshed").toHaveBeenCalledTimes(1);
 });

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 type listsFunc = func(context.Context, string, sessionlist.List, time.Duration) (string, []string, error)
@@ -44,7 +45,7 @@ func TestALoginOnNativeHoldsWhatItsTokenSeesUntilItsEnd(t *testing.T) {
 			row.by.answer.ExpiresAt = now.Add(row.life).Unix()
 			label := newLabel(t, labelKey(0))
 			decision, err := Decide(t.Context(), Deps{Introspect: introspector(row.by), Now: func() time.Time { return now },
-				Paths: onPath(sessionpath.Native), NativeGrant: fixtureNativeGrant, Label: readLabel(label),
+				Paths: onPath(sessionpath.Native), NativeGrant: natsgrant.NativeSession, Label: readLabel(label),
 				Lists: func(_ context.Context, session string, list sessionlist.List, lasts time.Duration) (string, []string, error) {
 					require.Equal(t, "ses_a", session)
 					require.Equal(t, row.want, list)
@@ -60,7 +61,7 @@ func TestALoginOnNativeHoldsWhatItsTokenSeesUntilItsEnd(t *testing.T) {
 func TestALoginThatIsRefusedForItsLabelsStoresNoList(t *testing.T) {
 	t.Parallel()
 	s := newSession(t, "ses_a", 15*time.Minute)
-	_, err := Decide(t.Context(), Deps{Introspect: introspector(s), Paths: onPath(sessionpath.Native), NativeGrant: fixtureNativeGrant,
+	_, err := Decide(t.Context(), Deps{Introspect: introspector(s), Paths: onPath(sessionpath.Native), NativeGrant: natsgrant.NativeSession,
 		Label: func() (func(kind, id string) string, ReadResult) { return nil, NoAnswer },
 		Lists: func(context.Context, string, sessionlist.List, time.Duration) (string, []string, error) {
 			t.Error("a login that nobody gets held a list")
@@ -75,7 +76,7 @@ func TestAnotherListIsRefusedByTheWordsOfItsParts(t *testing.T) {
 	t.Parallel()
 	s := newJobSession(t, "ses_a", 15*time.Minute, ciphertoken.ProjectScopeNamed, "ACME")
 	for _, differs := range [][]string{{"projects"}, {"projects", "access", "identity"}} {
-		decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Paths: onPath(sessionpath.Native), NativeGrant: fixtureNativeGrant,
+		decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Paths: onPath(sessionpath.Native), NativeGrant: natsgrant.NativeSession,
 			Lists: listAnswer("", differs, nil)}, nil, s.request(t, "nonce"))
 		refused := requirePathRefusal(t, err, "ses_a", labelPathAnotherList)
 		_, parts, _ := strings.Cut(refused.Reason, "differs in: ")
@@ -97,7 +98,7 @@ func TestAListThatIsNotStoredRefusesTheLogin(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newSession(t, "ses_a", 15*time.Minute)
-			_, err := Decide(t.Context(), Deps{Introspect: introspector(s), Paths: onPath(sessionpath.Native), NativeGrant: fixtureNativeGrant, Lists: row.lists},
+			_, err := Decide(t.Context(), Deps{Introspect: introspector(s), Paths: onPath(sessionpath.Native), NativeGrant: natsgrant.NativeSession, Lists: row.lists},
 				nil, s.request(t, "nonce"))
 			refused := requirePathRefusal(t, err, "ses_a", labelPathTryAgain)
 			if row.cause != nil {
@@ -116,7 +117,7 @@ func TestOnlyALoginWithTheRightsOfNativeHasAList(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newSession(t, "ses_a", 15*time.Minute)
-			decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Paths: pathAnswer(admission, nil, nil), NativeGrant: fixtureNativeGrant,
+			decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Paths: pathAnswer(admission, nil, nil), NativeGrant: natsgrant.NativeSession,
 				Label: readLabel(label),
 				Lists: func(context.Context, string, sessionlist.List, time.Duration) (string, []string, error) {
 					t.Error("the login asked for a list")

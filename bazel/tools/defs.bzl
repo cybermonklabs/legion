@@ -102,6 +102,7 @@ TOOLS = {
     "codex": struct(path = ["//bazel/tools:codex"], files = {"LEGION_TEST_CODEX": "//bazel/tools:codex"}),
     "conftest": struct(path = ["//bazel/tools:conftest"]),
     "crane": struct(path = ["//bazel/tools:crane"]),
+    "curl": struct(path = ["//bazel/tools:curl"]),
     "dispatch_script_shells": struct(files = {
         "DISPATCH_TEST_BASH": "@dispatch_script_shells//:bash",
         "DISPATCH_TEST_BUSYBOX": "@dispatch_script_shells//:root/usr/bin/busybox",
@@ -142,6 +143,13 @@ TOOLS = {
         },
         requires = ["cc", "go"],
     ),
+    "go_stdlib_trimpath": struct(
+        path = ["//bazel/tools:go"],
+        files = {
+            "LEGION_GO_SEEDCACHE": "//bazel/go/internal/seedcache",
+            "LEGION_GO_STDLIB": "//bazel/tools:go_stdlib_cache_trimpath",
+        },
+    ),
     "go_sdk": struct(path = ["//bazel/tools:go"]),
     "gofmt": struct(path = ["//bazel/tools:gofmt"]),
     "go_licenses": struct(files = {"GO_LICENSES": "//bazel/tools:go-licenses"}),
@@ -173,6 +181,7 @@ TOOLS = {
         "LEGION_TEST_OMP": "//bazel/tools:omp",
         "LEGION_TEST_OMP_ROW": "//bazel/tools:omp_row",
     }),
+    "oras": struct(path = ["//bazel/tools:oras"]),
     "patch": struct(path = ["@patch//:patch"]),
     "playwright_chromium": struct(
         dirs = {"PLAYWRIGHT_BROWSERS_PATH": "@playwright_chromium_linux_amd64//:fonts.conf"},
@@ -218,8 +227,11 @@ TOOLS = {
             "//bazel/postgres:postgres16",
         ],
     ),
-    "prepush_strace": struct(files = {"LEGION_PREPUSH_STRACE": "//bazel/tools:prepush_strace"}),
     "pulumi": struct(path = ["//bazel/tools:pulumi"]),
+    "python": struct(
+        files = {"LEGION_TEST_PYTHON": "@python_3_11//:python3"},
+        data = ["@python_3_11//:files"],
+    ),
     "pyyaml": struct(
         dirs = {"PYTHONPATH": "//bazel/tools:pyyaml_row"},
         data = ["@pyyaml//:yaml"],

@@ -1,9 +1,11 @@
 package admit
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -14,11 +16,12 @@ import (
 )
 
 type PassReport struct {
-	Fact  string
-	Owed  bool
-	Began time.Time
-	Ended time.Time
-	Paid  uint64
+	Fact            string
+	Owed            bool
+	Began           time.Time
+	Ended           time.Time
+	Paid            uint64
+	DeferredMembers bool
 }
 
 type OwedPassTimer interface {
@@ -74,13 +77,30 @@ func (a *Admission) liveIssues(ctx context.Context, tx pgx.Tx) ([]record.Issue, 
 	return a.store.LiveIssues(ctx, tx, a.project)
 }
 
-func (a *operation) beginPass() *passRun {
+func (a *Admission) keepUnadopted(ctx context.Context, roots []string) {
+	afterCommitBeforeNextFact(ctx, func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.leftQueued = roots
+	})
+	if len(roots) != 0 {
+		a.oweOnce(ctx, false, false)
+	}
+}
+
+func (a *Admission) leftUnadopted() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.leftQueued
+}
+
+func (a *operation) beginPass(settled bool) *passRun {
 	if a.fact.name == "" || a.fact.pass != nil {
 		return a.fact.pass
 	}
 	a.mu.Lock()
 	seen, paysWrite, paysRepair := a.owed, a.owedByWrite > a.paid, a.owedByRepair > a.paid
-	if len(a.retainedListings) != 0 {
+	if len(a.retainedListings) != 0 || !settled && len(a.leftQueued) != 0 {
 		seen = a.paid
 	}
 	a.mu.Unlock()
@@ -89,7 +109,7 @@ func (a *operation) beginPass() *passRun {
 	return a.fact.pass
 }
 
-func (a *operation) applyOwedPass(ctx context.Context, tx pgx.Tx, fact intake.OwedPass) ([]string, error) {
+func (a *operation) applyOwedPass(ctx context.Context, tx pgx.Tx, fact intake.OwedPass) error {
 	a.mu.Lock()
 	unsettled := a.unsettled
 	stale, owes := a.lastPass.Began.After(fact.Since), a.owed > a.paid
@@ -97,54 +117,12 @@ func (a *operation) applyOwedPass(ctx context.Context, tx pgx.Tx, fact intake.Ow
 	if unsettled.Began.After(fact.Since) {
 		end := a.fact.began
 		afterCommitBeforeNextFact(ctx, func() { a.bounded(unsettled, end) })
-		return nil, nil
-	}
-	if stale || !owes {
-		return nil, nil
-	}
-	_, released, err := a.promote(ctx, tx)
-	return released, err
-}
-
-func (a *Admission) holdTodoWake(ctx context.Context, tx pgx.Tx, issue string, now time.Time) error {
-	pending, err := a.store.ControllerNoticePending(ctx, tx, a.project, record.TodoNotice)
-	if err != nil || pending {
-		return err
-	}
-	row, err := record.NewOutboxRow(issue, record.ControllerNotice{Kind: record.TodoNotice}, record.TodoHeldAt)
-	if err != nil {
-		return err
-	}
-	row.CreatedAt = now
-	return a.store.Enqueue(ctx, tx, row)
-}
-
-func (a *operation) wakeForOwedTodo(ctx context.Context, tx pgx.Tx, final func() (*passJudgement, error)) error {
-	if a.fact.pass == nil {
 		return nil
 	}
-	held, covered, err := record.HeldTodoWake(ctx, tx, a.project)
-	if err != nil || held.ID == 0 {
-		return err
+	if stale || !owes {
+		return nil
 	}
-	var session string
-	if !covered {
-		session, err = a.store.ControllerSession(ctx, tx, a.project)
-		if err != nil {
-			return err
-		}
-	}
-	if session != "" {
-		judged, err := final()
-		if err != nil {
-			return err
-		}
-		if a.slotFree(judged) {
-			_, err = a.store.ExpediteOutbox(ctx, tx, held, held.CreatedAt.Add(todoWakeDelay))
-			return err
-		}
-	}
-	_, err = a.store.DropOutboxRow(ctx, tx, held)
+	_, _, err := a.promote(ctx, tx)
 	return err
 }
 
@@ -186,6 +164,14 @@ func (a *Admission) oweOnce(ctx context.Context, wrote, repairs bool) {
 	}
 }
 
+func (a *Admission) lockOrOwePass(ctx context.Context, tx pgx.Tx, copied record.Issue) (bool, error) {
+	stands, err := a.store.LockCurrentIssue(ctx, tx, copied)
+	if err == nil && !stands {
+		a.oweOnce(ctx, false, false)
+	}
+	return stands, err
+}
+
 func (a *Admission) settleDebt(ctx context.Context, tx pgx.Tx) {
 	debt, ok := ctx.Value(factDebtKey{a}).(*factDebt)
 	if !ok || !debt.owes || sameTx(debt.on, tx) {
@@ -213,8 +199,12 @@ func (a *Admission) QueueRetainedListings(ctx context.Context, summaries []intak
 		}
 		queued := false
 		for _, summary := range summaries {
-			if held, found := a.retainedListings[summary.Key]; found && summary.Seq < held.summary.Seq {
+			held, found := a.retainedListings[summary.Key]
+			if found && summary.Seq < held.summary.Seq {
 				continue
+			}
+			if found && summary.Seq > held.summary.Seq {
+				delete(a.retainedFailures, summary.Key)
 			}
 			a.stamps++
 			a.retainedListings[summary.Key] = heldSummary{summary: summary, stamp: a.stamps}
@@ -227,13 +217,63 @@ func (a *Admission) QueueRetainedListings(ctx context.Context, summaries []intak
 	})
 }
 
-func (a *Admission) clearRetainedListings(listings map[string]heldSummary) {
+const retainedListingTries = 6
+
+const (
+	retainedListingFailedLine  = "admission: a retained listing failed and rolled back alone; it stays retained for the next owed pass"
+	retainedListingDroppedLine = "admission: a retained listing failed in owed passes in a row and is dropped; a later listing of its issue queues it again"
+)
+
+func (a *Admission) clearRetainedListings(listings map[string]heldSummary, failed map[string]error) {
+	type failure struct {
+		key     string
+		seq     int64
+		count   int
+		dropped bool
+		err     error
+	}
+	var failures []failure
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	for key, applied := range listings {
-		if a.retainedListings[key].stamp == applied.stamp {
+		current, found := a.retainedListings[key]
+		if !found {
+			delete(a.retainedFailures, key)
+			continue
+		}
+		if current.stamp != applied.stamp {
+			continue
+		}
+		err, fails := failed[key]
+		count := 0
+		if fails {
+			if a.retainedFailures == nil {
+				a.retainedFailures = make(map[string]int)
+			}
+			count = a.retainedFailures[key] + 1
+			a.retainedFailures[key] = count
+		}
+		drop := !fails || count >= retainedListingTries
+		if drop {
+			delete(a.retainedFailures, key)
 			delete(a.retainedListings, key)
 		}
+		if fails {
+			failures = append(failures, failure{key: key, seq: applied.summary.Seq, count: count, dropped: drop, err: err})
+		}
+	}
+	a.mu.Unlock()
+	slices.SortFunc(failures, func(left, right failure) int { return cmp.Compare(left.key, right.key) })
+	var dropped []string
+	for _, f := range failures {
+		if f.dropped {
+			a.log.Error(retainedListingDroppedLine, "issue", f.key, "seq", f.seq, "failures", f.count, "error", f.err)
+			dropped = append(dropped, f.key)
+			continue
+		}
+		a.log.Warn(retainedListingFailedLine, "issue", f.key, "seq", f.seq, "failures", f.count, "limit", retainedListingTries, "error", f.err)
+	}
+	if len(dropped) != 0 && a.listingDropped != nil {
+		a.listingDropped(dropped)
 	}
 }
 

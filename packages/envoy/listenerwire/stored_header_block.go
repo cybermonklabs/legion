@@ -12,7 +12,6 @@ const (
 	headerLineEnd                     = "\r\n"
 	headerBlockEnd                    = headerLineEnd + headerLineEnd
 	headerKeySeparator                = ": "
-	msgIDHeader                       = "Nats-Msg-Id"
 	expectedLastSubjectSequenceHeader = "Nats-Expected-Last-Subject-Sequence"
 )
 
@@ -30,7 +29,7 @@ type HeaderLine struct {
 }
 
 // ParseStoredHeaderBlock reads block, a header block as a stream stores it, into its lines. An empty
-// block, which bus.Client.StoredHeaderBlock answers for a message with no header, has no lines. Any
+// block, which is that of a message with no header, has no lines. Any
 // other block is refused unless it is a NATS/1.0 line and then "Key: value" lines up to its first
 // empty line, with no byte after that empty line: each line ends in CRLF and holds no other CR or
 // LF, each key is printable ASCII but a colon, and one space follows its colon, before a value that
@@ -101,29 +100,11 @@ func CheckStoredHeaderBlock(block []byte, allowed []string) (map[string][]string
 	return header, nil
 }
 
-// CheckOwnerEndKey refuses block, the header block stored at an owner's end key, unless it passes
-// CheckStoredHeaderBlock with Nats-Msg-Id the one allowed key and holds that key, its value 32
-// lower-case hexadecimal characters.
-func CheckOwnerEndKey(block []byte) error {
-	header, err := CheckStoredHeaderBlock(block, []string{msgIDHeader})
-	if err != nil {
-		return err
-	}
-	ids := header[msgIDHeader]
-	if len(ids) == 0 {
-		return fmt.Errorf("listenerwire: the owner end key's header block holds no %s", msgIDHeader)
-	}
-	if id := ids[0]; len(id) != 32 || strings.Trim(id, "0123456789abcdef") != "" {
-		return fmt.Errorf("listenerwire: the owner end key's %s %q is not 32 lower-case hexadecimal characters", msgIDHeader, id)
-	}
-	return nil
-}
-
-// CheckOperatorEndKey refuses block, the header block stored at an operator's .op end key, unless
-// it passes CheckStoredHeaderBlock with Nats-Expected-Last-Subject-Sequence the one allowed key and
-// holds that key with nonempty ASCII decimal digits whose value is at most 2^62-1, including leading
-// zeroes, since the operator's put is a compare-and-set on a file-store sequence. It requires no
-// Nats-Request-Info: JetStream removes that header before it stores any message.
+// CheckOperatorEndKey refuses block unless it is the stored header block of a conditional write: it
+// passes CheckStoredHeaderBlock with Nats-Expected-Last-Subject-Sequence the one allowed key, and
+// holds that key with nonempty ASCII decimal digits whose value is at most 2^62-1, the highest
+// sequence of a file store. Leading zeroes are allowed. It says nothing of who wrote: JetStream
+// removes Nats-Request-Info before it stores any message.
 func CheckOperatorEndKey(block []byte) error {
 	header, err := CheckStoredHeaderBlock(block, []string{expectedLastSubjectSequenceHeader})
 	if err != nil {
@@ -131,18 +112,18 @@ func CheckOperatorEndKey(block []byte) error {
 	}
 	values := header[expectedLastSubjectSequenceHeader]
 	if len(values) == 0 {
-		return fmt.Errorf("listenerwire: the operator end key's header block holds no %s", expectedLastSubjectSequenceHeader)
+		return fmt.Errorf("listenerwire: the conditional write's header block holds no %s", expectedLastSubjectSequenceHeader)
 	}
 	value := values[0]
 	if value == "" {
-		return fmt.Errorf("listenerwire: the operator end key's %s is empty", expectedLastSubjectSequenceHeader)
+		return fmt.Errorf("listenerwire: the conditional write's %s is empty", expectedLastSubjectSequenceHeader)
 	}
 	const maxSequence = uint64(1<<62 - 1)
 	var sequence uint64
 	for i := range len(value) {
 		digit := value[i]
 		if digit < '0' || digit > '9' || sequence > (maxSequence-uint64(digit-'0'))/10 {
-			return fmt.Errorf("listenerwire: the operator end key's %s %q is not a decimal sequence from 0 through %d", expectedLastSubjectSequenceHeader, value, maxSequence)
+			return fmt.Errorf("listenerwire: the conditional write's %s %q is not a decimal sequence from 0 through %d", expectedLastSubjectSequenceHeader, value, maxSequence)
 		}
 		sequence = sequence*10 + uint64(digit-'0')
 	}

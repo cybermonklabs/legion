@@ -554,13 +554,13 @@ func TestStopReleasesAndRetiresTheClaim(t *testing.T) {
 		wantReleasedWithNoLocator(t, h, testToken)
 		h.wantState(StateQueued)
 	})
-	t.Run("failed", func(t *testing.T) {
+	t.Run(string(StateExhausted), func(t *testing.T) {
 		h := newHarness(t)
 		h.specs.err = errBoom
 		if err := h.handle(RequestSpawn{Claim: testToken}); !errors.Is(err, errBoom) {
 			t.Fatalf("spawn returned %v", err)
 		}
-		h.wantState(StateFailed)
+		h.wantState(StateExhausted)
 		h.must(RequestStop{Claim: testToken, By: AskedByOperator})
 		wantReleasedWithNoLocator(t, h, testToken)
 		h.wantState(StateQueued)
@@ -702,7 +702,7 @@ func TestAnExitAfterTheDaemonEndedTheProcessIsAccepted(t *testing.T) {
 	}{
 		{StateQueued, func(h *harness) { h.must(RequestEnd{Claim: testToken}) }},
 		{StateQueued, func(h *harness) { h.must(RequestStop{Claim: testToken, By: AskedByOperator}) }},
-		{StateFailed, func(h *harness) {
+		{StateExhausted, func(h *harness) {
 			for range 3 {
 				h.observe(runtime.Gone)
 			}
@@ -894,7 +894,7 @@ func TestAfterARestartAnIdleAgentIsSentTheSameDelivery(t *testing.T) {
 	h.wantState(StateReady)
 }
 
-func TestAstraAFailedClaimStaysFailedAcrossARestart(t *testing.T) {
+func TestAstraAnExhaustedClaimStaysExhaustedAcrossARestart(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
@@ -903,7 +903,7 @@ func TestAstraAFailedClaimStaysFailedAcrossARestart(t *testing.T) {
 		last = h.locator()
 		h.observe(runtime.Gone)
 	}
-	h.wantState(StateFailed)
+	h.wantState(StateExhausted)
 	h.wantBudgets(Budgets{LaunchFailures: 3})
 
 	h.restart()
@@ -924,12 +924,12 @@ func TestAstraAFailedClaimStaysFailedAcrossARestart(t *testing.T) {
 	} {
 		var refused *RefusedError
 		if err := h.handle(ev); !errors.As(err, &refused) {
-			t.Errorf("%T on a failed claim returned %v, want a refusal", ev, err)
+			t.Errorf("%T on an exhausted claim returned %v, want a refusal", ev, err)
 		}
 	}
 	h.advance(10 * deadline)
 
-	h.wantState(StateFailed)
+	h.wantState(StateExhausted)
 	if got := len(h.rt.Calls()); got != calls {
 		t.Errorf("the runtime was asked %v after the restart", h.rt.Methods()[calls:])
 	}
@@ -985,8 +985,8 @@ func TestTerminalCallbackRunsOnlyAfterReadyAndFailurePersist(t *testing.T) {
 		h.observe(runtime.Gone)
 	}
 
-	if !slices.Equal(observed, []ClaimState{StateReady, StateFailed}) {
-		t.Fatalf("terminal callbacks = %v, want ready then failed", observed)
+	if !slices.Equal(observed, []ClaimState{StateReady, StateExhausted}) {
+		t.Fatalf("terminal callbacks = %v, want ready then exhausted", observed)
 	}
 }
 

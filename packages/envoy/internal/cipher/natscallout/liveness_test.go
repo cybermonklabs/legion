@@ -17,15 +17,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func livenessStatus(service *Service) int {
+func livenessStatus(services ...*Service) int {
 	recorder := httptest.NewRecorder()
-	Livez(func() *Service { return service }).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/livez", nil))
+	Livez(func() []*Service { return services }).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/livez", nil))
 	return recorder.Code
 }
 
 func TestLivezIsLiveWithNoService(t *testing.T) {
 	t.Parallel()
-	require.Equal(t, http.StatusOK, livenessStatus(nil))
+	require.Equal(t, http.StatusOK, livenessStatus())
 }
 
 func TestTheLivenessHandlerFailsWhileTheCalloutLoopIsStalled(t *testing.T) {

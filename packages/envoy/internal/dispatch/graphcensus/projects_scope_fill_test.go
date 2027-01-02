@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -135,7 +136,7 @@ func TestTheScopeFillGivesAnExistingBlockNodeItsDocumentsProject(t *testing.T) {
 	blockIDs := []string{"first", "second"}
 	blockNode := func(address, state string, at time.Time) graphstore.Node {
 		return graphstore.Node{
-			Kind: refs.BlockNodeKind, ID: address, Supertag: refs.BlockSupertag,
+			Type: graphstore.TypeBlock, ID: address,
 			Visibility: graphstore.VisibilityProject, State: state,
 			MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent,
 		}
@@ -148,7 +149,7 @@ func TestTheScopeFillGivesAnExistingBlockNodeItsDocumentsProject(t *testing.T) {
 		nodes[index] = scopeFillNode{refs.BlockNodeKind, address, graphstore.AttributeProject, "BLKS"}
 		written[index] = blockNode(address, graphstore.StateLive, made)
 		memberships = append(memberships, graphstore.Tuple{
-			FromKind: refs.BlockNodeKind, FromID: address, Kind: refs.TupleInDocument,
+			FromKind: refs.BlockNodeKind, FromID: address, Kind: graphstore.LinkInDocument,
 			ToKind: "artifact", ToID: document.refKey,
 			At: made, Who: alice, SourceEvent: graphstore.NoEvent, Asserted: true,
 		})
@@ -243,7 +244,7 @@ func requireScopeFilled(t *testing.T, database *store.Store, node scopeFillNode,
 	if column != node.value {
 		t.Errorf("node %s/%s carries %s %q in its column, want %q", node.kind, node.id, node.attribute, column, node.value)
 	}
-	value, stands, err := graphstore.CurrentValue(ctx, database.Pool, node.kind, node.id, node.attribute)
+	value, stands, err := graphstoretest.CurrentValue(ctx, database.Pool, node.kind, node.id, node.attribute)
 	if err != nil {
 		t.Fatalf("read the %s of %s/%s: %v", node.attribute, node.kind, node.id, err)
 	}

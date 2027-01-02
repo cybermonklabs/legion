@@ -2,10 +2,27 @@
  *  keeps the server's first */
 import { readFileSync } from "node:fs";
 
-import { createIssue, createIssueArtifact, createProject, putStep } from "./api";
-import { putPlan } from "./issue-page-m";
+import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
+import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
+import { listedSession, seedUnreadReply, setLiveSessions, setSessionLive } from "./agents";
+import {
+  baseUrl,
+  createIssue,
+  createIssueArtifact,
+  createMessage,
+  createProject,
+  e2eAgentToken,
+  patchIssue,
+  putStep,
+  recordCheckResult,
+} from "./api";
+import { recorderActor } from "./issue-page-g";
+import { daemonOf, putPlan, stepRun } from "./issue-page-m";
+import { expectView, openView, viewPanel } from "./issue-views";
+import { sql } from "./psql";
 import { navigateInApp } from "./sends";
-import { expect, type Page, test } from "./test";
+import { expect, type Locator, type Page, type Response, test } from "./test";
+import { asUser } from "./users";
 
 const runDay = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
 const at = (time: string) => `${runDay}T${time}:00Z`;
@@ -17,7 +34,7 @@ const planCorpus = readFileSync(
   "utf8"
 );
 
-// SLOW(>=2s): four writes of three runs through the daemon's route, two issues' tabs read, and one
+// SLOW(>=2s): four writes of three runs through the daemon's route, two issues' Plan views read, and one
 test("Plan opens only the addressed task and lists each run of its steps @phone", async ({
   page,
 }, testInfo) => {
@@ -48,11 +65,36 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
   const implementer = identity("implementer", 2, "implementation");
   const reviewer = identity("reviewer", 4, "review");
 
-  await putStep(issue.key, crypto.randomUUID(), {
+  const first = {
+    id: crypto.randomUUID(),
+    reply: "The first implementation kept the parser.",
+    session: "first-implementation",
+  };
+  const second = {
+    id: crypto.randomUUID(),
+    reply: "The second implementation replaced the parser.",
+    session: "second-implementation",
+  };
+  const missingSession = "omp:no-such-session";
+  const sessionProbes: string[] = [];
+  page.on("request", (request) => {
+    if (decodeURIComponent(request.url()).includes(missingSession)) {
+      sessionProbes.push(request.url());
+    }
+  });
+  await setLiveSessions([
+    { session_id: first.session, title: implementer.agent },
+    { session_id: second.session, title: implementer.agent },
+  ]);
+  await seedUnreadReply(first.session, first.reply);
+  await seedUnreadReply(second.session, second.reply);
+  await setSessionLive(second.session, false);
+  await putStep(issue.key, first.id, {
     ...implementer,
     ended_at: at("09:40"),
     model: "anthropic/claude-opus-5",
     result: "passed",
+    session: first.session,
     started_at: at("09:00"),
   });
   const review = crypto.randomUUID();
@@ -65,15 +107,20 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
     ended_at: at("10:30"),
     model: "openai/gpt-6.1-sol",
     result: "failed",
+    session: missingSession,
     returned_to: 2,
     set_model: "openai/gpt-6.1-sol",
     started_at: at("10:00"),
   });
   await putStep(issue.key, review, { ...reviewer, started_at: at("10:01") });
-  await putStep(issue.key, crypto.randomUUID(), { ...implementer, started_at: at("10:31") });
+  await putStep(issue.key, second.id, {
+    ...implementer,
+    session: second.session,
+    started_at: at("10:31"),
+  });
 
   await page.goto(`/issues/${issue.key}/plan`);
-  const plan = page.getByRole("tabpanel", { name: "Plan" });
+  const plan = viewPanel(page, "Plan");
   const task = plan.locator('[data-plan-task="t2"]');
   const docs = plan.locator('[data-plan-task="t1"]');
   await expect(task).toContainText("Sort the drawn asks by urgency");
@@ -103,6 +150,17 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
   await expect(rows.nth(0).getByRole("cell").nth(9)).toHaveText("—");
   await expect(rows.nth(0).getByRole("cell").nth(10)).toHaveText("unknown");
   await expect(rows.nth(2).getByRole("cell").nth(10)).toHaveText("running");
+  const href = (session: string) => `/agents/${encodeURIComponent(session)}/live`;
+  const firstLink = rows.nth(0).getByRole("link", { name: implementer.agent });
+  await expect(firstLink).toHaveAttribute("href", href(first.session));
+  await expect(rows.nth(2).getByRole("link", { name: implementer.agent })).toHaveAttribute(
+    "href",
+    href(second.session)
+  );
+  await expect.soft(rows.nth(1).getByRole("link", { name: reviewer.agent })).toHaveCount(0, {
+    timeout: 1500,
+  });
+  await expect(rows.nth(1)).toContainText(reviewer.agent);
   const answeredBy = rows.nth(1).getByRole("cell").nth(10);
   await answeredBy.scrollIntoViewIfNeeded();
   await expect(answeredBy).toBeInViewport({ ratio: 1 });
@@ -110,9 +168,17 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
     fullPage: true,
     path: testInfo.outputPath("plan-task-runs.png"),
   });
+  await firstLink.click();
+  await expect(page).toHaveURL((url) => url.pathname === href(first.session));
+  await expect(page.getByText(first.reply, { exact: true })).toBeVisible();
+  await expect(page.getByText(second.reply, { exact: true })).toHaveCount(0);
+  await page.goto(`/issues/${issue.key}/plan?task=t2`);
+  await rows.nth(2).getByRole("link", { name: implementer.agent }).click();
+  await expect(page.getByText(second.reply, { exact: true })).toBeVisible();
+  await expect(page.getByText(first.reply, { exact: true })).toHaveCount(0);
 
   await page.goto(`/issues/${issue.key}/steps?task=t2#runs`);
-  await expect(page.getByRole("tab", { name: "Plan", selected: true })).toBeVisible();
+  await expectView(page, "Plan");
   await expect(page.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
   await expect(task.getByRole("table", { name: "Steps of task t2" })).toBeVisible();
   await expect(task.getByText("Steps and runs", { exact: true })).toBeInViewport();
@@ -160,7 +226,580 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
   await page.goto(`/issues/${never.key}/steps`);
   await expect(otherEmpty).toBeVisible();
   await expect(other.getByRole("table")).toHaveCount(0);
+
+  await page.evaluate(() => localStorage.setItem("dispatch.issue.page:alice", "outline"));
+  await page.goto(`/issues/${issue.key}/activity`);
+  const outlineAgent = (run: string) => stepRun(page, run).locator('[data-step-field="agent"] dd');
+  const agentLink = (run: string) =>
+    outlineAgent(run).getByRole("link", { name: implementer.agent });
+  await expect(agentLink(first.id)).toHaveAttribute("href", href(first.session));
+  await expect(agentLink(second.id)).toHaveAttribute("href", href(second.session));
+  await expect(outlineAgent(review)).toHaveText(reviewer.agent);
+  await expect.soft(outlineAgent(review).getByRole("link")).toHaveCount(0, { timeout: 1500 });
+  await agentLink(first.id).click();
+  await expect(page.getByText(first.reply, { exact: true })).toBeVisible();
+  await expect(page.getByText(second.reply, { exact: true })).toHaveCount(0);
+  await page.goto(`/issues/${issue.key}/activity`);
+  await agentLink(second.id).click();
+  await expect(page).toHaveURL((url) => url.pathname === href(second.session));
+  await expect(page.getByText(second.reply, { exact: true })).toBeVisible();
+  await expect(page.getByText(first.reply, { exact: true })).toHaveCount(0);
+  expect(sessionProbes).toEqual([]);
 });
+
+// SLOW(>=2s): five writes of a finished task's runs, a recorded pass, and three pages of two issues.
+test("a child whose work finished and whose production check has no pass reads unverified on its parent and its own pages", async ({
+  page,
+}) => {
+  await createProject({ key: "VER", name: "Verified close" });
+  const parent = await createIssue({ project: "VER", title: "Delegates the asks" });
+  const child = await createIssue({ parent: parent.key, project: "VER", title: "Sorts the asks" });
+  await patchIssue(child.key, { status: "in_progress" });
+  const content = planCorpus.replaceAll("CORE-1", child.key);
+  const { artifact } = await createIssueArtifact(child.key, { content, name: "plan.md" });
+  await createIssueArtifact(child.key, {
+    content: content.replaceAll("/plan-md#", "/verification-md#"),
+    name: "verification.md",
+  });
+  await putPlan(
+    child.key,
+    [
+      { id: "t1", needs: [], steps: ["implementer"] },
+      { id: "t2", needs: ["t1"], steps: ["implementer", "reviewer"] },
+    ],
+    artifact.id
+  );
+  const agent = `legion-ver-${child.key.toLowerCase()}`;
+  const implementer = {
+    agent: `${agent}-implementer`,
+    generation: 1,
+    kind: "step" as const,
+    model: "anthropic/claude-opus-5",
+    role: "implementer",
+    step: 1,
+    task: "t2",
+    type: "implementation",
+  };
+  const reviewer = { ...implementer, agent: `${agent}-reviewer`, role: "reviewer", step: 2 };
+  for (const [record, started, ended, result] of [
+    [{ ...implementer, task: "t1" }, "08:00", "08:40", "passed"],
+    [implementer, "09:00", "09:40", "passed"],
+    [{ ...reviewer, type: "review" }, "10:00", "10:30", "failed"],
+    [implementer, "10:31", "11:00", "passed"],
+    [{ ...reviewer, type: "review" }, "11:01", "11:20", "passed"],
+  ] as const) {
+    await putStep(child.key, crypto.randomUUID(), {
+      ...record,
+      ended_at: at(ended),
+      result,
+      ...(result === "failed" ? { returned_to: 1 } : {}),
+      started_at: at(started),
+    });
+  }
+  await recordCheckResult(
+    child.key,
+    {
+      check: "k1",
+      commit: "a".repeat(40),
+      negative_control: "Drew the asks unsorted and the run failed.",
+      observed: "The open asks are drawn most urgent first.",
+      verdict: "pass",
+    },
+    { actor: recorderActor, as: "agent" }
+  );
+
+  await page.goto(`/issues/${parent.key}/children`);
+  await expect(page.getByTestId("issue-progress-children")).toHaveText("0/1 child");
+  const childItem = page
+    .getByRole("tabpanel", { name: "Children" })
+    .getByRole("listitem")
+    .filter({ hasText: child.key });
+  await expect(childItem).toContainText("In progress");
+  await expect(childItem).toContainText("0/1 done");
+  await childItem.getByRole("link", { name: `${child.key} · ${child.title}` }).click();
+  await expect(page).toHaveURL(new RegExp(`/issues/${child.key}(?:/[a-z]+)?$`));
+
+  await page.goto(`/issues/${child.key}/steps?task=t2#runs`);
+  const task = viewPanel(page, "Plan").locator('[data-plan-task="t2"]');
+  const rows = task.getByRole("table", { name: "Steps of task t2" }).locator("tbody tr");
+  await expect(rows).toHaveCount(4);
+  await expect(rows.nth(1).getByRole("cell").nth(8)).toHaveText("failed, returned to step 1");
+  for (const index of [2, 3]) {
+    await expect(rows.nth(index).getByRole("cell").nth(5)).toHaveText("2");
+    await expect(rows.nth(index).getByRole("cell").nth(8)).toHaveText("passed");
+  }
+  await expect(task.getByRole("list", { name: "Planned steps of task t2" })).toContainText(
+    "2 reviewer passed"
+  );
+
+  await openView(page, "Verification");
+  const checks = page.getByTestId("verification-check");
+  await expect(checks).toHaveCount(2);
+  const before = checks.filter({ hasText: "the most urgent first" });
+  const production = checks.filter({ hasText: "No answered ask is drawn" });
+  await expect(before.getByTestId("verification-result-verdict")).toHaveText("Pass");
+  await expect(before).toHaveAttribute("data-pass-stands", "no");
+  await expect(production).toHaveAttribute("data-pass-stands", "no");
+  await expect(production.getByTestId("verification-check-no-results")).toBeVisible();
+});
+
+test("History uses readable conversations for standalone handoffs", async ({ page }) => {
+  await createProject({ key: "HANDOFFS", name: "Recorded handoffs" });
+  const issue = await createIssue({
+    project: "HANDOFFS",
+    title: "The handoffs outlived their runs",
+  });
+  const recorded = "handoff-conversation";
+  const missing = "omp:missing-handoff-session";
+  const reply = "The archived handoff kept this conversation.";
+  const probes: string[] = [];
+  page.on("request", (request) => {
+    if (decodeURIComponent(request.url()).includes(missing)) probes.push(request.url());
+  });
+  await setLiveSessions([{ session_id: recorded, title: "Handoff worker" }]);
+  await seedUnreadReply(recorded, reply);
+  await setSessionLive(recorded, false);
+  await sql(`insert into handoffs (issue_key, phase, version, body, author, step_session)
+    values ('${issue.key}', 'implement', 1, '{"summary":"First recorded handoff"}',
+            '{"kind":"session","id":"legion-daemon:HANDOFFS","proven":true}', '${recorded}'),
+           ('${issue.key}', 'test', 1, '{"summary":"Later recorded handoff"}',
+            '{"kind":"session","id":"legion-daemon:HANDOFFS","proven":true}', '${missing}')`);
+
+  await page.addInitScript(() => localStorage.setItem("dispatch.issue.page:alice", "outline"));
+  await page.goto(`/issues/${issue.key}/activity`);
+  const lost = page.locator(`[data-handoff-step-session="${missing}"]`);
+  await expect.soft(lost.getByRole("link")).toHaveCount(0, { timeout: 1500 });
+  await expect.soft(lost).toContainText(missing);
+  const href = `/agents/${encodeURIComponent(recorded)}/live`;
+  const saved = page.locator(`[data-handoff-step-session="${recorded}"]`).getByRole("link");
+  await expect(saved).toHaveAttribute("href", href);
+  await saved.click();
+  await expect(page).toHaveURL((url) => url.pathname === href);
+  await expect(page.getByText(reply, { exact: true })).toBeVisible();
+  expect(probes).toEqual([]);
+});
+
+test("a visible run loses its conversation link when the private grant is revoked", async ({
+  browser,
+}) => {
+  const session = "recorded-private-conversation";
+  const name = "implementation-worker";
+  const body = "Only the private project can read this conversation.";
+  await setLiveSessions([listedSession(session, name)]);
+  await createProject({ key: "STEPS", name: "Visible steps" });
+  await createProject({ key: "VAULT", name: "Private conversations" });
+  const issue = await createIssue({ project: "STEPS", title: "Visible step record" });
+  const privateIssue = await createIssue({ project: "VAULT", title: "Conversation source" });
+  await createMessage(privateIssue.key, { body, delivery: "aside", target: `session:${session}` });
+  await setSessionLive(session, false);
+  await sql(
+    "update projects set owner = 'alice', visibility = 'private' where key = 'VAULT'",
+    "insert into access_groups (name, owner) values ('conversation-readers', 'alice')",
+    "insert into access_group_members (group_name, person) values ('conversation-readers', 'bob')",
+    `insert into project_access (project_key, principal_kind, principal, added_by)
+     values ('VAULT', 'group', 'conversation-readers', '{"kind":"user","id":"alice"}')`,
+    "insert into session_projects_filled default values on conflict do nothing",
+    `insert into session_projects (session_id, project_key) values ('${session}', 'VAULT')`
+  );
+  await createIssueArtifact(issue.key, {
+    name: "plan.md",
+    content: planCorpus.replaceAll("CORE-1", issue.key),
+  });
+  await putPlan(issue.key, [{ id: "t2", needs: [], steps: ["implementer"] }]);
+  await putStep(issue.key, crypto.randomUUID(), {
+    agent: name,
+    generation: 1,
+    kind: "step",
+    role: "implementer",
+    session,
+    started_at: at("09:00"),
+    step: 1,
+    task: "t2",
+  });
+
+  const owner = await asUser(browser, "alice");
+  const reader = await asUser(browser, "bob");
+  try {
+    const ownerPage = await owner.newPage();
+    await ownerPage.goto(`/issues/${issue.key}/plan?task=t2`);
+    await ownerPage
+      .getByRole("table", { name: "Steps of task t2" })
+      .getByRole("link", { name })
+      .click();
+    await expect(ownerPage.getByText(body, { exact: true })).toBeVisible();
+
+    const page = await reader.newPage();
+    await page.clock.install();
+    const feed: string[] = [];
+    const staleAnswer = Promise.withResolvers<unknown>();
+    const releaseStale = Promise.withResolvers<void>();
+    const stepsPath = `/api/v1/issues/${issue.key}/steps`;
+    await page.route(
+      `**${stepsPath}`,
+      async (route) => {
+        const response = await route.fetch();
+        staleAnswer.resolve(await response.json());
+        await releaseStale.promise;
+        await route.fulfill({ response });
+      },
+      { times: 1 }
+    );
+    page.on("websocket", (socket) => {
+      if (new URL(socket.url()).pathname !== "/ws/live") return;
+      socket.on("framereceived", ({ payload }) => {
+        const { type } = JSON.parse(String(payload)) as { type: string };
+        if (type === "events_start" || type === "ended") feed.push(type);
+      });
+    });
+    const requests: string[] = [];
+    page.on("request", (request) => {
+      if (request.url().includes(session)) requests.push(request.url());
+    });
+    await page.goto("/");
+    await expect.poll(() => feed).toEqual(["events_start"]);
+    await page.clock.runFor(BATCH_WINDOW_MS * 2 + 1);
+    await navigateInApp(page, `/issues/${issue.key}/plan?task=t2`);
+    const table = page.getByRole("table", { name: "Steps of task t2" });
+    expect(await staleAnswer.promise).toMatchObject({ conversation_sessions: [session] });
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 250);
+    const stale = page.waitForResponse(async (response) => {
+      if (new URL(response.url()).pathname !== stepsPath || !response.ok()) return false;
+      const result = await response.json();
+      return (result.conversation_sessions ?? []).includes(session);
+    });
+    const refreshed = page.waitForResponse(
+      async (response) => {
+        if (new URL(response.url()).pathname !== stepsPath) return false;
+        if (!response.ok()) return false;
+        const result = await response.json();
+        return !(result.conversation_sessions ?? []).includes(session);
+      },
+      { timeout: 8_000 }
+    );
+    await sql(
+      "begin",
+      "delete from access_group_members where group_name = 'conversation-readers' and person = 'bob'",
+      `with changed as (
+         insert into events (seq, type, actor, payload, notify)
+         values (0, 'access_group.changed', '{"kind":"user","id":"alice"}',
+                 '{"name":"conversation-readers","change":"updated"}', false)
+         returning id
+       )
+       insert into event_delivery_state (id, published_at) select id, now() from changed`,
+      "select pg_notify('dispatch_access_changed', '')",
+      "commit"
+    );
+    await expect.poll(() => feed).toEqual(["events_start", "ended", "events_start"]);
+    await page.clock.runFor(BATCH_WINDOW_MS + 1);
+    releaseStale.resolve();
+    await (await stale).finished();
+    await page.clock.runFor(MIN_REFETCH_INTERVAL_MS + 50);
+    await refreshed;
+    // The page tells its views of an answer on a zero-delay timer (TanStack's notify scheduler),
+    // which the paused clock holds when the answer lands after the run above ends. So the clock
+    // moves on 1 ms at a time until the page draws the answer.
+    await expect
+      .poll(
+        async () => {
+          await page.clock.runFor(1);
+          return table.getByText(name, { exact: true }).isVisible();
+        },
+        { message: "the page never drew the refreshed steps answer" }
+      )
+      .toBe(true);
+    expect(feed).toEqual(["events_start", "ended", "events_start"]);
+    await expect(table.getByText(name, { exact: true })).toBeVisible();
+    await expect(table.getByRole("link", { name })).toHaveCount(0);
+    expect(requests).toEqual([]);
+  } finally {
+    await reader.close();
+    await owner.close();
+  }
+});
+
+async function putFinishedRecord(path: string, body: object): Promise<void> {
+  const response = await fetch(new URL(path, baseUrl), {
+    body: JSON.stringify({ actor: daemonOf("HISTORY").actor, ...body }),
+    headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
+    method: "PUT",
+  });
+  if (!response.ok) {
+    throw new Error(`PUT ${path} returned ${response.status}: ${await response.text()}`);
+  }
+}
+
+// SLOW(>=2s): real plan and run writes, then the page opened and pressed at two widths.
+test("the address of Finished opens Done, which shows an issue's plans, failure and rating, and its tasks and the reason at a press", async ({
+  browser,
+}) => {
+  await createProject({ key: "HISTORY", name: "Finished work" });
+  await createProject({ key: "HIDDEN", name: "Hidden work" });
+  const hidden = await createIssue({ project: "HIDDEN", title: "A private finished issue" });
+  await patchIssue(hidden.key, { status: "done" });
+  const earlier = await createIssue({ project: "HISTORY", title: "Earlier finished issue" });
+  const newer = await createIssue({ project: "HISTORY", title: "Newer finished issue" });
+  const earlierPath = `/api/v1/issues/${earlier.key}`;
+  const olderPlan = crypto.randomUUID();
+  const currentPlan = crypto.randomUUID();
+  const longTask = "wholecommand".repeat(5);
+  for (const [id, generation, task] of [
+    [olderPlan, 1, longTask],
+    [currentPlan, 2, "verify"],
+  ] as const) {
+    await putFinishedRecord(`${earlierPath}/plans/${id}`, {
+      artifact_id: crypto.randomUUID(),
+      generation,
+      source: "owner",
+      tasks: [{ id: task, needs: [], steps: ["implementer", "tester"] }],
+      version: 1,
+    });
+  }
+  const implementation = {
+    generation: 2,
+    kind: "step" as const,
+    role: "implementer",
+    step: 1,
+    task: "verify",
+  };
+  await putStep(earlier.key, crypto.randomUUID(), {
+    ...implementation,
+    ended_at: at("09:10"),
+    result: "failed",
+    started_at: at("09:00"),
+  });
+  const fix = crypto.randomUUID();
+  await putStep(earlier.key, fix, {
+    ...implementation,
+    ended_at: at("09:20"),
+    result: "passed",
+    started_at: at("09:10"),
+  });
+  await putFinishedRecord(`${earlierPath}/steps/${fix}/commit-set`, {
+    ...implementation,
+    fix_check: "build",
+  });
+  const retro = crypto.randomUUID();
+  const reason = `The plan explained the retry. ${"TestOfTheRetry".repeat(5)} was found late.`;
+  await putFinishedRecord(`${earlierPath}/steps/${retro}/rating`, {
+    ended_at: at("09:30"),
+    generation: 2,
+    kind: "retro",
+    rating: 4,
+    rating_reason: reason,
+    result: "passed",
+    role: "retro",
+    started_at: at("09:20"),
+    step: 0,
+    task: "verify",
+  });
+  await patchIssue(earlier.key, { status: "done" });
+  await patchIssue(newer.key, { status: "done" });
+  await sql(
+    `update issues set closed_at = '${at("09:40")}' where key = '${earlier.key}'`,
+    `update issues set closed_at = '${at("09:50")}' where key = '${newer.key}'`,
+    `update projects set owner = 'alice', visibility = 'private' where key = 'HIDDEN'`,
+    // Seed a child reference retained on an earlier plan without changing the current plan.
+    `update workflow_nodes set attributes = jsonb_set(
+       attributes, '{tasks,0,child_issue}', to_jsonb('${hidden.key}'::text)
+     ) where kind = 'plan' and id = '${olderPlan}'`
+  );
+  const reading = (response: Response) => {
+    const url = new URL(response.url());
+    return (
+      url.pathname === "/api/v2/issues" && url.searchParams.getAll("include").includes("plan_facts")
+    );
+  };
+  const pastItsEdge = (panel: Locator) =>
+    panel.evaluate(({ clientWidth, scrollWidth }) => scrollWidth - clientWidth);
+  for (const width of [1440, 390]) {
+    const reader = await asUser(browser, "bob", { viewport: { height: 900, width } });
+    try {
+      const page = await reader.newPage();
+      const read = page.waitForResponse(reading);
+      await page.goto("/projects/HISTORY/finished");
+      await expect(page).toHaveURL("/projects/HISTORY/issues?view=done");
+      await expect(page.getByRole("tab", { name: "Done 2" })).toHaveAttribute(
+        "aria-selected",
+        "true"
+      );
+      const answer = await (await read).text();
+      expect(answer).toContain(earlier.key);
+      expect(answer).not.toContain(hidden.key);
+
+      const table = page.getByRole("table", { name: "Done issues table" });
+      const rows = table.locator("tr[data-issue-row]");
+      await expect(rows.getByRole("link", { name: /^HISTORY-\d+ / })).toHaveText([
+        newer.title,
+        earlier.title,
+      ]);
+      const row = table.locator(`tr[data-issue-row="${earlier.key}"]`);
+      const cell = async (column: string) => {
+        const place = await table
+          .locator(`th[data-column="${column}"]`)
+          .evaluate((header: HTMLTableCellElement) => header.cellIndex);
+        return row.locator("td").nth(place);
+      };
+      await expect(await cell("duration")).toHaveText("30m");
+      await expect(await cell("attempts")).toHaveText("3");
+      await expect(await cell("failures")).toHaveText("1");
+      await expect(await cell("fixes")).toHaveText("1");
+      await expect(await cell("plan")).toContainText("Owner, 1 task, 2 runs");
+      await expect(await cell("retro")).toContainText("4/5");
+
+      await row.getByRole("button", { name: `The plan of ${earlier.key}` }).click();
+      const plan = page.getByRole("dialog", { name: `The plan of ${earlier.key}` });
+      await expect(plan).toContainText("Owner plan · run 2 · version 1");
+      await expect(plan).toContainText("verify: implementer, tester");
+      await expect(plan).toContainText("Owner plan · run 1 · version 1");
+      await expect(plan).toContainText(`${longTask}: implementer, tester`);
+      expect(await pastItsEdge(plan), "a long task runs out of the plan's panel").toBe(0);
+      await page.keyboard.press("Escape");
+      await expect(plan).toHaveCount(0);
+
+      await row.getByRole("button", { name: `The rating of ${earlier.key}` }).click();
+      const rating = page.getByRole("dialog", { name: `The rating of ${earlier.key}` });
+      await expect(rating).toContainText(`4/5 ${reason}`);
+      expect(await pastItsEdge(rating), "a long word runs out of the rating's panel").toBe(0);
+      await expect(page.getByText(hidden.title, { exact: true })).toHaveCount(0);
+    } finally {
+      await reader.close();
+    }
+  }
+});
+
+test("Done clears an idle page when its sole group grant is revoked", async ({ browser }) => {
+  await createProject({ key: "GROUPED", name: "Group work" });
+  const issue = await createIssue({ project: "GROUPED", title: "Private finished work" });
+  await patchIssue(issue.key, { status: "done" });
+  await sql(
+    "update projects set owner = 'alice', visibility = 'private' where key = 'GROUPED'",
+    "insert into access_groups (name, owner) values ('finish-readers', 'alice')",
+    "insert into access_group_members (group_name, person) values ('finish-readers', 'bob')",
+    `insert into project_access (project_key, principal_kind, principal, added_by)
+     values ('GROUPED', 'group', 'finish-readers', '{"kind":"user","id":"alice"}')`
+  );
+  const reader = await asUser(browser, "bob");
+  try {
+    const page = await reader.newPage();
+    const signals: string[] = [];
+    page.on("websocket", (socket) => {
+      if (new URL(socket.url()).pathname !== "/ws/live") return;
+      socket.on("framereceived", ({ payload }) => {
+        const frame = JSON.parse(String(payload)) as {
+          type: string;
+          event?: { type: string; payload: { name?: string } };
+        };
+        if (frame.type === "events_start") signals.push(frame.type);
+        if (isAccessSignal(frame) || frame.event?.payload.name === "finish-readers") {
+          signals.push("told");
+        }
+      });
+    });
+    await page.goto("/projects/GROUPED/issues?view=done");
+    await expect(
+      page.getByRole("table", { name: "Done issues table" }).getByRole("link", {
+        name: `${issue.key} ${issue.title}`,
+      })
+    ).toBeVisible();
+    await expect.poll(() => signals).toContain("events_start");
+
+    // The same stored event and access notification that PutGroup commits after removing a member.
+    await sql(
+      "begin",
+      "delete from access_group_members where group_name = 'finish-readers' and person = 'bob'",
+      `with changed as (
+         insert into events (seq, type, actor, payload, notify)
+         values (0, 'access_group.changed', '{"kind":"user","id":"alice"}',
+                 '{"name":"finish-readers","change":"updated"}', false)
+         returning id
+       )
+       insert into event_delivery_state (id, published_at) select id, now() from changed`,
+      "select pg_notify('dispatch_access_changed', '')",
+      "commit"
+    );
+    await expect.poll(() => signals).toContain("told");
+    await expectProjectDenied(reader.request, "GROUPED", issue.title);
+    await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
+    await expect(page.getByRole("table", { name: "Done issues table" })).toHaveCount(0);
+    await expect(page.getByText("Group work", { exact: true })).toHaveCount(0);
+    await expect(page.getByText(issue.title, { exact: true })).toHaveCount(0);
+  } finally {
+    await reader.close();
+  }
+});
+
+test("Done clears an idle page when the owner removes its direct grant", async ({ browser }) => {
+  await createProject({ key: "DIRECT", name: "Directly shared work" });
+  const issue = await createIssue({ project: "DIRECT", title: "Directly shared finished work" });
+  await patchIssue(issue.key, { status: "done" });
+  const login = "direct-reader@example.com";
+  await sql(
+    "update projects set owner = 'alice', visibility = 'private' where key = 'DIRECT'",
+    `insert into project_access (project_key, principal_kind, principal, added_by)
+     values ('DIRECT', 'person', '${login}', '{"kind":"user","id":"alice"}')`
+  );
+  const owner = await asUser(browser, "alice");
+  const reader = await asUser(browser, login);
+  try {
+    const page = await reader.newPage();
+    const signals: string[] = [];
+    page.on("websocket", (socket) => {
+      if (new URL(socket.url()).pathname !== "/ws/live") return;
+      socket.on("framereceived", ({ payload }) => {
+        const frame = JSON.parse(String(payload)) as {
+          type: string;
+          event?: { type: string; project?: string; payload: { project?: string } };
+        };
+        if (frame.type === "events_start") signals.push(frame.type);
+        const event = frame.event;
+        const named = event !== undefined && (event.payload.project ?? event.project) === "DIRECT";
+        if (isAccessSignal(frame) || named) signals.push("told");
+      });
+    });
+    const heading = page.getByRole("heading", { name: "Directly shared work" });
+    await page.goto("/projects/DIRECT/issues?view=done");
+    await expect(heading).toBeVisible();
+    await expect(
+      page.getByRole("table", { name: "Done issues table" }).getByRole("link", {
+        name: `${issue.key} ${issue.title}`,
+      })
+    ).toBeVisible();
+    await expect.poll(() => signals).toContain("events_start");
+    const origin = new URL(page.url()).origin;
+    const removed = await owner.request.delete(
+      `/api/v2/projects/DIRECT/access/persons/${encodeURIComponent(login)}`,
+      { headers: { Origin: origin } }
+    );
+    expect(removed.status(), await removed.text()).toBe(200);
+    await expect.poll(() => signals).toContain("told");
+    await expectProjectDenied(reader.request, "DIRECT", issue.title);
+    await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
+    await expect(heading).toHaveCount(0);
+    await expect(page.getByRole("table", { name: "Done issues table" })).toHaveCount(0);
+    await expect(page.getByText("Directly shared work", { exact: true })).toHaveCount(0);
+    await expect(page.getByText(issue.title, { exact: true })).toHaveCount(0);
+  } finally {
+    await Promise.all([owner.close(), reader.close()]);
+  }
+});
+
+async function expectProjectDenied(
+  request: Page["request"],
+  project: string,
+  title: string
+): Promise<void> {
+  const named = await request.get(`/api/v2/projects/${project}/issues`);
+  expect(named.status()).toBe(404);
+  expect(await named.text()).not.toContain(title);
+  const listed = await request.get(`/api/v2/issues?project=${project}&include=plan_facts`);
+  expect(listed.status()).toBe(200);
+  expect(await listed.json()).toMatchObject({ items: [] });
+}
+
+// A reader who loses a project gets no event that names it: the server ends the feed.
+function isAccessSignal(frame: { type: string }): boolean {
+  return frame.type === "ended";
+}
 
 async function historicalTask(steps = ["reviewer"]) {
   await createProject({ key: "HIST", name: "Historical runs" });
@@ -212,7 +851,7 @@ test("a saved Steps link opens a historical task instead of the newest run @phon
   page,
 }) => {
   const { issue, run } = await historicalTask();
-  const plan = page.getByRole("tabpanel", { name: "Plan" });
+  const plan = viewPanel(page, "Plan");
   const old = plan.getByRole("table", { name: "Steps of task old-task" });
   const current = plan.getByRole("table", { name: "Steps of task t1" });
   await page.goto(`/issues/${issue.key}/steps`);
@@ -236,7 +875,7 @@ test("a saved Steps link opens a historical task instead of the newest run @phon
     text.release();
   }
   await expect(page).toHaveURL(/\/plan\?task=old-task$/);
-  await expect(page.getByRole("tab", { name: "Plan", selected: true })).toBeVisible();
+  await expectView(page, "Plan");
   await expect(plan.locator('[data-plan-task="old-task"]')).toHaveCount(0);
   await expect(plan.getByText("Other task runs", { exact: true })).toBeVisible();
   await expect(old).toBeVisible();
@@ -262,7 +901,7 @@ for (const action of ["scrolls away", "goes Back to Plan"]) {
     const { issue } = await historicalTask();
     const width = page.viewportSize()?.width ?? 1280;
     await page.setViewportSize({ width, height: 480 });
-    const plan = page.getByRole("tabpanel", { name: "Plan" });
+    const plan = viewPanel(page, "Plan");
     const title = page.getByRole("heading", { name: issue.title, exact: true });
     const old = plan.getByRole("table", { name: "Steps of task old-task" });
     const text = await holdPlanText(page);
@@ -321,7 +960,7 @@ async function delayedCurrentSteps(page: Page, action: "back" | "scroll" | "stay
     await steps.promise;
     await route.continue();
   });
-  const plan = page.getByRole("tabpanel", { name: "Plan" });
+  const plan = viewPanel(page, "Plan");
   const task = plan.locator('[data-plan-task="t2"]');
   const loading = task.getByText("Loading steps…", { exact: true });
   const title = page.getByRole("heading", { name: issue.title, exact: true });

@@ -72,6 +72,7 @@ export type HistoryPress = "top" | "line";
 interface HistoryRun {
   readonly read: ReadonlySet<string>;
   readonly next?: string;
+  readonly pressed: boolean;
   readonly top: boolean;
   readonly retry: boolean;
 }
@@ -84,6 +85,7 @@ export interface AgentHistory {
   readonly pendingGap: PendingGap | undefined;
   readonly predecessors?: Readonly<Record<string, string>>;
   readonly recordAfterCursor?: Readonly<Record<string, string>>;
+  readonly replayAsked?: true;
   readonly replayEarlier:
     | {
         readonly cursor: HistoryCursor | null;
@@ -635,8 +637,12 @@ export function acceptHistoryReplay(
       gaps,
       loadingGap: undefined,
       pendingGap,
+      replayAsked: undefined,
       replayEarlier,
-      run: undefined,
+      run:
+        history.replayAsked && typeof earlier === "string"
+          ? { next: earlier, pressed: true, read: new Set(), retry: false, top: false }
+          : undefined,
       top,
       ...(records.links !== undefined && { predecessors: records.links }),
       recordAfterCursor: withRecordAfter(
@@ -741,9 +747,11 @@ function runOf(
 ): HistoryRun {
   const { before } = read.cursor;
   if (press === undefined && run?.next === before) {
-    return { read: new Set(run.read).add(before), retry: run.retry, top: run.top };
+    const { pressed, retry, top } = run;
+    return { pressed, read: new Set(run.read).add(before), retry, top };
   }
   return {
+    pressed: press !== undefined,
     read: new Set([before]),
     retry: press !== undefined && read.kind !== "top" && read.cursor.error,
     top: press === "top" || read.kind !== "gap",

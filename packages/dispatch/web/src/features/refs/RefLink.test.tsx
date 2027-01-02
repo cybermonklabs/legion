@@ -1,11 +1,10 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import type { IssueReferenceSummary } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
-
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ApiError, api } from "../../api/client";
-import type { IssueReferenceSummary } from "../../api/types";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { WHOLE_TEXT } from "./task-comments";
@@ -97,7 +96,7 @@ const TARGETS = [
   [
     "a pinned spec block",
     "dispatch://CORE-1/spec#b-p1@v3",
-    "/issues/CORE-1/artifacts/core-1-md?v=3",
+    "/issues/CORE-1/artifacts/core-1-md?v=3#b-p1",
   ],
   ["an artifact", "dispatch://CORE-1/artifact/design", "/issues/CORE-1/artifacts/design"],
   [
@@ -113,7 +112,7 @@ const TARGETS = [
   [
     "a pinned artifact block",
     "dispatch://CORE-1/artifact/design#b-p1@v3",
-    "/issues/CORE-1/artifacts/design?v=3",
+    "/issues/CORE-1/artifacts/design?v=3#b-p1",
   ],
   [
     "an image artifact",
@@ -168,8 +167,8 @@ test("a linked picture follows its text reference from a pending spec lookup to 
       read.resolve(summary);
     });
     await waitFor(() => {
-      expect(anchor).toHaveAttribute("href", "/issues/CORE-1/artifacts/core-1-md?v=3");
-      expect(words).toHaveAttribute("href", "/issues/CORE-1/artifacts/core-1-md?v=3");
+      expect(anchor).toHaveAttribute("href", "/issues/CORE-1/artifacts/core-1-md?v=3#b-p1");
+      expect(words).toHaveAttribute("href", "/issues/CORE-1/artifacts/core-1-md?v=3#b-p1");
     });
     expect(within(view.container).getByRole("img", { name: "badge" })).toBe(image);
   } finally {
@@ -229,6 +228,32 @@ test.each([
 });
 
 test.each([
+  ["dispatch://CORE-1/spec#b-p1@v3", "/issues/CORE-1/artifacts/core-1-md?v=3#b-p1"],
+  ["dispatch://CORE-1/artifact/design#b-p1@v3", "/issues/CORE-1/artifacts/design?v=3#b-p1"],
+  ["dispatch://CORE-1/artifact/design#b-p1", null],
+  ["dispatch://CORE-1/artifact/design#b-p1@v9", null],
+  ["dispatch://CORE-1/artifact/absent#b-p1@v1", null],
+])("words linked to %s, whose block is not found, open %p", async (reference, href) => {
+  const getReferences = spyOn(api, "getReferences").mockRejectedValue(
+    new ApiError(404, { code: "NOT_FOUND", error: "No block p1" })
+  );
+  const view = body(
+    `> The words that were quoted\n>\n> [Source document](${reference}) and [no document](dispatch://CORE-1/artifact/absent).`
+  );
+  try {
+    const source = within(view.container).getByText("Source document").closest("a");
+    const absent = within(view.container).getByText("no document").closest("a");
+    await waitFor(() => expect(getReferences).toHaveBeenCalled());
+    await waitFor(() => expect(absent).not.toHaveAttribute("href"));
+    await waitFor(() => expect(source?.getAttribute("href") ?? null).toBe(href));
+    expect(within(view.container).getByText("The words that were quoted")).toBeVisible();
+  } finally {
+    view.unmount();
+    getReferences.mockRestore();
+  }
+});
+
+test.each([
   ["https://example.com/read?v=3#b-p1", "https://example.com/read?v=3#b-p1"],
   ["javascript:alert(1)", null],
   ["data:text/html,unsafe", null],
@@ -249,13 +274,19 @@ test("a preserving repaint changes a linked picture without reverting its resolv
   try {
     const first = await within(view.container).findByRole("img", { name: "first" });
     await waitFor(() =>
-      expect(first.closest("a")).toHaveAttribute("href", "/issues/CORE-1/artifacts/core-1-md?v=3")
+      expect(first.closest("a")).toHaveAttribute(
+        "href",
+        "/issues/CORE-1/artifacts/core-1-md?v=3#b-p1"
+      )
     );
     view.repaint(`See [![second](https://example.com/second.png)](${reference}) here.`);
     const second = await within(view.container).findByRole("img", { name: "second" });
     expect(second).toHaveAttribute("src", "https://example.com/second.png");
     await waitFor(() =>
-      expect(second.closest("a")).toHaveAttribute("href", "/issues/CORE-1/artifacts/core-1-md?v=3")
+      expect(second.closest("a")).toHaveAttribute(
+        "href",
+        "/issues/CORE-1/artifacts/core-1-md?v=3#b-p1"
+      )
     );
     expect(within(view.container).queryByRole("img", { name: "first" })).toBeNull();
   } finally {

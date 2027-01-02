@@ -457,6 +457,18 @@ describe("a session's subagents", () => {
     expect(published).toHaveLength(6);
   });
 
+  test("a subagent keeps the id of the call that started it through its progress and its end", () => {
+    const { published, subagents } = tracker();
+    subagents.lifecycle(lifecycle("a", "started", { parentToolCallId: "call-task" }));
+    subagents.progress(progress("a", { currentTool: "bash", toolCount: 1 }));
+    subagents.lifecycle(lifecycle("b", "started"));
+    subagents.lifecycle(lifecycle("a", "completed"));
+    expect(published.at(-1)?.map(({ id, toolCallId }) => [id, toolCallId])).toEqual([
+      ["a", "call-task"],
+      ["b", undefined],
+    ]);
+  });
+
   test("an end or progress for a subagent never seen starting lists nothing", () => {
     const { published, subagents } = tracker();
     subagents.lifecycle(lifecycle("ghost", "completed"));

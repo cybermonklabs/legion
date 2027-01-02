@@ -7,7 +7,9 @@ import {
   conversationPlace,
   type PositionedAgentStreamEvent,
 } from "@legion/pi-shared/agent-stream"
+import { MOD_PLUGIN_NAME } from "../hooks/mod-protocol"
 import { rememberBoundedEntry } from "./bounded-set"
+import { writtenRow } from "./claude-rows"
 import { followTranscript, type TranscriptFollower } from "./codex/codex-transcript"
 import { waitForTranscript } from "./legion-claim"
 
@@ -373,7 +375,10 @@ export function taskSummary(notification: string): string | undefined {
   let close = text.indexOf(SUMMARY_CLOSE, start)
   while (close !== -1) {
     const end = close + SUMMARY_CLOSE.length
-    if (end === text.length || endsLine(text, end)) return text.slice(start, close)
+    if (end === text.length || endsLine(text, end)) {
+      const summary = text.slice(start, close)
+      return summary.trim() === "" ? undefined : summary
+    }
     close = text.indexOf(SUMMARY_CLOSE, end)
   }
   return undefined
@@ -390,6 +395,31 @@ export function carriesTaskNotification(text: string): boolean {
     text.indexOf(TASK_NOTIFICATION_CLOSE, open) !== -1 &&
     TASK_NOTIFICATION_FIELD.test(text.slice(open))
   )
+}
+
+const UNNAMED_ORIGINS = new Set<unknown>([undefined, "engine", "unclassified"])
+
+function taskNotificationText(row: Record<string, unknown>, child: boolean): string | undefined {
+  const attachment = row["type"] === "attachment" ? fields(row["attachment"]) : undefined
+  if (attachment?.["type"] === "queued_command") {
+    const prompt = attachment["prompt"]
+    if (attachment["commandMode"] !== "task-notification") return undefined
+    return typeof prompt === "string" && taskSummary(prompt) ? prompt : undefined
+  }
+  const message = row["type"] === "user" ? fields(row["message"]) : undefined
+  const content = message?.["content"]
+  if (message?.["role"] !== "user" || typeof content !== "string") return undefined
+  const origin = fields(row["origin"])?.["kind"]
+  const system = row["promptSource"] === "system"
+  if (origin === "task-notification") {
+    return child || (system && row["turnOrigin"] === "task_notification") ? content : undefined
+  }
+  return system &&
+    UNNAMED_ORIGINS.has(origin) &&
+    carriesTaskNotification(content) &&
+    taskSummary(content)
+    ? content
+    : undefined
 }
 
 const TEAMMATE_NAME = /^[A-Za-z0-9][A-Za-z0-9 ._@-]{0,63}$/
@@ -436,23 +466,16 @@ export function readClaudeTranscriptEvent(
 ): AgentStreamEvent | undefined {
   const base = { role: "event", id, timestamp: time, eventKind: "notice" } as const
 
-  if (row["type"] === "user") {
-    const message = fields(row["message"])
-    if (
-      fields(row["origin"])?.["kind"] === "task-notification" &&
-      (child || (row["promptSource"] === "system" && row["turnOrigin"] === "task_notification")) &&
-      message?.["role"] === "user" &&
-      typeof message["content"] === "string"
-    ) {
-      const summary = taskSummary(message["content"])
-      return {
-        ...base,
-        origin: "Claude Code task notification",
-        ...(summary !== undefined && { content: summary }),
-      }
+  const notification = taskNotificationText(row, child)
+  if (notification !== undefined) {
+    const summary = taskSummary(notification)
+    return {
+      ...base,
+      origin: "Claude Code task notification",
+      ...(summary !== undefined && { content: summary }),
     }
-    return undefined
   }
+  if (row["type"] === "user") return undefined
 
   if (row["type"] === "assistant") {
     if (row["isApiErrorMessage"] !== true) return undefined
@@ -500,6 +523,7 @@ export function readClaudeTranscriptEvent(
     }
   }
   if (isPrivateAttachment(type) || type === "queued_command") return undefined
+  if (writtenRow(row)?.plugin === MOD_PLUGIN_NAME) return undefined
   if (type === "teammate_mailbox") {
     const event = teammateEvent(attachment, { id, role: "event", timestamp: time })
     if (event !== undefined) return event

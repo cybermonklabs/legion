@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/roleframe"
 )
@@ -72,7 +73,11 @@ func relayHeaderVariant(header nats.Header, names ...string) (string, string, bo
 }
 
 func (socket *relaySocket) judge(subject, origin string, data []byte) frameVerdict {
-	return edgeFrameVerdict(socket.repositories, socket.admitted.Projects, copyScopeOf(socket.session, subject, origin, data))
+	checked, refusal := copyrules.ReadStoredFrame(subject, data)
+	if refusal != "" {
+		return frameEnds(refusal)
+	}
+	return edgeFrameVerdict(socket.repositories, socket.admitted.Projects, checkedCopyScope(socket.session, origin, checked))
 }
 
 func (socket *relaySocket) noticeVerdict(msg *nats.Msg, stored string) (frameVerdict, error) {
@@ -96,7 +101,11 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg, stored string) (frameVer
 	if err != nil {
 		return noticeHold(withheldNoticeUnread), err
 	}
-	if reason := bus.LaneMessageRefusal(original); reason != "" {
+	checked, refusal := copyrules.ReadStoredFrame(original.Subject, original.Data)
+	if refusal != "" {
+		return frameVerdict{action: frameEnd, reason: refusal, storedSubject: original.Subject}, nil
+	}
+	if reason := copyrules.LaneMessageRefusal(original.Subject, original.HeaderBlock); reason != "" {
 		return frameVerdict{action: frameEnd, reason: reason, storedSubject: original.Subject}, nil
 	}
 	if registered == nil && bytes.Equal(msg.Data, original.Data) {
@@ -105,7 +114,7 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg, stored string) (frameVer
 	}
 	basis := original.Data
 	if registered != nil {
-		relayed := cutForProjects(copyScopeOf(socket.session, original.Subject, original.Keep.Origin, original.Data), registered)
+		relayed := cutForProjects(checkedCopyScope(socket.session, original.Keep.Origin, checked), registered)
 		if relayed.action != framePass {
 			return noticeHold(withheldNoticeNotCanonical), fmt.Errorf("the message at stream sequence %d cannot be cut for the projects %q that the frame names", original.Sequence, registered)
 		}
@@ -129,7 +138,7 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg, stored string) (frameVer
 		return noticeHold(withheldNoticeNotCanonical), err
 	}
 	if registered != nil {
-		shown, err := frameprojects.WithoutListenerFields(cut)
+		shown, _, err := frameprojects.WithoutListenerFields(cut)
 		if err != nil {
 			return frameUnread(err), err
 		}

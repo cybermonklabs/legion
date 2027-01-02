@@ -3,10 +3,10 @@
   "compilerOptions": {
     "composite": true,
     "emitDeclarationOnly": true,
-    "rootDir": ".",
+    "rootDir": "..",
     "outDir": "../.tsbuild/e2e"
   },
-  "include": ["**/*.ts", "**/*.tsx"],
+  "include": ["**/*.ts", "**/*.tsx", "../web/src/**/*.review.ts"],
   "references": [
     { "path": "../web/tsconfig.app.json" },
     { "path": "../web/tsconfig.test.json" },

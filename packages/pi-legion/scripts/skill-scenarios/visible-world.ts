@@ -24,7 +24,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { splitDatabaseUrl } from "@legion/dispatch-e2e/pg-url";
-import { runFields } from "./run-names/run-names";
+import { runFields } from "./run-names/run-fields";
 
 export interface Term {
   readonly kind: string;
@@ -87,7 +87,12 @@ function mapOf(work: string, runDir: string): RunMap {
       target = realpathSync(link);
     } catch {}
     const fields = runFields(name);
-    if (fields === undefined) unread.push(name);
+    if (fields?.case === undefined) {
+      const missing = fields === undefined ? "scenario or case" : "case";
+      unread.push(
+        `map: ${name} does not resolve to a known run name. No ${missing} search terms were derived from this run.`
+      );
+    }
     return {
       name,
       target,
@@ -693,12 +698,7 @@ function gitRepositories(runDir: string, heads: readonly FoundFile[]): FoundGitR
   return repos;
 }
 
-interface GitCopyLimits {
-  readonly bytes: number;
-  readonly entries: number;
-}
-
-export const GIT_COPY_LIMITS: GitCopyLimits = {
+const GIT_COPY_LIMITS = {
   bytes: 256 * 1024 * 1024,
   entries: 65_536,
 };
@@ -733,15 +733,13 @@ class GitCopyBudget {
   private bytes = 0;
   private entries = 0;
 
-  constructor(private readonly limits: GitCopyLimits) {}
-
   entry() {
-    if (++this.entries >= this.limits.entries)
+    if (++this.entries >= GIT_COPY_LIMITS.entries)
       throw new GitInspectionRefusal("copy entry limit reached");
   }
 
   names(fd: number): string[] {
-    const remaining = this.limits.entries - this.entries;
+    const remaining = GIT_COPY_LIMITS.entries - this.entries;
     try {
       const output = execFileSync(
         "python3",
@@ -767,7 +765,7 @@ class GitCopyBudget {
   }
 
   checkBytes(n: number) {
-    if (n >= this.limits.bytes - this.bytes)
+    if (n >= GIT_COPY_LIMITS.bytes - this.bytes)
       throw new GitInspectionRefusal("copy byte limit reached");
   }
 
@@ -865,7 +863,7 @@ function copyGitTree(base: FoundFile, destDir: string, budget: GitCopyBudget, ob
   }
 }
 
-function readGitRepository(head: FoundFile, limits: GitCopyLimits, scratchRoot: string) {
+function readGitRepository(head: FoundFile) {
   const root = head.root;
   const repoParts = head.parts.slice(0, -1);
   if (path.basename(head.file) === ".git")
@@ -881,8 +879,8 @@ function readGitRepository(head: FoundFile, limits: GitCopyLimits, scratchRoot: 
   for (const name of ["worktrees", "commondir", "gitdir"])
     if (optional(name) !== undefined)
       throw new GitInspectionRefusal("linked worktree metadata is unsupported");
-  const budget = new GitCopyBudget(limits);
-  const scratch = mkdtempSync(path.join(scratchRoot, "visible-world-git-"));
+  const budget = new GitCopyBudget();
+  const scratch = mkdtempSync(path.join(tmpdir(), "visible-world-git-"));
   try {
     const objects = fileBelow(root, [...repoParts, "objects"]);
     const refsDir = fileBelow(root, [...repoParts, "refs"]);
@@ -931,14 +929,9 @@ function readGitRepository(head: FoundFile, limits: GitCopyLimits, scratchRoot: 
   }
 }
 
-export function scanGitRepository(
-  { repo, head }: FoundGitRepository,
-  terms: readonly Term[],
-  limits: GitCopyLimits = GIT_COPY_LIMITS,
-  scratchRoot: string = tmpdir()
-) {
+function scanGitRepository({ repo, head }: FoundGitRepository, terms: readonly Term[]) {
   try {
-    const { log, refs } = readGitRepository(head, limits, scratchRoot);
+    const { log, refs } = readGitRepository(head);
     search("git", `${repo} (log)`, log, terms);
     search("git", `${repo} (refs)`, refs, terms);
     count("git");
@@ -956,13 +949,36 @@ interface Mount {
 }
 const bindRoots = new WeakMap<Mount, string>();
 
-export function mountsOf(args: readonly string[], others?: string[]): Mount[] {
+export function mountsOf(
+  args: readonly string[],
+  others?: string[],
+  includePathOperations = false
+): Mount[] {
   const mounts: Mount[] = [];
   for (let at = 0; at < args.length; ) {
     const mode = args[at] ?? "";
     const bind = /^--(?:dev-bind(?:-try)?|(?:ro-)?bind(?:-try|-data)?)$/.test(mode);
+    const mount = /^--(?:tmpfs|dev|proc)$/.test(mode);
+    const place =
+      includePathOperations &&
+      /^--(?:dir|mqueue|file|(?:ro-)?bind-fd|overlay|tmp-overlay|ro-overlay|remount-ro|chmod|lock-file)$/.test(
+        mode
+      );
     const n =
-      bind || mode === "--symlink" ? 2 : Number(/^--(?:tmpfs|dev|proc|chdir|perms)$/.test(mode));
+      includePathOperations && mode === "--overlay"
+        ? 3
+        : bind ||
+            mode === "--symlink" ||
+            mode === "--file" ||
+            mode === "--setenv" ||
+            (place && /^--(?:(?:ro-)?bind-fd|chmod)$/.test(mode))
+          ? 2
+          : Number(
+              mount ||
+                place ||
+                /^--(?:dir|mqueue|chdir|perms|size)$/.test(mode) ||
+                (includePathOperations && mode === "--overlay-src")
+            );
     if (bind) {
       const source = args[at + 1] ?? "";
       const mount = { mode, dest: args[at + 2] ?? "", source };
@@ -973,9 +989,12 @@ export function mountsOf(args: readonly string[], others?: string[]): Mount[] {
     } else {
       if (mode === "--symlink")
         mounts.push({ mode, dest: args[at + 2] ?? "", link: args[at + 1] ?? "" });
-      else if (mode === "--tmpfs" || mode === "--dev" || mode === "--proc")
-        mounts.push({ mode, dest: args[at + 1] ?? "" });
-      if (others !== undefined) others.push(args.slice(at, at + n + 1).join(" "));
+      else if (mount || place) mounts.push({ mode, dest: args[at + n] ?? "" });
+      if (
+        others !== undefined &&
+        (!includePathOperations || !(mount || place || mode === "--symlink"))
+      )
+        others.push(args.slice(at, at + n + 1).join(" "));
     }
     at += n + 1;
   }
@@ -1167,7 +1186,7 @@ function staticWorld(
   const links: FoundLink[] = [];
   const heads: FoundFile[] = [];
   walk(runDir, files, links, heads);
-  for (const name of ["pane.env", "launch.sh", "system-args", "prompt.txt"]) {
+  for (const name of ["pane.env", "launch.sh", "system-prompt-path", "prompt.txt"]) {
     const source = path.join(runDir, name);
     const file =
       files.find((entry) => entry.file === source) ?? links.find((entry) => entry.file === source);
@@ -1554,11 +1573,25 @@ function dumpGivenPostgres(postgres: string, database: string, maxBuffer: number
   return result.stdout;
 }
 
+// One Docker call's bound: the rig's SKILL_SCENARIOS_DOCKER_TIMEOUT (rig.sh). A value that is no
+// whole number of seconds is the operator's to fix, so it is refused as such, not read as a failed dump.
+function dockerTimeoutMs(): number {
+  const seconds = process.env.SKILL_SCENARIOS_DOCKER_TIMEOUT ?? "300";
+  if (!/^[1-9][0-9]*$/.test(seconds)) {
+    console.error(
+      `visible-world.ts: SKILL_SCENARIOS_DOCKER_TIMEOUT is '${seconds}', not a whole number of seconds`
+    );
+    process.exit(2);
+  }
+  return Number(seconds) * 1000;
+}
+
 function liveWorld(
   runDir: string,
   work: string,
   terms: Term[],
-  map: RunMap
+  map: RunMap,
+  dockerTimeout: number
 ): { agents: number; agent: string | undefined } {
   const pids = processChannel("/proc", `SKILL_SCENARIO_RUN=${runDir}\0`, terms);
   const agent = pids.find((pid) => {
@@ -1662,14 +1695,36 @@ function liveWorld(
       database?: string;
     };
     if (postgres && database) {
+      const givenPostgres = postgresUrl.test(postgres);
+      const runner = path.resolve(import.meta.dir, "../../../../scripts/e2e/lib/docker-call.py");
+      if (!givenPostgres && (!Bun.which("python3") || !existsSync(runner))) {
+        throw new Error(`visible-world: python3 and ${runner} are required for Docker dumps`);
+      }
       try {
         const maxBuffer = 512 * 1024 * 1024;
-        const dump = postgresUrl.test(postgres)
+        const dump = givenPostgres
           ? dumpGivenPostgres(postgres, database, maxBuffer)
           : execFileSync(
-              "docker",
-              ["exec", postgres, "pg_dump", "-U", "postgres", "--data-only", database],
-              { encoding: "latin1", maxBuffer, stdio: ["ignore", "pipe", "ignore"] }
+              "python3",
+              [
+                runner,
+                String(dockerTimeout / 1000),
+                "-",
+                "",
+                "docker",
+                "exec",
+                postgres,
+                "pg_dump",
+                "-U",
+                "postgres",
+                "--data-only",
+                database,
+              ],
+              {
+                encoding: "latin1",
+                maxBuffer,
+                stdio: ["ignore", "pipe", "ignore"],
+              }
             );
         searchDispatchDump(`database ${database}`, dump, terms);
         count("dispatch bytes", dump.length);
@@ -1689,6 +1744,7 @@ if (import.meta.main) {
     console.error("usage: visible-world.ts <run dir> [--live]");
     process.exit(2);
   }
+  const dockerTimeout = live ? dockerTimeoutMs() : 0;
   const runDir = realpathSync(runArg);
   const work = path.dirname(path.dirname(runDir));
   const map = mapOf(work, runDir);
@@ -1703,10 +1759,7 @@ if (import.meta.main) {
   console.log(
     `terms\t${JSON.stringify(terms.map(({ kind, own, text }) => ({ kind, own, text })))}`
   );
-  for (const name of map.unread)
-    unknowns.push(
-      `map: ${name} is no run name rig.sh writes (run-names.ts), so its scenario, case and label are not searched`
-    );
+  for (const why of map.unread) unknowns.push(why);
   const viewFile = path.join(work, "views", path.basename(runDir));
   const mounts = existsSync(viewFile)
     ? mountsOf(readFileSync(viewFile, "latin1").split("\0").filter(Boolean))
@@ -1732,7 +1785,7 @@ if (import.meta.main) {
   };
   for (const file of bindings.values()) inspect(file, "credentials");
   const files = staticWorld(runDir, terms, mounts, inspect);
-  const seen = live ? liveWorld(runDir, work, terms, map) : undefined;
+  const seen = live ? liveWorld(runDir, work, terms, map, dockerTimeout) : undefined;
   let profile: string | undefined;
   try {
     profile = realpathSync(path.join(work, "maps", "profiles", map.own.label));

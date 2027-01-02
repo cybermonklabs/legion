@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestSessionAnswersReadsWhatThePublisherRecorded publishes real events through the outbox's own
-// publish path (scan, which calls publish for each pending event) and reads the session's list back
-// with sessionanswers.List, the read GET /api/v1/agents/{session_id}/answers serves: S1 holds
-// exactly the person's events whose published_destinations the publisher gave the session's own
-// topic, and never an agent's event that reached it, nor a person's event that reached only a role.
 func TestSessionAnswersReadsWhatThePublisherRecorded(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -36,7 +31,7 @@ func TestSessionAnswersReadsWhatThePublisherRecorded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode answer: %v", err)
 	}
-	if _, err := database.Pool.Exec(ctx, `update asks set state = 'answered', answer = $2 where id = $1`, askID, encoded); err != nil {
+	if _, err := database.Pool.Exec(ctx, `select by_hand.settle($1, 'answered', $2)`, askID, encoded); err != nil {
 		t.Fatalf("answer ask: %v", err)
 	}
 	answered := appendEvent(t, database, broker, model.Event{IssueKey: new("T-1"), Type: "ask.answered", Actor: alice, Payload: answeredPayload(model.Ask{
@@ -77,7 +72,7 @@ func TestSessionAnswersReadsWhatThePublisherRecorded(t *testing.T) {
 	destinations := func(event model.Event) []string {
 		t.Helper()
 		var topics []string
-		if err := database.Pool.QueryRow(ctx, `select published_destinations from events where id = $1 and published_at is not null`, event.ID).Scan(&topics); err != nil {
+		if err := database.Pool.QueryRow(ctx, `select published_destinations from event_delivery where id = $1 and published_at is not null`, event.ID).Scan(&topics); err != nil {
 			t.Fatalf("read event %d destinations: %v", event.ID, err)
 		}
 		return topics

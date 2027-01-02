@@ -1,20 +1,19 @@
 import { useSortable } from "@dnd-kit/sortable";
+import type { IssueSummary } from "@legion/contracts";
+import { Count } from "@legion/design/ui";
 import { type CSSProperties, type ReactNode, useCallback } from "react";
 import { Link } from "react-router-dom";
-
-import type { IssueSummary } from "../../api/types";
 import { issuePriority } from "../../features/issue/issue-priority";
 import { ProgressChips } from "../../features/issue/ProgressChips";
 import { UnreachableRouteMarker } from "../../features/issue/RouteReach";
-import { UnreadDot } from "../../features/project/UnreadDot";
 import { buildIssuePath } from "../../features/refs/page-routes";
 import { referenceTriggerProps } from "../../features/refs/reference-trigger";
 import { cardHoverBorder, textPrimaryOnSurface } from "../../theme/classes";
 import { card, linkHoverText, linkText, listFocusRing } from "../../theme/shell-classes";
-import { AttentionBadge } from "../Badge";
 import { ClaimChip } from "./holder";
 import { LabelsGroup } from "./labels";
 import { PriorityControl } from "./priority";
+import { UnreadDot } from "./UnreadDot";
 
 export function IssueCard({
   firstScreen,
@@ -100,7 +99,7 @@ export function IssueCard({
         />
         {issue.open_asks === 0 ? null : (
           <span title={`${issue.open_asks} open asks`}>
-            <AttentionBadge count={issue.open_asks} />
+            <Count attention value={issue.open_asks} />
           </span>
         )}
       </div>

@@ -86,10 +86,10 @@ func TestTheNoticeOfAnUnknownUnitNamesItsOtherMembers(t *testing.T) {
 		pair, singleton map[int][]int
 	}{
 		{"for a reason in the bot's own words", func(t *testing.T, s *mergebotstore.Store, _ *store.Pool, g mergebot.Staging) (bool, error) {
-			return s.EndUnknownStaging(t.Context(), g.Repo, g.ID, 1, 101, "the changes of member #1 are truncated", true, mergebot.ModeLand)
+			return s.EndUnknownStaging(t.Context(), g.Repo, g.ID, 1, 101, "the changes of member #1 are truncated", true, mergebot.ModeLand, nil)
 		}, map[int][]int{1: {2}, 2: {1}}, map[int][]int{1: {}}},
 		{"for a reason that copies the name of a job", func(t *testing.T, s *mergebotstore.Store, _ *store.Pool, g mergebot.Staging) (bool, error) {
-			return s.EndUnknownStaging(t.Context(), g.Repo, g.ID, 1, 101, `job "Retest PR #42" exceeded its execution time limit`, false, mergebot.ModeLand)
+			return s.EndUnknownStaging(t.Context(), g.Repo, g.ID, 1, 101, `job "Retest PR #42" exceeded its execution time limit`, false, mergebot.ModeLand, nil)
 		}, map[int][]int{1: nil, 2: nil}, map[int][]int{1: nil}},
 		{"for a reason that an older build stored", func(t *testing.T, _ *mergebotstore.Store, p *store.Pool, g mergebot.Staging) (bool, error) {
 			tag, err := p.Exec(t.Context(), `update merge_bot_stagings set verdict='unknown',unknown_reason='job "Retest PR #42" exceeded its execution time limit',hold_count=1,ended_at=now()
@@ -101,7 +101,7 @@ func TestTheNoticeOfAnUnknownUnitNamesItsOtherMembers(t *testing.T) {
 			if err != nil {
 				return false, err
 			}
-			return s.EndStalledStaging(t.Context(), g.Repo, g.ID, running.Progress(), "the staging push did not finish within its 30-minute send budget", mergebot.ModeLand)
+			return s.EndStalledStaging(t.Context(), g.Repo, g.ID, running.Progress(), "the staging push did not finish within its 30-minute send budget", mergebot.ModeLand, nil)
 		}, map[int][]int{1: {2}, 2: {1}}, map[int][]int{1: {}}},
 	} {
 		for size, want := range map[string]map[int][]int{"pair": row.pair, "singleton": row.singleton} {

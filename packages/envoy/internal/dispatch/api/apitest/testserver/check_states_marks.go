@@ -8,8 +8,8 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -19,7 +19,7 @@ type MarksRig struct {
 	Database *store.Store
 	Document string
 	Result   string
-	Settler  *api.CheckStatesSettlerForTest
+	Settler  *delivery.CheckStatesSettlerForTest
 }
 
 func NewMarksRig(t *testing.T, issues int) *MarksRig {
@@ -44,7 +44,7 @@ func (r *MarksRig) Project(t *testing.T, key, repo string) {
 
 func (r *MarksRig) FileIssue(t *testing.T, project string, n int) {
 	t.Helper()
-	response := apitest.DispatchRequest(t, r.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
+	response := apitest.DispatchRequest(t, r.Handler, http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": project, "title": fmt.Sprintf("Issue %d of %s", n, project),
 		"spec": fmt.Sprintf("The spec of issue %d of %s.\n", n, project), "force": true,
 	}, "alice")

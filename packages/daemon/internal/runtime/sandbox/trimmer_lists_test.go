@@ -12,11 +12,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 const (
-	renderedIssueVolumePaths = 12
+	renderedIssueVolumePaths = 13
 	newToolCache             = "legion-a-new-tools-cache"
 	newMount                 = TreeRoot + "/artifacts"
 	newAgentCache            = "legion-a-new-agent"
@@ -25,14 +26,14 @@ const (
 var (
 	ompVolumeVariables = []string{
 		"XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "TMPDIR", "GOCACHE", "GOMODCACHE",
-		"BUN_INSTALL_CACHE_DIR", "UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR", "PUBLIC_LEAK_CHECK",
+		"BUN_INSTALL_CACHE_DIR", "UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR", "PUBLIC_LEAK_CHECK", "CODEGRAPH_BUILD_LOCK",
 	}
 	renderedVolumeVariables = map[runtime.Backend][]string{
 		runtime.BackendOmp:    ompVolumeVariables,
 		runtime.BackendClaude: append(slices.Clone(ompVolumeVariables), "CLAUDE_CONFIG_DIR"),
 		runtime.BackendCodex:  append(slices.Clone(ompVolumeVariables), "CODEX_HOME", "LEGION_CODEX_THREAD_FILE", "LEGION_CODEX_WORK_DIR"),
 	}
-	renderedIssueVolumePathsOf = map[runtime.Backend]int{runtime.BackendOmp: 12, runtime.BackendClaude: 13, runtime.BackendCodex: 15}
+	renderedIssueVolumePathsOf = map[runtime.Backend]int{runtime.BackendOmp: 13, runtime.BackendClaude: 14, runtime.BackendCodex: 16}
 )
 
 func TestEveryPathTheRendererPutsOnTheIssueVolumeIsNamedByTheTrimmersLists(t *testing.T) {
@@ -256,8 +257,9 @@ func roleCacheHome(t *testing.T, role claim.Role) string {
 func renderedStartWrapper(t *testing.T, role claim.Role) string {
 	t.Helper()
 	r := sandboxRuntime(t, SandboxConfig{})
-	return startScript(roleStateHome(claim.Agent(role)), 3, testPlugins(), claudeConfigDir(claim.Agent(role)),
-		installLockWait(r.bootTimeout, r.registrationIntervals))
+	argv := rolestart.StartArgv(launcher.RoleStateHome(string(role)), 3, testPlugins(), rolestart.ClaudeConfigDir(claim.Agent(role)),
+		nil, []string{"agent"}, rolestart.InstallLockWait(r.bootTimeout, r.registrationIntervals))
+	return argv[2]
 }
 
 func reportsOnly(t *testing.T, control string, base, complaints []string, added string) {

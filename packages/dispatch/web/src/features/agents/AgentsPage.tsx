@@ -1,5 +1,12 @@
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
-import { Button, CopyWordsButton } from "@legion/design/ui";
+import {
+  Button,
+  Checkbox,
+  Chip,
+  CopyWordsButton,
+  DisclosureButton,
+  XL_CLEARANCE_FOR_28,
+} from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Component,
@@ -26,9 +33,8 @@ import type {
   MessageWithTrees,
 } from "../../api/types";
 import { CappedGroup, useOpenedGroups } from "../../components/CappedGroup";
-import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
 import { EmptyState } from "../../components/EmptyState";
-import type { FilterChip } from "../../components/filter-chips";
+import type { MenuField } from "../../components/field-menu";
 import {
   ARM_ON_PRESS,
   controlsLikeRow,
@@ -43,35 +49,40 @@ import { KeptSelection } from "../../components/KeptSelection";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { ControlRow } from "../../components/list/ControlRow";
-import { MultiSelect } from "../../components/MultiSelect";
+import { PageHeader } from "../../components/PageHeader";
 import { LabelPill } from "../../components/Pill";
 import { PinButton } from "../../components/PinButton";
 import { AgentListRefilling } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
-import { useNestedPanels } from "../../components/useNestedPanels";
 import { useSending } from "../../hooks/useSending";
+import { AnchoringHold } from "../../lib/native-anchoring";
 import { commaListText } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
-import { checkboxAccent, textMutedOnCanvas } from "../../theme/classes";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   card,
   dangerText,
-  disclosureButtonText,
   focusVisibleRing,
   linkHoverText,
   linkText,
+  pressClearanceAroundMore,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { replyParentOf } from "../conversation/composer-model";
 import { listedReplies } from "../conversation/conversation-model";
-import { deliveryModesOf, MODE_LABELS } from "../conversation/delivery";
+import {
+  capabilitiesForTarget,
+  deliveryCapabilities,
+  deliveryModesOf,
+  MODE_LABELS,
+} from "../conversation/delivery";
 import { useHeldSends } from "../conversation/held-sends";
 import { ReplyTurn, ThreadReplies } from "../conversation/ReplyTurn";
 import {
-  capabilitiesForTarget,
   RoleTarget,
+  TargetedMessage,
   TargetedMessageCard,
 } from "../conversation/TargetedMessageCard";
 import { type MeasuredHeights, rowWindow, withMeasuredHeights } from "../delivery/lib/rowWindow";
@@ -96,17 +107,13 @@ import { QuotableText } from "../threads/SelectedWordsBar";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AgentMessageComposer, type AgentReply, agentSendKey } from "./AgentMessageComposer";
 import { AgentPodLine } from "./AgentPodLine";
+import { AGENT_GROUPS, type AgentGroup, GROUP_FILTER_LABELS, groupAgents } from "./agent-groups";
 import {
-  AGENT_GROUP_LABELS,
-  AGENT_GROUPS,
-  type AgentGroup,
-  everyGroupOpen,
-  GROUP_FILTER_LABELS,
-  groupAgents,
-} from "./agent-groups";
-import {
+  AGENT_GROUPING_LABELS,
+  AGENT_GROUPINGS,
   type AgentFilters,
   filterOptions,
+  isNarrowed,
   matchesFilters,
   searchWords,
   useAgentFilters,
@@ -119,11 +126,23 @@ import { compositionDelivery, useBroadcastComposition } from "./broadcast-compos
 import { composedBroadcast } from "./broadcast-plan";
 import { EndedAgentsWithReplies } from "./EndedAgentsWithReplies";
 import { agentReplyTo } from "./exchange-delivery";
-import { AGENT_ROW_SELECTOR, foldToggleOf, leaveAgentComposer, useAgentsKeymap } from "./keyboard";
+import {
+  AGENT_FOLD_SELECTOR,
+  AGENT_LIST_ITEM_SELECTOR,
+  AGENT_LIST_SELECTOR,
+  AGENT_ROW_SELECTOR,
+  foldToggleOf,
+  leaveAgentComposer,
+  listItemKey,
+  listItemNode,
+  useAgentsKeymap,
+} from "./keyboard";
+import { type ListSection, machineSections, stateSections } from "./logic/agent-sections";
 import { useAgentPinWrite, usePinnedAgents } from "./pins";
 import { matchingSelection, selectionSummary, toggleMatching } from "./selection";
 import { BroadcastFoot } from "./ui/BroadcastFoot";
 import { GroupHeading } from "./ui/GroupHeading";
+import { MachineHeading } from "./ui/MachineHeading";
 import { storeAgentState, unreadRepliesLabel, useMarkRepliesRead, useUnreadAtOpen } from "./unread";
 import { useAgentPods } from "./useAgentPods";
 
@@ -191,27 +210,6 @@ function AgentExchangeReply({
     <ReplyTurn
       at={reply.created_at}
       author={reply.author}
-      body={
-        <QuotableText
-          onQuote={
-            onQuoteReply === undefined || postDeletion(reply) !== null
-              ? undefined
-              : (blocks) => onQuoteReply(agentReplyTo(agent, read, reply), blocks)
-          }
-        >
-          <div className={textPrimaryOnCanvas}>
-            <PostBody
-              taskComments={WHOLE_TEXT}
-              deleted={postDeletion(reply)}
-              markdown={reply.body}
-              source={textSourceOf("message", reply.id, reply.issue_key, reply.question_document)}
-              surface="agents-row-reply"
-              tree={reply.body_tree}
-              wholeText
-            />
-          </div>
-        </QuotableText>
-      }
       delivery={
         (reply.deliveries ?? []).length === 0
           ? undefined
@@ -239,7 +237,8 @@ function AgentExchangeReply({
                 "message",
                 parent.id,
                 parent.issue_key,
-                parent.question_document
+                parent.question_document,
+                parent.author.kind
               ),
               ...(parent.issue_key === null
                 ? {}
@@ -250,7 +249,33 @@ function AgentExchangeReply({
       }
       replyDisabled={replyDisabled}
       turnID={`message:${reply.id}`}
-    />
+    >
+      <QuotableText
+        onQuote={
+          onQuoteReply === undefined || postDeletion(reply) !== null
+            ? undefined
+            : (blocks) => onQuoteReply(agentReplyTo(agent, read, reply), blocks)
+        }
+      >
+        <div className={textPrimaryOnCanvas}>
+          <PostBody
+            taskComments={WHOLE_TEXT}
+            deleted={postDeletion(reply)}
+            markdown={reply.body}
+            source={textSourceOf(
+              "message",
+              reply.id,
+              reply.issue_key,
+              reply.question_document,
+              reply.author.kind
+            )}
+            surface="agents-row-reply"
+            tree={reply.body_tree}
+            wholeText
+          />
+        </div>
+      </QuotableText>
+    </ReplyTurn>
   );
 }
 
@@ -267,78 +292,74 @@ function AgentTargetedMessage({
   const replies = read.replies ?? [];
   const answer = replies.find((reply) => reply.author.kind === "session");
   return (
-    <TargetedMessageCard
-      answeredBy={answer?.author}
-      body={
-        <>
-          <p className={`flex flex-wrap items-baseline gap-x-2 text-sm ${textSecondaryOnCanvas}`}>
-            <AgentName actor={read.message.author} className="font-semibold" inline />
-            <RoleTarget target={read.message.target} />
-            <span>
-              <Timestamp at={read.message.created_at} />
-              <EditedMark at={read.message.edited_at} deleted={postDeletion(read.message)} />
-            </span>
-          </p>
-          <QuotableText
-            onQuote={
-              onQuoteReply === undefined || postDeletion(read.message) !== null
-                ? undefined
-                : (blocks) => onQuoteReply(agentReplyTo(agent, read, read.message), blocks)
-            }
-          >
-            <div className={textPrimaryOnCanvas}>
-              <PostBody
-                taskComments={WHOLE_TEXT}
-                deleted={postDeletion(read.message)}
-                markdown={read.message.body}
-                source={textSourceOf(
-                  "message",
-                  read.message.id,
-                  read.message.issue_key,
-                  read.message.question_document
-                )}
-                surface="agents-row-message"
-                tree={read.message.body_tree}
-                wholeText
-              />
-            </div>
-          </QuotableText>
-        </>
-      }
-      capabilities={{ judged: capabilitiesForTarget(read.message.target, liveAgents) }}
-      deleted={postDeletion(read.message)}
-      deliveries={deliveryAttempts(
-        read.message.deliveries ?? [],
-        rowTarget(agent),
-        read.message.target
+    <TargetedMessageCard turnID={`message:${read.message.id}`}>
+      <TargetedMessage
+        answeredBy={answer?.author}
+        capabilities={{ judged: capabilitiesForTarget(read.message.target, liveAgents) }}
+        deleted={postDeletion(read.message)}
+        deliveries={deliveryAttempts(
+          read.message.deliveries ?? [],
+          rowTarget(agent),
+          read.message.target
+        )}
+        onReply={() => onReply(agentReplyTo(agent, read, read.message))}
+        onRetry={retry.mutate}
+        replyDisabled={replyDisabled}
+        retrying={retry.isPending}
+        targetName={rowTarget(agent)}
+      >
+        <p className={`flex flex-wrap items-baseline gap-x-2 text-sm ${textSecondaryOnCanvas}`}>
+          <AgentName actor={read.message.author} className="font-semibold" inline />
+          <RoleTarget target={read.message.target} />
+          <span>
+            <Timestamp at={read.message.created_at} />
+            <EditedMark at={read.message.edited_at} deleted={postDeletion(read.message)} />
+          </span>
+        </p>
+        <QuotableText
+          onQuote={
+            onQuoteReply === undefined || postDeletion(read.message) !== null
+              ? undefined
+              : (blocks) => onQuoteReply(agentReplyTo(agent, read, read.message), blocks)
+          }
+        >
+          <div className={textPrimaryOnCanvas}>
+            <PostBody
+              taskComments={WHOLE_TEXT}
+              deleted={postDeletion(read.message)}
+              markdown={read.message.body}
+              source={textSourceOf(
+                "message",
+                read.message.id,
+                read.message.issue_key,
+                read.message.question_document,
+                read.message.author.kind
+              )}
+              surface="agents-row-message"
+              tree={read.message.body_tree}
+              wholeText
+            />
+          </div>
+        </QuotableText>
+      </TargetedMessage>
+      {replies.length === 0 ? null : (
+        <ThreadReplies>
+          {replies.map((reply) => (
+            <AgentExchangeReply
+              agent={agent}
+              holdThroughRead={holdThroughRead}
+              key={reply.id}
+              liveAgents={liveAgents}
+              onQuoteReply={onQuoteReply}
+              onReply={onReply}
+              read={read}
+              reply={reply}
+              replyDisabled={replyDisabled}
+            />
+          ))}
+        </ThreadReplies>
       )}
-      header={null}
-      onReply={() => onReply(agentReplyTo(agent, read, read.message))}
-      onRetry={retry.mutate}
-      replyDisabled={replyDisabled}
-      retrying={retry.isPending}
-      targetName={rowTarget(agent)}
-      thread={
-        replies.length === 0 ? null : (
-          <ThreadReplies>
-            {replies.map((reply) => (
-              <AgentExchangeReply
-                agent={agent}
-                holdThroughRead={holdThroughRead}
-                key={reply.id}
-                liveAgents={liveAgents}
-                onQuoteReply={onQuoteReply}
-                onReply={onReply}
-                read={read}
-                reply={reply}
-                replyDisabled={replyDisabled}
-              />
-            ))}
-          </ThreadReplies>
-        )
-      }
-      turnID={`message:${read.message.id}`}
-    />
+    </TargetedMessageCard>
   );
 }
 
@@ -458,11 +479,9 @@ function AgentMessageList({
           {olderShown.map(row)}
           {olderFolded.length === 0 ? null : (
             <li>
-              <DisclosureToggle
-                expanded={showOlder}
-                label={`Show ${olderFolded.length} older`}
-                onToggle={() => setShowOlder((open) => !open)}
-              />
+              <DisclosureButton onClick={() => setShowOlder((open) => !open)} open={showOlder}>
+                {`Show ${olderFolded.length} older`}
+              </DisclosureButton>
             </li>
           )}
           {showOlder ? olderFolded.map(row) : null}
@@ -557,7 +576,7 @@ function lastPathSegment(dir: string): string {
  *  sentence, so it keeps its line box (`dispatch-inline-link`, `styles.css`) rather than taking
  *  the 44 px touch floor below 1280 px where a pointer of the device is coarse. The floor would
  *  make every row on a phone a line taller. The link's padding reaches the hit size instead. */
-const machineLink = `dispatch-inline-link rounded underline outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
+const machineLink = `dispatch-inline-link rounded max-md:any-pointer-coarse:pt-1! underline outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
 
 /**
  * One session's row. Its groups, in this order: Who (the select box, the name that opens the row,
@@ -622,9 +641,9 @@ function AgentRow({
   pinned: boolean;
   rolesOpen: boolean;
   onRolesOpen: (open: boolean) => void;
-  /** The group the row is listed under, which `keyboard.ts` reads to find that group's
+  /** The section the row is listed under, which `keyboard.ts` reads to find that section's
    *  heading (`data-agent-section`). */
-  section: AgentGroup;
+  section: string;
   pod: AgentPodRow | undefined;
   selected: boolean;
   /** Replies to this session the reader has not read, from the viewer's agent state. The page
@@ -671,16 +690,21 @@ function AgentRow({
       hidden={hidden}
       tabIndex={-1}
     >
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5">
+      <div
+        // biome-ignore lint/plugin/literal-style: the row keeps the 6 px over and under its line that it has with a mouse; the added class only sets its lines apart by touch.
+        className={`flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5 ${XL_CLEARANCE_FOR_28}`}
+      >
         <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 max-md:any-pointer-coarse:gap-x-0">
-          <input
-            aria-label={`Select ${label} for broadcast`}
-            checked={selected}
-            className={`size-4 shrink-0 max-md:any-pointer-coarse:me-2 ${checkboxAccent}`}
-            data-agent-select=""
-            onChange={(event) => onSelect(event.target.checked)}
-            type="checkbox"
-          />
+          <span className="flex shrink-0 items-center max-md:any-pointer-coarse:me-2 max-md:any-pointer-coarse:h-[min(44px,2.75rem)]">
+            <Checkbox
+              checked={selected}
+              data-agent-select=""
+              label={`Select ${label} for broadcast`}
+              labelHidden
+              onCheckedChange={(checked) => onSelect(checked)}
+              pressSquare
+            />
+          </span>
           {/* The row's toggle keeps the name; `AgentName` draws the running state before it and
               the live link after it, outside the heading, so the heading's text is the name
               alone. `contents` keeps each of them a flex item of the group, as the heading is.
@@ -688,30 +712,26 @@ function AgentRow({
               squeezing the directory beside it to nothing. */}
           <AgentName
             className="contents max-md:any-pointer-coarse:*:ml-0"
-            control={(name) => (
-              <h2
-                className={`min-w-0 max-w-64 shrink text-sm font-semibold ${textPrimaryOnCanvas}`}
-              >
-                <button
-                  aria-controls={detailsId}
-                  aria-expanded={expanded}
-                  className={`flex min-h-11 w-full items-center gap-1 text-left md:min-h-8 ${textPrimaryOnCanvas}`}
-                  data-agent-toggle=""
-                  onClick={() => onExpand(!expanded)}
-                  title={label}
-                  type="button"
-                >
-                  <TruncatedText>{name}</TruncatedText>
-                  <span className={`shrink-0 ${disclosureButtonText}`}>
-                    <ChevronIcon expanded={expanded} />
-                  </span>
-                </button>
-              </h2>
-            )}
             kind="control"
             sessionId={agent.session_id}
             storedTitle={agent.title}
-          />
+          >
+            {(name) => (
+              <h2
+                className={`grid min-h-11 min-w-0 max-w-64 shrink grid-cols-1 items-center text-sm font-semibold md:min-h-8 any-pointer-coarse:min-w-11 ${textPrimaryOnCanvas}`}
+              >
+                <DisclosureButton
+                  aria-controls={detailsId}
+                  data-agent-toggle=""
+                  dense
+                  onClick={() => onExpand(!expanded)}
+                  open={expanded}
+                >
+                  <TruncatedText title={label}>{name}</TruncatedText>
+                </DisclosureButton>
+              </h2>
+            )}
+          </AgentName>
           <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1 max-md:any-pointer-coarse:gap-x-0 xl:any-pointer-coarse:gap-y-4 xl:any-pointer-coarse:py-2">
             <CopyWordsButton
               label={`Copy session ID ${agent.session_id}`}
@@ -747,7 +767,7 @@ function AgentRow({
         </span>
         {(agent.roles ?? []).length === 0 ? null : (
           <CappedGroup
-            className="flex min-w-0 max-w-full flex-wrap items-center gap-1 [&>span]:min-w-0 [&>span]:max-w-full"
+            className={`flex min-w-0 max-w-full flex-wrap items-center gap-1 [&>span]:min-w-0 [&>span]:max-w-full ${pressClearanceAroundMore}`}
             label="roles"
             name="roles"
             onOpenChange={onRolesOpen}
@@ -780,18 +800,19 @@ function AgentRow({
           {unreadReplies === 0 ? null : (
             // Opening the conversation is what reads it, so the badge opens it. It is held while
             // the row is open, where its press, which only opens the row, does nothing.
-            <button
-              // The pill's own words first, so the name contains the visible text and a voice
+            <Chip
+              // The chip's own words first, so the name contains the visible text and a voice
               // user can press what they read (WCAG 2.5.3, axe's
               // `label-content-name-mismatch`); the session's name says whose replies they are.
               aria-label={`${unreadRepliesLabel(unreadReplies)} from ${label}`}
-              className="inline-flex min-h-11 items-center rounded-full md:min-h-8"
+              aria-description={
+                expanded ? "This conversation is open." : `Replies from ${label} you have not read`
+              }
               {...heldPress(expanded, () => onExpand(true))}
+              label={unreadRepliesLabel(unreadReplies)}
+              size="page"
               title={`Replies from ${label} you have not read`}
-              type="button"
-            >
-              <LabelPill selected>{unreadRepliesLabel(unreadReplies)}</LabelPill>
-            </button>
+            />
           )}
           {needsYou === 0 ? null : (
             <AskCountPill
@@ -865,9 +886,7 @@ function AgentRowDetails({
 }): ReactNode {
   const sendKey = useMemo(() => agentSendKey(agent.session_id), [agent.session_id]);
   const hold = useSending(sendKey);
-  // The delivery modes the session lists, and only those: a capability that is no mode carries no
-  // message, so a list of those alone takes none, as an empty one does.
-  const modes = deliveryModesOf(agent.capabilities ?? []);
+  const modes = deliveryModesOf(deliveryCapabilities(agent));
   // The session's conversation as the row's list reads it (`AgentMessageList`), the same read,
   // whatever a fold or a Clear shows of it: a draft the composer keeps for one of its messages
   // goes back by that message's Reply, and one kept for a message the read no longer holds is
@@ -940,24 +959,17 @@ function AgentRowDetails({
   );
 }
 
-/** Which of the three narrowings has its popover open, so the panel keeps one at a time rather
- *  than a row of them; each is portalled over the page, and two would cover each other. */
-type OpenFilter = "group" | "machine" | "role";
-
 /** The two lists whose picks can take the address past what it keeps: a machine's name and a
  *  role are any length, while the four groups are short words of the page's own. */
-type BoundedFilter = Exclude<OpenFilter, "group">;
+type BoundedFilter = "machine" | "role";
 
 /**
  * The control bar the page's controls sit in (`ControlRow`), handed each control as its props:
  * the search box, **Filter** over the three narrowings that are no column of a table here -
- * group, machine and role - and the chips of the values that are on, which the trigger's panel
- * lists at its top too. Each narrowing is still a multi-select whose panel holds a text box that
- * narrows its own options, because forty machines cannot be read in a list that does not search;
- * all three sit behind one trigger rather than three of their own. The page has no **Clear
- * filters**: each chip takes its own value off.
- * A pick that would take the machine or the role list past what the address keeps is refused, in
- * words under that list (`boundedList`).
+ * group, machine and role, one row each whose choices hold a text box that narrows them - and
+ * **View**, which picks what the list is grouped by. The page has no **Clear filters**: each row
+ * clears its own. A pick that would take the machine or the role list past what the address keeps
+ * is refused, in words under that list (`boundedField`).
  *
  * Use the short placeholder `Search agents` so it stays legible in the phone bar.
  */
@@ -973,120 +985,105 @@ function AgentFilterBar({
   onFilters: (changed: Partial<AgentFilters>) => void;
   searchInputRef: RefObject<HTMLInputElement | null>;
 }): ReactNode {
-  // The options carry every machine and every role the filter names even when no live session
-  // reports them, so the control shows the filter in force and its row can be unticked
-  // (`filterOptions`).
   const { machines, roles } = filterOptions(agents, filters.machines, filters.roles);
-  /** Whether the one **Filter** panel stands open. */
   const [filterOpen, setFilterOpen] = useState(false);
-  /** Which of its three controls has its popover open: one at a time, and none once it shuts. */
-  const filterPanel = useNestedPanels<OpenFilter>(filterOpen);
+  const [viewOpen, setViewOpen] = useState(false);
   /** The page's refusal of the reader's last pick in the machine or the role list, in words, and
    *  the list it was in; null while it refused none. */
   const [refusal, setRefusal] = useState<{ list: BoundedFilter; words: string } | null>(null);
-  /** The machine or the role list's props beyond its own words: the panel it opens in and its
-   *  pick. The address writes a list whole (`commaListParam`), so a pick that would take the
-   *  list's text there (`commaListText`) past `SEARCH_QUERY_MAX` characters is refused, in words
-   *  under the list, and the address keeps the list it had; any other change is written, an
-   *  untick or a Clear of a longer list a link carried among them. The refusal goes with the
-   *  next change written, a search typed in the list, or the list opened again. */
-  const boundedList = (list: BoundedFilter, current: readonly string[]) => {
-    const panel = filterPanel(list);
-    return {
-      error: refusal?.list === list ? refusal.words : null,
-      onChange: (next: string[]) => {
-        const length = commaListText(next).length;
-        if (next.length > current.length && length > SEARCH_QUERY_MAX) {
-          const count = (value: number) => value.toLocaleString("en-US");
-          setRefusal({
-            list,
-            words: `Not added: the address keeps at most ${count(SEARCH_QUERY_MAX)} characters of ${list}s, and this pick would make ${count(length)}.`,
-          });
-          return;
-        }
-        setRefusal(null);
-        onFilters(list === "machine" ? { machines: next } : { roles: next });
-      },
-      onOpenChange: (open: boolean) => {
-        if (open) setRefusal(null);
-        panel.onOpenChange(open);
-      },
-      onQueryChange: () => setRefusal(null),
-      open: panel.open,
-      selected: current,
-    };
+  const write = (changed: Partial<AgentFilters>) => {
+    setRefusal(null);
+    onFilters(changed);
   };
-  // One chip per value the reader has ticked, in the order the panel lists the three controls;
-  // a press takes that one value off and leaves the rest of the narrowing alone.
-  const chosen: FilterChip[] = [
-    ...filters.groups.map((value) => ({
-      key: `group:${value}`,
-      label: `Group: ${AGENT_GROUP_LABELS[value]}`,
-      remove: () => onFilters({ groups: filters.groups.filter((one) => one !== value) }),
-    })),
-    ...filters.machines.map((value) => ({
-      key: `machine:${value}`,
-      label: `Machine: ${value}`,
-      remove: () => onFilters({ machines: filters.machines.filter((one) => one !== value) }),
-    })),
-    ...filters.roles.map((value) => ({
-      key: `role:${value}`,
-      label: `Role: ${value}`,
-      remove: () => onFilters({ roles: filters.roles.filter((one) => one !== value) }),
-    })),
+  /** The machine or the role row. The address writes a list whole (`commaListParam`), so a pick
+   *  that would take the list's text there (`commaListText`) past `SEARCH_QUERY_MAX` characters is
+   *  refused, in words under the list, and the address keeps the list it had; any other change is
+   *  written. The refusal goes with the next change written, a search typed in the list, or the
+   *  Filter panel opened again. */
+  const boundedField = (
+    list: BoundedFilter,
+    label: string,
+    options: readonly string[],
+    current: readonly string[]
+  ): MenuField => ({
+    emptyMessage: `No ${list} matches that.`,
+    error: refusal?.list === list ? refusal.words : null,
+    id: list,
+    kind: "many",
+    label,
+    name: `Filter by ${list}`,
+    onChange: (next) => {
+      const length = commaListText(next).length;
+      if (next.length > current.length && length > SEARCH_QUERY_MAX) {
+        const count = (value: number) => value.toLocaleString("en-US");
+        setRefusal({
+          list,
+          words: `Not added: the address keeps at most ${count(SEARCH_QUERY_MAX)} characters of ${list}s, and this pick would make ${count(length)}.`,
+        });
+        return;
+      }
+      write(list === "machine" ? { machines: [...next] } : { roles: [...next] });
+    },
+    onQueryChange: () => setRefusal(null),
+    options,
+    searchLabel: `Search ${list}s`,
+    selected: current,
+  });
+  const fields = (): MenuField[] => [
+    {
+      emptyMessage: "No group matches that.",
+      id: "group",
+      kind: "many",
+      label: "Group",
+      name: "Filter by group",
+      onChange: (next) => write({ groups: AGENT_GROUPS.filter((group) => next.includes(group)) }),
+      optionLabel: (value) => GROUP_FILTER_LABELS.get(value) ?? value,
+      options: AGENT_GROUPS,
+      searchLabel: "Search groups",
+      selected: filters.groups,
+    },
+    boundedField("machine", "Machine", machines, filters.machines),
+    boundedField("role", "Role", roles, filters.roles),
   ];
   return (
     <ControlRow
-      chips={chosen}
       className="mb-3"
+      display={{
+        label: "View",
+        layout: "fields",
+        onOpenChange: setViewOpen,
+        open: viewOpen,
+        sections: [
+          {
+            id: "group",
+            label: "Group by",
+            onChange: (next) =>
+              write({ grouping: AGENT_GROUPINGS.find((grouping) => grouping === next) }),
+            options: AGENT_GROUPINGS.map((grouping) => ({
+              label: AGENT_GROUPING_LABELS[grouping],
+              value: grouping,
+            })),
+            value: filters.grouping,
+          },
+        ],
+      }}
+      filter={{
+        count: filters.groups.length + filters.machines.length + filters.roles.length,
+        fields,
+        onOpenChange: (open) => {
+          if (open) setRefusal(null);
+          setFilterOpen(open);
+        },
+        open: filterOpen,
+      }}
+      keyScope="agents"
       search={{
         "data-testid": "agents-filter-search",
         label: "Search agents",
-        onChange: (value) => onFilters({ search: value }),
+        onChange: (value) => write({ search: value }),
         placeholder: "Search agents",
         ref: searchInputRef,
         value: filters.search,
-      }}
-      trigger={{
-        children: () => (
-          <>
-            <MultiSelect
-              {...filterPanel("group")}
-              emptyMessage="No group matches that."
-              label="Group"
-              // The control picks strings; these are the four group keys, read back in the one
-              // order the page draws them in, whatever order they were ticked in.
-              onChange={(next) =>
-                onFilters({ groups: AGENT_GROUPS.filter((group) => next.includes(group)) })
-              }
-              optionLabel={(value) => GROUP_FILTER_LABELS.get(value)}
-              options={AGENT_GROUPS}
-              searchLabel="Search groups"
-              selected={filters.groups}
-              triggerAriaLabel="Filter by group"
-            />
-            <MultiSelect
-              {...boundedList("machine", filters.machines)}
-              emptyMessage="No machine matches that."
-              label="Machine"
-              options={machines}
-              searchLabel="Search machines"
-              triggerAriaLabel="Filter by machine"
-            />
-            <MultiSelect
-              {...boundedList("role", filters.roles)}
-              emptyMessage="No role matches that."
-              label="Role"
-              options={roles}
-              searchLabel="Search roles"
-              triggerAriaLabel="Filter by role"
-            />
-          </>
-        ),
-        count: chosen.length,
-        onOpenChange: setFilterOpen,
-        open: filterOpen,
-        stacked: true,
       }}
     />
   );
@@ -1101,7 +1098,7 @@ function AgentFilterBar({
  * focus it held goes to the select-all checkbox before it while the reader can see it
  * (`useFocusPlace`). While no row matches, that checkbox is disabled and the header holds no
  * other control, so the header's own hand-off walks back over the main content to the nearest
- * control before the header that the reader can see and that takes no typed text: the Filter
+ * control before the header that the reader can see and that takes no typed text: the View
  * button. The header arms its own hand-off at a press inside it (`armOnPress`).
  */
 function SelectionHeader({
@@ -1122,36 +1119,33 @@ function SelectionHeader({
 }): ReactNode {
   const selection = matchingSelection(listed, matching, selected, current);
   const { state } = selection;
-  const checkbox = useRef<HTMLInputElement>(null);
   const header = useRef<HTMLDivElement>(null);
   const countId = useId();
-  // `indeterminate` is a DOM property with no attribute, so React cannot render it.
-  useLayoutEffect(() => {
-    if (checkbox.current !== null) checkbox.current.indeterminate = state === "some";
-  }, [state]);
   const noteFocus = useFocusPlace(
     () => header.current,
     () => null
   );
   return (
-    // Reserve 44 px for Clear selection on touch below 1280 px so selecting a row does not
-    // move the list. With a mouse alone, the header stays 32 px from 768 px.
+    // Reserve 44 px on touch: Clear selection does not move the list when a row is selected, and
+    // the press square of the box stays clear of the search field. With a mouse alone, the header
+    // stays 32 px from 768 px.
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of the header took the focus, for the hand-off when a commit takes that control away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the header (`armOnPress`), so the header needs no role of its own.
     <div
-      className="mb-2 flex min-h-11 items-center gap-x-2 px-[13px] md:min-h-8 touch-floor:min-h-11"
+      // biome-ignore lint/plugin/literal-style: 13 px is a row's edge of 1 px and its padding of 12 px, so this box stands right above the boxes of the rows
+      className="mb-2 flex min-h-11 items-center gap-x-2 px-[13px] md:min-h-8 any-pointer-coarse:min-h-11"
       {...ARM_ON_PRESS}
       onFocus={noteFocus}
       ref={header}
     >
-      <input
+      <Checkbox
         aria-describedby={countId}
-        aria-label="Select all matching agents"
         checked={state === "all"}
-        className={`size-4 shrink-0 ${checkboxAccent}`}
         disabled={matching.length === 0}
-        onChange={onToggle}
-        ref={checkbox}
-        type="checkbox"
+        indeterminate={state === "some"}
+        label="Select all matching agents"
+        labelHidden
+        onCheckedChange={() => onToggle()}
+        pressSquare
       />
       <span className={`min-w-0 flex-1 text-xs ${textMutedOnCanvas}`} id={countId}>
         {selectionSummary(selection)}
@@ -1165,18 +1159,17 @@ function SelectionHeader({
   );
 }
 
-/** One item of the page's list: a group's heading, or a session's row under it. */
+/** One item of the page's list: a section's heading, or a session's row under it. */
 type ListItem =
-  | { kind: "group"; key: string; group: AgentGroup }
-  | { kind: "row"; key: string; group: AgentGroup; agent: Agent };
+  | { kind: "heading"; key: string; section: ListSection }
+  | { kind: "row"; key: string; section: ListSection; agent: Agent };
+
+type SectionFolds = Readonly<Record<string, boolean>>;
 
 /** How tall a row nothing has measured is taken to be: a collapsed row at `md`. It gives the
  *  list a scrollbar before a row is drawn and decides how many rows the first paint draws;
  *  every drawn row then replaces it with what it measured. */
 const ROW_ESTIMATE_PX = 44;
-
-/** A drawn item of the windowed list, which is what `useListWindow` measures. */
-const LIST_ITEM_SELECTOR = "[data-row-key]";
 
 /** The row `sessionID` draws, drawn or kept hidden, inside `list`. */
 function rowNode(list: HTMLElement | null, sessionID: string): HTMLElement | null {
@@ -1188,7 +1181,7 @@ function rowNode(list: HTMLElement | null, sessionID: string): HTMLElement | nul
 }
 
 /** The rows `list` draws now, in the order the page shows them: a row kept mounted but hidden in
- *  a collapsed group is none of them. */
+ *  a collapsed section is none of them. */
 function drawnRows(list: HTMLElement | null): HTMLElement[] {
   return [...(list?.querySelectorAll<HTMLElement>(AGENT_ROW_SELECTOR) ?? [])].filter(
     (node) => !node.hidden
@@ -1204,6 +1197,19 @@ interface ListWindow {
   tops: readonly number[];
   /** The whole list's height, drawn items and undrawn alike. */
   height: number;
+}
+
+function useWindowPlaceAfterShrink(height: number): void {
+  const [anchoring] = useState(() => new AnchoringHold());
+  const heightBefore = useRef(height);
+  useLayoutEffect(() => {
+    if (height < heightBefore.current) {
+      anchoring.hold(document.documentElement);
+      anchoring.releaseAfterRendering();
+    }
+    heightBefore.current = height;
+  }, [anchoring, height]);
+  useEffect(() => () => anchoring.release(), [anchoring]);
 }
 
 /**
@@ -1225,7 +1231,7 @@ function useListWindow(keys: readonly string[], kept: ReadonlySet<string>): List
    *  once per render and handed to both the measuring and the observer, rather than twice. */
   const drawnItems = useCallback(
     (): readonly HTMLElement[] => [
-      ...(containerRef.current?.querySelectorAll<HTMLElement>(LIST_ITEM_SELECTOR) ?? []),
+      ...(containerRef.current?.querySelectorAll<HTMLElement>(AGENT_LIST_ITEM_SELECTOR) ?? []),
     ],
     []
   );
@@ -1289,6 +1295,7 @@ function useListWindow(keys: readonly string[], kept: ReadonlySet<string>): List
     scrollTop: view.scrollTop,
     viewportHeight: view.viewportHeight,
   });
+  useWindowPlaceAfterShrink(list.height);
   return { containerRef, drawn: list.drawn, height: list.height, tops: list.tops };
 }
 
@@ -1378,7 +1385,7 @@ class RecipientPressAnchor extends Component<{ children: ReactNode }, object, nu
  * this box alone, and what the page worked out - `items`, `kept`, `keptAside` and `renderItem` -
  * is untouched by it.
  *
- * The box is a list, and each drawn item - a group's heading or a session's card - is one of its
+ * The box is a list, and each drawn item - a section's heading or a session's card - is one of its
  * items that says how many the whole list holds (`aria-setsize`) and its own place among them
  * (`aria-posinset`), so a screen reader hears the whole list and where it is in it rather than
  * the drawn items alone. A kept row it no longer holds is a hidden item, which it does not count.
@@ -1501,9 +1508,9 @@ function useGroupingHold(out: boolean): boolean {
 
 /**
  * The Agents page. Its groups, top to bottom, each on a line of its own: Header (the heading,
- * then one line of the description, Broadcasts and Machines, which wraps one item at a time), the
+ * then one line of the description and Broadcasts, which wraps one item at a time), the
  * list's state (refilling, or a refresh that failed), Filter (`AgentFilterBar`), Selection
- * (`SelectionHeader`), the list (one `AgentRow` per session, in its groups, drawn in a window),
+ * (`SelectionHeader`), the list (one `AgentRow` per session, in its sections, drawn in a window),
  * Foot (the sends, then the composer, `BroadcastComposer`) and the ended agents with replies.
  * Each lays out its own entries; the Foot sticks to the bottom of the screen. Which rows the
  * reader opened, and whose roles they opened past "+N", are the page's, since a row the window
@@ -1545,7 +1552,8 @@ export function AgentsPage(): ReactNode {
   // Whether the grouping is the answered one. Until the session counts and the agent state have
   // each answered, no session is put in Needs you (`grouped`), and each group heading is drawn
   // without its count rather than with one taken from a read that has not come in (or whose first
-  // read failed). Every row pill is absent at zero, so none of them draws a number from such a read
+  // read failed). Until then a machine's heading leaves out how many of its agents match, too. Every
+  // pill of a row or of a machine is absent at zero, so none of them draws a number from such a read
   // either. The rows themselves wait for both reads while `useGroupingHold` holds them
   // (`groupingHeld`), so a row is first drawn in the group their answers put it in. A row drawn
   // before the grouping is answered is placed in Active, Idle or Quiet by its own activity.
@@ -1564,14 +1572,13 @@ export function AgentsPage(): ReactNode {
   const needsYouBySession = tallies.waitingOnYou;
   const waitingOnAgentBySession = tallies.waitingOnAgent;
   const issueKeysBySession = tallies.issueKeys;
-  // The whole narrowing is the page's address, owned by `agent-search.ts`: the free-text query
-  // (`?q=`), the groups (`?group=`), the machines (`?machine=`) and the roles (`?role=`), each
-  // absent until the reader picks something. A link in from the machines page of
-  // dispatch://INFRA-883 names one machine in `?machine=`, which is this filter with that one
+  // The grouping and the whole narrowing are the page's address, owned by `agent-search.ts`: the
+  // grouping (`?by=`), the free-text query (`?q=`), the groups (`?group=`), the machines
+  // (`?machine=`) and the roles (`?role=`), each absent until the reader picks something. A
+  // machine's page links here with its own name in `?machine=`, which is this filter with that one
   // host ticked, and `/agents?role=<token>` is the page a `dispatch://role/<token>` reference
   // opens, which is that filter with one role ticked.
   const [filters, setFilters] = useAgentFilters();
-  const search = filters.search;
   // The picked roles no live session carries, which the empty state names rather than letting
   // the reader read this list as every role there is: a role is here only while a session
   // holds it.
@@ -1603,7 +1610,7 @@ export function AgentsPage(): ReactNode {
   if (selected.size === 0 && chosenOpen) setChosenOpen(false);
   // Not memoised: the grouping is a function of the clock, and is recomputed on every render of
   // this page. Every listed session is grouped, the ones the filters exclude included: their
-  // rows stay mounted, hidden, like a collapsed group's. Needs you takes both reads: while either
+  // rows stay mounted, hidden, like a collapsed section's. Needs you takes both reads: while either
   // has not answered, neither puts a session there, so no row is drawn there from half of what
   // places it.
   const grouped = groupingAnswered
@@ -1612,23 +1619,19 @@ export function AgentsPage(): ReactNode {
   const words = searchWords(filters.search);
   const matches = (agent: Agent, group: AgentGroup) =>
     matchesFilters(agent, group, filters, words, issueKeysBySession.get(agent.session_id) ?? []);
-  // Each group's rows that the filters match: the heading's count, and what it hides.
-  const matchingIn: Record<AgentGroup, Agent[]> = {
-    active: grouped.active.filter((agent) => matches(agent, "active")),
-    idle: grouped.idle.filter((agent) => matches(agent, "idle")),
-    "needs-you": grouped["needs-you"].filter((agent) => matches(agent, "needs-you")),
-    quiet: grouped.quiet.filter((agent) => matches(agent, "quiet")),
-  };
-  // The rows the filters match, in the order the page shows them - group by group. Select-all
+  const byMachine = filters.grouping === "machine";
+  const narrowed = isNarrowed(filters);
+  const sections = byMachine ? machineSections(grouped, matches) : stateSections(grouped, matches);
+  // The rows the filters match, in the order the page shows them - section by section. Select-all
   // ticks this set in order and the composer names the selection in tick order, so a set ordered
   // any other way (the registry's own, say) would name the recipients in an order the reader
   // never sees, and send them in it.
-  const matching = AGENT_GROUPS.flatMap((group) => matchingIn[group]);
+  const matching = sections.flatMap((section) => section.matching);
   /** The row a pin was made from while it held focus, and where that row stood among the rows the
    *  list drew, until the render that moves it. A pin no longer moves a row out of its group
    *  (D3), but it does move it within one - pinned rows come first - and React moves its node,
    *  which can drop focus to the document. Focus follows the row to where it lands, or to its
-   *  group's heading when the row is hidden there, as `IssueBoard`'s `moveFocus` lands on a
+   *  section's heading when the row is hidden there, as `IssueBoard`'s `moveFocus` lands on a
    *  collapsed rail, so the next `j`/`k` go on from the reader's place rather than from the top
    *  (`useAgentsKeymap` steps from a heading too). The place is the one the row after it moves
    *  into, which takes the focus where the moved row's own control ends out of the reader's
@@ -1654,23 +1657,26 @@ export function AgentsPage(): ReactNode {
       return updated;
     });
   };
-  // Every group is open on every load and collapses only while this page stays mounted. A
-  // search opens them all, since searching is how a reader finds a session they cannot see:
-  // while a query is present the groups read `searchGroups`, reset to open each time a search
+  // On every load each state is open and each machine is closed, so that the list of machines
+  // starts short; a fold the reader makes lasts while this page stays mounted. A search opens every
+  // section, and by machine a filter does too, since that is how a reader finds a session they
+  // cannot see: meanwhile the sections read `searchFolds`, reset to open each time a search
   // starts, and clearing the query hands them back to the reader's own state, untouched by the
   // search.
-  const [openGroups, setOpenGroups] = useState(everyGroupOpen);
-  const searching = search.trim() !== "";
-  const [searchGroups, setSearchGroups] = useState(everyGroupOpen);
+  const [folds, setFolds] = useState<SectionFolds>({});
+  const searching = byMachine ? narrowed : words.length > 0;
+  const [searchFolds, setSearchFolds] = useState<SectionFolds>({});
   const [wasSearching, setWasSearching] = useState(searching);
   if (searching !== wasSearching) {
     setWasSearching(searching);
-    if (searching) setSearchGroups(everyGroupOpen);
+    if (searching) setSearchFolds({});
   }
-  const shown = searching ? searchGroups : openGroups;
-  const toggleGroup = (group: AgentGroup) => {
-    const set = searching ? setSearchGroups : setOpenGroups;
-    set((open) => ({ ...open, [group]: !open[group] }));
+  const shown = searching ? searchFolds : folds;
+  const isOpen = (section: ListSection) => shown[section.id] ?? (!byMachine || searching);
+  const toggleSection = (section: ListSection) => {
+    const open = !isOpen(section);
+    const set = searching ? setSearchFolds : setFolds;
+    set((current) => ({ ...current, [section.id]: open }));
   };
   const listRef = useRef<HTMLElement>(null);
   // Which rows are open, and which the reader has ever opened. The page holds both rather than
@@ -1692,53 +1698,58 @@ export function AgentsPage(): ReactNode {
       );
     }
   };
-  /** The row that holds keyboard focus, which the window draws however far it has scrolled: a
-   *  row unmounted under the reader drops focus to the document body, which silently turns off
-   *  every binding that acts on the row in hand (`keyboard.ts`). */
+  /** The list item that holds keyboard focus, which the window draws however far it has scrolled:
+   *  an item unmounted under the reader drops focus to the document body, which silently turns off
+   *  every binding that acts on the row in hand (`keyboard.ts`). `focusedRow` is the last row that
+   *  held it: it stays mounted when the focus goes to a heading, so closing its section hides it. */
+  const [focusedItem, setFocusedItem] = useState<string | null>(null);
   const [focusedRow, setFocusedRow] = useState<string | null>(null);
-  /** The row `j` or `k` last asked for, until the render that draws it puts focus there: a fresh
-   *  object each ask, so the ask renders and the focus lands even when the row it names is the
-   *  one `focusedRow` already holds - a focus inside that row named it, and a focus outside the
+  /** The item `j` or `k` last asked for, until the render that draws it puts focus there: a fresh
+   *  object each ask, so the ask renders and the focus lands even when the item it names is the
+   *  one `focusedItem` already holds - a focus inside that item named it, and a focus outside the
    *  list since left the name standing. */
-  const [focusAsked, setFocusAsked] = useState<{ readonly sessionID: string } | null>(null);
-  // One list, keyed by session, with each group's heading as an item between the rows - the
+  const [focusAsked, setFocusAsked] = useState<{ readonly key: string } | null>(null);
+  // One list, keyed by session, with each section's heading as an item between the rows - the
   // Inbox's pattern (`Inbox.tsx`) - of which the window draws a part. A row that moves from one
-  // group to another moves within the one parent, so React moves its node instead of remounting
+  // section to another moves within the one parent, so React moves its node instead of remounting
   // it: nothing a row holds is ever handed from one instance to another. One flat array, not one
-  // per group: each array in the children is a slot of its own, and a row changing slots would
+  // per section: each array in the children is a slot of its own, and a row changing slots would
   // remount.
-  const items: ListItem[] = AGENT_GROUPS.flatMap((group) => [
-    { group, key: `group:${group}`, kind: "group" as const },
-    ...(shown[group] ? matchingIn[group] : []).map((agent) => ({
+  const drawnSections =
+    byMachine && narrowed ? sections.filter(({ matching }) => matching.length > 0) : sections;
+  const items: ListItem[] = drawnSections.flatMap((section) => [
+    { key: `group:${section.id}`, kind: "heading" as const, section },
+    ...(isOpen(section) ? section.matching : []).map((agent) => ({
       agent,
-      group,
       key: agent.session_id,
       kind: "row" as const,
+      section,
     })),
   ]);
   const kept = new Set(openedRows);
-  if (focusedRow !== null) kept.add(focusedRow);
+  for (const key of [focusedItem, focusedRow]) if (key !== null) kept.add(key);
   useAgentsKeymap(
     {
-      focusRow: (sessionID) => {
-        setFocusedRow(sessionID);
-        setFocusAsked({ sessionID });
+      focusItem: (key) => {
+        setFocusedItem(key);
+        setFocusAsked({ key });
       },
-      items: items.map((item) =>
-        item.kind === "group"
-          ? { group: item.group, kind: "fold" as const }
-          : { id: item.key, kind: "row" as const }
-      ),
+      items: items.map((item) => ({
+        key: item.key,
+        stop: item.kind === "row" || (byMachine && !isOpen(item.section)),
+      })),
     },
     searchInputRef
   );
-  // A layout effect, so the frame that paints the row the keys moved to already has focus on it.
-  // The row is drawn because `kept` holds it, and it stays drawn because `focusedRow` does.
+  // A layout effect, so the frame that paints the item the keys moved to already has focus on it.
+  // The item is drawn because `kept` holds it, and it stays drawn because `focusedItem` does.
   useLayoutEffect(() => {
     if (focusAsked === null) return;
-    const row = rowNode(listRef.current, focusAsked.sessionID);
-    if (row !== null) placeInView(row, { block: "nearest" });
-    row?.focus();
+    const node = listItemNode(listRef.current, focusAsked.key);
+    if (node !== null) {
+      placeInView(closestMatching(node, AGENT_FOLD_SELECTOR) ?? node, { block: "nearest" });
+    }
+    node?.focus();
   }, [focusAsked]);
   // A layout effect, so the frame the move paints already has focus where the row went.
   // biome-ignore lint/correctness/useExhaustiveDependencies: `pinned` is the trigger, not a read
@@ -1749,8 +1760,8 @@ export function AgentsPage(): ReactNode {
     const { place, sessionID } = pin;
     const row = rowNode(listRef.current, sessionID);
     if (row === null) return;
-    // A row the pin leaves hidden is in a collapsed group: it held focus, so the filters match
-    // it, and a pin changes neither what they read nor which group the row is in.
+    // A row the pin leaves hidden is in a collapsed section: it held focus, so the filters match
+    // it, and a pin changes neither what they read nor which section the row is in.
     const target = row.hidden ? foldToggleOf(row) : row;
     // Only the focus the move took is the page's to give back: still on the row, now hidden, or
     // dropped to the document.
@@ -1774,7 +1785,7 @@ export function AgentsPage(): ReactNode {
     if (focused !== row && !focusOnDocument()) return;
     if (focused !== target) target?.focus();
   }, [pinned]);
-  const agentRow = (agent: Agent, group: AgentGroup, hidden: boolean) => (
+  const agentRow = (agent: Agent, section: ListSection, hidden: boolean) => (
     <AgentRow
       agent={agent}
       expanded={expandedRows.has(agent.session_id)}
@@ -1790,41 +1801,51 @@ export function AgentsPage(): ReactNode {
       onRolesOpen={openedRoles.stateFor(agent.session_id).onOpenChange}
       pinned={pinned.includes(agent.session_id)}
       rolesOpen={openedRoles.stateFor(agent.session_id).open}
-      section={group}
+      section={section.id}
       selected={selected.has(agent.session_id)}
       pod={pods.rows.get(agent.session_id)}
       unreadReplies={agentStates[agent.session_id]?.unread_replies ?? 0}
       waitingOnAgent={waitingOnAgentBySession.get(agent.session_id) ?? 0}
     />
   );
-  // A row the reader has opened that the list no longer holds - its group is closed, or the
+  // A row the reader has opened that the list no longer holds - its section is closed, or the
   // filters exclude it - stays mounted and hidden among the drawn items, in the same parent and
   // under the same key, so a fold and a filter discard no draft, as a scroll discards none. Its
   // item is the same element a drawn one is, so a row moving between the two is moved rather
   // than remounted, and hidden with its row, so it is no item a screen reader counts.
-  const keptAside = AGENT_GROUPS.flatMap((group) =>
-    grouped[group]
-      .filter((agent) => kept.has(agent.session_id) && !(shown[group] && matches(agent, group)))
+  const listed = new Set(items.map((item) => item.key));
+  const keptAside = sections.flatMap((section) =>
+    section.agents
+      .filter((agent) => kept.has(agent.session_id) && !listed.has(agent.session_id))
       .map((agent) => (
         <li className="absolute inset-x-0" hidden key={agent.session_id}>
-          {agentRow(agent, group, true)}
+          {agentRow(agent, section, true)}
         </li>
       ))
   );
   // A heading or a row, which the windowed box draws at the place it measured for it.
-  const renderItem = (item: ListItem) =>
-    item.kind === "group" ? (
-      <GroupHeading
-        agents={matchingIn[item.group]}
-        counted={groupingAnswered}
-        expanded={shown[item.group]}
-        group={item.group}
-        onToggle={() => toggleGroup(item.group)}
-        selected={selected}
+  const renderItem = (item: ListItem) => {
+    if (item.kind === "row") return agentRow(item.agent, item.section, false);
+    const { heading, id, matching } = item.section;
+    const fold = { expanded: isOpen(item.section), onToggle: () => toggleSection(item.section) };
+    return heading.kind === "machine" ? (
+      <MachineHeading
+        {...fold}
+        machine={heading.machine}
+        matching={narrowed && groupingAnswered ? matching.length : undefined}
+        needsYou={heading.needsYou}
+        section={id}
       />
     ) : (
-      agentRow(item.agent, item.group, false)
+      <GroupHeading
+        {...fold}
+        agents={matching}
+        counted={groupingAnswered}
+        group={heading.group}
+        selected={selected}
+      />
     );
+  };
 
   // The skeleton holds until a first read of the list settles (`useAgentRows`) and while the
   // reads that group its rows hold it (`groupingHeld`, from `useGroupingHold`): a poll that is out
@@ -1840,27 +1861,22 @@ export function AgentsPage(): ReactNode {
   return (
     <section
       aria-label="Agents"
-      onFocus={(event) =>
+      onFocus={(event) => {
+        setFocusedItem(listItemKey(event.target) ?? focusedItem);
         setFocusedRow(
           closestMatching(event.target, AGENT_ROW_SELECTOR)?.dataset.agentRow ?? focusedRow
-        )
-      }
+        );
+      }}
       ref={listRef}
     >
-      <header className={`mb-5 border-b pb-4 ${borderDefault}`}>
-        <h1 className={`text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}>
-          Agents
-        </h1>
+      <PageHeader title="Agents">
         <p className={`mt-1 flex flex-wrap items-center gap-2 text-sm ${textMutedOnCanvas}`}>
           <span>Live Envoy sessions and their Dispatch activity.</span>
           <Link className={`${linkText} ${linkHoverText}`} to="/agents/broadcasts">
             Broadcasts
           </Link>
-          <Link className={`${linkText} ${linkHoverText}`} to="/machines">
-            Machines
-          </Link>
         </p>
-      </header>
+      </PageHeader>
       {refilling ? (
         <AgentListRefilling className={`mb-3 text-sm ${textSecondaryOnCanvas}`} />
       ) : isError ? (
@@ -1910,7 +1926,7 @@ export function AgentsPage(): ReactNode {
               }
             />
           ) : null}
-          <KeptSelection within="[data-agents-list]">
+          <KeptSelection within={AGENT_LIST_SELECTOR}>
             <WindowedList items={items} kept={kept} keptAside={keptAside} renderItem={renderItem} />
           </KeptSelection>
         </>

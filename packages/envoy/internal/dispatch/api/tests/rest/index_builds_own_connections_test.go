@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"testing"
 	"time"
 
@@ -13,37 +14,40 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const ownConnectionsSharedPool = 3
-
 // TestTheOverdueCheckReadsWhileEachBackgroundBuildRuns runs each background index build of a
 // worker process, the owed index build, the search index build and the meaning-vector index
-// build, on a store whose shared pool holds 3 connections, 2 of them held by the test as long
-// holders would hold them. Each build queues behind a lock the test holds, and the overdue check
-// starts once the build's lock watch has armed its second reading, which it arms only after its
-// first reading has ended on the connection it keeps. The check still reads through the shared
-// pool's one free connection and writes the overdue line of t_k, owed 7 hours. A build that took
-// its session or its watch from the shared pool would leave the check no connection to read on.
+// build, on a store whose shared pool the test holds as long holders would, all but the connections
+// the build takes there and one. Each build queues behind a lock the test holds, and the overdue
+// check starts once the build's lock watch has armed its second reading, which it arms only after
+// its first reading has ended on the connection it keeps. The shared pool then has one connection
+// free. The check reads through it and writes the overdue line of t_k, owed 7 hours. The owed and
+// the search index build take nothing of the shared pool, which holds 5 connections. A meaning graph
+// build takes one there for its statement and one for its watch, and has a watch only in a pool of
+// 6 or more. Beside the watch, the graph pass sets one more timer, to read its builds' progress,
+// which comes long before the watch's.
 //
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the check's lines.
 func TestTheOverdueCheckReadsWhileEachBackgroundBuildRuns(t *testing.T) {
 	for _, row := range []struct {
-		name  string
-		setUp func(t *testing.T, database *store.Store) (table string)
-		build func(ctx context.Context, database *store.Store) error
+		name               string
+		shared, buildTakes int
+		timers             int
+		setUp              func(t *testing.T, database *store.Store) (table string)
+		build              func(ctx context.Context, database *store.Store) error
 	}{
-		{"owed index build", func(*testing.T, *store.Store) string { return "t" },
+		{"owed index build", 5, 0, 1, func(*testing.T, *store.Store) string { return "t" },
 			func(ctx context.Context, database *store.Store) error {
 				_, err := database.BuildOwedIndexes(ctx, nil, nil)
 				return err
 			}},
-		{"search index build", func(t *testing.T, database *store.Store) string {
+		{"search index build", 5, 0, 1, func(t *testing.T, database *store.Store) string {
 			if _, err := database.Pool.Exec(context.Background(), "drop index search_items_kind_written_at"); err != nil {
 				t.Fatal(err)
 			}
@@ -52,7 +56,7 @@ func TestTheOverdueCheckReadsWhileEachBackgroundBuildRuns(t *testing.T) {
 			_, err := database.BuildSearchIndexes(ctx)
 			return err
 		}},
-		{"meaning-vector index build", func(t *testing.T, database *store.Store) string {
+		{"meaning-vector index build", 6, 2, 2, func(t *testing.T, database *store.Store) string {
 			ctx := context.Background()
 			if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('OWNC', 'Own', 'alice')`); err != nil {
 				t.Fatal(err)
@@ -65,7 +69,7 @@ func TestTheOverdueCheckReadsWhileEachBackgroundBuildRuns(t *testing.T) {
 			}
 			return "meaning_vectors_p_ownc"
 		}, func(ctx context.Context, database *store.Store) error {
-			_, err := database.BuildMeaningVectorIndexes(ctx)
+			_, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{})
 			return err
 		}},
 	} {
@@ -73,11 +77,11 @@ func TestTheOverdueCheckReadsWhileEachBackgroundBuildRuns(t *testing.T) {
 			_, database := owingStores(t, map[string]string{
 				"29991231000001_t.up.sql":   "create table t (k integer); insert into t select generate_series(1, 10)",
 				"29991231000002_t_k.up.sql": markedIndexBuild("t_k", "t (k)"),
-			}, store.WithPoolSizes(store.PoolSizes{Shared: new(ownConnectionsSharedPool + store.IndexBuildConnections)}))
+			}, store.WithPoolSizes(store.PoolSizes{Shared: new(row.shared + store.IndexBuildConnections)}))
 			since := owedHoursAgo(t, database, 29991231000002, 7)
 			table := row.setUp(t, database)
 			ctx := testwait.Context(t)
-			held := make([]*pgxpool.Conn, ownConnectionsSharedPool-1)
+			held := make([]*pgxpool.Conn, row.shared-row.buildTakes-1)
 			for i := range held {
 				var err error
 				if held[i], err = database.Pool.Acquire(ctx); err != nil {
@@ -112,15 +116,18 @@ func TestTheOverdueCheckReadsWhileEachBackgroundBuildRuns(t *testing.T) {
 				}
 				return fmt.Sprintf("the build queued behind the test's lock: %t", queued), queued
 			})
-			first := watchClock.AwaitArmed(t, "the build's lock watch to arm its first reading", 1)[0]
+			first := slices.MaxFunc(watchClock.AwaitArmed(t, "the build's lock watch to arm its first reading", row.timers), time.Time.Compare)
 			watchClock.Set(first)
 			watchClock.AwaitArmedAt(t, "the watch's second reading, which it arms only once its first has read on the connection it keeps", first.Add(first.Sub(start)))
+			if stat := database.Pool.Stat(); stat.MaxConns()-stat.AcquiredConns() != 1 {
+				t.Errorf("beside the %s and its lock watch %d of the shared pool's %d connections are taken, want all but one", row.name, stat.AcquiredConns(), stat.MaxConns())
+			}
 			records := &logtest.Recorder{}
 			logtest.SetDefault(t, records)
 			checkClock := clocktest.New(time.Now())
-			startOverdueCheck(t, checkClock, api.OwedIndexBuildReadsForTest(database), time.Hour, 6*time.Hour)
+			startOverdueCheck(t, checkClock, database, time.Hour, 6*time.Hour)
 			checkClock.AwaitArmed(t, "the overdue check's wait after its first read", 1)
-			lines := linesFor(apitest.LinesOf(records, slog.LevelError, api.IndexBuildOverdueLineForTest), "public.t_k")
+			lines := linesFor(apitest.LinesOf(records, slog.LevelError, platform.IndexBuildOverdueLineForTest), "public.t_k")
 			if len(lines) != 1 {
 				t.Fatalf("while the %s runs the check wrote %d overdue lines for public.t_k; want 1", row.name, len(lines))
 			}

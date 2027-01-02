@@ -607,6 +607,7 @@ func (r *linesRun) handoff(t *testing.T) {
 
 func (r *linesRun) settle(t *testing.T) {
 	t.Helper()
+	r.listener.WaitForOutput(t, `"msg":"checks settlement published"`)
 	durable := bus.ListenerDurable(linesMachine)
 	testwait.Until(t, "the listener's durable to acknowledge every message", func() (string, bool) {
 		info, err := r.publisher.JS().ConsumerInfo(bus.Stream, durable, natsgo.Context(testwait.Context(t)))

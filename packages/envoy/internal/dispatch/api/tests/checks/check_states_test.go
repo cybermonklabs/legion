@@ -11,9 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/cirecord/cirecordtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -34,7 +35,7 @@ func (r failingCIReader) ReadHeads(context.Context, []cievents.HeadRef) ([]cieve
 
 func newCheckStatesRigWith(t *testing.T, verification string, options apitest.CheckStatesRigOptions) *testserver.CheckStatesRig {
 	t.Helper()
-	listener := apitest.NewListenerCIRigOf(t, options.CiVerify)
+	listener := apitest.NewListenerCIRig(t, cirecordtest.WithVerify(options.CiVerify))
 	listener.Reader = listener.Open(listener.Conn)
 	return testserver.NewCheckStatesRigOf(t, verification, options, apitest.SettlerServerOptions{CiRecords: listener.Reader, CurrentHeadExpiry: options.CurrentHeadExpiry}, listener)
 }
@@ -47,10 +48,10 @@ func markIDs(marks []apitest.CheckStateMark) []int64 {
 	return ids
 }
 
-func settleBy(t *testing.T, rig *testserver.CheckStatesRig, settler *api.CheckStatesSettlerForTest) []apitest.CheckStatesEvent {
+func settleBy(t *testing.T, rig *testserver.CheckStatesRig, settler *apidelivery.CheckStatesSettlerForTest) []apitest.CheckStatesEvent {
 	t.Helper()
 	after := apitest.LastEventID(t, rig.Database)
-	ran, failed, owed := api.CheckStatesSettlerSettleForTest(settler, poolguard.WithTransactionTracking(t.Context()), rig.Issue)
+	ran, failed, owed := apidelivery.CheckStatesSettlerSettleForTest(settler, poolguard.WithTransactionTracking(t.Context()), rig.Issue)
 	if !ran || failed || owed {
 		t.Fatalf("the settle of %s answered ran=%v failed=%v owed=%v, want a settle that ran and left nothing owed", rig.Issue, ran, failed, owed)
 	}
@@ -94,23 +95,23 @@ func holdsPublishedSet(t *testing.T, database *store.Store, issue, repo, head st
 	return held
 }
 
-func computedState(t *testing.T, settler *api.CheckStatesSettlerForTest, issue, repo, head, check string) (api.CheckStateAtForTest, bool) {
+func computedState(t *testing.T, settler *apidelivery.CheckStatesSettlerForTest, issue, repo, head, check string) (apidelivery.CheckStateAtForTest, bool) {
 	t.Helper()
-	computed, err := api.CheckStatesSettlerComputeForTest(settler, poolguard.WithTransactionTracking(t.Context()), issue)
+	computed, err := apidelivery.CheckStatesSettlerComputeForTest(settler, poolguard.WithTransactionTracking(t.Context()), issue)
 	if err != nil {
 		t.Fatalf("compute the states of %s: %v", issue, err)
 	}
-	for _, at := range api.CheckStatesComputedHeadsForTest(&computed) {
-		if api.HeadStatesRepoForTest(&at) != repo || api.HeadStatesHeadForTest(&at) != head {
+	for _, at := range apidelivery.CheckStatesComputedHeadsForTest(&computed) {
+		if apidelivery.HeadStatesRepoForTest(&at) != repo || apidelivery.HeadStatesHeadForTest(&at) != head {
 			continue
 		}
-		for _, state := range *api.HeadStatesStatesForTest(&at) {
-			if (*api.CheckStateAtCheckForTest(&state)) == check {
+		for _, state := range *apidelivery.HeadStatesStatesForTest(&at) {
+			if (*apidelivery.CheckStateAtCheckForTest(&state)) == check {
 				return state, true
 			}
 		}
 	}
-	return api.CheckStateAtForTest{}, false
+	return apidelivery.CheckStateAtForTest{}, false
 }
 
 func wantPublishedIsComputed(t *testing.T, what string, rig *testserver.CheckStatesRig, check, head string) {
@@ -121,11 +122,11 @@ func wantPublishedIsComputed(t *testing.T, what string, rig *testserver.CheckSta
 	}
 	row, held := apitest.PublishedRow(t, rig.Database, rig.Issue, apitest.CiJobRepository, head, check)
 	if !held {
-		t.Fatalf("%s: no state of %s at %s is published, and Dispatch computes %s/%s", what, check, head, (*api.CheckStateAtStateForTest(&computed)), (*api.CheckStateAtReasonForTest(&computed)))
+		t.Fatalf("%s: no state of %s at %s is published, and Dispatch computes %s/%s", what, check, head, (*apidelivery.CheckStateAtStateForTest(&computed)), (*apidelivery.CheckStateAtReasonForTest(&computed)))
 	}
-	if row.State != (*api.CheckStateAtStateForTest(&computed)) || row.Reason != (*api.CheckStateAtReasonForTest(&computed)) || row.CiCase != api.CheckStateAtCiCaseForTest(&computed) || !api.SameStringSetForTest(row.Roles, (*api.CheckStateAtRolesForTest(&computed))) {
+	if row.State != (*apidelivery.CheckStateAtStateForTest(&computed)) || row.Reason != (*apidelivery.CheckStateAtReasonForTest(&computed)) || row.CiCase != apidelivery.CheckStateAtCiCaseForTest(&computed) || !apidelivery.SameStringSetForTest(row.Roles, (*apidelivery.CheckStateAtRolesForTest(&computed))) {
 		t.Fatalf("%s: the published state of %s at %s is %s/%s roles %v, and Dispatch computes %s/%s roles %v",
-			what, check, head, row.State, row.Reason, row.Roles, (*api.CheckStateAtStateForTest(&computed)), (*api.CheckStateAtReasonForTest(&computed)), (*api.CheckStateAtRolesForTest(&computed)))
+			what, check, head, row.State, row.Reason, row.Roles, (*apidelivery.CheckStateAtStateForTest(&computed)), (*apidelivery.CheckStateAtReasonForTest(&computed)), (*apidelivery.CheckStateAtRolesForTest(&computed)))
 	}
 	if left := apitest.MarksOf(t, rig.Database, rig.Issue); left != 0 {
 		t.Fatalf("%s: %d marks of %s are left", what, left, rig.Issue)
@@ -195,7 +196,7 @@ func newHoldOnce(t *testing.T) *holdOnce {
 	return hold
 }
 
-func (h *holdOnce) hook(string) {
+func (h *holdOnce) Hook(string) {
 	first := false
 	h.first.Do(func() { first = true })
 	if !first {

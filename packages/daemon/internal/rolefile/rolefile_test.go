@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io/fs"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -633,4 +634,249 @@ func takesOnlyAFreeName(t *testing.T, dir string, dirfd int, named func(string) 
 	if body, err := os.ReadFile(filepath.Join(dir, "free")); err != nil || string(body) != "moved\n" {
 		t.Errorf("the free name holds %q, %v; want the moved file", body, err)
 	}
+}
+
+func tree(t *testing.T, root string) map[string]string {
+	t.Helper()
+	held := map[string]string{}
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		held[path] = info.Mode().String()
+		if entry.Type().IsRegular() {
+			body, err := os.ReadFile(path)
+			held[path] += " " + string(body)
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return held
+}
+
+func TestACallOnAPathFollowsNoSymlinkAnywhereInIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		call func(dir string) error
+	}{
+		{"OpenFile", func(dir string) error {
+			file, err := OpenFile(filepath.Join(dir, "file"), unix.O_RDWR|unix.O_CREAT|unix.O_TRUNC, 0o600)
+			if err == nil {
+				_ = file.Close()
+			}
+			return err
+		}},
+		{"StatFile", func(dir string) error { _, err := StatFile(filepath.Join(dir, "file")); return err }},
+		{"Remove", func(dir string) error { return Remove(filepath.Join(dir, "file")) }},
+		{"ReadNames", func(dir string) error { _, err := ReadNames(dir); return err }},
+		{"OpenDir", func(dir string) error {
+			opened, err := OpenDir(dir)
+			if err == nil {
+				_ = opened.Close()
+			}
+			return err
+		}},
+		{"MakeDirectories", func(dir string) error { return MakeDirectories(filepath.Join(dir, "made", "below"), 0o700) }},
+	} {
+		for _, at := range []string{"the directory", "a directory above it"} {
+			t.Run(tc.name+" with a symlink at "+at, func(t *testing.T) {
+				t.Parallel()
+				root, elsewhere := realTempDir(t), t.TempDir()
+				dir := filepath.Join(root, "above", "dir")
+				linked, target := dir, elsewhere
+				if at != "the directory" {
+					linked, target = filepath.Dir(dir), elsewhere
+					elsewhere = filepath.Join(elsewhere, "dir")
+				}
+				if err := os.MkdirAll(elsewhere, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				write(t, filepath.Join(elsewhere, "file"), []byte("kept"))
+				if err := os.MkdirAll(filepath.Dir(linked), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				link(t, target, linked)
+				before := tree(t, target)
+				if err := tc.call(dir); err == nil || err.Error() != linked+" is a symlink" {
+					t.Errorf("%s through %s = %v, want the refusal %q", tc.name, linked, err, linked+" is a symlink")
+				}
+				if after := tree(t, target); !maps.Equal(after, before) {
+					t.Errorf("%s changed what the symlink points to:\n got %q\nwant %q", tc.name, after, before)
+				}
+			})
+		}
+	}
+}
+
+func TestACallOnAPathWorksOnPlainDirectories(t *testing.T) {
+	t.Parallel()
+	root := realTempDir(t)
+	dir := filepath.Join(root, "a", "b")
+	if err := MakeDirectories(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := MakeDirectories(dir, 0o700); err != nil {
+		t.Errorf("MakeDirectories of a directory that is there = %v", err)
+	}
+	if info, err := os.Lstat(dir); err != nil || !info.IsDir() || info.Mode().Perm()&0o077 != 0 {
+		t.Fatalf("MakeDirectories made %v (%v), want a private directory", info, err)
+	}
+	file := write(t, filepath.Join(dir, "file"), []byte("kept"))
+	if err := MakeDirectories(file, 0o700); err == nil || err.Error() != file+" is a file" {
+		t.Errorf("MakeDirectories over a file = %v, want the refusal %q", err, file+" is a file")
+	}
+	opened, err := OpenFile(file, unix.O_RDONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = opened.Close()
+	if info, err := StatFile(file); err != nil || info.Size() != 4 {
+		t.Errorf("StatFile = %v, %v, want the 4 bytes of the file", info, err)
+	}
+	other := link(t, file, filepath.Join(dir, "other"))
+	if err := Remove(other); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(file); err != nil {
+		t.Errorf("Remove of a symlink removed what it points to: %v", err)
+	}
+	write(t, filepath.Join(dir, "a-first"), nil)
+	if names, err := ReadNames(dir); err != nil || !slices.Equal(names, []string{"a-first", "file"}) {
+		t.Errorf("ReadNames = %q, %v, want the names in order", names, err)
+	}
+	directory, err := OpenDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer directory.Close()
+	if directory.Name() != dir {
+		t.Errorf("OpenDir gave the name %s, want %s", directory.Name(), dir)
+	}
+	if names, err := ReadNamesAt(int(directory.Fd()), ".", dir); err != nil || !slices.Equal(names, []string{"a-first", "file"}) {
+		t.Errorf("ReadNamesAt = %q, %v, want the names in order", names, err)
+	}
+	if err := Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := StatFile(file); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("StatFile of a removed file = %v, want fs.ErrNotExist", err)
+	}
+}
+
+func TestATemporaryFileIsNewAndPrivateInTheDirectoryThatIsOpen(t *testing.T) {
+	t.Parallel()
+	root := realTempDir(t)
+	dir := filepath.Join(root, "dir")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dirfd, name, err := Walk(filepath.Join(dir, "x"))
+	if err != nil || name != "x" {
+		t.Fatalf("Walk = %q, %v", name, err)
+	}
+	defer CloseWalked(dirfd)
+	moved := filepath.Join(root, "moved")
+	if err := os.Rename(dir, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for range 2 {
+		file, err := CreateTemp(dirfd, dir, "state.json.new.")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = file.Close()
+		base := filepath.Base(file.Name())
+		if !strings.HasPrefix(base, "state.json.new.") || len(base) == len("state.json.new.") || filepath.Dir(file.Name()) != dir {
+			t.Errorf("CreateTemp named its file %s", file.Name())
+		}
+		info, err := os.Lstat(filepath.Join(moved, base))
+		if err != nil || info.Mode().Perm() != 0o600 {
+			t.Errorf("the file is %v (%v) in the directory that is open, want one that only its owner reads", info, err)
+		}
+		names = append(names, base)
+	}
+	if names[0] == names[1] {
+		t.Errorf("two files have the name %s", names[0])
+	}
+	if left, err := os.ReadDir(dir); err != nil || len(left) != 0 {
+		t.Errorf("the directory now at the path has %v (%v), want nothing", left, err)
+	}
+}
+
+func TestFindBelowCountsTheDirectoryThatHoldsTheFile(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, path, err string
+		build           func(t *testing.T, dir, elsewhere string)
+	}{
+		{name: "a directory that is not there", build: func(*testing.T, string, string) {}},
+		{name: "a symlink before the directory that holds the file", path: "DIR/b/name", build: func(t *testing.T, dir, elsewhere string) {
+			if err := os.MkdirAll(filepath.Join(dir, "b"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			write(t, filepath.Join(dir, "b", "name"), []byte("kept"))
+			link(t, elsewhere, filepath.Join(dir, "a"))
+		}},
+		{name: "a symlink and a plain file below the directory", err: "DIR/a is a symlink", build: func(t *testing.T, dir, elsewhere string) {
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			link(t, elsewhere, filepath.Join(dir, "a"))
+			write(t, filepath.Join(dir, "b"), []byte("kept"))
+		}},
+		{name: "a fifo at the name", err: "DIR/a/name is a fifo", build: func(t *testing.T, dir, _ string) {
+			if err := os.MkdirAll(filepath.Join(dir, "a"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Mkfifo(filepath.Join(dir, "a", "name"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "a directory that is a symlink", err: "DIR is a symlink", build: func(t *testing.T, dir, elsewhere string) {
+			if err := os.Mkdir(filepath.Join(elsewhere, "a"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			write(t, filepath.Join(elsewhere, "a", "name"), []byte("apart"))
+			link(t, elsewhere, dir)
+		}},
+		{name: "a directory that is a file", err: "DIR is no directory", build: func(t *testing.T, dir, _ string) {
+			write(t, dir, []byte("kept"))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir, elsewhere := filepath.Join(realTempDir(t), "dir"), t.TempDir()
+			write(t, filepath.Join(elsewhere, "name"), []byte("apart"))
+			tc.build(t, dir, elsewhere)
+			path, err := FindBelow(dir, "name")
+			text := ""
+			if err != nil {
+				text = strings.ReplaceAll(err.Error(), dir, "DIR")
+			}
+			if strings.ReplaceAll(path, dir, "DIR") != tc.path || text != tc.err {
+				t.Errorf("FindBelow = %q, %v, want %q, %q", path, err, tc.path, tc.err)
+			}
+		})
+	}
+}
+
+func realTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }

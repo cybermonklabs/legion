@@ -8,11 +8,15 @@ ln -s "$TEST_SRCDIR/$BUN_TMPDIR_TEST_BUN" "$runfiles/bun"
 runner="$TEST_SRCDIR/_main/bazel/bun/runner.sh"
 
 cat > "$runfiles/_main/pkg/tmpdir-probe.ts" <<'EOF'
-import { rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, rmSync, writeFileSync } from 'node:fs';
 const [status, leave] = process.argv.slice(2);
 writeFileSync(process.env.CASE_TMPDIR_SEEN, process.env.TMPDIR);
 writeFileSync(`${process.env.TMPDIR}/probe-leftover`, '');
-if (leave !== 'leave') rmSync(`${process.env.TMPDIR}/probe-leftover`);
+if (leave === undefined) rmSync(`${process.env.TMPDIR}/probe-leftover`);
+if (leave === 'leave-more') {
+  for (const name of ['a', 'b', 'c\n']) writeFileSync(`${process.env.TMPDIR}/${name.repeat(60)}`, '');
+}
+if (leave === 'leave-unreadable') chmodSync(process.env.TMPDIR, 0);
 process.exit(Number(status));
 EOF
 roots=$scratch/roots
@@ -20,6 +24,7 @@ root=$roots/client-tmp
 mkdir -p "$root"
 printf kept > "$root/sentinel"
 
+strict=--tmpdir-left-empty
 tmpdir_run() (
   want=$1 name=$2 tmpdir=$3
   shift 3
@@ -27,7 +32,7 @@ tmpdir_run() (
   mkdir "$TEST_TMPDIR"
   cd "$roots"
   status=0
-  env "$tmpdir" bash "$runner" bun - pkg --tmpdir-left-empty -- bun tmpdir-probe.ts "$@" > "$scratch/$name.log" 2>&1 || status=$?
+  env "$tmpdir" bash "$runner" bun - pkg ${strict:+"$strict"} -- bun tmpdir-probe.ts "$@" > "$scratch/$name.log" 2>&1 || status=$?
   if [ "$status" != "$want" ]; then
     printf '%s: the runner exited %s, not %s:\n' "$name" "$status" "$want" >&2
     cat "$scratch/$name.log" >&2
@@ -74,6 +79,61 @@ ran_in unset /tmp
 tmpdir_run 0 empty TMPDIR= 0
 ran_in empty /tmp
 
+real_rm=$(type -P rm)
+export REAL_RM=$real_rm REMOVALS_TO_REFUSE=$scratch/removals-to-refuse
+mkdir "$scratch/rm-bin"
+cat > "$scratch/rm-bin/rm" <<'EOF'
+#!/usr/bin/env bash
+left=$(cat "$REMOVALS_TO_REFUSE")
+if [ "$left" -gt 0 ]; then
+  printf '%s' "$((left - 1))" > "$REMOVALS_TO_REFUSE"
+  echo "rm: cannot remove '${!#}': Directory not empty" >&2
+  exit 1
+fi
+exec "$REAL_RM" "$@"
+EOF
+chmod +x "$scratch/rm-bin/rm"
+still_held() {
+  local seen said
+  seen=$(cat "$scratch/$1.seen")
+  said=$(grep -F 'could not remove' "$scratch/$1.log") || said=
+  if [ ! -d "$seen" ] || [[ $said != *"$seen"*"it holds: $2" || $said == *$'\n'* ]]; then
+    printf '%s: the runner did not say in one line that %s is left and holds "%s":\n' "$1" "$seen" "$2" >&2
+    cat "$scratch/$1.log" >&2
+    exit 1
+  fi
+  chmod u+rwx "$seen"
+  "$real_rm" -rf -- "$seen"
+}
+repeated() { printf "$1%.0s" $(seq 60); }
+search_path=$PATH
+printf 2 > "$REMOVALS_TO_REFUSE"
+PATH=$scratch/rm-bin:$PATH
+tmpdir_run 0 removed-late "TMPDIR=$root" 0
+ran_in removed-late "$root"
+kept removed-late
+if grep -F 'could not remove' "$scratch/removed-late.log"; then
+  echo 'removed-late: the runner removed the directory and still said that it could not' >&2
+  exit 1
+fi
+printf 1000 > "$REMOVALS_TO_REFUSE"
+tmpdir_run 1 never-removed "TMPDIR=$root" 0
+still_held never-removed ''
+printf 1000 > "$REMOVALS_TO_REFUSE"
+strict= tmpdir_run 0 never-removed-allowed "TMPDIR=$root" 0 leave
+still_held never-removed-allowed '"probe-leftover"'
+printf 1000 > "$REMOVALS_TO_REFUSE"
+tmpdir_run 7 never-removed-failure "TMPDIR=$root" 7 leave-more
+still_held never-removed-failure "\"$(repeated a)\", \"$(repeated b)\", \"$(repeated 'c\\n')\", \"probe-leftover\""
+kept never-removed
+PATH=$search_path
+if [ "$(id -u)" = 0 ]; then
+  echo 'unreadable, locked: root reads and writes a directory whatever its mode, so these cases need an unprivileged user' >&2
+  exit 1
+fi
+tmpdir_run 1 unreadable "TMPDIR=$root" 0 leave-unreadable
+still_held unreadable 'an unreadable directory'
+
 refused relative client-tmp
 kept relative
 refused absent "$roots/absent"
@@ -81,10 +141,6 @@ refused absent "$roots/absent"
 printf file > "$roots/plain"
 refused plain "$roots/plain"
 [ "$(cat "$roots/plain")" = file ] || { echo 'plain: the runner changed the file it refused as TMPDIR' >&2; exit 1; }
-if [ "$(id -u)" = 0 ]; then
-  echo 'locked: root writes a directory whatever its mode, so this case needs an unprivileged user' >&2
-  exit 1
-fi
 mkdir "$roots/locked"
 chmod a-w "$roots/locked"
 refused locked "$roots/locked"

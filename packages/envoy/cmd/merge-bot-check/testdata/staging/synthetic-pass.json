@@ -1,5 +1,19 @@
 {
+  "bot": {
+    "login": "legion-implementer[bot]",
+    "id": 343353655
+  },
   "synthetic": true,
+  "actions": {
+    "workflow": "ci.yaml",
+    "verdictJob": "ci-ok",
+    "singleJob": "ci",
+    "skippedJobs": ["prepare-packages", "package-part"],
+    "failedTargetsStep": "Judge this leg",
+    "buildStep": "Build and test",
+    "setupSteps": ["Set up job", "Initialize containers", "Run actions/checkout"],
+    "singleSetupSteps": ["Set up job", "Run actions/checkout", "Run ./.github/actions/setup-bazel"]
+  },
   "repo": "acme/widgets",
   "expected_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   "run": {
@@ -16,55 +30,59 @@
     "conclusion": "success"
   },
   "latest_attempt": 1,
+  "jobs_total_count": 6,
   "jobs": [
     {
       "id": 1,
       "name": "targets",
       "status": "completed",
       "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/101"
-    },
-    {
-      "id": 3,
-      "name": "private-names",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/103"
+      "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/101",
+      "steps": [{ "name": "Set up job", "status": "completed", "conclusion": "success", "number": 1 }, { "name": "Select affected targets", "status": "completed", "conclusion": "success", "number": 2 }, { "name": "Complete job", "status": "completed", "conclusion": "success", "number": 3 }]
     },
     {
       "id": 4,
       "name": "ci-ok",
       "status": "completed",
       "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/104"
+      "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/104",
+      "steps": [{ "name": "Set up job", "status": "completed", "conclusion": "success", "number": 1 }, { "name": "Judge jobs", "status": "completed", "conclusion": "success", "number": 2 }, { "name": "Complete job", "status": "completed", "conclusion": "success", "number": 3 }]
     },
     {
       "id": 5,
       "name": "envoy-go / envoy-go (leg 1)",
       "status": "completed",
       "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/105"
+      "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/105",
+      "steps": [{ "name": "Set up job", "status": "completed", "conclusion": "success", "number": 1 }, { "name": "Run Go tests", "status": "completed", "conclusion": "success", "number": 2 }, { "name": "Complete job", "status": "completed", "conclusion": "success", "number": 3 }]
     },
     {
       "id": 6,
       "name": "test-arm64 (1)",
       "status": "completed",
       "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/106"
+      "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/106",
+      "steps": [{ "name": "Build and test", "status": "completed", "conclusion": "success", "number": 1 }]
     },
     {
       "id": 7,
       "name": "test-arm64 (2)",
       "status": "completed",
       "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/107"
+      "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/107",
+      "steps": [{ "name": "Build and test", "status": "completed", "conclusion": "success", "number": 1 }]
     },
     {
       "id": 8,
       "name": "test-x86_64 (1)",
       "status": "completed",
       "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/108"
+      "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/108",
+      "steps": [
+        { "name": "Set up job", "status": "completed", "conclusion": "success", "number": 1 },
+        { "name": "Build and test", "status": "completed", "conclusion": "success", "number": 2 },
+        { "name": "Complete job", "status": "completed", "conclusion": "success", "number": 3 }
+      ]
     }
   ],
   "caches": {

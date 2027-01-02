@@ -1,13 +1,13 @@
 import type { RefObject } from "react";
+import { type KeyboardWrites, useKeyboardFrame } from "../../hooks/useKeyboardFit";
 import { putTheBoxAt } from "../doc/readers-place";
 import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
-import { type KeyboardWrites, useKeyboardFrame } from "../shell/useKeyboardFit";
 import { atLiveEnd, restoreKeyboardLiveEnd } from "./use-live-follow";
 
 const KEYBOARD_MIN_HEIGHT = 150;
 
 export const KEYBOARD_VIEW_CLASSES =
-  "group/live data-[keyboard=up]:fixed data-[keyboard=up]:inset-x-0 data-[keyboard=up]:z-10 data-[keyboard=up]:px-6 data-[keyboard=up]:py-2";
+  "group/live data-[keyboard=up]:fixed data-[keyboard=up]:inset-x-0 data-[keyboard=up]:px-6 data-[keyboard=up]:py-2";
 
 export const HIDDEN_WITH_KEYBOARD = "group-data-[keyboard=up]/live:hidden";
 

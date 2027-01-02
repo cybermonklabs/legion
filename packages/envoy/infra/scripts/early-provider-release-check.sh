@@ -98,7 +98,7 @@ while [ "$#" -gt 0 ]; do
 		if [ "$1" = --out ]; then out=$2; else staged=$2; fi
 		shift 2
 		;;
-	*) refuse "unknown argument $1 (scripts/e2e/docs/early-provider-release-check.md says what it takes)" ;;
+	*) refuse "unknown argument $1" ;;
 	esac
 done
 
@@ -106,7 +106,7 @@ missing=""
 for input in EARLY_PROVIDER_RELEASE EARLY_PROVIDER_MERGE_COMMIT EARLY_PROVIDER_ENVOY_IMAGE; do
 	[ -n "${!input:-}" ] || missing="$missing $input"
 done
-[ -z "$missing" ] || refuse "required inputs not set:$missing (scripts/e2e/docs/early-provider-release-check.md says what each is)"
+[ -z "$missing" ] || refuse "required inputs not set:$missing"
 tag=$EARLY_PROVIDER_RELEASE
 merge_commit=$EARLY_PROVIDER_MERGE_COMMIT
 image=$EARLY_PROVIDER_ENVOY_IMAGE

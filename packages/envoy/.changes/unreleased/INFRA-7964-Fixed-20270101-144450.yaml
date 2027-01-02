@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The merge bot no longer takes a pull request that it landed into its next group, and no longer starts a land staging that its landing would refuse because `main` moved. After a landing, the window can judge again before it reads the merge: its read still holds the landed pull request open and ready, on the old `main`. The bot now leaves out each head that its merge journal holds with a merge commit, with GitHub's reply to its merge call, or as merged, and it starts no staging with such a head. In land mode it reads `main` just before it starts a staging, and starts none where `main` moved from the group's base to another tree.
+time: 2027-01-01T14:44:50Z
+custom:
+  Issue: INFRA-7964

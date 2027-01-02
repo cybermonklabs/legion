@@ -1,4 +1,11 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import type {
+  Agent,
+  AskRead,
+  IssueCollaborators,
+  IssueReferenceSummary,
+  MyReplyRow,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -6,13 +13,6 @@ import { MemoryRouter } from "react-router-dom";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
-import type {
-  Agent,
-  AskRead,
-  IssueCollaborators,
-  IssueReferenceSummary,
-  MyReplyRow,
-} from "../../api/types";
 import { DismissControl, RowDismissContext } from "../inbox/DismissControl";
 import { ThreadTitle } from "../inbox/ThreadTitle";
 import { MarkdownBody } from "./MarkdownBody";
@@ -755,7 +755,13 @@ test("a role neither the registry nor the record's issue's collaborators record 
         <MarkdownBody
           taskComments={WHOLE_TEXT}
           markdown={`Ask dispatch://role/${STOPPED_ROLE}.`}
-          source={{ document: null, id: "message-2", issue: undefined, kind: "message" }}
+          source={{
+            authorKind: undefined,
+            document: null,
+            id: "message-2",
+            issue: undefined,
+            kind: "message",
+          }}
         />
       </div>
     </>,

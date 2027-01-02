@@ -1,7 +1,17 @@
 import { expect, spyOn, test } from "bun:test";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { type KeyboardEvent, useState } from "react";
-import { Listbox, ListboxOption, ListboxSearch } from "./index";
+import {
+  Button,
+  Listbox,
+  ListboxFoot,
+  ListboxGroup,
+  ListboxHead,
+  ListboxNote,
+  ListboxOption,
+  ListboxRow,
+  ListboxSearch,
+} from "./index";
 
 const ROWS = ["api", "docs", "web"];
 
@@ -148,6 +158,117 @@ test("a held option says so and its mark and words stay", () => {
     expect(held.getAttribute("aria-disabled")).toBe("true");
     expect(held.textContent).toBe("Nobody");
     expect(checked(held)).toBe(true);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an option's shortcut stands at its end, is announced as its key and stays out of its name", () => {
+  const view = render(
+    <Listbox aria-label="Priority options">
+      <ListboxOption active={false} mark="check" selected={false}>
+        Unset
+      </ListboxOption>
+      <ListboxOption active={false} mark="check" selected={false} shortcut="0">
+        P0
+      </ListboxOption>
+      <ListboxOption active={false} detail="3" mark="check" selected={false} shortcut="1">
+        P1
+      </ListboxOption>
+      <ListboxOption active={false} aria-keyshortcuts="Alt+2" mark="check" selected={false}>
+        P2
+      </ListboxOption>
+    </Listbox>
+  );
+  try {
+    const keyed = screen.getByRole("option", { name: "P0" });
+    expect(keyed.getAttribute("aria-keyshortcuts")).toBe("0");
+    expect(keyed.lastElementChild?.textContent).toBe("0");
+    expect(screen.getByRole("option", { name: "Unset" }).hasAttribute("aria-keyshortcuts")).toBe(
+      false
+    );
+    expect(screen.getByRole("option", { name: "P1 3" }).lastElementChild?.textContent).toBe("31");
+    expect(screen.getByRole("option", { name: "P2" }).getAttribute("aria-keyshortcuts")).toBe(
+      "Alt+2"
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a row that holds a button of its own is an option, and says which one is active", () => {
+  render(
+    <Listbox aria-label="References">
+      <ListboxRow active>
+        CORE-1 <Button variant="ghost">Blocks</Button>
+      </ListboxRow>
+      <ListboxRow active={false} aria-disabled>
+        CORE-2
+      </ListboxRow>
+    </Listbox>
+  );
+  const [first, second] = screen.getAllByRole("option");
+  expect(first?.getAttribute("aria-selected")).toBe("true");
+  expect(first?.hasAttribute("data-active")).toBe(true);
+  expect(first?.contains(screen.getByRole("button", { name: "Blocks" }))).toBe(true);
+  expect(second?.getAttribute("aria-selected")).toBe("false");
+  expect(second?.hasAttribute("data-active")).toBe(false);
+  expect(second?.getAttribute("aria-disabled")).toBe("true");
+});
+
+test("a grouped list names its groups, and a heading between them is no row", () => {
+  const view = render(
+    <Listbox aria-label="Search results" grouped>
+      <div aria-hidden="true" id="actions">
+        Actions
+      </div>
+      <ListboxGroup aria-labelledby="actions">
+        <ListboxRow active>Open issue</ListboxRow>
+      </ListboxGroup>
+      <ListboxGroup aria-label="Projects">
+        <ListboxRow active={false}>Core</ListboxRow>
+      </ListboxGroup>
+    </Listbox>
+  );
+  try {
+    const groups = screen.getAllByRole("group");
+    expect(groups).toHaveLength(2);
+    expect(screen.getByRole("group", { name: "Actions" })).toBe(groups[0] as HTMLElement);
+    expect(screen.getByRole("group", { name: "Projects" }).textContent).toBe("Core");
+    expect(screen.getAllByRole("option").map((row) => row.textContent)).toEqual([
+      "Open issue",
+      "Core",
+    ]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a picker's head names no second box, its notes are no rows and its foot is a button", () => {
+  const pressed: string[] = [];
+  const view = render(
+    <>
+      <ListboxHead htmlFor="search">
+        <ListboxSearch aria-controls="rows" aria-label="Search labels" id="search" />
+      </ListboxHead>
+      <Listbox aria-label="Labels options" id="rows">
+        <ListboxNote>No labels</ListboxNote>
+      </Listbox>
+      <ListboxNote failed id="why">
+        Labels did not load
+      </ListboxNote>
+      <ListboxFoot onClick={() => pressed.push("clear")}>Clear labels</ListboxFoot>
+    </>
+  );
+  try {
+    expect(screen.getAllByRole("combobox", { name: "Search labels" })).toHaveLength(1);
+    expect(screen.queryAllByRole("option").map(({ textContent }) => textContent)).toEqual([]);
+    expect(screen.getByRole("listbox").textContent).toBe("No labels");
+    expect(screen.getAllByRole("alert").map(({ id, textContent }) => [id, textContent])).toEqual([
+      ["why", "Labels did not load"],
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "Clear labels" }));
+    expect(pressed).toEqual(["clear"]);
   } finally {
     view.unmount();
   }

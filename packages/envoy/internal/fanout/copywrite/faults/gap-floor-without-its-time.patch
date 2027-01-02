@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
+--- a/packages/envoy/internal/fanout/copywrite/copywrite.go
++++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
+@@ -400,7 +400,7 @@
+ }
+ 
+ func (r *Result) reaches(m route.Message) bool {
+-	return r.number() >= m.Seq && (!r.isGap() || m.StoredAt <= r.At)
++	return r.number() >= m.Seq
+ }
+ 
+ func (r *Result) proves(req request) bool {

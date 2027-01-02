@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -21,7 +20,7 @@ func TestTheCensusHoldsADocumentsBlocksToWhatTheLogSaysOfThem(t *testing.T) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	block := func(id, project string, parties ...string) graphstore.Node {
 		return graphstore.Node{
-			Kind: refs.BlockNodeKind, ID: id, Supertag: refs.BlockNodeKind,
+			Type: graphstore.TypeBlock, ID: id,
 			Visibility: graphstore.VisibilityProject, State: graphstore.StateLive, Project: project, Parties: parties,
 			MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent,
 		}

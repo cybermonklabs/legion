@@ -10,8 +10,8 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
@@ -221,7 +221,7 @@ func TestOldestUnreadHeadAgeIsServedByEveryProcess(t *testing.T) {
 				insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq, raw_stream, received_at)
 				select $1, 1, $2, 'check_run', 1, '', 0, 'waits', stream_epoch, last_applied_seq + 1, $3, now() - interval '3 hours'
 				from ci_event_positions where durable = $4 and worker = 0`,
-				ciReconcileRepository, ciReconcileHeadSHA, cievidence.CopiesStream, bus.DispatchCICopiesPosition)
+				ciReconcileRepository, ciReconcileHeadSHA, cievidence.CopiesStream, envoybustest.DispatchCICopiesPosition)
 			if err != nil {
 				t.Fatalf("store a receipt that waits: %v", err)
 			}

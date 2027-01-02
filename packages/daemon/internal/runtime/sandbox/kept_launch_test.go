@@ -10,6 +10,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	k8stesting "k8s.io/client-go/testing"
@@ -42,7 +43,7 @@ func restartedOver(t *testing.T, g *rig, loc runtime.Locator, move func(*Options
 	r2 := secondRuntime(t, g, move)()
 	g.connectRunning(workerToken, loc.Sandbox.Generation)
 	g.eventually("the tester's launcher to report its child to the restarted daemon", func() bool {
-		state, connected := r2.launchers.state(workerToken, loc.Sandbox.PodUID)
+		state, connected := r2.launchers.State(workerToken, loc.Sandbox.PodUID)
 		return connected && state.Child != nil
 	})
 	return r2
@@ -409,7 +410,7 @@ func TestARelaunchReplacesACoveredPodWhoseRoundEndsAndKeepsItOtherwise(t *testin
 		if p := g.pod(old.Sandbox.Name); p == nil || string(p.UID) != fresh.Sandbox.PodUID {
 			t.Fatalf("live pod = %+v, want the Resume result %s", p, fresh.Sandbox.PodUID)
 		}
-		expectSteps(t, steps(t, g.writes(), old.Sandbox.Name), "suspend", "update secret", "write template", "run", "record addresses")
+		expectSteps(t, steps(t, g.writes(), old.Sandbox.Name), "evict pod", "suspend", "update secret", "write template", "run", "record addresses")
 		if want := []ghrepo.Repository{spec.Repository, spec.Repository}; !slices.Equal(asked, want) {
 			t.Fatalf("the hook received repositories %v, want %v", asked, want)
 		}
@@ -430,12 +431,29 @@ func TestARelaunchReplacesACoveredPodWhoseRoundEndsAndKeepsItOtherwise(t *testin
 		if want := []roundAsk{{token: workerToken, pod: old}}; !slices.Equal(asked, want) {
 			t.Errorf("the launch asked the daemon %+v, want %+v", asked, want)
 		}
-		expectSteps(t, steps(t, g.writes(), name), "suspend", "update secret", "write template", "run", "record addresses")
+		expectSteps(t, steps(t, g.writes(), name), "evict pod", "suspend", "update secret", "write template", "run", "record addresses")
 		if s := g.sandbox(name); s.Annotations[roundDisplacedAnnotation] != old || s.Annotations[displacedAnnotation] != old {
 			t.Errorf("the Sandbox names %q replaced by its round and %q displaced, want %s for both: the replacement is the round's own",
 				s.Annotations[roundDisplacedAnnotation], s.Annotations[displacedAnnotation], old)
 		}
 		startSent(t, g, 2)
+	})
+	t.Run("a refused eviction keeps the pod and waits for its round", func(t *testing.T) {
+		var asked []roundAsk
+		g := newRig(t, nil, withRoundPodEnds(true, nil, &asked))
+		sent := answerEvictions(g)
+		loc := g.spawn(workerSpec(t))
+		sent.refuse(apierrors.NewTooManyRequests("Cannot evict pod as it would violate the pod's disruption budget.", 10))
+		g.clearActions()
+		_, err := resume(t, g, loc)
+		var waiting *runtime.AwaitingPodRound
+		if !errors.As(err, &waiting) || waiting.Pod.Sandbox == nil || waiting.Pod.Sandbox.PodUID != loc.Sandbox.PodUID {
+			t.Fatalf("Resume under a disruption budget = %v, want a wait for the round of pod %s", err, loc.Sandbox.PodUID)
+		}
+		expectSteps(t, steps(t, g.writes(), loc.Sandbox.Name), "evict pod")
+		if p := g.pod(loc.Sandbox.Name); p == nil || string(p.UID) != loc.Sandbox.PodUID {
+			t.Errorf("the pod after the refused eviction is %+v, want %s kept", p, loc.Sandbox.PodUID)
+		}
 	})
 	t.Run("an error fails the launch", func(t *testing.T) {
 		refused := errors.New("the claims of the issue cannot be read")

@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The server setting `DISPATCH_CREATE_HELD_PLAN_FIELDS=on` lets an agent write a plan task's `role`, `agent`, `model`, `fixes_defect` and `attests` before the release that creates them for everybody.
+  It is off when unset, takes `on` and `off` alone, and needs the same value on every Dispatch process of a deployment.
+  While a server or an open page of `legion-envoy-v59.3.0` is left, keep it off: with it on, such a page turns read-only.
+time: 2026-12-31T02:30:00Z
+custom:
+  Issue: INFRA-7437

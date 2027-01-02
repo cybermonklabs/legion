@@ -4,6 +4,7 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -11,10 +12,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -91,23 +95,99 @@ func TestThreeCopiesOfARetractedAskShareTheOneAskTheFirstOpens(t *testing.T) {
 	})
 	settleCurrentGeneration(t, service, original)
 
-	var open []string
-	var shown map[string]string
-	pending := -1
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		open = openAsksUnder(t, service, "shared")
-		shown = map[string]string{}
+	testwait.Until(t, "one open ask under shared, on a copy that the other two name, and no settlement pending", func() (string, bool) {
+		open := openAsksUnder(t, service, "shared")
+		shown := map[string]string{}
 		for _, copy := range copies {
 			shown[copy] = asAgentReadsIt(t, service, copy)
 		}
-		pending = pendingSettlements(t, service)
-		if len(open) == 1 && pending == 0 && sharesOneAsk(t, service, copies, open[0], shown) {
-			return
-		}
-		time.Sleep(20 * time.Millisecond)
+		pending := pendingSettlements(t, service)
+		return fmt.Sprintf("open asks under shared = %v, pending settlements = %d; copies:\n%v", open, pending, shown),
+			len(open) == 1 && pending == 0 && sharesOneAsk(t, service, copies, open[0], shown)
+	})
+}
+
+func askUnderShared(t *testing.T, service *Service, question string, artifactID string) string {
+	t.Helper()
+	seedServiceText(t, service, artifactID, "Context\n\n:::ask{#shared urgency=\"med\" multiple=\"false\"}\n"+question+"\n:::\n")
+	settleCurrentGeneration(t, service, artifactID)
+	var id string
+	if err := service.store.Pool.QueryRow(context.Background(), `select id::text from asks where block_artifact_id = $1`, artifactID).Scan(&id); err != nil {
+		t.Fatalf("read the question of document %s: %v", artifactID, err)
 	}
-	t.Fatalf("open asks under shared = %v, pending settlements = %d, want one open ask on a copy that the other two name, none pending; copies:\n%v", open, pending, shown)
+	return id
+}
+
+func TestTheSourcesOfACopyAreTheQuestionsOfItsIssuesOtherDocuments(t *testing.T) {
+	t.Parallel()
+	service, first := newTestService(t)
+	deleted := createIssueDocument(t, service.store, 1, "# Deleted")
+	copied := createIssueDocument(t, service.store, 1, "# Copy")
+	want := []string{askUnderShared(t, service, "Which region?", first), askUnderShared(t, service, "Which zone?", deleted)}
+	askUnderShared(t, service, "Which rack?", copied)
+	askUnderShared(t, service, "Which row?", createIssueDocument(t, service.store, 2, "# Of another issue"))
+	ctx := context.Background()
+	if _, err := service.store.Pool.Exec(ctx, `
+		insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count) values ($1, now(), '{"kind":"user","id":"alice"}', 1)
+	`, deleted); err != nil {
+		t.Fatalf("delete a document: %v", err)
+	}
+	issue := "DOC-1"
+	query, ownerKey := copiedAskSourcesQuery(ctx, artifactOwner{IssueKey: &issue})
+	rows, err := service.store.Pool.Query(ctx, query, []string{"shared"}, copied, ownerKey)
+	if err != nil {
+		t.Fatalf("read the sources: %v", err)
+	}
+	got, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
+		values, err := row.Values()
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprint(values[0]), nil
+	})
+	if err != nil {
+		t.Fatalf("read the sources: %v", err)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the sources of the copy are %v, want %v: the questions of the first and of the deleted document", got, want)
+	}
+}
+
+func TestTheSourceOfACopyIsReadWithoutTheOtherDocumentsOfItsIssue(t *testing.T) {
+	t.Parallel()
+	service, original := newTestService(t)
+	askUnderShared(t, service, "Which region?", original)
+	copied := createIssueDocument(t, service.store, 1, "# Copy")
+	ctx := context.Background()
+	for _, seed := range []string{
+		`insert into issues (key, project_key, number, title, created_by, rank)
+			select 'DOC-' || n, 'DOC', n, 'Small', '{"kind":"user","id":"alice"}', 'V' || lpad(n::text, 6, '0') from generate_series(1001, 1800) n`,
+		`insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+			select 'DOC-' || n, 'DOC', 'small', 'small.md', 'doc', '{"kind":"user","id":"alice"}'::jsonb from generate_series(1001, 1800) n`,
+		`insert into asks (issue_key, block_artifact_id, block_id, author, question)
+			select issue_key, id, 'small', '{"kind":"user","id":"alice"}', 'Which size?' from artifacts where slug = 'small'`,
+		`insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+			select 'DOC-1', 'DOC', 'plain-' || n, 'plain.md', 'doc', '{"kind":"user","id":"alice"}'::jsonb from generate_series(1, 60) n`,
+		`analyze issues, artifacts, asks`,
+	} {
+		if _, err := service.store.Pool.Exec(ctx, seed); err != nil {
+			t.Fatalf("seed the documents: %v", err)
+		}
+	}
+	issue := "DOC-1"
+	query, ownerKey := copiedAskSourcesQuery(ctx, artifactOwner{IssueKey: &issue})
+	for _, mode := range []string{"force_generic_plan", "force_custom_plan"} {
+		plan := explainPage(t, service.store, mode, loopStatement{sql: query, args: []any{"{shared}", copied, ownerKey}})
+		if plan.root.ActualRows != 1 {
+			t.Errorf("under %s the copy has %v sources, want the one question of the first document", mode, plan.root.ActualRows)
+		}
+		if read, scans := plan.rowsRead("artifacts"); read > 5 {
+			t.Errorf("under %s the read of one copy's source reads %v documents in %v, want at most 5 of the issue's 62", mode, read, scans)
+		}
+		if read, scans := plan.rowsRead("asks"); read > 1 {
+			t.Errorf("under %s the read of one copy's source reads %v questions in %v, want the issue's only one of the 801", mode, read, scans)
+		}
+	}
 }
 
 func sharesOneAsk(t *testing.T, service *Service, copies []string, opener string, shown map[string]string) bool {
@@ -141,22 +221,16 @@ func settlementBarrier(t *testing.T, service *Service, n int) func(string) {
 		mu.Lock()
 		arrived++
 		mu.Unlock()
-		deadline := time.Now().Add(10 * time.Second)
-		for time.Now().Before(deadline) {
-			waiting, err := storetest.CountLockWaits(context.Background(), service.store, copyLockWait)
-			if err != nil {
-				t.Errorf("count the settlements waiting on the copy lock: %v", err)
-				return
-			}
+		var unread error
+		if err := testwait.InHelper(t.Name(), "every settlement to reach the barrier or the copy lock", func() bool {
+			var waiting int
+			waiting, unread = storetest.CountLockWaits(context.Background(), service.store, copyLockWait)
 			mu.Lock()
-			reached := arrived
-			mu.Unlock()
-			if reached+waiting >= n {
-				return
-			}
-			time.Sleep(2 * time.Millisecond)
+			defer mu.Unlock()
+			return unread != nil || arrived+waiting >= n
+		}); err != nil || unread != nil {
+			t.Errorf("settlements never all reached the barrier or the copy lock: %v", errors.Join(err, unread))
 		}
-		t.Errorf("settlements never all reached the barrier or the copy lock")
 	}
 }
 

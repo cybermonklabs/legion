@@ -240,18 +240,16 @@ func writeProjectCensus(w io.Writer, kinds []ProjectKindReport) {
 	}
 }
 
-func ProjectComplete(ctx context.Context, q store.Queryer) ([]string, error) {
-	return projectIncomplete(ctx, q, nil)
-}
-
 const (
 	backfillCure = "; run envoy-dispatch backfill-graph-store"
 	differsCure  = "; no command cures it: compare the row with its node"
 	refusedCure  = "; no command cures it: the row names a party the store refuses, one empty or holding white space"
-	orphanedCure = "; no in-band cure, unless an older build's removal made it during a two-build roll: this build's block-index tick then states that node gone"
+	orphanedCure = "; no in-band cure, unless an older build's removal made it during a two-build roll: this build's object pass then states that node gone"
 )
 
-func projectIncomplete(ctx context.Context, q store.Queryer, limit *int) ([]string, error) {
+// ProjectIncomplete names each row whose node lacks the row's project or parties, with its cure: the
+// first limit of them, or every one where limit is nil.
+func ProjectIncomplete(ctx context.Context, q store.Queryer, limit *int) ([]string, error) {
 	rows, err := q.Query(ctx, scopedRowsSQL+classedRows+`
 		select kind, id, class, refused
 		from classed

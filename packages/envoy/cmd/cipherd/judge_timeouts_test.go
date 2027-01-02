@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"flag"
 	"io"
 	"maps"
 	"net/http"
@@ -21,18 +20,8 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
-
-// logTestTimeout prints the -test.timeout this test binary got. The entry16 startup-aggregate
-// controls require the line: it shows that their mutant run ends at the timeout they set.
-func logTestTimeout(t *testing.T) {
-	t.Helper()
-	t.Logf("test.timeout=%s", flag.Lookup("test.timeout").Value)
-}
-
-type judgeRoundTrip func(*http.Request) (*http.Response, error)
-
-func (f judgeRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 type judgeRecordingClock struct {
 	clock.Clock
@@ -73,7 +62,7 @@ func (b *judgePendingBody) Close() error { b.closed.Store(true); return nil }
 
 func TestJudgeHTTPKeepsNilProductionAndArmedBodyLifetimes(t *testing.T) {
 	t.Parallel()
-	base := judgeRoundTrip(func(*http.Request) (*http.Response, error) { return nil, errors.New("not called") })
+	base := roundtrip.Func(func(*http.Request) (*http.Response, error) { return nil, errors.New("not called") })
 	for _, transport := range []http.RoundTripper{nil, base} {
 		client := judgeHTTP(transport, nil)
 		if client.Timeout != 10*time.Second || (client.Transport == nil) != (transport == nil) || client.CheckRedirect(nil, nil) != http.ErrUseLastResponse {
@@ -86,7 +75,7 @@ func TestJudgeHTTPKeepsNilProductionAndArmedBodyLifetimes(t *testing.T) {
 			timers := &judgeRecordingClock{Clock: fake}
 			body := &judgePendingBody{reading: make(chan struct{})}
 			failed := errors.New("Dispatch unavailable")
-			transport := judgeRoundTrip(func(r *http.Request) (*http.Response, error) {
+			transport := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 				body.ctx = r.Context()
 				if end == "transport error" {
 					return nil, failed
@@ -99,7 +88,7 @@ func TestJudgeHTTPKeepsNilProductionAndArmedBodyLifetimes(t *testing.T) {
 			}
 			parent, cancel := context.WithCancel(testwait.Context(t))
 			defer cancel()
-			req, err := http.NewRequestWithContext(parent, http.MethodGet, "https://dispatch.example/api/v1/issues/EX-42", nil)
+			req, err := http.NewRequestWithContext(parent, http.MethodGet, "https://dispatch.example/api/v2/issues/EX-42", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -152,7 +141,7 @@ func TestTheColdJudgeTradeUsesBothHTTPArmsAndTheSenderClock(t *testing.T) {
 		t.Fatal(err)
 	}
 	entered := make(chan context.Context, 1)
-	exchange := judgeRoundTrip(func(r *http.Request) (*http.Response, error) {
+	exchange := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		_ = r.Body.Close()
 		entered <- r.Context()
 		<-r.Context().Done()
@@ -224,7 +213,6 @@ func TestStartupAndAccessUseTheSameClockAndRequestedBounds(t *testing.T) {
 
 func TestStartupAggregateBoundsTheJudgePhaseAndHonorsEarlierParents(t *testing.T) {
 	t.Parallel()
-	logTestTimeout(t)
 	for _, parentFirst := range []bool{false, true} {
 		t.Run(map[bool]string{false: "aggregate", true: "earlier parent"}[parentFirst], func(t *testing.T) {
 			fake := clocktest.Held()
@@ -234,7 +222,7 @@ func TestStartupAggregateBoundsTheJudgePhaseAndHonorsEarlierParents(t *testing.T
 			if err != nil {
 				t.Fatal(err)
 			}
-			dispatch.reader.HTTP = &http.Client{Transport: judgeRoundTrip(func(r *http.Request) (*http.Response, error) {
+			dispatch.reader.HTTP = &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 				entered <- r.Context()
 				<-r.Context().Done()
 				return nil, r.Context().Err()
@@ -278,7 +266,7 @@ func TestNilStartupKeepsItsEightySecondContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dispatch.reader.HTTP = &http.Client{Transport: judgeRoundTrip(func(r *http.Request) (*http.Response, error) {
+	dispatch.reader.HTTP = &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		deadline, _ = r.Context().Deadline()
 		return nil, errors.New("no Dispatch answer")
 	})}
@@ -296,10 +284,10 @@ func TestAccessAccountReadsRunWithNoGiveUpSet(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]int{
-		"GET /api/v1/issues/EX-42":                     1,
-		"GET /api/v1/issues/EX-42/artifacts/spec/text": 1,
-		"GET /api/v1/asks/" + ask:                      1,
-		"GET /api/v1/projects/EX/membership":           1,
+		"GET /api/v2/issues/EX-42":           1,
+		"GET /api/v2/issues/EX-42/artifacts": 1,
+		"GET /api/v2/asks/" + ask:            1,
+		"GET /api/v2/projects/EX/membership": 1,
 	}
 	ctx := testwait.Context(t)
 	testwait.Until(t, "one startup check to ask Dispatch once for each access-account read", func() (map[string]int, bool) {
@@ -330,14 +318,14 @@ func TestAccessBodyRemainsArmedUntilItIsReadAndClosed(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.Held()
 	body := &judgePendingBody{reading: make(chan struct{})}
-	client := judgeHTTP(judgeRoundTrip(func(r *http.Request) (*http.Response, error) {
+	client := judgeHTTP(roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		body.ctx = r.Context()
 		return &http.Response{StatusCode: http.StatusUnauthorized, Header: make(http.Header), Body: body, Request: r}, nil
 	}), fake)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		judgeAccessAccountStatus(testwait.Context(t), client, "https://dispatch.example/api/v1/issues/EX-42", "access-token")
+		judgeAccessAccountStatus(testwait.Context(t), client, "https://dispatch.example/api/v2/issues/EX-42", "access-token")
 	}()
 	testwait.Receive(t, "the access-account body read", body.reading)
 	if body.ctx.Err() != nil || len(fake.Armed()) != 1 {
@@ -355,12 +343,12 @@ func TestArmedJudgeHTTPRefusesRedirectsAndReleasesTheBody(t *testing.T) {
 	fake := clocktest.Held()
 	body := &judgePendingBody{reading: make(chan struct{})}
 	calls := 0
-	client := judgeHTTP(judgeRoundTrip(func(r *http.Request) (*http.Response, error) {
+	client := judgeHTTP(roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		calls++
 		body.ctx = r.Context()
 		return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {"https://elsewhere.example/credential"}}, Body: body, Request: r}, nil
 	}), fake)
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "https://dispatch.example/api/v1/issues/EX-42", nil)
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "https://dispatch.example/api/v2/issues/EX-42", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -392,7 +380,6 @@ func (c judgeAggregateClock) WithTimeout(ctx context.Context, bound time.Duratio
 
 func TestTheStartupAggregateStillOwnsTheAccessAccountPhase(t *testing.T) {
 	t.Parallel()
-	logTestTimeout(t)
 	fake := clocktest.Held()
 	entered := make(chan struct{}, 4)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

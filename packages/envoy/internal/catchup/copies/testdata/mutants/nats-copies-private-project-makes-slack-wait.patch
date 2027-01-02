@@ -1,0 +1,24 @@
+# nats-copies-private-project-makes-slack-wait: the first private project, and a list that cannot be read, make each copy from Slack wait, and all mail behind it.
+# package: ./internal/catchup/copies/
+# must fail: TestACopyFromSlackIsOfNoProject/a_private_project
+# must fail: TestACopyFromSlackIsOfNoProject/a_private_project_and_a_thread
+# must fail: TestACopyFromSlackIsOfNoProject/a_private_project_and_a_text_that_was_too_large
+# must fail: TestACopyFromSlackIsOfNoProject/a_private_project_and_no_word_of_the_member
+# must fail: TestACopyFromSlackIsOfNoProject/a_private_project_and_a_full_member
+# must fail: TestACopyFromSlackIsOfNoProject/list_unread
+# must fail: TestACopyFromSlackIsOfNoProject/list_partial
+# must fail: TestAHandedOverMessageIsOfTheProjectOfItsFirstSubject/from_Slack
+# must fail: TestAHandedOverMessageIsOfTheProjectOfItsFirstSubject/from_Slack_as_a_limited_member
+# must fail: TestAHandedOverMessageIsOfTheProjectOfItsFirstSubject/from_Slack_as_a_limited_member_with_every_right
+# must fail: TestAHandedOverMessageIsOfTheProjectOfItsFirstSubject/from_Slack_as_a_limited_member_while_the_list_is_unread
+--- a/packages/envoy/internal/catchup/copies/judge.go
++++ b/packages/envoy/internal/catchup/copies/judge.go
+@@ -72,7 +72,7 @@
+ 	frame, _ := copyrules.ReadStoredFrame(subject, []byte(e.Body.Body))
+ 	copied := visible.CopyOf(frame, first)
+ 	copied.OriginUnknown, copied.TooLarge = !firstKnown, e.Header.Kind == native.SessionMailCopyKindTooLarge
+-	copied.Projects, copied.ProjectsKnown, copied.TopicClosed = projectsOf(e), true, v.closes(subject)
++	copied.Projects, copied.ProjectsKnown, copied.TopicClosed = projectsOf(e), contracts.VisibilityEventFamily(first) != contracts.SlackEvents || v.Private.State == visible.ListWhole && len(v.Private.Projects) == 0, v.closes(subject)
+ 	copied.Login, copied.SourceProjects = e.Body.ProtectedProjects.Login, e.Body.SourceProjects
+ 	verdict := visible.Judge(v.Reader, v.Private, copied)
+ 	switch verdict.Answer {

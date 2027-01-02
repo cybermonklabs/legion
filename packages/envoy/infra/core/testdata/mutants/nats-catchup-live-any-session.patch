@@ -1,0 +1,15 @@
+# nats-catchup-live-any-session: a session's grant subscribes the live names of every session, so it hears another session's mail.
+# package: ./infra/core/
+# must fail: TestOnlyStoredMailboxFramesReachTheirSession/first-hold/production
+# must fail: TestOnlyStoredMailboxFramesReachTheirSession/containment/production
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -778,7 +778,7 @@
+ 	// Not in liveView: Host has the rights of SessionPattern, and a machine's login must not read or
+ 	// answer the viewers of every session.
+ 	grant.Publish = append(grant.Publish, acprelay.Subject(sessionID, "up.*"))
+-	grant.Subscribe = append(grant.Subscribe, acprelay.Subject(sessionID, "open"), acprelay.Subject(sessionID, "down.*"))
++	grant.Subscribe = append(grant.Subscribe, acprelay.Subject(sessionID, "open"), acprelay.Subject(sessionID, "down.*"), native.SessionLivePrefix+">")
+ 	return grant
+ }
+ 

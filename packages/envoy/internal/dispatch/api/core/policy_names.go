@@ -4,20 +4,12 @@ type (
 	//go:fix inline
 	CallerRule = Caller
 	//go:fix inline
-	callerKind = CallerKind
-	//go:fix inline
-	writeScope = WriteScope
-	//go:fix inline
 	IdRoute = IDRoute
 	//go:fix inline
 	RouteScopeSet = Scopes
 
 	//go:fix inline
 	ReadEntry = Read
-	//go:fix inline
-	routeVersions = Versions
-	//go:fix inline
-	resourceKind = ResourceKind
 	//go:fix inline
 	PositionFieldForAPI = PositionField
 	//go:fix inline
@@ -32,20 +24,15 @@ type (
 	AuthorityWhereForAPI = AuthorityWhere
 	//go:fix inline
 	AuthorityRuleForAPI = AuthorityRule
-	//go:fix inline
-	ProjectPathForAPI = ProjectPath
+
 	//go:fix inline
 	SightClassForAPI = SightClass
 	//go:fix inline
-	documentOwnerKind = DocumentOwnerKind
+	DocumentOwnerKindForAPI = DocumentOwnerKind
 	//go:fix inline
 	CliBinding = CLIBinding
 	//go:fix inline
-	dataCheck = DataCheck
-	//go:fix inline
 	DelegationWriteForAPI = DelegationWrite
-	//go:fix inline
-	scopeRule = ScopeRule
 
 	//go:fix inline
 	RouteAnswer = StatusBody
@@ -100,8 +87,6 @@ const (
 	CallerStepWriterForAPI = CallerStepWriter
 	//go:fix inline
 	CallerProjectDaemonForAPI = CallerProjectDaemon
-	//go:fix inline
-	callerPageOrBrokerToken = CallerPageOrBrokerToken
 	//go:fix inline
 	CallerExclusionRosterReaderForAPI = CallerExclusionRosterReader
 	//go:fix inline
@@ -195,8 +180,6 @@ const (
 	KindStreamForAPI = KindStream
 
 	//go:fix inline
-	DefaultListLimitForAPI = DefaultListLimit
-	//go:fix inline
 	MaxListLimitForAPI = MaxListLimit
 
 	//go:fix inline
@@ -215,12 +198,10 @@ const (
 
 	//go:fix inline
 	ProjectPathNoneForAPI = ProjectPathNone
-	//go:fix inline
-	ProjectPathIssueForAPI = ProjectPathIssue
+
 	//go:fix inline
 	ProjectPathProjectForAPI = ProjectPathProject
-	//go:fix inline
-	ProjectPathArtifactForAPI = ProjectPathArtifact
+
 	//go:fix inline
 	ProjectPathAskForAPI = ProjectPathAsk
 	//go:fix inline

@@ -25,7 +25,7 @@ import {
   SESSION,
   useAnsweringSessions,
 } from "./answering-session"
-import { FakeNotifier, useScratchState } from "./channel-session-harness"
+import { FakeNotifier, storeCalls, useScratchState } from "./channel-session-harness"
 import { storedRow } from "./claude-stored-rows"
 import { personPostFrame, personSendFrame } from "./dispatch-frames"
 
@@ -158,12 +158,20 @@ for (const { host, as } of HOSTS) {
 
       test(`${name} that waits holds up no other mail, which shows in its order`, async () => {
         const standIn = directReplyStandIn(() => "unavailable", COMMAND)
-        const { relay, shown } = await start(await machineOf(host), standIn)
+        const responses = storeCalls()
+        const { relay, shown } = await start(await machineOf(host), {
+          ...standIn,
+          fetchImpl: ((...args: Parameters<typeof fetch>) =>
+            responses.during(standIn.fetchImpl(...args))) as typeof fetch,
+        })
         const labels = ["one", "two", "three"]
 
         const waiting = relay(raw)
         await firstTry(standIn)
-        await pass(10 * MINUTE)
+        for (let elapsed = 0; elapsed < 10 * MINUTE; elapsed += 1_000) {
+          await turnsUntil("the test server to return the previous response", responses.areOver)
+          await pass(1_000)
+        }
         expect(longestWait(standIn)).toBeWithin(MINUTE, MINUTE + 2_000)
         const others = labels.map((label, index) => relay(peer(label), 2 + index))
         await passUntil("the other mail's done", () =>
@@ -447,6 +455,35 @@ test("the notice of a refused outcome waits at the bridge for the running turn a
 
   openTurn.resolve()
   await passUntil("the relay's done", () => answers().includes("done"))
+  expect(notices()).toEqual([{ as: "card", text: expect.stringContaining("did not store") }])
+  expect(await machine.completions()).toEqual(["failed"])
+})
+
+test("a notice that a Stop takes from the pane before Claude Code confirms it is told again, and the outcome is recorded only after it stands", async () => {
+  const machine = await machineOf("Claude Code")
+  const recorded: (readonly string[])[] = []
+  const { atBridge, notices, relay } = await start(
+    machine,
+    directReplyStandIn(() => "refused", COMMAND),
+    {
+      inPane: true,
+      givesBack: [
+        async () => {
+          recorded.push(await machine.completions())
+          return { outcome: "withdrawn", reason: "a Stop withdrew the message" }
+        },
+        async () => {
+          recorded.push(await machine.completions())
+          throw new Error("Claude Code ended the step without taking the delivery")
+        },
+      ],
+    },
+  )
+
+  const answers = relay(COMMAND_POST)
+  await passUntil("the relay's done", () => answers().includes("done"))
+  expect(recorded).toEqual([[], []])
+  expect(atBridge).toHaveLength(3)
   expect(notices()).toEqual([{ as: "card", text: expect.stringContaining("did not store") }])
   expect(await machine.completions()).toEqual(["failed"])
 })

@@ -210,13 +210,16 @@ func childrenHoldAfterEndedRun(t *testing.T, kind string, marked bool) {
 	if starts := entryStartRows(t, pool, key); len(starts) != 0 {
 		t.Fatalf("after the migration, %s has %d ordinary queued starts, the first %+v; want none before its agent is handed on", key, len(starts), starts[0].request)
 	}
+	requireImportKeepsAgentWait(t, pool, key, task, subject, episode)
 	bootAndHandOnAgents(t, pool, key, time.Now().UTC())
-	starts := entryStartRows(t, pool, key)
-	if len(starts) != 1 {
-		t.Fatalf("after the boot and the hand-on of its free agent, %s has %d ordinary queued starts; want one start of its %s", key, len(starts), kind)
+	if starts := entryStartRows(t, pool, key); len(starts) != 0 {
+		t.Fatalf("after the boot and the hand-on of its free agent, %s has %d ordinary queued starts, the first %+v; want none: Dispatch starts the agents of an issue its import holds",
+			key, len(starts), starts[0].request)
 	}
-	if start := starts[0].request; start.Role != role || start.PlanTask != task || start.Phase != at {
-		t.Fatalf("the queued start is %+v; want the %s's start of task %s's %s", start, role, task, kind)
+	_, _, _, wait, issuePhase, _, since, effect, _ = read()
+	if wait != "agent" || effect != episode || !since.Equal(holdAt) || issuePhase != string(at) {
+		t.Fatalf("after the boot and the hand-on, task %s waits for %q since %v with mark %d and %s stands %s; want the captured wait for its agent since %v at episode %d and %s where it stood",
+			task, wait, since, effect, key, issuePhase, holdAt, episode, at)
 	}
 }
 

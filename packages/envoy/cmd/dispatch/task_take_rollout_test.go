@@ -109,7 +109,7 @@ func TestOutsideTaskArchitectSessionRollout(t *testing.T) {
 		return "/api/v2/issues/" + created.Key
 	}
 	source, team, unclaimed := issue(sourceProject, "Original work"), issue(teamProject, "Executing team"), issue(teamProject, "No native grant")
-	call(enforce, person, http.MethodPut, "/api/v1/projects/"+sourceProject+"/default-repository", fmt.Sprintf(`{"repo":%q}`, repo), http.StatusOK)
+	call(enforce, person, http.MethodPatch, "/api/v2/projects/"+sourceProject, fmt.Sprintf(`{"default_repository":%q}`, repo), http.StatusOK)
 	call(enforce, sourceDaemon, http.MethodPut, source+"/plans/"+uuid.NewString(),
 		`{"source":"default","generation":1,"tasks":[{"id":"legacy","role":"implementer"},{"id":"compat-current","role":"implementer"},{"id":"strict-current","role":"implementer"}]}`, http.StatusOK)
 	for _, path := range []string{team, unclaimed} {

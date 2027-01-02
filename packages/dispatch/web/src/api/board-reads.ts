@@ -1,9 +1,10 @@
-import type { IssueStatus } from "@legion/contracts";
+import type { IssueStatus, IssueSummary } from "@legion/contracts";
 import { retryNoRoute } from "@legion/contracts/dispatch-api-constants";
 import type { IssueListPageV2 } from "@legion/contracts/dispatch-api-v2";
 import {
   type InfiniteData,
   infiniteQueryOptions,
+  type QueryClient,
   queryOptions,
   replaceEqualDeep,
 } from "@tanstack/react-query";
@@ -11,7 +12,7 @@ import {
 import { ApiError, api, notOfferedYetError } from "./client";
 import type { Query } from "./paths";
 import { boardMovesSettled } from "./queries";
-import type { IssueSummary } from "./types";
+import { sameRead } from "./read-purpose";
 
 export const BOARD_PAGE_ROWS = 50;
 export type BoardCellLane = 0 | 1 | 2 | 3 | null;
@@ -43,6 +44,7 @@ export type BoardClaimWarning = "refilling" | "unreachable";
 export type BoardPage = Omit<IssueListPageV2, "items" | "total"> & {
   readonly items: IssueSummary[] | null;
   readonly total: number;
+  readonly byHand?: number;
   readonly claimWarning?: BoardClaimWarning;
 };
 export interface BoardCount {
@@ -68,19 +70,22 @@ async function readCell(
   signal: AbortSignal,
   fallback?: BoardClaimWarning
 ): Promise<BoardPage> {
+  const same = sameRead();
   const attempt = (claim = filters.claim, start = offset) =>
-    api.get(
-      "/api/v2/projects/{key}/issues",
-      { key: project },
-      {
-        ...filters,
-        ...(claim === undefined ? {} : { claim }),
-        status: [status],
-        ...(lane === undefined ? {} : { priority: [lane === null ? "none" : String(lane)] }),
-        limit,
-        offset: start,
-      },
-      { signal }
+    same(() =>
+      api.get(
+        "/api/v2/projects/{key}/issues",
+        { key: project },
+        {
+          ...filters,
+          ...(claim === undefined ? {} : { claim }),
+          status: [status],
+          ...(lane === undefined ? {} : { priority: [lane === null ? "none" : String(lane)] }),
+          limit,
+          offset: start,
+        },
+        { signal }
+      )
     );
   const read = (claim = filters.claim, start = offset) =>
     retryNoRoute(
@@ -118,7 +123,9 @@ async function readCell(
   }
 }
 
-type BoardPageParam = number | { readonly offset: number; readonly warning: BoardClaimWarning };
+export type BoardPageParam =
+  | number
+  | { readonly offset: number; readonly warning: BoardClaimWarning };
 export type BoardPages = InfiniteData<BoardPage, BoardPageParam>;
 
 function hasBoardPages(value: unknown): value is BoardPages {
@@ -135,6 +142,14 @@ function hasBoardPages(value: unknown): value is BoardPages {
 export function boardReadIsFallback(data: unknown): boolean {
   if (hasBoardPages(data)) return data.pages.at(-1)?.claimWarning !== undefined;
   return (data as BoardCount | undefined)?.claimWarning !== undefined;
+}
+
+export function withTotalChanged(page: BoardPage, by: number): BoardPage {
+  return { ...page, total: page.total + by, byHand: (page.byHand ?? 0) + by };
+}
+
+export function moreCardsToLoad(last: BoardPage | undefined): boolean {
+  return last !== undefined && last.offset + last.limit < last.total - (last.byHand ?? 0);
 }
 
 function keepOneBoardPopulation(cached: unknown, next: unknown): unknown {
@@ -157,8 +172,9 @@ export function boardCountQuery(project: string, filters: BoardFilters, cell: Bo
   return queryOptions({
     queryKey: [...cellKey(project, filters, cell), "count"] as const,
     queryFn: async (context): Promise<BoardCount> => {
+      const same = sameRead();
       await boardMovesSettled(context, project);
-      const answer = await readCell(project, filters, cell, 1, 0, context.signal);
+      const answer = await same(() => readCell(project, filters, cell, 1, 0, context.signal));
       return { total: answer.total, claimWarning: answer.claimWarning };
     },
   });
@@ -170,24 +186,31 @@ export function boardPageQuery(project: string, filters: BoardFilters, cell: Boa
     initialPageParam: 0 as BoardPageParam,
     structuralSharing: keepOneBoardPopulation,
     queryFn: async (context) => {
+      const same = sameRead();
       await boardMovesSettled(context, project);
       const param = context.pageParam;
-      return typeof param === "number"
-        ? readCell(project, filters, cell, BOARD_PAGE_ROWS, param, context.signal)
-        : readCell(
-            project,
-            filters,
-            cell,
-            BOARD_PAGE_ROWS,
-            param.offset,
-            context.signal,
-            param.warning
-          );
+      const [offset, warning] = typeof param === "number" ? [param] : [param.offset, param.warning];
+      return same(() =>
+        readCell(project, filters, cell, BOARD_PAGE_ROWS, offset, context.signal, warning)
+      );
     },
-    getNextPageParam: ({ limit, offset, total, claimWarning }): BoardPageParam | undefined => {
-      const next = offset + limit;
-      if (next >= total) return undefined;
-      return claimWarning === undefined ? next : { offset: next, warning: claimWarning };
+    getNextPageParam: (last): BoardPageParam | undefined => {
+      if (!moreCardsToLoad(last)) return undefined;
+      const next = last.offset + last.limit;
+      return last.claimWarning === undefined ? next : { offset: next, warning: last.claimWarning };
     },
   });
+}
+
+export function cachedLanes(client: QueryClient) {
+  return client
+    .getQueryCache()
+    .findAll({ queryKey: ["issues", "board"] })
+    .flatMap(({ queryKey, state }) => {
+      const [, , project, filters, status, lane, kind] = queryKey as ReturnType<
+        typeof boardPageQuery
+      >["queryKey"];
+      if (kind !== "page" || lane === "all") return [];
+      return [{ data: state.data as BoardPages | undefined, filters, lane, project, status }];
+    });
 }

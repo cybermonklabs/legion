@@ -2,13 +2,10 @@ package agentrun_test
 
 import (
 	"errors"
-	"os"
-	"path/filepath"
 	"testing"
 	"testing/synctest"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
@@ -30,7 +27,9 @@ func agentWithAReport(t *testing.T) *rig {
 	r := newRig(t)
 	r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 		turn.Show()
-		r.save(report())
+		if turn.Text() == "Do it." {
+			r.save(report())
+		}
 		return agentruntest.Outcome{}
 	}
 	r.launch()
@@ -92,26 +91,32 @@ func TestAStopDoesNotWaitForTheAnswerToAReport(t *testing.T) {
 	}
 }
 
-func TestAnAgentThatEndedWaitsForNothingThatCannotGetAnAnswer(t *testing.T) {
+func TestAnAgentThatEndedWaitsForTheAnswerToItsWait(t *testing.T) {
 	t.Parallel()
-	for name, save := range map[string]func(r *rig){
-		"a file that nobody can read": func(r *rig) {
-			if err := os.WriteFile(filepath.Join(r.settings.Saved, uuid.NewString()+launcherwire.SavedRequestSuffix), []byte("{"), 0o600); err != nil {
-				r.t.Fatal(err)
-			}
-		},
-		"a wait": func(r *rig) { r.save(wait()) },
+	for name, tc := range map[string]struct {
+		saved func() launcherwire.SavedWait
+		waits bool
+	}{
+		"for something outside its pod":               {saved: wait, waits: true},
+		"for a job of its own, which is gone with it": {saved: func() launcherwire.SavedWait { w := wait(); w.OwnJob = true; return w }},
+		"that is over": {saved: func() launcherwire.SavedWait { return waitFor(time.Second) }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				r := start(t)
-				r.daemon.down = true
-				save(r)
+				r.startTask(firstLaunch)
+				r.daemon.dispatchAway(true)
+				r.save(tc.saved())
 				r.host.die()
 				pass(20 * time.Second)
+				if r.goesOn() != tc.waits {
+					t.Fatalf("the agent has ended, and the launcher waits for the answer to its wait: %t, want %t", !tc.waits, tc.waits)
+				}
+				r.daemon.dispatchAway(false)
+				pass(time.Hour)
 				if r.goesOn() {
-					t.Fatal("the agent has ended, and the launcher waits for the answer to a request that is no report")
+					t.Fatal("Dispatch has answered, and the launcher does not say that the agent has ended")
 				}
 			})
 		})

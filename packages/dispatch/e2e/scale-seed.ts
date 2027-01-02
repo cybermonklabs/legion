@@ -12,6 +12,7 @@ import {
   listIssueMessages,
   uploadIssueFile,
 } from "./api";
+import { insertItems } from "./hand-written-rows";
 import { asPlanner, pause } from "./issue-layout-seed-support";
 import { planDocument, specDocument, verificationDocument } from "./issue-layout-seed-text";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
@@ -104,7 +105,7 @@ export async function writeCommentsWithEvents(
       'artifact_name', '', 'suppress_route', false
     ) || case when w.reply_to is null then '{}'::jsonb
               else jsonb_build_object('thread_root_id', w.reply_to::text) end`;
-  const out = await sql(
+  const out = await insertItems(
     "begin",
     "select pg_current_xact_id()",
     `select setval('events_id_seq', greatest(nextval('events_id_seq'),
@@ -115,17 +116,20 @@ export async function writeCommentsWithEvents(
        returning last_seq - ${count} as before
      ),
      logged as (
-       insert into events (issue_key, seq, type, actor, payload, notify, published_at)
-       select ${issue}, ordered.seq, 'comment.created', ordered.author, ordered.payload, false, now()
+       insert into events (issue_key, seq, type, actor, payload, notify)
+       select ${issue}, ordered.seq, 'comment.created', ordered.author, ordered.payload, false
        from (
          select bumped.before + row_number() over (order by w.created_at, w.id) as seq,
                 w.author, ${payload} as payload
          from written w cross join bumped
          order by 1
        ) ordered
-       returning seq, payload->>'id' as id
+       returning id, seq, payload->>'id' as comment_id
+     ),
+     delivered as (
+       insert into event_delivery_state (id, published_at) select id, now() from logged
      )
-     select seq || '|' || id from logged order by seq`,
+     select seq || '|' || comment_id from logged order by seq`,
     "commit"
   );
   return out.split("\n").flatMap((line) => {

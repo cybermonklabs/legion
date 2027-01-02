@@ -57,7 +57,7 @@ async function settleAll(steps: readonly Promise<void>[]): Promise<void> {
   if (failures.length > 0) throw new Error(failures.join("; "));
 }
 
-describe.skipIf(process.env.LEGION_E2E !== "1")("natsAuthOptions against a real NATS", () => {
+describe.skipIf(process.env["LEGION_E2E"] !== "1")("natsAuthOptions against a real NATS", () => {
   const user = createUser();
   const open = natsServer(serverDirectory);
   const authorized = natsServer(serverDirectory, user.publicKey);

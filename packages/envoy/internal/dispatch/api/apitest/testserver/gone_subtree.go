@@ -5,12 +5,12 @@ package testserver
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func LensOn(read api.NodeLensesForTest) string {
+func LensOn(read graph.NodeLensesForTest) string {
 	if read.Lens == nil || read.Lens.On == nil {
 		return "<nil>"
 	}
@@ -20,5 +20,5 @@ func LensOn(read api.NodeLensesForTest) string {
 func StoredStateOf(t *testing.T, database *store.Store, address string) apitest.StoredState {
 	t.Helper()
 	node := StoredNodeOf(t, database, address)
-	return apitest.StoredState{State: node.State, Tuples: len(apitest.StateHistoryOfNode(t, database, node.Kind, node.ID))}
+	return apitest.StoredState{State: node.State, Tuples: len(apitest.StateHistoryOfNode(t, database, node.Type.Kind(), node.ID))}
 }

@@ -1,0 +1,16 @@
+# nats-loss-sent-once: a note is deleted whatever the broker answered
+# package: ./internal/dispatch/access/lossnotes/
+# must fail: TestEachLossIsSentUntilItsYes
+--- a/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
++++ b/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
+@@ -109,9 +109,7 @@
+ 	}
+ 	batchSize := min(len(losses), cipherwire.MaxAccessLosses)
+ 	batch := losses[:batchSize:batchSize]
+-	if err := s.broker.TellLosses(ctx, cipherwire.AccessLosses{Losses: batch}); err != nil {
+-		return false, err
+-	}
++	_ = s.broker.TellLosses(ctx, cipherwire.AccessLosses{Losses: batch})
+ 	s.setOldestWaiting(losses[batchSize:])
+ 	sent := make([]string, batchSize)
+ 	for i, loss := range batch {

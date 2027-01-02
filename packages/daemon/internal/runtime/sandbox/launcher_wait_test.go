@@ -1,20 +1,24 @@
 package sandbox
 
 import (
+	"context"
 	"log/slog"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/tools/cache"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -52,6 +56,62 @@ func (g *rig) pendingPod(name string, status func(*corev1.Pod)) time.Time {
 	appeared := time.Now()
 	g.update(g.pod(name), status)
 	return appeared
+}
+
+func TestALauncherReportWakesTheRoleStart(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r, err := configure(testOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		loc := sandboxLocator(childToken, "child-pod")
+		labels := claimLabels(claim.RoleImplementer)
+		labels[labelIssue] = childIssue
+		const sandboxUID = "child-sandbox"
+		object := sandboxObject(t, loc.Sandbox.Name, sandboxUID, modeRunning, labels)
+		pod := podObject(loc.Sandbox.Name, loc.Sandbox.PodUID, sandboxUID, labels, corev1.PodStatus{Phase: corev1.PodRunning})
+		r.sandboxes = cache.NewSharedIndexInformer(nil, object, 0, nil)
+		r.pods = cache.NewSharedIndexInformer(nil, pod, 0, nil)
+		if err := r.sandboxes.GetStore().Add(object); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.pods.GetStore().Add(pod); err != nil {
+			t.Fatal(err)
+		}
+		s, err := decodeSandbox(object)
+		if err != nil {
+			t.Fatal(err)
+		}
+		session := r.launchers.Accept(loc.Claim, labels[labelIssue], time.Time{}, shimwire.LauncherHello{
+			LauncherID: "child-launcher", PodUID: loc.Sandbox.PodUID,
+		})
+		writer, _ := serveLauncherPipe(t, session)
+		ctx, cancel := context.WithTimeout(t.Context(), recheckInterval/2)
+		defer cancel()
+		result := make(chan error, 1)
+		go func() {
+			ended, _, err := r.awaitRoleLauncher(ctx, loc, s)
+			if ended {
+				t.Error("the role start lost its pod")
+			}
+			result <- err
+		}()
+		synctest.Wait()
+		select {
+		case err := <-result:
+			t.Fatalf("the role start returned before its launcher reported: %v", err)
+		default:
+		}
+		sendFrame(t, writer, shimwire.LauncherState{})
+		synctest.Wait()
+		if _, ready := r.launchers.State(loc.Claim, loc.Sandbox.PodUID); !ready {
+			t.Fatalf("launcher %s in Sandbox %s (pod %s) did not report", loc.Claim, loc.Sandbox.Name, loc.Sandbox.PodUID)
+		}
+		if err := <-result; err != nil {
+			t.Fatalf("role start returned %v after launcher %s reported in Sandbox %s (pod %s)", err, loc.Claim, loc.Sandbox.Name, loc.Sandbox.PodUID)
+		}
+	})
 }
 
 func TestALaunchGivesUpTheBootTimeoutAfterItsPodStopsProvisioning(t *testing.T) {
@@ -515,7 +575,7 @@ func (g *rig) launcherConnects(token claim.Token, name string) {
 	g.launcher(token)
 	uid := string(g.pod(name).UID)
 	g.eventually("the runtime to hold the launcher's state", func() bool {
-		_, ready := g.r.launchers.state(token, uid)
+		_, ready := g.r.launchers.State(token, uid)
 		return ready
 	})
 	g.update(g.pod(name), func(*corev1.Pod) {})

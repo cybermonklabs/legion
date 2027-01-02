@@ -1,0 +1,14 @@
+# nats-loss-one-row-takes-the-time-of-the-list: the read of one stored project answer may take all the time of its list, so one slow read leaves none to the other rows.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestTheReadOfOneKeptProjectTakesASecondOfAListsTime
+--- a/packages/envoy/internal/cipher/projectaccess/kept.go
++++ b/packages/envoy/internal/cipher/projectaccess/kept.go
+@@ -153,7 +153,7 @@
+ // second of real time.
+ func keptReadContext(ctx context.Context) (context.Context, context.CancelFunc) {
+ 	if within, ok := ctx.Value(keptWithinKey{}).(keptWithin); ok {
+-		return within.clock.WithTimeout(within.whole, keptReadTimeout)
++		return context.WithCancel(within.whole)
+ 	}
+ 	return keptContext(ctx)
+ }

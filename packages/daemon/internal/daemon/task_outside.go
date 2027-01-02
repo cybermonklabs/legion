@@ -33,6 +33,9 @@ func outsideTaskSlot(source dispatch.WorkflowSnapshot, key string) (dispatch.Wor
 					return slot, definition, true
 				}
 			}
+			if slot.TakeRepository != "" {
+				return slot, dispatch.WorkflowTask{ID: slot.ID, BlockID: slot.Key, Role: slot.Role, Repository: slot.TakeRepository}, true
+			}
 			break
 		}
 	}
@@ -85,7 +88,7 @@ func (q *taskIssueQueue) takeOutsideTask(ctx context.Context, teamIssue, teamRun
 			return grant, nil
 		}
 	}
-	if !slot.Ready {
+	if !slot.Ready || legacyProductionTask(key) {
 		return dispatch.TaskGrant{}, store.ErrTaskCustodyChanged
 	}
 	repo, err := outsideTaskRepository(source, task)
@@ -201,7 +204,7 @@ func (w *workflowRuntime) releaseUnstartedOutsideTasks(ctx context.Context, clie
 			receipt.Launches[0].BindingID != "" && receipt.Launches[0].BindingID != launch.BindingID {
 			continue
 		}
-		if err := w.openEndedTaskGrant(ctx, client, source, attempt.TeamRun, receipt); err != nil {
+		if err := w.openEndedTaskGrant(ctx, client, source, attempt.TeamRun, receipt, snapshot.Open); err != nil {
 			return err
 		}
 		if err := w.bootStore.RecordOutsideTaskRelease(ctx, outsideTaskGrantOf(source, attempt), receipt.ReleaseID); err != nil {
@@ -285,12 +288,13 @@ func (w *workflowRuntime) releaseExecutingTeamTasks(ctx context.Context, row rec
 			if !owned {
 				continue
 			}
-			if err := w.openTaskGrant(ctx, client, source, attempt.TeamRun, receipt); err != nil {
+			if err := w.openTaskGrant(ctx, client, source, attempt.TeamRun, receipt, snapshot.Open); err != nil {
 				return err
 			}
 			if err := w.bootStore.RecordOutsideTaskRelease(ctx, outsideTaskGrantOf(source, attempt), receipt.ReleaseID); err != nil {
 				return err
 			}
+			w.taskIssues.wakeOutsideIssue(source)
 		}
 	}
 	return nil
@@ -324,21 +328,22 @@ func (w *workflowRuntime) rememberCompletedOutsideReleases(ctx context.Context, 
 	return nil
 }
 
-func (w *workflowRuntime) applyOutsideTasks(ctx context.Context, source dispatch.WorkflowSnapshot, snapshots dispatch.TaskPlanClient) error {
+func (w *workflowRuntime) applyOutsideTasks(ctx context.Context, source dispatch.WorkflowSnapshot, snapshots dispatch.TaskPlanClient, starts *pausedTaskStarts) error {
 	var failures []error
 	for _, slot := range taskSlots(source) {
 		attempt, held := currentOutsideTask(source, slot)
 		if !held || !outsideAttemptMatches(w.dispatchProject, source.Issue, slot, attempt) {
 			continue
 		}
-		if err := w.applyOutsideTask(ctx, source, slot, attempt, snapshots); err != nil {
+		if err := w.applyOutsideTask(ctx, source, slot, attempt, snapshots, starts); err != nil {
+			starts.fail(slot.Key)
 			failures = append(failures, err)
 		}
 	}
 	return errors.Join(failures...)
 }
 
-func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt, snapshots dispatch.TaskPlanClient) error {
+func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt, snapshots dispatch.TaskPlanClient, starts *pausedTaskStarts) error {
 	client, ok := w.dispatch.(dispatch.TaskWorkflowClient)
 	if !ok {
 		return errors.New("the daemon cannot confirm outside task custody in Dispatch")
@@ -347,6 +352,15 @@ func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.
 		return nil
 	}
 	if slot.ClosedAt != nil {
+		if source.Open && slot.ReleaseID == outsideTeamTaskReleaseID(attempt.TeamIssue, source.Issue, slot) {
+			released, err := w.bootStore.OutsideTaskReleased(ctx, outsideTaskGrantOf(source.Issue, attempt), slot.ReleaseID)
+			if err != nil {
+				return err
+			}
+			if released {
+				return w.openReleasedOutsideTask(ctx, client, source, slot, attempt)
+			}
+		}
 		_, err := w.endTaskGrant(ctx, source.Issue, slot.Key, attempt.TeamRun)
 		return err
 	}
@@ -359,6 +373,7 @@ func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.
 		return err
 	}
 	definition := attempt.Definition
+	_, waitingAttempts := taskWaitStanding(source, attempt.TeamRun)
 	unselectedPlan := slot.Key == "@plan" && source.Plan == nil &&
 		definition.Role != "implementer" && definition.Type != "implementation"
 	facts := taskgraph.Issue{
@@ -369,7 +384,7 @@ func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.
 		TeamRun:  attempt.TeamRun,
 		Slots: []taskgraph.Slot{{
 			Key: slot.Key, Attempt: slot.Attempt, TeamRun: slot.TeamRun, Role: definition.Role,
-			LaunchReady: attempt.Report == nil && (slot.LaunchReady || unselectedPlan),
+			LaunchReady: attempt.Report == nil && !waitingAttempts[slot.Attempt] && (slot.LaunchReady || unselectedPlan),
 		}},
 	}
 	for _, action := range taskgraph.Decide(facts) {
@@ -378,6 +393,9 @@ func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.
 			id := outsideTeamTaskReleaseID(attempt.TeamIssue, source.Issue, slot)
 			return w.releaseTaskGrant(ctx, client, source, slot, attempt.TeamRun, id)
 		case taskgraph.Launch:
+			if err := starts.observe(ctx, w, source, slot, attempt); err != nil {
+				return err
+			}
 			allowed, err := w.taskLaunchAllowed(ctx, attempt.TeamIssue)
 			if err != nil || !allowed {
 				return err
@@ -386,4 +404,15 @@ func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.
 		}
 	}
 	return nil
+}
+
+func (w *workflowRuntime) openReleasedOutsideTask(ctx context.Context, client dispatch.TaskWorkflowClient, source dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) error {
+	receipt, owned, err := closeOwnedOutsideTaskGrant(ctx, client, source.Issue, slot, slot.ReleaseID)
+	if taskCustodyRefusal(err) || err == nil && !owned {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return w.openTaskGrant(ctx, client, source.Issue, attempt.TeamRun, receipt, source.Open)
 }

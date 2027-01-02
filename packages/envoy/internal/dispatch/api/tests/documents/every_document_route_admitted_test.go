@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -24,6 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -59,10 +62,12 @@ func TestEveryDocumentRouteIsAdmitted(t *testing.T) {
 	rig := newAdmittedDocumentRig(t)
 	testserver.AwaitSettled(t, rig.Database, rig.Private.Document, rig.Public.Document)
 
-	table := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))
+	onlyACase := testserver.OnlyACaseOf(t, rig.Served, http.MethodGet, "/artifacts/{id}")
+	rig.Handler = testserver.BesideRows(rig.Served, rig.Handler, onlyACase)
+	rig.table = slices.Concat(api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), requestkit.MountRowForTest(onlyACase))
 	var routes []core.ApiRouteForTest
 	walked := map[string]bool{}
-	for _, route := range table {
+	for _, route := range core.RoutesAndEntries(rig.table) {
 		name := route.Method + " " + route.Pattern
 		switch {
 		case testserver.NamesADocument(route):
@@ -79,6 +84,9 @@ func TestEveryDocumentRouteIsAdmitted(t *testing.T) {
 	}
 	if len(routes) == 0 {
 		t.Fatal("the table holds no route that names a document")
+	}
+	if !walked["GET /api/v2/_test/artifacts/{id}"] {
+		t.Error("the walk did not take the read of a document that only a case serves")
 	}
 
 	callers := rig.admissionCallers(t)
@@ -127,19 +135,20 @@ var designDocumentRoutes = func() []string {
 	}
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		add(http.MethodGet, version+"/artifacts/{id}", "", "/blocks/{block_id}", "/changes", "/events", "/references", "/subscribers",
-			"/versions/{number}", "/comments", "/asks", "/reviews")
+			"/versions/{number}", "/comments", "/asks", "/reviews", "/spec-form")
 		add(http.MethodPatch, version+"/artifacts/{id}", "")
-		add(http.MethodDelete, version+"/artifacts/{id}", "", "/subscribers/{session_id}")
+		add(http.MethodDelete, version+"/artifacts/{id}", "")
 		add(http.MethodPost, version+"/artifacts/{id}", "/comments", "/asks", "/reviews", "/edits", "/approval-requests", "/plan-reviews")
 		add(http.MethodGet, version+"/issues/{key}/artifacts", "")
 		add(http.MethodPost, version+"/issues/{key}/artifacts", "")
 		add(http.MethodGet, version+"/projects/{key}/artifacts", "")
 		add(http.MethodPost, version+"/projects/{key}/artifacts", "")
 	}
-	add(http.MethodGet, "/api/v1/artifacts/{id}", "/text", "/blocks", "/spec-form")
+	add(http.MethodGet, "/api/v1/artifacts/{id}", "/text", "/blocks")
 	add(http.MethodPost, "/api/v1/artifacts/{id}", "/blocks/{block_id}/keep", "/rebuild", "/versions", "/versions/{number}/reviews")
 	add(http.MethodGet, "/api/v2/artifacts/{id}", "/versions")
 	add(http.MethodPost, "/api/v2/artifacts/{id}", "/versions", "/rebuilds", "/restores")
+	add(http.MethodDelete, "/api/v2/artifacts/{id}", "/subscribers/{session_id}")
 	add(http.MethodGet, "/api/v1/issues/{key}/artifacts", "/{slug}", "/{slug}/text", "/{slug}/blocks", "/{slug}/versions/{number}")
 	add(http.MethodPost, "/api/v1/issues/{key}/artifacts", "/{slug}/edits", "/{slug}/versions", "/{slug}/premortem-convert")
 	add(http.MethodGet, "/api/v1/projects/{key}/artifacts", "/{slug}", "/{slug}/text", "/{slug}/blocks", "/{slug}/summary", "/{slug}/versions/{number}")
@@ -152,6 +161,7 @@ var designDocumentRoutes = func() []string {
 type admittedDocumentRig struct {
 	*testserver.PrivateDocumentRig
 	sessions *peoplestore.PgSessionStore
+	table    []core.ApiRouteForTest
 }
 
 func newAdmittedDocumentRig(t *testing.T) *admittedDocumentRig {
@@ -234,36 +244,36 @@ func (rig *admittedDocumentRig) admissionFaults(t *testing.T, route core.ApiRout
 	t.Helper()
 	name := route.Method + " " + route.Pattern
 	wildcard := testserver.TargetWildcard(route)
-	byID := api.ReadsDocumentByIDForTest(route, testserver.DocumentPathOf(route))
+	// A route of WithinSeenTarget hides its document there, and hands its handler the same hidden read.
+	byID := requestkit.ReadsDocumentByIDForTest(route, testserver.DocumentPathOf(route)) || api.ServerHeldByTheHiddenTargetCheckForTest(rig.Served, route)
 	var outcome chainOutcome
-	route.Handler = func(w http.ResponseWriter, r *http.Request) {
+	chain := testserver.ChainOf(t, rig.Served, rig.table, route, func(w http.ResponseWriter, r *http.Request) {
 		outcome.ran++
 		outcome.seen = r.PathValue(wildcard)
 		if wildcard == "id" {
 			switch _, err := core.LoadArtifactRowByIDForTest(r.Context(), rig.Database.Pool, outcome.seen); {
 			case err == nil:
 				outcome.read = "the document"
-			case core.IsArtifactNotFoundForTest(err):
+			case documentkit.IsArtifactNotFoundForTest(err):
 				outcome.read = "no document"
 			default:
 				outcome.read = err.Error()
 			}
 		}
 		w.WriteHeader(http.StatusNoContent)
-	}
-	mux := http.NewServeMux()
-	mux.Handle(name, api.ServerRouteHandlerForTest(rig.Served, route))
+	})
 	send := func(caller admissionCaller, place testserver.DocumentPlace) chainOutcome {
 		outcome = chainOutcome{}
 		var body any
 		if route.Method != http.MethodGet {
 			body = json.RawMessage(cmp.Or(apitest.ValidBodies[name], testserver.RouteProbeBody(route)))
 		}
-		request := apitest.NewDispatchRequest(t, route.Method, place.Path(route.Pattern), body, "")
+		asked := testserver.AtPublicAddress(t, rig.table, route, place.Path(route.Pattern), body)
+		request := apitest.NewDispatchRequest(t, asked.Method, asked.Target, asked.Body, "")
 		request.Header.Set(contracts.IdempotencyKeyHeader, fmt.Sprintf("admission-probe-%d", documentProbes.Add(1)))
 		caller.present(request)
 		response := httptest.NewRecorder()
-		mux.ServeHTTP(response, request)
+		chain.ServeHTTP(response, request)
 		outcome.status, outcome.refusal = response.Code, strings.TrimSpace(response.Body.String())
 		return outcome
 	}
@@ -305,17 +315,29 @@ func (rig *admittedDocumentRig) deniedAnswerFault(t *testing.T, route core.ApiRo
 		}
 		return fmt.Sprintf("admission-%s-%d-%s", kind, index, strings.ReplaceAll(caller.name, " ", "-"))
 	}
+	answer := func(as apitest.DocumentCaller, place testserver.DocumentPlace, key string) *httptest.ResponseRecorder {
+		asked := testserver.AtPublicAddress(t, rig.table, route, place.Path(route.Pattern), json.RawMessage(body))
+		sent := body
+		if route.Ref.Entry && route.Method != http.MethodGet {
+			encoded, err := json.Marshal(asked.Body)
+			if err != nil {
+				t.Fatalf("encode the body of a request to %s: %v", asked.Target, err)
+			}
+			sent = string(encoded)
+		}
+		return rig.Answer(as, asked.Method, asked.Target, sent, key)
+	}
 	hiddenKey, missingKey, notFoundKey := keyed("hidden"), keyed("missing"), keyed("not-found")
 	as := apitest.DocumentCaller{Name: caller.name, Present: caller.present}
 	allowedAs := apitest.DocumentCaller{Name: allowed.name, Present: allowed.present}
 	before := rig.documentWrites(t)
-	hidden := rig.Answer(as, route.Method, rig.Private.Path(route.Pattern), body, hiddenKey)
+	hidden := answer(as, rig.Private, hiddenKey)
 	if after := rig.documentWrites(t); after != before {
 		return fmt.Sprintf("the request for the private project's document, answered %d %s, wrote: before %s; after %s",
 			hidden.Code, strings.TrimSpace(hidden.Body.String()), before, after)
 	}
-	missing := rig.Answer(as, route.Method, testserver.MissingPlace.Path(route.Pattern), body, missingKey)
-	notFound := rig.Answer(allowedAs, route.Method, testserver.MissingPlace.Path(route.Pattern), body, notFoundKey)
+	missing := answer(as, testserver.MissingPlace, missingKey)
+	notFound := answer(allowedAs, testserver.MissingPlace, notFoundKey)
 	pairs := ""
 	if hiddenKey != "" {
 		pairs = missingKey + "=" + hiddenKey

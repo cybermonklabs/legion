@@ -65,8 +65,8 @@ func TestTheAPIWhoamiNamesTheOriginsAuthWhoamiNames(t *testing.T) {
 		return mux
 	}
 
-	ask := func(handler http.Handler, host, kind string) ([]string, bool) {
-		request := httptest.NewRequest(http.MethodGet, "https://"+host+"/api/v1/whoami", nil)
+	ask := func(handler http.Handler, host, path, kind string) ([]string, bool) {
+		request := httptest.NewRequest(http.MethodGet, "https://"+host+path, nil)
 		if kind == "user" {
 			request.Header.Set("X-Dispatch-User", alice)
 		} else {
@@ -74,22 +74,20 @@ func TestTheAPIWhoamiNamesTheOriginsAuthWhoamiNames(t *testing.T) {
 		}
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
-		return decodedWhoamiOrigins(t, kind+" GET /api/v1/whoami at Host "+host, response)
+		return decodedWhoamiOrigins(t, kind+" GET "+path+" at Host "+host, response)
 	}
 
-	configured := mount(every)
-	for _, host := range []string{"a.example.test", "b.example.test"} {
+	configured, unset := mount(every), mount(nil)
+	for _, path := range []string{"/api/v1/whoami", "/api/v2/me"} {
 		for _, kind := range []string{"user", "agent"} {
-			if got, present := ask(configured, host, kind); !present || !slices.Equal(got, every) {
-				t.Errorf("%s GET /api/v1/whoami at Host %s = %v (present=%v), want %v", kind, host, got, present, every)
+			for _, host := range []string{"a.example.test", "b.example.test"} {
+				if got, present := ask(configured, host, path, kind); !present || !slices.Equal(got, every) {
+					t.Errorf("%s GET %s at Host %s = %v (present=%v), want %v", kind, path, host, got, present, every)
+				}
 			}
-		}
-	}
-
-	unset := mount(nil)
-	for _, kind := range []string{"user", "agent"} {
-		if got, present := ask(unset, "a.example.test", kind); present {
-			t.Errorf("%s: GET /api/v1/whoami with WhoamiOrigins unset carried origins=%v, want the key omitted", kind, got)
+			if got, present := ask(unset, "a.example.test", path, kind); present {
+				t.Errorf("%s: GET %s with WhoamiOrigins unset carried origins=%v, want the key omitted", kind, path, got)
+			}
 		}
 	}
 }

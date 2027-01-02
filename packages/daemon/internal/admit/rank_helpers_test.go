@@ -49,6 +49,11 @@ func applyUnsettled(t testing.TB, pool store.TxPool, source, id string, fact int
 
 func asTheDaemon(t testing.TB, ctx context.Context, pool store.TxPool, id string, fact intake.Fact, handlers []intake.Handler) (intake.Fact, []intake.Handler) {
 	t.Helper()
+	return asTheDaemonOn(t, ctx, pool, record.NewStore(), id, fact, handlers)
+}
+
+func asTheDaemonOn(t testing.TB, ctx context.Context, pool store.TxPool, records record.Store, id string, fact intake.Fact, handlers []intake.Handler) (intake.Fact, []intake.Handler) {
+	t.Helper()
 	completion, ok := fact.(intake.HandoffComplete)
 	if !ok {
 		return fact, handlers
@@ -59,7 +64,7 @@ func asTheDaemon(t testing.TB, ctx context.Context, pool store.TxPool, id string
 			if err != nil {
 				t.Fatalf("build completion %s as the route does: %v", id, err)
 			}
-			runner := workflowcore.Runner(pool.(corerun.Pool), workflowcore.New(record.NewStore(), engine)).WithClock(engine)
+			runner := workflowcore.Runner(pool.(corerun.Pool), workflowcore.New(records, engine)).WithClock(engine)
 			return built, append([]intake.Handler{workflowcore.Completion(runner, id)}, handlers...)
 		}
 	}

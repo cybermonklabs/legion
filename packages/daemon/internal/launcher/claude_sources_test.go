@@ -287,7 +287,7 @@ func TestAClaudeSessionKeepsItsListOfSources(t *testing.T) {
 			t.Errorf("generation %d finds the list %q at its start, want %q", generation, got, want)
 		}
 	}
-	c.seed(c.transcript, "{\"n\":1}\n", time.Now())
+	c.seed(c.transcript, "{\"type\":\"user\",\"n\":1}\n", time.Now())
 	mark := string(ompsessions.KeeperIncompleteSources(claudeSession))
 	resumed(mark)
 	write(t, c.sources, first, time.Now())
@@ -453,7 +453,9 @@ func TestClaudeKeeperRestoreRetainsSourceGrowthAfterItsLocalSnapshot(t *testing.
 					t.Fatal(err)
 				}
 				k.own(c.k.fence.Claim, 2, claudelaunch.NewSessionID())
-				k.readLocals()
+				if err := k.readLocals(); err != nil {
+					t.Fatal(err)
+				}
 				if err := k.acquire(context.Background(), c.conn); err != nil {
 					t.Fatal(err)
 				}

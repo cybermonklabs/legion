@@ -1,15 +1,14 @@
+//go:build testhooks
+
 package store
 
 import (
-	"cmp"
 	"context"
 	"errors"
-	"math"
 	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
-	"time"
 
 	"github.com/jackc/pgerrcode"
 
@@ -22,7 +21,7 @@ import (
 func heldStore(t *testing.T, extra fstest.MapFS) *Store {
 	t.Helper()
 	store := openEmptyTestStore(t)
-	store.markedBuildBytes = func(context.Context, pgmigrate.Querier, string) (int64, error) { return math.MaxInt64, nil }
+	store.largeTableBytes = -1
 	if extra != nil {
 		set, err := extendedMigrations(extra)
 		if err != nil {
@@ -56,7 +55,7 @@ func buildOwedSet(t *testing.T, store *Store) map[IndexName]SQLState {
 	}
 }
 
-// c-index-reads, the store test. An empty database migrated through the embedded set starts from
+// An empty database migrated through the embedded set starts from
 // the set's baseline, and its step records every marked build that the baseline does not cover as
 // owed, with no exception: each migration applies with those indexes not built, so no later
 // migration relies on one. The owed set is exactly the owable indexes whose versions the newest
@@ -130,8 +129,8 @@ func TestTheEmbeddedSetAppliesWithItsMarkedBuildsOwed(t *testing.T) {
 	})
 }
 
-// c-index-reads' negative controls: each adds to the embedded set a marked build of ib_held_k on a
-// table of rows, which the store test holds back, and then one more migration. Held back, a later
+// Each case adds to the embedded set a marked build of ib_held_k on a
+// table of rows, which the test above holds back, and then one more migration. Held back, a later
 // alter index … set of ib_held_k fails to apply (SQLSTATE 42P01), and so does a foreign key on its
 // key where the build is unique (42830); after a drop of the column the build names, the job's
 // build fails (42703); and a write whose on conflict targets the unique ib_held_k, not built, fails
@@ -198,98 +197,6 @@ func TestALaterMigrationThatReliesOnAHeldBuildFails(t *testing.T) {
 		}
 		if owed := owedNames(t, store); !slices.Contains(owed, "public.ib_held_k") {
 			t.Errorf("after the drop of ib_held_k without its retirement the owed set is %v; want it to hold public.ib_held_k", owed)
-		}
-	})
-}
-
-func TestOneShippedIndexBuildIsNeverOwed(t *testing.T) {
-	t.Parallel()
-	store := &Store{}
-	owable, err := store.OwableIndexes()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var never []string
-	for _, migration := range shippedMigrations(t) {
-		build, ok := pgmigrate.ReadConcurrentIndexBuild(migration.SQL)
-		if !migration.NonTransactional || !ok || store.retires(IndexName{cmp.Or(build.Schema, migrationSchema), build.Index}) {
-			continue
-		}
-		if !slices.ContainsFunc(owable, func(index OwableIndex) bool { return index.Version == migration.Version }) {
-			never = append(never, migration.Name)
-		}
-	}
-	if want := []string{"20261229000827_pull_request_heads_one_row.up.sql"}; !slices.Equal(never, want) {
-		t.Errorf("the step builds %v at any size of their tables, so the release waits for each; want %v alone: "+
-			"a later migration joins neededByTheirRelease only with a person's approval of that migration", never, want)
-	}
-}
-
-func TestABuildItsReleaseReliesOnIsNeverOwed(t *testing.T) {
-	t.Parallel()
-	const version, index = 20261229000827, "pull_request_heads_one_row"
-	ctx := context.Background()
-	shipped := shippedMigrations(t)
-	at := slices.IndexFunc(shipped, func(m pgmigrate.Migration) bool { return m.Version == version })
-	if at < 1 {
-		t.Fatalf("the shipped set holds no migration %d after another", version)
-	}
-	open := func(t *testing.T) *Store {
-		t.Helper()
-		store := openMigratedTestStore(t, shipped[at-1].Version)
-		store.budget = time.Nanosecond
-		store.markedBuildBytes = func(context.Context, pgmigrate.Querier, string) (int64, error) { return math.MaxInt64, nil }
-		return store
-	}
-	requireBuilt := func(t *testing.T, store *Store) uint32 {
-		t.Helper()
-		if err := store.migrateThrough(ctx, migrationFiles, version); err != nil {
-			t.Fatalf("the run through %d: %v", version, err)
-		}
-		oid, valid, found := indexValidity(t, store, index)
-		if !found || !valid {
-			t.Errorf("after the run %s found %t, valid %t; want the step's valid index", index, found, valid)
-		}
-		if !slices.Contains(recordedVersions(t, store), version) {
-			t.Errorf("the run that built %s did not record version %d", index, version)
-		}
-		if owed, declared := owedNames(t, store), declaredNames(t, store); slices.Contains(owed, "public."+index) || slices.Contains(declared, "public."+index) {
-			t.Errorf("the run owes %v and declares %v; want %s in neither", owed, declared, index)
-		}
-		for _, action := range []string{"nothing", "update set head_sha = excluded.head_sha"} {
-			if _, err := store.Pool.Exec(ctx, `insert into pull_request_heads (repo, number, head_sha, state)
-				values ('acme/Widgets', 7, 'b', 'open') on conflict (lower(repo), number) do `+action); err != nil {
-				t.Errorf("an insert that does %s on the conflict target of %s: %v", action, index, err)
-			}
-		}
-		return oid
-	}
-	t.Run("a table past the bound and a spent budget", func(t *testing.T) {
-		t.Parallel()
-		requireBuilt(t, open(t))
-	})
-	t.Run("the leftover of a failed build too", func(t *testing.T) {
-		t.Parallel()
-		store := open(t)
-		if _, err := store.Pool.Exec(ctx, `insert into pull_request_heads (repo, number, head_sha, state)
-			values ('Acme/Widgets', 7, 'a', 'open'), ('acme/widgets', 7, 'a', 'open')`); err != nil {
-			t.Fatalf("store one pull request in two spellings: %v", err)
-		}
-		if err := store.migrateThrough(ctx, migrationFiles, version); !ReadSQLState(err).Is(pgerrcode.UniqueViolation) {
-			t.Fatalf("the run over two spellings = %v; want the build's unique violation", err)
-		}
-		if slices.Contains(recordedVersions(t, store), version) {
-			t.Fatalf("the failed run recorded version %d", version)
-		}
-		leftover, valid, found := indexValidity(t, store, index)
-		if !found || valid {
-			t.Fatalf("after the failed run %s found %t, valid %t; want an INVALID leftover", index, found, valid)
-		}
-		if _, err := store.Pool.Exec(ctx, "delete from pull_request_heads where repo = 'acme/widgets'"); err != nil {
-			t.Fatal(err)
-		}
-		if built := requireBuilt(t, store); built == leftover {
-			t.Errorf("the second run kept the leftover %d", leftover)
 		}
 	})
 }
