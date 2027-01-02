@@ -128,6 +128,8 @@ begin
   if p_issue is null or p_issue = '' then
     return;
   end if;
+  insert into verification_owed as owed (issue_key) values (p_issue)
+  on conflict (issue_key) do update set gen = owed.gen + 1;
   insert into verification_owed_pending (issue_key) values (p_issue);
 end $$;
 
