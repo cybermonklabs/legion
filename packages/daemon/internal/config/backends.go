@@ -13,7 +13,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-const codexIssuesKey = "codex_issues"
+const (
+	codexIssuesKey = "codex_issues"
+	keptPodsKey    = "kept_pods"
+)
 
 func (c Config) BackendFor(role claim.Role) runtime.Backend {
 	if backend, ok := c.WorkerBackends[role]; ok {
@@ -174,8 +177,28 @@ func codexGatewayProjection(pod PodConfig) bool {
 	return false
 }
 
+func (c Config) checkKeptPods() error {
+	if len(c.KeptPods) != 0 && c.Runtime.Kubernetes == nil {
+		return fmt.Errorf("%s needs the Kubernetes runtime, which alone runs an issue in a pod", keptPodsKey)
+	}
+	for index, issue := range c.KeptPods {
+		if claim.ProjectOfKey(issue) != c.Project {
+			return fmt.Errorf("%s entry %d must belong to project %s", keptPodsKey, index+1, c.Project)
+		}
+	}
+	return nil
+}
+
 func readCodexIssues(value *yaml.Node, key string, file *fileConfig) error {
-	if file.CodexIssues != nil {
+	return readProjectIssues(value, key, &file.CodexIssues)
+}
+
+func readKeptPods(value *yaml.Node, key string, file *fileConfig) error {
+	return readProjectIssues(value, key, &file.KeptPods)
+}
+
+func readProjectIssues(value *yaml.Node, key string, into *[]string) error {
+	if *into != nil {
 		return fmt.Errorf("%s is set twice", key)
 	}
 	if value.Kind != yaml.SequenceNode || value.Tag != "!!seq" {
@@ -195,7 +218,7 @@ func readCodexIssues(value *yaml.Node, key string, file *fileConfig) error {
 	if err != nil {
 		return err
 	}
-	file.CodexIssues = append([]string{}, issues...)
+	*into = append([]string{}, issues...)
 	return nil
 }
 

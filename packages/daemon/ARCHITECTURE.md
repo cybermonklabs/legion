@@ -1166,6 +1166,12 @@ Where the disk lacks entries of that list and the transcript there holds no word
   If it leaves that wait for backlog, icebox or a close, the orphan sweep deletes them once that cleanup is confirmed.
   A launch that still names the old tree is refused before it takes, makes or relabels a Sandbox (`refuseLeftTree` and `launchOfLeftTree`, `internal/runtime/sandbox/relaunch.go`).
 
+- The setting `kept_pods` names issues whose Sandboxes the daemon leaves as they are (`keepsSandbox`, `internal/runtime/sandbox/keptpods.go`).
+  The Kubernetes runtime holds the list from the settings file, never from the store, so it holds before the first orphan sweep of a daemon that starts over an older daemon's Sandboxes.
+  A Sandbox belongs to a listed issue by its issue label or by the name that the issue's Sandbox has, since one without the label is still that issue's.
+  Each act of the runtime that would start an agent there, suspend the Sandbox, or delete its pod, the Sandbox or the disk returns `runtime.ErrPodKept`; the orphan sweep and a tree's cleanup pass over it.
+  The daemon asks `runtime.KeepsPod`: a listed issue gets no update round, no pass for left pods and no close request, and a start of its agent waits at the probe interval without a charge to the claim.
+
 - No pod is released for idle time.
   Ordinary workflow teardown deletes the pod of a child that left the workflow after its roles stop and no retro or production check keeps it, without reading its workspace.
   A workflow close or withdrawal queues a separate `issue_suspend` effect for each affected issue after its per-role stops, unless it keeps an agent running or a retro that has yet to start (`leave`, `beginLinger`, `internal/workflow/linger.go`).

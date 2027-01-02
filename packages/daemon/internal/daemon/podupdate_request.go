@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -28,6 +29,10 @@ func (s *supervision) requestPodUpdate(ctx context.Context, issue string) (api.P
 }
 
 func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) (api.PodUpdateResponse, []claim.Token, error) {
+	if runtime.KeepsPod(s.runtime, issue) {
+		return refusePodUpdate(api.PodUpdateLimited,
+			"this project's setting kept_pods names %s, so the daemon leaves its pod as it is. Nothing was opened; ask the operator to take the issue off that list", issue)
+	}
 	turn := s.podUpdateWalkTurn()
 	bound := s.roundRecordBound()
 	waiting, stopWaiting := context.WithTimeout(ctx, bound)

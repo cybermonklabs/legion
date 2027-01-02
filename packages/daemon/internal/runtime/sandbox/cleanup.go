@@ -48,6 +48,11 @@ func (r *Runtime) CleanupTree(ctx context.Context, tree string) error {
 }
 
 func (r *Runtime) cleanupTreeSandbox(ctx context.Context, tree string, object *unstructured.Unstructured) (bool, error) {
+	if r.keepsSandbox(object.GetName(), object.GetLabels()) {
+		r.log.Info("sandbox runtime: kept a sandbox at its tree's cleanup: kept_pods names its issue",
+			"sandbox", object.GetName(), "uid", object.GetUID(), "tree", tree)
+		return true, nil
+	}
 	release, err := r.lockPod(ctx, object.GetName())
 	if err != nil {
 		return false, err
@@ -139,6 +144,9 @@ func (r *Runtime) treeSandboxes(ctx context.Context, tree string) ([]*unstructur
 func (r *Runtime) deleteSandbox(ctx context.Context, object *unstructured.Unstructured) error {
 	s, err := decodeSandbox(object)
 	if err != nil {
+		return err
+	}
+	if err := r.refuseKept("delete", s); err != nil {
 		return err
 	}
 	if err := r.guardSessionVolumeReap(ctx, s); err != nil {
