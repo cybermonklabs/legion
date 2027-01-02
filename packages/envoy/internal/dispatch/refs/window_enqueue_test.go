@@ -385,6 +385,7 @@ func TestARestoredWindowTakesTheIncomingCoversAndKeepsItsVector(t *testing.T) {
 	ctx := context.Background()
 	const currentText = "The stored current text"
 	currentHash := fmt.Sprintf("%x", sha256.Sum256([]byte(currentText)))
+	storedSince := time.Date(2025, time.January, 1, 0, 0, 0, 0, time.UTC)
 	database := storetest.Open(t)
 	windows := []itemblocks.Window{
 		{IDSuffix: "returned", Text: currentText, Covers: []string{"returned", "old"}},
@@ -405,6 +406,8 @@ func TestARestoredWindowTakesTheIncomingCoversAndKeepsItsVector(t *testing.T) {
 		execFixture(t, tx, "name another text beside a vector of the current one", `
 			update embeddings set text_snapshot = $3::text, content_hash = `+windowHash("$3::text")+` where kind = $1 and id = $2`,
 			DocumentWindowKind, owner+"#other-text", "The text between")
+		execFixture(t, tx, "age the four windows", `
+			update embeddings set pending_since = $3 where kind = $1 and split_part(id, '#', 1) = $2`, DocumentWindowKind, owner, storedSince)
 		return nil
 	})
 	write := func(what string) {
@@ -440,13 +443,17 @@ func TestARestoredWindowTakesTheIncomingCoversAndKeepsItsVector(t *testing.T) {
 	for _, w := range windows[:4] {
 		var text, hash, embedded, embeddedBy string
 		var covers []string
-		if err := database.Pool.QueryRow(ctx, `select text_snapshot, content_hash, embedded_hash, model, covers from embeddings
-			where kind = $1 and id = $2 and embedding is not null`, DocumentWindowKind, owner+"#"+w.IDSuffix).Scan(&text, &hash, &embedded, &embeddedBy, &covers); err != nil {
+		var since time.Time
+		if err := database.Pool.QueryRow(ctx, `select text_snapshot, content_hash, embedded_hash, model, covers, pending_since from embeddings
+			where kind = $1 and id = $2 and embedding is not null`, DocumentWindowKind, owner+"#"+w.IDSuffix).Scan(&text, &hash, &embedded, &embeddedBy, &covers, &since); err != nil {
 			t.Fatalf("read the vector of the window %s: %v", w.IDSuffix, err)
 		}
 		if text != currentText || hash != currentHash || embedded != currentHash || embeddedBy != "test-model" || !slices.Equal(covers, w.Covers) {
 			t.Errorf("%s: the text %q with hash %q, the vector's text %q, model %q and covers %v; want the current text, its vector and covers %v",
 				w.IDSuffix, text, hash, embedded, embeddedBy, covers, w.Covers)
+		}
+		if kept := since.Equal(storedSince); kept != (w.IDSuffix != "other-text") {
+			t.Errorf("%s: its text dates from %s; want a new time for the window whose row named another text, and %s for each other one", w.IDSuffix, since, storedSince)
 		}
 	}
 	if got, want := queue(), []string{"waiting-blocks " + currentHash + " {waiting-blocks,incoming} PREP"}; !slices.Equal(got, want) {
