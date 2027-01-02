@@ -175,6 +175,25 @@ func TestAMovedStepIsTakenFromItsPlaceAndPutWhereTheWordsSay(t *testing.T) {
 	}
 }
 
+func TestAMoveWhoseWordsCannotBeReadIsAnErrorAndNoRemoval(t *testing.T) {
+	t.Parallel()
+	for name, written := range map[string]string{
+		"a reply that is no JSON":     "Moves the changelog step before the version bump.",
+		"a reply that holds no words": `{"summary":"Moves the changelog step before the version bump."}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			source := hearing(documentedAs(checklistMarkdown, specEntry), "")
+			source.choices["edit:block"], source.choices["edit:how"], source.choices["edit:to:3"] = "block:3", "move", "before:2"
+			source.titles = written
+			got := filledRows(t, source, Request{Words: "suggest moving the changelog step before the version bump", Page: going.Page{Issue: "DEMO-7", Project: "DEMO"}})
+			if len(got) != 1 || !strings.HasPrefix(got[0], "error: ") {
+				t.Fatalf("rows = %s, want the error that the moved words could not be read, and no row that takes the step out", got)
+			}
+		})
+	}
+}
+
 func TestASwapOfTwoStepsMovesTheStepThatTheWordsPutBeforeTheOther(t *testing.T) {
 	t.Parallel()
 	source := hearing(documentedAs(checklistMarkdown, specEntry), "")

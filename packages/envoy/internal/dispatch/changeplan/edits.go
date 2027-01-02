@@ -3,6 +3,7 @@ package changeplan
 import (
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/url"
@@ -540,8 +541,8 @@ func (f *filler) writeChange(called string, blocks []block, change documentChang
 	}
 	var words rewritten
 	from, to := strings.Index(text, "{"), strings.LastIndex(text, "}")
-	if from < 0 || to < from || json.Unmarshal([]byte(text[from:to+1]), &words) != nil {
-		return rewritten{}, nil
+	if from < 0 || to < from || json.Unmarshal([]byte(text[from:to+1]), &words) != nil || change.moved && strings.TrimSpace(words.Insert) == "" {
+		return rewritten{}, fmt.Errorf("the words written for the change of %s could not be read", called)
 	}
 	return words, f.note("Wrote the new words")
 }

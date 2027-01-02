@@ -260,6 +260,20 @@ func TestBlockEditsRefuseWhatTheyCannotWrite(t *testing.T) {
 			}}},
 		{"an ask block in the markdown", "INVALID_INPUT", "an ask block there opens an ask to people", http.StatusBadRequest,
 			map[string]any{"version": 1, "edits": []map[string]string{{"block": d.blocks[1].ID, "markdown": ask}}}},
+		{"an ask block after four spaces", "INVALID_INPUT", "an ask block there opens an ask to people", http.StatusBadRequest,
+			map[string]any{"version": 1, "edits": []map[string]string{{"block": d.blocks[1].ID, "markdown": "    " + ask}}}},
+		{"an ask block after a tab", "INVALID_INPUT", "an ask block there opens an ask to people", http.StatusBadRequest,
+			map[string]any{"version": 1, "edits": []map[string]string{{"block": d.blocks[1].ID, "markdown": "\t" + ask}}}},
+		{"an ask block over two adjacent edits", "INVALID_INPUT", "an ask block there opens an ask to people", http.StatusBadRequest,
+			map[string]any{"version": 1, "edits": []map[string]string{
+				{"block": d.blocks[1].ID, "markdown": strings.TrimSuffix(ask, "\n:::")}, {"block": d.blocks[2].ID, "markdown": ":::"},
+			}}},
+		{"an ask block in a list item", "INVALID_INPUT", "an ask block there opens an ask to people", http.StatusBadRequest,
+			map[string]any{"version": 1, "edits": []map[string]string{{"block": d.blocks[1].ID, "markdown": "- Gates.\n\n  " + strings.ReplaceAll(ask, "\n", "\n  ")}}}},
+		{"an ask block in a quote", "INVALID_INPUT", "an ask block there opens an ask to people", http.StatusBadRequest,
+			map[string]any{"version": 1, "edits": []map[string]string{{"block": d.blocks[1].ID, "markdown": "> " + strings.ReplaceAll(ask, "\n", "\n> ")}}}},
+		{"an ask block with four colons", "INVALID_INPUT", "an ask block there opens an ask to people", http.StatusBadRequest,
+			map[string]any{"version": 1, "edits": []map[string]string{{"block": d.blocks[1].ID, "markdown": strings.ReplaceAll(ask, ":::", "::::")}}}},
 		{"an edit that changes nothing", "INVALID_INPUT", "the edits change no block", http.StatusBadRequest,
 			map[string]any{"version": 1, "edits": []map[string]string{{"block": d.blocks[1].ID, "markdown": "North gate opens at eight."}}}},
 		{"a block named twice", "INVALID_INPUT", "is named twice: give each block one edit", http.StatusBadRequest,
@@ -267,9 +281,78 @@ func TestBlockEditsRefuseWhatTheyCannotWrite(t *testing.T) {
 				{"block": d.blocks[1].ID, "markdown": "North gate opens at nine."}, {"block": d.blocks[1].ID, "markdown": "North gate opens at ten."},
 			}}},
 	} {
-		requireRefusalCode(t, tc.name, d.Edit(t, tc.body), tc.status, tc.code, tc.words)
+		t.Run(tc.name, func(t *testing.T) { requireRefusalCode(t, tc.name, d.Edit(t, tc.body), tc.status, tc.code, tc.words) })
 	}
 	d.require(t, "after every refusal", blockEditsBefore, 1)
+}
+
+const gateAsk = ":::ask{#gate urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich gate opens first?\n:::"
+
+func newAskBesideDocument(t *testing.T) blockEditsDocument {
+	t.Helper()
+	w := testserver.NewCommandWitness(t)
+	issue := apitest.CreateInteractionIssue(t, w.Alice, apitest.CommandWitnessProject, "Harbour gates",
+		"Harbour access.\n\n"+gateAsk+"\n\nNorth gate opens at eight.\n\nKeep the tide notice here.\n")
+	d := blockEditsDocument{w: w, issue: issue.Key, artifact: issue.PrimaryArtifactID}
+	d.blocks = d.topLevelBlocks(t)
+	if len(d.blocks) != 4 || d.blocks[1].ID != "gate" {
+		t.Fatalf("the seed has the top-level blocks %+v, want four with the ask block gate second", d.blocks)
+	}
+	return d
+}
+
+func (d blockEditsDocument) topLevelBlocks(t *testing.T) []apitest.DocumentPreconditionBlock {
+	t.Helper()
+	res := apitest.DispatchRequest(t, d.w.Alice, http.MethodGet, "/api/v1/artifacts/"+d.artifact+"/blocks", nil, "alice")
+	apitest.RequireCommandStatus(t, "read the blocks", res, http.StatusOK)
+	var tops []apitest.DocumentPreconditionBlock
+	end := -1
+	for _, block := range apitest.DecodeBody[[]model.ArtifactBlock](t, res) {
+		if block.From >= end {
+			tops, end = append(tops, apitest.DocumentPreconditionBlock{ID: block.ID, Token: block.Token}), block.To
+		}
+	}
+	return tops
+}
+
+func TestABlockEditBesideAnAskBlockOpensNoAskAndChangesNoneThatStands(t *testing.T) {
+	t.Parallel()
+	d := newAskBesideDocument(t)
+	seeded, version := d.Read(t)
+	for _, tc := range []struct {
+		name  string
+		edits []map[string]string
+	}{
+		{"an opening line whose closing line stands in the ask block after it",
+			[]map[string]string{{"block": d.blocks[0].ID, "markdown": ":::ask{#ttl urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich ferry leaves first?"}}},
+		{"new words in the ask block that stands", []map[string]string{{"block": d.blocks[1].ID, "markdown": strings.Replace(gateAsk, "opens", "closes", 1)}}},
+		{"the ask block taken out", []map[string]string{{"block": d.blocks[1].ID, "markdown": ""}}},
+		{"the blocks taken out after which only the ask block stands",
+			[]map[string]string{{"block": d.blocks[2].ID, "markdown": ""}, {"block": d.blocks[3].ID, "markdown": ""}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := d.Edit(t, map[string]any{"version": version, "edits": tc.edits})
+			requireRefusalCode(t, tc.name, res, http.StatusBadRequest, "INVALID_INPUT", "ask block")
+		})
+	}
+	d.require(t, "after every refusal", seeded, version)
+}
+
+func TestTheUndoOfABlockTakenOutAfterAnAskBlockPutsItBack(t *testing.T) {
+	t.Parallel()
+	d := newAskBesideDocument(t)
+	seeded, version := d.Read(t)
+	res := d.Edit(t, map[string]any{"version": version, "edits": []map[string]string{{"block": d.blocks[2].ID, "markdown": ""}}})
+	apitest.RequireCommandStatus(t, "take out the block after the ask block", res, http.StatusOK)
+	edited := apitest.DecodeBody[apiMoveDocuments.BlockEditsResponseForTest](t, res)
+	undone := d.Edit(t, edited.Undo)
+	apitest.RequireCommandStatus(t, "send the Undo the edit answered", undone, http.StatusOK)
+	if got, _ := d.Read(t); got != seeded {
+		t.Fatalf("after the Undo the document holds %q, want %q as before the edit", got, seeded)
+	}
+	if blocks := d.topLevelBlocks(t); len(blocks) != 4 || blocks[1].ID != d.blocks[1].ID {
+		t.Fatalf("after the Undo the document has the blocks %+v, want four with the ask block %s as it was", blocks, d.blocks[1].ID)
+	}
 }
 
 // TestABlockEditRefusesAFileAndAnEditMadeBeforeADeleteAndARestore sends a block edit to an artifact
