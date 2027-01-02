@@ -24,6 +24,7 @@ type stubRequest struct {
 	Form                     url.Values
 	ProofHeader, ProofClaims map[string]any
 	Proof                    string
+	HolderProofs             []string
 }
 
 type stubBroker struct {
@@ -53,6 +54,7 @@ func newStubBroker(t *testing.T, answer func(n int, form url.Values) (int, map[s
 		broker.requests = append(broker.requests, stubRequest{
 			Method: r.Method, Path: r.URL.Path, ContentType: r.Header.Get("Content-Type"),
 			Form: r.PostForm, ProofHeader: header, ProofClaims: claims, Proof: r.Header.Get("DPoP"),
+			HolderProofs: r.Header.Values("DPoP-Holder"),
 		})
 		broker.mu.Unlock()
 		status, body := broker.answer(n, r.PostForm)
