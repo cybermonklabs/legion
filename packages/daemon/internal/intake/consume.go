@@ -534,15 +534,20 @@ func (spec ConsumerSpec) toldOfGap(durable string) {
 	}
 }
 
-// DispatchTarget reports the last stored sequence on the Dispatch consumer filters.
-// A target that the stream does not confirm is an error, never a guess.
+// DispatchTarget reports a confirmed boundary through which the Dispatch consumers must read.
+// The scoped intake takes one committed stream cut; only its own consumers determine coverage.
+// The shared intake uses the last stored sequence on its filters.
 func (c *Consumers) DispatchTarget(ctx context.Context) (RecoveryBarrier, error) {
 	if !c.spec.Scoped {
 		return c.sharedDispatchTarget(ctx)
 	}
 	fence := c.fenceDispatch()
 	names := c.dispatchConsumers()
-	infos, lasts := make([]*jetstream.ConsumerInfo, len(names)), make([]uint64, len(names))
+	probe := slices.Index(names, consumernames.DaemonConsumerName(c.spec.Project, consumernames.DaemonPrivateProject))
+	if probe < 0 {
+		return RecoveryBarrier{}, errors.New("no private project consumer for the Dispatch stream cut")
+	}
+	infos := make([]*jetstream.ConsumerInfo, len(names))
 	var group errgroup.Group
 	for i, name := range names {
 		group.Go(func() error {
@@ -550,11 +555,7 @@ func (c *Consumers) DispatchTarget(ctx context.Context) (RecoveryBarrier, error)
 			if err != nil {
 				return fmt.Errorf("read the Dispatch consumer %s: %w", name, err)
 			}
-			last, err := c.scopedReads.lastStored(ctx, c.js, info)
-			if err != nil {
-				return fmt.Errorf("read the last message on the Dispatch consumer %s's filter: %w", name, err)
-			}
-			infos[i], lasts[i] = info, last
+			infos[i] = info
 			return nil
 		})
 	}
@@ -562,10 +563,14 @@ func (c *Consumers) DispatchTarget(ctx context.Context) (RecoveryBarrier, error)
 		return RecoveryBarrier{}, err
 	}
 	source := dispatchSource(fence.selection, infos...)
+	cut, err := c.scopedReads.streamCut(ctx, c.js, infos[probe])
+	if err != nil {
+		return RecoveryBarrier{}, err
+	}
 	if err := c.confirmDispatchSource(ctx, fence, source); err != nil {
 		return RecoveryBarrier{}, err
 	}
-	return BarrierAt(source, int64(slices.Max(append(lasts, 0)))), nil
+	return RecoveryBarrier{state: barrierKnown, streamCut: true, source: source, sequence: cut}, nil
 }
 
 func (c *Consumers) dispatchConsumers() []string {

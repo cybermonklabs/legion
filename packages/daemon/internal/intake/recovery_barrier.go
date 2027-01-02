@@ -53,9 +53,10 @@ const (
 // them is released: nothing, a stream sequence read through one DispatchSource, or an unknown
 // position, which is the zero value and which nothing reaches.
 type RecoveryBarrier struct {
-	state    barrierState
-	source   DispatchSource
-	sequence int64
+	state     barrierState
+	streamCut bool
+	source    DispatchSource
+	sequence  int64
 }
 
 // NoBarrier is the barrier of work that waits for no position of the Dispatch consumers.
@@ -80,7 +81,10 @@ func (b RecoveryBarrier) Join(other RecoveryBarrier) RecoveryBarrier {
 	case b.state == barrierUnknown || !other.ReadThrough(b.source):
 		return RecoveryBarrier{}
 	}
-	return BarrierAt(b.source, max(b.sequence, other.sequence))
+	return RecoveryBarrier{
+		state: barrierKnown, streamCut: b.streamCut || other.streamCut, source: b.source,
+		sequence: max(b.sequence, other.sequence),
+	}
 }
 
 // ReadThrough reports whether b is a sequence that was read through source.
@@ -88,20 +92,23 @@ func (b RecoveryBarrier) ReadThrough(source DispatchSource) bool {
 	return b.state == barrierKnown && b.source == source
 }
 
-// String is the sequence of b, or "none" or "unknown".
+// String describes the barrier without exposing a shared stream's committed sequence.
 func (b RecoveryBarrier) String() string {
 	switch b.state {
 	case barrierNone:
 		return "none"
 	case barrierKnown:
+		if b.streamCut {
+			return "stream cut"
+		}
 		return strconv.FormatInt(b.sequence, 10)
 	}
 	return "unknown"
 }
 
-// LogValue logs a known barrier as its sequence.
+// LogValue keeps a filtered target numeric and a shared stream cut private.
 func (b RecoveryBarrier) LogValue() slog.Value {
-	if b.state == barrierKnown {
+	if b.state == barrierKnown && !b.streamCut {
 		return slog.Int64Value(b.sequence)
 	}
 	return slog.StringValue(b.String())

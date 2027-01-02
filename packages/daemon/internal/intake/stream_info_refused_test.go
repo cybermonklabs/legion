@@ -17,6 +17,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatscallout"
@@ -206,7 +207,12 @@ func (r *refusedInfoRig) probeRequests(t *testing.T) []string {
 	if filter == "" {
 		return []string{open + "-leader"}
 	}
-	return []string{open + "." + filter, open + "-leader." + filter}
+	cutLane := consumernames.DaemonConsumerName(r.spec.Project, consumernames.DaemonPrivateProject)
+	cutFilter := consumerInfo(t, r.stream, cutLane).Config.FilterSubject
+	return []string{
+		open + "." + filter,
+		"$JS.API.CONSUMER.CREATE." + notificationStream + "." + cutLane + "-probe-leader." + cutFilter,
+	}
 }
 
 // Each row runs after the one before it on one server and one database.
@@ -300,13 +306,14 @@ func TestTheIntakeLosesNoWorkWhileNATSRefusesTheStreamsInfo(t *testing.T) {
 				last := r.issueEvent(t, issueSubject, 2005)
 				r.requireApplied(t, "issue event 2005")
 				assertAcknowledgedThrough(t, r.stream, dispatchConsumerName(captureProject), last)
-				beyond := after(barrierNow(t, consumers, r.wake(t, legionWakeSubject, "beyond the Dispatch consumer").Sequence), 1000)
+				unrelated := r.wake(t, legionWakeSubject, "beyond the Dispatch consumer")
+				beyond := after(barrierNow(t, consumers, unrelated.Sequence), 1000)
 				r.requireApplied(t, "beyond the Dispatch consumer")
 				for _, request := range r.probeRequests(t) {
 					r.proxy.Refuse(request)
 				}
-				if target, err := consumers.DispatchTarget(ctx); err == nil {
-					t.Errorf("DispatchTarget with its probe unanswered = %s, want an error: the last message is unknown", target)
+				if target, err := consumers.DispatchTarget(ctx); err == nil || target != (RecoveryBarrier{}) {
+					t.Errorf("DispatchTarget with its probe unanswered = %s, %v; want no valid target", target, err)
 				}
 				if position, err := consumers.DispatchPosition(ctx, beyond); err != nil || position.Reached(beyond) {
 					t.Errorf("DispatchPosition with its probe unanswered = %+v, %v; want it short of %s", position, err, beyond)
@@ -318,8 +325,12 @@ func TestTheIntakeLosesNoWorkWhileNATSRefusesTheStreamsInfo(t *testing.T) {
 					r.proxy.Allow(request)
 				}
 				target, err := consumers.DispatchTarget(ctx)
-				if err != nil || target.sequence != int64(last.Sequence) {
-					t.Fatalf("DispatchTarget once its probe is answered = %s, %v; want %d", target, err, last.Sequence)
+				want := last.Sequence
+				if r.spec.Scoped {
+					want = unrelated.Sequence
+				}
+				if err != nil || target.sequence != int64(want) {
+					t.Fatalf("DispatchTarget once its probe is answered = %s, %v; want %d", target, err, want)
 				}
 				r.clock.ahead.Add(int64(dispatchCoverageRetry))
 				if position, err := consumers.DispatchPosition(ctx, beyond); err != nil || !position.Reached(beyond) {
