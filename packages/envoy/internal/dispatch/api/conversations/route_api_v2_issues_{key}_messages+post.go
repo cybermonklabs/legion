@@ -26,9 +26,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Recovery: core.RecoverableWrite[core.MessageRecovery]{Write: (&Server{Server: s}).createIssueMessageV2, Replay: (&Server{Server: s}).replayIssueMessage}.On(s),
 		Resource: "messages", Kind: routing.KindCollection, Key: "{id}",
 		Body:       routing.RequestBody{Kind: routing.BodyJSON, Type: core.CreateMessageInput{}},
-		Shape:      core.RouteShape{Status: http.StatusCreated, Response: issueMessageResponse{}, Advice: displaymodel.WriteAdvice{}},
+		Shape:      core.RouteShape{Status: http.StatusCreated, Response: core.IssueMessageResponse{}, Advice: displaymodel.WriteAdvice{}},
 		Delegation: routing.DelegationIssueMessage,
 		Scope:      routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
-		Refusals: MessageWriteRefusals(documentkit.IssueMissingRefusal, core.OwnerBusyRefusal, RecoveryUnreadableRefusal),
+		Refusals: MessageWriteRefusals(documentkit.IssueMissingRefusal, core.OwnerBusyRefusal),
 	}
 })

@@ -437,6 +437,24 @@ func unresolvedDynamicSQL(byHand migrationReadByHand, sql string, report sqlProj
 	return report.unresolved
 }
 
+var bridgeProjectionWrites = map[string][]string{
+	"migration": {
+		"20261230200104_message_bridge.up.sql: insert into comments",
+	},
+	"stored function": {
+		"message_comments_make(uuid[]): insert into comments",
+	},
+}
+
+func requireOnlyTheBridgeWritesAProjection(t *testing.T, kind string, writes []string) {
+	t.Helper()
+	slices.Sort(writes)
+	if want := bridgeProjectionWrites[kind]; !slices.Equal(writes, want) {
+		t.Errorf("each %s that writes a projected table:\n  %s\nwant the bridge's alone:\n  %s",
+			kind, strings.Join(writes, "\n  "), strings.Join(want, "\n  "))
+	}
+}
+
 type catalogRoutine struct {
 	label    string
 	language string
@@ -506,6 +524,7 @@ func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context,
 	extC := map[string]int{}
 	extInternalAgg := map[string]int{}
 	var dynamicInventory []string
+	var functionWrites []string
 	var definitions []string
 	for _, r := range slices.Concat(routines, triggers) {
 		if strings.TrimSpace(r.defSQL) != "" {
@@ -535,6 +554,10 @@ func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context,
 					t.Logf("%s %s: %s: no column it sets is one a tuple projects", kind, r.label, write.clause)
 					continue
 				}
+				if kind == "stored function" {
+					functionWrites = append(functionWrites, r.label+": "+write.clause)
+					continue
+				}
 				t.Errorf("%s %s writes %s: %s", kind, r.label, write.table, write.clause)
 			}
 			for _, unresolved := range report.unresolved {
@@ -556,6 +579,7 @@ func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context,
 	for _, r := range routines {
 		checkRoutine("stored function", r)
 	}
+	requireOnlyTheBridgeWritesAProjection(t, "stored function", functionWrites)
 	routineSQLChecked := sqlChecked
 	if sqlChecked == 0 {
 		t.Fatal("no SQL or PL/pgSQL stored function was read, so nothing was checked")
