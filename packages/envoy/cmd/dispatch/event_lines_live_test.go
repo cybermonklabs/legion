@@ -246,6 +246,26 @@ func (r *eventLinesRig) behind(t *testing.T) {
 }
 
 func (r *eventLinesRig) twin(t *testing.T) {
+	defer func() {
+		output := r.process.Output.String()
+		t.Logf("ZZ asked %q", r.listener.Asked())
+		for _, line := range strings.Split(output, "\n") {
+			if strings.Contains(line, "WARN") || strings.Contains(line, "ERROR") || strings.Contains(line, "outbox") {
+				t.Logf("ZZ %s", line)
+			}
+		}
+		rows, err := r.database.Pool.Query(context.Background(), `select to_jsonb(d)::text from event_delivery d union all select to_jsonb(i)::text from delivery_intents i union all select to_jsonb(c)::text from comment_deliveries c`)
+		if err != nil {
+			t.Logf("ZZ %v", err)
+			return
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var row string
+			_ = rows.Scan(&row)
+			t.Logf("ZZ row %s", row)
+		}
+	}()
 	_, eventID := r.comment(t, r.issues[twinRole], "For the twin route.", "session:"+twinClaimant)
 	fact := routeFact{name: "twin", role: twinRole, eventID: eventID, actor: dispatchTestLogin}
 	r.run.route(fact)
