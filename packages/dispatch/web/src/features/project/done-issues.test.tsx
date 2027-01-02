@@ -780,6 +780,30 @@ test("Clear filters in Done leaves every done issue, newest close first", async 
   expect(screen.getByTestId("location")).toHaveTextContent(/^\/projects\/CORE\/issues\?view=done$/);
 });
 
+test("Done draws none of the List's own filters, and the tab Open brings them back", async () => {
+  answerDoneReads({
+    issues: [doneIssue(1), doneIssue(2, { closed_at: null, status: "todo" })],
+  });
+  openProject();
+  const user = userEvent.setup();
+  const filter = () => screen.getByRole("button", { name: /^Filter( · \d+)?$/ });
+  await rowShown("CORE-1");
+  expect(filter()).toHaveAccessibleName("Filter");
+  expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Filter Status/ })).toBeNull();
+  await user.click(filter());
+  const panel = await screen.findByRole("dialog", { name: "Filter" });
+  expect(within(panel).queryAllByRole("button", { name: /^Remove / })).toEqual([]);
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Filter" })).toBeNull());
+
+  await user.click(screen.getByRole("tab", { name: "Open 1" }));
+  await waitFor(() => expect(keysShown()).toEqual(["CORE-2"]));
+  expect(screen.getByRole("button", { name: /^Filter Status: \d+ picked$/ })).toBeVisible();
+  expect(filter()).toHaveAccessibleName("Filter");
+  expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
+});
+
 test.each(["step.recorded", "plan.recorded"] as const)(
   "a %s reads the facts of Done again",
   async (type) => {
