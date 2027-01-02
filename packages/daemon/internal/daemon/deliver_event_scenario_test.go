@@ -128,6 +128,19 @@ func startDeliverListener(t *testing.T, natsURL string, lapse time.Duration) *id
 }
 
 func (d *deliverRig) selectPlan(side bool) {
+	d.t.Helper()
+	extra := ""
+	if side {
+		extra = `
+:::plan_task{#side role="implementer" merges="false" workspace="worktree"}
+Write the notes that go beside the change.
+:::
+`
+	}
+	d.selectPlanWith(extra)
+}
+
+func (d *deliverRig) selectPlanWith(extra string) {
 	t := d.t
 	t.Helper()
 	d.branch, d.base = claim.IssueBranch(d.key), d.repo.Head(t, "main")
@@ -141,14 +154,7 @@ Implement the change.
 Review the change.
 :::
 `, "dispatch://"+d.key+"/artifact/plan-md#b-work", fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, d.pull))
-	if side {
-		form += `
-:::plan_task{#side role="implementer" merges="false" workspace="worktree"}
-Write the notes that go beside the change.
-:::
-`
-	}
-	artifact := d.document("plan.md", form)
+	artifact := d.document("plan.md", form+extra)
 	if status, body := d.registerPlan(artifact, 1); status != http.StatusOK {
 		t.Fatalf("register the plan = %d %s", status, body)
 	}
@@ -180,6 +186,16 @@ func (d *deliverRig) publishToRole(token claim.Token, text, key, from string) {
 
 func (d *deliverRig) lastWake(token claim.Token) uint64 {
 	d.t.Helper()
+	return d.lastWakeOf(func(report storedWakeReport) bool { return report.Kind == "role_message" && report.Role == string(token) })
+}
+
+func (d *deliverRig) lastSessionWake(session string) uint64 {
+	d.t.Helper()
+	return d.lastWakeOf(func(report storedWakeReport) bool { return report.Kind == "agent_message" && report.Session == session })
+}
+
+func (d *deliverRig) lastWakeOf(match func(storedWakeReport) bool) uint64 {
+	d.t.Helper()
 	ctx := d.t.Context()
 	stream, err := d.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
 	if err != nil {
@@ -203,7 +219,7 @@ func (d *deliverRig) lastWake(token claim.Token) uint64 {
 				continue
 			}
 			report, ok := decodeWakeReport(msg.Data())
-			if ok && report.Kind == "role_message" && report.Role == string(token) && meta.Sequence.Stream > latest {
+			if ok && match(report) && meta.Sequence.Stream > latest {
 				latest = meta.Sequence.Stream
 			}
 		}
@@ -215,12 +231,22 @@ func (d *deliverRig) lastWake(token claim.Token) uint64 {
 
 func (d *deliverRig) awaitWakeTaken(token claim.Token, after uint64) uint64 {
 	d.t.Helper()
+	return d.awaitWakeReport(string(token), func() uint64 { return d.lastWake(token) }, after)
+}
+
+func (d *deliverRig) awaitSessionWakeTaken(session string, after uint64) uint64 {
+	d.t.Helper()
+	return d.awaitWakeReport(session, func() uint64 { return d.lastSessionWake(session) }, after)
+}
+
+func (d *deliverRig) awaitWakeReport(of string, latest func() uint64, after uint64) uint64 {
+	d.t.Helper()
 	var sequence uint64
-	testwait.WithinPolling(d.t, stepRecordsWait, testwait.Poll, "the wake report of "+string(token), func() bool {
-		sequence = d.lastWake(token)
+	testwait.WithinPolling(d.t, stepRecordsWait, testwait.Poll, "the wake report of "+of, func() bool {
+		sequence = latest()
 		return sequence > after
 	})
-	testwait.WithinPolling(d.t, stepRecordsWait, testwait.Poll, "the daemon to take the wake report of "+string(token), func() bool {
+	testwait.WithinPolling(d.t, stepRecordsWait, testwait.Poll, "the daemon to take the wake report of "+of, func() bool {
 		return wakeAcked(d.t.Context(), d.js, d.cfg.Project, sequence)
 	})
 	return sequence
@@ -782,6 +808,12 @@ func TestAKeptMessageWaitsForItsTaskAndReachesTheSessionThatTaskStartsOnce(t *te
 		t.Fatalf("the started review has %d attempts, want one", len(attempts))
 	}
 	agent.endBusyTurn()
+	taskWait := 20 * time.Second
+	if !testwait.Holds(taskWait, testwait.Poll, func() bool { return len(agent.prompts) > 0 }) {
+		held := d.d.claim(reviewer)
+		t.Fatalf("the reviewer's turn of the kept message ended and its review task was not sent within %s; the claim is %s in turn %t with pending %+v after %d busy answers, want the task that waited behind that turn",
+			taskWait, held.State, held.InTurn, held.Pending, agent.busyRefusals())
+	}
 	review := takeAttestationTask(d.tasksRig, d.client, "review", claim.RoleReviewer, d.head, d.pull)
 	if review.worker != agent || review.saved.Session != agent.session {
 		t.Fatalf("the review task went to %s session %s, want the session %s the message reached", review.worker.token, review.saved.Session, agent.session)
@@ -1069,9 +1101,20 @@ func TestAMessageThatStartsTheRootArchitectAgainReachesItOnceAfterAFailedStart(t
 	envoy.open()
 	first := envoy.await(text, 1)[0]
 	taskWait := 20 * time.Second
+	if sibling := d.d.claim(work.worker.token); !sibling.InTurn {
+		t.Fatalf("the implementer's claim %s is %s in no turn when the architect's message asks for a start, want it in its work task's turn", work.worker.token, sibling.State)
+	}
 	if !testwait.Holds(taskWait, testwait.Poll, func() bool { return len(givenTasks()) > 0 }) {
+		c := d.d.claim(token)
+		if c.Pending != nil && d.d.claim(work.worker.token).InTurn {
+			t.Fatalf("the returned architect's task %s stayed unsent for %s while the implementer's claim of the same issue was in its turn; want it sent without waiting on the other role",
+				c.Pending.ID, taskWait)
+		}
 		t.Fatalf("the returned architect was given no task of the start its message asked for within %s; its claim is %s with pending %+v and %d start rows queued",
-			taskWait, d.d.claim(token).State, d.d.claim(token).Pending, d.startRowsOf(claim.RoleArchitect))
+			taskWait, c.State, c.Pending, d.startRowsOf(claim.RoleArchitect))
+	}
+	if sibling := d.d.claim(work.worker.token); !sibling.InTurn {
+		t.Fatalf("the implementer's claim %s left its turn (%s) before the architect's task went, want the task sent while the other role works", work.worker.token, sibling.State)
 	}
 	task := givenTasks()[0]
 	d.runQueuedRow(end, "the end of the architect's session queued before the message's start")
@@ -1105,5 +1148,239 @@ func TestAMessageThatStartsTheRootArchitectAgainReachesItOnceAfterAFailedStart(t
 	if c := d.d.claim(token); c.Locator == nil || c.Session != agent.session || d.stopsOf(token) != stops {
 		t.Fatalf("after its first turn the returned architect is %s on session %s with process %v after %d stops, want its process up on %s",
 			c.State, c.Session, c.Locator, d.stopsOf(token)-stops, agent.session)
+	}
+}
+
+func (d *deliverRig) selectCheckedPlan() {
+	d.t.Helper()
+	d.selectPlanWith(fmt.Sprintf(`
+:::plan_task{#check role="tester" needs=%[1]q attests=%[1]q}
+Check the change.
+:::
+`, "dispatch://"+d.key+"/artifact/plan-md#b-work"))
+}
+
+func (d *deliverRig) awaitLaunchAfter(token claim.Token, launched int) runtime.SpawnSpec {
+	d.t.Helper()
+	var specs []runtime.SpawnSpec
+	testwait.WithinPolling(d.t, stepRecordsWait, testwait.Poll, fmt.Sprintf("launch %d of %s", launched+1, token), func() bool {
+		specs = d.launchesOf(token)
+		return len(specs) > launched
+	})
+	return specs[len(specs)-1]
+}
+
+func (d *deliverRig) sendToGoneSession(session, text, from string) string {
+	d.t.Helper()
+	status, answer := d.listener.send(map[string]any{
+		"target_session": session, "message": text, "source": "agent", "source_session": from, "idempotency_key": text,
+	})
+	var sent struct {
+		Event     string `json:"event_id"`
+		Recipient string `json:"recipient_state"`
+	}
+	if status != http.StatusOK && status != http.StatusAccepted || json.Unmarshal([]byte(answer), &sent) != nil || sent.Event == "" || sent.Recipient != "gone" {
+		d.t.Fatalf("the direct message to %s answered %d %s, want it kept for a session Envoy reads as gone", session, status, answer)
+	}
+	return sent.Event
+}
+
+func (d *deliverRig) startsNothing(token claim.Token, task, what string, launches, processes int, agent *stepClaimant) {
+	d.t.Helper()
+	attempts := d.attemptsOf(task)
+	started := testwait.Holds(3*time.Second, testwait.Poll, func() bool {
+		return len(d.launchesOf(token)) != launches || len(d.children.of(token)) != processes
+	})
+	if got := d.attemptsOf(task); started || len(got) != len(attempts) || launchCount(got) != launchCount(attempts) {
+		d.t.Fatalf("%s made %d launches and %d processes (want %d and %d) and left the task %s %d attempts with %d launches (want %d with %d)",
+			what, len(d.launchesOf(token)), len(d.children.of(token)), launches, processes, task, len(got), launchCount(got), len(attempts), launchCount(attempts))
+	}
+	select {
+	case prompt := <-agent.prompts:
+		d.t.Fatalf("%s gave the agent of %s the prompt %.300q, want no turn", what, token, prompt.Message)
+	default:
+	}
+}
+
+// TestADirectMessageToAnInactiveTesterReachesTheSessionItsTaskStartsAgainOnce selects a plan whose tester
+// task needs the implementer's report. A message to the tester's role before that report starts no
+// attempt, launch or process. Once the report is in, the tester takes its task and then leaves: by its
+// own exit in one case, and by the death of its process in the other. The daemon starts the tester's
+// current attempt again from the plan, before any message, and the Envoy record of the session lapses.
+// A direct message to that session then reaches the daemon as a wake and starts nothing more. The
+// session the attempt's next launch resumes receives the message once, and a later note to that current
+// session starts no launch, process or turn.
+func TestADirectMessageToAnInactiveTesterReachesTheSessionItsTaskStartsAgainOnce(t *testing.T) {
+	for i, ending := range []string{"after its own exit", "after its process died"} {
+		t.Run(ending, func(t *testing.T) {
+			t.Parallel()
+			d := newLapsingDeliverRig(t, nil, deliverLapse)
+			d.selectCheckedPlan()
+			work := takeAttestationTask(d.tasksRig, d.client, "work", claim.RoleImplementer, d.base, 0)
+			tester := d.taskToken("check")
+			before := d.lastWake(tester)
+			d.publishToRole(tester, "Can the checks start before the change is reported?", fmt.Sprintf("deliver-unmet-%d", i), work.worker.session)
+			d.awaitWakeTaken(tester, before)
+			if attempts := d.attemptsOf("check"); len(attempts) != 0 || len(d.launchesOf(tester)) != 0 || len(d.children.of(tester)) != 0 {
+				t.Fatalf("a message to the role of the tester whose needs are unmet started %d attempts, %d launches and %d processes, want none",
+					len(attempts), len(d.launchesOf(tester)), len(d.children.of(tester)))
+			}
+			work.submit(t, d.client, report.Facts{Summary: "Implemented the change.", Commit: d.head, Body: "{}",
+				PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: d.pull}})
+			work.worker.endTurn()
+			check := takeAttestationTask(d.tasksRig, d.client, "check", claim.RoleTester, d.head, 0, d.pull)
+			session := check.worker.session
+			envoy := d.envoySession(session, tester)
+			envoy.open()
+			if i == 0 {
+				held := d.d.claim(tester)
+				exit := claim.ExitRequest{ClaimToken: tester, SessionID: session, Secret: check.worker.secret,
+					Generation: held.Generation, Reason: "the agent ended its session"}
+				if status, answer := d.d.request(http.MethodPost, "/legion/v1/claims/exit", exit, false); status != http.StatusNoContent {
+					t.Fatalf("the tester's exit answered %d %s, want 204", status, answer)
+				}
+				check.worker.closeConn()
+			} else {
+				if err := d.rt.Stop(t.Context(), *check.saved.ProcessLocator); err != nil {
+					t.Fatalf("end the tester's process: %v", err)
+				}
+				check.worker.closeConn()
+				for _, child := range d.children.of(tester) {
+					child.stop()
+				}
+				d.rt.Emit(runtime.Observation{Kind: runtime.Gone, Locator: *check.saved.ProcessLocator, At: time.Now()})
+			}
+			d.ended[tester] = true
+			envoy.close()
+			spec := d.awaitLaunchAfter(tester, 1)
+			attempts := d.attemptsOf("check")
+			if len(attempts) != 1 || !attempts[0].Current || attempts[0].Report != nil || len(attempts[0].Launches) != 2 ||
+				!attempts[0].Launches[0].Retired || attempts[0].Launches[1].Retired {
+				t.Fatalf("once the tester's session ended %s its task holds %d attempts %+v, want its one current attempt with its first launch retired and a second one open",
+					ending, len(attempts), attempts)
+			}
+			t.Logf("the daemon started the tester's attempt again from the plan as generation %d before any message, resuming %q", spec.Generation, resumedSession(spec))
+			t.Logf("the Envoy listener handed over the lapsed relay of %s: %s", session, d.awaitLapsedHandOver(session))
+			if held := d.d.claim(tester); held.InTurn || held.State == "running" {
+				t.Fatalf("before the message the tester is %s in turn %t, want no session of it running", held.State, held.InTurn)
+			}
+			launches, processes := len(d.launchesOf(tester)), len(d.children.of(tester))
+			text := "A question for the tester about what the check covers."
+			wakes := d.lastSessionWake(session)
+			event := d.sendToGoneSession(session, text, work.worker.session)
+			d.awaitSessionWakeTaken(session, wakes)
+			if started := testwait.Holds(3*time.Second, testwait.Poll, func() bool {
+				return len(d.launchesOf(tester)) != launches || len(d.children.of(tester)) != processes
+			}); started {
+				t.Fatalf("the direct message to the inactive tester's session made %d launches and %d processes, want the %d and %d its current attempt had",
+					len(d.launchesOf(tester)), len(d.children.of(tester)), launches, processes)
+			}
+			again := takeAttestationTask(d.tasksRig, d.client, "check", claim.RoleTester, d.head, 0, d.pull)
+			if again.worker.session != session || again.start.Launch != 2 || again.start.Run != check.start.Run {
+				t.Fatalf("the tester's task came back as launch %d of attempt %s in session %s, want launch 2 of attempt %s in the session %s the message was sent to",
+					again.start.Launch, again.start.Run, again.worker.session, check.start.Run, session)
+			}
+			envoy.open()
+			envoy.await(text, 1)
+			testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the tester's task turn", func() bool { return d.d.claim(tester).InTurn })
+			turn := d.d.claim(tester).LastTurnStart
+			marker := "A later note to the tester's current session."
+			d.sendToSession(session, marker, work.worker.session)
+			envoy.await(marker, 1)
+			if frames := envoy.framesOf(text); len(frames) != 1 || frames[0].event != event || !frames[0].acked || frames[0].opening != 2 {
+				t.Fatalf("the tester's session was given the direct message %d times (%+v), want it once, as event %s, acknowledged after the session came back",
+					len(frames), frames, event)
+			}
+			d.startsNothing(tester, "check", "the note to the tester's current session", launches, processes, again.worker)
+			if held := d.d.claim(tester); !held.InTurn || held.Session != session || turn == nil || held.LastTurnStart == nil || !held.LastTurnStart.Equal(*turn) {
+				t.Fatalf("after the note to its current session the tester is %s on %s in turn %t from %v, want the task's turn from %v on %s",
+					held.State, held.Session, held.InTurn, held.LastTurnStart, turn, session)
+			}
+		})
+	}
+}
+
+// TestADirectMessageToAReplacedSessionOrToATaskInADeclaredWaitStartsNothing sends a direct message to a
+// session whose Envoy record lapsed while the daemon no longer gives it work. In one case the
+// implementer's task was stopped and retried in a new session, and the message goes to the old session.
+// In the other the implementer declared a wait and ended its turn, and the message goes to its waiting
+// session. Each message reaches the daemon as a wake and starts no attempt, launch, process or turn, and
+// the new session is not given the old session's message and the declared wait stands.
+func TestADirectMessageToAReplacedSessionOrToATaskInADeclaredWaitStartsNothing(t *testing.T) {
+	for i, recipient := range []string{"a session a fresh retry replaced", "a task in a declared wait"} {
+		t.Run(recipient, func(t *testing.T) {
+			t.Parallel()
+			d := newLapsingDeliverRig(t, nil, deliverLapse)
+			d.selectPlan(false)
+			work := takeAttestationTask(d.tasksRig, d.client, "work", claim.RoleImplementer, d.base, 0)
+			token, session := work.worker.token, work.worker.session
+			envoy := d.envoySession(session, token)
+			envoy.open()
+			agent := work.worker
+			var current *deliverSession
+			var waitID string
+			if i == 0 {
+				if status, body := d.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil, true); status != http.StatusOK {
+					t.Fatalf("stop %s = %d %s", token, status, body)
+				}
+				testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the stopped task's process to end", func() bool {
+					held := d.d.claim(token)
+					return held.State == string(supervise.StateQueued) && held.Locator == nil
+				})
+				d.ended[token] = true
+				if status, body := d.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", map[string]any{"freshSession": true}, true); status/100 != 2 {
+					t.Fatalf("the operator's retry of %s in a new session = %d %s, want it accepted", token, status, body)
+				}
+				next := takeAttestationTask(d.tasksRig, d.client, "work", claim.RoleImplementer, d.base, 0)
+				if next.worker.session == session || next.start.Launch != 2 || next.start.Run != work.start.Run {
+					t.Fatalf("the retry gave the task launch %d of attempt %s in session %s, want launch 2 of attempt %s in a session other than %s",
+						next.start.Launch, next.start.Run, next.worker.session, work.start.Run, session)
+				}
+				agent = next.worker
+				current = d.envoySession(next.worker.session, token)
+				current.open()
+			} else {
+				status, body := d.d.request(http.MethodPost, "/legion/v1/claims/wait", api.WaitRequest{ClaimToken: token, SessionID: session,
+					Secret: work.worker.secret, WaitingOn: "the owner's answer about the notes", WakeAt: time.Now().UTC().Add(time.Hour).Format(time.RFC3339)}, false)
+				var declared api.WaitResponse
+				if status != http.StatusOK || json.Unmarshal(body, &declared) != nil || declared.Wait == nil || declared.Wait.ID == "" || declared.Wait.Kind != "task" {
+					t.Fatalf("the implementer's wait declaration = %d %s, want 200 with the task wait it recorded", status, body)
+				}
+				waitID = declared.Wait.ID
+				work.worker.endTurn()
+				testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the waiting implementer's turn to end", func() bool { return !d.d.claim(token).InTurn })
+			}
+			envoy.close()
+			t.Logf("the Envoy listener handed over the lapsed relay of %s: %s", session, d.awaitLapsedHandOver(session))
+			held := d.d.claim(token)
+			launches, processes := len(d.launchesOf(token)), len(d.children.of(token))
+			text := "A question for the implementer about the notes."
+			wakes := d.lastSessionWake(session)
+			event := d.sendToGoneSession(session, text, d.worker(claim.RoleArchitect).session)
+			d.awaitSessionWakeTaken(session, wakes)
+			d.startsNothing(token, "work", "the direct message to "+recipient, launches, processes, agent)
+			after := d.d.claim(token)
+			if after.InTurn != held.InTurn || after.Session != held.Session || after.Generation != held.Generation ||
+				(after.LastTurnStart == nil) != (held.LastTurnStart == nil) || after.LastTurnStart != nil && !after.LastTurnStart.Equal(*held.LastTurnStart) {
+				t.Fatalf("the direct message to %s moved the implementer from %s generation %d on %s in turn %t from %v to %s generation %d on %s in turn %t from %v, want it unchanged",
+					recipient, held.State, held.Generation, held.Session, held.InTurn, held.LastTurnStart, after.State, after.Generation, after.Session, after.InTurn, after.LastTurnStart)
+			}
+			if current != nil {
+				if frames := current.framesOf(text); len(frames) != 0 {
+					t.Fatalf("the session the retry started was given the message to the session it replaced: %+v (event %s), want nothing", frames, event)
+				}
+			}
+			if waitID != "" {
+				var standing bool
+				for _, wait := range readTypedPlan(t, d.client, d.key).TaskWaits() {
+					if wait.ID == waitID {
+						standing = wait.Current && wait.EndedAt == nil
+					}
+				}
+				if !standing {
+					t.Fatalf("after the direct message to the waiting implementer its wait %s no longer stands in Dispatch, want it current", waitID)
+				}
+			}
+		})
 	}
 }

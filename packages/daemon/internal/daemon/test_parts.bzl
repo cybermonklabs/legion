@@ -165,7 +165,9 @@ _ATTESTATION = {
 # so each has a part of its own.
 _DELIVER_EVENT = {
     "daemon_deliver_architect_return_test": "TestAMessageThatStartsTheRootArchitectAgainReachesItOnceAfterAFailedStart",
+    "daemon_deliver_inactive_tester_test": "TestADirectMessageToAnInactiveTesterReachesTheSessionItsTaskStartsAgainOnce",
     "daemon_deliver_kept_review_test": "TestAKeptMessageWaitsForItsTaskAndReachesTheSessionThatTaskStartsOnce",
+    "daemon_deliver_replaced_waiting_test": "TestADirectMessageToAReplacedSessionOrToATaskInADeclaredWaitStartsNothing",
     "daemon_deliver_stopped_backlog_test": "TestAMessageToAStoppedTaskOrToAnIssueInBacklogStartsNothing",
 }
 
