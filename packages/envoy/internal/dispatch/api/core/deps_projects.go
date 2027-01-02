@@ -14,7 +14,6 @@ type ProjectsDeps struct {
 	Admins                   []string
 	AccessAccounts           []ServiceSubject
 	PrivacyStores            PrivacyStores
-	PrivateSwitch            []string
 	PrivateSwitchUnavailable bool
 	AwaitPrivate             AwaitPrivate
 	ProjectRepositoryReaders []ServiceSubject

@@ -221,7 +221,6 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_SESSION_MOVE_CONSUMERS":            {"invalid-secret=other", nil},
 	"DISPATCH_ACCESS_ACCOUNTS":                   {"invalid-secret=other", nil},
 	"DISPATCH_PRIVACY_STORES":                    {"archive/invalid-secret=other", nil},
-	"DISPATCH_PRIVATE_SWITCH":                    {"invalid-secret", nil},
 	"DISPATCH_PRIVATE_SWITCH_CONFIRMED_BY":       {"invalid-secret", nil},
 	"DISPATCH_ADMINS":                            {"invalid-secret", nil},
 	"DISPATCH_EXCLUSION_ROSTER_READERS":          {"invalid-secret", nil},

@@ -218,14 +218,14 @@ func TestAnAcknowledgementAtEachAddressWritesTheStoresOneRecord(t *testing.T) {
 func TestNoRouteWritesAPreparationBeforeTheSwitch(t *testing.T) {
 	t.Parallel()
 	issuer := apitest.NewServiceTokenIssuer(t)
-	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{Oidc: issuer.Verifier(t), TestHooks: true, PrivacyStores: testserver.PrivacyTestStores(), Register: apptest.RegisterModules})
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{Oidc: issuer.Verifier(t), TestHooks: true, PrivacyStores: testserver.PrivacyTestStores(), Register: apptest.RegisterModules, PrivateSwitchUnavailable: true})
 	f.Project(t, "TEST")
 	listed := privacyTestToken(t, issuer, apitest.PrivacyTestStoreSubject)
 	read := func() *httptest.ResponseRecorder {
 		return apitest.AgentRequest(t, f.Handler, http.MethodGet, "/api/v2/projects/TEST/privacy-state", nil, listed)
 	}
 	privacyTestState(t, read(), "TEST", "public", 0)
-	apitest.WantAccess(t, "owner's switch stays disabled", f.Send(t, http.MethodPut, "/api/v2/projects/TEST/access",
+	apitest.WantAccess(t, "the owner's switch where Envoy cannot be told", f.Send(t, http.MethodPut, "/api/v2/projects/TEST/access",
 		map[string]any{"visibility": "private"}, apitest.AccessOwner), http.StatusConflict, apicode.PrivateSwitchUnavailable)
 	seen := 0
 	visits := apptest.VisitsOfEntries(t, true, apptest.EveryRoute)

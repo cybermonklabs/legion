@@ -489,7 +489,6 @@ const rolesAlone = Bun.serve({
 const ways = {
   listener: { DISPATCH_ROLE_DELIVERY: "listener" },
   native: {
-    DISPATCH_PRIVATE_SWITCH: privateProject,
     DISPATCH_ROLE_DELIVERY: "service",
     DISPATCH_SESSION_DELIVERY: "envoy",
     ENVOY_URL: rolesAlone.url.origin,
