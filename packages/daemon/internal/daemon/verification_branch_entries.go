@@ -152,6 +152,11 @@ func verificationBranchProducer(task dispatch.WorkflowTask) bool {
 }
 
 func verificationTaskNonmerging(snapshot dispatch.WorkflowSnapshot, task dispatch.WorkflowTask, slotKey string) bool {
+	if snapshot.Plan.MergeMode == dispatch.ExplicitMerges {
+		return !slices.ContainsFunc(snapshot.Plan.Tasks, func(other dispatch.WorkflowTask) bool {
+			return other.MergeOf != "" && other.MergeOf == task.ID
+		})
+	}
 	if task.Merges != nil {
 		return !*task.Merges
 	}
