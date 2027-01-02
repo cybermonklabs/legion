@@ -40,7 +40,7 @@ var sizedKinds = []config.NATSServiceKind{
 	config.NATSCaptureRead, config.NATSCatchupAnswer, config.NATSCatchupStore, config.NATSConnectionCut, config.NATSConsumerAge, config.NATSConsumerDrill, config.NATSDaemon, config.NATSDispatch, config.NATSDispatchListener,
 	config.NATSEdgeListener, config.NATSFanout, config.NATSFanoutAnswer, config.NATSIntakeReceiver, config.NATSJSRead, config.NATSListener, config.NATSMeasure,
 	config.NATSOperator, config.NATSOSSVFind, config.NATSOSSVFindConsumers, config.NATSProbe, config.NATSProofFrontier,
-	config.NATSRoleService, config.NATSRoleStorage, config.NATSSessionMove, config.NATSSessionWatch, config.NATSStepDown, config.NATSTopology, config.NATSWakeAdvisories, config.NATSWebhookListener,
+	config.NATSRoleService, config.NATSRoleStorage, config.NATSRoleMove, config.NATSSessionMove, config.NATSSessionWatch, config.NATSStepDown, config.NATSTopology, config.NATSWakeAdvisories, config.NATSWebhookListener,
 }
 
 func numbered(form string, n int) []string {
@@ -183,6 +183,7 @@ func sizedSubjects(t *testing.T) []answerSubject {
 		for _, phase := range []natsgrant.OperatorPhase{"released", "prepare", "held"} {
 			subjects = append(subjects, answerSubject{kind: "operator", user: natscred.ServiceUser, phase: phase, step: step})
 		}
+		subjects = append(subjects, answerSubject{kind: "role-move", user: natscred.RoleMoveCensusUser, step: step})
 		held := []string{natscred.HoldCensusUser}
 		for user := range storeOperatorUsers[string(step)] {
 			held = append(held, user)

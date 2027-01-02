@@ -1279,6 +1279,11 @@ type Config struct {
 	// role-storage, the role service's storage identity (natsgrant.RoleStorage): it takes no
 	// machine id, requires * and uses the CONNECT user role-storage (natscred.RoleStorageUser), so
 	// its account may also hold the entry of the role service's other sign-in;
+	// role-move, the tool that moves a role group between the listener and the role service: it takes
+	// no machine id, requires * and signs in twice, as the CONNECT user role-move (natscred.RoleMoveUser),
+	// which reads the state of the streams that decide whether a move may start (natsgrant.RoleMove), and
+	// as role-move-census (natscred.RoleMoveCensusUser), which lists the hub's connections from the system
+	// account (natsgrant.RoleMoveCensus). Neither has an account on a server of the step native;
 	// audit-read, the reader of the hub's JetStream audit events, whose grant subscribes to those
 	// alone (natsgrant.AuditRead), and audit-drill and audit-drill-control, whose grants delete one
 	// stream that cannot exist (natsgrant.AuditDrill, natsgrant.AuditDrillControl): each takes no

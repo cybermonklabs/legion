@@ -5,7 +5,16 @@
 # must fail: TestEachFamilysNamedWriterPublishesAndOthersAreRefused
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -540,7 +540,6 @@
+@@ -427,7 +427,7 @@
+ 
+ 	for _, entry := range natsgrant.RoleMove().Publish {
+ 		crosses := func(i ServiceImport) bool { return bus.SubjectContains(i.Subject, entry) }
+-		if slices.ContainsFunc(b.at(RoleAccount).ServiceImports, crosses) {
++		if slices.ContainsFunc(b.at(RoleAccount).ServiceImports, crosses) || strings.HasPrefix(entry, bus.KeptExpiredSubjectPrefix) {
+ 			continue
+ 		}
+ 		stream := calledStream(entry)
+@@ -562,7 +562,6 @@
  	}
  	return append(families,
  		writerFamily{RoleAccount, bus.Stream, bus.KeptDaemonPrefix + ">"},
