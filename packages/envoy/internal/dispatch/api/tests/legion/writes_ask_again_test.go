@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -71,6 +73,18 @@ func moveToHidden(t *testing.T, f *testserver.SightFixture, session string) {
 	t.Helper()
 	apitest.SeedExec(t, f.Rig.Database, "leave the session no other project", `delete from session_projects where session_id = $1`, session)
 	apitest.SeedExec(t, f.Rig.Database, "move the session", `insert into session_projects (session_id, project_key) values ($1, $2)`, session, apitest.SightHidden)
+}
+
+func removalByTheSession(t *testing.T, f *testserver.SightFixture, target, session string) func() *httptest.ResponseRecorder {
+	t.Helper()
+	const token = "a token for one project"
+	agent := testserver.NewBrokerCaller(t)
+	answer := apitest.LiveNamedToken(agent.Jkt)
+	answer.Session, answer.Person, answer.Projects = session, apitest.SightOutsider, []string{apitest.SightSeen}
+	f.Rig.Broker.Says(token, answer)
+	return func() *httptest.ResponseRecorder {
+		return f.Rig.Serve(agent.Presenting(t, http.MethodDelete, target, token, nil))
+	}
 }
 
 func TestTheEndOfASubscriptionAsksAgainAfterAWaitAllThatItAskedBeforeIt(t *testing.T) {
@@ -134,14 +148,7 @@ func TestTheEndOfASubscriptionAsksAgainAfterAWaitAllThatItAskedBeforeIt(t *testi
 					testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, apitest.SightOutsider, "full", "")
 					change = func() { memberOfAnotherKind(t, f) }
 				}
-				const token = "a token for one project"
-				agent := testserver.NewBrokerCaller(t)
-				answer := apitest.LiveNamedToken(agent.Jkt)
-				answer.Session, answer.Person, answer.Projects = subscriber, apitest.SightOutsider, []string{apitest.SightSeen}
-				f.Rig.Broker.Says(token, answer)
-				remove = func() *httptest.ResponseRecorder {
-					return f.Rig.Serve(agent.Presenting(t, http.MethodDelete, target, token, nil))
-				}
+				remove = removalByTheSession(t, f, target, subscriber)
 			}
 			requested := func() (count int) {
 				if err := f.Rig.Database.Pool.QueryRow(t.Context(), `select count(*) from events where type = 'subscription.remove_requested'`).Scan(&count); err != nil {
@@ -175,6 +182,65 @@ func TestTheEndOfASubscriptionAsksAgainAfterAWaitAllThatItAskedBeforeIt(t *testi
 			if answer.Code != next.Code || answer.Body.String() != next.Body.String() || requested() != before {
 				t.Errorf("DELETE %s answers %d %s after the wait and %d requests are stored, want what the next one answers and %d: %d %s",
 					target, answer.Code, answer.Body, requested(), before, next.Code, next.Body)
+			}
+		})
+	}
+}
+
+type storedRemoval struct{ kind, person, actor, by string }
+
+func storedRemovals(t *testing.T, f *testserver.SightFixture) (requests []storedRemoval) {
+	t.Helper()
+	rows, err := f.Rig.Database.Pool.Query(t.Context(), `select actor ->> 'kind', coalesce(actor ->> 'owner', actor ->> 'id'), actor::text, payload ->> 'by'
+		from events where type = 'subscription.remove_requested' order by id`)
+	if err == nil {
+		requests, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (request storedRemoval, err error) {
+			err = row.Scan(&request.kind, &request.person, &request.actor, &request.by)
+			return request, err
+		})
+	}
+	if err != nil {
+		t.Fatalf("read the requests: %v", err)
+	}
+	return requests
+}
+
+func TestTheEndOfASubscriptionStoresItsPersonAfterAWaitAsTheNextOneDoes(t *testing.T) {
+	t.Parallel()
+	for _, caller := range []string{"user", "session"} {
+		t.Run(caller, func(t *testing.T) {
+			t.Parallel()
+			f, _, _ := newAgainRig(t, &eventfulPodReader{}, nil)
+			listener := listenTo(f)
+			testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, apitest.SightOutsider, "full", apitest.SightSeen)
+			target := ofSeen(f, "/api/v2/issues/{key}/subscribers/") + againLeaves
+			remove := func() *httptest.ResponseRecorder {
+				return apitest.DispatchRequest(t, f.Rig.Handler, http.MethodDelete, target, nil, apitest.SightOutsider)
+			}
+			if caller == "session" {
+				remove = removalByTheSession(t, f, target, againLeaves)
+			}
+			var stored []storedRemoval
+			for _, asked := range []string{"before the change", "during whose wait the kind of the person changes", "after the change"} {
+				happened := false
+				if len(stored) == 1 {
+					listener.atAnswer = func() {
+						memberOfAnotherKind(t, f)
+						happened = true
+					}
+				}
+				apitest.WantStatus(t, "a removal "+asked, remove(), http.StatusAccepted)
+				if len(stored) == 1 && !happened {
+					t.Fatalf("UNKNOWN: DELETE %s did not make the wait that the change happens in", target)
+				}
+				requests := storedRemovals(t, f)
+				if len(requests) != len(stored)+1 {
+					t.Fatalf("UNKNOWN: a removal %s leaves the requests %+v, want %d", asked, requests, len(stored)+1)
+				}
+				stored = requests
+				if last := stored[len(stored)-1]; last.kind != caller || last.person != apitest.SightOutsider || last.by != last.actor || last != stored[0] {
+					t.Errorf("a removal %s stores %+v, want the %s of %s, as the first one does: %+v", asked, last, caller, apitest.SightOutsider, stored[0])
+				}
 			}
 		})
 	}
