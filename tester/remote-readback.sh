@@ -23,8 +23,8 @@ run() { name=$1; shift; echo "=== RUN-SET $name"; env "$@" /work/tmp/zz.test -te
 export ZZ_BRIDGE_BUILD= PATTERN
 for tag in $TAGS; do
   PATTERN='^TestZTMigrateUnderLoad$'
-  run migrate-$tag DISPATCH_PREVIOUS_BUILD=/work/tmp/builds/$tag
-  run migrate-held-$tag DISPATCH_PREVIOUS_BUILD=/work/tmp/builds/$tag ZZ_HOLD=1
+  [ -n "${ONLY_KEPT:-}" ] || run migrate-$tag DISPATCH_PREVIOUS_BUILD=/work/tmp/builds/$tag
+  [ -n "${ONLY_KEPT:-}" ] || run migrate-held-$tag DISPATCH_PREVIOUS_BUILD=/work/tmp/builds/$tag ZZ_HOLD=1
   PATTERN='^TestZZWritesKept$'
   run kept-$tag ZZ_ROLLBACK= DISPATCH_PREVIOUS_BUILD=/work/tmp/builds/$tag
 done

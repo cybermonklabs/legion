@@ -209,7 +209,7 @@ func TestZZWritesKept(t *testing.T) {
 		t.Logf("%s: a comment, an ask, a message and a document change are read and found by the other build, and the comment has its windows", s.name)
 	}
 
-	ranks, removedDocuments := map[string]string{}, []string{}
+	ranks, boards, removedDocuments := map[string]string{}, map[string][]string{}, []string{}
 	for _, s := range sides {
 		var cards []string
 		for _, title := range []string{"first", "second", "third", "moved"} {
@@ -233,6 +233,7 @@ func TestZZWritesKept(t *testing.T) {
 			t.Errorf("the rank of the card that %s moved reads %q there and %q in the other build", s.name, own.Rank, others.Rank)
 		}
 		ranks[cards[3]] = own.Rank
+		boards[cards[3]] = []string{cards[0], cards[3], cards[1], cards[2]}
 		t.Logf("%s moved a card between two neighbours of one rank, and both builds read its rank as %q", s.name, own.Rank)
 	}
 
@@ -353,6 +354,25 @@ func TestZZWritesKept(t *testing.T) {
 		Title string `json:"title"`
 	}
 	getJSON(t, current, "/api/v1/issues/"+issue, &titled)
+	for key, before := range ranks {
+		var inNew, inOld struct {
+			Rank string `json:"rank"`
+		}
+		getJSON(t, current, "/api/v1/issues/"+key, &inNew)
+		getJSON(t, old, "/api/v1/issues/"+key, &inOld)
+		var renumbered int
+		if err := db.QueryRow(ctx, `select count(*) from events where type = 'issue.updated' and issue_key = $1 and payload->'cause'->>'kind' = 'rank'`, key).Scan(&renumbered); err != nil {
+			t.Errorf("count the renumberings of %s: %v", key, err)
+		}
+		if inNew.Rank == "" || inNew.Rank != inOld.Rank || inNew.Rank != before && renumbered == 0 {
+			t.Errorf("after the load the rank of %s reads %q in the new build and %q in the older one, was %q, with %d events of a renumbering", key, inNew.Rank, inOld.Rank, before, renumbered)
+		}
+		if order := rankAcrossOrder(t, ctx, builds.database, boards[key]...); strings.Join(order, " ") != strings.Join(boards[key], " ") {
+			t.Errorf("after the load the board reads %v, want %v", order, boards[key])
+		}
+		t.Logf("RANK: after the load both builds read the rank of %s as %q, was %q, with %d events of a renumbering, and its board keeps its order", key, inNew.Rank, before, renumbered)
+		ranks[key] = inNew.Rank
+	}
 	stop(t, secondOld, secondNew, current, old)
 	if os.Getenv("ZZ_ROLLBACK") != "" {
 		conn, err := db.Acquire(ctx)
