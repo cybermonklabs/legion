@@ -88,7 +88,7 @@ func loginLevelRenders(t *testing.T) []levelRender {
 		render.name, render.a.Held = render.name+"/held", true
 		renders = append(renders, render)
 	}
-	return renders
+	return append(renders, levelRender{"native", nativeRenderInput()})
 }
 
 func replacedOnce(t *testing.T, text, from, to string) string {
