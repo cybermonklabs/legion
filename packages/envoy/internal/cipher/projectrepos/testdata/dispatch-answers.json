@@ -1,7 +1,7 @@
 [
   {
     "caller": "project-access",
-    "request": "GET /api/v2/access/projects/PRIV/repositories",
+    "request": "GET /api/internal/projects/PRIV/repositories",
     "status": 200,
     "body": {
       "project": "PRIV",
@@ -10,7 +10,7 @@
   },
   {
     "caller": "project-access",
-    "request": "GET /api/v2/access/projects/EMPTY/repositories",
+    "request": "GET /api/internal/projects/EMPTY/repositories",
     "status": 200,
     "body": {
       "project": "EMPTY",
@@ -19,7 +19,7 @@
   },
   {
     "caller": "project-access",
-    "request": "GET /api/v2/access/projects/GONE/repositories",
+    "request": "GET /api/internal/projects/GONE/repositories",
     "status": 404,
     "body": {
       "code": "PROJECT_NOT_FOUND"
