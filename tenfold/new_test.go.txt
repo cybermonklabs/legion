@@ -1,0 +1,57 @@
+//go:build testhooks
+
+package docs
+
+import (
+	"fmt"
+	"testing"
+)
+
+const mostNewTargets = 1_900 * 12
+
+// Scratch of the tester of INFRA-7364: the first index of a new document of many links. Production's largest document has
+// about 11,000. "Placed" is a document as the server writes it: its write gives the references of the document the position
+// of its event (refs.QueueStamp). "Unplaced" is one as the helper of these tests leaves it, whose links all wait for the last batch.
+func init() {
+	lockRows = append(lockRows, lockRow{name: "N", probe: true, cites: mostNewTargets, run: (*lockHolds).newDocumentsOfLinks})
+}
+
+func (h *lockHolds) unplaceReferences(t *testing.T, document string) {
+	h.replica(t, `update refs set source_seq = null where from_kind = 'artifact' and from_id = $1::text`, document)
+}
+
+func (h *lockHolds) newDocumentsOfLinks(t *testing.T, run int) {
+	for _, made := range []struct {
+		what           string
+		links, targets int
+	}{
+		{"11,400 links to 1,000 issues", 6, 1_000},
+		{"11,400 links, each to its own issue", 6, mostNewTargets},
+		{"22,800 links to 1,000 issues", 12, 1_000},
+		{"22,800 links, each to its own issue", 12, mostNewTargets},
+	} {
+		text := paragraphs(1_900, func(index int) string {
+			line := fmt.Sprintf("New-%05d", index)
+			for link := range made.links {
+				line += fmt.Sprintf(" CORE-%d", firstCitedIssue+(index*made.links+link)%made.targets)
+			}
+			return line
+		})
+		for _, placed := range []bool{true, false} {
+			state := "placed"
+			if !placed {
+				state = "unplaced"
+			}
+			document := h.written(t, h.service, fmt.Sprintf("new-%d-%d-%d-%s", made.links, made.targets, run, state), text)
+			if !placed {
+				h.unplaceReferences(t, document)
+			}
+			var references, without int
+			if err := h.database.Pool.QueryRow(t.Context(), `select count(*), count(*) filter (where source_seq is null) from refs where from_kind = 'artifact' and from_id = $1::text`, document).Scan(&references, &without); err != nil {
+				t.Fatal(err)
+			}
+			say("TICK %s, %s: %d references, %d without a position", made.what, state, references, without)
+			h.passAlone(t, h.service, lockMeasurement{row: "N", run: run, what: "a new document of 1,900 paragraphs, " + made.what + ", " + state, limit: lockHoldLimit}, document)
+		}
+	}
+}
