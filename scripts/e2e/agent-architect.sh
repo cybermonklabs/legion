@@ -506,6 +506,11 @@ replaced() {
   now=$(architect_of "$issue") && [ "$now" != "$1" ]
 }
 # as_replaced SESSION: the daemon starts another architect, and then a program with the login of SESSION runs the commands.
+freshened() {
+  in_cluster exec "deployment/$(system .daemon.deployment)" -- legion claims retry --claim "$1" --fresh-session \
+    --config /etc/legion-config/legion.yaml --operator-token-file /etc/legion/operator-token >"$at/retry.out" 2>&1
+}
+
 as_replaced() {
   local pod claim waiter go=/tmp/$told
   pod=$(staging read "$issue" pod | jq -er .name) || return 1
@@ -514,9 +519,7 @@ as_replaced() {
   waiter=$!
   tell "Run the command sleep 50 in the foreground, and do nothing else. Then end your turn."
   comes 400 "a program in the pod has the login of the architect" has_login || return 1
-  sleep 60
-  in_cluster exec "deployment/$(system .daemon.deployment)" -- legion claims retry --claim "$claim" --fresh-session \
-    --config /etc/legion-config/legion.yaml --operator-token-file /etc/legion/operator-token >"$at/retry.out" 2>&1 || { sed 's/^/   | /' "$at/retry.out"; return 1; }
+  comes 900 "the daemon gives the architect a fresh session" freshened "$claim" || { sed 's/^/   | /' "$at/retry.out"; return 1; }
   comes 900 "the daemon started another architect" replaced "$1" || return 1
   in_cluster exec "$pod" --container roles -- touch "$go" || return 1
   wait "$waiter" || return 1
