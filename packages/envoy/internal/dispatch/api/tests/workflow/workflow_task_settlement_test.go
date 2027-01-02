@@ -134,13 +134,18 @@ func TestGeneratedMergerWaitsForItsOwnChecksNotAnotherPulls(t *testing.T) {
 
 func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []string{"exact delivery", "changed head", "changed branch", "different input", "replaced checks", "revoked tester", "unrelated merge", "unprotected merge",
+	for _, tc := range []string{"exact delivery", "exact delivery revision only", "changed head", "changed branch", "different input", "replaced checks", "revoked tester", "unrelated merge", "unprotected merge",
 		"after prune/changed head", "after prune/different input", "after prune/replaced checks", "after prune/revoked tester", "after prune/replaced launch",
-		"after prune/attestation becomes a need", "after prune/a recorded defect loses its attestation"} {
+		"after prune/attestation becomes a need", "after prune/a recorded defect loses its attestation",
+		"after prune/unrelated revision tester", "after prune/same pull number in another repository"} {
 		t.Run(tc, func(t *testing.T) {
 			t.Parallel()
 			buildTask := map[string]any{"id": "build", "role": "implementer", "merges": true}
 			testerTask := map[string]any{"id": "test", "role": "tester", "attests": []string{"build"}}
+			revisionOnly := tc == "exact delivery revision only"
+			exactDelivery := tc == "exact delivery" || revisionOnly
+			unrelatedRevision := tc == "after prune/unrelated revision tester"
+			foreignPull := tc == "after prune/same pull number in another repository"
 			var f testserver.TaskSettlementFixture
 			var amendPlan func()
 			defectCase := tc == "after prune/a recorded defect loses its attestation"
@@ -148,8 +153,14 @@ func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 				f = testserver.NewTaskSettlementFixture(t)
 				amendPlan = f.SelectSettlementAttestationPlan(t, buildTask, testerTask)
 			} else {
-				f = testserver.NewTaskSettlementFixture(t, buildTask, testerTask,
-					map[string]any{"id": "other", "role": "implementer", "merges": false})
+				tasks := []map[string]any{buildTask, testerTask, {"id": "other", "role": "implementer", "merges": false}}
+				if revisionOnly {
+					tasks = append(tasks, map[string]any{"id": "consume", "role": "implementer", "merges": false, "needs": []string{"test"}})
+				}
+				if unrelatedRevision {
+					tasks = append(tasks, map[string]any{"id": "revision-test", "role": "tester"})
+				}
+				f = testserver.NewTaskSettlementFixture(t, tasks...)
 			}
 			ctx := t.Context()
 			testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), apitest.SettlementRepo)
@@ -182,11 +193,26 @@ func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 			})
 			test := take("test")
 			tester := f.Worker(t, "session-exact-tester")
-			binding := f.ConfirmAt(t, test, tester, apitest.TaskWorkflowHead)
+			var binding string
+			if revisionOnly {
+				binding = f.ConfirmRevision(t, test, tester, apitest.TaskWorkflowHead)
+				bound := apitest.TaskAttemptIn(t, f.Workflow(t), test)
+				if launch := bound.LatestLaunch(); launch == nil || launch.Placement == nil ||
+					launch.Placement.PullRequest != 0 || launch.Placement.Revision != apitest.TaskWorkflowHead {
+					t.Fatalf("tester was not launched at just the revision: %+v", bound)
+				}
+			} else {
+				binding = f.ConfirmAt(t, test, tester, apitest.TaskWorkflowHead)
+			}
 			branch := "legion/" + f.Issue.Key
-			if tc == "exact delivery" || tc == "changed branch" {
-				document := testserver.CreateIssueDocument(t, f.Handler, f.Issue.Key, "verification.md",
-					apitest.CheckStatesBlock("proof", apitest.CiCheckOrdinary+` branches="`+branch+`"`, "Exercise the tested change."))
+			var verificationID string
+			if exactDelivery || tc == "changed branch" || unrelatedRevision || foreignPull {
+				checks := apitest.CheckStatesBlock("proof", apitest.CiCheckOrdinary+` branches="`+branch+`"`, "Exercise the tested change.")
+				if unrelatedRevision {
+					checks += "\n" + apitest.CheckStatesBlock("revision-only-proof", apitest.CiCheckOrdinary, "Exercise the unrelated revision.")
+				}
+				document := testserver.CreateIssueDocument(t, f.Handler, f.Issue.Key, "verification.md", checks)
+				verificationID = document.ID
 				set := *apidelivery.NewHeadStatesForTest(apidelivery.HeadStatesFieldsForTest{Repo: apitest.SettlementRepo, Head: apitest.TaskWorkflowHead, VerificationVersion: 1,
 					PullRequests: []int{apitest.SettlementPull}, Checks: []string{"proof"},
 					States: []apidelivery.CheckStateAtForTest{*apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", Version: 1, State: "yes"})},
@@ -272,16 +298,16 @@ func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 			finalize(apitest.SettlementPull, head, base, state)
 			before := f.Workflow(t)
 			switch tc {
-			case "exact delivery", "changed head", "unrelated merge", "unprotected merge":
+			case "exact delivery", "exact delivery revision only", "changed head", "unrelated merge", "unprotected merge":
 				if !before.Open || apitest.TaskSlotIn(t, before, "other").Attempt != "" {
 					t.Fatalf("the unrelated task did not keep the issue open: %+v", before)
 				}
 				slot := apitest.TaskSlotIn(t, before, "build")
-				if slot.DeliveryReady == nil || *slot.DeliveryReady != (tc == "exact delivery") {
+				if slot.DeliveryReady == nil || *slot.DeliveryReady != exactDelivery {
 					t.Fatalf("%s: the original attempt %s has wrong delivery standing: %+v", tc, source, slot)
 				}
 			}
-			if (tc == "exact delivery" || afterPrune) && (!apitest.TaskAttemptIn(t, before, source).Delivered ||
+			if (exactDelivery || afterPrune) && (!apitest.TaskAttemptIn(t, before, source).Delivered ||
 				!apitest.TaskAttemptIn(t, before, test).PassStands || len(before.Checks) != 1 || !before.Checks[0].Current) {
 				t.Fatalf("before pruning, expected protected delivery and the current tested check set: %+v", before)
 			}
@@ -290,7 +316,7 @@ func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 				t.Fatalf("the protected merge changed only the applicability branch: %+v", before)
 			}
 			pruneMarks := f.ScopeMarks(t)
-			if (tc == "exact delivery" || tc == "changed branch") && len(pruneMarks) == 0 {
+			if (exactDelivery || tc == "changed branch") && len(pruneMarks) == 0 {
 				t.Fatal("the finalized pull left no applicability wake to prune")
 			}
 			computed, err := apidelivery.CheckStatesSettlerComputeForTest(f.Settler, ctx, f.Issue.Key)
@@ -312,9 +338,19 @@ func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 				result.CheckSerial != standing.CheckSerial {
 				t.Fatalf("the same report and check serial were not preserved: before %+v, after %+v", standing, result)
 			}
-			want := tc == "exact delivery" || afterPrune
+			want := exactDelivery || afterPrune
 			if result.PassStands != want || (result.Decision == "pass") != want {
 				t.Fatalf("after the live check set was pruned, recorded tester pass stands=%t decision=%q, want standing=%t", result.PassStands, result.Decision, want)
+			}
+			if revisionOnly {
+				var retained bool
+				if err := f.Database.Pool.QueryRow(ctx, `select protected_test_evidence is not null
+					from workflow_run_reports where issue_key = $1 and id = $2`, f.Issue.Key, receipt.ID).Scan(&retained); err != nil || !retained {
+					t.Fatalf("the exact tester receipt %s has no retained protected evidence: %v", receipt.ID, err)
+				}
+				if !apitest.TaskSlotIn(t, after, "consume").Ready {
+					t.Fatal("the retained tester receipt did not satisfy its successor")
+				}
 			}
 			if !afterPrune {
 				return
@@ -327,6 +363,53 @@ func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 				}
 			}
 			switch tc {
+			case "after prune/unrelated revision tester":
+				second := f.Take(t, "revision-test", f.Team)
+				secondTester := f.Worker(t, "session-unrelated-revision-tester")
+				f.ConfirmRevision(t, second, secondTester, apitest.TaskWorkflowHead)
+				settleRevisionChecks(t, f)
+				state := f.Workflow(t)
+				if len(state.Checks) != 1 || state.Checks[0].Head != apitest.TaskWorkflowHead || state.Checks[0].Repository != apitest.SettlementRepo {
+					t.Fatalf("the other tester did not publish a subject at the same head: %+v", state.Checks)
+				}
+				scope := readSettlementCheckScope(t, f, apitest.TaskWorkflowHead)
+				if len(scope.Pulls) != 0 || len(scope.RevisionChecks) != 1 || scope.RevisionChecks[0].Check != "revision-only-proof" {
+					t.Fatalf("the new result is not the unrelated revision-only scope: %+v", scope)
+				}
+				kept := apitest.TaskAttemptIn(t, state, test)
+				if kept.Report == nil || kept.Report.ID != receipt.ID || !kept.PassStands ||
+					kept.Decision != report.TaskPass || kept.CheckSerial != result.CheckSerial {
+					t.Fatalf("the revision-only set erased the protected pull's saved pass: %+v", kept)
+				}
+				return
+			case "after prune/same pull number in another repository":
+				const foreign = "acme/other"
+				set := *apidelivery.NewHeadStatesForTest(apidelivery.HeadStatesFieldsForTest{
+					Repo: apitest.SettlementRepo, Head: apitest.TaskWorkflowHead, VerificationVersion: 1,
+					PullRequests: []int{apitest.SettlementPull}, Checks: []string{"proof"},
+					States: []apidelivery.CheckStateAtForTest{*apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{
+						Check: "proof", Version: 1, State: "yes",
+					})},
+					PullChecks: []workflowstore.PullCheckScope{
+						{Repository: foreign, Number: apitest.SettlementPull, Branch: branch, Checks: []string{"proof"}},
+					},
+				})
+				if _, err := apidelivery.CheckStatesSettlerPublishForTest(f.Settler, ctx, f.Issue.Key, nil, 0,
+					*apidelivery.NewCheckStatesComputedForTest(apidelivery.CheckStatesComputedFieldsForTest{
+						Artifact: &verificationID, PullScopeOwed: f.ScopeMarks(t), Heads: []apidelivery.HeadStatesForTest{set},
+					})); err != nil {
+					t.Fatal(err)
+				}
+				scope := readSettlementCheckScope(t, f, apitest.TaskWorkflowHead)
+				if len(scope.Pulls) != 1 || scope.Pulls[0].Repository != foreign || scope.Pulls[0].Number != apitest.SettlementPull {
+					t.Fatalf("settlement did not publish the same pull number in the other repository: %+v", scope)
+				}
+				kept := apitest.TaskAttemptIn(t, f.Workflow(t), test)
+				if kept.Report == nil || kept.Report.ID != receipt.ID || !kept.PassStands ||
+					kept.Decision != report.TaskPass || kept.CheckSerial != result.CheckSerial {
+					t.Fatalf("the foreign pull scope erased the protected pull's saved pass: %+v", kept)
+				}
+				return
 			case "after prune/changed head":
 				finalize(apitest.SettlementPull, apitest.LifecycleNextHead, "main", "merged")
 			case "after prune/different input":

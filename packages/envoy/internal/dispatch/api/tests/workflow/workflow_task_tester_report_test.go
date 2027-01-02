@@ -257,6 +257,16 @@ func TestTaskTesterUsesTheBranchCheckOfItsNeededJoin(t *testing.T) {
 	attempt := f.Take(t, "test", f.Team)
 	worker := f.Worker(t, "session-test")
 	binding := f.ConfirmRevision(t, attempt, worker, headJ)
+	fresh := apitest.TaskAttemptIn(t, f.Workflow(t), attempt)
+	if launch := fresh.LatestLaunch(); launch == nil || launch.Placement == nil || launch.Placement.PullRequest != joinPull {
+		t.Fatalf("the current confirmation did not bind the joined pull %d: %+v", joinPull, fresh)
+	}
+	apitest.SeedExec(t, f.Database, "restore the earlier tester checkout without its own pull", `
+		update workflow_run_launches set placement = placement - 'pull_request' - 'pull_id'
+		where issue_key = $1 and run_id = $2 and launch = 1`, f.Issue.Key, attempt)
+	apitest.SeedExec(t, f.Database, "remove the joined basis that the earlier launcher could not record", `
+		update workflow_task_attempts set task = task - 'joined_launches'
+		where issue_key = $1 and id = $2`, f.Issue.Key, attempt)
 	bound := apitest.TaskAttemptIn(t, f.Workflow(t), attempt)
 	wantInputs := []workflowstore.AttemptInput{{Attempt: a.Run, Attests: true}, {Attempt: b.Run, Attests: true}, {Attempt: join.Run}}
 	if len(bound.Inputs) != len(wantInputs) || slices.ContainsFunc(wantInputs, func(input workflowstore.AttemptInput) bool {
@@ -361,10 +371,7 @@ func TestTaskTesterKeepsItsAttestedPullBesideAForeignNeededJoin(t *testing.T) {
 
 func TestTaskTesterChecksOpenWorkBesideADeliveredInput(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewTaskSettlementFixture(t,
-		map[string]any{"id": "a", "role": "implementer", "merges": false},
-		map[string]any{"id": "b", "role": "implementer", "merges": false},
-		map[string]any{"id": "test", "role": "tester", "attests": []string{"a", "b"}})
+	f := newLegacyUnjoinedSettlement(t)
 	const openPull = apitest.SettlementPull + 1
 	producer := f.Worker(t, "session-producer")
 	a := publishTaskWork(t, f, producer, "a", apitest.SettlementPull, apitest.TaskWorkflowHead)
@@ -378,7 +385,7 @@ func TestTaskTesterChecksOpenWorkBesideADeliveredInput(t *testing.T) {
 	}
 	attempt := f.Take(t, "test", f.Team)
 	worker := f.Worker(t, "session-tester")
-	binding := f.ConfirmRevision(t, attempt, worker, apitest.LifecycleNextHead)
+	binding := confirmLegacyUnjoinedTester(t, f, attempt, worker, apitest.LifecycleNextHead, b, a)
 	bound := apitest.TaskAttemptIn(t, f.Workflow(t), attempt)
 	if len(bound.Inputs) != 2 || !slices.Contains(bound.Inputs, workflowstore.AttemptInput{Attempt: a.Run, Attests: true}) ||
 		!slices.Contains(bound.Inputs, workflowstore.AttemptInput{Attempt: b.Run, Attests: true}) {
@@ -415,16 +422,16 @@ func TestTaskTesterSettlesAtItsConfirmedInputAfterDelivery(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			tester := map[string]any{"id": "test", "role": "tester", "attests": []string{"a", "b"}}
-			tasks := []map[string]any{
-				{"id": "a", "role": "implementer", "merges": false},
-				{"id": "b", "role": "implementer", "merges": false},
-			}
+			var f testserver.TaskSettlementFixture
 			if tc.withJoin {
-				tasks = append(tasks, map[string]any{"id": "join", "role": "joiner", "merges": false, "needs": []string{"a", "b"}})
-				tester["needs"] = []string{"join"}
+				f = testserver.NewTaskSettlementFixture(t,
+					map[string]any{"id": "a", "role": "implementer", "merges": false},
+					map[string]any{"id": "b", "role": "implementer", "merges": false},
+					map[string]any{"id": "join", "role": "joiner", "merges": false, "needs": []string{"a", "b"}},
+					map[string]any{"id": "test", "role": "tester", "attests": []string{"a", "b"}, "needs": []string{"join"}})
+			} else {
+				f = newLegacyUnjoinedSettlement(t)
 			}
-			f := testserver.NewTaskSettlementFixture(t, append(tasks, tester)...)
 			const headJ = "3333333333333333333333333333333333333333"
 			const unrelated = "4444444444444444444444444444444444444444"
 			type work struct {
@@ -464,7 +471,12 @@ func TestTaskTesterSettlesAtItsConfirmedInputAfterDelivery(t *testing.T) {
 			head := map[string]string{"join": headJ, "a": a.receipt.Commit, "unrelated": unrelated}[tc.checkout]
 			attempt := f.Take(t, "test", f.Team)
 			worker := f.Worker(t, "session-tester")
-			binding := f.ConfirmRevision(t, attempt, worker, head)
+			var binding string
+			if tc.withJoin {
+				binding = f.ConfirmRevision(t, attempt, worker, head)
+			} else {
+				binding = confirmLegacyUnjoinedTester(t, f, attempt, worker, head, a.receipt, b.receipt)
+			}
 			if tc.aAfter {
 				deliver(a, strings.Repeat("f", 40))
 			}
@@ -1524,14 +1536,16 @@ func TestTaskTesterFailureOfMergedAndUnmergedInputsReturnsOnlyTheUnmerged(t *tes
 	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t)
 	// The tester is bound to c's pull request, whose head repository Dispatch reads before the plan binds it.
-	f.ServeTaskPullIdentity(apitest.SettlementRepo, apitest.SettlementPull+2)
-	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull+2, strings.Repeat("c", 40), "open", f.Issue.Key)
-	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull+2)
+	const testPull, testHead = apitest.SettlementPull + 2, "cccccccccccccccccccccccccccccccccccccccc"
+	f.ServeTaskPullIdentity(apitest.SettlementRepo, testPull)
+	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, testPull, testHead, "open", f.Issue.Key)
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, testPull)
 	f.SetPlan(t,
 		map[string]any{"id": "a", "role": "implementer", "merges": false},
 		map[string]any{"id": "b", "role": "implementer", "merges": false},
 		map[string]any{"id": "c", "role": "implementer", "merges": false},
-		map[string]any{"id": "test", "role": "tester", "attests": []string{"a", "b", "c"}, "pull_request": apitest.SettlementPull + 2})
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"a", "b", "c"},
+			"repository": apitest.SettlementRepo, "pull_request": testPull})
 	apitest.SeedExec(t, f.Database, "the protected default branch", `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
 	architect := registerTaskArchitect(t, f)
@@ -1542,7 +1556,7 @@ func TestTaskTesterFailureOfMergedAndUnmergedInputsReturnsOnlyTheUnmerged(t *tes
 	inputs := []input{
 		{"a", apitest.TaskWorkflowHead, strings.Repeat("a", 40), apitest.SettlementPull},
 		{"b", apitest.LifecycleNextHead, strings.Repeat("e", 40), apitest.SettlementPull + 1},
-		{"c", strings.Repeat("c", 40), "", apitest.SettlementPull + 2},
+		{"c", testHead, "", testPull},
 	}
 	implementer := f.Worker(t, "session-implementer")
 	attempts := make(map[string]string, len(inputs))
@@ -1617,7 +1631,8 @@ func TestTaskTesterFailureOfAnOutsideMergeLeavesItAndTheTestedWorkMerges(t *test
 	f.SetPlan(t,
 		map[string]any{"id": "k", "role": "implementer", "merges": false},
 		map[string]any{"id": "f", "role": "implementer", "merges": true},
-		map[string]any{"id": "f-test", "role": "tester", "attests": []string{"k", "f"}, "pull_request": apitest.SettlementPull})
+		map[string]any{"id": "f-test", "role": "tester", "attests": []string{"k", "f"},
+			"repository": apitest.SettlementRepo, "pull_request": apitest.SettlementPull})
 	apitest.SeedExec(t, f.Database, "the protected default branch", `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
 	architect := registerTaskArchitect(t, f)
