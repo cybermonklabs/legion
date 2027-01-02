@@ -218,7 +218,7 @@ func (r *outbox) deliverGitHubReview(ctx context.Context, row record.OutboxRow, 
 		return err
 	}
 	if first := row.FirstPublish; first != nil && first.Topic != "" {
-		target, direct := strings.CutPrefix(first.Topic, reviewDirectPrefix)
+		target, direct := strings.CutPrefix(first.Topic, "session.")
 		if !direct || target == "" {
 			return fmt.Errorf("review outbox row %d has an invalid direct destination %q", row.ID, first.Topic)
 		}
@@ -379,21 +379,17 @@ func (r *outbox) sendGitHubReviewToBranch(ctx context.Context, client dispatch.T
 		return false, nil
 	}
 	holder, err := r.notices.RoleHolder(ctx, string(saved.Claim))
-	if err != nil || holder.Gone || holder.State != notify.StateLive || holder.Session == "" {
+	if err != nil || holder.Gone || holder.State != notify.StateLive || holder.Session != saved.Session {
 		return false, err
 	}
-	topic := reviewDirectPrefix + holder.Session
-	if first := row.FirstPublish; first != nil && (first.Launch != saved.ProcessGeneration || first.ReviewBinding != saved.BindingID) {
+	const directPrefix = "session."
+	topic := directPrefix + saved.Session
+	if first := row.FirstPublish; first != nil && (first.Topic != topic || first.Launch != saved.ProcessGeneration ||
+		first.ReviewBinding != saved.BindingID) {
 		return false, nil
 	}
-	if first := row.FirstPublish; first != nil && first.Topic != topic {
-		accepted, err := r.moveReviewToHolder(ctx, row, payload, topic)
-		if err != nil || accepted {
-			return accepted, err
-		}
-	}
 	var sent bool
-	send := func() error {
+	err = machine.SendToLiveSession(ctx, row.Issue, saved.ProcessGeneration, saved.Session, func() error {
 		first, _, err := r.firstPublish(ctx, *row, record.FirstPublish{Topic: topic, Message: payload.Reason,
 			DedupeKey: r.reviewSendKey(record.OutboxRow{ID: row.ID}),
 			Launch:    saved.ProcessGeneration, ReviewBinding: saved.BindingID}, payload, nil, nil)
@@ -405,57 +401,13 @@ func (r *outbox) sendGitHubReviewToBranch(ctx context.Context, client dispatch.T
 			return nil
 		}
 		sent = true
-		return r.reviewSender(ctx, notify.Message{Target: holder.Session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
+		return r.reviewSender(ctx, notify.Message{Target: saved.Session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
 			ReviewRole: string(saved.Claim), Text: payload.Reason, IdempotencyKey: first.DedupeKey, LiveOnly: true, ConnectedOnly: true})
-	}
-	if holder.Session != saved.Session {
-		err = send()
-	} else {
-		err = machine.SendToLiveSession(ctx, row.Issue, saved.ProcessGeneration, saved.Session, send)
-	}
+	})
 	if errors.Is(err, supervise.ErrMachineBusy) {
 		return false, wait.Errorf("the GitHub review notice waits for claim %s: %w", saved.Claim, err)
 	}
-	return sent, r.branchHolderMoved(ctx, saved.Claim, holder.Session, err)
-}
-
-func (r *outbox) branchHolderMoved(ctx context.Context, role claim.Token, target string, err error) error {
-	if !errors.Is(err, notify.ErrRefused) || errors.Is(err, notify.ErrHolderMoved) {
-		return err
-	}
-	holder, lookup := r.notices.RoleHolder(ctx, string(role))
-	if lookup != nil {
-		return lookup
-	}
-	if holder.Gone || holder.State != notify.StateLive || holder.Session == "" || holder.Session == target {
-		return err
-	}
-	return fmt.Errorf("%w: %w", err, notify.ErrHolderMoved)
-}
-
-const reviewDirectPrefix = "session."
-
-func (r *outbox) moveReviewToHolder(ctx context.Context, row *record.OutboxRow, payload record.Notice, topic string) (bool, error) {
-	first := *row.FirstPublish
-	earlier, direct := strings.CutPrefix(first.Topic, reviewDirectPrefix)
-	if !direct || earlier == "" {
-		return false, fmt.Errorf("review outbox row %d has an invalid direct destination %q", row.ID, first.Topic)
-	}
-	accepted, err := r.resolveReviewSend(ctx, earlier, first.DedupeKey)
-	if err != nil || accepted {
-		return accepted, err
-	}
-	encoded, err := json.Marshal(payload)
-	if err != nil {
-		return false, err
-	}
-	moved, err := r.replaceReviewPublish(ctx, *row, record.FirstPublish{Topic: topic, Message: payload.Reason, Payload: string(encoded),
-		DedupeKey: r.reviewSendKey(*row), Launch: first.Launch, ReviewBinding: first.ReviewBinding})
-	if err != nil {
-		return false, err
-	}
-	*row = moved
-	return false, nil
+	return sent, err
 }
 
 func gitHubReviewText(review record.GitHubReviewNotice, head string) string {
