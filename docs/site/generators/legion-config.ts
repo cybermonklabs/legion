@@ -75,7 +75,7 @@ function renderKeys(keys: ConfigKey[]): string {
   const lines = [
     "## Keys",
     "",
-    `The daemon reads one file, \`legion.yaml\`, whose ${keys.length} top-level keys are below, each followed by the keys of the mappings it carries (${nested} in all). A nested key is written as the table names it: \`runtime.kubernetes.image\` is \`image\` under \`kubernetes\` under \`runtime\`, a \`<KEY>\`, \`<APP>\`, \`<POD>\` or \`<NAME>\` segment is a name you choose, and \`[]\` is an entry of a sequence. **Default** is what the daemon does when the key is absent, and an em dash is a key with nothing in its place.`,
+    `The daemon reads one file, \`legion.yaml\`, whose ${keys.length} top-level keys are below, each followed by the keys of the mappings it carries (${nested} in all). A nested key is written as the table names it: \`runtime.actors.issue_template\` is \`issue_template\` under \`actors\` under \`runtime\`, a \`<KEY>\`, \`<APP>\` or \`<NAME>\` segment is a name you choose, and \`[]\` is an entry of a sequence. **Default** is what the daemon does when the key is absent, and an em dash is a key with nothing in its place.`,
     "",
     "| Key | Default | Required | What it does |",
     "| --- | --- | --- | --- |",
