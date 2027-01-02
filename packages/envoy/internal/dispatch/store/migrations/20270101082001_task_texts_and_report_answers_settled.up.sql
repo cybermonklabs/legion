@@ -1,8 +1,8 @@
--- Wait until each transaction has ended that was open when this migration began. 20270101070302 puts
+-- Wait until each transaction has ended that was open when this migration began. 20270101082002 puts
 -- a view over the copied rows in the place of each old table, and a transaction whose snapshot is
 -- older than the copy would read no row through that view, without an error.
 --
--- This is a migration of its own because 20270101070302 opens with its locks: this one holds no lock,
+-- This is a migration of its own because 20270101082002 opens with its locks: this one holds no lock,
 -- so the requests go on while it waits. After 30 seconds it refuses with the error of a lock that is
 -- not available, and the runner tries it again.
 --

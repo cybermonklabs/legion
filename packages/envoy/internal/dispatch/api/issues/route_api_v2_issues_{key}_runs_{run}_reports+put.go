@@ -40,6 +40,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		AnswerHoldsSecret:   true,
 		RequiresRequestKey:  true,
 		NoWriteRecipients:   true,
+		AuthorizeBeforeRun:  (&Server{Server: s}).authorizeRunReportKey,
 		AuthorizeRequestKey: (&Server{Server: s}).authorizeRunReportKey,
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, core.IssueClosedRefusal,
 			legionkit.RunReportInputRefusal, legionkit.RunReportForbiddenRefusal, core.RunReportNoSessionRefusal, legionkit.RunReportMissingRefusal, legionkit.RunReportConflictRefusal,

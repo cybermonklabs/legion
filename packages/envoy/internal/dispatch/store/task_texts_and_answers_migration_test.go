@@ -14,12 +14,12 @@ import (
 )
 
 const (
-	taskTextsCopyVersion  = 20270101070300
-	taskTextsCopyFile     = "20270101070300_task_texts_and_report_answers.up.sql"
-	taskTextsWaitVersion  = 20270101070301
-	taskTextsWaitFile     = "20270101070301_task_texts_and_report_answers_settled.up.sql"
-	taskTextsViewsVersion = 20270101070302
-	taskTextsViewsFile    = "20270101070302_task_texts_and_report_answers_views.up.sql"
+	taskTextsCopyVersion  = 20270101082000
+	taskTextsCopyFile     = "20270101082000_task_texts_and_report_answers.up.sql"
+	taskTextsWaitVersion  = 20270101082001
+	taskTextsWaitFile     = "20270101082001_task_texts_and_report_answers_settled.up.sql"
+	taskTextsViewsVersion = 20270101082002
+	taskTextsViewsFile    = "20270101082002_task_texts_and_report_answers_views.up.sql"
 )
 
 const seedTaskTextStarts = `
@@ -38,10 +38,12 @@ const seedTaskTextsAndAnswers = `
 	insert into workflow_launch_task_texts (issue_key, run_id, launch, text, plan_id, plan_version, bound_at, read_at) values
 		('MOVE-1', '00000000-0000-4000-8000-000000000001', 1, 'The first text.', 'plan', 3, '2026-12-30 10:00:00.123456+00', '2026-12-30 10:00:05.654321+00'),
 		('MOVE-1', '00000000-0000-4000-8000-000000000001', 2, '', 'plan', 4, '2026-12-30 11:00:00+00', null);
-	insert into workflow_run_report_refusals (key_owner, request_key, request_digest, issue_key, run_id, launch, submitter_session, status, code, reason)
-		values ('owner', 'refused', 'digest-refused', 'MOVE-1', '00000000-0000-4000-8000-000000000002', 1, 'third', 409, 'STALE', 'Another start took over.');
-	insert into workflow_run_report_acceptances (key_owner, request_key, request_digest, submitter_session, receipt_id, original_reply)
-		values ('owner', 'taken', 'digest-taken', 'second', '00000000-0000-4000-8000-0000000000a2', '\x7b7d');`
+	insert into workflow_run_report_refusals (key_owner, request_key, request_digest, issue_key, run_id, launch, submitter_session, status, code, reason, submission_digest) values
+		('owner', 'refused', 'digest-refused', 'MOVE-1', '00000000-0000-4000-8000-000000000002', 1, 'third', 409, 'STALE', 'Another start took over.', sha256('refused')),
+		('owner', 'refused-without', 'digest-refused', 'MOVE-1', '00000000-0000-4000-8000-000000000002', 1, 'third', 409, 'STALE', 'Another start took over.', null);
+	insert into workflow_run_report_acceptances (key_owner, request_key, request_digest, submitter_session, receipt_id, original_reply, submission_digest) values
+		('owner', 'taken', 'digest-taken', 'second', '00000000-0000-4000-8000-0000000000a2', '\x7b7d', sha256('taken')),
+		('owner', 'taken-without', 'digest-taken', 'second', '00000000-0000-4000-8000-0000000000a2', '\x7b7d', null);`
 
 const seedAnswerWithoutReply = `
 	alter table workflow_run_report_acceptances drop constraint workflow_run_report_acceptance_original_reply;
@@ -61,7 +63,8 @@ const (
 		'refusals', (select jsonb_agg(to_jsonb(r) - 'receipt_id' - 'original_reply' order by request_key)
 			from workflow_run_report_answers r where receipt_id is null and original_reply is null),
 		'acceptances', (select jsonb_agg(jsonb_build_object('key_owner', key_owner, 'request_key', request_key, 'request_digest', request_digest,
-				'submitter_session', submitter_session, 'receipt_id', receipt_id, 'original_reply', original_reply) order by request_key)
+				'submitter_session', submitter_session, 'receipt_id', receipt_id, 'original_reply', original_reply,
+				'submission_digest', submission_digest) order by request_key)
 			from workflow_run_report_answers where num_nonnulls(issue_key, run_id, launch, status, code, reason) = 0))::text`
 )
 
@@ -84,8 +87,8 @@ func TestTheTextsAndAnswersMoveWhole(t *testing.T) {
 			execScript(t, t.Context(), db, "seed the older build's rows", seed)
 		}
 		before := readOneText(t, db, textsAndAnswersByTheirOldNames)
-		if strings.Count(before, `"request_key"`) != 3 || strings.Count(before, `"plan_id"`) != 2 {
-			t.Fatalf("the seed stored %s, want two texts and three answers", before)
+		if strings.Count(before, `"request_key"`) != 5 || strings.Count(before, `"submission_digest": null`) != 3 || strings.Count(before, `"plan_id"`) != 2 {
+			t.Fatalf("the seed stored %s, want two texts and five answers, two of them with the digest of the submission", before)
 		}
 		migrateThrough(t, db, math.MaxInt)
 		if stands := readOneText(t, db, textsAndAnswersWhereTheyStand); stands != before {
@@ -150,6 +153,8 @@ func TestTheTextsAndAnswersMoveWhole(t *testing.T) {
 			"a refusal is gone":  `delete from workflow_run_report_answers where request_key = 'refused'`,
 			"another refusal":    `update workflow_run_report_answers set code = 'OTHER' where request_key = 'refused'`,
 			"another reply":      `update workflow_run_report_answers set original_reply = '\x00' where request_key = 'taken'`,
+			"a refusal without the digest of its submission":  `update workflow_run_report_answers set submission_digest = null where request_key = 'refused'`,
+			"a receipt with another digest of its submission": `update workflow_run_report_answers set submission_digest = sha256('other') where request_key = 'taken'`,
 			"an answer of its own": `insert into workflow_run_report_answers (key_owner, request_key, request_digest, submitter_session, receipt_id, original_reply)
 				values ('owner', 'new', 'digest', 'second', '00000000-0000-4000-8000-0000000000a2', '\x00')`,
 		} {

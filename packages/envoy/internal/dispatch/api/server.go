@@ -50,6 +50,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/acpview"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -106,6 +107,7 @@ type DepsInput struct {
 	PushPublicKey       string
 	PushEndpointOrigins []string
 	EnvoyURL            string
+	AgentRelay          acpview.Dial
 	// EnvoyToken is the bearer the listener client sends (cmd/dispatch: ENVOY_TOKEN); empty sends
 	// none.
 	EnvoyToken string
@@ -141,6 +143,7 @@ type DepsInput struct {
 	Docs docs.API
 	// RewriteDefine is Rewrite and Define; nil is none. See Deps.RewriteDefine.
 	RewriteDefine            *core.RewriteDefine
+	AskCompare               *core.AskCompare
 	Events                   *events.Broker
 	ResolveWriteDestinations core.WriteDestinationResolver
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
@@ -251,6 +254,11 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		}
 		directory = envoy.New(envoyURL, options...)
 	}
+	agents := core.AgentsDeps(input.AgentsDepsInput)
+	if directory != nil && input.AgentRelay != nil {
+		clk := cmp.Or(input.Clock, clock.Real())
+		agents.AgentStream = acpview.New(acpview.OverRelay(input.AgentRelay, directory, clk), agents.AgentStream, clk)
+	}
 	gitHub, err := apigithub.NewGitHubDeps(input.GitHubDepsInput, input.Store)
 	if err != nil {
 		return core.Deps{}, err
@@ -282,6 +290,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		SearchDeps:               search.NewSearchDeps(input.SearchDepsInput),
 		GoingDeps:                core.GoingDeps(input.GoingDepsInput),
 		RewriteDefine:            input.RewriteDefine,
+		AskCompare:               input.AskCompare,
 		Envoy:                    directory,
 		Events:                   input.Events,
 		ResolveWriteDestinations: input.ResolveWriteDestinations,
@@ -289,7 +298,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		ArchitectureDeps:         apichecks.NewArchitectureDeps(input.Store, gitHub.GitHub, input.Events, input.BuildCommit),
 		DeliveryDeps:             apidelivery2.NewDeliveryDeps(input.DeliveryDepsInput),
 		IdentityDeps:             identityPart,
-		AgentsDeps:               core.AgentsDeps(input.AgentsDepsInput),
+		AgentsDeps:               agents,
 		PostsDeps:                core.PostsDeps(input.PostsDepsInput),
 		DeploysDeps:              core.DeploysDeps(input.DeploysDepsInput),
 		Files:                    input.Files,
@@ -629,6 +638,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	}}
 	apigoing2.RegisterGoingRunEvents(s.Server, deps)
 	s.BrokerTokenCheck = (&apiaccess.Server{Server: s.Server}).BrokerTokenStillLive
+	s.NearestAsks = searchkit.NewNearestAsks(s.Server)
 	s.NameSteps = apiusecases.Of(s.Server).WithOtherInvocationSteps
 	apiissues2.RegisterIssueMapsState(s.Server)
 	apigraph.RegisterQuestionsState(s.Server, deps)
@@ -981,8 +991,9 @@ func routeLayerTable() []routeLayer {
 		}},
 		// A write made for a run of the command bar: the one reader of its header, inside the
 		// checks below, so a caller they refuse is told that first, and outside the keyed
-		// layer and the upload's spool, so a run it refuses claims no key and costs no body
-		// (WithinGoingRun). A refused request whose key already holds an answer still reaches
+		// layer and the upload's spool, so a run it refuses claims no key and costs no body unless
+		// the route reads it to authorize the request before that lookup (WithinGoingRun).
+		// A refused request whose key already holds an answer still reaches
 		// the keyed layer, which answers it from that key alone and never runs its handler
 		// (answerRefusedRun): so a retry after its run ended reads the write it made, and no
 		// handler runs a write for a run this check did not admit. Inside the keyed layer the
@@ -993,8 +1004,24 @@ func routeLayerTable() []routeLayer {
 		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return requestkit.Of(s.Server).JudgesNothing(arg0, arg1, arg2, arg3, arg4)
 		}},
-		{applies: func(route core.ApiRoute) bool { return route.AuthorizeBeforeRun != nil }, wrap: func(_ *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
-			return requestkit.AuthorizeKeyedBeforeRun(route.AuthorizeBeforeRun, next)
+		{applies: func(route core.ApiRoute) bool { return route.AuthorizeBeforeRun != nil }, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			authorize := requestkit.AuthorizeKeyedBeforeRun(route.AuthorizeBeforeRun, next)
+			if !route.Decoded() || route.Body.Kind != routing.BodyJSON {
+				return authorize
+			}
+			withBody := usecases.Of(s.Server).ReadV2Body(usecases.MustV2Decoder(route), authorize)
+			return func(w http.ResponseWriter, r *http.Request) {
+				_, keyed, err := core.RequestKeyHeader(r)
+				if len(r.Header.Values(contracts.GoingRunHeader)) == 0 || !keyed || err != nil {
+					next(w, r)
+					return
+				}
+				if writer, _, err := s.ResolveRequestWriter(r, nil); err == nil && writer.ProvesProjectDaemon(writer.CallerProject.Key()) {
+					next(w, r)
+					return
+				}
+				withBody(w, r)
+			}
 		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return requestkit.Of(s.Server).JudgesNothing(arg0, arg1, arg2, arg3, arg4)
 		}},

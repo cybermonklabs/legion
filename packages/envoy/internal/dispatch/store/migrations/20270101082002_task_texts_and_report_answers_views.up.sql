@@ -1,5 +1,5 @@
 -- Put a view in the place of each of workflow_launch_task_texts, workflow_run_report_refusals and
--- workflow_run_report_acceptances, over the rows that 20270101070300 copied. A release that reads and
+-- workflow_run_report_acceptances, over the rows that 20270101082000 copied. A release that reads and
 -- writes the old names goes on, and a rollback to it needs no step: both releases have one row.
 --
 -- PostgreSQL passes an update of a text, and each statement on the two kinds of answers, through to
@@ -26,16 +26,16 @@ begin
        or (select count(*) from public.workflow_launch_task_texts)
           <> (select count(*) from public.workflow_run_launches where task_text is not null)
        or exists (
-           select key_owner, request_key, request_digest, submitter_session, receipt_id, original_reply
+           select key_owner, request_key, request_digest, submitter_session, receipt_id, original_reply, submission_digest
            from public.workflow_run_report_acceptances
            except
-           select key_owner, request_key, request_digest, submitter_session, receipt_id, original_reply
+           select key_owner, request_key, request_digest, submitter_session, receipt_id, original_reply, submission_digest
            from public.workflow_run_report_answers)
        or exists (
-           select key_owner, request_key, request_digest, submitter_session, issue_key, run_id, launch, status, code, reason
+           select key_owner, request_key, request_digest, submitter_session, issue_key, run_id, launch, status, code, reason, submission_digest
            from public.workflow_run_report_refusals
            except
-           select key_owner, request_key, request_digest, submitter_session, issue_key, run_id, launch, status, code, reason
+           select key_owner, request_key, request_digest, submitter_session, issue_key, run_id, launch, status, code, reason, submission_digest
            from public.workflow_run_report_answers)
        or (select count(*) from public.workflow_run_report_answers)
           <> (select count(*) from public.workflow_run_report_acceptances)
@@ -118,11 +118,11 @@ create trigger workflow_launch_task_texts_clear instead of delete on public.work
     for each row execute function public.clear_launch_task_text();
 
 create view public.workflow_run_report_refusals with (security_invoker = true) as
-select key_owner, request_key, request_digest, issue_key, run_id, launch, submitter_session, status, code, reason
+select key_owner, request_key, request_digest, issue_key, run_id, launch, submitter_session, status, code, reason, submission_digest
 from public.workflow_run_report_answers
 where receipt_id is null;
 
 create view public.workflow_run_report_acceptances with (security_invoker = true) as
-select key_owner, request_key, request_digest, submitter_session, receipt_id, original_reply
+select key_owner, request_key, request_digest, submitter_session, receipt_id, original_reply, submission_digest
 from public.workflow_run_report_answers
 where receipt_id is not null;

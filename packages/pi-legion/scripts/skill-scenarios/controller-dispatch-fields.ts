@@ -112,6 +112,15 @@ const UPLOAD_FORM = exclusions(
 const SCOPED_BODY = [
   {
     match: routes([
+      ["POST", "/api/v1/artifacts/{id}/asks"],
+      ["POST", "/api/v1/issues/{key}/asks"],
+      ["POST", "/api/v2/artifacts/{id}/asks"],
+      ["POST", "/api/v2/issues/{key}/asks"],
+    ]),
+    fields: exclusions(["comparison", "references to other records"]),
+  },
+  {
+    match: routes([
       ["POST", "/api/v1/issues"],
       ["PATCH", "/api/v1/issues/{key}"],
       ["POST", "/api/v2/issues"],
@@ -149,6 +158,7 @@ const SCOPED_BODY = [
     fields: exclusions(
       ["agent_key role_type", "agent and role selectors"],
       ["repository revision", "references to code, deployments or attachments"],
+      ["worker_key_thumbprint", "the broker-confirmed process key fingerprint"],
       ["task_text.plan_id", "the ID of the plan the task text was written from"],
       [
         "task_text.review_base task_text.review_comparison.base task_text.review_comparison.head task_text.review_comparison.merge_base task_text.review_comparison.previous task_text.review_comparison.repository",
@@ -172,6 +182,7 @@ const SCOPED_BODY = [
     fields: exclusions(
       ["after_receipt", "the returned report receipt's nonzero UUID that a correction names"],
       ["failed_tasks.[]", "identifiers of failed implementation input tasks"],
+      ["saved_at", "timestamps and cursors"],
       [
         "pull_request.merge_commit pull_request.repository",
         "references to code, deployments or attachments",
@@ -761,6 +772,13 @@ const SCOPED_QUERY = [
   {
     match: routes([["POST", "/api/v2/projects/{key}/related-searches"]]),
     fields: exclusions(["include", "read-only search selector"]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v2/artifacts/{id}/asks"],
+      ["POST", "/api/v2/issues/{key}/asks"],
+    ]),
+    fields: exclusions(["dry_run", "the flag that compares a question and opens none"]),
   },
   {
     match: routes([

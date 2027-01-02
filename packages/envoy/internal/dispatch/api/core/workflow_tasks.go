@@ -17,3 +17,11 @@ type TaskDecision struct {
 }
 
 const TesterVerdictNotice = "Dispatch did not use your verdict; the recorded checks decide."
+
+// AuthorizeTaskWorkerKey checks the admitted caller's broker key when the launch has a fixed key.
+func AuthorizeTaskWorkerKey(writer IssueWriter, expected *string) error {
+	if expected != nil && (*expected == "" || writer.Credential == nil || writer.Credential.KeyThumbprint != *expected) {
+		return ErrReportSession
+	}
+	return nil
+}

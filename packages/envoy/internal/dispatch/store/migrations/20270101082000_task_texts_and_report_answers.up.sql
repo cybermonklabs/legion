@@ -4,7 +4,7 @@
 -- its rows are deleted after 24 hours.
 --
 -- This migration copies the rows of workflow_launch_task_texts, workflow_run_report_refusals and
--- workflow_run_report_acceptances there. Until 20270101070302 puts a view in the place of each of the
+-- workflow_run_report_acceptances there. Until 20270101082002 puts a view in the place of each of the
 -- three, a trigger on each copies what a server writes after this commit. No release updates an answer.
 --
 -- The locks come first and none waits. A new foreign key locks workflow_run_reports too, and a request
@@ -41,6 +41,7 @@ create table public.workflow_run_report_answers (
     status integer check (status >= 400 and status < 500),
     code text check (code <> ''),
     reason text check (reason <> ''),
+    submission_digest bytea check (octet_length(submission_digest) = 32),
     primary key (key_owner, request_key),
     foreign key (issue_key, run_id, launch)
         references public.workflow_run_launches (issue_key, run_id, launch) on delete cascade,
@@ -55,7 +56,7 @@ create index workflow_run_report_answers_launch on public.workflow_run_report_an
     where issue_key is not null;
 
 -- dispatch_reader reads no text, since a text holds the binding_id of its start, and no request key,
--- request digest or reply.
+-- digest or reply.
 do $$
 begin
     if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
@@ -86,9 +87,9 @@ create function public.carry_run_report_refusal() returns trigger
 language plpgsql as $$
 begin
     insert into public.workflow_run_report_answers
-        (key_owner, request_key, request_digest, submitter_session, issue_key, run_id, launch, status, code, reason)
+        (key_owner, request_key, request_digest, submitter_session, issue_key, run_id, launch, status, code, reason, submission_digest)
     values (new.key_owner, new.request_key, new.request_digest, new.submitter_session, new.issue_key, new.run_id,
-            new.launch, new.status, new.code, new.reason);
+            new.launch, new.status, new.code, new.reason, new.submission_digest);
     return null;
 end;
 $$;
@@ -100,8 +101,9 @@ create function public.carry_run_report_acceptance() returns trigger
 language plpgsql as $$
 begin
     insert into public.workflow_run_report_answers
-        (key_owner, request_key, request_digest, submitter_session, receipt_id, original_reply)
-    values (new.key_owner, new.request_key, new.request_digest, new.submitter_session, new.receipt_id, new.original_reply);
+        (key_owner, request_key, request_digest, submitter_session, receipt_id, original_reply, submission_digest)
+    values (new.key_owner, new.request_key, new.request_digest, new.submitter_session, new.receipt_id, new.original_reply,
+            new.submission_digest);
     return null;
 end;
 $$;
@@ -116,13 +118,13 @@ update public.workflow_run_launches l
  where (t.issue_key, t.run_id, t.launch) = (l.issue_key, l.run_id, l.launch);
 
 insert into public.workflow_run_report_answers
-    (key_owner, request_key, request_digest, submitter_session, receipt_id, original_reply)
-select key_owner, request_key, request_digest, submitter_session, receipt_id, original_reply
+    (key_owner, request_key, request_digest, submitter_session, receipt_id, original_reply, submission_digest)
+select key_owner, request_key, request_digest, submitter_session, receipt_id, original_reply, submission_digest
 from public.workflow_run_report_acceptances;
 
 insert into public.workflow_run_report_answers
-    (key_owner, request_key, request_digest, submitter_session, issue_key, run_id, launch, status, code, reason)
-select key_owner, request_key, request_digest, submitter_session, issue_key, run_id, launch, status, code, reason
+    (key_owner, request_key, request_digest, submitter_session, issue_key, run_id, launch, status, code, reason, submission_digest)
+select key_owner, request_key, request_digest, submitter_session, issue_key, run_id, launch, status, code, reason, submission_digest
 from public.workflow_run_report_refusals;
 
 -- A receipt that a release stored before it kept the replies has none, so this stays not valid.
