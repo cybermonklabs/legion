@@ -36,6 +36,7 @@ go_test(
     embed = [":coldmigration_lib"],
     services = ["postgres"],  # keep
     deps = [
+        "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/cmd/coldmigration/calibration",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testpg/testdb",

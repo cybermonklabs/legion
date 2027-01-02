@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A calibration of Dispatch's cold migration (`baseline cut --calibrate`) no longer counts work that a cold migration does not do. It replayed the newest 300 migrations on a database that already held the older ones, and there the store also gives the open role its rights again after each migration that changes a right. The bound that came out was too low. Each run of a calibration now begins on an empty database.
+time: 2027-01-02T13:55:00Z
+custom:
+  Issue: INFRA-10147

@@ -4,13 +4,17 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/cmd/coldmigration/calibration"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -43,6 +47,56 @@ func TestAColdMigrationOfTheWholeSetStaysUnderTheBound(t *testing.T) {
 	}
 	if due := fmt.Sprintf("a new baseline is due at %d, the 24 s figure", inForce.Figure(24)); !strings.Contains(stdout.String(), due) {
 		t.Errorf("the log lacks %q", due)
+	}
+}
+
+// The store gives the open role its rights after each file of a run that begins on a database with the
+// open role, and a cold migration begins on an empty one. So a replay that stopped and went on would
+// count blocks that no cold migration takes, and the bound would fall.
+func TestAReplayCountsOnlyTheBlocksOfAColdMigration(t *testing.T) {
+	t.Parallel()
+	server := os.Getenv(databaseURLEnv)
+	if server == "" {
+		testdb.SkipOutsideCI(t, "set %s to the server to migrate on, as the target's postgres service does", databaseURLEnv)
+	}
+	set := fstest.MapFS{"migrations/20261229080400_open_role.up.sql": {Data: []byte(`
+create function public.dispatch_rule_is_false(pg_node_tree) returns boolean language sql as 'select false';
+create function public.dispatch_equal_request_roles() returns void language plpgsql as $$
+begin
+  for i in 1..50 loop
+    perform count(prosrc) from pg_catalog.pg_proc;
+  end loop;
+end
+$$;`)}}
+	const newest = 10
+	for i := range newest {
+		set[fmt.Sprintf("migrations/%d_right.up.sql", 20270101000000+i)] = &fstest.MapFile{Data: fmt.Appendf(nil, "create table public.t%d (id int); revoke all on public.t%d from public;", i, i)}
+	}
+	ctx := context.Background()
+	var cold int64
+	if err := onScratch(ctx, server, func(scratch testdb.Scratch) error {
+		if _, err := migrate(ctx, scratch.URL(), func(s *store.Store) error {
+			_, err := s.MigrateLoaded(ctx, func() ([]pgmigrate.Migration, error) { return pgmigrate.LoadBuilt(set, "migrations") }, pgmigrate.Through(math.MaxInt))
+			return err
+		}); err != nil {
+			return err
+		}
+		var err error
+		cold, err = blocksOf(ctx, server, scratch.Name)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var record calibration.Record
+	if _, err := replay(ctx, server, set, newest, &record); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("a cold migration takes %d blocks, its replay %d, and the newest %d files %d", cold, record.Replay.Blocks, newest, record.Newest.Blocks)
+	if record.Replay.Blocks > cold+cold/10 {
+		t.Errorf("the replay counts %d blocks, and a cold migration of the same files takes %d", record.Replay.Blocks, cold)
+	}
+	if record.Newest.Blocks > cold/2 {
+		t.Errorf("the newest %d files count %d blocks of %d, and they make one table each", newest, record.Newest.Blocks, cold)
 	}
 }
 

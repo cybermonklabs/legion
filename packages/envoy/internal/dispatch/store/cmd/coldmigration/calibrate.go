@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"os"
 	"runtime"
@@ -72,46 +73,49 @@ func measure(ctx context.Context, serverURL string) (record calibration.Record, 
 	if err != nil {
 		return record, nil, fmt.Errorf("the set as built: %w", err)
 	}
-	replay := pgmigrate.WithoutBaselines(store.Migrations(), "migrations")
-	files, err := pgmigrate.LoadBuilt(replay, "migrations")
+	files, err := replay(ctx, serverURL, pgmigrate.WithoutBaselines(store.Migrations(), "migrations"), tailFiles, &record)
 	if err != nil {
-		return record, nil, fmt.Errorf("the set without its baselines refused: %w", err)
-	}
-	if len(files) <= tailFiles {
-		return record, nil, fmt.Errorf("the set without its baselines holds %d files, and a calibration replays its newest %d after the rest, so it needs more", len(files), tailFiles)
-	}
-	record.Replay.Files, record.Newest.Files = len(files), tailFiles
-	through := func(version int) func(*store.Store) error {
-		return func(s *store.Store) error {
-			_, err := s.MigrateLoaded(ctx, func() ([]pgmigrate.Migration, error) { return pgmigrate.LoadBuilt(replay, "migrations") }, pgmigrate.Through(version))
-			return err
-		}
-	}
-	err = onScratch(ctx, serverURL, func(scratch testdb.Scratch) (err error) {
-		first, err := migrate(ctx, scratch.URL(), through(files[len(files)-tailFiles-1].Version))
-		if err != nil {
-			return err
-		}
-		firstBlocks, err := blocksOf(ctx, serverURL, scratch.Name)
-		if err != nil {
-			return err
-		}
-		if record.Newest.Time, err = migrate(ctx, scratch.URL(), through(math.MaxInt)); err != nil {
-			return err
-		}
-		if record.Replay.Blocks, err = blocksOf(ctx, serverURL, scratch.Name); err != nil {
-			return err
-		}
-		record.Replay.Time, record.Newest.Blocks = first+record.Newest.Time, record.Replay.Blocks-firstBlocks
-		if record.Newest.Blocks <= 0 {
-			return fmt.Errorf("the database %s counted %d blocks for its newest %d files: its counts were reset", scratch.Name, record.Newest.Blocks, tailFiles)
-		}
-		return nil
-	})
-	if err != nil {
-		return record, nil, fmt.Errorf("the whole set without its baselines: %w", err)
+		return record, nil, fmt.Errorf("the set without its baselines: %w", err)
 	}
 	return record, files[len(files)-tailFiles:], nil
+}
+
+func replay(ctx context.Context, serverURL string, set fs.FS, newest int, record *calibration.Record) ([]pgmigrate.Migration, error) {
+	load := func() ([]pgmigrate.Migration, error) { return pgmigrate.LoadBuilt(set, "migrations") }
+	files, err := load()
+	if err != nil {
+		return nil, err
+	}
+	if len(files) <= newest {
+		return nil, fmt.Errorf("it holds %d files, and a calibration replays its newest %d after the rest, so it needs more", len(files), newest)
+	}
+	runThrough := func(version int) (run calibration.Migration, err error) {
+		err = onScratch(ctx, serverURL, func(scratch testdb.Scratch) (err error) {
+			if run.Time, err = migrate(ctx, scratch.URL(), func(s *store.Store) error {
+				_, err := s.MigrateLoaded(ctx, load, pgmigrate.Through(version))
+				return err
+			}); err != nil {
+				return err
+			}
+			run.Blocks, err = blocksOf(ctx, serverURL, scratch.Name)
+			return err
+		})
+		return run, err
+	}
+	whole, err := runThrough(math.MaxInt)
+	if err != nil {
+		return nil, err
+	}
+	older, err := runThrough(files[len(files)-newest-1].Version)
+	if err != nil {
+		return nil, fmt.Errorf("without its newest %d files: %w", newest, err)
+	}
+	record.Replay = calibration.Migration{Files: len(files), Time: whole.Time, Blocks: whole.Blocks}
+	record.Newest = calibration.Migration{Files: newest, Time: whole.Time - older.Time, Blocks: whole.Blocks - older.Blocks}
+	if record.Newest.Time <= 0 || record.Newest.Blocks <= 0 {
+		return nil, fmt.Errorf("the whole set took %s s and %d blocks, and without its newest %d files %s s and %d blocks, which is no less", seconds(whole.Time), whole.Blocks, newest, seconds(older.Time), older.Blocks)
+	}
+	return files, nil
 }
 
 func baselineToMeasure(set []pgmigrate.Migration) (pgmigrate.Migration, error) {
