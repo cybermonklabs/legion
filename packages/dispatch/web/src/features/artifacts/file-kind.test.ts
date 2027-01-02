@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { Artifact, Version } from "../../api/types";
+import type { Artifact, Version } from "@legion/contracts";
 import { type FileKind, fileKind, storedType } from "./file-kind";
 
 function version(mime: string | undefined): Version {

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
@@ -233,7 +234,10 @@ func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, regi
 	if issuer, named := s.deps.Enroll.IssuerURL(claims.Issuer); issuerURL == "" && named {
 		verified.Issuer = issuer
 	}
-	stored, err := s.deps.OAuth.RegisterPodSession(r.Context(), registrar.Subject, verified, claims.PodUID, body.Session, body.Thumbprint, body.Generation)
+	stored, err := s.deps.OAuth.RegisterPodSession(r.Context(), registrar.Subject, serviceends.Origin{Pod: registrar.PodUID}, verified, claims.PodUID, body.Session, body.Thumbprint, body.Generation)
+	if refuseEndedRight(w, err) {
+		return
+	}
 	var held *oauthstore.PodSessionHeldError
 	var superseded *oauthstore.PodSessionSupersededError
 	switch {

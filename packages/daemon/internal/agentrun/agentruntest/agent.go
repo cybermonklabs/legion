@@ -227,6 +227,15 @@ func (a *Agent) SendFrom(subagent string, update map[string]any) {
 	served.updateOf(subagent, update)
 }
 
+// Notify sends this notification of the program's own at once, outside the script of a turn, as Oh My Pi does for a turn
+// that it starts itself and for the list of its background jobs.
+func (a *Agent) Notify(method string, params map[string]any) {
+	a.mu.Lock()
+	served := a.live
+	a.mu.Unlock()
+	served.send(map[string]any{"method": method, "params": params})
+}
+
 // Serve speaks ACP on conn until its input ends, and returns when each turn has ended with it.
 func (a *Agent) Serve(conn io.ReadWriter) error {
 	ctx, end := context.WithCancel(context.Background())

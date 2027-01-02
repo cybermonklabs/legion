@@ -1,3 +1,9 @@
+import type { Agent, MessageDeliveryMode } from "@legion/contracts";
+import type {
+  BroadcastExclusion,
+  BroadcastRead,
+  BroadcastRecipient,
+} from "@legion/contracts/dispatch-api-v2";
 import { Button } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
@@ -5,13 +11,6 @@ import { useParams } from "react-router-dom";
 import { api } from "../../api/client";
 import { broadcastQuery } from "../../api/queries";
 import { useReadBound } from "../../api/read-bound";
-import type {
-  Agent,
-  BroadcastExclusion,
-  BroadcastRead,
-  BroadcastRecipient,
-  MessageDeliveryMode,
-} from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";

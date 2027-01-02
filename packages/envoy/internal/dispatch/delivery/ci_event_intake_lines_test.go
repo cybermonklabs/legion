@@ -20,14 +20,15 @@ import (
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
-	"github.com/sjawhar/envoy/internal/linequery"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/linequery"
 	"github.com/sjawhar/envoy/natsconn"
 )
 
 // The CI intake writes one envoy.durable_ack line for each answer it sends dispatch-ci, once the
-// client sent it: ack for the acknowledgement of a message applied, parked for a missing handler or
-// refused as a copy of one applied or parked for a missing handler; give_up, and no ack, for the
+// client sent it: ack for the acknowledgement of a message applied, parked for a missing handler,
+// refused as a copy of one applied or parked for a missing handler, or copied of an event the CI
+// record does not apply; give_up, and no ack, for the
 // acknowledgement of a message it will never apply, parked poison or undecodable or refused for its
 // subject; and nak for each hand-back, with a delay or without. A message whose metadata does not
 // parse, which its reader passes over as one of another consumer, gets no answer and so no line. Each
@@ -54,6 +55,7 @@ func TestTheCIIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
 		later := r.publishDelivery(ciTestKind, "later", `{}`)
 		noHandler := r.publishDelivery(contracts.GithubCheckSuite, "suite", `{"action":"completed","check_suite":{"id":7}}`)
 		undecodable := r.publishRaw(ciCopySubject(ciTestKind), "undecodable", []byte("not an envelope"))
+		notRecorded := r.publishDelivery("merge_group", "group", `{"action":"checks_requested"}`)
 		outside := r.publishDelivery(ciOutsideKind, "outside", `{}`)
 		_, stop := r.start()
 		r.awaitAckFloor(outside)
@@ -69,8 +71,12 @@ func TestTheCIIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
 			{"the message handed back to retry later", later, []string{"other nak 1", "other ack 2"}},
 			{"the message parked for a missing handler", noHandler, []string{"other ack 1"}},
 			{"the message parked undecodable", undecodable, []string{"other give_up 1"}},
+			{"the copy of an event the CI record does not apply", notRecorded, []string{"other ack 1"}},
 			{"the message refused outside the CI subjects", outside, []string{"other give_up 1"}},
 		})
+		if refused := r.logged(ciRefused); len(refused) != 1 || refused[0]["stream_seq"] != float64(outside) {
+			t.Errorf("the lines of refused messages = %v, want one, for sequence %d", refused, outside)
+		}
 	})
 
 	t.Run("a batch whose commit fails", func(t *testing.T) {
