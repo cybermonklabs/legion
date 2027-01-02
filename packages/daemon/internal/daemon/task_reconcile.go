@@ -3126,6 +3126,10 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 			if err := store.LockAdmission(ctx, tx); err != nil {
 				return err
 			}
+			if _, err := tx.Exec(ctx, "update issues set last_dispatch_seq = $2 where key = $1 and last_dispatch_seq < $2",
+				hint.Issue, fact.Seq); err != nil {
+				return err
+			}
 			issue, ok := settled.(intake.DispatchIssue)
 			if !ok {
 				return nil
