@@ -70,7 +70,7 @@ Only a search index build that PostgreSQL already runs goes on and holds its key
 The run's own work has what is left of that deadline after its pod has started and after any earlier attempt in the same Job, so plan everything that one run does, every pending migration and release pass included, against the deadline less the slowest start of the migrate pod seen on earlier applies.
 A run that outlasts the deadline fails the Job, so the apply fails without rolling the app, and the earlier build serves on.
 Data work that could outlast it runs outside a migration, in committed batches that a later attempt resumes: as a background job of the server, as the boot repairs do (`bootRepairJobs` in `packages/envoy/cmd/dispatch/boot_repairs.go`, each attempt under its lease through `duty.Exclusive`), or, where the release must not serve before it is done, as a release pass (`releasePasses` in `packages/envoy/cmd/dispatch/release_passes.go`), which runs in the same `envoy-dispatch migrate` run and under the same deadline.
-An index build on a table larger than 64 MiB runs outside the run too, except the few that the step makes whatever the size of their table: the run records the marked build as owed, and a background job of the processes whose roles include `worker` builds it ([Background index builds](background-index-builds.md)).
+An index build on a table larger than 64 MiB runs outside the run too: the run records the marked build as owed, and a background job of the processes whose roles include `worker` builds it ([Background index builds](background-index-builds.md)).
 
 ## Migration guardrails
 
@@ -294,6 +294,9 @@ The migration-lock test refuses ACCESS EXCLUSIVE, which a new column, a new chec
 It allows that lock to a migration that `testdata/lock_form_migrations.txt` names, which it runs beside a holder of each table that the migration locks.
 It refuses such a migration that leaves a table as it was, unless it drops a table that points to that one: Postgres takes the lock of `add column if not exists` before it looks for the column.
 Such a migration that locks one table or view sets `lock_timeout` to at most 3 s first, because every later request for the table queues behind its wait.
+It waits for that one table and does not ask with `nowait`: a table such as `artifacts` is so seldom free that a release that never waits for it does not get through.
+Only `20261229071433_document_block_texts_kept_text` is exempt, by the mark `nowait` in that list, because its table is free in about 71% of the samples.
+`lock table` on a view also locks the tables under it, so a migration that replaces a view waits for it with no such statement.
 One that locks several waits for none of them, except in the form for a busy table below: behind `set local lock_timeout` it opens with `lock table … nowait` for all of them, one statement for each mode, and the runner tries again after a refusal.
 A partitioned table counts as several, and `lock table` on the parent takes its partitions.
 A migration that stops the reads of a table in `busy_tables.txt` locks no other table that stays, since those tables are seldom free together.
@@ -325,6 +328,15 @@ In the release of that code, do not drop or rename a table or column, change a c
 
 - To rename a column, add the new column, backfill it and write both columns in the expanding release.
   The previous build writes only the old column during the roll, so read that one until a second backfill, which must also overwrite the rows where the two columns differ, and run again after a rollback to a build that writes only the old column; an in-place `ALTER TABLE … RENAME COLUMN` breaks the previous build's queries.
+
+- To rename a table or a column with no second column and no double write, first ship a plain view over the table that already has the new names (`20261229010500_document_block_text_store`).
+  Send every write through that view, and every read through a name that also stands after the rename: that view or another view of the table.
+  A later release renames the table's column while keeping the view (`20261229071433_document_block_texts_kept_text`), and a server of the release before still reads and saves.
+  Set `security_invoker = on`, or the view judges the table's rights and row policies for its owner and not for the caller.
+  PostgreSQL refuses `COPY … FROM`, and so Go's `CopyFrom`, on a plain view: such a writer keeps the table's name and changes with the rename.
+  Rename in a migration that locks the table alone: a view follows a renamed column by itself, and a rename that also waited for a view could deadlock with a reader that holds the view and waits for the table.
+  Replace a view in a later migration of its own.
+  In the release that ships the view, add a test that applies the rename by hand and then runs each write and read of that build, since a text search misses SQL that a program puts together from parts.
 
 - To make a nullable column `NOT NULL` or add a check, first release code that writes only values that the narrower shape allows.
   Fill the stored rows and apply the narrowing in a later release.
@@ -414,6 +426,18 @@ Leave the rows of `check_ins`, `embedding_issue_sources` and `search_coverage_is
 In the first case the migration also ends the table's row there: it sets `done_at`, inserts the row where there is none, and leaves `started_at` empty.
 It does not delete the row, because an older server adds a missing one again at each start (`NameKeyFillSteps`), and a row without a `done_at` keeps the fill from being done.
 From the merge until every server runs the new build, start no fill and let no paused one go on: a server of the release before still lists the table, and its fill would stop with SQLSTATE 42P01.
+
+**A table that takes keys from another one leaves the key fill a release before the one that drops it.**
+Its entry in `RowSecurityClasses` names that release's migration in `Leaving`, and the key fill and the propagations then pass it by.
+That migration writes each propagation that named the table again without it, and ends the table's row in `key_fills` with the statement of `endKeyFillStep`.
+The key fill ends such a row again wherever a restore has opened it, and no other step waits for it.
+When the next release drops the table, no function of the database and no server that still runs gives it keys from another table any more.
+The migration that drops it also deletes its row in `key_fills`: no release knows the row after that, so nothing would end it once a restore had opened it again.
+That release moves the table's entry to `droppedTables` with the form that the `init` functions gave it, and keeps `Leaving` in it, so the migration of the release before still renders as it did.
+It also takes the table out of `contentRelations`, and the table's stamp out of `onePlanFunctions`, which leaves it in `firstOnePlanFunctions`.
+Where the table holds direct posts, the files `direct_post_columns_other`, `direct_post_policy_other` and `direct_post_stamps` name it in a list, and `standingContentTables` has to keep it there.
+Two migrations with which tables leave can write one function again, and the later one leaves out the tables of both.
+So give yours the highest number, and after each merge of `main` render it again with `go test -tags testhooks ./internal/dispatch/store -run '^TestContentRowSecurityMigrationMatchesRegistry$' -update-content-row-security`.
 
 A statement that finds rows by a list of two or more columns takes the table's whole key from the list, also a column that is the same for each entry, such as the document's id, as `namedLinks` in `internal/dispatch/refs` does.
 After five executions on one connection PostgreSQL can keep one plan for lists of every length, which expects ten entries and, where most documents have few rows, one stored row.
@@ -1536,7 +1560,7 @@ So where the fill has never run they empty the table first, and the fill then wr
 A rewrite also builds each graph of the table again under that lock, and searches and writes wait for it, so drop large graphs first, by the steps in [The graphs](#the-graphs).
 With `DISPATCH_MEANING_VECTOR_ARMS` on and the fill done, a search takes its snapshot before it locks the table, and PostgreSQL shows a rewritten table as empty to a snapshot from before the rewrite.
 So a search that waits for the migration can lose its results by meaning, and its answer does not say so.
-With the arms off, a search of the present reads the table only where its request sends the header `Dispatch-Meaning-Vector-Arms: on`.
+With the arms off, a search of the present reads the table only where its request sends the header `Dispatch-Meaning-Vector-Arms` with `on` or `all`.
 A search by meaning at a past time reads it whatever the setting says, for each kind that the fill has left.
 It waits for the migration too, but its answer stays whole, because it compares a text without a copy by its vector in `embeddings`.
 
@@ -1733,7 +1757,7 @@ To deploy a migration that rewrites the table, such as `20270101053000`, where t
    Then wait until a later log line `dispatch: meaning vector prewarm session read` says `graphs_left` 0: that number counts the graphs that are built and not yet warm, and leaves a missing graph out.
 
 6. Turn the arms on again, where step 1 turned them off.
-   With the arms on before the graphs are warm, a search leaves large slices of documents and comments out and marks its answer `meaning_partial`.
+   With the arms on before the graphs are warm, a search can run out of its time for walks of cold graphs, leave large slices of issues or asks out and mark its answer `meaning_partial`.
 
 While a document or comment graph is missing and the arms are on, a search that would walk it leaves that slice out and marks its answer `meaning_partial`.
 It reads a slice whose issue, ask or message graph is missing exactly instead, which takes longer.
@@ -1777,6 +1801,7 @@ The prewarm needs the extension `pg_prewarm`, which is not a trusted one.
 Where Dispatch's login may not create it, the pass logs that once and every large graph stays cold, until a superuser runs `create extension pg_prewarm;` in Dispatch's database.
 
 While the switch is off, a search of the present whose request sends the header `Dispatch-Meaning-Vector-Arms: on` runs the arms for itself alone once the fill is done, so a deployment can compare its answers with the same search's without the header before it turns the switch on.
+With the header's value `all`, whatever the switch says, the search also runs the arms of comments and documents, which the switch leaves out.
 `envoy_dispatch_search_degraded_total` counts none of such a search's marks.
 The header is no part of the HTTP API's contract, and is removed with the switch.
 
@@ -1836,6 +1861,39 @@ So once the page is read, such a search compares the partitions of its snapshot'
 A statement whose wait for a lock ends on another connection runs on that helper: an exclusive request queued behind one connection of the search, such as a plain `REINDEX`, would otherwise hold another connection of the same search behind it, a cycle that PostgreSQL cannot see.
 Send a statement's savepoint and `statement_timeout` in round trips before its batch, because pgx parses every new statement of a batch before it runs the first, and PostgreSQL takes a statement's locks as it parses it.
 End the savepoint of a failed statement with `store.RollbackAndRelease`, because in one batch PostgreSQL refuses the release before the rollback runs.
+
+## The locks of a delivery attempt
+
+An attempt to deliver a post is a row of `comment_deliveries`.
+Its row in `delivery_intents` queues it for the relay, and a row of `kept_delivery_expiries` records that a copy kept for a role ran out.
+Each write of them takes its locks in this order, and skips those that it does not need:
+
+1. the issue or document of the post (`LockOwners`)
+
+2. the post
+
+3. the attempt, and several attempts in the order of post, target and number
+
+4. the attempt's row in `delivery_intents`, or the notice in `kept_delivery_expiries`
+
+5. the publisher hold's row in `duty_holds`
+
+The post comes before the attempt because a Stop of a session locks its posts first (`lockWithdrawnPosts`).
+
+- A write of a row in `delivery_intents` or of a notice locks the attempt also where it leaves the attempt as it is, where the attempt has ended, and where a transaction before it deleted the attempt: the lock then finds no row, and the write goes on.
+  The transaction that opens an attempt holds it already.
+
+- Take the lock in a statement of its own, such as `lockIntentAttemptTx` and `LockRoleAttempts` do.
+  A statement that waits for a row reads that row anew and every other row as it was before the wait, so a lock inside the write would judge what the holder left by the old rows.
+  In the opening of a write that takes its turn, `LockRows` only tries the lock and the opening runs again, so the end of a kept copy holds no issue while it waits for an attempt.
+
+- A statement that writes attempts of several issues holds the lock of each issue, or writes one attempt for each commit, as the renewal of claims does (`renewPendingIntentClaims`).
+  At the commit, each change of an attempt writes its issue's row of `comment_watermarks` (`comment_deliveries_watermark`), in an order that the order of the attempts does not decide.
+
+- The rule is for the statements of the Go code.
+  A trigger of the database that writes either table does not lock the attempt: `comments_row_security_propagate`, for one, passes a post's keys on to its notices behind the lock of the post alone.
+
+- `PruneKeptDeliveryExpiries` takes no lock of an attempt: it deletes only notices that no attempt can need any more.
 
 ## Event delivery state
 

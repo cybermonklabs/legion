@@ -559,6 +559,7 @@ func copiedSecondSection(t *testing.T, db *store.Store, post string, revision in
 // the copy done after a drain that failed (a post's texts are never recorded); or a pass that drains
 // when the copy is already done (the dropped queue's read is logged).
 func TestTheMigrateStepDrainsTheCopiedBlockTexts(t *testing.T) {
+	t.Parallel()
 	const body = "# First\n\nThe body at the migration.\n\n# Second\n\nThe second section."
 	const kept, edited = "00000000-0000-4000-8000-000000000081", "00000000-0000-4000-8000-000000000082"
 	copyDone := func(t *testing.T, db *store.Store) bool {
@@ -590,6 +591,7 @@ func TestTheMigrateStepDrainsTheCopiedBlockTexts(t *testing.T) {
 		return db
 	}
 	t.Run("drained", func(t *testing.T) {
+		t.Parallel()
 		db := copied(t, kept, edited)
 		const edit = "The second section, edited by the base."
 		migrateSQL(t, db, `
@@ -622,6 +624,7 @@ func TestTheMigrateStepDrainsTheCopiedBlockTexts(t *testing.T) {
 		}
 	})
 	t.Run("the drain failed", func(t *testing.T) {
+		t.Parallel()
 		db := copied(t, kept)
 		migrateSQL(t, db, `alter table comment_block_texts rename to comment_block_texts_away`)
 		if err := copyMovedPosts(testwait.Context(t), db); err == nil {
@@ -639,6 +642,7 @@ func TestTheMigrateStepDrainsTheCopiedBlockTexts(t *testing.T) {
 		}
 	})
 	t.Run("done with the queue dropped", func(t *testing.T) {
+		t.Parallel()
 		db := copied(t, kept)
 		if err := store.MarkMovedPostsCopyDone(testwait.Context(t), db.Pool); err != nil {
 			t.Fatal(err)

@@ -193,6 +193,17 @@ func (s *state) works(kind Kind) {
 	}
 }
 
+func (s *state) goesInto(conversation Conversation) {
+	if conversation.ID != s.Conversation.ID {
+		s.Held, s.Told, s.Choices, s.Halted = nil, nil, nil, false
+		for id, m := range s.Messages {
+			m.Inside, m.Words = m.Inside && m.Cancelled != nil, nil
+			s.Messages[id] = m
+		}
+	}
+	s.Conversation = conversation
+}
+
 func (s *state) rests(kind Kind) bool { return kind == KindProgram && s.Halted }
 
 func (s *state) owe(kind Kind, end End, calls []Call) {
