@@ -45,6 +45,14 @@ func (statedTree) JSONSchemaBytes() ([]byte, error) {
 
 func (statedTree) InlineJSONSchema() {}
 
+type statedChoice json.RawMessage
+
+func (statedChoice) JSONSchemaBytes() ([]byte, error) {
+	return []byte(`{"anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"},"minItems":1}],"description":"one value or the values an edit may replace"}`), nil
+}
+
+func (statedChoice) InlineJSONSchema() {}
+
 type statedScope struct {
 	Named    bool
 	Document string
@@ -90,6 +98,7 @@ type nullForms struct {
 	Cleared   *string                `json:"cleared,omitempty" nullable:"true"`
 	Emptied   []string               `json:"emptied,omitempty" nullable:"true"`
 	Handed    *nullOwner             `json:"handed,omitempty" ornull:"true"`
+	Choice    *statedChoice          `json:"choice"`
 	Tree      statedTree             `json:"tree,omitempty"`
 	Trees     []statedTree           `json:"trees,omitempty"`
 	Grown     map[string]*statedTree `json:"grown,omitempty"`
@@ -143,6 +152,7 @@ func TestThePassReadsTheGoField(t *testing.T) {
 			"cleared": {"type": ["string", "null"]},
 			"emptied": {"type": ["array", "null"], "items": {"type": "string"}},
 			"handed": {"anyOf": [{"$ref": "#/components/schemas/NullOwner"}, {"type": "null"}]},
+			"choice": {"anyOf": [{"anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}, "minItems": 1}], "description": "one value or the values an edit may replace"}, {"type": "null"}]},
 			"tree": {"type": "object", "properties": {"type": {"type": "string"}}, "required": ["type"], "additionalProperties": true, "description": "a node"},
 			"trees": {"type": "array", "items": {"type": "object", "properties": {"type": {"type": "string"}}, "required": ["type"], "additionalProperties": true, "description": "a node"}},
 			"grown": {"type": "object", "additionalProperties": {"type": "object", "properties": {"type": {"type": "string"}}, "required": ["type"], "additionalProperties": true, "description": "a node"}},

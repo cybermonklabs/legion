@@ -57,7 +57,7 @@ func (TextScope) JSONSchemaBytes() ([]byte, error) {
 	return []byte(`{"type":["null","string"]}`), nil
 }
 
-// InlineJSONSchema marks the schema as the member's own, with no component of its own in the document.
+// InlineJSONSchema writes the text scope at the member that holds it.
 func (TextScope) InlineJSONSchema() {}
 
 // NamedDocument is the question_document member of a read shape that carries the text of a

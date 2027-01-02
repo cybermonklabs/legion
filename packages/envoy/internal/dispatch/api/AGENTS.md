@@ -56,14 +56,13 @@ If the route that takes its place does not exist yet, your feature is its first 
 ## Add a route, step by step
 
 1. **Write the route file** in the folder of its subject, such as `api/issues/` or `api/documents/`.
-   The operations of a kind of thing can stand together on Huma instead, in one file under `packages/envoy/dispatchops/`.
-   The example is `packages/envoy/dispatchops/priorities/priorities.go`, a small kind that belongs to no project, and `platform/resource` holds what each kind repeats.
-   Such a file needs two lines elsewhere: its module in `app/modules.go`, which binds the operations to their handlers, and its set in `app/humadoc/sets.go`, which puts them in the published document.
    Copy one that is near:
+
+   - a small kind that belongs to no project: `api/issues/route_api_v2_priorities+get.go`, with its `POST`, `PATCH` and `DELETE` beside it
 
    - a list of a person's own things, without pages: `api/graph/route_api_v2_definitions+get.go`
 
-   - a list of things in projects: `api/issues/route_api_v2_issues+get.go` for the row, and the block of code below for the read
+   - a list of things in projects: `api/issues/lists/route_api_v2_issues+get.go` for the row, and the block of code below for the read
 
    - a change of one thing: `api/documents/route_api_v2_artifacts_{id}+patch.go`
 
@@ -85,7 +84,7 @@ If the route that takes its place does not exist yet, your feature is its first 
    The examples of a subject stand in files that carry its name, so for a route in `api/issues/` they are `module_issues.go` and `module_issues_test.go`.
 
    Begin with the request that works, since many other tests use it.
-   It has two places in `api/apitest/testserver/`: for a read a line of `ReadRowDrives` in `module_issues.go`, and for each route a step of the tour, in the `routes_v2_tour_….go` that has the routes beside yours.
+   It has two places in the packages below `api/apitest/`: for a read a line of `ReadRowDrives`, in the `module_issues.go` that holds the others, and for each route a step of the tour, in the `routes_v2_tour_….go` that has the routes beside yours.
    After that the failures name the list that misses your route, or print the command that writes the line; most lists are in `module_issues_test.go` of the package that failed.
    A text in an answer also needs a line in `plainTextFields` or `storedTextRegistry`, in `api/tests/issues/display_trees_routes_test.go`; `TestEachTextOfAReadHasATreeOrAReason` there says which.
 
@@ -111,7 +110,7 @@ People and agents can lack access to a project, and then it stays hidden from th
 
 - `SightPath`: the address names a thing, and somebody who may not see it gets the answer for a thing that does not exist.
   The server checks that by itself, once `ProjectOf` in the row says what the address names.
-  A new kind of thing in a project first needs its `ProjectPath` in `platform/routing/policy.go`, and its row and statement in `api/core/sight.go` beside those of the results.
+  A new kind of thing in a project first needs its `ProjectPath` in `platform/routing/policy.go`, and its row and statement in `api/core/sightkit/sight.go` beside those of the results.
 
 - `SightFiltered`: a list leaves out what its caller may not see, and its `total` does not count it.
 

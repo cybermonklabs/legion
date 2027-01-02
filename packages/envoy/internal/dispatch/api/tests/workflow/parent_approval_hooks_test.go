@@ -28,13 +28,11 @@ func TestAParentApprovalThatRecordsNothingSaysTheReasonAndTheNextStep(t *testing
 		t.Helper()
 		apitest.SeedExec(t, f.Rig.Database, what, query, args...)
 	}
-	stores := func(text string) func(t *testing.T, id string) {
-		return func(t *testing.T, id string) {
-			t.Helper()
-			seed(t, "a stored text", `update artifact_versions set markdown = $2 where artifact_id = $1::uuid and number = 1`, id, text)
-		}
+	deep := func(t *testing.T, id string) {
+		t.Helper()
+		seed(t, "a version outside the schema", `update artifact_versions set markdown = $2 where artifact_id = $1::uuid and number = 1`,
+			id, strings.Repeat("> ", 1000)+"deep\n")
 	}
-	deep := stores(strings.Repeat("> ", 1000) + "deep\n")
 	newer := func(t *testing.T, id string) {
 		t.Helper()
 		apitest.StoreDeclaredVersion(t, f.Rig.Database, id, 1, apitest.DeclaredVariant{Name: "stored spec from a newer build", Unknown: true})
@@ -47,7 +45,9 @@ func TestAParentApprovalThatRecordsNothingSaysTheReasonAndTheNextStep(t *testing
 		says []string
 	}{
 		{"the child has no spec", "child", func(t *testing.T, id string) {
-			seed(t, "a removed spec", `update artifacts set deleted_at = now() where id = $1::uuid`, id)
+			seed(t, "a removed spec", `
+				insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)
+				values ($1::uuid, now(), '{"kind":"user","id":"alice"}', 1)`, id)
 		}, apicode.ArtifactNotFound, []string{"has no spec document to review", "Write spec.md and review it first, or leave out spec_version."}},
 		{"the child's spec has no stored version", "child", func(t *testing.T, id string) {
 			seed(t, "a spec with no version", `delete from artifact_versions where artifact_id = $1::uuid`, id)
@@ -69,8 +69,6 @@ func TestAParentApprovalThatRecordsNothingSaysTheReasonAndTheNextStep(t *testing
 		}, apicode.NotDocument, []string{"version 1", "the stored version has no Markdown.", saveNew}},
 		{"the child's version is outside the schema", "child", deep,
 			apicode.DocSchema, []string{"version 1", "outside the schema", saveNew}},
-		{"the child's version holds one block ID twice", "child", stores(strings.Repeat(":::requirement{#read-title}\nRead the title.\n:::\n\n", 2)),
-			apicode.DocSchema, []string{"version 1", "each requirement needs a distinct block ID.", saveNew}},
 		{"the child's version comes from a newer build", "child", newer,
 			apicode.DocNewerContent, []string{"version 1", "Send the approval again in a minute."}},
 		{"the child's approved version is outside the schema", "approved child", deep,

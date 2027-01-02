@@ -184,11 +184,9 @@ func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
 		schema.PrecomputeMessages()
 	}
 	for name, schema := range components {
-		if built := r.TypeFromRef(SchemaPrefix + name); built != nil {
-			if _, stated := ownSchemaOf(built); stated {
-				delete(components, name)
-				continue
-			}
+		if built := r.TypeFromRef(SchemaPrefix + name); built != nil && inlineSchemaType(built) {
+			delete(components, name)
+			continue
 		}
 		if !IsUnnamed(name) {
 			InPlace(r, schema)
@@ -261,7 +259,7 @@ func followFields(schema *huma.Schema, t reflect.Type, version int) {
 			continue
 		}
 		member = statedInPlace(member, field.Type)
-		if text := field.Tag.Get("description"); text != "" && field.Tag.Get("doc") == "" {
+		if text := cmp.Or(field.Tag.Get("doc"), field.Tag.Get("description")); text != "" {
 			described := *member
 			described.Description = text
 			member = &described
@@ -286,7 +284,7 @@ func followFields(schema *huma.Schema, t reflect.Type, version int) {
 			written.Nullable = false
 			member = &written
 		case (kind == reflect.Pointer || kind == reflect.Map) && (!omitsNil(options) || orNil) && field.Tag.Get("nullable") != "false":
-			member = orNull(member)
+			member = orNull(member, inlineSchemaType(field.Type) && field.Tag.Get("doc") == "" && field.Tag.Get("description") == "")
 		}
 		listNull(member)
 		schema.Properties[name] = member
@@ -312,21 +310,23 @@ func listClosedSets(r huma.Registry) {
 	}
 }
 
-type ownSchema interface {
+type inlineSchemaValue interface {
 	JSONSchemaBytes() ([]byte, error)
 	InlineJSONSchema()
 }
 
-func ownSchemaOf(t reflect.Type) (ownSchema, bool) {
-	stated, ok := reflect.Zero(t).Interface().(ownSchema)
-	return stated, ok
+func inlineSchemaType(t reflect.Type) bool {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	return t.Implements(reflect.TypeFor[inlineSchemaValue]())
 }
 
 func statedInPlace(member *huma.Schema, t reflect.Type) *huma.Schema {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
-	stated, ok := ownSchemaOf(t)
+	stated, ok := reflect.Zero(t).Interface().(inlineSchemaValue)
 	if !ok {
 		switch values, mapped := member.AdditionalProperties.(*huma.Schema); {
 		case t.Kind() == reflect.Map && mapped:
@@ -393,7 +393,7 @@ func pointsToNumber(t reflect.Type) bool {
 	return false
 }
 
-func orNull(member *huma.Schema) *huma.Schema {
+func orNull(member *huma.Schema, typeDescription bool) *huma.Schema {
 	value := *member
 	if value.Type != "" {
 		value.Nullable = true
@@ -402,8 +402,13 @@ func orNull(member *huma.Schema) *huma.Schema {
 	if value.Ref == "" && len(value.AnyOf)+len(value.OneOf)+len(value.AllOf) == 0 {
 		return member
 	}
-	value.Description = ""
-	return &huma.Schema{Description: member.Description, AnyOf: []*huma.Schema{&value, {Type: huma.TypeNull}}}
+	description := member.Description
+	if typeDescription {
+		description = ""
+	} else {
+		value.Description = ""
+	}
+	return &huma.Schema{Description: description, AnyOf: []*huma.Schema{&value, {Type: huma.TypeNull}}}
 }
 
 func omitsNil(options string) bool {

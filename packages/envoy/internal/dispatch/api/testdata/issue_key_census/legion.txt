@@ -76,10 +76,10 @@ core.LegionOutageInput item none
 core.LegionOutageInput kind none
 core.LegionOutageInput last_error none
 core.LegionOutageInput subject none
-approvals.ParentApprovalInput carries{key} none the id of a check block of the child
-approvals.ParentApprovalInput carries{} issue a link to a block; a link that does not name an approved check of the parent issue is refused
-approvals.ParentApprovalInput divides{key} none the id of a requirement block of the child
-approvals.ParentApprovalInput divides{} issue a link to a block; a link that does not name an approved requirement of the parent issue is refused
+approvals.ParentApprovalInput carries{key} none
+approvals.ParentApprovalInput carries{} issue
+approvals.ParentApprovalInput divides{key} none
+approvals.ParentApprovalInput divides{} issue
 approvals.ParentApprovalInput spec_version none
 approvals.ParentApprovalInput verification_version none
 core.PlanRecordInput actor.act.agent none
@@ -385,6 +385,7 @@ report.Binding task_text.review_comparison.repository_id none
 report.Binding task_text.review_comparison.state none
 report.Binding task_text.text none
 report.Binding team_run none
+report.Binding worker_key_thumbprint none
 report.LaunchExecution binding_id none
 report.LaunchExecution ended_at none
 report.LaunchExecution execution_model none
@@ -407,6 +408,7 @@ report.Submission pull_request.repository_id none
 report.Submission rating none
 report.Submission rating_reason none
 report.Submission return_to none
+report.Submission saved_at none decoded as raw JSON and omitted when Dispatch compares worker report requests; holds no issue key
 report.Submission session none
 report.Submission summary none
 report.Submission verdict none

@@ -14,7 +14,10 @@ body: |-
     version is approved already. Where neither can be approved, the code is the spec's. The answer
     has no `notice` any more. `dispatch parent-approve` prints that text and fails.
   - A body that is no JSON, or that has a value of the wrong kind, is `400 INVALID_INPUT`. It was
-    `INVALID_JSON`.
+    `INVALID_JSON`. So is the body `null`, with which a request for approval was recorded before.
+  - Text that Dispatch cannot store, in the body or the query, is `400 INVALID_INPUT`. It was
+    `NUL_CHARACTER` or `INVALID_UTF8`.
+  - The query key `session` given twice is `400 INVALID_INPUT`. It was `INVALID_QUERY`.
   - A body that gives a member twice is refused. Before, the last one counted.
   - A member whose name differs from the documented one in upper or lower case is passed over, as
     any unknown member is. Before, it was taken.
