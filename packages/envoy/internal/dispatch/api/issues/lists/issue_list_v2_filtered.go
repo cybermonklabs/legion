@@ -464,7 +464,7 @@ func (read v2IssueListRead) referenceKeys(ctx context.Context, tx pgx.Tx, viewer
 }
 
 func (read v2IssueListRead) referenceHasKeys(r *http.Request) func(pgx.Tx) (bool, error) {
-	if read.ref == nil {
+	if read.ref == nil || read.include.Any() {
 		return nil
 	}
 	return func(tx pgx.Tx) (bool, error) {
