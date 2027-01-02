@@ -1,20 +1,17 @@
 package roleservice
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/rolemailbox"
+	"github.com/sjawhar/envoy/internal/rolerecord"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-const (
-	copyHeader = "Envoy-Role-Record"
-	endLead    = time.Hour
-)
+const endLead = time.Hour
 
 func newMail(stores Stores, options Options) *rolemailbox.Box {
 	return &rolemailbox.Box{
@@ -32,20 +29,10 @@ func newMail(stores Stores, options Options) *rolemailbox.Box {
 	}
 }
 
-func copyMeta(record rolelease.CopyRecord) (map[string]string, error) {
-	text, err := rolelease.EncodeCopy(record)
-	return map[string]string{copyHeader: base64.StdEncoding.EncodeToString(text)}, err
-}
-
 func copyRecord(c rolemailbox.Copy) (rolelease.CopyRecord, error) {
-	header, ours := c.Meta[copyHeader]
+	record, ours, err := rolerecord.OfMeta(c.Meta)
 	if !ours {
 		return rolelease.CopyRecord{}, fmt.Errorf("%w: message %s has no record", rolemailbox.ErrForeign, c.ID)
-	}
-	text, err := base64.StdEncoding.DecodeString(header)
-	var record rolelease.CopyRecord
-	if err == nil {
-		record, err = rolelease.DecodeCopy(text)
 	}
 	if err != nil {
 		return rolelease.CopyRecord{}, fmt.Errorf("%w: copy %s: %w", rolemailbox.ErrUnreadable, c.ID, err)
@@ -64,7 +51,7 @@ func CopyOf(by rolelease.Caller, ask SendRequest, public rolelease.Public) (role
 	if err != nil {
 		return rolemailbox.Copy{}, err
 	}
-	meta, err := copyMeta(m.record)
+	meta, err := rolerecord.Meta(m.record)
 	return rolemailbox.Copy{Ref: rolemailbox.Ref{ID: rolemailbox.ID(m.id)}, Meta: meta, Body: m.body}, err
 }
 
