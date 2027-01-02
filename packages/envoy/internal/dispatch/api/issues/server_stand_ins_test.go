@@ -20,7 +20,8 @@ import (
 // With no hook set, a server takes production's own steps: it starts a read worker, judges a
 // priority by the planner's statistics, serves one priority's page, leaves a context and the store of
 // display trees as they are, waits for the stored roster and reads it, closes an aged socket with the
-// code of its age, keeps the answer of a list read, and refuses a request that names a test model.
+// code of its age, gives a timeline's optional reads production's budget, keeps the answer of a list
+// read, and refuses a request that names a test model.
 func TestAServerWithNoHookSetTakesProductionsSteps(t *testing.T) {
 	t.Parallel()
 	server := &core.Server{}
@@ -57,6 +58,9 @@ func TestAServerWithNoHookSetTakesProductionsSteps(t *testing.T) {
 	}
 	if code, reason := new(core.LiveSocketShut).AroundAge(4001, "max age"); code != 4001 || reason != "max age" {
 		t.Errorf("a socket past its age closes with %d %q, want the code and the reason of its age", code, reason)
+	}
+	if budget := server.Hooks.TimelineOptionalBudgetOf(issueTimelineOptionalBudget); budget != issueTimelineOptionalBudget {
+		t.Errorf("a timeline's optional reads get a budget of %v, want production's %v", budget, issueTimelineOptionalBudget)
 	}
 
 	server.ListAnswers = requestkit.NewListAnswerCache(1 << 20)

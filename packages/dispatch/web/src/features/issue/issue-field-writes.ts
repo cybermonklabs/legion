@@ -246,7 +246,7 @@ export function fieldWritesOf(
   for (const row of writes.rows()) {
     const pick = pickIn(writes, row, of);
     if (pick === undefined) continue;
-    const ofPick = row.kind === KIND;
+    const ofPick = row.kind === issueFieldWrite.name;
     found.push({ id: row.id, live: isLive(row), ofPick, pick, rank: row.joined });
   }
   for (const move of pendingMoves(client)) {
@@ -594,7 +594,7 @@ function follow(client: QueryClient, watch: Watch): void {
   for (const pick of watchedFields(watch)) fields.set(fieldName(pick), pick);
   const { writes } = watch;
   for (const row of writes.rows()) {
-    if (row.kind === KIND || !isLive(row) || watch.followed.has(row.id)) continue;
+    if (row.kind === issueFieldWrite.name || !isLive(row) || watch.followed.has(row.id)) continue;
     const sets = [...fields.values()].flatMap((of) => {
       const pick = pickIn(writes, row, of);
       return pick === undefined ? [] : [pick];
@@ -615,7 +615,7 @@ function ended(client: QueryClient, watch: Watch, outcome: WriteOutcome): void {
     for (const pick of followed) putBack(client, watch, pick);
     return;
   }
-  if (outcome.write.kind === KIND) return;
+  if (outcome.write.kind === issueFieldWrite.name) return;
   const at = ++clock;
   const { target } = outcome.write;
   if (outcome.answer === null && target !== undefined) {
@@ -707,8 +707,6 @@ function watchOf(client: QueryClient): Watch {
   return watches.get(client) ?? begin(client, writesOf(client));
 }
 
-const KIND = "issue-field";
-
 export const issueFieldWrite = defineWriteKind<IssueFieldPick>({
   kept: keptPick,
   landed: (client, write, answer) => {
@@ -726,7 +724,7 @@ export const issueFieldWrite = defineWriteKind<IssueFieldPick>({
       );
     }
   },
-  name: KIND,
+  name: "issue-field",
   opened: begin,
   reset: () => {
     answers = new WeakMap();

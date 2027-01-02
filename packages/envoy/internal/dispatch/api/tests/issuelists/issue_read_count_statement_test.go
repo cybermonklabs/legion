@@ -253,7 +253,7 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 			if block.visibility != "" {
 				if _, err := database.Pool.Exec(ctx, `
 					insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-					values ('comment_block', $1, 'paragraph', $2, 'live', now(), $3::jsonb, 0)
+					values ('comment_block', $1, 'comment_block', $2, 'live', now(), $3::jsonb, 0)
 				`, node, block.visibility, apitest.LinkSeedAuthor); err != nil {
 					t.Fatalf("create %s block's node: %v", block.id, err)
 				}

@@ -43,6 +43,10 @@ var errUnwritten = errors.New("Oh My Pi did not say that it has written the turn
 // RoleText is the file with the role's text. Model is the model, or empty for the one of Oh My Pi's own
 // settings. ToolServers are the tool servers that the agent gets beside those of its own settings.
 //
+// RoleFiles is the directory for the skills and the task agents of the role where roles share a home, as in the tmux
+// panes of one person. Oh My Pi loads them beside those in its own directory, and a skill of the role stands in for
+// one of the same name. When RoleFiles is empty, they go into Oh My Pi's own directory.
+//
 // The environment says whether Oh My Pi keeps its conversation in the sessions database or in a file. SeesFiles is
 // true where the launcher sees the files in the home of the role, as in a tmux pane. In a pod it does not, so there
 // the conversation must be in the database. Sessions is the URL by which the launcher itself reaches that database,
@@ -54,6 +58,7 @@ type Settings struct {
 	Directory   string
 	Socket      string
 	RoleText    string
+	RoleFiles   string
 	Model       string
 	ToolServers []acp.McpServer
 	Sessions    string
@@ -80,6 +85,7 @@ type OhMyPi struct {
 	compacted bool
 	own       *ownEnd // how the turn ended that Oh My Pi started itself, until Ending reads it
 	jobs      []agentrun.Job
+	unsaved   map[string]error // why the store refuses the rows of a conversation, by conversation
 }
 
 type ownEnd struct {
@@ -103,7 +109,7 @@ func Prepare(settings Settings) (*OhMyPi, error) {
 	if err != nil {
 		return nil, err
 	}
-	o := &OhMyPi{settings: settings, agentDir: agentDir, disk: rows.Disk{Sync: rows.Sync}, read: map[string]bool{}, paid: map[string]bool{}}
+	o := &OhMyPi{settings: settings, agentDir: agentDir, disk: rows.Disk{Sync: rows.Sync}, read: map[string]bool{}, paid: map[string]bool{}, unsaved: map[string]error{}}
 	storage := env[ompsessions.StorageVariable]
 	if storage == ompsessions.FileStorage && settings.SeesFiles {
 		if o.sessionsDir, err = ompdirs.SessionsDir(env, settings.Directory); err != nil {
@@ -122,9 +128,9 @@ func Prepare(settings Settings) (*OhMyPi, error) {
 	return o, nil
 }
 
-// Skills names Oh My Pi's own directory of skills.
+// Skills names the directory of the role's skills. Oh My Pi reads task agents from the directory agents beside it.
 func (o *OhMyPi) Skills() (host, directory string) {
-	return "omp", filepath.Join(o.agentDir, "skills")
+	return "omp", filepath.Join(cmp.Or(o.settings.RoleFiles, o.agentDir), "skills")
 }
 
 // Command starts Oh My Pi, which uses each tool without a question. The model has no tool that asks a
@@ -133,6 +139,10 @@ func (o *OhMyPi) Command() agentrun.Command {
 	argv := append(slices.Clone(o.settings.Program), "--approval-mode", "yolo", "--append-system-prompt", o.settings.RoleText)
 	if o.settings.Model != "" {
 		argv = append(argv, "--model", o.settings.Model)
+	}
+	if o.settings.RoleFiles != "" {
+		_, skills := o.Skills()
+		argv = append(argv, "--extension", o.settings.RoleFiles, "--skill", skills)
 	}
 	return agentrun.Command{
 		Argv:        argv,
@@ -197,6 +207,33 @@ func (o *OhMyPi) Capabilities() acp.ClientCapabilities {
 	return acp.ClientCapabilities{Meta: acp.Meta{"omp": json.RawMessage(`{"agentTurns":true,"agentMessageCalls":true}`)}}
 }
 
+// Forks is true for an Oh My Pi that can answer a side question aside. An older one offers session/fork too, and opens
+// a whole second agent with it.
+func (o *OhMyPi) Forks(offered *acp.SessionForkCapabilities) bool {
+	return offered != nil && aside(offered.Meta)
+}
+
+// Fork gives an aside, which answers as /btw does in the terminal: the same model, with tools that only read. Oh My Pi
+// saves nothing of it.
+func (o *OhMyPi) Fork(ctx context.Context, session *acpclient.Session) (*acpclient.Session, acp.UnstableForkSessionResponse, error) {
+	meta, err := acp.NewMeta(map[string]any{"omp": map[string]any{"aside": true}})
+	if err != nil {
+		return nil, acp.UnstableForkSessionResponse{}, err
+	}
+	copied, answer, err := session.Fork(ctx, acp.UnstableForkSessionRequest{Cwd: o.settings.Directory, McpServers: []acp.McpServer{}, Meta: meta})
+	if err != nil || aside(answer.Meta) {
+		return copied, answer, err
+	}
+	return nil, answer, errors.Join(errors.New("Oh My Pi opened a whole session for a side question"), copied.Close(ctx))
+}
+
+func aside(meta acp.Meta) bool {
+	var omp struct {
+		Aside bool `json:"aside"`
+	}
+	return meta.Get("omp", &omp) == nil && omp.Aside
+}
+
 // Withholds names /plan, which turns the plan mode of Oh My Pi 19 on. Oh My Pi 18 has no such command.
 func (o *OhMyPi) Withholds() map[string]string {
 	return map[string]string{"plan": legionacp.ReasonPlanMode}
@@ -218,6 +255,11 @@ func (o *OhMyPi) Takes(block acp.ContentBlock) bool {
 // answer.
 func (o *OhMyPi) Keeps() bool { return true }
 
+// Joins is true: Oh My Pi keeps one text of each request, and its pictures behind that. Under session/load it gives each
+// message a new ID, and names the runner's own ID beside it. An older Oh My Pi does not, and then nobody can say which
+// message it is.
+func (o *OhMyPi) Joins() bool { return true }
+
 // Update says nothing: the lines of Oh My Pi say which turns it starts itself and which jobs run.
 func (o *OhMyPi) Update(acpclient.Update) agentrun.Signal { return agentrun.Signal{} }
 
@@ -231,6 +273,7 @@ func (o *OhMyPi) Background() []agentrun.Job {
 
 // Extension reads where a turn begins and ends that Oh My Pi starts itself, and the list of all background jobs
 // that run, which Oh My Pi sends after each change. The ID of a job starts again with each process of Oh My Pi.
+// It also reads what Oh My Pi says of its saves, which begins and ends no turn.
 func (o *OhMyPi) Extension(method string, params json.RawMessage) agentrun.Signal {
 	switch method {
 	case "_omp/turn/start":
@@ -259,6 +302,8 @@ func (o *OhMyPi) Extension(method string, params json.RawMessage) agentrun.Signa
 		defer o.mu.Unlock()
 		o.own = &end
 		return agentrun.Signal{Result: true}
+	case savesNotice:
+		o.readSaves(params)
 	}
 	return agentrun.Signal{}
 }

@@ -964,6 +964,7 @@ jobs:
             /.github/scripts/ci-tools.sh
             /packages/envoy/go.mod
             /packages/envoy/go.sum
+            /packages/envoy/intake_image_config_test.go
             /packages/envoy/intake_inventory_test.go
             /packages/envoy/internal/testimage/
       - uses: *setup_go_action
@@ -972,21 +973,30 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      - name: Check the receiver image archive
+      - name: Save the receiver image and install its archive reader
         working-directory: .release-workflow
         env:
           CRANE_ROW: ${{ matrix.arch == 'arm64' && 'crane-aarch64' || 'crane' }}
         run: |
           set -euo pipefail
-          work=$(mktemp -d "$RUNNER_TEMP/intake-image.XXXXXXXX")
+          work="$RUNNER_TEMP/intake-image"
+          mkdir "$work"
           source .github/scripts/ci-tools.sh
           ci_tools_fetch "$CRANE_ROW" "$work/crane.tar.gz"
           tar -xzf "$work/crane.tar.gz" -C "$work" crane
           docker image save --output "$work/receiver.tar" "$INTAKE_RECEIVER_IMAGE"
+      - name: Check the receiver image archive
+        working-directory: .release-workflow
+        shell: bash
+        env:
+          INTAKE_IMAGE_ARCH: ${{ matrix.arch }}
+        run: |
+          work="$RUNNER_TEMP/intake-image"
           PATH="$work:$PATH" GOWORK=off GOPROXY=off GOTOOLCHAIN=local go -C packages/envoy test -tags intake_image,testhooks -v -count=1 \
-            -run '^TestIntakeImageInventory$' ./intake_inventory_test.go \
-            -args -intake-image-archive "$work/receiver.tar"
-          docker run --rm "$INTAKE_RECEIVER_IMAGE" --help
+            -run '^TestIntakeImageInventory$' ./intake_inventory_test.go ./intake_image_config_test.go \
+            -args -intake-image-arch "$INTAKE_IMAGE_ARCH" -intake-image-archive "$work/receiver.tar"
+      - name: Run the receiver image's help command
+        run: docker run --rm "$INTAKE_RECEIVER_IMAGE" --help
       - name: Export the tested receiver image with provenance
         uses: *docker_build_push
         env: *docker_build_quiet

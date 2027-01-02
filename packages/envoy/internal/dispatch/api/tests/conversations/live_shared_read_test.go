@@ -128,22 +128,27 @@ func TestALimitedMembersPageGetsNoEventOfAnotherProjectWhileEveryProjectIsPublic
 	}
 }
 
-// joinBehind has page subscribe and holds it, joined to the relay, until every event through the one that write returns waits for it.
-func (rig *privacyRig) joinBehind(t *testing.T, gate *storetest.StatementGate, page *feedPage, write func() (last int64)) {
+// holdStatement has gate hold the next statement that contains part, from the close of held until letGo or the test's end.
+func holdStatement(t *testing.T, gate *storetest.StatementGate, part string) (held <-chan struct{}, letGo func()) {
 	t.Helper()
-	relay := *api.ServerEventRelayForTest(rig.Served)
-	joined, resume := make(chan struct{}), make(chan struct{})
-	letGo := sync.OnceFunc(func() { close(resume) })
+	holds, resume := make(chan struct{}), make(chan struct{})
+	letGo = sync.OnceFunc(func() { close(resume) })
 	testcleanup.Add(t, letGo)
-	gate.Arm(func(query pgx.TraceQueryStartData) bool {
-		return strings.Contains(query.SQL, "case when $2::bigint is null")
-	}, func(ctx context.Context, _ *pgx.Conn) {
-		close(joined)
+	gate.Arm(func(query pgx.TraceQueryStartData) bool { return strings.Contains(query.SQL, part) }, func(ctx context.Context, _ *pgx.Conn) {
+		close(holds)
 		select {
 		case <-resume:
 		case <-ctx.Done():
 		}
 	})
+	return holds, letGo
+}
+
+// joinBehind has page subscribe and holds it, joined to the relay, until every event through the one that write returns waits for it.
+func (rig *privacyRig) joinBehind(t *testing.T, gate *storetest.StatementGate, page *feedPage, write func() (last int64)) {
+	t.Helper()
+	relay := *api.ServerEventRelayForTest(rig.Served)
+	joined, letGo := holdStatement(t, gate, "case when $2::bigint is null")
 	testserver.SendEventsSubscribe(t, page.client, "events", nil)
 	testwait.Receive(t, "the page's subscription to join the relay", joined)
 	last := write()
@@ -217,5 +222,24 @@ func TestAFailedSharedReadEndsNoPage(t *testing.T) {
 	}
 	if ofOneReader, shared := readerReads(statements.Since(from)); ofOneReader != 1 || shared != 1 {
 		t.Errorf("the event took %d reads of the page's reader and %d shared ones, want the shared one that failed and one of its own", ofOneReader, shared)
+	}
+}
+
+// Fault: a shared read that no stop of the server waits for, which then runs on while the database closes.
+func TestAStopOfTheServerWaitsForTheReadThatPagesShare(t *testing.T) {
+	t.Parallel()
+	gate := storetest.NewStatementGate()
+	rig := newPublicRig(t, gate, true)
+	page := rig.open(t, carol)
+	page.subscribe(t, nil)
+	reading, letGo := holdStatement(t, gate, access.Marker+"Restrictions")
+	event := rig.comment(t, rig.public)
+	testwait.Receive(t, "the read that pages share to start", reading)
+	if running := rig.Served.ReadWork.Running(); running != 1 {
+		t.Errorf("the server counts %d reads that its stop waits for while the shared read runs, want 1", running)
+	}
+	letGo()
+	if got := page.through(t, event); !slices.Equal(got, []int64{event}) || page.ends != 0 {
+		t.Errorf("the page got the events %v and %d ends, want %d and none", got, page.ends, event)
 	}
 }

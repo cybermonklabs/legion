@@ -22,16 +22,13 @@ func defaultAssignee(actor model.Actor, parent *string, projectDefault string) *
 	return &projectDefault
 }
 
-func parseIssueAssignee(ctx context.Context, q core.Queryer, raw json.RawMessage, issueKey string) (assignee *string, provided bool, err error) {
+func parseIssueAssignee(ctx context.Context, q core.Queryer, raw json.RawMessage, targetProject func() (string, error)) (assignee *string, provided bool, err error) {
 	return apiform.TriState(raw, nil, func(raw json.RawMessage) (*string, error) {
 		var login string
 		if err := json.Unmarshal(raw, &login); err != nil {
 			return nil, core.Errorf(apicode.InvalidIssue, "assignee must be a person's email or null")
 		}
-		canonical, err := AllowedProjectLogin(ctx, q, login, func() (string, error) {
-			project, _, err := core.IssueProject(ctx, q, issueKey)
-			return project, err
-		})
+		canonical, err := AllowedProjectLogin(ctx, q, login, targetProject)
 		if err != nil {
 			return nil, err
 		}

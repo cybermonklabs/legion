@@ -4,7 +4,10 @@ go_library(
     name = "roomwork",
     srcs = ["queue.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/docs/roomwork",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
 )
 
 go_test(

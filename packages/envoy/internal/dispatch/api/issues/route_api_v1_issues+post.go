@@ -18,11 +18,12 @@ var RoutePostV1Issues = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/issues",
 	Caller:  routing.Caller{Kind: routing.CallerIssueCreator},
-	Sight:   routing.SightOpenOnly,
+	Sight:   routing.SightFiltered,
 	Description: fmt.Sprintf("Create an issue (native, or from a GitHub owner/repo#n ref); assignee defaults to the creating person, the personal token's owner, the parent's assignee when the parent is of the issue's own project, or the project's default assignee. due_date sets an optional calendar day (YYYY-MM-DD, 0001-01-01 to 9999-12-31, or null; a day in the past is taken; any other value is 400 DUE_DATE_INPUT). Every create names its project, a create from a ref included: external with no project, or an empty one, is 400 INVALID_ISSUE. A title over %d characters is 400 CAP_EXCEEDED. "+
 		"unassigned true leaves the assignee null. Combining it with a signed-in person's assignee is "+
 		"400 INVALID_ISSUE and creates nothing. A null assignee is allowed; an unknown person is "+
 		"400 ASSIGNEE_NOT_ALLOWED. Omitting unassigned or setting it to false preserves the default-assignee rule. "+
+		issuekit.LimitedCreateDescription+
 		"With DISPATCH_ISSUE_CREATE_SCOPE on, issue creation needs person or issue-create on the authenticated credential, and issue-create without person on a credential that names one project creates only in that project. Holding neither scope, or issue-create without person on a credential that names another project, is 403 ISSUE_CREATE_SCOPE_REQUIRED naming issue-create, before any issue, parent link, graph node or event is written. The setting is off by default. This applies to external imports too and changes no other access, P0 or parent rule. "+
 		"A priority of 0 needs the p0 scope or the project's registered controller on its own broker credential; Dispatch binds a controller for P0 only when its project's daemon, running under dispatch_token_broker with controller_p0 on, publishes it. A create that names priority 0 without either authority is 403 OAUTH_SCOPE_REQUIRED naming p0, under a WWW-Authenticate challenge for p0, and writes nothing. A person at a browser holds p0, a personal token holds it only where its maker gave it, a Dispatch sign-in's token only where its person ticked it, and a create that names a priority of 1 to 3 needs no scope; a priority that an issue above the new issue has is none of its own. "+
 		"A new issue with no priority of its own takes its parent's resolved_priority: the parent's own priority if set, or the nearest priority above it in any project otherwise. "+
@@ -68,7 +69,7 @@ var RoutePostV1Issues = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).createIssue(arg0, arg1)
 	},
-	OwnerRules:             []store.OwnerRule{store.OwnerWeighsRelatedTerms},
+	OwnerRules:             []store.OwnerRule{store.OwnerWeighsRelatedTerms, store.OwnerReadsNearCopies},
 	AuthorizeStoredSuccess: (*core.Server).AuthorizeStoredIssue,
 	Successor:              core.SuccessorIs(http.MethodPost, "/issues"),
 	WriteClass:             routing.ScopeProjectInBody,

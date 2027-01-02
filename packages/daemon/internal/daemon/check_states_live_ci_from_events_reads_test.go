@@ -355,37 +355,17 @@ type ciEventsCheck struct {
 	} `json:"pass_stands"`
 }
 
-type ciEventsRoute struct {
-	route string
-	check ciEventsCheck
-}
+const ciEventsRoute = "GET /api/v2/issues/{key}/checks"
 
-type ciEventsReads struct {
-	routes []ciEventsRoute
-}
-
-func (g *ciEventsRows) reads(issue *statesIssue, assertion string) ciEventsReads {
+func (g *ciEventsRows) reads(issue *statesIssue, assertion string) ciEventsCheck {
 	g.t.Helper()
-	var v1 struct {
-		Checks []ciEventsCheck `json:"checks"`
+	var checks wholeList[ciEventsCheck]
+	g.dispatch.agentGet("/api/v2/issues/"+issue.key+"/checks?limit=200", &checks)
+	index := slices.IndexFunc(checks, func(check ciEventsCheck) bool { return check.BlockID == "k3" })
+	if index < 0 {
+		g.fail(assertion, "%s of %s holds no check k3: %+v", ciEventsRoute, issue.key, checks)
 	}
-	g.dispatch.agentGet("/api/v1/issues/"+issue.key+"/results", &v1)
-	var v2 struct {
-		Items []ciEventsCheck `json:"items"`
-	}
-	g.dispatch.agentGet("/api/v2/issues/"+issue.key+"/checks", &v2)
-	var reads ciEventsReads
-	for _, answer := range []struct {
-		route  string
-		checks []ciEventsCheck
-	}{{"GET /api/v1/issues/{key}/results", v1.Checks}, {"GET /api/v2/issues/{key}/checks", v2.Items}} {
-		index := slices.IndexFunc(answer.checks, func(check ciEventsCheck) bool { return check.BlockID == "k3" })
-		if index < 0 {
-			g.fail(assertion, "%s of %s holds no check k3: %+v", answer.route, issue.key, answer.checks)
-		}
-		reads.routes = append(reads.routes, ciEventsRoute{route: answer.route, check: answer.checks[index]})
-	}
-	return reads
+	return checks[index]
 }
 
 type ciEventsWant struct {
@@ -394,62 +374,54 @@ type ciEventsWant struct {
 	answer, reason        string
 }
 
-func (g *ciEventsRows) requireReads(reads ciEventsReads, head, assertion string, want ciEventsWant) {
+func (g *ciEventsRows) requireReads(check ciEventsCheck, head, assertion string, want ciEventsWant) {
 	g.t.Helper()
-	for _, read := range reads.routes {
-		ci := read.check.CI
-		switch {
-		case ci == nil:
-			g.fail(assertion, "%s gives k3 no ci member, want %s (%s) at %.12s", read.route, want.state, want.ciCase, head)
-		case ci.Run != statesCIJob || ci.State != want.state || ci.Case != want.ciCase || ci.Commit != head || ci.Repo != liveRepo || ci.Result != want.result:
-			g.fail(assertion, "%s gives k3 the ci member %+v, want run %s, %s (%s) at %s of %s with result %q",
-				read.route, *ci, statesCIJob, want.state, want.ciCase, head, liveRepo, want.result)
-		}
-		for _, words := range want.detail {
-			if !strings.Contains(ci.Detail, words) {
-				g.fail(assertion, "%s gives k3 the detail %q, which does not hold %q", read.route, ci.Detail, words)
-			}
-		}
-		index := slices.IndexFunc(read.check.PassStands.Subjects, func(subject ciEventsSubject) bool { return subject.Basis.Commit == head })
-		if index < 0 {
-			g.fail(assertion, "%s gives k3 no pass_stands subject at %.12s: %+v", read.route, head, read.check.PassStands.Subjects)
-		}
-		subject := read.check.PassStands.Subjects[index]
-		if subject.Answer != want.answer || subject.Reason != want.reason || subject.CI == nil || subject.CI.Case != want.ciCase {
-			g.fail(assertion, "%s gives k3 at %.12s the subject %+v (ci %+v), want %s (%q) with the CI case %s",
-				read.route, head, subject, subject.CI, want.answer, want.reason, want.ciCase)
+	ci := check.CI
+	switch {
+	case ci == nil:
+		g.fail(assertion, "%s gives k3 no ci member, want %s (%s) at %.12s", ciEventsRoute, want.state, want.ciCase, head)
+	case ci.Run != statesCIJob || ci.State != want.state || ci.Case != want.ciCase || ci.Commit != head || ci.Repo != liveRepo || ci.Result != want.result:
+		g.fail(assertion, "%s gives k3 the ci member %+v, want run %s, %s (%s) at %s of %s with result %q",
+			ciEventsRoute, *ci, statesCIJob, want.state, want.ciCase, head, liveRepo, want.result)
+	}
+	for _, words := range want.detail {
+		if !strings.Contains(ci.Detail, words) {
+			g.fail(assertion, "%s gives k3 the detail %q, which does not hold %q", ciEventsRoute, ci.Detail, words)
 		}
 	}
-	if first, second := reads.routes[0], reads.routes[1]; *first.check.CI != *second.check.CI {
-		g.fail(assertion, "%s gives k3 the ci member %+v and %s gives %+v: the routes read one answer", first.route, *first.check.CI, second.route, *second.check.CI)
+	index := slices.IndexFunc(check.PassStands.Subjects, func(subject ciEventsSubject) bool { return subject.Basis.Commit == head })
+	if index < 0 {
+		g.fail(assertion, "%s gives k3 no pass_stands subject at %.12s: %+v", ciEventsRoute, head, check.PassStands.Subjects)
 	}
-	ci := reads.routes[0].check.CI
-	g.note("read back: both routes read k3 at %.12s %s (%s), result %q: %s; pass_stands answers %s (%q)",
+	subject := check.PassStands.Subjects[index]
+	if subject.Answer != want.answer || subject.Reason != want.reason || subject.CI == nil || subject.CI.Case != want.ciCase {
+		g.fail(assertion, "%s gives k3 at %.12s the subject %+v (ci %+v), want %s (%q) with the CI case %s",
+			ciEventsRoute, head, subject, subject.CI, want.answer, want.reason, want.ciCase)
+	}
+	g.note("read back: the route reads k3 at %.12s %s (%s), result %q: %s; pass_stands answers %s (%q)",
 		head, ci.State, ci.Case, ci.Result, ci.Detail, want.answer, want.reason)
 }
 
-func (g *ciEventsRows) requireDerived(reads ciEventsReads, head string, run statesRun, verdict, observed, assertion string) {
+func (g *ciEventsRows) requireDerived(check ciEventsCheck, head string, run statesRun, verdict, observed, assertion string) {
 	g.t.Helper()
 	id := "ci-run:" + strconv.FormatInt(run.id, 10)
 	completed := run.completedAt.UTC().Truncate(time.Second)
-	for _, read := range reads.routes {
-		index := slices.IndexFunc(read.check.Results, func(result ciEventsResult) bool { return result.ID == id })
-		if index < 0 {
-			g.fail(assertion, "%s gives k3 the results %+v, want among them %s", read.route, read.check.Results, id)
-		}
-		derived := read.check.Results[index]
-		switch {
-		case derived.Verdict != verdict || derived.Role != "ci" || derived.CommitSHA != head:
-			g.fail(assertion, "%s gives %s as a %s of role %q at %.12s, want a %s of role ci at %.12s", read.route, id, derived.Verdict, derived.Role, derived.CommitSHA, verdict, head)
-		case derived.Actor.Kind != "github_app" || derived.Actor.ID != "github-actions":
-			g.fail(assertion, "%s gives %s the actor %s %s, want github_app github-actions", read.route, id, derived.Actor.Kind, derived.Actor.ID)
-		case !derived.CreatedAt.Equal(completed):
-			g.fail(assertion, "%s gives %s the time %s, want the run's completion %s", read.route, id, derived.CreatedAt.UTC().Format(time.RFC3339), completed.Format(time.RFC3339))
-		case derived.Observed != observed:
-			g.fail(assertion, "%s gives %s the observed text %q, want %q", read.route, id, derived.Observed, observed)
-		}
+	index := slices.IndexFunc(check.Results, func(result ciEventsResult) bool { return result.ID == id })
+	if index < 0 {
+		g.fail(assertion, "%s gives k3 the results %+v, want among them %s", ciEventsRoute, check.Results, id)
 	}
-	g.note("read back: both routes give k3 the result %s, a %s by github_app github-actions at %s, observed %q", id, verdict, completed.Format(time.RFC3339), observed)
+	derived := check.Results[index]
+	switch {
+	case derived.Verdict != verdict || derived.Role != "ci" || derived.CommitSHA != head:
+		g.fail(assertion, "%s gives %s as a %s of role %q at %.12s, want a %s of role ci at %.12s", ciEventsRoute, id, derived.Verdict, derived.Role, derived.CommitSHA, verdict, head)
+	case derived.Actor.Kind != "github_app" || derived.Actor.ID != "github-actions":
+		g.fail(assertion, "%s gives %s the actor %s %s, want github_app github-actions", ciEventsRoute, id, derived.Actor.Kind, derived.Actor.ID)
+	case !derived.CreatedAt.Equal(completed):
+		g.fail(assertion, "%s gives %s the time %s, want the run's completion %s", ciEventsRoute, id, derived.CreatedAt.UTC().Format(time.RFC3339), completed.Format(time.RFC3339))
+	case derived.Observed != observed:
+		g.fail(assertion, "%s gives %s the observed text %q, want %q", ciEventsRoute, id, derived.Observed, observed)
+	}
+	g.note("read back: the route gives k3 the result %s, a %s by github_app github-actions at %s, observed %q", id, verdict, completed.Format(time.RFC3339), observed)
 }
 
 func (g *ciEventsRows) requireState(issue *statesIssue, head string, from time.Time, after, assertion, state, reason, ciCase string) statesEvent {

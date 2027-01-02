@@ -9,7 +9,10 @@ go_library(
         "tokens_testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/azurefoundry",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/redirects",

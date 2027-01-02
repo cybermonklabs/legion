@@ -1,7 +1,8 @@
 import { parseBlockFragment } from "@legion/contracts/dispatch-block-ref";
 import { lazySchema } from "@legion/contracts/lazy-schema";
 import type { LegionGoalState } from "@legion/contracts/legion-api";
-import { DispatchServiceError, type RouteAnswer } from "@legion/envoy-client/dispatch-http";
+import { everyRow } from "@legion/contracts/whole-list";
+import type { RouteAnswer } from "@legion/envoy-client/dispatch-http";
 import { dispatchDocumentRef, dispatchIssueRef } from "@legion/envoy-client/dispatch-owner";
 import { messageFor } from "@legion/envoy-client/errors";
 import { z } from "zod";
@@ -110,26 +111,31 @@ type GoalBoard = {
 const versionNumber = /* @__PURE__ */ lazySchema("goalContextVersionNumber", () =>
   z.number().int().positive()
 );
-const reviewList = /* @__PURE__ */ lazySchema("goalContextReviewList", () =>
-  z.array(
-    z.object({
-      version: versionNumber,
-      state: z.enum(["approved", "changes_requested"]),
-      kind: z.string().optional(),
-      actor: z.object({ kind: z.string(), id: z.string() }),
-    })
-  )
+const reviewPage = /* @__PURE__ */ lazySchema("goalContextReviewPage", () =>
+  z.object({
+    items: z
+      .array(
+        z.object({
+          id: z.string().min(1),
+          version: versionNumber,
+          state: z.enum(["approved", "changes_requested"]),
+          kind: z.string(),
+          actor: z.object({ kind: z.string(), id: z.string() }),
+        })
+      )
+      .nullable(),
+    total: z.number().int().nonnegative(),
+  })
 );
 const issueSpec = /* @__PURE__ */ lazySchema("goalContextIssueSpec", () =>
   z.object({ primary_artifact_id: z.string().min(1) })
 );
-const documentSlug = /* @__PURE__ */ lazySchema("goalContextDocumentSlug", () =>
-  z.object({ slug: z.string().min(1) })
+const savedText = /* @__PURE__ */ lazySchema("goalContextSavedText", () =>
+  z.object({ selected_version: z.object({ number: versionNumber }), markdown: z.string() })
 );
 const versionDocument = /* @__PURE__ */ lazySchema("goalContextVersionDocument", () =>
-  z.object({
-    number: versionNumber,
-    markdown: z.string(),
+  savedText.extend({
+    slug: z.string().min(1),
     blocks: z.array(
       z.object({
         id: z.string().min(1),
@@ -141,20 +147,26 @@ const versionDocument = /* @__PURE__ */ lazySchema("goalContextVersionDocument",
     ),
   })
 );
-const liveDocument = /* @__PURE__ */ lazySchema("goalContextLiveDocument", () =>
+const goalCheckRows = /* @__PURE__ */ lazySchema("goalContextGoalCheckRows", () =>
   z.object({
-    version: z.nullable(versionNumber),
-    markdown: z.string(),
-    unsettled: z.boolean().optional(),
+    items: z
+      .array(
+        z.object({
+          id: z.string().min(1),
+          slug: z.string(),
+          version: versionNumber.optional(),
+          markdown: z.string(),
+          unsettled: z.boolean(),
+        })
+      )
+      .nullable(),
   })
-);
-const outcomeVersion = /* @__PURE__ */ lazySchema("goalContextOutcomeVersion", () =>
-  z.object({ number: versionNumber, markdown: z.string() })
 );
 
 const epochStart = "0001-01-01T00:00:00Z";
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
+const goalCheckSlug = "goal-check-md";
 const goalSentence =
   "Deliver the approved spec as fast as possible without compromising its goals.";
 const order = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
@@ -176,17 +188,25 @@ async function json<T>(input: GoalContextInput, path: string, schema: z.ZodType<
   return parsed.data;
 }
 
-async function approvedSpec(input: GoalContextInput, path: string) {
-  const { primary_artifact_id: id } = await json(input, path, issueSpec);
-  const base = `/api/v1/artifacts/${encodeURIComponent(id)}`;
-  const reviews = await json(input, `${base}/reviews`, reviewList);
+async function approvedSpec(input: GoalContextInput, issuePath: string) {
+  const { primary_artifact_id: id } = await json(
+    input,
+    `${issuePath}?exclude=artifacts`,
+    issueSpec
+  );
+  const reviews = await everyRow(
+    ({ limit, offset }) =>
+      json(input, `${artifactPath(id)}/reviews?limit=${limit}&offset=${offset}`, reviewPage),
+    (review) => review.id,
+    `The reviews of ${input.root}'s spec kept changing while they were read`
+  );
   const decided = new Set<number>();
   let version = 0;
   for (const review of reviews) {
     if (
       review.actor.kind !== "user" ||
       review.actor.id === "" ||
-      (review.kind !== undefined && review.kind !== "person") ||
+      review.kind !== "person" ||
       decided.has(review.version)
     )
       continue;
@@ -194,16 +214,30 @@ async function approvedSpec(input: GoalContextInput, path: string) {
     if (review.state === "approved") version = Math.max(version, review.version);
   }
   if (version === 0) throw new Error(`Dispatch holds no standing approval of ${input.root}'s spec`);
-  return readDocument(input, base, version);
+  return readDocument(input, id, version);
 }
 
-async function readDocument(input: GoalContextInput, base: string, version: number) {
-  const [result, identity] = await Promise.all([
-    json(input, `${base}/versions/${version}?blocks=true`, versionDocument),
-    json(input, base, documentSlug),
-  ]);
-  if (result.number !== version) throw new Error(`Dispatch returned another version of ${base}`);
-  return { ...result, slug: identity.slug };
+function artifactPath(id: string): string {
+  return `/api/v2/artifacts/${encodeURIComponent(id)}`;
+}
+
+async function readVersion<T extends z.output<typeof savedText>>(
+  input: GoalContextInput,
+  id: string,
+  version: number,
+  include: string,
+  schema: z.ZodType<T>
+): Promise<T> {
+  const path = `${artifactPath(id)}?version=${version}&include=${include}`;
+  const read = await json(input, path, schema);
+  if (read.selected_version.number !== version)
+    throw new Error(`Dispatch returned another version for ${path}`);
+  return read;
+}
+
+async function readDocument(input: GoalContextInput, id: string, version: number) {
+  const read = await readVersion(input, id, version, "text,blocks", versionDocument);
+  return { number: version, slug: read.slug, markdown: read.markdown, blocks: read.blocks };
 }
 
 function section(markdown: string, title: string): string | undefined {
@@ -227,23 +261,16 @@ function section(markdown: string, title: string): string | undefined {
   return start === undefined ? undefined : markdown.slice(start).trim();
 }
 
-async function lastOutcome(input: GoalContextInput, route: string): Promise<string> {
-  let live: z.output<typeof liveDocument>;
-  try {
-    live = await json(input, `${route}/text`, liveDocument);
-  } catch (error) {
-    if (
-      error instanceof DispatchServiceError &&
-      error.fromDispatch &&
-      error.code === "ARTIFACT_NOT_FOUND"
-    ) {
-      return "No goal check yet.";
-    }
-    throw error;
-  }
-  if (live.version === null) return "No goal check yet.";
+async function lastOutcome(input: GoalContextInput, issuePath: string): Promise<string> {
+  const { items } = await json(
+    input,
+    `${issuePath}/artifacts?slug=${goalCheckSlug}&include=text`,
+    goalCheckRows
+  );
+  const live = items?.find(({ slug }) => slug === goalCheckSlug);
+  if (live?.version === undefined) return "No goal check yet.";
   const saved = live.unsettled
-    ? await json(input, `${route}/versions/${live.version}`, outcomeVersion)
+    ? await readVersion(input, live.id, live.version, "text", savedText)
     : live;
   return (
     section(saved.markdown, "Outcome") ||
@@ -251,7 +278,7 @@ async function lastOutcome(input: GoalContextInput, route: string): Promise<stri
   );
 }
 
-function headlines(spec: z.output<typeof versionDocument>): Line[] {
+function headlines(spec: Awaited<ReturnType<typeof readDocument>>): Line[] {
   const encoded = encoder.encode(spec.markdown);
   return spec.blocks
     .filter((item) => item.type === "requirement")
@@ -285,7 +312,7 @@ function age(instant: number, now: number): string {
 }
 
 async function collect(input: GoalContextInput, now: number): Promise<GoalBoard> {
-  const issuePath = `/api/v1/issues/${encodeURIComponent(input.root)}`;
+  const issuePath = `/api/v2/issues/${encodeURIComponent(input.root)}`;
   // Where the plans and tasks could not be read, the state holds the root's goal alone: no plan or
   // task enters the context, and no requirement counts as linked or unlinked.
   const unreadable = input.tasksUnreadable;
@@ -327,15 +354,11 @@ async function collect(input: GoalContextInput, now: number): Promise<GoalBoard>
   }
   const [spec, outcome, planVersions] = await Promise.all([
     approvedSpec(input, issuePath),
-    lastOutcome(input, `${issuePath}/artifacts/goal-check-md`),
+    lastOutcome(input, issuePath),
     Promise.all(
       plans.map(async ({ key, document, version }) => ({
         key,
-        ...(await readDocument(
-          input,
-          `/api/v1/artifacts/${encodeURIComponent(document)}`,
-          version
-        )),
+        ...(await readDocument(input, document, version)),
       }))
     ),
   ]);
@@ -434,7 +457,7 @@ function render(root: string, read: GoalBoard) {
   const { lines, specSlug, specVersion, plans, unreadable } = read;
   const link = dispatchIssueRef(root);
   const specLink = `${dispatchDocumentRef(root, encodeURIComponent(specSlug))}@v${specVersion}`;
-  const outcomeLink = dispatchDocumentRef(root, "goal-check-md");
+  const outcomeLink = dispatchDocumentRef(root, goalCheckSlug);
   const mandatory = [
     GOAL_CONTEXT_MARKER,
     goalSentence,

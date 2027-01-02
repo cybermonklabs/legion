@@ -2,16 +2,13 @@ package legion
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"maps"
 	"math"
 	"net/http"
 	"net/url"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -19,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -260,26 +258,8 @@ func (s *Server) preparedPullBasis(ctx context.Context, writer core.IssueWriter,
 	return basis, reason, err
 }
 
-var (
-	preparedPlainTaskSlug  = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
-	preparedHashedTaskSlug = regexp.MustCompile(`^t-[0-9a-f]{12}$`)
-	preparedLaterBranch    = regexp.MustCompile(`^(?:[2-9]|[1-9][0-9]+)$`)
-)
-
 func preparedPullBranch(issue, task, branch string) bool {
-	if !workflowstore.IsLegionBranch(issue, branch) {
-		return false
-	}
-	if branch == "legion/"+issue {
-		return true
-	}
-	slug := task
-	if !preparedPlainTaskSlug.MatchString(slug) || preparedHashedTaskSlug.MatchString(slug) || slug == "lock" || slug == "removing" || slug == "join" {
-		digest := sha256.Sum256([]byte(task))
-		slug = fmt.Sprintf("t-%x", digest[:6])
-	}
-	name, give, numbered := strings.Cut(strings.TrimPrefix(branch, "legion/"+issue+"."), ".")
-	return name == slug && (!numbered || preparedLaterBranch.MatchString(give))
+	return workflowstore.IsLegionBranch(issue, branch) && report.IsTaskBranch(issue, task, branch)
 }
 
 func (basis preparedPullBasis) conflictsWithRecorded(pull preparedPullObservation) bool {

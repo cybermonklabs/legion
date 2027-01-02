@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Of two copies of a program that run `envoy-follow` under one account, only the one that started last hands on messages and changes the list of topics. So a new version can start before the old one stops. The older copy says in its output that a newer one runs, and ends with an error after ten minutes. If the newer one ends before, the older one goes on. Update the read service, `envoy-catchup`, before the programs: the command follows no new topic until the read service says whether a newer copy runs.
+time: 2027-01-02T05:00:00Z
+custom:
+    Issue: INFRA-9590

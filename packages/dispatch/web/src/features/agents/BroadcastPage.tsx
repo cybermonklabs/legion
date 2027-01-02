@@ -4,7 +4,7 @@ import type {
   BroadcastRead,
   BroadcastRecipient,
 } from "@legion/contracts/dispatch-api-v2";
-import { Button } from "@legion/design/ui";
+import { Button, ChipText } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { useParams } from "react-router-dom";
@@ -17,7 +17,6 @@ import { armHeldClick } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { PageHeader } from "../../components/PageHeader";
-import { LabelPill } from "../../components/Pill";
 import { useHoldUntilDrawn } from "../../components/useHoldUntilDrawn";
 import { useNavigationState } from "../../lib/page-address";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -228,7 +227,7 @@ export function BroadcastPage(): ReactNode {
         title={`Broadcast to ${recipients.length} ${recipients.length === 1 ? "agent" : "agents"}`}
       >
         <p className={`mt-1 flex flex-wrap items-center gap-2 text-sm ${textMutedOnCanvas}`}>
-          <LabelPill>{capabilityLabel(sent.delivery)}</LabelPill>
+          <ChipText label={capabilityLabel(sent.delivery)} tone="label" />
           <AgentName actor={sent.author} inline />
           <Timestamp at={sent.created_at} />
           <span>

@@ -145,6 +145,7 @@ func TestAProgramIsBackOnItsPathByItselfAfterThePathsCouldNotBeRead(t *testing.T
 }
 
 func TestATypeScriptHostIsBackOnItsPathByItselfAfterThePathsCouldNotBeRead(t *testing.T) {
+	pathHostProgram(t)
 	t.Parallel()
 	s := newPathStand(t)
 	s.start(t, []string{offersNative, startsOnNative}, []string{offersNative})

@@ -10,14 +10,13 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func openStepTestStore(t *testing.T, opts ...OpenOption) (*Store, string) {
 	t.Helper()
 	admin := adminDatabaseURL(t)
-	databaseURL := testdb.DatabaseOn(t, admin.String(), "", "dispatch_test")
+	databaseURL := isolatedDatabase(t, admin, "")
 	store, err := Open(context.Background(), databaseURL, opts...)
 	if err != nil {
 		t.Fatalf("open the test's database: %v", err)

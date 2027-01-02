@@ -1,5 +1,5 @@
 import type { Actor } from "@legion/contracts";
-import { Button, TextButton } from "@legion/design/ui";
+import { Button, ChipText, TextButton } from "@legion/design/ui";
 import { hashKey, type MutationKey, useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -7,8 +7,8 @@ import { api } from "../../api/client";
 import { ownStopOf } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
-import { Pill } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
+import { PagePalette } from "../../components/tooltips";
 import { useTurnFirstScreen } from "../../components/turn-first-screen";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { stopUnlessPressed, useFocusHandOff } from "../../hooks/useFocusHandOff";
@@ -186,6 +186,7 @@ function CollapsedRootPreview({
 
 function CommentBody({
   artifactSlug,
+  children,
   comment,
   elementTiming,
   owner,
@@ -193,6 +194,7 @@ function CommentBody({
   showReference,
 }: {
   artifactSlug: string | undefined;
+  children?: ReactNode;
   comment: ThreadComment;
   elementTiming?: string;
   owner: MarginOwner;
@@ -260,6 +262,7 @@ function CommentBody({
       {suggestion !== null && anchor !== null ? (
         <div className="space-y-1 font-mono text-xs">
           <SuggestionDiff clamp={false} quote={anchor.quote} suggestion={suggestion} />
+          {children}
           {comment.body === "Suggested replacement." ? null : (
             <div className={`font-sans ${textSecondaryOnSurface}`}>
               <PostBody
@@ -708,6 +711,22 @@ export function ThreadCard({
               },
             }
   );
+  const decisionFailed = actionFailure?.kind === "accept" || actionFailure?.kind === "reject";
+  const failureUnderWords =
+    decisionFailed &&
+    (expanded
+      ? !editing(root) && rootSuggestion !== null && root.anchor !== null
+      : showSuggestionDiff);
+  const failureLine =
+    actionFailure === undefined ? null : (
+      <div className="my-2 font-sans last:mb-0" ref={failureLeft}>
+        <QueryError
+          message={actionFailure.message}
+          onRetry={actionFailure.retryable ? onRetryAction : undefined}
+          retrying={pendingAction}
+        />
+      </div>
+    );
 
   return (
     <>
@@ -764,7 +783,9 @@ export function ThreadCard({
       >
         {rootSuggestion === null ? null : (
           <header className="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <Pill>Suggestion</Pill>
+            <PagePalette>
+              <ChipText label="Suggestion" tone="label" />
+            </PagePalette>
             {offered.includes("reject") ? (
               <span className="flex items-center gap-2">
                 {offered.includes("accept") ? (
@@ -795,6 +816,7 @@ export function ThreadCard({
             ) : null}
           </header>
         )}
+        {decisionFailed && !failureUnderWords ? failureLine : null}
         {expanded ? (
           <>
             {editing(root) ? (
@@ -817,7 +839,9 @@ export function ThreadCard({
                   owner={owner}
                   showOrphan
                   showReference={showReference}
-                />
+                >
+                  {failureUnderWords ? failureLine : null}
+                </CommentBody>
                 {rootDeleted === null ? null : <DeletedCommentEdit commentId={root.id} />}
                 <DeliveriesOf comment={root} deliveries={deliveries} />
               </>
@@ -870,6 +894,7 @@ export function ThreadCard({
                 ) : null}
               </div>
             )}
+            {decisionFailed ? null : failureLine}
             {terminalSuggestion ? (
               <p className={`mt-2 text-xs xl:any-pointer-coarse:mt-3 ${textMutedOnSurfaceMuted}`}>
                 {resolutionLabel}
@@ -1059,20 +1084,13 @@ export function ThreadCard({
             </TextButton>
           </div>
         )}
+        {expanded || !failureUnderWords ? null : failureLine}
         {keptReply}
         {keptReplyToDeleted}
         {keptReplyToDecided}
         {composerFirst ? null : replyComposer}
         {expanded ? null : <DeliveriesOf comment={root} deliveries={deliveries} />}
-        {actionFailure === undefined ? null : (
-          <div className="mt-2" ref={failureLeft}>
-            <QueryError
-              message={actionFailure.message}
-              onRetry={actionFailure.retryable ? onRetryAction : undefined}
-              retrying={pendingAction}
-            />
-          </div>
-        )}
+        {expanded || decisionFailed ? null : failureLine}
       </article>
     </>
   );

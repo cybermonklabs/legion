@@ -11,7 +11,10 @@ go_library(
         "route.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/humaserve",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api/apicode",

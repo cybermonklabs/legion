@@ -5,7 +5,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -60,5 +65,26 @@ func requireBootRepairWaits(t *testing.T, retry, first time.Duration) {
 	}
 	if !jittered {
 		t.Error("no wait between two repair attempts has a random part")
+	}
+}
+
+// TestTheRepairOfLinksIsTriedAgainUntilNoOlderServerServes: a pass that waits for a server of another build is not done,
+// so the boot repairs run it again, and the pass after that server has ended is done.
+func TestTheRepairOfLinksIsTriedAgainUntilNoOlderServerServes(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	older, err := processes.Register(t.Context(), database.Pool, processes.Instance{Commit: "older", SigningKeys: []string{"the key of an older build"}}, nil)
+	if err != nil {
+		t.Fatalf("register a server of an older build: %v", err)
+	}
+	pass := func() bool {
+		return runBootRepairPass(t.Context(), clock.Real(), bootRepairJobNamed(t, "rewrite-links"), &bootRepairDeps{Deps: core.Deps{Store: database}})
+	}
+	if pass() {
+		t.Error("the pass is done while a server of an older build serves, so no later one runs")
+	}
+	processestest.AgeHeartbeat(t, database, older.ID, 2*processes.LiveWindow)
+	if !pass() {
+		t.Error("the pass is not done once that server has ended")
 	}
 }

@@ -222,6 +222,7 @@ _ENDED_RIGHTS_LIVE_TESTS = [
 ]
 
 _LEGACY_MOVE_UNCUT_LIVE_TESTS = [
+    "TestALegacyMoveHoldsAcrossAnUpgradeWithoutTheCut",
     "TestWithoutTheCutTheMovedLegacyConnectionsActUntilTheirLoginsEndAndThePodComesInAfter",
     "TestWithoutTheCutThePodsProgramTradesAgainWhenItWaitsLongerThanItsTokenLives",
 ]
@@ -238,6 +239,7 @@ _NATS_SETS_LIVE_TESTS = [
     "TestNewServersThatRefuseTheServiceKeepNoPodOut",
     "TestOneSetAwayStopsNothingOnTheOther",
     "TestProgramsSignInOnBothSets",
+    "TestTheNewServersAloneAnswerUnderTheFirstSetting",
     "TestTodaysStopStopsNobodyOnTheNewServers",
     "TestWithoutTheListTodaysServersLetInBoth",
     "TestWithoutTheSettingTheBrokerHasOneSet",
@@ -253,6 +255,7 @@ _NATS_SETS_BOTH_CUT_TESTS = [
 
 _NATS_SETS_CUT_TESTS = [
     "TestASignInThatWasJudgedBeforeTheEndIsCutWithASecondSet",
+    "TestTheNewServersAloneFinishAnEnd",
     "TestTodaysServersAloneFinishNothing",
 ]
 
@@ -496,6 +499,7 @@ go_test(
         "judge_timeouts_test.go",
         "kms_boot_test.go",
         "legacy_move_cut_live_test.go",
+        "legacy_move_release_live_test.go",
         "legacy_move_uncut_live_test.go",
         "list_look_live_test.go",
         "login_database_live_test.go",

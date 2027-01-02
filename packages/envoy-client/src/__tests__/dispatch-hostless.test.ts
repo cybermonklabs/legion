@@ -84,7 +84,7 @@ const PICTURED = "11111111-1111-4111-8111-111111111111";
 const UPLOAD = "POST /api/v2/issues/{key}/artifacts";
 
 const ANSWERS: Readonly<Record<string, (body: string) => Response>> = {
-  "GET /api/v1/whoami": () => Response.json(WHOAMI_NO_CUT),
+  "GET /api/v2/me": () => Response.json(WHOAMI_NO_CUT),
   "GET /api/v2/issues/DSP-1": () =>
     Response.json(
       routeAnswer("GET /api/v2/issues/{key}", {

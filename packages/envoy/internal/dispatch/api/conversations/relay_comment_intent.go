@@ -64,39 +64,6 @@ func isSessionSwitchComment(comment model.Comment, delivery string) bool {
 		(delivery == "aside" || delivery == "steer") && isSessionSwitchCommand(comment.Body)
 }
 
-var directPostProjectsSQL = `array(
-				with recursive posts (id) as (
-					select c.id where c.direct_session_id is not null and exists (select from hidden_projects)
-					union
-					select substring(quoting.replies_to_block from '^comment/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})#')::uuid
-					from posts
-					join comments quoting on quoting.id = posts.id
-				)
-				select named.key
-				from posts
-				join comments said on said.id = posts.id
-				cross join lateral (
-					select held.project_key
-					from agent_sessions held
-					where held.placed_by_broker and held.id in (
-						said.direct_session_id, substring(said.answer_target from '^session:(.+)$'), said.author -> 'act' ->> 'session',
-						case when said.author ->> 'kind' = 'session' then said.author ->> 'id' end)
-					union all
-					select created.subject_project
-					from events created
-					where created.type in ('comment.created', 'comment.answered') and created.payload ->> 'id' = said.id::text
-					union all
-					select unnest(array_append(moved.target_project_keys || moved.copied_project_keys, moved.subject_project))
-					from events moved
-					where said.moved and moved.type in ('message.created', 'message.answered') and moved.payload ->> 'id' = said.id::text
-					union all
-					select asked.project_key
-					from asks asked
-					where said.author @> '{"kind": "system", "id": "dispatch-reviewer"}' and asked.id = ` + store.RewrittenAskSQL("said.body") + `
-				) named (key)
-				where named.key is not null
-			)`
-
 func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, error) {
 	intent := c.Intent
 	tx, err := c.S.Begin(ctx)
@@ -162,7 +129,7 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 			  and e.type in ('message.created', 'message.answered') and e.payload ->> 'id' = c.id::text
 			order by e.id limit 1)
 			union all
-			select -1, c.project_key, 'session:' || c.direct_session_id, `+directPostProjectsSQL+`, '{}'
+			select -1, c.project_key, c.owner, c.target_project_keys, c.copied_project_keys
 			order by seq desc limit 1
 		) item (seq, project, owner, targets, copied)
 		where d.comment_id = $1 and d.target = $2 and d.attempt = $3
@@ -485,6 +452,9 @@ func (c *CommentRelay) stampTry(ctx context.Context, outcome SendOutcome, fence 
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := lockIntentAttemptTx(ctx, tx, c.Intent); err != nil {
+		return nil, err
+	}
 	err = tx.QueryRow(ctx, stampTrySQL, c.Intent.ID, c.Intent.FirstTriedAt, cause, holder, epoch).Scan(&try.firstTried)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -511,6 +481,9 @@ func (c *CommentRelay) undoStamp(ctx context.Context, try stampedTry, fence mode
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := lockIntentAttemptTx(ctx, tx, c.Intent); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, `
 		update delivery_intents
 		set first_tried_at = $3, last_error = $4, holder_at_send = $5, holder_epoch_at_send = $6,
@@ -783,6 +756,10 @@ func (s *Server) renewCommentIntentClaim(
 
 func lockCommentAttemptTx(ctx context.Context, tx pgx.Tx, commentID, target string, attempt int) error {
 	return store.ExecLockWait(ctx, tx, `select 1 from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update`, commentID, target, attempt)
+}
+
+func lockIntentAttemptTx(ctx context.Context, tx pgx.Tx, intent model.DeliveryIntent) error {
+	return lockCommentAttemptTx(ctx, tx, intent.PostID, intent.Target, intent.Attempt)
 }
 
 func (s *Server) undoStoppedMentionResolution(

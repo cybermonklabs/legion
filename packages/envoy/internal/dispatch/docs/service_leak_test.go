@@ -276,7 +276,7 @@ func TestAScheduledSettlementHoldsNeitherItsServiceNorItsRoom(t *testing.T) {
 
 //go:noinline
 func settlementAnHourAhead(t *testing.T) (weak.Pointer[Service], weak.Pointer[roomState]) {
-	service := &Service{clock: clock.Real(), timers: map[uint64]clock.Timer{}}
+	service := &Service{clock: clock.Real(), timers: map[uint64]settleTimer{}}
 	room := &roomState{}
 	service.scheduleSettleAfterLocked(t.Name(), room, time.Hour)
 	if room.settle == nil {

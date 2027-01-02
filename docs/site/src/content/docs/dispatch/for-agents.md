@@ -10,7 +10,8 @@ agent's host (Oh My Pi or Claude Code) puts it on the agent's `PATH` and tells i
 it acts for. `dispatch --help` lists the commands, `dispatch <command> --help` gives a command's
 flags and an example, and `--dry-run` checks a command's arguments as the call would and prints
 them as given (before the call fills in an issue from `LEGION_ISSUE` or a ref). A dry run stores
-nothing. `dispatch artifact` and its dry run refuse alike, with exit 1, a document's text past
+nothing, except that Dispatch keeps its record of comparing the question of a `dispatch ask` dry run
+with the questions a person already answered. `dispatch artifact` and its dry run refuse alike, with exit 1, a document's text past
 1 MiB, and one holding a NUL character or a byte that is not UTF-8, whether it is read from
 `--content-file`, from stdin (`--content-file -`) or from a Markdown `--path` file (one whose
 `--name` ends in `.md` or `.markdown`, whatever the path, where a trailing extension of the digits
@@ -84,6 +85,7 @@ A registered Legion controller can [make work P0 in its own project](/legion/dis
 It does not need the `p0` scope.
 Dispatch binds a controller for P0 only when its project's daemon, running under `dispatch_token_broker` with `controller_p0` on, publishes the controller's session.
 `--scope none` asks for no scope: the session reaches no route that needs `person`.
+Without `--scope` the command makes a [machine login](/legion/broker/concepts/#machine-login), and a session under one works on no private project.
 A sign-in made with `dispatch login` does not hold `approve`, enroll a session at the secrets broker or read any secret.
 Each session of the machine then sets `AGENT_SECRETS_MACHINE_IDENTITY=device-login` beside `AGENT_SECRETS_URL`, and reads no token.
 A sign-in's scopes never change, so a session that later needs another scope, `p0` among them, needs a new sign-in.
@@ -236,7 +238,7 @@ Transport failures, interrupted answers and Dispatch 5xx or 408 refusals are rea
 Its JSON body requires `returned` and `starting`, each an array of strings.
 `holding` and `waiting` are optional arrays of strings.
 Without `--project`, `dispatch delivery-rank --body-json '{"issues":["CORE-1","OPS-2"]}'`
-reads the rank of issue keys from any projects through `POST /api/v1/delivery-rank`.
+reads the rank of issue keys from any projects through `POST /api/v2/delivery-rank`.
 This form requires `issues`, an array of strings, and forbids `returned`, `starting`, `holding` and `waiting`.
 The project form forbids `issues`.
 Dispatch checks key validity, duplicates, waiting membership and bounds.
@@ -278,26 +280,47 @@ Each kind of write reaches people differently. Pick by what you need from them.
 | A decision only a person can make | An ask (`dispatch ask`, or an ask block in the spec) | The Inbox of its explicit recipient, else the issue's assignee, else the project's default assignee |
 | To point at a passage in a document | A comment with a quote (`dispatch comment`) | The document's margin and the issue's Conversation |
 | To change specific text | A suggestion (`dispatch suggest`) | The margin, where a person accepts or rejects it |
-| To tell people a deliverable landed | A comment on the issue (`dispatch comment --issue`) | The issue's Conversation |
+| To tell people a deliverable landed | A comment on the issue (`dispatch comment --issue`) | The issue's Conversation: in its first view where the comment names a person, else under **Agents** |
 | To answer a person's post | A reply (`dispatch comment --reply-to`, the command its delivery carries) | The thread of the post it answers, or your direct conversation with that person |
 
-Never post progress, "starting work", or status on a timer as a comment. If you need a decision
-from a person, open an ask. A mention puts the thread in the person's Inbox but does not ask them
-for a decision.
+Never post progress, "starting work", or status on a timer as a comment.
+If you need a decision from a person, open an ask.
+A mention puts the thread in the person's Inbox but does not ask them for a decision.
 
 Run `dispatch answers` to read what people wrote to your session in the last 72 hours, newest first and in full.
 This includes answers to your asks, replies to your comments, mentions and direct posts.
 Oh My Pi does not add this list to model requests.
 Claude Code includes a capped list when the session starts, resumes or compacts, and when a subagent starts.
 
-`dispatch ask` checks the question before it adds links and images.
+`dispatch ask` checks the authored question before it adds links and images.
+The server checks an ask with pictures and assigns each picture its address before the CLI
+uploads anything. An online `--dry-run` runs the same check and uploads nothing. For a new ask
+this check is the one that compares the question with answered ones, so `--force` makes no such
+check (a `--force --dry-run` still does), and an ask whose check the CLI could not read is created
+as not compared. A 408 or 429 answer counts as one the CLI could not read; any other 4xx answer,
+401 and a proxy's included, ends the command before it uploads anything. The pictures of an ask
+made with `--force` or created as not compared are checked only as they upload and as the ask is
+written. If the ask fails after
+uploads, the error lists the picture versions the CLI stored.
+A server older than the CLI cannot make that check, so with such a server `dispatch ask --image`,
+`dispatch edit-ask --image` and `dispatch edit-ask --clear-images` are refused before the CLI
+uploads or writes anything. Send the ask without pictures, or retry after the server update.
+`dispatch edit-ask` keeps the attached reference and pictures unless you change them.
+Use `--ref <address>` to replace the reference or `--clear-ref` to remove it.
+Use `--image <file>`, once per picture, to replace the pictures, or `--clear-images` to remove them.
+These change only what `dispatch ask` attached. You can change a paragraph you wrote in the
+question by editing the question text.
+An older server changes the reference only together with new wording, so also send
+`--question`. Without it, the edit is refused before the CLI writes anything.
+To change a reference or picture in a document's ask block, edit that block.
 When the question offers choices, give each choice its own `--option` so the reader can select it.
 Put supporting facts in the issue or in a document it links to.
 
 The server applies separate size limits. It refuses rather than truncates and names the limit
 the write exceeded. `dispatch limits` prints the limits of the server you write to:
 
-- a new question sent to the API may have at most 1,000 UTF-16 code units, including links and images appended by the command;
+- The API accepts up to 1,000 UTF-16 code units of authored text in a new question.
+  Older servers count the appended reference toward the same 1,000-unit limit.
 - an approval request's summary may have at most 1,000 UTF-16 code units, before Dispatch adds the document name and version;
 - an ask's question and its options together are at most 32,000 characters, with at most eight
   options;
@@ -552,8 +575,10 @@ A person can also message you from the Agents page:
   one inert notice, and a Claude Code session passes it over.
   If Dispatch does not store that answer, or a command's reply, your plugin keeps it and sends it
   again itself.
-  After ten minutes, or when Dispatch refuses it for good, a notice in your session holds its text
-  and gives the command that sends it again.
+  When Dispatch refuses it for good, a notice in your session holds its text and gives the command
+  that sends it again.
+  When it waits ten minutes because your sign-in is not accepted, or because an older build of
+  Dispatch answers, a notice says that your session goes on sending it, so do not send it yourself.
   Claude Code and Codex send nothing while the session stays closed.
 - A broadcast copy, or any post to a session that takes no such turn, arrives as a Dispatch notice
   with a ready-made reply command, `dispatch comment --reply-to <id>`.
@@ -664,11 +689,8 @@ An ask is made of parts the same way: its question, each of its options and its 
 the ask prints the reference of each option and of its answer, with whatever points at that part
 under it, so you can cite the option a decision turns on rather than the whole ask.
 
-To answer one block rather than the whole item, pass its reference to
-`dispatch comment --reply-to`, and a part of an ask to `dispatch comment --reply-to-ask`. Dispatch
-records the reply as answering that block, and `dispatch read` of the reply prints
-`Re: block <id>:` and the block's text before its body, or `Re: block <id> (removed)` once an edit
-removed it.
+To answer one block rather than the whole item, pass its reference to `dispatch comment --reply-to`, and a part of an ask to `dispatch comment --reply-to-ask`.
+Dispatch records the reply as answering that block, and `dispatch read` of the reply prints `Re: block <id>:` and the block's text before its body, or `Re: block <id> (removed)` once an edit removed it.
 
 An issue's conversation tree puts each ask and comment under the item it answers. To write one
 there, pass that item's reference to `dispatch ask --under` or `dispatch comment --under`; the

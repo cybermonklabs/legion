@@ -3,28 +3,6 @@ title: Merge window
 ---
 ## Merge window
 
-`DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS` gives repositories of that list a running-holder limit: comma-separated `owner/name=<limit>` entries, each repository one `DISPATCH_MERGE_WINDOW_REPOS` names and named once, and each limit a Go duration of at least `1m`, such as `cybermonklabs/legion=90m`.
-A repository with no entry has no running holder, and Dispatch refuses to start on any other entry, naming the setting and the entry.
-A running holder is a pull request of higher effective delivery rank that GitHub's facts at its head and base would make ready if each required check that is queued or runs had passed (`mergewindow.RunningHolder` judges a copy of those facts with `mergewindow.GitHubAdmission`, the readiness rule): GitHub's review decision is `APPROVED`, or empty where the rules require no approving review, its conflict result is `MERGEABLE`, every other fact holds, and no required check failed, was cancelled or ended without passing; a neutral or skipped conclusion passes, as it does for readiness.
-A queued pull request, or one whose queue place was not read, is no running holder.
-A required check runs where the newest run that readiness reads of it has not completed, or its commit status is pending or expected: readiness reads a check at the merge commit where GitHub's rollup there has it, and `ci-ok` under the merge bot's strict head checks also at the head.
-A check that the window or the merge bot posts itself, from that App, is skipped as readiness skips it, so it is no input of a running holder.
-A required check with no run yet runs where another required check's run in the same rollup has not completed, from the App the rules pin the check to, or from any App where they pin none: that run's name is the check's evidence.
-A `before_merge` result whose answer at the head is `not_completed`, a CI run there that has not concluded with no failure standing for the check (`mergebot.IssueResults.NotCompleted`), is no missing fact either, so the window asks the merge bot about such a pull request (`BotTake.Running`).
-A running holder holds lower pull requests whose merge would add a conflict to it, as a ready holder does, until the first window pass after the limit from the head's first required-check start, and the held line names it, the check that shows its CI runs, and the end of its limit.
-For a `before_merge` result it names the GitHub check of the repository whose run the result waits for (its `ci_check`, `mergebot.IssueResults.NotCompletedRuns`), where the result's `ci_repo` names no repository or names this one, in any case; it never names the result's block id: GitHub shows the check run to every reader of the repository, and the issue's project can be private.
-On a public repository whose holder's own issue is of a private project, the line names only the check, and not that an issue's result waits for it, as its rank names nothing of that issue.
-It is not ready: the bot takes it into no group, it lends no rank to the layers below it, and it holds no member of a group in flight, which still holds it.
-The first required-check start is Dispatch's own time of its first read, at the head, of a run or a status of a required check, or of a check run that counts as evidence for one.
-The intake's record of a head's checks, from a checks settlement or from CI events, and the reconcile's read of them store in the head's row of `pull_request_window_check_first_reads` (migration `20261224062257`) the earliest read of each check run of a name by an App, each commit status and each queued or in-progress run by an App, taken from the observation as it was read (`records`): a read whose transaction commits after a later read's keeps its own time.
-The reconcile deletes the row of a head that is no longer an open pull request's head once the row is older than 72 hours.
-Once the repository's rules are known, the read that writes the head's row stores the start (`required_check_started_at`): the earliest of those reads that counts by the rules in force at that read, the head's reads from before the rules were recorded included where no start is stored yet, and this read alone where one is.
-The stored start only moves to an earlier read; no change of the rules and no pass judges it again (`RunningHolderLimits.Apply` reads it).
-A new head starts a new limit, a merge of `main` included, and a run again at the same head starts none.
-The end of a limit changes the window's input (`RunningHolderLimits.Apply`), so the first pass after it judges the repository also when nothing else changed.
-Passes are scheduled by the evaluator's interval (`PassInterval`), not at the end of a limit: a pass that waits for the evaluator's lease, or for a GitHub token after a backoff, judges later, and the hold lasts until that pass.
-The value is read at boot, so a new value takes effect at the evaluator's first pass after the restart that reads it.
-
 Before enabling a repository in `DISPATCH_MERGE_WINDOW_REPOS`:
 
 - Grant the listener's App Merge queues read and subscribe it to `merge_group`: GitHub sends the event only to an App with both.
@@ -46,7 +24,6 @@ A `merge window: answered conflict questions` line of the conflict worker belong
 `information_refresh_by` is 30 seconds after the wave that the pass runs after it posts starts.
 In the pass line's `requests` field, an empty `installation` means that the client did not know it, and `answer` 0 that no HTTP response came.
 Each decision pass reads the default branch's rules from GitHub once (`GET /repos/{owner}/{repo}/rules/branches/{branch}`) and decides under that read.
-The reconcile pass reads them through the same reader, but only to time the first read of each head's required checks (`required_check_started_at`); it records no rules on the repository, and a failed read fails the repository's read.
 The reader keeps the ETag of its last read for each installation and sends it with the next read; GitHub answers an unchanged read with 304, which does not count against the primary rate limit.
 GitHub gives each token its own ETag for the same rules, so the first read after the installation's token is renewed is a whole 200 again; the ETag only validates a read, and the hash of the rules themselves is their version.
 A read that fails decides nothing: every pull request of the repository stays not judged (`unread` in the decision journal), and the pass stores its next try as its retry time, so the pass at that time, on any replica, reads again.
@@ -97,6 +74,8 @@ A request that names a proxy of its own, as the merge bot's do, goes through tha
 A push time more than `envelopeClockLead` after Dispatch received the push, one at or before the Unix epoch, or none, counts as no push time, and the window then records the push as the branch's newest move.
 A read that finds the default branch at a tip whose push event Dispatch has not applied asks GitHub whether that tip contains the stored one, since a merge a few seconds old looks the same there as a force push whose event was lost.
 Where GitHub cannot say, as for a new tip its comparison does not know yet, the read fails and keeps the stored tip, so the next pass asks again.
+GitHub's answer to that comparison holds each commit that it names whole, with the commit's signed text, which holds its whole message, so one long squash message can make the answer larger than 1 MiB.
+The read keeps only the comparison's status and merge base as the answer arrives, and takes at most 16 MiB of it, so a long message does not make the read fail.
 A read that begins less than `windowBaseLag` after Dispatch applied a push to the branch, and finds an older tip that the stored tip descends from, takes it for GitHub's lag: it keeps the stored tip, records no invalidation, and does not count as a complete read.
 A read that begins `windowBaseLag` or more after that push and still finds that tip takes it for a reset to an older commit, and records an invalidation.
 A push that Dispatch applies to the branch while the read compares the tips keeps the stored tip, even where it moves the branch away and back to the same commit, so the read records no invalidation and the next pass compares again.
@@ -173,8 +152,12 @@ After a push to the default branch, the last result of a pull request into it co
 Where the default branch moves faster than GitHub computes test merges, GitHub answers `MERGEABLE` with a test merge that joins the current head to an older commit of the branch, hours behind its tip.
 Where GitHub names the default branch as the pull request's base and its comparison places that commit in the history of the tip that the read saw, the read keeps the answer as the result at that commit (`base_behind_read`), and the same exception counts it.
 A test merge on a commit outside that history, as one that GitHub kept from the branch that a retargeted pull request left, gives no result, and neither does one where the comparison fails.
+That comparison is read as the one of a moved tip: only its status and merge base are kept, so a test merge on a commit with a long message gives its result.
 A member of a staging that passed has no such exception: it is about to land, so it counts only at the tip that its read saw, and the readiness repair reads it again at once.
 On another base branch, a test merge of an older commit gives no result either.
+A `CONFLICTING` answer is a conflict result only where GitHub computed it on the tip that the read saw: GitHub names that commit as `baseRefOid`, or as the first parent of a test merge of the current head.
+Any other `CONFLICTING` answer reads as `UNKNOWN`, since GitHub can keep a conflict from a commit that the branch has left.
+The read takes the rules and the head checks of a conflicting pull request as it takes those of any other approved one, since the merge bot judges a staged member by them where its own merge of the head is clean.
 An `UNKNOWN` answer replaces the last result and leaves that pull request’s conflict result unread.
 Where nothing else that GitHub answers keeps the pull request out, the readiness repair asks GitHub again 5 seconds later, and then later each time, at most 5 minutes apart, until GitHub answers.
 While a release rolls, the release before still owes GitHub's mergeable answer under the repair reason `mergeable`, in the same table, `merge_window_repairs`, and its write of that reason replaces the reason of a row already there, a real one too.
@@ -332,7 +315,7 @@ Where the merge queue holds that pull request, or its queue place is unread, the
 Where its queue place is unread at its current head, the replay tries both outcomes of that queue place, and still none in which the bot takes it, whether or not its checks are read, its issue is in Backlog or a queue cap applies; it does not try a queue place recorded for an older head.
 In an outcome where the queue holds it, it is ready, and it holds what it conflicts with where its rank is higher.
 Under a queue cap, where the merge bot may take a layer whose stack is unread once that stack is read, and its answer can change an outcome, the replay tries both answers of the bot, since the bot answers only for a pull request whose trunk is read and has not answered for that layer yet.
-Its answer can change an outcome where the layer is ready, where a fact other than its queue place may make it ready (its state, for one, where an earlier read found a draft but its state at its head is unread), or where its required check still runs, so that it may hold lower work while the check runs.
+Its answer can change an outcome where the layer is ready, or where a fact other than its queue place may make it ready (its state, for one, where an earlier read found a draft but its state at its head is unread).
 The replay tries no answer of the bot for such a layer where it is a draft as read at its head, in flight, in the queue, or refused by a fact the window read.
 Where only its queue place can make a pull request ready, only the queue can land it, so the replay tries no answer of the bot for it, whether or not its trunk is read.
 So too where its queue place is unread and an outcome that reads it outside the queue excludes it whatever its other unread facts read: GitHub's facts as read refuse it outside the queue.
@@ -400,7 +383,7 @@ It then asks the conflict questions its verdicts need (64 to a request, four req
 GitHub drops its conflict result (`mergeable`) for many pull requests at each push to the default branch, and computes it again only once it is asked, so the next read can answer `UNKNOWN`.
 Until it answers again, a pull request holds another one, or keeps it Not judged, only where some answer would let it: the window judges the facts that GitHub did give with the best answer to the one it owes.
 So a pull request whose required check failed or has no run at its head holds nothing meanwhile, and where the merge bot is on, neither does one that its own CI, its design gate or its issue's results keep out.
-One whose required check still runs holds nothing meanwhile either, except within its repository's running-holder limit, where it may still become a holder.
+One whose required check still runs holds nothing meanwhile either.
 One that nothing else keeps out may be ready, so the other pull request is Not judged until GitHub answers.
 The same applies while GitHub's review decision is unread.
 
@@ -424,14 +407,23 @@ A change of the title or summary alone makes no new run where the posted run is 
 The line of a pull request that waits for a lower layer names no queue length or count, so while it waits for the same layer, a change of the queue's length patches nothing of it.
 While GitHub is unread, a pull request that comes, goes or changes can rewrite the give-way summary at each such head, so such a change alone causes no patch at a head with no queue stay where every pull request gives way.
 
-A verdict that revokes a recorded pass is ordered before its repository's first success, so GitHub does not show two conflicting pull requests as passing.
-A refused write can leave the old success visible until a later pass.
-Among one installation's successes, merge-group acknowledgements post before ordinary pull-request heads: their entries are already in the queue, their check holds the queue, and it has no delivery rank.
-Queue-position ordering selects the first eligible slot among groups; it does not guarantee a post before destruction or timeout when the create and patch limits stay exhausted.
-At ordinary pull-request heads, a success that replaces a `failure` or an `action_required` recorded at the same head posts before every other new verdict, whatever the delivery rank of its pull request; such successes post in delivery-rank order among themselves.
-While the hour's attempts are spent, a red check that a pull request no longer earns would otherwise wait behind each ranked head's new verdict, and a pull request with no Dispatch issue ranks below them all.
-Such a success still posts after the installation's merge-group acknowledgements and after the clearing successes ranked above it, and so after the failures that revoke a recorded pass in the repositories of those writes, since each such failure posts just before its repository's first success.
-Whether a success replaces one of them is read from the run recorded at the head, not from GitHub, so a head whose recorded run lags GitHub, or whose record was pruned, is ordered as its record says.
+An installation's new runs post in four classes, in this order, whatever the delivery ranks across them:
+
+1. A verdict that revokes a recorded pass, so GitHub does not show two conflicting pull requests as passing.
+   A refused write can leave the old success visible until a later pass.
+
+2. A merge group's run: its entry is already in the queue, its check holds the queue, and it has no delivery rank.
+   Queue-position ordering selects the first eligible slot among groups; it does not guarantee a post before destruction or timeout when the create and patch limits stay exhausted.
+
+3. The first run at a head where none is recorded.
+
+4. A run that replaces the conclusion recorded at its head.
+
+In a class, successes post before the other verdicts.
+Merge groups then post by queue position, and other heads by delivery rank, except that in the last class a success that replaces a `failure` or an `action_required` recorded at the same head posts before the other successes, whatever the delivery rank of its pull request.
+A first run posts before the runs that replace a recorded conclusion because one event can change the verdicts of hundreds of heads that have a run, and while the hour's attempts are spent a head with no run would otherwise wait behind all of them for many passes.
+Where a ruleset requires the window's check, GitHub holds a head with no run as it holds a head with a red run, and where none does, a pull request at a head with no run can merge with no verdict posted.
+Whether a head has a run, and its conclusion, is read from the run recorded at the head, not from GitHub, so a head whose recorded run lags GitHub, or whose record was pruned, is ordered as its record says.
 When the installation's limit refuses the reservation of a create, the pass also ends its writes in every other repository of that installation that still has writes to send, so a write ordered after the refused one cannot take an attempt that the limit frees a moment later; a repository with nothing left to send completes its pass as usual.
 A pass can outlast a repository's check token, so it renews a token that has ended or is in its last minute where it groups the repositories by installation, before it reads back the writes at each head that got no clear answer, and before each run that it creates or updates.
 Where GitHub gives no new token, that repository's checks wait for a later pass at the retry time of the mint.

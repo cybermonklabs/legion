@@ -16,6 +16,7 @@ type (
 	Run               = oauthwire.Run
 	CIRun             = oauthwire.CIRun
 	PriorRegistration = oauthwire.PriorRegistration
+	IssuedLogin       = oauthwire.IssuedLogin
 )
 
 const (
@@ -45,6 +46,7 @@ const (
 	ProjectScopeConsented      = oauthwire.ProjectScopeConsented
 	DispatchJudge              = oauthwire.DispatchJudge
 	MaxValidFor                = oauthwire.MaxValidFor
+	IssuedLoginPath            = oauthwire.IssuedLoginPath
 	NotHeldUntilPassed         = oauthwire.NotHeldUntilPassed
 )
 

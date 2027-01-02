@@ -175,9 +175,8 @@ func TestRequestIdentityForReusesWarmCookieIdentityRead(t *testing.T) {
 	}
 }
 
-func retirePlainRefreshTokensJob(t *testing.T) bootRepairJob {
+func bootRepairJobNamed(t *testing.T, name string) bootRepairJob {
 	t.Helper()
-	const name = "retire-plain-refresh-tokens"
 	for _, job := range bootRepairJobs[:] {
 		if job.name == name {
 			return job
@@ -211,7 +210,7 @@ func TestRetirePlainRefreshTokensStopsAtItsPassBound(t *testing.T) {
 
 	bound := fake.Now().Add(bootRepairPassTimeout)
 	retired := make(chan struct{})
-	job := retirePlainRefreshTokensJob(t)
+	job := bootRepairJobNamed(t, "retire-plain-refresh-tokens")
 	go func() {
 		defer close(retired)
 		if runBootRepairPass(ctx, fake, job, &bootRepairDeps{people: people, canRevoke: true}) {
@@ -277,7 +276,7 @@ func TestRetirePlainRefreshTokensAgainstAnUndiscoveredPoolKeepsEveryToken(t *tes
 	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 
-	if runBootRepairPass(ctx, clock.Real(), retirePlainRefreshTokensJob(t), &bootRepairDeps{people: people, canRevoke: true}) {
+	if runBootRepairPass(ctx, clock.Real(), bootRepairJobNamed(t, "retire-plain-refresh-tokens"), &bootRepairDeps{people: people, canRevoke: true}) {
 		t.Error("the pass reported done with unrecalled tokens")
 	}
 	if out := logs.String(); !strings.Contains(out, "retired=0 failed=2") {

@@ -198,7 +198,7 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 					for _, request := range []struct{ method, path, body string }{
 						{http.MethodGet, "/api/v1/issues/" + key, ""},
 						{http.MethodPatch, "/api/v1/issues/" + key, fmt.Sprintf(`{"title":"Budget %d %d"}`, worker, round)},
-						{http.MethodGet, "/api/v1/artifacts/" + artifact + "/text", ""},
+						{http.MethodGet, "/api/v2/artifacts/" + artifact + "?include=text", ""},
 					} {
 						answer, err := process.trySend(request.method, request.path, request.body, asUser(dispatchTestLogin))
 						if err != nil || answer.status != http.StatusOK {

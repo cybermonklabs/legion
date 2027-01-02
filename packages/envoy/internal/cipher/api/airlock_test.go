@@ -99,8 +99,8 @@ func TestTheValuesAnswerCarriesTheAirlock(t *testing.T) {
 	if len(held.Hosts) != 1 || held.Hosts[0] != "api.example.com" {
 		t.Errorf("WORKER_TOKEN's hosts = %v; want its kind's", held.Hosts)
 	}
-	if answer.Airlock.ProxyPassword != held.Value {
-		t.Errorf("proxy password = %q; want the grant's one placeholder %q", answer.Airlock.ProxyPassword, held.Value)
+	if password := answer.Airlock.ProxyPassword; password == held.Value || len("agent-secrets:"+password) > 57 || password == "" {
+		t.Fatal("want a separate proxy password that fits Basic authentication on one line")
 	}
 	if strings.Contains(string(body), "worker-v1") {
 		t.Errorf("the answer carries WORKER_TOKEN's real value: %s", body)

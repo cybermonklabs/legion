@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Stored-secret, approval and results airlock grants now issue Basic proxy credentials that fit on one Base64 line. `agent-secrets NAME -- command` now writes the bare `agent-secrets` username into `HTTPS_PROXY` and the other proxy variables, so a Google Cloud CLI it starts can open Identity-Aware Proxy tunnels through the airlock. Only the git proxy pairs it writes still name the caller's session, machine and invocation; a call of another program it starts is logged with its grant and enrollment alone, and its tunnel and refusal lines with the enrollment's session. Application placeholders are unchanged, and the airlock still refuses malformed headers.
+time: 2026-12-21T19:30:16Z
+custom:
+    Issue: INFRA-7414

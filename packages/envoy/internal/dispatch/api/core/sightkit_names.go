@@ -66,7 +66,6 @@ type (
 	ServiceSubject              = sightkit.ServiceSubject
 	SessionListQuery            = sightkit.SessionListQuery
 	SessionMoveLegacy           = sightkit.SessionMoveLegacy
-	SessionPosition             = sightkit.SessionPosition
 	TaskApprovalBasis           = sightkit.TaskApprovalBasis
 	TaskApprovalReadinessChange = sightkit.TaskApprovalReadinessChange
 	TaskPlanHolder              = sightkit.TaskPlanHolder
@@ -248,10 +247,6 @@ func CheckIssueProject(ctx context.Context, q wirekit.Queryer, caller sightkit.P
 	return sightkit.CheckIssueProject(ctx, q, caller, checkIssue)
 }
 
-func CheckNamedAgents(idKey string, ids []string, roles []string, invalid apicode.Code, pastBound apicode.Code) error {
-	return sightkit.CheckNamedAgents(idKey, ids, roles, invalid, pastBound)
-}
-
 func ClaimCommented(tx pgx.Tx, comment model.Comment) error {
 	return sightkit.ClaimCommented(tx, comment)
 }
@@ -374,6 +369,10 @@ func JudgeCalls(ctx context.Context) bool {
 
 func JudgeRefusal() *apicode.Refused {
 	return sightkit.JudgeRefusal()
+}
+
+func LeaveOwnStepOut(ctx context.Context) {
+	sightkit.LeaveOwnStepOut(ctx)
 }
 
 func LegionWaitsSeen(ctx context.Context, q store.Queryer, reader model.Viewer, waits []*legion.WaitDetail) (func(*legion.WaitDetail) bool, error) {
@@ -743,6 +742,8 @@ func provesBoxSession(actor model.Actor) bool {
 func provesServiceAlone(caller model.Actor) bool {
 	return sightkit.ProvesServiceAlone(caller)
 }
+
+func recordHeldUp(err error) bool { return sightkit.RecordHeldUp(err) }
 
 func requestNativeSessionID(r *http.Request) (string, error) {
 	return sightkit.RequestNativeSessionID(r)

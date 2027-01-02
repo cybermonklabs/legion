@@ -42,6 +42,16 @@
         }
       ]
     },
+    "query": {
+      "description": "The query keys the route reads, in order, session among them where the route takes a session; the route refuses any other key, 400 QUERY_KEY_UNKNOWN.",
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
     "resource": {
       "type": "string"
     },
@@ -73,6 +83,7 @@
     "resource",
     "kind",
     "key",
+    "query",
     "time_fields",
     "position",
     "list",

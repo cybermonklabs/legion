@@ -286,10 +286,10 @@ func (s *rightsStand) enter(t *testing.T, p pathSession, token string) rightSess
 	return at
 }
 
-func (s *rightsStand) recordOf(t *testing.T, kind, token string) string {
+func (s *cutStand) recordOf(t *testing.T, kind, token string) string {
 	t.Helper()
 	_, signature, _ := strings.Cut(token, ".")
-	return valueOf[string](t, s.cutStand, map[string]string{
+	return valueOf[string](t, s, map[string]string{
 		"token":      `select request_id from oauth_access_tokens where signature = $1`,
 		"credential": `select credential_id::text from oauth_access_tokens where signature = $1`,
 	}[kind], signature)

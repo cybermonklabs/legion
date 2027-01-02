@@ -838,7 +838,7 @@ func rumTestOriginReachesOnlyTheForward(t *testing.T) {
 				t.Fatal("the loopback test origin did not replace the intake origin")
 			}
 			got := rumShellConfig(t, boot)
-			if len(got) != 5 || got["proxy"] != "/api/v2/rum/forward" {
+			if len(got) != 5 || got["proxy"] != "/api/internal/rum/forward" {
 				t.Fatal("the dashboard must still use the same-origin forward with a local intake")
 			}
 			for _, value := range got {

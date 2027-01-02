@@ -458,6 +458,19 @@ describe("searchAnswer: a count that stopped at its cap", () => {
     expect(details).toMatchObject({ total: 300, total_capped: true, reachable: 300 });
   });
 
+  test("a list whose pages reach all that was counted up to the cap does not say that time ran out", () => {
+    const search: SearchResponse = {
+      ...fakeSearchResponse([hit], { ...page, reachable: 1000 }),
+      total_capped: true,
+    };
+    const { text } = searchAnswer(search, "LEGION-2", undefined, "http://dispatch.test");
+
+    expect(text.split("\n").slice(0, 2)).toEqual([
+      '1 result for "LEGION-2" (showing 1-1 of 1000+, 9 ms)',
+      "The pages reach the first 1000 of the 1000+; narrow the search to reach the rest.",
+    ]);
+  });
+
   test("an exact count of the same size shows no + and its details carry no total_capped", () => {
     const { text, details } = searchAnswer(
       fakeSearchResponse([hit], page),
@@ -568,6 +581,40 @@ describe("searchAnswer: a broadened answer", () => {
 
     expect(text).not.toContain("No item met");
     expect(details).not.toHaveProperty("broadened");
+  });
+});
+
+describe("searchAnswer: a search that reads the first part of each uploaded file", () => {
+  const answer = (results: SearchResult[]): SearchResponse => ({
+    ...fakeSearchResponse(results, { took_ms: 9 }),
+    file_bytes_searched: 65536,
+  });
+  const under =
+    "Only the first 64 KiB of an uploaded file is searched, so words further back are not found.";
+  const read = (search: SearchResponse) =>
+    searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
+
+  test("says so under an empty result, and carries it in the details", () => {
+    const { text, details } = read(answer([]));
+
+    expect(text).toBe(`No results for "astrolabe".\n${under}`);
+    expect(details["file_bytes_searched"]).toBe(65536);
+  });
+
+  test("says it at a hit in a longer file, and at no other hit", () => {
+    const { text } = read(answer([{ ...hit, file_bytes_searched: 65536 }, hit]));
+
+    const lines = text.split("\n");
+    expect(lines[1]).toBe(under);
+    expect(lines[3]).toBe("  Only the first 64 KiB of this file is searched.");
+    expect(lines).toHaveLength(5);
+  });
+
+  test("says nothing where the search reads no file", () => {
+    const { text, details } = read(fakeSearchResponse([hit], { took_ms: 9 }));
+
+    expect(text).not.toContain("KiB");
+    expect(details).not.toHaveProperty("file_bytes_searched");
   });
 });
 
