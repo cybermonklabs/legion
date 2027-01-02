@@ -17,7 +17,7 @@ import (
 const (
 	TickInterval   = 30 * time.Second
 	RepairInterval = 5 * time.Minute
-	uncreatedLimit = 23 * time.Hour
+	uncreatedLimit = 26 * time.Hour
 	retireAfter    = 7 * 24 * time.Hour
 	gcInterval     = 24 * time.Hour
 )
