@@ -499,13 +499,12 @@ func (b *step3Bench) empty() {
 	}
 	b.exec("write the changed pages to disk", `checkpoint`)
 	b.exec("empty the operating system's cache", `do $$
-		declare path text;
+		declare files text;
 		begin
-		  for path in select pg_relation_filepath(c.oid) || case when part = 0 then '' else '.' || part end
-		                from pg_class c cross join lateral generate_series(0, (pg_relation_size(c.oid) - 1) / 1073741824) part
-		               where c.relkind in ('r', 'i', 't', 'm') and not c.relisshared and pg_relation_size(c.oid) > 65536 and pg_relation_filepath(c.oid) is not null loop
-		    execute format('copy pg_temp.dropped from program %L', 'dd if=' || path || ' iflag=nocache count=0 2>/dev/null');
-		  end loop;
+		  select string_agg('if=' || pg_relation_filepath(c.oid) || case when part = 0 then '' else '.' || part end, ' ') into files
+		    from pg_class c cross join lateral generate_series(0, (pg_relation_size(c.oid) - 1) / 1073741824) part
+		   where c.relkind in ('r', 'i', 't', 'm') and not c.relisshared and pg_relation_size(c.oid) > 65536 and pg_relation_filepath(c.oid) is not null;
+		  execute format('copy pg_temp.dropped from program %L', 'echo ' || files || ' | xargs -n 1 -P 8 dd iflag=nocache count=0 2>/dev/null');
 		end $$`)
 }
 
@@ -1543,9 +1542,31 @@ const step3Past = `with past as (select id, words, filters, keywords_only, page_
 const step3Fitted = step3Past + `,
 		fitted as (select told.id, f.n from unnest($2::int[], $3::float8[], $4::float8[]) f(n, ms, age) join told on abs(told.total_us / 1000.0 - f.ms) <= 1 and abs(extract(epoch from told.back) - f.age) <= 1)`
 
+// step3Finished is how many finished searches of each row a batch takes, from the shortest look back to the longest:
+// STEP3_FINISHED holds five numbers, or one for all rows.
+func step3Finished(t *testing.T) []int {
+	t.Helper()
+	fields := strings.Fields(cmp.Or(os.Getenv("STEP3_FINISHED"), "30"))
+	if len(fields) == 1 {
+		fields = slices.Repeat(fields, 5)
+	}
+	if len(fields) != 5 {
+		t.Fatalf("STEP3_FINISHED holds %d numbers; want one, or one for each of the five rows", len(fields))
+	}
+	each := []int{}
+	for _, field := range fields {
+		n, err := strconv.Atoi(field)
+		if err != nil {
+			t.Fatal(step3Told(err))
+		}
+		each = append(each, n)
+	}
+	return each
+}
+
 // step3Recorded reads the copy's own record of real searches at a past time. Their words go into the requests and nowhere else.
 // The order within a row is fixed, and each batch takes the next ones.
-func step3Recorded(b *step3Bench, batch, finished, failed int) []step3Search {
+func step3Recorded(b *step3Bench, batch int, finished []int, failed int) []step3Search {
 	b.t.Helper()
 	fitted, err := step3NamedIn(os.Getenv("STEP3_LEAVE_OUT"))
 	if err != nil {
@@ -1559,7 +1580,7 @@ func step3Recorded(b *step3Bench, batch, finished, failed int) []step3Search {
 	}
 	return step3Drawn(b, step3Fitted+`,
 		turns as (select *, row_number() over (partition by how, failed order by md5(id::text)) as turn from told where id not in (select id from fitted))
-		select $7::int + (row_number() over (order by turn, how, failed))::int, how, failed, words, filters, keywords_only, page_limit, page_offset, total, embed_ms, id::text from turns cross join lateral (select case when failed then $6::int else $5::int end as each) c
+		select $7::int + (row_number() over (order by turn, how, failed))::int, how, failed, words, filters, keywords_only, page_limit, page_offset, total, embed_ms, id::text from turns cross join lateral (select case when failed then $6::int else ($5::int[])[left(how, 1)::int] end as each) c
 		where turn > $8::int * each and turn <= ($8::int + 1) * each order by 1`, fitted.n, fitted.ms, fitted.age, finished, failed, (batch-1)*step3BatchFrom, batch-1)
 }
 
@@ -1895,6 +1916,34 @@ func TestStep3(t *testing.T) {
 		t.Setenv("STEP3_OLDER", "0")
 		t.Setenv("STEP3_LAST_COLD", "0")
 		step3Measure(t)
+	})
+	t.Run("as a given database, a draw with a number for each row", func(t *testing.T) {
+		directory := t.TempDir()
+		for name, value := range map[string]string{"DSN": address, "BUILT": "1", "NOT_BY": "nobody", "BATCHES": "1 2", "LEAVE_OUT": named, "DRAW": "only", "OUT": directory, "FINISHED": "3 2 4 6 5", "FAILED": "1"} {
+			t.Setenv("STEP3_"+name, value)
+		}
+		step3Measure(t)
+		drawn, err := os.ReadFile(filepath.Join(directory, "draw.csv"))
+		if err != nil {
+			t.Fatal(step3Told(err))
+		}
+		count, records := map[string]int{}, map[string]bool{}
+		for _, line := range strings.Split(strings.TrimSpace(string(drawn)), "\n")[1:] {
+			fields := strings.Split(line, ",")
+			n, _ := strconv.Atoi(fields[0])
+			count[fmt.Sprintf("batch %d, row %s, failed %s", n/step3BatchFrom+1, fields[2][:1], fields[3])]++
+			records[fields[1]] = true
+		}
+		want := map[string]int{}
+		for batch := 1; batch <= 2; batch++ {
+			for row, each := range []int{3, 2, 4, 6, 5} {
+				want[fmt.Sprintf("batch %d, row %d, failed false", batch, row+1)] = each
+				want[fmt.Sprintf("batch %d, row %d, failed true", batch, row+1)] = 1
+			}
+		}
+		if !maps.Equal(count, want) || len(records) != 50 {
+			t.Errorf("the draw holds %v, %d records in all; want %v, each record once", count, len(records), want)
+		}
 	})
 	for _, name := range []string{"as a given database, two batches", "as a given database, after a break"} {
 		t.Run(name, func(t *testing.T) {
@@ -2329,7 +2378,7 @@ func step3Measure(t *testing.T) (address string) {
 		searches = nil
 		for _, name := range strings.Fields(cmp.Or(os.Getenv("STEP3_BATCHES"), "1")) {
 			if batch, err := strconv.Atoi(name); err == nil {
-				batches = append(batches, step3Recorded(b, batch, setting("STEP3_FINISHED", 30), setting("STEP3_FAILED", 10)))
+				batches = append(batches, step3Recorded(b, batch, step3Finished(t), setting("STEP3_FAILED", 10)))
 				searches = append(searches, batches[len(batches)-1]...)
 			}
 		}
