@@ -1,0 +1,21 @@
+Fault: a failed prerequisite tester is not retried and its failed report counts as the input of the task that needs it, so the unstarted implementation starts in its place
+Expect: timed out waiting for the return of preflight after report|started before its prerequisite passed
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+index f3210ddc86a..2639cdde962 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+@@ -27,2 +27,5 @@ func TaskFailureTargets(w *TaskWorkflow, a *TaskAttempt, named []string) ([]stri
+ 	}
++	if len(targets) == 0 && len(w.Plan.Tasks) > 1 && a.Definition.Role == "tester" {
++		return nil, true
++	}
+ 	if len(targets) == 0 {
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+index 426c680b647..78ed74760fe 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -620,3 +620,3 @@ func (w *TaskWorkflow) CurrentInputs(task PlanTask) ([]AttemptInput, bool) {
+ 		a := w.TaskResultAttempt(slot)
+-		if a == nil || !a.PassStands && !a.Delivered {
++		if a == nil || !a.PassStands && !a.Delivered && a.Report == nil {
+ 			return false

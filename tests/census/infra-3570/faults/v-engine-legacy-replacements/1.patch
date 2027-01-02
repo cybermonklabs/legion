@@ -1,0 +1,10 @@
+Fault: The admission pass stops restoring architect starts after publication is lost.
+Expect: three fact passes wrote 0 architect start rows of .+, want the one start of entry 2
+diff --git a/packages/daemon/internal/admit/admit.go b/packages/daemon/internal/admit/admit.go
+index fcaab0fa84e..1805c6d66ac 100644
+--- a/packages/daemon/internal/admit/admit.go
++++ b/packages/daemon/internal/admit/admit.go
+@@ -4107,2 +4107,3 @@ func (a *Admission) resumeSlottedEntries(ctx context.Context, tx pgx.Tx, issues
+ 	}
++	owed = nil
+ 	for _, start := range owed {

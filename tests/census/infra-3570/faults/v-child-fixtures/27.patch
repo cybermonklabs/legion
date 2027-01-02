@@ -1,0 +1,13 @@
+Fault: Boot gives a child architect a new failure hour instead of keeping the original deadline
+Expect: boot left the child architect waiting on .*want its original failure-hour deadline
+diff --git a/packages/daemon/internal/supervise/budgets.go b/packages/daemon/internal/supervise/budgets.go
+--- a/packages/daemon/internal/supervise/budgets.go
++++ b/packages/daemon/internal/supervise/budgets.go
+@@ -205,4 +205,7 @@
+ func (m *Machine) waitOutLaunchFailures(ctx context.Context, until time.Time, cause string, charged, exempt bool) error {
++	if m.claim.BootRelaunchOwed && m.claim.Role == claim.RoleArchitect && !m.claim.treeRoot() {
++		until = m.deps.Clock.Now().Add(launchFailureWindow)
++	}
+ 	m.takePluginRelaunch()
+ 	loc := cloneLocator(m.claim.Locator)
+ 	after := m.letGo(ctx, cause)

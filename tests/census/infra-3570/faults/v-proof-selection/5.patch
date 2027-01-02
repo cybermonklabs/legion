@@ -1,0 +1,35 @@
+Fault: the four restored owner_steps_client targets are dropped (the OWNER_STEPS_CLIENT_PARTS loop leaves live_proofs) while owner-steps-client.sh and its test source stay
+Expect: TestOwnerStepsClientLive \(//scripts:owner_steps_client_planned_test\)'\] : no Bazel target selects these any more while their source remains
+diff --git a/scripts/e2e/lib/proofs.bzl b/scripts/e2e/lib/proofs.bzl
+index f6279d23819..2f338d2c204 100644
+--- a/scripts/e2e/lib/proofs.bzl
++++ b/scripts/e2e/lib/proofs.bzl
+@@ -241,28 +241,2 @@ def live_proofs():
+     owner_install = ":owner_node_modules_archive"
+-    for part in OWNER_STEPS_CLIENT_PARTS:
+-        data = []
+-        env = {"OWNER_STEPS_CLIENT_DECLARED_PARTS": " ".join(OWNER_STEPS_CLIENT_PARTS)}
+-        if part == "older":
+-            data = [owner_archive, owner_install]
+-            env.update({
+-                "LEGION_E2E_PREVIOUS_ARCHIVE": _runfile(owner_archive),
+-                "LEGION_E2E_PREVIOUS_INSTALL": _runfile(owner_install),
+-            })
+-        daemon_proof_test(
+-            script = "owner-steps-client.sh",
+-            size = "small",
+-            deadline = 60,
+-            envoy = ["LEGION_TEST_BUILD_DISPATCH"],
+-            tools = ["gh", "git", "jq", "tmux"],
+-            data = data + [
+-                "e2e/owner-client.ts",
+-                "//packages/claude-envoy:owner_client",
+-                "//packages/contracts:daemon_api_fixtures",
+-                "//packages/pi-legion:owner_client",
+-                "//packages/pi-shared:srcs",
+-            ],
+-            env = env,
+-            part = part,
+-            cli = True,
+-        )
+     fixture_proof_test(

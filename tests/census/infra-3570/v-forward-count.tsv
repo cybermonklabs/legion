@@ -1,0 +1,5 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+5f1788df334c3b4e5b3c877abf9a8a708f40c76dcdaa963e00a1829a5e4f2809	bazel	//packages/pi-legion:bun_test_plugin	v-forward-count: task returns, mixed causes, last pass and unread project	-	treatment	-	-
+5f1788df334c3b4e5b3c877abf9a8a708f40c76dcdaa963e00a1829a5e4f2809	bazel	//packages/pi-legion:bun_test_plugin	v-forward-count: task returns, mixed causes, last pass and unread project	-	control	1	tests/census/infra-3570/faults/v-forward-count/1.patch
+5f1788df334c3b4e5b3c877abf9a8a708f40c76dcdaa963e00a1829a5e4f2809	bazel	//packages/pi-legion:bun_test_plugin	v-forward-count: task returns, mixed causes, last pass and unread project	-	control	2	tests/census/infra-3570/faults/v-forward-count/2.patch
+5f1788df334c3b4e5b3c877abf9a8a708f40c76dcdaa963e00a1829a5e4f2809	bazel	//packages/pi-legion:bun_test_plugin	v-forward-count: task returns, mixed causes, last pass and unread project	-	control	3	tests/census/infra-3570/faults/v-forward-count/3.patch

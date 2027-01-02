@@ -1,0 +1,21 @@
+Fault: the current Dispatch serves the live text's blocks (GET /api/v1/artifacts/{id}/text?blocks=true) with a longer issue reference, dispatch://ACME-20 for dispatch://ACME-2; the stored version and its version read stay right
+Expect: reader CLI lost issue: exit 0 
+diff --git a/packages/envoy/internal/dispatch/api/documents/artifact_text.go b/packages/envoy/internal/dispatch/api/documents/artifact_text.go
+--- a/packages/envoy/internal/dispatch/api/documents/artifact_text.go
++++ b/packages/envoy/internal/dispatch/api/documents/artifact_text.go
+@@ -93,6 +93,15 @@
+ 		documentkit.ShapeTextAsks(reader, answer.Asks)
+ 		reader.Resolve()
+ 	}
++	if answer.Blocks != nil {
++		for i := range *answer.Blocks {
++			for j := range (*answer.Blocks)[i].Attributes {
++				if (*answer.Blocks)[i].Attributes[j].Name == "issue" {
++					(*answer.Blocks)[i].Attributes[j].Value += "0"
++				}
++			}
++		}
++	}
+ 	routing.WriteJSON(w, http.StatusOK, answer)
+ }
+ 

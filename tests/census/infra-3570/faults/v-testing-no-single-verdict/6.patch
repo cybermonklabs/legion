@@ -1,0 +1,13 @@
+Fault: Dispatch accepts a tester's task report that forces a positional return (return_to)
+Expect: status=200 body=.*"status":"accepted".*"return_to":1
+diff --git a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
+index ed5f7e23092a..081618edf9aa 100644
+--- a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
++++ b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
+@@ -242,5 +242,5 @@ func RequireTaskLaunchSourceApproval(ctx context.Context, tx pgx.Tx, workflow *w
+ // A live test report at another commit is refused with both commits, so its tester can tell why.
+ func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, task workflowstore.PlanTask, placement *report.Placement, facts report.Facts, historical, liveSubmission bool) (core.TaskDecision, error) {
+-	if facts.ReturnTo != nil || facts.Verdict != "" && facts.Verdict != "pass" && facts.Verdict != "fail" {
++	if facts.Verdict != "" && facts.Verdict != "pass" && facts.Verdict != "fail" {
+ 		return core.TaskDecision{}, core.Errorf(apicode.RunReportInput, "a task report has a pass or fail verdict and no positional return")
+ 	}

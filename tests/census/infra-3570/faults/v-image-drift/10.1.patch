@@ -1,0 +1,20 @@
+Fault: the hold of a running turn is removed (the working claims and the open turn of a converted run), so a converted worker in a turn loses the due pod
+Expect: after 72 hours, running turn: the round's holds are .*want them to name
+diff --git a/packages/daemon/internal/daemon/podupdate.go b/packages/daemon/internal/daemon/podupdate.go
+index b1efe1a906d2..1336832b6ff5 100644
+--- a/packages/daemon/internal/daemon/podupdate.go
++++ b/packages/daemon/internal/daemon/podupdate.go
+@@ -432,3 +432,3 @@ func (h roundHolds) refusal() string {
+ func (s *supervision) readRoundHolds(group []supervise.Claim, round string, clock roundClock) roundHolds {
+-	holds := roundHolds{working: workingClaims(group)}
++	holds := roundHolds{}
+ 	for _, c := range group {
+diff --git a/packages/daemon/internal/daemon/taskway_runs.go b/packages/daemon/internal/daemon/taskway_runs.go
+index 413e9b6a4541..331646ba12e6 100644
+--- a/packages/daemon/internal/daemon/taskway_runs.go
++++ b/packages/daemon/internal/daemon/taskway_runs.go
+@@ -796,3 +796,3 @@ func (t *taskwayRuns) unfinishedTask(c supervise.Claim, ends *taskEnds) bool {
+ 	// Read before the started launch, which TurnEnded keeps before it takes the turn's end as told.
+-	turnOpen := c.State == supervise.StateWorking || !t.stateTold(c.Token, c.Generation) || t.owesTurnEnd(c.Token, c.Generation)
++	turnOpen := !t.stateTold(c.Token, c.Generation) || t.owesTurnEnd(c.Token, c.Generation)
+ 	t.mu.RLock()

@@ -32,6 +32,7 @@ workspace_sources(
 # gazelle:build_tags repackcheck
 # gazelle:build_tags testhooks
 # gazelle:build_tags twobuild
+# gazelle:build_tags twobuild_release_one
 # gazelle:build_tags upkeepbuild
 # gazelle:build_tags versionmeasure
 
@@ -183,8 +184,10 @@ go_library(
         "//packages/envoy/ciphertoken",
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
+        "//packages/envoy/dispatchsettings",
         "//packages/envoy/envoybus",
         "//packages/envoy/eventline",
+        "//packages/envoy/eventstoreaccess",
         "//packages/envoy/fileerr",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrateevents",
@@ -218,6 +221,7 @@ go_library(
         "//packages/envoy/internal/dispatch/api/search/searchkit",
         "//packages/envoy/internal/dispatch/api/usecases",
         "//packages/envoy/internal/dispatch/app",
+        "//packages/envoy/internal/dispatch/app/humadoc",
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
@@ -303,7 +307,6 @@ go_library(
         "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/workflowstore",
-        "//packages/envoy/internal/envconf",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/mergestate",
         "//packages/envoy/internal/metrics",
@@ -392,6 +395,7 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [":" + name for name in LINE_SERVE
     "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
     "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
     "//packages/envoy/internal/dispatch/store:files_migrations_any",
+    "//packages/envoy/internal/dispatch/store:testdata/dropped_schema.sql",
     "//packages/envoy/internal/dispatch/telemetry:testdata",
     "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
     "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
@@ -418,7 +422,7 @@ _MERGE_BOT_RUNTIME = dict(
     },
     shared = True,
     tags = [
-        "cpu:2",
+        "cpu:4",
         "resources:memory:2900",
     ],
     tools = [
@@ -432,10 +436,6 @@ _MERGE_BOT_SMALL_RUNTIME = _MERGE_BOT_RUNTIME | dict(
     size = "small",
     timeout = "short",
     deadline = 60,
-    tags = [
-        "cpu:4",
-        "resources:memory:2900",
-    ],
 )
 
 # keep
@@ -464,8 +464,10 @@ _GROUP_CI_PARTS = {
 # These subtests run in small targets of their own, so that each target runs fewer servers at once.
 # The land subtest stays in dispatch_merge_bot_runtime_test: its skip-merge control waits a whole
 # minute for a landing, and a small target's 60 s deadline stops each wait at about 45 s.
-# Only push-ci checks a staging with //packages/envoy/cmd/merge-bot-check.
+# Only push-ci checks a staging with //packages/envoy/cmd/merge-bot-check. Red has two targets below.
 _MERGE_BOT_RUNTIME_PARTS = {
+    "group": dict(name = "dispatch_merge_bot_runtime_group_test"),
+    "inactive": dict(name = "dispatch_merge_bot_runtime_inactive_test"),
     "push-ci": dict(
         name = "dispatch_merge_bot_runtime_push_ci_test",
         data = _MERGE_BOT_SMALL_RUNTIME["data"] + [
@@ -476,8 +478,20 @@ _MERGE_BOT_RUNTIME_PARTS = {
             "DISPATCH_MERGE_BOT_RUNTIME_CHECKER": "$(rlocationpath //packages/envoy/cmd/merge-bot-check)",
         },
     ),
-    "red": dict(name = "dispatch_merge_bot_runtime_red_test"),
+    "refs": dict(name = "dispatch_merge_bot_runtime_refs_test"),
+    "staging": dict(name = "dispatch_merge_bot_runtime_staging_test"),
+    "tell": dict(name = "dispatch_merge_bot_runtime_tell_test"),
 }
+
+# keep
+# The red subtest starts seven servers at once, one for each case.
+# dispatch_merge_bot_runtime_red_metadata_test runs these three cases, and
+# dispatch_merge_bot_runtime_red_test runs the others.
+_RED_METADATA_CASES = [
+    "incomplete",
+    "missing",
+    "stale",
+]
 
 # keep
 _LIVE_TESTS = {
@@ -524,6 +538,20 @@ _LIVE_TESTS = {
         "TestResultsRulesRepairAMarkedAliasOfARunningHead",
     ],
     "served_addresses_test": ["TestServedAddressesLive"],
+    "signed_pull_intake_test": [
+        "TestSignedPullWebhookBypassIntakeWithInsertedRow",
+        "TestSignedPullWebhookConfiguration",
+        "TestSignedPullWebhookDelayReplayAndRestart",
+        "TestSignedPullWebhookIdentityAndSpelling",
+        "TestSignedPullWebhookInvalidSignature",
+        "TestSignedPullWebhookMergedLifecycle",
+        "TestSignedPullWebhookOmittedConsumerWithoutWindow",
+    ],
+    "signed_pull_report_test": [
+        "TestSignedPullReportWebhookAssignedLaunchCounter",
+        "TestSignedPullReportWebhookOrdering",
+        "TestSignedPullReportWebhookRejectsUnprovedAcceptance",
+    ],
     "trusted_proxy_test": ["TestTrustedProxyLive"],
 }
 
@@ -823,7 +851,7 @@ _DISPATCH_TEST_PARTS = [
     dict(
         args = [
             "-test.skip",
-            anchored(["TestMergeBotStagingRuntime"]) + "/" + anchored(_MERGE_BOT_RUNTIME_PARTS.keys()),
+            anchored(["TestMergeBotStagingRuntime"]) + "/" + anchored(_MERGE_BOT_RUNTIME_PARTS.keys() + ["red"]),
         ],
         cases = ["TestMergeBotStagingRuntime"],
         rule = _MERGE_BOT_RUNTIME | dict(
@@ -881,6 +909,22 @@ _DISPATCH_TEST_PARTS = [
         subtests = [subtest],
     )
     for subtest, rule in _MERGE_BOT_RUNTIME_PARTS.items()
+] + [
+    dict(
+        args = [
+            "-test.skip",
+            anchored(["TestMergeBotStagingRuntime"]) + "/" + anchored(["red"]) + "/" + anchored(_RED_METADATA_CASES),
+        ],
+        cases = ["TestMergeBotStagingRuntime"],
+        rule = _MERGE_BOT_SMALL_RUNTIME | dict(name = "dispatch_merge_bot_runtime_red_test"),
+        subtests = ["red"],
+    ),
+    dict(
+        cases = ["TestMergeBotStagingRuntime"],
+        leaves = _RED_METADATA_CASES,
+        rule = _MERGE_BOT_SMALL_RUNTIME | dict(name = "dispatch_merge_bot_runtime_red_metadata_test"),
+        subtests = ["red"],
+    ),
 ] + [
     dict(
         cases = ["TestMergeBotStagingRuntimeRecoveryOnTheNextPoll"],
@@ -991,7 +1035,7 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
-        cases = ["TestAScheduledArchitecturePassEndsAndFreesItsLeaseWhileStandardErrorIsHeld"],
+        cases = ["TestTheArchitectureStartMarkAndItsReadEndWhileStandardErrorIsHeld"],
         rule = dict(
             name = "dispatch_scheduled_lease_test",
             size = "small",
@@ -1251,9 +1295,9 @@ go_test(
         "//packages/envoy/agentloop",
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
-        "//packages/envoy/cipherclient",
+        "//packages/envoy/cipherfake",
+        "//packages/envoy/cipherfake/accountsession",
         "//packages/envoy/cipheroauth",
-        "//packages/envoy/ciphertest",
         "//packages/envoy/ciphertoken",
         "//packages/envoy/ciphertoken/ciphertokentest",
         "//packages/envoy/cipherwire",
@@ -1265,10 +1309,13 @@ go_test(
         "//packages/envoy/contractshape",
         "//packages/envoy/dispatchlog",
         "//packages/envoy/dispatchlog/dispatchlogtest",
+        "//packages/envoy/dispatchsettings/settingstest",
         "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchwire/report",
         "//packages/envoy/envoybus",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/eventline/eventlinetest",
+        "//packages/envoy/eventstoreaccess",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrateevents",
         "//packages/envoy/githubreceipts",
@@ -1285,9 +1332,11 @@ go_test(
         "//packages/envoy/internal/dispatch/acpview",
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/agentstream/agentstreamtest",
+        "//packages/envoy/internal/dispatch/agreements",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/apicode",  # keep
         "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/api/apitest/testserver",
         "//packages/envoy/internal/dispatch/api/callerheadertest",
         "//packages/envoy/internal/dispatch/api/continuation",
         "//packages/envoy/internal/dispatch/api/conversations",
@@ -1360,7 +1409,6 @@ go_test(
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/mergewindow/cancel",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
-        "//packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelpace",
@@ -1422,7 +1470,6 @@ go_test(
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/legionclaim",
-        "//packages/envoy/internal/linequery",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/mergestate",
@@ -1434,7 +1481,6 @@ go_test(
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/procgroup",
         "//packages/envoy/internal/redact",
-        "//packages/envoy/internal/roleservice/server",
         "//packages/envoy/internal/testbaseline",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
@@ -1442,7 +1488,7 @@ go_test(
         "//packages/envoy/internal/testsocks5",
         "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/internal/topology",
+        "//packages/envoy/linequery",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/lockwaittest",
@@ -1452,6 +1498,7 @@ go_test(
         "//packages/envoy/natsurl",
         "//packages/envoy/oplimit",
         "//packages/envoy/poolguard",
+        "//packages/envoy/roleholder",
         "//packages/envoy/roleresolution",
         "//packages/envoy/roleresolution/roleresolutiontest",
         "//packages/envoy/roundtrip",
@@ -2147,10 +2194,10 @@ _CURRENT_DECLARE = {
 
 # keep
 dispatch_build_test(
-    name = "dispatch_previous_publisher_unset_recipients_test",
+    name = "dispatch_previous_publisher_recipients_off_test",
     size = "small",
     timeout = "short",
-    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_recipient_order_previous"},
+    builds = {"DISPATCH_ROLLBACK_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_rollback_floor_release"},
     data = _CURRENT_DATA,
     deadline = 60,
     env = dict(
@@ -2163,7 +2210,7 @@ dispatch_build_test(
         "release-comparison",
         "x86_64",
     ],
-    test = "TestThePreviousPublisherDeliversHeadEventsWithRecipientsAtCommitUnset",
+    test = "TestThePreviousPublisherDeliversHeadEventsWithRecipientsAtCommitOff",
 )
 
 # keep
@@ -2171,7 +2218,7 @@ dispatch_build_test(
     name = "dispatch_previous_publisher_committed_route_test",
     size = "small",
     timeout = "short",
-    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_recipient_order_previous"},
+    builds = {"DISPATCH_ROLLBACK_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_rollback_floor_release"},
     data = _CURRENT_DATA,
     deadline = 60,
     env = dict(
@@ -2192,7 +2239,7 @@ dispatch_build_test(
     name = "dispatch_previous_publisher_committed_follower_test",
     size = "small",
     timeout = "short",
-    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_recipient_order_previous"},
+    builds = {"DISPATCH_ROLLBACK_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_rollback_floor_release"},
     data = _CURRENT_DATA,
     deadline = 60,
     env = dict(
@@ -2213,7 +2260,7 @@ dispatch_build_test(
     name = "dispatch_head_publisher_previous_order_test",
     size = "small",
     timeout = "short",
-    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_recipient_order_previous"},
+    builds = {"DISPATCH_ROLLBACK_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_rollback_floor_release"},
     data = _CURRENT_DATA,
     deadline = 60,
     env = dict(
@@ -2234,7 +2281,7 @@ dispatch_build_test(
     name = "dispatch_head_successor_previous_order_test",
     size = "small",
     timeout = "short",
-    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_recipient_order_previous"},
+    builds = {"DISPATCH_ROLLBACK_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_rollback_floor_release"},
     data = _CURRENT_DATA,
     deadline = 60,
     env = dict(
@@ -2307,6 +2354,20 @@ _TWOBUILD_PREVIOUS_DEDICATED = [
 ]
 
 # keep
+_RELEASE_ONE_MOVED = [
+    "TestABaseMessageRetryOfAMovedPostIsPublishedOnceUnderOneKey",
+    "TestABaseReplyInAMovedThreadAfterARollbackIsSentOnce",
+    "TestACarriedPendingAttemptIsSentOnceUnderItsMessageKeyAfterTheBaseStops",
+    "TestACarriedPendingAttemptIsSentOnceUnderItsMessageKeyWhileTheBaseLives",
+    "TestADirectPostDrainedByBothBuildsKeepsItsReferences",
+    "TestAKeptRoleCopysEndIsSettledByReleaseOne",
+    "TestAKilledHeadsSendsAreFinishedOnceAfterARollback",
+    "TestReleaseOneSendsWhatABaseProcessOpenedAtOnce",
+    "TestTheBaseFailsAndDoublesNoReleaseOnePostWhileItHoldsThePublisher",
+    "TestTheCarriedHistoryReadsOnTheHeadAlone",
+]
+
+# keep
 _TWOBUILD_SAME_DEDICATED = [
     ["TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone"],
     ["TestTwoBuildsRoomWritersExcludeEachOther"],
@@ -2339,6 +2400,7 @@ dispatch_build_test(
     },
     builds = {
         "DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release",
+        "DISPATCH_RELEASE_ONE_BASE_BUILD": "//packages/envoy/scripts:dispatch_release_one_base_release",
         "DISPATCH_ROLLBACK_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_rollback_floor_release",
     },
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_previous_test.tsv",
@@ -2347,6 +2409,7 @@ dispatch_build_test(
     declare = _CURRENT_DECLARE,
     env = dict(
         _CURRENT_ENV,
+        DISPATCH_RELEASE_ONE_TEMPLATE_ROWS = ",".join(_RELEASE_ONE_MOVED),
         DISPATCH_TEST_LAZY_TEMPLATES = "1",
         DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(["+".join(group) for group in _TWOBUILD_PREVIOUS_DEDICATED]),
     ),
@@ -2559,13 +2622,17 @@ dispatch_build_test(
             "test": _TWOBUILD_DOCUMENTS,
         },
     },
-    builds = {"DISPATCH_PREVIOUS_BUILD": ":dispatch_current_build"},
+    builds = {
+        "DISPATCH_PREVIOUS_BUILD": ":dispatch_current_build",
+        "DISPATCH_RELEASE_ONE_BASE_BUILD": "//packages/envoy/scripts:dispatch_release_one_base_release",
+    },
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_same_test.tsv",
     data = _CURRENT_DATA,
     deadline = 120,
     declare = _CURRENT_DECLARE,
     env = dict(
         _CURRENT_ENV,
+        DISPATCH_RELEASE_ONE_TEMPLATE_ROWS = ",".join(_RELEASE_ONE_MOVED),
         DISPATCH_TEST_LAZY_TEMPLATES = "1",
         DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(["+".join(group) for group in _TWOBUILD_SAME_DEDICATED]),
     ),
@@ -2648,6 +2715,104 @@ _UPKEEP_RESERVATIONS = [
         ("cold_start_kept_triggers", "TestAColdStartWithTheKeptTriggersKeepsEverySeededItem"),
     ]
 ]
+
+# keep
+go_tagged_inner(
+    name = "dispatch_twobuild_release_one_inner",
+    of = "dispatch_test",
+    data = [
+        "//packages/contracts:release_one_no_route_answers",
+        "//packages/envoy/cmd/listener:testdata/release_one_direct_post_frames.json",
+    ],
+    tag = "twobuild_release_one",
+)
+
+# keep
+RELEASE_ONE_TWOBUILD = [
+    "TestTheBaseDoublesNoReleaseOnePostOnceReleaseOneHoldsThePublisherAndAfterARollback",
+    "TestABaseWriteAfterTheMigrationShowsAtOnceOnReleaseOne",
+    "TestABaseWriteAfterARollbackIsOnItsCommentAtOnce",
+    "TestABaseDeliveryIsNotHeldBehindAReleaseOneIntentInBackOff",
+    "TestTheBaseRelaysAReleaseOneReplyInAMovedIssueThreadOnce",
+    "TestAReplyInAMovedThreadGoesToItsRecipientOnBothBuilds",
+    "TestAnIntentPastItsBoundIsFailedAndNeverSent",
+    "TestAnAnswerThatMeetsABaseProcessReachesReleaseOne",
+    "TestABasePluginsAnswerToADirectPostIsRefusedOnTheBase",
+    "TestTheBaseAnswersNoRouteAtEachNewPath",
+    "TestTheHeadsDirectReplyAnswersAreTheFixture",
+    "TestABaseRepeatOfAReleaseOneKeyedMessageWriteIsRetryable",
+    "TestTheHeadsDirectPostFramesAreTheFixtures",
+    "TestTheOwnerCheckRefusesACommentWithNoOwner",
+    "TestABaseNodedDirectPostResolvesOnTheHeadBeforeAndAfterTheCensus",
+    "TestTheBaseSearchAndReadsGiveNoTextOfADirectPost",
+    "TestTheKeywordFillPassesADirectPostOnEitherBuild",
+    "TestTheBaseAloneWindowsBothSidesAfterARollback",
+    "TestAReleaseOneAttemptOfAPostDeletedOnTheBaseIsSettledFailedUnsent",
+    "TestTheBaseReadsACopiedPostsBlocksAfterTheMigrateStep",
+    "TestAMovedPostDeletedOnTheBaseGivesNoBlockText",
+    "TestABaseActOnAPostReleaseOneChangedCarriesTheActAlone",
+    "TestAReleaseOneDeleteReadsOnTheBaseAsItsOwn",
+    "TestAReleaseOneDeleteReadsOnTheBaseAsItsOwnAfterARollback",
+    "TestBothBuildsNumberTheAttemptsOfAMessageAlike",
+    "TestEachWayTheBaseOpensAnAttemptWorksOnItsOwnPost",
+    "TestEachWayTheBaseOpensAnAttemptWorksAfterARollback",
+    "TestARollbackSendsNoRetryOfReleaseOneAgain",
+    "TestABaseRetryTakesAWaitingRetryOfReleaseOneOver",
+    "TestABaseRetryOfARetryReleaseOneNeverTried",
+    "TestAFailedMentionOfReleaseOneLeavesTheSessionItsCopy",
+    "TestAPersonsReplyOnTheBaseReachesItsThreadsAgentOnce",
+    "TestAPersonsReplyAfterARollbackReachesItsThreadsAgentOnce",
+    "TestAPersonsReplyGoesToTheSameAgentsOnTheBaseAndOnReleaseOne",
+    "TestReleaseOneSendsAPersonsReplyOfTheBaseOnce",
+    "TestADirectConversationOfAPrivateProjectReadsAsMissingByIDOnBothBuilds",
+]
+
+_RELEASE_ONE_TWOBUILD_PARTS = {
+    test: "dispatch_twobuild_release_one_%s_test" % "".join([
+        "_" + char.lower() if char in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" else char
+        for char in test[4:].elems()
+    ])[1:]
+    for test in RELEASE_ONE_TWOBUILD
+}
+
+[
+    dispatch_build_test(
+        name = name,
+        size = "small",
+        timeout = "short",
+        builds = {"DISPATCH_RELEASE_ONE_BASE_BUILD": "//packages/envoy/scripts:dispatch_release_one_base_release"},
+        data = _CURRENT_DATA,
+        deadline = 60,
+        declare = _CURRENT_DECLARE,
+        env = dict(
+            _CURRENT_ENV,
+            DISPATCH_TEST_LAZY_TEMPLATES = "1",
+        ),
+        inner = ":dispatch_twobuild_release_one_inner",
+        services = ["postgres"],
+        tags = [
+            "cpu:2",
+            "x86_64",
+        ],
+        test = test,
+    )
+    for test, name in _RELEASE_ONE_TWOBUILD_PARTS.items()
+]
+
+test_suite(
+    name = "dispatch_twobuild_release_one_test",
+    tests = [":" + name for name in _RELEASE_ONE_TWOBUILD_PARTS.values()],
+)
+
+harness_test(
+    name = "dispatch_twobuild_release_one_parts_test",
+    size = "small",
+    timeout = "short",
+    src = "dispatch-twobuild-release-one-parts.test.sh",
+    args = ["$(rootpath //tools/tagged-tests)"] + RELEASE_ONE_TWOBUILD,
+    data = glob(["*_test.go"]) + ["//tools/tagged-tests"],
+    deadline = 60,
+)
 
 # keep
 exports_files(

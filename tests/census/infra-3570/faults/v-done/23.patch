@@ -1,0 +1,14 @@
+Fault: A fail recorded after the verified close reopens the closed issue.
+Expect: the fail after the close left [0-9]+ reopens, [0-9]+ closes and status in_progress, want none, one and done
+diff --git a/packages/envoy/internal/dispatch/api/issues/results/results.go b/packages/envoy/internal/dispatch/api/issues/results/results.go
+index 30fa1246ce3d..23150af3db38 100644
+--- a/packages/envoy/internal/dispatch/api/issues/results/results.go
++++ b/packages/envoy/internal/dispatch/api/issues/results/results.go
+@@ -605,2 +605,7 @@ func (s *Server) recordResultUnderOwnerLocks(
+ 	}
++	if !recordingOpen && result.Verdict == "fail" {
++		if _, err := tx.Exec(ctx, `update issues set status = 'in_progress', closed_at = null where key = $1`, issueKey); err != nil {
++			return recordedCheckResult{}, err
++		}
++	}
+ 	if err := tx.Commit(ctx); err != nil {

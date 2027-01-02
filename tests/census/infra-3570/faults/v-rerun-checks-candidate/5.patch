@@ -1,0 +1,11 @@
+Fault: After a base merge the conflict worker confirms, the architect's acceptance at the earlier head no longer counts at the merge head.
+Expect: before any decision at the merge: the gate at [0-9a-f]{40} = \{Read:true .*AcceptancePassed:false .*want the acceptance carried and failing \["proof" "rerun"\]
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go b/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go
+index 66835125cf5..904c9f7027c 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go
+@@ -761,3 +761,3 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
+ 			}
+-			accepted = accepted && pass
++			accepted = accepted && pass && checkedCommit(a) == head
+ 			continue

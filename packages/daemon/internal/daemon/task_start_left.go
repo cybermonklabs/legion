@@ -34,7 +34,7 @@ func (s *taskStart) release(err error) {
 	switch {
 	case s.unpin == nil:
 	case s.kind != supervise.EndsWithIssue && errors.Is(err, runtime.ErrAwaitingPodRound):
-		s.w.keepWaitingRetro(waitingRetro{issue: s.snapshot.Issue, worker: s.worker}, s.unpin)
+		s.w.keepWaitingRetro(waitingRetro{issue: s.snapshot.Issue, attempt: s.attempt.ID, worker: s.worker}, s.unpin)
 	default:
 		s.unpin()
 	}
@@ -52,7 +52,7 @@ func (s *taskStart) readLeft() {
 		// The claim runs the start, so an earlier look that had no answer says nothing more.
 		s.w.unprovedEnds.Delete(launch.TaskLaunch)
 	}
-	s.facts.Outside = s.outside
+	s.facts.Outside, s.facts.RunsByCommand = s.outside, s.w.agentRunOrdered(c.Token, c.Generation)
 	s.facts.Worker.State, s.facts.Worker.Process = startWorkerState(c.State), startProcess(c)
 	s.facts.Launch.Ended = launch.EndedAt != nil
 	open := s.found && launch.EndedAt == nil
@@ -60,7 +60,7 @@ func (s *taskStart) readLeft() {
 	l.Slot = s.podPlacement != nil
 	l.SlotBusy = l.Slot && (running || c.State == supervise.StateLaunching || c.UnfinishedLaunch() || c.Pending != nil)
 	l.StopHolds = c.StopHolds()
-	l.Over = supervise.ClaimOver(&over) && s.kind != supervise.RetroAfterClose
+	l.Over = supervise.ClaimOver(&over) && (s.kind != supervise.RetroAfterClose || c.Role != claim.RoleRetro)
 	l.SessionPassed = open && claimPassedLaunchSession(c, launch)
 	l.StartUnfinished = c.UnfinishedLaunch() || s.found && !l.StopHolds && taskProcessSearchOwed(c, []store.SavedTaskLaunch{launch})
 	l.OwnProcess = launch.ProcessGeneration == c.Generation
@@ -156,7 +156,7 @@ func (s *taskStart) settleLeft(ctx context.Context, step taskgraph.StartStep) (o
 	case taskgraph.FollowTree:
 		err = s.followTree(ctx)
 	case taskgraph.EndOtherLaunches:
-		// A merger can have entered a turn during that read, and then no gate is asked.
+		// A merger can have entered a turn during that read, and then no gate is asked for one that is typed its tasks.
 		err = s.endOtherLaunches(ctx)
 	case taskgraph.ReadMergeGate:
 		return false, s.readMergeGate(ctx)
@@ -430,7 +430,7 @@ func (s *taskStart) tellLaunchEnd(ctx context.Context) (over bool, err error) {
 			return true, fmt.Errorf("outside launch %s/%d still has no scope end", launch.Attempt, launch.Launch)
 		}
 	}
-	if s.byCommand = w.agentProgramRole != nil && w.agentProgramRole(s.role); !claim.IsBuiltin(s.role) {
+	if s.byCommand = w.agentProgramOf != nil && w.agentProgramOf(s.role) != ""; !claim.IsBuiltin(s.role) {
 		if s.byCommand, err = w.ranByCommand(ctx, launch); err != nil {
 			return true, err
 		}

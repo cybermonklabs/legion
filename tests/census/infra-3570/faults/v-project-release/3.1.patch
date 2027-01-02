@@ -1,0 +1,11 @@
+Fault: The project release no longer counts the unfinished task of an agent in a declared wait as a hold, so it removes that pod at the bound.
+Expect: the release deleted the pods of \[LEGION-212\] and wrote its finish 0 times by .+ past its bound .+, while each pod's implementer had an unfinished task; want both pods kept
+diff --git a/packages/daemon/internal/daemon/projectrelease_pod.go b/packages/daemon/internal/daemon/projectrelease_pod.go
+index 74cb62b897cc..f5605115b933 100644
+--- a/packages/daemon/internal/daemon/projectrelease_pod.go
++++ b/packages/daemon/internal/daemon/projectrelease_pod.go
+@@ -59,3 +59,3 @@ func (r *projectReleaser) holds(ctx context.Context, issue string) releaseHolds
+ 	for _, view := range claims {
+-		if unfinishedTask(view.Claim, r.agentRuns, r.taskEnds) {
++		if unfinishedTask(view.Claim, r.agentRuns, r.taskEnds) && !r.taskEnds.boundWaiting(view.Claim) {
+ 			holds.tasks = append(holds.tasks, roundClaimName(view.Role, view.Token))

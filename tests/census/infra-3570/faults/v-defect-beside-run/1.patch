@@ -1,0 +1,42 @@
+Fault: the next-change hold is skipped while a defect stands and an agent takes a turn, so the fix of a defect recorded while B runs is ready, taken and launched at once
+Expect: the next change started while B runs: Dispatch holds launch [0-9]+ of the fix.s attempt [0-9a-f-]+ by session-early-fix, live true|Dispatch granted the next change.s fix-3 while B runs
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go b/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go
+index ed1a483ebe9e..740b270b67e7 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go
+@@ -166,3 +166,9 @@ func readTaskWorkflow(ctx context.Context, q store.Queryer, issue string, record
+ 		}
+-		w.applyNextChangeHold()
++		turn, err := w.agentTakesATurn(ctx, q)
++		if err != nil {
++			return nil, err
++		}
++		if len(w.Defects) == 0 || !turn {
++			w.applyNextChangeHold()
++		}
+ 	}
+@@ -176,2 +182,24 @@ func readTaskWorkflow(ctx context.Context, q store.Queryer, issue string, record
+ 
++func (w *TaskWorkflow) agentTakesATurn(ctx context.Context, q store.Queryer) (bool, error) {
++	waits, err := w.TaskWaits(ctx, q)
++	if err != nil {
++		return false, err
++	}
++	for i := range w.Attempts {
++		a := &w.Attempts[i]
++		launch := a.LatestLaunch()
++		if !a.Current || a.Report != nil || launch == nil || launch.Retired || launch.EndedAt != nil || launch.ScopeEndedAt != nil {
++			continue
++		}
++		waiting := false
++		for _, wait := range waits {
++			waiting = waiting || wait.Attempt == a.ID && wait.Launch == uint64(launch.Number) && wait.EndedAt == nil
++		}
++		if !waiting {
++			return true, nil
++		}
++	}
++	return false, nil
++}
++
+ func (w *TaskWorkflow) deriveSelectedTaskStanding(ctx context.Context, q store.Queryer) error {

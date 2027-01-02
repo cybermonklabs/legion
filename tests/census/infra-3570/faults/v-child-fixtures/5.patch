@@ -1,0 +1,11 @@
+Fault: an update round replaces the pod of a worker whose started task is unfinished: the unfinished task no longer holds the pod, so the replacement is launched too soon
+Expect: the pod was replaced [0-9]+ times while the worker's started task was unfinished
+diff --git a/packages/daemon/internal/daemon/podupdate.go b/packages/daemon/internal/daemon/podupdate.go
+--- a/packages/daemon/internal/daemon/podupdate.go
++++ b/packages/daemon/internal/daemon/podupdate.go
+@@ -441,5 +441,2 @@ func (s *supervision) readRoundHolds(group []supervise.Claim, round string, cloc
+ 		}
+-		if unfinishedTask(c, clock.runs, clock.tasks) {
+-			holds.tasks = append(holds.tasks, name)
+-		}
+ 		if clock.runs.ordered(c.Token, c.Generation) {

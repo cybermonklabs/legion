@@ -70,7 +70,7 @@ const rulesNegativeControl = "Broke the check's command and watched its run fail
 const rulesEmptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 var rulesBackgroundLeases = []string{
-	"architecture-import", "ci-reconcile", "ci-verify", "delivery-reconcile", "merge-window-reconcile", "webhook-redelivery",
+	"ci-reconcile", "ci-verify", "delivery-reconcile", "merge-window-reconcile", "webhook-redelivery",
 }
 
 var rulesInstallations = map[string]int64{
@@ -666,7 +666,7 @@ type rulesListener struct {
 	port    int
 }
 
-func startRulesListener(t *testing.T, natsURL string) *rulesListener {
+func startRulesListener(t *testing.T, natsURL string, settings ...string) *rulesListener {
 	t.Helper()
 	held := cmdtest.HoldPort(t)
 	cmd := exec.Command(cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-listener", Dir: "../listener"}))
@@ -678,6 +678,7 @@ func startRulesListener(t *testing.T, natsURL string) *rulesListener {
 		// The tests wait out this quiet time after the last delivery of each head whose settle they need.
 		"ENVOY_CI_DEBOUNCE=1s",
 	}
+	cmd.Env = append(cmd.Env, settings...)
 	held.Pass(cmd, "ENVOY_LISTEN_FD")
 	listener := &rulesListener{process: cmdtest.Start(t, "the listener", cmd), port: held.Port}
 	t.Cleanup(func() {

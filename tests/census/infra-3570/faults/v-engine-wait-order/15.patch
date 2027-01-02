@@ -1,0 +1,11 @@
+Fault: the read of the issue after the late commit of a wait runs no task-wait reconciliation, so the wait that the next turn interrupted stays open
+Expect: after the late commit Dispatch shows wait \{ID:[0-9a-f-]+ .*EndedAt:<nil> EndReason: Current:true\}, want it ended as interrupted by the next turn
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index 2491d9a913cb..b37d15255e7a 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -3594,3 +3594,3 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
+ 	}
+-	snapshot, waitsErr := w.endTaskWaits(ctx, snapshot)
++	var waitsErr error
+ 	outsideErr := errors.Join(waitsErr, w.endMergersOfDroppedTasks(ctx, snapshot), w.applyOutsideTasks(ctx, snapshot, plans, starts))

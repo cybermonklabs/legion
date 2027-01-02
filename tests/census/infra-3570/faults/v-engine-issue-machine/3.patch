@@ -1,0 +1,11 @@
+Fault: a verified close of work with no merged pull request and no Verification check is not blocked as missing delivery
+Expect: the close answered 200 \{.*"outcome":"closed"
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+index c7d044c19ae..e555533e845 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+@@ -213,3 +213,3 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
+ 		}
+-	case len(checks) == 0:
++	case len(checks) < 0:
+ 		deliveryBlock = &closeBlock{code: apicode.CloseDeliveryMissing,

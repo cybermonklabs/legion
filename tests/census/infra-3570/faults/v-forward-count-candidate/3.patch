@@ -1,0 +1,11 @@
+Fault: collect logs an unreadable project's failed issue listing without recording it as unknown, so the project reads as an empty result
+Expect: unread project reported as empty
+diff --git a/packages/pi-legion/scripts/forward-count/forward-count.ts b/packages/pi-legion/scripts/forward-count/forward-count.ts
+index df4e732ef81..c77e0ea6870 100755
+--- a/packages/pi-legion/scripts/forward-count/forward-count.ts
++++ b/packages/pi-legion/scripts/forward-count/forward-count.ts
+@@ -1191,3 +1191,3 @@ export async function collect(args: CollectArgs): Promise<void> {
+     } catch (error) {
+-      cannotRead(project, `the issue listing did not answer: ${messageOf(error)}`);
++      process.stderr.write(`${project}: the issue listing did not answer: ${messageOf(error)}\n`);
+       lastStepsPassed.push({ project, count: 0 });

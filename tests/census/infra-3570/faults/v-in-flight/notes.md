@@ -1,0 +1,23 @@
+- 14 is split into 14.1 (the committed Backlog move) and 14.2 (the authorized label removal). The words name each stop and require each to block new work, so each has its own patch and its own failing case.
+- T12 TestTaskWorkflowImportContinuesAReleasedWriterLive has the e2e tag. It skips without LEGION_E2E_TASK_UPGRADE=1 and the upgrade driver's earlier writer binaries, and its map row target does not compile it. No fault here is proved through it.
+- 15, 16 and 17 each fail T13, but at three different assertions (lines 773, 793, 786). They share no patch.
+- 7, 33 and 35 each fail TestTaskWorkflowContinuesEarlierTesterAfterReceipt/same_live_tester, but at three different assertions (lines 1198, 1212, 1135). They share no patch.
+- 17 uses T13, not the mapped T4. T4's report already holds a Dispatch receipt, and the words name the report held before its receipt.
+- 18 uses TestImportedWorkerStartWaitsForTheCurrentTaskRead, not the mapped T2. T2 has no product path that starts derived work.
+- 5, 7, 11, 13, 14.1, 14.2, 18, 20, 33, 34, 35, 36 and 37 are proved by tests outside the check's map. Each test has a treatment row.
+- 20 fails at the test's own testwait.Receive, which gives up 30 s before the test binary's deadline. This is not Go's timeout panic, but the failure is a wait that gives up.
+- 33: two earlier mutants were discarded. One was an infinite loop (a timeout). With the other, the test stayed green. The kept mutant fails at an assertion.
+- 36: a first mutant in taskGraphInputs kept the test green and was discarded.
+- No shared patches: each patch proves one fault at its own assertion.
+- (21-32) 25: the words name "a supported partly reported group". The daemon converter's partly reported joined-group path (partialGroupReport in packages/daemon/internal/daemon/task_workflow_import.go) has no test fixture, because no import test sets join_reported. 25.patch shows the fault on the done-task path (T5) only.
+- (21-32) 27: the outcome is the slice's documented way back (docs/rollbacks/README.md), compared by TestTheSlicesWaysBackFromThisReleaseLeaveTheReleaseBeforeAndRollForward against the release before's schema and its fixed list of kept differences. The run text also says "Never downgrade the database". No test on the branch rehearses a rollback without the ways back.
+- (21-32) 28: only the read route has a mutant. One break is the control ("read or report").
+- (21-32) 29: not merged with fault 1. 1.patch drops the pending merge in the daemon converter. 29.patch erases the merge task in a supported plan write after conversion.
+- (21-32) 30: shown with the daemon's conversion migration (converted sibling checks take the legacy task's key). A CarryTaskSlotKeys key reuse is refused by the plan validator before any identity assertion.
+- 38: 38.patch has two hunks in two files. engineConfig passes the old production_check key to the engine, and the engine opens a production check on delivery. This release removed every product path that opens a check, so a one-place change cannot bring the key back to a tester. The engineConfig hunk alone stayed green.
+- 6: a first mutant (a fresh attestation check in plans.go) stayed green. The kept mutant puts the new-plan refusal on the registered plan's takes.
+- 3: it is proved on a native plan test, TestAMergeTaskHoldsOnlyTheImplementerThatNamesIt. The mapped T12 is e2e-only, and imported workflows share the readiness code.
+- 8: the mapped T10 holds no pending start, so 8 uses the store recapture test, which owes one supervise start in the outbox.
+- 9, 10: both use T3 at :129 with different mutants in the Dispatch import. 9 drops the review attempt. 10 keeps it but clears its input and verdict.
+- 19: a first mutant (Claim.UnfinishedLaunch ignores the recorded process) stayed green: the third boot recovered the recorded process. The kept mutant fails at the first boot's check (:194), before the second boot's resume (:202) can show the second count.
+- The map row for TestTaskWorkflowImportContinuesAReleasedWriterLive named a daemon shard, which does not build the test (build tag e2e). It now names //scripts:composed_workflows_test, the target scripts/proof-selection.tsv gives it. No fault row uses it.

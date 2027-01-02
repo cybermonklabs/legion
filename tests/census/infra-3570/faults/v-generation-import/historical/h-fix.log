@@ -1,0 +1,69 @@
+# commit: 14b129f43c015e2eb0c894ab11bd619671a6f6b6 (fix commit, PR #18193), unmodified
+# run at: 2027-01-02T06:33:48Z
+# command: go -C packages/daemon test -buildvcs=false -ldflags=-X=github.com/nats-io/nats-server/v2/server.gitCommit=9e6ca93 ./internal/daemon -run '^TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration$' -v -timeout 15m
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration
+=== PAUSE TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration
+=== CONT  TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/newest-delivered
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/reversed-order
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/missing-newest-evidence
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/current-report
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/superseded-newest-head
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/ambiguous-newest-generation
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/independent-task-generations-and-unrelated-block
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/independent-task-generations-and-unrelated-block/forward
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/independent-task-generations-and-unrelated-block/reverse
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/crossed-block-passed-head
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/crossed-block-passed-head/other-block-matches
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/crossed-block-passed-head/other-block-matches/forward
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/crossed-block-passed-head/other-block-matches/reverse
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/crossed-block-passed-head/selected-block-matches
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/crossed-block-passed-head/selected-block-matches/forward
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/crossed-block-passed-head/selected-block-matches/reverse
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/current-report-first
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/current-report-last
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/newer-passed-head-without-work-run
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/newer-passed-head-without-work-run/with-sole-newer-fact
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/newer-passed-head-without-work-run/clear-sole-newer-fact
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/counted-newer-pass-without-passed-head
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/counted-newer-pass-without-passed-head/with-sole-newer-fact
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/counted-newer-pass-without-passed-head/clear-sole-newer-fact
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/counted-newer-run-without-passed-head
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/counted-newer-run-without-passed-head/with-sole-newer-fact
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/counted-newer-run-without-passed-head/clear-sole-newer-fact
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/planning-only-newer-activity
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/uncounted-newer-activity
+--- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration (0.00s)
+    --- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/newest-delivered (0.00s)
+    --- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/reversed-order (0.00s)
+    --- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/missing-newest-evidence (0.00s)
+    --- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/current-report (0.00s)
+    --- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/superseded-newest-head (0.00s)
+    --- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/ambiguous-newest-generation (0.00s)
+    --- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/independent-task-generations-and-unrelated-block (0.00s)
+        --- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/independent-task-generations-and-unrelated-block/forward (0.00s)
+        --- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/independent-task-generations-and-unrelated-block/reverse (0.00s)
+    --- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/crossed-block-passed-head (0.00s)
+        --- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/crossed-block-passed-head/other-block-matches (0.00s)
+            --- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/crossed-block-passed-head/other-block-matches/forward (0.00s)
+            --- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/crossed-block-passed-head/other-block-matches/reverse (0.00s)
+        --- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/crossed-block-passed-head/selected-block-matches (0.00s)
+            --- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/crossed-block-passed-head/selected-block-matches/forward (0.00s)
+            --- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/crossed-block-passed-head/selected-block-matches/reverse (0.00s)
+    --- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/current-report-first (0.00s)
+    --- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/current-report-last (0.00s)
+    --- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/newer-passed-head-without-work-run (0.00s)
+        --- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/newer-passed-head-without-work-run/with-sole-newer-fact (0.00s)
+        --- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/newer-passed-head-without-work-run/clear-sole-newer-fact (0.00s)
+    --- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/counted-newer-pass-without-passed-head (0.00s)
+        --- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/counted-newer-pass-without-passed-head/with-sole-newer-fact (0.00s)
+        --- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/counted-newer-pass-without-passed-head/clear-sole-newer-fact (0.00s)
+    --- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/counted-newer-run-without-passed-head (0.00s)
+        --- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/counted-newer-run-without-passed-head/with-sole-newer-fact (0.00s)
+        --- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/counted-newer-run-without-passed-head/clear-sole-newer-fact (0.00s)
+    --- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/planning-only-newer-activity (0.00s)
+    --- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/uncounted-newer-activity (0.00s)
+PASS
+sqlcheck: no statement was sent under a tree scope, so this binary's tests checked none
+ok  	github.com/sjawhar/legion/daemon/internal/daemon	0.318s
+# exit: 0

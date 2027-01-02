@@ -1,0 +1,15 @@
+Fault: a stop of a turn in another conversation is applied to this launch: it drops the recovery that waits in the original conversation
+Expect: there are 1 texts, want 2: \["Do it\."\]
+diff --git a/packages/daemon/internal/agentrun/journal/journal.go b/packages/daemon/internal/agentrun/journal/journal.go
+index 813fbb1d9887..339396e809a8 100644
+--- a/packages/daemon/internal/agentrun/journal/journal.go
++++ b/packages/daemon/internal/agentrun/journal/journal.go
+@@ -911,4 +911,8 @@ func (j *Journal) Stop(turn string) error {
+ 		s.drop(true)
+ 		for id, m := range s.Messages {
++			if m.Cancelled != nil {
++				delete(s.Messages, id)
++				continue
++			}
+ 			if m.Proof == "" && !m.into() && (m.Turn == turn || m.Deferred) {
+ 				m.Deferred, m.Stopped, m.At = true, true, now

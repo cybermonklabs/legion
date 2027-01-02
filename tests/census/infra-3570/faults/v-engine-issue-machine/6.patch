@@ -1,0 +1,13 @@
+Fault: a done Legion root that the parent-status repair moves to in_progress is re-admitted: it takes a slot and its architect starts
+Expect: has [0-9]+ session starts, want none: the repair grants no turn
+diff --git a/packages/daemon/internal/admit/admit.go b/packages/daemon/internal/admit/admit.go
+index fcaab0fa84e..fd61f38fe90 100644
+--- a/packages/daemon/internal/admit/admit.go
++++ b/packages/daemon/internal/admit/admit.go
+@@ -1522,4 +1522,4 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
+ 	}
+-	if observation.Status == "todo" && handed && stored.Readmittable() {
+-		if !proven {
++	if (observation.Status == "todo" || observation.Status == "in_progress") && handed && stored.Readmittable() {
++		if !proven && observation.Status == "todo" {
+ 			return a.leaveUnproven(ctx, stored, observation)

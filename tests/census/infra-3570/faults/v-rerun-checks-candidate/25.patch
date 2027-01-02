@@ -1,0 +1,10 @@
+Fault: Dispatch uses the old join approval after it ended and before a new pass exists: at a merged pull request, an approval that the reader with the setting on ended (no current pass at the head) still counts as held at the merge (HasJoinedApproval), so the merge is judged by that old approval.
+Expect: after switch on: the merge at [0-9a-f]{40} never delivers the joined work
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_pull_evidence.go b/packages/envoy/internal/dispatch/workflowstore/task_pull_evidence.go
+--- a/packages/envoy/internal/dispatch/workflowstore/task_pull_evidence.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_pull_evidence.go
+@@ -278,3 +278,3 @@ const taskPullApprovalHeldAtMerge = `h.state = 'merged' and exists (
+ 	  as a(verification uuid[], confirmed_at timestamptz, ended_at timestamptz, observed_merge text)
+-	where joined_approval_holds_at(a.confirmed_at, a.ended_at, h.merged_at, a.observed_merge = h.merge_commit_sha)
++	where joined_approval_holds_at(a.confirmed_at, null, h.merged_at, a.observed_merge = h.merge_commit_sha)
+ 	  and not exists (select from check_result_retractions retracted

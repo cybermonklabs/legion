@@ -208,7 +208,7 @@ go_test(
         "nats_jetstream_pool",
         "postgres",
     ],
-    shards = 112,  # keep
+    shards = 110,  # keep
     shared_inner = True,  # keep
     tags = [
         "cpu:10",
@@ -563,6 +563,36 @@ go_test_part(
     ],
 )
 
+go_test_part(
+    name = "gate_route_upgrade_live_test",
+    size = "small",
+    timeout = "short",
+    of = "step_records_writer_live_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheFormerGateRouteIsServedBeforeTheUpgradeAndRefusedAfterItLive"]),
+        "-test.v",
+    ],
+    data = _DAEMON_TEST_DATA + [
+        "//packages/envoy/scripts:dispatch_covered_migrations",
+        "//scripts:composed_upgrade_v35_2_2_writer",
+    ],
+    deadline = 60,
+    env = dict(
+        _DAEMON_TEST_ENV,
+        LEGION_E2E_COVERED_MIGRATIONS_DISPATCH = "$(rlocationpath //packages/envoy/scripts:dispatch_covered_migrations)/envoy-dispatch",
+        LEGION_E2E_GATE_ROUTE_RELEASE = "$(rlocationpath //scripts:composed_upgrade_v35_2_2_writer)",
+    ),
+    images = [],
+    services = ["postgres_dispatch"],
+    shared = True,
+    tools = [
+        "git",
+        "jj",
+        "tmux",
+    ],
+)
+
 # keep
 go_tagged_inner(
     name = "rig_binary",
@@ -571,6 +601,7 @@ go_tagged_inner(
     tag = "e2e",
     visibility = [
         "//packages/daemon:__pkg__",
+        "//packages/envoy/internal/dispatch/api/tests/rest:__pkg__",
         "//scripts:__pkg__",
     ],
     x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": OWNER_ORDER},
@@ -620,6 +651,7 @@ exports_files(
         "issue_reconcile.go",
         "notice_exceptions.go",
         "outbox.go",
+        "selected_claim_states.go",
     ],
     visibility = ["//tools/models/internal/runner:__pkg__"],
 )

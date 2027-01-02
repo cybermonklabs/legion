@@ -1,0 +1,11 @@
+Fault: Dispatch no longer refuses a carry from the session whose accepted report delivered the earlier commit, so the implementer's recorded decision authorizes its own merge
+Expect: the joiner carries proof's pass to its merge of main through /result-carries/dry-run: status=200
+diff --git a/packages/envoy/internal/dispatch/api/issues/results/results_carry.go b/packages/envoy/internal/dispatch/api/issues/results/results_carry.go
+index ac4a1e4b5830..0824bf68580b 100644
+--- a/packages/envoy/internal/dispatch/api/issues/results/results_carry.go
++++ b/packages/envoy/internal/dispatch/api/issues/results/results_carry.go
+@@ -165,3 +165,3 @@ func (s *Server) PrepareResultCarry(ctx context.Context, q core.Queryer, issueKe
+ func refuseCarryByItsImplementer(ctx context.Context, q core.Queryer, issues []string, from, session string) error {
+-	if session == "" {
++	if true || session == "" {
+ 		return nil

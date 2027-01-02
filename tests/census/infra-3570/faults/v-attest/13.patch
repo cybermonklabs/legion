@@ -1,0 +1,14 @@
+Fault: Require a final reviewer to have its next pass before it starts again: its own waiting pass, which can never settle once its input changed, keeps holding its slot.
+Expect: ready after join reported [0-9a-f]+ = \["test"\]; want review and test, not held by the waiting review
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go b/packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go
+index e4953746ac1d..0ee83346a53e 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go
+@@ -168,6 +168,3 @@ func (w *TaskWorkflow) readyForTaskInputs(slot *TaskSlot, inputs []AttemptInput)
+ 	// run again.
+-	member := slices.ContainsFunc(w.FailureRounds, func(round TaskFailureRound) bool {
+-		return slices.Contains(round.Members, a.ID) && !slices.Contains(round.Released, a.ID) && w.roundInputsCurrent(round)
+-	})
+-	return !a.Delivered && (a.Decision != report.TaskWaiting || w.changedCheckAwaitsRun(a) || !w.InputsCurrent(a) && !member)
++	return !a.Delivered && (a.Decision != report.TaskWaiting || w.changedCheckAwaitsRun(a))
+ }

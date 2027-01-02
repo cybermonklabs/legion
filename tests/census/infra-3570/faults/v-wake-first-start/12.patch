@@ -1,0 +1,16 @@
+Fault: after each turn of the agent the daemon makes the task-ready notice due again, so an unread task's notice goes out again after a turn
+Expect: the agent ran a turn and ended it with its task unread, and the daemon sent the notice again
+diff --git a/packages/daemon/internal/daemon/taskway_runs.go b/packages/daemon/internal/daemon/taskway_runs.go
+index 413e9b6..203d2d0 100644
+--- a/packages/daemon/internal/daemon/taskway_runs.go
++++ b/packages/daemon/internal/daemon/taskway_runs.go
+@@ -901,2 +901,9 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
+ 	notices.refusals = &w.custodyRefusals
++	p.agentRuns.mu.Lock()
++	readIssues := p.agentRuns.readIssues
++	p.agentRuns.readIssues = func(token claim.Token) {
++		readIssues(token)
++		notices.again("a turn of the agent ended", func(of claim.Token, _ *taskNoticeState) bool { return of == token })
++	}
++	p.agentRuns.mu.Unlock()
+ 	unsaved := w.unsavedConversations(st)

@@ -1,0 +1,11 @@
+Fault: the close reads a pass retracted before its commit as still standing, so it records a verified close on the revoked pass.
+Expect: Outcome:closed Code:<nil> Reason: Revision:[0-9]+ .*, want the reason "The child.s check no longer passes\."
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+index c7d044c19ae3..c11620b1c488 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+@@ -506,3 +506,3 @@ func (s *Server) compareChecksAsClose(ctx context.Context, issueKey string, atDe
+ 			result := &checks[i].Results[j]
+-			if retraction, held := retractions[result.ID]; held {
++			if retraction, held := retractions[result.ID]; held && false {
+ 				result.Retracted = &retraction

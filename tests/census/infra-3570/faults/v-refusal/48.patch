@@ -1,0 +1,15 @@
+Fault: A checking role with needs and no attests target counts as the check of the tasks it needs.
+Expect: status=200 body=\{.*"id":"review".*"needs":\["work"\],"attesters":null
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_plan.go b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+index 38cdf565c26a..2fc315cdd06a 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_plan.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+@@ -465,3 +465,7 @@ func planAttestations(plan *Plan) map[string]bool {
+ 	for _, checker := range plan.Tasks {
+-		for _, id := range checker.Attests {
++		targets := checker.Attests
++		if len(targets) == 0 && checker.Checking() {
++			targets = taskNeeds(checker)
++		}
++		for _, id := range targets {
+ 			if id != checker.ID {

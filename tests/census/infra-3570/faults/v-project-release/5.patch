@@ -1,0 +1,11 @@
+Fault: The release lets its bound end the hold of an unfinished task, as the bound ends a turn, so at the bound it stops the original agent and removes its pod.
+Expect: the release deleted the pods of \[LEGION-21[23].*\] and wrote its finish .+ past its bound .+, while each pod's implementer had an unfinished task; want both pods kept
+diff --git a/packages/daemon/internal/daemon/projectrelease_pod.go b/packages/daemon/internal/daemon/projectrelease_pod.go
+index 74cb62b897cc..9a783fdb4b42 100644
+--- a/packages/daemon/internal/daemon/projectrelease_pod.go
++++ b/packages/daemon/internal/daemon/projectrelease_pod.go
+@@ -107,3 +107,3 @@ func (r *projectReleaser) wait(ctx context.Context, run *releaseRun, pod *releas
+ 		case !boundCame:
+-		case !tasks:
++		default:
+ 			r.log.Info("project release: the bound came while a role of the pod was in a turn or reported background work; the release stops the pod's roles, which cuts any turn",

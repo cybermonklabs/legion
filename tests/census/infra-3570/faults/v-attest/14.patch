@@ -1,0 +1,12 @@
+Fault: Keep the author as the checker of its own work: the daemon runs the review of the architect's implementation in the architect's own claim and session.
+Expect: review of the owner's work = .*Claim:[^ ]*-architect .*want an independent process instead of the author
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 138693f80423..d8801b5a815c 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -767,5 +767,2 @@ func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
+ 	}
+-	if key != "" && taskAgentWroteCheckedWork(snapshot, attempt, key) {
+-		key = ""
+-	}
+ 	if key != "" {

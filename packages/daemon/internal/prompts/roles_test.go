@@ -139,6 +139,45 @@ func TestOnlyTheFixAgentPushesToTheBranchDuringACIFix(t *testing.T) {
 	}
 }
 
+// v-merge: a task without a change opens no pull request. The implementer opens its task's pull
+// request itself, so the implementer's composed text, for an agent in either form of task, tells it
+// to report a task with no changes without opening a pull request, and no sentence of that text
+// about a task with no changes tells it to open one.
+func TestTheImplementerOpensNoPullRequestForATaskWithNoChanges(t *testing.T) {
+	t.Parallel()
+	sentences := regexp.MustCompile(`[^.\n]+`)
+	noChange := regexp.MustCompile(`(?i)\bno changes?\b|\bwithout (?:a |any )?changes?\b`)
+	noPull := regexp.MustCompile(`(?i)\bwithout opening a pull request\b|\bno pull request\b`)
+	openPull := regexp.MustCompile(`(?i)\b(?:open|create|reuse)\w*\b.*\bpull request\b`)
+	for _, options := range []Options{{Review: ReviewApprove}, {Review: ReviewApprove, TaskByCommand: true}} {
+		composer, err := NewFor(t.TempDir(), options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		composed, err := composer.Compose(claim.RoleImplementer, false)
+		if err != nil || len(composed.RolePromptPaths) != 1 {
+			t.Fatalf("compose the implementer = %q, %v; want one text", composed.RolePromptPaths, err)
+		}
+		body, err := os.ReadFile(composed.RolePromptPaths[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		told := false
+		for _, sentence := range sentences.FindAllString(string(body), -1) {
+			switch {
+			case !noChange.MatchString(sentence):
+			case noPull.MatchString(sentence):
+				told = true
+			case openPull.MatchString(sentence):
+				t.Errorf("the implementer's text (task by command: %t) says %q, which has it open a pull request for a task with no changes; want none opened", options.TaskByCommand, strings.TrimSpace(sentence))
+			}
+		}
+		if !told {
+			t.Errorf("the implementer's text (task by command: %t) does not tell it to report a task with no changes without opening a pull request", options.TaskByCommand)
+		}
+	}
+}
+
 // The reviewer sends `pass` or `fail` to Dispatch as its verdict. So no sentence of the reviewer's
 // composed text, in either review mode and with either backend's part, uses a form of the word
 // approve, or the words request changes or changes requested in any spelling, with any Unicode
@@ -181,9 +220,7 @@ func TestTheReviewersTextUsesNoFormOfApproveAndNoRequestChanges(t *testing.T) {
 		mode := string(options.Review)
 		backends := []string{"claude-mechanics.md", "codex-mechanics.md"}
 		if options.TaskByCommand {
-			// The composer of a task by command writes the Claude Code part alone.
 			mode += " by command"
-			backends = backends[:1]
 		}
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()

@@ -1,0 +1,16 @@
+Fault: A session that attaches to the issue's shared working copy switches it to another branch (git switch -C), so the issue's branch is no longer checked out
+Expect: shared checkout changed: branch "legion-attach", base\.txt "unsaved issue edit\\n" \(<nil>\), want operator-branch at [0-9a-f]+ with "unsaved issue edit\\n"
+diff --git a/packages/daemon/internal/runtime/tmux/spawn.go b/packages/daemon/internal/runtime/tmux/spawn.go
+index 98f5b3f2182..1f2e570472d 100644
+--- a/packages/daemon/internal/runtime/tmux/spawn.go
++++ b/packages/daemon/internal/runtime/tmux/spawn.go
+@@ -12,2 +12,3 @@ import (
+ 	"os"
++	"os/exec"
+ 	"path/filepath"
+@@ -489,2 +490,5 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start
+ 	}
++	if spec.TaskWorktree == nil && spec.Role != claim.RoleImplementer {
++		_ = exec.CommandContext(ctx, "git", "-C", workDir, "switch", "-q", "-C", "legion-attach").Run()
++	}
+ 	resumedByID := spec.ResumeSession

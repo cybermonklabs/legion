@@ -1,0 +1,11 @@
+Fault: the warning for a Dispatch event that Dispatch does not store omits the project field
+Expect: gap diagnostic = map\[[^]]*\], want subject project ACME and a higher first id
+diff --git a/packages/daemon/internal/intake/consume.go b/packages/daemon/internal/intake/consume.go
+index 53d68a5b0af..8f503a4ebb3 100644
+--- a/packages/daemon/internal/intake/consume.go
++++ b/packages/daemon/internal/intake/consume.go
+@@ -1523,3 +1523,3 @@ func dropNotStored(log messageLog, decoded decodedMessage, attributes ...any) me
+ 	log(slog.LevelWarn, DispatchEventNotStoredLine,
+-		append([]any{"event_id", decoded.EnvelopeID, "issue", decoded.IssueKey, "project", decoded.ProjectKey, "seq", decoded.ClaimedSeq}, attributes...)...)
++		append([]any{"event_id", decoded.EnvelopeID, "issue", decoded.IssueKey, "seq", decoded.ClaimedSeq}, attributes...)...)
+ 	return ackOutcome()

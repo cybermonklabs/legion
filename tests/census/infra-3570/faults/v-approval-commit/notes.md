@@ -1,0 +1,1 @@
+- Fault 6: the test has no case 10. Its commits in case1 and case11 carry no Legion-Role trailer, so they are a person's commits, as case 10 asks.

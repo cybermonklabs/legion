@@ -1,0 +1,14 @@
+Fault: the worker tool refuses a tester's bound task report that omits a verdict, so no request reaches Dispatch
+Expect: Expected substring: "Dispatch did not confirm the task report\."
+diff --git a/packages/pi-shared/src/legion-phase-ops.ts b/packages/pi-shared/src/legion-phase-ops.ts
+index 9fe39ecb37d..bb092f7424f 100644
+--- a/packages/pi-shared/src/legion-phase-ops.ts
++++ b/packages/pi-shared/src/legion-phase-ops.ts
+@@ -980,4 +980,7 @@ async function completeTaskReport(
+     throw new Error("A merger reports its protected merge with summary, task_report and report.");
+   }
++  if (phase === "testing" && args.verdict === undefined) {
++    throw new Error("A tester's task report requires the verdict pass or fail.");
++  }
+   const route = task.report_write_route;
+   if (route !== "reports") throw new Error(TASK_REPORT_CONFIRMATION_REQUIRED);

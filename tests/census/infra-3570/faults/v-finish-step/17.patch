@@ -1,0 +1,11 @@
+Fault: The run of a later launch retries the saved report of the launch before it, whose login it does not hold, so the retry reaches Dispatch through the successor launch instead of the launch that made it.
+Expect: the next run sent the report of the run before [0-9]+ times: it has another login, and the report counts only for the launch that made it
+diff --git a/packages/daemon/internal/agentrun/saved.go b/packages/daemon/internal/agentrun/saved.go
+index dfaae94f4f4..6124a546f99 100644
+--- a/packages/daemon/internal/agentrun/saved.go
++++ b/packages/daemon/internal/agentrun/saved.go
+@@ -322,3 +322,3 @@ func (r *runner) forwardSaved(ctx context.Context, waits bool) (left bool) {
+ 	for _, request := range requests {
+-		if request.wait() != waits || request.kept || request.earlier || request.over != "" {
++		if request.wait() != waits || request.kept || request.over != "" {
+ 			continue

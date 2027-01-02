@@ -1,0 +1,11 @@
+Fault: The daemon drops a fail recorded after the verified close of a root instead of keeping it for the next authorized start.
+Expect: LEGION-1 keeps the defects \[\], want the open fail .* for its next authorized start
+diff --git a/packages/daemon/internal/workflow/closed_check_failed.go b/packages/daemon/internal/workflow/closed_check_failed.go
+index bbaa1f14c6a3..0a89a2930eba 100644
+--- a/packages/daemon/internal/workflow/closed_check_failed.go
++++ b/packages/daemon/internal/workflow/closed_check_failed.go
+@@ -48,3 +48,3 @@ func (e *Engine) keepClosedCheckFailure(ctx context.Context, tx pgx.Tx, fact int
+ 		if issue == nil || !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Status != record.DoneStatus ||
+-			issue.ClosedOnChecksAt == nil || fact.RecordedAt.Before(*issue.ClosedOnChecksAt) {
++			issue.ClosedOnChecksAt == nil || !fact.RecordedAt.Before(*issue.ClosedOnChecksAt) {
+ 			return nil

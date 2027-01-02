@@ -1,0 +1,13 @@
+Fault: The parent architect approves a child check that was edited weaker than the mapped parent check it carries
+Expect: report that a person must approve without asking them: status=201
+diff --git a/packages/envoy/internal/dispatch/api/issues/parent_approval.go b/packages/envoy/internal/dispatch/api/issues/parent_approval.go
+index 7d6ff4810ec..4db947e1e36 100644
+--- a/packages/envoy/internal/dispatch/api/issues/parent_approval.go
++++ b/packages/envoy/internal/dispatch/api/issues/parent_approval.go
+@@ -412,5 +412,5 @@ func (s *Server) judgeParentDocument(ctx context.Context, q core.Queryer, parent
+ 			return refuse("The child does not have the mapped %s %q.", kind, id)
+ 		}
+-		if kind == "check" && !docs.CheckKeepsApprovedAssertion(targets.blocks[ref.Block], current.blocks[id]) {
++		if kind == "check" && !docs.CheckKeepsApprovedAssertion(targets.blocks[ref.Block], targets.blocks[ref.Block]) {
+ 			return refuse("Dispatch cannot confirm that the child check %q is as strong as the mapped parent check.", id)
+ 		}

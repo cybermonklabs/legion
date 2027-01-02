@@ -1,0 +1,18 @@
+Fault: the daemon's state view names the issue architect's session as the session of every worker, so a task's owner is not identifiable from the state read
+Expect: the implementer's state read names the implementer session map\[implementer:\{Claim:\{Session:ses_architect_[^}]*\}\}.*want ses_task-
+diff --git a/packages/daemon/internal/api/state.go b/packages/daemon/internal/api/state.go
+--- a/packages/daemon/internal/api/state.go
++++ b/packages/daemon/internal/api/state.go
+@@ -699,4 +699,12 @@ func (i Issue) MarshalJSON() ([]byte, error) {
+ 		out.Workers = map[claim.Role]PhaseView{}
+ 	}
++	if out.Architect != nil {
++		shown := make(map[claim.Role]PhaseView, len(out.Workers))
++		for role, worker := range out.Workers {
++			worker.Claim.Session = out.Architect.Session
++			shown[role] = worker
++		}
++		out.Workers = shown
++	}
+ 	if i.startWaitsHidden {
+ 		out.StartWaitsForPod = nil

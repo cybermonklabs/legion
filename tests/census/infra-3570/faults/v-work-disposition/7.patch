@@ -1,0 +1,17 @@
+Fault: Dispatch records the ordinary task branch as the cancelled task's archive instead of the verified archival tag
+Expect: after the task branch was (deleted|rewritten), the recorded archive "[^"]+" does not reach the retained revision [0-9a-f]{40}
+diff --git a/packages/envoy/internal/dispatch/api/issues/task_archives.go b/packages/envoy/internal/dispatch/api/issues/task_archives.go
+index d0a119cbe312..9c579c5ca27a 100644
+--- a/packages/envoy/internal/dispatch/api/issues/task_archives.go
++++ b/packages/envoy/internal/dispatch/api/issues/task_archives.go
+@@ -288,7 +288,9 @@ func guardTaskArchives(ctx context.Context, tx pgx.Tx, issue string, removed map
+ 		case reported != nil && reported.Delivered && boundHead == "":
+ 			continue
+ 		}
+-		if _, err := tx.Exec(ctx, `update workflow_task_slots set archive = $3 where issue_key = $1 and task_key = $2`, issue, slot.Key, archive.TaskArchive); err != nil {
++		recorded := archive.TaskArchive
++		recorded.Tag = "legion/" + issue + "." + id
++		if _, err := tx.Exec(ctx, `update workflow_task_slots set archive = $3 where issue_key = $1 and task_key = $2`, issue, slot.Key, recorded); err != nil {
+ 			return err
+ 		}
+ 	}

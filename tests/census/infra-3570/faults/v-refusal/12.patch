@@ -1,0 +1,13 @@
+Fault: A check scoped to one branch applies to every pull request, so a branch-only check refuses an unrelated merge.
+Expect: the branch-only check should leave B.s pull request ready
+diff --git a/packages/envoy/internal/dispatch/checkapply/checkapply.go b/packages/envoy/internal/dispatch/checkapply/checkapply.go
+index af0940cb823a..6144095b10d0 100644
+--- a/packages/envoy/internal/dispatch/checkapply/checkapply.go
++++ b/packages/envoy/internal/dispatch/checkapply/checkapply.go
+@@ -77,5 +77,3 @@ func ChecksForPR(doc Doc, repo, branch string) []string {
+ 		if c.hasBranches {
+-			if c.branches.Matches(repo, branch) {
+-				applicable = append(applicable, c.id)
+-			}
++			applicable = append(applicable, c.id)
+ 		} else {

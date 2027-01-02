@@ -1,0 +1,11 @@
+Fault: no consumer waits for a protected delivery, so the implementer that needs merge task m starts on m's report while m waits
+Expect: after the merge task's report: [cf], which names the merge task, is not waiting
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_plan.go b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+index 38cdf565c26..1ba15836d14 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_plan.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+@@ -538,3 +538,3 @@ type taskWait struct {
+ func (w *TaskWorkflow) needsTaskDelivery(task, input PlanTask) bool {
+-	return !task.Checking() && !task.Joins() && w.sourceSeparatelyMerges(input)
++	return false
+ }

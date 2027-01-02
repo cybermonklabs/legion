@@ -1,0 +1,10 @@
+Fault: the restored task-copies proof selects no test: its script names TestTaskCopyLive, which no test file declares, so TestTaskCopiesLive is run by no selection
+Expect: \{'TestTaskCopiesLive': '[^']*'\} : no selection runs these live tests
+diff --git a/scripts/e2e/task-copies.sh b/scripts/e2e/task-copies.sh
+index e0e6e81ba7b..864d4e477b4 100755
+--- a/scripts/e2e/task-copies.sh
++++ b/scripts/e2e/task-copies.sh
+@@ -17,2 +17,2 @@ export LEGION_E2E_REPO_ROOT="$root"
+ live_daemon_select "$@"
+-live_daemon_proof 'task copies' task-copies TestTaskCopiesLive "${TASK_COPIES_EVIDENCE_DIR:-}"
++live_daemon_proof 'task copies' task-copies TestTaskCopyLive "${TASK_COPIES_EVIDENCE_DIR:-}"

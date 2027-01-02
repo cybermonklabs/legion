@@ -1,0 +1,14 @@
+Fault: Dispatch obeys a tester's submitted fail verdict and fails the task although its recorded checks pass
+Expect: has stored decision "fail" at cursor [0-9]+, want "pass"
+diff --git a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
+index ed5f7e23092a..6e8009300762 100644
+--- a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
++++ b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
+@@ -303,4 +303,7 @@ func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
+ 		}
+ 		result.Decision, result.Serial, result.Tested = workflow.TestingDecision(a, placement, head)
++		if facts.Verdict == "fail" {
++			result.Decision = report.TaskFail
++		}
+ 		if facts.Verdict != "" {
+ 			result.Notice = core.TesterVerdictNotice

@@ -1,0 +1,13 @@
+Fault: the gate reads the forward-merge manual-results setting as off and carries the manual check's earlier pass, so the merge is allowed before the required manual result is recorded at the new head
+Expect: the gate at the merge of main [0-9a-f]{40} while proof's decision is withheld = \{Read:true [^}]*Failing:\[\]
+diff --git a/packages/envoy/internal/dispatch/api/delivery/gate_results.go b/packages/envoy/internal/dispatch/api/delivery/gate_results.go
+index b93051dee69f..2a60a5fee5e3 100644
+--- a/packages/envoy/internal/dispatch/api/delivery/gate_results.go
++++ b/packages/envoy/internal/dispatch/api/delivery/gate_results.go
+@@ -153,5 +153,5 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo,
+ 		return mergebot.IssueResults{}, err
+ 	}
+-	manualResults := g.S.Deps.ForwardMergeManualResults
++	manualResults := false
+ 	if !manualResults && known && taskResult.accepted && len(taskResult.failing) == 0 && taskResult.forwardFrom != "" {
+ 		if err := g.carryManualChecks(ctx, issueKey, repo, base, head, taskResult.forwardFrom, atHead, applicable); err != nil {

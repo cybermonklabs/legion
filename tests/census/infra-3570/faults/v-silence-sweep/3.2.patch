@@ -1,0 +1,15 @@
+Fault: Let a non-Legion actor announce a waiting task to a converted worker
+Expect: the program got 2 prompts, want 1
+diff --git a/packages/daemon/internal/agentrun/open_task.go b/packages/daemon/internal/agentrun/open_task.go
+index 9e674635239..c918fd311f7 100644
+--- a/packages/daemon/internal/agentrun/open_task.go
++++ b/packages/daemon/internal/agentrun/open_task.go
+@@ -13,3 +13,2 @@ import (
+ 	"github.com/sjawhar/envoy/launcherwire"
+-	"github.com/sjawhar/envoy/legionacp"
+ 	"github.com/sjawhar/legion/daemon/internal/acphub"
+@@ -31,3 +30,3 @@ func waitingLaunch(m acphub.Message) (journal.Launch, bool) {
+ 	parts := strings.Split(rest, "/")
+-	if !found || m.Actor != legionacp.ActorLegion || len(parts) < 3 {
++	if !found || len(parts) < 3 {
+ 		return journal.Launch{}, false

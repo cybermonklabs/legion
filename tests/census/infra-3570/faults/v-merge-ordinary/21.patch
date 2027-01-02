@@ -1,0 +1,12 @@
+Fault: the gate counts the acceptance at a commit that is not a merge of the base, so the old attestation counts after an ordinary commit
+Expect: owner acceptance at [0-9a-f]{40}: results=\{Read:true [^}]*AcceptancePassed:true
+diff --git a/packages/envoy/internal/dispatch/api/delivery/gate_results.go b/packages/envoy/internal/dispatch/api/delivery/gate_results.go
+index b93051dee69..6a4ddf61e54 100644
+--- a/packages/envoy/internal/dispatch/api/delivery/gate_results.go
++++ b/packages/envoy/internal/dispatch/api/delivery/gate_results.go
+@@ -438,5 +438,2 @@ func (g *GateReader) acceptanceCarries(ctx context.Context, issueKey, repo, base
+ 		}
+-		if !answer.BaseMergesOnly && !answer.ForwardMergeOnly {
+-			return false, nil
+-		}
+ 	}

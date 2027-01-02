@@ -1,0 +1,11 @@
+Fault: the merge evidence drops the acceptance that Q's own architect authored, so the child's merge gate finds no acceptance and the child's pull request never becomes ready to merge
+Expect: after the child.s acceptance the gate = \{[^}]*AcceptancePassed:false[^}]*\}, err=<nil>; want the acceptance passed and nothing failing
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go b/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go
+index 66835125cf54..e383f479f55c 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go
+@@ -757,3 +757,3 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
+ 			}
+-			pass, err := carries(a, false)
++			pass, err := carries(nil, false)
+ 			if err != nil {

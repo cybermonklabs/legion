@@ -1,0 +1,13 @@
+Fault: Dispatch accepts a reopen of a closed child by an agent that is not the project controller (an unauthorized rerun, such as the parent architect's).
+Expect: (child after .* by the agent: todo, want done|status=200 body=\{"key":"[A-Z]+-[0-9]+".*"status":"todo")
+diff --git a/packages/envoy/internal/dispatch/api/core/parent_status_reopen_authority.go b/packages/envoy/internal/dispatch/api/core/parent_status_reopen_authority.go
+index dec25ef59693..5dcfebc1cce7 100644
+--- a/packages/envoy/internal/dispatch/api/core/parent_status_reopen_authority.go
++++ b/packages/envoy/internal/dispatch/api/core/parent_status_reopen_authority.go
+@@ -115,5 +115,5 @@ func RequireChildReopenController(matches bool, err error) error {
+ 	}
+ 	if !matches {
+-		return StatusWriteRefusal("The child stays done: only a person or the project's controller can reopen a closed child.")
++		return nil
+ 	}
+ 	return nil

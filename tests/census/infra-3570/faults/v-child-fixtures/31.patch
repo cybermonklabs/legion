@@ -1,0 +1,14 @@
+Fault: A person's Dispatch Todo leaves the issue's own Backlog stop in force
+Expect: timed out waiting for the committed Todo release to clear the daemon's Backlog stop
+diff --git a/packages/daemon/internal/record/store_issue_writes.go b/packages/daemon/internal/record/store_issue_writes.go
+--- a/packages/daemon/internal/record/store_issue_writes.go
++++ b/packages/daemon/internal/record/store_issue_writes.go
+@@ -308,7 +308,7 @@
+ // ResumeStopped clears the stop of the explicitly resumed issue, and with it the sequence of the
+ // event that held it (HoldStopSeq).
+ func (s *Postgres) ResumeStopped(ctx context.Context, tx pgx.Tx, key string) ([]string, error) {
+-	tag, err := tx.Exec(ctx, `update issues set stopped_by = '', stop_seq = 0, stop_actor = '' where key = $1 and stopped_by <> ''`, key)
++	tag, err := tx.Exec(ctx, `update issues set stopped_by = '', stop_seq = 0, stop_actor = '' where key = $1 and stopped_by <> '' and stopped_by <> key`, key)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("clear the stop source of %s: %w", key, err)
+ 	}

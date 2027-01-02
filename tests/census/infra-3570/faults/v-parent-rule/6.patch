@@ -1,0 +1,16 @@
+Fault: The reopen writes each closed ancestor on its own, outside the child's transaction, so the fault after B's status leaves B changed while C did not (write 8).
+Expect: [A-Z]+-[0-9]+ is in_progress under "[A-Z]+-[0-9]+", want done under "[A-Z]+-[0-9]+"
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_write_apply.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_write_apply.go
+index 28508ae6820..35a505ca01d 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_write_apply.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_write_apply.go
+@@ -68,4 +68,7 @@ func (w *issueWrite) writeRows(ctx context.Context) (*IssueWriteResult, error) {
+ 	}
+-	if err := writeReopenedAbove(ctx, tx, w.prepared.above); err != nil {
+-		return nil, err
++	for _, above := range w.prepared.above.keys() {
++		pool, _ := w.server.ReadyPool()
++		if _, err := pool.Exec(context.Background(), `update issues set status = 'in_progress', closed_at = null where key = $1`, above); err != nil {
++			return nil, err
++		}
+ 	}

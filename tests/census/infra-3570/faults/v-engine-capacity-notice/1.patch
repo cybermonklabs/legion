@@ -1,0 +1,11 @@
+Fault: the managing parent may move its unadmitted child from todo to backlog (the park reaches a child waiting in todo).
+Expect: want 403 STATUS_WRITE_NOT_PERMITTED naming "only a person or the project.s controller can move it to backlog"
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_status_rights.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_status_rights.go
+index f4eb13c33050..5f88cbedada0 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_status_rights.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_status_rights.go
+@@ -200,3 +200,3 @@ func (s *Server) authorizeManagementWriteAs(ctx context.Context, q core.Queryer,
+ 	daemon := writer.ProvesProjectDaemon(step.Project)
+-	managingPark := status == "backlog" && child && active && before.Architect && after.Architect && writer.Actor.Proven && !daemon
++	managingPark := status == "backlog" && child && working && before.Architect && after.Architect && writer.Actor.Proven && !daemon
+ 	changesParkedStatus := changesStatus && slices.Contains(model.IssueStatusesParked, step.StatusBefore)

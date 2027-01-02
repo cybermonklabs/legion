@@ -1,0 +1,11 @@
+Fault: the plan read looks for the task issue under a name no block carries, so the read drops the child workflow reference and the registration relays no child issue
+Expect: Dispatch got needs \[\] and child "", want needs \[\] and child "LEGION-209"
+diff --git a/packages/daemon/internal/plan/blocks.go b/packages/daemon/internal/plan/blocks.go
+index 88c3a060a73..23b893ba325 100644
+--- a/packages/daemon/internal/plan/blocks.go
++++ b/packages/daemon/internal/plan/blocks.go
+@@ -127,3 +127,3 @@ func taskOf(block Block) (Task, error) {
+ 	attributes := block.Attributes
+-	issueRef, named := attributes["issue"]
++	issueRef, named := attributes["issue_ref"]
+ 	task := Task{ID: block.ID, BlockID: block.BlockID, Owner: attributes["owner"], ParentRef: strings.TrimSpace(attributes["parent"]), IssueRef: issueRef, Text: block.Text}

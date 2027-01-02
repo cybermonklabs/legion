@@ -1,0 +1,11 @@
+Fault: the v1 project list filters out a private project that the reader may see, so an authorized row is missing from the list
+Expect: PROJECT_LIST_VISIBILITY active_before /api/v1/projects returned \[OPEN VISIBLE\], want \[HID OPEN VISIBLE\]
+diff --git a/packages/envoy/internal/dispatch/api/access/projects.go b/packages/envoy/internal/dispatch/api/access/projects.go
+index 11bab156818e..91b5e325d907 100644
+--- a/packages/envoy/internal/dispatch/api/access/projects.go
++++ b/packages/envoy/internal/dispatch/api/access/projects.go
+@@ -33,3 +33,3 @@ const projectListOrder = `
+ var projectListQuery = projectListSelect + `
+-		where ` + access.ProjectClause("p.key", "$1") + projectListOrder
++		where ` + access.ProjectClause("p.key", "$1") + ` and p.visibility <> 'private'` + projectListOrder
+ 

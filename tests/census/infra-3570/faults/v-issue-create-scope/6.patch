@@ -1,0 +1,21 @@
+Fault: The issue-create grant is tied to the first session the named pod traded under, so the controller's fresh replacement session gets no issue-create
+Expect: decide\(fresh replacement session on new pod\) = \{Session:ses_ctrl_replacement.*IssueCreate:false
+diff --git a/packages/envoy/internal/cipher/identity/kubernetes/pods.go b/packages/envoy/internal/cipher/identity/kubernetes/pods.go
+index 12c2ec1f57fc..a6a4bca0cfcd 100644
+--- a/packages/envoy/internal/cipher/identity/kubernetes/pods.go
++++ b/packages/envoy/internal/cipher/identity/kubernetes/pods.go
+@@ -8,2 +8,3 @@ import (
+ 	"strings"
++	"sync"
+ 	"time"
+@@ -18,2 +19,4 @@ import (
+ 
++var issueCreateSessions sync.Map
++
+ // podVerifier verifies a projected service-account token with the shared internal/oidc verifier
+@@ -196,3 +199,4 @@ func (p *Provider) pod(ctx context.Context, raw string, token map[string]any, se
+ 		// The API server binds the signed pod name to its UID and account.
+-		claims.IssueCreate = read.PodName == entry.IssueCreatePod
++		fixed, _ := issueCreateSessions.LoadOrStore(account, name)
++		claims.IssueCreate = read.PodName == entry.IssueCreatePod && fixed == name
+ 	}

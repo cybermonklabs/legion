@@ -1,0 +1,11 @@
+Fault: Dispatch's workflow read counts the historical report of the stopped launch as the attempt's current report, so the original attempt shows progress it never made
+Expect: accept-late-report: the late report changed the current result: before \{.*Report:<nil>.*after \{.*Report:0x[0-9a-f]+ Decision: CheckSerial
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go b/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go
+index ed1a483ebe9..6b5ce2e55e7 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go
+@@ -607,3 +607,3 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error
+ 		left join handoffs h on h.id = r.handoff_id
+-		where r.issue_key = $1 and r.state in ('accepted', 'applied') order by r.seq`, func(row pgx.Rows) error {
++		where r.issue_key = $1 and r.state in ('accepted', 'applied', 'historical') order by r.seq`, func(row pgx.Rows) error {
+ 		r := report.Receipt{Issue: issue}

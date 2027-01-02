@@ -1,0 +1,10 @@
+Fault: A check task whose fresh pass stands does not let the retained plan proceed: readiness takes a standing pass of a check task as not enough and offers the task again, so the plan waits for an extra run of the check beyond the fresh pass of the agent originally assigned to it.
+Expect: ready after review passed [0-9a-f]{40} = \["review" "test"\]; want test alone
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go b/packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go
+--- a/packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go
+@@ -151,3 +151,3 @@ func (w *TaskWorkflow) readyForTaskInputs(slot *TaskSlot, inputs []AttemptInput)
+ 	}
+-	if a.PassStands {
++	if a.PassStands && !w.TaskForAttempt(a).Checking() {
+ 		return false

@@ -1,0 +1,13 @@
+Fault: the implementer role text tells the agent to open a pull request also for a task with no changes, in place of reporting it without one
+Expect: the implementer's text \(task by command: (true|false)\) says .*, which has it open a pull request for a task with no changes; want none opened
+diff --git a/packages/daemon/internal/prompts/roles/implementer.md b/packages/daemon/internal/prompts/roles/implementer.md
+index 8a83b6df69f..30cf9c78d69 100644
+--- a/packages/daemon/internal/prompts/roles/implementer.md
++++ b/packages/daemon/internal/prompts/roles/implementer.md
+@@ -61,5 +61,5 @@ When `skill://subagent-driven-development` or `skill://executing-plans` calls fo
+   Only a task that explicitly joins work combines the named unmerged input revisions.
+ - **Publish your implementation when authorized.** Deliver on the branch and checkout in the recorded assignment. To preserve work off that branch, follow “Recovery push”.
+-  When the assignment calls for a pull request, open or reuse one. Use the default base, or your input's branch for a stacked change, unless the task names another base. For a join, combine its named input revisions, resolve conflicts and prepare the pull request at the joined revision. Report a task with no changes without opening a pull request.
++  When the assignment calls for a pull request, open or reuse one. Use the default base, or your input's branch for a stacked change, unless the task names another base. For a join, combine its named input revisions, resolve conflicts and prepare the pull request at the joined revision. Open a pull request also for a task with no changes.
+   When you open or reuse the pull request, use its GitHub response to give a `pull_request` object with `repository`, `number`, `repository_id` from `base.repo.id`, and `pull_id` from `id`.
+   When authorized to push without a pull request, report the full pushed commit and omit `pull_request`.

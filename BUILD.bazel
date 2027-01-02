@@ -803,12 +803,35 @@ tool_harness_test(
         ".github/scripts/release-pack-decision.sh",
         ".github/scripts/release-plan.sh",
         ".github/scripts/release-rollback-target.sh",
+        ".github/scripts/scenario-junit.sh",
     ],
     tools = [
         "changie",
         "git",
         "jq",
         "tar",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "release_plan_envoy_infra_test",
+    size = "small",
+    src = ".github/scripts/release-plan-envoy-infra.test.sh",
+    data = [
+        ".github/envoy-infra-targets.json",
+        ".github/release-version-args.json",
+        ".github/scripts/release-bump.sh",
+        ".github/scripts/release-plan.sh",
+        ".github/scripts/release-plan-envoy-infra.sh",
+        ".github/scripts/release-push.sh",
+        ".github/scripts/release-version-args.jq",
+        ".github/scripts/scenario-junit.sh",
+    ],
+    tools = [
+        "changie",
+        "git",
+        "jq",
     ],
 )
 
@@ -833,6 +856,7 @@ _RELEASE_PROGRAMS = {
         "//packages/envoy/cmd/cipher",
         "//packages/envoy/cmd/cipher-helper",
         "//packages/envoy/cmd/dispatch-grant",
+        "//packages/envoy/cmd/envoy-follow",
         "//packages/envoy/cmd/listener",
         "//packages/envoy/cmd/merge-bot-check",
     ],
@@ -864,6 +888,7 @@ harness_test(
     data = [
         ".github/release-version-args.json",
         ".github/scripts/release-build-agent-secrets.sh",
+        ".github/scripts/release-build-envoy-follow.sh",
         ".github/scripts/release-build-legion.sh",
         ".github/scripts/release_paths_test.py",
         ".github/workflows/dispatch-grant-backfill.yaml",
@@ -1065,6 +1090,7 @@ _PACK_CONTENT_TOOLS = [
         size = "small",
         src = ".github/scripts/release-pack-content-test.sh",
         args = ["release_pack_content_test." + case],
+        cacheable = True,
         checkout = True,
         data = _PACK_CONTENT_DATA,
         tags = [

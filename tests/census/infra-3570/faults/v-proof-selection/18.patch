@@ -1,0 +1,13 @@
+Fault: driver-junit.py publishes the reports that exist and passes a run whose listed case left no report, so a retained proof target whose case was cut off reads as a successful partial run
+Expect: AssertionError: 0 == 0
+diff --git a/scripts/e2e/lib/driver-junit.py b/scripts/e2e/lib/driver-junit.py
+index 87da0243f5d6..0ef4e0b97d39 100644
+--- a/scripts/e2e/lib/driver-junit.py
++++ b/scripts/e2e/lib/driver-junit.py
+@@ -42,5 +42,5 @@ def publish(directory, output, status):
+         print(f"driver report: {stray} is the report of a run that cases.txt does not name", file=sys.stderr)
+         incomplete = True
+-    if incomplete and not status:
++    if False and incomplete and not status:
+         return 1
+     if len(result):

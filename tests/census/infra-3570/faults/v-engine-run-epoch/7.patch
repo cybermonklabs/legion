@@ -1,0 +1,11 @@
+Fault: the launcher stops the agent but no longer ends the background jobs that left its group, and still answers that nothing of the run is left, so a replacement may start while the original job writes
+Expect: the launcher answered that the run has ended, and .+ of its .+ processes are alive
+diff --git a/packages/daemon/internal/launcher/launcher.go b/packages/daemon/internal/launcher/launcher.go
+index 64875938f7b..a46b2471bff 100644
+--- a/packages/daemon/internal/launcher/launcher.go
++++ b/packages/daemon/internal/launcher/launcher.go
+@@ -1750,3 +1750,3 @@ func (m *manager) endScopeLocked(generation uint64) error {
+ 	if m.cfg.ReapOrphans {
+-		err = m.guard.endBelow(func() error { return takeOrphans([]*manager{m}, m.guard) })
++		err = nil
+ 	} else {

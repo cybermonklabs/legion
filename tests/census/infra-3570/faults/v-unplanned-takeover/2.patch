@@ -1,0 +1,13 @@
+Fault: the daemon treats an admitted issue whose plan task an outside team holds as unplanned and selects its default plan before the holder selects one
+Expect: holds the plan task and no plan is selected, the daemon decided .*want no default plan and no launch
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index 09948584c171..a84286888b4e 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -4206,5 +4206,5 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
+ 		Closed:         closed,
+ 		Admitted:       local.admitted,
+-		Selected:       snapshot.Plan != nil && !passedOver || snapshot.PlanTask != nil && snapshot.PlanTask.TeamRun != "" && snapshot.PlanTask.TeamRun != team,
++		Selected:       snapshot.Plan != nil && !passedOver,
+ 		DefaultBlocked: releasingPlan || origin != nil && origin.Kind != "issue" && snapshot.OpeningPullRequest == nil || awaitingIssueAnswer(snapshot, now),
+ 		TeamRun:        team,

@@ -1,0 +1,10 @@
+Fault: a retry of the whole project lets the tries of only one held issue go on
+Expect: \[LEGION-210 OTHER-7\] stay stopped, want \[OTHER-7\]
+diff --git a/packages/daemon/internal/api/issueretry.go b/packages/daemon/internal/api/issueretry.go
+index dd76da714d0..88af8a653e5 100644
+--- a/packages/daemon/internal/api/issueretry.go
++++ b/packages/daemon/internal/api/issueretry.go
+@@ -74,2 +74,3 @@ func (s *server) letPodTriesGoOn(ctx context.Context, issue string, by supervise
+ 		}
++		asked = asked[:min(len(asked), 1)]
+ 	}

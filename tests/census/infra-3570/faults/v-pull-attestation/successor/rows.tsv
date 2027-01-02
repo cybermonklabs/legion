@@ -1,0 +1,5 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+b5774a709fc1071f678e48ef778da7379e4287f55153714fe6f499f7137990f4	bazel	//packages/daemon/internal/daemon:native_pull_attestation_live_test	TestNativeReviewPublishesTheAssignedPullAttestationLive	-	treatment	-	-
+b5774a709fc1071f678e48ef778da7379e4287f55153714fe6f499f7137990f4	bazel	//packages/daemon/internal/daemon:native_pull_attestation_live_test	TestNativeReviewPublishesTheAssignedPullAttestationLive	pull-2	control	1	tests/census/infra-3570/faults/v-pull-attestation/successor/1.patch
+b5774a709fc1071f678e48ef778da7379e4287f55153714fe6f499f7137990f4	bazel	//packages/daemon/internal/daemon:native_pull_attestation_live_test	TestNativeReviewPublishesTheAssignedPullAttestationLive	pull-1	control	2	tests/census/infra-3570/faults/v-pull-attestation/successor/2.patch
+b5774a709fc1071f678e48ef778da7379e4287f55153714fe6f499f7137990f4	bazel	//packages/daemon/internal/daemon:native_pull_attestation_live_test	TestNativeReviewPublishesTheAssignedPullAttestationLive	pull-1,pull-2	control	11	tests/census/infra-3570/faults/v-pull-attestation/successor/11.patch

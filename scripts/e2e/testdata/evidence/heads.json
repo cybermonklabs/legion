@@ -1,0 +1,12 @@
+{
+  "cybermonklabs/legion#41": {
+    "head": "cccccccccccccccccccccccccccccccccccccccc",
+    "state": "OPEN",
+    "branch": "example"
+  },
+  "cybermonklabs/legion#42": {
+    "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "state": "CLOSED",
+    "branch": "second"
+  }
+}

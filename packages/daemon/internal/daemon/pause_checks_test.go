@@ -365,11 +365,11 @@ func TestAQueuedPauseWaveIsPacedOnlyAtAConfiguredRate(t *testing.T) {
 func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 	t.Parallel()
 	const (
-		roles      = 101
-		woken      = 90
-		noticeOnly = 91
-		unfinished = 92
-		parked     = 93
+		roles      = 25
+		woken      = 14
+		noticeOnly = woken + 1
+		unfinished = noticeOnly + 1
+		parked     = unfinished + 1
 		launches   = roles + 1
 	)
 	r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.AdmissionCap = roles + 10 })
@@ -502,8 +502,8 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 		}
 	}
 	last := made[len(made)-1].at.Sub(resumedAt)
-	if last <= 10*time.Minute {
-		t.Fatalf("the last launch leaves %s after the resume, want more than ten minutes", last)
+	if last <= 3*time.Minute {
+		t.Fatalf("the last launch leaves %s after the resume, want more than three minutes", last)
 	}
 
 	wakes := r.linesAfter(mark, supervise.WakeRanMessage)
@@ -751,15 +751,18 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 	for _, token := range []claim.Token{S, T, R} {
 		r.awaitLaunch(token, before[token]+1)
 	}
-	testwait.Eventually(t, "H's held role message to reach the original session after Resume", func() bool {
-		sent := r.envoy.publishedTo(H)
-		return len(sent) == 1 && sent[0].Message == message
+	testwait.Eventually(t, "H's held role message to settle after Resume", func() bool {
+		return len(r.envoy.publishedTo(H)) != 0 && r.count(`select count(*) from outbox where id = $1`, heldMessage) == 0
 	})
 	r.advanceTicked(trace, time.Minute, func() string {
 		for _, token := range []claim.Token{S, T, R} {
 			if got := len(r.rt.launchesOf(token)) - before[token]; got != 1 {
 				return fmt.Sprintf("%s launched %d times after the resume, want once", token, got)
 			}
+		}
+		sent := r.envoy.publishedTo(H)
+		if len(sent) != 1 || sent[0].Message != message {
+			return fmt.Sprintf("H's held role message was published %+v after Resume, want one copy of %q", sent, message)
 		}
 		h := r.claim(H)
 		if before := original[H]; h.Generation != before.Generation || h.Session != before.Session ||

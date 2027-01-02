@@ -1,0 +1,11 @@
+Fault: Dispatch records the plan holder's notice as only queued, with no receipt from the live session the listener delivered it to
+Expect: the plan holder did not receive the notice: \{.*State:queued
+diff --git a/packages/envoy/internal/dispatch/api/conversations/resolved_delivery.go b/packages/envoy/internal/dispatch/api/conversations/resolved_delivery.go
+index d94be6295161..8f55880c5cad 100644
+--- a/packages/envoy/internal/dispatch/api/conversations/resolved_delivery.go
++++ b/packages/envoy/internal/dispatch/api/conversations/resolved_delivery.go
+@@ -227,3 +227,3 @@ func sendAnswer(d resolvedDelivery, send dispatchenvoy.SendResult, err error) Se
+ 	}
+-	queued := send.State == dispatchenvoy.SendStateStopped
++	queued := send.State != dispatchenvoy.SendStateConnected
+ 	destination := "session"

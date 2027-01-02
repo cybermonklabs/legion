@@ -4,6 +4,7 @@
 import {
   discardPending,
   dismissBanner,
+  offerReload,
   openWithFloats,
   openWithRefusedMoves,
   refuseChanges,
@@ -223,7 +224,7 @@ async function withTable(
     const page = await context.newPage();
     await routeFloats(page, refused);
     await page.goto("/projects/CORE/issues");
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await offerReload(page);
     await read(page, refused, other);
   } finally {
     await context.close();
@@ -699,7 +700,7 @@ const TABLE_END: MomentEnd = {
   last: '[data-testid="issues-table-scroll"] [data-issue-row]',
 };
 
-const CONVERSATION_END: MomentEnd = { box: null, last: '[data-turn^="message:"]' };
+const CONVERSATION_END: MomentEnd = { box: null, last: '[data-turn^="comment:"]' };
 
 const CHORD_INDICATOR = '[data-testid="chord-indicator"]';
 

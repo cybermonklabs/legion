@@ -1,0 +1,16 @@
+Fault: A fresh workspace, as on the replacement pod, no longer adopts the issue branch that only the remote has and starts at the default branch, so the replacement loses the pushed work.
+Expect: the workspace does not hold the branch the remote already had
+diff --git a/packages/daemon/internal/workspace/bookmark.go b/packages/daemon/internal/workspace/bookmark.go
+index c2cd0497c1ae..bda2034c3fd1 100644
+--- a/packages/daemon/internal/workspace/bookmark.go
++++ b/packages/daemon/internal/workspace/bookmark.go
+@@ -58,3 +58,3 @@ func addWorkspace(ctx context.Context, run Runner, workspace Workspace, log func
+ 		revision = local.added[0]
+-	case origin.present:
++	case origin.present && workspace.TaskCopy:
+ 		if _, err := runCheckedOnClone(ctx, run, cloneDir, "bookmark", "track", originRow(workspace.Bookmark)); err != nil {
+@@ -229,3 +229,3 @@ func baseCommit(ctx context.Context, run Runner, workspace Workspace) (string, e
+ 			branch, workspace.Clone, remote, origin.added[0], workspace.Dir, wayOut(workspace.Clone, "bookmark", "set", jjString(branch), "-r", jjrevset.Origin(branch)))
+-	case origin.present:
++	case origin.present && workspace.TaskCopy:
+ 		return "", fmt.Errorf("Bookmark %s is not tracked in the shared clone %s, where %s is at %s untracked; workspace %s was not created. Track it: %s, and the next provisioning starts there",

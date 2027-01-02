@@ -1,0 +1,16 @@
+Fault: the Legion family's release arguments track the provider's AWS pin (packages/envoy/infra/aws-provider/pins.json) as a path and a runtime patch path, so a provider-only change gives Legion a release request; the version the base already requests hides it in the merged plan
+Expect: FAIL: every_other_release_family_keeps_its_base_plan: the change's own request for legion, past the base's request, is none: expected the plan skip=true superseded=false version= previous=1.0.1
+diff --git a/.github/release-version-args.json b/.github/release-version-args.json
+index 2ce6f51c24ee..172f38c68b68 100644
+--- a/.github/release-version-args.json
++++ b/.github/release-version-args.json
+@@ -196,3 +196,4 @@
+       ".github/go-release-targets.json",
+-      ".codex-pin"
++      ".codex-pin",
++      "packages/envoy/infra/aws-provider/pins.json"
+     ],
+@@ -200,2 +201,3 @@
+       "packages/daemon/",
++      "packages/envoy/infra/aws-provider/pins.json",
+       "packages/daemon/internal/prompts/roles/",

@@ -1,0 +1,16 @@
+Fault: Dispatch's attestation list leaves out every record that names a pull request, so a trial shows only the protected delivery and the successful close
+Expect: timed out waiting for the daemon's named pull attestation in Dispatch
+diff --git a/packages/envoy/internal/dispatch/api/issues/attestations.go b/packages/envoy/internal/dispatch/api/issues/attestations.go
+index db1d0b5815a8..f4a35c395ae0 100644
+--- a/packages/envoy/internal/dispatch/api/issues/attestations.go
++++ b/packages/envoy/internal/dispatch/api/issues/attestations.go
+@@ -184,2 +184,9 @@ func (s *Server) listIssueAttestations(w http.ResponseWriter, r *http.Request) {
+ 		}
++		kept := attestations[:0]
++		for _, attestation := range attestations {
++			if attestation.PullRequest == nil {
++				kept = append(kept, attestation)
++			}
++		}
++		attestations = kept
+ 		answer.Issue = key

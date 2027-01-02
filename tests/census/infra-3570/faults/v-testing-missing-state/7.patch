@@ -1,0 +1,13 @@
+Fault: Return the task on the other failure early: a failed check decides the report while another applicable check has no decisive state
+Expect: inconclusive history owed \[\], want one owner message identifying
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go b/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
+index d227090afa8b..d801f46b82b8 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
+@@ -385,5 +385,5 @@ func (w *TaskWorkflow) testingDecision(a *TaskAttempt, placement *report.Placeme
+ 	})
+ 	result.Traced = !unownedFailure && !unownedOpen
+-	if !bound || !scopeKnown || waiting {
++	if !bound || !scopeKnown || waiting && !failed {
+ 		return report.TaskWaiting, serial, result
+ 	}

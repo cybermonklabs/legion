@@ -1,0 +1,13 @@
+Fault: a dependent of a separately merging producer becomes ready when the producer's pull request merges into any branch, not only the protected base
+Expect: eligibility and delivery after observed merge are true/false, want false.*Base:integration
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+index 426c680b647..17a5fc46f5a 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -625,5 +625,5 @@ func (w *TaskWorkflow) CurrentInputs(task PlanTask) ([]AttemptInput, bool) {
+ 			return false
+ 		}
+-		if w.needsTaskDelivery(task, *p) && !a.Delivered {
++		if pull := w.DeliveryPull(a); w.needsTaskDelivery(task, *p) && !a.Delivered && (pull == nil || pull.State != "merged") {
+ 			return false
+ 		}

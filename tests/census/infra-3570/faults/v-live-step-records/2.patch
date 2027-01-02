@@ -1,0 +1,15 @@
+Fault: the steps read of an issue (GET /api/v2/issues/{key}/step-tasks, whose native part is IssueNativeSteps) leaves out an attempt whose report failed, so the failed first review is missing from dispatch steps
+Expect: missing ended review attempt 1 \(failed\)
+diff --git a/packages/envoy/internal/dispatch/workflowstore/native_steps.go b/packages/envoy/internal/dispatch/workflowstore/native_steps.go
+index 30e0fff01260..1b03adba2181 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/native_steps.go
++++ b/packages/envoy/internal/dispatch/workflowstore/native_steps.go
+@@ -76,7 +76,7 @@ func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans
+ 				passes[slot.ID] = pass
+ 			}
+ 		}
+-		if attempt.Step != nil && w.attemptVisible(attempt, visible) {
++		if attempt.Step != nil && w.attemptVisible(attempt, visible) && w.byAttempt[attempt.ID].decision != report.TaskFail {
+ 			step := *attempt.Step
+ 			key := nativeStepOrdinal{step.Generation, step.Task, step.Kind}
+ 			ordinals[key]++

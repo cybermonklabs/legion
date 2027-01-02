@@ -1,0 +1,12 @@
+Fault: a daemon restart forgets the answered failures that a task met before the crash, and whether its notice was told, so the failure observed before the Dispatch notice is dropped
+Expect: the pending task counts 0 answered failures, told false; want 2, told false
+diff --git a/packages/daemon/internal/supervise/machine.go b/packages/daemon/internal/supervise/machine.go
+index bdf104fb852..38b238aa1e6 100644
+--- a/packages/daemon/internal/supervise/machine.go
++++ b/packages/daemon/internal/supervise/machine.go
+@@ -774,2 +774,5 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
+ 	m.build(c, doubtEventRestart)
++	if p := m.claim.Pending; p != nil {
++		p.AnsweredFailures, p.AnsweredTold = 0, false
++	}
+ 	if p := c.Pending; c.State == StateIdle && p != nil && p.Relaunch() && p.Ran {

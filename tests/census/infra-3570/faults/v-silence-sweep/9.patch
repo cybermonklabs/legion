@@ -1,0 +1,16 @@
+Fault: Give each new incomplete work turn its own question even without an intervening wait
+Expect: the program got 4 prompts, want 3
+diff --git a/packages/daemon/internal/agentrun/open_task.go b/packages/daemon/internal/agentrun/open_task.go
+index 9e674635239..2443f338bf5 100644
+--- a/packages/daemon/internal/agentrun/open_task.go
++++ b/packages/daemon/internal/agentrun/open_task.go
+@@ -163,3 +163,3 @@ func (r *runner) questionID(t *turn, open journal.Launch, requests []savedReques
+ 	switch {
+-	case open.Attempt == "" && strings.HasPrefix(t.message, questionKey):
++	case strings.HasPrefix(t.message, questionKey):
+ 		return t.message
+@@ -168,3 +168,3 @@ func (r *runner) questionID(t *turn, open journal.Launch, requests []savedReques
+ 	}
+-	id := fmt.Sprintf("%s%s/%d", questionKey, open.Attempt, open.Number)
++	id := fmt.Sprintf("%s%s/%d/%s", questionKey, open.Attempt, open.Number, t.id)
+ 	for _, request := range slices.Backward(requests) {

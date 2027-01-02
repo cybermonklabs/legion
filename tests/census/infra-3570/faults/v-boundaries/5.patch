@@ -1,0 +1,13 @@
+Fault: the holder of the child's own task (claim and works_step on the child) gets the managing parent architect's status rights, so task custody alone parks the child
+Expect: ; want 403 STATUS_WRITE_NOT_PERMITTED naming "only a person or the project.s controller"
+diff --git a/packages/envoy/internal/dispatch/api/core/issue_status_rights.go b/packages/envoy/internal/dispatch/api/core/issue_status_rights.go
+index 0496ac42a7d1..092a4a3a96ce 100644
+--- a/packages/envoy/internal/dispatch/api/core/issue_status_rights.go
++++ b/packages/envoy/internal/dispatch/api/core/issue_status_rights.go
+@@ -39,5 +39,5 @@ cross join lateral (
+ 		bool_or(c.depth = 1 and h.daemon_proven) as proven_parent
+ 	from chain c join issue_role_session_holders h on h.issue_key = c.key
+-	where c.depth between 1 and root.depth and h.session = $4 and h.role = $5
++	where c.depth between 0 and root.depth and h.session = $4 and (h.role = $5 or c.depth = 0 and h.works_step)
+ ) holder`
+ 

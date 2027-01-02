@@ -111,6 +111,10 @@ TOOLS = {
     "docker_compose_2_12_2": struct(files = {"DOCKER_COMPOSE_2_12_2": "//bazel/tools:docker_compose_2_12_2"}),
     "docker_compose_2_40_3": struct(files = {"DOCKER_COMPOSE_2_40_3": "//bazel/tools:docker_compose_2_40_3"}),
     "envoy_stack": struct(files = {"LEGION_ENVOY_STACK_BIN": "//packages/envoy:envoy_stack_binaries"}),
+    "failed_history_producer": struct(
+        files = {"LEGION_TEST_FAILED_HISTORY_PRODUCER": "//packages/daemon/internal/daemon:rig_binary"},
+        requires = ["jj"],
+    ),
     "gh": struct(path = ["//bazel/tools:gh"], files = {"LEGION_TEST_GH": "//bazel/tools:gh"}),
     "git": struct(
         path = ["//bazel/tools:git"],

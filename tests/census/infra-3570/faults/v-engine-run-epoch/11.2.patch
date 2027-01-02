@@ -1,0 +1,11 @@
+Fault: a stop reply counts as the launcher's own drained report, so a replacement may start while the original run's remaining work still awaits its cleanup
+Expect: the successful stop reply was mistaken for a native scope observation
+diff --git a/packages/daemon/internal/launcherconn/launchers.go b/packages/daemon/internal/launcherconn/launchers.go
+index 374b9de73982..4486b43cca1b 100644
+--- a/packages/daemon/internal/launcherconn/launchers.go
++++ b/packages/daemon/internal/launcherconn/launchers.go
+@@ -323,3 +323,3 @@ func (d *Launchers) NativeScopeEnded(token claim.Token, podUID string, generatio
+ 	// Only the launcher's own drained state proves the native generation ended.
+-	state := session.reported
++	state := session.state
+ 	if session.closed {

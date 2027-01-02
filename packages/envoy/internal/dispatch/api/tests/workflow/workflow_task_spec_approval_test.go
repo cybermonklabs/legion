@@ -19,6 +19,111 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+func TestSelectedTaskTakesOnlyAPersonsDesignApprovalOrItsCarry(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, actor, kind string
+		carry             bool
+		want              int
+	}{
+		{name: "a person", actor: `{"kind":"user","id":"smoke"}`, kind: "person", want: http.StatusOK},
+		{name: "a person with no kind key", actor: `{"kind":"user","id":"smoke"}`, want: http.StatusOK},
+		{name: "a carry of a person's approval", actor: `{"kind":"user","id":"smoke"}`, kind: "person", carry: true, want: http.StatusOK},
+		{name: "a session", actor: `{"kind":"session","id":"session-architect"}`, kind: "person", want: http.StatusConflict},
+		{name: "an App", actor: `{"kind":"github_app","id":"legion-implement"}`, kind: "person", want: http.StatusConflict},
+		{name: "system", actor: `{"kind":"system","id":"document-settlement"}`, kind: "person", want: http.StatusConflict},
+		{name: "the empty kind of a shared token", actor: `{"id":"shared-token"}`, kind: "person", want: http.StatusConflict},
+		{name: "an approval naming nobody", actor: `{}`, kind: "person", want: http.StatusConflict},
+		{name: "a user with an empty id", actor: `{"kind":"user","id":""}`, kind: "person", want: http.StatusConflict},
+		{name: "a plan review", actor: `{"kind":"user","id":"smoke"}`, kind: "plan_review", want: http.StatusConflict},
+		{name: "a carry of a plan review", actor: `{"kind":"user","id":"smoke"}`, kind: "plan_review", carry: true, want: http.StatusConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewTaskWorkflowRig(t)
+			apitest.AssignIssue(t, rig.Handler, rig.Issue.Key, "alice")
+			apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{model.GatedStepSpec})
+			testserver.WriteTaskApprovalSpec(t, rig, rig.Issue, 2, "Read the archived entries.")
+			keys := selectTaskApprovalPlan(t, rig, []taskApprovalFixture{{
+				id: "work", serves: "dispatch://" + rig.Issue.Key + "/spec#b-limit@v2",
+			}})
+
+			team := uuid.NewString()
+			before := takeTaskApprovalFixture(t, rig, "work", keys["work"], team)
+			apitest.WantStatus(t, "take without a review of the pinned requirement", before, http.StatusConflict)
+			const insertReview = `insert into artifact_reviews (artifact_id, version, state, actor, kind, carries_version)
+				values ($1::uuid, $2, 'approved', $3::jsonb, $4, $5)`
+			switch {
+			case tc.kind == "":
+				apitest.SeedExec(t, rig.Database, "approval stored before review kinds",
+					`insert into artifact_reviews (artifact_id, version, state, actor) values ($1::uuid, 2, 'approved', $2::jsonb)`,
+					rig.Issue.Document, tc.actor)
+			case tc.carry:
+				apitest.SeedExec(t, rig.Database, "source of the carried approval", insertReview, rig.Issue.Document, 1, tc.actor, tc.kind, nil)
+				apitest.SeedExec(t, rig.Database, "carried approval of the pinned version", insertReview, rig.Issue.Document, 2, tc.actor, tc.kind, 1)
+			default:
+				apitest.SeedExec(t, rig.Database, "approval of the pinned version", insertReview, rig.Issue.Document, 2, tc.actor, tc.kind, nil)
+			}
+
+			got := takeTaskApprovalFixture(t, rig, "work", keys["work"], team)
+			if got.Code != tc.want {
+				t.Fatalf("selected task take with %s = HTTP %d, want HTTP %d: %s", tc.name, got.Code, tc.want, got.Body)
+			}
+			if tc.want == http.StatusConflict {
+				if _, reason := testserver.RefusalOf(t, got); !strings.Contains(reason, "still needs its spec approval") {
+					t.Fatalf("take with %s was refused for %q, want a Spec approval hold", tc.name, reason)
+				}
+				if view := rig.Snapshot(t); len(view.Attempts) != 0 {
+					t.Fatalf("take with %s persisted attempts: %+v", tc.name, view.Attempts)
+				}
+				return
+			}
+			grant := apitest.DecodeBody[apitest.TaskTakeResult](t, got)
+			if grant.Attempt == "" || grant.TeamRun != team {
+				t.Fatalf("take with %s granted %+v, want a new attempt for %s", tc.name, grant, team)
+			}
+		})
+	}
+}
+
+func TestSelectedTaskWaitsForFirstApprovalOfItsCitedSpecVersion(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	apitest.AssignIssue(t, rig.Handler, rig.Issue.Key, "alice")
+	apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{model.GatedStepSpec})
+	testserver.WriteTaskApprovalSpec(t, rig, rig.Issue, 2, "Return two archive entries.")
+	keys := selectTaskApprovalPlan(t, rig, []taskApprovalFixture{{
+		id: "work", serves: "dispatch://" + rig.Issue.Key + "/spec#b-limit@v2",
+	}})
+	taskKey := keys["work"]
+	request := apitest.RequestApproval(t, rig.Handler, rig.Issue.Document)
+	if request.ID == "" || request.Approval.RequestedVersion != 2 || request.Approval.Approved != nil {
+		t.Fatalf("the first approval request must name the cited Spec v2: %+v", request)
+	}
+	if open := testserver.ReadBlockAsk(t, rig.Handler, request.ID); open.State != "open" || open.WaitingOn != "human" {
+		t.Fatalf("the first approval request must be open and waiting for a person: %+v", open)
+	}
+	if reviews := apitest.ListReviews(t, rig.Handler, rig.Issue.Document); len(reviews) != 0 {
+		t.Fatalf("the cited Spec already has reviews before its first approval: %+v", reviews)
+	}
+
+	team := uuid.NewString()
+	testserver.FrozenRefuseEarlyTake(t, rig, team, taskKey, "first-cited-approval", "the first request for the cited Spec v2 is still open")
+
+	apitest.AnswerDecisionBlock(t, rig.Handler, request.ID, "alice", []string{"Approve"}, "", nil)
+	if answered := testserver.ReadBlockAsk(t, rig.Handler, request.ID); answered.State != "answered" ||
+		answered.Answer == nil || answered.Answer.User != "alice" {
+		t.Fatalf("the first approval request must record Alice's answer: %+v", answered)
+	}
+	if reviews := apitest.ListReviews(t, rig.Handler, rig.Issue.Document); len(reviews) != 1 ||
+		reviews[0].Version != 2 || reviews[0].State != "approved" || reviews[0].Kind != "person" ||
+		reviews[0].Actor.Kind != "user" || reviews[0].Actor.ID != "alice" || reviews[0].CarriesVersion != nil ||
+		reviews[0].AskID == nil || *reviews[0].AskID != request.ID {
+		t.Fatalf("the cited Spec must record one first personal approval of v2 through %s: %+v", request.ID, reviews)
+	}
+	testserver.FrozenConfirmImplementer(t, rig, team, taskKey)
+}
+
 func TestFrozenApprovedVersionSelectedTaskBasis(t *testing.T) {
 	t.Parallel()
 	parent := testserver.NewTaskWorkflowRig(t)
@@ -32,7 +137,7 @@ func TestFrozenApprovedVersionSelectedTaskBasis(t *testing.T) {
 	rig := testserver.TaskWorkflowRig{RouteTour: parent.RouteTour, Issue: child, Daemon: parent.Daemon}
 	foreign := parent.Issue
 	apitest.WantStatus(t, "publish the child's independent Spec hold",
-		rig.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]any{
+		rig.Call(t, http.MethodPatch, "", rig.Daemon, map[string]any{
 			"design_gates": []map[string]any{{"step": "spec", "artifact_id": child.Document, "holds": true}},
 		}), http.StatusOK)
 	gates := testserver.RecordedDesignGates(t, rig.Handler, child.Key)
@@ -171,7 +276,7 @@ func TestFrozenApprovedVersionNamedCitationKeepsPublishedSpecHold(t *testing.T) 
 	apitest.AssignIssue(t, rig.Handler, rig.Issue.Key, "alice")
 	testserver.WriteTaskApprovalSpec(t, rig, rig.Issue, 2, "Limit the scope of the archive reader.")
 	apitest.WantStatus(t, "hold implementation on its separately required primary Spec",
-		rig.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]any{
+		rig.Call(t, http.MethodPatch, "", rig.Daemon, map[string]any{
 			"design_gates": []map[string]any{{"step": "spec", "artifact_id": rig.Issue.Document, "holds": true}},
 		}), http.StatusOK)
 	gates := testserver.RecordedDesignGates(t, rig.Handler, rig.Issue.Key)

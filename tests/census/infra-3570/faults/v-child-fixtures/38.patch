@@ -1,0 +1,13 @@
+Fault: A held role message publishes a second copy with a fresh key after Resume
+Expect: H's held role message was published .* after Resume, want one copy
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -3292,6 +3292,7 @@
+ 	if err != nil {
+ 		return fmt.Errorf("publish %s's message to role %s: %w", row.Issue, payload.Role, err)
+ 	}
++	_, _ = r.notices.Publish(ctx, notify.RoleTopicPrefix+payload.Role, payload.Body, payload.Body, record.OutboxPublishKey(row.ID, row.CreatedAt)+":duplicate")
+ 	if target.Attempt != "" {
+ 		return finishTaskNotice(row, target)
+ 	}

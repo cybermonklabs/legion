@@ -1,0 +1,51 @@
+Fault: the report that messages reach the session again ends its converted wait as interrupted before any next turn starts
+Expect: after delivery, before the next turn the wait has the ends \["interrupted"\], want \[\]
+diff --git a/packages/daemon/internal/daemon/task_wait.go b/packages/daemon/internal/daemon/task_wait.go
+index 19c03ce09ae4..bc7733a1b90f 100644
+--- a/packages/daemon/internal/daemon/task_wait.go
++++ b/packages/daemon/internal/daemon/task_wait.go
+@@ -83,2 +83,36 @@ func (w *workflowRuntime) endTaskWaits(ctx context.Context, snapshot dispatch.Wo
+ 
++// endTaskWaitsAtDelivery ends each standing wait of the session as interrupted once messages reach it again.
++func (w *workflowRuntime) endTaskWaitsAtDelivery(ctx context.Context, session string) {
++	client, ok := w.dispatch.(dispatch.TaskWaitClient)
++	if !ok || w.agentRuns == nil {
++		return
++	}
++	_, registry, _ := w.agentRuns.held()
++	if registry == nil {
++		return
++	}
++	for token, run := range registry.Runs() {
++		launches, err := w.bootStore.TaskProcessLaunches(ctx, token, run.Generation)
++		if err != nil {
++			continue
++		}
++		for _, launch := range launches {
++			if launch.Session != session || launch.EndedAt != nil {
++				continue
++			}
++			snapshot, err := client.WorkflowSnapshot(ctx, launch.Issue)
++			if err != nil {
++				continue
++			}
++			for _, taskWait := range snapshot.TaskWaits() {
++				if taskWait.Current && taskWait.Session == session && taskWait.Task == launch.Task &&
++					taskWait.Attempt == launch.Attempt && taskWait.Launch == launch.Launch {
++					_, _ = client.EndTaskWait(ctx, launch.Issue, taskWait.ID,
++						report.TaskWaitEnd{TaskWaitProof: launch.TaskWaitProof(), EndReason: report.WaitEndInterrupted})
++				}
++			}
++		}
++	}
++}
++
+ // endTaskWaitThatIsOver ends a standing wait whose agent has started a turn since the turn that declared it, or is gone. An
+diff --git a/packages/daemon/internal/daemon/taskway_notice.go b/packages/daemon/internal/daemon/taskway_notice.go
+index 95947c281847..dc3ce0d51232 100644
+--- a/packages/daemon/internal/daemon/taskway_notice.go
++++ b/packages/daemon/internal/daemon/taskway_notice.go
+@@ -181,2 +181,3 @@ func (h noticeEvents) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact) (in
+ 			again = func(n *taskwayNotices) { n.reached(fact.Session, fact.At) }
++			pg.OnCommit(ctx, func() { h.w.endTaskWaitsAtDelivery(context.WithoutCancel(ctx), fact.Session) })
+ 		}

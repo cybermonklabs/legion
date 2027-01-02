@@ -1,0 +1,8 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+89abb96080890dbae46ae8641eb89ad00343e98ad27d9c799ecc12ab44e62340	bazel	//packages/daemon/internal/daemon:daemon_test_shard_68	TestTheBootMakesDueTheStartsTheProjectReleaseHeldAndNoOtherHeldRow	-	treatment	-	-
+89abb96080890dbae46ae8641eb89ad00343e98ad27d9c799ecc12ab44e62340	bazel	//packages/daemon/internal/daemon:daemon_test_shard_68	TestProjectReleaseHoldsEveryLaunchCheck	-	treatment	-	-
+89abb96080890dbae46ae8641eb89ad00343e98ad27d9c799ecc12ab44e62340	bazel	//packages/daemon/internal/daemon:daemon_test_shard_68	TestProjectReleaseHoldsADeliveryAndANoticeUntilTheNextBoot	-	treatment	-	-
+89abb96080890dbae46ae8641eb89ad00343e98ad27d9c799ecc12ab44e62340	bazel	//packages/daemon/internal/daemon:daemon_test_shard_68	TestAProjectReleasesFinishStartsWhatItHeldAtOnceAndOnce	-	treatment	-	-
+89abb96080890dbae46ae8641eb89ad00343e98ad27d9c799ecc12ab44e62340	bazel	//packages/daemon/internal/daemon:daemon_test_shard_68	TestAnEarlierReleasesFinishLeavesTheNewerReleasesPause	-	treatment	-	-
+89abb96080890dbae46ae8641eb89ad00343e98ad27d9c799ecc12ab44e62340	bazel	//packages/daemon/internal/daemon:daemon_test_shard_68	TestAMissedReleaseFinishIsSeenAfterAStreamGapAndAfterARestart	-	treatment	-	-
+89abb96080890dbae46ae8641eb89ad00343e98ad27d9c799ecc12ab44e62340	bazel	//packages/daemon/internal/daemon:daemon_test_shard_68	TestAnEarlierReleasesFinishLeavesTheNewerReleasesPause	-	control	1	tests/census/infra-3570/faults/v-engine-release-episode/1.patch

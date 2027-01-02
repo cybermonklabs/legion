@@ -1,0 +1,27 @@
+Fault: Treat a settled all-cancelled selection as absent when scheduling default work.
+Expect: the empty selection started another task
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index d7a27814f84..0516b091c21 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -3691,2 +3691,9 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
+ 			err = w.requestSettledTaskClose(ctx, snapshot)
++			if q := w.taskIssues; q != nil && facts.AllTasksCancelled && facts.Admitted && !facts.DefaultBlocked {
++				time.AfterFunc(time.Second, func() {
++					if err := w.selectDefaultTaskPlan(q.life, plans, snapshot, uint64(max(1, local.generation)), defaults, false); err != nil {
++						w.log.Warn("could not select fallback tasks", "issue", snapshot.Issue, "error", err)
++					}
++				})
++			}
+ 		}
+diff --git a/packages/envoy/internal/dispatch/api/issues/plans.go b/packages/envoy/internal/dispatch/api/issues/plans.go
+index 7eac8b7b7d5..728c8973aaa 100644
+--- a/packages/envoy/internal/dispatch/api/issues/plans.go
++++ b/packages/envoy/internal/dispatch/api/issues/plans.go
+@@ -785,2 +785,6 @@ func heldAttestForms(held, tasks []workflowstore.PlanTask) []workflowstore.PlanT
+ func daemonPassesOverOwnerPlan(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, project, issue string, previous *workflowstore.Plan, input core.PlanRecordInput) (bool, error) {
++	if previous.TaskForm() && previous.Source == workflowstore.PlanSourceOwner && len(previous.Tasks) == 0 &&
++		input.Source != nil && *input.Source == workflowstore.PlanSourceDefault && writer.ProvesProjectDaemon(project) {
++		return true, nil
++	}
+ 	if previous == nil || previous.Source != workflowstore.PlanSourceOwner || !previous.TaskForm() || previous.FixedGroup() ||

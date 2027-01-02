@@ -1,0 +1,15 @@
+Fault: Dispatch lets a writer that is neither a person nor the project's controller remove the legion label: no 403, and the label changes.
+Expect: status=200 body=\{"key":"[A-Z]+-[0-9]+",.*"labels":\["keep"\]
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_status_rights.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_status_rights.go
+index f4eb13c3305..bae70da6202 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_status_rights.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_status_rights.go
+@@ -32,7 +32,7 @@ func checkLegionLabelRemoval(ctx context.Context, q core.Queryer, writer core.Is
+ 	if controller, err := readStatusController(ctx, q, writer, project); err != nil || controller {
+ 		return controller, err
+ 	}
+-	return false, legionLabelRefusal(key)
++	return false, nil
+ }
+ 
+ func legionLabelRefusal(key string) error {

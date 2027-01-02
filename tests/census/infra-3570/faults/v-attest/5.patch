@@ -1,0 +1,11 @@
+Fault: a checker's report that fails A and passes B records a failure of every attested target, so B's pass verdict is dropped and B does not keep its result.
+Expect: the settled test must record only the named input and leave both attempts held
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+index f3210ddc86aa..9ffee2dd894c 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+@@ -41,3 +41,3 @@ func TaskFailureTargets(w *TaskWorkflow, a *TaskAttempt, named []string) ([]stri
+ 	}
+-	return failed, true
++	return targets, true
+ }

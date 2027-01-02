@@ -1,0 +1,11 @@
+Fault: Close drops the original holder while the known job of its retired launch still runs, so custody is released before the job ends.
+Expect: a refused Open or take changed the held release: \{ID:work Key:[^ ]+ .* Attempt: TeamRun: ReleaseID:
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_release.go b/packages/envoy/internal/dispatch/workflowstore/task_release.go
+index 08a5712d7fd..b86e639d897 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_release.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_release.go
+@@ -114,3 +114,3 @@ func (w *TaskWorkflow) CloseTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot,
+ 	if err := tx.QueryRow(ctx, `update workflow_task_slots
+-		set closed_at = clock_timestamp(), release_id = coalesce(nullif($3::text, '')::uuid, gen_random_uuid())
++		set closed_at = clock_timestamp(), attempt = null, release_id = coalesce(nullif($3::text, '')::uuid, gen_random_uuid())
+ 		where issue_key = $1 and task_key = $2 returning closed_at, release_id::text`, w.Issue, slot.Key, releaseID).

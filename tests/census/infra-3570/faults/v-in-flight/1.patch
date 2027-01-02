@@ -1,0 +1,12 @@
+Fault: conversion drops a pending merge: a merge run whose merger has not reported gets no converted merger task
+Expect: the earlier merge became the merger tasks .*, want one converted merger task
+diff --git a/packages/daemon/internal/daemon/task_workflow_import.go b/packages/daemon/internal/daemon/task_workflow_import.go
+index fe222763167..05efb53ee02 100644
+--- a/packages/daemon/internal/daemon/task_workflow_import.go
++++ b/packages/daemon/internal/daemon/task_workflow_import.go
+@@ -459,2 +459,5 @@ func convertTaskWorkflowReadingSteps(issue string, stage store.TaskWorkflowImpor
+ 			case "retro", "merge":
++				if run.Kind == "merge" && run.State == "open" {
++					continue
++				}
+ 				role := "retro"

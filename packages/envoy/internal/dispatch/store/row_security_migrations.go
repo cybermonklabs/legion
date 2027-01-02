@@ -72,7 +72,7 @@ end if;
 `
 
 func contentSQLTables() []string {
-	names := slices.Clone(contentRelations)
+	names := append(slices.Clone(contentRelations), "answer_agreements")
 	for name, table := range droppedTables {
 		if table.Surface == "content" {
 			names = append(names, name)
@@ -346,7 +346,7 @@ var droppedTables = RowSecurityList{
 
 // contentInstalledRegistry is the registry that the installed content stages were rendered from.
 func contentInstalledRegistry() RowSecurityList {
-	classes := beforeLaterStages(beforeDirectPosts(RowSecurityClasses))
+	classes := beforeAgreements(beforeLaterStages(beforeDirectPosts(RowSecurityClasses)))
 	maps.Copy(classes, droppedTables)
 	return classes
 }
@@ -416,7 +416,7 @@ func beforeEventTypes(classes RowSecurityList, kinds ...string) RowSecurityList 
 		ownerless = slices.Concat(ownerless, directPostEventTypes)
 	}
 	events := classes["events"]
-	events.EveryProjectWhen = eventsOfEveryProject(without(judgedEventTypes), without(ownerless))
+	events.EveryProjectWhen = eventsOfEveryProject(without(judgedBeforeCommentActs()), without(ownerless))
 	events.Parents = withRecordParent(events.Parents, without(recordEventTypes))
 	classes["events"] = events
 	return classes
@@ -472,14 +472,14 @@ const milestoneEventsMigration = "20270102002730_events_milestone_judged"
 func RowSecurityMilestoneEventsSQL() (string, error) {
 	const head = "-- " + milestoneEventsMigration + ".up.sql: a milestone record takes the project of the issue in its payload.\n" +
 		"-- This replaces the stamp function and takes no locks on tables.\n"
-	return eventsStampSQL(head, contentNewestRegistry())
+	return eventsStampSQL(head, contentBeforeCommentActs())
 }
 
 // RowSecurityMilestoneEventsDownSQL restores the stamp installed by the reply preview migration.
 func RowSecurityMilestoneEventsDownSQL() (string, error) {
 	const head = "-- Restores events_row_security_stamp as " + replyPreviewKeysMigration + ".up.sql made it.\n" +
 		"-- Run it only once no process serves a build that writes milestone.recorded.\n"
-	return eventsStampSQL(head, beforeEventTypes(contentNewestRegistry(), milestoneRecordType))
+	return eventsStampSQL(head, beforeEventTypes(contentBeforeCommentActs(), milestoneRecordType))
 }
 
 func withRecordParent(parents from, types []string) from {
