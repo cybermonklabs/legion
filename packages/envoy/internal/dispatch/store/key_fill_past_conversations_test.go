@@ -19,7 +19,8 @@ const (
 
 // TestTheFillOfTheReleaseBeforeEndsPastConversations: the key fill of the release before walks the tables of marks while the
 // migrations move the dismissed conversations. Its guard refuses a batch that changes more than the keys of the rows that it
-// walks, and a trigger of ours that ran for a key would change a row of the other table.
+// walks, so none of our triggers may write a row of the other table for a key. Each step stands open here, one that an earlier
+// migration ended too, so that the fill meets the triggers of every table.
 func TestTheFillOfTheReleaseBeforeEndsPastConversations(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -58,6 +59,7 @@ func TestTheFillOfTheReleaseBeforeEndsPastConversations(t *testing.T) {
 		t.Fatal(err)
 	}
 	changeRow(t, database, `update key_fills set started_at = now(), done_at = now() where table_name <> all($1)`, tables)
+	changeRow(t, database, `update key_fills set started_at = null, done_at = null where table_name = any($1)`, tables)
 	unkey(tables...)
 	earlier := leftThrough(RowSecurityClasses, "")
 	fill := holdKeyFillOf(t, database, earlier, slices.DeleteFunc(earlier.keyFills(), func(fill keyFill) bool { return !slices.Contains(tables, fill.table) }))

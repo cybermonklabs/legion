@@ -223,6 +223,7 @@ func TestEveryPageOfMarksIsItsCutOfTheWholeList(t *testing.T) {
 		document, later, deleted           = "0000000d-0000-4000-8000-00000000000a", "0000000d-0000-4000-8000-00000000000b", "0000000d-0000-4000-8000-00000000000c"
 		ask, laterAsk, snoozedAsk          = "0000000e-0000-4000-8000-00000000000a", "0000000e-0000-4000-8000-00000000000b", "0000000e-0000-4000-8000-00000000000c"
 		message, laterMessage, readMessage = "0000000f-0000-4000-8000-00000000000a", "0000000f-0000-4000-8000-00000000000b", "0000000f-0000-4000-8000-00000000000c"
+		unreadMessage                      = "0000000f-0000-4000-8000-00000000000d"
 	)
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	storetest.PastTheTriggers(t, database, "seed the marks",
@@ -244,8 +245,9 @@ func TestEveryPageOfMarksIsItsCutOfTheWholeList(t *testing.T) {
 			('alice', '`+readMessage+`', 'comment', 'ses-a', '2026-01-01T00:00:00Z', null),
 			('bob', '`+message+`', 'comment', 'ses-aa', '2026-01-01T00:00:00Z', now())`)
 	storetest.SeedWithoutTriggers(t, database,
-		`insert into comments (id, direct_session_id, author, body) values ('`+message+`', 'ses-aa', '{"kind":"user","id":"alice"}', 'Ready?')`,
-		`insert into comments (direct_session_id, author, body, reply_to) values ('ses-aa', '{"kind":"session","id":"ses-aa"}', 'Yes.', '`+message+`')`)
+		`insert into comments (id, direct_session_id, author, body) select id::uuid, 'ses-aa', '{"kind":"user","id":"alice"}', 'Ready?'
+			from unnest('{`+message+`,`+unreadMessage+`}'::text[]) id`,
+		`insert into comments (direct_session_id, author, body, reply_to) select 'ses-aa', '{"kind":"session","id":"ses-aa"}', 'Yes.', id from comments`)
 	issueMarks := []string{
 		`{"kind":"issue","id":"MARK-1","pinned":true,"last_read_seq":3,"pinned_items":["event:7"],"seq":5}`,
 		`{"kind":"issue","id":"MARK-2","pinned":false,"last_read_seq":0,"pinned_items":[],"seq":0}`,

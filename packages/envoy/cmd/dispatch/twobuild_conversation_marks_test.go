@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"reflect"
 	"slices"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -25,21 +27,23 @@ const (
 	lastMigrationOfComments = 20270102002800
 )
 
-type conversationsOfAda struct {
+type conversationsOfPerson struct {
+	person   string
 	builds   *twoBuilds
 	listener *intentListener
 	older    *dispatchProcess
 	newer    *dispatchProcess
 	replies  atomic.Int64
+	stored   sync.Map
 
 	requireNoDeadlocks func(what string)
 }
 
-func startOlderConversations(t *testing.T) *conversationsOfAda {
+func startOlderConversations(t *testing.T) *conversationsOfPerson {
 	t.Helper()
 	builds := unmigratedPair(t, openReleaseBeforeBuild(t))
 	dispatchSlots.reserve(t, 2)
-	c := &conversationsOfAda{builds: builds, listener: startIntentListener(t), requireNoDeadlocks: watchDeadlocks(t, builds.database)}
+	c := &conversationsOfPerson{person: conversationPerson, builds: builds, listener: startIntentListener(t), requireNoDeadlocks: watchDeadlocks(t, builds.database)}
 	c.older = builds.startPrevious(t, c.listener.env())
 	if migrateRead[bool](t, builds.database, `select exists (select from information_schema.columns where table_name = 'user_threads' and column_name = 'agent_session_id')`) {
 		t.Skipf("the %s holds conversations in user_threads itself, so it cannot cross the migration that moves them there", builds.previousName())
@@ -50,13 +54,13 @@ func startOlderConversations(t *testing.T) *conversationsOfAda {
 	return c
 }
 
-func (c *conversationsOfAda) startNewer(t *testing.T) {
+func (c *conversationsOfPerson) startNewer(t *testing.T) {
 	t.Helper()
 	c.builds.migrateLane(t, c.builds.executable)
 	c.newer = c.builds.startCurrent(t, c.listener.env())
 }
 
-func (c *conversationsOfAda) now() string { return time.Now().UTC().Format(time.RFC3339Nano) }
+func (c *conversationsOfPerson) now() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 
 type refusedConversationWrite struct {
 	status int
@@ -65,7 +69,7 @@ type refusedConversationWrite struct {
 
 func (refused *refusedConversationWrite) Error() string { return refused.text }
 
-func (c *conversationsOfAda) try(p *dispatchProcess, method, path string, body any, header http.Header) ([]byte, error) {
+func (c *conversationsOfPerson) try(p *dispatchProcess, method, path string, body any, header http.Header) ([]byte, error) {
 	input := []byte{}
 	if body != nil {
 		var err error
@@ -88,11 +92,11 @@ func (c *conversationsOfAda) try(p *dispatchProcess, method, path string, body a
 	return answer.body, nil
 }
 
-func (c *conversationsOfAda) tryAda(p *dispatchProcess, method, path string, body any) ([]byte, error) {
-	return c.try(p, method, path, body, asUser(conversationPerson))
+func (c *conversationsOfPerson) tryPerson(p *dispatchProcess, method, path string, body any) ([]byte, error) {
+	return c.try(p, method, path, body, asUser(c.person))
 }
 
-func (c *conversationsOfAda) tryReply(p *dispatchProcess, agent, root string) error {
+func (c *conversationsOfPerson) tryReply(p *dispatchProcess, agent, root string) error {
 	body := fmt.Sprintf("It burns, by look %d.", c.replies.Add(1))
 	answer, err := c.try(p, http.MethodPost, "/api/v1/messages/"+root+"/reply?follow_up=true",
 		map[string]any{"actor": seedSession(agent), "attempt": 1, "body": body}, agentBearer())
@@ -100,6 +104,7 @@ func (c *conversationsOfAda) tryReply(p *dispatchProcess, agent, root string) er
 		return err
 	}
 	var stored struct {
+		ID        string `json:"id"`
 		Body      string `json:"body"`
 		Duplicate bool   `json:"duplicate"`
 	}
@@ -109,11 +114,23 @@ func (c *conversationsOfAda) tryReply(p *dispatchProcess, agent, root string) er
 	if stored.Duplicate || stored.Body != body {
 		return fmt.Errorf("the %s answers the reply %q with %s, want it stored as a new one", c.builds.buildName(p), body, answer)
 	}
+	c.stored.Store(root, append(c.repliesUnder(root), stored.ID))
 	return nil
 }
 
-func (c *conversationsOfAda) tryBegin(p *dispatchProcess, agent string) (string, error) {
-	answer, err := c.tryAda(p, http.MethodPost, "/api/v1/agents/"+agent+"/messages", map[string]any{"body": "Is it lit?", "delivery": "aside"})
+func (c *conversationsOfPerson) repliesUnder(root string) []string {
+	stored, _ := c.stored.Load(root)
+	replies, _ := stored.([]string)
+	return replies
+}
+
+func (c *conversationsOfPerson) newest(root string, count int) []string {
+	replies := c.repliesUnder(root)
+	return replies[max(len(replies)-count, 0):]
+}
+
+func (c *conversationsOfPerson) tryBegin(p *dispatchProcess, agent string) (string, error) {
+	answer, err := c.tryPerson(p, http.MethodPost, "/api/v1/agents/"+agent+"/messages", map[string]any{"body": "Is it lit?", "delivery": "aside"})
 	if err != nil {
 		return "", err
 	}
@@ -123,35 +140,35 @@ func (c *conversationsOfAda) tryBegin(p *dispatchProcess, agent string) (string,
 	return begun.ID, json.Unmarshal(answer, &begun)
 }
 
-func (c *conversationsOfAda) tryAnswer(p *dispatchProcess, agent, root string) error {
-	_, err := c.tryAda(p, http.MethodPost, "/api/v1/agents/"+agent+"/messages",
+func (c *conversationsOfPerson) tryAnswer(p *dispatchProcess, agent, root string) error {
+	_, err := c.tryPerson(p, http.MethodPost, "/api/v1/agents/"+agent+"/messages",
 		map[string]any{"body": "Thank you.", "delivery": "aside", "in_reply_to": root})
 	return err
 }
 
-func (c *conversationsOfAda) tryDismiss(p *dispatchProcess, seen conversationRow) error {
-	_, err := c.tryAda(p, http.MethodPatch, "/api/v2/me/marks/message/"+seen.Root,
+func (c *conversationsOfPerson) tryDismiss(p *dispatchProcess, seen conversationRow) error {
+	_, err := c.tryPerson(p, http.MethodPatch, "/api/v2/me/marks/message/"+seen.Root,
 		map[string]any{"dismissed": true, "newest_reply": seen.Reply.ID, "unread_replies": append([]string{}, seen.Unread...)})
 	return err
 }
 
-func (c *conversationsOfAda) tryRestore(p *dispatchProcess, root string) error {
-	_, err := c.tryAda(p, http.MethodPatch, "/api/v2/me/marks/message/"+root, map[string]any{"dismissed": false})
+func (c *conversationsOfPerson) tryRestore(p *dispatchProcess, root string) error {
+	_, err := c.tryPerson(p, http.MethodPatch, "/api/v2/me/marks/message/"+root, map[string]any{"dismissed": false})
 	return err
 }
 
-func (c *conversationsOfAda) tryMarkAgent(p *dispatchProcess, agent string, mark map[string]any) error {
-	_, err := c.tryAda(p, http.MethodPatch, "/api/v2/me/marks/agent/"+agent, mark)
+func (c *conversationsOfPerson) tryMarkAgent(p *dispatchProcess, agent string, mark map[string]any) error {
+	_, err := c.tryPerson(p, http.MethodPatch, "/api/v2/me/marks/agent/"+agent, mark)
 	return err
 }
 
-func (c *conversationsOfAda) tryReadInbox(p *dispatchProcess) error {
-	_, err := c.tryAda(p, http.MethodPost, "/api/v1/me/inbox/read", map[string]any{"read_through": c.now(), "kind": []string{"agent"}})
+func (c *conversationsOfPerson) tryReadInbox(p *dispatchProcess) error {
+	_, err := c.tryPerson(p, http.MethodPost, "/api/v1/me/inbox/read", map[string]any{"read_through": c.now(), "kind": []string{"agent"}})
 	return err
 }
 
-func (c *conversationsOfAda) tryDismissInbox(p *dispatchProcess) error {
-	_, err := c.tryAda(p, http.MethodPost, "/api/v1/me/inbox/dismiss", map[string]any{"dismiss_through": c.now(), "kind": []string{"agent"}})
+func (c *conversationsOfPerson) tryDismissInbox(p *dispatchProcess) error {
+	_, err := c.tryPerson(p, http.MethodPost, "/api/v1/me/inbox/dismiss", map[string]any{"dismiss_through": c.now(), "kind": []string{"agent"}})
 	return err
 }
 
@@ -162,7 +179,7 @@ var readsOfOtherMarks = []string{
 	"/api/v2/me/marks?kind=thread", "/api/v2/me/marks?kind=ask", "/api/v2/me/marks?kind=issue", "/api/v2/me/marks?kind=agent&id=" + agentPutAside,
 }
 
-func (c *conversationsOfAda) leaveOtherMarks(t *testing.T) {
+func (c *conversationsOfPerson) leaveOtherMarks(t *testing.T) {
 	t.Helper()
 	issue, _ := c.older.createIssue(t)
 	var question struct {
@@ -174,7 +191,7 @@ func (c *conversationsOfAda) leaveOtherMarks(t *testing.T) {
 	}
 	mark := func(method, path string, body map[string]any) []byte {
 		t.Helper()
-		answer, err := c.tryAda(c.older, method, path, body)
+		answer, err := c.tryPerson(c.older, method, path, body)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -200,11 +217,11 @@ func (c *conversationsOfAda) leaveOtherMarks(t *testing.T) {
 	answered("Is this one new?")
 }
 
-func (c *conversationsOfAda) otherMarksOn(t *testing.T, p *dispatchProcess) []any {
+func (c *conversationsOfPerson) otherMarksOn(t *testing.T, p *dispatchProcess) []any {
 	t.Helper()
 	answers := make([]any, len(readsOfOtherMarks))
 	for at, path := range readsOfOtherMarks {
-		raw, err := c.tryAda(p, http.MethodGet, path, nil)
+		raw, err := c.tryPerson(p, http.MethodGet, path, nil)
 		if err == nil {
 			err = json.Unmarshal(raw, &answers[at])
 		}
@@ -217,8 +234,25 @@ func (c *conversationsOfAda) otherMarksOn(t *testing.T, p *dispatchProcess) []an
 			t.Fatalf("the %s answers %s with %s, want at least one item", c.builds.buildName(p), path, raw)
 		}
 		delete(answer, "as_of")
+		dropUnmuted(answer)
 	}
 	return answers
+}
+
+func dropUnmuted(answer any) {
+	switch held := answer.(type) {
+	case map[string]any:
+		if held["muted"] == false {
+			delete(held, "muted")
+		}
+		for _, inner := range held {
+			dropUnmuted(inner)
+		}
+	case []any:
+		for _, inner := range held {
+			dropUnmuted(inner)
+		}
+	}
 }
 
 type conversationRow struct {
@@ -229,8 +263,8 @@ type conversationRow struct {
 	Unread []string `json:"unread_reply_ids"`
 }
 
-func (c *conversationsOfAda) tryList(p *dispatchProcess, state string) ([]conversationRow, error) {
-	answer, err := c.tryAda(p, http.MethodGet, "/api/v2/me/threads?"+url.Values{"kind": {"agent"}, "state": {state}, "limit": {"100"}}.Encode(), nil)
+func (c *conversationsOfPerson) tryList(p *dispatchProcess, state string) ([]conversationRow, error) {
+	answer, err := c.tryPerson(p, http.MethodGet, "/api/v2/me/threads?"+url.Values{"kind": {"agent"}, "state": {state}, "limit": {"100"}}.Encode(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -243,6 +277,7 @@ func (c *conversationsOfAda) tryList(p *dispatchProcess, state string) ([]conver
 type conversationMarks struct {
 	dismissed bool
 	unread    int
+	replies   string
 }
 
 type conversationsShown struct {
@@ -256,7 +291,7 @@ var conversationReads = []string{
 	"/api/v2/me/marks?kind=message", "/api/v1/me/agents/state",
 }
 
-func (c *conversationsOfAda) requireSameAnswers(t *testing.T, when string) {
+func (c *conversationsOfPerson) requireSameAnswers(t *testing.T, when string) {
 	t.Helper()
 	if c.newer == nil {
 		return
@@ -264,7 +299,7 @@ func (c *conversationsOfAda) requireSameAnswers(t *testing.T, when string) {
 	for _, path := range conversationReads {
 		answers := make([]any, 2)
 		for side, server := range []*dispatchProcess{c.older, c.newer} {
-			raw, err := c.tryAda(server, http.MethodGet, path, nil)
+			raw, err := c.tryPerson(server, http.MethodGet, path, nil)
 			if err == nil {
 				err = json.Unmarshal(raw, &answers[side])
 			}
@@ -273,6 +308,7 @@ func (c *conversationsOfAda) requireSameAnswers(t *testing.T, when string) {
 			}
 			if answer, ok := answers[side].(map[string]any); ok {
 				delete(answer, "as_of")
+				dropUnmuted(answer)
 			}
 		}
 		if !reflect.DeepEqual(answers[0], answers[1]) {
@@ -281,7 +317,7 @@ func (c *conversationsOfAda) requireSameAnswers(t *testing.T, when string) {
 	}
 }
 
-func (c *conversationsOfAda) shownBy(t *testing.T, p *dispatchProcess) conversationsShown {
+func (c *conversationsOfPerson) shownBy(t *testing.T, p *dispatchProcess) conversationsShown {
 	t.Helper()
 	shown := conversationsShown{marks: map[string]conversationMarks{}, counts: map[string]int{}}
 	rows := map[string][]conversationRow{}
@@ -293,19 +329,19 @@ func (c *conversationsOfAda) shownBy(t *testing.T, p *dispatchProcess) conversat
 		rows[state] = listed
 	}
 	for _, row := range rows["inbox"] {
-		shown.marks[row.Root] = conversationMarks{unread: len(row.Unread)}
+		shown.marks[row.Root] = conversationMarks{unread: len(row.Unread), replies: strings.Join(row.Unread, " ")}
 	}
 	for _, row := range rows["dismissed"] {
 		if _, both := shown.marks[row.Root]; both {
 			t.Errorf("the %s lists %s as dismissed and in the Inbox", c.builds.buildName(p), row.Root)
 		}
-		shown.marks[row.Root] = conversationMarks{dismissed: true, unread: len(row.Unread)}
+		shown.marks[row.Root] = conversationMarks{dismissed: true, unread: len(row.Unread), replies: strings.Join(row.Unread, " ")}
 	}
 	unread := slices.DeleteFunc(slices.Clone(rows["inbox"]), func(row conversationRow) bool { return len(row.Unread) == 0 })
 	if !reflect.DeepEqual(rows["unread"], unread) && len(rows["unread"])+len(unread) > 0 {
 		t.Errorf("the %s lists %v as unread, and %v of the Inbox hold an unread reply", c.builds.buildName(p), rows["unread"], unread)
 	}
-	raw, err := c.tryAda(p, http.MethodGet, "/api/v1/me/agents/state", nil)
+	raw, err := c.tryPerson(p, http.MethodGet, "/api/v1/me/agents/state", nil)
 	states := map[string]struct {
 		Unread int `json:"unread_replies"`
 	}{}
@@ -360,6 +396,7 @@ func TestConversationMarksOfTheReleaseBeforeCrossTheMigration(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", when, err)
 		}
+		stands.replies = strings.Join(c.newest(root, stands.unread), " ")
 		want.marks[root] = stands
 		require(when)
 	}
@@ -431,7 +468,7 @@ func TestConversationMarksOfTheReleaseBeforeCrossTheMigration(t *testing.T) {
 	}
 }
 
-func (c *conversationsOfAda) awaitDelivered(t *testing.T, post string) {
+func (c *conversationsOfPerson) awaitDelivered(t *testing.T, post string) {
 	t.Helper()
 	testwait.Until(t, "the delivery of "+post+" to its agent", func() (int, bool) {
 		owed := migrateRead[int](t, c.builds.database, `select count(*) from delivery_intents where state = 'pending'`)
@@ -440,7 +477,8 @@ func (c *conversationsOfAda) awaitDelivered(t *testing.T, post string) {
 }
 
 // TestBothBuildsMarkConversationsAtOnce: one person marks their conversations on both builds at once while the agents reply, and
-// each mark is stored within the bound, with no deadlock, in the tables of both builds.
+// each mark is stored within the bound, with no deadlock, in the tables of both builds. Another person marks a conversation that
+// nobody else marks, on one build and then on the other, and after each mark both builds show what it must leave.
 func TestBothBuildsMarkConversationsAtOnce(t *testing.T) {
 	t.Parallel()
 	const clients, agents = 8, 2
@@ -461,6 +499,56 @@ func TestBothBuildsMarkConversationsAtOnce(t *testing.T) {
 		}
 		conversations = append(conversations, conversation{root, agent})
 	}
+	alone := &conversationsOfPerson{person: "bela", builds: c.builds, listener: c.listener, older: c.older, newer: c.newer}
+	const agentOfOne = "session-of-one-client"
+	own, err := alone.tryBegin(c.older, agentOfOne)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.awaitDelivered(t, own)
+	stands := func(after, state string, unread ...string) error {
+		for _, server := range servers {
+			rows, err := alone.tryList(server, state)
+			if err != nil {
+				return err
+			}
+			if len(rows) != 1 || rows[0].Root != own || !slices.Equal(rows[0].Unread, unread) {
+				return fmt.Errorf("after %s, the %s lists %v as %s, want %s with the unread replies %q", after, c.builds.buildName(server), rows, state, own, unread)
+			}
+		}
+		return nil
+	}
+	markAlone := func(turn int) error {
+		first, second := servers[turn%2], servers[(turn+1)%2]
+		if err := alone.tryReply(first, agentOfOne, own); err != nil {
+			return err
+		}
+		reply := alone.newest(own, 1)
+		if err := stands("a reply", "inbox", reply...); err != nil {
+			return err
+		}
+		if err := alone.tryMarkAgent(second, agentOfOne, map[string]any{"read_replies": reply}); err != nil {
+			return err
+		}
+		if err := stands("a read of the reply", "inbox"); err != nil {
+			return err
+		}
+		rows, err := alone.tryList(first, "inbox")
+		if err != nil {
+			return err
+		}
+		if err := alone.tryDismiss(first, rows[0]); err != nil {
+			return err
+		}
+		if err := stands("a dismissal", "dismissed"); err != nil {
+			return err
+		}
+		if err := alone.tryRestore(second, own); err != nil {
+			return err
+		}
+		return stands("a restore", "inbox")
+	}
+	var dismissed, refused atomic.Int64
 	seed := uint64(time.Now().UnixNano())
 	t.Logf("the seed of the writes is %d", seed)
 	mark := func(random *rand.Rand) error {
@@ -484,16 +572,20 @@ func TestBothBuildsMarkConversationsAtOnce(t *testing.T) {
 		seen := rows[random.IntN(len(rows))]
 		if random.IntN(2) == 0 || len(seen.Unread) == 0 {
 			err := c.tryDismiss(server, seen)
-			var refused *refusedConversationWrite
-			if errors.As(err, &refused) && refused.status == http.StatusConflict {
+			var refusal *refusedConversationWrite
+			if errors.As(err, &refusal) && refusal.status == http.StatusConflict {
+				refused.Add(1)
 				return nil
+			}
+			if err == nil {
+				dismissed.Add(1)
 			}
 			return err
 		}
 		at := slices.IndexFunc(conversations, func(on conversation) bool { return on.root == seen.Root })
 		return c.tryMarkAgent(server, conversations[at].agent, map[string]any{"read_replies": seen.Unread[:1]})
 	}
-	loads := map[string]*agreementLoad{}
+	loads := map[string]*agreementLoad{"the one client of another person": startAgreementLoad(t, markAlone)}
 	for n := range clients {
 		random := rand.New(rand.NewPCG(seed, uint64(n)))
 		loads[fmt.Sprintf("client %d of the person", n)] = startAgreementLoad(t, func(int) error { return mark(random) })
@@ -507,6 +599,10 @@ func TestBothBuildsMarkConversationsAtOnce(t *testing.T) {
 	testwait.Span(t, 3*time.Second, "the span is the load: eight clients of one person mark on both builds for that long")
 	for who, load := range loads {
 		load.finish(t, who)
+	}
+	t.Logf("%d dismissals of one conversation stood, and %d were refused because it had changed", dismissed.Load(), refused.Load())
+	if dismissed.Load() == 0 {
+		t.Error("no dismissal of one conversation stood")
 	}
 
 	c.requireSameAnswers(t, "after the marks of both builds at once")

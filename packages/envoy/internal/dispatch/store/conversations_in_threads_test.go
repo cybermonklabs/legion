@@ -28,9 +28,18 @@ func seedConversationAgent(t *testing.T, database *store.Store) {
 	writeConversation(t, database, `insert into agent_sessions (id, project_key, placed_by_broker) values ('s1', 'TALKS', true)`)
 }
 
+func conversationValue[T any](t *testing.T, database *store.Store, what, sql string, args ...any) T {
+	t.Helper()
+	var value T
+	if err := database.Pool.QueryRow(t.Context(), sql, args...).Scan(&value); err != nil {
+		t.Fatalf("read %s: %v", what, err)
+	}
+	return value
+}
+
 func firstPostOf(t *testing.T, database *store.Store, login string) string {
 	t.Helper()
-	return queryOne[string](t, t.Context(), database, "the first post of "+login, `insert into comments (direct_session_id, author, body, created_at)
+	return conversationValue[string](t, database, "the first post of "+login, `insert into comments (direct_session_id, author, body, created_at)
 		values ('s1', jsonb_build_object('kind', 'user', 'id', $1::text), 'A question.', '2026-12-01 09:00Z') returning id::text`, login)
 }
 
@@ -39,7 +48,7 @@ const replyOfTheAgent = `insert into comments (direct_session_id, author, body, 
 
 func replyAt(t *testing.T, database *store.Store, root, at string) string {
 	t.Helper()
-	return queryOne[string](t, t.Context(), database, "the reply of "+at, replyOfTheAgent, root, at)
+	return conversationValue[string](t, database, "the reply of "+at, replyOfTheAgent, root, at)
 }
 
 func TestDismissedConversationsMoveIntoThreads(t *testing.T) {
@@ -60,25 +69,25 @@ func TestDismissedConversationsMoveIntoThreads(t *testing.T) {
 			dismissed.login, dismissed.root, dismissed.at)
 	}
 	writeConversation(t, database, `update user_agent_comment_thread_dismissed set uncovered = array[comment_id, gen_random_uuid()] where login = 'bob'`)
-	older := queryOne[[]string](t, ctx, database, "the older rows", `select array_agg(to_jsonb(d)::text order by d.comment_id) from user_agent_comment_thread_dismissed d`)
-	threads := queryOne[[]string](t, ctx, database, "the threads", `select array_agg((to_jsonb(u) || '{"agent_session_id":null,"uncovered":null}')::text order by u.thread_id) from user_threads u`)
+	older := conversationValue[[]string](t, database, "the older rows", `select array_agg(to_jsonb(d)::text order by d.comment_id) from user_agent_comment_thread_dismissed d`)
+	threads := conversationValue[[]string](t, database, "the threads", `select array_agg((to_jsonb(u) || '{"agent_session_id":null,"uncovered":null}')::text order by u.thread_id) from user_threads u`)
 	if err := storetest.MigrateThrough(ctx, database, conversationsLastVersion); err != nil {
 		t.Fatal(err)
 	}
 
-	want := queryOne[[]string](t, ctx, database, "the rows that the older ones make", `
+	want := conversationValue[[]string](t, database, "the rows that the older ones make", `
 		select array_agg(to_jsonb(jsonb_populate_record(null::user_threads, (to_jsonb(d) - 'comment_id' - 'project_key') || jsonb_build_object(
 			'thread_id', d.comment_id, 'subject_project', d.project_key, 'kind', 'comment', 'agent_session_id', root.direct_session_id,
 			'read_through', root.created_at, 'unread', false, 'muted', false, 'version', 0)))::text order by d.comment_id)
 		from user_agent_comment_thread_dismissed d join comments root on root.id = d.comment_id`)
-	held := queryOne[[]string](t, ctx, database, "the conversations", `select array_agg(to_jsonb(u)::text order by u.thread_id) from user_threads u where u.agent_session_id is not null`)
+	held := conversationValue[[]string](t, database, "the conversations", `select array_agg(to_jsonb(u)::text order by u.thread_id) from user_threads u where u.agent_session_id is not null`)
 	if len(want) != 3 || !slices.Equal(held, want) {
 		t.Errorf("user_threads holds the conversations\n%s\nwant the three whose first post is there\n%s", strings.Join(held, "\n"), strings.Join(want, "\n"))
 	}
-	if after := queryOne[[]string](t, ctx, database, "the older rows", `select array_agg(to_jsonb(d)::text order by d.comment_id) from user_agent_comment_thread_dismissed d`); !slices.Equal(after, older) {
+	if after := conversationValue[[]string](t, database, "the older rows", `select array_agg(to_jsonb(d)::text order by d.comment_id) from user_agent_comment_thread_dismissed d`); !slices.Equal(after, older) {
 		t.Errorf("the older table holds\n%s\nwant it as it was\n%s", strings.Join(after, "\n"), strings.Join(older, "\n"))
 	}
-	if after := queryOne[[]string](t, ctx, database, "the threads", `select array_agg(to_jsonb(u)::text order by u.thread_id) from user_threads u where u.agent_session_id is null`); !slices.Equal(after, threads) {
+	if after := conversationValue[[]string](t, database, "the threads", `select array_agg(to_jsonb(u)::text order by u.thread_id) from user_threads u where u.agent_session_id is null`); !slices.Equal(after, threads) {
 		t.Errorf("the threads of issues are\n%s\nwant them as they were\n%s", strings.Join(after, "\n"), strings.Join(threads, "\n"))
 	}
 	if apart := storetest.ConversationsApart(t, database); len(apart) != 0 {
@@ -100,7 +109,7 @@ func TestACopyThatChangesADismissalStopsTheMigration(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "1 dismissed conversations differ") {
 		t.Errorf("the migration ends with %v, want it stopped by the one dismissal that the copy changes", err)
 	}
-	if kept := queryOne[bool](t, t.Context(), database, "the older row", `select dismissed_at = '2026-12-02Z' from user_agent_comment_thread_dismissed`); !kept {
+	if kept := conversationValue[bool](t, database, "the older row", `select dismissed_at = '2026-12-02Z' from user_agent_comment_thread_dismissed`); !kept {
 		t.Error("the older table lost the time of the dismissal")
 	}
 }
@@ -150,7 +159,7 @@ const (
 
 func conversationHeld(t *testing.T, database *store.Store, root string) string {
 	t.Helper()
-	return queryOne[string](t, t.Context(), database, "the conversation "+root, `
+	return conversationValue[string](t, database, "the conversation "+root, `
 		select format('read to %s, dismissed %s, in the list %s%s',
 			coalesce((select to_char(read_through at time zone 'UTC', 'HH24') from user_threads where login = 'alice' and thread_id = $1), '-'),
 			coalesce((select to_char(dismissed_at at time zone 'UTC', 'DD') from user_threads where login = 'alice' and thread_id = $1), '-'),
@@ -258,7 +267,7 @@ func TestAReadReplyOfASecondAgentStaysReadOnBothBuilds(t *testing.T) {
 	seedConversationAgent(t, database)
 	writeConversation(t, database, `insert into agent_sessions (id, project_key, placed_by_broker) values ('s2', 'TALKS', true)`)
 	root := firstPostOf(t, database, "alice")
-	second := queryOne[string](t, t.Context(), database, "the reply of the second agent", `insert into comments (direct_session_id, author, body, reply_to, created_at)
+	second := conversationValue[string](t, database, "the reply of the second agent", `insert into comments (direct_session_id, author, body, reply_to, created_at)
 		values ('s1', '{"kind":"session","id":"s2"}', 'Another answer.', $1, '2026-12-01 10:00Z') returning id::text`, root)
 	replyAt(t, database, root, "2026-12-01 11:00Z")
 
@@ -322,13 +331,13 @@ func TestALateReplyMovesTheTimeBack(t *testing.T) {
 			if late.unread {
 				want = []string{reply}
 			}
-			if unread := queryOne[[]string](t, ctx, database, "the unread replies", `
+			if unread := conversationValue[[]string](t, database, "the unread replies", `
 				select coalesce(array_agg(reply.id::text), '{}') from comments reply join user_threads held on held.thread_id = reply.reply_to and held.login = 'alice'
 				where reply.reply_to = $1 and reply.created_at > held.read_through
 				  and not exists (select from user_agent_reply_read listed where listed.login = 'alice' and listed.reply_id = reply.id)`, root); !slices.Equal(unread, want) {
 				t.Errorf("the unread replies are %q, want %q", unread, want)
 			}
-			if dismissed := queryOne[string](t, ctx, database, "the dismissal",
+			if dismissed := conversationValue[string](t, database, "the dismissal",
 				`select coalesce(to_char(dismissed_at at time zone 'UTC', 'DD'), '-') from user_threads where thread_id = $1`, root); dismissed != late.dismissed {
 				t.Errorf("the conversation is dismissed on %s, want %s", dismissed, late.dismissed)
 			}

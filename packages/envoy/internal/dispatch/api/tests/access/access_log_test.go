@@ -1116,6 +1116,9 @@ func TestADismissThatWaitedForAnotherDismissOfItsRowNamesNoDismissal(t *testing.
 			t.Fatalf("%s answered it changed %d threads, want %d", answer.what, changed, answer.changed)
 		}
 	}
+	if apitest.ThreadDismissal(t, seed.Database, "alice", seed.Document) == nil || apitest.AgentThreadDismissal(t, seed.Database, "alice", seed.Agent) == nil {
+		t.Errorf("after both Dismisses, a thread of %s and %s is not dismissed", seed.Document, seed.Agent)
+	}
 	lines := apitest.RouteLines(t, logged, http.MethodPost, "/api/v1/me/inbox/dismiss")
 	if len(lines) != 2 {
 		t.Fatalf("%d access-log lines name the dismiss route, want 2:\n%s", len(lines), strings.Join(lines, "\n"))

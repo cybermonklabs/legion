@@ -1065,10 +1065,8 @@ func TestRepliesReadByIDThatAReadMarkPassedRecordNothing(t *testing.T) {
 	}
 }
 
-// Two writes naming the same new replies in opposite orders both land: each takes its row locks in
-// the ids' own order, so neither waits on the other in a cycle, which Postgres ends by killing one
-// of them (40P01) and the route answers that valid write 500. Every round reads a fresh batch,
-// since only rows not yet written take the locks two inserters contend for.
+// Two writes naming the same new replies in opposite orders both land, and neither leaves a reply unread. Every round reads
+// a fresh batch, since a write of replies that were read before changes no row.
 func TestOverlappingRepliesReadByIDInOppositeOrdersBothLand(t *testing.T) {
 	t.Parallel()
 	handler, database, root, _, _ := testserver.DirectConversationFrom(t, "alice")
@@ -1103,9 +1101,15 @@ func TestOverlappingRepliesReadByIDInOppositeOrdersBothLand(t *testing.T) {
 				failures = append(failures, fmt.Sprintf("round %d: %d %s", round, response.Code, response.Body.String()))
 			}
 		}
+		states := apitest.DecodeBody[map[string]struct {
+			Unread int `json:"unread_replies"`
+		}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/agents/state", nil, "alice"))
+		if unread := states["s1"].Unread; unread != 0 {
+			failures = append(failures, fmt.Sprintf("round %d: %d replies are unread", round, unread))
+		}
 	}
 	if len(failures) > 0 {
-		t.Fatalf("%d of %d writes failed, first: %s", len(failures), 2*rounds, failures[0])
+		t.Fatalf("%d failures in %d rounds of two writes, first: %s", len(failures), rounds, failures[0])
 	}
 }
 

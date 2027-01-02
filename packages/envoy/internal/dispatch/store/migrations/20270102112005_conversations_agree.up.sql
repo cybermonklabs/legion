@@ -8,7 +8,7 @@
 -- replies up to it into user_agent_reply_read, under the agent of the conversation, also a reply that a second agent
 -- wrote: the release before deletes what it lists under an agent when the person reads that agent's conversations. A
 -- trigger writes only a row that differs, which ends the turn from one side to the other. No trigger fires for a key
--- column alone, because the key fill of the release before can still walk both tables.
+-- column alone, because the key fill of the release before can still walk user_threads.
 --
 -- A reply that is stored with a time at or before read_through moves it back, so the reply is unread. That holds for a
 -- comment that the message bridge makes too (dispatch.mirroring), whose dismissal the bridge ends itself.

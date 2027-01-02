@@ -229,7 +229,7 @@ func (rig seenRig) wantUnread(t *testing.T, when, root string, want ...string) {
 }
 
 // TestAReadStopsBeforeTheFirstReplyThatWasNotShown: a person reads a conversation up to the first reply that no page showed
-// them, whatever they read after it.
+// them, whatever they read after it or at the same time.
 func TestAReadStopsBeforeTheFirstReplyThatWasNotShown(t *testing.T) {
 	t.Parallel()
 	rig := newSeenRig(t)
@@ -242,20 +242,40 @@ func TestAReadStopsBeforeTheFirstReplyThatWasNotShown(t *testing.T) {
 	rig.readReplies(t, replies[1], replies[2])
 	rig.wantUnread(t, "after a read of each", root)
 
-	cleared, replies := rig.conversation(t, agent, agent, agent)
-	clearUpTo := func(reply string) {
+	storedAt := func(post string) (at time.Time) {
 		t.Helper()
-		var at time.Time
-		if err := rig.database.Pool.QueryRow(t.Context(), `select created_at from comments where id = $1`, reply).Scan(&at); err != nil {
+		if err := rig.database.Pool.QueryRow(t.Context(), `select created_at from comments where id = $1`, post).Scan(&at); err != nil {
 			t.Fatal(err)
 		}
-		rig.writeMark(t, http.MethodPut, "/api/v1/me/agents/"+agent+"/state", map[string]any{"cleared_before": at.UTC().Format(time.RFC3339Nano)})
+		return at
 	}
+	together, replies := rig.conversation(t, agent)
+	replies = append(replies, testserver.WriteAgentReply(t, rig.database.Pool, together, "session", agent, storedAt(replies[0])))
+	slices.Sort(replies)
+	for _, reply := range replies {
+		rig.readReplies(t, reply)
+		rig.wantUnread(t, "after a read of one of two replies of the same time", together, replies...)
+	}
+	rig.readReplies(t, replies...)
+	rig.wantUnread(t, "after a read of both replies of the same time", together)
+
+	clearUpTo := func(post string) {
+		t.Helper()
+		rig.writeMark(t, http.MethodPut, "/api/v1/me/agents/"+agent+"/state", map[string]any{"cleared_before": storedAt(post).UTC().Format(time.RFC3339Nano)})
+	}
+	cleared, replies := rig.conversation(t, agent, agent, agent)
 	clearUpTo(replies[1])
 	rig.wantUnread(t, "after a Clear of the first two", cleared, replies[2])
 	rig.readReplies(t, replies[2])
 	clearUpTo(cleared)
 	rig.wantUnread(t, "after a read of the third and a Clear that moved back", cleared)
+
+	alone, replies := rig.conversation(t, agent, agent, agent)
+	clearUpTo(replies[1])
+	rig.readReplies(t, replies[0])
+	rig.wantUnread(t, "after a Clear of the first two and a read of the first", alone, replies[2])
+	clearUpTo(alone)
+	rig.wantUnread(t, "after a read of a cleared reply and a Clear that moved back", alone, replies...)
 }
 
 // TestAReplyThePersonMayNotReadIsNoGap: a reply that the person may not read holds back no later one, and is read with it.
@@ -362,6 +382,9 @@ func TestAMarkWaitsForAReplyThatIsBeingStored(t *testing.T) {
 			return map[string]any{"threads": []string{apiinbox.InboxDismissAgentPrefixForTest + seed.Agent}, "restore": true}
 		}},
 		"a read by id": {false, http.MethodPatch, "/api/v2/me/marks/agent/s1", func(seed apitest.InboxReadSeed) map[string]any {
+			return map[string]any{"read_replies": []string{seed.AgentReply}}
+		}},
+		"a read by id on the state of the agent": {false, http.MethodPut, "/api/v1/me/agents/s1/state", func(seed apitest.InboxReadSeed) map[string]any {
 			return map[string]any{"read_replies": []string{seed.AgentReply}}
 		}},
 		"a mark-all": {false, http.MethodPost, "/api/v1/me/inbox/read", func(seed apitest.InboxReadSeed) map[string]any {

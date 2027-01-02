@@ -147,14 +147,17 @@ func TestRecursiveThreadWalksSeekEachParent(t *testing.T) {
 	}
 }
 
-// TestTheCountOfUnreadRepliesAsksItsRulesOfTheUnreadOnesAlone: the rules are asked of the conversations that hold an unread reply,
-// and never beside the read that finds those replies.
+// TestTheCountOfUnreadRepliesAsksItsRulesOfTheUnreadOnesAlone: the rules are asked of the conversations that hold a reply that the
+// person has not marked as read, and never beside the read that finds those replies.
 func TestTheCountOfUnreadRepliesAsksItsRulesOfTheUnreadOnesAlone(t *testing.T) {
 	t.Parallel()
 	_, database := testserver.NewTestHandlerWithStore(t)
 	nodes := explaintest.Nodes(t, apitest.PlanWithoutSeqScans(t, database, apiMoveInbox.MarkedAgentStatesForTest,
 		"alice", nil, nil, 0, access.VisibilityArgument(model.Viewer{Sees: []string{"SEEN"}})))
-	for relation, asks := range map[string]bool{"unread_without_mark": false, "counted_without_mark": true, "unread_on_page": false, "counted_on_page": true} {
+	for relation, asks := range map[string]bool{
+		"unlisted_without_mark": false, "unread_without_mark": false, "counted_without_mark": true,
+		"unlisted_on_page": false, "own_on_page": true, "counted_on_page": false,
+	} {
 		at := slices.IndexFunc(nodes, func(node explaintest.Node) bool { return node.SubplanName == "CTE "+relation })
 		if at < 0 {
 			t.Errorf("the plan holds no relation %s: %v", relation, nodes)
