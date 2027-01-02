@@ -1696,14 +1696,18 @@ async function checkResume(home: Home, previous: Thread, startedAt: number, othe
   ).toBe(false)
 }
 
+async function endedBesideAnother(home: Home) {
+  const a = await startThread(home)
+  const b = await startThread(home)
+  const [firstA, firstB] = await Promise.all([idle(a), idle(b)])
+  await Promise.all([listed(a.id, firstA.at), listed(b.id, firstB.at)])
+  await absent(a.id, await ended(home, a), b.id)
+  return { a, b }
+}
+
 scenario("resumed", () =>
   viaDaemon(async (home) => {
-    const a = await startThread(home)
-    const b = await startThread(home)
-    const [firstA, firstB] = await Promise.all([idle(a), idle(b)])
-    await Promise.all([listed(a.id, firstA.at), listed(b.id, firstB.at)])
-    await absent(a.id, await ended(home, a), b.id)
-
+    const { a, b } = await endedBesideAnother(home)
     const control = await new ControlClient(home).open()
     await untilFound(`thread/resume of ${a.id}`, async () => {
       try {
@@ -1720,10 +1724,14 @@ scenario("resumed", () =>
     const resumed = { ...a, control }
     const turnA = await idle(resumed)
     await checkResume(home, resumed, turnA.at, b.id)
-
     await absent(a.id, await ended(home, resumed), b.id)
-    const positive = marker("cli-resume")
-    const at = await resumeFromCli(home, a.id, positive)
+  }),
+)
+
+scenario("resumed-cli", () =>
+  viaDaemon(async (home) => {
+    const { a, b } = await endedBesideAnother(home)
+    const at = await resumeFromCli(home, a.id, marker("cli-resume"))
     await checkResume(home, a, at, b.id)
   }),
 )

@@ -778,7 +778,7 @@ A case run without `LEGION_TEST_CODEX_SHARED_PLUGIN` builds the plugin itself.
 The check exits 1 if the plugin build or any version fails, even if another version is unknown.
 With no failures, it exits 2 (`UNKNOWN`) for a missing prerequisite, a failed stack build, a skipped case, or a version that a `CODEX_SHARED_VERSION_UNKNOWN` marker (below) makes UNKNOWN.
 It exits 0 only when all versions pass.
-The cases `listed`, `terminals`, `terminals-embedded`, `delivered`, `isolated`, `ended`, `resumed`, `first-prompt`, `ephemeral-first`, `stopped` and `own-process`
+The cases `listed`, `terminals`, `terminals-embedded`, `delivered`, `isolated`, `ended`, `resumed`, `resumed-cli`, `first-prompt`, `ephemeral-first`, `stopped` and `own-process`
 run on Codex 0.164.0, 0.170.0, 0.171.0, 0.172.0, 0.173.0 and 0.174.0.
 The `ended` case starts B only after A's first turn ends and an owner entry is published.
 It requires A's plugin server to be the owner before A unloads.
@@ -818,7 +818,7 @@ A run plays three times at most, in CI too, and is UNKNOWN only where the last p
 An app server still running ten seconds after the stop is Codex's own hang: the case stops it by its PID, prints that attempt as UNKNOWN and makes another attempt, and a second hang leaves the run UNKNOWN.
 The check makes that one further attempt alone, and judges the last one.
 A version fails if any run fails; otherwise a run that ends UNKNOWN leaves that version UNKNOWN, so the case does not pass.
-On 0.164.0, `ended` and the CLI load in `resumed` use `codex resume <thread id> <nonce>` in tmux;
+On 0.164.0, `ended` and `resumed-cli` use `codex resume <thread id> <nonce>` in tmux;
 other versions use `codex queue --resume`.
 The `terminals` case opens plain `codex` twice and `codex agents` once in one Codex home, and requires all three to share one app server.
 The `terminals-embedded` case opens `codex agents --no-daemon`.
@@ -887,7 +887,7 @@ The missing-record and invalid-JSON assertions still run independently.
 Use `--no-trust` as a negative control: registration-dependent cases must fail when Codex does not trust the hooks.
 Use `--plugin-ref <commit>` to build the plugin from that commit instead of the working copy.
 The check requires Linux x64, Bun, npm, Go, Git and tar.
-The `terminals`, `terminals-embedded`, `own-process`, `ended` and `resumed` cases also require tmux.
+The `terminals`, `terminals-embedded`, `own-process`, `ended` and `resumed-cli` cases also require tmux.
 
 Native case cleanup first runs `codex app-server daemon stop` normally.
 If the managed server remains alive after ten seconds, cleanup prints the elapsed time, server PID and observed live plugin PIDs and commands.

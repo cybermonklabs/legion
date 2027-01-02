@@ -1004,6 +1004,7 @@ bun_test(
         "isolated",
         "listed",
         "resumed",
+        "resumed-cli",
         "stopped",
         "stopped-held",
         "stopped-together",
