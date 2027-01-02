@@ -104,7 +104,6 @@ BROWSER_REAL_GROUPS = [
         "seconds": 35,
         "specs": [
             "e2e/agent-name.e2e.ts",
-            "e2e/architecture.e2e.ts",
             "e2e/inbox-threads.e2e.ts",
             "e2e/shell.e2e.ts",
             "e2e/text-typed-blocks.e2e.ts",
@@ -763,6 +762,7 @@ BROWSER_STUB_GROUPS = [
             "e2e/inbox-drawer.stub.e2e.ts",
             "e2e/layout.stub.e2e.ts",
             "e2e/project-access.stub.e2e.ts",
+            "e2e/stack-explorer.stub.e2e.ts",
             "e2e/text-typed-blocks.stub.e2e.ts",
             "e2e/threads-order.stub.e2e.ts",
             "e2e/unknown-directive.stub.e2e.ts",

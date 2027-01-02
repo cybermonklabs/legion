@@ -52,13 +52,40 @@ test("a route may not be called entry, the name of the entry chunk's printed lin
         dynamicImports: [],
       },
     ],
+    [
+      "explorer.html",
+      {
+        file: "assets/explorer.js",
+        src: "explorer.html",
+        isEntry: true,
+        isDynamicEntry: false,
+        imports: [],
+        dynamicImports: [],
+      },
+    ],
   ]);
-  const { breaks } = routeCounts(
+  const { breaks, counts } = routeCounts(
+    manifest,
+    [route],
+    () => ["packages/dispatch/web/src/EntryPage.tsx"],
+    () => 1000,
+    new Map([
+      ["assets/index.js", 1000],
+      ["assets/explorer.js", 1000],
+      ["assets/lazy.js", 2000],
+    ])
+  );
+  expect(breaks).toEqual(["route entry: the id names a line of its own, so the route has no line"]);
+  expect(counts?.routes.get("explorer")).toBe(1000);
+  expect(counts?.entry).toBe(1000);
+  expect(counts?.other).toBe(2000);
+  manifest.delete("explorer.html");
+  const { breaks: missing } = routeCounts(
     manifest,
     [route],
     () => ["packages/dispatch/web/src/EntryPage.tsx"],
     () => 1000,
     new Map([["assets/index.js", 1000]])
   );
-  expect(breaks).toEqual(["route entry: the id names a line of its own, so the route has no line"]);
+  expect(missing).toContain("the manifest names no explorer.html entry chunk");
 });

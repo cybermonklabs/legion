@@ -12,11 +12,8 @@ import {
   createProjectDocument,
   editComment,
   patchIssue,
-  putArchitectureSource,
   snoozeAsk,
-  syncArchitectureSource,
 } from "./api";
-import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxRow } from "./inbox-pane";
 import { issueReferenceName } from "./reference-surfaces";
 import { type APIResponse, expect, type Page, type Route, test } from "./test";
@@ -156,37 +153,6 @@ test("inbox: an issue closed while the Inbox read is in flight drops its ask fro
 
     await expect(page.locator(`[data-inbox-row="${ask.id}"]`)).toHaveCount(0, live);
     await expect(page.getByText("An ask whose issue closes")).toHaveCount(0, live);
-  } finally {
-    await alice.close();
-  }
-});
-
-test("architecture: an attached issue's new title shows in its component's open work list within 2 s", async ({
-  browser,
-}) => {
-  await createProject({ key: "CORE", name: "Core" });
-  await seedFakeGithub({
-    "legion/arch": {
-      contents: "read",
-      files: { "web.md": "---\ntitle: Web\n---\nThe SPA.\n" },
-      installation_id: 101,
-    },
-  });
-  await putArchitectureSource("CORE", { branch: "main", repo: "legion/arch" });
-  const source = await syncArchitectureSource("CORE", "legion/arch");
-  expect(source.last_error).toBeNull();
-  const issue = await createIssue({ project: "CORE", title: "Web login" });
-  await patchIssue(issue.key, { components: { ids: ["web"], mode: "explicit" } });
-
-  const alice = await asUser(browser, "alice");
-  try {
-    const page = await alice.newPage();
-    await openLive(page, "/projects/CORE/architecture?component=web");
-    const work = page.getByTestId(`work-${issue.key}`);
-    await expect(work).toContainText("Web login");
-
-    await patchIssue(issue.key, { title: "Web login, renamed" }, bob);
-    await expect(work).toContainText("Web login, renamed", live);
   } finally {
     await alice.close();
   }

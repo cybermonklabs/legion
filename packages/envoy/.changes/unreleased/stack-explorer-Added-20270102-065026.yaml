@@ -1,0 +1,5 @@
+kind: Added
+body: A project’s Architecture tab can show its stack explorer. Open a box to see its parts and connections, then open a citation to read the source.
+time: 2027-01-02T06:50:26Z
+custom:
+  Issue: stack-explorer

@@ -23,7 +23,6 @@ export type DispatchWritingBox =
   | "create-issue-spec"
   | "approval-reason"
   | "broadcast"
-  | "architecture-reason"
   | "priority-description"
   | "priority-title"
   | "issue-title";
@@ -41,7 +40,6 @@ export type DispatchWriting =
   | "document-text"
   | "issue-spec"
   | "approval-reason"
-  | "architecture-reason"
   | "priority-description"
   | "priority-title"
   | "issue-title"
@@ -85,7 +83,6 @@ export const DISPATCH_WRITINGS: readonly DispatchWritingBoxRow[] = [
   { box: "approval-reason", delivers: false, write: "approval-reason" },
   { box: "broadcast", delivers: false, write: "broadcast" },
   { box: "broadcast", delivers: true, write: "comment" },
-  { box: "architecture-reason", delivers: false, write: "architecture-reason" },
   { box: "priority-description", delivers: false, write: "priority-description" },
   { box: "priority-title", delivers: false, write: "priority-title" },
   { box: "issue-title", delivers: false, write: "issue-title" },

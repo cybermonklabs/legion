@@ -361,7 +361,7 @@ async function expectEngineBefore(
   return sent;
 }
 
-test("a route with no margin reserves no gutter for a margin rail, and fetches neither the margin's chunks nor the Markdown engine's; on a Markdown route the engine's chunk is requested before the issue read; on the Architecture view of a component the engine is requested before the architecture read; the margin draws on an issue opened after the Inbox", async ({
+test("a route with no margin reserves no gutter for a margin rail, and fetches neither the margin's chunks nor the Markdown engine's; on a Markdown route the engine's chunk is requested before the issue read; the margin draws on an issue opened after the Inbox", async ({
   page,
   scene,
 }) => {
@@ -406,12 +406,6 @@ test("a route with no margin reserves no gutter for a margin rail, and fetches n
     for (const request of engineRequests) {
       expect.soft((await request.response())?.status(), request.url()).toBe(200);
     }
-  });
-
-  await test.step("on the Architecture view of a component the engine is requested before the architecture read", async () => {
-    await expectEngineBefore(page, `/api/v2/projects/${scene.project}/architecture`, () =>
-      page.goto(`/projects/${scene.project}/architecture?component=platform`)
-    );
   });
 
   await test.step("the margin draws on an issue opened after the Inbox", async () => {

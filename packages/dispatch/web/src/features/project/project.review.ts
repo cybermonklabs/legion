@@ -38,16 +38,14 @@ export const contributions: readonly ReviewRoute[] = [
     name: "project",
     pattern: "/projects/:key",
     reason:
-      "With no architecture source it redirects to /projects/:key/issues, which the " +
-      "project-issues entry already reviews (e2e/architecture.e2e.ts).",
+      "Without an explorer file it redirects to /projects/:key/issues, which the project-issues entry reviews.",
   },
   {
     kind: "excluded",
     name: "project-architecture",
     pattern: "/projects/:key/architecture",
     reason:
-      "It needs a fake-GitHub repository and a synced architecture source, and without one the " +
-      "tab does not render at all (e2e/architecture.e2e.ts).",
+      "It needs an explorer artifact, and the stack-explorer stub test checks the frame at desktop and phone sizes.",
   },
   {
     kind: "excluded",

@@ -64,6 +64,8 @@ The agent host entries describe calls from the TypeScript plugins.
 
 - `packages/dispatch/ARCHITECTURE.md`: Dispatch's web app, in React, which the Dispatch server serves.
 
+- `packages/stack-explorer/ARCHITECTURE.md`: the architecture viewer that Dispatch embeds in the project page.
+
 - [`packages/design/ARCHITECTURE.md`](packages/design/ARCHITECTURE.md) covers the shared theme, React components and design checks used by the Dispatch web app.
 
 - `packages/proof-editor/ARCHITECTURE.md`: Dispatch's document editor, on Milkdown and ProseMirror, partly copied from a fork and kept apart from legion's own modules.
@@ -106,7 +108,8 @@ The agent host entries describe calls from the TypeScript plugins.
 
 - Issues live in Dispatch, never in GitHub issues.
 
-- Every TypeScript package but `packages/test-fixtures` and `packages/design` imports the shapes it shares with another component from `@legion/contracts`.
+- TypeScript packages import the API and event shapes they share from `@legion/contracts`.
+  The stack explorer keeps its frame messages and diagram data in its own package.
 
 - An agent session reaches the Envoy listener through `@legion/envoy-client`, which pi-envoy, pi-legion, pi-shared and claude-envoy build on.
   The `dispatch` command bundle is in `@legion/dispatch-client`, which pi-dispatch and claude-envoy build on; its source modules are in envoy-client until a later map moves them.

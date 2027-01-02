@@ -18,6 +18,7 @@ import (
 
 const (
 	framedByNone          = "frame-ancestors 'none'"
+	framedBySelf          = "frame-ancestors 'self'"
 	pageTransportSecurity = "max-age=31536000; includeSubDomains"
 	maxPageScripts        = 64
 
@@ -40,6 +41,9 @@ func setPageHeaders(h http.Header, host, scripts, frame string) {
 }
 
 func pageFramePolicy(sent, conversation string) string {
+	if sent == "/explorer.html" {
+		return framedBySelf
+	}
 	if conversationPagePath.MatchString(sent) {
 		return conversation
 	}

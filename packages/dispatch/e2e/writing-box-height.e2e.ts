@@ -6,14 +6,7 @@ import { highlightedRow, refPicker } from "./ref-picker";
 import { expect, type Locator, type Page, test } from "./textarea-list-test";
 import { type Box, openBox } from "./textarea-lists";
 import { BEFORE_QUOTE, pressQuote, quoteBox, selectToQuote } from "./undo-boxes";
-import {
-  keyboardOnly,
-  QUERY,
-  SCROLL_QUERY,
-  SCROLL_ROWS,
-  seedArchitecture,
-  seedWritingBoxes,
-} from "./writing-boxes";
+import { keyboardOnly, QUERY, SCROLL_QUERY, SCROLL_ROWS, seedWritingBoxes } from "./writing-boxes";
 
 const QUERY_DOOR = "@";
 const REFUSAL = "Somebody else answered this question while the note was being written.";
@@ -78,19 +71,6 @@ test.describe("in a window 900 px high", () => {
       await expectToGrow(field, start, limit);
     });
   }
-
-  // SLOW(>=2s): Seeds a world with an architecture and opens the reason on the project's page.
-  test("architecture reason: the box starts 58 px high, grows a line at a time and scrolls from 360 px", async ({
-    page,
-  }) => {
-    const { host } = await seedWritingBoxes();
-    await seedArchitecture();
-    await page.goto("/projects/CORE/architecture?view=unassigned");
-    const unassigned = page.getByTestId("unassigned-list");
-    await unassigned.getByRole("button", { name: "Not architectural…" }).first().click();
-    const field = page.getByRole("textbox", { name: `Why ${host} is not architectural` });
-    await expectToGrow(field, 58, 360);
-  });
 });
 
 for (const pointer of ["a mouse", "touch"] as const) {

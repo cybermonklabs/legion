@@ -16,8 +16,6 @@ export type DispatchReadingSurface =
   | "answers-answer"
   | "answers-chosen-options"
   | "answers-reply"
-  | "component-prose"
-  | "not-architectural-reason"
   | "reply-quote"
   | "approval-review-reason"
   | "agent-held-send"
@@ -363,25 +361,6 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     record: true,
     rendered: true,
     surface: "answers-reply",
-  },
-  {
-    cannotCarry: NO_QUESTION_ID,
-    files: ["packages/dispatch/web/src/features/architecture/ComponentDetails.tsx"],
-    reach: "/projects/<PROJECT>/architecture, a component's Code & definition prose",
-    reason:
-      "A component's prose is the architecture model's, read from the repository, not a record of the reference graph - so a `#id` in it declares nothing and names nothing.",
-    record: false,
-    rendered: true,
-    surface: "component-prose",
-  },
-  {
-    cannotCarry: NO_QUESTION_ID,
-    files: ["packages/dispatch/web/src/features/architecture/AttachmentLists.tsx"],
-    reach: "/projects/<PROJECT>/architecture?view=none, a Not architectural row's reason",
-    reason: NOT_ARCHITECTURAL_REASON,
-    record: false,
-    rendered: true,
-    surface: "not-architectural-reason",
   },
   {
     cannotCarry: NO_QUESTION_ID,

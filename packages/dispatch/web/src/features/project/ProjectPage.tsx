@@ -1,15 +1,12 @@
 import { Button, MD_CLEARANCE_FOR_28, TabPanel, Tabs, ToolbarButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { lazy, type ReactNode, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, type ReactNode, Suspense, useCallback, useRef, useState } from "react";
 
 import { Link, useNavigate } from "react-router-dom";
-import { projectDocumentHolding } from "../../api/project-documents";
-import {
-  projectArchitectureSourcesQuery,
-  projectAsksWaitingCountQuery,
-  projectsQuery,
-} from "../../api/queries";
+import { projectDocumentHolding, projectExplorerArtifactsQuery } from "../../api/project-documents";
+import { projectAsksWaitingCountQuery, projectsQuery } from "../../api/queries";
 import { useReadAfterGap } from "../../api/read-after-gap";
+import { EmptyState } from "../../components/EmptyState";
 import { armAcceptedPress } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { LoadingLine } from "../../components/LoadingLine";
@@ -28,10 +25,8 @@ import {
   textSecondaryHoverToPrimary,
 } from "../../theme/classes";
 import { dangerText, textPrimaryOnCanvas, textSecondaryOnSurface } from "../../theme/shell-classes";
-import { ArchitecturePage } from "../architecture/ArchitecturePage";
 import { DocumentForm, useNewDocument } from "../artifacts/CreateDocument";
 import { BlockedOnYou } from "../inbox/BlockedOnYouLink";
-import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
   buildDoneIssuesPath,
   buildProjectPath,
@@ -40,7 +35,6 @@ import {
   retiredProjectTabRedirect,
 } from "../refs/page-routes";
 import { useReadFailure } from "../refs/reference-target";
-import { ARCHITECTURE_COMPONENT_PARAM } from "../refs/routes";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -49,6 +43,12 @@ import { IssueBoard } from "./IssueBoard";
 import { type IssuesView, issuesViewOf } from "./issues-table-view";
 import { LateAccessPanel } from "./LateAccessPanel";
 import { useIssueCount } from "./still-listed";
+
+const ExplorerTab = lazy(() =>
+  importWhenOnline(() => import("../architecture/ExplorerTab")).then((module) => ({
+    default: module.ExplorerTab,
+  }))
+);
 
 const IssuesTable = lazy(() =>
   importWhenOnline(() => import("./IssuesTable")).then((module) => ({
@@ -243,22 +243,10 @@ function ProjectPageContent(): ReactNode {
     refused?.project === projectKey && refused?.readAt === projectsReadAt
       ? undefined
       : projects.data?.find((candidate) => candidate.key === projectKey);
-  const sources = useQuery({
-    ...projectArchitectureSourcesQuery(projectKey ?? ""),
-    enabled: projectKey !== undefined,
-  });
-  const hasSource = (sources.data?.length ?? 0) > 0;
-  const sourcesFailure = useReadFailure(
-    projectArchitectureSourcesQuery(projectKey ?? "").queryKey,
-    sources
-  );
-  const view = params.get("view");
-  const architectureMarkdown =
-    route?.kind === "architecture" &&
-    (!!params.get(ARCHITECTURE_COMPONENT_PARAM) || (!!view && view !== "no-work"));
-  useEffect(() => {
-    if (architectureMarkdown) void warmMarkdownRenderer().catch(() => undefined);
-  }, [architectureMarkdown]);
+  const explorerQuery = projectExplorerArtifactsQuery(projectKey ?? "");
+  const explorer = useQuery({ ...explorerQuery, enabled: project !== undefined });
+  const hasExplorer = (explorer.data?.length ?? 0) > 0;
+  const explorerFailure = useReadFailure(explorerQuery.queryKey, explorer);
   useKeymapScope("project");
   useKeymap("project", [
     {
@@ -286,12 +274,12 @@ function ProjectPageContent(): ReactNode {
   if (route === undefined || route.kind === "document") {
     return <NotFoundPage />;
   }
-  const sourceError = (
+  const explorerError = (
     <QueryError
-      error={sourcesFailure?.error}
-      message="Could not load this project's architecture sources."
-      onRetry={() => sources.refetch()}
-      retrying={sources.isFetching}
+      error={explorerFailure?.error}
+      message="Could not load this project's architecture files."
+      onRetry={() => explorer.refetch()}
+      retrying={explorer.isFetching}
     />
   );
   if (standaloneAccess) {
@@ -310,13 +298,13 @@ function ProjectPageContent(): ReactNode {
     return <NotFoundPage />;
   }
   if (route.kind === "project") {
-    if (sourcesFailure !== undefined) {
-      return sourceError;
+    if (explorerFailure !== undefined) {
+      return explorerError;
     }
-    if (sources.isPending) {
-      return null;
+    if (explorer.isPending) {
+      return <LoadingLine>Loading architecture…</LoadingLine>;
     }
-    if (hasSource) {
+    if (hasExplorer) {
       return (
         <AddressRedirect to={buildProjectPath({ kind: "architecture", project: route.project })} />
       );
@@ -329,14 +317,14 @@ function ProjectPageContent(): ReactNode {
     );
   }
   if (route.kind === "architecture") {
-    if (sourcesFailure !== undefined) {
-      return sourceError;
+    if (explorerFailure !== undefined) {
+      return explorerError;
     }
-    if (sources.isPending) {
-      return null;
+    if (explorer.isPending) {
+      return <LoadingLine>Loading architecture…</LoadingLine>;
     }
-    if (!hasSource) {
-      return <NotFoundPage />;
+    if (!hasExplorer) {
+      return <EmptyState label="Architecture" message="This project has no architecture files." />;
     }
   }
 
@@ -346,7 +334,11 @@ function ProjectPageContent(): ReactNode {
   };
 
   return (
-    <Tabs onValueChange={selectTab} value={activeTab}>
+    <Tabs
+      className={activeTab === "architecture" ? "flex min-h-0 flex-1 flex-col" : undefined}
+      onValueChange={selectTab}
+      value={activeTab}
+    >
       <header
         className={`flex flex-wrap items-center gap-2 md:any-pointer-coarse:mb-1 ${MD_CLEARANCE_FOR_28}`}
       >
@@ -369,15 +361,15 @@ function ProjectPageContent(): ReactNode {
           <TabRow
             ariaLabel="Project"
             compact
-            tabs={hasSource ? [architectureTab, ...tabs] : tabs}
+            tabs={hasExplorer ? [architectureTab, ...tabs] : tabs}
           />
           {}
-          {sources.data !== undefined ? null : sourcesFailure !== undefined ? (
+          {explorer.data !== undefined ? null : explorerFailure !== undefined ? (
             <QueryError
-              error={sourcesFailure?.error}
+              error={explorerFailure.error}
               message="Could not check for an architecture."
-              onRetry={() => sources.refetch()}
-              retrying={sources.isFetching}
+              onRetry={() => explorer.refetch()}
+              retrying={explorer.isFetching}
             />
           ) : (
             <span className={`text-xs ${textMutedOnCanvas}`} role="status">
@@ -425,8 +417,10 @@ function ProjectPageContent(): ReactNode {
           </HeadEnd>
         )}
       </header>
-      <TabPanel className="mt-3" value="architecture">
-        <ArchitecturePage project={route.project} />
+      <TabPanel className="flex min-h-0 flex-1 flex-col" value="architecture">
+        <Suspense fallback={<LoadingLine>Loading architecture…</LoadingLine>}>
+          <ExplorerTab project={route.project} repositories={explorer.data ?? []} />
+        </Suspense>
       </TabPanel>
       <TabPanel className="mt-3" id="project-issues-panel" value="issues">
         {shownView === "list" ? (

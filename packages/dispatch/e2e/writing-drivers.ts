@@ -71,7 +71,6 @@ import {
   SESSION,
   SESSION_MENTION,
   type SendBox,
-  seedArchitecture,
   seedWritingBoxes,
   startHolding,
   walkBox,
@@ -310,24 +309,6 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
         {},
         { actor: { id: SESSION.session_id, kind: "session" }, as: "agent" }
       );
-    },
-  },
-  "architecture-reason": {
-    drive: async (page, world) => {
-      await page.goto("/projects/CORE/architecture");
-      await page
-        .getByRole("button", { name: /unassigned$/ })
-        .first()
-        .click();
-      const unassigned = page.getByTestId("unassigned-list");
-      await unassigned.getByRole("button", { name: `Not architectural…` }).first().click();
-      const field = page.getByRole("textbox", { name: `Why ${world.host} is not architectural` });
-      await expect(field).toBeVisible();
-      await walkBox(field, world);
-      await expectRow(field, "architecture-reason", "architecture-reason");
-    },
-    seed: async () => {
-      await seedArchitecture();
     },
   },
   "ask-answer": {

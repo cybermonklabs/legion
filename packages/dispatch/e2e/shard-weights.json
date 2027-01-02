@@ -33,7 +33,6 @@
       "answers.e2e.ts": 3.59,
       "approval.e2e.ts": 4.04,
       "architecture-sources.e2e.ts": 3.87,
-      "architecture.e2e.ts": 3.64,
       "artifact-dry-run.e2e.ts": 1.02,
       "artifacts.e2e.ts": 3.05,
       "ask-answer-area.e2e.ts": 3.61,
@@ -417,7 +416,6 @@
       "agents-window.e2e.ts": 1.86,
       "agents.e2e.ts": 2.27,
       "approval.e2e.ts": 8.13,
-      "architecture.e2e.ts": 3.53,
       "artifacts.e2e.ts": 4.37,
       "ask-answer-area.e2e.ts": 3.39,
       "ask-body-today.e2e.ts": 13.83,
@@ -938,14 +936,7 @@
         "the step that holds the gate": 3.92
       },
       "architecture-sources.e2e.ts": {
-        "a project with two architecture sources shows both in Settings, on its Architecture page and in an issue's Components picker": 3.87
-      },
-      "architecture.e2e.ts": {
-        "Refresh with a broken model keeps the last model up behind an error banner; /issues keeps its filter; a project without a source opens on Issues": 3.18,
-        "a components write that settles after a live update took away the control the reader moved to leaves the focus on the body @phone": 4.39,
-        "a project with a source opens on its Architecture: bars, drill-down, details, a bar that moves on a status change, and the Unassigned picker": 5.29,
-        "a project with no architecture source answers the read, so its pages make no failed request": 2.07,
-        "the architecture reason box writes a line on Enter and saves on Ctrl/Cmd+Enter": 3.27
+        "a project with two architecture sources shows both in Settings and in an issue's Components picker": 3.87
       },
       "artifact-dry-run.e2e.ts": {
         "12,000 list items, past the elements one write may make: --content-file - (stdin), --force, over a held name": 1.26,
@@ -2122,7 +2113,6 @@
       "held-focus.e2e.ts": {
         "Approval Reason box keeps keyboard focus while requesting changes": 2.4,
         "Approval Request changes opener keeps keyboard focus while requesting changes": 2.53,
-        "Architecture Refresh keeps keyboard focus while syncing": 1.52,
         "Assign to me keeps keyboard focus during assignment": 2.27,
         "Close issue keeps keyboard focus during its issue write": 2.29,
         "Create issue Create anyway keeps keyboard focus during creation": 1.78,
@@ -3624,9 +3614,7 @@
         "inbox-thread-turn: a thread turn's body in the reading column draws every form of a stored reference through the renderer": 2.15
       },
       "reading-pages.e2e.ts": {
-        "component-prose: a component's prose draws every form but a question id through the renderer": 1.79,
         "issue-components-reason: the issue header's Components line draws every form but a question id through the renderer": 2.35,
-        "not-architectural-reason: a Not architectural row's reason draws every form but a question id through the renderer": 1.94,
         "person-node-title: a person page's node line draws every form of a stored reference through the renderer": 1.99
       },
       "reading-references.e2e.ts": {
@@ -3742,7 +3730,6 @@
         "status writes: moving and closing a cited issue each send no more reads than renaming it, and a newly cited issue's summary is read once": 10.56
       },
       "refresh-freshness.e2e.ts": {
-        "architecture: an attached issue's new title shows in its component's open work list within 2 s": 2.12,
         "budget: a document in another project citing 25 documents reads no issue detail, Inbox count or ask list for an open issue page": 2.58,
         "children: a child's priority write moves its active time in the open parent's Children tab within 2 s": 1.39,
         "document panel: a new comment citing a project document shows in its open Referenced by panel within 2 s": 2.16,
@@ -4625,7 +4612,6 @@
         "agent-live-composer: each trigger offers its own kinds and writes the pick at the caret": 7.18,
         "agents-row-composer: each trigger offers its own kinds and writes the pick at the caret": 8.64,
         "approval-reason: each trigger offers its own kinds and writes the pick at the caret": 7.71,
-        "architecture-reason: each trigger offers its own kinds and writes the pick at the caret": 6.55,
         "ask-decline-note: each trigger offers its own kinds and writes the pick at the caret": 7.27,
         "ask-option-description: each trigger offers its own kinds and writes the pick at the caret": 7.59,
         "ask-option-label: each trigger offers its own kinds and writes the pick at the caret": 7.46,
@@ -5205,10 +5191,6 @@
         "an approval ask's Inbox card shows a question carrying a long summary whole @phone": 12.62,
         "the approval mark at phone width @phone @phone-only": 3.64
       },
-      "architecture.e2e.ts": {
-        "a components write that settles after a live update took away the control the reader moved to leaves the focus on the body @phone": 3.75,
-        "the Architecture page keeps its titles inside their links and its Unassigned controls touch-sized @phone @phone-only": 3.31
-      },
       "artifacts.e2e.ts": {
         "artifacts upload, version, references, and phone layout @phone": 7.02,
         "the Artifacts badge counts the rows the tab lists, and a row's details are not truncated @phone": 1.71
@@ -5688,12 +5670,10 @@
         "a failed palette search keeps its Retry action": 1.29,
         "a focus-dependent row is offered, survives filtering, and runs on the row that opened the palette": 1.32,
         "a fresh open starts on an empty query, so it lists the new page's actions": 1.85,
-        "a nested Architecture level offers Up one level, and not the keys that move into children": 1.08,
         "a window that shrinks under an open palette keeps the highlighted row in view": 1.3,
         "below xl the margin is the route's own sheet, so Shift+M and its row change nothing": 1.24,
         "g d opens the route's project Documents, from an issue key or a project path, and g p picks a project": 1.46,
         "on a short window the palette fits the screen and each highlighted row shows whole": 1.73,
-        "the Architecture tab offers its focused component's Open row, and not its movement keys": 1.14,
         "the Inbox offers the selection's snooze but not the keys that mark and clear it": 1.25,
         "the arrows keep the highlighted row in view when the list is longer than the palette": 1.24,
         "the rail's Search control shows the same actions as the keyboard palette": 1.35
@@ -5750,7 +5730,7 @@
         "a page whose entry chunk is missing on every load reloads three times and stops": 0.88,
         "a page whose entry chunk is missing once reloads and renders the app": 1.04,
         "a page whose main stylesheet fails once reloads and renders styled": 1,
-        "a route with no margin reserves no gutter for a margin rail, and fetches neither the margin's chunks nor the Markdown engine's; on a Markdown route the engine's chunk is requested before the issue read; on the Architecture view of a component the engine is requested before the architecture read; the margin draws on an issue opened after the Inbox": 7.46,
+        "a route with no margin reserves no gutter for a margin rail, and fetches neither the margin's chunks nor the Markdown engine's; on a Markdown route the engine's chunk is requested before the issue read; the margin draws on an issue opened after the Inbox": 7.46,
         "a script from another origin that fails under an /assets/ path leaves the page alone": 1.01,
         "an entry chunk's reloads and a page chunk's share the tab's three": 1.63,
         "the column scrolls, so Settings is reachable with a navigation taller than the viewport": 1.01

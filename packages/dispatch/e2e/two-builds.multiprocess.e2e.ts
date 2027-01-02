@@ -2,7 +2,7 @@
  *  and every route's page is opened from one process with its assets fetched from the other */
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,8 +27,6 @@ import {
   dashboardOrigin,
   e2eAgentToken,
   patchIssue,
-  putArchitectureSource,
-  syncArchitectureSource,
   uploadAgentPicture,
   uploadIssueFile,
   userHeaders,
@@ -38,7 +36,6 @@ import { issueCheckIn, moveCheckInClock, recordReminder, turnOnCheckIn } from ".
 import { codeSamples } from "./code-samples";
 import { seedDeliverySettings } from "./delivery-seed";
 import { connectedDot, documentEditor } from "./editor";
-import { seedFakeGithub } from "./fake-github-helpers";
 import { setModelRules } from "./fake-model-helpers";
 import { controlRow } from "./filters";
 import {
@@ -60,6 +57,7 @@ import type { ProxiedRequest } from "./round-robin-proxy";
 import { liveWindowSeconds } from "./seed";
 import { navigateInApp } from "./sends";
 import { recordTabReloads, tabReloads } from "./shell";
+import { seedExplorerPolicyFiles } from "./stack-explorer-policy-fixture";
 import {
   type Browser,
   type BrowserContext,
@@ -194,6 +192,14 @@ const messageAuthor = {
   as: "agent" as const,
 };
 
+const explorerProject = "VIEWER";
+const explorerProjectPath = `/projects/${explorerProject}`;
+
+async function seedExplorerProject(context: BrowserContext): Promise<void> {
+  await createProject({ key: explorerProject, name: "Viewer" });
+  await seedExplorerPolicyFiles(context.request, explorerProject);
+}
+
 interface Seeded {
   readonly agentArtifact: string;
   readonly broadcast: string;
@@ -258,15 +264,6 @@ async function seedEveryRoute(dist: Dist, answerAgent: AnswerAgentStream): Promi
   ]);
   await setLiveSessions([session]);
   await createProject({ key: "CORE", name: "Core" });
-  await seedFakeGithub({
-    "acme/architecture": {
-      contents: "read",
-      files: { "web.md": "---\ntitle: Web\n---\nThe dashboard.\n" },
-      installation_id: 559,
-    },
-  });
-  await putArchitectureSource("CORE", { branch: "main", repo: "acme/architecture" });
-  expect((await syncArchitectureSource("CORE", "acme/architecture")).last_error).toBeNull();
   const issue = await createIssue({
     project: "CORE",
     priority: 1,
@@ -574,7 +571,7 @@ async function asAdministrator(context: BrowserContext): Promise<void> {
   );
 }
 
-function visits(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
+function visits(seed: Seeded, dist: Dist, frameDist: Dist, checkIn?: Visit): readonly Visit[] {
   const issue = `/issues/${seed.issue}`;
   const agent = `/agents/${session.session_id}`;
   const highlights = highlightsCode(dist);
@@ -596,6 +593,27 @@ function visits(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
   const drawsDatePicker = [...dist.files.keys()].some((file) => datePickerChunk.test(file));
   const drawsIssueQueries = [...dist.files.keys()].some((file) => issueQueryTableChunk.test(file));
   const drawsTableControls = hasChunk(dist, "MarkdownTableFrame");
+  const drawsExplorer = hasChunk(dist, "ExplorerTab");
+  const explorerVisit: Visit = {
+    after: async (page) => {
+      const tab = drawsExplorer ? "architecture" : "issues";
+      await expect(page).toHaveURL(new URL(`${explorerProjectPath}/${tab}`, baseUrl).href);
+      if (!drawsExplorer) return;
+      const viewer = page.frameLocator('iframe[title="Stack explorer"]');
+      const stack = viewer.getByRole("img", { name: /^Example Engine 3D architecture stack/ });
+      await stack.getByRole("button", { exact: true, name: "Open Lookup" }).click();
+      await expect(viewer.locator('#svg g.node[data-id="reader"]')).toBeVisible();
+    },
+    route: "/projects/:key",
+    shows: (page) => [
+      heading(page, "Viewer"),
+      page.getByRole("tab", {
+        name: drawsExplorer ? "Architecture" : "Issues",
+        selected: true,
+      }),
+    ],
+    url: explorerProjectPath,
+  };
   return [
     {
       after: async (page) => {
@@ -929,18 +947,24 @@ function visits(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
       url: `/priorities/${seed.priority}`,
     },
     {
+      after: async (page) => {
+        await expect(page).toHaveURL(new URL("/projects/CORE/issues", baseUrl).href);
+      },
       route: "/projects/:key",
       shows: (page) => [
         heading(page, "Core"),
-        page.getByRole("tab", { name: "Architecture", selected: true }),
+        page.getByRole("tab", { name: "Issues", selected: true }),
       ],
       url: "/projects/CORE",
     },
+    ...(!drawsExplorer || existsSync(join(frameDist.dir, "explorer.html")) ? [explorerVisit] : []),
     {
       addsNoAsset: true,
       route: "/projects/:key/architecture",
       shows: (page) => [
-        page.getByTestId("architecture-source").filter({ hasText: "acme/architecture/main" }),
+        drawsExplorer
+          ? page.getByText("This project has no architecture files.")
+          : heading(page, "Page not found"),
       ],
       url: "/projects/CORE/architecture",
     },
@@ -1274,8 +1298,8 @@ async function expectInboxRum(
   ).toBe(true);
 }
 
-function walkOf(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
-  const planned = visits(seed, dist, checkIn);
+function walkOf(seed: Seeded, dist: Dist, frameDist: Dist, checkIn?: Visit): readonly Visit[] {
+  const planned = visits(seed, dist, frameDist, checkIn);
   expect(
     walkRoutes.filter((route) => !planned.some((visit) => visit.route === route.path)),
     "every route of e2e/two-builds-routes.ts has a visit"
@@ -1335,7 +1359,7 @@ async function walk(
     ["CheckInDivider", "CheckInFoot", "CheckInMoreSection"].some((name) => hasChunk(dist, name))
       ? await seedCheckInVisit(seed.issue)
       : undefined;
-  const planned = walkOf(seed, dist, checkIn).filter((visit) => partOf(visit) === part);
+  const planned = walkOf(seed, dist, dist, checkIn).filter((visit) => partOf(visit) === part);
 
   const assetsFrom = `Dispatch ${assetProcess.toUpperCase()}`;
   const context = await browser.newContext();
@@ -1343,6 +1367,7 @@ async function walk(
   await signIn(context, "alice");
   await withAnswerCard(context, "alice");
   await asAdministrator(context);
+  await seedExplorerProject(context);
   const offOriginRum = new Set<string>();
   await context.route(
     (url) =>
@@ -1721,13 +1746,14 @@ async function roll(
     );
   }
   const seed = await seedEveryRoute(from.dist, answerAgent);
-  const planned = walkOf(seed, from.dist);
+  const planned = walkOf(seed, from.dist, to.dist);
 
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: outgoing }]);
   await signIn(context, "alice");
   await withAnswerCard(context, "alice");
   await asAdministrator(context);
+  await seedExplorerProject(context);
   const page = await context.newPage();
   const watched = watchPage(page, from.dist);
   const entryScript = page.locator('head > script[type="module"][src^="/assets/"]');

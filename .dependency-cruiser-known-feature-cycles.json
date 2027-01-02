@@ -103,36 +103,6 @@
   },
   {
     "rule": "feature-cycle",
-    "from": "architecture",
-    "to": "conversation",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "architecture",
-    "to": "doc",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "architecture",
-    "to": "issue",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "architecture",
-    "to": "refs",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "architecture",
-    "to": "writes",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
     "from": "artifacts",
     "to": "doc",
     "owner": "INFRA-7732"
@@ -692,12 +662,6 @@
   {
     "rule": "feature-cycle",
     "from": "issue",
-    "to": "architecture",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "issue",
     "to": "artifacts",
     "owner": "INFRA-1196"
   },
@@ -1179,12 +1143,6 @@
     "rule": "feature-cycle",
     "from": "priorities",
     "to": "writes",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "project",
-    "to": "architecture",
     "owner": "INFRA-7732"
   },
   {

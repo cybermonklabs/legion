@@ -248,13 +248,6 @@ const REACHES: readonly Omit<DispatchWritingBoxReach, "delivers">[] = [
     write: "comment",
   },
   {
-    box: "architecture-reason",
-    covered: true,
-    files: ["packages/dispatch/web/src/features/architecture/AttachmentLists.tsx"],
-    reach: "Why <ISSUE> is not architectural",
-    write: "architecture-reason",
-  },
-  {
     box: "priority-description",
     covered: true,
     files: [

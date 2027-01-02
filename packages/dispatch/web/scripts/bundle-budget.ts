@@ -3,6 +3,8 @@ import { join, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
 import { ROUTES, type RouteEntry } from "../src/route-data";
 import {
+  closure,
+  htmlEntryKeys,
   type ManifestChunk,
   mapSources,
   readManifest,
@@ -14,6 +16,7 @@ import {
 } from "./route-chunks";
 
 const ENTRY = "entry";
+const EXPLORER = "explorer";
 const OTHER = "other";
 const HEADROOM_BYTES = 20_000;
 const BUDGETS_PATH = join(WEB_DIR, "route-budgets.json");
@@ -56,9 +59,19 @@ export function routeCounts(
   const lined = new Set(staticKeys);
   const counted = new Map<string, number>();
   const breaks: string[] = [];
+  const explorer = htmlEntryKeys(manifest).filter(
+    (key) => manifest.get(key)?.src === "explorer.html"
+  );
+  if (explorer.length === 0) {
+    breaks.push("the manifest names no explorer.html entry chunk");
+  } else {
+    const keys = closure(manifest, explorer, (entry) => entry.imports, new Set());
+    for (const key of keys) lined.add(key);
+    counted.set(EXPLORER, sum(keys));
+  }
   for (const { id, module } of routes) {
     const keys = closures.get(id);
-    if (id === ENTRY || id === OTHER) {
+    if (id === ENTRY || id === EXPLORER || id === OTHER) {
       breaks.push(`route ${id}: the id names a line of its own, so the route has no line`);
     } else if (keys === undefined) {
       breaks.push(
@@ -100,7 +113,7 @@ export function budgetBreaks(
   }
   lines.push(`route=${ENTRY} bytes=${counts.entry}`);
   for (const id of Object.keys(budgets)) {
-    if (id !== OTHER && !routeIds.includes(id)) {
+    if (id !== EXPLORER && id !== OTHER && !routeIds.includes(id)) {
       breaks.push(
         `web/route-budgets.json holds a budget for ${id}, which no route of ROUTES holds`
       );

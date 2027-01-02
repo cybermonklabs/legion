@@ -14,6 +14,11 @@ load(":e2e/visual-runtime.bzl", "visual_runtime")
 load(":web-dist.bzl", "image_web_dist")
 load(":web-test-shards.bzl", "web_test_shard", "web_test_shards")
 
+exports_files(
+    ["web/explorer.ts"],
+    visibility = ["//packages/stack-explorer:__pkg__"],
+)
+
 _LANE_LABELS = [
     "//packages/cipher-client:srcs",
     "//packages/contracts:srcs",
@@ -21,6 +26,7 @@ _LANE_LABELS = [
     "//packages/envoy-client:test_support",
     "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
     "//packages/proof-editor:srcs",
+    "//packages/stack-explorer:srcs",
     "//packages/test-fixtures:srcs",
     "//scripts:third-party-notices.ts",
 ]
@@ -1081,6 +1087,7 @@ _BUILD_LABELS = [
     "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
     "//packages/proof-editor:LICENSE",
     "//packages/proof-editor:srcs",
+    "//packages/stack-explorer:srcs",
     "//scripts:third-party-notices.ts",
 ]
 

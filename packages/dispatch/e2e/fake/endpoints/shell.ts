@@ -38,6 +38,21 @@ export const shellEndpoints: readonly Endpoint[] = [
     }))
   ),
   getEndpoint(
+    "/api/v2/projects/{key}/artifacts",
+    (_world, ask) => {
+      const limit = singleQuery(ask, "limit");
+      if (
+        (limit !== "200" && limit !== "50") ||
+        singleQuery(ask, "offset") !== "0" ||
+        singleQuery(ask, "issue") !== "none"
+      ) {
+        throw new UnmodelledQuery("expected the first page of project-owned artifacts");
+      }
+      return { items: [], limit: Number(limit), offset: 0, total: 0 };
+    },
+    ["issue", "limit", "offset"]
+  ),
+  getEndpoint(
     "/api/v1/issues",
     (world, ask) => {
       if (singleQuery(ask, "pinned") !== "true") throw new UnmodelledQuery("expected pinned=true");
