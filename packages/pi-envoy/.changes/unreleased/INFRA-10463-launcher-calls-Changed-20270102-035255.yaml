@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `dispatch report` sends its report with `POST /api/internal/issues/{key}/runs/{run}/reports`, and `dispatch declare-wait` its wait with `PUT /api/internal/issues/{key}/waits/{id}`.
+  A file that an older command saved still counts, and its request goes to the new address with the same key and the same body.
+  While Dispatch does not serve these addresses, the report or the wait stays saved, and the launcher sends it again.
+time: 2027-01-02T03:52:55Z
+custom:
+  Issue: INFRA-10463
