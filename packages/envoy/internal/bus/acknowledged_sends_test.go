@@ -73,7 +73,9 @@ func TestTheDetailedObserverNamesEachSendAndTheOldOneLeavesRequestsOut(t *testin
 	holder := contracts.LegacyAgentSubject("observed-holder")
 	request := func(id string) {
 		t.Helper()
-		if err := testwait.Receive(t, "the stored request", client.WindowUntil(nil).Request(holder, numberedEnvelope(holder, 200),
+		item := numberedEnvelope(holder, 200)
+		item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+		if err := testwait.Receive(t, "the stored request", client.WindowUntil(nil).Request(holder, item,
 			bus.RequestOptions{MsgID: bus.ForwardMsgID(id, holder)})); err != nil {
 			t.Fatal(err)
 		}
