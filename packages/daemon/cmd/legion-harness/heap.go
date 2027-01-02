@@ -52,9 +52,18 @@ func (h heapRelease) start(ctx context.Context, logger *slog.Logger) (activity f
 				if !working {
 					continue
 				}
+				began := time.Now()
 				h.release()
 				lastRelease = time.Now()
-				logger.Info("legion-harness: released", "at_us", lastRelease.UnixMicro())
+				var gc debug.GCStats
+				debug.ReadGCStats(&gc)
+				var pause time.Duration
+				if len(gc.Pause) > 0 {
+					pause = gc.Pause[0]
+				}
+				var ru syscall.Rusage
+				_ = syscall.Getrusage(syscall.RUSAGE_SELF, &ru)
+				logger.Info("legion-harness: released", "took_us", lastRelease.Sub(began).Microseconds(), "pause_us", pause.Microseconds(), "cpu_us", (ru.Utime.Nano()+ru.Stime.Nano())/1000, "at_us", lastRelease.UnixMicro())
 			case <-quiet.C:
 				mu.Lock()
 				if active != 0 || !idleSince.After(lastIdle) || ctx.Err() != nil {
