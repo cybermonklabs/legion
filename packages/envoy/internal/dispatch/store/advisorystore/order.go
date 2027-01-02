@@ -84,11 +84,9 @@ package advisorystore
 // writer took before that write, and a write of embeddings fires them after the triggers that take
 // the owner lock, since Postgres fires a statement's row triggers before its statement triggers,
 // and triggers of one kind in name order. A raise of a
-// Legion fence takes the fence's activation lock, shared, and then its project's gate
-// (legion.RaiseFence); the registration of a process of a build that does not check the fence takes
-// the activation lock exclusive, in SQL, after the process registry's lock; and a daemon write takes
-// its project's gate shared in the step before its commit (legion.TransactionStep), after every lock
-// it took while it wrote; legion.FenceGateNamespace says how that gate and a raise wait on each
+// Legion fence takes its project's gate (legion.RaiseFence), and a daemon write takes that gate
+// shared in the step before its commit (legion.TransactionStep), after every lock it took while it
+// wrote; legion.FenceGateNamespace says how that gate and a raise wait on each
 // other. An item's meaning vectors' owner lock is among those locks: a write that deletes the item's
 // embedding windows, as the delete of a post does (refs.TombstoneItem), takes it shared in the
 // trigger of that delete (meaning_vectors_embedding_delete_stmt) where a deleted window had an
@@ -186,7 +184,6 @@ var Order = []string{
 	BuildAnnounce.Name,
 	MeaningVectorsOwner.Name,
 	SearchCoverageIssue.Name,
-	LegionFenceActivation.Name,
 	LegionFenceGate.Name,
 	PriorityMembers.Name,
 	CommandBarItem.Name,
