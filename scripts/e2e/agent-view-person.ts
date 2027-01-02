@@ -53,10 +53,12 @@ export class View {
   readonly rows = new Map<string, AgentStreamMessage>();
   readonly results = new Map<string, AgentStreamToolResult>();
   state: State = "connecting";
+  private chain: string | undefined;
   turn: Kind<"turn"> | null = null;
   settings: Kind<"settings"> | null = null;
   earlier: string | null = null;
   refused: string | null = null;
+  newest = 0;
   private replayed = false;
   private readonly told = new Map<string, number>();
   private socket: WebSocket | null = null;
@@ -169,10 +171,18 @@ export class View {
       const replay = said.data as AgentStreamReplay;
       this.replayed = true;
       this.earlier = replay.earlier ?? null;
-      for (const frame of replay.frames)
-        if (frame.kind === "context-cleared") this.forget(frame.seq);
+      if (replay.conversation) this.follow(replay.conversation);
       for (const frame of replay.frames) this.add(frame, true, true);
     }
+  }
+
+  private follow(next: Kind<"conversation">): boolean {
+    this.newest = Math.max(this.newest, next.seq);
+    const replaced = this.chain === undefined ? next.changed === true : next.id !== this.chain;
+    this.chain = next.id;
+    this.heard({ at: Date.now(), what: "frame", frame: next, replayed: true });
+    if (replaced) this.forget(next.seq);
+    return replaced;
   }
 
   private forget(through: number): void {
@@ -181,7 +191,14 @@ export class View {
   }
 
   private add(frame: AgentStreamFrame, newest: boolean, replayed: boolean): void {
+    if (frame.kind === "conversation") {
+      if (this.follow(frame)) this.subscribe();
+      return;
+    }
     this.heard({ at: Date.now(), what: "frame", frame, replayed });
+    this.newest = Math.max(this.newest, frame.seq);
+    if (frame.kind === "conversation-cleared") this.forget(frame.seq);
+    if ("conversationSeq" in frame && frame.conversationSeq) this.forget(frame.conversationSeq);
     if (frame.kind === "message") {
       for (const old of frame.supersedes ?? []) this.rows.delete(old);
       if (newest || !this.rows.has(frame.message.id))
