@@ -426,15 +426,21 @@ func TestARepairThatChangesNothingAppendsNoUpdateAndMarksNoDocument(t *testing.T
 	}
 	closer := apitest.RepairActor("session-older-closer")
 	closeWithoutWithdrawing(t, f, older.Key, &closer, time.Now().Add(-time.Hour))
+	w := storedWriter{database: f.Database, documents: f.Documents, issue: closed.Key}
+	w.settle(t, closed.PrimaryArtifactID)
+	w.addParagraph(t, closed.PrimaryArtifactID)
+	documents := []string{closed.PrimaryArtifactID, older.PrimaryArtifactID}
+	for _, document := range documents {
+		apitest.AwaitOwedSettlement(t, f.Database, document)
+	}
 
+	withdrawing := documentWrites(t, f.Database, documents...)
 	if first := testserver.RepairNow(t, f); first != (issuekit.IssueAskRepair{Withdrawn: 1}) {
 		t.Fatalf("first repair = %+v, want the plain ask withdrawn", first)
 	}
 	testserver.RequireWithdrawn(t, f.Handler, older.Key, plainAsk, closer)
-	requireLiveTree(t, f.Documents, older.PrimaryArtifactID, `#browser-decision urgency="low" multiple="false"}`)
-	documents := []string{closed.PrimaryArtifactID, older.PrimaryArtifactID}
-	for _, document := range documents {
-		apitest.AwaitOwedSettlement(t, f.Database, document)
+	if got := documentWrites(t, f.Database, documents...); !reflect.DeepEqual(got, withdrawing) {
+		t.Fatalf("the withdrawal wrote the documents:\n%v\nwant\n%v", got, withdrawing)
 	}
 
 	bound := time.Now().Add(-usecases.IssueAskRepairInterval)
@@ -463,11 +469,25 @@ func TestARepairThatChangesNothingAppendsNoUpdateAndMarksNoDocument(t *testing.T
 	}
 }
 
-func unreadableRepairFixture(t *testing.T, address string) (testserver.RepairFixture, string, string) {
+type unreadableReopenDocs struct {
+	docs.API
+	issue   string
+	refusal error
+}
+
+func (d *unreadableReopenDocs) ClosedIssueVersions(ctx context.Context, issue string, restored []model.AskApprovalDocument) ([]docs.ClosedIssueVersion, error) {
+	if issue == d.issue {
+		return nil, d.refusal
+	}
+	return d.API.ClosedIssueVersions(ctx, issue, restored)
+}
+
+func unreadableRepairFixture(t *testing.T, address string) (testserver.RepairFixture, string) {
 	t.Helper()
 	f := newRepairFixtureSettlingAfter(t, time.Hour)
 	issue := apitest.CreateInteractionIssue(t, f.Handler, "PRIV", "Repair an unreadable document", "Before.\n")
-	askID := apitest.CreateSessionAsk(t, f.Handler, issue.Key, "Which region?")
+	apitest.CreateSessionAsk(t, f.Handler, issue.Key, "Which region?")
+	apitest.RequireTaken(t, "close the issue", patchRoute.send(t, f.Handler, issue.Key, "done"), http.StatusOK)
 	testserver.CorruptDocument(t, f.Database, f.Deps, issue.PrimaryArtifactID, func(ctx context.Context, database *store.Store, artifactID string) error {
 		return docs.AppendStoredChangeForTest(ctx, database, artifactID, func(transaction *crdt.Transaction, fragment *crdt.YXmlFragment) error {
 			callout := crdt.NewYXmlElement("callout")
@@ -478,9 +498,13 @@ func unreadableRepairFixture(t *testing.T, address string) (testserver.RepairFix
 			return nil
 		})
 	})
-	closer := model.Actor{Kind: "user", ID: "alice"}
-	closeWithoutWithdrawing(t, f, issue.Key, &closer, time.Now().Add(-time.Hour))
-	return f, issue.Key, askID
+	_, refusal := f.Documents.Text(context.Background(), issue.PrimaryArtifactID)
+	if refusal == nil || !strings.Contains(refusal.Error(), address) {
+		t.Fatalf("read the unreadable document = %v, want a refusal that quotes its text", refusal)
+	}
+	f.Deps.Docs = &unreadableReopenDocs{API: f.Deps.Docs, issue: issue.Key, refusal: refusal}
+	testserver.ReopenWithoutRestoring(t, f, issue.Key, "todo", model.Actor{Kind: "user", ID: "alice"})
+	return f, issue.Key
 }
 
 type expireRepairOnFailure struct {
@@ -507,7 +531,7 @@ func (h *expireRepairOnFailure) Handle(ctx context.Context, record slog.Record) 
 //nolint:paralleltest // it replaces the default logger with logtest.SetDefault.
 func TestAnAskRepairDeadlineKeepsItsRefusalAndDeadlineInTheLog(t *testing.T) {
 	const address = "person-7@example.com"
-	f, unreadable, _ := unreadableRepairFixture(t, address)
+	f, unreadable := unreadableRepairFixture(t, address)
 	next := apitest.CreateInteractionIssue(t, f.Handler, "ZZZZ", "Not reached before the deadline", "Before.\n")
 	nextAsk := apitest.CreateSessionAsk(t, f.Handler, next.Key, "Should this remain open?")
 	closer := model.Actor{Kind: "user", ID: "alice"}
@@ -624,13 +648,12 @@ func TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument(t *testing.
 		return fmt.Sprintf("indexed at %d, %d owed", *indexed, owed), owed == 0
 	})
 	testserver.AwaitSettled(t, f.Database, issue.PrimaryArtifactID)
-	settled := latest + 1
-	if got := apitest.LatestVersion(t, f.Database, issue.PrimaryArtifactID).Number; got != settled {
-		t.Fatalf("the document's latest version is %d, want %d, the one the settlement after the repair writes", got, settled)
+	if got := apitest.LatestVersion(t, f.Database, issue.PrimaryArtifactID).Number; got != latest {
+		t.Fatalf("the document's latest version is %d, want %d, the one from before the repair: a withdrawal saves none", got, latest)
 	}
-	apitest.RequireIndexedAt(t, f.Database, issue.PrimaryArtifactID, settled)
+	apitest.RequireIndexedAt(t, f.Database, issue.PrimaryArtifactID, latest)
 	if _, version := testserver.DocumentTexts(t, f.Handler, issue.PrimaryArtifactID); !strings.Contains(version, `#close-decision urgency="med" multiple="false"}`) {
-		t.Fatalf("version %d reads:\n%s\nwant the withdrawn decision's block with no state", settled, version)
+		t.Fatalf("version %d reads:\n%s\nwant the withdrawn decision's block with no state", latest, version)
 	}
 	testserver.RequireWithdrawn(t, f.Handler, issue.Key, ask, closer)
 	if count := apitest.AskEventCount(t, f.Database, ask, "ask.resolved"); count != 1 {

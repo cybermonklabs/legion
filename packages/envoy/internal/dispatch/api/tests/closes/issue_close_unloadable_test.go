@@ -4,7 +4,6 @@ package closes_test
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
@@ -34,8 +33,8 @@ func TestRebuildingAClosedIssuesUnloadableDocumentShowsItsWithdrawnDecisionBlock
 	}](t, uploaded).Artifact.ID
 	apitest.AwaitIndexedAskBlock(t, f.Handler, notes, "rebuilt-decision", "Ship it?")
 	blockAsk := apitest.RequireBlockAsk(t, f.Handler, issue.Key, notes, "rebuilt-decision")
-	open := `#rebuilt-decision urgency="med" multiple="false"}`
-	testserver.AwaitVersionText(t, f.Handler, notes, "the open decision in the latest version", apitest.Contains(open))
+	stateless := `#rebuilt-decision urgency="med" multiple="false"}`
+	testserver.AwaitVersionText(t, f.Handler, notes, "the open decision in the latest version", apitest.Contains(stateless))
 	testserver.AwaitSettled(t, f.Database, notes)
 
 	testserver.MakeDocumentUnloadable(t, f, notes)
@@ -50,13 +49,7 @@ func TestRebuildingAClosedIssuesUnloadableDocumentShowsItsWithdrawnDecisionBlock
 	if rebuilt.Code != http.StatusOK {
 		t.Fatalf("rebuild the notes: status=%d body=%s", rebuilt.Code, rebuilt.Body.String())
 	}
-	live := apitest.LiveTree(t, f.Documents, notes)
-	if !strings.Contains(live, `#rebuilt-decision urgency="med" multiple="false"}`) {
-		t.Fatalf("the rebuilt notes' live tree:\n%s\nwant the withdrawn ask block with no state", live)
-	}
-	if strings.Contains(live, open) {
-		t.Fatalf("the rebuilt notes' live tree:\n%s\nshows the withdrawn ask block open on a closed issue", live)
-	}
+	requireLiveTree(t, f.Documents, notes, stateless)
 	apitest.RequireLiveText(t, f.Handler, notes, `#rebuilt-decision state="resolved"`)
 	testserver.RequireWithdrawn(t, f.Handler, issue.Key, blockAsk, model.Actor{Kind: "user", ID: "alice", Proven: true})
 
@@ -66,11 +59,11 @@ func TestRebuildingAClosedIssuesUnloadableDocumentShowsItsWithdrawnDecisionBlock
 	if got := testserver.ReadBlockAsk(t, f.Handler, blockAsk); got.State != "open" || got.Resolution != nil {
 		t.Fatalf("ask %s after the reopen = %s %#v, want open with no record", blockAsk, got.State, got.Resolution)
 	}
-	requireLiveTree(t, f.Documents, notes, open)
+	requireLiveTree(t, f.Documents, notes, stateless)
 	apitest.RequireLiveText(t, f.Handler, notes, `#rebuilt-decision state="open"`)
 }
 
-func TestRebuildingAClosedIssuesDocumentWritesTheAskAttributesAVersionKeeps(t *testing.T) {
+func TestRebuildingAClosedIssuesDocumentShowsHowEachQuestionEndedAndWritesNoneOfIt(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixture(t)
 	issue := apitest.CreateInteractionIssue(t, f.Handler, "TEST", "Rebuilding a closed issue's answered copy", apitest.CloseDecision)
@@ -92,6 +85,7 @@ func TestRebuildingAClosedIssuesDocumentWritesTheAskAttributesAVersionKeeps(t *t
 	own := apitest.RequireBlockAsk(t, f.Handler, issue.Key, notes, "rebuilt-decision")
 	apitest.AwaitTextShows(t, f.Handler, notes, "the notes' copy of the answered decision", apitest.Contains(`copied_from="`+source+`"`), nil)
 	testserver.AwaitSettled(t, f.Database, notes)
+	versions := versionHashes(t, f.Database, notes)
 
 	testserver.MakeDocumentUnloadable(t, f, notes)
 	if closed := apitest.DispatchRequest(t, f.Handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "done"}, "alice"); closed.Code != http.StatusOK {
@@ -102,21 +96,23 @@ func TestRebuildingAClosedIssuesDocumentWritesTheAskAttributesAVersionKeeps(t *t
 		t.Fatalf("rebuild the notes: status=%d body=%s", rebuilt.Code, rebuilt.Body.String())
 	}
 
-	live := apitest.LiveTree(t, f.Documents, notes)
-	ownRow, sourceRow := testserver.ReadBlockAsk(t, f.Handler, own), testserver.ReadBlockAsk(t, f.Handler, source)
-	requireAskAttributesInStep(t, live, "rebuilt-decision", ownRow, "")
-	requireAskAttributesInStep(t, live, "close-decision", sourceRow, "dispatch://"+issue.Key+"/spec")
+	shown := []string{
+		`#rebuilt-decision state="resolved"` + "\n",
+		`#close-decision state="answered" answered_by="alice" answered_at="` + asks.AnsweredAtValue(testserver.ReadBlockAsk(t, f.Handler, source).Answer.At) + `"`,
+		`copied_from="` + source + `" copied_from_document="dispatch://` + issue.Key + `/spec"`,
+	}
+	stateless := []string{`#rebuilt-decision urgency="med" multiple="false"}`, `#close-decision urgency="med" multiple="false"}`}
+	apitest.RequireLiveText(t, f.Handler, notes, shown...)
+	requireLiveTree(t, f.Documents, notes, stateless...)
 	if err := f.Documents.SettleIssueDocuments(context.Background(), issue.Key); err != nil {
 		t.Fatalf("settle the rebuilt notes: %v", err)
 	}
 	testserver.AwaitSettled(t, f.Database, notes)
-	_, version := testserver.DocumentTexts(t, f.Handler, notes)
-	requireAskAttributesInStep(t, version, "rebuilt-decision", ownRow, "")
-	requireAskAttributesInStep(t, version, "close-decision", sourceRow, "dispatch://"+issue.Key+"/spec")
-	apitest.RequireLiveText(t, f.Handler, notes,
-		`#rebuilt-decision state="resolved"`,
-		`#close-decision state="answered" answered_by="alice"`,
-	)
+	apitest.RequireLiveText(t, f.Handler, notes, shown...)
+	requireLiveTree(t, f.Documents, notes, stateless...)
+	if after := versionHashes(t, f.Database, notes); !slices.Equal(after, versions) {
+		t.Errorf("the rebuild and its settlement took the versions from %q to %q, want none added for how the questions ended", versions, after)
+	}
 }
 
 func requireRebuildWaitsForAnotherBuild(t *testing.T, f testserver.RepairFixture, document string) {
@@ -163,42 +159,6 @@ func storedRoomState(t *testing.T, f testserver.RepairFixture, document string) 
 		t.Fatalf("read the room state of %s: %v", document, err)
 	}
 	return row
-}
-
-func requireAskAttributesInStep(t *testing.T, markdown, blockID string, ask model.Ask, copied string) {
-	t.Helper()
-	tree, err := pmdoc.ParseRendering(markdown)
-	if err != nil {
-		t.Fatalf("parse the document:\n%s\n%v", markdown, err)
-	}
-	var block *pmdoc.Node
-	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.Type == "ask" && node.ID() == blockID {
-			block = node
-		}
-		return block == nil
-	})
-	if block == nil {
-		t.Fatalf("the document holds no ask block %s:\n%s", blockID, markdown)
-	}
-	want := map[string]any{"state": ask.State}
-	if ask.State == "answered" && ask.Answer != nil {
-		want["answered_by"] = ask.Answer.User
-		want["answered_at"] = asks.AnsweredAtValue(ask.Answer.At)
-	}
-	if copied != "" {
-		want["copied_from"] = ask.ID
-		want["copied_from_document"] = copied
-	}
-	for _, name := range []string{"state", "answered_by", "answered_at", "selected", "answer", "copied_from", "copied_from_document"} {
-		got, held := block.Attrs.Block[name]
-		wanted, isWanted := want[name]
-		gotJSON, _ := json.Marshal(got)
-		wantJSON, _ := json.Marshal(wanted)
-		if held != isWanted || string(gotJSON) != string(wantJSON) {
-			t.Errorf("ask block %s %s = %s (held %t), want %s (held %t), as its ask's row holds it", blockID, name, gotJSON, held, wantJSON, isWanted)
-		}
-	}
 }
 
 func storedUpdatesOf(t *testing.T, f testserver.RepairFixture, document string) string {

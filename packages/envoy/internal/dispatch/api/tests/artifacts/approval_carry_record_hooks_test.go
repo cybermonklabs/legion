@@ -14,13 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Every path that carries an approval records the carry: each writes, through writeCarriedReview,
-// a review whose carries_version is the version the person approved, on the reviews reads and in
-// its artifact.approved payload. The inventory is the callers of carryNewestApproval, which hands
-// writeCarriedReview the reason and the version it names: a version write (carryApproval), whose
-// text is the approved text, or that of a version an approval was carried to, or whose every
-// difference is one of the carry cases; an upload (CarryUploadedApproval); and the follow of a
-// closed issue's versions at its reopen (FollowClosedIssueVersions, followVersion).
 func TestACarriedApprovalIsRecordedAsACarryOnEachCarryPath(t *testing.T) {
 	t.Parallel()
 	for _, path := range approvalCarryPaths() {
@@ -54,17 +47,6 @@ func approvalCarryPaths() []approvalCarryPath {
 			testserver.AgentEdit(t, handler, document.artifactID, 4, apitest.ReplaceOp("behind a flag.", "behind a flag and a canary."))
 			testserver.AgentEdit(t, handler, document.artifactID, 5, apitest.ReplaceOp("behind a flag and a canary.", "behind a flag."))
 			return carriedPath{handler: handler, database: database, issueKey: document.issueKey, artifactID: document.artifactID, version: 5, from: 3, reason: restoreCarriedSentence(1, 3), carries: 1}
-		}},
-		{name: "an answer, whose version differs in the server-owned ask attributes alone (carryApproval, the carry cases)", carry: func(t *testing.T) carriedPath {
-			handler, database, _ := testserver.SettlingCarryDocuments(t, 20*time.Millisecond)
-			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Carried by the attributes' case", "Context\n\n"+apitest.WaveAsk)
-			asks := apitest.IndexedDecisionBlocks(t, handler, issue.Key, issue.PrimaryArtifactID, waveBlock)
-			testserver.AwaitSettled(t, database, issue.PrimaryArtifactID)
-			approved := apitest.LatestVersion(t, database, issue.PrimaryArtifactID).Number
-			apitest.ApproveVersion(t, handler, issue.PrimaryArtifactID, "alice", approved)
-			apitest.AnswerDecisionBlock(t, handler, asks["wave"], "alice", []string{"Two"}, "Two regions first.", nil)
-			apitest.WaitForArtifactVersion(t, handler, issue.PrimaryArtifactID, approved+1)
-			return carriedPath{handler: handler, database: database, issueKey: issue.Key, artifactID: issue.PrimaryArtifactID, version: approved + 1, from: approved, reason: apitest.AttributeRemovalSentence(approved), carries: approved}
 		}},
 		{name: "an upload that restores the text (CarryUploadedApproval)", carry: func(t *testing.T) carriedPath {
 			handler, database, _ := testserver.SettlingCarryDocuments(t, 20*time.Millisecond)

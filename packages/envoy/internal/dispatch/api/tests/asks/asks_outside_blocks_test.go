@@ -16,7 +16,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 func TestNewQuestionBlocksOpenTheirAsksAfterTheVersionInTheDocumentsOrder(t *testing.T) {
@@ -512,32 +514,55 @@ func TestAReopenedIssueShowsACopyOfAnEarlierWordingAsBeforeItsClose(t *testing.T
 			alice := apitest.OutsidePerson("alice")
 			issue := apitest.CreateOutsideIssue(t, rig.handler, "EARLIER", "A copy of a reworded question", "A spec.\n\n"+apitest.OutsideAskBlock("way", "Which way?"))
 			rig.Settle(t, issue.Spec)
-			copied := apitest.UploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "copy.md", "A copy.\n\n"+apitest.OutsideAskBlock("way", "Which way?")).Artifact.ID
+			upload := apitest.UploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "copy.md", "A copy.\n\n"+apitest.OutsideAskBlock("way", "Which way?")).Artifact
+			copied := upload.ID
 			rig.Settle(t, copied)
 			alice.Must(t, rig.handler, http.MethodPost, "/api/v2/artifacts/"+issue.Spec+"/edits",
 				map[string]any{"ops": []map[string]string{{"op": "replace", "find": "Which way?", "with": "Which way now?"}}}, http.StatusOK)
 			rig.Settle(t, issue.Spec)
+			source := apitest.RequireBlockAsk(t, rig.handler, issue.Key, issue.Spec, "way")
+			directive := apitest.AskDirective(t, apitest.LiveTree(t, rig.documents, copied), "way")
 			shown := func() string {
 				t.Helper()
-				return apitest.AskDirective(t, apitest.LiveTree(t, rig.documents, copied), "way")
+				if written := apitest.AskDirective(t, apitest.LiveTree(t, rig.documents, copied), "way"); written != directive || apitest.AskServerAttribute.MatchString(written) {
+					t.Fatalf("the copy's block opens with %s, want %s with no state and no source", written, directive)
+				}
+				_, asks, _ := strings.Cut(apitest.AgentText(t, rig.handler, copied), "\nasks:\n")
+				return asks
 			}
 			before := shown()
-			if !strings.Contains(before, "copied_from=") {
-				t.Fatalf("the copy reads %s before the close, want copied_from= in it", before)
+			if !strings.Contains(before, `copied_from="`+source+`"`) {
+				t.Fatalf("the copy's questions read %s before the close, want the source %s named", before, source)
 			}
 
 			move := func(status string) {
 				t.Helper()
 				alice.Must(t, rig.handler, route.method, route.path(issue.Key), map[string]any{route.member: status}, http.StatusOK)
 			}
+			peer := apitest.ConnectBrowserPeer(t, rig.documents, copied)
 			move("done")
+			stored := apitest.StoredUpdateCount(t, rig.database, copied)
+			peer.Edit(t, apitest.ReplaceFirstParagraph("A copy.", "A copy, edited while closed."))
+			peer.Barrier(t)
+			apitest.AwaitStoredUpdates(t, rig.database, copied, stored+1)
 			rig.Settle(t, copied)
 			if closed := shown(); strings.Contains(closed, "copied_from=") {
-				t.Errorf("the copy reads %s while its issue is closed, want no closed question named as its source", closed)
+				t.Errorf("the copy's questions read %s while its issue is closed, want no closed question named as its source", closed)
 			}
 			move("todo")
 			if after := shown(); after != before {
-				t.Errorf("the copy reads %s once its issue opened again, want %s as before the close", after, before)
+				t.Errorf("the copy's questions read %s once its issue opened again, want %s as before the close", after, before)
+			}
+			rig.Settle(t, copied)
+			if after := shown(); after != before {
+				t.Errorf("the copy's questions read %s once the reopen settled, want %s as before the close", after, before)
+			}
+			if own := apitest.FindBlockAsk(t, rig.handler, issue.Key, copied, "way"); own != "" {
+				t.Errorf("the copy asks the question %s of its own after the reopen, want only its source %s", own, source)
+			}
+			ties := apitest.CurrentTies(t, rig.database, refs.BlockAddress(upload.RefKey, "way"), graphstore.TupleCopiedFrom)
+			if len(ties) != 1 || ties[0].ToID != source {
+				t.Errorf("the copy's block holds the sources %+v after the reopen, want %s alone", ties, source)
 			}
 		})
 	}

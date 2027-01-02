@@ -3,25 +3,26 @@
 package closes_test
 
 import (
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const rebuiltQuestion = "rebuilt-question"
 
-func resolveQuestion(t *testing.T, f testserver.RepairFixture, issue, document string) {
+func resolveQuestion(t *testing.T, f testserver.RepairFixture, issue, document string) string {
 	t.Helper()
 	ask := apitest.RequireBlockAsk(t, f.Handler, issue, document, rebuiltQuestion)
 	apitest.RequireTaken(t, "resolve the question", apitest.SessionRequest(t, f.Handler, http.MethodPost, "/api/v1/asks/"+ask+"/resolve",
 		map[string]any{"kind": "resolved", "actor": apitest.SessionActor(), "reason": "Settled elsewhere."}), http.StatusOK)
 	apitest.SettleIssue(t, f.Documents, issue)
+	return ask
 }
 
 func rebuildFromTheSavedVersion(t *testing.T, f testserver.RepairFixture, document string) {
@@ -39,13 +40,12 @@ func TestADocumentRebuiltFromItsSavedVersionSettlesByItself(t *testing.T) {
 	f := newRepairFixture(t)
 	issue := apitest.CreateInteractionIssue(t, f.Handler, "TEST", "A rebuilt question", "Context\n")
 	document := issue.PrimaryArtifactID
-	apitest.RequireTaken(t, "write the question", insertAtTheEnd(t, f.Handler, document, question(rebuiltQuestion, "Ship it?")), http.StatusOK)
 	apitest.SettleIssue(t, f.Documents, issue.Key)
-	resolveQuestion(t, f, issue.Key, document)
+	apitest.StoreAsTheLatestVersion(t, f.Database, document, apitest.LiveTree(t, f.Documents, document)+"\n"+question(rebuiltQuestion, "Ship it?"))
 	rebuildFromTheSavedVersion(t, f, document)
-	testwait.UntilPolling(t, 20*time.Millisecond, "the rebuilt document to show its question as resolved", func() (string, bool) {
-		state := storedState(t, f.Database, document, rebuiltQuestion)
-		return state, state == asks.StateResolved
+	testwait.UntilPolling(t, 20*time.Millisecond, "the question that only the saved version held to be asked, and its document to owe no settlement", func() (string, bool) {
+		ask, owes := apitest.FindBlockAsk(t, f.Handler, issue.Key, document, rebuiltQuestion), apitest.DocumentOwesSettlement(t, f.Database, document)
+		return fmt.Sprintf("its ask is %q, and the document owes a settlement: %t", ask, owes), ask != "" && !owes
 	})
 }
 
@@ -65,12 +65,12 @@ func TestACloseShowsHowTheQuestionsOfARebuiltDocumentEnded(t *testing.T) {
 				apitest.RequireTaken(t, "write the question", insertAtTheEnd(t, f.Handler, document, question(rebuiltQuestion, "Ship it?")), http.StatusOK)
 				apitest.SettleIssue(t, f.Documents, issue.Key)
 			}
-			resolveQuestion(t, f, issue.Key, source)
+			ask := resolveQuestion(t, f, issue.Key, source)
 			before := apitest.LatestIssueSeq(t, f.Database, issue.Key)
 			for _, document := range []string{source, copied} {
 				rebuildFromTheSavedVersion(t, f, document)
 				if state := storedState(t, f.Database, document, rebuiltQuestion); state != "" {
-					t.Fatalf("the rebuilt document shows %q, want the state of an open question", state)
+					t.Fatalf("the rebuilt document holds the state %q, want none", state)
 				}
 			}
 
@@ -80,9 +80,11 @@ func TestACloseShowsHowTheQuestionsOfARebuiltDocumentEnded(t *testing.T) {
 				apitest.SettleIssue(t, f.Documents, issue.Key)
 			}
 
+			apitest.RequireLiveText(t, f.Handler, source, "#"+rebuiltQuestion+` state="resolved"`+"\n")
+			apitest.RequireLiveText(t, f.Handler, copied, "#"+rebuiltQuestion+` state="resolved" copied_from="`+ask+`"`)
 			for name, document := range map[string]string{"the question's document": source, "the copy": copied} {
-				if state := storedState(t, f.Database, document, rebuiltQuestion); state != asks.StateResolved {
-					t.Errorf("%s shows %q, want %s", name, state, asks.StateResolved)
+				if state := storedState(t, f.Database, document, rebuiltQuestion); state != "" {
+					t.Errorf("%s holds the state %q in its text, want none", name, state)
 				}
 			}
 			w := storedWriter{database: f.Database, documents: f.Documents, issue: issue.Key}

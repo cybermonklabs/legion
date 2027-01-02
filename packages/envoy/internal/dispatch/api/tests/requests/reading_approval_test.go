@@ -41,15 +41,11 @@ const (
 	readingOfAnswer = "The agent reads the answer as the quiet region first."
 )
 
-func readingCarrySentence(from int) string {
-	return fmt.Sprintf("Carried forward from the approval of version %d: the readings of its decisions and of its answered asks, which change no decision, were the whole change since it.", from)
-}
-
 func readingAndAttributeCarrySentence(from int) string {
 	return fmt.Sprintf("Carried forward from the approval of version %d: the readings of its decisions and of its answered asks, which change no decision, and the server-owned attributes of its ask blocks, which hold no answer, were the whole change since it.", from)
 }
 
-func approvedReadingSpec(t *testing.T, handler http.Handler, database *store.Store, title string) apitest.ReadingFixture {
+func approvedReadingSpec(t *testing.T, handler http.Handler, database *store.Store, title string, asStored func(markdown string) string) apitest.ReadingFixture {
 	t.Helper()
 	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": "TEST", "title": title, "spec": readingSpec, "force": true, "actor": apitest.SessionActor(),
@@ -70,16 +66,21 @@ func approvedReadingSpec(t *testing.T, handler http.Handler, database *store.Sto
 	apitest.RequireValue(t, database, spec.Address("d1"), refs.ValueUncertainty, "medium")
 	apitest.RequireValue(t, database, spec.Address("d1"), refs.ValueUncertaintyReason, readingReason)
 	testserver.AwaitSettled(t, database, issue.PrimaryArtifactID)
+	if asStored != nil {
+		apitest.StoreAsTheLatestVersion(t, database, issue.PrimaryArtifactID, asStored(testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID)))
+	}
 	approval := apitest.ReviewDocument(t, handler, issue.PrimaryArtifactID, "alice", "approved", "")
 	return apitest.ReadingFixture{IssueKey: issue.Key, ArtifactID: issue.PrimaryArtifactID, Approval: approval, Open: asks["a3"], Declined: asks["a4"]}
 }
 
 func requireOpenAndDeclinedAsks(t *testing.T, handler http.Handler, fixture apitest.ReadingFixture, number int, markdown string) {
 	t.Helper()
-	stored := apitest.AskServerAttribute.ReplaceAllString(markdown, "")
+	if held := apitest.AskServerAttribute.FindString(markdown); held != "" {
+		t.Fatalf("version %d reads\n%s\nwant no%s, as how a question ended is in its record alone", number, markdown, held)
+	}
 	for _, block := range []string{readingOpenAsk, readingDeclinedAsk} {
-		if written := apitest.AskServerAttribute.ReplaceAllString(block, ""); !strings.Contains(stored, written) {
-			t.Fatalf("version %d reads\n%s\nwant it holding the ask block\n%s\nbut for its server-owned attributes", number, markdown, written)
+		if !strings.Contains(markdown, block) {
+			t.Fatalf("version %d reads\n%s\nwant it holding the ask block\n%s\nas it was written", number, markdown, block)
 		}
 	}
 	if open := testserver.ReadBlockAsk(t, handler, fixture.Open); open.State != "open" {
@@ -101,23 +102,11 @@ func replacedOnce(t *testing.T, markdown, old, with string) string {
 }
 
 type readingWrite struct {
-	name        string
-	upload      func(t *testing.T, markdown string) string
-	edit        []map[string]string
-	rewritesAsk bool
-	holds       string
-	drops       string
-}
-
-func (write readingWrite) carryReasons(from int, upload bool) []string {
-	if !upload && !write.rewritesAsk {
-		return []string{readingCarrySentence(from)}
-	}
-	return []string{readingAndAttributeCarrySentence(from), attributeRemovalChainSentence(from, from+1)}
-}
-
-func attributeRemovalChainSentence(from, carriedTo int) string {
-	return fmt.Sprintf("Carried forward from the approval of version %d: the server-owned attributes of its ask blocks, which hold no answer, were the whole change since version %d, which that approval was carried to.", from, carriedTo)
+	name   string
+	upload func(t *testing.T, markdown string) string
+	edit   []map[string]string
+	holds  string
+	drops  string
 }
 
 var readingWrites = []readingWrite{
@@ -140,8 +129,7 @@ var readingWrites = []readingWrite{
 		},
 		edit: []map[string]string{apitest.ReplaceOp(readingOpenWords,
 			"::::ask{#a2 urgency=\"med\" multiple=\"false\"}\n"+readingOpenWords+"\n\n:::reading{#r3}\n"+readingOfAnswer+"\n:::\n::::")},
-		rewritesAsk: true,
-		holds:       ":::reading{#r3}\n" + readingOfAnswer + "\n:::\n",
+		holds: ":::reading{#r3}\n" + readingOfAnswer + "\n:::\n",
 	},
 	{
 		name: "a reading added inside the answered ask that offers options",
@@ -184,9 +172,9 @@ var supersedingWrites = []readingWrite{
 	{name: "a reading retyped into a decision", edit: []map[string]string{{"op": "retype", "block": "r1", "type": "decision"}}},
 }
 
-func writeReadingSpec(t *testing.T, handler http.Handler, database *store.Store, fixture apitest.ReadingFixture, write readingWrite, upload bool, versions int) *testserver.TestWriteAdvice {
+func writeReadingSpec(t *testing.T, handler http.Handler, database *store.Store, fixture apitest.ReadingFixture, write readingWrite, upload bool) *testserver.TestWriteAdvice {
 	t.Helper()
-	first, latest := fixture.Approval.Version+1, fixture.Approval.Version+versions
+	version := fixture.Approval.Version + 1
 	var advice *testserver.TestWriteAdvice
 	if upload {
 		uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+fixture.IssueKey+"/artifacts", map[string]any{
@@ -194,28 +182,26 @@ func writeReadingSpec(t *testing.T, handler http.Handler, database *store.Store,
 			"precondition": apitest.UploadBase(t, handler, fixture.ArtifactID),
 		})
 		advice = testserver.AdviceFromResponse(t, uploaded.Code, uploaded.Body.String())
-		apitest.WaitForArtifactVersion(t, handler, fixture.ArtifactID, first)
+		apitest.WaitForArtifactVersion(t, handler, fixture.ArtifactID, version)
 	} else {
-		advice = testserver.AgentEditFrom(t, handler, fixture.ArtifactID, first, apitest.UploadBase(t, handler, fixture.ArtifactID), write.edit...)
+		advice = testserver.AgentEditFrom(t, handler, fixture.ArtifactID, version, apitest.UploadBase(t, handler, fixture.ArtifactID), write.edit...)
 	}
 	testserver.AwaitSettled(t, database, fixture.ArtifactID)
-	if stored := apitest.DocumentVersions(t, handler, fixture.ArtifactID); stored[len(stored)-1].Number != latest {
-		t.Fatalf("%s: once the spec owes no settlement its latest version is %d, want %d: the write stores %d versions past the approved version %d",
-			write.name, stored[len(stored)-1].Number, latest, versions, fixture.Approval.Version)
+	if stored := apitest.DocumentVersions(t, handler, fixture.ArtifactID); stored[len(stored)-1].Number != version {
+		t.Fatalf("%s: once the spec owes no settlement its latest version is %d, want %d: the write stores one version past the approved version %d",
+			write.name, stored[len(stored)-1].Number, version, fixture.Approval.Version)
 	}
-	for version := first; version <= latest; version++ {
-		stored := testserver.VersionMarkdown(t, handler, fixture.ArtifactID, version)
-		if !strings.Contains(stored, write.holds) || write.drops != "" && strings.Contains(stored, write.drops) {
-			t.Fatalf("%s: version %d reads back as\n%s\nwant it holding %q and not %q", write.name, version, stored, write.holds, write.drops)
-		}
-		requireOpenAndDeclinedAsks(t, handler, fixture, version, stored)
+	stored := testserver.VersionMarkdown(t, handler, fixture.ArtifactID, version)
+	if !strings.Contains(stored, write.holds) || write.drops != "" && strings.Contains(stored, write.drops) {
+		t.Fatalf("%s: version %d reads back as\n%s\nwant it holding %q and not %q", write.name, version, stored, write.holds, write.drops)
 	}
+	requireOpenAndDeclinedAsks(t, handler, fixture, version, stored)
 	return advice
 }
 
-func requireApprovedAtTheCurrentVersion(t *testing.T, handler http.Handler, fixture apitest.ReadingFixture, advice *testserver.TestWriteAdvice, reasons []string, what string) {
+func requireApprovedAtTheCurrentVersion(t *testing.T, handler http.Handler, fixture apitest.ReadingFixture, advice *testserver.TestWriteAdvice, reason, what string) {
 	t.Helper()
-	approved, written := fixture.Approval.Version, fixture.Approval.Version+len(reasons)
+	approved, written := fixture.Approval.Version, fixture.Approval.Version+1
 	reviews := apitest.DocumentReviews(t, handler, fixture.ArtifactID)
 	reached := 0
 	for _, review := range reviews {
@@ -237,7 +223,7 @@ func requireApprovedAtTheCurrentVersion(t *testing.T, handler http.Handler, fixt
 			what, fixture.ArtifactID, state, at, latest, reached, latest)
 	}
 	if got.Approval.LatestVersion != written {
-		t.Fatalf("%s: the latest version is %d, want %d, the last of the %d versions the write stored", what, got.Approval.LatestVersion, written, len(reasons))
+		t.Fatalf("%s: the latest version is %d, want %d, the one version the write stored", what, got.Approval.LatestVersion, written)
 	}
 	var person *apitest.ServedReview
 	for index := range reviews {
@@ -245,22 +231,19 @@ func requireApprovedAtTheCurrentVersion(t *testing.T, handler http.Handler, fixt
 			person = &reviews[index]
 		}
 	}
-	if person == nil || person.Version != approved || person.State != "approved" || len(reviews) != len(reasons)+1 {
-		t.Fatalf("%s: the reviews are %+v, want the person's approval %s still standing at version %d and one carry for each of the %d versions the write stored",
-			what, reviews, fixture.Approval.ID, approved, len(reasons))
+	if person == nil || person.Version != approved || person.State != "approved" || len(reviews) != 2 {
+		t.Fatalf("%s: the reviews are %+v, want the person's approval %s still standing at version %d and one carry, for the version the write stored",
+			what, reviews, fixture.Approval.ID, approved)
 	}
-	for offset, reason := range reasons {
-		version := approved + 1 + offset
-		carried := reviews[len(reasons)-1-offset]
-		if carried.ID == fixture.Approval.ID || carried.Version != version || carried.State != "approved" || string(carried.Actor) != string(person.Actor) ||
-			carried.Reason == nil || *carried.Reason != reason {
-			recorded := "<none>"
-			if carried.Reason != nil {
-				recorded = *carried.Reason
-			}
-			t.Fatalf("%s: the review of version %d is %+v (reason %q), want the carry approving it as %s with the reason %q",
-				what, version, carried, recorded, person.Actor, reason)
+	carried := reviews[0]
+	if carried.ID == fixture.Approval.ID || carried.Version != written || carried.State != "approved" || string(carried.Actor) != string(person.Actor) ||
+		carried.Reason == nil || *carried.Reason != reason {
+		recorded := "<none>"
+		if carried.Reason != nil {
+			recorded = *carried.Reason
 		}
+		t.Fatalf("%s: the review of version %d is %+v (reason %q), want the carry approving it as %s with the reason %q",
+			what, written, carried, recorded, person.Actor, reason)
 	}
 	if advice.SupersededApproval != nil {
 		t.Fatalf("%s: the write's advice reports the superseded approval %+v, want none: its version carries the approval", what, advice.SupersededApproval)
@@ -277,10 +260,10 @@ func TestAReadingKeepsAPersonsApprovalOfTheCurrentSpec(t *testing.T) {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
 	}
 	issues := 0
-	fixture := func(t *testing.T) apitest.ReadingFixture {
+	fixture := func(t *testing.T, asStored func(markdown string) string) apitest.ReadingFixture {
 		t.Helper()
 		issues++
-		return approvedReadingSpec(t, handler, database, fmt.Sprintf("Reading fixture %d", issues))
+		return approvedReadingSpec(t, handler, database, fmt.Sprintf("Reading fixture %d", issues), asStored)
 	}
 	for _, write := range readingWrites {
 		for _, upload := range []bool{true, false} {
@@ -292,18 +275,27 @@ func TestAReadingKeepsAPersonsApprovalOfTheCurrentSpec(t *testing.T) {
 				how = "an upload of the whole document"
 			}
 			t.Run(write.name+", by "+how, func(t *testing.T) {
-				spec := fixture(t)
-				reasons := write.carryReasons(spec.Approval.Version, upload)
-				advice := writeReadingSpec(t, handler, database, spec, write, upload, len(reasons))
-				requireApprovedAtTheCurrentVersion(t, handler, spec, advice, reasons, write.name+", by "+how)
+				spec := fixture(t, nil)
+				advice := writeReadingSpec(t, handler, database, spec, write, upload)
+				requireApprovedAtTheCurrentVersion(t, handler, spec, advice, apitest.ReadingCarrySentence(spec.Approval.Version), write.name+", by "+how)
 				t.Logf("%s, by %s: version %d reads approved, carried from the person's approval of version %d",
-					write.name, how, spec.Approval.Version+len(reasons), spec.Approval.Version)
+					write.name, how, spec.Approval.Version+1, spec.Approval.Version)
+			})
+			t.Run(write.name+", by "+how+", over an approved version that holds the answers", func(t *testing.T) {
+				spec := fixture(t, func(markdown string) string {
+					for _, opener := range []string{":::ask{#a1 urgency=\"med\" multiple=\"false\"", ":::ask{#a2 urgency=\"med\" multiple=\"false\""} {
+						markdown = replacedOnce(t, markdown, opener, opener+` state="answered" answered_by="alice" answered_at="2026-12-31T09:00:00Z"`)
+					}
+					return markdown
+				})
+				advice := writeReadingSpec(t, handler, database, spec, write, upload)
+				requireApprovedAtTheCurrentVersion(t, handler, spec, advice, readingAndAttributeCarrySentence(spec.Approval.Version), write.name+", by "+how)
 			})
 		}
 	}
 	for _, write := range supersedingWrites {
 		t.Run(write.name, func(t *testing.T) {
-			spec := fixture(t)
+			spec := fixture(t, nil)
 			advice := testserver.AgentEditFrom(t, handler, spec.ArtifactID, spec.Approval.Version+1, apitest.UploadBase(t, handler, spec.ArtifactID), write.edit...)
 			testserver.RequireSupersededByTheWrite(t, handler, spec, advice, write.name)
 			t.Logf("%s: version %d supersedes the person's approval of version %d", write.name, spec.Approval.Version+1, spec.Approval.Version)

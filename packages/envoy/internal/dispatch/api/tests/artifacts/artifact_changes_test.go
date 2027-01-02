@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	documentswire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -100,25 +101,21 @@ func TestTheChangeSetNamesACheckWhoseRunOrWordsChanged(t *testing.T) {
 
 const decisionSpec = "# Plan\n\n## Rollout\n\nThe service ships behind a flag.\n\n## Decisions\n\n" + apitest.WaveAsk
 
-func answeredDecisionSpec(t *testing.T, handler http.Handler) string {
+func answeredDecisionSpec(t *testing.T) (http.Handler, string) {
 	t.Helper()
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Change set of an answer", decisionSpec)
-	asks := apitest.IndexedDecisionBlocks(t, handler, issue.Key, issue.PrimaryArtifactID, waveBlock)
-	apitest.AnswerDecisionBlock(t, handler, asks["wave"], "alice", []string{"Two"}, "", nil)
-	apitest.WaitForArtifactVersion(t, handler, issue.PrimaryArtifactID, 2)
-	if testserver.VersionMarkdown(t, handler, issue.PrimaryArtifactID, 1) == testserver.VersionMarkdown(t, handler, issue.PrimaryArtifactID, 2) {
-		t.Fatal("version 2 holds version 1's text: the answer never reached the stored document")
+	handler, database, _ := testserver.SettlingCarryDocuments(t, 20*time.Millisecond)
+	artifactID := uploadDocumentVersions(t, handler, "answered.md", decisionSpec, decisionSpec)
+	stored, opener := testserver.VersionMarkdown(t, handler, artifactID, 2), `:::ask{#wave urgency="med" multiple="false"`
+	if !strings.Contains(stored, opener+"}") {
+		t.Fatalf("version 2 = %s, want the block %s} in it", stored, opener)
 	}
-	return issue.PrimaryArtifactID
+	apitest.StoreAsTheLatestVersion(t, database, artifactID, strings.Replace(stored, opener, opener+` state="answered" answered_by="alice" answered_at="2026-12-31T09:00:00Z"`, 1))
+	return handler, artifactID
 }
 
-// An answer a person gave to an ask block is the whole difference between the version before
-// it and the version it wrote: the change set is ask-only, and names no section and no block,
-// the section that holds the block included.
 func TestAnAnsweredAskAloneIsADecisionOnlyChange(t *testing.T) {
 	t.Parallel()
-	handler := testserver.ApprovalCarryHandler(t)
-	artifactID := answeredDecisionSpec(t, handler)
+	handler, artifactID := answeredDecisionSpec(t)
 
 	changes := readChanges(t, handler, artifactID, 1, 2)
 	if !changes.DecisionOnly {
@@ -129,15 +126,12 @@ func TestAnAnsweredAskAloneIsADecisionOnlyChange(t *testing.T) {
 	}
 }
 
-// An answer beside a change to a section's words is no ask-only change: the changed section
-// is named, and neither the ask block nor the section holding it is.
 func TestAnAskAnsweredBesideAChangedSectionIsNoDecisionOnlyChange(t *testing.T) {
 	t.Parallel()
-	handler := testserver.ApprovalCarryHandler(t)
-	artifactID := answeredDecisionSpec(t, handler)
+	handler, artifactID := answeredDecisionSpec(t)
 	apitest.ReviseDocument(t, handler, artifactID, "behind a flag.", "behind a flag and a canary.", 3)
 
-	apitest.RequireChanges(t, readChanges(t, handler, artifactID, 1, 3),
+	apitest.RequireChanges(t, readChanges(t, handler, artifactID, 2, 3),
 		[]apitest.ServedSection{{Heading: "Rollout", Occurrence: 0, Change: "changed"}}, []apitest.ServedBlockRef{})
 }
 
@@ -482,8 +476,7 @@ func TestTheChangeSetEitherNamesWhatChangedOrReportsNoChange(t *testing.T) {
 		}
 		return named
 	}
-	handler := testserver.ApprovalCarryHandler(t)
-	decided := answeredDecisionSpec(t, handler)
+	handler, decided := answeredDecisionSpec(t)
 	texts := make([]string, 0, 2*len(cases))
 	for _, tc := range cases {
 		texts = append(texts, tc.before, tc.after)

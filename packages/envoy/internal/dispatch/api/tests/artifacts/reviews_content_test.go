@@ -98,16 +98,15 @@ func TestEveryApprovalReadNamesTheApprovedBytes(t *testing.T) {
 func TestACarriedApprovalPinsTheVersionItCarriesTo(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.SettlingCarryDocuments(t, 20*time.Millisecond)
-	issue := apitest.CreateInteractionIssue(t, handler, "CARR", "Carry bytes", "Context\n\n"+apitest.WaveAsk)
+	issue := apitest.CreateInteractionIssue(t, handler, "CARR", "Carry bytes", "Context\n\n:::decision{#day}\nWe ship on Friday.\n:::\n")
 	id := issue.PrimaryArtifactID
-	asks := apitest.IndexedDecisionBlocks(t, handler, issue.Key, id, map[string]string{"wave": "How many regions take the first wave?"})
 	testserver.AwaitSettled(t, database, id)
 	approved := apitest.LatestVersion(t, database, id).Number
 	apitest.ApproveVersion(t, handler, id, "alice", approved)
 	h1 := apitest.ContentHash(testserver.VersionMarkdown(t, handler, id, approved))
-	apitest.AnswerDecisionBlock(t, handler, asks["wave"], "alice", []string{"Two"}, "Two regions first.", nil)
-	apitest.WaitForArtifactVersion(t, handler, id, approved+1)
-	apitest.RequireReviewCarriedWith(t, handler, id, approved+1, approved, apitest.AttributeRemovalSentence(approved), nil)
+	testserver.AgentEditFrom(t, handler, id, approved+1, apitest.UploadBase(t, handler, id), apitest.ReplaceOp("We ship on Friday.",
+		"::::decision{#day}\nWe ship on Friday.\n\n:::reading{#r1}\nThe agent reads it as Friday morning.\n:::\n::::"))
+	apitest.RequireReviewCarriedWith(t, handler, id, approved+1, approved, apitest.ReadingCarrySentence(approved), nil)
 	h2 := apitest.ContentHash(testserver.VersionMarkdown(t, handler, id, approved+1))
 	reviews := contentReviews(t, handler, id)
 	if h2 == h1 || len(reviews) != 2 || reviews[0].ContentSHA256 == nil || *reviews[0].ContentSHA256 != h2 || reviews[0].ContentSHA256Source == nil || *reviews[0].ContentSHA256Source != "insert" {

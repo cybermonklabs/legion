@@ -49,36 +49,22 @@ func approvedShowing(t *testing.T, tc shownAnswer) approvedShown {
 	return approvedShown{handler: handler, database: database, documents: documents, issue: issue.Key, id: issue.PrimaryArtifactID, text: shown}
 }
 
-func TestAnApprovedVersionShowingADecisionOtherThanItsRowsCarriesToTheVersionWithoutIt(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []shownAnswer{
-		{"copied_from", "00000000-0000-0000-0000-000000000000", `copied_from="00000000-0000-0000-0000-000000000000"`},
-		{"copied_from_document", "dispatch://TEST/artifact/other", `copied_from_document="dispatch://TEST/artifact/other"`},
-	} {
-		t.Run(tc.attribute, func(t *testing.T) {
-			approved := approvedShowing(t, tc)
-			apitest.SettledVersion(t, approved.handler, approved.documents, approved.id, 3)
-			restored := testserver.VersionMarkdown(t, approved.handler, approved.id, 3)
-			if want := strings.Replace(approved.text, " "+tc.rendered, "", 1); restored != want {
-				t.Fatalf("version 3 = %s, want settlement to have taken the %s off:\n%s", restored, tc.attribute, want)
-			}
-			apitest.RequireNoAnswerAttributes(t, "version 3", restored)
-			apitest.RequireReviewCarriedWith(t, approved.handler, approved.id, 3, 2, apitest.AttributeRemovalSentence(2), nil)
-		})
-	}
-}
-
-func TestAnApprovedVersionShowingAnswerWordsOtherThanItsRowsStandsApproved(t *testing.T) {
+func TestAnApprovedVersionShowingAnAnswerOrSourceOtherThanItsRowsStandsApproved(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []shownAnswer{
 		{"selected", []string{"West"}, `selected="[&#x22;West&#x22;]"`},
 		{"answer", "Pick West.", `answer="Pick West."`},
+		{"copied_from", "00000000-0000-0000-0000-000000000000", `copied_from="00000000-0000-0000-0000-000000000000"`},
+		{"copied_from_document", "dispatch://TEST/artifact/other", `copied_from_document="dispatch://TEST/artifact/other"`},
 	} {
 		t.Run(tc.attribute, func(t *testing.T) {
 			approved := approvedShowing(t, tc)
 			apitest.SettleIssue(t, approved.documents, approved.issue)
 			if newest := apitest.LatestVersion(t, approved.database, approved.id).Number; newest != 2 {
 				t.Fatalf("settlement stored version %d over the %s other than the row's, want version 2 to stand, as it holds the same words", newest, tc.attribute)
+			}
+			if live, want := apitest.LiveTree(t, approved.documents, approved.id), strings.Replace(approved.text, " "+tc.rendered, "", 1); live != want {
+				t.Fatalf("the settled text = %s, want settlement to have taken the %s off:\n%s", live, tc.attribute, want)
 			}
 			apitest.RequireNoCarry(t, approved.handler, approved.id, 1, "approved")
 		})

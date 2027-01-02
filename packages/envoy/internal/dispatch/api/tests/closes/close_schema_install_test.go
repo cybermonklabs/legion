@@ -312,18 +312,18 @@ type overtakenClose struct {
 }
 
 //nolint:paralleltest // It installs block schemas for the whole process (pmdoctest.UseBlockSchema).
-func TestACloseThatASchemaInstallRepeatsMarksAndSettlesEachDocumentOnce(t *testing.T) {
+func TestACloseThatASchemaInstallRepeatsLeavesWhatAnUninterruptedCloseLeaves(t *testing.T) {
 	for name, route := range map[string]closeRoute{"PATCH": patchRoute, "the state route": stateRoute} {
+		timersLeft := map[string]int{}
+		if name == "the state route" {
+			timersLeft = map[string]int{copyOwed: 1, newQuestionElsewhere: 1}
+		}
 		var want overtakenClose
 		t.Run(name+", no install", func(t *testing.T) {
 			want, _ = closeWithInstallsFrom(t, route, 0, 0)
-			once := map[string]int{}
-			for _, document := range want.Owed {
-				once[document] = 1
-			}
-			if !slices.Contains(want.Owed, copyOwed) || slices.Contains(want.Owed, copyBlock) || !maps.Equal(want.Settlements, once) {
-				t.Errorf("the close marked %q, and the documents settled %v times; want %q marked, %q not, and one settlement of each marked document",
-					want.Owed, want.Settlements, copyOwed, copyBlock)
+			if len(want.Owed) != 0 || !maps.Equal(want.Settlements, timersLeft) {
+				t.Errorf("the close left %q owing a settlement, and the documents settled %v times after it; want none owing, and %v from the timers that the typing armed",
+					want.Owed, want.Settlements, timersLeft)
 			}
 		})
 		overtaken := 0
@@ -364,7 +364,7 @@ func closeWithInstallsFrom(t *testing.T, route closeRoute, at, installs int) (le
 		defer mu.Unlock()
 		settlements[room]++
 	})
-	rig := &closeRig{database: database, other: handler, second: documents, closing: documents, cases: map[string]string{}}
+	rig := &closeRig{database: database, handler: handler, other: handler, second: documents, closing: documents, cases: map[string]string{}}
 	rig.createDocuments(t, []string{questionBlock, copyBlock, copyOwed, newQuestionElsewhere, owesNothing})
 	rig.write(t, question(mainQuestion, "Ship it?"), questionBlock)
 	apitest.SettleIssue(t, documents, rig.issue)
@@ -399,6 +399,7 @@ func closeWithInstallsFrom(t *testing.T, route closeRoute, at, installs int) (le
 			left.Owed = append(left.Owed, name)
 		}
 	}
+	atClose := rig.updates(t)
 	mu.Lock()
 	clear(settlements)
 	mu.Unlock()
@@ -407,6 +408,9 @@ func closeWithInstallsFrom(t *testing.T, route closeRoute, at, installs int) (le
 		return owing, owing == 0
 	}, settles)
 	left.Events, left.Updates = slices.Sorted(slices.Values(rig.eventsAfter(t, before))), rig.updates(t)
+	if !maps.Equal(left.Updates, atClose) {
+		t.Errorf("the settlements after the close left the documents with %v stored updates, want the %v that the close left", left.Updates, atClose)
+	}
 	rig.requireStates(t, "after the settlements", asks.StateResolved, questionBlock, copyBlock, copyOwed)
 	if served := apitest.ServedAskState(t, handler, rig.cases[newQuestionElsewhere], elsewhereQuestion); served != asks.StateResolved {
 		t.Errorf("%s: the text answers the question as %q after the settlements, want %s", newQuestionElsewhere, served, asks.StateResolved)

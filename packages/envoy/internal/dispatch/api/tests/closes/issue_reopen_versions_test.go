@@ -140,7 +140,7 @@ func reopenMovesApprovals(t *testing.T, route closeRoute) {
 	w.addParagraph(t, cases[owing])
 	apitest.SeedExec(t, database, "delete a document", `insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count) values ($1::uuid, now(), '{"kind":"user","id":"alice"}', 1)`, cases[deleted])
 
-	if versions, want := w.versionsOf(t, all), []string{"2", "2", "2", "3", "2", "2", "1", "3", "1"}; !slices.Equal(versions, want) {
+	if versions, want := w.versionsOf(t, all), []string{"1", "2", "2", "3", "2", "2", "1", "3", "1"}; !slices.Equal(versions, want) {
 		t.Fatalf("before the reopen the versions of the spec, the Verification and %q are %v, want %v", names, versions, want)
 	}
 	seq := apitest.LatestIssueSeq(t, database, issue.Key)

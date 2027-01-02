@@ -360,7 +360,7 @@ func (r *closeRig) eventsOfClose(t *testing.T, route closeRoute, cases []string)
 		want = slices.Concat(want, asked(newQuestionElsewhere), asked(newQuestionHeld))
 	} else {
 		withdrawn = append(withdrawn, copyAfterLostSource)
-		want = slices.Concat(want, asked(copyAfterLostSource), asked(newQuestionElsewhere), asked(newQuestionHeld))
+		want = slices.Concat(want, []string{"ask.opened: " + copyAfterLostSource}, asked(newQuestionElsewhere), asked(newQuestionHeld))
 		if slices.Contains(cases, newQuestionPastTheEnd) {
 			withdrawn = append(withdrawn, newQuestionPastTheEnd)
 			want = append(want, asked(newQuestionPastTheEnd)...)

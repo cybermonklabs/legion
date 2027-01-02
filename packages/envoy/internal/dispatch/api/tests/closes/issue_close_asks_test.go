@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -80,11 +79,8 @@ func TestClosingAnIssueWithdrawsItsOpenAsksAndReopeningRestoresThem(t *testing.T
 			}
 			settledRows := apitest.AskRowTexts(t, f.Database, f.AnsweredAsk, f.RetractedAsk)
 			versions := map[string][]string{}
-			latestBefore := map[string]int{}
 			for _, document := range documents {
 				versions[document] = versionHashes(t, f.Database, document)
-				stored := apitest.DocumentVersions(t, f.Handler, document)
-				latestBefore[document] = stored[len(stored)-1].Number
 			}
 			reviews := reviewCount(t, f.Database, f.Spec, f.Copy)
 			decisions := decisionEventCount(t, f.Database, f.Issue)
@@ -149,16 +145,14 @@ func TestClosingAnIssueWithdrawsItsOpenAsksAndReopeningRestoresThem(t *testing.T
 				t.Fatalf("settle the closed issue's documents: %v", err)
 			}
 			testserver.AwaitSettled(t, f.Database, documents...)
-			closedAt := map[string]int{}
 			for _, document := range documents {
-				closedAt[document] = testserver.RequireStateVersionsPast(t, f.Handler, f.Database, document, latestBefore[document], 1)
-				if stored := testserver.VersionMarkdown(t, f.Handler, document, closedAt[document]); !closeDecisionState.MatchString(stored) ||
-					closeDecisionState.FindStringSubmatch(stored)[1] != "resolved" {
-					t.Fatalf("the version the closed issue's settlement saved of %s = %s, want the decision's opener showing it resolved", document, stored)
+				if got := versionHashes(t, f.Database, document); !reflect.DeepEqual(got, versions[document]) {
+					t.Fatalf("the closed issue's settlement wrote versions of %s:\n%v\nwant\n%v", document, got, versions[document])
 				}
+				requireLiveTree(t, f.Documents, document, `#close-decision urgency="med" multiple="false"}`)
 				apitest.RequireLiveText(t, f.Handler, document, resolved[document])
 			}
-			requireQuietVersionEvents(t, f.Database, f.Issue, response.LastSeq, len(documents))
+			requireQuietVersionEvents(t, f.Database, f.Issue, response.LastSeq, 0)
 			if got := apitest.AskRowTexts(t, f.Database, asks...); !reflect.DeepEqual(got, rows) {
 				t.Fatalf("the closed issue's settlement changed the asks:\n%v\nwant them as the close left them\n%v", got, rows)
 			}
@@ -230,17 +224,14 @@ func TestClosingAnIssueWithdrawsItsOpenAsksAndReopeningRestoresThem(t *testing.T
 			}
 			testserver.AwaitSettled(t, f.Database, documents...)
 			for _, document := range documents {
-				reopenedAt := testserver.RequireStateVersionsPast(t, f.Handler, f.Database, document, closedAt[document], 1)
-				stored := testserver.VersionMarkdown(t, f.Handler, document, reopenedAt)
-				if closeDecisionState.MatchString(stored) {
-					t.Fatalf("the version the reopened issue's settlement saved of %s = %s, want the decision's opener holding no state", document, stored)
+				if got := versionHashes(t, f.Database, document); !reflect.DeepEqual(got, versions[document]) {
+					t.Fatalf("the reopened issue's settlement wrote versions of %s:\n%v\nwant\n%v", document, got, versions[document])
 				}
+				requireLiveTree(t, f.Documents, document, `#close-decision urgency="med" multiple="false"}`)
 			}
 		})
 	}
 }
-
-var closeDecisionState = regexp.MustCompile(`#close-decision[^}\n]* state="([a-z]+)"`)
 
 type failingSettlement struct {
 	docs.API

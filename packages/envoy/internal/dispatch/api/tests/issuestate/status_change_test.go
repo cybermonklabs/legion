@@ -1545,7 +1545,7 @@ func TestTheStatusChangeRouteTakesThePatchFence(t *testing.T) {
 		requireEachWriteKeepsTheRule(t, rig.Database, started, states)
 	})
 
-	t.Run("a reopen's own events through the ledger's sink refuse none of the later steps", func(t *testing.T) {
+	t.Run("a reopen's own events refuse none of the later steps", func(t *testing.T) {
 		ctx := context.Background()
 		handler, database, documents := testserver.ClosedSettlementHandlerSettlingAfter(t, apitest.PastTheRun)
 		issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Issue reopened with the issues under it", "Context\n")
@@ -1561,9 +1561,6 @@ func TestTheStatusChangeRouteTakesThePatchFence(t *testing.T) {
 		notes := apitest.UploadDocument(t, handler, "/api/v1/issues/"+named, "notes.md", reopenNotes).Artifact
 		settle("the notes")
 		apitest.AwaitIndexedAskBlock(t, handler, notes.ID, "reopen-decision", "Ship the notes?")
-		anchored := apitest.CreateThreadComment(t, handler, named, map[string]any{
-			"body": "Does this still hold?", "anchor": map[string]any{"artifact": notes.ID, "quote": "Notes context"},
-		}, "alice")
 		apitest.RequestApproval(t, handler, spec)
 		created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
 			"project": "TEST", "title": "Child left on the backlog", "parent": named, "force": true,
@@ -1586,7 +1583,6 @@ func TestTheStatusChangeRouteTakesThePatchFence(t *testing.T) {
 		settle("the closed issue's documents")
 		testserver.AwaitSettled(t, database, spec, notes.ID)
 		peer.CloseAndWait(t)
-		issuestatetest.StaleAnchorQuote(t, database, anchored.ID)
 
 		check := testserver.RuleRig{Database: database}
 		seq := apitest.IssueLastSeq(t, database, named)
@@ -1604,7 +1600,7 @@ func TestTheStatusChangeRouteTakesThePatchFence(t *testing.T) {
 		}
 		own := apitest.IssueEventsAfter(t, database, named, seq)
 		kinds := apitest.EventKinds(own[:answer.Changed[0].Issue.LastSeq-seq])
-		for _, kind := range []string{"ask.opened", "comment.anchor_refreshed", "ask.edited", "issue.updated"} {
+		for _, kind := range []string{"ask.opened", "ask.edited", "issue.updated"} {
 			if !slices.Contains(kinds, kind) {
 				t.Errorf("the reopen's own step appended %v on %s, want a %s among them", kinds, named, kind)
 			}

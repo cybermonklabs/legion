@@ -283,23 +283,19 @@ func TestARewordOfAnAnsweredBlockDoesNotCarryAndTheDecidedWordingWrittenBackDoes
 	apitest.RequireReviewCarriedWith(t, handler, issue.PrimaryArtifactID, 4, 2, apitest.RestoreSentence(2), nil)
 }
 
-func TestAForgedServerAttributeOnADecidedBlockCarriesNothing(t *testing.T) {
+func TestAForgedServerAttributeOnADecidedBlockReachesNoVersion(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		attribute string
-		forged    any
-		rendered  string
-	}{
-		{"state", "resolved", `state="resolved"`},
-		{"answered_by", "mallory", `answered_by="mallory"`},
-		{"answered_at", "2026-01-01T00:00:00Z", `answered_at="2026-01-01T00:00:00Z"`},
-		{"invalid", "forged", ""},
-		{"copied_from", "00000000-0000-0000-0000-000000000000", `copied_from="00000000-0000-0000-0000-000000000000"`},
-		{"copied_from_document", "dispatch://TEST/artifact/other", `copied_from_document="dispatch://TEST/artifact/other"`},
+	for attribute, forged := range map[string]any{
+		"state":                "resolved",
+		"answered_by":          "mallory",
+		"answered_at":          "2026-01-01T00:00:00Z",
+		"invalid":              "forged",
+		"copied_from":          "00000000-0000-0000-0000-000000000000",
+		"copied_from_document": "dispatch://TEST/artifact/other",
 	} {
-		t.Run(tc.attribute, func(t *testing.T) {
+		t.Run(attribute, func(t *testing.T) {
 			handler, database, documents := testserver.SettlingCarryDocuments(t, apitest.PastTheRun)
-			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Forged "+tc.attribute+" under the answer", "Context\n\n"+regionAsk)
+			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Forged "+attribute+" under the answer", "Context\n\n"+regionAsk)
 			asks := apitest.SettledDecisionBlocks(t, handler, documents, issue.Key, issue.PrimaryArtifactID, map[string]string{"region": "Which region goes first?"})
 			apitest.AnswerDecisionBlock(t, handler, asks["region"], "alice", []string{"East"}, "", nil)
 			apitest.InsertDecisionMarkdown(t, handler, issue.PrimaryArtifactID, apitest.WaveAsk, 2)
@@ -307,36 +303,34 @@ func TestAForgedServerAttributeOnADecidedBlockCarriesNothing(t *testing.T) {
 				asks[id] = ask
 			}
 			apitest.ApproveVersion(t, handler, issue.PrimaryArtifactID, "alice", 2)
+			approved := testserver.VersionMarkdown(t, handler, issue.PrimaryArtifactID, 2)
 
 			apitest.AnswerDecisionBlock(t, handler, asks["wave"], "alice", []string{"Two"}, "", nil)
-			apitest.SetLiveBlockAttributes(t, documents, issue.PrimaryArtifactID, "region", map[string]any{tc.attribute: tc.forged})
-			named := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/versions", map[string]any{"summary": "Name the forged " + tc.attribute, "actor": apitest.SessionActor()})
+			apitest.SetLiveBlockAttributes(t, documents, issue.PrimaryArtifactID, "region", map[string]any{attribute: forged})
+			named := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/versions", map[string]any{"summary": "Name the forged " + attribute, "actor": apitest.SessionActor()})
 			if named.Code != http.StatusCreated {
-				t.Fatalf("name the version holding the forged %s: status=%d body=%s", tc.attribute, named.Code, named.Body.String())
+				t.Fatalf("name a version over the forged %s: status=%d body=%s", attribute, named.Code, named.Body.String())
 			}
 			apitest.WaitForArtifactVersion(t, handler, issue.PrimaryArtifactID, 3)
-			markdown := testserver.VersionMarkdown(t, handler, issue.PrimaryArtifactID, 3)
-			if !strings.Contains(markdown, "How many regions take the first wave?") {
-				t.Fatalf("version 3 = %s, want it to hold the second block", markdown)
+			if markdown := testserver.VersionMarkdown(t, handler, issue.PrimaryArtifactID, 3); markdown != approved {
+				t.Fatalf("version 3 = %s, want the approved version 2's text with no forged %s: %s", markdown, attribute, approved)
 			}
-			if tc.rendered != "" && !strings.Contains(markdown, tc.rendered) {
-				t.Fatalf("version 3 = %s, want it to show the forged %s", markdown, tc.attribute)
-			}
-			apitest.RequireNoCarry(t, handler, issue.PrimaryArtifactID, 1, "stale")
-
-			if tc.rendered == "" {
-				settledWithoutVersion(t, database, documents, issue.PrimaryArtifactID)
-				if latest := apitest.ReadApproval(t, handler, issue.PrimaryArtifactID).Approval.LatestVersion; latest != 3 {
-					t.Fatalf("latest version = %d, want settlement's repair of %s to write none", latest, tc.attribute)
-				}
+			if attribute == "invalid" {
 				apitest.RequireNoCarry(t, handler, issue.PrimaryArtifactID, 1, "stale")
-				return
 			}
-			apitest.SettledVersion(t, handler, documents, issue.PrimaryArtifactID, 4)
-			if restored, approved := testserver.VersionMarkdown(t, handler, issue.PrimaryArtifactID, 4), testserver.VersionMarkdown(t, handler, issue.PrimaryArtifactID, 2); restored != approved {
-				t.Fatalf("version 4 = %s, want settlement to have taken the forged %s off, giving the approved version 2's text %s", restored, tc.attribute, approved)
+
+			settledWithoutVersion(t, database, documents, issue.PrimaryArtifactID)
+			requireNoVersionPast(t, handler, database, issue.PrimaryArtifactID, 3)
+			apitest.RequireReviewCarriedWith(t, handler, issue.PrimaryArtifactID, 3, 2, apitest.RestoreSentence(2), nil)
+			if reviews := apitest.DocumentReviews(t, handler, issue.PrimaryArtifactID); len(reviews) != 2 {
+				t.Fatalf("reviews = %+v, want alice's approval and the one carried", reviews)
 			}
-			apitest.RequireReviewCarriedWith(t, handler, issue.PrimaryArtifactID, 4, 2, apitest.RestoreSentence(2), nil)
+			if live := apitest.LiveTree(t, documents, issue.PrimaryArtifactID); live != approved {
+				t.Fatalf("the settled text = %s, want settlement to have taken the forged %s off: %s", live, attribute, approved)
+			}
+			if answered := testserver.ReadBlockAsk(t, handler, asks["region"]); answered.State != "answered" || answered.Answer == nil || answered.Answer.User != "alice" {
+				t.Fatalf("the block's ask under the forged %s = state %q answer %#v, want alice's answer", attribute, answered.State, answered.Answer)
+			}
 		})
 	}
 }

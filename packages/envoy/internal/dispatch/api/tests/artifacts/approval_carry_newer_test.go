@@ -5,6 +5,7 @@ package artifacts_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -100,10 +101,10 @@ func newerBuildDocuments(t *testing.T, database *store.Store, settle time.Durati
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault) and pmdoc's schema manifest (useNewerAskManifest, pmdoc.UseManifestForTest).
 func TestAVersionWhoseApprovedVersionHoldsNewerContentIsWrittenByABuildThatReadsIt(t *testing.T) {
 	logged := apitest.CaptureLog(t)
-	handler, database, _ := testserver.SettlingCarryDocuments(t, 20*time.Millisecond)
+	handler, database, documents := testserver.SettlingCarryDocuments(t, 20*time.Millisecond)
 	ctx := context.Background()
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Approved newer content", "Context\n\n"+regionAsk)
-	asks := apitest.IndexedDecisionBlocks(t, handler, issue.Key, issue.PrimaryArtifactID, map[string]string{"region": "Which region goes first?"})
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Approved newer content", "Context\n\n"+regionAsk+"\n:::decision{#day}\nWe ship on Friday.\n:::\n")
+	apitest.IndexedDecisionBlocks(t, handler, issue.Key, issue.PrimaryArtifactID, map[string]string{"region": "Which region goes first?"})
 	testserver.AwaitSettled(t, database, issue.PrimaryArtifactID)
 	approved := apitest.LatestVersion(t, database, issue.PrimaryArtifactID).Number
 	apitest.ApproveVersion(t, handler, issue.PrimaryArtifactID, "alice", approved)
@@ -115,7 +116,21 @@ func TestAVersionWhoseApprovedVersionHoldsNewerContentIsWrittenByABuildThatReads
 		t.Fatalf("store the newer build's rendering of version %d: %v, %d rows; want one", approved, err, written.RowsAffected())
 	}
 
-	apitest.AnswerDecisionBlock(t, handler, asks["region"], "alice", []string{"East"}, "", nil)
+	read, err := pmdoc.Parse("::::decision{#day}\nWe ship on Friday.\n\n:::reading{#r1}\nThe agent reads it as Friday morning.\n:::\n::::\n")
+	if err != nil {
+		t.Fatalf("parse the decision with its reading: %v", err)
+	}
+	peer := apitest.ConnectBrowserPeer(t, documents, issue.PrimaryArtifactID)
+	peer.Edit(t, func(tree *pmdoc.Node) error {
+		for _, block := range tree.Children {
+			if block.ID() == "day" {
+				block.Children = append(block.Children, read.Children[0].Children[1])
+				return nil
+			}
+		}
+		return errors.New("the document holds no decision day")
+	})
+	peer.Barrier(t)
 	refusal := testwait.UntilPolling(t, 10*time.Millisecond, "a settlement to meet the approved version's attribute", func() (string, bool) {
 		log := logged.String()
 		for line := range strings.Lines(log) {
@@ -140,9 +155,13 @@ func TestAVersionWhoseApprovedVersionHoldsNewerContentIsWrittenByABuildThatReads
 	if !apitest.DocumentOwesSettlement(t, database, issue.PrimaryArtifactID) {
 		t.Fatal("the document owes no settlement; want the row this build left")
 	}
+	peer.CloseAndWait(t)
+	if err := documents.Evict(ctx, issue.PrimaryArtifactID); err != nil {
+		t.Fatalf("give up this build's room: %v", err)
+	}
 	useNewerAskManifest(t)
 	newer, service := newerBuildDocuments(t, database, apitest.PastTheRun)
 	apitest.SetLiveBlockAttributes(t, service, issue.PrimaryArtifactID, "region", map[string]any{newerAskAttribute: "first"})
 	apitest.SettledVersion(t, newer, service, issue.PrimaryArtifactID, approved+1)
-	apitest.RequireReviewCarriedWith(t, newer, issue.PrimaryArtifactID, approved+1, approved, apitest.AttributeRemovalSentence(approved), nil)
+	apitest.RequireReviewCarriedWith(t, newer, issue.PrimaryArtifactID, approved+1, approved, apitest.ReadingCarrySentence(approved), nil)
 }

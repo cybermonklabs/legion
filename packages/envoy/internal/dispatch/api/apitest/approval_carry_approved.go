@@ -21,6 +21,7 @@ func AnswerSentence(from int) string {
 	return fmt.Sprintf("Carried forward from the approval of version %d: the approver's answers to its ask blocks, given after the approval, were the whole change since it.", from)
 }
 
-func AttributeRemovalSentence(from int) string {
-	return fmt.Sprintf("Carried forward from the approval of version %d: the server-owned attributes of its ask blocks, which hold no answer, were the whole change since it.", from)
+// ReadingCarrySentence is the reason of an approval that a change of readings alone carried from the version it names.
+func ReadingCarrySentence(from int) string {
+	return fmt.Sprintf("Carried forward from the approval of version %d: the readings of its decisions and of its answered asks, which change no decision, were the whole change since it.", from)
 }

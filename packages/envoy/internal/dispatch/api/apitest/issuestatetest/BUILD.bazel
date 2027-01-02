@@ -7,7 +7,6 @@ go_library(
     testonly = True,  # keep
     srcs = [
         "doc.go",
-        "issue_close_answer.go",
         "issue_fold.go",
         "issue_managing_park_stops.go",
         "issue_status_rights.go",

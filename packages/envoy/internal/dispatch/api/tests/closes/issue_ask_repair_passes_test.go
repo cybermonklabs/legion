@@ -177,11 +177,10 @@ func TestARepairOpensNoDocumentOfAClosedIssueThatOnlyOwesSettlements(t *testing.
 	}
 	testserver.AwaitIssueWake(t, f, issue.Key, handled)
 	documents := []string{issue.PrimaryArtifactID, copied}
+	w := storedWriter{database: f.Database, documents: f.Documents, issue: issue.Key}
+	w.settle(t, documents...)
 	for _, document := range documents {
-		apitest.AwaitOwedSettlement(t, f.Database, document)
-		if err := f.Documents.Evict(context.Background(), document); err != nil {
-			t.Fatalf("give up the room of %s: %v", document, err)
-		}
+		w.addParagraph(t, document)
 	}
 	writes := documentWrites(t, f.Database, documents...)
 
@@ -236,13 +235,11 @@ func TestARepairPassThatFailsOneIssueStillMovesTheWindowAndRetriesIt(t *testing.
 		}
 	}
 	ctx := context.Background()
-	for _, document := range documents {
-		apitest.AwaitOwedSettlement(t, f.Database, document)
-	}
 	if _, err := f.Database.Pool.Exec(ctx, `
-		update doc_settlements_pending set marked_at = now() - interval '1 day' where artifact_id = any($1::uuid[])
+		insert into doc_settlements_pending (artifact_id, marked_at) select unnest($1::uuid[]), now() - interval '1 day'
+		on conflict (artifact_id) do update set marked_at = excluded.marked_at
 	`, documents); err != nil {
-		t.Fatalf("age the documents' marks: %v", err)
+		t.Fatalf("mark the documents a day ago: %v", err)
 	}
 	if _, err := f.Database.Pool.Exec(ctx, `
 		create function refuse_ask_end() returns trigger language plpgsql as $$

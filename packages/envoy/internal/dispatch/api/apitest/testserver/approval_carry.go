@@ -34,25 +34,6 @@ func SettlingCarryDocuments(t *testing.T, settle time.Duration) (http.Handler, *
 	return handler, database, documentService
 }
 
-func RequireStateVersionsPast(t *testing.T, handler http.Handler, database *store.Store, artifactID string, number, wrote int) int {
-	t.Helper()
-	AwaitSettled(t, database, artifactID)
-	versions := apitest.DocumentVersions(t, handler, artifactID)
-	latest := versions[len(versions)-1].Number
-	if latest <= number || wrote > 0 && latest != number+wrote {
-		t.Fatalf("latest version = %d, want %d plus the versions the changes of an ask's state since wrote (%d): each settles into one version", latest, number, wrote)
-	}
-	unchanged := apitest.AskServerAttribute.ReplaceAllString(VersionMarkdown(t, handler, artifactID, number), "")
-	for at := number + 1; at <= latest; at++ {
-		markdown := VersionMarkdown(t, handler, artifactID, at)
-		apitest.RequireNoAnswerAttributes(t, fmt.Sprintf("version %d", at), markdown)
-		if stripped := apitest.AskServerAttribute.ReplaceAllString(markdown, ""); stripped != unchanged {
-			t.Fatalf("version %d = %s, want version %d's text but for its ask blocks' server-owned attributes:\n%s", at, markdown, number, unchanged)
-		}
-	}
-	return latest
-}
-
 func VersionMarkdown(t *testing.T, handler http.Handler, artifactID string, number int) string {
 	t.Helper()
 	version := apitest.DispatchRequest(t, handler, http.MethodGet, fmt.Sprintf("/api/v2/artifacts/%s/versions/%d", artifactID, number), nil, "alice")

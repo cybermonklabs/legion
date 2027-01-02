@@ -48,7 +48,7 @@
 ["TestAFileVersionAndADocumentVersionArePrivateAndRevalidated"]	300
 ["TestAFileVersionStoredWithNoHashCarriesNoToken"]	300
 ["TestAFirstRequestCarriesNoEarlierApproval"]	300
-["TestAForgedServerAttributeOnADecidedBlockCarriesNothing"]	300
+["TestAForgedServerAttributeOnADecidedBlockReachesNoVersion"]	300
 ["TestAMemberNeitherUploadShapeDeclaresIsIgnoredAndAMisspelledTokenIsRefused"]	300
 ["TestAMovedSectionWhoseTextChangedIsNamedChangedNotMoved"]	300
 ["TestANamedVersionKeepsCurrentAnApprovalOfATextAnotherRendererVersionStored"]	300
@@ -136,7 +136,6 @@
 ["TestAnApproveOnlyTokenKeepsADecisionOnBothVersions"]	300
 ["TestAnApproveOnlyTokenSendsNoStateOfAnAskButAnswered"]	300
 ["TestAnApprovedVersionShowingADecidedBlockUnderOtherWordingCarriesNothing"]	300
-["TestAnApprovedVersionShowingADecisionOtherThanItsRowsCarriesToTheVersionWithoutIt"]	300
 ["TestAnArtifactStoredPastTheNameBoundTakesVersionsAndEdits"]	300
 ["TestAnAskAnsweredBesideAChangedSectionIsNoDecisionOnlyChange"]	300
 ["TestAnAskBlockPastedWithNullServerAttributesIsTaken"]	300

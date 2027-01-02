@@ -127,6 +127,8 @@ func TestAKeystrokeWaitingOnASlowClosesDocumentLockIsStored(t *testing.T) {
 	apitest.RunDocumentRoomSync(t, second, other)
 	rooms.AwaitReceiver(t, other.ProcessID())
 	peer := apitest.ConnectBrowserPeer(t, other, issue.PrimaryArtifactID)
+	peer.AppendToFirstParagraph(t, " typed before the close")
+	apitest.AwaitOwedSettlement(t, database, issue.PrimaryArtifactID)
 	var appendPID uint32
 	wrapper.afterPreparation = func() {
 		apitest.WaitPastOnTheDatabasesClock(t, database, margin)

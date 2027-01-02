@@ -534,10 +534,16 @@ func TestACarryOverACopiedQuestionIsJudgedForWhoAnsweredItInTheGraph(t *testing.
 				map[string]any{"state": "answered", "selected": []string{"Keep it"}, "expected_edited_at": nil}, http.StatusOK)
 			apitest.SeedExec(t, rig.database, "another person's answer in the row", `update asks set answer = jsonb_set(answer, '{user}', to_jsonb($2::text)) where id = $1`, ask, answer.row)
 
+			approved := testserver.DocumentMarkdown(t, rig.handler, copied)
+			rerun := strings.Replace(approved, ":::check{#person", `:::check{#person run="Read the queue."`, 1)
+			if rerun == approved {
+				t.Fatalf("the copy holds no check person: %s", approved)
+			}
+			testserver.UploadFormDocument(t, rig.handler, issue.Key, "verification.md", rerun)
 			rig.Settle(t, copied)
 
-			if approval := apitest.ReadApproval(t, rig.handler, copied).Approval; approval == nil || approval.State != answer.state {
-				t.Errorf("the approval of the copy is %+v, want %s: the graph says that %s answered", approval, answer.state, answer.node)
+			if approval := apitest.ReadApproval(t, rig.handler, copied).Approval; approval == nil || approval.LatestVersion != 2 || approval.State != answer.state {
+				t.Errorf("the approval of the copy is %+v, want version 2, which changes a check's run alone, %s: the graph says that %s answered", approval, answer.state, answer.node)
 			}
 		})
 	}

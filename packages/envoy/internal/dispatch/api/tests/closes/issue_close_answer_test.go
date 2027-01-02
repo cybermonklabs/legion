@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestatetest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -19,19 +18,15 @@ import (
 func TestClosingAndReopeningAnswerTheSequenceTheWritePhaseCommitted(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewCloseAsksFixtureSettlingAfter(t, time.Hour)
-	anchored := apitest.CreateThreadComment(t, f.Handler, f.Issue, map[string]any{
-		"body":   "Does this still hold?",
-		"anchor": map[string]any{"artifact": "spec", "quote": "Context"},
-	}, "alice")
 	for _, move := range []struct {
 		name      string
 		status    string
 		eventType string
+		askEvent  string
 	}{
-		{name: "the close", status: "done", eventType: "issue.closed"},
-		{name: "the reopen", status: "todo", eventType: "issue.updated"},
+		{name: "the close", status: "done", eventType: "issue.closed", askEvent: "ask.resolved"},
+		{name: "the reopen", status: "todo", eventType: "issue.updated", askEvent: "ask.opened"},
 	} {
-		issuestatetest.StaleAnchorQuote(t, f.Database, anchored.ID)
 		before := apitest.ReadIssueDetail(t, f.Handler, f.Issue)
 		patched := apitest.DispatchRequest(t, f.Handler, http.MethodPatch, "/api/v1/issues/"+f.Issue, map[string]any{
 			"status": move.status,
@@ -41,9 +36,8 @@ func TestClosingAndReopeningAnswerTheSequenceTheWritePhaseCommitted(t *testing.T
 		}
 		response := apitest.DecodeBody[model.Issue](t, patched)
 		event := latestIssueEvent(t, f.Database, f.Issue, move.eventType)
-		if refreshes := anchorRefreshesWithin(t, f.Database, f.Issue, before.LastSeq, event.seq); refreshes != 1 {
-			t.Fatalf("%s appended %d comment.anchor_refreshed events of its own, want 1: the stale quote no longer makes the asks' document write queue one",
-				move.name, refreshes)
+		if moved := eventsWithin(t, f.Database, f.Issue, move.askEvent, before.LastSeq, event.seq); moved != len(f.Open()) {
+			t.Fatalf("%s appended %d %s events before its own, want %d, one for each ask that it moved", move.name, moved, move.askEvent, len(f.Open()))
 		}
 		detail := apitest.ReadIssueDetail(t, f.Handler, f.Issue)
 		if response.LastSeq != event.seq || event.payloadLastSeq != event.seq || detail.LastSeq != event.seq {
@@ -96,14 +90,14 @@ func latestIssueEvent(t *testing.T, database *store.Store, issue, eventType stri
 	return row
 }
 
-func anchorRefreshesWithin(t *testing.T, database *store.Store, issue string, after, through int) int {
+func eventsWithin(t *testing.T, database *store.Store, issue, eventType string, after, through int) int {
 	t.Helper()
 	var count int
 	if err := database.Pool.QueryRow(context.Background(), `
 		select count(*) from events
-		where issue_key = $1 and type = 'comment.anchor_refreshed' and seq > $2 and seq <= $3
-	`, issue, after, through).Scan(&count); err != nil {
-		t.Fatalf("count the anchor refreshes of %s: %v", issue, err)
+		where issue_key = $1 and type = $2 and seq > $3 and seq <= $4
+	`, issue, eventType, after, through).Scan(&count); err != nil {
+		t.Fatalf("count the %s events of %s: %v", eventType, issue, err)
 	}
 	return count
 }
