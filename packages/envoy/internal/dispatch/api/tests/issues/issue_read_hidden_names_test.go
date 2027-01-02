@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
@@ -24,7 +25,7 @@ func TestAnIssueReadLeavesOutWhatRestsOnAnUnseenProject(t *testing.T) {
 	serving.ParentStatusRuleProjects = []string{apitest.SightSeen}
 	rig := testserver.NewBrokerTokenRigOn(t, serving)
 	var parent, child, own string
-	fixture := testserver.SightFixtureOn(t, rig, func(*testserver.SightFixture) {
+	fixture := routedrives.SightFixtureOn(t, rig, func(*routedrives.SightFixture) {
 		file := func(title string, body map[string]any) string {
 			body["project"], body["title"], body["force"] = apitest.SightSeen, title, true
 			return apitest.CreatedIssue(t, title, rig.AsPerson(t, http.MethodPost, "/api/v1/issues", body)).Key

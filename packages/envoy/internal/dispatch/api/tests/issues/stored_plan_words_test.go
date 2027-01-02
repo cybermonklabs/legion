@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -84,7 +85,7 @@ func (plan storedPlan) requireCauseUntold(t *testing.T, response *httptest.Respo
 }
 
 type storedPlanRig struct {
-	*testserver.SightFixture
+	*routedrives.SightFixture
 	storedPlan
 	issue string
 }
@@ -93,7 +94,7 @@ func newStoredPlanRig(t *testing.T, recorders, verdict string) *storedPlanRig {
 	t.Helper()
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true})
 	stored := &storedPlanRig{}
-	stored.SightFixture = testserver.SightFixtureOn(t, rig, func(*testserver.SightFixture) {
+	stored.SightFixture = routedrives.SightFixtureOn(t, rig, func(*routedrives.SightFixture) {
 		file := func(project, title, parent string) string {
 			body := map[string]any{"project": project, "title": title, "force": true}
 			if parent != "" {
