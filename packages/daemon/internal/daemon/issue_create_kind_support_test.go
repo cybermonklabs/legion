@@ -487,8 +487,8 @@ func (f *issueCreateDispatchFront) between(from, until time.Time) []issueCreateR
 }
 
 type issueCreateStep struct {
-	id, command string
-	legion      map[string]any
+	id, command, trigger string
+	legion               map[string]any
 }
 
 type issueCreateStepResult struct {
@@ -604,8 +604,10 @@ func (s *issueCreateStandin) ServeHTTP(w http.ResponseWriter, req *http.Request)
 		s.note(kind, "", "")
 		return
 	}
+	s.mu.Lock()
 	token := s.launch(m)
 	step, call := s.next(token, m)
+	s.mu.Unlock()
 	if call == "" {
 		streamAnthropicBlocks(w, model, "end_turn", anthropicText("The issue-create probe's turn is done."))
 		s.note(kind, token, "")
@@ -620,25 +622,37 @@ func (s *issueCreateStandin) ServeHTTP(w http.ResponseWriter, req *http.Request)
 }
 
 func (s *issueCreateStandin) launch(m roleProfileMessages) string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if token := ownTopic(m.systemText(), func(token string) bool { _, ok := s.scripts[token]; return ok }); token != "" {
+	user := m.userText()
+	for token, script := range s.scripts {
+		if trigger := script.trigger(); trigger != "" && !script.finished && strings.Contains(user, trigger) {
+			return token
+		}
+	}
+	if token := ownTopic(m.systemText(), func(token string) bool {
+		script := s.scripts[token]
+		return script != nil && script.trigger() == ""
+	}); token != "" {
 		return token
 	}
-	if !strings.Contains(m.userText(), ControllerStartMessage) {
+	if !strings.Contains(user, ControllerStartMessage) {
 		return ""
 	}
-	for token := range s.scripts {
-		if claim.Token(token).IsController() {
+	for token, script := range s.scripts {
+		if claim.Token(token).IsController() && script.trigger() == "" {
 			return token
 		}
 	}
 	return ""
 }
 
+func (s *issueCreateScript) trigger() string {
+	if len(s.steps) == 0 {
+		return ""
+	}
+	return s.steps[0].trigger
+}
+
 func (s *issueCreateStandin) next(token string, m roleProfileMessages) (issueCreateStep, string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	script := s.scripts[token]
 	if script == nil || script.finished || len(m.Tools) == 0 {
 		return issueCreateStep{}, ""
