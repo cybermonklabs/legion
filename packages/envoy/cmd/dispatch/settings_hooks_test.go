@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -92,6 +93,21 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				}
 			}
 		})
+	},
+	"DISPATCH_TEST_TABLE_COPY_INTERVAL": func(t *testing.T) {
+		const name = "DISPATCH_TEST_TABLE_COPY_INTERVAL"
+		production := graphstore.StoreCopyWaits{First: 30 * time.Second, Busy: 2 * time.Second, Failed: time.Minute, Difference: time.Hour, Older: 5 * time.Second}
+		if waits := graphCopyWaitsOf(resolveWith(t, map[string]string{})); waits != production {
+			t.Errorf("%s unset: the copy into the graph waits %+v, want %+v", name, waits, production)
+		}
+		const short = 100 * time.Millisecond
+		if waits := graphCopyWaitsOf(resolveWith(t, map[string]string{name: "100ms"})); waits != (graphstore.StoreCopyWaits{First: short, Busy: short, Failed: short, Difference: short, Older: short}) {
+			t.Errorf("%s=100ms: the copy into the graph waits %+v, want 100ms each time", name, waits)
+		}
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{name: invalid},
+				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+		}
 	},
 	"DISPATCH_TEST_VERSION_PASS_INTERVAL": func(t *testing.T) {
 		const name = "DISPATCH_TEST_VERSION_PASS_INTERVAL"

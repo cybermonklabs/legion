@@ -961,7 +961,8 @@ type FanoutLoss struct {
 	// The store's loss value now.
 	Value string
 	// The loss value before it, empty at the first draw and where a rebuild of the key finds no copy
-	// that carries an older stream's value.
+	// that carries an older stream's value, or proves the present value where the log lost messages
+	// between the two.
 	Before string
 	// The store's last number up to which nothing was lost. It is 0 at the first draw and after a
 	// rebuild that cannot prove one. A rebuild of the log's key proves the highest number that a place

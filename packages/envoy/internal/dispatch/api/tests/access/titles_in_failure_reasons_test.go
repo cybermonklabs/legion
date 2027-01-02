@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
@@ -97,7 +98,7 @@ type reasonReader struct {
 }
 
 type reasonWorld struct {
-	*testserver.SightFixture
+	*routedrives.SightFixture
 	listener                                         *reasonListener
 	member, outsider, restricted, agent, inside, own reasonReader
 }
@@ -116,7 +117,7 @@ func newReasonWorld(t *testing.T, tracer pgx.QueryTracer, whilePublic func(*reas
 	w.inside = newReasonAgent(t, rig, "a member's agent for the agent's project", uuid.NewString(), apitest.SightHidden)
 	w.inside.told = true
 	w.own = newReasonAgent(t, rig, "the agent itself", own, apitest.SightSeen)
-	testserver.SightFixtureOn(t, rig, func(f *testserver.SightFixture) {
+	routedrives.SightFixtureOn(t, rig, func(f *routedrives.SightFixture) {
 		w.SightFixture = f
 		apitest.SeedExec(t, rig.Database, "place the agents", `insert into session_projects (session_id, project_key) values ($1, $4), ($2, $5), ($3, $5)`,
 			reasonOpenAgent, reasonOtherAgent, own, apitest.SightSeen, apitest.SightHidden)

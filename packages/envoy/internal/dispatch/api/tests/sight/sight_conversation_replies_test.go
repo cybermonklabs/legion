@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
@@ -70,7 +71,7 @@ const (
 	hiddenReplyWord    = "hiddenreplyword"
 )
 
-func plantConversations(t *testing.T, f *testserver.SightFixture, listener *apitest.RoleRouteListener, owner *conversationOwner, base time.Time) {
+func plantConversations(t *testing.T, f *routedrives.SightFixture, listener *apitest.RoleRouteListener, owner *conversationOwner, base time.Time) {
 	t.Helper()
 	const other = "session-of-another-visible-agent"
 	apitest.SeedExec(t, f.Rig.Database, "place the visible agents in SEEN",
@@ -176,7 +177,7 @@ func replyIDs(replies []plantedReply) []string {
 func TestAPersonsConversationsCountOnlyTheRepliesTheyMayRead(t *testing.T) {
 	t.Parallel()
 	listener := apitest.NewRoleRouteListener(t)
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 		Register: apptest.RegisterModules, EnvoyURL: listener.URL, Relay: true,
 	}), nil)
 	base := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
@@ -686,7 +687,7 @@ func TestAPersonsConversationsCountOnlyTheRepliesTheyMayRead(t *testing.T) {
 func TestNoAttemptNamesAReplyThatItsReaderMayNotRead(t *testing.T) {
 	t.Parallel()
 	listener := apitest.NewRoleRouteListener(t)
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 		Register: apptest.RegisterModules, EnvoyURL: listener.URL, Relay: true,
 	}), nil)
 	const asked = "session-that-a-hidden-one-replaces"

@@ -575,7 +575,7 @@ func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
 
 	t.Run("the Board's filters as person readers on all three routes", func(t *testing.T) {
 		if _, err := issuelistseed.WriteBoard(ctx, database.Pool, corpus); err != nil {
-			t.Fatalf("write the board's asks and read marks: %v", err)
+			t.Fatalf("write the board's asks, read marks and check-ins: %v", err)
 		}
 		if _, err := database.Pool.Exec(ctx, `
 			update user_issue_state m set last_read_seq = i.last_seq

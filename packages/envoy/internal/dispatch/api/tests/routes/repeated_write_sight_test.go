@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -32,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func countWritten(t *testing.T, database *store.Store) (written string) {
@@ -776,5 +779,117 @@ func TestAWriteThatDoesNotSayWhatItsKeptAnswerNamesIsRefused(t *testing.T) {
 	route.Sight = core.SightPathForTest
 	if refused := api.UnstatedKeptAnswersForTest([]core.ApiRouteForTest{route}); len(refused) != 0 {
 		t.Errorf("the start refuses %v, want none: the gate reads the row of its path", refused)
+	}
+}
+
+// TestTheKeyedLayersOwnStatementsRunAsTheOwnerOnARequestPool sends keyed writes through a server on storetest.Request,
+// whose role has no right on request_keys, so a keyed-layer statement that these writes reach outside the owner rule
+// fails with 42501. They reach the claim and the in-flight read, the settle, the held key's read on a repeat, a
+// takeover, the delete of an expired key, the lookup of a refused command-bar run, the read of an invocation's steps and
+// a release.
+func TestTheKeyedLayersOwnStatementsRunAsTheOwnerOnARequestPool(t *testing.T) {
+	t.Parallel()
+	_, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
+	testserver.SeedMember(t, database, deps, apitest.BrokerTestPerson, "full", "")
+	deps.Store = storetest.Request(t, database)
+	requests := testserver.DirectServer(deps)
+	mux := http.NewServeMux()
+	for _, route := range api.ServerRoutesForTest(requests) {
+		if route.Pattern != "/api/v2/going-requests" && route.Pattern != "/api/v2/me/invocations/{id}" {
+			continue
+		}
+		handler := api.ServerRouteHandlerForTest(requests, route)
+		mux.HandleFunc(route.Method+" "+route.Pattern, func(w http.ResponseWriter, r *http.Request) {
+			viewer, err := access.Resolve(r.Context(), database.Pool, model.BrowserActor(r.Header.Get("X-Dispatch-User")))
+			if err != nil {
+				t.Errorf("resolve the reader of %s: %v", r.URL.Path, err)
+			}
+			handler(w, r.WithContext(store.WithViewer(r.Context(), store.Viewer{Sees: viewer.Sees, Person: viewer.Person, Open: viewer.Open})))
+		})
+	}
+	const path = "/api/v2/going-requests"
+	question := map[string]any{"words": "Which way does the key go?"}
+	send := func(key string) *httptest.ResponseRecorder {
+		t.Helper()
+		return apitest.KeyedRequest(t, mux, http.MethodPost, path, question, apitest.BrokerTestPerson, key)
+	}
+	kept := uuid.NewString()
+	requireWritten(t, "the first write", send(kept), http.StatusCreated)
+	if again := send(kept); !isKeptAnswer(again, http.StatusCreated) {
+		t.Errorf("the repeat answers %d %s, want the kept 201", again.Code, again.Body.String())
+	}
+	for _, lost := range []struct{ what, change string }{
+		{"a key whose write lost its answer and its lease", `status = null, headers = null, response = null, committed_at = null, recovery = null, leased_at = now() - interval '1 hour'`},
+		{"a key past its lifetime", `created_at = now() - interval '3 days'`},
+	} {
+		key := uuid.NewString()
+		requireWritten(t, "a write under "+lost.what, send(key), http.StatusCreated)
+		apitest.SeedExec(t, database, lost.what, `update request_keys set `+lost.change+` where idempotency_key = $1`, key)
+		requireWritten(t, "the write sent again under "+lost.what, send(key), http.StatusCreated)
+	}
+	refusedRun := apitest.NewDispatchRequest(t, http.MethodPost, path, question, apitest.BrokerTestPerson)
+	refusedRun.Header.Set(contracts.IdempotencyKeyHeader, kept)
+	refusedRun.Header.Set(contracts.GoingRunHeader, uuid.NewString())
+	answer := httptest.NewRecorder()
+	mux.ServeHTTP(answer, refusedRun)
+	if answer.Code >= http.StatusInternalServerError {
+		t.Errorf("a write for a run that is gone, under a key that answered, answers %d %s", answer.Code, answer.Body.String())
+	}
+	if steps := apitest.KeyedRequest(t, mux, http.MethodGet, "/api/v2/me/invocations/no-such-invocation", nil, apitest.BrokerTestPerson, ""); steps.Code != http.StatusOK {
+		t.Errorf("the read of an invocation's steps answers %d %s, want 200", steps.Code, steps.Body.String())
+	}
+	released := uuid.NewString()
+	requireWritten(t, "a write whose key is released", send(released), http.StatusCreated)
+	var claim core.RequestKeyClaim
+	if err := database.Pool.QueryRow(t.Context(), `update request_keys set status = null, headers = null, response = null, committed_at = null, recovery = null
+		where idempotency_key = $1 returning login, idempotency_key, attempt, created_at`, released).Scan(&claim.Login, &claim.Key, &claim.Attempt, &claim.CreatedAt); err != nil {
+		t.Fatalf("take the answer out of the released key: %v", err)
+	}
+	requestkit.Of(requests.Server).ReleaseRequestKey(store.WithViewer(t.Context(), store.Viewer{Person: apitest.BrokerTestPerson, Open: true}), claim)
+	if left := apitest.CountRows(t, database, `select count(*) from request_keys where idempotency_key = $1`, released); left != 0 {
+		t.Errorf("the release left %d rows of its key, want none", left)
+	}
+}
+
+// TestAKeyedWritesTransactionKeepsItsKeyAsTheOwnerOnARequestPool runs, with no handler, the hold of a key until its
+// recovery point is bound, the bind of that point and the commit mark, in one transaction of a request pool whose role
+// has no right on request_keys, so a statement of the three outside the owner rule fails with 42501.
+func TestAKeyedWritesTransactionKeepsItsKeyAsTheOwnerOnARequestPool(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	requests := storetest.Request(t, database)
+	var claim core.RequestKeyClaim
+	if err := database.Pool.QueryRow(t.Context(), `insert into request_keys (login, idempotency_key, request_digest, method, path)
+		values ('alice', $1, 'digest', 'POST', '/api/v2/issues/{key}/comments') returning login, idempotency_key, attempt, created_at`,
+		uuid.NewString()).Scan(&claim.Login, &claim.Key, &claim.Attempt, &claim.CreatedAt); err != nil {
+		t.Fatalf("claim a key: %v", err)
+	}
+	var running atomic.Bool
+	running.Store(true)
+	ctx := context.WithValue(store.WithViewer(t.Context(), store.Viewer{Person: "alice", Open: true}), core.RequestKeyClaimKey{}, claim)
+	ctx = store.WithBeforeCommit(ctx, requestkit.MarkRequestKeyCommitted(claim, &running, func() string { return "" }))
+	tx, err := requests.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	var recovery core.RecoveryHandle[core.CommentRecovery]
+	if err := recovery.HoldUntilBound(ctx, tx); err != nil {
+		t.Fatalf("hold the key: %v", err)
+	}
+	if err := recovery.Bind(ctx, tx, core.CommentRecovery{CommentID: uuid.NewString()}); err != nil {
+		t.Fatalf("bind the recovery point: %v", err)
+	}
+	// The request's Write-class statement: without one the store runs no before-commit step, so the commit mark never runs.
+	if _, err := tx.Exec(ctx, `update issues set title = title where false`); err != nil {
+		t.Fatalf("send a statement of the class Write: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit under the key's mark: %v", err)
+	}
+	var bound, marked bool
+	if err := database.Pool.QueryRow(t.Context(), `select recovery is not null, committed_at is not null from request_keys where idempotency_key = $1`,
+		claim.Key).Scan(&bound, &marked); err != nil || !bound || !marked {
+		t.Errorf("the transaction left its key bound %t and marked %t (%v), want both", bound, marked, err)
 	}
 }

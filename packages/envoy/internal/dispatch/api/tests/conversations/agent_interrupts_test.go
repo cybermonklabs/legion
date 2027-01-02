@@ -207,7 +207,7 @@ func TestStopAndReplayReturnAtTheirDeadlinesWhileNATSIsLocked(t *testing.T) {
 				}
 			}
 		}}
-		return relay.Interrupt(view, reply, session, turn)
+		return relay.Interrupt(view, reply, session, turn, "")
 	}}
 	fake := clocktest.New(time.Now())
 	start := fake.Now()
@@ -296,7 +296,7 @@ func TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow(t *testing.T
 			release := sync.OnceFunc(func() { close(finishAnswer) })
 			defer release()
 			source := apitest.InterruptSource{Source: relay, Answer: func(send, reply context.Context, session, turn string) (agentstream.Frame, error) {
-				frame, err := relay.Interrupt(send, reply, session, turn)
+				frame, err := relay.Interrupt(send, reply, session, turn, "")
 				if err == nil && (row.expired || row.afterShutdown) {
 					gotAnswer <- reply
 					if row.expired {
@@ -925,7 +925,7 @@ func TestTheStopRouteAnswersNoAnswerForASilentAbsentOrUnreadableSession(t *testi
 			<-ctx.Done()
 			return nil, ctx.Err()
 		}
-		return stream.Interrupt(ctx, reply, session, turn)
+		return stream.Interrupt(ctx, reply, session, turn, "")
 	}}
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: source, Clock: fake})
 	absent := testserver.PostInterrupt(t, handler, "absent")
@@ -958,6 +958,33 @@ func TestTheStopRouteAnswersNoAnswerForASilentAbsentOrUnreadableSession(t *testi
 	expectStopCause(t, response, "timeout")
 	if got := withdrawalEvents(t, database); len(got) != 0 {
 		t.Fatalf("failed stops appended %+v", got)
+	}
+}
+
+type stopWriters struct {
+	agentstream.Source
+	names chan string
+}
+
+func (s stopWriters) Interrupt(_, _ context.Context, _, _, writer string) (agentstream.Frame, error) {
+	s.names <- writer
+	return agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`), nil
+}
+
+func TestTheStopRouteNamesWhoStops(t *testing.T) {
+	t.Parallel()
+	source := stopWriters{agentstream.NewMemory(), make(chan string, 1)}
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: source})
+	path, body := "/api/v1"+apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: "turn"}
+	token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil).Token
+
+	apitest.DispatchRequest(t, handler, http.MethodPost, path, body, "alice")
+	if got := testwait.Receive(t, "the person's stop", source.names); got != "person:alice" {
+		t.Errorf("a person's stop is named %q", got)
+	}
+	apitest.AgentRequest(t, handler, http.MethodPost, path+"?session="+apitest.ActingSession, body, token)
+	if got := testwait.Receive(t, "the agent's stop", source.names); got != "agent:"+apitest.ActingSession {
+		t.Errorf("the stop of an agent with a person's token is named %q", got)
 	}
 }
 
@@ -1294,7 +1321,7 @@ func keyedStopRecoversWithdrawals(t *testing.T, invocation string) {
 		if stops.Add(1) > 1 {
 			return agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`), nil
 		}
-		return stream.Interrupt(ctx, reply, session, turn)
+		return stream.Interrupt(ctx, reply, session, turn, "")
 	}}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{AgentStream: source, EnvoyURL: withdrawalListenerURL(t)})
 	message := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
@@ -1408,7 +1435,7 @@ func TestTheStopAnswersOnlyAfterTheWithdrawalCommits(t *testing.T) {
 	defer disconnect()
 	stream := agentstream.NewMemory()
 	source := apitest.InterruptSource{Source: stream, Answer: func(ctx, reply context.Context, session, turn string) (agentstream.Frame, error) {
-		frame, err := stream.Interrupt(ctx, reply, session, turn)
+		frame, err := stream.Interrupt(ctx, reply, session, turn, "")
 		disconnect()
 		return frame, err
 	}}
@@ -1486,7 +1513,7 @@ func TestTheStopRouteLogsOneLineForEachStop(t *testing.T) {
 	stream := agentstream.NewMemory()
 	source := apitest.InterruptSource{Source: stream, Answer: func(ctx, reply context.Context, session, turn string) (agentstream.Frame, error) {
 		fake.Set(fake.Now().Add(37 * time.Millisecond))
-		return stream.Interrupt(ctx, reply, session, turn)
+		return stream.Interrupt(ctx, reply, session, turn, "")
 	}}
 	var holdRegistry, registryDown, stopping atomic.Bool
 	registryStarted, releaseRegistry := make(chan struct{}), make(chan struct{})

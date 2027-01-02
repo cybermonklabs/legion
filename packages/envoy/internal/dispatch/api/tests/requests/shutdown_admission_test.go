@@ -369,7 +369,7 @@ func TestAStopRequestReservesItsWorkBeforeTheStopIsSent(t *testing.T) {
 		source := apitest.InterruptSource{Source: stream, Answer: func(send, reply context.Context, session, turn string) (agentstream.Frame, error) {
 			close(entered)
 			<-release
-			return stream.Interrupt(send, reply, session, turn)
+			return stream.Interrupt(send, reply, session, turn, "")
 		}}
 		logged, logger := apitest.ServerLog()
 		handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{AgentStream: source, Logger: logger})
@@ -398,7 +398,7 @@ func TestAStopRequestReservesItsWorkBeforeTheStopIsSent(t *testing.T) {
 		source := apitest.InterruptSource{Source: stream, Answer: func(send, reply context.Context, session, turn string) (agentstream.Frame, error) {
 			close(entered)
 			<-held
-			return stream.Interrupt(send, reply, session, turn)
+			return stream.Interrupt(send, reply, session, turn, "")
 		}}
 		launch := sync.OnceFunc(func() { close(window.release) })
 		defer launch()
