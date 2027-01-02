@@ -12,11 +12,12 @@
   },
   {
     "caller": "judge",
-    "request": "GET /api/v2/issues/BRK-1/artifacts?slug=spec&include=text",
+    "request": "GET /api/v2/artifacts?issue=BRK-1&slug=spec&include=text",
     "status": 200,
     "body": {
       "items": [
         {
+          "issue_key": "BRK-1",
           "kind": "doc",
           "markdown": "# Decision\n\nShip it.\n",
           "slug": "spec"
@@ -79,7 +80,7 @@
   },
   {
     "caller": "judge",
-    "request": "GET /api/v2/issues/BRK-2/artifacts?slug=spec&include=text",
+    "request": "GET /api/v2/artifacts?issue=BRK-2&slug=spec&include=text",
     "status": 200,
     "body": {
       "items": []

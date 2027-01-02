@@ -92,11 +92,20 @@ func answeredAsk() map[string]any {
 }
 
 func documents(items ...any) map[string]any {
-	return map[string]any{"items": append([]any{}, items...), "total": len(items), "limit": 50, "offset": 0}
+	return map[string]any{"items": append([]any{}, items...), "total": len(items), "next": nil}
 }
 
+// document is one row of Dispatch's list of documents with every member that Dispatch answers, so
+// that a member which the judge ignores cannot make the row unreadable.
 func document(slug, markdown string) map[string]any {
-	return map[string]any{"slug": slug, "name": "spec", "kind": "doc", "markdown": markdown, "version": 12, "token": "sha256:standin"}
+	return map[string]any{
+		"id": "ece54d88-98ae-4cd2-b6cb-568e5186a2ef", "issue_key": testIssue, "project": "INFRA", "session_id": nil,
+		"ref_key": testIssue + "/" + slug, "slug": slug, "name": "spec.md", "kind": "doc", "primary": true,
+		"created_by": map[string]any{"kind": "user", "id": "alice", "proven": true}, "created_at": "2027-01-02T04:10:05.900873Z",
+		"latest_version": 1, "latest_version_at": "2027-01-02T04:10:05.897543Z", "latest_version_size": len(markdown), "version_count": 1,
+		"approval": map[string]any{"state": "draft", "latest_version": 1, "carries_version": nil},
+		"markdown": markdown, "token": "sha256:standin", "delete_count": 0, "version": 1, "unsettled": false,
+	}
 }
 
 type dispatchCall struct{ method, path, authorization string }
@@ -135,7 +144,7 @@ func (d *dispatchStandIn) serve(w http.ResponseWriter, r *http.Request) {
 	status, body, delay, raw, clk := d.issueStatus, d.issue, d.delay, "", d.clock
 	ask, missing := false, "ISSUE_NOT_FOUND"
 	switch {
-	case strings.HasSuffix(r.URL.Path, "/artifacts"):
+	case r.URL.Path == "/api/v2/artifacts":
 		status, body = d.specStatus, d.spec
 	case strings.HasPrefix(r.URL.Path, "/api/v2/asks/"):
 		missing = "ASK_NOT_FOUND"

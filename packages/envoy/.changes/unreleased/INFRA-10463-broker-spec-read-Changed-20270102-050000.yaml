@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The secrets broker's model judge, its assignee lookup and `judge-dispatch-check` read the text of an issue's spec at
+  `GET /api/v2/artifacts?issue={key}&slug=spec&include=text`. An answer with more than one document, or with a document
+  of another issue or slug, is one that the broker cannot read.
+
+  This broker needs a Dispatch that has #21155. An older Dispatch does not serve this address, and the broker then decides
+  as for any other answer that it cannot read.
+time: 2027-01-02T05:00:00Z
+custom:
+  Issue: INFRA-10463
