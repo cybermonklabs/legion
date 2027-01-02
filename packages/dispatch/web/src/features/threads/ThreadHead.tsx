@@ -3,9 +3,9 @@ import { type ReactNode, useContext } from "react";
 
 import { issueQuery } from "../../api/queries";
 import type { InboxThreadType, MyReplyRow, OpenAskOwner } from "../../api/types";
-import { issuePriority, type PriorityView } from "../../components/list/issue-priority";
 import { usePaintMark } from "../../components/list/paint-mark";
 import { askUrgency } from "../../components/list/urgency-words";
+import { issuePriority, type PriorityView } from "../../lib/issue-priority";
 import { type AskCardHead, askHeadActs, askSettledState } from "../inbox/AskFrameHead";
 import type { OwnedAsk } from "../inbox/ask-name";
 import { CardHead } from "../inbox/card-head";

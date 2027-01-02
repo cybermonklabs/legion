@@ -7,7 +7,7 @@ import type {
 } from "@legion/contracts";
 
 import type { MyReplyRow } from "../../api/types";
-import { issuePriority } from "../../components/list/issue-priority";
+import { issuePriority } from "../../lib/issue-priority";
 import { compareTimestamps } from "../../lib/timestamps";
 import asksThreadBody from "../issue-page/threads/fixtures/asks-thread.json";
 import commentsInBody from "../issue-page/threads/fixtures/comments-in.json";

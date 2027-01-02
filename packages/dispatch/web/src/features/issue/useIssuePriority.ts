@@ -1,5 +1,5 @@
 import type { IssuePriority } from "../../api/types";
-import { issuePriority, type PriorityView } from "../../components/list/issue-priority";
+import { issuePriority, type PriorityView } from "../../lib/issue-priority";
 import { pickLook } from "./issue-field-looks";
 import { type IssueFieldWrite, useIssueFieldWrite } from "./useIssueFieldWrite";
 

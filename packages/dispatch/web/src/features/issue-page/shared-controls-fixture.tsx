@@ -11,8 +11,8 @@ import { onRealTurns } from "../../__tests__/fake-clock";
 import { prioritiesAnswer } from "../../__tests__/priorities-answer";
 import { artifact as specDocument } from "../../__tests__/proof-document";
 import { renderWithQueries } from "../../__tests__/query-provider";
-import { issuePriority } from "../../components/list/issue-priority";
 import { PeoplePicker } from "../../components/PeoplePicker";
+import { issuePriority } from "../../lib/issue-priority";
 import {
   focusBorder,
   focusRing,

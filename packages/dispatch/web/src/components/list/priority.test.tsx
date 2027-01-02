@@ -26,9 +26,9 @@ import { NetworkError } from "../../api/client";
 import { useIssuePriority } from "../../features/issue/useIssuePriority";
 import { warmMarkdownRenderer } from "../../features/refs/markdown-engine";
 import { stoppedWriteNote } from "../../features/writes/keyed-write";
+import { issuePriority } from "../../lib/issue-priority";
 import { badgeLow } from "../../theme/classes";
 import { textMutedOnSurface } from "../../theme/shell-classes";
-import { issuePriority } from "./issue-priority";
 import {
   PriorityBadge,
   PriorityControl,

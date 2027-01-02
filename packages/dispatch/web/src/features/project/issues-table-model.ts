@@ -1,8 +1,8 @@
 import { rankItem, rankings } from "@tanstack/match-sorter-utils";
 import type { ColumnFiltersState, SortingState } from "@tanstack/react-table";
 import type { Actor, IssueSummary, UpdateIssueInput } from "../../api/types";
-import { issuePriority } from "../../components/list/issue-priority";
 import type { LayoutColumns } from "../../components/table-layout";
+import { issuePriority } from "../../lib/issue-priority";
 import { copyAddress, type TableAddressView } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { IssueListQuery } from "../refs/routes";

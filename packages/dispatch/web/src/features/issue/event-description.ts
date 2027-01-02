@@ -10,7 +10,7 @@ import type {
 } from "@legion/contracts";
 import { DELETED_POST_DELIVERY_ERROR, isEventType } from "@legion/contracts/dispatch-api-constants";
 import type { DispatchEvent } from "../../api/types";
-import { inheritedPriorityWords, issuePriority } from "../../components/list/issue-priority";
+import { inheritedPriorityWords, issuePriority } from "../../lib/issue-priority";
 import {
   askQuestionProse,
   askResolvedParts,

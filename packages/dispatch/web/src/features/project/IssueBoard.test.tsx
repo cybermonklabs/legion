@@ -59,8 +59,8 @@ import type {
   UserState,
 } from "../../api/types";
 import { pressLive, pressOfWrite } from "../../components/focus-place";
-import { issuePriority } from "../../components/list/issue-priority";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
+import { issuePriority } from "../../lib/issue-priority";
 import { runningAgent } from "../credentials/agent-fixture";
 import {
   answerStatusChanges,

@@ -33,7 +33,7 @@ import type {
   UpdateIssueInput,
   UserIssueState,
 } from "../../../api/types";
-import { issuePriority } from "../../../components/list/issue-priority";
+import { issuePriority } from "../../../lib/issue-priority";
 import { HeaderSlot } from "../../issue-page/slots/header";
 import { IssueWritesProvider } from "../../issue-page/useIssueHeaderWrites";
 import { issueStatuses } from "../../project/board-model";

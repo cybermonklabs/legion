@@ -18,6 +18,7 @@ import { type IssuePriorityWrite, useIssuePriority } from "../../features/issue/
 import { ReferenceLink } from "../../features/refs/ReferenceLink";
 import { buildDispatchReference } from "../../features/refs/routes";
 import { KeptWriteNotice } from "../../features/writes/KeptWriteNotice";
+import { inheritedPriorityWords, type PriorityView } from "../../lib/issue-priority";
 import { dsStrokePaper, pageLabelChip, pagePaneBg, priorityBadge } from "../../theme/classes";
 import {
   pageInkText,
@@ -35,7 +36,6 @@ import { type ListMarks, type MenuControl, MultiSelect, useMenuOpen } from "../M
 import { QueryError } from "../QueryError";
 import { RefusalHost } from "../refusal-host";
 import { type PageWords, usePageWords } from "../tooltips";
-import { inheritedPriorityWords, type PriorityView } from "./issue-priority";
 
 const UNSET = "";
 

@@ -1,7 +1,6 @@
 import { ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
 import { Button } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
-import { issuePriorityOf } from "../../../components/list/issue-priority";
 import {
   TableBody,
   TableCell,
@@ -10,6 +9,7 @@ import {
   TableRow,
   TableShell,
 } from "../../../components/TableShell";
+import { issuePriorityOf } from "../../../lib/issue-priority";
 import { occurrenceKeys } from "../../../lib/occurrence-keys";
 import { borderDefault, textMutedOnSurface } from "../../../theme/shell-classes";
 import { PriorityValue } from "../../going/PriorityValue";

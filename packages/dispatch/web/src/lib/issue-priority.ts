@@ -1,4 +1,4 @@
-import type { IssuePriority } from "../../api/types";
+import type { IssuePriority } from "../api/types";
 
 interface PriorityFields {
   readonly priority?: number | null;

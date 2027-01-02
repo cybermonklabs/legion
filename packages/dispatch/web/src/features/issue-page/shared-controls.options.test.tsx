@@ -47,9 +47,9 @@ import {
 import { ApiError, api } from "../../api/client";
 import { CopyButton } from "../../components/CopyButton";
 import { ClaimChip } from "../../components/list/holder";
-import { issuePriority } from "../../components/list/issue-priority";
 import { PriorityEditor } from "../../components/list/priority";
 import { withoutEllipsis } from "../../components/tooltips";
+import { issuePriority } from "../../lib/issue-priority";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { ApprovalChip } from "../doc/ApprovalChip";

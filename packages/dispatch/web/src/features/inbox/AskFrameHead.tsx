@@ -3,8 +3,8 @@ import { type ReactNode, useContext } from "react";
 
 import { issueQuery } from "../../api/queries";
 import type { Ask, InboxRow, InboxThreadType, MyReplyRow } from "../../api/types";
-import { issuePriority } from "../../components/list/issue-priority";
 import { askUrgency } from "../../components/list/urgency-words";
+import { issuePriority } from "../../lib/issue-priority";
 import { projectArtifactQuery } from "../document/useProjectArtifact";
 import { askResolutionBadge } from "../refs/actor";
 import {

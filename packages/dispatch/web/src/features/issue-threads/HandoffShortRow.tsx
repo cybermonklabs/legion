@@ -3,7 +3,7 @@ import type { MouseEvent, ReactNode } from "react";
 
 import type { HandoffSummary } from "../../api/types";
 import { ShortRowFrame } from "../../components/list/InboxRowFrame";
-import { issuePriority } from "../../components/list/issue-priority";
+import { issuePriority } from "../../lib/issue-priority";
 import { badgeMed, textMutedOnCanvas } from "../../theme/classes";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";

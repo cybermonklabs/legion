@@ -1,7 +1,7 @@
 import { spyOn } from "bun:test";
 
 import { api } from "../../api/client";
-import { issuePriority } from "../../components/list/issue-priority";
+import { issuePriority } from "../../lib/issue-priority";
 import type { IssuePriorityWrite } from "./useIssuePriority";
 
 export const idlePriorityWrite: IssuePriorityWrite = {

@@ -53,8 +53,8 @@ import type {
   UpdateIssueInput,
 } from "../../api/types";
 import { armHeldControl, pressLive, pressOfWrite } from "../../components/focus-place";
-import { issuePriority } from "../../components/list/issue-priority";
 import { PriorityControl } from "../../components/list/priority";
+import { issuePriority } from "../../lib/issue-priority";
 import { useBoardMoves } from "../project/board-moves";
 import {
   MAX_BACKOFF_MS,
