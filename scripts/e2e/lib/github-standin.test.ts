@@ -242,6 +242,7 @@ test(
     });
     expect(await gh(implement, "pr", "view", "1")).toContain("Add hello");
     expect(await gh(implement, "pr", "list")).toContain("Add hello");
+    expect(await gh(implement, "pr", "list", "--search", "Add hello")).toContain("Add hello");
     expect(await gh(implement, "pr", "status")).toContain("Add hello");
     expect(await gh(implement, "pr", "checks", "1")).toContain("pass");
     const watched = await gh(
@@ -341,6 +342,13 @@ test(
     expect((await set("failure")).status).toBe(200);
     expect((await run(["gh", "pr", "checks", "1", "-R", repository], implement)).out).toContain(
       "fail"
+    );
+    const [failed] = JSON.parse(
+      await gh(implement, "run", "list", "--branch", branch, "--json", "databaseId,conclusion")
+    );
+    expect(failed.conclusion).toBe("failure");
+    expect(await gh(implement, "run", "view", String(failed.databaseId), "--log-failed")).toContain(
+      "ci: failure"
     );
     await set("success");
     await gh(implement, "pr", "merge", "1", "--merge");
