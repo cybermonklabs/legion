@@ -194,3 +194,4 @@ and selecting its rows by that project's own `grep`: `stub-webkit` is Desktop Sa
 the one list both projects read.
 A row only the twins run carries `@engine-only`, which the Chromium stub projects exclude.
 The Bazel group runs `//packages/dispatch:e2e_stub_webkit`, `:e2e_stub_webkit_iphone` and `:e2e_stub_firefox` separately from the Chromium shards.
+Each of these three targets runs only the spec files that `_STUB_ENGINE_SPECS` in `packages/dispatch/BUILD.bazel` names for it, so a tagged row in another file runs in no lane.
