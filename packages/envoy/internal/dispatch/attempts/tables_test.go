@@ -18,10 +18,6 @@ var (
 
 	// writersOutside are the files outside this package that write an attempt or one of the old tables.
 	writersOutside = []string{
-		"internal/dispatch/outbox/intents_adoption.go",
-		"internal/dispatch/outbox/intents_claims.go",
-		"internal/dispatch/outbox/role_expiry_notices.go",
-		"internal/dispatch/store/kept_delivery_expiries.go",
 		// The triggers of the old messages name the attempts that they write.
 		"internal/dispatch/store/moved_post_writers.go",
 	}
@@ -33,22 +29,10 @@ var (
 		"internal/dispatch/graphcensus/owed_copies.go",
 		"internal/dispatch/model/delivery_intent.go",
 		"internal/dispatch/model/posts_model.go",
-		"internal/dispatch/outbox/backlog.go",
-		"internal/dispatch/outbox/intents.go",
-		"internal/dispatch/outbox/intents_adoption.go",
-		"internal/dispatch/outbox/intents_claims.go",
-		"internal/dispatch/outbox/intents_copy.go",
-		"internal/dispatch/outbox/lease.go",
-		"internal/dispatch/outbox/lookups.go",
-		"internal/dispatch/outbox/oldest_unsent.go",
-		"internal/dispatch/outbox/owed.go",
-		"internal/dispatch/outbox/publisher.go",
-		"internal/dispatch/outbox/role_expiry.go",
 		"internal/dispatch/releaseonepin/base_senders.go",
 		"internal/dispatch/releaseonepin/guard_skips.go",
 		"internal/dispatch/sessionanswers/answer_sources.go",
 		"internal/dispatch/sessionanswers/changes.go",
-		"internal/dispatch/store/kept_delivery_expiries.go",
 		"internal/dispatch/workflowstore/people_notices.go",
 		// Row security keeps the rules of a table for as long as the table exists, and its generated lists follow them.
 		"internal/dispatch/store/row_security_classes.go",
