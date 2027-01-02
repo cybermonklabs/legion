@@ -33,8 +33,19 @@ func (s *Server) FetchHolderLiveness(ctx context.Context, q core.Queryer, holder
 	if errors.Is(err, envoy.ErrNotFound) {
 		return HolderLiveness{fetched: true}, nil
 	}
-	if errors.Is(err, envoy.ErrAbsenceUnknown) && !s.SeesHolder(ctx, q, viewer, holder.Actor.ID) {
-		// Any other answer than a live holder's would tell viewer that the session does not run.
+	absenceUnknown := errors.Is(err, envoy.ErrAbsenceUnknown)
+	// While no absence is known, a viewer who is not told of the holder gets what they get of a live one. Any other
+	// answer would tell them that it does not run.
+	if !viewer.Open && (err == nil || absenceUnknown) {
+		_, named, err := s.ListenerVisibleSessions(ctx, q, []string{holder.Actor.ID}, viewer)
+		if err != nil {
+			return HolderLiveness{}, err
+		}
+		if named[holder.Actor.ID] {
+			return HolderLiveness{fetched: true}, nil
+		}
+	}
+	if absenceUnknown && !s.SeesHolder(ctx, q, viewer, holder.Actor.ID) {
 		return HolderLiveness{fetched: true, holder: &envoy.Session{SessionID: holder.Actor.ID, State: envoy.StateLive}}, nil
 	}
 	if err != nil {

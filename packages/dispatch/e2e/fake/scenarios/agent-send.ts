@@ -1,7 +1,6 @@
+import type { MessageDelivery, MyReplyRow } from "@legion/contracts";
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import type { MeInbox } from "@legion/contracts/dispatch-api-v2";
-
-import type { MessageDelivery, MyReplyRow } from "../../../web/src/api/types";
 import { answers, type Endpoint, getEndpoint } from "../endpoint";
 import { agentConversation, sessionMessage } from "../endpoints/agent-messages";
 import { agentEndpoints, agentStates } from "../endpoints/agents";
