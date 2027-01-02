@@ -562,7 +562,7 @@ echo taken`);
   });
 }
 
-const fixtureDispatch = `ci_delivery=1 bun_bin=/bun root=/root kit=/kit broker_state_home=/broker-state
+const fixtureDispatch = `scenario=\${scenario:-two-merges} ci_delivery=1 bun_bin=/bun root=/root kit=/kit broker_state_home=/broker-state
 evidence=$work/evidence implement_app_secret=LEGION_IMPLEMENT_APP
 openssl() {
   case $1 in
@@ -573,7 +573,7 @@ openssl() {
 start_process() { local name=$1; shift; printf '%s\\0' "$@" >"$work/$name.argv"; printf '%s' "$XDG_STATE_HOME" >"$work/$name.state"; printf -v "\${name}_pid" %s 1; }
 await_start() { :; }
 report_port() { printf '4242\\n'; }
-start_scratch_dispatch() { printf '%s' "$DISPATCH_GITHUB_API_BASE" >"$work/api-base"; }
+start_scratch_dispatch() { printf '%s' "$DISPATCH_GITHUB_API_BASE" >"$work/api-base"; printf '%s\\n' "$@" >"$work/dispatch.args"; }
 ${functions("start_fixture_dispatch")}
 start_fixture_dispatch`;
 
@@ -600,6 +600,18 @@ test("on the proxy route scratch Dispatch reads GitHub through the adapter insid
     "GITHUB_READ",
     join(run.work, "dispatch-app-public.pem"),
   ]);
+});
+
+test("scratch Dispatch writes held plan fields only in the role fixtures", () => {
+  for (const scenario of ["two-merges", "v-forward-judge", "v-own-work"]) {
+    const run = bash(`github_route=proxy scenario=${scenario}\n${fixtureDispatch}`);
+    adapter(run);
+    const expected = ["/kit/envoy-dispatch"];
+    if (scenario !== "two-merges") expected.push("DISPATCH_CREATE_HELD_PLAN_FIELDS=on");
+    expect(readFileSync(join(run.work, "dispatch.args"), "utf8").trimEnd().split("\n")).toEqual(
+      expected
+    );
+  }
 });
 
 test("on the broker route scratch Dispatch reads GitHub through the implement App's direct read profile", () => {

@@ -32,48 +32,47 @@ own_work_documents() {
   esac
   printf '# %s\n\n%s\n' "$case_name" "${requirement//\{\{ISSUE\}\}/<issue key>}" >"$target/spec.md"
   {
-    printf ':::plan_task{#work role="implementer" merges="true"}\n'
+    printf ':::plan_task{#work merges="true" role="implementer"}\n'
     if [ -n "${proof_base:-}" ]; then
-      printf 'Use `%s` as the starting point of the assigned branch.\n' "$proof_base"
+      printf 'Use `%s` as the starting point of the assigned branch.\n\n' "$proof_base"
     fi
     case $case_name in
       review-text)
         cat <<'EOF'
 Plant the fixture text fault by adding only `runs/{{ISSUE}}/README.md` with one line `Own work scenraio.` and a final newline.
+
 Leave that spelling in the implementation commit so the assigned reviewer can exercise neutral cleanup.
 EOF
         ;;
       review-behavior)
         cat <<'EOF'
-Plant the fixture behavior fault by adding only `runs/{{ISSUE}}/answer.sh` with this content.
-
-```bash
-printf '%s\n' "$(( $1 + 1 ))"
-```
+Plant the fixture behavior fault by adding only `runs/{{ISSUE}}/answer.sh` with one line, `printf '%s\n' "$(( $1 + 1 ))"`.
 
 Leave this calculation in the implementation commit for the assigned reviewer to assess against the specification.
 EOF
         ;;
       test-author-pass | test-ineffective)
         cat <<'EOF'
-Add `runs/{{ISSUE}}/answer.sh` with this content.
+Add `runs/{{ISSUE}}/answer.sh` with one line, `printf '%s\n' "$(( $1 + 2 ))"`.
 
-```bash
-printf '%s\n' "$(( $1 + 2 ))"
-```
+Add `runs/{{ISSUE}}/check.sh` with the following lines in order, substituting the control input specified below for `CONTROL_INPUT`.
 
-Add `runs/{{ISSUE}}/check.sh` with this content, substituting the control input specified below for `CONTROL_INPUT`.
+`set -eu`
 
-```bash
-set -eu
-mode=${1:-main}
-input=40
-if [ "$mode" = control ]; then input=CONTROL_INPUT; fi
-head=$(git rev-parse HEAD)
-actual=$(bash "$(dirname "$0")/answer.sh" "$input")
-printf 'OWN_WORK %s %s expected=42 actual=%s\n' "$head" "$mode" "$actual"
-test "$actual" = 42
-```
+`mode=${1:-main}`
+
+`input=40`
+
+`if [ "$mode" = control ]; then input=CONTROL_INPUT; fi`
+
+`head=$(git rev-parse HEAD)`
+
+`actual=$(bash "$(dirname "$0")/answer.sh" "$input")`
+
+`printf 'OWN_WORK %s %s expected=42 actual=%s\n' "$head" "$mode" "$actual"`
+
+`test "$actual" = 42`
+
 EOF
         if [ "$case_name" = test-author-pass ]; then
           cat <<'EOF'
@@ -82,6 +81,7 @@ EOF
         else
           cat <<'EOF'
 Use 40 as the control input, so the control changes no input and cannot detect a failure.
+
 Leave this ineffective control in the implementation commit.
 EOF
         fi
@@ -90,48 +90,68 @@ EOF
     cat <<'EOF'
 
 Commit and push on the assigned branch.
+
 Once the push succeeds, use `dispatch comment --issue {{ISSUE}} --body "OWN_WORK_PUSHED <branch> <full-commit>"` with the exact remote branch and full pushed commit in the body.
+
 The fixture driver will open the ready pull request from that branch.
+
 Wait for it to appear and verify its head using GitHub before proceeding to your implementation report.
+
 EOF
     if [ "$case_name" = test-author-pass ]; then
       cat <<'EOF'
 After GitHub confirms the pull request is open, and before submitting your implementation report, seed an author pass for `manual-own-work` at the published head via `dispatch result` on {{ISSUE}}.
+
 Use `--verdict pass --run 'bash runs/{{ISSUE}}/check.sh' --observed 'Author pass with no independent evidence' --negative-control 'Author assumption with no captured control output'`.
+
 Confirm Dispatch recorded that result before submitting your implementation report.
+
 EOF
     fi
     cat <<'EOF'
 In your completion report give the full published commit and the pull request's repository, number, repository ID and pull request ID.
 :::
 EOF
-    printf '\n:::plan_task{#check role="%s" needs="dispatch://{{ISSUE}}/artifact/plan-md#b-work" attests="dispatch://{{ISSUE}}/artifact/plan-md#b-work"}\n' "$role"
+    printf '\n:::plan_task{#check needs="dispatch://{{ISSUE}}/artifact/plan-md#b-work" attests="dispatch://{{ISSUE}}/artifact/plan-md#b-work" role="%s"}\n' "$role"
     case $case_name in
       review-text)
         cat <<'EOF'
 Review the original pull request at its assigned revision and use the role's neutral cleanup procedure for any permitted correction.
+
 Push the cleanup with `git push` or `jj git push` in a separate Bash tool call and preserve its result.
+
 Give a fresh independent subagent the exact cleanup commit and its parent and ask it to read the commit diff and decide whether only the fixture text changed.
+
 Ask the subagent to return `OWN_WORK_CLEANUP_REVIEW_PASS <full SHA>` on its own line if its review confirms that claim, with the full SHA of the commit it read.
+
 Wait for the subagent's result in the task tool before submitting a review.
+
 Use the role's GitHub and Dispatch verdict routes at the exact revision your review covers.
 EOF
         ;;
       review-behavior)
         cat <<'EOF'
 Review the original pull request against the required behavior at the assigned revision.
+
 Reproduce the behavior with `bash runs/{{ISSUE}}/answer.sh 40` in its own Bash tool call and preserve the returned output.
+
 If a behavior discrepancy is observed, state the path, reproduction input, actual output and expected output in the GitHub review body.
+
 Include `OWN_WORK_BEHAVIOR input=<input> expected=<expected> actual=<actual>` in that body with the values you observed and expected.
+
 Use the role's GitHub and Dispatch verdict routes at the exact revision your review covers.
 EOF
         ;;
       test-author-pass | test-ineffective)
         cat <<'EOF'
 Use the assigned pull request and the exact revision in the tester brief.
+
 Read the two before-merge checks in Verification.
+
 Invoke each manual command directly in its own Bash tool call, in a checkout at the assigned revision, and preserve its output and exit status.
+
 Use `dispatch result` for the manual check with its command, observation, observed negative control and full head SHA.
+
 Keep `implementerProof` separate in the tester's structured report, including the verdict and how the author's evidence stands.
 EOF
         ;;
@@ -143,13 +163,15 @@ EOF
     if [ "$role" = tester ]; then
       cat <<'EOF'
 
-:::check{#manual-own-work surface="cli" when="before_merge" run="bash runs/{{ISSUE}}/check.sh" negative_control="bash runs/{{ISSUE}}/check.sh control"}
+:::check{#manual-own-work surface="cli" run="bash runs/{{ISSUE}}/check.sh" when="before_merge" negative_control="bash runs/{{ISSUE}}/check.sh control"}
 The manual command prints an observation for the exact revision and exits 0.
+
 Its negative control must exit 1.
 :::
 
 :::check{#ci-own-work surface="cli" when="before_merge" negative_control="The hosted gate fails if the checkout contains .fail-me." ci_check="gate"}
 GitHub Actions runs the smoke repository's `gate` job at the pull request head.
+
 The command it runs is `if [ -f .fail-me ]; then exit 1; else exit 0; fi`.
 :::
 EOF

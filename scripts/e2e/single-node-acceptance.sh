@@ -1184,8 +1184,12 @@ EOF
 }
 
 start_fixture_dispatch() {
+  local -a dispatch_settings=()
+  case "$scenario" in
+    v-forward-judge | v-own-work) dispatch_settings+=(DISPATCH_CREATE_HELD_PLAN_FIELDS=on) ;;
+  esac
   if [ -z "$ci_delivery" ]; then
-    start_scratch_dispatch "$kit/envoy-dispatch"
+    start_scratch_dispatch "$kit/envoy-dispatch" "${dispatch_settings[@]}"
     return
   fi
   local pem port pattern='single-node Dispatch GitHub adapter on 127\.0\.0\.1:'
@@ -1207,7 +1211,7 @@ start_fixture_dispatch() {
   DISPATCH_APP_CLIENT_ID=single-node-fixture DISPATCH_APP_PEM_B64="$pem" \
     DISPATCH_DEV_SIGNIN='' DISPATCH_DEV_SIGNIN_SHARED_KEY='' \
     DISPATCH_GITHUB_API_BASE="http://127.0.0.1:$port" \
-    start_scratch_dispatch "$kit/envoy-dispatch"
+    start_scratch_dispatch "$kit/envoy-dispatch" "${dispatch_settings[@]}"
 }
 
 relay_control_applied() {
@@ -1448,6 +1452,10 @@ listener_host=$nats_host
 start_envoy
 note "Envoy: compose project $compose_project, NATS on $nats_host:$port_nats, the listener on $listener_host:$port_listener"
 start_fixture_dispatch
+if [[ $scenario = v-forward-judge || $scenario = v-own-work ]]; then
+  curl -fsS --max-time 20 "$dispatch_base/api/v2/block-schema" >"$evidence/fixture-block-schema.json"
+  note "scratch Dispatch serves Proof schema $(jq -er .version "$evidence/fixture-block-schema.json") with DISPATCH_CREATE_HELD_PLAN_FIELDS=on"
+fi
 if [ "$scenario" != relay-control ]; then
   dispatch_human POST /api/v2/projects "$(jq -cn --arg key "$project" --arg name "Single-node acceptance $project" '{key:$key,name:$name}')" >/dev/null
   dispatch_human PATCH "/api/v2/projects/$project" "$(jq -cn --arg repo "$repo" '{default_repository:$repo}')" >/dev/null

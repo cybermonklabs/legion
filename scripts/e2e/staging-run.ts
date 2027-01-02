@@ -147,7 +147,8 @@ async function command(
   argv: string[],
   childEnv = toolEnv,
   input?: string,
-  label = `${argv[0]} ${argv[1]}`
+  label = `${argv[0]} ${argv[1]}`,
+  diagnosticDir?: string
 ): Promise<string> {
   const proc = Bun.spawn(argv, {
     env: childEnv,
@@ -178,6 +179,21 @@ async function command(
     }
     const http = /(?:HTTP |\()([45]\d\d)\b/.exec(stderr);
     if (http?.[1]) throw new HTTPError(Number(http[1]), argv[0] ?? "command", argv[2] ?? "read");
+    if (diagnosticDir) {
+      const token = childEnv.DISPATCH_TOKEN;
+      const stem = join(diagnosticDir, `dispatch-cli-${randomUUID()}`);
+      const diagnostics: string[] = [];
+      for (const [stream, output] of Object.entries({ stderr, stdout })) {
+        const text = output.trim();
+        if (!text) continue;
+        const detail = token ? text.replaceAll(token, "[redacted]") : text;
+        const file = `${stem}.${stream}.log`;
+        await writeFile(file, `${detail}\n`, { mode: 0o600, flag: "wx" });
+        diagnostics.push(`${detail}\n${stream}: ${file}`);
+      }
+      if (diagnostics.length)
+        throw new Error(`${label} exited ${status}: ${diagnostics.join("\n")}`);
+    }
     throw new Error(`${label} exited ${status}`);
   }
   return stdout;
@@ -223,7 +239,13 @@ function cli(target: Target, dir: string, args: string[], input?: string) {
   const subcommand = args[0];
   const nameAt = args.indexOf("--name");
   const name = subcommand === "artifact" && nameAt >= 0 ? ` ${args[nameAt + 1]}` : "";
-  return command([...argv, ...args], childEnv, input, `dispatch ${subcommand}${name}`);
+  return command(
+    [...argv, ...args],
+    childEnv,
+    input,
+    `dispatch ${subcommand}${name}`,
+    target.mode === "single-node" ? dir : undefined
+  );
 }
 
 async function localRequest<T>(
