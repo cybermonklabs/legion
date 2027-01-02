@@ -616,7 +616,7 @@ describe("DispatchClient", () => {
     const { fetchImpl, requests } = fakeFetch([
       runbook(),
       jsonResponse(
-        routeAnswer("POST /api/v2/projects/{key}/artifacts", {
+        routeAnswer("POST /api/v2/artifacts", {
           artifact: { project: "CORE", name: "runbook.md", slug: "runbook-md" },
         })
       ),
@@ -681,7 +681,7 @@ describe("DispatchClient", () => {
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
     ).toEqual([
       "/api/v2/artifacts?project=CORE&issue=none&limit=200",
-      "/api/v2/projects/CORE/artifacts",
+      "/api/v2/artifacts?project=CORE",
       "/api/v2/artifacts?project=CORE&issue=none&slug=runbook-md&include_deleted=true",
       "/api/v1/artifacts/artifact-1/asks",
       "/api/v2/artifacts/artifact-1/asks",
@@ -963,7 +963,7 @@ describe("DispatchClient", () => {
         routeAnswer("POST /api/v2/issues/{key}/messages", { issue_key: "DSP-1", body: "Update" })
       ),
       jsonResponse(
-        routeAnswer("POST /api/v2/issues/{key}/artifacts", {
+        routeAnswer("POST /api/v2/artifacts", {
           artifact: { issue_key: "DSP-1", name: "spec.md", slug: "spec-md" },
         })
       ),
@@ -1018,7 +1018,7 @@ describe("DispatchClient", () => {
       "/api/v2/issues/DSP-1/comments",
       "/api/v2/issues/DSP-1/comments",
       "/api/v2/issues/DSP-1/messages",
-      "/api/v2/issues/DSP-1/artifacts",
+      "/api/v2/artifacts?issue=DSP-1",
       "/api/v2/artifacts/artifact-1",
       "/api/v2/artifacts/artifact-1?include=text",
       "/api/v2/artifacts/artifact-1?version=2&include=text",
@@ -2622,7 +2622,7 @@ describe("DispatchClient waits out Retry-After", () => {
   );
 
   test("repeats a write under the key its caller named", async () => {
-    const uploaded = routeAnswer("POST /api/v2/projects/{key}/artifacts", {
+    const uploaded = routeAnswer("POST /api/v2/artifacts", {
       artifact: { id: "doc-1" },
     });
     const { fetchImpl, requests } = fakeFetch([
@@ -2634,7 +2634,11 @@ describe("DispatchClient waits out Retry-After", () => {
     const callerKey = "caller-doc.3f7a91";
 
     await expect(
-      client.projectArtifact("DSP", { name: "choices.md", content: "# Choices", actor }, callerKey)
+      client.projectArtifact(
+        "DSP",
+        { name: "choices.md", content: "# Choices", actor },
+        { key: callerKey }
+      )
     ).resolves.toMatchObject(uploaded);
 
     expect(keysOf(requests)).toEqual([callerKey, callerKey]);

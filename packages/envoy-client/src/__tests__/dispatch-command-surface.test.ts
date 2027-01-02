@@ -326,9 +326,6 @@ function answerFor(
     if (segments[1] === "v2" && rest === "messages" && method === "POST") {
       return response(messageBody(), 201);
     }
-    if (rest === "artifacts" && method === "POST") {
-      return response({ artifact: artifactBody(), version: versionBody() }, 201);
-    }
     if (rest === "references") return response({ members: [], truncated: false });
     if (rest === "reference-summary") {
       const none = { deliberate: [], mentions: { items: [], total: 0, limit: 50, offset: 0 } };
@@ -348,6 +345,12 @@ function answerFor(
     }
   }
   const target = new URL(`${pathname}?${query}`, "http://dispatch.test");
+  if (method === "POST" && pathname === "/api/v2/artifacts") {
+    const project = query.get("project");
+    const artifact =
+      project === null ? artifactBody() : projectDocumentBody(project, "new-guide.md");
+    return response({ artifact, version: versionBody() }, 201);
+  }
   if (method === "GET" && listsArtifacts(target)) {
     return artifactListAnswer(target, [
       artifactBody("spec.md"),
@@ -474,11 +477,6 @@ function answerFor(
     }
   }
   if (segments[2] === "projects" && segments.length >= 4) {
-    if (rest === "artifacts" && method === "POST")
-      return response(
-        { artifact: projectDocumentBody(segments[3], "new-guide.md"), version: versionBody() },
-        201
-      );
     if (rest === "spec-check-results" && method === "POST")
       return response(
         { id: UUID, seq: 1, attestation: { predicate: { check: "ci/one", verdict: "pass" } } },

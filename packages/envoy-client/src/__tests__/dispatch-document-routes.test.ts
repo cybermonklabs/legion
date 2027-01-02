@@ -115,9 +115,9 @@ async function dispatchAnswer(request: Request): Promise<Response> {
         markdown: file === undefined ? markdown : Buffer.from(file, "base64").toString("utf8"),
       });
     }
-    case "POST /api/v2/projects/DSP/artifacts":
+    case "POST /api/v2/artifacts":
       return Response.json(
-        routeAnswer("POST /api/v2/projects/{key}/artifacts", {
+        routeAnswer("POST /api/v2/artifacts", {
           artifact: { ...RUNBOOK, id: "notes-4", slug: "notes-md", name: "notes.md" },
           version: { ...VERSION, number: 1 },
         }),
@@ -235,13 +235,13 @@ describe("a document command sends its call to /api/v2 and prints what it printe
     [
       "artifact with inline text",
       ["artifact", "--project", "DSP", "--name", "notes.md", "--content", "# Notes\n"],
-      ["POST /api/v2/markdown-round-trips", "POST /api/v2/projects/DSP/artifacts"],
+      ["POST /api/v2/markdown-round-trips", "POST /api/v2/artifacts?project=DSP"],
       "Uploaded notes.md as version 1, a document (kind doc; artifact slug notes-md; dispatch://DSP/artifact/notes-md)\n",
     ],
     [
       "artifact with a file",
       ["artifact", "--project", "DSP", "--name", "notes.md", "--path", "notes.md"],
-      ["POST /api/v2/markdown-round-trips", "POST /api/v2/projects/DSP/artifacts"],
+      ["POST /api/v2/markdown-round-trips", "POST /api/v2/artifacts?project=DSP"],
       "Uploaded notes.md as version 1, a document (kind doc; artifact slug notes-md; dispatch://DSP/artifact/notes-md)\n",
     ],
     [

@@ -130,13 +130,15 @@ export function planWrites(evidence: OwnerWalkEvidence): number[] {
     ...(evidence.planArtifact === undefined ? [] : [`/api/v1/artifacts/${evidence.planArtifact}`]),
   ];
   return evidence.proxy.flatMap((line, index) => {
-    const path = atV1(line.path);
+    const query = new URLSearchParams(line.query);
+    const issue = line.path === "/api/v2/artifacts" ? query.get("issue") : null;
+    const path = issue === null ? atV1(line.path) : `/api/v1/issues/${issue}/artifacts`;
     return line.method !== "GET" &&
       line.method !== "HEAD" &&
       line.status >= 200 &&
       line.status < 300 &&
       (plans.some((plan) => path === plan || path.startsWith(`${plan}/`)) ||
-        (path === own && (new URLSearchParams(line.query).get("name") ?? "plan.md") === "plan.md"))
+        (path === own && (query.get("name") ?? "plan.md") === "plan.md"))
       ? [index]
       : [];
   });

@@ -232,6 +232,12 @@ const DocumentList = z.array(z.looseObject({ id: z.string(), name: z.string() })
 
 export const routeOf = (path: string) => path.split("?")[0] ?? path;
 
+function uploadIssue(path: string): string | undefined {
+  const { pathname, searchParams } = new URL(path, "http://dispatch.invalid");
+  if (pathname === "/api/v2/artifacts") return searchParams.get("issue") ?? undefined;
+  return /^\/api\/v[12]\/issues\/([A-Z][A-Z0-9]*-[1-9]\d*)\/artifacts$/.exec(pathname)?.[1];
+}
+
 export interface CaseRecords {
   issue(key: string): IssueRecord | undefined;
   documents(key: string): { id: string; name: string }[] | undefined;
@@ -426,9 +432,7 @@ function planned(evidence: PlannedWrites) {
       continue;
     }
     if (later || write.method !== "POST") continue;
-    const issue = /^\/api\/v[12]\/issues\/([A-Z][A-Z0-9]*-[1-9]\d*)\/artifacts$/.exec(
-      write.path
-    )?.[1];
+    const issue = uploadIssue(write.path);
     if (issue === undefined || !evidence.case.plans.includes(issue)) continue;
     const upload = uploadOf(write.body);
     if (upload !== undefined)

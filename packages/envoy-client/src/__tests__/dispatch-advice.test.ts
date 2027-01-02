@@ -158,7 +158,7 @@ async function executeWrite(
     if (target.pathname === "/api/v2/projects/DSP/architecture-sources" && method === "GET") {
       return response({ items: [], total: 0, limit: 200, offset: 0 });
     }
-    if (listsArtifacts(target)) {
+    if (listsArtifacts(target, method)) {
       const spec = {
         id: "artifact-42",
         issue_key: null,
@@ -177,7 +177,11 @@ async function executeWrite(
     if (target.pathname === "/api/v2/markdown-round-trips" && method === "POST") {
       return response({ markdown: body.markdown });
     }
-    if (target.pathname === "/api/v2/issues/DSP-42/artifacts" && method === "POST") {
+    if (
+      target.pathname === "/api/v2/artifacts" &&
+      target.searchParams.has("issue") &&
+      method === "POST"
+    ) {
       return response(
         withAdvice(
           {
@@ -214,7 +218,11 @@ async function executeWrite(
         )
       );
     }
-    if (target.pathname === "/api/v2/projects/DSP/artifacts" && method === "POST") {
+    if (
+      target.pathname === "/api/v2/artifacts" &&
+      target.searchParams.has("project") &&
+      method === "POST"
+    ) {
       return response(
         withAdvice(
           {
@@ -1560,11 +1568,15 @@ describe("a document write that superseded a person's approval", () => {
             ],
           });
         }
-        if (listsArtifacts(target)) return artifactListAnswer(target, [plan]);
+        if (listsArtifacts(target, method)) return artifactListAnswer(target, [plan]);
         if (target.pathname === "/api/v2/markdown-round-trips" && method === "POST") {
           return response({ markdown: body.markdown });
         }
-        if (target.pathname === "/api/v2/issues/DSP-42/artifacts" && method === "POST") {
+        if (
+          target.pathname === "/api/v2/artifacts" &&
+          target.searchParams.has("issue") &&
+          method === "POST"
+        ) {
           return response(withAdvice({ artifact: plan, version: { number: 2 } }, staled));
         }
         if (target.pathname === "/api/v2/artifacts/artifact-43/edits" && method === "POST") {
@@ -1678,17 +1690,13 @@ describe("a document write that superseded a person's approval", () => {
             ],
           });
         }
-        if (listsArtifacts(target)) {
+        if (listsArtifacts(target, method)) {
           return artifactListAnswer(target, [roleLessPlan, projectPlan]);
         }
         if (target.pathname === "/api/v2/markdown-round-trips" && method === "POST") {
           return response({ markdown: body.markdown });
         }
-        if (
-          (target.pathname === "/api/v2/issues/DSP-42/artifacts" ||
-            target.pathname === "/api/v2/projects/DSP/artifacts") &&
-          method === "POST"
-        ) {
+        if (target.pathname === "/api/v2/artifacts" && method === "POST") {
           return response(withAdvice({ artifact: document, version: { number: 2 } }, staled));
         }
         if (target.pathname === `/api/v2/artifacts/${document.id}/edits` && method === "POST") {

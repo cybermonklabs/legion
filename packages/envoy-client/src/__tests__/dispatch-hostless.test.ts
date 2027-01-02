@@ -92,7 +92,7 @@ const SHOT = {
 };
 const PICTURED = "11111111-1111-4111-8111-111111111111";
 
-const UPLOAD = "POST /api/v2/issues/{key}/artifacts";
+const UPLOAD = "POST /api/v2/artifacts";
 
 const ANSWERS: Readonly<Record<string, (body: string, url: URL) => Response>> = {
   "GET /api/v1/whoami": () => Response.json(WHOAMI_NO_CUT),
@@ -114,7 +114,7 @@ const ANSWERS: Readonly<Record<string, (body: string, url: URL) => Response>> = 
   "GET /api/v2/artifacts": (_body, url) => artifactListAnswer(url, [SPEC, NOTES, SHOT]),
   "POST /api/v2/markdown-round-trips": (body) =>
     Response.json({ markdown: stringMember(body, "markdown") }),
-  "POST /api/v2/issues/DSP-1/artifacts": (body) => {
+  "POST /api/v2/artifacts": (body) => {
     const name = stringMember(body, "name");
     const { versions, ...artifact } = documentOf("doc-fresh", name, name.replaceAll(".", "-"));
     return Response.json(routeAnswer(UPLOAD, { artifact, version: versions[0] }, 201), {
@@ -303,7 +303,7 @@ describe("with no host, on a device sign-in", () => {
   });
 
   test.each([
-    { name: "artifact", argv: UPLOAD_ARGV, write: "/api/v2/issues/DSP-1/artifacts" },
+    { name: "artifact", argv: UPLOAD_ARGV, write: "/api/v2/artifacts" },
     { name: "doc-edit", argv: EDIT_ARGV, write: "/api/v2/artifacts/doc-spec/edits" },
   ])("dispatch $name writes as the timer's session, naming no host", async ({ argv, write }) => {
     const actorOf = (ran: Ran): { id: string; origin: Record<string, unknown> } => {

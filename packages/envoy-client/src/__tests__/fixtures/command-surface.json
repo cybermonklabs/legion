@@ -288,7 +288,7 @@
         },
         {
           "method": "POST",
-          "path": "/api/v2/issues/DSP-1/artifacts",
+          "path": "/api/v2/artifacts?issue=DSP-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",

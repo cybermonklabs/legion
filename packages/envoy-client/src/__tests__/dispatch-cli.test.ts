@@ -396,7 +396,7 @@ const server = Bun.serve({
           : { ...WHOAMI_NO_CUT, origins: [extraDashboardOrigin] }
       );
     }
-    if (pathname === "/api/v2/issues/DSP-1/artifacts" && request.method === "POST") {
+    if (pathname === "/api/v2/artifacts" && request.method === "POST") {
       const sent = request.headers.get("content-type")?.startsWith("multipart/")
         ? (await request.formData()).get("file")
         : await request.json();
@@ -2018,7 +2018,7 @@ describe("the dispatch CLI", () => {
     expect(call.code, call.stdout).toBe(0);
     expect(requests.filter((request) => request.method === "POST")).toEqual([
       { method: "POST", path: ROUND_TRIP, body: fileBody(NOTES) },
-      { method: "POST", path: "/api/v2/issues/DSP-1/artifacts", body: NOTES },
+      { method: "POST", path: "/api/v2/artifacts", body: NOTES },
     ]);
   });
 
@@ -2322,10 +2322,7 @@ describe("the dispatch CLI", () => {
       expect(call.code, `${argv.join(" ")}\n${call.stdout}`).toBe(0);
       expect(
         requests
-          .filter(
-            (request) =>
-              request.method === "POST" && request.path === "/api/v2/issues/DSP-1/artifacts"
-          )
+          .filter((request) => request.method === "POST" && request.path === "/api/v2/artifacts")
           .map((request) => request.body),
         argv.join(" ")
       ).toEqual([upload]);
@@ -2444,7 +2441,7 @@ describe("the dispatch CLI", () => {
     const tail = 'when="before_merge" negative_control="Run false."';
     const check = (attributes: string, id = "c") =>
       `:::check{#${id} ${attributes}}\nThe check.\n:::\n`;
-    const uploadPath = "/api/v2/issues/DSP-1/artifacts";
+    const uploadPath = "/api/v2/artifacts";
 
     test.each([
       ["an escaped copy of the same command", "true && true", "true &amp;&amp; true"],
@@ -2622,7 +2619,7 @@ describe("the dispatch CLI", () => {
     expect(call.code, call.stdout).toBe(0);
     expect(requests.filter((request) => request.method === "POST")).toEqual([
       asked,
-      { method: "POST", path: "/api/v2/issues/DSP-1/artifacts", body: NOTES },
+      { method: "POST", path: "/api/v2/artifacts", body: NOTES },
     ]);
   });
 
@@ -2643,7 +2640,7 @@ describe("the dispatch CLI", () => {
         String(status)
       ).toEqual([
         { method: "POST", path: ROUND_TRIP, body: fileBody(NOTES) },
-        { method: "POST", path: "/api/v2/issues/DSP-1/artifacts", body: NOTES },
+        { method: "POST", path: "/api/v2/artifacts", body: NOTES },
       ]);
     }
   });
@@ -3073,9 +3070,8 @@ describe("the dispatch CLI", () => {
         const saved = await run([...UPLOAD, "--force"], omp, read);
         expect(saved.code, saved.stdout).toBe(0);
         expect(
-          requests.find(
-            ({ method, path }) => method === "POST" && path === "/api/v2/issues/DSP-1/artifacts"
-          )?.body
+          requests.find(({ method, path }) => method === "POST" && path === "/api/v2/artifacts")
+            ?.body
         ).toMatchObject({ content: stored });
       });
 

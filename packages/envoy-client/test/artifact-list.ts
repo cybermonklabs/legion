@@ -2,8 +2,8 @@ import type { ArtifactBlock, ArtifactV2 } from "@legion/contracts/dispatch-api-v
 
 const ARTIFACT_LIST = "/api/v2/artifacts";
 
-export function listsArtifacts({ pathname, search }: URL): boolean {
-  return pathname === ARTIFACT_LIST && search !== "";
+export function listsArtifacts({ pathname, search }: URL, method = "GET"): boolean {
+  return method === "GET" && pathname === ARTIFACT_LIST && search !== "";
 }
 
 export interface HeldArtifact {

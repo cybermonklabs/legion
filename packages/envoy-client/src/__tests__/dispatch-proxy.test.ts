@@ -2380,6 +2380,7 @@ async function clientWrites(): Promise<ClientWrite[]> {
   return [...writes.values()];
 }
 
+const UPLOAD_COMMANDS = ["artifact", "message", "comment"];
 const COMMENT_STATE_COMMANDS = [
   "resolve-comment",
   "reopen-comment",
@@ -2419,14 +2420,14 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | readonly string[]>> = {
   deleteComment: "delete-comment",
   message: "message",
   messageReply: "message",
-  agentArtifact: "message",
+  agentArtifact: UPLOAD_COMMANDS,
   editMessage: "edit-message",
   deleteMessage: "delete-message",
   agentMessage: "send-to-agent",
   agentComment: "comment",
   directReply: "comment",
-  artifact: "artifact",
-  projectArtifact: "artifact",
+  artifact: UPLOAD_COMMANDS,
+  projectArtifact: UPLOAD_COMMANDS,
   deleteArtifact: "artifact-delete",
   markdownRoundTrip: "artifact",
   fileRoundTrip: "artifact",

@@ -21,10 +21,9 @@ const TOO_LARGE =
   "https://files.internal.example/large and link it";
 
 const SCHEMA = "/api/v2/schema";
-const LIST = "/api/v2/artifacts";
-const UPLOADS = "/api/v2/issues/DSP-1/artifacts";
+const ARTIFACTS = "/api/v2/artifacts";
 
-const UPLOAD = "POST /api/v2/issues/{key}/artifacts";
+const UPLOAD = "POST /api/v2/artifacts";
 
 const answerOfCap = (cap: number) => () =>
   Response.json(
@@ -67,7 +66,7 @@ const stubDispatch = keyedLayer(
     requests.push(`${method} ${pathname}`);
     if (method === "GET" && pathname === SCHEMA) return schema();
     if (method === "GET" && listsArtifacts(url)) return artifactListAnswer(url, []);
-    if (method === "POST" && pathname === UPLOADS) return upload();
+    if (method === "POST" && pathname === ARTIFACTS) return upload();
     return Response.json({ code: "NOT_FOUND", error: "not found" }, { status: 404 });
   },
   { judged: (response) => response.status !== 404 }
@@ -123,7 +122,7 @@ describe("dispatch artifact --path of a file past the most one upload carries", 
       Response.json({ code: "NO_ROUTE", error: `no route for GET ${SCHEMA}` }, { status: 404 });
     upload = () => Response.json({ code: "CAP_EXCEEDED", error: TOO_LARGE }, { status: 413 });
     const refusedByUpload = await uploadOf(path);
-    expect(requests).toEqual([`GET ${SCHEMA}`, `GET ${LIST}`, `POST ${UPLOADS}`]);
+    expect(requests).toEqual([`GET ${SCHEMA}`, `GET ${ARTIFACTS}`, `POST ${ARTIFACTS}`]);
 
     requests.length = 0;
     schema = answerOfCap(CAP);
@@ -149,7 +148,7 @@ describe("dispatch artifact --path of a file past the most one upload carries", 
   test("uploads a file exactly at the cap the server's limits name", async () => {
     const written = await uploadOf(sparseArchive(CAP));
     expect(written.code, written.stdout).toBe(0);
-    expect(requests).toEqual([`GET ${SCHEMA}`, `GET ${LIST}`, `POST ${UPLOADS}`]);
+    expect(requests).toEqual([`GET ${SCHEMA}`, `GET ${ARTIFACTS}`, `POST ${ARTIFACTS}`]);
   });
 
   test.each([
@@ -189,8 +188,8 @@ describe("dispatch artifact --path of a file past the most one upload carries", 
       expect(written.code, written.stdout).toBe(0);
       expect(requests).toEqual([
         ...Array<string>(reads).fill(`GET ${SCHEMA}`),
-        `GET ${LIST}`,
-        `POST ${UPLOADS}`,
+        `GET ${ARTIFACTS}`,
+        `POST ${ARTIFACTS}`,
       ]);
     }
   );
@@ -199,6 +198,6 @@ describe("dispatch artifact --path of a file past the most one upload carries", 
     schema = answerOfCap(PICTURE_UPLOAD_MAX_BYTES - 1);
     const written = await uploadOf(sparseArchive(PICTURE_UPLOAD_MAX_BYTES));
     expect(written.code, written.stdout).toBe(0);
-    expect(requests).toEqual([`GET ${LIST}`, `POST ${UPLOADS}`]);
+    expect(requests).toEqual([`GET ${ARTIFACTS}`, `POST ${ARTIFACTS}`]);
   });
 });

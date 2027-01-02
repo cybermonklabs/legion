@@ -103,7 +103,7 @@ function kindOf(mime: string, bytes: Uint8Array): Kind {
 const refusal = (status: number, code: string, error: string) =>
   Response.json({ code, error }, { status });
 
-const UPLOAD = "POST /api/v2/issues/{key}/artifacts";
+const UPLOAD = "POST /api/v2/artifacts";
 
 function uploadedOf(artifact: StoredArtifact) {
   const { versions: _versions, ...document } = artifactOf(artifact);
@@ -250,10 +250,7 @@ const answerDispatch = async (input: string | URL | Request, init?: RequestInit)
       headers: { "Content-Type": version.mime },
     });
   }
-  if (
-    request.method === "POST" &&
-    (pathname === "/api/v2/issues/DSP-1/artifacts" || pathname === "/api/v2/projects/DSP/artifacts")
-  ) {
+  if (request.method === "POST" && pathname === "/api/v2/artifacts") {
     if (request.headers.get("content-type")?.startsWith("application/json") === true) {
       const body = (await request.json()) as {
         name: string;

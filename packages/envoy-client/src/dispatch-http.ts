@@ -747,6 +747,11 @@ interface ArtifactPage {
 
 const ARTIFACTS = ["api", "v2", "artifacts"];
 
+export interface UploadOptions {
+  readonly key?: string | undefined;
+  readonly freeName?: boolean;
+}
+
 function ownerKeys(
   owner: DocumentOwner | { readonly agent: string }
 ): Readonly<Record<string, string>> {
@@ -2016,14 +2021,9 @@ export class DispatchClient {
   async projectArtifact(
     project: string,
     input: CreateArtifactInput,
-    key?: string
+    options: UploadOptions = {}
   ): Promise<DocumentAdvised<ArtifactUploadV2>> {
-    return this.#upload(
-      ["api", "v2", "projects", project, "artifacts"],
-      input,
-      WRITE_ROWS.projectArtifact,
-      key
-    );
+    return this.#upload({ project }, input, WRITE_ROWS.projectArtifact, options);
   }
 
   async getProjectArtifact(
@@ -2036,13 +2036,10 @@ export class DispatchClient {
 
   async agentArtifact(
     sessionId: string,
-    input: CreateArtifactInput
+    input: CreateArtifactInput,
+    options: UploadOptions = {}
   ): Promise<Advised<ArtifactUploadV2>> {
-    return this.#upload(
-      ["api", "v2", "agents", sessionId, "artifacts"],
-      input,
-      WRITE_ROWS.agentArtifact
-    );
+    return this.#upload({ agent: sessionId }, input, WRITE_ROWS.agentArtifact, options);
   }
 
   async getAgentArtifact(
@@ -3000,20 +2997,18 @@ export class DispatchClient {
 
   async artifact(
     issue: string,
-    input: CreateArtifactInput
+    input: CreateArtifactInput,
+    options: UploadOptions = {}
   ): Promise<
     Advised<ArtifactUploadV2> & {
       readonly artifact: { readonly issue_key: string };
     }
   > {
     const key = await this.#resolveIssue(issue);
-    return this.#upload(
-      ["api", "v2", "issues", key, "artifacts"],
-      input,
-      WRITE_ROWS.artifact,
-      undefined,
-      [...UPLOAD_REFUSALS, missingIssueRefusal(key, "not found")]
-    );
+    return this.#upload({ issue: key }, input, WRITE_ROWS.artifact, options, [
+      ...UPLOAD_REFUSALS,
+      missingIssueRefusal(key, "not found"),
+    ]);
   }
 
   async getArtifact(id: string, read: DocumentRead = {}): Promise<ArtifactV2> {
@@ -4196,14 +4191,16 @@ export class DispatchClient {
   }
 
   async #upload<T>(
-    path: readonly string[],
+    owner: Readonly<Record<string, string>>,
     input: CreateArtifactInput,
     row: WriteRow,
-    key?: string,
+    { key, freeName = false }: UploadOptions,
     refusals: readonly RefusalWording[] = UPLOAD_REFUSALS
   ): Promise<T> {
+    refuseEmptyNames(owner);
+    const query = freeName ? { ...owner, free_name: true } : owner;
     if (input.file === undefined) {
-      return this.#write("POST", path, row, input, { key, refusals });
+      return this.#write("POST", ARTIFACTS, row, input, { query, key, refusals });
     }
     const form = new FormData();
     form.set("name", input.name);
@@ -4213,16 +4210,16 @@ export class DispatchClient {
     if (input.delete_count !== undefined) form.set("delete_count", String(input.delete_count));
     if (input.actor !== undefined) form.set("actor", JSON.stringify(input.actor));
     form.set("file", input.file, input.name);
-    return this.#form(path, form, row, { key, refusals });
+    return this.#form(ARTIFACTS, form, row, { query, key, refusals });
   }
 
   async #form<T>(
     path: readonly string[],
     form: FormData,
     row: WriteRow,
-    options: Pick<WriteOptions, "key" | "refusals">
+    options: Pick<WriteOptions, "query" | "key" | "refusals">
   ): Promise<T> {
-    const url = this.#url(path);
+    const url = this.#url(path, options.query);
     const encoded = new Response(form);
     const type = encoded.headers.get("Content-Type") ?? "multipart/form-data";
     const body: EncodedBody = { content: new Uint8Array(await encoded.arrayBuffer()), type };
