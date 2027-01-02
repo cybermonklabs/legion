@@ -762,11 +762,7 @@ const SHELL_POLL = "/api/v1/credential-requests";
 
 const AGENT_POLL = "/api/v2/agents/states";
 
-const ONE_THREAD_READS: readonly string[] = [
-  "/api/v1/asks/:id",
-  "/api/v2/comments/:id",
-  "/api/v1/messages/:id",
-];
+const ONE_THREAD_READS: readonly string[] = ["/api/v1/asks/:id", "/api/v2/comments/:id"];
 
 // SLOW(>=2s): it seeds 21 threads and loads their Threads tab four times at two widths.
 test("Show more of the Threads tab is the page's shared control, its last page gives the focus to the first new row, by key and by pointer, and on a phone its press area is its own; words selected in that row's open thread go into its reply box by Quote reply", async ({
