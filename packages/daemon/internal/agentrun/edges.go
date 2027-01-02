@@ -132,13 +132,15 @@ type Process interface {
 }
 
 // State is the conversation that is open and the turn that runs. Turn is empty when none runs, and Compacting says
-// that it is a compaction. EndsUnsent says that the journal holds the end of a turn that the daemon has not
+// that it is a compaction. Unasked says that the program has not asked the model in this turn yet, and the state comes again
+// at the first request. EndsUnsent says that the journal holds the end of a turn that the daemon has not
 // confirmed: a planned replacement of the pod waits for it.
 type State struct {
 	Conversation string
 	Turn         string
 	EndsUnsent   bool
 	Compacting   bool
+	Unasked      bool
 }
 
 // Daemon is the agent's daemon. A call can fail at any time, also for hours, and the runner then
