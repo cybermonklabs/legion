@@ -10,19 +10,21 @@ func TestTheReadsOfABatchForgetWhatLeftItsDocument(t *testing.T) {
 	t.Parallel()
 	const rows = 300
 	doc := parsedDoc(t, "Before.\n\n| a | b |\n| --- | --- |\n"+strings.Repeat("| one | two |\n", rows))
-	blocks, reads := doc.Children, &NodeReads{}
+	valid := validOf(t, doc).ForEdits()
 	for edit := range 2 * rows {
-		table := *blocks[1]
+		table := *valid.doc.Children[1]
 		table.Children = slices.Clone(table.Children)
 		row := *table.Children[1+edit%rows]
 		table.Children[1+edit%rows] = &row
-		blocks = []*Node{blocks[0], &table}
-		for _, block := range blocks {
-			reads.holdsAny(block, endsALine, holdsLineEnd)
+		next := *valid.doc
+		next.Children = []*Node{valid.doc.Children[0], &table}
+
+		var err error
+		if valid, err = valid.Edited(&next, "test"); err != nil {
+			t.Fatal(err)
 		}
 
-		reads.keepOnly(blocks)
-
+		reads := valid.NodeReads()
 		weight := 0
 		for _, kept := range reads.nodes {
 			weight += kept.weight

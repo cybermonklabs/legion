@@ -71,7 +71,7 @@ func (r *NodeReads) changedChildren(before, after *Node) (was, now *Node, ok boo
 }
 
 func (r *NodeReads) padsOrRefuses(node *Node) bool {
-	return node.Type == "frontmatter" || node.Type == "table" && !plainTable(node, r)
+	return node.Type == "frontmatter" || node.Type == "table" && !plainTable(node, r) || node.Type == "html" && holdsLineEnd(node)
 }
 
 func (r *NodeReads) sharesFence(blocks ...*Node) bool {

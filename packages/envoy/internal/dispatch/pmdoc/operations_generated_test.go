@@ -291,6 +291,13 @@ func TestEveryOperationAnswersAsOverADocumentOfItsOwn(t *testing.T) {
 	}
 }
 
+func blocksSize(blocks []*Node) (size int) {
+	for _, block := range blocks {
+		size += nodeSize(block)
+	}
+	return size
+}
+
 func requireOperationsLikeOnesOfTheirOwn(t *testing.T, seed uint64, done, refused map[string]int) {
 	t.Helper()
 	g := &operationGen{Rand: rand.New(rand.NewPCG(20261230, seed))}
@@ -361,6 +368,17 @@ func requireOperationsLikeOnesOfTheirOwn(t *testing.T, seed uint64, done, refuse
 		_, wantErr := ValidateDocument(tree, "test")
 		if same("Edited after "+what, all(err), all(wantErr)); err != nil {
 			t.Fatalf("seed %d step %d: %s made a document that is not valid: %v", seed, step, what, err)
+		}
+		same("Growth after "+what, all(valid.Growth(tree)), all(nodeSize(tree)-nodeSize(doc)))
+		changed, kept := ChangedBlocks(doc.Children, tree.Children)
+		from, to := blocksSize(tree.Children[:changed]), blocksSize(tree.Children[:kept])
+		for range 4 {
+			position := g.IntN(nodeSize(tree) + 1)
+			want := all(ContainingTextblock(tree, position))
+			if position < from || to < position {
+				want = all(TextblockAt{}, false)
+			}
+			same(fmt.Sprintf("ChangedTextblock at %d after %s", position, what), all(valid.ChangedTextblock(tree, position)), want)
 		}
 		gained, added := texts.Next(tree)
 		wantGained, wantTexts := BlocksGainingText(priorTexts, tree)
