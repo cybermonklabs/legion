@@ -651,7 +651,9 @@ func (m *Machine) seeProjects(ctx context.Context, login string, projects []stri
 	person := record.CanonicalLogin(login)
 	seens := make([]projectSeen, len(asking))
 	ctx = projectaccess.Expect(ctx, person, asking...)
-	if !liveMembership {
+	if liveMembership {
+		ctx = projectaccess.Fresh(ctx)
+	} else {
 		ctx = projectaccess.OrKept(ctx)
 	}
 	ctx, hide := context.WithCancel(ctx)

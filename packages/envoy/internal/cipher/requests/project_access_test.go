@@ -565,6 +565,41 @@ func TestAWorkingPrivateGrantRequiresLiveMembership(t *testing.T) {
 	}
 }
 
+func TestPrivateReleaseAsksDispatchDespiteACachedMembership(t *testing.T) {
+	t.Parallel()
+	m, enr, key, dispatch := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
+	nameProjects(t, m, enr, privProject)
+	dispatch.SetMemberKind(fixtureOperator, "full")
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	process := newKeptProcess(dispatch, m.Store)
+	process.client.UseClock(func() time.Time { return now })
+	m.Projects = process.client
+	_, grant := grantOf(t, m, enr, key, "read it as a full member", "PRIV_KEY")
+	if release, err := m.Values(t.Context(), grant, enr, ReleaseCall{}); err != nil || release.Values["PRIV_KEY"] != "priv-v1" {
+		t.Fatalf("Values with confirmed private membership = %v, %v; want priv-v1", release.Values, err)
+	}
+
+	now = now.Add(projectaccess.CacheTTL / 2)
+	if answer, err := process.client.Access(projectaccess.Fresh(t.Context()), privProject, fixtureOperator); err != nil || !answer.Visible {
+		t.Fatalf("refreshing private membership = %v, %v; want a visible project", answer, err)
+	}
+	awaitKept(t, m)
+
+	now = now.Add(projectaccess.CacheTTL / 2)
+	calls := dispatch.ProjectCalls()
+	dispatch.WhileOnItsWay(privProject, func() { dispatch.SetProjectsDown(true) })
+	release, err := m.Values(t.Context(), grant, enr, ReleaseCall{})
+	if !errors.Is(err, ErrProjectAccessUnavailable) || len(release.Values) != 0 {
+		t.Fatalf("Values with fresh private status, cached membership and a Dispatch outage = %v, %v; want no value", release.Values, err)
+	}
+	if got := dispatch.ProjectCalls() - calls; got < 2 {
+		t.Fatalf("broker made %d project calls; want a fresh status and then the unavailable membership", got)
+	}
+	if by, _ := endedForGood(t, m, grant); by != "" {
+		t.Fatalf("unavailable membership revoked the grant as %q", by)
+	}
+}
+
 func TestPrivateGrantEndsWhenMembershipReportsRestricted(t *testing.T) {
 	t.Parallel()
 	m, enr, key, dispatch := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
@@ -623,6 +658,16 @@ func TestAPrivateGrantDoesNotReleaseAProxyPlaceholderDuringAMembershipOutage(t *
 
 func TestPrivateGrantApprovalRequiresTheApproversLiveMembership(t *testing.T) {
 	t.Parallel()
+	t.Run("expired membership", func(t *testing.T) {
+		testPrivateGrantApprovalDuringMembershipOutage(t, 0, time.Minute)
+	})
+	t.Run("cached membership", func(t *testing.T) {
+		testPrivateGrantApprovalDuringMembershipOutage(t, projectaccess.CacheTTL/2, projectaccess.CacheTTL/2)
+	})
+}
+
+func testPrivateGrantApprovalDuringMembershipOutage(t *testing.T, beforeMembership, afterMembership time.Duration) {
+	t.Helper()
 	m, enr, key, dispatch := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 	nameProjects(t, m, enr, privProject)
 	dispatch.SetMemberKind(fixtureOperator, "full")
@@ -635,6 +680,7 @@ func TestPrivateGrantApprovalRequiresTheApproversLiveMembership(t *testing.T) {
 	if err != nil || request.RecordID == nil {
 		t.Fatalf("Create(PRIV_HUMAN) = %+v, %v; want pending", request, err)
 	}
+	now = now.Add(beforeMembership)
 	if _, err := m.Projects.Access(t.Context(), privProject, insider); err != nil {
 		t.Fatalf("read the approver's membership while Dispatch answers: %v", err)
 	}
@@ -643,17 +689,17 @@ func TestPrivateGrantApprovalRequiresTheApproversLiveMembership(t *testing.T) {
 		t.Fatalf("saved approver membership = %+v, found=%t, err=%v; want visible private membership", standing, found, err)
 	}
 
-	now = now.Add(time.Minute)
+	now = now.Add(afterMembership)
 	calls := dispatch.ProjectCalls()
 	dispatch.WhileOnItsWay(privProject, func() {
 		dispatch.WhileOnItsWay(privProject, func() { dispatch.SetProjectsDown(true) })
 	})
 	decision, err := m.ApplyDecision(t.Context(), *request.RecordID, true, insider)
-	if got := dispatch.ProjectCalls() - calls; got < 3 {
-		t.Fatalf("broker made %d project calls; want private status, holder membership, and unavailable approver membership", got)
-	}
 	if decision.GrantID != "" || !errors.Is(err, ErrProjectAccessUnavailable) {
 		t.Fatalf("approval with unavailable approver membership returned a grant=%t, error=%v; want no grant", decision.GrantID != "", err)
+	}
+	if got := dispatch.ProjectCalls() - calls; got < 3 {
+		t.Fatalf("broker made %d project calls; want private status, holder membership, and unavailable approver membership", got)
 	}
 	if current, err := m.Get(t.Context(), request.ID); err != nil || current.State != "pending" {
 		t.Fatalf("request after the failed approval = %+v, %v; want pending", current, err)

@@ -456,9 +456,9 @@ func VisibleAsOf(ctx context.Context, a Access, person string, projects []string
 	return visibleAsOf(ctx, a, person, projects, false)
 }
 
-// SecretMembershipAsOf checks project visibility and refuses restricted members for a secret grant.
+// SecretMembershipAsOf asks Dispatch about membership and refuses restricted members for a secret grant.
 func SecretMembershipAsOf(ctx context.Context, a Access, person, project string) (time.Time, error) {
-	return visibleAsOf(ctx, a, person, []string{project}, true)
+	return visibleAsOf(Fresh(ctx), a, person, []string{project}, true)
 }
 
 func visibleAsOf(ctx context.Context, a Access, person string, projects []string, rejectRestricted bool) (time.Time, error) {
