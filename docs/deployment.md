@@ -2249,7 +2249,7 @@ The daemon logs one warning at every boot that says so and names this key.
 The switch is one sudo rule, which the operator writes and the daemon never installs:
 
 ```sudoers
-legion ALL=(legion-pane) NOPASSWD:SETENV: /usr/local/bin/legion worker-shim *
+legion ALL=(legion-pane) NOPASSWD:SETENV: /usr/local/bin/legion worker-shim *, /usr/local/bin/legion pane-host *
 ```
 
 `legion` is the daemon's own Unix user, `legion-pane` the pane user, and the path names the
@@ -2279,8 +2279,9 @@ The dynamic linker drops `TMPDIR`, `LD_LIBRARY_PATH`, `LD_PRELOAD` and a few mor
 environment of every set-user-ID program, sudo among them, before sudo reads it, so no `Defaults`
 line lets those through and no pane under a pane user can be given one: taking the name out is
 the only remedy.
-The rule admits `worker-shim` and nothing else: every pane and every helper is that one command,
+The rule admits `worker-shim` and `pane-host` and nothing else: a pane runs `worker-shim` or `pane-host launcher`, and every helper runs `pane-host <op>`,
 so the daemon can act as the pane user for its panes and for nothing else on the host.
+With a rule that lacks `pane-host`, sudo refuses every helper, and the daemon does not boot.
 
 The group is the other half.
 The pane user has a group of its own, and every file and directory a pane reads is given that group.
@@ -2541,11 +2542,11 @@ Boot proves the rule works before it starts anything.
 It first reads the daemon's own `/proc/self/mountinfo` and its groups, which no pane can change, and no process of the pane user's, and refuses a `/proc` mounted with a `hidepid` that hides that user's processes from the daemon (any but `0` or `off`, unless the daemon's user is in the group its `gid=` names and the value is not `ptraceable`).
 Under such a `/proc`, supervision, which reads `/proc/<pid>/stat` of every pane it watches, would read a pane whose entry the daemon cannot see as gone and relaunch its claim, and would fail every check of a pane whose read is refused.
 That refusal comes before any helper runs, so it stops the boot and fails `legion config check` whatever a pane does to the helper, one it kills before the helper answers among them.
-Next it runs `legion worker-shim host self-test` through the switch, and refuses a run that sudo refused, quoting sudo's first line of standard error, as well as a uid that is root's, the daemon's own or not the pane user's, and a name of the pane environment that did not arrive.
+Next it runs `legion pane-host self-test` through the switch, and refuses a run that sudo refused, quoting sudo's first line of standard error, as well as a uid that is root's, the daemon's own or not the pane user's, and a name of the pane environment that did not arrive.
 The self-test's helper then waits for one reply from the daemon, and before the daemon replies it reads that helper's own `/proc/<pid>/stat`, the read supervision makes of every pane it watches.
 A read that fails stops no boot, since a pane can make it fail by ending the helper first.
 A host that hides the pane user's processes from the daemon while `/proc/self/mountinfo` shows no `hidepid` option, such as one whose Linux security module refuses the read, makes it fail too.
-Where the self-test proves the setup, it then asks that user, through `legion worker-shim host can-read`, which of the daemon's own
+Where the self-test proves the setup, it then asks that user, through `legion pane-host can-read`, which of the daemon's own
 keys it can read — the `legion.yaml` that holds `postgres_dsn` or an inline `private_key`, each
 of the daemon's own NATS seed and service token files (`nats_daemon_nkey_seed_file` or
 `NATS_DAEMON_NKEY_SEED_FILE`, `nats_daemon_service_token_file` or
@@ -2626,7 +2627,7 @@ The bound rides in the helper's request, and a helper that is not stopped ends i
 At the bound the daemon closes the helper's input, which is how a helper is told to stop, and reads what it answers in the time an orderly stop takes, two seconds.
 The daemon starts each helper's sudo in a session of its own, whose id is the pid of that sudo, so the helper and everything it starts are in that session unless they leave it, and no other process can join it.
 That holds only while sudo runs its command in that session itself: under a sudoers rule with I/O logging (`log_input`, `log_output` or an I/O plugin) sudo runs its command under a monitor in a session of its own, which the daemon cannot name, so the rule must leave I/O logging off.
-A helper still there after that stop is ended with every process of the pane user's in its session: the daemon runs `legion worker-shim host end` as the pane user, through the same sudo rule, which sends each such process SIGTERM and SIGCONT, so that a stopped helper goes on and stops in order, and kills whatever is left two seconds later.
+A helper still there after that stop is ended with every process of the pane user's in its session: the daemon runs `legion pane-host end` as the pane user, through the same sudo rule, which sends each such process SIGTERM and SIGCONT, so that a stopped helper goes on and stops in order, and kills whatever is left two seconds later.
 The end names the session by the pid of the sudo the daemon started, which the daemon has not yet reaped, and never by a pid a helper wrote, so it signals no process that was not started for that act.
 The codegraph build a provision starts leaves the session on purpose, and no end reaches it.
 The end's helper is the pane user's too, so a pane can stop it or have it fail as it can the helper it ends.
@@ -2663,7 +2664,7 @@ The acts, the op each sends and its bound:
 
 - The end of a helper that did not stop (`end`): one minute.
 
-A new act the daemon makes as the pane user is a new op of `legion worker-shim host` with a bound of its own (`paneuser.Bounds`), and this list names it.
+A new act the daemon makes as the pane user is a new op of `legion pane-host` with a bound of its own (`paneuser.Bounds`), and this list names it.
 
 Every request the daemon sends on the worker stream waits on a process of the pane user's too, though none is an act of a helper: under a pane user the pane's own shim, through which each request is answered, and the Oh My Pi it runs, which answers some of them, are that user's.
 
