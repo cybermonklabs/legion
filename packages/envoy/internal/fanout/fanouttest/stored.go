@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/look"
 	"github.com/sjawhar/envoy/internal/fanout/state"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -44,7 +45,7 @@ func ReadCopies(ctx context.Context, urls []string, after uint64) ([]StoredCopy,
 	if err != nil {
 		return nil, err
 	}
-	stream, err := openStream(ctx, js, native.MailboxStream)
+	stream, err := openRead(ctx, js, native.MailboxStream)
 	if err != nil {
 		return nil, err
 	}
@@ -55,12 +56,12 @@ func ReadCopies(ctx context.Context, urls []string, after uint64) ([]StoredCopy,
 	return readCopies(ctx, stream, after, held.LastSeq)
 }
 
-func readCopies(ctx context.Context, mailboxes jetstream.Stream, after, last uint64) ([]StoredCopy, error) {
+func readCopies(ctx context.Context, mailboxes readStream, after, last uint64) ([]StoredCopy, error) {
 	if last <= after {
 		return nil, nil
 	}
 	copies := make([]StoredCopy, 0, last-after)
-	err := eachHeader(ctx, mailboxes, after+1, last, func(entry jetstream.Msg, meta *jetstream.MsgMetadata) error {
+	err := mailboxes.eachHeader(ctx, after+1, last, func(entry jetstream.Msg, meta *jetstream.MsgMetadata) error {
 		header, err := native.ParseCopyHeader(entry.Headers())
 		if err != nil {
 			return fmt.Errorf("entry %d of %s: %w", meta.Sequence.Stream, native.MailboxStream, err)
@@ -75,44 +76,82 @@ func readCopies(ctx context.Context, mailboxes jetstream.Stream, after, last uin
 	return copies, err
 }
 
-func eachHeader(ctx context.Context, stream jetstream.Stream, from, to uint64, take func(jetstream.Msg, *jetstream.MsgMetadata) error) error {
-	return eachEntry(ctx, stream, jetstream.OrderedConsumerConfig{HeadersOnly: true}, from, to, take)
+// readStream is a stream to read from number to number. Its consumers stand on any of its servers, and one that lags
+// ends before the newest entries, so only the leader's word ends a read.
+type readStream struct {
+	jetstream.Stream
+	leader *look.StreamLeader
 }
 
-func eachEntry(ctx context.Context, stream jetstream.Stream, of jetstream.OrderedConsumerConfig, from, to uint64, take func(jetstream.Msg, *jetstream.MsgMetadata) error) error {
-	of.DeliverPolicy, of.OptStartSeq = jetstream.DeliverByStartSequencePolicy, from
-	consumer, err := stream.OrderedConsumer(ctx, of)
-	if err != nil {
-		return err
-	}
-	if consumer.CachedInfo().NumPending == 0 {
-		return nil
-	}
-	entries, err := consumer.Messages()
-	if err != nil {
-		return err
-	}
-	defer entries.Stop()
-	for seq := from - 1; seq < to; {
-		entry, err := entries.Next(jetstream.NextContext(ctx))
-		if err != nil {
-			return fmt.Errorf("read the entry of %s after %d: %w", stream.CachedInfo().Config.Name, seq, err)
-		}
-		meta, err := entry.Metadata()
-		if err != nil {
+func openRead(ctx context.Context, js jetstream.JetStream, name string) (readStream, error) {
+	stream, err := openStream(ctx, js, name)
+	return readStream{Stream: stream, leader: look.NewStreamLeader(js, name)}, err
+}
+
+type takeEntry = func(jetstream.Msg, *jetstream.MsgMetadata) error
+
+func (s readStream) eachHeader(ctx context.Context, from, to uint64, take takeEntry) error {
+	return s.eachEntry(ctx, jetstream.OrderedConsumerConfig{HeadersOnly: true, FilterSubjects: []string{">"}}, from, to, take)
+}
+
+// eachEntry gives take the entries under the one subject of of.FilterSubjects, each once.
+func (s readStream) eachEntry(ctx context.Context, of jetstream.OrderedConsumerConfig, from, to uint64, take takeEntry) error {
+	for from <= to {
+		next, err := s.entriesOfOneServer(ctx, of, from, to, take)
+		if err != nil || next > to {
 			return err
 		}
-		if seq = meta.Sequence.Stream; seq > to {
+		stands, err := s.leader.Next(ctx, of.FilterSubjects[0], next)
+		switch {
+		case errors.Is(err, nats.ErrMsgNotFound):
+			return nil
+		case err != nil:
+			return fmt.Errorf("ask the leader of %s for its entries from %d: %w", s.CachedInfo().Config.Name, next, err)
+		case stands > to:
 			return nil
 		}
-		if err := take(entry, meta); err != nil {
-			return err
-		}
-		if meta.NumPending == 0 {
-			return nil
+		from = stands
+		select {
+		case <-time.After(100 * time.Millisecond):
+		case <-ctx.Done():
+			return fmt.Errorf("read the entry of %s at %d, which its leader has: %w", s.CachedInfo().Config.Name, from, ctx.Err())
 		}
 	}
 	return nil
+}
+
+// entriesOfOneServer reads until that server has nothing more, and returns the number after the last one it gave.
+func (s readStream) entriesOfOneServer(ctx context.Context, of jetstream.OrderedConsumerConfig, from, to uint64, take takeEntry) (uint64, error) {
+	of.DeliverPolicy, of.OptStartSeq = jetstream.DeliverByStartSequencePolicy, from
+	consumer, err := s.OrderedConsumer(ctx, of)
+	if err != nil || consumer.CachedInfo().NumPending == 0 {
+		return from, err
+	}
+	entries, err := consumer.Messages()
+	if err != nil {
+		return from, err
+	}
+	defer entries.Stop()
+	for from <= to {
+		entry, err := entries.Next(jetstream.NextContext(ctx))
+		if err != nil {
+			return from, fmt.Errorf("read the entry of %s from %d on: %w", s.CachedInfo().Config.Name, from, err)
+		}
+		meta, err := entry.Metadata()
+		if err != nil {
+			return from, err
+		}
+		if from = meta.Sequence.Stream + 1; from > to+1 {
+			return from, nil
+		}
+		if err := take(entry, meta); err != nil {
+			return from, err
+		}
+		if meta.NumPending == 0 {
+			return from, nil
+		}
+	}
+	return from, nil
 }
 
 // AwaitPlaces returns once the place of every slice is at or past seq.
@@ -158,7 +197,7 @@ func ReadLogTimes(ctx context.Context, urls []string, from, to uint64) ([]int64,
 	if err != nil {
 		return nil, err
 	}
-	log, err := openStream(ctx, js, bus.Stream)
+	log, err := openRead(ctx, js, bus.Stream)
 	if err != nil {
 		return nil, err
 	}
@@ -166,7 +205,7 @@ func ReadLogTimes(ctx context.Context, urls []string, from, to uint64) ([]int64,
 		return nil, nil
 	}
 	times, seen := make([]int64, 0, to-from+1), from
-	err = eachHeader(ctx, log, from, to, func(_ jetstream.Msg, meta *jetstream.MsgMetadata) error {
+	err = log.eachHeader(ctx, from, to, func(_ jetstream.Msg, meta *jetstream.MsgMetadata) error {
 		if meta.Sequence.Stream != seen {
 			return fmt.Errorf("%s gave %d in place of %d", bus.Stream, meta.Sequence.Stream, seen)
 		}
