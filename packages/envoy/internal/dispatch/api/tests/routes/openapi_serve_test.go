@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func TestV1OpenAPIDocumentDeclaresNoInvocationHandling(t *testing.T) {
@@ -63,7 +64,7 @@ func TestInvocationDeclarationChangesOnlyTheServedDocument(t *testing.T) {
 	var documents [2]map[string]any
 	for index, declared := range []bool{false, true} {
 		mux := http.NewServeMux()
-		app.MountAPI(mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: true}, InvocationsDeclared: declared})
+		testcleanup.Add(t, app.MountAPI(mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: true}, InvocationsDeclared: declared}).Wait)
 		for coding, encoding := range encodings {
 			response := testserver.ReadServedOpenAPI(t, mux, "", encoding)
 			answers[index][coding] = response
@@ -139,7 +140,7 @@ func TestInvocationDeclarationChangesOnlyTheServedDocument(t *testing.T) {
 	if !reflect.DeepEqual(documents[0], documents[1]) {
 		t.Error("the declaration changed a document member other than x-dispatch-invocations")
 	}
-	files, err := api.RenderOpenAPI()
+	files, err := app.RenderOpenAPI()
 	if err != nil {
 		t.Fatal(err)
 	}

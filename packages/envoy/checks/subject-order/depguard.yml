@@ -2456,6 +2456,7 @@ linters:
         shared:
           list-mode: lax
           files:
+            - "**/dispatchops/**"
             - "**/internal/dispatch/**"
             - "!**/internal/dispatch/answerswindow/**_test.go"
             - "!**/internal/dispatch/asof/**_test.go"
@@ -3184,6 +3185,7 @@ linters:
       - {linters: [depguard], path: "internal/dispatch/push/sender_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/peoplestore' is"}
       - {linters: [depguard], path: "internal/dispatch/refs/excerpt_statement_plans_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
       - {linters: [depguard], path: "internal/dispatch/refs/statement_timing_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
+      - {linters: [depguard], path: "internal/dispatch/routes/access_log_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/app' is"}
       - {linters: [depguard], path: "internal/dispatch/routes/agent_bearer_page_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/app' is"}
       - {linters: [depguard], path: "internal/dispatch/routes/api_v1_successor_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/app' is"}
       - {linters: [depguard], path: "internal/dispatch/routes/auth_series_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/app' is"}

@@ -105,6 +105,7 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_reearth_ygo//crdt",
         "@com_github_reearth_ygo//persistence",
+        "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
     ],
 )
 

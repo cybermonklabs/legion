@@ -7,7 +7,10 @@ go_library(
         "functions.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/internal/functionlist",
-    visibility = ["//packages/envoy/internal/dispatch/store:__subpackages__"],
+    visibility = [
+        "//dispatch/internal/store:__subpackages__",
+        "//packages/envoy/internal/dispatch/store:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/dispatch/store/internal/sqlclass",
         "//packages/envoy/internal/pgmigrate",
