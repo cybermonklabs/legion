@@ -23,8 +23,8 @@ type queued struct {
 	State    string `json:"state,omitempty"`
 }
 
-// split makes number of issue read a passing check k1 at checkAt and the assignee's acceptance at
-// acceptAt.
+// split makes number of issue read a passing check k1 with its result at checkAt and the assignee's
+// acceptance at acceptAt.
 func (r *writerReader) split(issue string, number int, checkAt, acceptAt string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -171,11 +171,13 @@ func TestAMergeGroupPassesOnlyWithTheMemberHeadsItMerges(t *testing.T) {
 	}
 }
 
-// The G1 control of a substituted commit: the member's check result, or its acceptance, recorded at
-// the group commit or at the commit that merged it on the protected branch is no result of the
-// member at its queued head, each with the other at the queued head; and a decision stored at either
-// commit is no decision of the member. The group does not pass until the member passes at its
-// queued head.
+// The G1 control of a substituted commit: a decision stored at the group commit or at the commit
+// that merged the member on the protected branch is no decision of the member, and the member's
+// acceptance at either commit, with its check result at its queued head, is no acceptance there.
+// The group does not pass until the member passes at its queued head. A check result at another
+// commit is the merge gate's to refuse: the reader passes a check only on a result at the head
+// (TestTheVerificationRouteCountsAPassAtANewHeadOnlyThroughAResultRecordedThere in
+// api/tests/checks), and the check-states case queue-repository runs that reader end to end.
 func TestAResultAtAnotherCommitPassesNoMember(t *testing.T) {
 	r := newWriterRig(t)
 	r.pull(7, head1, issue1)
@@ -191,16 +193,11 @@ func TestAResultAtAnotherCommitPassesNoMember(t *testing.T) {
 		t.Fatalf("a decision at the group commit or the merged commit gave the group a run %q, want none", conclusion)
 	}
 	for _, other := range []string{groupOne, mainHead} {
-		for _, at := range []struct{ name, check, acceptance string }{
-			{"its check result", other, head1},
-			{"its acceptance", head1, other},
-		} {
-			r.reader.split(issue1, 7, at.check, at.acceptance)
-			r.owe(issue1)
-			r.drain()
-			if conclusion := r.conclusion(groupOne); conclusion != "failure" {
-				t.Fatalf("with #7's %s at %s and the rest at its queued head, the group's run = %q, want failure", at.name, short(other), conclusion)
-			}
+		r.reader.split(issue1, 7, head1, other)
+		r.owe(issue1)
+		r.drain()
+		if conclusion := r.conclusion(groupOne); conclusion != "failure" {
+			t.Fatalf("with #7's acceptance at %s and its check result at its queued head, the group's run = %q, want failure", short(other), conclusion)
 		}
 	}
 	r.reader.pass(issue1, 7, head1)
