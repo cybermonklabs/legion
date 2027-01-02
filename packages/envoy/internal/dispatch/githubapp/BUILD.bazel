@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "githubapp",
     srcs = [
@@ -11,6 +13,7 @@ go_library(
         "client.go",
         "commits.go",
         "conditional.go",
+        "conditional_testhooks.go",
         "contents_token.go",
         "deliveries.go",
         "file.go",
@@ -27,6 +30,7 @@ go_library(
         "pull_requests_token.go",
         "reason.go",
         "repository_authority.go",
+        "repository_store.go",
         "repository_tree.go",
         "request_counter.go",
         "rest.go",
@@ -78,12 +82,15 @@ go_test(
         "conditional_bound_test.go",
         "conditional_link_test.go",
         "conditional_lookup_test.go",
+        "conditional_repository_pages_test.go",
+        "conditional_repository_test.go",
         "conditional_test.go",
         "contents_token_test.go",
         "deliveries_link_test.go",
         "deliveries_test.go",
         "dir_files_test.go",
         "empty_body_framing_test.go",
+        "explore_test.go",
         "export_test.go",
         "file_at_test.go",
         "file_test.go",
@@ -126,6 +133,8 @@ go_test(
         "//packages/envoy/githubreceipts",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/bytelru",
+        "//packages/envoy/internal/dispatch/githubapp/githubapptest/explore",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest",
         "//packages/envoy/internal/dispatch/githubreads",

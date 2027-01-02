@@ -23,17 +23,45 @@ const conditionalEntryBytes = 256
 
 const conditionalReadsLogEvery = time.Minute
 
+// ConditionalReads is the cache of GitHub's answers that a process's clients share: the
+// validator each GET sends and the body a 304 replays. kept holds them in least-recently-used order
+// under the process's bound. repositories, where set (NewResultsConditionalReads), also keeps each
+// installation-scoped answer of a repository read (repositoryKey), for the process's life: kept
+// takes every answer and every operation as main's cache does, so its order and its evictions are
+// main's, and repositories holds the same bytes beside it and answers for a repository key once
+// kept has evicted it. Where repositories is nil, kept alone is main's cache.
 type ConditionalReads struct {
-	kept *bytelru.Cache[string, []byte]
+	kept         *bytelru.Cache[string, []byte]
+	repositories *repositoryStore
+	// logTo is where note writes its line; nil writes to slog's default logger. A test sets it.
+	logTo *slog.Logger
 
-	mu                            sync.Mutex
-	notModified                   int64
-	logged                        time.Time
-	loggedNotModified, loggedKept int64
+	mu                                        sync.Mutex
+	notModified                               int64
+	logged                                    time.Time
+	loggedNotModified, loggedKept             int64
+	loggedRepositories, loggedRepositoryBytes int64
 }
 
 func NewConditionalReads() *ConditionalReads {
 	return newConditionalReads(conditionalReadsBound())
+}
+
+// NewResultsConditionalReads is NewConditionalReads for a process that serves the API, whose
+// results reads read repositories: it also keeps every installation-scoped answer of
+// `GET /repos/{owner}/{repo}` and of its redirect target `GET /repositories/{id}` (repositoryKey)
+// for the process's life, so the other answers never evict one. Its least-recently-used cache
+// takes every answer as NewConditionalReads' does.
+func NewResultsConditionalReads() *ConditionalReads {
+	reads := newConditionalReads(conditionalReadsBound())
+	reads.repositories = newRepositoryStore()
+	return reads
+}
+
+// KeepsRepositories reports whether reads keeps repository answers for the process's life
+// (NewResultsConditionalReads).
+func (r *ConditionalReads) KeepsRepositories() bool {
+	return r.repositories != nil
 }
 
 var conditionalReadsBound = sync.OnceValue(func() int64 {
@@ -42,6 +70,16 @@ var conditionalReadsBound = sync.OnceValue(func() int64 {
 
 func newConditionalReads(limit int64) *ConditionalReads {
 	return &ConditionalReads{kept: bytelru.New[string, []byte](limit)}
+}
+
+// repositoryMapOf is the repository map that also keeps key's answer, or nil: kept alone holds
+// it. It decides by key alone, so a key is in the map or not whichever client of the process
+// reads it.
+func (r *ConditionalReads) repositoryMapOf(key string) *repositoryStore {
+	if r.repositories != nil && repositoryKey(key) {
+		return r.repositories
+	}
+	return nil
 }
 
 func WithConditionalReads(reads *ConditionalReads) Option {
@@ -97,15 +135,27 @@ func conditionalEntrySize(key string, value []byte) int64 {
 }
 
 func (r *ConditionalReads) held(key string) (keptAnswer, bool) {
+	repositories := r.repositoryMapOf(key)
 	r.mu.Lock()
 	value, held := r.kept.Get(key)
+	mapped := false
+	if repositories != nil {
+		// kept's Get moved the key as main's does; the map holds the same bytes while kept holds
+		// the key, and the answer alone once kept evicted it.
+		mapped = !held
+		value, held = repositories.Get(key)
+	}
 	if !held {
 		r.mu.Unlock()
 		return keptAnswer{}, false
 	}
 	answer, decoded := decodeAnswer(value)
+	answer.mapped = mapped
 	if !decoded {
 		r.kept.Delete(key)
+		if repositories != nil {
+			repositories.Delete(key)
+		}
 	}
 	r.mu.Unlock()
 	if !decoded {
@@ -133,15 +183,36 @@ func (r *ConditionalReads) replay(key string, request *http.Request, notModified
 		changed = changed || held.etag != etag
 		held.etag = etag
 	}
+	replaced := false
 	if persist && changed {
 		value := encodeAnswer(held)
 		size := conditionalEntrySize(key, value)
+		repositories := r.repositoryMapOf(key)
 		r.mu.Lock()
-		if current, exists := r.kept.Get(key); exists && len(current) > 0 && &current[0] == &held.encoded[0] {
+		current, exists := r.kept.Get(key)
+		if repositories != nil {
+			// The entry the request was sent against is the map's: kept may have evicted it.
+			current, exists = repositories.Get(key)
+		}
+		if exists && len(current) > 0 && &current[0] == &held.encoded[0] {
 			r.kept.Replace(key, value, size)
+			if repositories != nil {
+				repositories.Replace(key, value, size)
+			}
+			replaced = true
 		}
 		r.mu.Unlock()
 		held.body = value[len(value)-len(held.body):]
+	}
+	if held.mapped && !replaced {
+		// kept had evicted the key when the request was sent, so main sent no validator and kept
+		// GitHub's 200: kept takes the map's entry for it, so its order and its evictions stay
+		// main's. A map that no longer holds the key gives kept nothing.
+		r.mu.Lock()
+		if current, exists := r.repositories.Get(key); exists {
+			r.kept.Replace(key, current, conditionalEntrySize(key, current))
+		}
+		r.mu.Unlock()
 	}
 	body := held.body
 	r.note(true)
@@ -199,15 +270,24 @@ func (r *ConditionalReads) keep(key string, response *http.Response) *http.Respo
 
 func (r *ConditionalReads) store(key string, answer keptAnswer) []byte {
 	value := encodeAnswer(answer)
+	size := conditionalEntrySize(key, value)
+	repositories := r.repositoryMapOf(key)
 	r.mu.Lock()
-	r.kept.Replace(key, value, conditionalEntrySize(key, value))
+	r.kept.Replace(key, value, size)
+	if repositories != nil {
+		repositories.Replace(key, value, size)
+	}
 	r.mu.Unlock()
 	return value[len(value)-len(answer.body):]
 }
 
 func (r *ConditionalReads) drop(key string) {
+	repositories := r.repositoryMapOf(key)
 	r.mu.Lock()
 	r.kept.Delete(key)
+	if repositories != nil {
+		repositories.Delete(key)
+	}
 	r.mu.Unlock()
 	r.note(false)
 }
@@ -218,15 +298,31 @@ func (r *ConditionalReads) note(notModified bool) {
 		r.notModified++
 	}
 	count, kept := r.notModified, r.kept.Held()
+	var entries, repositoryBytes int64
+	if r.repositories != nil {
+		entries, repositoryBytes = int64(r.repositories.Len()), r.repositories.Held()
+	}
 	now := time.Now()
-	if count == r.loggedNotModified && kept == r.loggedKept ||
+	if count == r.loggedNotModified && kept == r.loggedKept &&
+		entries == r.loggedRepositories && repositoryBytes == r.loggedRepositoryBytes ||
 		!r.logged.IsZero() && now.Sub(r.logged) < conditionalReadsLogEvery {
 		r.mu.Unlock()
 		return
 	}
 	r.logged, r.loggedNotModified, r.loggedKept = now, count, kept
+	r.loggedRepositories, r.loggedRepositoryBytes = entries, repositoryBytes
+	logTo := r.logTo
+	if logTo == nil {
+		logTo = slog.Default()
+	}
+	keepsRepositories := r.repositories != nil
 	r.mu.Unlock()
-	slog.Info("github conditional reads", "not_modified", count, "kept_bytes", kept)
+	if !keepsRepositories {
+		logTo.Info("github conditional reads", "not_modified", count, "kept_bytes", kept)
+		return
+	}
+	logTo.Info("github conditional reads", "not_modified", count, "kept_bytes", kept,
+		"repository_entries", entries, "repository_bytes", repositoryBytes)
 }
 
 type failedRead struct {
@@ -243,6 +339,8 @@ type keptAnswer struct {
 	encoded      []byte
 	body         []byte
 	uncompressed bool
+	// mapped is an answer the repository map gave after kept had evicted the key (held).
+	mapped bool
 }
 
 func encodeAnswer(answer keptAnswer) []byte {

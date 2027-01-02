@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "explore",
+    testonly = True,
+    srcs = [
+        "check.go",
+        "github.go",
+        "harness.go",
+        "mainmodel.go",
+        "schedule.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest/explore",
+    visibility = ["//packages/envoy:__subpackages__"],
+)

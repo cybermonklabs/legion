@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/serverlog"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -152,7 +153,7 @@ func (startup *startupState) configureRuntime() {
 	startup.gitHubCalls = gitHubCalls
 	gitHubCalls.SetAccumulator(githubrate.NewAccumulator(dispatchGitHubCallers...), false)
 	startup.runner.startJob(jobGitHubCallReceipts, func() { gitHubCalls.ReceiptStream().Run(ctx) })
-	gitHubConditional := githubapp.NewConditionalReads()
+	gitHubConditional := newGitHubConditional(boot.Roles)
 
 	built := routes.AppContextOptions{
 		SigningKey:     signingKey,
@@ -366,4 +367,16 @@ func newBroker(recipientsByLookup bool) *events.Broker {
 		return events.NewBroker().LeaveRecipients()
 	}
 	return events.NewBroker()
+}
+
+// newGitHubConditional is the conditional-read cache every GitHub client of the process shares. A
+// process that serves the API (roles api, api,rooms, api,worker or all), whose results reads read
+// repositories, keeps every installation-scoped repository answer for the process's life
+// (githubapp.NewResultsConditionalReads); a process without the API role keeps main's cache. The
+// choice is one per process, so each key has one store whichever client reads it.
+func newGitHubConditional(set dispatchroles.Set) *githubapp.ConditionalReads {
+	if set.Has(dispatchroles.API) {
+		return githubapp.NewResultsConditionalReads()
+	}
+	return githubapp.NewConditionalReads()
 }

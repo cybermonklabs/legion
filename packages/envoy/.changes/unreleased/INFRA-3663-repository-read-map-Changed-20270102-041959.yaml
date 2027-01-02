@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  A Dispatch process whose roles include `api` (`api`, `api,rooms`, `api,worker` or `all`) also keeps each installation's answer to `GET /repos/{owner}/{repo}`, and to its redirect target `GET /repositories/{id}`, for the process's life. The cache of GitHub's answers still takes that answer and evicts it as before; the kept copy answers only after the cache evicted it. The next read of that repository then sends the answer's ETag, so GitHub can answer 304 and not charge the request. If GitHub changed the repository, it answers 200 and charges the request as before. The process sends the same requests as before and only the validators change, except in one rare race that the pull request names.
+
+  - The "github conditional reads" log line of such a process adds `repository_entries` and `repository_bytes`: the answers it keeps this way and the bytes they count. These bytes are outside the cache's memory bound.
+  - A process with only the `worker` or `rooms` role keeps the cache as before. In a process with the `api` role, a repository read made with a user's token or the App's token stays in the shared cache, under its bound.
+time: 2027-01-02T04:19:59Z
+custom:
+  Issue: INFRA-3663
