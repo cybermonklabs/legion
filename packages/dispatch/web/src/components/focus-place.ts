@@ -458,6 +458,18 @@ function countBefore(controls: readonly Element[], node: Node): number {
   return index;
 }
 
+const landedPlaces = new WeakSet<Element>();
+
+export function focusAsLanding(place: HTMLElement | null | undefined): void {
+  if (place === null || place === undefined) return;
+  landedPlaces.add(place);
+  place.focus();
+}
+
+export function landingHolds(place: Element | null): boolean {
+  return place !== null && landedPlaces.has(place);
+}
+
 export function focusLost(): boolean {
   const focused = document.activeElement;
   return focused === null || focused === document.body || !focused.isConnected;

@@ -2,10 +2,12 @@ import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { onlineManager, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import { http } from "msw";
+import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { issueAsksQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
+import { focusAsLanding } from "../../components/focus-place";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import { appKeymap } from "../../hooks/keymap";
 import { moveTheBox, resetWhereThePageLeftIt } from "../../lib/readers-place";
@@ -26,6 +28,7 @@ import {
   treeNode,
   withShortWait,
 } from "./tree-fixtures";
+import { useFocusAtVisit, VisitFocusContext } from "./tree-replaces-list";
 import type { TreeLoading } from "./tree-waits";
 import { TREE_WORDS } from "./tree-words";
 
@@ -107,7 +110,8 @@ function openTab(
   given: Reads,
   client: QueryClient,
   target: string | null = null,
-  Loading?: TreeLoading
+  Loading?: TreeLoading,
+  visit?: Element | null
 ): Tab {
   answerRequests(
     ...READ_MARK_ANSWERS,
@@ -149,7 +153,9 @@ function openTab(
   const tab = (at: string | null) => (
     <QueryClientProvider client={client}>
       <KeymapProvider>
-        <ConversationTreeTab Loading={Loading} isClosed={false} issueKey={KEY} target={at} />
+        <VisitFocusContext.Provider value={visit}>
+          <ConversationTreeTab Loading={Loading} isClosed={false} issueKey={KEY} target={at} />
+        </VisitFocusContext.Provider>
       </KeymapProvider>
     </QueryClientProvider>
   );
@@ -450,6 +456,107 @@ test("an empty tree opens no first line with the caret over the control the read
   expect(document.activeElement, "the empty tree's first line took the reader's focus").toBe(
     control
   );
+  expect(tab.box.querySelector("textarea"), "the empty tree opened a first line").toBeNull();
+});
+
+function visitOver(entries: string[], index: number) {
+  let go: NavigateFunction | undefined;
+  let focus: Element | null | undefined;
+  function Visit() {
+    go = useNavigate();
+    focus = useFocusAtVisit();
+    return null;
+  }
+  const view = render(
+    <MemoryRouter initialEntries={entries} initialIndex={index}>
+      <Visit />
+    </MemoryRouter>
+  );
+  unmounts.push(() => view.unmount());
+  return {
+    at: () => focus,
+    back: () => act(() => void go?.(-1)),
+    to: (path: string, replace = false) => act(() => void go?.(path, { replace })),
+  };
+}
+
+test("the focus at a visit's start is read at each new address and kept over an address the page replaces", () => {
+  const link = pageControl('<a href="/issues/K">K</a>', "a");
+  const field = pageControl('<input aria-label="Blocked by">', "input");
+  const visit = visitOver(["/inbox"], 0);
+  link.focus();
+  visit.to("/issues/K");
+  expect(visit.at(), "a new address read no focus at its start").toBe(link);
+  field.focus();
+  visit.to("/issues/K/conversation", true);
+  expect(visit.at(), "an address the page replaced began a new visit").toBe(link);
+  visit.to("/issues/L");
+  expect(visit.at(), "a new address kept the last visit's focus").toBe(field);
+});
+
+for (const [holder, html, place, landed] of [
+  ["a text field the reader pressed", '<input aria-label="Blocked by">', "input", false],
+  [
+    "open Details",
+    '<aside data-details="" role="dialog"><button type="button">Close</button></aside>',
+    "button",
+    false,
+  ],
+  ["a heading another landing focused", '<h2 tabindex="-1">No child issues</h2>', "h2", true],
+] as const) {
+  test(`an empty tree opens no first line with the caret over ${holder} after the visit began and before the tree came`, async () => {
+    const control = pageControl(html, place);
+    if (landed) focusAsLanding(control);
+    else control.focus();
+    const given = reads([]);
+    const tab = openTab(given, treeClient(), null, undefined, document.body);
+    await waitFor(() => expect(given.tree).toBe(1), SEEN);
+    await rest(300);
+    expect(
+      document.activeElement,
+      `the empty tree's first line took the focus from ${holder}`
+    ).toBe(control);
+    expect(tab.box.querySelector("textarea"), "the empty tree opened a first line").toBeNull();
+  });
+
+  test(`the tree's first focus takes none from ${holder} after the visit began and before the tree came`, async () => {
+    const control = pageControl(html, place);
+    if (landed) focusAsLanding(control);
+    else control.focus();
+    const tab = openTab(reads(QUESTION_AND_POST()), treeClient(), null, undefined, document.body);
+    await waitFor(() => expect(tab.drawn()).toBe(true), SEEN);
+    await rest(300);
+    expect(document.activeElement, `the tree's landing took the focus from ${holder}`).toBe(
+      control
+    );
+  });
+}
+
+test("the tree's first focus goes to the current row when the focus still stands on the control it stood on when the visit began", async () => {
+  const link = pageControl('<a href="/issues/K/conversation">Conversation</a>', "a");
+  link.focus();
+  const tab = openTab(reads(QUESTION_AND_POST()), treeClient(), null, undefined, link);
+  await waitFor(() => expect(tab.drawn()).toBe(true), SEEN);
+  await rest(300);
+  expect(document.activeElement, "the tree's first focus did not come").toBe(tab.row(Q2));
+});
+
+test("after a Back, a composer the page focused before the tree came keeps the focus", async () => {
+  const inbox = pageControl('<a href="/inbox">Inbox</a>', "a");
+  const composer = pageControl('<textarea aria-label="Reply"></textarea>', "textarea");
+  const visit = visitOver(["/issues/K", "/inbox"], 1);
+  inbox.focus();
+  visit.back();
+  composer.focus();
+  expect(visit.at(), "the Back's visit did not begin where the press stood").toBe(inbox);
+  const given = reads([]);
+  const tab = openTab(given, treeClient(), null, undefined, visit.at());
+  await waitFor(() => expect(given.tree).toBe(1), SEEN);
+  await rest(300);
+  expect(
+    document.activeElement,
+    "the empty tree's first line took the focus from the composer"
+  ).toBe(composer);
   expect(tab.box.querySelector("textarea"), "the empty tree opened a first line").toBeNull();
 });
 
