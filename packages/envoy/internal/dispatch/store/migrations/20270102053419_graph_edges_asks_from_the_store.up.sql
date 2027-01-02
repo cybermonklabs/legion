@@ -141,8 +141,6 @@ create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, cr
                      and tuple.from_kind in ('interaction', 'lens', 'risk', 'constraint'))))
            or (tuple.from_kind = 'block' and tuple.kind <> 'part_of' and tuple.kind <> 'in_document')
            or (tuple.from_kind = 'comment' and tuple.kind in ('anchored_to', 'owned_by'))
-           or (tuple.from_kind = 'ask' and tuple.kind in ('anchored_to', 'owned_by'))
-           or (tuple.from_kind = 'ask' and tuple.kind = 'followed_by')
            or (tuple.from_kind = 'ask' and tuple.kind = 'shaped'))
     order by tuple.to_kind, tuple.to_id, tuple.kind, tuple.from_kind, tuple.from_id, tuple.seq desc
   ) edge
