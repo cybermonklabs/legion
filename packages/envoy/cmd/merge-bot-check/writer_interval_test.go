@@ -987,7 +987,7 @@ func TestWriterLiveRunLineTakesTargetFromGitHub(t *testing.T) {
 						artifacts = append(artifacts, map[string]any{"id": "rec-1", "slug": "merge-bot-record-json", "kind": "file", "versions": []any{map[string]any{"number": 1}}})
 					}
 					reply(map[string]any{"key": "INFRA-7964", "artifacts": artifacts})
-				case path == "/api/v1/artifacts/rec-1/versions/1" && tc.artifact != "":
+				case path == "/api/v2/artifacts/rec-1/versions/1" && tc.artifact != "":
 					_, _ = w.Write([]byte(tc.artifact))
 				default:
 					t.Errorf("unexpected read %s", r.URL)

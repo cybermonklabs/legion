@@ -54,7 +54,7 @@ session writes it as an uploaded JSON file, artifact `merge-bot-record-json` of 
 `INFRA-7964` (`--record-artifact` and `--record-issue` name another), with one `train_merges`
 entry per UTC day. A run reads the newest version as `dispatch doc-read` does:
 `GET /api/v1/issues/<issue>` for the artifact's newest version and its SHA-256, then
-`GET /api/v1/artifacts/<id>/versions/<n>` for its bytes. `--record` saves the version, the
+`GET /api/v2/artifacts/<id>/versions/<n>` for its bytes. `--record` saves the version, the
 SHA-256 and the JSON read, so `--from-file` judges the same record. No such artifact, bytes that
 differ from the listed SHA-256, JSON that cannot be read, a key outside the shape, an unset
 `DISPATCH_URL` or a refused read is UNKNOWN naming the issue and the artifact. `--session FILE` is

@@ -58,7 +58,7 @@ func TestSessionRecordFromDispatch(t *testing.T) {
 					}
 					_, _ = fmt.Fprintf(w, `{"key":"INFRA-7964","artifacts":[{"id":"spec-1","slug":"spec","kind":"doc","versions":[]},`+
 						`{"id":"rec-1","slug":%q,"kind":"file","versions":[{"number":2,"sha256":%q},{"number":1,"sha256":%q}]}]}`, tc.slug, listed, sha256Hex("old"))
-				case "/api/v1/artifacts/rec-1/versions/2":
+				case "/api/v2/artifacts/rec-1/versions/2":
 					_, _ = w.Write([]byte(tc.body))
 				default:
 					t.Errorf("unexpected read %s", r.URL)

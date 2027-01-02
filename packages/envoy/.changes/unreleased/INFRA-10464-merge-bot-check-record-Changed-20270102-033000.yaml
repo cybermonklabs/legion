@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `merge-bot-check build-shadow` and `merge-bot-check writer` read the bytes of the merge-bot session's record with `GET /api/v2/artifacts/{id}/versions/{number}`, in place of the same address under `/api/v1`. What they judge does not change.
+time: 2027-01-02T03:30:00Z
+custom:
+  Issue: INFRA-10464
