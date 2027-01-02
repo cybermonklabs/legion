@@ -541,30 +541,35 @@ func (w *TaskWorkflow) needsTaskDelivery(task, input PlanTask) bool {
 
 // ValidateRecordedMergeWaits refuses the selected plan of w, a workflow read after the plan was
 // written, when the gate would hold a merge for a check that waits for that merge. For the result of
-// a task that merges separately, whose pass stands and which has not merged, the gate asks for the
-// checks of the work that the result's recorded inputs hold (MergeEvidence). A plan version can drop
-// that work from the task's inputs, so the plan's own graph does not show those waits. An attempt of
-// that task that took its work and has not reported counts as such a result: once it reports, the
-// gate asks for the same checks.
+// a task that merges separately and has not merged, the gate asks for the checks of the work that
+// the result's recorded inputs hold (MergeEvidence). A plan version can drop that work from the
+// task's inputs, so the plan's own graph does not show those waits. The recorded inputs count while
+// the task's pass stands, while its reported pass waits for its checks on inputs that still stand
+// (SettleReviewChecks), and while its attempt has not reported and its latest launch runs or it may
+// launch: each reports on the same work. Any other attempt is taken again with the plan's inputs
+// (readyForTaskInputs), as a task not taken yet is, so for those the standing results of the plan's
+// inputs, with the work that they recorded, give the work that the merge will hold.
 func (w *TaskWorkflow) ValidateRecordedMergeWaits() error {
 	if w.Plan == nil {
 		return nil
 	}
 	recorded := make(map[string][]PlanTask)
 	for _, task := range w.Plan.Tasks {
-		if !w.SeparatelyMerges(task) {
+		slot := w.Slot(task.TaskKey())
+		if !w.SeparatelyMerges(task) || slot == nil || slot.Cancelled || slot.DeliveryReady != nil && *slot.DeliveryReady {
 			continue
 		}
-		slot := w.Slot(task.TaskKey())
 		result := w.TaskResultAttempt(slot)
-		if result == nil || result.Delivered || slot.DeliveryReady != nil && *slot.DeliveryReady {
+		if result != nil && result.Delivered {
 			continue
 		}
 		var checks []PlanTask
 		switch {
-		case result.PassStands:
+		case result == nil || !w.holdsRecordedInputs(result):
+			checks = w.contributedMergeChecks(task, w.plannedMergeSource(task), "", 0)
+		case result.Report != nil:
 			checks = w.recordedMergeChecks(task, result)
-		case result.Current && result.Report == nil:
+		default:
 			checks = w.runningMergeChecks(task, result)
 		}
 		if len(checks) != 0 {
@@ -575,9 +580,28 @@ func (w *TaskWorkflow) ValidateRecordedMergeWaits() error {
 		return nil
 	}
 	if err := validateTaskMergeWaits(w.Plan.Issue, w.Plan.Tasks, recorded); err != nil {
-		return fmt.Errorf("%w. A task result that has not merged waits also for the checks of the work that its recorded inputs hold", err)
+		return fmt.Errorf("%w. A task that has not merged waits also for the checks of the work that its result holds or will hold", err)
 	}
 	return nil
+}
+
+func (w *TaskWorkflow) holdsRecordedInputs(a *TaskAttempt) bool {
+	if a.Report != nil {
+		return a.PassStands || w.reviewAwaitsChecks(a) && w.InputsCurrent(a)
+	}
+	launch := a.LatestLaunch()
+	return a.Current && (launch != nil && launch.Session != "" && !launch.Retired || w.LaunchAllowed(a))
+}
+
+func (w *TaskWorkflow) plannedMergeSource(task PlanTask) *TaskAttempt {
+	source := &TaskAttempt{TaskKey: task.TaskKey()}
+	w.visitLocalTaskInputs(task, func(input *PlanTask, attests bool) bool {
+		if a := w.TaskResultAttempt(w.Slot(input.TaskKey())); a != nil && a.PassStands {
+			source.Inputs = append(source.Inputs, AttemptInput{Attempt: a.ID, Attests: attests})
+		}
+		return true
+	})
+	return source
 }
 
 func validateTaskMergeWaits(issue string, tasks []PlanTask, recorded map[string][]PlanTask) error {
