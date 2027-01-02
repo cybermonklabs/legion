@@ -33,6 +33,7 @@ import {
 import { indexDirName } from "./origin.mjs";
 import { removeTree } from "./podstore.mjs";
 import { openBackend, PreconditionFailed, readJson, updateJson } from "./store.mjs";
+import { pausePoint } from "./testhooks.mjs";
 
 class Refusal extends Error {}
 
@@ -382,6 +383,12 @@ async function checkRoles(backend, buckets, role) {
   return failed;
 }
 
+// The generation name of a pod's base: a new one for each pod, so a second pod of a Job (after a preemption) never
+// writes over the objects the first one left (c-r4-publish).
+export function podGeneration() {
+  return crypto.randomUUID();
+}
+
 export async function build(args, env = process.env) {
   const phases = [];
   const phase = async (step, fn) => {
@@ -518,7 +525,7 @@ export async function build(args, env = process.env) {
         seal(built);
         fs.renameSync(built, db);
       });
-      const generation = crypto.randomUUID();
+      const generation = podGeneration();
       const files = manifestFiles(db, src);
       const manifest = {
         repo: opts.repo,
@@ -573,6 +580,7 @@ export async function build(args, env = process.env) {
                 engine,
                 hash,
                 config,
+                env,
               });
             } catch (error) {
               result.buckets[region] = { result: "failed" };
@@ -670,6 +678,8 @@ export async function publish({
   engine,
   hash,
   config,
+  now = Date.now,
+  env = process.env,
 }) {
   const manifestPut = await backend.upload(
     bucket,
@@ -677,6 +687,8 @@ export async function publish({
     { data: manifestBytes },
     { ifGenerationMatch: 0 }
   );
+  // A test stops a pod here, after its first object write and before its index write, to kill it (c-r4-publish).
+  await pausePoint("after-first-object-write", env);
   const databasePut = await backend.upload(
     bucket,
     names.database,
@@ -718,7 +730,7 @@ export async function publish({
     const gone = await goneEntries(backend, bucket, index, entry.commit);
     decided = ordering(index, entry.commit, entry.runSequence, gone);
     if (decided) return undefined;
-    const now = Date.now();
+    const at = now();
     // The entries of this commit whose objects are gone leave for retired, so the index lists one usable entry of it.
     const dead = index.entries.filter((e) => e.commit === entry.commit && gone.has(e.generation));
     const next = {
@@ -726,7 +738,7 @@ export async function publish({
       engine: { hash, release: engine.cli, settings: engine.settings },
       entries: [
         ...index.entries.filter((e) => !dead.includes(e)),
-        { ...entry, publishedAt: new Date(now).toISOString() },
+        { ...entry, publishedAt: new Date(at).toISOString() },
       ],
     };
     next.withdrawn = next.withdrawn ?? [];
@@ -735,10 +747,10 @@ export async function publish({
       ...dead.map((e) => ({
         generation: e.generation,
         runSequence: e.runSequence,
-        leftAt: new Date(now).toISOString(),
+        leftAt: new Date(at).toISOString(),
       })),
     ];
-    const retained = applyRetention(next, now);
+    const retained = applyRetention(next, at);
     expired = retained.expired;
     return retained.index;
   });
