@@ -51,6 +51,7 @@ go_test(
         "dry_run_test.go",
         "huma_test.go",
         "internal_operations_test.go",
+        "judged_repeat_test.go",
         "list_page_test.go",
         "main_test.go",
         "modules_test.go",
