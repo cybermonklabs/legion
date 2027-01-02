@@ -2,7 +2,7 @@
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { Refused, View } from "./agent-view-person";
+import { type Person, Refused, View } from "./agent-view-person";
 import {
   agents,
   Copy,
@@ -14,6 +14,7 @@ import {
   Unknown,
   until,
 } from "./lib/agent-view-copy";
+import { inside, type Place } from "./lib/agent-view-inside";
 import { serveModel } from "./lib/agent-view-model";
 
 const usage = `agent-view-pods.ts: a person watches an agent of Legion in its real pod, with a real daemon
@@ -27,6 +28,9 @@ PROGRAM is omp, claude or codex. The agent is the architect of an issue that has
 PART is one of these, and CASE is a case of agent-view-cases.ts:
   daemon-down  the daemon of the project is stopped, and the case runs while it stays down (basic, message, stop, two)
   new-pod      what the case orders against the agent replaces the agent's pod (restart, long)
+  inside       CASE is no case of that file but a pod, issue or controller. A command of the agent there tries the
+               launcher's socket, and a stop and a ! command that do not come from Dispatch; each must be refused.
+               Each way is also tried by somebody who may, and must then work.
 With --control the order of new-pod does nothing, and the case must not pass.
 
 MODEL_GATEWAY_URL and MODEL_TOKEN_COMMAND are those of agent-system.ts.
@@ -39,11 +43,11 @@ type Program = keyof typeof programs;
 const cases = {
   "daemon-down": ["basic", "message", "stop", "two"],
   "new-pod": ["restart", "long"],
+  inside: ["issue", "controller"],
 } as const;
 type Part = keyof typeof cases;
 type Settings = { out: string; program: Program; part: Part; name: string; control: boolean };
 
-/** Makes an issue whose architect waits for messages, and gives the session of that architect once it is idle. */
 async function begin(copy: Copy, { program, part, name }: Settings): Promise<string> {
   const spec = join(here, "agent-view-texts/waits.md");
   await copy.runner("create", "--case", `agent-view-${part}-${name}-${program}`, "--spec-file", spec);
@@ -57,8 +61,17 @@ async function begin(copy: Copy, { program, part, name }: Settings): Promise<str
   note("the architect is", { session: own.session, generation: own.generation });
   const person = copy.person("first", copy.system.person);
   copy.person("second", "grace@example.com");
-  await until("the end of the architect's first turn", 1200, async () => {
-    const view = new View(person, own.session);
+  await idle(person, own.session);
+  note("the agents of the issue are", await copy.running());
+  note("the processes of agents are", agents());
+  const other = agents().filter(({ role, name }) => role === "architect" && !name.startsWith(program));
+  if (other.length > 0) throw new Unknown(`the architect runs ${other[0].name}, not ${program}`);
+  return own.session;
+}
+
+function idle(person: Person, session: string) {
+  return until(`the end of the turn of ${session}`, 1200, async () => {
+    const view = new View(person, session);
     try {
       await view.opened();
       const rests = () => view.rows.size > 0 && view.turn?.running !== true;
@@ -71,14 +84,8 @@ async function begin(copy: Copy, { program, part, name }: Settings): Promise<str
       view.close();
     }
   });
-  note("the agents of the issue are", await copy.running());
-  note("the processes of agents are", agents());
-  const other = agents().filter(({ role, name }) => role === "architect" && !name.startsWith(program));
-  if (other.length > 0) throw new Unknown(`the architect runs ${other[0].name}, not ${program}`);
-  return own.session;
 }
 
-/** Runs one case of agent-view-cases.ts on the session and gives its exit code. */
 async function view(copy: Copy, session: string, name: string): Promise<number> {
   const own = [process.execPath, import.meta.path];
   const child = Bun.spawn(
@@ -187,7 +194,6 @@ async function newPod(copy: Copy, session: string, name: string, control: boolea
   return found;
 }
 
-/** Ends the pod of the issue, as agent-view-cases.ts orders it, and prints which one. */
 async function order(out: string) {
   const copy = new Copy(out);
   copy.issue = JSON.parse(readFileSync(join(out, "run/manifest.json"), "utf8")).issue;
@@ -205,10 +211,13 @@ async function play(settings: Settings): Promise<number> {
   let found: string[];
   try {
     const session = await begin(copy, settings);
+    const person = copy.person("first", copy.system.person);
     found =
       part === "daemon-down"
         ? await daemonDown(copy, session, name)
-        : await newPod(copy, session, name, control);
+        : part === "new-pod"
+          ? await newPod(copy, session, name, control)
+          : await inside(copy, person, name as Place, program, (of) => idle(person, of));
   } catch (error) {
     found = [`UNKNOWN ${error instanceof Error ? error.message : error}`];
   }
@@ -254,7 +263,6 @@ async function run(binaries: string, settings: Settings): Promise<number> {
   return code;
 }
 
-/** How many requests to the model hold each of the texts. */
 function requests(out: string, texts: string[]): number {
   const bodies = join(out, "bodies");
   return readdirSync(bodies).filter((name) => {

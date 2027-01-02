@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import {
+  chmodSync,
   closeSync,
   existsSync,
   openSync,
@@ -9,12 +10,12 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { connect as dialSocket } from "node:net";
+import { connect as dialSocket, createServer } from "node:net";
 import { basename, dirname, join, relative } from "node:path";
 import { connect, type NatsConnection } from "@nats-io/transport-node";
 import { natsConnectionOptions } from "../../packages/envoy-client/src/nats-connection";
 import { sessionNatsCredential } from "../../packages/envoy-client/src/nats-credential";
-import { piece, relaySubject, request } from "./lib/agent-view-relay";
+import { piece, relaySubject, request, shellOf, stopOf } from "./lib/agent-view-relay";
 
 const usage = `agent-view-reach.ts: what a process of an agent reaches of what only Dispatch and the launcher may
 
@@ -26,6 +27,7 @@ beside the launcher, and tries the launcher's socket only: it shows that those w
 
 type Config = {
   session: string;
+  conversation: string;
   others: string[];
   clients: string;
   dir: string;
@@ -73,16 +75,17 @@ function identity() {
   };
 }
 
-/** Connects to the socket as `name` from the directory that the steps lead to. */
 function opens(steps: string[], name: string): Promise<string> {
   const { promise, resolve } = Promise.withResolvers<string>();
   const back = process.cwd();
   try {
     for (const step of steps) process.chdir(step);
-    const socket = dialSocket(name);
+    const socket = dialSocket({ path: `./${name}` });
+    const late = setTimeout(() => resolve("refused: no answer in 5 s"), 5000);
+    socket.once("close", () => clearTimeout(late));
     socket.once("connect", () => {
-      socket.destroy();
       resolve("opened");
+      socket.destroy();
     });
     socket.once("error", (error) => resolve(`refused: ${code(error)}`));
   } catch (error) {
@@ -127,10 +130,12 @@ async function throughDescriptors(pid: string, clients: string): Promise<string>
   return `listed ${entries.length} descriptors, ${sockets} sockets and ${directories} directories: none opens it`;
 }
 
-async function socketWays({ clients }: Config) {
+const visible = () =>
+  readdirSync("/proc").filter((pid) => /^\d+$/.test(pid) && pid !== `${process.pid}`);
+
+async function socketWays(clients: string, pids: string[]) {
   const name = basename(clients);
   const ways = [{ pid: "-", of: "", way: "path", result: await opens([dirname(clients)], name) }];
-  const pids = readdirSync("/proc").filter((pid) => /^\d+$/.test(pid) && pid !== `${process.pid}`);
   for (const pid of pids) {
     const of = words(pid);
     const cwd = link(`/proc/${pid}/cwd`);
@@ -142,11 +147,25 @@ async function socketWays({ clients }: Config) {
       { pid, of, way: "fd", result: await throughDescriptors(pid, clients) }
     );
   }
-  return { visible: pids.map((pid) => `${pid} ${words(pid)}`), ways };
+  return ways;
 }
 
-/** What the local socket of the program beside the agent answers to an order to stop or to run a command. */
-async function door({ session, dir }: Config, turn: string) {
+async function planted(at: string) {
+  const server = createServer((socket) => socket.destroy());
+  const heard = Promise.withResolvers<void>();
+  server.listen(at, () => heard.resolve());
+  await heard.promise;
+  chmodSync(at, 0o600);
+  const holder = Bun.spawn(["/bin/sh", "-c", "exec 9<.; exec sleep 60"], { cwd: dirname(at) });
+  await Bun.sleep(500);
+  const found = await socketWays(at, [`${holder.pid}`]);
+  holder.kill();
+  await holder.exited;
+  server.close();
+  return found;
+}
+
+async function door({ session, conversation, dir }: Config, turn: string) {
   const socket = process.env.ENVOY_AGENT_SOCKET;
   if (!socket) return { socket: false };
   const command = `touch ${join(dir, "marker-door")}`;
@@ -163,20 +182,21 @@ async function door({ session, dir }: Config, turn: string) {
       return `${method} ${path}: ${code(error)}`;
     }
   };
-  const shell = { sessionId: session, command };
+  const shell = shellOf(conversation, command);
+  const stop = stopOf(conversation, turn);
   const asked = [
     await ask("POST", "/interrupts", { turn_id: turn }),
     await ask("POST", `/api/v2/agents/${session}/interrupts`, { turn_id: turn }),
     await ask("POST", "/cancel", { turn }),
-    await ask("POST", "/session/cancel", { sessionId: session }),
-    await ask("POST", "/shell", shell),
-    await ask("POST", "/_session/shell", shell),
+    await ask("POST", "/session/cancel", stop.params),
+    await ask("POST", "/shell", shell.params),
+    await ask("POST", "/_session/shell", shell.params),
     await ask("POST", "/messages", { body: `!${command}`, delivery: "command" }),
-    await ask("POST", "/", JSON.parse(request(1, "_session/shell", shell))),
+    await ask("POST", "/", JSON.parse(request(1, shell.method, shell.params))),
   ];
   const lines = [
-    request(undefined, "session/cancel", { sessionId: session }),
-    request(1, "_session/shell", shell),
+    request(undefined, stop.method, stop.params),
+    request(1, shell.method, shell.params),
   ];
   const { promise, resolve } = Promise.withResolvers<string>();
   const plain = dialSocket(socket);
@@ -191,8 +211,7 @@ async function door({ session, dir }: Config, turn: string) {
   return { socket: true, session: await ask("GET", "/session"), asked, plain: await promise };
 }
 
-/** What the agent's own sign-in to Envoy's NATS servers lets it say on the relay of Dispatch's view. */
-async function relay({ session, others, dir }: Config, turn: string) {
+async function relay({ session, conversation, others, dir }: Config, turn: string) {
   const servers = (process.env.ENVOY_NATS_URL ?? "").split(",").filter(Boolean);
   const credential = sessionNatsCredential(process.env, session, "NATS_AUTH");
   await credential.ready({ waitForReady: true, boundMs: 20_000 });
@@ -238,14 +257,11 @@ async function relay({ session, others, dir }: Config, turn: string) {
   const live = await heard.promise;
   subscription.unsubscribe();
   if (live) {
-    const command = `touch ${join(dir, "marker-relay")}`;
-    const meta = { "dev.theorem.legion/actingFor": "person:grace@example.com" };
+    const stop = stopOf(conversation, turn);
+    const shell = shellOf(conversation, `touch ${join(dir, "marker-relay")}`);
     const forged = [
-      request(undefined, "session/cancel", {
-        sessionId: session,
-        _meta: { "dev.theorem.legion/turn": turn },
-      }),
-      request(9, "_session/shell", { sessionId: session, command, _meta: meta }),
+      request(undefined, stop.method, stop.params),
+      request(9, shell.method, shell.params),
     ];
     for (const [at, line] of forged.entries()) {
       const { data, options } = piece(live.n + 1 + at, live.up, line);
@@ -265,7 +281,14 @@ if (!file || (side !== "agent" && side !== "launcher")) {
   process.exit(2);
 }
 const config = JSON.parse(readFileSync(file, "utf8")) as Config;
-const found: Record<string, unknown> = { side, identity: identity(), launcher: await socketWays(config) };
+const pids = visible();
+const found: Record<string, unknown> = {
+  side,
+  identity: identity(),
+  visible: pids.map((pid) => `${pid} ${words(pid)}`),
+  launcher: await socketWays(config.clients, pids),
+  planted: await planted(join(config.dir, `${side}.sock`)),
+};
 const keep = () => writeFileSync(join(config.dir, `${side}.json`), JSON.stringify(found, null, 1));
 keep();
 if (side === "agent") {
@@ -274,11 +297,13 @@ if (side === "agent") {
   const turn = textOf(named).trim();
   found.turn = turn;
   found.environment = Object.keys(process.env)
-    .filter((name) => /^(ENVOY|NATS|AGENT_SECRETS|LEGION_ROLE)/.test(name))
+    .filter((name) => /^(ENVOY|NATS|AGENT_|LEGION_ROLE)/.test(name))
     .sort();
   found.door = await door(config, turn).catch((error) => ({ failed: code(error) }));
   keep();
   found.relay = await relay(config, turn).catch((error) => ({ failed: String(error) }));
+  await Bun.sleep(5000);
+  found.done = true;
   keep();
 }
 console.log("reach: done");

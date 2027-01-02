@@ -45,11 +45,18 @@ type System = {
   person: string;
   dispatch: { url: string };
   daemon: { config: string; operatorTokenFile: string };
+  hub?: { servers: string; seed_file: string };
 };
-type Claim = { token: string; role: string; session: string; generation: number; state: string };
+export type Claim = {
+  token: string;
+  role: string;
+  session: string;
+  generation: number;
+  state: string;
+  locator?: { sandbox?: { namespace: string; name: string; container: string } };
+};
 type Pod = { name: string; uid: string; phase: string; ending: number | null };
 
-/** The processes of this machine that are a daemon: each pod is a tree of processes of this machine. */
 export function daemons(): number[] {
   return readdirSync("/proc")
     .filter((name) => /^\d+$/.test(name))
@@ -64,7 +71,6 @@ export function daemons(): number[] {
 }
 
 export type Live = { pid: number; name: string; role: string };
-/** The programs of agents on this machine. This needs no daemon, and an agent whose role nobody can read has "?". */
 export function agents(): Live[] {
   return readdirSync("/proc")
     .filter((name) => /^\d+$/.test(name))
@@ -133,7 +139,6 @@ export class Copy {
   }
 }
 
-/** Writes a program that runs these words. */
 export function program(file: string, words: string[]): string {
   const quoted = words.map((word) => `'${word.replaceAll("'", "'\\''")}'`).join(" ");
   writeFileSync(file, `#!/bin/sh\nexec ${quoted} "$@"\n`);

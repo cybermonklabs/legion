@@ -1,10 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { headers, type NatsConnection } from "@nats-io/transport-node";
 
-/** The subjects of Envoy's relay between Dispatch and the program beside an agent (package acprelay). */
 export const relaySubject = (session: string, part: string) => `envoy.acp.${session}.${part}`;
 
-/** One line of ACP, as one piece of that relay: piece `n` of a viewer. */
 export function piece(n: number, reply: string, line: string) {
   const set = headers();
   for (const [name, value] of [
@@ -20,9 +18,34 @@ export function piece(n: number, reply: string, line: string) {
 export const request = (id: number | undefined, method: string, params: object) =>
   JSON.stringify({ jsonrpc: "2.0", ...(id === undefined ? {} : { id }), method, params });
 
+const key = (name: string) => `dev.theorem.legion/${name}`;
+const person = "person:grace@example.com";
+
+export const stopOf = (conversation: string, turn: string) => ({
+  method: "session/cancel",
+  params: { sessionId: conversation, _meta: { [key("turn")]: turn } },
+});
+
+export const shellOf = (conversation: string, command: string) => ({
+  method: "_session/shell",
+  params: {
+    sessionId: conversation,
+    command,
+    _meta: { [key("actingFor")]: person, [key("deliveryId")]: randomUUID() },
+  },
+});
+
+export const joinOf = (writes: boolean) => ({
+  method: "session/attach",
+  params: {
+    historyPolicy: "pending_only",
+    _meta: writes ? { [key("access")]: "write", [key("actingFor")]: person } : {},
+  },
+});
+
+type Asked = { method: string; params: object };
 type Answer = { id?: number; result?: Record<string, unknown>; error?: unknown };
 
-/** A viewer of an agent, as Dispatch opens one: nc must have a login that may open it. */
 export async function dial(nc: NatsConnection, session: string) {
   const up = relaySubject(session, `up.${randomUUID()}`);
   const answers = new Map<number, (answer: Answer) => void>();
@@ -54,8 +77,8 @@ export async function dial(nc: NatsConnection, session: string) {
   const alive = setInterval(() => say(""), 5000);
   return {
     down,
-    notify: (method: string, params: object) => say(request(undefined, method, params)),
-    async call(method: string, params: object, ms = 30_000): Promise<Record<string, unknown>> {
+    notify: ({ method, params }: Asked) => say(request(undefined, method, params)),
+    async call({ method, params }: Asked, ms = 30_000): Promise<Record<string, unknown>> {
       const id = ++asked;
       const came = Promise.withResolvers<Answer>();
       answers.set(id, came.resolve);
