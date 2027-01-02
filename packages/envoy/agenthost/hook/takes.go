@@ -7,6 +7,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -28,44 +29,92 @@ const takesAttemptKeyPattern = "/^.+#[1-9][0-9]{0,14}$/"
 
 var takesTurnKeys = []string{"handled", "commands", "rows", "host_records", "waiting"}
 
-func takenMessages(run *Run, session string, candidates []string) (map[string]bool, error) {
-	directory, ok := run.PluginDataDirectory(run.Host)
-	if !ok {
-		return nil, errors.New("the plugin's state directory is unset")
+type takesStep struct {
+	round  int
+	source int
+}
+
+func (s takesStep) before(other takesStep) bool {
+	return s.round < other.round || (s.round == other.round && s.source < other.source)
+}
+
+type takesLine struct {
+	at   takesStep
+	text string
+}
+
+type takesLog struct {
+	run   *Run
+	at    takesStep
+	lines *[]takesLine
+}
+
+type takesRead struct {
+	ids    map[string]bool
+	marked []int
+	lines  []takesLine
+	err    error
+	failed takesStep
+}
+
+func (r *takesRead) fail(at takesStep, err error) {
+	if err != nil && (r.err == nil || at.before(r.failed)) {
+		r.err, r.failed = err, at
 	}
-	var codexFile string
-	var codexErr error
-	if run.Host == Codex {
-		codexFile, codexErr = recordsCodexFile(directory, session)
-	}
-	markers, markersErr := takesMarked(run, directory, session, candidates)
-	legacy, legacyErr := takesLegacyRows(run, takesTurnsFile(directory, session))
-	if codexErr != nil {
-		return nil, codexErr
-	}
-	var recorded map[string]bool
-	var recordedErr error
-	if run.Host == Codex {
-		recorded, recordedErr = recordsTakenFile(codexFile, session)
-	} else {
-		recorded, recordedErr = recordsClaudeTakes(run, takesClaudeConfigDir(run), session)
-	}
-	for _, err := range []error{markersErr, legacyErr, recordedErr} {
-		if err != nil {
-			return nil, err
+}
+
+func (r *takesRead) print(run *Run, keep func(takesStep) bool) {
+	for _, line := range r.lines {
+		if keep(line.at) {
+			run.Err(line.text)
 		}
 	}
-	taken := map[string]bool{}
-	for _, id := range markers {
-		taken[id] = true
+}
+
+func takenMessages(run *Run, session string, candidates []any) *takesRead {
+	read := &takesRead{ids: map[string]bool{}}
+	directory, ok := run.PluginDataDirectory(run.Host)
+	if !ok {
+		read.err = errors.New("the plugin's state directory is unset")
+		return read
 	}
+	markers, markersAt, markersErr := takesMarked(&takesLog{run: run, lines: &read.lines}, directory, session, candidates)
+	read.fail(markersAt, markersErr)
+	legacy, legacyErr := takesLegacyRows(&takesLog{run: run, at: takesStep{1, 1}, lines: &read.lines}, takesTurnsFile(directory, session))
+	read.fail(takesStep{1, 1}, legacyErr)
+	var recorded map[string]bool
+	if run.Host == Codex {
+		file, err := recordsCodexFile(directory, session)
+		if err != nil {
+			read.fail(takesStep{0, -1}, err)
+		} else {
+			var rounds int
+			recorded, rounds, err = recordsTakenFile(file, session)
+			read.fail(takesStep{rounds, 2}, err)
+		}
+	} else {
+		var rounds int
+		var err error
+		recorded, rounds, err = recordsClaudeTakes(run, takesClaudeConfigDir(run), session)
+		read.fail(takesStep{rounds, 2}, err)
+	}
+	sort.SliceStable(read.lines, func(i, j int) bool { return read.lines[i].at.before(read.lines[j].at) })
+	if read.err != nil {
+		return read
+	}
+	for _, index := range markers {
+		if id, ok := candidates[index].(string); ok {
+			read.ids[id] = true
+		}
+	}
+	read.marked = markers
 	for id := range recorded {
-		taken[id] = true
+		read.ids[id] = true
 	}
 	for _, id := range legacy {
-		taken[id] = true
+		read.ids[id] = true
 	}
-	return taken, nil
+	return read
 }
 
 func takesMarkersDirectory(directory, session string) string {
@@ -89,25 +138,32 @@ func takesClaudeConfigDir(run *Run) string {
 	return filepath.Join(home, ".claude")
 }
 
-func takesMarked(run *Run, directory, session string, candidates []string) ([]string, error) {
+func takesMarked(log *takesLog, directory, session string, candidates []any) ([]int, takesStep, error) {
 	markers := takesMarkersDirectory(directory, session)
-	var taken []string
-	for _, id := range candidates {
+	var taken []int
+	round := 0
+	for index, id := range candidates {
 		if id == "" {
 			continue
 		}
-		marked, err := takesIsMarked(run, filepath.Join(markers, hookkit.EncodeURIComponent(id)+".taken"))
+		name, err := summaryText(id)
 		if err != nil {
-			return nil, err
+			return nil, takesStep{round, 0}, err
+		}
+		marked, err := takesIsMarked(log, filepath.Join(markers, hookkit.EncodeURIComponent(name)+".taken"), &round)
+		if err != nil {
+			return nil, takesStep{round, 0}, err
 		}
 		if marked {
-			taken = append(taken, id)
+			taken = append(taken, index)
 		}
 	}
-	return taken, nil
+	return taken, takesStep{}, nil
 }
 
-func takesIsMarked(run *Run, file string) (bool, error) {
+func takesIsMarked(log *takesLog, file string, round *int) (bool, error) {
+	*round++
+	log.at = takesStep{*round, 0}
 	info, err := os.Lstat(file)
 	if err != nil {
 		failure := hookkit.NodeError(err, "lstat", file, "")
@@ -119,12 +175,14 @@ func takesIsMarked(run *Run, file string) (bool, error) {
 	if !info.Mode().IsRegular() || info.Mode().Perm()&0o400 == 0 {
 		return false, errors.New("the take marker " + file + " cannot be read")
 	}
+	*round++
+	log.at = takesStep{*round, 0}
 	text, found, err := takesKeptText(file)
 	if err != nil || !found {
 		return false, err
 	}
 	if text != "" {
-		takesTellDamaged(run, file, file+" is damaged", errors.New("a take marker is an empty file"))
+		log.damaged(file, file+" is damaged", errors.New("a take marker is an empty file"))
 		return false, nil
 	}
 	return true, nil
@@ -153,7 +211,7 @@ func takesKeptText(file string) (string, bool, error) {
 	return "", false, errors.New(file + " cannot be read: " + hookkit.MessageFor(err))
 }
 
-func takesTellDamaged(run *Run, file, what string, err error) {
+func (l *takesLog) damaged(file, what string, err error) {
 	takesDamaged.Lock()
 	told := takesDamaged.files[file]
 	takesDamaged.files[file] = true
@@ -161,7 +219,12 @@ func takesTellDamaged(run *Run, file, what string, err error) {
 	if told {
 		return
 	}
-	run.Err("envoy: " + what + ", so it counts as missing — " + takesCollapseSpace(run.Held.MessageFor(err)) + "\n")
+	text := "envoy: " + what + ", so it counts as missing — " + takesCollapseSpace(l.run.Held.MessageFor(err)) + "\n"
+	if l.lines == nil {
+		l.run.Err(text)
+		return
+	}
+	*l.lines = append(*l.lines, takesLine{at: l.at, text: text})
 }
 
 func takesCollapseSpace(text string) string {
@@ -191,25 +254,25 @@ func takesJSSpace(r rune) bool {
 	return r >= 0x2000 && r <= 0x200a
 }
 
-func takesLegacyRows(run *Run, file string) ([]string, error) {
+func takesLegacyRows(log *takesLog, file string) ([]string, error) {
 	text, found, err := takesKeptText(file)
 	if err != nil || !found {
 		return nil, err
 	}
 	value, err := hookkit.TakesJSONParse(text)
 	if err != nil {
-		takesTellDamaged(run, file, file+" is damaged", err)
+		log.damaged(file, file+" is damaged", err)
 		return nil, nil
 	}
-	ids, err := takesTurnRows(run, file, value)
+	ids, err := takesTurnRows(log, file, value)
 	if err != nil {
-		takesTellDamaged(run, file, file+" is damaged", err)
+		log.damaged(file, file+" is damaged", err)
 		return nil, nil
 	}
 	return ids, nil
 }
 
-func takesTurnRows(run *Run, file string, value any) ([]string, error) {
+func takesTurnRows(log *takesLog, file string, value any) ([]string, error) {
 	object, ok := value.(hookkit.Object)
 	if !ok {
 		return nil, &hookkit.ZodError{Issues: []hookkit.Object{hookkit.ZodInvalidType(nil, "object", hookkit.ZodTypeOf(value))}}
@@ -229,7 +292,7 @@ func takesTurnRows(run *Run, file string, value any) ([]string, error) {
 		for _, row := range rows {
 			id, rowIssues := takesTurnRow(key, row)
 			if len(rowIssues) > 0 {
-				takesTellDamaged(run, file, "a row of "+file+" cannot be read", &hookkit.ZodError{Issues: rowIssues})
+				log.damaged(file, "a row of "+file+" cannot be read", &hookkit.ZodError{Issues: rowIssues})
 				continue
 			}
 			if key == "rows" {

@@ -146,7 +146,7 @@ func TestRecordedTakesAsReadRecordedTakesFileAndProjectRecordsReadThem(t *testin
 			if c.locked {
 				takesTestWrite(t, file+".lock", c.lock, 0o600)
 			}
-			taken, err := recordsTakenFile(file, "recipient-a")
+			taken, _, err := recordsTakenFile(file, "recipient-a")
 			if c.failure != "" {
 				takesTestFailure(t, err, c.failure)
 				return
@@ -173,7 +173,7 @@ func TestRecordedTakesOfTheScenarioLines(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			file := filepath.Join(t.TempDir(), "S.ndjson")
 			takesTestWrite(t, file, c.text, 0o600)
-			taken, err := recordsTakenFile(file, "S")
+			taken, _, err := recordsTakenFile(file, "S")
 			if err != nil || takesTestKeys(taken) != takesTestSet(c.taken) {
 				t.Fatalf("taken %s, error %v, want %q", takesTestKeys(taken), err, c.taken)
 			}
@@ -186,7 +186,7 @@ func TestRecordedTakesFileThatCannotBeRead(t *testing.T) {
 	if err := os.Mkdir(file, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	_, err := recordsTakenFile(file, "S")
+	_, _, err := recordsTakenFile(file, "S")
 	takesTestFailure(t, err, "EISDIR: illegal operation on a directory, read")
 }
 
@@ -219,11 +219,11 @@ func TestRecordedTakesOfClaudeResolveARelativeConfigDirectory(t *testing.T) {
 	run, _ := takesTestRun(t, Claude, nil)
 	cwd, _ := run.Getwd()
 	takesTestWrite(t, filepath.Join(cwd, "config", "envoy-host-records-S.ndjson"), recordsTestCompletion("S", "c1", "t1", recordsTestAnswered), 0o600)
-	taken, err := recordsClaudeTakes(run, "config", "S")
+	taken, _, err := recordsClaudeTakes(run, "config", "S")
 	if err != nil || takesTestKeys(taken) != takesTestSet([]string{"t1"}) {
 		t.Fatalf("taken %s, error %v", takesTestKeys(taken), err)
 	}
-	taken, err = recordsClaudeTakes(run, "config", "S.x")
+	taken, _, err = recordsClaudeTakes(run, "config", "S.x")
 	if err != nil || len(taken) != 0 {
 		t.Fatalf("a session that is not a word reads no records: taken %s, error %v", takesTestKeys(taken), err)
 	}

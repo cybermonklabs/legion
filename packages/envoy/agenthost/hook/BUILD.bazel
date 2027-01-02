@@ -4,6 +4,7 @@ go_library(
     name = "hook",
     srcs = [
         "answers.go",
+        "answers_item.go",
         "answers_read.go",
         "answers_render.go",
         "answers_time.go",

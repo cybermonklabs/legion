@@ -160,70 +160,6 @@ func answersLeftOutWords(asOf *string) string {
 	return "left out at " + *asOf
 }
 
-func answersActorAct(person string, act any) string {
-	if act == hookkit.Undefined || act == nil {
-		return person
-	}
-	tokenName := answerField(act, "token_name")
-	hasToken := tokenName != hookkit.Undefined && tokenName != ""
-	if answerField(act, "agent") == "command-bar" {
-		if hasToken {
-			return person + ", through the command bar with token " + answersText(tokenName)
-		}
-		return person + ", through the command bar"
-	}
-	if session := answerField(act, "session"); session != hookkit.Undefined && session != "" {
-		return person + ", acting through session " + answersText(session)
-	}
-	if hasToken {
-		return person + ", acting through token " + answersText(tokenName)
-	}
-	return person
-}
-
-func answersServiceLabel(subject string) string {
-	parts := strings.Split(subject, ":")
-	if len(parts) == 4 && parts[0] == "system" && parts[1] == "serviceaccount" && parts[2] != "" && parts[3] != "" {
-		return parts[2] + "/" + parts[3]
-	}
-	return subject
-}
-
-func answersActor(actor any) string {
-	kind := answerField(actor, "kind")
-	id := answerField(actor, "id")
-	if kind == "user" {
-		return answersActorAct("user "+answersText(id), answerField(actor, "act"))
-	}
-	service := any(hookkit.Undefined)
-	if kind == "session" {
-		service = answerField(actor, "service")
-	}
-	if service == hookkit.Undefined {
-		return answersText(kind) + " " + answersText(id)
-	}
-	return answersText(kind) + " " + answersText(id) + " (as " + answersServiceLabel(answersText(service)) + ")"
-}
-
-func answersOwnerTitle(owner any) string {
-	if issue := answerField(owner, "issue"); issue != hookkit.Undefined {
-		return answersText(answerField(issue, "key")) + ": " + answersText(answerField(issue, "title"))
-	}
-	if document := answerField(owner, "document"); document != hookkit.Undefined {
-		return answersText(answerField(document, "project")) + " / " + answersText(answerField(document, "name"))
-	}
-	return ""
-}
-
-func answersRelation(relation any) string {
-	if text, ok := relation.(string); ok {
-		if phrase, known := answersRelationPhrases[text]; known {
-			return phrase
-		}
-	}
-	return answersText(relation)
-}
-
 func answersIndent(text string) string {
 	var out strings.Builder
 	out.WriteString("    ")
@@ -235,102 +171,6 @@ func answersIndent(text string) string {
 		}
 	}
 	return out.String()
-}
-
-func answersRenderItem(item any, asOf *string) string {
-	author := answerField(item, "author")
-	person := answersActorAct("user "+answersText(answerField(author, "id")), answerField(author, "act"))
-	if outcome := answerField(item, "command_outcome"); outcome != hookkit.Undefined {
-		outcomeText := strings.ReplaceAll(answersText(outcome), "_", " ")
-		if outcome == "not_known" {
-			outcomeText = "not known (the session recorded no outcome)"
-		}
-		return strings.Join([]string{
-			answersText(answerField(item, "at")) + " · " + person + " · sent a command",
-			"Command history " + answersText(answerField(item, "id")) + ", on no issue · outcome: " + outcomeText,
-			"Command line:",
-			answersIndent(answersText(answerField(item, "text"))),
-		}, "\n")
-	}
-	relation := answersRelation(answerField(item, "relation"))
-	if answerField(item, "replaced") == true {
-		relation += " (replaces an earlier answer)"
-	}
-	head := []string{answersJoinText(answerField(item, "at")), person, relation}
-	if edited := answerField(item, "edited_at"); edited != hookkit.Undefined {
-		head = append(head, "edited "+answersText(edited))
-	}
-	if deleted := answerField(item, "deleted_at"); deleted != hookkit.Undefined {
-		by := answerField(item, "deleted_by")
-		who := "its author"
-		if by != nil && by != hookkit.Undefined {
-			who = answersActor(by)
-		}
-		head = append(head, "Deleted by "+who+" at "+answersText(deleted))
-	}
-	ref := answerField(item, "ref")
-	owner := answerField(item, "owner")
-	var where string
-	switch {
-	case ref == nil:
-		where = "Direct message " + answersText(answerField(item, "id")) + ", on no issue"
-	case owner == nil:
-		where = answersText(ref)
-	default:
-		where = answersText(ref) + " · " + answersOwnerTitle(owner)
-	}
-	lines := []string{strings.Join(head, " · "), where}
-	if ask := answerField(item, "ask"); ask != hookkit.Undefined {
-		question := answerField(ask, "question")
-		text := answersLeftOutWords(asOf)
-		if question != hookkit.Undefined {
-			text = answersTextHead(answersText(question), questionHead)
-		}
-		lines = append(lines, "Question: "+text)
-	}
-	if answerField(item, "kind") == "answer" {
-		selected := answerField(item, "selected")
-		chosen := "none"
-		if list, ok := selected.([]any); ok && len(list) > 0 {
-			chosen = answersJoin(list, ", ")
-		}
-		lines = append(lines, "Selected: "+chosen)
-	}
-	if words := answerField(item, "dispatch_words"); words != nil && words != hookkit.Undefined && words != "" {
-		lines = append(lines, "Dispatch's words: "+answersText(words))
-	}
-	if text := answerField(item, "text"); text != "" {
-		lines = append(lines, answersJoinText(text))
-	}
-	return strings.Join(lines, "\n")
-}
-
-func answersJoin(values []any, separator string) string {
-	parts := make([]string, len(values))
-	for i, value := range values {
-		parts[i] = answersJoinText(value)
-	}
-	return strings.Join(parts, separator)
-}
-
-func answersInWindow(items []any, now float64) []any {
-	start := now - answersWindowMs
-	var kept []any
-	for _, item := range items {
-		at, ok := item.(hookkit.Object)
-		if !ok {
-			continue
-		}
-		raw, _ := at.Get("at")
-		text, isString := raw.(string)
-		if !isString {
-			continue
-		}
-		if ms, parsed := answersDateParse(text); parsed && ms >= start {
-			kept = append(kept, item)
-		}
-	}
-	return kept
 }
 
 func answersListedCount(items, inWindow []any, total any) float64 {
@@ -441,23 +281,32 @@ func answerIdentity(item any) hookkit.Object {
 	return hookkit.Object{{Key: "kind", Value: answerField(item, "kind")}, {Key: "id", Value: answerField(item, "id")}}
 }
 
-func answerIdentityKey(value any) string {
-	return hookkit.StringifyValue([]any{answerField(value, "kind"), answerField(value, "id")})
+func answerIdentityKey(value any) (string, error) {
+	if jsNullish(value) {
+		return "", &JSError{Class: "TypeError", Message: "Cannot destructure property 'kind' from null or undefined value"}
+	}
+	return hookkit.StringifyValue([]any{answerField(value, "kind"), answerField(value, "id")}), nil
 }
 
-func answersRender(items []any, options answersOptions) (*string, []any) {
+func answersRender(items []any, options answersOptions) (*string, []any, error) {
 	shown := []any{}
-	inWindow := answersInWindow(items, options.now())
+	inWindow, err := answersInWindow(items, options.now())
+	if err != nil {
+		return nil, shown, err
+	}
 	count := answersListedCount(items, inWindow, options.total())
 	if count == 0 {
-		return nil, shown
+		return nil, shown, nil
 	}
 	header := options.header()
 	namesCommand := !options.withoutCommand()
 	var blocks []string
 	length := answersUTF16Len(header)
 	for _, item := range inWindow {
-		block := answersRenderItem(item, options.asOf())
+		block, err := answersRenderItem(item, options.asOf())
+		if err != nil {
+			return nil, shown, err
+		}
 		after := count - float64(len(blocks)) - 1
 		needed := length + 2 + answersUTF16Len(block)
 		if after != 0 {
@@ -471,7 +320,7 @@ func answersRender(items []any, options answersOptions) (*string, []any) {
 		length += 2 + answersUTF16Len(block)
 	}
 	text := answersListText(header, blocks, count-float64(len(blocks)), namesCommand)
-	return &text, shown
+	return &text, shown, nil
 }
 
 type answersSnapshot struct {
@@ -513,81 +362,132 @@ func answersSnapshotOf(value any) (*answersSnapshot, bool) {
 
 var answersFinalOutcomes = map[string]bool{"ran": true, "refused": true, "not_sent": true}
 
-func answerHasFinalOutcome(item any) bool {
-	outcome, ok := answerField(item, "command_outcome").(string)
-	return ok && answersFinalOutcomes[outcome]
+func answerHasFinalOutcome(item any) (bool, error) {
+	outcome := answerField(item, "command_outcome")
+	if outcome == hookkit.Undefined {
+		return false, nil
+	}
+	key, err := summaryText(outcome)
+	if err != nil {
+		return false, err
+	}
+	return answersFinalOutcomes[key], nil
 }
 
-func answersPrintedTargeted(snapshot *answersSnapshot) []any {
-	printed := map[string]bool{}
-	for _, shown := range snapshot.shown {
-		printed[answerIdentityKey(shown)] = true
+func answersKeys(values []any) (map[string]bool, error) {
+	keys := map[string]bool{}
+	for _, value := range values {
+		key, err := answerIdentityKey(value)
+		if err != nil {
+			return nil, err
+		}
+		keys[key] = true
+	}
+	return keys, nil
+}
+
+func answersPrintedTargeted(snapshot *answersSnapshot) ([]any, error) {
+	printed, err := answersKeys(snapshot.shown)
+	if err != nil {
+		return nil, err
 	}
 	var out []any
 	for _, item := range snapshot.items {
-		if printed[answerIdentityKey(item)] && answerField(item, "targeted") == true {
+		key, err := answerIdentityKey(item)
+		if err != nil {
+			return nil, err
+		}
+		if printed[key] && answerField(item, "targeted") == true {
 			out = append(out, item)
 		}
 	}
-	return out
+	return out, nil
 }
 
-func answersTakesFilter(read answersRead, taken map[string]bool) answersRead {
+func answersTakesFilter(read answersRead, taken func(position int, item any) bool) (answersRead, error) {
 	snapshot := read.snapshot
 	if snapshot == nil {
-		return read
+		return read, nil
+	}
+	printed, err := answersPrintedTargeted(snapshot)
+	if err != nil {
+		return read, err
 	}
 	held := map[string]bool{}
-	for _, item := range answersPrintedTargeted(snapshot) {
-		id, isString := answerField(item, "id").(string)
-		if (isString && taken[id]) || answerHasFinalOutcome(item) {
+	for position, item := range printed {
+		if taken(position, item) {
 			continue
 		}
-		held[answerIdentityKey(item)] = true
+		final, err := answerHasFinalOutcome(item)
+		if err != nil {
+			return read, err
+		}
+		if !final {
+			key, _ := answerIdentityKey(item)
+			held[key] = true
+		}
 	}
 	if len(held) == 0 {
-		return read
+		return read, nil
+	}
+	isHeld := func(value any) bool {
+		key, _ := answerIdentityKey(value)
+		return held[key]
 	}
 	options := snapshot.options
-	inWindow := answersInWindow(snapshot.items, options.now())
+	inWindow, err := answersInWindow(snapshot.items, options.now())
+	if err != nil {
+		return read, err
+	}
 	leftOut := answersListedCount(snapshot.items, inWindow, options.total()) - float64(len(snapshot.shown))
-	shownKeys := map[string]bool{}
-	for _, shown := range snapshot.shown {
-		shownKeys[answerIdentityKey(shown)] = true
+	shownKeys, err := answersKeys(snapshot.shown)
+	if err != nil {
+		return read, err
 	}
 	var blocks []string
 	for _, item := range inWindow {
-		if shownKeys[answerIdentityKey(item)] && !held[answerIdentityKey(item)] {
-			blocks = append(blocks, answersRenderItem(item, options.asOf()))
+		key, _ := answerIdentityKey(item)
+		if !shownKeys[key] || held[key] {
+			continue
 		}
+		block, err := answersRenderItem(item, options.asOf())
+		if err != nil {
+			return read, err
+		}
+		blocks = append(blocks, block)
+	}
+	items := []any{}
+	for _, item := range snapshot.items {
+		if !isHeld(item) {
+			items = append(items, item)
+		}
+	}
+	kept := hookkit.Object{}
+	for _, f := range options.object {
+		if f.Key == "total" && f.Value != hookkit.Undefined {
+			total, err := summaryNumber(f.Value)
+			if err != nil {
+				return read, err
+			}
+			f.Value = math.Max(0, total-float64(len(held)))
+		}
+		kept = append(kept, f)
 	}
 	var text *string
 	if len(blocks) > 0 || leftOut != 0 {
 		rendered := answersListText(options.header(), blocks, leftOut, !options.withoutCommand())
 		text = &rendered
 	}
-	var items []any
-	for _, item := range snapshot.items {
-		if !held[answerIdentityKey(item)] {
-			items = append(items, item)
-		}
+	if err := answersWordsCheck(items, options.now()); err != nil {
+		return read, err
 	}
-	kept := hookkit.Object{}
-	for _, f := range options.object {
-		if f.Key == "total" {
-			if total, ok := f.Value.(float64); ok {
-				f.Value = math.Max(0, total-float64(len(held)))
-			}
-		}
-		kept = append(kept, f)
-	}
-	var shown []any
+	shown := []any{}
 	for _, s := range snapshot.shown {
-		if !held[answerIdentityKey(s)] {
+		if !isHeld(s) {
 			shown = append(shown, s)
 		}
 	}
 	read.text = answersTextOrFailure(text, read.reason, options)
 	read.snapshot = &answersSnapshot{items: items, options: answersOptions{object: kept}, shown: shown}
-	return read
+	return read, nil
 }

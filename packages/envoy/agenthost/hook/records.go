@@ -24,18 +24,18 @@ func recordsCodexFile(directory, session string) (string, error) {
 	return filepath.Join(directory, "codex-host-records", session+".jsonl"), nil
 }
 
-func recordsClaudeTakes(run *Run, configDir, session string) (map[string]bool, error) {
+func recordsClaudeTakes(run *Run, configDir, session string) (map[string]bool, int, error) {
 	if !takesClaudeSession.MatchString(session) {
-		return map[string]bool{}, nil
+		return map[string]bool{}, 0, nil
 	}
 	return recordsTakenFile(takesResolve(run, configDir, "envoy-host-records-"+session+".ndjson"), session)
 }
 
-func recordsTakenFile(file, session string) (map[string]bool, error) {
+func recordsTakenFile(file, session string) (map[string]bool, int, error) {
 	text, err := takesReadFile(file)
 	if err != nil {
 		if !hookkit.HasErrnoCode(err, "ENOENT") {
-			return nil, err
+			return nil, 1, err
 		}
 		text = ""
 	}
@@ -46,18 +46,18 @@ func recordsTakenFile(file, session string) (map[string]bool, error) {
 		if err != nil {
 			failure := hookkit.NodeError(err, "lstat", lock, "")
 			if hookkit.HasErrnoCode(failure, "ENOENT") {
-				return map[string]bool{}, nil
+				return map[string]bool{}, 2, nil
 			}
-			return nil, failure
+			return nil, 2, failure
 		}
 		if info.Size() > 0 {
-			return nil, errors.New("the host records are missing")
+			return nil, 2, errors.New("the host records are missing")
 		}
-		return map[string]bool{}, nil
+		return map[string]bool{}, 2, nil
 	}
 	completions, err := recordsProject(session, lines)
 	if err != nil {
-		return nil, err
+		return nil, 1, err
 	}
 	taken := map[string]bool{}
 	for _, completion := range completions {
@@ -65,7 +65,7 @@ func recordsTakenFile(file, session string) (map[string]bool, error) {
 			taken[completion.person] = true
 		}
 	}
-	return taken, nil
+	return taken, 1, nil
 }
 
 func recordsLines(text string) []string {

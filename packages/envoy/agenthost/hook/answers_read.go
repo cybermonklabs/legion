@@ -27,6 +27,8 @@ type answersRead struct {
 	reason   *string
 	notice   *string
 	snapshot *answersSnapshot
+	pending  bool
+	err      error
 }
 
 type answersCache struct {
@@ -201,7 +203,8 @@ func (p *answersProcess) carry(cache *answersCache, reason string, noRoute bool,
 	if cache != nil {
 		asOf = cache.asOf
 	}
-	options := hookkit.Object{{Key: "now", Value: p.windowEnd(asOf)}}
+	now := p.windowEnd(asOf)
+	options := hookkit.Object{{Key: "now", Value: now}}
 	if cache != nil {
 		options = append(options,
 			hookkit.Field{Key: "total", Value: cache.total},
@@ -216,7 +219,11 @@ func (p *answersProcess) carry(cache *answersCache, reason string, noRoute bool,
 	var text *string
 	if cache != nil {
 		var shown []any
-		text, shown = answersRender(cache.items, answersOptions{object: options})
+		var err error
+		text, shown, err = answersRender(cache.items, answersOptions{object: options})
+		if err != nil {
+			return answersRead{err: err}
+		}
 		if includeSnapshot {
 			read.snapshot = &answersSnapshot{items: cache.items, options: answersOptions{object: options}, shown: shown}
 		}
@@ -230,6 +237,9 @@ func (p *answersProcess) carry(cache *answersCache, reason string, noRoute bool,
 		read.text = &line
 		read.source = "failure"
 		return read
+	}
+	if err := answersWordsCheck(cache.items, now); err != nil {
+		return answersRead{err: err}
 	}
 	read.text = text
 	read.source = "cache"
@@ -273,7 +283,9 @@ func (p *answersProcess) readSessionAnswers(ctx context.Context, options answers
 		p.recordWait(options.deadlineMs, "answered")
 	case <-timer.C:
 		p.recordWait(options.deadlineMs, "deadline")
-		return p.carry(cache, "Dispatch did not answer within "+hookkit.FormatJSNumber(options.deadlineMs)+" ms", false, options.includeSnapshot)
+		read := p.carry(cache, "Dispatch did not answer within "+hookkit.FormatJSNumber(options.deadlineMs)+" ms", false, options.includeSnapshot)
+		read.pending = true
+		return read
 	}
 	switch {
 	case outcome.noRoute:
@@ -296,11 +308,18 @@ func (p *answersProcess) readSessionAnswers(ctx context.Context, options answers
 		return read
 	}
 	fresh := outcome.cache
-	renderOptions := hookkit.Object{{Key: "now", Value: p.windowEnd(fresh.asOf)}, {Key: "total", Value: fresh.total}}
+	now := p.windowEnd(fresh.asOf)
+	renderOptions := hookkit.Object{{Key: "now", Value: now}, {Key: "total", Value: fresh.total}}
 	if fresh.asOf != nil {
 		renderOptions = append(renderOptions, hookkit.Field{Key: "asOf", Value: *fresh.asOf})
 	}
-	text, shown := answersRender(fresh.items, answersOptions{object: renderOptions})
+	text, shown, err := answersRender(fresh.items, answersOptions{object: renderOptions})
+	if err != nil {
+		return answersRead{err: err}
+	}
+	if err := answersWordsCheck(fresh.items, now); err != nil {
+		return answersRead{err: err}
+	}
 	read := answersRead{text: text, source: "fresh"}
 	if options.includeSnapshot {
 		read.snapshot = &answersSnapshot{items: fresh.items, options: answersOptions{object: renderOptions}, shown: shown}

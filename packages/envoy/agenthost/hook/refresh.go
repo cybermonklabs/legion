@@ -122,6 +122,9 @@ func answersRefresh(ctx context.Context, run *Run, session, cwd string) error {
 		deadlineMs:      refreshReadMs,
 		includeSnapshot: true,
 	})
+	if read.err != nil {
+		return read.err
+	}
 	wg.Wait()
 	defer process.close()
 	outcome := hookkit.Object{

@@ -1,0 +1,168 @@
+{
+  "name": "takes-order-codex-invalid-session",
+  "hook": "answers",
+  "host": "codex",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "answers",
+    "--host",
+    "codex"
+  ],
+  "stdin": "{\"session_id\": \"a:b\", \"cwd\": \"${ROOT}/work\", \"hook_event_name\": \"SessionStart\", \"source\": \"resume\"}",
+  "env": {
+    "DISPATCH_STATE_DIR": "${ROOT}/state",
+    "DISPATCH_TOKEN": "dsp_parity_token_0123456789",
+    "DISPATCH_URL": "${DISPATCH_URL}",
+    "PLUGIN_DATA": "${ROOT}/pd"
+  },
+  "files": [
+    {
+      "path": "pd/turns/a%3Ab.taken/t1.taken",
+      "text": "malformed",
+      "mode": "0600"
+    },
+    {
+      "path": "pd/turns/a%3Ab.json",
+      "text": "not JSON",
+      "mode": "0600"
+    }
+  ],
+  "dispatch": [
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/a%3Ab/answers",
+      "query": "max_chars=8000&command_outcomes=true&targeted_comments=true",
+      "status": 200,
+      "headers": {
+        "Dispatch-As-Of": "2026-12-31T12:00:00.000000Z"
+      },
+      "body": {
+        "session_id": "a:b",
+        "since": "2026-12-28T12:00:00.000Z",
+        "total": 2,
+        "items": [
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "t1",
+            "at": "2026-12-31T11:58:00.000Z",
+            "text": "t1",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "u1",
+            "at": "2026-12-31T11:57:00.000Z",
+            "text": "u1",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": false
+          }
+        ]
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/a%3Ab/answers",
+      "status": 200,
+      "headers": {
+        "Dispatch-As-Of": "2026-12-31T12:00:00.000000Z"
+      },
+      "body": {
+        "session_id": "a:b",
+        "since": "2026-12-28T12:00:00.000Z",
+        "total": 2,
+        "items": [
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "t1",
+            "at": "2026-12-31T11:58:00.000Z",
+            "text": "t1",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "u1",
+            "at": "2026-12-31T11:57:00.000Z",
+            "text": "u1",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": false
+          }
+        ]
+      }
+    }
+  ],
+  "requestHeaders": [
+    "Accept",
+    "User-Agent"
+  ],
+  "normalize": [
+    {
+      "pattern": "re:since=\\d{4}-\\d{2}-\\d{2}T\\d{2}%3A\\d{2}%3A\\d{2}\\.\\d{3}Z",
+      "replace": "since=SINCE"
+    },
+    {
+      "pattern": "re:\"read_at\":\"\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z\"",
+      "replace": "\"read_at\":\"READ_AT\""
+    }
+  ],
+  "note": "A Codex session id that is not a word (a:b): the records path throws before any read ends, so the takes line comes first, and the marker and turns-file reads it has started end after the hook has exited, so their damaged lines never print.",
+  "recorded": {
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"[Dispatch: what people wrote to this session in the last 72 hours, newest first, word for word. Reference, not a new request.]\\n\\n2026-12-31T11:57:00.000Z · user person@example.com · sent you a message\\nDirect message u1, on no issue\\nu1\"}}",
+    "stderr": "envoy: could not read message takes; targeted messages without a final command outcome left out — Codex host records require a valid session id\n",
+    "exit": 0,
+    "files": {},
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/v1/agents/a%3Ab/answers",
+        "query": "max_chars=8000&command_outcomes=true&targeted_comments=true",
+        "headers": {
+          "Accept": "application/json",
+          "Authorization": "Bearer dsp_parity_token_0123456789",
+          "User-Agent": "claude-envoy-hooks/1.0.0"
+        },
+        "matched": true
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/agents/a%3Ab/answers",
+        "query": "since=SINCE&max_chars=8000&command_outcomes=true&targeted_comments=true",
+        "headers": {
+          "Accept": "application/json",
+          "Authorization": "Bearer dsp_parity_token_0123456789",
+          "User-Agent": "claude-envoy-hooks/1.0.0"
+        },
+        "matched": true
+      }
+    ]
+  }
+}

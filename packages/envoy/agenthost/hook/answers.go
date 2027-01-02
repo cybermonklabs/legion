@@ -126,6 +126,9 @@ func answersHook(ctx context.Context, run *Run, process *answersProcess, timing 
 	}
 	directory := run.projectDirectory(run.cwdOr(cwd))
 	message := answersMessage(ctx, run, process, timing, session, directory, by)
+	if message.err != nil {
+		return message.err
+	}
 	if message.notice != nil {
 		run.Err("envoy: " + *message.notice + "\n")
 	}
@@ -256,37 +259,87 @@ func answersRecoverSnapshot(run *Run, text, session, url string, reason *string)
 	}
 	withoutCommand := reason != nil && (*reason == noAnswersRouteReason || *reason == noAnswersRouteReason+".")
 	options = append(options, hookkit.Field{Key: "withoutCommand", Value: withoutCommand})
-	rendered, shown := answersRender(cache.items, answersOptions{object: options})
-	if rendered == nil || *rendered != text {
+	rendered, shown, err := answersRender(cache.items, answersOptions{object: options})
+	if err != nil || rendered == nil || *rendered != text {
 		return nil
 	}
 	return &answersSnapshot{items: cache.items, options: answersOptions{object: options}, shown: shown}
 }
 
 func answersAfterTakes(run *Run, read answersRead, session string) answersRead {
-	if read.snapshot == nil {
+	if read.err != nil || read.snapshot == nil {
 		return read
 	}
-	var candidates []string
-	seen := map[string]bool{}
-	found := false
-	for _, item := range answersPrintedTargeted(read.snapshot) {
-		if answerHasFinalOutcome(item) {
+	printed, err := answersPrintedTargeted(read.snapshot)
+	if err != nil {
+		return answersRead{err: err}
+	}
+	var candidates []any
+	var owners []int
+	for position, item := range printed {
+		final, err := answerHasFinalOutcome(item)
+		if err != nil {
+			return answersRead{err: err}
+		}
+		if final {
 			continue
 		}
-		found = true
-		if id, ok := answerField(item, "id").(string); ok && !seen[id] {
-			seen[id] = true
+		if id := answerField(item, "id"); !answersCandidate(candidates, id) {
 			candidates = append(candidates, id)
+			owners = append(owners, position)
 		}
 	}
-	if !found {
+	if len(candidates) == 0 {
 		return read
 	}
-	taken, err := takenMessages(run, session, candidates)
-	if err != nil {
-		run.Err("envoy: could not read message takes; targeted messages without a final command outcome left out — " + run.Held.MessageFor(err) + "\n")
-		taken = map[string]bool{}
+	takes := takenMessages(run, session, candidates)
+	taken := func(int, any) bool { return false }
+	if takes.err != nil {
+		takes.print(run, func(at takesStep) bool { return at.before(takes.failed) })
+		run.Err("envoy: could not read message takes; targeted messages without a final command outcome left out — " + run.Held.MessageFor(takes.err) + "\n")
+		if read.pending {
+			takes.print(run, func(at takesStep) bool { return !at.before(takes.failed) })
+		}
+	} else {
+		takes.print(run, func(takesStep) bool { return true })
+		taken = answersTaken(takes, candidates, owners)
 	}
-	return answersTakesFilter(read, taken)
+	filtered, err := answersTakesFilter(read, taken)
+	if err != nil {
+		return answersRead{err: err}
+	}
+	return filtered
+}
+
+func answersCandidate(candidates []any, id any) bool {
+	for _, candidate := range candidates {
+		if jsStrictEqual(candidate, id) {
+			return true
+		}
+	}
+	return false
+}
+
+func answersTaken(takes *takesRead, candidates []any, owners []int) func(int, any) bool {
+	positions := map[int]bool{}
+	var values []any
+	for _, index := range takes.marked {
+		switch candidates[index].(type) {
+		case string:
+		case hookkit.Object, []any:
+			positions[owners[index]] = true
+		default:
+			values = append(values, candidates[index])
+		}
+	}
+	return func(position int, item any) bool {
+		switch id := answerField(item, "id").(type) {
+		case string:
+			return takes.ids[id]
+		case hookkit.Object, []any:
+			return positions[position]
+		default:
+			return answersCandidate(values, id)
+		}
+	}
 }

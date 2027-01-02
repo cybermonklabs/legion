@@ -124,13 +124,36 @@ func takesTestFailure(t *testing.T, err error, want string) {
 	}
 }
 
+func takesTestCandidates(ids []string) []any {
+	candidates := make([]any, len(ids))
+	for i, id := range ids {
+		candidates[i] = id
+	}
+	return candidates
+}
+
+func takesTestMarked(run *Run, directory, session string, ids []string) ([]string, error) {
+	marked, _, err := takesMarked(&takesLog{run: run}, directory, session, takesTestCandidates(ids))
+	var taken []string
+	for _, index := range marked {
+		taken = append(taken, ids[index])
+	}
+	return taken, err
+}
+
+func takesTestTaken(run *Run, session string, ids []string) (map[string]bool, error) {
+	takes := takenMessages(run, session, takesTestCandidates(ids))
+	takes.print(run, func(at takesStep) bool { return takes.err == nil || at.before(takes.failed) })
+	return takes.ids, takes.err
+}
+
 func TestTurnFileRowsAndDamageAsUserTurnStateReadsThem(t *testing.T) {
 	for _, c := range takesTurnCases {
 		t.Run(c.name, func(t *testing.T) {
 			run, stderr := takesTestRun(t, Claude, nil)
 			file := takesTurnsFile(t.TempDir(), "S")
 			takesTestWrite(t, file, c.content, 0o600)
-			ids, err := takesLegacyRows(run, file)
+			ids, err := takesLegacyRows(&takesLog{run: run}, file)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -142,7 +165,7 @@ func TestTurnFileRowsAndDamageAsUserTurnStateReadsThem(t *testing.T) {
 				t.Errorf("stderr\n got %q\nwant %q", stderr.String(), want)
 			}
 			stderr.Reset()
-			if _, err := takesLegacyRows(run, file); err != nil || stderr.Len() != 0 {
+			if _, err := takesLegacyRows(&takesLog{run: run}, file); err != nil || stderr.Len() != 0 {
 				t.Errorf("a second read wrote %q (error %v); the log names a file once", stderr.String(), err)
 			}
 		})
@@ -151,7 +174,7 @@ func TestTurnFileRowsAndDamageAsUserTurnStateReadsThem(t *testing.T) {
 
 func TestTurnFileMissingReadsAsNoRows(t *testing.T) {
 	run, stderr := takesTestRun(t, Claude, nil)
-	ids, err := takesLegacyRows(run, takesTurnsFile(t.TempDir(), "S"))
+	ids, err := takesLegacyRows(&takesLog{run: run}, takesTurnsFile(t.TempDir(), "S"))
 	if err != nil || len(ids) != 0 || stderr.Len() != 0 {
 		t.Fatalf("ids %q, error %v, stderr %q", ids, err, stderr.String())
 	}
@@ -172,27 +195,27 @@ func TestTurnFileThatCannotBeReadIsAFailure(t *testing.T) {
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	_, err := takesLegacyRows(run, directory)
+	_, err := takesLegacyRows(&takesLog{run: run}, directory)
 	takesTestFailure(t, err, directory+" cannot be read: EISDIR: illegal operation on a directory, read")
 
 	if os.Geteuid() != 0 {
 		locked := filepath.Join(root, "locked", "S.json")
 		takesTestWrite(t, locked, "{}", 0)
-		_, err = takesLegacyRows(run, locked)
+		_, err = takesLegacyRows(&takesLog{run: run}, locked)
 		takesTestFailure(t, err, locked+" cannot be read: EACCES: permission denied, open '"+locked+"'")
 	}
 
 	blocker := filepath.Join(root, "blocker")
 	takesTestWrite(t, blocker, "", 0o600)
 	under := filepath.Join(blocker, "S.json")
-	_, err = takesLegacyRows(run, under)
+	_, err = takesLegacyRows(&takesLog{run: run}, under)
 	takesTestFailure(t, err, under+" cannot be read: ENOTDIR: not a directory, open '"+under+"'")
 }
 
 func TestTakeMarkersUsePrivateFilesAndEncodeBothIdsWithoutPathTraversal(t *testing.T) {
 	run, stderr := takesTestRun(t, Claude, nil)
 	directory := t.TempDir()
-	taken, err := takesMarked(run, directory, "missing", []string{"absent"})
+	taken, err := takesTestMarked(run, directory, "missing", []string{"absent"})
 	if err != nil || len(taken) != 0 {
 		t.Fatalf("taken %q, error %v", taken, err)
 	}
@@ -202,7 +225,7 @@ func TestTakeMarkersUsePrivateFilesAndEncodeBothIdsWithoutPathTraversal(t *testi
 	}
 	takesTestWrite(t, filepath.Join(markers, "..%2Fm.taken"), "", 0o600)
 	takesTestWrite(t, filepath.Join(markers, "broken.taken"), "not an empty marker", 0o600)
-	taken, err = takesMarked(run, directory, "../a", []string{"../m", "broken", "absent"})
+	taken, err = takesTestMarked(run, directory, "../a", []string{"../m", "broken", "absent"})
 	if err != nil || takesTestSet(taken) != takesTestSet([]string{"../m"}) {
 		t.Fatalf("taken %q, error %v", taken, err)
 	}
@@ -214,7 +237,7 @@ func TestTakeMarkersUsePrivateFilesAndEncodeBothIdsWithoutPathTraversal(t *testi
 	if err := os.Mkdir(unread, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	_, err = takesMarked(run, directory, "../a", []string{"../m", "unread"})
+	_, err = takesTestMarked(run, directory, "../a", []string{"../m", "unread"})
 	takesTestFailure(t, err, "the take marker "+unread+" cannot be read")
 }
 
@@ -263,7 +286,7 @@ func TestTakeMarkerFiles(t *testing.T) {
 				}
 				takesTestWrite(t, file, m.content, m.mode)
 			}
-			taken, err := takesMarked(run, directory, c.session, c.ids)
+			taken, err := takesTestMarked(run, directory, c.session, c.ids)
 			if c.failure != "" {
 				takesTestFailure(t, err, strings.ReplaceAll(c.failure, "<M>", markers))
 			} else if err != nil || takesTestSet(taken) != takesTestSet(c.taken) {
@@ -281,7 +304,7 @@ func TestTakeMarkersUnderAFileAreAFailure(t *testing.T) {
 	directory := t.TempDir()
 	markers := takesMarkersDirectory(directory, "S")
 	takesTestWrite(t, markers, "", 0o600)
-	_, err := takesMarked(run, directory, "S", []string{"t1"})
+	_, err := takesTestMarked(run, directory, "S", []string{"t1"})
 	takesTestFailure(t, err, "ENOTDIR: not a directory, lstat '"+filepath.Join(markers, "t1.taken")+"'")
 }
 
@@ -291,7 +314,7 @@ func TestTakenMessagesUnionOfMarkersLegacyRowsAndHostRecords(t *testing.T) {
 	takesTestWrite(t, filepath.Join(takesMarkersDirectory(data, "S"), "t1.taken"), "", 0o600)
 	takesTestWrite(t, takesTurnsFile(data, "S"), `{"handled":["t4#1"],"commands":[["t4#1","answered"]],"rows":[{"row":"r","message_id":"t2"}]}`, 0o600)
 	takesTestWrite(t, filepath.Join(config, "envoy-host-records-S.ndjson"), recordsTestCompletion("S", "c1", "p3", recordsTestAnswered), 0o600)
-	taken, err := takenMessages(run, "S", []string{"t1", "t2", "p3", "t4", "t5"})
+	taken, err := takesTestTaken(run, "S", []string{"t1", "t2", "p3", "t4", "t5"})
 	if err != nil || takesTestKeys(taken) != takesTestSet([]string{"t1", "t2", "p3"}) || stderr.Len() != 0 {
 		t.Fatalf("taken %s, error %v, stderr %q", takesTestKeys(taken), err, stderr.String())
 	}
@@ -349,7 +372,7 @@ func TestTakenMessagesFailures(t *testing.T) {
 			failure: "Codex host records require a valid session id",
 		},
 		{
-			name: "the markers' failure comes first, and the damaged turns file still tells", host: Claude, session: "S",
+			name: "takes-order-marker-fail: the markers' failure comes first, and the damaged turns file read after it does not tell", host: Claude, session: "S",
 			env: func(data, config, _ string) map[string]string {
 				return map[string]string{"CLAUDE_PLUGIN_DATA": data, "CLAUDE_CONFIG_DIR": config}
 			},
@@ -361,8 +384,33 @@ func TestTakenMessagesFailures(t *testing.T) {
 				takesTestWrite(t, filepath.Join(config, "envoy-host-records-S.ndjson"), "{bad}\n", 0o600)
 			},
 			ids:     []string{"t1"},
-			stderr:  "envoy: <D>/turns/S.json is damaged, so it counts as missing — JSON Parse error: Unexpected identifier \"not\"\n",
 			failure: "the take marker <D>/turns/S.taken/t1.taken cannot be read",
+		},
+		{
+			name: "the damaged turns file tells before the host records' failure", host: Claude, session: "S",
+			env: func(data, config, _ string) map[string]string {
+				return map[string]string{"CLAUDE_PLUGIN_DATA": data, "CLAUDE_CONFIG_DIR": config}
+			},
+			files: func(t *testing.T, data, config, _ string) {
+				takesTestWrite(t, takesTurnsFile(data, "S"), "not JSON", 0o600)
+				takesTestWrite(t, filepath.Join(config, "envoy-host-records-S.ndjson"), "{bad}\n", 0o600)
+			},
+			ids:     []string{"t1"},
+			stderr:  "envoy: <D>/turns/S.json is damaged, so it counts as missing — JSON Parse error: Unexpected identifier \"not\"\n",
+			failure: "Invalid complete host record JSON",
+		},
+		{
+			name: "takes-order-no-failure: the turns file reads before a marker's contents", host: Claude, session: "S",
+			env: func(data, config, _ string) map[string]string {
+				return map[string]string{"CLAUDE_PLUGIN_DATA": data, "CLAUDE_CONFIG_DIR": config}
+			},
+			files: func(t *testing.T, data, _, _ string) {
+				takesTestWrite(t, filepath.Join(takesMarkersDirectory(data, "S"), "t1.taken"), "x", 0o600)
+				takesTestWrite(t, takesTurnsFile(data, "S"), "not JSON", 0o600)
+			},
+			ids: []string{"t1"},
+			stderr: "envoy: <D>/turns/S.json is damaged, so it counts as missing — JSON Parse error: Unexpected identifier \"not\"\n" +
+				"envoy: <D>/turns/S.taken/t1.taken is damaged, so it counts as missing — a take marker is an empty file\n",
 		},
 		{
 			name: "the host records' failure when the rest read", host: Claude, session: "S",
@@ -403,7 +451,7 @@ func TestTakenMessagesFailures(t *testing.T) {
 			if c.files != nil {
 				c.files(t, data, config, home)
 			}
-			taken, err := takenMessages(run, c.session, c.ids)
+			taken, err := takesTestTaken(run, c.session, c.ids)
 			if c.failure != "" {
 				takesTestFailure(t, err, strings.ReplaceAll(c.failure, "<D>", data))
 			} else if err != nil || takesTestKeys(taken) != takesTestSet(c.taken) {
@@ -422,7 +470,7 @@ func TestTakeDamageLineWithholdsHeldSecrets(t *testing.T) {
 	run.Held.Hold(secret)
 	file := takesTurnsFile(filepath.Join(t.TempDir(), secret), "S")
 	takesTestWrite(t, file, "[]", 0o600)
-	if _, err := takesLegacyRows(run, file); err != nil {
+	if _, err := takesLegacyRows(&takesLog{run: run}, file); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(stderr.String(), secret) || !strings.Contains(stderr.String(), hookkit.Withheld) {
