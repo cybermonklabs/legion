@@ -20,15 +20,16 @@ import "github.com/sjawhar/envoy/internal/dispatch/access"
 // index probes per root: the person's roots (comments_direct_roots), the replies of one root's
 // thread, every one stored against the root (comments_reply_to), the person's marks on their
 // conversations (user_threads_conversations, and user_threads_uncovered for the few dismissals that
-// leave a reply out) and the session's marks.
+// leave a reply out), the session's marks and the replies read by id.
 //
 // The definition of "a reply this login has not read in this session" is the one that the Agents
 // page's New replies badge (agentStatesQuery, api/inbox/agent_states.go) and the conversation window
 // read: a session's own reply under a root this person wrote to that session, newer than the
 // latest of their read mark and their Clear (user_agents) and the time up to which they read the
-// conversation (user_threads). The reads here ask that question of one root at a time, and the badge
-// asks it of every agent at once, so the two can differ in what they cost and not in what they mean.
-// UnreadReply spells it for the reads here and for the window.
+// conversation (user_threads), and not one they have read by its id (user_agent_reply_read). The
+// reads here ask that question of one root at a time, and the badge asks it of every agent at once,
+// so the two can differ in what they cost and not in what they mean. UnreadReply spells it for the
+// reads here and for the window.
 //
 // Parameters are unreadDirectRepliesArgs (api/inbox/replies.go): $1 and $2 both hold the person's
 // canonical login. The first free one is
