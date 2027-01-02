@@ -714,7 +714,7 @@ func (a *AgentListener) refreshGoingRow(ctx context.Context, req agentwire.CallR
 		return refusal
 	}
 	plan.State = "waiting"
-	plan.Rows[index].State, plan.Rows[index].Observation = "waiting", before
+	plan.Rows[index].State, plan.Rows[index].Observation, plan.Rows[index].ChangedSinceApproval = "waiting", before, true
 	if review := plan.Rows[index].Review; review != nil && review.Outcome == goingplan.ReviewPassed {
 		reason, err := Of(a.S).autoReviewHolds(ctx, tx, plan.Rows[index], model.CanonicalLogin(caller.Actor.ID))
 		if err != nil {
