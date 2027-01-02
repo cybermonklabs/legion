@@ -1,0 +1,20 @@
+#21562 stands at the new head @HEAD@. It joins `main` up to @JOINED@ and answers the conflict with #11493 (every plain-text post is a comment).
+
+One commit since 7f20ac9355dd, the join. Files changed by hand:
+
+CODE THAT RUNS, in `store`:
+- `migrations/20270102011700_events_deployed_not_judged.up.sql`: main's function of `20270102002800_comment_act_tables` without `issue.deployed`. The down file is that function unchanged. Our number stays, since it comes after main's.
+- `row_security_comment_acts.go`: `judgedBeforeCommentActs()` takes the event types from before our migration, so it still holds `issue.deployed`. `judgedWithDeployed()` moved here from `row_security_deployed_ended.go`. The registry that runs is still the newest one: with `comment.accepted` and `comment.withdrawn`, without `issue.deployed`.
+
+Generator for the tests alone (`testhooks`), in `store`:
+- `row_security_comment_acts_migrations.go`: 002800 renders the registry from before our migration (`contentBeforeDeployedEnded`).
+- `row_security_deployed_ended.go`: that registry.
+- `row_security_migrations.go`: exactly main's file now.
+
+Tests and one lint file, main's text plus our lines:
+- `store/row_security_generated_functions_test.go`: our migration is the last step.
+- `store/row_security_row_orders_test.go`: without `delivery_pull_requests`.
+- `routes/api_v1_end_test.go`: main's first row, and our settings row.
+- `checks/subject-order/depguard.yml`: without `delivery/linearhistory`.
+
+@BUILD@

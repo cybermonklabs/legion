@@ -1,0 +1,10 @@
+packages/envoy/checks/subject-order/depguard.yml=/legion/scratch/tmp/rec/r37/depguard.yml.new
+packages/envoy/internal/dispatch/routes/api_v1_end_test.go=/legion/scratch/tmp/rec/r37/api_v1_end_test.go.new
+packages/envoy/internal/dispatch/store/row_security_generated_functions_test.go=/legion/scratch/tmp/rec/r37/row_security_generated_functions_test.go.new
+packages/envoy/internal/dispatch/store/row_security_row_orders_test.go=/legion/scratch/tmp/rec/r37/row_security_row_orders_test.go.new
+packages/envoy/internal/dispatch/store/row_security_migrations.go=/legion/scratch/tmp/rec/r37/row_security_migrations.go.new
+packages/envoy/internal/dispatch/store/row_security_comment_acts.go=/legion/scratch/tmp/rec/r37/row_security_comment_acts.go.new
+packages/envoy/internal/dispatch/store/row_security_comment_acts_migrations.go=/legion/scratch/tmp/rec/r37/row_security_comment_acts_migrations.go.new
+packages/envoy/internal/dispatch/store/row_security_deployed_ended.go=/legion/scratch/tmp/rec/r37/row_security_deployed_ended.go.new
+packages/envoy/internal/dispatch/store/migrations/20270102011700_events_deployed_not_judged.up.sql=/legion/scratch/tmp/rec/r37/dep.up.sql.new
+packages/envoy/internal/dispatch/store/migrations/20270102011700_events_deployed_not_judged.down.sql=/legion/scratch/tmp/rec/r37/dep.down.sql.new
