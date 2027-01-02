@@ -1436,6 +1436,7 @@ test("Pin issue keeps the focus while the pin write runs", async () => {
   try {
     const name = "Pin issue";
     await pressHeld(view.user, view.q.getByRole("button", { name }), {
+      busy: { name: "Pinning issue…", words: "" },
       name,
       sent: () => view.putIssueState.mock.calls.length,
     });

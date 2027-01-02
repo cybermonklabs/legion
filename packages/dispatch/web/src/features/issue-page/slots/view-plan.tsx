@@ -12,6 +12,7 @@ import {
 import { useLocation } from "react-router-dom";
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
 import { artifactBlocksQuery, issueStepsQuery } from "../../../api/queries";
+import { useRowReads } from "../../issue/row-reads";
 import { newestRun, planRuns } from "../../plan/plan-runs";
 import { standsFailed } from "../../refs/reference-target";
 import { StepHistory, TaskSection } from "../../steps/StepsTab";
@@ -31,6 +32,7 @@ import { type PlanFailedRead, PlanFilterBody, type PlanReads } from "../plan-fil
 import { presetView } from "../presets";
 import type { SlotProps } from "../slot-props";
 import { blocksKey } from "../tree-read-state";
+import { treeReadKeys } from "../useIssueTree";
 import { useTellsAddressDrawn } from "./refused-reads";
 import type { ViewSlotProps } from "./stage";
 
@@ -44,6 +46,7 @@ export function ViewPlanSlot({
   const spec = primarySpec(issue);
   const address = issueAddress(route, search, hash, spec?.slug);
   const { failed: refusedLines, names, published, readsSettled, root } = useOutlineReads(issue);
+  useRowReads([...treeReadKeys(issue), issueStepsQuery(issue.key).queryKey]);
   const artifact = roleDocument(issue, "plan");
   const planId = artifact?.id;
   const planBlocks = useQuery({ ...artifactBlocksQuery(planId ?? ""), enabled: false });

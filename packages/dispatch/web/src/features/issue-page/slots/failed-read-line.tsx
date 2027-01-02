@@ -1,6 +1,7 @@
 import {
   createContext,
   type ReactNode,
+  type RefCallback,
   useCallback,
   useContext,
   useLayoutEffect,
@@ -42,6 +43,7 @@ export function useRetryFocus(following: string) {
 
 export interface FailedReadLineProps {
   error?: unknown;
+  errorControl?: RefCallback<HTMLElement>;
   failure?: number;
   message: string;
   onRetry: () => void;
@@ -53,6 +55,7 @@ export interface FailedReadLineProps {
 
 export function FailedReadLine({
   error,
+  errorControl,
   failure,
   message,
   onRetry,
@@ -64,6 +67,7 @@ export function FailedReadLine({
   const leaves = useContext(FailedLineLeaves);
   const retry = useReadButton({
     reads: [ownRead(retrying, error, stateNow)],
+    ref: errorControl,
     start: onRetry,
     words: { busy: RETRYING, idle: retryLabel },
   });

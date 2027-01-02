@@ -300,24 +300,24 @@ describe("load, failure, an older build and empty", () => {
       new DispatchQueryClient({ defaultOptions: { queries: { retryDelay: 0 } } })
     );
     const drawn = drawThreads(listPath, { client });
+    const line = () =>
+      screen.queryByText("Could not refresh this issue. Showing what was last loaded.");
     try {
       await waitFor(() => expect(rows().length).toBe(20));
       lost = true;
       await act(() => client.refetchQueries({ queryKey: commentThreadsQuery(KEY).queryKey }));
-      await screen.findByText(ANSWER_LINES.threads_unreadable);
+      await waitFor(() => expect(line()).not.toBeNull());
+      expect(rows().length).toBe(20);
+      expect(screen.queryByText(ANSWER_LINES.threads_unreadable)).toBeNull();
       lost = false;
       await user.click(
         screen.getByRole("button", { name: new RegExp(`^${DASHBOARD_WORDS.next_twenty}`) })
       );
       await waitFor(() => expect(rows().length).toBeGreaterThan(20));
-      expect(screen.queryByText(ANSWER_LINES.threads_unreadable)?.textContent).toBe(
-        ANSWER_LINES.threads_unreadable
-      );
+      expect(line()).not.toBeNull();
       const before = asked.length;
       await user.click(screen.getByRole("button", { name: CONTROL_LABELS.retry }));
-      await waitFor(() =>
-        expect(screen.queryByText(ANSWER_LINES.threads_unreadable) === null).toBe(true)
-      );
+      await waitFor(() => expect(line()).toBeNull());
       expect(asked.slice(before)).toEqual([undefined, first.before ?? undefined]);
       expect(rows().length).toBeGreaterThan(20);
     } finally {

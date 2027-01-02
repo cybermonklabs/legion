@@ -17,6 +17,8 @@ export default {
       history_not_refreshed: "Could not refresh the activity. Showing what was last loaded.",
       loading_older: "Loading older",
       steps_unreadable: "Could not load the steps.",
+      steps_not_refreshed: "Could not refresh the steps. Showing what was last loaded.",
+      handoffs_not_refreshed: "Could not refresh the handoffs. Showing what was last loaded.",
       loading_collaborators: "Loading collaborators…",
       collaborators_unreadable: "Couldn't load who worked this issue.",
       ask_thread_unreadable: "Could not load this question's edits and who it reaches.",

@@ -28,9 +28,8 @@ export function PinButton({
   if (tooltips && !inCard) {
     return (
       <ToggleIconButton
-        aria-description={busy}
         icon="pin"
-        label={label}
+        label={busy ?? label}
         pressed={pinned}
         quiet={quiet}
         title={busy ?? title ?? label}
@@ -43,8 +42,7 @@ export function PinButton({
     : `${pageLineBorder} ${pageMutedText}`;
   return (
     <button
-      aria-description={busy}
-      aria-label={label}
+      aria-label={busy ?? label}
       className={
         inCard
           ? tooltips
