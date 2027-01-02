@@ -1,6 +1,6 @@
-**Red, and not from this change.** At `f91ba5ddd16b`, `ci` failed in six targets:
-- `check_biome_tree_daemon`, `_dispatch_server`, `_envoy` and `_rest`: no file with a format error is one that this change edits. #22295 clears such errors on `main`.
-- `dispatch_issue_rls_previous_test`: @@RLS@@
-- `smoke_role_takeover_handbacks`: @@SMOKE@@
+**Red tests.** At `f91ba5ddd16b`, `ci` failed in six targets:
+- `check_biome_tree_daemon`, `_dispatch_server`, `_envoy` and `_rest`: this change had added one line to `biome.json`, which makes `ci` check the whole tree, and `main`'s own tree has format errors. The line is gone, so `ci` checks the changed files alone.
+- `dispatch_issue_rls_previous_test`: not from this change. It failed the same way on another branch (run 53248761895), and #22390 repaired it on `main` at 05:07Z.
+- `smoke_role_takeover_handbacks`: "client did not re-register within 20s" in `ci`. It passed on the remote route at `8e33e5c32b1a`.
 
 On the remote route, `//scripts:composed_workflows_test` fails in `TestComposedWorkflowsLive/readers` and in the two `TestTaskWorkflowImportContinues…` tests. One cause is migration `20270101135900` of #20481, which refuses a database that an older Dispatch left. #22244 repairs that on `main`. `dispatch_twobuild_previous_test` failed in seven shards of a busy run, with "context deadline exceeded" in each message that I read, and passed in the run before.
