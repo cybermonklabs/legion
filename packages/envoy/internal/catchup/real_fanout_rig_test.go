@@ -9,6 +9,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -67,6 +68,13 @@ func mailHubForFanout(t *testing.T, started *hub) *mailHub {
 }
 
 func (h *mailHub) startsFanout(holds string) *realFanout {
+	h.t.Helper()
+	f := h.runsFanout(holds)
+	f.drawsItsLosses()
+	return f
+}
+
+func (h *mailHub) runsFanout(holds string) *realFanout {
 	t := h.t
 	t.Helper()
 	ctx := testnats.Context(t)
@@ -109,13 +117,18 @@ func (h *mailHub) startsFanout(holds string) *realFanout {
 		slices.Wait()
 	}
 	t.Cleanup(f.stops)
-	for store, stream := range lossStores {
-		h.losses[store] = testwait.Until(t, "fan-out to draw the loss value of the "+store, func() (native.FanoutLoss, bool) {
-			loss, _, err := f.states.ReadLoss(ctx, store)
-			return loss, err == nil && loss.StreamID == h.ids[stream]
+	return f
+}
+
+func (f *realFanout) drawsItsLosses() {
+	f.h.t.Helper()
+	lastDrawnFirst := []string{native.FanoutLossStoreMailboxes, native.FanoutLossStoreLog}
+	for _, store := range lastDrawnFirst {
+		f.h.losses[store] = testwait.Until(f.h.t, "fan-out to draw the loss value of the "+store, func() (native.FanoutLoss, bool) {
+			loss, _, err := f.states.ReadLoss(testnats.Context(f.h.t), store)
+			return loss, err == nil && loss.StreamID == f.h.ids[lossStores[store]]
 		})
 	}
-	return f
 }
 
 func (h *mailHub) makesFanoutsReaders() natsgo.JetStreamContext {
@@ -190,7 +203,7 @@ func (f *realFanout) stands(number uint64) {
 }
 
 func (f *realFanout) runs(ctx context.Context, number int) error {
-	cfg := slice.Config{Slice: number, RecordsID: f.records, PlaceEvery: fanoutTurn, RetryEvery: fanoutTurn}
+	cfg := slice.Config{Slice: number, RecordsID: f.records, PlaceEvery: fanoutTurn, RetryEvery: fanoutTurn, LossMargin: f.h.lossMargin}
 	history := oldlog.NewWalker(f.lists)
 	start, err := slice.Take(ctx, cfg, slice.Takeover{
 		Claim: f.claims, Kept: f.states, Look: f.looks, History: history, AnyEntry: f.log,
@@ -340,6 +353,13 @@ func (h *fullHub) losesAllThree(holds string, service runsAs) {
 	h.startsBoth(holds, service)
 }
 
+func besideInItsSlice(session string) (name string) {
+	for i := 0; name == "" || topology.FanoutSliceOf(name) != topology.FanoutSliceOf(session); i++ {
+		name = fmt.Sprintf("ses_beside%d", i)
+	}
+	return name
+}
+
 func (h *fullHub) play(name string, plays func(t *testing.T)) {
 	all := h.t
 	all.Run(name, func(t *testing.T) {
@@ -388,6 +408,17 @@ func (h *fullHub) logs(p posted) uint64 {
 func (h *fullHub) passesAll() {
 	h.t.Helper()
 	h.fanout.passes(h.lastNumber(), slices.Collect(maps.Keys(h.issues))...)
+}
+
+func (h *fullHub) awaitsCopy(session, text string) {
+	h.t.Helper()
+	testwait.Until(h.t, "fan-out to copy "+text+" for "+session, func() (int, bool) {
+		copies, err := testnats.StoredMessages(h.stored, native.MailboxStream)
+		require.NoError(h.t, err)
+		return len(copies), slices.ContainsFunc(copies, func(copied *natsgo.RawStreamMsg) bool {
+			return strings.HasPrefix(copied.Subject, native.SessionMailboxPrefix+session+".") && textOfMail.FindString(string(copied.Data)) == text
+		})
+	})
 }
 
 func (h *fullHub) comesBack(session string) {
