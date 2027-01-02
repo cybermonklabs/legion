@@ -402,7 +402,9 @@ func (s sender) trySend(t *testing.T, item contracts.Envelope) (native.RoleSendA
 		PublicationID: item.DedupeKey, Role: role.Role, Project: role.Project, Projects: []string{role.Project}, Envelope: envelope,
 		DeliveryMode: native.RoleDeliveryOrdinary, Authority: native.RoleRequestAuthority{Scope: &s.scope},
 	}, native.EncodeRoleSendRequest, native.DecodeRoleSendAnswer)
-	require.NoError(t, err)
+	if err != nil {
+		return native.RoleSendAnswer{}, err
+	}
 	require.Equal(t, item.DedupeKey, answer.PublicationID)
 	return answer, nil
 }

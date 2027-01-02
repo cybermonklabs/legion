@@ -118,7 +118,7 @@ func shellHelpHeader(path string) bool {
 	case "scripts/daemon-contract.sh", "scripts/daemon-contract-entry.sh", "scripts/daemon-contract-order.sh",
 		"scripts/daemon-contract-convert.sh", "scripts/e2e/admission-pass-load.sh",
 		"scripts/e2e/with-managed-settings.sh", "packages/pi-legion/scripts/skill-scenarios/rig.sh",
-		"packages/envoy/loadtest/polls-limits.sh", "packages/envoy/loadtest/restart-step.sh", "packages/envoy/loadtest/run-series.sh",
+		"packages/envoy/loadtest/polls-limits.sh", "packages/envoy/loadtest/run-series.sh",
 		"packages/envoy/loadtest/run-step.sh", "packages/envoy/loadtest/stack.sh", "packages/envoy/loadtest/cluster/cluster.sh",
 		"packages/envoy/loadtest/job/continuation-run.sh",
 		"packages/envoy/loadtest/cluster/render-nats.sh":

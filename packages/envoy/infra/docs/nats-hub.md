@@ -2807,7 +2807,7 @@ A program that changes the text of the file writes the entry anew with `natslayo
 - On a hub with one, under the name that `hubfile.ConfigMapName` gives for the new text.
   The ConfigMap's name holds the hash of the text there, and `infra/hubfile` refuses a new text under the old name.
 
-**Before the component writes the entry on a stack,** run a release that knows it everywhere the hub's file is read: `barrier-read`, `step-read` and the legacy-subjects gate.
+**Before the component writes the entry on a stack,** run a release that knows it everywhere the hub's file is read: `barrier-read` and `step-read`.
 An older release refuses a file with the entry.
 
 **To show that every server runs the accounts of the file,** a program calls `natsproof.Compare`, or `natsproof.Prove` to keep the result.
@@ -3486,7 +3486,6 @@ With `loginJudge`, the hub's file says two more things:
 
 - Each tool that reads the hub's file is of a release that knows the judge's queue.
   On a hub with a level, an older `envoy-infra barrier-read` or `envoy-infra step-read` refuses the file.
-  An older `legacy-subjects-gate.sh` answers `UNKNOWN`, and its gate stays shut.
 
 **To turn it on or off,** set `loginJudge` and apply.
 The servers restart one after another, as they do for a level.

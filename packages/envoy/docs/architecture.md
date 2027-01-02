@@ -994,9 +994,9 @@ The role service then stores one notice for the sender, under the notice id that
 A session's notice goes on `notifications.envoy.notice.<project>.<session>`, with `_` as the project for a role that every session may see.
 A Legion daemon's goes on its stored notices, and Dispatch's on `notifications.envoy.kept.expired.<role>` (both below).
 
-`internal/rolenotice` renders the notice of a session, its dead letter (`rolenotice.ServiceDeadLetter`).
+`internal/rolenotice` renders the notice of a session, its dead letter (`rolenotice.DeadLetter`).
 It has no store, no clock and no network.
-The letter is from source `envoy` and names the message, the role, when Envoy kept and dropped the message, and why (`rolenotice.Drop`).
+The letter is from source `envoy` and names the message, the role, when Envoy kept and dropped the message, and why (`rolenotice.Notice.Refused`).
 Its event id and dedupe key are the ones that the role service chose at the send, and its trace id is `id.Keyed` of the event id, so one notice builds the same bytes every time.
 
 No dead letter gives the id of a session other than its reader, because the session that holds the role can be in a private project that the reader may not see.

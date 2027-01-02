@@ -78,25 +78,6 @@ harness_test(
     tags = ["block-network"],
 )
 
-tool_harness_test(
-    name = "legacy_subjects_gate_test",
-    size = "small",
-    src = "//bazel/sh:python-unittest.sh",
-    args = [
-        "packages/envoy/scripts",
-        "legacy_subjects_gate_test",
-    ],
-    data = [
-        "legacy_subjects_gate_test.py",
-        "lib/legacy-subjects-gate-callout-publishers.json",
-        "lib/legacy-subjects-gate-forms.jq",
-        "lib/legacy-subjects-gate-judge.jq",
-        "lib/legacy-subjects-gate-publishers.jq",
-    ],
-    tags = ["block-network"],
-    tools = ["jq"],
-)
-
 sh_binary(
     name = "e2e_local_runner",
     srcs = ["e2e-local-bazel.sh"],
@@ -299,12 +280,10 @@ exports_files(
     [
         "fixtures/pg-url.json",
         "lib/ca-policy.jq",
-        "lib/legacy-subjects-gate-callout-publishers.json",
     ],
     visibility = [
         "//packages/dispatch:__pkg__",
         "//packages/envoy/cmd/cipherd:__pkg__",
-        "//packages/envoy/internal/cipher/natscallout:__pkg__",
         "//packages/envoy/pgdsn:__pkg__",
     ],
 )
@@ -313,45 +292,6 @@ exports_files(
 exports_files(
     ["excerpt-writes.sh"],
     visibility = ["//packages/envoy/internal/dispatch/processes:__pkg__"],
-)
-
-_GATE_READER_GOLDENS = ["//packages/envoy/infra/core:testdata/authorization-%s.golden" % name for name in [
-    "callout",
-    "callout-before-timeout",
-    "callout-private",
-    "callout-private-before-timeout",
-    "containment",
-    "first-hold",
-    "first-hold-private",
-    "login-level-0",
-    "login-level-1",
-    "login-level-2",
-    "login-level-3",
-    "login-level-4",
-    "login-level-5",
-    "login-level-6",
-    "login-level-6-judge",
-    "login-level-7",
-    "login-level-8",
-    "login-level-9",
-    "login-level-9-judge",
-    "login-level-none",
-    "login-level-none-judge",
-    "login-level-none-queued",
-    "no-callout-before-timeout",
-]]
-
-# keep
-with_tools_test(
-    name = "legacy_subjects_gate_reader_test",
-    size = "small",
-    args = ["$(rootpath lib/legacy-subjects-gate-publishers.jq)"] + ["$(rootpath %s)" % golden for golden in _GATE_READER_GOLDENS],
-    data = [
-        "lib/hub-file.sh",
-        "lib/legacy-subjects-gate-publishers.jq",
-    ] + _GATE_READER_GOLDENS,
-    test = ":legacy-subjects-gate-reader.test.sh",
-    tools = ["jq"],
 )
 
 exports_files(

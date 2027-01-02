@@ -8,6 +8,7 @@ body: |-
   While the read service is away, nobody can tell who runs, so Dispatch shows no agents until it is back. While the role service is away, Dispatch shows the roles of the last read.
 
   Gone with it: the calls that register a session, follow or leave a topic, claim or release a role and delete a session; the edge listener; the tool `envoy-admin session move` and the read service's call for it, with the series `envoy_catchup_calls_total{call="move_end"}`; the secrets broker's wakes through the listener; and the login kinds `session-move` and `edge-listener` of the auth service.
+  The scripts `legacy-subjects-gate.sh` and `legacy-subjects-purge.sh` are gone too: the listener no longer counts messages under the older subject names, and the message log keeps none longer than 72 hours.
   `PUT /v1/nats/sessions/{session}/path` takes only the request after a restore, `{"from": "any", "to": "native"}`, and refuses each other one with 409 `old_path_ended`: an agent whose session is on the old path needs a new session.
   Four of the listener's alarms go too, because nothing writes their lines any more: `durable-refused`, `subscribe-exhausted`, `interest-row-held` and `handover-pending`.
   The alert rules `envoy_role_no_listener`, `envoy_role_group_listeners_differ` and `envoy_role_group_stopped` go too, since a listener serves no role any more. The first one fires beside the new listener, so update the rules before it.

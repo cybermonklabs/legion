@@ -220,12 +220,8 @@ func (e *ender) notice(c rolemailbox.Copy, record rolelease.CopyRecord, n rolele
 
 func (e *ender) letter(c rolemailbox.Copy, record rolelease.CopyRecord, item contracts.Envelope, n rolelease.Notice, now time.Time) ([]byte, error) {
 	item.SourceSession = record.From.Session
-	reason := rolenotice.Expired
-	if n.Reason == rolelease.EndRefused {
-		reason = rolenotice.RecipientRefused
-	}
-	return json.Marshal(rolenotice.ServiceDeadLetter(rolenotice.Notice{
+	return json.Marshal(rolenotice.DeadLetter(rolenotice.Notice{
 		Role: e.role.Key(), Copy: item, Key: strings.TrimPrefix(item.DedupeKey, publishedKey), KeptAt: c.First, DroppedAt: now,
-		Drop: rolenotice.Drop{Reason: reason},
+		Refused: n.Reason == rolelease.EndRefused,
 	}, n.EventID, n.ID))
 }

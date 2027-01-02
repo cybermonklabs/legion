@@ -16,8 +16,9 @@ names and the moment of the grant that wrote that claim (`claimed_at`), and `403
 from the listener at `10d13cdd8dd93f97f7c9299f9e5ff9dc8a4f865b`, which, under
 `ENVOY_LEGION_KEY_POLICY=enforce`, refuses a publish whose `dedupe_key` begins `legion-` from
 every caller but the Legion daemon's own broker token.
-They cover each answer the route can give this request (the files and functions
-`capturedAnswerRules` names), except `400-forward-refused`, which the route never gives it (below).
+They cover each answer that the route of those listeners can give this request, except
+`400-forward-refused`, which it never gives (below). The tests of
+`packages/envoy/internal/programcalls` hold the answers of this checkout's listener.
 Each fixture must be the answer as its pinned listener gave it, saved by the capture program
 (`../../publishcapture`) that `capture.sh` in this directory builds and runs (below).
 `TestPublishSendsTheCapturedRequest` (`../../publish_request_test.go`) publishes
@@ -79,7 +80,7 @@ serves `response.status`, `response.headers` but `Content-Length`, and `response
 
 ## The answers, and how each is made
 
-`capture.sh` puts the listener in each state through its own routes (`POST /v1/interests/subscribe`,
+`capture.sh` puts the listener in each state through that listener's own routes (`POST /v1/interests/subscribe`,
 `POST /v1/roles/set`, `PUT /v1/legion/projects/<project>`, `PUT /v1/legion/agents`,
 `DELETE /v1/sessions/<id>`), the `nats` CLI, and the NATS servers' processes. Each publish names its
 own issue, so its own role: `ACME-9001` is the role a live holder holds.
@@ -158,6 +159,8 @@ CAPTURE_WORK="$(mktemp -d "$TMPDIR/publish-capture.XXXXXX")" \
 ```
 
 It takes the listener's commit and optional answer ids.
+The listener must be one that still registers sessions and roles itself. This checkout's listener has
+no `POST /v1/interests/subscribe` and no `POST /v1/roles/set`, so the script cannot capture from it.
 With none it attempts every confirming-listener answer;
 `504-receipt-timeout` and `403-reserved-key` are attempted only when named.
 Each fixture of a command names the listener commit it was given, and no test the script runs

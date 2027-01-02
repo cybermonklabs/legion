@@ -318,7 +318,6 @@ go_test(
         "private_projects_test.go",
         "proof_frontier_test.go",
         "protected_test.go",
-        "publishers_test.go",
         "queue_test.go",
         "reads_test.go",
         "redial_test.go",
@@ -349,7 +348,6 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         "decide.go",
-        "//packages/envoy/scripts:lib/legacy-subjects-gate-callout-publishers.json",
     ],  # keep
     embed = [":natscallout"],
     race = "on",  # keep

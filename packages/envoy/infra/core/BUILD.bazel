@@ -38,14 +38,7 @@ exports_files(
     visibility = [
         "//packages/envoy/cmd/cipherd:__pkg__",
         "//packages/envoy/natslayout:__pkg__",
-        "//packages/envoy/scripts:__pkg__",
     ],
-)
-
-# keep
-exports_files(
-    glob(["testdata/authorization-login-level-*.golden"]),
-    visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 
 # keep
