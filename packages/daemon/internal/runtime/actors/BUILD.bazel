@@ -53,6 +53,7 @@ go_test(
     size = "small",
     srcs = [
         "checks_controller_test.go",
+        "checks_launch_test.go",
         "checks_reach_test.go",
         "cleanup_test.go",
         "names_test.go",

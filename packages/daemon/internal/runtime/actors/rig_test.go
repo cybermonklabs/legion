@@ -312,12 +312,15 @@ func (c spyClient) DeleteActor(ctx context.Context, ref substrate.Ref) error {
 	return err
 }
 
+// rigTemplates are the templates the rig's fake Agent Substrate server holds, by name.
+var rigTemplates = map[string]atefake.Template{
+	issueTemplate:      {Command: []string{"sleep", "3600"}, ExternalVolume: true},
+	controllerTemplate: {Command: []string{"sleep", "3600"}, ExternalVolume: true},
+}
+
 func newRig(t *testing.T, opts ...func(*Options)) *rig {
 	t.Helper()
-	ate, err := atefake.New(atefake.Config{StateDir: t.TempDir(), Templates: map[string]atefake.Template{
-		issueTemplate:      {Command: []string{"sleep", "3600"}, ExternalVolume: true},
-		controllerTemplate: {Command: []string{"sleep", "3600"}, ExternalVolume: true},
-	}})
+	ate, err := atefake.New(atefake.Config{StateDir: t.TempDir(), Templates: maps.Clone(rigTemplates)})
 	if err != nil {
 		t.Fatal(err)
 	}
