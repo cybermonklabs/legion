@@ -62,13 +62,13 @@ func markDismissedScaleAgentThreads(t *testing.T, shape *apitest.DismissedScaleS
 	t.Helper()
 	ctx := context.Background()
 	tag, err := shape.Database.Pool.Exec(ctx, `
-		insert into user_agent_thread_dismissed (login, message_id, dismissed_at)
-		select $1, ordered.id,
+		insert into user_threads (login, thread_id, kind, agent_session_id, read_through, dismissed_at)
+		select $1, ordered.id, 'comment', $2, ordered.created_at,
 		       now() - (($3::int * ordered.n) || ' minutes')::interval
 		from (
-			select root.id, row_number() over (order by root.created_at desc, root.id desc) as n
-			from messages root
-			where root.in_reply_to is null and root.target = 'session:' || $2
+			select root.id, root.created_at, row_number() over (order by root.created_at desc, root.id desc) as n
+			from comments root
+			where root.reply_to is null and root.direct_session_id = $2
 			  and root.body like $4
 		) ordered
 	`, apitest.DismissedScaleLogin, apitest.DismissedScaleSession, dismissedScaleAgentStep, dismissedScaleAgentPileLabel+" ask %")
