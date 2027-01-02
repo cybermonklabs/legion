@@ -1,5 +1,6 @@
 import "./engine-polyfills.js";
 import type { BlockSchema } from "./block-schema.js";
+import { displayOps } from "./engine-display.js";
 import { clock, EngineHost, type EngineRequest } from "./engine-host.js";
 import { type TextPiece, textPlaces } from "./text-places.js";
 
@@ -22,6 +23,7 @@ async function textPlacesOps(blockSchema: BlockSchema): Promise<Ops> {
 const MODULES: readonly ((blockSchema: BlockSchema) => Promise<Ops>)[] = [
   engineHostOps,
   textPlacesOps,
+  displayOps,
 ];
 
 let ops: ReadonlyMap<string, Op> | undefined;
