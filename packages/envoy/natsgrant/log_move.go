@@ -1,14 +1,18 @@
 package natsgrant
 
+import "github.com/sjawhar/envoy/topology"
+
 // LogMoveInbox is the inbox prefix (nats.CustomInboxPrefix) of envoy-infra log-move, whose answers hold the
 // messages of the log. So no other login may subscribe below it.
 const LogMoveInbox = ReplyRoot + "._log_move"
 
 // LogMoveSource is the grant by which envoy-infra log-move works on the servers that the log leaves. Of each
 // of streams it reads the state, the messages and the readers, and changes the settings. It deletes no
-// stream and no message there.
+// stream and no message there. Of the events of CI, which stay, it reads only how far ClickHouse has read them.
 func LogMoveSource(streams []string) Permissions {
-	calls := logMoveCalls(streams)
+	calls := append(logMoveCalls(streams),
+		jsAPI+"STREAM.INFO."+topology.CIEventsStream, jsAPI+"CONSUMER.INFO."+topology.CIEventsStream+"."+ClickHouseCIDurable,
+	)
 	for _, stream := range streams {
 		calls = append(calls, jsAPI+"CONSUMER.LIST."+stream)
 	}

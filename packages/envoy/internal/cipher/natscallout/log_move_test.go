@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func TestTheLoginThatMovesTheLogReachesTheMovedStoresAlone(t *testing.T) {
@@ -44,6 +45,14 @@ func TestTheLoginThatMovesTheLogReachesTheMovedStoresAlone(t *testing.T) {
 		}
 	}
 	require.False(t, decision.Drawn)
+	const events = topology.CIEventsStream
+	eventsState := []string{"$JS.API.STREAM.INFO." + events, "$JS.API.CONSUMER.INFO." + events + "." + topology.ClickHouseCIDurable}
+	for _, call := range eventsState {
+		require.True(t, may(call), "the login can't tell without %s whether the events of CI are read", call)
+	}
+	for _, call := range []string{read + events, "$JS.API.STREAM.UPDATE." + events, create + events, pull + events + ".own", "$JS.API.CONSUMER.LIST." + events} {
+		require.False(t, may(call), "%s on the servers that the log leaves", call)
+	}
 	for _, call := range []string{pull + bus.Stream + "." + bus.DispatchCIDurable, remove + bus.Stream + "." + bus.DispatchCIDurable, "$JS.API.STREAM.UPDATE.KV_envoy_role_leases", "notifications.agent.ses_a", "$JS.API.STREAM.NAMES"} {
 		require.False(t, may(call), "%s on the servers that the log leaves", call)
 	}
@@ -66,6 +75,9 @@ func TestTheLoginThatMovesTheLogReachesTheMovedStoresAlone(t *testing.T) {
 			}
 			require.True(t, may(create+stream) && may(pull+stream+".own") && may(remove+stream+".own"), "%s compares no message of %s", user, stream)
 			require.False(t, may(list+stream), "%s lists the readers of %s", user, stream)
+		}
+		for _, call := range eventsState {
+			require.False(t, may(call), "%s asks for the events of CI, which don't move: %s", user, call)
 		}
 		for other, held := range stores {
 			for _, stream := range held {
