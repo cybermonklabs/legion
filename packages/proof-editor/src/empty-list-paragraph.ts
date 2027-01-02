@@ -142,6 +142,8 @@ export const nonInterruptingSublistJoin: Join = (left, right, parent) => {
 };
 
 export const blankBeforeClosingFenceJoin: Join = (_left, right, parent) =>
-  parent.type === "containerDirective" && right.type === "html" && right.value === ""
+  (parent as MarkdownNode).type === "containerDirective" &&
+  right.type === "html" &&
+  right.value === ""
     ? 0
     : undefined;
