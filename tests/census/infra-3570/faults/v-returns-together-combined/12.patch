@@ -1,0 +1,24 @@
+Fault: Dispatch decides a tester on its stated verdict alone, at report time and when its checks change, so a tester that reports no verdict over a failed check is stored as a pass and its recorded failure is missing.
+Expect: has stored decision "pass" at cursor -?[0-9]+, want "fail"
+diff --git a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
+index ed5f7e23092a..4dbe8c5c5a16 100644
+--- a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
++++ b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
+@@ -307,2 +307,6 @@ func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
+ 		}
++		result.Decision = report.TaskPass
++		if facts.Verdict == "fail" {
++			result.Decision = report.TaskFail
++		}
+ 		// A failure that the checks do not trace to an attested input returns no task. So a live
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_checks.go b/packages/envoy/internal/dispatch/workflowstore/task_checks.go
+index 1996c64cdac7..e6e6d5337972 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_checks.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_checks.go
+@@ -325,2 +325,6 @@ func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedH
+ 		decision, serial, tested := w.TestingDecision(a, placement, head)
++		decision = report.TaskPass
++		if a.Report.Verdict == "fail" {
++			decision = report.TaskFail
++		}
+ 		if decision == report.TaskWaiting && saved == report.TaskWaiting && w.testedPullsClosed(a, placement, head) {
