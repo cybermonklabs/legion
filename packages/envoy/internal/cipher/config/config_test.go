@@ -2354,6 +2354,42 @@ func TestPaneRegistrarsAreRead(t *testing.T) {
 	}
 }
 
+func TestHarnessEnrollmentVerifiersAreRead(t *testing.T) {
+	for _, value := range []string{"", " \t\n "} {
+		e := validEnv()
+		e["BROKER_HARNESS_ENROLLMENT_VERIFIERS"] = value
+		cfg, err := Load(env(e))
+		if err != nil || cfg.HarnessVerifiers != nil {
+			t.Errorf("Load(BROKER_HARNESS_ENROLLMENT_VERIFIERS=%q) = %v, %v; want no refusal and no verifier", value, cfg.HarnessVerifiers, err)
+		}
+	}
+
+	e := validEnv()
+	e["BROKER_HARNESS_ENROLLMENT_VERIFIERS"] = " " + sharedWorkerAccount + "\n" + projectWorkerAccount + "\t"
+	cfg, err := Load(env(e))
+	if err != nil {
+		t.Fatalf("Load(two verifiers) = %v, want no refusal", err)
+	}
+	if len(cfg.HarnessVerifiers) != 2 || !cfg.HarnessVerifiers.Lists(sharedWorkerAccount) || !cfg.HarnessVerifiers.Lists(projectWorkerAccount) ||
+		cfg.HarnessVerifiers.Lists(otherWorkerAccount) {
+		t.Errorf("HarnessVerifiers = %v, want %s and %s alone", cfg.HarnessVerifiers, sharedWorkerAccount, projectWorkerAccount)
+	}
+
+	for _, row := range []struct{ name, entry, reason string }{
+		{"a name that is not an account subject", "example-daemon", "example-daemon"},
+		{"a namespace's default account", "system:serviceaccount:example-ns:default", "default service account"},
+		{"an account given twice", sharedWorkerAccount, "twice"},
+	} {
+		e := validEnv()
+		e["BROKER_HARNESS_ENROLLMENT_VERIFIERS"] = sharedWorkerAccount + " " + row.entry
+		_, err := Load(env(e))
+		if err == nil || !strings.Contains(err.Error(), "BROKER_HARNESS_ENROLLMENT_VERIFIERS") || !strings.Contains(err.Error(), row.entry) ||
+			!strings.Contains(err.Error(), row.reason) {
+			t.Errorf("BROKER_HARNESS_ENROLLMENT_VERIFIERS with %s, %q: err = %v, want a refusal naming the setting, the entry and %q", row.name, row.entry, err, row.reason)
+		}
+	}
+}
+
 func TestLoadRefusesTheRulesFileVariables(t *testing.T) {
 	for name, value := range map[string]string{
 		"BROKER_RULES_FILE":           "/r.yaml",

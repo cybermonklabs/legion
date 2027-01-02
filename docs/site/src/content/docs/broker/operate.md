@@ -1214,6 +1214,21 @@ the verified worker issuer and both accounts before enrollment or session regist
 Keep the restricted worker out of `BROKER_SERVICES` and `BROKER_POD_REGISTRARS`. Older brokers
 ignore this setting. It does not remove any independently authorized rule on an older broker.
 
+`BROKER_HARNESS_ENROLLMENT_VERIFIERS` (optional) lists the services that may call
+`POST /v1/harness-enrollments/{claim}/{nonce}`: whitespace-separated Kubernetes ServiceAccount
+subjects, `system:serviceaccount:<namespace>:<name>`, for example
+`BROKER_HARNESS_ENROLLMENT_VERIFIERS=system:serviceaccount:legion-system:legion-daemon-legion system:serviceaccount:legion-system:legion-harness`.
+Each caller also needs its own `BROKER_SERVICE_LOGINS` entry, which authenticates its token. The
+route takes one `Proof` header that a pod signed with its enrollment's key for that exact URL, and
+no body. It answers which live pod enrollment signed it: the pod's uid, the ServiceAccount and
+issuer URL its token proved, the key thumbprint, and the epoch, the enrollment's creation time in
+Unix microseconds, which a later enrollment of the same pod exceeds and a renewal keeps. The proof
+is used once. A listed caller learns only that identity: the route grants no secret, token or
+write. The broker refuses to start, naming the setting and the entry, on an account of any other
+form, a namespace's `default` account, or an account given twice. Unset, the route refuses every
+caller `403 HARNESS_VERIFIER_NOT_LISTED`. The broker reads the setting at start, so a change takes
+effect when the broker restarts.
+
 `BROKER_PANE_REGISTRARS` (optional) lists the machine identities whose box's daemon may register
 its tmux panes' sessions at `POST /v1/oauth/exchange/pane-sessions`, whitespace-separated
 accounts, each as `BROKER_API_ACCOUNTS` names one: a Kubernetes ServiceAccount subject,

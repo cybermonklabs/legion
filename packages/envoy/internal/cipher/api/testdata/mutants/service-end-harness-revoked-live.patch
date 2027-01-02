@@ -1,0 +1,26 @@
+# service-end-harness-revoked-live: neither the proof verifier nor the pod identity read checks that the enrollment is live.
+# package: ./internal/cipher/api/
+# must fail: TestARevokedOrLapsedHarnessEnrollmentIsNotLive
+# must fail: TestAPodThatEnrolsAgainHasALaterEpochAndItsOldEnrollmentIsNotLive
+--- a/packages/envoy/internal/cipher/enroll/pod_identity.go
++++ b/packages/envoy/internal/cipher/enroll/pod_identity.go
+@@ -37,7 +37,7 @@
+ 	var subject, issuer *string
+ 	var p PodIdentity
+ 	err := s.Store.Pool.QueryRow(ctx, `select kind, runtime_id, subject, issuer, thumbprint, created_at from enrollments
+-		where id=$1 and revoked_at is null and enrollment_lease_live(lease_expires_at)`, id).
++		where id=$1`, id).
+ 		Scan(&kind, &p.PodUID, &subject, &issuer, &p.Thumbprint, &p.Created)
+ 	if errors.Is(err, pgx.ErrNoRows) {
+ 		return PodIdentity{}, ErrNotLive
+--- a/packages/envoy/internal/cipher/proof/proof.go
++++ b/packages/envoy/internal/cipher/proof/proof.go
+@@ -103,7 +103,7 @@
+ 		}
+ 		return Subject{}, err
+ 	}
+-	if !live {
++	if false && !live {
+ 		return Subject{}, fmt.Errorf("%w: not live", ErrNotLive)
+ 	}
+ 	if presented != thumbprint {

@@ -1,0 +1,14 @@
+# service-end-harness-htu-unchecked: the proof verifier admits a proof signed for another method or URL.
+# package: ./internal/cipher/api/
+# must fail: TestAHarnessEnrollmentProofServesOnlyItsClaimNonceAndRoute
+--- a/packages/envoy/internal/cipher/proof/proof.go
++++ b/packages/envoy/internal/cipher/proof/proof.go
+@@ -80,7 +80,7 @@
+ 	if issued.After(now.Add(v.Skew)) || issued.Before(now.Add(-v.Skew)) {
+ 		return Subject{}, fmt.Errorf("%w: iat outside %s", ErrStale, v.Skew)
+ 	}
+-	if c.Method != method || c.URL != url {
++	if false && (c.Method != method || c.URL != url) {
+ 		return Subject{}, fmt.Errorf("%w: htm/htu do not match the request", ErrInvalid)
+ 	}
+ 	presented, keyErr := thumbprintOf(*key)
