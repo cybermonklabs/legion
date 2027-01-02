@@ -877,6 +877,23 @@ describe("DispatchClient", () => {
       expect(asked).toEqual([first, `${first}&offset=199`, `${first}&offset=398`]);
     });
 
+    test.each([
+      [0, first],
+      [199, `${first}&offset=199`],
+    ])("and names the address that gives no page, at offset %d", async (bad, address) => {
+      const edges = Array.from({ length: 201 }, (_, index) => linked(index));
+      const { client } = reader((query) => {
+        const offset = Number(query.get("offset"));
+        const items = edges.slice(offset, offset + 200);
+        return offset === bad ? { node: issue, items } : { node: issue, items, total: 201 };
+      });
+
+      await expect(client.getReferences({ to: "dispatch://DSP-1" })).rejects.toThrow(
+        `GET http://dispatch.test${address} asked for a page ` +
+          "({items, total, limit, offset}) and got an object without a numeric total."
+      );
+    });
+
     test("again from its start when it changed between two pages, and refuses a list that keeps changing", async () => {
       const edges = Array.from({ length: 201 }, (_, index) => linked(index));
       let moves = 0;
