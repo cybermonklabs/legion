@@ -13385,7 +13385,7 @@ function installEnvoyToolExecute(
             }
             const { relay } = vars;
             const native = relay === undefined ? nativeOf(vars) : undefined;
-            const askedAgain = followed.askedAgain(
+            const askedAgain = followed.askedAmong(
               named.filter((topic) => !waiting.isOvertaken(topic))
             );
             if (native !== undefined && askedAgain.length > 0) {

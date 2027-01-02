@@ -2091,6 +2091,40 @@ describe("a person's unsubscribe that a session gets after a restart on the nati
     expect(issueTopicsOf(await restarted(first, route, Date.now() + MINUTE))).toEqual([])
   })
 
+  test.each([
+    { before: "has read the topic", reads: true, isListed: true },
+    { before: "has not read the topic", reads: false, isListed: true },
+    {
+      before: "has read the topic, and Envoy has not answered for it",
+      reads: true,
+      isListed: false,
+    },
+    { before: "has not read it, and Envoy has not answered for it", reads: false, isListed: false },
+  ])(
+    "stays through an unsubscribe from before the ask of a second process for the same name, where that one $before",
+    async ({ reads, isListed }) => {
+      const first = await startNative()
+      const second = await startNative({ machine: first.machine })
+      await tool(first, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+      const topics = issueTopicsOf(first)
+      if (isListed) await listed(first.envoy, topics)
+      if (reads) {
+        await tool(second, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+        expect(issueTopicsOf(second)).toEqual(topics)
+      }
+      const askedAt = Date.now() + MINUTE
+      setSystemTime(new Date(Date.now() + 2 * MINUTE))
+      await tool(second, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+      await settled()
+      const notice = removalNotice([ISSUE_TOPIC], askedAt)
+      expect(await first.envoy.library.give("m-1", notice)).toBe("handled")
+      expect(issueTopicsOf(first)).toEqual(topics)
+      const later = laterRemoval([ISSUE_TOPIC], Date.now() + MINUTE)
+      expect(await first.envoy.library.give("m-2", later)).toBe("handled")
+      expect(issueTopicsOf(first)).toEqual([])
+    },
+  )
+
   const savedLines = async ({ machine }: NativeRun): Promise<readonly string[]> => {
     const file = await readFile(claudeHostRecordsFile(machine.configDir, SESSION), "utf8")
     return file.split("\n").filter((line) => line !== "")
@@ -2107,6 +2141,19 @@ describe("a person's unsubscribe that a session gets after a restart on the nati
     await until("the line of the repeat", async () => (await savedLines(first)).length > before)
     return { first, topics, between, after: Date.now() + MINUTE }
   }
+
+  test("saves each ask for a name once, the first one too", async () => {
+    const run = await startNative()
+    const asksAfter = async (later: string) => {
+      await tool(run, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+      await tool(run, "envoy_subscribe", { topics: [later] })
+      const asked = `"asked":["${ISSUE_TOPIC}`
+      return (await savedLines(run)).filter((line) => line.includes(asked)).length
+    }
+    expect(await asksAfter(TEAM_TOPIC)).toBe(1)
+    setSystemTime(new Date(Date.now() + 2 * MINUTE))
+    expect(await asksAfter(OTHER_TEAM_TOPIC)).toBe(2)
+  })
 
   test.each(ROUTES)("leaves what the agent followed once more after it, %s", async (route) => {
     const { first, topics, between } = await followedTwice()

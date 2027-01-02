@@ -1235,6 +1235,34 @@ describe("a person's unsubscribe on the native path", () => {
         })()
     );
 
+    test(
+      "leaves what the agent followed after it, where Dispatch's list comes while the saved follows cannot be read",
+      inRow(async () => {
+        const askedAt = Date.now() - MINUTE;
+        const { host } = await followingOnNative("listed-early", {});
+        const kept = await killed(host);
+        const { dispatch, open, reports, lists } = requestingDispatch();
+        open.push({ ...requestNow(), requested_at: new Date(askedAt).toISOString() });
+        const envoy = new StandInEnvoy();
+        let isOut = true;
+        kept.failReads(() => isOut && envoy.libraries.length > 0);
+        const starting = start("listed-early-restarted", envoy, { dispatch }, kept);
+        await until(
+          "Dispatch's list and a read that fails",
+          rowProbe(() => lists.length > 0 && kept.refusals() > 0)
+        );
+        await settle();
+        isOut = false;
+        const { host: back } = await starting;
+        await until(
+          "the request to be settled",
+          rowProbe(() => reports.length + envoy.library.changes.length > 0)
+        );
+        await settle();
+        expect(keptIn(back)).toEqual(FORMS);
+      })
+    );
+
     test.each(ROUTES)(
       "ends what the agent had followed before it, %s",
       async (route) =>

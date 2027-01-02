@@ -6010,7 +6010,6 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         topicTurns.follow(requested, askedAt, asked.turn)
         asked.end()
         for (const topic of fresh) followedTopics.follow(topic)
-        const askedAgain = userTopics.askedAgain(topics)
         const isChanged = userTopics.ask(topics) || fresh.length > 0
         if (vars.relay?.sessionID === sessionID) vars.relay.delivery.resumeFollows(fresh)
         else if (vars.unopened?.sessionID === sessionID) {
@@ -6049,7 +6048,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         }
         const stays = identity.id === sessionID
         if (isChanged && stays) isSaved = (await ledger.followedChanged()) || isSaved
-        if (stays) saveRepeatedFollows(askedAgain, askedAt)
+        if (stays) saveRepeatedFollows(userTopics.askedAmong(topics), askedAt)
         return subscribeAnswer({
           requested: stays ? requested : [],
           followedBefore,
