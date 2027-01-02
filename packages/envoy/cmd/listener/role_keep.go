@@ -1523,6 +1523,9 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 				slog.Uint64("sequence", stored.Sequence))
 		}}
 	}
+	if cfg.sides.carriedOver(role, stored.Sequence, stored.Time, stored.MsgID) {
+		return keptCopyVerdict{step: keptCopyEnd, item: item, report: cfg.carriedOver.Inc}
+	}
 	if judged := judgeSource(cfg, stored.Subject, stored.Keep.Origin, stored.Data); judged.reason != "" {
 		kind := bus.ClassifyKeptCopyFor(item, stored.Keep.For)
 		untold := unaccountedKeptCopy(kind, claim.forwardUnconfirmed())

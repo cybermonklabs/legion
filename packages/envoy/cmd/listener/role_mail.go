@@ -264,15 +264,7 @@ func (m *sessionRelays) judgeRoleCopy(ctx context.Context, sessionID, streamID s
 		m.logger.LogEvent(slog.LevelInfo, "listener gave a role's message back to the server: the role service does not say now whether its session still gets it", attrs...)
 		return roleFrameResult{handled: true, nakUntil: m.clk().Now().Add(delay)}
 	}
-	if !m.settleWithheld(sessionID, streamID, msg) {
-		return roleFrameResult{handled: true}
-	}
-	if err := msg.Ack(); err != nil {
-		m.logger.LogEvent(slog.LevelWarn, relayUnacknowledgedLine, append(attrs, slog.String("error", err.Error()))...)
-		return roleFrameResult{handled: true}
-	}
-	m.takenElsewhere(sessionID, streamID, msg.StreamSeq)
-	return roleFrameResult{handled: true, ended: true}
+	return m.passOver(sessionID, streamID, msg, attrs...)
 }
 
 func (m *sessionRelays) sendRoleCopyReceipt(ctx context.Context, sessionID string, record *relayRecord, identity *relayIdentity, copied roleCopy, frame *relayFrame) (answer string, comesAgain time.Time) {

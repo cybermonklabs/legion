@@ -341,6 +341,7 @@ go_library(
         "role_mail.go",
         "role_pass.go",
         "role_pass_send.go",
+        "role_place.go",
         "role_question.go",
         "role_route.go",
         "role_send_passed.go",
