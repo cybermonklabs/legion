@@ -131,7 +131,7 @@ type Decision struct {
 	Labels   []string
 	// Drawn is whether the login gets a drawn part of the time that it has left (loginEnd), so that logins
 	// that began together do not all end together. The operator keeps its own limit, and topology's tool does
-	// not reconnect. Neither gets a drawn length. Expires is the end before the draw.
+	// not reconnect. Neither gets a drawn length, nor does ClickHouse. Expires is the end before the draw.
 	Drawn bool
 	// Account is the account the user is placed in: the one the layout step of the request's server
 	// places it in, the system account for the hold's census user and the connection-cut login, and ""
