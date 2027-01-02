@@ -114,7 +114,7 @@ func answering(first agentloop.Decision, later ...string) func(int, string) agen
 		case slices.Contains([]string{changeID(2), changeID(3), changeID(4)}, id) && int(id[len(id)-1]-'2') < len(later):
 			return picked(later[id[len(id)-1]-'2'], 0.8)
 		}
-		return picked(noRoute, 0.9)
+		return picked(none, 0.9)
 	}
 }
 
@@ -131,7 +131,7 @@ func TestOneChoiceHoldsEveryWriteAndNoWrite(t *testing.T) {
 	if ids := slices.Sorted(maps.Keys(first)); !slices.Equal(ids, []string{"route"}) {
 		t.Errorf("the first call asks %v; want the write alone, and no gate beside it", ids)
 	}
-	if got := offered(t, first["route"]); !same(got, createIssue, changeIssue, resolveAsk, retractAsk, messageAgent, documentText, noWrite) {
+	if got := offered(t, first["route"]); !same(got, createIssue, changeIssue, resolveAsk, retractAsk, messageAgent, documentText, none) {
 		t.Errorf("the choice offers %v; want every write but one that makes another's change, the text of a document once, and the explicit no-write answer, never a read", got)
 	}
 	route := first["route"].Instructions
@@ -142,7 +142,7 @@ func TestOneChoiceHoldsEveryWriteAndNoWrite(t *testing.T) {
 
 func TestEachWriteIsOfferedAsWhatItDoesToWhichRecordWithAnExample(t *testing.T) {
 	t.Parallel()
-	_, calls, err := choose(t, answering(picked(noWrite, 0.9)), Request{Words: "the export spec"})
+	_, calls, err := choose(t, answering(picked(none, 0.9)), Request{Words: "the export spec"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +181,7 @@ func TestAWriteThatMakesAnothersChangeIsOfferedOnlyForTheMembersItAloneCarries(t
 	t.Parallel()
 	catalogue := beyondCatalogue(t)
 	var calls []asked
-	if _, err := ChooseOperations(t.Context(), judged{answer: answering(picked(noWrite, 0.9)), asked: &calls}, Request{Words: "close DEMO-1"}, catalogue); err != nil {
+	if _, err := ChooseOperations(t.Context(), judged{answer: answering(picked(none, 0.9)), asked: &calls}, Request{Words: "close DEMO-1"}, catalogue); err != nil {
 		t.Fatal(err)
 	}
 	options := optionsOf(t, calls[0].questions["route"])
@@ -208,7 +208,7 @@ func TestAWriteChosenForTheMembersItAloneCarriesIsKeptOnlyWhenTheWordsAskForOne(
 			case id == "beyond:"+issueDone && words != "close DEMO-1":
 				return yes()
 			case strings.HasPrefix(id, "change:"):
-				return picked(noRoute, 0.9)
+				return picked(none, 0.9)
 			}
 			return no()
 		}
@@ -231,8 +231,8 @@ func TestAWriteChosenForTheMembersItAloneCarriesIsKeptOnlyWhenTheWordsAskForOne(
 func TestWordsThatAskNoWriteChooseNoOperation(t *testing.T) {
 	t.Parallel()
 	for name, answer := range map[string]func(int, string) agentloop.Decision{
-		"no write":                      answering(picked(noWrite, 0.9)),
-		"no write, then a later change": answering(picked(noWrite, 0.9), changeIssue),
+		"no write":                      answering(picked(none, 0.9)),
+		"no write, then a later change": answering(picked(none, 0.9), changeIssue),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -246,7 +246,7 @@ func TestWordsThatAskNoWriteChooseNoOperation(t *testing.T) {
 
 func TestEveryFurtherChangeUpToTheFourthIsAskedInOneSecondCall(t *testing.T) {
 	t.Parallel()
-	chosen, calls, err := choose(t, answering(picked(changeIssue, 0.8), resolveAsk, noRoute), Request{Words: "close DEMO-1 and resolve its ask"})
+	chosen, calls, err := choose(t, answering(picked(changeIssue, 0.8), resolveAsk, none), Request{Words: "close DEMO-1 and resolve its ask"})
 	if err != nil || !slices.Equal(chosen, []string{changeIssue, resolveAsk}) {
 		t.Fatalf("chosen = %v, %v; want the change, then the ask's resolution", chosen, err)
 	}
@@ -257,11 +257,11 @@ func TestEveryFurtherChangeUpToTheFourthIsAskedInOneSecondCall(t *testing.T) {
 		t.Errorf("the second call asks %v; want which write makes each change after the first, up to the fourth", ids)
 	}
 	second := calls[1].questions[changeID(2)]
-	if got := offered(t, second); !same(got, createIssue, changeIssue, resolveAsk, retractAsk, messageAgent, documentText, noRoute) {
+	if got := offered(t, second); !same(got, createIssue, changeIssue, resolveAsk, retractAsk, messageAgent, documentText, none) {
 		t.Errorf("the second change offers %v; want every write and an explicit none", got)
 	}
-	if said := optionsOf(t, second); !strings.HasPrefix(said[changeIssue], "The write chosen for change 1. Change an issue.") || said[noRoute] != "None: `request` asks for fewer than 2 changes." {
-		t.Errorf("the second change offers %q and %q; want the write chosen for the first change named by it, and none as fewer changes", said[changeIssue], said[noRoute])
+	if said := optionsOf(t, second); !strings.HasPrefix(said[changeIssue], "The write chosen for change 1. Change an issue.") || said[none] != "None: `request` asks for fewer than 2 changes." {
+		t.Errorf("the second change offers %q and %q; want the write chosen for the first change named by it, and none as fewer changes", said[changeIssue], said[none])
 	}
 	for number := 2; number <= maxWrites; number++ {
 		asked := calls[1].questions[changeID(number)].Instructions
@@ -273,7 +273,7 @@ func TestEveryFurtherChangeUpToTheFourthIsAskedInOneSecondCall(t *testing.T) {
 	if err != nil || !slices.Equal(chosen, []string{changeIssue, createIssue, resolveAsk, retractAsk}) || len(calls) != 2 {
 		t.Fatalf("chosen = %v, %v after %d calls; want the writes of the first four changes after two calls", chosen, err, len(calls))
 	}
-	chosen, _, err = choose(t, answering(picked(changeIssue, 0.8), noRoute, resolveAsk), Request{Words: "close DEMO-1 and resolve its ask"})
+	chosen, _, err = choose(t, answering(picked(changeIssue, 0.8), none, resolveAsk), Request{Words: "close DEMO-1 and resolve its ask"})
 	if err != nil || !slices.Equal(chosen, []string{changeIssue, resolveAsk}) {
 		t.Fatalf("chosen = %v, %v; want a later change that beats its own none kept after an earlier one that answered none", chosen, err)
 	}
@@ -286,9 +286,9 @@ func TestAChangeThatAChosenWriteMakesIsNotChosenTwiceAndTheNextIsStillRead(t *te
 		want  []string
 		calls int
 	}{
-		"a second change of the same issue and a third write": {[]string{changeIssue, resolveAsk, noRoute}, []string{changeIssue, resolveAsk}, 2},
-		"a second change of the same issue alone":             {[]string{changeIssue, noRoute}, []string{changeIssue}, 2},
-		"no second change": {[]string{noRoute}, []string{changeIssue}, 2},
+		"a second change of the same issue and a third write": {[]string{changeIssue, resolveAsk, none}, []string{changeIssue, resolveAsk}, 2},
+		"a second change of the same issue alone":             {[]string{changeIssue, none}, []string{changeIssue}, 2},
+		"no second change": {[]string{none}, []string{changeIssue}, 2},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -311,7 +311,7 @@ func TestAFirstWriteCloseToNoWriteIsNoWrite(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			first := agentloop.Decision{Type: "choice", Choice: createIssue, Probabilities: map[string]float64{createIssue: tc.likelihood, noWrite: tc.none}}
+			first := agentloop.Decision{Type: "choice", Choice: createIssue, Probabilities: map[string]float64{createIssue: tc.likelihood, none: tc.none}}
 			chosen, _, err := choose(t, answering(first), Request{Words: "export times out"})
 			if err != nil || !slices.Equal(chosen, tc.want) {
 				t.Fatalf("chosen = %v, %v; want %v", chosen, err, tc.want)
@@ -348,7 +348,7 @@ func TestAChoiceOutsideItsOptionsIsAskedAgainThenFaults(t *testing.T) {
 
 func TestTheStateHoldsTheWholeRequestAndThePageInWords(t *testing.T) {
 	t.Parallel()
-	_, calls, err := choose(t, answering(picked(noWrite, 0.9)), Request{
+	_, calls, err := choose(t, answering(picked(none, 0.9)), Request{
 		Words: "and DEMO-2 too", Earlier: []Turn{{Words: "close DEMO-1"}}, Page: going.Page{Path: "/issues/DEMO-1/artifacts/spec-md", Issue: "DEMO-1", Block: "b7"},
 	})
 	if err != nil {
@@ -404,11 +404,11 @@ func TestNearWritesThatShareTheLikelihoodAreWeighedTogetherAgainstNone(t *testin
 		odds map[string]float64
 		want []string
 	}{
-		"two near writes outweigh none":   {map[string]float64{noWrite: 0.38, changeIssue: 0.35, createIssue: 0.27}, []string{changeIssue}},
-		"none outweighs the writes":       {map[string]float64{noWrite: 0.5, changeIssue: 0.3, createIssue: 0.2}, nil},
-		"one write outweighs a weak none": {map[string]float64{noWrite: 0.2, createIssue: 0.8}, []string{createIssue}},
+		"two near writes outweigh none":   {map[string]float64{none: 0.38, changeIssue: 0.35, createIssue: 0.27}, []string{changeIssue}},
+		"none outweighs the writes":       {map[string]float64{none: 0.5, changeIssue: 0.3, createIssue: 0.2}, nil},
+		"one write outweighs a weak none": {map[string]float64{none: 0.2, createIssue: 0.8}, []string{createIssue}},
 	} {
-		route := agentloop.Decision{Type: "choice", Choice: noWrite, Probabilities: tc.odds}
+		route := agentloop.Decision{Type: "choice", Choice: none, Probabilities: tc.odds}
 		for option, p := range tc.odds {
 			if p > tc.odds[route.Choice] {
 				route.Choice = option

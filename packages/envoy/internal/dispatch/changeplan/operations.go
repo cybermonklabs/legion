@@ -15,8 +15,6 @@ import (
 )
 
 const (
-	noWrite       = "none"
-	noRoute       = "none"
 	documentText  = "text of a document"
 	maxWrites     = 4
 	nothingMargin = 1.5
@@ -102,7 +100,7 @@ type chooser struct {
 
 func (c chooser) choose() ([]string, []string, error) {
 	found, err := c.decide(map[string]agentloop.Question{
-		"route": c.choice(c.options(nil, noWrite, writesNothing), "%s%sWhich write in Dispatch does `request` ask the assistant to make? When it asks for several writes, choose the first.", askedOn, writeRules),
+		"route": c.choice(c.options(nil, none, writesNothing), "%s%sWhich write in Dispatch does `request` ask the assistant to make? When it asks for several writes, choose the first.", askedOn, writeRules),
 	})
 	if err != nil {
 		return nil, nil, err
@@ -114,7 +112,7 @@ func (c chooser) choose() ([]string, []string, error) {
 	changes := []string{route}
 	questions := map[string]agentloop.Question{}
 	for number := 2; number <= maxWrites; number++ {
-		questions[changeID(number)] = c.choice(c.options(changes, noRoute, fmt.Sprintf(fewerChanges, number)), "%s%s"+changeQuestion, askedOn, writeRules, c.listed(changes), number)
+		questions[changeID(number)] = c.choice(c.options(changes, none, fmt.Sprintf(fewerChanges, number)), "%s%s"+changeQuestion, askedOn, writeRules, c.listed(changes), number)
 	}
 	later, err := c.decide(questions)
 	if err != nil {
@@ -248,9 +246,9 @@ func (c chooser) inOrder(options map[string]string) json.RawMessage {
 		switch {
 		case a == b:
 			return 0
-		case a == noWrite:
+		case a == none:
 			return -1
-		case b == noWrite:
+		case b == none:
 			return 1
 		}
 		return strings.Compare(a, b)
@@ -466,7 +464,7 @@ func chosenLikelihood(answer agentloop.Decision) float64 {
 
 func chosenWrite(answer agentloop.Decision) string {
 	best, writes := bestWrite(answer)
-	if best == "" || answer.Probabilities[noWrite]*nothingMargin > writes {
+	if best == "" || answer.Probabilities[none]*nothingMargin > writes {
 		return ""
 	}
 	return best
@@ -474,14 +472,14 @@ func chosenWrite(answer agentloop.Decision) string {
 
 func bestWrite(answer agentloop.Decision) (string, float64) {
 	if len(answer.Probabilities) == 0 {
-		if answer.Choice == noWrite {
+		if answer.Choice == none {
 			return "", 0
 		}
 		return answer.Choice, answer.Confidence
 	}
 	best, writes := "", 0.0
 	for _, name := range slices.Sorted(maps.Keys(answer.Probabilities)) {
-		if name == noWrite {
+		if name == none {
 			continue
 		}
 		writes += answer.Probabilities[name]
