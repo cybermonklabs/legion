@@ -64,6 +64,37 @@ test("a word that crosses the limit goes whole, and no more than that word is lo
   );
 });
 
+test("what tells two long names apart stays, whatever the length of the run that crosses the limit", () => {
+  for (const [east, west] of [
+    ["prod/us-east/rollout", "prod/us-west/rollout"],
+    ["prod/us-east/rollouts", "prod/us-west/rollouts"],
+    ["数据库迁移完成以后所有的读取都会经过新的", "索引在下一次发布时删除而不影响任何查询也不"],
+    ["データベースの移行が完了した後の読み取りは", "古い索引は次のリリースで削除されるため影響"],
+    ["us-east-rollout", "us-west-rollout"],
+    ["9a8b7c6d5e4f3a2b", "9a8b7c1d5e4f3a2b"],
+    ["treeRowStore", "treeRowWidth"],
+  ] as const) {
+    const names = [east, west].map((end) => `Deployment checklist ${end} of today`);
+    const cut = names.map((name) => chipWords(name));
+    expect(cut[0]).not.toBe(cut[1] as string);
+    for (const [at, words] of cut.entries()) {
+      expect(words).toBe(`${names[at]?.slice(0, CHIP_LIMIT - 1)}…`);
+    }
+  }
+});
+
+test("only a plain word goes whole at the limit, and never one of more than 20 letters", () => {
+  const before = "Deployment checklist of";
+  for (const word of ["internationalization", "(internationalising)", "INTERNATIONAL", "مسؤوليات"]) {
+    expect(chipWords(`${before} ${word} and more`)).toBe(
+      `${before} ${word} and more`.length > CHIP_LIMIT && `${before} ${word}`.length > CHIP_LIMIT - 1
+        ? `${before}…`
+        : `${before} ${word}…`
+    );
+  }
+  expect(chipWords(`${before} internationalizations`)).toBe("Deployment checklist of interna…");
+});
+
 test("a target with no words of its own is named by nothing", () => {
   expect(chipWords("")).toBe("");
   expect(chipWords(" \n ")).toBe("");
