@@ -5,9 +5,13 @@
 // It reads what others said and starts nothing: Bazel's steps for all targets (bazel aquery), the variables of each (bazel cquery) and the tests of
 // each package (the Go plug-in's -list). One question to Bazel serves every target. The command leaveout reads the answer. A label that is no Go
 // test is not in it.
+//
+// Which packages the plug-in has to list, and with which options, Bazel's steps say too. Without -tests the command writes that alone, a line for
+// each: the options of go test, a tab, and the packages.
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -31,15 +35,42 @@ type target struct {
 	Unknown string   `json:"unknown,omitempty"`
 }
 
-// harmless are the flags of a test program that change for no test what it does, only how long it may take and what it prints.
-var harmless = []string{"-test.timeout", "-test.v", "-test.run", "-test.skip"}
+// programs gives for each set of options the packages that are tested with them.
+func programs(answers map[string]*steps.Answer) map[string][]string {
+	out := map[string][]string{}
+	for _, a := range answers {
+		path, how, err := programOf(a.Lists)
+		if err != nil {
+			continue
+		}
+		var options []string
+		if how.Race {
+			options = append(options, "-race")
+		}
+		if len(how.Tags) > 0 {
+			options = append(options, "-tags="+strings.Join(how.Tags, ","))
+		}
+		of := strings.Join(options, " ")
+		out[of] = append(out[of], path)
+	}
+	for of, paths := range out {
+		slices.Sort(paths)
+		out[of] = slices.Compact(paths)
+	}
+	return out
+}
+
+// harmless are the flags of a test program that change for no test what it does, only how long it may take and what it prints. The recorded run has
+// -test.paniconexit0 as well, as go test gives it.
+var harmless = []string{"-test.timeout", "-test.v", "-test.paniconexit0", "-test.run", "-test.skip"}
 
 // targetOf says what one target runs. Tests holds the tests of each program by its name.
 func targetOf(a *steps.Answer, environment string, settings []string, tests map[string][]string) target {
-	name, err := programOf(a.Lists)
+	path, how, err := programOf(a.Lists)
 	if err != nil {
 		return target{Unknown: err.Error()}
 	}
+	name := how.Name(path)
 	all, known := tests[name]
 	if !known {
 		return target{Unknown: "nobody listed the tests of " + name}
@@ -59,10 +90,8 @@ func targetOf(a *steps.Answer, environment string, settings []string, tests map[
 	return t
 }
 
-// programOf gives the name that the plug-in has for a program: its package, the race detector and the tags.
-func programOf(args []string) (string, error) {
-	var path string
-	var how analysis.Options
+// programOf gives the package of a test program, and how it is built. The plug-in names the program by both.
+func programOf(args []string) (path string, how analysis.Options, err error) {
 	for i := 0; i+1 < len(args); i++ {
 		switch args[i] {
 		case "-pkgname":
@@ -80,9 +109,9 @@ func programOf(args []string) (string, error) {
 		}
 	}
 	if path == "" {
-		return "", errors.New("bazel does not say of which package its tests are")
+		return "", how, errors.New("bazel does not say of which package its tests are")
 	}
-	return how.Name(path), nil
+	return path, how, nil
 }
 
 // chosen reads which tests the arguments choose. Shards are not read: a shard counts as if it ran every test, so it runs too often and never too
@@ -96,7 +125,7 @@ func chosen(args []string) (only, without patterns, err error) {
 		if !slices.Contains(harmless, name) {
 			return nil, nil, fmt.Errorf("it starts with %s, and the recorded run did not", name)
 		}
-		if name == "-test.v" {
+		if name == "-test.v" || name == "-test.paniconexit0" {
 			continue
 		}
 		if !joined {
@@ -202,6 +231,16 @@ func testsIn(text string) map[string][]string {
 	return out
 }
 
+// answersIn reads Bazel's steps for the labels of the list. What it says of those that are no Go test goes nowhere: they stay in the list.
+func answersIn(list, listed []byte, tree steps.Tree) (map[string]*steps.Answer, int, error) {
+	labels := strings.Fields(string(list))
+	answers, err := steps.ReadAll(bytes.NewReader(listed), labels, tree)
+	if answers == nil {
+		return nil, 0, err
+	}
+	return answers, len(labels), nil
+}
+
 func run(list, listed, environment, tests, settings []byte, tree steps.Tree, notes io.Writer) (map[string]target, error) {
 	given := map[string]string{}
 	for line := range strings.Lines(string(environment)) {
@@ -209,9 +248,8 @@ func run(list, listed, environment, tests, settings []byte, tree steps.Tree, not
 			given[plain(label)] = says
 		}
 	}
-	labels := strings.Fields(string(list))
-	answers, err := steps.ReadAll(strings.NewReader(string(listed)), labels, tree)
-	if answers == nil {
+	answers, labels, err := answersIn(list, listed, tree)
+	if err != nil {
 		return nil, err
 	}
 	of := testsIn(string(tests))
@@ -227,7 +265,7 @@ func run(list, listed, environment, tests, settings []byte, tree steps.Tree, not
 		}
 		out[label] = targetOf(answers[label], says, strings.Split(string(settings), "\n"), of)
 	}
-	fmt.Fprintf(notes, "targets: %d of %d labels are Go tests\n", len(out), len(labels))
+	fmt.Fprintf(notes, "targets: %d of %d labels are Go tests\n", len(out), labels)
 	return out, nil
 }
 
@@ -238,19 +276,22 @@ func main() {
 	list := flag.String("list", "", "the file with the labels that Bazel would test")
 	listed := flag.String("steps", "", "what bazel aquery --output=jsonproto --include_param_files --include_artifacts --include_file_write_contents says of them and all below them")
 	environment := flag.String("environment", "", "a line for each of them, <label><tab><variables>, as package steps asks for them")
-	tests := flag.String("tests", "", "what the Go plug-in's -list prints")
+	tests := flag.String("tests", "", "what the Go plug-in's -list prints. Without it the answer is which packages to list, and with which options")
 	root := flag.String("root", ".", "the directory of the workspace")
 	base := flag.String("base", "", "Bazel's output base")
 	runner := flag.String("runner", "", "a regular expression for files that only the program around the tests reads and that say nothing about them")
 	out := flag.String("out", "", "the file for the answer")
 	flag.Parse()
-	if *list == "" || *listed == "" || *environment == "" || *tests == "" || *base == "" || *out == "" || flag.NArg() > 0 {
+	if *list == "" || *listed == "" || (*environment == "") != (*tests == "") || *base == "" || *out == "" || flag.NArg() > 0 {
 		flag.Usage()
 		os.Exit(2)
 	}
 	if err := func() error {
 		var read [4][]byte
 		for i, name := range []string{*list, *listed, *environment, *tests} {
+			if name == "" {
+				continue
+			}
 			text, err := os.ReadFile(name)
 			if err != nil {
 				return err
@@ -266,6 +307,18 @@ func main() {
 			if tree.Runner, err = regexp.Compile(*runner); err != nil {
 				return err
 			}
+		}
+		if *tests == "" {
+			answers, _, err := answersIn(read[0], read[1], tree)
+			if err != nil {
+				return err
+			}
+			var text strings.Builder
+			of := programs(answers)
+			for _, options := range slices.Sorted(maps.Keys(of)) {
+				fmt.Fprintf(&text, "%s\t%s\n", options, strings.Join(of[options], " "))
+			}
+			return os.WriteFile(*out, []byte(text.String()), 0o644)
 		}
 		all, err := run(read[0], read[1], read[2], read[3], []byte(strings.Join(settings, "\n")), tree, os.Stderr)
 		if err != nil {

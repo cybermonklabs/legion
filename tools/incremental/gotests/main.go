@@ -51,6 +51,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/legion/tools/incremental/gotests/flags"
 	"github.com/sjawhar/legion/tools/incremental/gotests/groups"
 	"github.com/sjawhar/legion/tools/incremental/gotests/testkeys/analysis"
 )
@@ -99,6 +100,8 @@ type plugin struct {
 	targets map[string]target
 	// skip matches the tests that nobody runs, as the flag of go test does.
 	skip *regexp.Regexp
+	// set are the variables that the tests of a package get beside those of this process, by the package.
+	set map[string][]variable
 	// where are the variables and the files that only say where something is, such as a server or this machine.
 	where []string
 	// goRoot is the directory of the Go that builds here.
@@ -123,6 +126,9 @@ type plugin struct {
 	behinds sync.WaitGroup
 	commit  func() string
 	shown   sync.Mutex
+	// fails are how often the tests of each program failed in the last runs, and failing guards them (alone.go).
+	fails   map[string]*fails
+	failing sync.Mutex
 }
 
 // maker is a test of the package from that makes something which the tests of other packages, or the others of its own, copy, such as a
@@ -164,10 +170,12 @@ const (
 	aMaker
 )
 
+// work is what a unit does. beside are the tests with which one that failed before has to pass in one process, itself among them, once it passes
+// alone (alone.go).
 type work struct {
-	kind  int
-	of    listed
-	tests []string
+	kind          int
+	of            listed
+	tests, beside []string
 }
 
 func main() {
@@ -189,6 +197,7 @@ func run() error {
 		binaries: map[string]func() (*binary, error){},
 		left:     map[string]int{},
 		gaps:     map[string]map[string]gap{}, ended: map[string]bool{},
+		set: map[string][]variable{}, fails: map[string]*fails{},
 	}
 	flag.StringVar(&p.options.tags, "tags", "", "comma-separated build tags")
 	flag.BoolVar(&p.options.race, "race", false, "build with the race detector")
@@ -226,6 +235,7 @@ func run() error {
 		p.skip, err = regexp.Compile(text)
 		return err
 	})
+	flag.Func("set", "<package>=<name>=<value>: a variable for the tests of this package alone, such as where a program is that only they start. A value for PATH comes before the others. All tests of the package rest on the value, unless -where names the variable", p.setFlag)
 	flag.Func("where", "comma-separated variables, and files outside of the project by their whole name, that only say where something is, such as a server or this machine (/etc/hosts in a container), so that another value or content starts nothing", func(text string) error {
 		p.where = append(p.where, strings.Split(text, ",")...)
 		return nil
@@ -362,6 +372,7 @@ const (
 	kindNumbers = "numbers"
 	kindWhere   = "where"
 	kindGo      = "go stands"
+	kindSet     = "set for"
 )
 
 // own answers a question of the plug-in's own that rests on the tree.
@@ -397,6 +408,8 @@ func (p *plugin) answer(ctx context.Context, questions []question) ([]any, error
 			}
 		case q.kind == "own" && q.of == kindLimits:
 			answers[i] = p.limits()
+		case q.kind == "own" && q.of == kindSet:
+			answers[i] = p.setFor(q.name)
 		case q.kind == "own" && (q.of == kindStands || q.of == kindTimes || q.of == kindNumbers || q.of == kindWhere || q.of == kindGo):
 			answers[i] = p.stands(q.of, q.name)
 		case q.kind == "own" && q.of == kindMade:
@@ -412,7 +425,49 @@ func (p *plugin) answer(ctx context.Context, questions []question) ([]any, error
 	return answers, nil
 }
 
-func membersOf(w work) string { return strings.Join(w.tests, " ") }
+func membersOf(w work) string {
+	says := strings.Join(w.tests, " ")
+	if len(w.beside) > 0 {
+		says += " alone, and then " + strings.Join(w.beside, " ")
+	}
+	return says
+}
+
+// variable is one that the tests of a package get by -set.
+type variable struct{ name, value string }
+
+// setFlag takes a value of -set.
+func (p *plugin) setFlag(text string) error {
+	of, rest, _ := strings.Cut(text, "=")
+	name, value, ok := strings.Cut(rest, "=")
+	switch {
+	case !ok || of == "" || name == "":
+		return errors.New("it is not <package>=<name>=<value>")
+	case name == "TMPDIR" || name == "PWD" || name == flags.DirVariable:
+		return fmt.Errorf("each process gets a %s of its own", name)
+	case slices.ContainsFunc(p.set[of], func(one variable) bool { return one.name == name }):
+		return fmt.Errorf("%s has a %s already", of, name)
+	}
+	p.set[of] = append(p.set[of], variable{name, value})
+	return nil
+}
+
+// setFor says what -set gives the tests of a package, but for what only says where something is, and false where that is nothing.
+func (p *plugin) setFor(path string) any {
+	var says []string
+	for _, one := range p.set[path] {
+		if slices.Contains(p.where, one.name) {
+			says = append(says, one.name+" is left out")
+		} else {
+			says = append(says, one.name+"="+one.value)
+		}
+	}
+	if len(says) == 0 {
+		return false
+	}
+	slices.Sort(says)
+	return strings.Join(says, "\n")
+}
 
 // limits is what the plug-in's own options change for a test.
 func (p *plugin) limits() string { return fmt.Sprintf("%v, %d beside each other", p.time, p.parallel) }
@@ -461,7 +516,17 @@ func (p *plugin) list(ctx context.Context) ([]unit, error) {
 			if p.shards > 0 && numberOf(group[0])/16%p.shards != p.shard {
 				continue
 			}
-			add(unit{Unit: of.Name + " " + group[0], Needs: needs, Sees: code}, work{kind: aGroup, of: of, tests: group})
+			together, alone := p.part(of.Name, group)
+			if len(together) > 0 {
+				add(unit{Unit: of.Name + " " + group[0], Needs: needs, Sees: code}, work{kind: aGroup, of: of, tests: together})
+			}
+			for _, test := range alone {
+				w := work{kind: aGroup, of: of, tests: []string{test}}
+				if len(together) > 0 {
+					w.beside = slices.DeleteFunc(slices.Clone(group), func(other string) bool { return other != test && slices.Contains(alone, other) })
+				}
+				add(unit{Unit: of.Name + " " + test + " alone", Needs: needs, Sees: code}, w)
+			}
 		}
 	}
 	p.mu.Lock()

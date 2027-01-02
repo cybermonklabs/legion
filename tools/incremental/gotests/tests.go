@@ -198,30 +198,31 @@ func contentOf(ctx context.Context, dir, file string) (string, error) {
 	return "", fmt.Errorf("the program %s has the build ID %q, which says nothing of its content", file, id)
 }
 
-// runTests runs the tests of a unit in one process and says what it used.
-func (p *plugin) runTests(ctx context.Context, w work, r *ran) error {
+// process runs tests of a unit in one process and says what it used. passed and failed are empty where the process did not come to the end of its
+// tests, as nobody can say then which of them was the reason.
+func (p *plugin) process(ctx context.Context, w work, tests []string, r *ran) (passed, failed []string, err error) {
 	b, err := p.binary(ctx, w.of)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	p.processes <- struct{}{}
 	defer func() { <-p.processes }()
 	// Both have short names, because the path of a socket may not be long.
 	temp, err := os.MkdirTemp("", "gt")
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	defer removeAll(temp)
 	said, err := os.MkdirTemp("", "gr")
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	defer removeAll(said)
 	if err := flags.Ready(said); err != nil {
-		return err
+		return nil, nil, err
 	}
-	quoted := make([]string, len(w.tests))
-	for i, name := range w.tests {
+	quoted := make([]string, len(tests))
+	for i, name := range tests {
 		quoted[i] = regexp.QuoteMeta(name)
 	}
 	pattern := "^(" + strings.Join(quoted, "|") + ")$"
@@ -239,7 +240,16 @@ func (p *plugin) runTests(ctx context.Context, w work, r *ran) error {
 	// As with go test, a program that a test left running may hold the output for a while (testWaitDelay in cmd/go/internal/test).
 	cmd.WaitDelay = max(5*time.Second, p.time/10)
 	programs := filepath.Join(b.settings["GOROOT"], "bin")
-	cmd.Env = append(os.Environ(), "TMPDIR="+temp, "PWD="+b.dir, "PATH="+programs+string(filepath.ListSeparator)+os.Getenv("PATH"), flags.DirVariable+"="+said)
+	path := programs + string(filepath.ListSeparator) + os.Getenv("PATH")
+	cmd.Env = os.Environ()
+	for _, one := range p.set[w.of.Path] {
+		if one.name == "PATH" {
+			path = one.value + string(filepath.ListSeparator) + path
+		} else {
+			cmd.Env = append(cmd.Env, one.name+"="+one.value)
+		}
+	}
+	cmd.Env = append(cmd.Env, "TMPDIR="+temp, "PWD="+b.dir, "PATH="+path, flags.DirVariable+"="+said)
 	var out, shown bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	var before look
@@ -247,25 +257,28 @@ func (p *plugin) runTests(ctx context.Context, w work, r *ran) error {
 		before = p.things(ctx)
 	}
 	ended := cmd.Run()
-	outcomes, through := read(&out, &shown, func() {})
+	outcomes, verdict := read(&out, &shown, func() {})
 	skipped := 0
 	var started []string
 	var bad []string
-	for _, test := range w.tests {
+	for _, test := range tests {
 		if outcomes[test].started {
 			started = append(started, test)
 		}
 		switch outcomes[test].word {
 		case "pass":
+			passed = append(passed, test)
 		case "skip":
 			skipped++
+			passed = append(passed, test)
 		case "":
 			// A TestMain can set -test.skip, such as for tests that only another test starts, each in a process of its own. go test leaves them out too.
-			if through {
+			if verdict == allPassed {
 				continue
 			}
 			bad = append(bad, test+": it did not start")
 		default:
+			failed = append(failed, test)
 			bad = append(bad, test+": "+outcomes[test].word)
 		}
 	}
@@ -273,30 +286,33 @@ func (p *plugin) runTests(ctx context.Context, w work, r *ran) error {
 		bad = append(bad, "the process ended with "+ended.Error())
 	}
 	if len(bad) > 0 {
-		return fmt.Errorf("%s\n%s", strings.Join(bad, ", "), shown.String())
+		if verdict != someFailed {
+			passed, failed = nil, nil
+		}
+		return passed, failed, fmt.Errorf("%s\n%s", strings.Join(bad, ", "), shown.String())
 	}
 	var words []string
 	if skipped > 0 {
-		words = append(words, fmt.Sprintf("%d of %d skipped", skipped, len(w.tests)))
+		words = append(words, fmt.Sprintf("%d of %d skipped", skipped, len(tests)))
 	}
-	if left := len(w.tests) - len(started); left > 0 {
-		words = append(words, fmt.Sprintf("%d of %d not started, because the program leaves them out", left, len(w.tests)))
+	if left := len(tests) - len(started); left > 0 {
+		words = append(words, fmt.Sprintf("%d of %d not started, because the program leaves them out", left, len(tests)))
 	}
 	if len(words) > 0 {
 		r.Outputs = map[string]output{"word": {"text": strings.Join(words, ", ")}}
 	}
-	return p.record(ctx, b, w, started, r, said, temp, before)
+	return passed, failed, p.record(ctx, b, w, tests, started, r, said, temp, before)
 }
 
 // record says what a process used that ended well, which it left in the directory said. What it ran is in its keys. Where nobody can say all
-// that it used, as where it started another program, it rests on the built program as a whole, as each result of go test does. started are the
-// tests that the program did not leave out: why it did so is in its TestMain and in what that reads, which count for each process. before is what
-// makers had made when it began.
-func (p *plugin) record(ctx context.Context, b *binary, w work, started []string, r *ran, said, temp string, before look) error {
+// that it used, as where it started another program, it rests on the built program as a whole, as each result of go test does. tests are those
+// that the process was to run, and started those that the program did not leave out: why it did so is in its TestMain and in what that reads,
+// which count for each process. before is what makers had made when it began.
+func (p *plugin) record(ctx context.Context, b *binary, w work, tests, started []string, r *ran, said, temp string, before look) error {
 	name := w.of.Name
-	r.Asked = []any{fact{own(kindLimits, ""), p.limits()}}
+	r.Asked = []any{fact{own(kindLimits, ""), p.limits()}, fact{own(kindSet, w.of.Path), p.setFor(w.of.Path)}}
 	if w.kind == aGroup {
-		r.Asked = append(r.Asked, fact{own(kindMembers, name+" "+w.tests[0]), membersOf(w)})
+		r.Asked = append(r.Asked, fact{own(kindMembers, r.Unit), membersOf(w)})
 		if first := p.makerFor(w.of.Path); first != "" {
 			r.Asked = append(r.Asked, question{"output", first, outRan})
 		}
@@ -356,7 +372,7 @@ func (p *plugin) record(ctx context.Context, b *binary, w work, started []string
 		for id := range record.Numbers {
 			keys[keyNumber] = append(keys[keyNumber], numberOf(id))
 		}
-		for _, test := range w.tests {
+		for _, test := range tests {
 			keys[keyTest] = append(keys[keyTest], numberOf(test))
 		}
 		r.Used = &used{Keys: keysOf(keys)}

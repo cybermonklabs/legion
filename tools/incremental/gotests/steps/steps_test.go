@@ -307,8 +307,10 @@ func TestAPackageOfTheTestAndOfAToolCountsForTheToolOnly(t *testing.T) {
 	if len(apart) == 0 || !slices.Equal(was, apart) || !slices.Equal(now, apart) {
 		t.Errorf("the steps of the test program are\n%q\nwith the package in the tool\n%q\nand after its edit\n%q", apart, was, now)
 	}
-	if slices.Equal(tool, edited) {
-		t.Error("an edit of a package of the tool does not count")
+	// What the tool is made of stands in one line. A line of the package itself beside it would count its code for the test too.
+	another := slices.DeleteFunc(slices.Clone(edited), func(line string) bool { return slices.Contains(tool, line) })
+	if len(another) != 1 || !strings.HasPrefix(another[0], "made by //tools/names:names ") {
+		t.Errorf("after an edit of a package of the tool these lines are new: %q, want the one of what the tool makes", another)
 	}
 }
 
