@@ -2575,7 +2575,7 @@ func (c *campaign) storePlan(r campaignPlannedRun) (campaignRunStore, error) {
 	}
 	warmup, headroom := time.Duration(cfg.Warmup).Seconds(), time.Duration(cfg.HeadroomDuration).Seconds()
 	before, wall := warmup+time.Duration(cfg.Window).Seconds(), warmup+time.Duration(cfg.Window).Seconds()
-	if r.Kind.firstSteps() && r.Steps == nil && r.Headroom {
+	if shape.takesLaterSteps(r.Kind) && r.Steps == nil && r.Headroom {
 		for _, f := range cfg.Headroom {
 			v, _ := strconv.ParseFloat(f, 64)
 			before, wall = before+v*(warmup+headroom), wall+warmup+headroom
@@ -3608,7 +3608,7 @@ func (c *campaign) refuseUnfitTime(flag string, t campaignDuration) error {
 		if !c.recallHostShape(s.Name) {
 			continue
 		}
-		if life := c.checkLife(s, campaignPlannedRun{Shape: s.Name, Kind: shapeKindFirst, Headroom: true}); life < need {
+		if life := c.checkLife(s, campaignPlannedRun{Shape: s.Name, Kind: s.longestRun(), Headroom: true}); life < need {
 			return fmt.Errorf("the recall check's given time %s %s does not fit: an attempt and its rerun, each the given time, %s, the %s wait for the copy to be ready, the %s to stop the check and confirm its sessions ended and the %s private collection, and %s to start them, take %s, more than the %s %s's first run's instance leaves its check (its %s life less %s, its clone, lists, warm-up, window and later steps)",
 				flag, time.Duration(t), campaignRecallMargin, c.readyMax(), c.recallStop(), c.recallCollection(), campaignRecallStart, need, life, s.Name, c.st.Config.runLife(s), campaignLifeMargin)
 		}
@@ -3917,7 +3917,7 @@ func (c *campaign) awaitDryRun(d *campaignDump, cp *campaignCopy) error {
 func (c *campaign) laterSteps(shape tableShape, r campaignPlannedRun) time.Duration {
 	cfg := c.st.Config
 	var d time.Duration
-	if r.Kind.firstSteps() && r.Steps == nil && r.Headroom {
+	if shape.takesLaterSteps(r.Kind) && r.Steps == nil && r.Headroom {
 		d += cfg.headroomTime()
 	}
 	if c.splitsMemory(r) {
@@ -3938,13 +3938,13 @@ func (cfg campaignConfig) restartTime(steps int) time.Duration {
 	return time.Duration(steps)*campaignReplayLists + max(time.Hour, step) + time.Duration(steps-1)*step
 }
 
-// refuseShortLife refuses a run's life that ends before a shape's first run has taken its planned steps.
+// refuseShortLife refuses a run's life that ends before a shape's longest run has taken its planned steps.
 func (c *campaign) refuseShortLife() error {
 	for _, s := range c.table.Shapes {
 		life := c.st.Config.runLife(s)
-		if left := c.checkLife(s, campaignPlannedRun{Shape: s.Name, Kind: shapeKindFirst, Headroom: true}); left <= 0 {
-			return fmt.Errorf("the run life %s (-run-life, or the table's run_life) is too short for %s's first run: its clone, lists, warm-up, window and later steps take %s as planned, and %s stays free at an instance's end",
-				life, s.Name, life-campaignLifeMargin-left, campaignLifeMargin)
+		if left := c.checkLife(s, campaignPlannedRun{Shape: s.Name, Kind: s.longestRun(), Headroom: true}); left <= 0 {
+			return fmt.Errorf("the run life %s (-run-life, or the table's run_life) is too short for %s's %s run: its clone, lists, warm-up, window and later steps take %s as planned, and %s stays free at an instance's end",
+				life, s.Name, s.longestRun(), life-campaignLifeMargin-left, campaignLifeMargin)
 		}
 	}
 	return nil
@@ -6908,7 +6908,7 @@ func (c *campaign) nextWave(ctx context.Context, d *campaignDump) error {
 	}
 	w := &campaignWaveState{Dump: d.Index, Wave: number, Runs: runs, Places: c.places(runs),
 		Plan: c.path("dumps", strconv.Itoa(d.Index), fmt.Sprintf("plan-wave-%d.json", number))}
-	plan, err := c.plan(ctx, w.Plan, d.Snapshot, ready, runs, dumpStart && *d.Headroom, hostOf, extra)
+	plan, err := c.plan(ctx, w.Plan, d.Snapshot, ready, runs, (dumpStart || c.namesLaterSteps(runs)) && *d.Headroom, hostOf, extra)
 	if err != nil {
 		return err
 	}
@@ -7477,7 +7477,7 @@ func (c *campaign) plan(ctx context.Context, out string, snapshot, ready time.Ti
 		return campaignPlanRead{}, err
 	}
 	var restarts time.Duration
-	firsts := false
+	later := false
 	recalls := map[string][]string{}
 	var copies, names []string
 	seventh := ""
@@ -7503,14 +7503,12 @@ func (c *campaign) plan(ctx context.Context, out string, snapshot, ready time.Ti
 		if c.splitsMemory(r) {
 			args = append(args, "-connection-memory-split", r.Shape+"="+c.memorySplitTime().String())
 		}
-		if r.Kind.firstSteps() {
-			firsts = true
-			if r.Kind == shapeKindFirst && r.Shape == cfg.FirstWaveWaits {
-				seventh = r.Shape
-			}
-			if s, err := c.shapeOf(r.Shape); err == nil {
-				restarts = max(restarts, cfg.restartTime(len(s.Restarts)))
-			}
+		if r.Kind == shapeKindFirst && r.Shape == cfg.FirstWaveWaits {
+			seventh = r.Shape
+		}
+		if s, err := c.shapeOf(r.Shape); err == nil && s.takesLaterSteps(r.Kind) {
+			later = true
+			restarts = max(restarts, cfg.restartTime(len(s.Restarts)))
 		}
 	}
 	places := c.places(runs)
@@ -7522,7 +7520,7 @@ func (c *campaign) plan(ctx context.Context, out string, snapshot, ready time.Ti
 		}
 	}
 	room := time.Duration(0)
-	if headroom && firsts {
+	if headroom && later {
 		room = cfg.headroomTime()
 	}
 	afterHour := time.Duration(cfg.AfterHourBound + cfg.AfterHourCollection + cfg.AfterHourRestart)
@@ -7533,6 +7531,15 @@ func (c *campaign) plan(ctx context.Context, out string, snapshot, ready time.Ti
 	}
 	p, _, err := readStepFile[campaignPlanRead](out, "plan", "a campaign-plan output", false)
 	return p, err
+}
+
+// namesLaterSteps is whether the table names one of these runs for the steps after the judged hour. Such a
+// run takes the headroom steps in any wave, and another only in its dump's first.
+func (c *campaign) namesLaterSteps(runs []campaignPlannedRun) bool {
+	return slices.ContainsFunc(runs, func(r campaignPlannedRun) bool {
+		s, err := c.shapeOf(r.Shape)
+		return err == nil && len(s.LaterSteps) > 0 && s.takesLaterSteps(r.Kind)
+	})
 }
 
 func (k shapeRunKind) firstSteps() bool {
@@ -7549,7 +7556,7 @@ type campaignPrewarm struct {
 func (c *campaign) prewarmPlan(shape tableShape, r campaignPlannedRun) campaignPrewarm {
 	cfg := c.st.Config
 	var p campaignPrewarm
-	if !r.Kind.firstSteps() && r.Steps == nil {
+	if !shape.takesLaterSteps(r.Kind) && r.Steps == nil {
 		return p
 	}
 	n := map[string]int{}
@@ -7653,7 +7660,7 @@ func (c *campaign) shapeArgs(d *campaignDump, r campaignPlannedRun, wave int, st
 func (c *campaign) sizeArgs(shape tableShape, r campaignPlannedRun, store *campaignRunStore) ([]string, campaignPrewarm) {
 	cfg := c.st.Config
 	var args []string
-	if r.Kind.firstSteps() && r.Steps == nil && r.Headroom && len(cfg.Headroom) > 0 {
+	if shape.takesLaterSteps(r.Kind) && r.Steps == nil && r.Headroom && len(cfg.Headroom) > 0 {
 		args = append(args, "--headroom", strings.Join(cfg.Headroom, ","), "--headroom-duration", clusterSeconds(cfg.HeadroomDuration))
 		args = append(args, cfg.HeadroomMix...)
 	}

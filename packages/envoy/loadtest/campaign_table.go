@@ -40,7 +40,29 @@ type tableShape struct {
 	RateMultiple    float64           `json:"rate_multiple,omitempty"`
 	RunLife         campaignDuration  `json:"run_life,omitempty"`
 	SearchWarmBytes int64             `json:"search_pages_warm_bytes,omitempty"`
+	LaterSteps      []shapeRunKind    `json:"later_steps,omitempty"`
 	tableDiskLimits
+}
+
+// takesLaterSteps is whether a run of this kind takes the steps after the judged hour, those of headroom and
+// the restarts. Each first run does, unless the shape's later_steps names the kinds that do; a rerun and a
+// ladder's run count as first runs there.
+func (s tableShape) takesLaterSteps(kind shapeRunKind) bool {
+	switch {
+	case len(s.LaterSteps) == 0:
+		return kind.firstSteps()
+	case kind.firstSteps():
+		kind = shapeKindFirst
+	}
+	return slices.Contains(s.LaterSteps, kind)
+}
+
+// longestRun is the kind of run that holds an instance of the shape for the longest time.
+func (s tableShape) longestRun() shapeRunKind {
+	if s.takesLaterSteps(shapeKindFirst) {
+		return shapeKindFirst
+	}
+	return shapeKindSecond
 }
 
 type tableDiskLimits struct {
@@ -329,6 +351,8 @@ func readTableShape(raw json.RawMessage) (tableShape, error) {
 		return s, fmt.Errorf("%s's run_life %s is below 0", who, time.Duration(s.RunLife))
 	case s.SearchWarmBytes < 0:
 		return s, fmt.Errorf("%s's search_pages_warm_bytes %d is below 0", who, s.SearchWarmBytes)
+	case fields["later_steps"] != nil && (len(s.LaterSteps) == 0 || slices.ContainsFunc(s.LaterSteps, func(k shapeRunKind) bool { return k != shapeKindFirst && k != shapeKindSecond })):
+		return s, fmt.Errorf("%s's later_steps %q is not a list of first, second or both: the runs that take the headroom and restart steps", who, s.LaterSteps)
 	case s.DataCacheGB < 0:
 		return s, fmt.Errorf("%s's data_cache_gb %d is below 0", who, s.DataCacheGB)
 	case s.DataCacheGB > 0 && s.Edition != tableEditionEnterprisePlus:
