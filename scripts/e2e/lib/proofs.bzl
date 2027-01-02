@@ -110,7 +110,9 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
             ] + declared,
             env = given,
             services = services,
-            tools = ["bun", "bun_checkout_store", "source_tree"] + tools,
+            # tar: the scripts unpack archives (owner-steps-client.sh's older client) and had it
+            # on PATH from bun_checkout, which bun_checkout_store replaces.
+            tools = ["bun", "bun_checkout_store", "source_tree"] + ([] if "tar" in tools else ["tar"]) + tools,
             **kwargs
         )
         return
