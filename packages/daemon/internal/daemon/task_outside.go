@@ -506,7 +506,7 @@ func (w *workflowRuntime) receiveOutsideTask(ctx context.Context, client dispatc
 		}
 		if lack == "" {
 			if err := w.tellOutsideTaskWaits(ctx, grant, func(ctx context.Context, tx pgx.Tx) error {
-				return store.ReceiveOutsideTaskIn(ctx, tx, grant, slot.ReadinessRevision)
+				return nil
 			}); err != nil {
 				return false, err
 			}
