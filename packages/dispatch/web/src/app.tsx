@@ -1040,7 +1040,7 @@ function followingSignIns(queryClient: QueryClient): (login: string | null) => v
     const shown = shownLogin(queryClient);
     const same = asked === undefined && login === shown;
     asked = login;
-    if (typeof shown === "string" && login !== shown) {
+    if (typeof shown === "string" && typeof login === "string" && login !== shown) {
       const queryKey = whoAmIQuery().queryKey;
       void queryClient.cancelQueries({ exact: true, queryKey });
       queryClient.getQueryCache().find({ exact: true, queryKey })?.setState({
