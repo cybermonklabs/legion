@@ -1,0 +1,112 @@
+name: Issue creation on Kubernetes
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+cache-mode: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.head.sha }}
+  cancel-in-progress: false
+
+jobs:
+  issue-create-production-kind:
+    if: >-
+      !github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'infra-3570/check-proofs'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    env:
+      TESTED_SHA: ${{ github.event.pull_request.head.sha }}
+      LEGION_E2E_LOCAL_IMAGE: issue-create-worker:${{ github.event.pull_request.head.sha }}
+      GOPROXY: https://proxy.golang.org|direct
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Verify the source and compute the daemon contract order
+        id: source
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_HEAD_REF" == 'infra-3570/check-proofs' ]]
+          [[ "$TESTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$TESTED_SHA"
+          order=$(bash scripts/daemon-contract-order.sh --stamp "$TESTED_SHA")
+          printf 'contract_order=%s\n' "$order" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.work
+          token: ''
+          cache: false
+      - uses: ./.github/actions/setup-bun
+      - name: Install pinned dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+      - uses: ./.github/actions/worker-notice-sources
+        id: notices
+        with:
+          source-directory: .
+          save-repository-cache: 'false'
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+        id: builder
+        with:
+          cleanup: false
+          driver-opts: |
+            provenance-add-gha=false
+            image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+      - name: Build this head's worker image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        env:
+          DOCKER_BUILD_SUMMARY: 'false'
+          DOCKER_BUILD_RECORD_UPLOAD: 'false'
+        with:
+          context: .
+          file: packages/daemon/docker/worker.Dockerfile
+          build-contexts: ${{ steps.notices.outputs.build-contexts }}
+          platforms: linux/amd64
+          provenance: false
+          load: true
+          tags: ${{ env.LEGION_E2E_LOCAL_IMAGE }}
+          labels: org.opencontainers.image.revision=${{ env.TESTED_SHA }}
+          build-args: |
+            LEGION_REVISION=${{ env.TESTED_SHA }}
+            LEGION_CONTRACT_ORDER=${{ steps.source.outputs.contract_order }}
+      - name: Release the worker build cache and install the worker's kubectl
+        env:
+          BUILDER: ${{ steps.builder.outputs.name }}
+        run: |
+          set -euo pipefail
+          docker buildx rm "${BUILDER:?}"
+          mkdir -p "$RUNNER_TEMP/worker-bin"
+          docker run --rm --network none --entrypoint /bin/cat "$LEGION_E2E_LOCAL_IMAGE" \
+            /usr/local/bin/kubectl > "$RUNNER_TEMP/worker-bin/kubectl"
+          chmod +x "$RUNNER_TEMP/worker-bin/kubectl"
+          printf '%s\n' "$RUNNER_TEMP/worker-bin" >> "$GITHUB_PATH"
+      - name: Prove issue creation with the pre-scope control first
+        env:
+          ISSUE_CREATE_PRODUCTION_EVIDENCE_DIR: ${{ runner.temp }}/issue-create-private
+          ISSUE_CREATE_PRODUCTION_SUMMARY: ${{ runner.temp }}/issue-create-summary.json
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TESTED_SHA"
+          if ! bash scripts/e2e/issue-create-production-kind.sh > "$RUNNER_TEMP/issue-create-driver.log" 2>&1; then
+            echo '::error::The kind proof did not complete with its expected control failure and treatment pass.'
+            exit 1
+          fi
+          jq -e --arg head "$TESTED_SHA" '.sha == $head' "$ISSUE_CREATE_PRODUCTION_SUMMARY" >/dev/null
+          {
+            printf '```json\n'
+            jq . "$ISSUE_CREATE_PRODUCTION_SUMMARY"
+            printf '```\n'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: issue-create-production-kind-${{ env.TESTED_SHA }}
+          path: ${{ runner.temp }}/issue-create-summary.json
+          if-no-files-found: error
+          retention-days: 14
