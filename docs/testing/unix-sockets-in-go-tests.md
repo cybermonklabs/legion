@@ -15,7 +15,7 @@ With a long test name and a socket under it, or under a directory made from it (
   only when that passes the system's limit (`maxSocketPath`: 107 bytes on Linux, 103 on macOS and on every other system), or `TMPDIR` holds no directory at all, does it fall back to `/tmp`, and it says so with `t.Log` when it does.
   A once-per-binary socket directory that a `TestMain` owns, which no `*testing.T` outlives, comes from `testtmp.Place(longest)` instead, the placement `Dir` itself calls.
   `Place` answers the directory and the line saying it fell back to `/tmp`, empty where it did not, and its caller logs that line and removes the directory.
-  The failover drill's broker server (`cmd/dispatch/proof_failover_test.go` in the envoy module) is that site.
+  The failover drill's broker server (`cmd/dispatchd/proof_failover_test.go` in the envoy module) is that site.
   `Without` and `WithoutAccepting` choose paths that omit characters their tools cannot take.
   [A test names its temporary paths as its tool reads them](a-test-names-its-temporary-paths-as-its-tool-reads-them.md) describes when to use them.
 

@@ -1,6 +1,6 @@
 # Dispatch
 
-The Go server in `packages/envoy/cmd/dispatch` serves the production build from `web/dist`.
+The Go server in `packages/envoy/cmd/dispatchd` serves the production build from `web/dist`.
 
 ## Development
 

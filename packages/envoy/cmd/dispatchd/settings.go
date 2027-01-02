@@ -347,7 +347,7 @@ func processSettings() settingValues {
 func (values settingValues) lookup(name string) (string, bool) {
 	value, ok := values[name]
 	if !ok {
-		panic(fmt.Sprintf("envoy-dispatch reads %s, which its settings table (cmd/dispatch/settings_*.go) does not list", name))
+		panic(fmt.Sprintf("envoy-dispatch reads %s, which its settings table (cmd/dispatchd/settings_*.go) does not list", name))
 	}
 	return value.value, value.set
 }
@@ -407,7 +407,7 @@ func integerRuleOf(name string) *integerRule {
 		}
 		break
 	}
-	panic(fmt.Sprintf("envoy-dispatch reads %s as an integer, which its settings table (cmd/dispatch/settings_*.go) does not list as an integer row", name))
+	panic(fmt.Sprintf("envoy-dispatch reads %s as an integer, which its settings table (cmd/dispatchd/settings_*.go) does not list as an integer row", name))
 }
 
 type settingEntry struct {

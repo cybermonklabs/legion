@@ -82,7 +82,7 @@ A refusal inside the lib, exit 2, is the script's exit 2 too.
 ## Part one
 
 Nothing of the approval path is stood in for.
-The driver builds `packages/envoy`'s `cmd/dispatch` and runs it on a database of its own.
+The driver builds `packages/envoy`'s `cmd/dispatchd`, or the server's directory before the move in a base tree older than the move to `cmd/dispatchd`, and runs it on a database of its own.
 Its events go to the run's `nats-server` (`NATS_URLS`), and it takes the trusted identity header and the agent token the daemon presents.
 This is the form `startScratchDispatchWithNATS` starts.
 The driver starts it through the options that helper wraps, so that Dispatch runs in the checkout the script names and writes `dispatch.log` beside the daemon's log.

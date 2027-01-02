@@ -175,7 +175,7 @@
     "call": "oidc.NewIAPVerifierOn(\"/projects/123456789012/global/backendServices/9876543210\", oidc.NewKeysAt(\"http://127.0.0.1:43641/keys\"), nil).Verify(ctx, \u003cassertion\u003e)",
     "clock": "real (nil)",
     "issuer": "https://cloud.google.com/iap",
-    "production_key_set_url_replaced_by": "a loopback set, as cmd/dispatch's iapBoot sets bootConfig.IAPKeySetURL",
+    "production_key_set_url_replaced_by": "a loopback set, as cmd/dispatchd's iapBoot sets bootConfig.IAPKeySetURL",
     "skew": "30s"
   }
 }

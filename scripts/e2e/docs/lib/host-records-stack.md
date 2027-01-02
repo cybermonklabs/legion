@@ -11,6 +11,7 @@ Claude packaging and installation run only when Claude is selected.
 `HOST_RECORDS_CLAUDE_PACKAGE` names the [package files](host-records-claude-version.md) that install Claude Code, and `HOST_RECORDS_CLAUDE_VERSION` the version that the executable must print.
 Local Claude runs select the `linux-x64` or `linux-arm64` optional-package binary directly; the main package's command remains a placeholder with install scripts disabled.
 `HOST_RECORDS_BASE` unpacks and installs the exact base tree for upgrade schedules and builds its Dispatch binary.
+It builds the server's directory before the move where the tree predates the move to `cmd/dispatchd`.
 The [local startup command](../host-records-relay.md#local-keeper-startup-check) uses this same installation and packing path.
 With `--host claude` it selects Claude alone and uses the source-matched `legion` binary for its real loopback launcher and keeper.
 

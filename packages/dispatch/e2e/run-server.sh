@@ -84,7 +84,7 @@ case "$identity" in
       echo "run-server.sh: DISPATCH_E2E_IDENTITY=iap is a pair behind its IAP fixture proxy: it needs DISPATCH_E2E_PROCESSES=2 and no DISPATCH_E2E_SIGNIN" >&2
       exit 2
     fi
-    : "${DISPATCH_E2E_IAP_SERVER_BIN:?DISPATCH_E2E_IAP_SERVER_BIN must name the test-only IAP process entry (the cmd/dispatch test binary: the Bazel-built dispatch-iap-e2e, or, in packages/envoy, go test -c -tags testhooks ./cmd/dispatch with the flags scripts/nats-server-stamp.sh prints)}"
+    : "${DISPATCH_E2E_IAP_SERVER_BIN:?DISPATCH_E2E_IAP_SERVER_BIN must name the test-only IAP process entry (the cmd/dispatchd test binary: the Bazel-built dispatch-iap-e2e, or, in packages/envoy, go test -c -tags testhooks ./cmd/dispatchd with the flags scripts/nats-server-stamp.sh prints)}"
     : "${DISPATCH_E2E_IAP_AUDIENCE:?DISPATCH_E2E_IAP_AUDIENCE must name the audience the IAP fixture proxy signs for}"
     : "${DISPATCH_E2E_SIGNING_KEY:?DISPATCH_E2E_SIGNING_KEY must give both processes of the IAP pair one signing key}"
     iap_env=(
@@ -368,7 +368,7 @@ app_pem="$(openssl genrsa 2048 2>/dev/null)"
 
 envoy_dir="$(cd "$(dirname "$0")/../../envoy" && pwd -P)"
 if [ -z "$server_bin" ]; then
-  (cd "$envoy_dir" && flock ./.dispatch-e2e.lock go build -tags testhooks -o ./dispatch-e2e ./cmd/dispatch)
+  (cd "$envoy_dir" && flock ./.dispatch-e2e.lock go build -tags testhooks -o ./dispatch-e2e ./cmd/dispatchd)
   server_bin=$envoy_dir/dispatch-e2e
 fi
 probed=0

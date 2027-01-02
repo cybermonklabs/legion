@@ -120,7 +120,7 @@ func LoadOrCreateSigningKey(path string) (SigningKeys, error) {
 }
 
 // NewSigningKey returns a fresh 32-byte key as base64url text. LoadOrCreateSigningKey calls it to
-// make the key it keeps in the data directory, and cmd/dispatch's dev sign-in calls it for a key
+// make the key it keeps in the data directory, and cmd/dispatchd's dev sign-in calls it for a key
 // of its own process.
 func NewSigningKey() string {
 	// Draw 256 bits for HMAC-SHA256, which uses the base64url text as the key.
@@ -183,7 +183,7 @@ func purposeMAC(purpose, payload, key string) []byte {
 }
 
 // IssueSessionCookie returns a Set-Cookie header value for a 30-day session of the person named
-// by email, signed with keys' current key, Secure when secure is true (cmd/dispatch:
+// by email, signed with keys' current key, Secure when secure is true (cmd/dispatchd:
 // DISPATCH_INSECURE_COOKIE unset). keys must not be empty.
 func IssueSessionCookie(email string, generation int64, keys SigningKeys, secure bool) string {
 	return sessionCookieHeader(sessionCookieValue(email, generation, keys), secure)

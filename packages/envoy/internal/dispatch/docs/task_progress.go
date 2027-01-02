@@ -107,7 +107,7 @@ const (
 // (duty.RunWoken) with no lease: one pass at start, which counts what is owed however it came to
 // be owed - the drift the migration that made the table owed (20261222175309), a notification no
 // process heard - then a pass on each wake, and one at each due time a pass asks for. Its two
-// wakes are registered on the process's listener hub before the hub runs (cmd/dispatch's
+// wakes are registered on the process's listener hub before the hub runs (cmd/dispatchd's
 // configureWakes), which signals each of them after each LISTEN too, so what was owed while the
 // hub had no connection is counted then: owed, on TaskProgressOwedChannel, which the deferred
 // triggers notify when the commit of a version or of an issue left the issue's count behind its

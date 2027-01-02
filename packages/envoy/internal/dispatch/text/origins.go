@@ -44,7 +44,7 @@ func NewOrigins(canonical string, others ...string) Origins {
 // ServerOrigins is the list of origins a Dispatch server reads dashboard links of, in this order:
 // canonical (DISPATCH_SERVER_URL) less one trailing `/`, each of served (DISPATCH_SERVED_ORIGINS)
 // and each of former (DISPATCH_FORMER_ORIGINS). It is the one constructor of that list:
-// cmd/dispatch's main and rebuild-refs, cmd/dispatch-seed and api.NewDeps build theirs through it,
+// cmd/dispatchd's main and rebuild-refs, cmd/dispatch-seed and api.NewDeps build theirs through it,
 // so the reference index, the document service, the API's URL parameters, rebuild-refs, the seed's
 // mentions and a result line's words read one list. The `/` trimmed is not redundant with
 // parseServer, which trims one from each base path: together they read a server URL ending in `//`

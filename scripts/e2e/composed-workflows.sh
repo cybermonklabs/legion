@@ -181,7 +181,9 @@ elif [[ -n "$readers_case$upgrade_case" ]]; then
   fetch_base_commit "$root" "$covered_commit"
   mkdir "$scratch/covered"
   git -C "$root" archive "$covered_commit" | tar -xf - -C "$scratch/covered"
-  go -C "$scratch/covered/packages/envoy" build -tags testhooks -o "$scratch/covered-dispatch" ./cmd/dispatch
+  pkg=./cmd/dispatchd
+  [[ -d "$scratch/covered/packages/envoy/cmd/dispatchd" ]] || pkg=./cmd/dispatch
+  go -C "$scratch/covered/packages/envoy" build -tags testhooks -o "$scratch/covered-dispatch" "$pkg"
   export LEGION_E2E_COVERED_MIGRATIONS_DISPATCH=$scratch/covered-dispatch
 fi
 
@@ -268,8 +270,10 @@ if [[ -n "$upgrade_case" ]]; then
         writer_bin=$scratch/$release-writer
         candidate_bin=$scratch/$release-candidate
         mkdir -p "$writer_bin" "$candidate_bin"
-        go -C "$writer_root/packages/envoy" build -tags testhooks -o "$writer_bin/dispatch" ./cmd/dispatch
-        go -C "$root/packages/envoy" build -tags testhooks -o "$candidate_bin/dispatch" ./cmd/dispatch
+        pkg=./cmd/dispatchd
+        [[ -d "$writer_root/packages/envoy/cmd/dispatchd" ]] || pkg=./cmd/dispatch
+        go -C "$writer_root/packages/envoy" build -tags testhooks -o "$writer_bin/dispatch" "$pkg"
+        go -C "$root/packages/envoy" build -tags testhooks -o "$candidate_bin/dispatch" ./cmd/dispatchd
         sha256sum "$writer_bin/dispatch" "$candidate_bin/dispatch" >"$proof_evidence/dispatch-binaries.sha256"
         export LEGION_E2E_PREBUILT_ENVOY="$writer_bin" LEGION_E2E_TASK_UPGRADE_DISPATCH="$candidate_bin/dispatch"
       fi
@@ -415,7 +419,9 @@ if [[ -n "$capture_early" ]]; then
       build_holds_driver "$archive" "$revision" "$scratch/$role/daemon.test" "$tags"
     fi
     (cd "$archive" && sha256sum -- "${role_overlays[@]}") >"$evidence/$role-materialized-overlays.sha256"
-    go -C "$archive/packages/envoy" build -o "$scratch/$role/bin/dispatch" ./cmd/dispatch
+    pkg=./cmd/dispatchd
+    [[ -d "$archive/packages/envoy/cmd/dispatchd" ]] || pkg=./cmd/dispatch
+    go -C "$archive/packages/envoy" build -o "$scratch/$role/bin/dispatch" "$pkg"
     sha256sum "$scratch/$role/daemon.test" "$scratch/$role/bin/dispatch" >"$evidence/$role-executables.sha256"
   done
   candidate=$scratch/candidate

@@ -46,7 +46,7 @@ func TestAnOrdinaryPassRunsNoAdoptionRead(t *testing.T) {
 	rig := newRelayRig(t, listener)
 	tracer := &storetest.StatementArgsRecorder{}
 	deps := rig.deps(t)
-	// The pass's own statements run on this pool (Deps.IntentStore), the API's in cmd/dispatch;
+	// The pass's own statements run on this pool (Deps.IntentStore), the API's in cmd/dispatchd;
 	// here it is a traced pool of the rig's own database, so the tracer sees the pass's reads and
 	// nothing the request made.
 	deps.IntentStore = tracedStore(t, rig.database, tracer)

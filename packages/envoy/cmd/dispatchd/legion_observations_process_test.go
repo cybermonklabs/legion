@@ -37,8 +37,8 @@ func TestLegionObservationsProcess(t *testing.T) {
 		t.Fatalf("%s is required; this process scenario must not skip its database proof", storetest.DatabaseURLEnv)
 	}
 	proof := newObservationHistoryProof(t)
-	t.Log("Reproduce HTTP and SQL-plan evidence: DISPATCH_TEST_DATABASE_URL=\"${LEGION_TEST_PG_DSN:?}\" DISPATCH_OBSERVATIONS_EVIDENCE_DIR=\"${TMPDIR:?}/observation-history-evidence\" GOMAXPROCS=2 go test -tags testhooks -p=1 -count=1 -v -run '^TestLegionObservationsProcess$' ./cmd/dispatch")
-	t.Log("Generate contracts first: go run ./cmd/dispatch openapi; check them with: go run ./cmd/dispatch openapi --check")
+	t.Log("Reproduce HTTP and SQL-plan evidence: DISPATCH_TEST_DATABASE_URL=\"${LEGION_TEST_PG_DSN:?}\" DISPATCH_OBSERVATIONS_EVIDENCE_DIR=\"${TMPDIR:?}/observation-history-evidence\" GOMAXPROCS=2 go test -tags testhooks -p=1 -count=1 -v -run '^TestLegionObservationsProcess$' ./cmd/dispatchd")
+	t.Log("Generate contracts first: go run ./cmd/dispatchd openapi; check them with: go run ./cmd/dispatchd openapi --check")
 	database := storetest.Open(t)
 	binary, commit := observationsBuild(t)
 	dsn := databaseURLOf(t, database)

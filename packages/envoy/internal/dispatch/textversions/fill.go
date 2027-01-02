@@ -354,7 +354,7 @@ const (
 
 // LockCursorStatement is the statement each batch of the fill locks the cursor row with
 // (lockCursorQuery), exported so a test can find a session waiting on it in pg_stat_activity
-// (cmd/dispatch/multiprocess_test.go).
+// (cmd/dispatchd/multiprocess_test.go).
 const LockCursorStatement = lockCursorQuery
 
 // AskBodySQL is the body of the ask event e, as the ask's own search column makes it of the

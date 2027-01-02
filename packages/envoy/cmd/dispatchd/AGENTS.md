@@ -1,6 +1,6 @@
 # Dispatch server (Go)
 
-`cmd/dispatch` builds `envoy-dispatch`, the Dispatch server; the web app has its own guide, `packages/dispatch/AGENTS.md`.
+`cmd/dispatchd` builds `envoy-dispatch`, the Dispatch server; the web app has its own guide, `packages/dispatch/AGENTS.md`.
 `packages/envoy/ARCHITECTURE.md`, "The Dispatch server", holds what the server holds, where its settings and routes live, and where its state lives.
 The [server guides](../../../../docs/site/src/content/docs/dispatch/server/) hold the operator details.
 The site's sidebar lists each page of that directory, so a new guide adds only its own page, and no heading or link in `README.md`.

@@ -4,7 +4,7 @@
 // (Tenfold), a tree of two projects, one of them private, for the access rule and the descendants
 // filter (AccessTree), and one project of any size in Production's per-issue shape for the
 // streamed listing (Scale). The api package's issue list tests and the built-server tests of
-// cmd/dispatch seed it into a database of their own, the load test's seed of the stack (`loadgen
+// cmd/dispatchd seed it into a database of their own, the load test's seed of the stack (`loadgen
 // seed-issue-lists`) calls the same body on its pool, and a copy of the package builds in the
 // tree of the base commit, whose tests run against it there.
 //

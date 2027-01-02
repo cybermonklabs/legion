@@ -1589,6 +1589,6 @@ func TestLegionReaderReadsNoLaneRowOfAProjectNotMarkedPublic(t *testing.T) {
 }
 
 // repositoryViews are the views legion_reader reads GitHub's and the CI lane's tables through,
-// which keep a row by its repository (cmd/dispatch's
+// which keep a row by its repository (cmd/dispatchd's
 // TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository).
 var repositoryViews = []string{"github_deliveries_public", "ci_jobs_public", "ci_runs_public", "ci_markers_public"}

@@ -10,6 +10,7 @@ Run from a checkout with no uncommitted tracked change and no untracked file und
 The checkout must also hold the historical commit's Git objects.
 `--base-commit` is required and must name an ancestor of `HEAD` that still returns historical meaning-only document and comment hits.
 The script reads the base tree before building and refuses a base without `main.buildCommit` or the dev embedder.
+It reads those files in the server's directory before the move where the base predates the move to `cmd/dispatchd`.
 It also refuses a head that retires `embeddings_cosine`, one whose `packages/envoy/internal/dispatch/store/retired_indexes.go` lists it: such a head drops the graph this proof checks once it serves, so no run of it could pass.
 The proof is for a pair of builds from before the retirement: run it in a checkout of such a commit, such as the reader release's merge `91611d77`.
 `47db61791228a58a99b917bcb3a630bedf5d3ede` is a suitable historical baseline.
@@ -49,7 +50,8 @@ Pass the invocation above to `"$LEGION_REMOTE_TEST"` as its `--sh` command at th
 ## Builds and corpus
 
 The proof reuses `lib/two-builds.sh` for argument handling, the database guard and reset, the build of both binaries, process startup, identity, HTTP writes and teardown.
-It passes the shared build the head's source commit, so each actual `./cmd/dispatch` binary is stamped with its source commit through `-ldflags "-X main.buildCommit=<sha>"`.
+It passes the shared build the head's source commit, so each actual Dispatch binary is stamped with its source commit through `-ldflags "-X main.buildCommit=<sha>"`.
+Each tree builds its `./cmd/dispatchd`, or the server's directory before the move where it predates the move to `cmd/dispatchd`.
 The historical source comes from `git archive` of the requested commit; the head comes from this checkout's `HEAD`, or, under the head-without-reader-change control, from the base tree again, stamped with the base commit.
 The proof records the base commit, checkout head, head build source, both binary SHA-256 hashes and both `go version -m` outputs.
 It compares each serving `/healthz` commit and live registry row with its expected source SHA, then records the exact base and head instance UUIDs.

@@ -729,7 +729,7 @@ func deliveryRowJoin(alias, only, order string) string {
 // Attributor attributes pull requests to issues, writes the pull_request_heads rows, reads the
 // heads an issue's results are compared with, its linked pull requests' included
 // (linked_pull_requests.go), and loads the merge window's snapshot (LoadWindowSnapshot).
-// NewAttributor builds its statements once. cmd/dispatch's main builds one Attributor and gives
+// NewAttributor builds its statements once. cmd/dispatchd's main builds one Attributor and gives
 // it to the delivery reconcile (NewReconcile), the intakes (StartIntakes) and the merge window
 // (WindowReconcile.WithHeads, and its evaluator's LoadWindowSnapshot). The API builds its own
 // (api.NewDeps). WithMergeWindow selects the repositories the window observes.
@@ -758,7 +758,7 @@ func NewAttributor() *Attributor {
 // DISPATCH_MERGE_WINDOW_REPOS, each `owner/name` lowercased, where the window runs, and none where
 // it does not. They are the one list that says which open pull requests a link change owes the
 // window a read of (QueueLinkedReads), so the API's Attributor and the process's own are given the
-// same list (cmd/dispatch's main, api.NewDeps). It answers a.
+// same list (cmd/dispatchd's main, api.NewDeps). It answers a.
 func (a *Attributor) WithMergeWindow(repos []string) *Attributor {
 	a.mergeWindow = slices.Clone(repos)
 	return a

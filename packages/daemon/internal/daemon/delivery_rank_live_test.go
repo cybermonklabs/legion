@@ -131,7 +131,7 @@ type rankBoardRig struct {
 func (p *deliveryRankProof) board() *rankBoardRig {
 	options := scratchDispatchOptions{root: p.root, natsURL: p.broker, log: p.dispatchLog}
 	if os.Getenv("LEGION_TEST_BUILD_BAZEL") != "" {
-		options.binary = testbuild.EnvoyBinary(p.t, "./cmd/dispatch")
+		options.binary = testbuild.EnvoyBinary(p.t, "./cmd/dispatchd")
 	}
 	return p.withBoard(startScratchDispatchOn(p.t, options))
 }

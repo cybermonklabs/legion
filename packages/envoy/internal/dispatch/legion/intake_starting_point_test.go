@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault) to read the line as cmd/dispatch's own handler writes it.
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault) to read the line as cmd/dispatchd's own handler writes it.
 func TestTheWholeReadLineNamesTheSequenceUnderDispatchsOwnHandler(t *testing.T) {
 	logs := &logtest.Buffer{}
 	logtest.SetDefault(t, logging.NewCloudHandler(logs))

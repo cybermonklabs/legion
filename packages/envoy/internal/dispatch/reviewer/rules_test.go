@@ -38,7 +38,7 @@ func sentSystemPrompt(t *testing.T, request modeltest.Request) string {
 
 // LeastSystemPromptRunes of purposes is the shortest system prompt the calls of those purposes
 // send, a rewrite and a definition of every kind of text, as the stand-in model gets them. The
-// boot weighs each model group's quota against the charge of it (cmd/dispatch), so a floor taken
+// boot weighs each model group's quota against the charge of it (cmd/dispatchd), so a floor taken
 // from another purpose's prompts would start a group whose calls the pacer refuses, or refuse one
 // whose calls it serves.
 func TestTheLeastSystemPromptIsTheShortestTheCallsOfItsPurposesSend(t *testing.T) {

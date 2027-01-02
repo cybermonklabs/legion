@@ -3412,7 +3412,7 @@ describe("start settings controls", () => {
           "DISPATCH_TOKEN",
         ],
         [
-          'env DISPATCH_TEST_DATABASE_URL="$dsn" TMPDIR="$work/tmp" go test ./cmd/dispatch',
+          'env DISPATCH_TEST_DATABASE_URL="$dsn" TMPDIR="$work/tmp" go test ./cmd/dispatchd',
           "DISPATCH_TEST_DATABASE_URL",
         ],
         ['env -u X DATABASE_URL="$u" cmd', "DATABASE_URL"],

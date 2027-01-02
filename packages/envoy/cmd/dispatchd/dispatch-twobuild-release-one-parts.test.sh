@@ -3,7 +3,7 @@ set -euo pipefail
 
 tagged_tests=${1:?usage: dispatch-twobuild-release-one-parts.test.sh <tagged-tests> <test names>...}
 shift
-package=packages/envoy/cmd/dispatch
+package=packages/envoy/cmd/dispatchd
 pattern=$("$tagged_tests" --tag twobuild_release_one "$package")
 [[ "$pattern" == '^('*')$' ]] || { echo "unexpected tagged-tests pattern: $pattern" >&2; exit 1; }
 pattern=${pattern#'^('}

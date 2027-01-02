@@ -155,7 +155,7 @@ func (o *Origin) clone(ctx context.Context, work string) error {
 // where origin.sh, Commit and Push put each commit and which a clone's default refspec leaves out,
 // and each branch of the origin into refs/remotes/origin/, as a clone sets them: a copy of the
 // binary's clone holds the branches the binary's origin had, and a test may have moved the
-// origin's main since (cmd/dispatch's merge bot runtime rows, whose staging check reads
+// origin's main since (cmd/dispatchd's merge bot runtime rows, whose staging check reads
 // origin/main).
 func (o *Origin) fetchRefs(ctx context.Context, work string) error {
 	_, err := o.run(ctx, work, nil, "fetch", "--quiet", "origin", "+refs/fixture/*:refs/fixture/*", "+refs/heads/*:refs/remotes/origin/*")

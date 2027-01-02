@@ -10,7 +10,7 @@ dispatch_next_release_build: release N+1, which the two-build tests' next-releas
 those files edited and each baseline that covers one of them left out. The directory holds, for
 each set, <set>/envoy-dispatch, each edited file as <set>/<file>, and <set>.left-out, the list of
 those baselines. dispatch_next_release_edits writes the edits and that list, with
-//packages/envoy/cmd/dispatch/nextrelease.
+//packages/envoy/cmd/dispatchd/nextrelease.
 
 dispatch_planted_migration_builds: the server with one migration planted beside the store's, for each
 migration a two-build lane row plants (candidateWithLaneMigration, twobuild_step_test.go), as
@@ -140,7 +140,7 @@ dispatch_next_release_edits = rule(
     attrs = {
         "migrations": attr.label_list(mandatory = True, allow_files = [".sql"], doc = "The store's migrations, which the edits are written from."),
         "sets": attr.string_list(mandatory = True, doc = "Each set of migrations a release N+1 edits, file names joined with commas."),
-        "_generator": attr.label(default = "//packages/envoy/cmd/dispatch/nextrelease", executable = True, cfg = "exec"),
+        "_generator": attr.label(default = "//packages/envoy/cmd/dispatchd/nextrelease", executable = True, cfg = "exec"),
     },
     doc = "For each set, each edited file as <set>/<file>, and <set>.left-out, the baselines that cover one.",
 )

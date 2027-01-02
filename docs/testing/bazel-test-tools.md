@@ -31,7 +31,7 @@ Each test then skips without the settings it reads.
 The `name` target runs the selected tests with the shell's settings.
 `bazel/go/go_name_lists.py` reads `name` as the public owner of the tests it selects, so a base target's `-test.skip` of them names no test without an owner.
 The daemon Go Job prints `NOT RUN BY CI` with `name` for each such test that a step runs and that no CI target selects; a test that its base target keeps in its selection is not one of them.
-`bazel/go/BUILD.bazel` makes `by-hand.sh` visible to the packages under `packages/daemon` and `packages/envoy/internal/dispatch` and to `packages/envoy/cmd/dispatch` and `packages/envoy/infra/serversbuild`; a package elsewhere first widens it.
+`bazel/go/BUILD.bazel` makes `by-hand.sh` visible to the packages under `packages/daemon` and `packages/envoy/internal/dispatch` and to `packages/envoy/cmd/dispatchd` and `packages/envoy/infra/serversbuild`; a package elsewhere first widens it.
 A browser or shell suite can call `with_tools_test` itself.
 `tool_harness_test(name, src, tools)` runs a shell harness as `harness_test` does, under the tools wrapper.
 `bazel/sh/harness.sh` copies the main runfiles tree into the test's temporary directory unless the target sets `LEGION_HARNESS_READONLY_RUNFILES=yes`.

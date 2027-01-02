@@ -19,7 +19,7 @@ import (
 
 // Register's wait ends with its context's error when the context ends while one of the wait's
 // statements is being written, not only between two tries. pgx's context watcher then sets a
-// deadline on the socket and the write fails with a timeout; cmd/dispatch tells a SIGTERM during
+// deadline on the socket and the write fails with a timeout; cmd/dispatchd tells a SIGTERM during
 // the wait from a failure by the context's error, so a write error that wraps no context error
 // turns a stop into a logged failure and exit 1. That happened in #2733's CI run 43596122521
 // (TestRegistersWaitEndsWithItsContext, "write failed: … i/o timeout") on pgx 5.11, which
@@ -71,7 +71,7 @@ func TestRegistersWaitEndsWithItsContextDuringAStatementsWrite(t *testing.T) {
 		t.Fatalf("the context ended during the held write but no deadline reached the socket before the test binary's give-up (testwait.Context), so the write was not failed by the context's end (Register returned %v)", err)
 	}
 	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("Register, its context ended during a statement's write, returned %v; want an error wrapping the context's error, which is how cmd/dispatch tells a stop from a failure", err)
+		t.Fatalf("Register, its context ended during a statement's write, returned %v; want an error wrapping the context's error, which is how cmd/dispatchd tells a stop from a failure", err)
 	}
 	if got := liveIDs(t, database); len(got) != 0 {
 		t.Errorf("live = %v after a wait stopped mid-statement, want no process registered", got)

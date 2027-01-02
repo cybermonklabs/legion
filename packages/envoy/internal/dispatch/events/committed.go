@@ -44,7 +44,7 @@ type committedCount struct {
 }
 
 // Count registers CommittedMetric on registry, each type at 0, and counts on it every event the broker
-// is handed as committed from then on (Committed). cmd/dispatch calls it before the boot's first commit.
+// is handed as committed from then on (Committed). cmd/dispatchd calls it before the boot's first commit.
 //
 // No writer can hand over a controller feed, since the trigger events_controller_feed stores it as
 // the write commits, after every other event of the write. So for each committed event that can cause

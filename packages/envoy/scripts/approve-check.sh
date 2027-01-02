@@ -55,7 +55,7 @@ build_with_patch() {
   (cd "$ENVOY_DIR" && go build -overlay "$scratch/overlay.json" -o "$out" "$package")
 }
 echo "approve-check: building the two control builds..." >&2
-build_with_patch "$SCRIPT_DIR/approve/dispatch-without-approve-only-refusal.patch" "$WORK/control/dispatch" ./cmd/dispatch
+build_with_patch "$SCRIPT_DIR/approve/dispatch-without-approve-only-refusal.patch" "$WORK/control/dispatch" ./cmd/dispatchd
 build_with_patch "$SCRIPT_DIR/approve/broker-plants-approve-tokens.patch" "$WORK/control/broker" ./cmd/cipherd
 
 start_stack() {

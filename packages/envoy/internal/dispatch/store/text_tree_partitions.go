@@ -27,7 +27,7 @@ const (
 	// textTreeEnsureLockTimeout bounds each lock an ensure waits for: the advisory lock another
 	// ensure holds, and SHARE UPDATE EXCLUSIVE on text_trees for its ATTACH, which a retention's
 	// detach or FINALIZE in another process holds for at most textTreeDetachStatementTimeout. A
-	// step-off boot and envoy-dispatch migrate try again after it (cmd/dispatch).
+	// step-off boot and envoy-dispatch migrate try again after it (cmd/dispatchd).
 	textTreeEnsureLockTimeout = 500 * time.Millisecond
 	// textTreeDetachStatementTimeout and textTreeDetachLockTimeout are the statement_timeout and the
 	// lock_timeout of the retention's and the repairs' DETACH ... CONCURRENTLY and FINALIZE

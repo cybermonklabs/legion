@@ -9,7 +9,7 @@
 // KeyRowsStatement), the link of a later page (NextTarget, NextLink), the filter digest
 // (FilterDigest), which encodes the same query the link does, and CursorLink, the link of a list
 // that keeps a cursor of its own (changed_after), which leaves out the paging keys NextTarget
-// leaves out. The built-server test of cmd/dispatch decodes the tokens a server answers and encodes
+// leaves out. The built-server test of cmd/dispatchd decodes the tokens a server answers and encodes
 // changed ones, and the load client of loadtest pages at the chunk size within a continuation's
 // life.
 package continuation

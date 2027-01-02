@@ -24,14 +24,14 @@ tagged_test() {
 
 fixture() {
   repo=$temp/$1/repo
-  mkdir -p -- "$repo/packages/envoy/internal/dispatch" "$repo/packages/envoy/cmd/dispatch" "$repo/tools/quality/internal/tools"
+  mkdir -p -- "$repo/packages/envoy/internal/dispatch" "$repo/packages/envoy/cmd/dispatchd" "$repo/tools/quality/internal/tools"
   cp -- "$root/.golangci.yml" "$repo/.golangci.yml"
   cp -- "$root/tools/quality/internal/tools/golangci.go" "$repo/tools/quality/internal/tools/golangci.go"
   printf 'module fixture.invalid/envoy\n\ngo 1.27\n' >"$repo/packages/envoy/go.mod"
   printf 'package dispatch\n' >"$repo/packages/envoy/internal/dispatch/dispatch.go"
-  printf 'package dispatch\n' >"$repo/packages/envoy/cmd/dispatch/dispatch.go"
+  printf 'package dispatch\n' >"$repo/packages/envoy/cmd/dispatchd/dispatch.go"
   tagged_test internal/dispatch/hooks_test.go testhooks TestHooks parallel
-  tagged_test cmd/dispatch/two_builds_test.go 'twobuild && testhooks' TestTwoBuilds parallel
+  tagged_test cmd/dispatchd/two_builds_test.go 'twobuild && testhooks' TestTwoBuilds parallel
   in_repo init -q
   in_repo add -A
   in_repo commit -q -m base
@@ -86,9 +86,9 @@ count testhooks
 expect testhooks 3 'the base has fewer of: 3 (lint-counts.md)' $'paralleltest\tinternal/dispatch/hooks_test.go\tFunction TestHooks missing the call to method parallel'
 
 fixture twobuild
-tagged_test cmd/dispatch/two_builds_test.go 'twobuild && testhooks' TestTwoBuilds
+tagged_test cmd/dispatchd/two_builds_test.go 'twobuild && testhooks' TestTwoBuilds
 count twobuild
-expect twobuild 0 'Not read at the head: 1 of 4 files (lint-unread-head.txt), by build line: 1: twobuild && testhooks.' 'Files of these two directories that this change touches and that were not read: cmd/dispatch/two_builds_test.go'
+expect twobuild 0 'Not read at the head: 1 of 4 files (lint-unread-head.txt), by build line: 1: twobuild && testhooks.' 'Files of these two directories that this change touches and that were not read: cmd/dispatchd/two_builds_test.go'
 
 fixture no-tags
 sed -i '/^var golangciTags/d' "$repo/tools/quality/internal/tools/golangci.go"

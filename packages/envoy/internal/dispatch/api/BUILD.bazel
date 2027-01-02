@@ -17,7 +17,7 @@ filegroup(
         "testdata/check-runs-*.jsonl",
         "testdata/workflow-run*.jsonl",
     ]),
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+    visibility = ["//packages/envoy/cmd/dispatchd:__pkg__"],
 )
 
 # keep

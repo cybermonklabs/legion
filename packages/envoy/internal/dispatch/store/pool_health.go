@@ -55,7 +55,7 @@ const healthApplicationName = "dispatch-health"
 // unbounded case whenever the connection was already open.
 const healthProbeTimeout = 2 * time.Second
 
-// HealthProbeTimeout is healthProbeTimeout, for cmd/dispatch: its shutdown's health probes each
+// HealthProbeTimeout is healthProbeTimeout, for cmd/dispatchd: its shutdown's health probes each
 // run within it (shutdownProbes), its boot refuses a test process's
 // DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT longer than it, and a row of its tests
 // (TestAHealthProbeOverAnOpenConnectionToAFrozenDatabaseEndsAtTheStoresBound) holds that it ends a
@@ -76,7 +76,7 @@ const HealthProbeTimeout = healthProbeTimeout
 // the highest migration in the commit the image was built from.
 //
 // It answers while Close waits for the connections still in use, so a caller waiting on Close
-// (cmd/dispatch's shutdown) can tell a database still finishing work from one that has stopped
+// (cmd/dispatchd's shutdown) can tell a database still finishing work from one that has stopped
 // answering; once Close has closed every other pool it closes this one and HealthyOn refuses
 // (ErrPoolClosed).
 //
@@ -116,7 +116,7 @@ func (p *Pool) HealthyOnBy(ctx context.Context, c clock.Clock, d clock.Deadline)
 // answer. healthProbeTimeout is argued for a warm process - /healthz runs every few seconds on a
 // connection this pool already holds open - and it must stay tight, because the probers that
 // read a slow answer as a dead process are tighter still. The boot's first probe
-// (cmd/dispatch/registry.go) is the opposite case: the health pool opens on its first read
+// (cmd/dispatchd/registry.go) is the opposite case: the health pool opens on its first read
 // (healthPool), so that read always pays a fresh dial, and two seconds bounds the query where it
 // has to bound the dial as well. A caller that is always cold names a bound that covers one.
 func (p *Pool) HealthyWithin(ctx context.Context, bound time.Duration) (int, error) {

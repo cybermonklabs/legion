@@ -26,18 +26,18 @@ done
 EOF
 cat > "$work/tagged-tests" <<'EOF'
 #!/usr/bin/env bash
-if [[ $# == 3 && $1 == --tag && $2 == twobuild && $3 == packages/envoy/cmd/dispatch ]]; then
+if [[ $# == 3 && $1 == --tag && $2 == twobuild && $3 == packages/envoy/cmd/dispatchd ]]; then
   [[ -z ${TAGGED_REFUSED-} ]] || exit 1
   echo "^(TestDedicated|TestLoneA|TestOther|TestPartner|TestSkipped)\$"
   exit 0
 fi
-[[ $# == 4 && $1 == --tag && $2 == twobuild && $3 == --sequential && $4 == packages/envoy/cmd/dispatch ]] || exit 3
+[[ $# == 4 && $1 == --tag && $2 == twobuild && $3 == --sequential && $4 == packages/envoy/cmd/dispatchd ]] || exit 3
 [[ -z ${SEQUENTIAL_REFUSED-} ]] || exit 1
 printf '%s\n' ${SEQUENTIAL-}
 EOF
 chmod +x "$work/wrapper" "$work/inner" "$work/tagged-tests"
 
-tagged=(--tagged "$work/tagged-tests" twobuild packages/envoy/cmd/dispatch)
+tagged=(--tagged "$work/tagged-tests" twobuild packages/envoy/cmd/dispatchd)
 inner_args=()
 run() {
   local -a environment=()
@@ -66,7 +66,7 @@ fail() {
 expect_run() {
   local name=$1 shards=$2 status=$3 actual index differ
   shift 3
-  local -a want=(--tagged "$work/tagged-tests" twobuild packages/envoy/cmd/dispatch "$work/inner" "$@" -test.v) got=()
+  local -a want=(--tagged "$work/tagged-tests" twobuild packages/envoy/cmd/dispatchd "$work/inner" "$@" -test.v) got=()
   if ((status != 0)); then
     fail "$name" "exit $status, want 0"
     return
@@ -204,7 +204,7 @@ for index in 0 2; do
   rm -f "$work/status"
   sharded TestDedicated "$index" 3 SEQUENTIAL="TestDedicated TestLoneA TestLoneB" || code=$?
   expect_refusal "a-sequential-test-in-no-group-runs-nothing-in-shard-$index" 1 \
-    "TestLoneA TestLoneB of packages/envoy/cmd/dispatch tagged twobuild do not begin with t.Parallel" "$code"
+    "TestLoneA TestLoneB of packages/envoy/cmd/dispatchd tagged twobuild do not begin with t.Parallel" "$code"
   expect_status_file "a-refusal-of-an-ungrouped-sequential-test-writes-the-shard-status-file-in-shard-$index"
 done
 
@@ -222,7 +222,7 @@ for unset_or_empty in "" DISPATCH_TWOBUILD_DEDICATED_TESTS=; do
   run ${unset_or_empty:+"$unset_or_empty"} TEST_TOTAL_SHARDS=3 TEST_SHARD_INDEX=1 TEST_SHARD_STATUS_FILE="$work/status" \
     SEQUENTIAL="TestLoneA" "${tagged[@]}" || code=$?
   expect_refusal "a-sharded-run-with-$label-group-list-refuses-a-sequential-test" 1 \
-    "TestLoneA of packages/envoy/cmd/dispatch tagged twobuild do not begin with t.Parallel" "$code"
+    "TestLoneA of packages/envoy/cmd/dispatchd tagged twobuild do not begin with t.Parallel" "$code"
   expect_status_file "a-sharded-run-with-$label-group-list-writes-the-shard-status-file"
 
   code=0
@@ -277,7 +277,7 @@ code=0
 guard DISPATCH_TWOBUILD_DEDICATED_TESTS=TestDedicated SEQUENTIAL="TestDedicated TestLoneA" \
   --guard 3 "${tagged[@]}" -- -test.skip '^(TestSkipped)$' || code=$?
 expect_refusal a-guard-refuses-a-sequential-test-in-no-group 1 \
-  "TestLoneA of packages/envoy/cmd/dispatch tagged twobuild do not begin with t.Parallel" "$code"
+  "TestLoneA of packages/envoy/cmd/dispatchd tagged twobuild do not begin with t.Parallel" "$code"
 
 code=0
 guard DISPATCH_TWOBUILD_DEDICATED_TESTS=TestDedicated --guard 1 "${tagged[@]}" -- || code=$?
@@ -289,7 +289,7 @@ for unset_or_empty in "" DISPATCH_TWOBUILD_DEDICATED_TESTS=; do
   code=0
   guard ${unset_or_empty:+"$unset_or_empty"} SEQUENTIAL="TestLoneA" --guard 3 "${tagged[@]}" -- || code=$?
   expect_refusal "a-guard-with-$label-group-list-refuses-a-sequential-test" 1 \
-    "TestLoneA of packages/envoy/cmd/dispatch tagged twobuild do not begin with t.Parallel" "$code"
+    "TestLoneA of packages/envoy/cmd/dispatchd tagged twobuild do not begin with t.Parallel" "$code"
   guard_passes "a-guard-with-$label-group-list-passes-when-no-test-is-sequential" "and 3 shards leave 3 to the pool" \
     ${unset_or_empty:+"$unset_or_empty"} --guard 3 "${tagged[@]}" --
 done
@@ -298,12 +298,12 @@ code=0
 guard DISPATCH_TWOBUILD_DEDICATED_TESTS=TestDedicated,TestNeverBuilt SEQUENTIAL="TestDedicated" \
   --guard 3 "${tagged[@]}" -- || code=$?
 expect_refusal a-guard-refuses-a-group-name-the-tag-does-not-declare 1 \
-  "DISPATCH_TWOBUILD_DEDICATED_TESTS names TestNeverBuilt, which no test of packages/envoy/cmd/dispatch tagged twobuild declares" "$code"
+  "DISPATCH_TWOBUILD_DEDICATED_TESTS names TestNeverBuilt, which no test of packages/envoy/cmd/dispatchd tagged twobuild declares" "$code"
 
 code=0
 guard DISPATCH_TWOBUILD_DEDICATED_TESTS=TestDedicated TAGGED_REFUSED=1 --guard 3 "${tagged[@]}" -- || code=$?
 expect_refusal a-guard-refuses-when-tagged-tests-cannot-list-the-tag 1 \
-  "tagged-tests could not name the tests of packages/envoy/cmd/dispatch tagged twobuild" "$code"
+  "tagged-tests could not name the tests of packages/envoy/cmd/dispatchd tagged twobuild" "$code"
 
 usage="usage: dispatch-build-test.sh"
 refuse() {

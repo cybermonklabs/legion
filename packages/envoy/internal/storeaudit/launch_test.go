@@ -73,7 +73,7 @@ type launch struct {
 
 func build(t testing.TB, binary, tags string) string {
 	t.Helper()
-	command := cmdtest.Command{Name: binary, Dir: moduleRoot, Target: map[string]string{listenerBinary: "./cmd/listener", dispatchBinary: "./cmd/dispatch"}[binary], Flags: []string{}}
+	command := cmdtest.Command{Name: binary, Dir: moduleRoot, Target: map[string]string{listenerBinary: "./cmd/listener", dispatchBinary: "./cmd/dispatchd"}[binary], Flags: []string{}}
 	if tags != "" {
 		command.Flags = []string{"-tags", tags}
 	}

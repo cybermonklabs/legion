@@ -6,8 +6,8 @@ load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 _BINARIES = {
     "calloutd": {"//packages/envoy/internal/testnats/cmd/calloutd": []},
     "envoy-dispatch": {
-        "//packages/envoy/cmd/dispatch:dispatch_audited": [],
-        "//packages/envoy/cmd/dispatch:dispatch_audited_testhooks": [
+        "//packages/envoy/cmd/dispatchd:dispatch_audited": [],
+        "//packages/envoy/cmd/dispatchd:dispatch_audited_testhooks": [
             "-tags",
             "testhooks",
         ],

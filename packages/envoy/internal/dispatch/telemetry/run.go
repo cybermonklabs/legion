@@ -41,7 +41,7 @@ func (c Config) Reads() bool { return c.URL != "" && c.Read.User != "" }
 
 // The log lines of a run: the store at the embedded set's newest version, and a run whose
 // migrations did not all apply, which says Dispatch serves on.
-// DISPATCH_CLICKHOUSE_URL's description (cmd/dispatch/settings_clickhouse.go) quotes FailedLine
+// DISPATCH_CLICKHOUSE_URL's description (cmd/dispatchd/settings_clickhouse.go) quotes FailedLine
 // word for word.
 const (
 	currentLine = "dispatch: the ClickHouse event store is at its newest migration"

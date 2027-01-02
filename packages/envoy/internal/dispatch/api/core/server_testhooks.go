@@ -26,27 +26,27 @@ import (
 type TestHooks struct {
 	Enabled bool
 	// Models are the models a request may name in its Dispatch-Test-Model header in place of
-	// Rewrite's and Define's own model (test_model.go; cmd/dispatch: DISPATCH_TEST_MODELS), each
+	// Rewrite's and Define's own model (test_model.go; cmd/dispatchd: DISPATCH_TEST_MODELS), each
 	// with its share of its deployment's pacer. Only a server with Enabled reads the header; nil
 	// names none.
 	Models map[string]reviewer.Model
 	// SafeDelete are the test switches shared with the document service.
 	SafeDelete *safedeletehooks.Switches
 	// FrozenSearch gives the card's seeding search production's recorded answer to a question in
-	// place of the local search (cmd/dispatch: DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE). nil searches
+	// place of the local search (cmd/dispatchd: DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE). nil searches
 	// the server's own store.
 	FrozenSearch *GoingFrozenSearch
 	// BeforeDeliveryCommit is what a test process runs inside the transaction of every write
 	// that makes a delivery, after its write batch and before its commit, with the kind and the
 	// id of the post it writes; its error rolls that write back. nil runs nothing; only a test
-	// process sets it (cmd/dispatch: DISPATCH_TEST_DELIVERY_COMMIT, in dispatchd-test), so an
+	// process sets it (cmd/dispatchd: DISPATCH_TEST_DELIVERY_COMMIT, in dispatchd-test), so an
 	// end-to-end run can hold a write open at that point and kill the process there, or end it in
 	// a rollback. register wires it into the server's own seam (ServerHooks.BeforeDeliveryCommit),
 	// which takes the transaction too.
 	BeforeDeliveryCommit func(ctx context.Context, postKind, postID string) error
 	// ProcessID returns the process's serving registration ID, by which each process acknowledges
 	// the forget hook (HookForgetDatabase). nil acknowledges by the listener's backend PID, as the
-	// other hooks do (cmd/dispatch: processIDTestHook).
+	// other hooks do (cmd/dispatchd: processIDTestHook).
 	ProcessID              func() string
 	ListenerRosterUncached bool
 }

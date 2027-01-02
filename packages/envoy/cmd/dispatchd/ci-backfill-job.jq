@@ -24,7 +24,7 @@
 # other setting, mount, volume or init container (not the seeded app's seed-stat), no label, and no
 # probe or resource of the app container.
 
-# settings are the variables `envoy-dispatch ci-backfill` reads (cmd/dispatch/ci_backfill.go):
+# settings are the variables `envoy-dispatch ci-backfill` reads (cmd/dispatchd/ci_backfill.go):
 # HOME, where it finds its data directory and the user's configuration (os.UserHomeDir);
 # DATABASE_URL; DISPATCH_GITHUB_API_BASE; the App (auth.LoadAppFromEnv); envoy.json's directory and
 # overrides (config.Load); and NATS's permission for a remote server, SOCKS5 proxy, credential and

@@ -3,7 +3,7 @@
 ## How long a migration may hold a read or a save up
 
 `Locking.HoldLimit` bounds how long a read or a save may wait for the statements of a transactional migration, and its zero value sets no bound.
-Only Dispatch's `migrationOptions` (`packages/envoy/cmd/dispatch/startup_database.go`) sets it, and the broker's runner does not.
+Only Dispatch's `migrationOptions` (`packages/envoy/cmd/dispatchd/startup_database.go`) sets it, and the broker's runner does not.
 
 Past the limit, the lock watch cancels the migration.
 One that was at work ends as a `*HeldSavesError`, which `RetryLockTimeouts` does not try again, because it would hold the same sessions up again.

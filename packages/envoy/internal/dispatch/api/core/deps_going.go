@@ -7,7 +7,7 @@ type GoingDeps struct {
 	// capability route says no model is configured.
 	Answerer Answerer
 	// AnswerModel is the model the Answerer asks, the command bar's group's deployment
-	// (cmd/dispatch: DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT), which the capability route names so an
+	// (cmd/dispatchd: DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT), which the capability route names so an
 	// operator compares deployments; "" where no model is configured.
 	AnswerModel string
 	// Decider serves typed decisions on the leased command-bar socket.

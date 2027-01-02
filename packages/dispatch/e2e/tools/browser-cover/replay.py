@@ -49,7 +49,7 @@ for r in ci_rows:
     rows_by_spec[r["spec"]].append(r)
 
 shards = [json.load(open(os.path.join(results_dir, f))) for f in sorted(os.listdir(results_dir)) if f.endswith(".json")]
-PLANT = {"github.com/sjawhar/envoy/cmd/dispatch/zz_browserselect_cover.go"}
+PLANT = "/zz_browserselect_cover.go"
 golist = {}
 closure = {}
 chunks_web: dict[str, set[str]] = {}
@@ -67,12 +67,12 @@ for shard in shards:
     if shard.get("list"):
         listed.extend(shard["list"]["rows"])
     for files in (shard.get("startup") or {}).values():
-        startup_go |= names(files) - PLANT
+        startup_go |= {name for name in names(files) if not name.endswith(PLANT)}
     for row in shard["rows"]:
         cov_rows.append({
             "project": row["project"], "spec": "packages/dispatch/" + row["file"], "title": row["title"],
             "status": row["status"], "js": names(row["js"]), "chunks": set(row["chunks"]),
-            "css": set(row["css"]), "go": (names(row["goPre"]) | names(row["goRow"])) - PLANT,
+            "css": set(row["css"]), "go": {name for name in names(row["goPre"]) | names(row["goRow"]) if not name.endswith(PLANT)},
             "goProcs": row["goProcs"], "flush": row.get("goFlush"), "stack": shard["meta"]["stack"],
         })
 meta = [s["meta"] for s in shards]

@@ -527,8 +527,8 @@ go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-s
   fail "./internal/testnats/cmd/fixturebuckets did not build"
 note "built the listener, natsd and fixturebuckets from this checkout"
 if [ -n "$needs_dispatch" ]; then
-  go -C "$root/packages/envoy" build -tags testhooks -o "$work/bin/envoy-dispatch" ./cmd/dispatch ||
-    fail "./cmd/dispatch did not build"
+  go -C "$root/packages/envoy" build -tags testhooks -o "$work/bin/envoy-dispatch" ./cmd/dispatchd ||
+    fail "./cmd/dispatchd did not build"
   note "built envoy-dispatch from this checkout"
   dispatch_identity_start
 fi

@@ -13,7 +13,7 @@ def request_role_tests(data, declare, env):
     """
     go_tagged_inner(
         name = "dispatch_issue_rls_previous_inner",
-        of = "dispatch_test",
+        of = "dispatchd_test",
         data = [
             "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
             "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",

@@ -63,9 +63,9 @@ Change the source and regenerate; never edit these by hand.
 
 - `schemas/dispatch-openapi/` (`/api/v1`) and `schemas/dispatch-openapi-v2/` (`/api/v2`)
   hold one generated file per public path and component, plus fixed metadata.
-  In `packages/envoy`, `go run ./cmd/dispatch openapi` updates those entries.
+  In `packages/envoy`, `go run ./cmd/dispatchd openapi` updates those entries.
   Neither public document describes a test hook, and both builds render the same public bytes.
-  `go run ./cmd/dispatch openapi --check` refuses a changed, missing or extra entry without writing.
+  `go run ./cmd/dispatchd openapi --check` refuses a changed, missing or extra entry without writing.
 
 - `schemas/dispatch-openapi-internal/` holds the entries of `/api/internal`, the calls that only Dispatch's own programs make.
   The same commands write and check them.
@@ -73,9 +73,9 @@ Change the source and regenerate; never edit these by hand.
 
 - `schemas/dispatch-openapi-test-hooks/` holds the test hooks' entries, each hook at its `/api/v1` and `/api/v2/_test` paths.
   Only `dispatchd-test`, the build with the Go tag `testhooks`, serves and renders them.
-  In `packages/envoy`, `go run -tags testhooks ./cmd/dispatch openapi` updates all four entry trees, and `go run -tags testhooks ./cmd/dispatch openapi --check` compares them with a fresh render.
+  In `packages/envoy`, `go run -tags testhooks ./cmd/dispatchd openapi` updates all four entry trees, and `go run -tags testhooks ./cmd/dispatchd openapi --check` compares them with a fresh render.
   Resolve a conflict in any entry by running that tagged emitter after the Go sources merge and build, never by hand.
-  CI's `//packages/envoy/cmd/dispatch:openapi_check` checks the two public trees and the internal one with the untagged binary, and `//packages/envoy/cmd/dispatch:openapi_hooks_check` checks all four with `dispatchd-test`.
+  CI's `//packages/envoy/cmd/dispatchd:openapi_check` checks the two public trees and the internal one with the untagged binary, and `//packages/envoy/cmd/dispatchd:openapi_hooks_check` checks all four with `dispatchd-test`.
 
 - The default developer root postinstall and `bun run gen:api` assemble the ignored `schemas/dispatch-openapi.json`, `schemas/dispatch-openapi-v2.json`, `schemas/dispatch-openapi-internal.json` and `schemas/dispatch-openapi-test-hooks.json` from those entries.
   The assembled bytes match the Go emitter.

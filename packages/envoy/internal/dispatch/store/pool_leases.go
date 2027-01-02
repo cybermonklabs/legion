@@ -72,7 +72,7 @@ import (
 //   - anchor-artifact-spelling-fill: the anchor artifact spelling fill
 //     (documents.RunAnchorArtifactSpellingFill).
 //   - parent-status-repair-once-ready, retire-plain-refresh-tokens and rewrite-links: the three
-//     sequential boot repairs (bootRepairJobs in cmd/dispatch), which share one caller.
+//     sequential boot repairs (bootRepairJobs in cmd/dispatchd), which share one caller.
 //   - merge-window-reconcile: the merge window reconcile (delivery.WindowReconcile).
 //   - merge-window-github-readiness-repair: event-driven reads that can run while a census holds its lease.
 //   - merge-window-github-readiness-sweep: the independent completeness census and check reads.
@@ -156,7 +156,7 @@ import (
 //
 // Each caller of a process's roles reserves one of these connections by name before the server
 // starts any of its loops, whether or not this configuration runs that loop (LeaseCallers.For,
-// cmd/dispatch/startup_leases.go), and the server refuses to serve unless the reservations are exactly the callers its roles declare (LeaseCallers.Complete).
+// cmd/dispatchd/startup_leases.go), and the server refuses to serve unless the reservations are exactly the callers its roles declare (LeaseCallers.Complete).
 // So a leased loop or a hold added without a declared caller, and a declared caller that reserves
 // nothing, stops the process at its start rather than leaving a renewal to wait behind a pass that
 // runs for minutes.

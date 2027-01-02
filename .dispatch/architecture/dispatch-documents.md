@@ -28,11 +28,11 @@ paths:
   - packages/envoy/internal/dispatch/model/documents_model.go
   - packages/envoy/internal/dispatch/api/apicode/documents_codes.go
   - packages/envoy/internal/dispatch/api/apicode/documents_conditions.go
-  - packages/envoy/cmd/dispatch/settings_text_trees.go
-  - packages/envoy/cmd/dispatch/settings_text_trees_test.go
-  - packages/envoy/cmd/dispatch/boot_config_documents.go
-  - packages/envoy/cmd/dispatch/settings_documents.go
-  - packages/envoy/cmd/dispatch/settings_documents_test.go
+  - packages/envoy/cmd/dispatchd/settings_text_trees.go
+  - packages/envoy/cmd/dispatchd/settings_text_trees_test.go
+  - packages/envoy/cmd/dispatchd/boot_config_documents.go
+  - packages/envoy/cmd/dispatchd/settings_documents.go
+  - packages/envoy/cmd/dispatchd/settings_documents_test.go
   - packages/envoy/internal/dispatch/api/documents/deps_documents.go
   - packages/envoy/internal/dispatch/api/core/deps_documents.go
   - packages/envoy/internal/dispatch/api/documents/server_documents_state.go

@@ -130,7 +130,7 @@ func endedByClient(ctx context.Context) bool {
 // on the log line (Stream.Deadline). A cancel at or after it is the server's timeout:
 // MarkClosedByClient reports false, and the line of an early end reads stream_end=timeout and
 // aborted=true. A cancel before it is the client's close. Dispatch shuts down without closing a
-// connection under a request (cmd/dispatch's shutdown). A cancel that Dispatch makes - a handler's
+// connection under a request (cmd/dispatchd's shutdown). A cancel that Dispatch makes - a handler's
 // own context, the server's lifetime - leaves it live. w is the writer a handler was given: the
 // walk follows each layer's Unwrap, as http.ResponseController does. A Part answers for the
 // request it is a part of and marks nothing: the request's own handler marks it, on its goroutine,

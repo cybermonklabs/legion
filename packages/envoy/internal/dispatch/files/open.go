@@ -12,7 +12,7 @@ import (
 // GCSScheme marks a setting that names a Google Cloud Storage bucket: gs://<bucket>.
 const GCSScheme = "gs://"
 
-// Open is the store a setting names (cmd/dispatch's DISPATCH_FILE_STORE_BUCKET): gs://<bucket>
+// Open is the store a setting names (cmd/dispatchd's DISPATCH_FILE_STORE_BUCKET): gs://<bucket>
 // is a Google Cloud Storage bucket (NewGCS), and any other value is an S3 bucket's name (NewS3).
 // The server and the backfill both open their store here, so the two can never read one value
 // as two stores. A failure answers a nil Store, never a typed nil.

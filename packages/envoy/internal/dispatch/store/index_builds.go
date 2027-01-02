@@ -20,7 +20,7 @@ import (
 // in the release path. The migration runner builds a marked build of a table at or below it in the
 // step, and records one of a larger table as owed, for the background job to build; the boot
 // builds the search indexes before it serves where search_items is at or below it, and leaves them
-// to a background task where it is larger (cmd/dispatch's buildSearchIndexesAtBoot). A build over a
+// to a background task where it is larger (cmd/dispatchd's buildSearchIndexesAtBoot). A build over a
 // table of this size does seconds of work (the ten builds of the search indexes took 6.3 s on a
 // synthetic search_items of 63 MB), so at or below it a build's time is almost all its waits, which
 // the step's budget bounds (SmallIndexBuildBudget). A store reads it through its own

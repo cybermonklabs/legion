@@ -24,7 +24,7 @@ It also takes `//bazel/go:test2json`, the SDK's `cmd/test2json` built by one bui
 the SDK ships no prebuilt test2json, so `go tool test2json` would build one in each arm, inside its 60 s.
 
 The target also takes the two binaries from the targets `daemon-build` and `dispatch-build`, each a `skew_go_build` of one pack, one build action of mnemonic `SkewGoBuild` that runs [`daemon-dispatch-skew-build.sh`](daemon-dispatch-skew-build.md) offline from that pack's own `files.tar`:
-the daemon's test binary, `go test -c -race ./internal/daemon`, and Dispatch, `go build -tags testhooks ./cmd/dispatch`.
+the daemon's test binary, `go test -c -race ./internal/daemon`, and Dispatch, `go build -tags testhooks ./cmd/dispatchd` (its earlier path at a pinned commit from before that move).
 Each writes a record that names its commit, its command and the binary's sha256.
 These actions declare every input and read no network, so they may run on remote executors, and the remote cache keeps their outputs.
 A build that fails, or that changed a sums file, makes the target fail to build, and the build log holds go's message or the script's.

@@ -114,9 +114,9 @@ build() {
 }
 
 if [ "$mode" = seed ]; then
-  build dispatch-head "$root" ./cmd/dispatch -tags testhooks -ldflags "-X main.buildCommit=$head"
+  build dispatch-head "$root" ./cmd/dispatchd -tags testhooks -ldflags "-X main.buildCommit=$head"
 else
-  build dispatch-head "$root" ./cmd/dispatch -tags testhooks
+  build dispatch-head "$root" ./cmd/dispatchd -tags testhooks
 fi
 build freeze-test "$root" ./cmd/dispatch-freeze-test
 
@@ -131,7 +131,7 @@ case "$mode" in
     control() {
       local mutant=$1 scenario=$2 predicate=$3 stored=0 evidence store_rc
       local verdict="$output/controls/$mutant/$scenario/verdict.json"
-      build "$mutant" "$root" ./cmd/dispatch -tags testhooks -overlay "$output/mutants/$mutant/overlay.json"
+      build "$mutant" "$root" ./cmd/dispatchd -tags testhooks -overlay "$output/mutants/$mutant/overlay.json"
       run_stage "control-$mutant" "$output/controls-$mutant.log" \
         env -u RT_STORE "$output/bin/freeze-test" --mode scenarios --case "$scenario" --binary "$output/bin/$mutant" \
         --root "$root" --output "$output/controls/$mutant" || :
@@ -170,7 +170,9 @@ case "$mode" in
     run_stage baseline-fetch "$output/builds/baseline-fetch.log" fetch_baseline
     mkdir "$work/base"
     run_stage baseline-archive "$output/builds/baseline-archive.log" archive_baseline
-    build dispatch-main "$work/base" ./cmd/dispatch -tags testhooks -ldflags "-X main.buildCommit=$base"
+    pkg=./cmd/dispatchd
+    [ -d "$work/base/packages/envoy/cmd/dispatchd" ] || pkg=./cmd/dispatch
+    build dispatch-main "$work/base" "$pkg" -tags testhooks -ldflags "-X main.buildCommit=$base"
     build dispatch-seed "$root" ./cmd/dispatch-seed
     run_stage seed-proof "$output/seed.log" \
       "$output/bin/freeze-test" --mode seed --binary "$output/bin/dispatch-head" \

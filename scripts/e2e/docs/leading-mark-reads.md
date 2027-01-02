@@ -15,7 +15,7 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
 ```
 
 Runs on any Linux host with `go`, `bun`, `python3`, `psql`, `git`, `od` and `openssl` (the harness's `run-server.sh` runs `openssl`) — no Docker, tmux or root.
-It runs `bun install --frozen-lockfile` in the checkout, builds `./cmd/dispatch` from `packages/envoy`, and starts each stack with `DISPATCH_E2E_SERVER_BIN` naming that build and `DISPATCH_E2E_REAL_BROKER=0`.
+It runs `bun install --frozen-lockfile` in the checkout, builds `./cmd/dispatchd` from `packages/envoy`, and starts each stack with `DISPATCH_E2E_SERVER_BIN` naming that build and `DISPATCH_E2E_REAL_BROKER=0`.
 It builds and drives the checkout it is in.
 To test another commit with the same assertions, copy the script into that commit's `scripts/e2e` and run the copy there:
 the run prints the git blob id of the file it runs, so a record can name the bytes that ran.

@@ -1,4 +1,4 @@
-import { accessSync, constants, mkdirSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, statSync } from "node:fs";
 import * as path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { ownDatabase } from "@legion/test-fixtures/postgres";
@@ -9,6 +9,7 @@ import { type DispatchIdentity, dispatchServerEnvironment } from "./dispatch-chi
 import {
   buildGoBinaries,
   checkoutBinaries,
+  type GoBuild,
   type PortChosen,
   reportStartFailure,
   type StartFailureReporter,
@@ -92,24 +93,37 @@ export interface DispatchServerBuild {
   readonly signal?: AbortSignal;
 }
 
-export async function buildDispatchServer(build: DispatchServerBuild): Promise<string> {
+// The server's package in the tree that builds it. A candidate checkout older than the move to
+// cmd/dispatchd has the server in the older directory, and go build names the binary after it.
+function serverPackage(checkout: string | undefined): string {
+  if (checkout !== undefined && !existsSync(path.join(checkout, "packages/envoy/cmd/dispatchd"))) {
+    return "./cmd/dispatch";
+  }
+  return "./cmd/dispatchd";
+}
+
+export async function buildDispatchServer(
+  build: DispatchServerBuild,
+  goBuild: (build: GoBuild) => Promise<void> = buildGoBinaries
+): Promise<string> {
+  const server = serverPackage(build.checkout);
   const named = {
     bin: build.bin,
-    packages: ["./cmd/dispatch"],
+    packages: [server],
     stack: "Dispatch",
-    binaries: "./cmd/dispatch",
+    binaries: server,
     ...(build.signal === undefined ? {} : { signal: build.signal }),
   };
   if (build.checkout === undefined && build.buildEnv === undefined) {
-    return path.join(await checkoutBinaries(named), "dispatch");
+    return path.join(await checkoutBinaries(named), path.basename(server));
   }
   const root = build.checkout ?? path.resolve(import.meta.dir, "../../..");
-  await buildGoBinaries({
+  await goBuild({
     ...named,
     module: path.join(root, "packages", "envoy"),
     ...(build.buildEnv === undefined ? {} : { env: build.buildEnv }),
   });
-  return path.join(build.bin, "dispatch");
+  return path.join(build.bin, path.basename(server));
 }
 
 function prebuiltServer(server: string): string {

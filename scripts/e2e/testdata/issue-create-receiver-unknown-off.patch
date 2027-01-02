@@ -1,5 +1,5 @@
---- a/packages/envoy/cmd/dispatch/boot_config_issues.go
-+++ b/packages/envoy/cmd/dispatch/boot_config_issues.go
+--- a/packages/envoy/cmd/dispatchd/boot_config_issues.go
++++ b/packages/envoy/cmd/dispatchd/boot_config_issues.go
 @@ -37,8 +37,7 @@
  	var err error
  	// The value is strict, as DISPATCH_DEV_SIGNIN's is: a misspelt `on` must refuse the boot, not

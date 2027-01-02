@@ -143,7 +143,7 @@ func runsAlone(t testing.TB) {
 // before it, at that build's own default for the attribute. The default is a value of the
 // attribute like any other, so a default naming a choice this build does not read is one
 // validateBlockSchema refuses; refusing it would fail Install, and a failed install at boot
-// exits the process (cmd/dispatch's main), which is a crash loop on rollback.
+// exits the process (cmd/dispatchd's main), which is a crash loop on rollback.
 func TestAnEnumDefaultANewerStoreMovedInstallsAsThisBuildsOwn(t *testing.T) {
 	const block, attribute, added = "callout", "kind", "banner"
 	own := embedded.types[block].Attributes.Get(attribute).Default
@@ -246,7 +246,7 @@ func TestABlockAttributeWhoseTargetsANewerStoreAllAddsIsNotInstalled(t *testing.
 // left out of the installed manifest altogether, as the block[] attribute above is. Its choices
 // filtered to the ones this build reads are none, and an enum with no choice is one
 // validateAttributeSchema refuses: Install would fail, and a failed install at boot exits the
-// process (cmd/dispatch's main), which is a crash loop on rollback.
+// process (cmd/dispatchd's main), which is a crash loop on rollback.
 func TestAnEnumAttributeWhoseChoicesANewerStoreAllAddsIsNotInstalled(t *testing.T) {
 	const block, attribute, choice = "check", "tone", "urgent"
 	if _, declared := embedded.types[block].Attributes.Lookup(attribute); declared {

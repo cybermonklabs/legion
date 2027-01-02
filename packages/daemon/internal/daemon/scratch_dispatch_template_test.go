@@ -84,7 +84,7 @@ func scratchDispatchClone(t *testing.T, root string) (binary, database string) {
 func prepareScratchDispatchTemplate(t *testing.T, root string) (server, binary, template string) {
 	t.Helper()
 	server = testdb.ServerDSN(t)
-	binary = testbuild.EnvoyBinary(t, "./cmd/dispatch")
+	binary = testbuild.EnvoyBinary(t, "./cmd/dispatchd")
 	scratchTemplate.once.Do(func() {
 		if os.Getenv("DISPATCH_TEST_BAZEL_TEMPLATE") == "1" {
 			scratchTemplate.name, scratchTemplate.err = bazelDispatchTemplate(server)

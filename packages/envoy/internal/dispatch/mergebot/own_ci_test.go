@@ -733,7 +733,7 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 		}},
 		{name: "build_stream_failed_then_test_cut", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
 			fixture(t, w, map[string][]byte{"event.json": event.file(), "build.json": withLines(ownCIBuildStream(t),
-				`{"id":{"targetCompleted":{"label":"//packages/envoy/cmd/dispatch:dispatch"}},"aborted":{"reason":"ANALYSIS_FAILURE"}}`,
+				`{"id":{"targetCompleted":{"label":"//packages/envoy/cmd/dispatchd:dispatch"}},"aborted":{"reason":"ANALYSIS_FAILURE"}}`,
 				`{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}}}`), "bep.json": afterBuild(ownCITestStream())})
 		}},
 		// The streams a pull request's job writes, in its own order. ci.yaml at main runs test-build,

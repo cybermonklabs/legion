@@ -72,7 +72,7 @@ if [[ -z $stack_bin ]]; then
         "./internal/testnats/cmd/natsd",
         "./internal/testnats/cmd/fixturebuckets",
         "./cmd/listener",
-        "./cmd/dispatch",
+        "./cmd/dispatchd",
       ],
       stack: "shared Codex check",
       binaries: "natsd, fixturebuckets, the listener and the Dispatch server",

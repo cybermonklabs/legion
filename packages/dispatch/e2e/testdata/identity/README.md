@@ -6,7 +6,7 @@ None is a live Google, IAP, Cognito or GitHub response, and none came from a rea
 The capture ran in a remote build job, not on a workstation.
 It built `packages/envoy/cmd/dev-oidc-issuer` from that commit and signed in through its real code flow.
 Each ID token was verified twice: through Dispatch's own code flow (`oidc.NewCodeFlow(...)`, `AuthURL` and `Exchange`), and at the token endpoint with `oidc.New(...).VerifyClaims`.
-Each IAP assertion was verified by `oidc.NewIAPVerifierOn` against a loopback key set, which stands where `cmd/dispatch`'s IAP boot sets `bootConfig.IAPKeySetURL`.
+Each IAP assertion was verified by `oidc.NewIAPVerifierOn` against a loopback key set, which stands where `cmd/dispatchd`'s IAP boot sets `bootConfig.IAPKeySetURL`.
 The job's secret scan tracked 32 sensitive values and found none in any output: no token, code, client secret or private key is kept here.
 
 | File | What it records |

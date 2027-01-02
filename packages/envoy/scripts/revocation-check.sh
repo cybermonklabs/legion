@@ -391,7 +391,7 @@ fi
 
 if [ "$MODE" = loss ]; then
   echo "revocation-check: building dispatch, the listener and the program of the losses from this checkout..." >&2
-  (cd "$ENVOY_DIR" && go build -o "$BIN/" ./cmd/dispatch ./cmd/listener ./cmd/dispatch-loss-test) ||
+  (cd "$ENVOY_DIR" && go build -o "$BIN/" ./cmd/dispatchd ./cmd/listener ./cmd/dispatch-loss-test) ||
     stack_failed "dispatch, the listener and the program of the losses did not build from this checkout"
 fi
 
@@ -546,7 +546,7 @@ probe_args=("$MODE" --dir "$PROBE_DIR" --summary "$SUMMARY" --head "$CIPHER_COMM
 [ -z "$SCALAR_SECONDS" ] || probe_args+=(--scalar-cycle "${SCALAR_SECONDS}s")
 [ -z "$TOKENS" ] || probe_args+=(--tokens "$TOKENS")
 [ -z "$ENDED_ROWS" ] || probe_args+=(--ended-rows "$ENDED_ROWS")
-[ "$MODE" != loss ] || probe_args+=(--dispatch-binary "$BIN/dispatch" --listener-binary "$BIN/listener" --loss-binary "$BIN/dispatch-loss-test")
+[ "$MODE" != loss ] || probe_args+=(--dispatch-binary "$BIN/dispatchd" --listener-binary "$BIN/listener" --loss-binary "$BIN/dispatch-loss-test")
 if [ "$MODE" = tokens ]; then
   probe_args+=(--cipher-binary "$CANDIDATE_ROLE_BINARY" --candidate-holder "$BIN/candidate-holder" --baseline-holder "$BIN/baseline-holder")
 fi

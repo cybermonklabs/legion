@@ -78,7 +78,7 @@ class MainGroupsTest(unittest.TestCase):
             'packages/envoy/loadtest/interestload': 'scenarios',
             'packages/envoy/loadtestdata': 'envoy',
             'packages/envoy/scripts': 'scenarios',
-            'packages/envoy/cmd/dispatch': 'server',
+            'packages/envoy/cmd/dispatchd': 'server',
             'packages/envoy/cmd/dispatch-seed': 'programs',
             'packages/envoy/cmd/cipherd': 'programs',
             'packages/envoy/cmd/listener': 'listener',

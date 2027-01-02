@@ -31,7 +31,7 @@ func TestARelayWithNoNATSDeliversIntents(t *testing.T) {
 	comment := rig.mention(t, "s-quiet and r-quiet, with NATS off.", nil, "session:"+session, "role:"+role)
 	intents := requireCommittedIntents(t, rig.database, comment, 2)
 
-	// The relay-only loop: the outbox cmd/dispatch runs where NATS is off. It is started only once
+	// The relay-only loop: the outbox cmd/dispatchd runs where NATS is off. It is started only once
 	// the API server has a relay, since a loop with no publisher is the relay's (W4).
 	deps := rig.deps(t)
 	deps.Publisher = nil

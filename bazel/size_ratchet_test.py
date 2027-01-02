@@ -438,7 +438,7 @@ class SizeRatchetTest(unittest.TestCase):
         self.assertIn(LABEL, warnings[0])
 
     def test_dispatch_new_slow_targets_still_fail(self):
-        hold = "//packages/envoy/cmd/dispatch:dispatch_hold_bounds_test"
+        hold = "//packages/envoy/cmd/dispatchd:dispatch_hold_bounds_test"
         cipher = "//packages/envoy/internal/cipher/ciphertest:ciphertest_test"
         self.check(
             [BASE_RULES[0], rule(hold, timeout="long", deadline=720), rule(cipher)],

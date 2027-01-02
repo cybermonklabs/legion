@@ -130,7 +130,7 @@ func (r *Reconcile) logger() *slog.Logger {
 }
 
 // TickEvery makes Run tick on interval rather than ReconcileInterval. A non-positive interval
-// leaves the default in place. cmd/dispatch calls it at each start: with zero in a deployment, and
+// leaves the default in place. cmd/dispatchd calls it at each start: with zero in a deployment, and
 // in dispatchd-test with DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL, for an end-to-end test whose
 // window is seconds rather than minutes.
 func (r *Reconcile) TickEvery(interval time.Duration) *Reconcile {

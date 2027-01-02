@@ -12,7 +12,7 @@ command_rule_test(
     tags = ["x86_64"],
     targets = [
         "//:bazel_pins",
-        "//packages/envoy/cmd/dispatch",
+        "//packages/envoy/cmd/dispatchd:dispatch",
         "//packages/envoy/cmd/listener",
         "//packages/envoy/internal/cipher/wake",
         "//packages/envoy/internal/dispatch/envoy",

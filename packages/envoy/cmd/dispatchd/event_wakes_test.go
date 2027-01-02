@@ -361,7 +361,7 @@ func TestALockedSearchQueueHoldsNoEventBackFromTheOutbox(t *testing.T) {
 // there too:
 //
 //	go test -tags eventwakes,testhooks -count=25 -timeout 30m \
-//		-run '^TestAHundredEventsReachEachActingReaderWithinASecond$' -v ./cmd/dispatch
+//		-run '^TestAHundredEventsReachEachActingReaderWithinASecond$' -v ./cmd/dispatchd
 func TestAHundredEventsReachEachActingReaderWithinASecond(t *testing.T) {
 	t.Parallel()
 	const perView, spacing = 5, 105 * time.Millisecond

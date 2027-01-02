@@ -11,7 +11,7 @@ import (
 )
 
 var (
-	envoyFixture  = programModule{"envoy", "github.com/sjawhar/envoy", []string{"./cmd/listener", "./cmd/dispatch", "./cmd/intake-receiver"}}
+	envoyFixture  = programModule{"envoy", "github.com/sjawhar/envoy", []string{"./cmd/listener", "./cmd/dispatchd", "./cmd/intake-receiver"}}
 	daemonFixture = programModule{"daemon", "github.com/sjawhar/legion/daemon", []string{"./cmd/legion", "./cmd/legiond"}}
 )
 

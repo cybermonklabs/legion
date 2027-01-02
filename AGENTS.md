@@ -22,7 +22,7 @@ Each package under `packages/` and `plugins/` has an `ARCHITECTURE.md`, which th
 - `packages/daemon/`: the daemon, the `legion` CLI, the role prompts it embeds (`internal/prompts/roles/`) and the worker image (`docker/`).
 
 - `packages/envoy/` (guide): the Envoy listener, Dispatch's server and the secrets broker, in Go;
-  `cmd/dispatch/` has a guide, and so does `infra/`, the Pulumi components.
+  `cmd/dispatchd/` has a guide, and so does `infra/`, the Pulumi components.
 
 - `packages/dispatch/` (guide): Dispatch's web app.
 

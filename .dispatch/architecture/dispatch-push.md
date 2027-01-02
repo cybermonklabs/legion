@@ -14,5 +14,5 @@ paths:
   - packages/envoy/internal/dispatch/push/pushstore
   - packages/envoy/internal/dispatch/push/webpush
   - packages/envoy/internal/dispatch/push/webpush/webpushtest
-  - packages/envoy/cmd/dispatch/boot_config_push.go
+  - packages/envoy/cmd/dispatchd/boot_config_push.go
 ---

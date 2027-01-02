@@ -63,7 +63,7 @@ func controlV87Overlap(t *testing.T, db earlyV87Databases) {
 	t.Logf("v87 overlap: v28.13.1 serves %s at %s; reading its rows", ready.Project, ready.Daemon)
 	before := snapshotV87(t, db.daemon, db.project)
 	nats := os.Getenv(liveNATSURLEnv)
-	board := newScratchDispatch(t, liveCLICheckout(t), testbuild.EnvoyBinary(t, "./cmd/dispatch"),
+	board := newScratchDispatch(t, liveCLICheckout(t), testbuild.EnvoyBinary(t, "./cmd/dispatchd"),
 		testdb.PlainDatabase(t, "dispatch_v87_overlap"), t.TempDir())
 	board.natsURL, board.env = nats, sharedScratchBroker().dispatchEnv()
 	t.Cleanup(func() { board.stop() })

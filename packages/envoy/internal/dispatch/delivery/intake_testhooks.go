@@ -66,7 +66,7 @@ func WithTestStandbyReports(enabled bool) IntakeOption {
 
 // WithTakeDeadline ends each try to take the durable's hold, its read and its take, at deadline in
 // place of production's bound from the try's start: the moment a test process's own waits give up
-// (DISPATCH_TEST_INTAKE_TAKE_DEADLINE in cmd/dispatch). The zero deadline keeps production's bound.
+// (DISPATCH_TEST_INTAKE_TAKE_DEADLINE in cmd/dispatchd). The zero deadline keeps production's bound.
 func WithTakeDeadline(deadline clock.Deadline) IntakeOption {
 	return func(tuning *intakeTuning) { tuning.takeDeadline = deadline }
 }

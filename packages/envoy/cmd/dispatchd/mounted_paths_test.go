@@ -32,8 +32,8 @@ func TestMountedPathsExportsRepresentativeRoutes(t *testing.T) {
 	}
 	type pathKey struct{ pkg, mux, method, pattern string }
 	want := map[pathKey]bool{
-		{"cmd/dispatch", "process", "GET", "/livez"}:                   false,
-		{"cmd/dispatch", "process", "GET", "/metrics"}:                 false,
+		{"cmd/dispatchd", "process", "GET", "/livez"}:                  false,
+		{"cmd/dispatchd", "process", "GET", "/metrics"}:                false,
 		{"internal/dispatch/routes", "router", "POST", "/auth/logout"}: false,
 		{"internal/dispatch/api", "router", "GET", "/ws/doc/{room}"}:   false,
 	}

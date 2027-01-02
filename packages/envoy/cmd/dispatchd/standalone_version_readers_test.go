@@ -58,7 +58,7 @@ func TestStandaloneVersionReadersRefuseStoredFiles(t *testing.T) {
 		t.Setenv(storetest.DatabaseURLEnv, dsn)
 	}
 	if os.Getenv("ENVOY_TEST_BINARIES") == "" {
-		t.Fatal("could not run: //packages/envoy/cmd/dispatch:standalone_version_readers_test names the server and the two loadgens in ENVOY_TEST_BINARIES")
+		t.Fatal("could not run: //packages/envoy/cmd/dispatchd:standalone_version_readers_test names the server and the two loadgens in ENVOY_TEST_BINARIES")
 	}
 
 	binary := cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp, serverTag)

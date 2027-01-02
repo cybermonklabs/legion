@@ -61,7 +61,7 @@ psql "$DATABASE_URL" --single-transaction -q -X -v ON_ERROR_STOP=1 --csv \
   -c 'SET TRANSACTION READ ONLY' \
   -v from="$FROM" -v to="$TO" \
   -f packages/envoy/internal/dispatch/deliveryaudit/comments.sql > comments.csv
-# Or, with the subcommand of the envoy-dispatch image or a build of packages/envoy/cmd/dispatch:
+# Or, with the subcommand of the envoy-dispatch image or a build of packages/envoy/cmd/dispatchd:
 envoy-dispatch delivery-audit comments --from "$FROM" --to "$TO" > comments.csv
 
 # Optional: Dispatch's whole record of one comment, once for each comment to show.

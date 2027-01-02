@@ -15,7 +15,7 @@ const (
 	// rateLimitFloor is the fastest RateLimitedEmbedder ever paces calls: the steady-state ceiling
 	// it climbs back to after a run of successful batches, and the interval it starts at. Chosen to
 	// leave headroom below the sustainable rate of the model service for a live search's own query
-	// embedding, which never goes through this limiter at all (cmd/dispatch wires the unwrapped
+	// embedding, which never goes through this limiter at all (cmd/dispatchd wires the unwrapped
 	// client there). The slowest this limiter ever paces calls to, reached only after several
 	// consecutive throttled batches in a row, is retry.MaxDelay (not a duplicate constant of its
 	// own): the same ceiling embedqueue's own batchBackoff already uses, so the two mechanisms agree
@@ -49,7 +49,7 @@ var rateLimitBackoff = retry.Backoff{Base: rateLimitFloor, Cap: retry.MaxDelay}
 // RateLimitedEmbedder paces calls to an inner Embedder so Dispatch's background embedding work -
 // internal/dispatch/embedqueue, its only caller - never saturates the model service's quota to
 // the point a live search request's own query embedding gets caught in the same throttling.
-// embedqueue.Deps.Paced wraps one around the queue's embedder, which cmd/dispatch asks for;
+// embedqueue.Deps.Paced wraps one around the queue's embedder, which cmd/dispatchd asks for;
 // api.Deps keeps the unwrapped client directly, so a live query is never paced by this limiter
 // and never queues behind background work, however deep into backoff that work currently is -
 // bounded instead only by its own ordinary searchEmbedTimeout.

@@ -78,7 +78,7 @@ type DepsInput struct {
 	Requests *store.Store
 	Identity identity.Identity
 	// IdentityCache is the process's one identity cache, which the caller also gives each
-	// identity it builds (cmd/dispatch's requestIdentityFor), so a sign-in's entries and a
+	// identity it builds (cmd/dispatchd's requestIdentityFor), so a sign-in's entries and a
 	// personal token's live in one cache and every writer that ends a credential drops its entry
 	// there. Nil builds one on Clock, which only this server's personal tokens then use.
 	IdentityCache *identity.Cache
@@ -98,17 +98,17 @@ type DepsInput struct {
 	EnvoyURL            string
 	EnvoyDirectory      func(*envoy.Client) envoy.Directory
 	AgentRelay          acpview.Dial
-	// EnvoyToken is the bearer the listener client sends (cmd/dispatch: ENVOY_TOKEN); empty sends
+	// EnvoyToken is the bearer the listener client sends (cmd/dispatchd: ENVOY_TOKEN); empty sends
 	// none.
 	EnvoyToken string
 	// EnvoyAccountTokenFile is the file holding Dispatch's own projected service-account token for
-	// the listener's audience (cmd/dispatch: ENVOY_ACCOUNT_TOKEN_FILE), which every listener call
+	// the listener's audience (cmd/dispatchd: ENVOY_ACCOUNT_TOKEN_FILE), which every listener call
 	// presents in EnvoyToken's place (envoy.WithAccountTokenFile); empty presents
 	// EnvoyToken. It is the one credential the listener takes a send's source dispatch and role
 	// mark, and the post a role publish delivers, from.
 	EnvoyAccountTokenFile string
 	// EnvoyGoogleAudience is the audience of the identity token the metadata server mints for
-	// Dispatch's Google Cloud machine (cmd/dispatch: ENVOY_ACCOUNT_GOOGLE_AUDIENCE), which every
+	// Dispatch's Google Cloud machine (cmd/dispatchd: ENVOY_ACCOUNT_GOOGLE_AUDIENCE), which every
 	// listener call presents in EnvoyToken's place (envoy.WithGoogleIdentity); empty presents none.
 	// With neither it nor EnvoyAccountTokenFile, Dispatch presents no identity and refuses every
 	// send and every publish for a role (envoy.ErrNoListenerIdentity): every send carries the
@@ -126,7 +126,7 @@ type DepsInput struct {
 	// stand-in listener until a fact it waits on gives its own give-up (testwait.GiveUpAt).
 	EnvoyCallDeadline clock.Deadline
 	// Docs is the document service the API serves documents through, and NewDeps refuses an input
-	// without one. Its caller builds it (docs.New; cmd/dispatch's newDocumentService) and shuts it
+	// without one. Its caller builds it (docs.New; cmd/dispatchd's newDocumentService) and shuts it
 	// down (docs.Service.Shutdown) once the server is done with it. NewDeps builds none of its own:
 	// nothing would hold a service it built to shut it down, and that service's compaction worker
 	// (startCompactionQueue) would run for the rest of the process.
@@ -153,7 +153,7 @@ type DepsInput struct {
 	// CredentialCheck replaces how often document and live sockets resolve their caller again,
 	// and how old a write's resolution may be after a late body, GitHub read or archive check
 	// (Deps.CredentialCheck). Zero keeps one second; only a test process sets another
-	// (cmd/dispatch: DISPATCH_TEST_CREDENTIAL_CHECK, in dispatchd-test).
+	// (cmd/dispatchd: DISPATCH_TEST_CREDENTIAL_CHECK, in dispatchd-test).
 	CredentialCheck time.Duration
 	// RouteRosterTTL replaces the five seconds a stored listener answer serves issue reads and
 	// agents lists; see Deps.RouteRosterTTL.
@@ -212,7 +212,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 	}
 	// The API reads links against this one list of origins, and so does the form of The Spec that
 	// NewDeps builds where input.SpecForm is nil. A form the caller passes (DepsInput.SpecForm)
-	// reads the list it was built with. The main of cmd/dispatch passes one, which it builds from
+	// reads the list it was built with. The main of cmd/dispatchd passes one, which it builds from
 	// the document service's own list.
 	origins := text.ServerOrigins(input.ServerURL, input.ServedOrigins, input.FormerOrigins)
 	var pushCanonicalOrigin string
@@ -512,7 +512,7 @@ type Background struct {
 	AskAtCommit func(ctx context.Context, w http.ResponseWriter, aboutToResolve *http.Request) context.Context
 	// RunGitHubSnippetEvictions removes the GitHub snippet route's hot copies of each repository
 	// whose durable invalidation generation moved, on each signal of wake, until ctx ends
-	// (runGitHubSnippetEvictions). cmd/dispatch gives it the shared listener's wake on
+	// (runGitHubSnippetEvictions). cmd/dispatchd gives it the shared listener's wake on
 	// github.AuthorityChannel.
 	RunGitHubSnippetEvictions func(ctx context.Context, wake <-chan struct{})
 	// PrepareOpenAPI renders and caches the documents of /api/v2 and /api/internal before serving starts.
@@ -667,7 +667,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	s.EventRelay = requestkit.NewEventStreamRelay(s.Server, lifetime)
 	// The relay's settle notices the waiting requests of this process read (R5,
 	// delivery_intent_wait.go): one handler for the channel the relay's settle notifies and one
-	// callback for each new connection of the hub, registered here, before cmd/dispatch runs the
+	// callback for each new connection of the hub, registered here, before cmd/dispatchd runs the
 	// hub - a registration made after Run panics (pglisten.Hub). Neither blocks: each signals the
 	// waiters it names and returns.
 	if deps.Notices != nil {

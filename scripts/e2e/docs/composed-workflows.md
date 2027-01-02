@@ -10,6 +10,7 @@ So `bazel/slow_tests.py` times each top-level test against its limit of 60 secon
 If the runs pass but a run wrote no report of its own, or a report is missing or holds another test, the test fails.
 The reader build takes the earlier server, CLI and daemon reader from one pinned archive and its frozen dependencies.
 The upgrade build compiles each writer from its release's pinned source, module proxy and order stamp ([scripts/e2e/lib/composed-upgrade.bzl](../lib/composed-upgrade.bzl)).
+Each server built from an earlier tree, the pinned archive or a release's source, comes from the server's directory before the move where the tree predates the move to `cmd/dispatchd`.
 It packs each writer's own pi-envoy and pi-legion with that release's frozen lockfile: that one action downloads the locked Bun packages, as the release source's own fetch does.
 The test run itself reads no Git history and downloads nothing.
 `//packages/envoy/internal/dispatch/pmdoc:pmdoc_test` runs the manifest assertion separately.

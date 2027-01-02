@@ -38,7 +38,7 @@ func TestEnvoyModuleLayouts(t *testing.T) {
 					for path, body := range layout.metadata {
 						writeModuleFixture(t, root, path, body)
 					}
-					writeModuleFixture(t, root, "packages/envoy/cmd/dispatch/main.go", "package main\n\nfunc main() {}\n")
+					writeModuleFixture(t, root, "packages/envoy/cmd/dispatchd/main.go", "package main\n\nfunc main() {}\n")
 					writeModuleFixture(t, root, "packages/daemon/internal/example/example.go", "package example\n")
 					working := filepath.Join(root, "packages", "daemon", "internal", "example")
 					if explicit {

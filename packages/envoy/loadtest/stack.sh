@@ -152,7 +152,8 @@
 # A Dispatch built from another commit (build_dispatch_at) is built in a `git archive` export of that
 # commit's packages/envoy and any root go.mod/go.sum under
 # $LOADTEST_ROOT/dispatch-src/<commit>[-<patch sha256, 12 hex>], with GOWORK=off GOTOOLCHAIN=local.
-# A tree without cmd/dispatch/pprof.go gets zz_loadtest_pprof.go.txt as cmd/dispatch/zz_loadtest_pprof.go,
+# A tree whose server package (cmd/dispatchd, or its earlier path in a tree from before it moved
+# there) has no pprof.go gets zz_loadtest_pprof.go.txt in that package as zz_loadtest_pprof.go,
 # which serves pprof on LOADTEST_DISPATCH_PPROF_PORT. Every
 # Dispatch binary has a <binary>.json beside it: dispatch_commit, dispatch_tree, dispatch_src (the
 # packages/envoy tree it was built from), build_dirty, patch, patch_sha256, dispatch_pprof_overlay,
@@ -958,7 +959,8 @@ migration_versions() {
 }
 
 write_build_json() {
-  local binary=$1 dir=$2 migrate_step=false table=$2/cmd/dispatch/subcommands.go
+  local binary=$1 dir=$2 migrate_step=false table=$2/cmd/dispatchd/subcommands.go
+  [ -d "$dir/cmd/dispatchd" ] || table=$dir/cmd/dispatch/subcommands.go
   if [ -f "$table" ] && awk '
     /^var subcommands = / { in_table = 1; next }
     in_table && /^}/ { exit }
@@ -1011,13 +1013,14 @@ build_dispatch_at() {
   BUILT_TREE=$tree/packages/envoy
   local refusal
   refusal=$(in_tree_go_module "$tree" "$sha" 2>&1) || die "$refusal"
-  local overlay=false
-  if [ ! -f "$BUILT_TREE/cmd/dispatch/pprof.go" ]; then
-    cp -f -- "$PPROF_OVERLAY" "$BUILT_TREE/cmd/dispatch/zz_loadtest_pprof.go"
+  local overlay=false pkg=cmd/dispatchd
+  [ -d "$BUILT_TREE/cmd/dispatchd" ] || pkg=cmd/dispatch
+  if [ ! -f "$BUILT_TREE/$pkg/pprof.go" ]; then
+    cp -f -- "$PPROF_OVERLAY" "$BUILT_TREE/$pkg/zz_loadtest_pprof.go"
     overlay=true
   fi
   note "building $out from $sha${patch:+ + $patch_name} (pprof overlay: $overlay)"
-  (cd -- "$BUILT_TREE" && GOWORK=off GOTOOLCHAIN=local go build -o "$out" ./cmd/dispatch)
+  (cd -- "$BUILT_TREE" && GOWORK=off GOTOOLCHAIN=local go build -o "$out" "./$pkg")
   write_build_json "$out" "$BUILT_TREE" "$sha" "$(git -C "$SRC" rev-parse "$sha:packages/envoy")" false \
     "$patch_name" "$patch_sha" "$overlay"
 }
@@ -1043,15 +1046,16 @@ check_pg_bindir() {
 
 
 cmd_setup() {
-  local commit=""
+  local commit="" dispatch_pkg=cmd/dispatchd
   warn_retired_metrics_variables
   if [ -n "${LOADTEST_DISPATCH_COMMIT:-}" ]; then
     commit=$(resolve_commit "$LOADTEST_DISPATCH_COMMIT") || exit 1
   fi
   command -v go >/dev/null || die "go is required"
   command -v jq >/dev/null || die "jq is required"
-  [ -d "$ENVOY_SRC/cmd/dispatch" ] || die "LOADTEST_SRC=$SRC holds no packages/envoy/cmd/dispatch"
-  [ -d "$DISPATCH_SRC/packages/envoy/cmd/dispatch" ] || die "LOADTEST_DISPATCH_SRC=$DISPATCH_SRC holds no packages/envoy/cmd/dispatch"
+  [ -d "$ENVOY_SRC/cmd/dispatchd" ] || die "LOADTEST_SRC=$SRC holds no packages/envoy/cmd/dispatchd"
+  [ -d "$DISPATCH_SRC/packages/envoy/cmd/dispatchd" ] || dispatch_pkg=cmd/dispatch
+  [ -d "$DISPATCH_SRC/packages/envoy/$dispatch_pkg" ] || die "LOADTEST_DISPATCH_SRC=$DISPATCH_SRC holds neither packages/envoy/cmd/dispatchd nor packages/envoy/$dispatch_pkg"
   check_pg_bindir
   local postgres_version
   postgres_version=$("$PGBIN/postgres" --version)
@@ -1063,7 +1067,7 @@ cmd_setup() {
     build_dispatch_at "$commit" "$BIN/envoy-dispatch"
   else
     note "building envoy-dispatch from $DISPATCH_SRC/packages/envoy into $BIN"
-    (cd -- "$DISPATCH_SRC/packages/envoy" && go build -o "$BIN/envoy-dispatch" ./cmd/dispatch)
+    (cd -- "$DISPATCH_SRC/packages/envoy" && go build -o "$BIN/envoy-dispatch" "./$dispatch_pkg")
   fi
   note "building envoy-listener, dev-oidc-issuer, fixturebuckets, loadgen and dispatch-seed-harness from $ENVOY_SRC into $BIN"
   (cd -- "$ENVOY_SRC" &&

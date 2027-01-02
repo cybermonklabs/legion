@@ -150,7 +150,7 @@ func buildSearchIndex(t *testing.T, database *store.Store, index store.SearchInd
 }
 
 // A search of the present reads the bm25, GIN and btree indexes of search_items, which a boot on a
-// large table builds in the background while it serves (cmd/dispatch's buildSearchIndexesAtBoot).
+// large table builds in the background while it serves (cmd/dispatchd's buildSearchIndexesAtBoot).
 // The test drops every index the build builds and builds them
 // one at a time in the build's own order (store.SearchIndexes), and before each build and after the
 // last a search of the present answers from the indexes built so far (requireAnswersFrom), marked

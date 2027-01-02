@@ -873,13 +873,13 @@ grep -F "wrong root tree for $mod_commit" "$work/fetch-mutant.err" ||
 
 build_script=$root/scripts/e2e/daemon-dispatch-skew-build.sh
 git init -q --template= --object-format=sha1 "$work/buildsrc"
-mkdir -p "$work/buildsrc/packages/envoy/cmd/dispatch"
+mkdir -p "$work/buildsrc/packages/envoy/cmd/dispatchd"
 printf 'go 1.22\n\nuse ./packages/envoy\n' >"$work/buildsrc/go.work"
 : >"$work/buildsrc/go.work.sum"
 printf 'module example.com/envoy\n\ngo 1.22\n\nrequire example.com/skewdep v1.2.0\n' >"$work/buildsrc/packages/envoy/go.mod"
 git -C "$work/modsrc" show "$mod_commit:app/go.sum" >"$work/buildsrc/packages/envoy/go.sum"
 printf 'package main\n\nimport "example.com/skewdep"\n\nfunc main() { println(skewdep.Version(), skewdep.OnlyInTwo()) }\n' \
-  >"$work/buildsrc/packages/envoy/cmd/dispatch/main.go"
+  >"$work/buildsrc/packages/envoy/cmd/dispatchd/main.go"
 git -C "$work/buildsrc" add -A
 git -C "$work/buildsrc" commit -qm dispatch
 build_commit=$(git -C "$work/buildsrc" rev-parse HEAD)
@@ -917,7 +917,7 @@ cat "$work/built-good/record"
 built_sum=$(sha256sum "$work/built-good/dispatch")
 [[ $(sed -n '1p;2p;6p;$p' "$work/built-good/record") == "skew build dispatch"$'\n'"commit $build_commit tree $build_tree"$'\n''sums unchanged'$'\n'"sha256 ${built_sum%% *}" ]] ||
   { echo 'the build record does not name the kind, the commit, unchanged sums and the sha256 of the binary' >&2; exit 1; }
-grep -Fx 'command go build -tags testhooks -o dispatch ./cmd/dispatch in packages/envoy' "$work/built-good/record"
+grep -Fx 'command go build -tags testhooks -o dispatch ./cmd/dispatchd in packages/envoy' "$work/built-good/record"
 grep -Fx 'build -tags=testhooks' "$work/built-good/record"
 grep -Fx "build vcs.revision=$build_commit" "$work/built-good/record"
 grep -Fx 'build -trimpath=true' "$work/built-good/record"

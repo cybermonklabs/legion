@@ -46,7 +46,7 @@ A control that reaches its library through that module fails: with `the test pas
 | [`issue-create-clients.sh`](issue-create-clients.md#controls) | `old-constraint` | `//packages/envoy/internal/dispatch/store:control_issue_create_clients_old_constraint` |
 | [`issue-create-receiver.sh`](issue-create-receiver.md) | `backfill` | `//packages/envoy/internal/dispatch/store:control_issue_create_receiver_backfill` |
 | | `pod-name` | `//packages/envoy/internal/cipher/identity/kubernetes:control_issue_create_receiver_pod_name` |
-| | `unknown-off` | `//packages/envoy/cmd/dispatch:control_issue_create_receiver_unknown_off` |
+| | `unknown-off` | `//packages/envoy/cmd/dispatchd:control_issue_create_receiver_unknown_off` |
 | [`issue-create-scope.sh`](issue-create-scope.md#controls) | `fixed-session` | `//packages/envoy/internal/cipher/identity/kubernetes:control_issue_create_scope_fixed_session` |
 | | `pod-name` | The receiver's `pod-name` target above |
 | [`composed-workflows.sh`](composed-workflows.md) | `drop-client-issue` | `//packages/daemon/internal/dispatch:control_composed_workflows_drop_client_issue` |

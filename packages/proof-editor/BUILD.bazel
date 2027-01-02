@@ -106,7 +106,7 @@ bun_test_parts(
         ":sdk_tarballs",
         "//packages/contracts:fixtures/minutes-attribute-values.json",
         "//packages/dispatch:web/src/features/refs/__fixtures__/display-trees.json",
-        "//packages/envoy/cmd/dispatch:reads_proof_editor",
+        "//packages/envoy/cmd/dispatchd:reads_proof_editor",
         "//packages/envoy/going:reads_proof_editor",
     ],
     parts = [

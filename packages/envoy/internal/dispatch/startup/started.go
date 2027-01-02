@@ -125,7 +125,7 @@ type Deps struct {
 	// lists none.
 	TupleKinds func() []string
 	// MembershipWake and AnnouncedWake are the announcer's wakes, on processes.MembershipChannel
-	// and AnnouncedChannel, registered on the process's listener hub before it runs (cmd/dispatch's
+	// and AnnouncedChannel, registered on the process's listener hub before it runs (cmd/dispatchd's
 	// configureWakes). A nil wake is never signalled, so an Announcer with neither passes at start
 	// and at the due times its passes ask for alone.
 	MembershipWake <-chan struct{}
