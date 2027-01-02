@@ -116,9 +116,7 @@ const routesStatusRefusal = "only a person or the project's controller"
 
 func (s *boundariesRun) routes(t *testing.T) {
 	db := s.routesPool(t)
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.MaxIdleConnsPerHost = 64
-	t.Cleanup(transport.CloseIdleConnections)
+	transport := http.DefaultTransport
 	keep := s.routesKeep(t, db)
 	trees := []*routesTree{
 		s.routesTreeOf(t, db, transport, s.project, s.other, true),
