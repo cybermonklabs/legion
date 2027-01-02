@@ -313,7 +313,11 @@ func TestATokenFileHandsOnThePathAndItsProblem(t *testing.T) {
 			require.NoError(t, os.WriteFile(env[TokenFileVar], []byte(file(row.extra)), 0o600))
 			token, err := tokenFileClient(t, env, false, "").Token(t.Context())
 			if row.malformed {
-				require.ErrorContains(t, err, "does not hold a DPoP access token")
+				require.Error(t, err)
+				require.NoError(t, os.WriteFile(env[TokenFileVar], []byte(strings.Replace(file(""), `"DPoP"`, `"Bearer"`, 1)), 0o600))
+				_, bearer := tokenFileClient(t, env, false, "").Token(t.Context())
+				require.Error(t, bearer, "control: a file whose token is not DPoP")
+				require.Equal(t, bearer.Error(), err.Error(), "want the refusal of a file that holds no DPoP token")
 				return
 			}
 			require.NoError(t, err)

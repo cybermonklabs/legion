@@ -69,6 +69,7 @@ interface CorpusExchange {
     readonly header: Record<string, unknown>;
     readonly claims: Record<string, unknown>;
   };
+  readonly holder_proof?: true;
   readonly answer: { readonly status: number; readonly body: Record<string, unknown> };
   readonly expect: CorpusOutcome;
   readonly expect_typescript?: CorpusOutcome;
@@ -101,6 +102,7 @@ interface StubRequest {
   readonly form: URLSearchParams;
   readonly proofHeader: Record<string, unknown>;
   readonly proofClaims: Record<string, unknown>;
+  readonly holderProof: string;
 }
 
 const servers: { stop: () => void }[] = [];
@@ -110,7 +112,7 @@ afterAll(() => {
 
 function part(compact: string, at: number): Record<string, unknown> {
   const encoded = compact.split(".")[at];
-  if (encoded === undefined) throw new Error(`the DPoP proof has no part ${at}: ${compact}`);
+  if (encoded === undefined) throw new Error(`the DPoP proof has no part ${at}`);
   return JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as Record<string, unknown>;
 }
 
@@ -128,6 +130,7 @@ function stubBroker(status: number, body: Record<string, unknown>) {
         form: new URLSearchParams(await request.text()),
         proofHeader: proof === "" ? {} : part(proof, 0),
         proofClaims: proof === "" ? {} : part(proof, 1),
+        holderProof: request.headers.get("DPoP-Holder") ?? "",
       });
       return Response.json(body, { status });
     },
@@ -320,6 +323,16 @@ function checkRequest(exchange: CorpusExchange, brokerUrl: string, request: Stub
     expect(request.form.get(name), `the trade's ${name}`).toBe(want);
   }
   checkProof(exchange, brokerUrl + TOKEN_PATH, request);
+  if (exchange.holder_proof === true) {
+    expect(request.holderProof.split(".")).toHaveLength(3);
+    const proofHeader = part(request.holderProof, 0);
+    const proofClaims = part(request.holderProof, 1);
+    checkProof(exchange, brokerUrl + TOKEN_PATH, { ...request, proofHeader, proofClaims });
+    expect(proofHeader.jwk).not.toEqual(request.proofHeader.jwk);
+    expect(proofClaims.jti).not.toBe(request.proofClaims.jti);
+  } else {
+    expect(request.holderProof).toBe("");
+  }
 }
 
 function tokenAsCorpus(token: BrokerToken): Record<string, unknown> {
@@ -364,7 +377,6 @@ function tokenAsCorpus(token: BrokerToken): Record<string, unknown> {
 
 afterEach(() => setSystemTime());
 
-// If this test fails because it is brittle, delete it.
 test("the wire corpus holds this client", async () => {
   setSystemTime(SIGNED_AT);
   for (const exchange of corpus.exchanges) {
@@ -375,6 +387,7 @@ test("the wire corpus holds this client", async () => {
     const client = new BrokerTokenClient({
       brokerUrl: broker.url,
       key: subject instanceof DeviceLoginIdentity ? await subject.key() : await newDpopKey(),
+      ...(exchange.holder_proof === true ? { holderKey: await newDpopKey() } : {}),
       subject,
       ...(exchange.actor === undefined
         ? {}

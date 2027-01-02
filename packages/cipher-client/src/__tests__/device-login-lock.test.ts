@@ -24,32 +24,25 @@ function holdTheRead(match: (path: string, read: string) => boolean, go: Promise
   const reached = Promise.withResolvers<string>();
   let armed = false;
   let held = false;
-  const hold = async (path: string, read: unknown) => {
-    if (armed && !held && typeof read === "string" && match(path, read)) {
+  const hold = async (path: string, read: string) => {
+    if (armed && !held && match(path, read)) {
       held = true;
       reached.resolve(read);
       await go;
     }
   };
-  const realRead = fs.readFile;
-  const reads = spyOn(fs, "readFile").mockImplementation((async (
-    ...args: Parameters<typeof fs.readFile>
-  ) => {
-    const read = await realRead(...args);
-    await hold(String(args[0]), read);
-    return read;
-  }) as typeof fs.readFile);
   const realOpen = fs.open;
   const opens = spyOn(fs, "open").mockImplementation((async (
     ...args: Parameters<typeof fs.open>
   ) => {
     const handle = await realOpen(...args);
-    const readHandle = handle.readFile.bind(handle);
-    handle.readFile = (async (...options: Parameters<typeof handle.readFile>) => {
-      const read = await readHandle(...options);
-      await hold(String(args[0]), read);
-      return read;
-    }) as typeof handle.readFile;
+    const readHandle = handle.read.bind(handle);
+    handle.read = (async (...options: Parameters<typeof handle.read>) => {
+      const result = await readHandle(...options);
+      const [buffer, offset] = options as unknown as [Buffer, number];
+      if (result.bytesRead === 0) await hold(String(args[0]), buffer.toString("utf8", 0, offset));
+      return result;
+    }) as typeof handle.read;
     return handle;
   }) as typeof fs.open);
   return {
@@ -58,7 +51,6 @@ function holdTheRead(match: (path: string, read: string) => boolean, go: Promise
       armed = true;
     },
     restore: () => {
-      reads.mockRestore();
       opens.mockRestore();
     },
   };
@@ -783,12 +775,14 @@ test("a lock over 64 KiB is taken over as stale without being read whole", async
   ) => {
     const handle = await realOpen(...args);
     if (String(args[0]).startsWith(lock)) {
-      const readHandle = handle.readFile.bind(handle);
-      handle.readFile = (async (...options: Parameters<typeof handle.readFile>) => {
-        const read = await readHandle(...options);
-        longest = Math.max(longest, read.length);
-        return read;
-      }) as typeof handle.readFile;
+      const readHandle = handle.read.bind(handle);
+      let read = 0;
+      handle.read = (async (...options: Parameters<typeof handle.read>) => {
+        const result = await readHandle(...options);
+        read += result.bytesRead;
+        longest = Math.max(longest, read);
+        return result;
+      }) as typeof handle.read;
     }
     return handle;
   }) as typeof fs.open);
@@ -805,3 +799,58 @@ test("a lock over 64 KiB is taken over as stale without being read whole", async
   expect(longest).toBeLessThanOrEqual(64 * 1024);
   expect(await readdir(dirname(path))).toEqual([]);
 });
+
+const WAITER = `
+(async () => {
+  const { withDeviceLoginLock } = await import(process.env.LOGIN_LOCK_MODULE);
+  const { TRADE_ATTEMPT_MS } = await import(process.env.TRADE_ATTEMPT_MODULE);
+  try {
+    await withDeviceLoginLock(process.env.LOGIN_PATH, async () => process.stdout.write("took the lock\\n"), {
+      signal: AbortSignal.timeout(TRADE_ATTEMPT_MS),
+    });
+  } catch (error) {
+    process.stdout.write(error.name + "\\n");
+  }
+})();
+`;
+
+test("a waiter with a short trade budget leaves a heartbeating holder's lock alone", async () => {
+  const path = loginPath();
+  const release = Promise.withResolvers<void>();
+  const holding = Promise.withResolvers<void>();
+  let stillHeld = false;
+  const holder = withDeviceLoginLock(path, async (held) => {
+    holding.resolve();
+    await release.promise;
+    stillHeld = await held();
+  });
+  await holding.promise;
+  const waiter = Bun.spawn([process.execPath, "-e", WAITER], {
+    env: {
+      ...process.env,
+      AGENT_SECRETS_TRADE_ATTEMPT_MS: "2000",
+      LOGIN_PATH: path,
+      LOGIN_LOCK_MODULE: join(import.meta.dir, "..", "device-login.ts"),
+      TRADE_ATTEMPT_MODULE: join(import.meta.dir, "..", "token-client.ts"),
+    },
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  let watchdogFired = false;
+  const watchdog = setTimeout(() => {
+    watchdogFired = true;
+    waiter.kill();
+  }, 10_000);
+  let said = "";
+  try {
+    said = await new Response(waiter.stdout).text();
+    await waiter.exited;
+  } finally {
+    clearTimeout(watchdog);
+    release.resolve();
+    await holder;
+  }
+  expect(watchdogFired).toBe(false);
+  expect(said.trim()).toBe("LockHeldError");
+  expect(stillHeld).toBe(true);
+}, 20_000);

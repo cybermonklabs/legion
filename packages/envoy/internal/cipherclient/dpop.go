@@ -32,7 +32,7 @@ func (d *dpopTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	resp.Body.Close()
 	if err != nil {
-		return nil, err
+		return nil, brokerIOError(err)
 	}
 	var answer struct {
 		Error string `json:"error"`
@@ -44,7 +44,7 @@ func (d *dpopTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	retry := r.Clone(r.Context())
 	if r.Body != nil {
 		if retry.Body, err = r.GetBody(); err != nil {
-			return nil, err
+			return nil, brokerIOError(err)
 		}
 	}
 	return d.send(retry)
@@ -58,6 +58,7 @@ func (d *dpopTransport) send(r *http.Request) (*http.Response, error) {
 	htu.User, htu.RawQuery, htu.Fragment = nil, "", ""
 	compact, err := d.proof(r.Method, htu.String(), nonce, accessTokenHash(r.Header))
 	if err != nil {
+		closeCredentialRequest(r)
 		return nil, err
 	}
 	signed := r.Clone(r.Context())
@@ -69,7 +70,7 @@ func (d *dpopTransport) send(r *http.Request) (*http.Response, error) {
 	}
 	resp, err := d.base.RoundTrip(signed)
 	if err != nil {
-		return nil, err
+		return nil, brokerIOError(err)
 	}
 	if next := resp.Header.Get("DPoP-Nonce"); next != "" {
 		d.mu.Lock()

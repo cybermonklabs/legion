@@ -365,9 +365,9 @@ func TestMachineIdentityIsFoundWithNoSetting(t *testing.T) {
 		if err != nil || source != nil {
 			t.Fatalf("DetectMachineIdentity = %#v, %v; want no identity and no error", source, err)
 		}
-		want := []string{"GOOGLE_APPLICATION_CREDENTIALS is unset", "no Google metadata server"}
-		if got := reasons(skipped); strings.Join(got, "\n") != strings.Join(want, "\n") {
-			t.Fatalf("skipped = %q; want %q", got, want)
+		got := reasons(skipped)
+		if len(got) != 2 || !strings.Contains(got[0], "GOOGLE_APPLICATION_CREDENTIALS") || got[1] == "" || strings.Contains(got[1], "GOOGLE_APPLICATION_CREDENTIALS") || skipped[0].Source == skipped[1].Source {
+			t.Fatalf("skipped = %q; want the unset GOOGLE_APPLICATION_CREDENTIALS first, then the metadata server that did not answer, each under a source of its own", got)
 		}
 		if elapsed > 2*time.Second {
 			t.Fatalf("finding no identity took %s; a laptop must learn it has none within 2 s", elapsed)

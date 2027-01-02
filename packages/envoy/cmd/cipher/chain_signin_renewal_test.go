@@ -19,11 +19,16 @@ var helperProof = "eyJhbGciOiJFUzI1NiJ9." + base64.RawURLEncoding.EncodeToString
 
 func liveHelperSession(t *testing.T) string {
 	t.Helper()
-	sock, _ := fakeHelperByOp(t, map[string]helper.Response{
+	sock, _ := liveHelperSessionAsked(t)
+	return sock
+}
+
+func liveHelperSessionAsked(t *testing.T) (string, <-chan helper.Request) {
+	t.Helper()
+	return fakeHelperByOp(t, map[string]helper.Response{
 		"sign":         {OK: true, Proof: helperProof},
 		"sign-request": {OK: true, RequestObject: "helper-request-object"},
 	})
-	return sock
 }
 
 func signInRig(t *testing.T, binary string) (*chainRig, *chainBroker) {
@@ -185,28 +190,44 @@ func TestAPassedOverSignInIsNamedWhenTheNextSourceFails(t *testing.T) {
 	t.Parallel()
 	binary := chainBinary(t)
 	for _, row := range []struct {
-		name, source, want string
-		setup              func(t *testing.T, r *chainRig, broker *chainBroker)
+		name, source string
+		setup        func(t *testing.T, r *chainRig, broker *chainBroker) (refusal string)
 	}{
-		{name: "a stopped helper", source: "helper", want: "the helper is stopped", setup: func(t *testing.T, r *chainRig, _ *chainBroker) {
-			r.env["AGENT_SECRETS_HELPER_SOCK"] = filepath.Join(shortTempDir(t), "absent.sock")
+		{name: "a stopped helper", source: "helper", setup: func(t *testing.T, r *chainRig, _ *chainBroker) string {
+			socket := filepath.Join(shortTempDir(t), "absent.sock")
+			r.env["AGENT_SECRETS_HELPER_SOCK"] = socket
+			return socket
 		}},
-		{name: "a refused machine exchange", source: "machine", want: "no exchange entry lists this machine", setup: func(_ *testing.T, r *chainRig, broker *chainBroker) {
+		{name: "a refused machine exchange", source: "machine", setup: func(_ *testing.T, r *chainRig, broker *chainBroker) string {
 			r.withMetadata()
 			broker.refuseExchanges()
+			return "no entry lists the Google account machine@example.iam.gserviceaccount.com"
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r, broker := signInRig(t, binary)
 			broker.endEnrollment("signin-enrollment")
-			row.setup(t, r, broker)
+			want := row.setup(t, r, broker)
 
 			code, stdout, stderr := r.use()
-			if code != 1 || stdout != "" || !strings.Contains(stderr, row.want) {
-				t.Fatalf("the use command: exit %d, stdout %q, stderr %q; want exit 1 and stderr saying %q", code, stdout, stderr, row.want)
+			if code != 1 || stdout != "" || !strings.Contains(stderr, want) {
+				t.Fatalf("the use command: exit %d, stdout %q, stderr %q; want exit 1 and stderr naming %q", code, stdout, stderr, want)
 			}
-			notice := assertPassedOver(t, stderr, "; tried the "+row.source+" source next")
-			if refusal := strings.Index(stderr, row.want); refusal < notice {
+			var notices []string
+			for _, line := range strings.Split(stderr, "\n") {
+				if strings.Contains(line, "ada@example.com") {
+					notices = append(notices, line)
+				}
+			}
+			if len(notices) != 1 {
+				t.Fatalf("stderr %q; want one line that names the passed-over sign-in's person", stderr)
+			}
+			notice := notices[0]
+			if strings.Count(notice, "ada@example.com") != 1 || !strings.HasPrefix(notice, "agent-secrets: ") ||
+				!strings.Contains(notice, "AGENT_SECRETS_SIGNIN_CLIENT_ID") || !slices.Contains(strings.Fields(notice), row.source) {
+				t.Fatalf("the notice %q; want it to name the person once, the client setting the sign-in cannot renew without, and the %s source", notice, row.source)
+			}
+			if strings.Index(stderr, want) < strings.Index(stderr, notice) {
 				t.Fatalf("stderr %q; want the notice before the %s source's refusal", stderr, row.source)
 			}
 			if got := broker.requestsSignedBy(); len(got) != 0 {
@@ -227,21 +248,22 @@ func TestASignInIsPassedOverOnlyWhenItsEnrollmentIsNotLive(t *testing.T) {
 		{name: "one of the two client settings", setup: func(t *testing.T, r *chainRig, broker *chainBroker) {
 			broker.endEnrollment("signin-enrollment")
 			r.env["AGENT_SECRETS_SIGNIN_CLIENT_ID"] = "device-client"
-		}, want: []string{"needs both"}},
+		}, want: []string{"AGENT_SECRETS_SIGNIN_CLIENT_ID", "AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE"}},
 		{name: "the enrollment read refused otherwise", setup: func(t *testing.T, r *chainRig, broker *chainBroker) {
 			broker.pinKey("signin-enrollment", "a-key-the-sign-in-does-not-hold")
-		}, want: []string{
-			"ask the broker AGENT_SECRETS_URL names whether ada@example.com's sign-in holds a live enrollment",
-			"GET /v1/enrollments/self", "key is not the enrolled key",
-		}},
+		}, want: []string{"AGENT_SECRETS_URL", "ada@example.com", "GET /v1/enrollments/self", "key is not the enrolled key"}},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			r, broker := signInRig(t, binary)
-			r.env["AGENT_SECRETS_HELPER_SOCK"] = liveHelperSession(t)
+			sock, asked := liveHelperSessionAsked(t)
+			r.env["AGENT_SECRETS_HELPER_SOCK"] = sock
 			row.setup(t, r, broker)
 
 			code, stdout, stderr := r.use()
+			if ops := drainOps(asked); len(ops) != 0 {
+				t.Fatalf("the chain asked the helper %v (stderr %q); want no question, since a sign-in that is not passed over stops the chain before the helper", ops, stderr)
+			}
 			if code != 1 || stdout != "" {
 				t.Fatalf("the use command: exit %d, stdout %q, stderr %q; want exit 1", code, stdout, stderr)
 			}
@@ -253,7 +275,6 @@ func TestASignInIsPassedOverOnlyWhenItsEnrollmentIsNotLive(t *testing.T) {
 			if got := broker.requestsSignedBy(); slices.Contains(got, helperEnrollment) {
 				t.Fatalf("POST /v1/requests was signed by %q; the helper must not sign after a broken sign-in", got)
 			}
-			assertPassedOver(t, stderr, "")
 		})
 	}
 }

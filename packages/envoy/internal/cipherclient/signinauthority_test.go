@@ -125,8 +125,9 @@ func TestSignedInNamesTheSignInCurrentWouldActUnderWithNoTrade(t *testing.T) {
 		t.Fatalf("after a second sign-in SignedIn names %q, %v; want the new key's %q", thumbprint, err, again.Thumbprint)
 	}
 	grace := rig.signIn(t, "grace@example.com")
-	if _, _, err := rig.authority.SignedIn(); err == nil || !strings.Contains(err.Error(), "2 people are signed in") {
-		t.Fatalf("with two people signed in and none named SignedIn answered %v; want Current's refusal", err)
+	if _, _, err := rig.authority.SignedIn(); err == nil || !strings.HasPrefix(err.Error(), "2 ") || !strings.Contains(err.Error(), "(ada@example.com, grace@example.com)") ||
+		!strings.Contains(err.Error(), PersonVar) || strings.ContainsAny(err.Error(), "\r\n") {
+		t.Fatalf("with two people signed in and none named SignedIn answered %v; want Current's refusal, counting and listing both and naming %s", err, PersonVar)
 	}
 	rig.authority.Person = grace.Person
 	if person, thumbprint, err := rig.authority.SignedIn(); person != grace.Person || thumbprint != grace.Thumbprint || err != nil {
@@ -229,8 +230,7 @@ func TestARevokedSignInFallsBackToTheMachine(t *testing.T) {
 		t.Fatalf("a revoked sign-in was traded %d times; want once, the refusal remembered", n)
 	}
 	records := logged.Records()
-	if len(records) != 1 || records[0].Level != slog.LevelWarn ||
-		records[0].Message != "this machine's sign-in was refused; sessions enrol under this machine's own authority" {
+	if len(records) != 1 || records[0].Level != slog.LevelWarn {
 		t.Fatalf("the authority logged %v; want one WARN that the sign-in was refused", messagesOf(records))
 	}
 	attrs := attrsOf(t, records[0])

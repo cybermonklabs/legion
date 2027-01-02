@@ -14,6 +14,10 @@ const timeoutWords = "net/http: TLS handshake timeout"
 
 const canceledWords = "net/http: request canceled"
 
+// ErrHandshakeTimeout is net/http's TLS handshake timeout and nothing more. An error that withholds
+// its cause's text unwraps to it, so that IsTimeout still reports the timeout.
+var ErrHandshakeTimeout = errors.New(timeoutWords)
+
 func IsTimeout(err error) bool {
 	if err == nil {
 		return false

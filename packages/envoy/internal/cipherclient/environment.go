@@ -3,12 +3,10 @@ package cipherclient
 import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -16,9 +14,8 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/oidc"
-	"github.com/sjawhar/envoy/internal/redact"
 )
 
 const (
@@ -47,8 +44,6 @@ const (
 	IdentityMetadata      = "metadata"
 	IdentityPool          = "pool"
 	IdentityGitHubActions = "github-actions"
-
-	identityDeviceLogin = "device-login"
 )
 
 var callTimeout, tradeTimeout = 30 * time.Second, 30 * time.Second
@@ -101,6 +96,45 @@ func ProjectsRefusal(setting, held string) error {
 }
 
 func MachineIdentity(getenv func(string) string) (Source, error) {
+	return machineIdentity(getenv, HTTPClient())
+}
+
+// OwnKeyIdentity is MachineIdentity for a program that proves its trades with a key of its own.
+// It refuses the pane and device-login identities, whose trades the broker takes only with the
+// pane's registered key and session or with the login's own key.
+func OwnKeyIdentity(getenv func(string) string, program string) (Source, error) {
+	if err := refuseOwnKeyIdentity(getenv, program); err != nil {
+		return nil, err
+	}
+	return MachineIdentity(getenv)
+}
+
+// OwnKeyMachineKey is MachineKey for a program that proves its trades with a key of its own. It
+// refuses the pane and device-login identities as OwnKeyIdentity does, so it reads neither the
+// pane's registered key nor the login's key.
+func OwnKeyMachineKey(getenv func(string) string, program string) (*ecdsa.PrivateKey, error) {
+	if err := refuseOwnKeyIdentity(getenv, program); err != nil {
+		return nil, err
+	}
+	return MachineKey(getenv)
+}
+
+func refuseOwnKeyIdentity(getenv func(string) string, program string) error {
+	kind := strings.TrimSpace(getenv(IdentityVar))
+	var names string
+	switch kind {
+	case IdentityPane:
+		names = "this tmux pane's own session, whose trade the broker takes only with the key and session the Legion daemon registered for the pane"
+	case IdentityDeviceLogin:
+		names = "this machine's device login, whose trade must be proved with the login's own key"
+	default:
+		return nil
+	}
+	return fmt.Errorf("%s=%s names %s, and %s proves its trades with a key of its own; unset it for %s, or name %s, %s, %s, %s or %s",
+		IdentityVar, kind, names, program, program, IdentityKubernetes, IdentityOIDC, IdentityMetadata, IdentityPool, IdentityGitHubActions)
+}
+
+func machineIdentity(getenv func(string) string, client *http.Client) (Source, error) {
 	kind := strings.TrimSpace(getenv(IdentityVar))
 	switch kind {
 	case "":
@@ -142,7 +176,7 @@ func MachineIdentity(getenv func(string) string) (Source, error) {
 		}
 		return &PoolIdentity{
 			Subject: NewProjectedToken(path), Audience: pool, ServiceAccount: account,
-			TokenAudience: audience, HTTP: HTTPClient(),
+			TokenAudience: audience, HTTP: client,
 		}, nil
 	case IdentityGitHubActions:
 		requestURL := strings.TrimSpace(getenv(ActionsIDTokenRequestURLVar))
@@ -160,21 +194,62 @@ func MachineIdentity(getenv func(string) string) (Source, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &GitHubActionsIdentity{RequestURL: requestURL, RequestToken: requestToken, Audience: audience, HTTP: HTTPClient()}, nil
+		return &GitHubActionsIdentity{RequestURL: requestURL, RequestToken: requestToken, Audience: audience, HTTP: client}, nil
 	case IdentityTokenFile:
 		return nil, errTokenFileTrade
-	case identityDeviceLogin:
-		return nil, fmt.Errorf("%s=%s is a device login, which only the TypeScript client of the Dispatch and Envoy plugins trades and no Go tool does; unset it for this command, or name %s, %s, %s, %s or %s",
-			IdentityVar, identityDeviceLogin, IdentityKubernetes, IdentityOIDC, IdentityMetadata, IdentityPool, IdentityGitHubActions)
+	case IdentityDeviceLogin:
+		login, err := deviceLoginSource(getenv, client)
+		if err != nil {
+			return nil, err
+		}
+		return login, nil
+	case IdentityPane:
+		registrar, err := required(getenv, PaneRegistrarVar, kind)
+		if err != nil {
+			return nil, err
+		}
+		return &PaneIdentity{registrar: registrar}, nil
 	default:
-		return nil, fmt.Errorf("%s names no identity this machine can prove; it takes %s, %s, %s, %s or %s",
-			IdentityVar, IdentityKubernetes, IdentityOIDC, IdentityMetadata, IdentityPool, IdentityGitHubActions)
+		return nil, fmt.Errorf("%s names no identity this machine can prove; it takes %s, %s, %s, %s, %s, %s or %s",
+			IdentityVar, IdentityKubernetes, IdentityOIDC, IdentityMetadata, IdentityPool, IdentityGitHubActions, IdentityDeviceLogin, IdentityPane)
 	}
+}
+
+func deviceLoginSource(getenv func(string) string, client *http.Client) (*DeviceLoginIdentity, error) {
+	if err := requireDevicePersonTrade(getenv); err != nil {
+		return nil, err
+	}
+	broker, err := required(getenv, BrokerURLVar, IdentityDeviceLogin)
+	if err != nil {
+		return nil, err
+	}
+	path, err := DeviceLoginFile(getenv)
+	if err != nil {
+		return nil, err
+	}
+	login, err := NewDeviceLoginIdentity(path, cipheraddr.New(broker), client)
+	if err != nil {
+		return nil, err
+	}
+	login.attempt = deviceLoginTradeAttempt(getenv(tradeAttemptVar))
+	return login, nil
+}
+
+func requireDevicePersonTrade(getenv func(string) string) error {
+	off, err := personTradeOff(getenv)
+	if err != nil {
+		return err
+	}
+	if off {
+		return fmt.Errorf("%s=off turns off every trade made as a person, and %s=%s trades this machine's device login as the person who approved it; unset one of them",
+			personTradeVar, IdentityVar, IdentityDeviceLogin)
+	}
+	return nil
 }
 
 // NewMachineClient trades the identity that the environment names for a login of one session.
 func NewMachineClient(getenv func(string) string, session string) (*Client, error) {
-	subject, err := MachineIdentity(getenv)
+	subject, err := OwnKeyIdentity(getenv, "envoy")
 	if err != nil {
 		return nil, err
 	}
@@ -185,7 +260,7 @@ func NewMachineClient(getenv func(string) string, session string) (*Client, erro
 	if err != nil {
 		return nil, err
 	}
-	key, err := MachineKey(getenv)
+	key, err := OwnKeyMachineKey(getenv, "envoy")
 	if err != nil {
 		return nil, err
 	}
@@ -197,57 +272,41 @@ func NewMachineClient(getenv func(string) string, session string) (*Client, erro
 
 func MachineKey(getenv func(string) string) (*ecdsa.PrivateKey, error) {
 	kind := strings.TrimSpace(getenv(IdentityVar))
+	if kind == IdentityDeviceLogin {
+		login, err := deviceLoginSource(getenv, HTTPClient())
+		if err != nil {
+			return nil, err
+		}
+		return login.Key()
+	}
 	dir := strings.TrimSpace(getenv(KeyDirVar))
 	if kind == IdentityTokenFile && dir == "" {
 		return nil, fmt.Errorf("%s is required by %s=%s", KeyDirVar, IdentityVar, kind)
 	}
-	if kind != IdentityTokenFile && ((kind != IdentityKubernetes && kind != IdentityOIDC) || dir == "") {
-		return ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if kind != IdentityTokenFile && (dir == "" || kind != IdentityKubernetes && kind != IdentityOIDC && kind != IdentityPane) {
+		return proof.NewKey()
 	}
-	data, err := os.ReadFile(filepath.Join(dir, RoleKeyFile))
+	return readRoleKey(dir)
+}
+
+func readRoleKey(dir string) (*ecdsa.PrivateKey, error) {
+	data, err := readDispatchFile(filepath.Join(dir, RoleKeyFile))
 	if err != nil {
-		return nil, fmt.Errorf("read this role's agent-secrets key in the directory %s names: %w", KeyDirVar, redact.File(err))
+		return nil, fmt.Errorf("read %s: %w", roleKeyNamed, credentialFileError(err))
 	}
 	block, _ := pem.Decode(data)
 	if block == nil {
-		return nil, fmt.Errorf("this role's agent-secrets key in the directory %s names holds no PEM block", KeyDirVar)
+		return nil, fmt.Errorf("%s holds no PEM block", roleKeyNamed)
 	}
 	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
 	if err != nil {
-		return nil, fmt.Errorf("this role's agent-secrets key in the directory %s names is no PKCS#8 private key", KeyDirVar)
+		return nil, fmt.Errorf("%s is no PKCS#8 private key", roleKeyNamed)
 	}
 	key, ok := parsed.(*ecdsa.PrivateKey)
 	if !ok || key.Curve != elliptic.P256() {
-		return nil, fmt.Errorf("this role's agent-secrets key in the directory %s names is not a P-256 key, and a DPoP proof is signed ES256", KeyDirVar)
+		return nil, fmt.Errorf("%s is not a P-256 key, and a DPoP proof is signed ES256", roleKeyNamed)
 	}
 	return key, nil
-}
-
-func SignInFlow(getenv func(string) string) (*DeviceFlow, error) {
-	clientID := strings.TrimSpace(getenv(SignInClientIDVar))
-	secretFile := strings.TrimSpace(getenv(SignInClientSecretFileVar))
-	if clientID == "" && secretFile == "" {
-		return nil, nil
-	}
-	if clientID == "" || secretFile == "" {
-		return nil, fmt.Errorf("a person's sign-in needs both %s and %s; this machine has one of them",
-			SignInClientIDVar, SignInClientSecretFileVar)
-	}
-	secret, err := os.ReadFile(secretFile)
-	if err != nil {
-		return nil, fmt.Errorf("read the sign-in client's secret from the file %s names: %w", SignInClientSecretFileVar, redact.File(err))
-	}
-	issuer := strings.TrimSpace(getenv(SignInIssuerVar))
-	if issuer == "" {
-		issuer = DefaultSignInIssuer
-	}
-	if err := oidc.IssuerRefusal(SignInIssuerVar, issuer); err != nil {
-		return nil, err
-	}
-	return &DeviceFlow{
-		Issuer: strings.TrimSuffix(issuer, "/"), ClientID: clientID,
-		ClientSecret: strings.TrimSpace(string(secret)), HTTP: HTTPClient(),
-	}, nil
 }
 
 func required(getenv func(string) string, name, kind string) (string, error) {
