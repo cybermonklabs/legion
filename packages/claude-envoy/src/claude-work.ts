@@ -369,10 +369,15 @@ export class ClaudeWork {
           this.#mark(this.#subagents.stop(at))
         }
         break
-      case "queue-operation":
-        if (row["operation"] === "enqueue") this.#notified(text(row["content"]) ?? "", at, true)
-        if (row["operation"] === "remove") this.#notified(text(row["content"]) ?? "", at)
+      case "queue-operation": {
+        const content = text(row["content"])?.trim() ?? ""
+        const queued = row["operation"] === "enqueue"
+        if (!queued && row["operation"] !== "remove") break
+        const closes = content.indexOf(NOTIFICATION_CLOSE) + NOTIFICATION_CLOSE.length
+        if (content.lastIndexOf(NOTIFICATION_OPEN) === 0 && closes === content.length)
+          this.#notified(content, at, queued)
         break
+      }
     }
     if (!this.#changed && !this.#moved()) return
     this.#changed = false
