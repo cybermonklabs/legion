@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -69,13 +68,7 @@ func OpenThrough(t testing.TB, version int) *store.Store {
 func OpenWithout(t testing.TB, version int) *store.Store {
 	t.Helper()
 	without := migratedWith(fmt.Sprintf("this tree's runner without %d", version), func(ctx context.Context, database *store.Store) error {
-		if err := MigrateWithout(ctx, database, version); err != nil {
-			return err
-		}
-		if _, err := database.Pool.Exec(ctx, facts.HandWrittenRows); err != nil {
-			return fmt.Errorf("load the facts of the rows that a test writes by hand: %w", err)
-		}
-		return nil
+		return MigrateWithout(ctx, database, version)
 	})
 	return OpenFrom(t, without.Key, without.Migrate)
 }

@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -101,7 +100,6 @@ func newAnchorFixture(t *testing.T) anchorFixture {
 		return fmt.Sprintf(`{"artifact_id":%q,"mark_id":%q,"version":1,"quote":"First"}`, artifactID, markID)
 	}
 	ctx := context.Background()
-	facts.LetRowsDiffer(t, database.Pool)
 	for _, row := range []struct {
 		what      string
 		statement string

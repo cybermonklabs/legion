@@ -10,6 +10,6 @@ type WriteAttemptTraces struct{}
 
 func (*WriteAttemptTraces) Start(int, *store.Attempt) {}
 
-func (*WriteAttemptTraces) End(int, *store.Attempt) (struck bool) { return false }
+func (*WriteAttemptTraces) End(int, *store.Attempt) {}
 
 func (*WriteAttemptTraces) Recovered(*store.Attempt) {}

@@ -840,9 +840,11 @@ func TestAMoveRefusesInvalidEndpoints(t *testing.T) {
 // account; JETSTREAM's delivery exports narrow from the reply roots to <prefix>.notifications, and
 // each store account envoy-dispatch's watches read exports _INBOX.<account word>.> beside them. At
 // each step the account that holds ENVOY_CI_COPIES exports its create and delete advisories to
-// CLIENTS, which the webhook listener host watches, the account that holds the leases exports the one
-// inbox prefix of their watch to ROLE, and the account that holds ENVOY_MAILBOXES exports the live
-// names of the copies it stores to CLIENTS.
+// CLIENTS, which the webhook listener host watches; the account that holds ENVOY_NOTIFICATIONS
+// exports the MSG_TERMINATED and MAX_DELIVERIES advisories of each of its consumers to CLIENTS,
+// where the wake-advisories subscriber watches the wake readers'; the account that holds the leases
+// exports the one inbox prefix of their watch to ROLE; and the account that holds ENVOY_MAILBOXES
+// exports the live names of the copies it stores to CLIENTS.
 func TestEachStoreAccountExportsItsListenerRepliesToCLIENTS(t *testing.T) {
 	t.Parallel()
 	first := declared(t, StepFirstHold, Inputs{})
@@ -853,7 +855,7 @@ func TestEachStoreAccountExportsItsListenerRepliesToCLIENTS(t *testing.T) {
 		{"CLIENTS", "import", "_INBOX_envoy.>", "JETSTREAM"},
 		{"JETSTREAM", "export", "envoy.live.session.>", "CLIENTS"},
 		{"CLIENTS", "import", "envoy.live.session.>", "JETSTREAM"},
-	}, append(ciCopyAdvisoryRows("JETSTREAM"), leaseWatchRows("JETSTREAM")...)...), streamRows(first))
+	}, slices.Concat(ciCopyAdvisoryRows("JETSTREAM"), wakeAdvisoryRows(), leaseWatchRows("JETSTREAM"))...), streamRows(first))
 
 	want := []streamRow{
 		{"JETSTREAM", "export", "_INBOX.notifications.>", "CLIENTS"},
@@ -873,7 +875,7 @@ func TestEachStoreAccountExportsItsListenerRepliesToCLIENTS(t *testing.T) {
 		subject := "_INBOX." + word + ".>"
 		want = append(want, streamRow{account, "export", subject, "CLIENTS"}, streamRow{"CLIENTS", "import", subject, account})
 	}
-	want = slices.Concat(want, ciCopyAdvisoryRows("STORE"), leaseWatchRows("ROLELEASES"))
+	want = slices.Concat(want, ciCopyAdvisoryRows("STORE"), wakeAdvisoryRows(), leaseWatchRows("ROLELEASES"))
 	require.ElementsMatch(t, want, streamRows(declared(t, StepContainment, Inputs{})))
 }
 
@@ -888,6 +890,56 @@ func ciCopyAdvisoryRows(holder string) []streamRow {
 		rows = append(rows, streamRow{holder, "export", subject, "CLIENTS"}, streamRow{"CLIENTS", "import", subject, holder})
 	}
 	return rows
+}
+
+// wakeAdvisoryRows are the export and import of the two consumer advisories of ENVOY_NOTIFICATIONS
+// (natsgrant.WakeReaderAdvisories) that the wake-advisories subscriber reads, from JETSTREAM, which
+// holds the stream at each step. Whether the subscriber hears them through these rows is
+// TestEachRightOfTheWakeAdvisoriesSubscriberReachesTheNotificationStream's.
+func wakeAdvisoryRows() []streamRow {
+	var rows []streamRow
+	for _, subject := range natsgrant.WakeReaderAdvisories() {
+		rows = append(rows, streamRow{"JETSTREAM", "export", subject, "CLIENTS"}, streamRow{"CLIENTS", "import", subject, "JETSTREAM"})
+	}
+	return rows
+}
+
+// At each step each right of the wake-advisories subscriber's grant, from CLIENTS, leads to
+// the account that holds ENVOY_NOTIFICATIONS: each create and each flow control reply it publishes
+// is carried there by a service import of CLIENTS from that account alone, and its own inbox, where
+// the creates are answered and its consumers deliver, and each reader's advisories are carried from
+// that account by a stream import. A reader's acknowledgement, which a daemon in CLIENTS sends,
+// needs no import to reach it.
+func TestEachRightOfTheWakeAdvisoriesSubscriberReachesTheNotificationStream(t *testing.T) {
+	t.Parallel()
+	grant, err := natsgrant.WakeAdvisories(AccountWord(JetStreamAccount), []string{"legion-go-P1-wake", "legion-go-P1-wake-project%2", natsgrant.SessionWatchDurable})
+	require.NoError(t, err)
+	for _, step := range declaredSteps {
+		t.Run(string(step), func(t *testing.T) {
+			t.Parallel()
+			l := declared(t, step, Inputs{})
+			clients := mustAccount(t, l, ClientsAccount)
+			holder := containmentHolderAt(step, bus.Stream)
+			for _, right := range grant.Publish {
+				var from []string
+				for _, i := range clients.ServiceImports {
+					if bus.SubjectContains(i.Subject, right) {
+						from = append(from, i.From)
+					}
+				}
+				require.Equal(t, []string{holder}, from, "the accounts that %s carries to", right)
+			}
+			for _, right := range grant.Subscribe {
+				if strings.HasPrefix(right, "$JS.ACK.") {
+					continue
+				}
+				carried := slices.ContainsFunc(clients.StreamImports, func(i StreamImport) bool {
+					return i.From == holder && bus.SubjectContains(i.Subject, right)
+				})
+				require.True(t, carried, "no stream import of CLIENTS from %s carries %s", holder, right)
+			}
+		})
+	}
 }
 
 var defaultInboxWords = map[string]string{"CISTATE": "cistate", "REDELIVERY": "redelivery"}
@@ -1389,11 +1441,20 @@ func TestTopologyInputsDerivesCatchupStorageCallsFromTheProductionGrant(t *testi
 		{Call: "$JS.API.CONSUMER.RESET.ENVOY_MAILBOXES.catchup-old-mail", Target: "ENVOY_MAILBOXES", Response: single},
 		{Call: "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.catchup-old-mail", Target: "ENVOY_MAILBOXES", Response: ResponseStream},
 		{Call: "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_MAILBOXES.catchup-old-mail", Target: "ENVOY_MAILBOXES", Response: single},
+		{Call: "$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES", Target: "ENVOY_CI_COPIES", Response: single},
 	}
 	for _, stream := range []string{"ENVOY_NOTIFICATIONS", "ENVOY_MAILBOXES", "KV_envoy_session_records", "KV_envoy_fanout", "KV_envoy_private_projects", "KV_envoy_transfers", "KV_envoy_presence"} {
 		want = append(want,
 			CatchupStorageCall{Call: "$JS.API.STREAM.INFO." + stream, Target: stream, Response: single},
 			CatchupStorageCall{Call: "$JS.API.STREAM.MSG.GET." + stream, Target: stream, Response: single},
+		)
+	}
+	for topic := 1; topic <= 12; topic++ {
+		durable := fmt.Sprintf("ENVOY_NOTIFICATIONS.catchup-topic-%d", topic)
+		want = append(want,
+			CatchupStorageCall{Call: "$JS.API.CONSUMER.CREATE." + durable, Target: "ENVOY_NOTIFICATIONS", Response: single},
+			CatchupStorageCall{Call: "$JS.API.CONSUMER.MSG.NEXT." + durable, Target: "ENVOY_NOTIFICATIONS", Response: ResponseStream},
+			CatchupStorageCall{Call: "$JS.API.CONSUMER.DELETE." + durable, Target: "ENVOY_NOTIFICATIONS", Response: single},
 		)
 	}
 	require.ElementsMatch(t, want, in.CatchupStorageCalls)
@@ -1424,6 +1485,8 @@ func TestEachCatchupStorageCallTakesItsResponseFromTheCall(t *testing.T) {
 		{"consumer-info", CatchupStorageCall{Call: "$JS.API.CONSUMER.INFO.ENVOY_MAILBOXES.fixture-reader", Target: "ENVOY_MAILBOXES", Response: single}, Response{}, nil},
 		{"consumer-reset", CatchupStorageCall{Call: "$JS.API.CONSUMER.RESET.ENVOY_MAILBOXES.fixture-reader", Target: "ENVOY_MAILBOXES", Response: single}, Response{}, nil},
 		{"consumer-step-down", CatchupStorageCall{Call: "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_MAILBOXES.fixture-reader", Target: "ENVOY_MAILBOXES", Response: single}, Response{}, nil},
+		{"reader-create", CatchupStorageCall{Call: "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.fixture-reader", Target: "ENVOY_NOTIFICATIONS", Response: single}, Response{}, nil},
+		{"reader-delete", CatchupStorageCall{Call: "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.fixture-reader", Target: "ENVOY_NOTIFICATIONS", Response: single}, Response{}, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

@@ -43,6 +43,7 @@ const (
 select ` + graphkit.NearCopyCheckColumns + `, null::text
   from near_copy_checks
  where project_key = $1
+   and kind = 'issue'
    and ($2::timestamptz is null or created_at >= $2)
    and ($3::timestamptz is null or created_at < $3)
  order by created_at, id
@@ -51,6 +52,7 @@ select ` + graphkit.NearCopyCheckColumns + `, null::text
 select count(*)
   from near_copy_checks
  where project_key = $1
+   and kind = 'issue'
    and ($2::timestamptz is null or created_at >= $2)
    and ($3::timestamptz is null or created_at < $3)`
 )

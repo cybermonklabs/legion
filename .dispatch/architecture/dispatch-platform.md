@@ -50,6 +50,7 @@ paths:
   - packages/envoy/internal/dispatch/platform/writequeue
   - packages/envoy/internal/dispatch/platform/apiform
   - packages/envoy/internal/dispatch/platform/threadpage
+  - packages/envoy/internal/dispatch/platform/keyset
   - packages/envoy/internal/dispatch/platform/ownerrule
   - packages/envoy/internal/dispatch/platform/ownhistory
   - packages/envoy/internal/dispatch/platform/serverlog

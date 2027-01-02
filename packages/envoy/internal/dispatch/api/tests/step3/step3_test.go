@@ -473,13 +473,29 @@ func step3Ordered(search step3Search, round int) []step3Form {
 	return step3Turned(step3Forms, search.place+round)
 }
 
-// step3Groups spreads each row's searches over groups of about 40, so that every group holds all rows. Each round mixes them
-// anew: with the same groups every time, what two searches do to each other would look like a difference between the forms.
-func step3Groups(searches []step3Search, round int) [][]step3Search {
-	groups := make([][]step3Search, max(1, (len(searches)+20)/40))
+// groups deals the searches once into groups of about 16, each with searches of all rows, finished and failed. They stay the same in
+// every round: searches of one group disturb each other, so the verdict swaps whole groups and never one search alone. In a group
+// the searches that took longest alone go first, so that few of the eight places are empty at its end.
+func (b *step3Bench) groups(searches []step3Search) [][]step3Search {
+	alone, kinds := map[int]float64{}, map[string][]step3Search{}
+	for _, run := range b.runs {
+		if run.together == 1 && run.turn >= 0 && run.turn < step3Again {
+			alone[run.n] += run.ms
+		}
+	}
 	for _, search := range searches {
-		at := (search.place + max(0, round)*(search.place/len(groups))) % len(groups)
-		groups[at] = append(groups[at], search)
+		kind := fmt.Sprint(search.failed, search.row)
+		kinds[kind] = append(kinds[kind], search)
+	}
+	groups, dealt := make([][]step3Search, max(1, (len(searches)+8)/16)), 0
+	for _, kind := range slices.Sorted(maps.Keys(kinds)) {
+		for _, search := range kinds[kind] {
+			groups[dealt%len(groups)] = append(groups[dealt%len(groups)], search)
+			dealt++
+		}
+	}
+	for _, group := range groups {
+		slices.SortStableFunc(group, func(a, c step3Search) int { return cmp.Compare(alone[c.n], alone[a.n]) })
 	}
 	return groups
 }
@@ -555,16 +571,20 @@ func (b *step3Bench) aloneCold(searches []step3Search, round int) {
 // group disturb each other, so the group is what one form has in common with the other. A round below 0 doesn't count.
 func (b *step3Bench) eight(searches []step3Search, round int, cold bool, only ...int) {
 	b.t.Helper()
-	started := time.Now()
-	for at, group := range step3Groups(searches, round) {
+	started, before, running := time.Now(), len(b.runs), time.Duration(0)
+	for at, group := range b.groups(searches) {
 		if only != nil && !slices.ContainsFunc(group, func(s step3Search) bool { return slices.Contains(only, s.n) }) {
 			continue
 		}
 		for _, form := range step3Turned(step3Forms, at+round) {
-			b.together(group, form, round, at, 8, cold)
+			running += b.together(group, form, round, at, 8, cold)
 		}
 	}
-	b.t.Logf("eight at a time, cold=%t, round %d: %.0f s", cold, round, time.Since(started).Seconds())
+	busy := 0.0
+	for _, run := range b.runs[before:] {
+		busy += run.ms
+	}
+	b.t.Logf("eight at a time, cold=%t, round %d: %.0f s; %.1f of 8 places were busy while a group ran", cold, round, time.Since(started).Seconds(), busy/max(1, float64(running.Milliseconds())))
 }
 
 // again asks the searches once more that today's form answered in every round of a way of running and another form in none, in
@@ -607,14 +627,14 @@ func (b *step3Bench) again(searches []step3Search, together int, cold bool) {
 	}
 }
 
-func (b *step3Bench) together(searches []step3Search, form step3Form, round, group, workersAtOnce int, cold bool) {
+func (b *step3Bench) together(searches []step3Search, form step3Form, round, group, workersAtOnce int, cold bool) time.Duration {
 	b.t.Helper()
 	b.at = fmt.Sprintf("group %d with all rows, in %s", group, form.name)
 	if cold {
 		b.empty()
 	}
 	searchkit.UseStep3Form(form.form)
-	work, mu, workers := make(chan step3Search), sync.Mutex{}, sync.WaitGroup{}
+	started, work, mu, workers := time.Now(), make(chan step3Search), sync.Mutex{}, sync.WaitGroup{}
 	for range workersAtOnce {
 		workers.Go(func() {
 			for search := range work {
@@ -634,6 +654,7 @@ func (b *step3Bench) together(searches []step3Search, form step3Form, round, gro
 	}
 	close(work)
 	workers.Wait()
+	return time.Since(started)
 }
 
 // five asks all searches five at a time, in one form and then in the other, each round from another place in the list. A cold round

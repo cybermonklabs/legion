@@ -463,12 +463,6 @@ select pg_try_advisory_lock(0x4348534348454D41) \g /dev/null
 select 'clickhouse-migration', 'tried', 'session', '', * from fixture_advisory_locks;
 select pg_advisory_unlock_all() \g /dev/null
 
--- eebcf0e7 internal/dispatch/store/store.go:374,1087, the try of the optional index builds' key
-select pg_try_advisory_lock(0x494e424f58494458) \g /dev/null
-\echo '# captured at eebcf0e7 (internal/dispatch/store/store.go:1087)'
-select 'deferred-index-build', 'tried', 'session', '', * from fixture_advisory_locks;
-select pg_advisory_unlock_all() \g /dev/null
-
 -- 5318b926 internal/dispatch/store/migration_run_key.go, the shared key of a migration run
 select pg_advisory_lock_shared(0x4d49475241544553) \g /dev/null
 \echo '# captured at 5318b926 (internal/dispatch/store/migration_run_key.go)'
@@ -745,19 +739,6 @@ begin;
 select pg_advisory_xact_lock(hashtextextended('interaction:' || :'item', 0)) \g /dev/null
 \echo '# captured at 77b6bcfc3ada (standalone SQL capture on an isolated database)'
 select 'command-bar-item', 'exclusive', 'transaction', 'item=' || :'item', * from fixture_advisory_locks;
-rollback;
-
--- f9f8509c5368, the locks of one comment and of one question, which that commit's code does not take
-\set item 80000000-0000-4000-8000-000000000001
-begin;
-select pg_advisory_xact_lock(hashtextextended('comment:' || :'item', 0)) \g /dev/null
-\echo '# captured at f9f8509c5368 (standalone SQL capture on an isolated database)'
-select 'comment-item', 'exclusive', 'transaction', 'kind=comment;item=' || :'item', * from fixture_advisory_locks;
-rollback;
-\set item 90000000-0000-4000-8000-000000000001
-begin;
-select pg_advisory_xact_lock(hashtextextended('ask:' || :'item', 0)) \g /dev/null
-select 'ask-item', 'exclusive', 'transaction', 'kind=ask;item=' || :'item', * from fixture_advisory_locks;
 rollback;
 
 -- c67bbc91ab6a, the lock of one session and of one person that person_nodes_lock takes

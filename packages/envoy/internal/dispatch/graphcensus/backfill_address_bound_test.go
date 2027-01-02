@@ -56,7 +56,7 @@ func TestTheBackfillLeavesOutAnOwnedByTuplePastTheBound(t *testing.T) {
 		t.Fatalf("read the comment row's node columns: %v", err)
 	}
 	if nodeKind != nil {
-		t.Fatalf("the backfill stamped the comment row with node %q, want null columns", *nodeKind)
+		t.Fatalf("the backfill stamped the comment row with node %q, want null columns so the old arm answers it", *nodeKind)
 	}
 	var owned int
 	if err := database.Pool.QueryRow(ctx, `
@@ -73,8 +73,8 @@ func TestTheBackfillLeavesOutAnOwnedByTuplePastTheBound(t *testing.T) {
 	`, graphstore.KindComment, commentID, graphstore.TupleOwnedBy, refKey).Scan(&edges); err != nil {
 		t.Fatalf("count the comment's owned_by edges: %v", err)
 	}
-	if edges != 0 {
-		t.Fatalf("graph_edges answers %d owned_by edge(s) of the comment, want none: the view reads the store alone", edges)
+	if edges != 1 {
+		t.Fatalf("graph_edges answers %d owned_by edge(s) of the comment, want exactly one from the old arm", edges)
 	}
 }
 

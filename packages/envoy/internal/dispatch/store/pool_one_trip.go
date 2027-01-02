@@ -143,7 +143,7 @@ func sendUnnamed(ctx context.Context, batch *pgx.Batch, tracer pgx.BatchTracer, 
 		queries := make([]pgx.QueuedQuery, batch.Len())
 		traced := &pgx.Batch{QueuedQueries: make([]*pgx.QueuedQuery, batch.Len())}
 		for i, queued := range batch.QueuedQueries {
-			queries[i].SQL, queries[i].Arguments = queued.SQL, queued.Arguments
+			queries[i].SQL = queued.SQL
 			traced.QueuedQueries[i] = &queries[i]
 		}
 		results.ctx = tracer.TraceBatchStart(ctx, conn, pgx.TraceBatchStartData{Batch: traced})

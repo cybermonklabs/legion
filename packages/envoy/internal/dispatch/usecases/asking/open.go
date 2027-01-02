@@ -18,6 +18,7 @@ type NewAsk struct {
 	Multiple                bool
 	AskedOf                 *string
 	Quote                   *model.AnchorInput
+	Compared                Compared
 	Under                   *Under
 	// Sent is the actor that the request named, or nil.
 	Sent *model.Actor
@@ -97,11 +98,12 @@ func (a *Asks) open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 		if err != nil {
 			return err
 		}
+		written.Comparison = a.tieComparison(ctx, tx, ask, opening.ID, who)
 		opening.Anchor, opening.AnchorBefore = quoted.Anchor, quoted.AnchorBefore
 		opening.Beside = func(opened asks.Ask) error {
 			return a.Server.Mention(ctx, tx, ledger, threads.Write{
 				ThreadID: opened.ID, Kind: "ask", ItemKind: "ask", IssueKey: opened.IssueKey, ArtifactID: opened.ArtifactID,
-				ID: opened.ID, Author: who, Question: true,
+				ID: opened.ID, At: opened.CreatedAt, Author: who, Question: true,
 			}, named, &written.People)
 		}
 		opened, event, err := asks.Open(joined, ledger.Asks, lock, opening)
@@ -138,6 +140,7 @@ func (a *Asks) open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 	if err != nil {
 		return Written{}, err
 	}
+	a.Server.Comparisons(ask.Compared.ID).LogTied(ctx, written.Comparison)
 	written.Events, written.CommittedAt = stored(appended), committed
 	written.Ask.OpenedEventID = &openedEvent.ID
 	written.Ask.WaitingOnPerson = waitsOn

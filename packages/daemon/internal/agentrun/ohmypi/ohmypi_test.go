@@ -600,6 +600,9 @@ func TestEndOfATurnWhoseRowsComeAfterTheAnswer(t *testing.T) {
 			if retries := !end.NextTry.IsZero(); retries != (tc.want.Reason == launcherwire.EndReasonFailed) {
 				t.Errorf("a new try: %t", retries)
 			}
+			if end.Unasked {
+				t.Error("the turn counts as one that asked the model nothing, so a stop holds after it, and work that a death cuts off does not go on")
+			}
 			end.NextTry = time.Time{}
 			got, err := json.Marshal(end.Ending)
 			if err != nil {

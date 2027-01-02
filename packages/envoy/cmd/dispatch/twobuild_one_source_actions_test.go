@@ -31,10 +31,6 @@ func commentSteps() []oneSourceStep {
 			return w.create(p, "comment", "person reply", w.person("replier"), comments(w),
 				map[string]any{"body": "A person replies.", "reply_to": w.ids["comment"]})
 		}},
-		{name: "name a person in a message", do: func(w *oneSourceWorld, p *dispatchProcess) error {
-			return w.create(p, "message", "message", w.person("asker"), "/api/v1/issues/"+w.issue+"/messages",
-				map[string]any{"body": "For " + w.link("reader") + "."})
-		}},
 		{name: "comment on a quoted sentence", do: func(w *oneSourceWorld, p *dispatchProcess) error {
 			return w.create(p, "comment", "quoting comment", w.agent(), comments(w), map[string]any{
 				"body": "What stands here?", "anchor": map[string]string{"artifact": "spec", "quote": oneSourceQuote}, "actor": w.session("commenter"),
@@ -55,10 +51,6 @@ func commentSteps() []oneSourceStep {
 	}
 }
 
-func (w *oneSourceWorld) link(role string) string {
-	return "[@Person](dispatch://person/" + w.login(role) + ")"
-}
-
 func (w *oneSourceWorld) ask(p *dispatchProcess, label string, header http.Header, owner string, more map[string]any) error {
 	body := map[string]any{
 		"question": "Which one, [@Reader](dispatch://person/" + w.login("reader") + ")?",
@@ -74,13 +66,10 @@ func (w *oneSourceWorld) answer(p *dispatchProcess, label, selected string, asAg
 		return err
 	}
 	header := w.person("answerer")
-	text := "The answer for " + w.link("asker") + " is " + selected + "."
-	body := map[string]any{"selected": []string{selected}, "expected_edited_at": held.EditedAt}
+	body := map[string]any{"selected": []string{selected}, "text": "The answer is " + selected + ".", "expected_edited_at": held.EditedAt}
 	if held.Answer != nil {
-		text += " It is new for " + w.link("replier") + "."
 		body["expected_answer_at"] = held.Answer.At
 	}
-	body["text"] = text
 	if asAgent {
 		header, body["actor"] = w.agentForPerson(), w.session("answering")
 	}
@@ -145,10 +134,6 @@ func questionSteps() []oneSourceStep {
 			return w.ask(p, "quoting question", w.agent(), "issues/"+w.issue, map[string]any{
 				"anchor": map[string]string{"artifact": "spec", "quote": oneSourceQuote}, "actor": w.session("asking"),
 			})
-		}},
-		{name: "name a person in a comment on the question", crosses: true, do: func(w *oneSourceWorld, p *dispatchProcess) error {
-			return w.create(p, "comment", "question comment", w.person("asker"), "/api/v1/issues/"+w.issue+"/comments",
-				map[string]any{"body": "What does " + w.link("replier") + " say?", "ask_id": w.ids["quoting question"]})
 		}},
 		{name: "follow", do: following(http.MethodPut)},
 		{name: "close the issue", do: movingTheIssue("done")},

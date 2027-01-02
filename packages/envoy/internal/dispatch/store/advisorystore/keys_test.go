@@ -217,7 +217,7 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &WorkflowTaskAttemptKeysFill:
 		return take(&WorkflowTaskAttemptKeysFill, Tried, Session, "", WorkflowTaskAttemptKeysFillKey)
 	case &DeliveryChangeLog:
-		return LockDeliveryChangeLog()
+		return TakeOf(&DeliveryChangeLog, Exclusive, Transaction)
 	case &LegionObservations:
 		return LockLegionObservations()
 	case &SearchItems:
@@ -231,10 +231,7 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &PullRequestLinkRead:
 		number, err := strconv.Atoi(in["number"])
 		must(t, err)
-		switch statement.sql {
-		case pullRequestLinkReadsSQL:
-			return LockPullRequestLinkReads(in["repo"], []int64{int64(number)})
-		case pullRequestLinkReadPairsSQL:
+		if statement.sql == pullRequestLinkReadPairsSQL {
 			return LockPullRequestLinkReadPairs([]string{in["repo"]}, []int{number})
 		}
 		return LockPullRequestLinkRead(in["repo"], number)
@@ -300,8 +297,6 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return take(&ClickHouseMigration, Tried, Session, "", ClickHouseMigrationKey)
 	case &MigrationRun:
 		return take(&MigrationRun, Shared, Session, "", MigrationRunKey)
-	case &DeferredIndexBuild:
-		return take(&DeferredIndexBuild, Tried, Session, "", DeferredIndexKey)
 	case &BacklinkCountsExpansion:
 		return TryBacklinkCountsExpansion()
 	case &BacklinkCountsAsk:
@@ -448,9 +443,6 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 		must(t, err)
 	case row == &CommandBarItem:
 		_, err = q.Exec(ctx, `select public.going_copies_lock('a guard', $1::uuid)`, want.input["item"])
-		must(t, err)
-	case row == &CommentItem, row == &AskItem:
-		_, err = q.Exec(ctx, `select public.item_copies_lock($1, $2::uuid)`, want.input["kind"], want.input["item"])
 		must(t, err)
 	default:
 		take = fixtureTake(t, conn, row, statement, want.input)

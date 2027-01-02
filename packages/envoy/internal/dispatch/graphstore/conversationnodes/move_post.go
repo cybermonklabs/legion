@@ -42,7 +42,7 @@ func postNodeOf(issue, address string) (nodeKey, bool) {
 	if !ok || node.kind != graphstore.KindAsk && node.kind != graphstore.KindComment {
 		return nodeKey{}, false
 	}
-	return node.asStored(), true
+	return node, true
 }
 
 // NamedNode is the node an op that is not create names on issue - a requirement or a check, or the
@@ -63,8 +63,7 @@ func article(kind string) string {
 }
 
 func (b *batch) movePost(ctx context.Context, op NodeOperation, key nodeKey) error {
-	sent, _ := treeNodeOf(b.issue, op.Node)
-	address := PostAddress(b.issue, sent.kind, sent.id)
+	address := PostAddress(b.issue, key.kind, key.id)
 	switch {
 	case op.Op != OpMove:
 		return refuse(apicode.NodeOperationInput,

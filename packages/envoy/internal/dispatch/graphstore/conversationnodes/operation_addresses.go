@@ -11,6 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
+// Address is the address of the requirement, check or supersession kind/id.
+func Address(kind, id string) string { return "dispatch://" + kind + "/" + id }
+
+// PostAddress is the address of the ask or comment kind/id of issue.
+func PostAddress(issue, kind, id string) string { return "dispatch://" + issue + "/" + kind + "/" + id }
+
 func parseNodeAddress(address string) (nodeKey, bool) {
 	rest, ok := strings.CutPrefix(address, "dispatch://")
 	if !ok {
@@ -65,18 +71,7 @@ func needsSource(key nodeKey, address string) error {
 }
 
 func (b *batch) treeNode(address string) (nodeKey, bool) {
-	node, ok := treeNodeOf(b.issue, address)
-	return node.asStored(), ok
-}
-
-func (n nodeKey) asStored() nodeKey {
-	switch n.kind {
-	case graphstore.KindAsk, graphstore.KindComment, graphstore.KindMessage:
-		if uuid.Validate(n.id) == nil {
-			n.id = uuid.MustParse(n.id).String()
-		}
-	}
-	return n
+	return treeNodeOf(b.issue, address)
 }
 
 func treeNodeOf(issue, address string) (nodeKey, bool) {

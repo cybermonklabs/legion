@@ -22,17 +22,25 @@ import (
 func TestArchitectCleanupRetriesPastCachedStopRefusals(t *testing.T) {
 	t.Parallel()
 	r := &Runtime{launchers: testLaunchers(), bootTimeout: 5 * time.Second, terminationGrace: time.Second}
-	session := r.launchers.Accept(rootToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
-	server, peer := net.Pipe()
-	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
-	if err := peer.SetDeadline(time.Now().Add(testwait.Remaining(t))); err != nil {
-		t.Fatal(err)
+	connect := func() (*launcherconn.Session, *shimwire.Reader, *shimwire.Writer) {
+		session := r.launchers.Accept(rootToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
+		server, peer := net.Pipe()
+		t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
+		if err := peer.SetDeadline(time.Now().Add(testwait.Remaining(t))); err != nil {
+			t.Fatal(err)
+		}
+		go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+		reader, writer := shimwire.NewReader(peer), shimwire.NewWriter(peer)
+		if err := writer.WriteFrame(launcherFirstState(7)); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Eventually(t, "the launcher to report generation 7", func() bool {
+			state, ready := r.launchers.State(rootToken, "pod")
+			return ready && state.Child != nil && state.Child.Generation == 7
+		})
+		return session, reader, writer
 	}
-	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
-	reader, writer := shimwire.NewReader(peer), shimwire.NewWriter(peer)
-	if err := writer.WriteFrame(launcherFirstState(7)); err != nil {
-		t.Fatal(err)
-	}
+	session, reader, writer := connect()
 	ctx := t.Context()
 	retry := r.retryIssuedStop(rootToken, "root", "pod", 7)
 	cached := map[string]shimwire.LauncherStopResult{}
@@ -67,6 +75,10 @@ func TestArchitectCleanupRetriesPastCachedStopRefusals(t *testing.T) {
 		}
 		if err := testwait.Receive(t, "the generation stop", stopped); (err == nil) != (attempt == 3) || seen {
 			t.Fatalf("attempt %d returned %v, reused a cached refusal %t", attempt, err, seen)
+		}
+		if attempt == 1 {
+			session.Close()
+			_, reader, writer = connect()
 		}
 	}
 	state, connected := r.launchers.State(rootToken, "pod")

@@ -1,5 +1,5 @@
 import type { DisplayTree, GraphEdge, GraphReferences } from "@legion/contracts";
-import { Button, DisclosureButton } from "@legion/design/ui";
+import { Button, DisclosureButton, PaletteScope } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import type { Ref, RefObject } from "react";
 import { type ReactNode, useId, useRef, useState } from "react";
@@ -239,28 +239,46 @@ export function ReferencedByToggle({
   expanded,
   look = "link",
   onToggle,
+  ref,
 }: {
   controls: string;
   count?: number;
   expanded: boolean;
-  look?: "link" | "quiet";
+  look?: "link" | "page" | "quiet";
   onToggle: () => void;
+  ref?: Ref<HTMLButtonElement>;
 }): ReactNode {
   const words = count === undefined ? "Referenced by" : `Referenced by (${count})`;
   if (look === "quiet") {
     return (
       <div className={`text-xs font-medium ${textMutedOnSurface}`}>
-        <DisclosureButton aria-controls={controls} dense onClick={onToggle} open={expanded}>
+        <DisclosureButton
+          aria-controls={controls}
+          dense
+          onClick={onToggle}
+          open={expanded}
+          ref={ref}
+        >
           {words}
         </DisclosureButton>
       </div>
     );
   }
+  const control = (
+    <Button
+      aria-controls={controls}
+      aria-expanded={expanded}
+      data-page-chrome={look === "page" ? "" : undefined}
+      onClick={onToggle}
+      ref={ref}
+      variant="link"
+    >
+      {words}
+    </Button>
+  );
   return (
     <div className="flex items-center xl:any-pointer-coarse:min-h-11">
-      <Button aria-controls={controls} aria-expanded={expanded} onClick={onToggle} variant="link">
-        {words}
-      </Button>
+      {look === "page" ? <PaletteScope name="page">{control}</PaletteScope> : control}
     </div>
   );
 }

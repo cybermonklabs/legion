@@ -28,7 +28,10 @@ func (w *sightWalk) refusals(route core.ApiRouteForTest) {
 		if w.f.NobodysCall(call).Target == call.Target && route.Sight == core.SightPathForTest {
 			continue
 		}
-		for _, reader := range []sightCaller{w.restricted, w.outsider} {
+		for _, reader := range w.some(w.restricted, w.outsider) {
+			if closedToLimitedMembers(route, reader.login) {
+				continue
+			}
 			rule := answersEveryBrowserItsRule(route)
 			if !rule && !sightWalkWant(route, reader.login, true) {
 				continue
@@ -50,8 +53,8 @@ func (w *sightWalk) refusals(route core.ApiRouteForTest) {
 			same := response.Code == missing.Code && hidden == absent && apitest.SightSameHeaders(response.Header(), call, missing.Header(), missingCall)
 			switch {
 			case rule:
-			case route.Sight == core.SightProjectSettingsForTest && reader.who == sightRestrictedReader:
-				same = same && response.Code == http.StatusForbidden && apitest.GateRefusalOf(response).Code == apicode.RestrictedMember.Name()
+			case route.Sight == core.SightProjectSettingsForTest && reader.login == apitest.SightRestricted:
+				same = same && refusedAsLimitedMember(response)
 			case route.Sight == core.SightPathForTest || route.Sight == core.SightProjectSettingsForTest:
 				same = same && (api.ServerHeldByTheHiddenTargetCheckForTest(w.f.Rig.Served, route) || testserver.RefusedByTheGate(route, response))
 			default:
@@ -65,13 +68,58 @@ func (w *sightWalk) refusals(route core.ApiRouteForTest) {
 	}
 }
 
+func (w *sightWalk) closedToLimited(route core.ApiRouteForTest) {
+	w.t.Helper()
+	for _, reader := range w.some(w.restricted, w.outsider) {
+		if closedToLimitedMembers(route, reader.login) {
+			w.oneRefusal(route, reader)
+		}
+	}
+}
+
+func (w *sightWalk) wantOneRefusal(route core.ApiRouteForTest, reader sightCaller, call apitest.SightCall, response *httptest.ResponseRecorder) {
+	w.t.Helper()
+	if !refusedAsLimitedMember(response) {
+		w.t.Errorf("%s (full members only) at %s as %s answered %d %.600s; want 403 RESTRICTED_MEMBER",
+			sightRouteName(route), call.Target, reader.who, response.Code, response.Body)
+	}
+}
+
+func (w *sightWalk) oneRefusal(route core.ApiRouteForTest, reader sightCaller) {
+	w.t.Helper()
+	name := sightRouteName(route)
+	ask := func(call apitest.SightCall) *httptest.ResponseRecorder {
+		response := w.f.Serve(route, call, reader.login)
+		w.sound(name)
+		w.judge.answer(route, reader.who, call, response)
+		w.wantOneRefusal(route, reader, call, response)
+		return response
+	}
+	refusal := ""
+	for _, call := range w.f.Calls(route, w.f.Hidden) {
+		missingCall := w.f.MissingCall(route, call)
+		hidden, missing := ask(call), ask(missingCall)
+		refusal = missing.Body.String()
+		if hidden.Body.String() != refusal || !apitest.SightSameHeaders(hidden.Header(), call, missing.Header(), missingCall) {
+			w.t.Errorf("%s (full members only) at %s as %s answered %v %.600s, and at a row nobody holds (%s) %v %.600s; want one refusal for both",
+				name, call.Target, reader.who, hidden.Header(), hidden.Body, missingCall.Target, missing.Header(), missing.Body)
+		}
+	}
+	for _, call := range w.f.Calls(route, w.f.Seen) {
+		if seen := ask(call); seen.Body.String() != refusal {
+			w.t.Errorf("%s (full members only) at %s as %s answered %.600s, and at a row nobody holds %.600s; want one refusal for both",
+				name, call.Target, reader.who, seen.Body, refusal)
+		}
+	}
+}
+
 func (w *sightWalk) reads(route core.ApiRouteForTest) {
 	w.t.Helper()
 	w.f.NextNobody()
 	name := sightRouteName(route)
 	_, bearer := w.f.WalkReadAs[name]
 	_, exempt := sightBlindExempt[name]
-	readers := []sightCaller{w.outsider, w.restricted, w.agent, w.noList, w.token, w.shared, w.unseeing}
+	readers := w.some(w.outsider, w.restricted, w.agent, w.noList, w.token, w.shared, w.unseeing)
 	for _, reader := range readers {
 		noteSight(w.judge.asked, name, reader.who)
 	}
@@ -147,6 +195,7 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 		w.judge.witness(route, sightMember, one.call, one.member)
 		if one.hiddenAgent != nil {
 			w.judge.witness(route, sightHiddenAgentReader, one.call, one.hiddenAgent)
+			w.judge.gets.gives(route, w.hiddenAgent, one.call, one.member, one.hiddenAgent)
 		}
 		if taken(one.member) {
 			answered++
@@ -159,6 +208,9 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 			}
 			reader := readers[at]
 			w.judge.answer(route, reader.who, one.call, response)
+			if !one.atHidden {
+				w.judge.gets.gives(route, reader, one.call, one.member, response)
+			}
 			if one.nobodys[at] != nil {
 				here, there := response, *one.nobodys[at]
 				// The readers ask side by side at one made-up name, and a read of one of them can give that
@@ -169,6 +221,10 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 					here, there = w.read(reader, route, one.call, one.headers), w.read(reader.atNobodys(), route, w.f.NobodysCall(one.call), one.headers)
 				}
 				w.judge.tells(route, reader.who, one.call, here, there)
+			}
+			if w.closedTo(route, reader) {
+				w.wantOneRefusal(route, reader, one.call, response)
+				continue
 			}
 			if reader.refusedElsewhere && response.Code < http.StatusInternalServerError {
 				continue
@@ -193,7 +249,9 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 	if name == sightCheckInList {
 		w.checkInListRefusals(route)
 	}
-	w.besideSilent(route)
+	if w.world == sightWhilePrivate {
+		w.besideSilent(route)
+	}
 	w.covered(name, fmt.Sprintf("%d of %d calls answer the member 2xx%s", answered, len(asked), last))
 }
 
@@ -205,20 +263,22 @@ func (w *sightWalk) checkInListRefusals(route core.ApiRouteForTest) {
 		w.t.Fatal("the check-in list's missing control still names HIDDEN's session")
 	}
 	for _, headers := range testserver.SightReadHeaders(route) {
-		hidden := w.read(w.shared, route, call, headers)
-		missing := w.read(w.shared, route, absent, headers)
-		for _, response := range []*httptest.ResponseRecorder{hidden, missing} {
-			apitest.RequireTaken(w.t, "list check-ins with the shared token", response, http.StatusOK)
-			list := apitest.DecodeBody[struct {
-				CheckIns []json.RawMessage `json:"check_ins"`
-			}](w.t, response)
-			if list.CheckIns == nil || len(list.CheckIns) != 0 {
-				w.t.Errorf("list check-ins with the shared token: %s, want an empty check_ins list", response.Body)
+		for _, shared := range w.some(w.shared) {
+			hidden := w.read(shared, route, call, headers)
+			missing := w.read(shared, route, absent, headers)
+			for _, response := range []*httptest.ResponseRecorder{hidden, missing} {
+				apitest.RequireTaken(w.t, "list check-ins with the shared token", response, http.StatusOK)
+				list := apitest.DecodeBody[struct {
+					CheckIns []json.RawMessage `json:"check_ins"`
+				}](w.t, response)
+				if list.CheckIns == nil || len(list.CheckIns) != 0 {
+					w.t.Errorf("list check-ins with the shared token: %s, want an empty check_ins list", response.Body)
+				}
 			}
+			noteSight(w.judge.asked, sightCheckInList, shared.who)
+			w.judge.answer(route, shared.who, call, hidden)
+			w.judge.tells(route, shared.who, call, hidden, missing)
 		}
-		noteSight(w.judge.asked, sightCheckInList, w.shared.who)
-		w.judge.answer(route, w.shared.who, call, hidden)
-		w.judge.tells(route, w.shared.who, call, hidden, missing)
 
 		other := w.read(w.agent, route, call, headers)
 		apitest.WantAccess(w.t, "list HIDDEN's check-ins as another session", other, http.StatusForbidden, apicode.SessionScope)
@@ -432,7 +492,9 @@ func (w *sightWalk) histories(route core.ApiRouteForTest) {
 			{sightUUIDSession, "works on HIDDEN", false},
 		} {
 			response := ask(session.id)
-			if session.open == taken(response) && (session.open || response.Code == nobodys.Code && w.judge.bare(response) == w.judge.bare(nobodys)) {
+			alike := response.Code == nobodys.Code && w.judge.bare(response) == w.judge.bare(nobodys)
+			refusedAlike := w.world != sightWhilePrivate && !taken(response) && alike
+			if refusedAlike || session.open == taken(response) && (session.open || alike) {
 				continue
 			}
 			w.judge.leak(route, "(history) of a session that "+session.what, reader.who, fmt.Sprintf("%d, and %d at a made-up session\t%s", response.Code, nobodys.Code, path(session.id)))
@@ -443,7 +505,7 @@ func (w *sightWalk) histories(route core.ApiRouteForTest) {
 func (w *sightWalk) telemetry(route core.ApiRouteForTest) {
 	w.t.Helper()
 	path := strings.Replace(route.Pattern, "{key}", apitest.SightSeen, 1)
-	for _, reader := range []sightCaller{w.member, w.outsider, w.restricted, w.agent, w.noList, w.token, w.shared} {
+	for _, reader := range w.some(w.member, w.outsider, w.restricted, w.agent, w.noList, w.token, w.shared) {
 		w.tour.EventStore.Take()
 		w.send(reader, sightWrite{step: "the board", method: http.MethodGet, path: path})
 		named := slices.DeleteFunc(w.tour.EventStore.Take(), func(statement string) bool { return !strings.Contains(statement, apitest.SightHidden) })

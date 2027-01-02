@@ -193,9 +193,12 @@ var goneRunsAuthored = currentAuthors(`held.kind = '` + graphstore.KindInteracti
 // of its authored_by, which no table projects (the tuple table), so the
 // row read for it is the tuple itself, the authored_by each reading's node not gone states now, as
 // graph_edges' tuple arm would answer it. An ask's author is read the same way, off the
-// authored_by every ask node states now. Each names a node the store must hold, so a writer that
-// stated the tie and not the node is a difference here. An ask a build before the store wrote
-// states no authored_by until the backfill marks its row, so it names no author here.
+// authored_by every ask node states now: an ask one of whose documents is past the store's bound
+// keeps a row that names no node (graphstore.AskPlaces.Fit), which the ask author arms of
+// commentPeople leave out, while its writer states the ask's node, its authored_by and its
+// author's node all the same. Each names a node the store must hold, so a writer that stated the
+// tie and not the node is a difference here. An ask a build before the store wrote states no
+// authored_by until the backfill marks its row, so it names no author here.
 //
 // A node is history and never goes: a decision or a reading deleted or retyped since takes its
 // row and its current tie away and leaves its author's node standing, so every person and session
@@ -316,7 +319,9 @@ func storedOwners(authors string) string {
 // ask a session opened, every session that follows an ask now, and every session an
 // ask.follower_added event ever named (asks.Follow), so a follower added and removed before the
 // store existed is held to a node as well. A node is history and never goes, so a session that once
-// followed still owes it. The same holds of a session that asked: every session an ask.opened event
+// followed still owes it. So does every session a thread.follower_added or thread.follower_removed
+// event named: a leave is a link of the thread's first comment to the session too, and can be its
+// first. The same holds of a session that asked: every session an ask.opened event
 // named as the ask's author is read too, so a session that asked still owes its node whatever
 // becomes of the ask's row, and the log keeps addressing it. And every session that wrote a
 // decision, a reading or an ask the store
@@ -374,11 +379,12 @@ func recordedSessions(authors string) string {
 		union all
 		select f.session_id, null, f.since from ask_followers f
 		union all
-		select case when e.type in ('ask.follower_added', 'comment.delivery') then e.payload->>'session_id'
+		select case when e.type in ('ask.follower_added', 'thread.follower_added', 'thread.follower_removed', 'comment.delivery')
+		              then e.payload->>'session_id'
 		            when e.payload->'author'->>'kind' = 'session' then e.payload->'author'->>'id' end,
 		       e.id, e.created_at
 		from events e
-		where e.type in ('ask.follower_added', 'ask.opened')
+		where e.type in ('ask.follower_added', 'thread.follower_added', 'thread.follower_removed', 'ask.opened')
 		   or (e.type = 'comment.delivery' and e.payload->>'state' in ` + model.DeliveryTakenStatesSQL + `)
 		union all
 		select stored.id, null, stored.at from ` + authors + ` where stored.kind = '` + graphstore.KindSession + `'

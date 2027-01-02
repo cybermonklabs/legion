@@ -13,8 +13,6 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const (
@@ -31,7 +29,6 @@ var (
 func openDirectPostStore(t *testing.T) (database *Store, request *Pool) {
 	t.Helper()
 	database = openTestStore(t)
-	facts.LoadHandWrittenRows(t, database.Pool)
 	changeRow(t, database, `insert into projects (key, name, default_assignee, visibility, owner) values
 		('DIRPUB', 'direct public', 'alice', 'public', null), ('DIRPRIV', 'direct private', 'alice', 'private', 'alice')`)
 	changeRow(t, database, `insert into agent_sessions (id, project_key, placed_by_broker, person) values
@@ -260,7 +257,9 @@ func belowDirectPost(id string) []belowPost {
 		{"comment_blocks", `insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
 			values ($1::uuid, 'b1', 'comment/' || $1 || '#b1', 0, 'paragraph', 'x', 'words', 1, now())`, "comment_id = $1::uuid"},
 		{"comment_mentions", `insert into comment_mentions (comment_id, target, delivery) values ($1::uuid, 'person:erin', 'btw')`, "comment_id = $1::uuid"},
-		{"comment_thread_follows", `insert into comment_thread_follows (comment_id, session_id, follows) values ($1::uuid, 'direct-unplaced', true)`, "comment_id = $1::uuid"},
+		{"comment_thread_follows", `with link as (insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			values ('comment', $1, 'followed_by', 'session', 'direct-unplaced', now(), '{"kind":"user","id":"carol"}', 0))
+			insert into comment_thread_follows (comment_id, session_id, follows, since) values ($1::uuid, 'direct-unplaced', true, now())`, "comment_id = $1::uuid"},
 		{"comment_deliveries", `insert into comment_deliveries (comment_id, target, attempt, delivery, state) values ($1::uuid, 'session:direct-unplaced', 1, 'btw', 'sent')`, "comment_id = $1::uuid"},
 		{"item_person_mentions", `insert into item_person_mentions (comment_id, login, writer) values ($1::uuid, 'erin', '{"kind":"user","id":"carol"}')`, "comment_id = $1::uuid"},
 		{"kept_delivery_expiries", `insert into kept_delivery_expiries (envelope_id, role, post_kind, post_id) values ('kept-' || $1, 'reviewer', 'comment', $1::uuid)`, "post_id = $1::uuid"},
@@ -403,7 +402,6 @@ func TestAnEditAndADeletionAreForTheReadersOfTheComment(t *testing.T) {
 func TestAnOrdinaryCommentNeverReachesTheStampOfADirectPost(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
 	changeRow(t, database, `insert into agent_sessions (id, person) values ('conversation', 'bob')`)
 	beginKeyFills(t, database)
@@ -507,7 +505,6 @@ func directPostMigration(t *testing.T, step string) string {
 func TestADirectPostColumnFileGivesWayToAWriter(t *testing.T) {
 	t.Parallel()
 	database := openMigratedTestStore(t, versionBeforeDirectPosts(t))
-	facts.LoadHandWrittenRows(t, database.Pool)
 	ctx := t.Context()
 	seedContentProjects(t, database)
 	changeRow(t, database, `insert into comments (issue_key, author, body) values ('KEYCASE-1', $1, 'Words.')`, carolWrites)

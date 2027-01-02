@@ -16,7 +16,7 @@
 // server started on the seeded database rewrites none of those; a server that rewrote them would
 // make the two sides of a before-and-after measurement two different data sets. Each asks and
 // ask_followers row names its ask's node, and no issue holds an ask the server's ask repair
-// (usecases.RunIssueAskRepair) would withdraw or restore. Where the schema has meaning vectors, the seed
+// (usecases.RunIssueAskRepair) would withdraw or restore. The seed
 // creates the partition of each project that may have one (expert-press has two private projects,
 // which have none) after creating its projects and before writing vectors, so the
 // server's first partition pass has no seeded vectors to move or owners to repair. The release
@@ -65,7 +65,6 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -75,7 +74,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/pgdsn"
 	"github.com/sjawhar/envoy/pgdsn/pgdsnflag"
 )
@@ -207,8 +205,7 @@ type Options struct {
 // this tool, and that release's schema may hold none of the indexes this release builds
 // (TestSeedWithoutMigratingBuildsNoSearchIndex). That schema must be the one of
 // legion-envoy-v88.0.0 or a later release: v88.0.0 is the first that holds each table, column and
-// function that this release's writers need, but for the view ask_answers, which the seed makes
-// where the schema lacks it and then drops.
+// function that this release's writers need.
 //
 // The refusal comes before the migration, so a --database-url that names a database in use by
 // mistake is refused with that database as it was found. Migrating it first would apply this
@@ -244,44 +241,8 @@ func Seed(ctx context.Context, options Options) error {
 		return errors.New("the database has no table event_delivery_state, in which the seed writes when each event was published; " +
 			"migrate it to legion-envoy-v88.0.0 or later, or seed it without --no-migrate")
 	}
-	return withAskAnswers(ctx, database, func() error {
-		_, err := seed(ctx, database, options.Sizes, out)
-		return err
-	})
-}
-
-const askAnswersMigration = 20270101000050
-
-func withAskAnswers(ctx context.Context, database *store.Store, fill func() error) (err error) {
-	held, err := schemaCarriesTable(ctx, database, "public.ask_answers")
-	if err != nil {
-		return err
-	}
-	if held {
-		return fill()
-	}
-	text, err := store.MigrationText(askAnswersMigration)
-	if err != nil {
-		return err
-	}
-	statements := pgmigrate.Statements(text)
-	made := slices.IndexFunc(statements, func(statement string) bool {
-		return strings.HasPrefix(statement, "create view public.ask_answers (")
-	})
-	if made < 0 {
-		return fmt.Errorf("migration %d makes no view ask_answers", askAnswersMigration)
-	}
-	if _, err := database.Pool.Exec(ctx, statements[made]); err != nil {
-		return fmt.Errorf("make the view ask_answers for the seed: %w", err)
-	}
-	defer func() {
-		dropping, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		defer cancel()
-		if _, dropErr := database.Pool.Exec(dropping, `drop view public.ask_answers`); dropErr != nil {
-			err = errors.Join(err, fmt.Errorf("drop the seed's view ask_answers: %w", dropErr))
-		}
-	}()
-	return fill()
+	_, err = seed(ctx, database, options.Sizes, out)
+	return err
 }
 
 func flagSizes(profile string, scale float64, inboxReader string) (sizes, error) {

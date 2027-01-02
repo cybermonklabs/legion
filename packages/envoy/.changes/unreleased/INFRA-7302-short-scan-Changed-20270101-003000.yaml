@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  With `DISPATCH_SEARCH_KEYWORD_LIST=one`, a search of every kind over many rows reads 350 rows of
+  the keyword index in place of 1,001, where one of its words stands in more than 1,000 rows that
+  the reader may read. The list and the total stay the same: the total of such a search is always
+  "1,000 or more", and the kept word counts say so before the scan. Such a search sends one short
+  statement more. The counts can hold rows that wait for the search worker, deleted documents and
+  status comments that name an issue the reader may not see. The search takes these off first, and
+  reads 1,001 rows as before where there are more than 1,000 of them. Rows of projects that the
+  reader may not read change neither the list nor the way it is read. With
+  `DISPATCH_SEARCH_KEYWORD_MEAN=live` the search reads 350 rows too, and the live mean orders the
+  same rows as before.
+time: 2027-01-01T00:30:00Z
+custom:
+  Issue: INFRA-7302

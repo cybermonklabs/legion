@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -97,18 +96,14 @@ func (s *Server) PlanReplyBlock(
 	quote *string, occurrence *int,
 ) (refs.ItemRepair, *NamedBlock, error) {
 	kind, itemID := post.kind, post.id
-	stored, err := uuid.Parse(itemID)
-	if err != nil {
-		return refs.ItemRepair{}, nil, fmt.Errorf("read the id of %s %s: %w", kind, itemID, err)
-	}
-	repair, err := refs.PlanItemIfOwed(ctx, q, kind, stored.String(), s.Deps.Origins)
+	repair, err := refs.PlanItemIfOwed(ctx, q, kind, itemID, s.Deps.Origins)
 	if err != nil {
 		return refs.ItemRepair{}, nil, err
 	}
 	node, excerpt, found := "", "", false
 	if repair.Owed() {
 		node, excerpt, found = repair.Block(blockID)
-	} else if node, excerpt, found, err = refs.CurrentItemBlock(ctx, q, who, kind, stored.String(), blockID); err != nil {
+	} else if node, excerpt, found, err = refs.CurrentItemBlock(ctx, q, who, kind, itemID, blockID); err != nil {
 		return refs.ItemRepair{}, nil, err
 	}
 	if !found {

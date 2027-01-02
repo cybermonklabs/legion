@@ -105,10 +105,10 @@ func (w *sightWalk) walkProjects() {
 	w.t.Helper()
 	w.reset()
 	repo := strings.ToLower(w.tour.ArchitectureRepo(w.t))
-	for _, writer := range []sightCaller{w.member, w.outsider, w.restricted, w.agent} {
+	for _, writer := range w.some(w.member, w.outsider, w.restricted, w.agent) {
 		w.projects(writer, repo)
 	}
-	for _, reader := range []sightCaller{w.outsider, w.restricted, w.agent} {
+	for _, reader := range w.some(w.outsider, w.restricted, w.agent) {
 		w.machines(reader)
 	}
 }

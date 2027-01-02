@@ -26,7 +26,7 @@ LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 intake-receiver \
     && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin intake-receiver
-COPY --from=build /out/envoy-intake-receiver /usr/local/bin/envoy-intake-receiver
+COPY --from=build --chown=0:0 --chmod=0755 /out/envoy-intake-receiver /usr/local/bin/envoy-intake-receiver
 COPY --from=build /out/THIRD_PARTY_NOTICES /usr/share/doc/legion/THIRD_PARTY_NOTICES
 ARG LEGION_COMMIT=
 LABEL org.opencontainers.image.revision=${LEGION_COMMIT}

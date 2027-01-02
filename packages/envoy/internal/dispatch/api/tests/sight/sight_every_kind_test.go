@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const (
@@ -79,7 +78,7 @@ func seedEveryKind(t *testing.T, f *testserver.SightFixture, login string) every
 		writtenAs(t, handler, http.StatusOK, http.MethodPost, "/api/v1/asks/"+answered+"/answer",
 			map[string]any{"text": word(kindAnswer), "expected_edited_at": nil}, login)
 		created(place.path+"/comments", map[string]any{"body": word(kindReply), "ask_id": answered}, login)
-		facts.ExecItems(t, database.Pool,
+		apitest.SeedExec(t, database, "set the decision in a document",
 			`update asks set block_id = 'kind-1', block_artifact_id = $2 where id = $1`, ask(kindDecision, login, "alice"), place.document)
 		approval := apitest.RequestApproval(t, handler, place.document).ID
 		apitest.SeedExec(t, database, "ask the person for the approval, in words of its own",

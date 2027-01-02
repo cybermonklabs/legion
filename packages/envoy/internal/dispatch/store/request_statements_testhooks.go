@@ -27,6 +27,14 @@ func ObserveRequestStatementsForTest(observe func(ctx context.Context, sql strin
 // name that RouteOf answers for its requests. A test process calls it once, before it mounts a server.
 func ObserveMountedRoutesForTest(observe func(route string)) { observeMountedRoute = observe }
 
+// RouteOf is the route whose owner rules ctx declares, or "" for the work of no route.
+func RouteOf(ctx context.Context) string {
+	if declared, _ := ctx.Value(ownerRulesKey{}).(*declaredRules); declared != nil {
+		return declared.route
+	}
+	return ""
+}
+
 // NoteMountedRoute tells a test process's observer that a server mounted route. A process with no observer does nothing.
 func NoteMountedRoute(route string) {
 	if observeMountedRoute != nil {

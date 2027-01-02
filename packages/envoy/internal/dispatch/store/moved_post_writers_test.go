@@ -635,7 +635,6 @@ func TestTheFillRepairsTheDirectPostsFromBefore(t *testing.T) {
 			t.Run(state.name+"/without "+without, func(t *testing.T) {
 				t.Parallel()
 				database := openMigratedTestStore(t, before)
-				facts.LoadHandWrittenRows(t, database.Pool)
 				changeRow(t, database, `insert into projects (key, name, default_assignee) values ('DIRPUB', 'direct public', 'alice'), ('DIRPRIV', 'direct private', 'alice')`)
 				changeRow(t, database, `insert into agent_sessions (id, project_key, placed_by_broker) values ($1, 'DIRPRIV', true)`, agentOfPrivate)
 				if state.ended {
@@ -703,7 +702,6 @@ func passAgain(t *testing.T, database *Store, fills []keyFill) (written int64) {
 func TestAPassLeavesACommentThatWaitsAsItStands(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	facts.LoadHandWrittenRows(t, database.Pool)
 	changeRow(t, database, `insert into agent_sessions (id, person) values ('waiting', 'bob')`)
 	changeRow(t, database, `insert into artifacts (id, session_id, slug, name, kind, created_by) values ('d6000000-0000-4000-8000-000000000001', 'waiting', 'notes', 'Notes', 'file', $1)`, carolWrites)
 	changeRow(t, database, `insert into comments (artifact_id, author, body) values ('d6000000-0000-4000-8000-000000000001', $1, 'Words.')`, carolWrites)
@@ -727,7 +725,6 @@ func TestAPassLeavesACommentThatWaitsAsItStands(t *testing.T) {
 func TestTheStepOfDirectPostsWaitsForThePassOnlyWhereADirectPostStands(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	facts.LoadHandWrittenRows(t, database.Pool)
 	requireDirectPostsStep(t, database, "after the migrations", false)
 	fill := func() {
 		t.Helper()
@@ -770,7 +767,6 @@ func TestTheReleaseBeginsTheStepsOfCommentsAgainWhereOneIsUnfinished(t *testing.
 		t.Run(state.name, func(t *testing.T) {
 			t.Parallel()
 			database := openMigratedTestStore(t, before)
-			facts.LoadHandWrittenRows(t, database.Pool)
 			setKeyFillSteps(t, database, state.begun, 1, state.ended)
 			changeRow(t, database, unpauseKeyFill)
 			if state.post {

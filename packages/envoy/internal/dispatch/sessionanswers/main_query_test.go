@@ -3,7 +3,7 @@ package sessionanswers
 const mainQuery = `
 	with reached_by_destination as (
 		select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution
-		from events e
+		from event_delivery e
 		where e.actor->>'kind' = 'user'
 		  and e.type in ('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved')
 		  and e.created_at >= $2
@@ -16,7 +16,7 @@ const mainQuery = `
 		select distinct id from reached_by_destination where type = 'ask.answered'
 	), answer_events as materialized (
 		select e.payload->>'id' as id, e.actor, e.payload->'answer' as answer
-		from events e
+		from event_delivery e
 		where e.type = 'ask.answered' and e.payload->>'id' in (select id from answer_ids)
 	), decline_ids as (
 		-- A decline carries its own words, so the arm keeps the resolution the event recorded.
@@ -50,7 +50,7 @@ const mainQuery = `
 	)
 	select 'answer' as kind, a.id::text as id, (n.answer->>'at')::timestamptz as at,
 	       null::timestamptz as edited_at, null::timestamptz as deleted_at, null::jsonb as deleted_by,
-	       null::jsonb as author, null::text as body, null::text as dispatch_words, n.answer,
+	       null::jsonb as author, null::text as body, null::text as dispatch_words, n.answer, a.answer as row_answer,
 	       (select count(distinct ae.answer->>'at') from answer_events ae
 	         where ae.id = x.id and ae.actor->>'kind' = 'user' and ae.actor->>'id' = ae.answer->>'user') > 1 as replaced,
 	       a.id::text as ask_id, a.question as ask_question,
@@ -89,7 +89,7 @@ const mainQuery = `
 	  and (case when coalesce(i.project_key, ar.project_key) is null then ar.session_id is not null
 		else /* project access: ProjectClause */ coalesce((coalesce(($4::jsonb->>'all')::boolean, false) or ($4::jsonb->'sees') ? (coalesce(i.project_key, ar.project_key))), false) end)
 	union all
-	select 'comment', c.id::text, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.author, c.body, null, null, false,
+	select 'comment', c.id::text, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.author, c.body, null, null, null, false,
 	       a.id::text, a.question,
 	       i.key, i.title, ar.project_key, ar.slug, ar.name,
 	       x.mentioned,
@@ -109,7 +109,7 @@ const mainQuery = `
 	  and (case when coalesce(i.project_key, ar.project_key) is null then ar.session_id is not null
 		else /* project access: ProjectClause */ coalesce((coalesce(($4::jsonb->>'all')::boolean, false) or ($4::jsonb->'sees') ? (coalesce(i.project_key, ar.project_key))), false) end)
 	union all
-	select 'message', m.id::text, m.created_at, m.edited_at, m.deleted_at, m.deleted_by, m.author, m.body, null, null, false,
+	select 'message', m.id::text, m.created_at, m.edited_at, m.deleted_at, m.deleted_by, m.author, m.body, null, null, null, false,
 	       null, null,
 	       i.key, i.title, null, null, null,
 	       false, false, false,
@@ -242,7 +242,7 @@ const mainQuery = `
 	-- after the resolution it carries.
 	select 'declined', a.id::text, (x.resolution->>'at')::timestamptz, null, null, null,
 	       x.resolution->'actor', x.resolution->>'reason', x.resolution->>'dispatch_words',
-	       null, false,
+	       null, null, false,
 	       a.id::text, a.question,
 	       i.key, i.title, ar.project_key, ar.slug, ar.name,
 	       false, false, false,
@@ -262,7 +262,7 @@ const mainQuery = `
 const mainCutQuery = `
 	with reached_by_destination as (
 		select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution
-		from events e
+		from event_delivery e
 		where e.actor->>'kind' = 'user'
 		  and e.type in ('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved')
 		  and e.created_at >= $2
@@ -315,7 +315,7 @@ const mainCutQuery = `
 	)
 	select 'answer' as kind, a.id::text as id, (n.answer->>'at')::timestamptz as at,
 	       null::timestamptz as edited_at, null::timestamptz as deleted_at, null::jsonb as deleted_by,
-	       null::jsonb as author, null::text as body, null::text as dispatch_words, n.answer,
+	       null::jsonb as author, null::text as body, null::text as dispatch_words, n.answer, a.answer as row_answer,
 	       (select count(distinct ae.answer->>'at') from answer_events ae
 	         where ae.id = x.id and ae.actor->>'kind' = 'user' and ae.actor->>'id' = ae.answer->>'user') > 1 as replaced,
 	       a.id::text as ask_id, a.question as ask_question,
@@ -360,7 +360,7 @@ const mainCutQuery = `
 	  and (case when coalesce(i.project_key, ar.project_key, current_issue.project_key, current_artifact.project_key) is null then coalesce(ar.session_id, current_artifact.session_id) is not null
 		else /* project access: ProjectClause */ coalesce((coalesce(($5::jsonb->>'all')::boolean, false) or ($5::jsonb->'sees') ? (coalesce(i.project_key, ar.project_key, current_issue.project_key, current_artifact.project_key))), false) end)
 	union all
-	select 'comment', c.id::text, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.author, c.body, null, null, false,
+	select 'comment', c.id::text, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.author, c.body, null, null, null, false,
 	       a.id::text, a.question,
 	       i.key, i.title, ar.project_key, ar.slug, ar.name,
 	       x.mentioned,
@@ -386,7 +386,7 @@ const mainCutQuery = `
 	  and (case when coalesce(i.project_key, ar.project_key, current_issue.project_key, current_artifact.project_key) is null then coalesce(ar.session_id, current_artifact.session_id) is not null
 		else /* project access: ProjectClause */ coalesce((coalesce(($5::jsonb->>'all')::boolean, false) or ($5::jsonb->'sees') ? (coalesce(i.project_key, ar.project_key, current_issue.project_key, current_artifact.project_key))), false) end)
 	union all
-	select 'message', m.id::text, m.created_at, m.edited_at, m.deleted_at, m.deleted_by, m.author, m.body, null, null, false,
+	select 'message', m.id::text, m.created_at, m.edited_at, m.deleted_at, m.deleted_by, m.author, m.body, null, null, null, false,
 	       null, null,
 	       i.key, i.title, null, null, null,
 	       false, false, false,
@@ -522,7 +522,7 @@ const mainCutQuery = `
 	-- after the resolution it carries.
 	select 'declined', a.id::text, (x.resolution->>'at')::timestamptz, null, null, null,
 	       x.resolution->'actor', x.resolution->>'reason', x.resolution->>'dispatch_words',
-	       null, false,
+	       null, null, false,
 	       a.id::text, a.question,
 	       i.key, i.title, ar.project_key, ar.slug, ar.name,
 	       false, false, false,

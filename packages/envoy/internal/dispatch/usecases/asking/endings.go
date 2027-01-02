@@ -91,7 +91,7 @@ func (a *Asks) answer(ctx context.Context, askID string, answer Answer, who mode
 		ask, event, err := a.settle(joined, ledger, lock, current.Ask.ID, ending, who, &dismissed, func(ask asks.Ask) error {
 			return a.Server.Mention(joined, tx, ledger, threads.Write{
 				ThreadID: ask.ID, Kind: "ask", ItemKind: "ask", IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID,
-				ID: ask.ID, Author: who,
+				ID: ask.ID, At: given.At, Author: who,
 			}, named.People, &written.People)
 		})
 		if err != nil {
@@ -248,13 +248,17 @@ func dismissOwnReply(ledger *docs.Ledger, settled asks.Ask, who model.Actor, dis
 	if login == "" {
 		return nil
 	}
-	answered := settled.State == asks.StateAnswered && login == model.CanonicalLogin(settled.Answer.User)
-	declined := settled.Resolution != nil && settled.Resolution.Kind == model.AskResolutionDeclined
-	if !answered && !declined {
+	var endedAt time.Time
+	switch {
+	case settled.State == asks.StateAnswered && login == model.CanonicalLogin(settled.Answer.User):
+		endedAt = settled.Answer.At
+	case settled.Resolution != nil && settled.Resolution.Kind == model.AskResolutionDeclined:
+		endedAt = settled.Resolution.At
+	default:
 		return nil
 	}
 	return ledger.Queue(func(b *store.WriteBatch) error {
-		threads.DismissOwnReply(b, login, settled.ID, func(count int) { *dismissed = Dismissal{threads: count, counted: true} })
+		threads.DismissOwnReply(b, login, settled.ID, endedAt, func(count int) { *dismissed = Dismissal{threads: count, counted: true} })
 		return nil
 	})
 }

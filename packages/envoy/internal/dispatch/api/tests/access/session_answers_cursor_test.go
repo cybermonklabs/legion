@@ -71,7 +71,7 @@ func TestALegacyAnswersCursorAnswers409WithWholeListRecovery(t *testing.T) {
 		t.Run("legacy cursor "+cursor, func(t *testing.T) {
 			apitest.RequireRefused(t, response, http.StatusConflict, "ANSWERS_CURSOR_STALE")
 		})
-		if body := apitest.DecodeBody[core.ErrorBodyForTest](t, response); !strings.Contains(body.Error, "read the whole list again, with no after") {
+		if body := apitest.DecodeBody[apitest.RefusalAnswer](t, response); !strings.Contains(body.Error, "read the whole list again, with no after") {
 			t.Errorf("the legacy cursor refusal %q gives no whole-list recovery instruction", body.Error)
 		}
 	}
@@ -658,7 +658,7 @@ func TestAnAfterReadNamesACatchUpRowBeforeItsFullReadsStart(t *testing.T) {
 				`update events set created_at = $2 where id = $1`, id, earlier)
 			apitest.SeedExec(t, f.Database, "date the event's publication two hours back",
 				`update event_delivery_state set published_at = $2 where id = $1`, id, earlier)
-			facts.ExecItems(t, f.Database.Pool,
+			apitest.SeedExec(t, f.Database, "date the comment two hours back",
 				`update comments set created_at = $2 where id = $1::uuid`, comment, earlier)
 			apitest.SeedExec(t, f.Database, "clear the catch-up cursor", `delete from event_recipients_catch_up`)
 			if hasCursor {

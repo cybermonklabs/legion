@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -124,7 +123,10 @@ func TestWindowMembershipRepairResumesAllKindsAndKeepsHeldOwnerDebt(t *testing.T
 	}
 }
 
-const eventsCausedByMigration = 20270101082900
+const (
+	eventsCausedByMigration         = 20270101082900
+	graphTuplesLeftOutRowsMigration = 20270101153000
+)
 
 // TestWindowMembershipRepairEndsAfterTheOlderTriggersStop: a deployment may stop the older triggers while
 // owners still wait for the repair, and while one of its calls runs. The repair then finds texts that
@@ -135,10 +137,9 @@ func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.OpenThrough(t, 20261230225300)
-	if _, err := storetest.MigrateVersions(ctx, database, []int{eventsCausedByMigration}); err != nil {
-		t.Fatalf("add the column that this build's append of an event writes: %v", err)
+	if _, err := storetest.MigrateVersions(ctx, database, []int{eventsCausedByMigration, graphTuplesLeftOutRowsMigration}); err != nil {
+		t.Fatalf("add what this build's append of an event and its writers of graph_tuples ask for: %v", err)
 	}
-	takeBack := storetest.LendView(t, database, 20270101000050, "public.ask_answers")
 	for _, later := range []int{20261231131700, 20270101132051} {
 		migration, err := store.MigrationText(later)
 		if err != nil {
@@ -153,7 +154,6 @@ func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 	waiting := createOwedDocument(t, database, service, "CORE-2", "", "waiting", "Third paragraph.\n\nFourth paragraph.\n", "")
 	settle(t, database, stored)
 	settle(t, database, waiting)
-	facts.LoadHandWrittenRows(t, database.Pool)
 	comment, message, ask := seedItemsWithBlocks(t, database)
 	reconcileBlockIndex(t, service, "")
 	returned := []string{"comment/" + comment, "message/" + message}
@@ -229,7 +229,6 @@ func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 	if err := testwait.Receive(t, "the repair's call that was open when the triggers stopped", spanning); err != nil {
 		t.Fatal(err)
 	}
-	takeBack()
 	membershipExec(t, database, `drop table document_version_totals`)
 	membershipExec(t, database, `alter table artifact_version_forms drop column schema_digest`)
 	if err := database.Migrate(ctx); err != nil {

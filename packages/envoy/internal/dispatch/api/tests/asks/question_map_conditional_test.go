@@ -367,7 +367,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		}
 		wantDestination := qmIssueMap(dstDoc, issue.Key, "dq1", srcAsk)
 		tag = requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", dstDoc, tag, "copied ask source answered", http.StatusOK, wantDestination, nil, true)
-		facts.ExecItems(t, db.Pool, `update artifacts set slug = 'src-doc-renamed' where id = $1::uuid`, srcDoc)
+		apitest.SeedExec(t, db, "raw rename source doc", `update artifacts set slug = 'src-doc-renamed' where id = $1::uuid`, srcDoc)
 		requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", dstDoc, tag, "copied ask source document renamed", http.StatusOK, wantDestination, nil, true)
 
 		altDoc := qmNewDocument(t, handler, db, issue.Key, "alt")
@@ -493,12 +493,10 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 			apitest.QmInsertVersion(t, db, anchorDoc, "# WeirdAnchor\n\n"+apitest.QuestionBlockText("wa1", "Weird?"))
 			waAsk := uuid.NewString()
 			apitest.SeedExec(t, db, "block ask "+tc.name, `
-				insert into asks (id, issue_key, author, question, block_artifact_id, block_id)
-				values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Weird?', $3::uuid, 'wa1')
-			`, waAsk, issue.Key, anchorDoc)
-			apitest.SeedExec(t, db, tc.name+", which the guard refuses", `
-				set local session_replication_role = replica;
-				update asks set anchor = jsonb_build_object('artifact_id', '`+tc.rawJSON+`'::jsonb, 'mark_id', 'm1') where id = '`+waAsk+`'`)
+				insert into asks (id, issue_key, author, question, block_artifact_id, block_id, anchor)
+				values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Weird?', $3::uuid, 'wa1',
+				        jsonb_build_object('artifact_id', $4::jsonb, 'mark_id', 'm1'))
+			`, waAsk, issue.Key, anchorDoc, tc.rawJSON)
 			apitest.SeedAskOpenedEvent(t, db, issue.Key, waAsk)
 			testserver.AwaitSettledDocuments(t, db)
 			tagBefore, _ := requireFreshTag(t, srv, "alice", "artifact", anchorDoc, "before answer "+tc.name)
@@ -1225,7 +1223,7 @@ func TestACopysTagMovesWithItsSourceWhicheverCommitsFirst(t *testing.T) {
 			return err
 		}
 		txRenameAndReserve := func(ctx context.Context, tx pgx.Tx) error {
-			if _, err := facts.TryExecItems(ctx, tx, `update artifacts set slug = $1 where id = $2::uuid`, "spec-renamed-"+uuid.NewString()[:8], srcDoc); err != nil {
+			if _, err := tx.Exec(ctx, `update artifacts set slug = $1 where id = $2::uuid`, "spec-renamed-"+uuid.NewString()[:8], srcDoc); err != nil {
 				return err
 			}
 			_, err := tx.Exec(ctx, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event) values ('ask', $1, 'ask', 'author', 'live', now(), '{"kind":"user","id":"alice"}'::jsonb, 0) on conflict (kind, id) do update set visibility = 'author', made_by = excluded.made_by`, srcAsk)
@@ -1481,7 +1479,7 @@ func TestADocumentsRenameAndVisibilityInvalidateItsTag(t *testing.T) {
 			if renameFirst {
 				tag1, before := requireFreshTag(t, srv, "bob", "artifact", doc, "bob before rename")
 				requireQuestionMap(t, before, visible, "bob before rename")
-				facts.ExecItems(t, db.Pool, `update artifacts set slug = $1 where id = $2::uuid`, "ren-"+uuid.NewString()[:8], doc)
+				apitest.SeedExec(t, db, "raw rename", `update artifacts set slug = $1 where id = $2::uuid`, "ren-"+uuid.NewString()[:8], doc)
 				tag2 := requireInvalidatedMatchesNoTag(t, srv, "bob", "artifact", doc, tag1, "after rename", http.StatusOK, visible, nil, true)
 				newRef := apitest.QmArtifactRefKey(t, db, doc)
 				apitest.QmSetNodeVisibility(t, db, graphstore.KindArtifact, newRef, graphstore.VisibilityAuthor, `{"kind":"user","id":"alice"}`)
@@ -1492,7 +1490,7 @@ func TestADocumentsRenameAndVisibilityInvalidateItsTag(t *testing.T) {
 				origRef := apitest.QmArtifactRefKey(t, db, doc)
 				apitest.QmSetNodeVisibility(t, db, graphstore.KindArtifact, origRef, graphstore.VisibilityAuthor, `{"kind":"user","id":"alice"}`)
 				requireInvalidatedMatchesNoTag(t, srv, "bob", "artifact", doc, tag1, "after visibility reserved", http.StatusOK, hidden, &before, false)
-				facts.ExecItems(t, db.Pool, `update artifacts set slug = $1 where id = $2::uuid`, "ren-"+uuid.NewString()[:8], doc)
+				apitest.SeedExec(t, db, "raw rename", `update artifacts set slug = $1 where id = $2::uuid`, "ren-"+uuid.NewString()[:8], doc)
 				requireInvalidatedMatchesNoTag(t, srv, "bob", "artifact", doc, tag1, "after raw rename leaves the reserved address", http.StatusOK, visible, &hidden, true)
 			}
 		})
@@ -1694,8 +1692,10 @@ func TestACopyOfAHiddenQuestionReadsAsOneOfNoQuestion(t *testing.T) {
 		return apitest.NodeRoutes{Version: "v1"}.WriteStateAs(t, handler, open.Key, address, graphstore.StateProposed, login)
 	}
 	for _, copied := range copies {
-		apitest.RequireRefusedNaming(t, "a state on the copy of "+copied.name+" while every project is public", refusal(copied.document, "bob"),
-			http.StatusConflict, apicode.AskHoldsState.V1Name(), copied.reference)
+		written := refusal(copied.document, "bob")
+		t.Run("a state on the copy of "+copied.name+" while every project is public", func(t *testing.T) {
+			apitest.RequireRefused(t, written, http.StatusConflict, apicode.AskHoldsState.V1Name(), copied.reference)
+		})
 	}
 
 	testserver.MakeProjectPrivate(t, db, *api.ServerDepsForTest(srv.Served), "VEIL")

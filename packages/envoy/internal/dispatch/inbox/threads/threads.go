@@ -3,6 +3,8 @@
 package threads
 
 import (
+	"time"
+
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -19,17 +21,16 @@ type Write struct {
 	IssueKey   *string
 	ArtifactID *string
 	ID         string
+	At         time.Time
 	Author     model.Actor
 	Question   bool
 	BodyPeople []string
 }
 
 // Record queues enrollment after the triggering write and before the event reads the
-// thread's participants. A new row states -infinity for its times, and a trigger puts those of the
-// stored item in their place, so the item has to be written first. A row that gives its person a
-// part in the thread keeps its marks and version, which the participation trigger moves. A row
-// without a read_through takes the read_through, replied_at and last_reply_id of a new row, and
-// keeps the rest.
+// thread's participants. A row that gives its person a part in the thread keeps its marks and version, which the
+// participation trigger moves. A row without a read_through takes the read_through, replied_at and last_reply_id of a
+// new row, and keeps the rest.
 // result receives the eligible people in request order and the first unknown explicit target, if any.
 func Record(b *store.WriteBatch, write Write, people, explicit []string, result func([]string, *string) error) {
 	if len(people) == 0 {
@@ -49,7 +50,7 @@ func Record(b *store.WriteBatch, write Write, people, explicit []string, result 
 		bodyPeople = people
 	}
 	b.Queue("record person mentions", recordSQL, people, explicit, writer, write.ThreadID,
-		write.Kind, write.IssueKey, write.ArtifactID, id, write.ItemKind, write.ID, actor, bodyPeople).QueryRow(func(row pgx.Row) error {
+		write.Kind, write.IssueKey, write.ArtifactID, write.At, id, write.ItemKind, write.ID, actor, bodyPeople).QueryRow(func(row pgx.Row) error {
 		var reached []string
 		var unknown *string
 		if err := row.Scan(&reached, &unknown); err != nil {
@@ -84,20 +85,21 @@ var recordSQL = `with ` + mentionCandidatesSQL + `, project as (
 		insert into user_threads (login, thread_id, kind, project_key, issue_key, artifact_id,
 		                          read_through, replied_at, last_reply_id)
 		select login, $4::uuid, $5::text, project_key, $6::text,
-		       case when $6::text is null then $7::uuid end, '-infinity', '-infinity', $8::uuid
+		       case when $6::text is null then $7::uuid end,
+		       $8::timestamptz - interval '1 microsecond', $8::timestamptz, $9::uuid
 		from reached where not exists (select from unknown)
 		on conflict (login, thread_id) do update
 		  set read_through = excluded.read_through, replied_at = excluded.replied_at, last_reply_id = excluded.last_reply_id
 		  where user_threads.read_through is null
 	), named_people as (
 		insert into item_person_mentions (comment_id, ask_id, message_id, login, writer)
-		select case when $9::text = 'comment' then $10::uuid end,
-		       case when $9::text = 'ask' then $10::uuid end,
-		       case when $9::text = 'message' then $10::uuid end,
-		       login, $11::jsonb
+		select case when $10::text = 'comment' then $11::uuid end,
+		       case when $10::text = 'ask' then $11::uuid end,
+		       case when $10::text = 'message' then $11::uuid end,
+		       login, $12::jsonb
 		from candidates
 		where email is not null and login <> $3::text
-		  and (login = any($12::text[]) or login in (select login from reached))
+		  and (login = any($13::text[]) or login in (select login from reached))
 		  and exists (select from project) and not exists (select from unknown)
 		on conflict do nothing
 	)
@@ -113,7 +115,7 @@ func DirectLogin(who model.Actor) string {
 
 const dismissOwnReplySQL = `
 	with dismissed as (
-		update user_threads set dismissed_at = now(), read_through = greatest(read_through, now())
+		update user_threads set dismissed_at = $3, read_through = greatest(read_through, now())
 		where login = $1 and thread_id = $2 and replied_at is not null
 		  and replied_at <= greatest(read_through, now())
 		returning thread_id
@@ -122,10 +124,10 @@ const dismissOwnReplySQL = `
 	join user_threads prior on prior.login = $1 and prior.thread_id = d.thread_id
 	where prior.dismissed_at is null`
 
-// DismissOwnReply takes the thread out of the writer's Reply list, since the writer's own act in this
-// transaction answers what it held. dismissed receives how many threads left the list.
-func DismissOwnReply(b *store.WriteBatch, login, thread string, dismissed func(int)) {
-	b.Queue("dismiss the writer's Reply thread", dismissOwnReplySQL, login, thread).QueryRow(func(row pgx.Row) error {
+// DismissOwnReply takes the thread out of the writer's Reply list, since the writer's own act at
+// at answers what it held. dismissed receives how many threads left the list.
+func DismissOwnReply(b *store.WriteBatch, login, thread string, at time.Time, dismissed func(int)) {
+	b.Queue("dismiss the writer's Reply thread", dismissOwnReplySQL, login, thread, at).QueryRow(func(row pgx.Row) error {
 		var count int
 		if err := row.Scan(&count); err != nil {
 			return err
