@@ -85,7 +85,7 @@ func (r *runner) prove(id string, t *turn, line written) bool {
 	first := before.State != journal.MessageStarted
 	if first || t != nil && !t.shown || !r.saved[id] {
 		line.Delivery, line.Actor, line.At = id, r.writer(id), cmp.Or(before.Went, line.At)
-		if err := r.claim(line); err != nil {
+		if err := r.claim(cmp.Or(before.Conversation, r.heldConversation()), line); err != nil {
 			r.log.Error("the place of a message in the conversation is not saved", "message", id, "error", err)
 			return false
 		}

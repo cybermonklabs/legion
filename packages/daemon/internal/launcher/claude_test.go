@@ -2678,3 +2678,80 @@ func TestTheKeeperNamesTheProgramOfTheOrder(t *testing.T) {
 		})
 	}
 }
+
+func TestEachNewPodGetsTheWritersOfTheEarlierMessagesBackWhereTheRunnerReadsThem(t *testing.T) {
+	t.Parallel()
+	for program, session := range map[string]string{shimwire.AgentProgramClaudeCode: claudeSession, shimwire.AgentProgramCodex: codexThread} {
+		t.Run(program, func(t *testing.T) {
+			t.Parallel()
+			r := newRunKeeperRig(t)
+			keeper := func(conversation string, generation uint64) *claudeKeeper {
+				t.Helper()
+				command := r.order(conversation)
+				command.Agent.Program, command.Claim, command.Generation = program, "role-writers", generation
+				k, err := agentKeeper(command, r.env, "", r.log)
+				if err != nil || k == nil {
+					t.Fatalf("the keeper of a run of %s: %v, %v", program, k != nil, err)
+				}
+				k.own(command.Claim, generation, fmt.Sprintf("the launcher of generation %d", generation))
+				t.Cleanup(k.close)
+				if err := k.open(context.Background(), nil); err != nil {
+					t.Fatal(err)
+				}
+				return k
+			}
+			dir := shortTempDir(t)
+			role := filepath.Join(dir, "role.md")
+			write(t, role, "", time.Now())
+			start := r.order(session)
+			start.Agent.Program, start.Agent.RoleTextFile = program, role
+			settings, _, err := agentManager(t).agentSettings(start, r.env, dir, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if settings.Writers == nil {
+				t.Fatalf("the runner of %s gets no file for the writers of its messages", program)
+			}
+			file := settings.Writers(session)
+			other := filepath.Join(filepath.Dir(file), "legion-other-"+session+".ndjson")
+
+			k := keeper("", 1)
+			r.opens(k)(session)
+			r.save(k)
+			if k.writers.path != file {
+				t.Fatalf("the keeper of %s keeps the writers in %s, and the runner writes them to %s", program, k.writers.path, file)
+			}
+			saved := "\n{\"message\":\"u-1\",\"delivery\":\"m-1\",\"actor\":\"user:ana\"}\n\n{\"message\":\"u-2\",\"delivery\":\"m-2\",\"actor\":\"agent:leg-9-implementer\"}\n"
+			write(t, file, saved, time.Now())
+			write(t, other, saved, time.Now())
+			r.save(k)
+			if got := r.row(file); !slices.Equal(strings.Fields(got), strings.Fields(saved)) {
+				t.Fatalf("the table holds the writers %q, want the lines of %q; the keeper logged %q", got, saved, r.log.String())
+			}
+			k.close()
+
+			for generation := uint64(2); generation <= 3; generation++ {
+				if err := errors.Join(os.RemoveAll(r.state), os.Mkdir(r.state, 0o700)); err != nil {
+					t.Fatal(err)
+				}
+				next := keeper(session, generation)
+				if _, err := os.Lstat(other); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("control: generation %d finds %s, a file that no keeper saves (%v), so its pod is not new", generation, other, err)
+				}
+				got := local(t, file)
+				if !slices.Equal(strings.Fields(got), strings.Fields(saved)) {
+					t.Fatalf("generation %d of %s starts in an empty state directory with the writers %q, want the lines of %q; the keeper logged %q",
+						generation, program, got, saved, r.log.String())
+				}
+				added := fmt.Sprintf("\n{\"message\":\"u-%d\",\"delivery\":\"m-%d\",\"actor\":\"user:ana\"}\n", generation+1, generation+1)
+				appendTo(t, file, added)
+				saved = got + added
+				r.save(next)
+				if got := r.row(file); !slices.Equal(strings.Fields(got), strings.Fields(saved)) {
+					t.Fatalf("after generation %d went on the table holds the writers %q, want the lines of %q; the keeper logged %q", generation, got, saved, r.log.String())
+				}
+				next.close()
+			}
+		})
+	}
+}

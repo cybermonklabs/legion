@@ -27,11 +27,14 @@ type KeeperFence struct {
 	Owner      string `json:"owner"`
 }
 
+// KeeperFiles are the files of a session that its keeper owns. Writers says who wrote each message of the conversation, and a state that an
+// older launcher stored names none.
 type KeeperFiles struct {
 	Transcript string `json:"transcript"`
 	Phase      string `json:"phase"`
 	Records    string `json:"records"`
 	Sources    string `json:"sources,omitempty"`
+	Writers    string `json:"writers,omitempty"`
 }
 
 type UnfencedWrite struct {
@@ -93,12 +96,12 @@ func (f KeeperFence) valid() bool {
 }
 
 func (f KeeperFiles) valid() bool {
-	return f.Phase != "" && f.Records != "" && !slices.ContainsFunc([]string{f.Transcript, f.Phase, f.Records, f.Sources},
+	return f.Phase != "" && f.Records != "" && !slices.ContainsFunc([]string{f.Transcript, f.Phase, f.Records, f.Sources, f.Writers},
 		func(path string) bool { return strings.HasPrefix(path, KeeperMetadataPrefix) })
 }
 
 func (f KeeperFiles) holds(path string) bool {
-	return path != "" && (path == f.Transcript || path == f.Phase || path == f.Records || path == f.Sources)
+	return path != "" && (path == f.Transcript || path == f.Phase || path == f.Records || path == f.Sources || path == f.Writers)
 }
 
 func lockKeeper(ctx context.Context, p pinned, fence KeeperFence) (KeeperState, error) {
@@ -311,6 +314,9 @@ func AcquireKeeper(ctx context.Context, conn *Conn, fence KeeperFence, files Kee
 		if bound.Sources == "" {
 			bound.Sources = held.Files.Sources
 		}
+		if bound.Writers == "" {
+			bound.Writers = held.Files.Writers
+		}
 		if bound.Sources == "" && bound.Transcript != "" && sources != nil {
 			bound.Sources = KeeperSourcesPath(bound.Transcript)
 		}
@@ -319,7 +325,8 @@ func AcquireKeeper(ctx context.Context, conn *Conn, fence KeeperFence, files Kee
 		}
 		if owned && (bound.Phase != held.Files.Phase || bound.Records != held.Files.Records ||
 			held.Files.Transcript != "" && bound.Transcript != held.Files.Transcript ||
-			held.Files.Sources != "" && bound.Sources != held.Files.Sources) {
+			held.Files.Sources != "" && bound.Sources != held.Files.Sources ||
+			held.Files.Writers != "" && bound.Writers != held.Files.Writers) {
 			return ErrKeeperFiles
 		}
 		opening = KeeperOpening{Rows: make(map[string]KeeperRow),
@@ -331,7 +338,7 @@ func AcquireKeeper(ctx context.Context, conn *Conn, fence KeeperFence, files Kee
 			}
 			opening.Rows[bound.Sources], opening.SourcesPending = row, pending
 		}
-		for _, file := range []struct{ path, blank string }{{bound.Transcript, "\n"}, {bound.Phase, KeeperEmptyPhase}, {bound.Records, "\n"}} {
+		for _, file := range []struct{ path, blank string }{{bound.Transcript, "\n"}, {bound.Phase, KeeperEmptyPhase}, {bound.Records, "\n"}, {bound.Writers, "\n"}} {
 			if file.path == "" {
 				continue
 			}

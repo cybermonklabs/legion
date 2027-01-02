@@ -135,6 +135,7 @@ type claudeKeeper struct {
 	ordered               bool
 	transcript, sources   *keptFile
 	record, hostRecords   *keptFile
+	writers               *keptFile
 	appendRow, replaceRow rowWrite
 	fence                 *ompsessions.KeeperFence
 	claimFence            *ompsessions.KeeperFence
@@ -168,6 +169,7 @@ type keptConversation struct {
 	reopened              int
 	transcript, sources   *keptFile
 	record, hostRecords   *keptFile
+	writers               *keptFile
 	fence                 *ompsessions.KeeperFence
 	unfenced              *ompsessions.UnfencedWrite
 	claimed               map[string]ompsessions.KeeperRow
@@ -337,17 +339,23 @@ func (k *claudeKeeper) keep(session string) {
 	k.record = &keptFile{path: filepath.Join(k.configDir, "legion-phase-stall-"+session+".json"), keptState: keptState{saved: ompsessions.Absent}}
 	k.hostRecords = &keptFile{path: filepath.Join(k.configDir, "envoy-host-records-"+session+".ndjson"), lines: true, grows: true,
 		keptState: keptState{saved: ompsessions.Absent}}
+	k.writers = &keptFile{path: keptWriters(k.configDir, session), lines: true, grows: true, keptState: keptState{saved: ompsessions.Absent}}
+}
+
+func keptWriters(configDir, session string) string {
+	return filepath.Join(configDir, "legion-writers-"+session+".ndjson")
 }
 
 func (k *claudeKeeper) current() keptConversation {
 	return keptConversation{session: k.session, conn: k.conn, reopened: k.reopened, transcript: k.transcript, sources: k.sources,
-		record: k.record, hostRecords: k.hostRecords, fence: k.fence, unfenced: k.unfenced, claimed: k.claimed, locals: k.locals,
+		record: k.record, hostRecords: k.hostRecords, writers: k.writers, fence: k.fence, unfenced: k.unfenced, claimed: k.claimed, locals: k.locals,
 		sourcesPending: k.sourcesPending, appendRow: k.appendRow, replaceRow: k.replaceRow, rewrites: k.rewrites,
 		ordered: k.ordered, placeholder: k.placeholder}
 }
 
 func (k *claudeKeeper) take(c keptConversation) {
 	k.session, k.transcript, k.sources, k.record, k.hostRecords = c.session, c.transcript, c.sources, c.record, c.hostRecords
+	k.writers = c.writers
 	k.fence, k.unfenced, k.claimed, k.locals = c.fence, c.unfenced, c.claimed, c.locals
 	k.sourcesPending, k.rewrites, k.ordered, k.placeholder = c.sourcesPending, c.rewrites, c.ordered, c.placeholder
 	k.reopened = k.conn.Reopened()
@@ -418,7 +426,7 @@ func (k *claudeKeeper) turnTo(ctx context.Context, session string) error {
 		return err
 	}
 	opening, err := ompsessions.AcquireKeeper(ctx, k.conn, *k.fence,
-		ompsessions.KeeperFiles{Phase: k.record.path, Records: k.hostRecords.path}, k.unsaved, k.captureSources, k.kept(session))
+		ompsessions.KeeperFiles{Phase: k.record.path, Records: k.hostRecords.path, Writers: k.writers.path}, k.unsaved, k.captureSources, k.kept(session))
 	if err != nil {
 		return err
 	}
@@ -532,8 +540,8 @@ func (k *claudeKeeper) takeSeams(cfg Config) {
 	k.sessions.lookup, k.saved = cfg.resumeLookup, cfg.keeperSaved
 }
 
-func (k *claudeKeeper) files() [4]*keptFile {
-	return [...]*keptFile{k.transcript, k.record, k.hostRecords, k.sources}
+func (k *claudeKeeper) files() [5]*keptFile {
+	return [...]*keptFile{k.transcript, k.record, k.hostRecords, k.sources, k.writers}
 }
 
 func (k *claudeKeeper) open(parent context.Context, conn *ompsessions.Conn) error {
@@ -590,7 +598,7 @@ func (k *claudeKeeper) open(parent context.Context, conn *ompsessions.Conn) erro
 	if k.fence == nil && k.transcript.path == "" {
 		return nil
 	}
-	for _, f := range [...]*keptFile{k.sources, k.transcript, k.record, k.hostRecords} {
+	for _, f := range [...]*keptFile{k.sources, k.transcript, k.record, k.hostRecords, k.writers} {
 		if f.path == "" {
 			continue
 		}
@@ -755,7 +763,7 @@ func (k *claudeKeeper) readLocals() error {
 	}
 	sources := ompsessions.KeeperSourcesPath(path)
 	k.locals = make(map[string]localFile)
-	for _, path := range []string{path, sources, k.hostRecords.path} {
+	for _, path := range []string{path, sources, k.hostRecords.path, k.writers.path} {
 		limit := int64(math.MaxInt64)
 		if path == sources {
 			limit = ompsessions.KeeperSourcesMaxBytes + 1
@@ -774,8 +782,11 @@ func (k *claudeKeeper) unsaved(path string, row []byte) ([]byte, time.Time) {
 		return nil, time.Time{}
 	}
 	f := k.transcript
-	if path == k.hostRecords.path {
+	switch path {
+	case k.hostRecords.path:
 		f = k.hostRecords
+	case k.writers.path:
+		f = k.writers
 	}
 	rest, agrees := f.behind(row, local.content)
 	added := storable(f.complete(rest))
@@ -1007,6 +1018,9 @@ func (k *claudeKeeper) saveKept(ctx context.Context) {
 	k.keepFile(ctx, k.record)
 	if !k.stale {
 		k.keepFile(ctx, k.hostRecords)
+	}
+	if !k.stale {
+		k.keepFile(ctx, k.writers)
 	}
 }
 
