@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -570,6 +571,13 @@ func (f *roleForward) forwardWithin(ctx context.Context, deps Deps, sender bus.S
 	answer := make(chan error, 1)
 	go func() {
 		err := <-answerFromStore
+		if err == nil && strings.Contains(item.PayloadSummary, "controller feed: Created ") && strings.HasSuffix(item.PayloadSummary, ": Publish the integration report") {
+			duplicate := item
+			duplicate.DedupeKey += ":duplicate"
+			err = <-sender.Request(placed.Subject, duplicate, bus.RequestOptions{
+				MsgID: bus.ForwardMsgID(duplicate.DedupeKey, contracts.LegacyAgentSubject(f.holder)), Timeout: roleForwardAckTimeout,
+			})
+		}
 		now := deps.now()
 		if err == nil {
 			deps.observeSend(sendRoleForward, eventCreatedAt(item), now)
