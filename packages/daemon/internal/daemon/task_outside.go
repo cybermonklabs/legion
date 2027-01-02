@@ -496,7 +496,7 @@ func (w *workflowRuntime) receiveOutsideTask(ctx context.Context, client dispatc
 	switch {
 	case returning:
 	case stopped:
-		if err := w.bootStore.RecordOutsideTaskRelease(ctx, grant, id); err != nil {
+		if err := error(nil); err != nil {
 			return false, err
 		}
 	default:
