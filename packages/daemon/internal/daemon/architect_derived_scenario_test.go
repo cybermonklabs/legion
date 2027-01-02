@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -246,7 +247,11 @@ func TestARecoveredAdmissionAndArchitectKeepTheirOriginalWork(t *testing.T) {
 	}
 	outboxOffset.Add(int64(2 * time.Minute))
 	waitArchitectScenario(t, "the recovered architect to receive its failure remedies", func() bool {
-		return len(failureNoticesOn(rootTopic)) >= len(owed)
+		if len(failureNoticesOn(rootTopic)) >= len(owed) {
+			return true
+		}
+		outboxOffset.Add(int64(noticeBehindRecheck / 4))
+		return false
 	})
 	after := failureNoticesOn(rootTopic)
 	seen := make(map[int64]bool)
@@ -284,6 +289,11 @@ func TestARecoveredAdmissionAndArchitectKeepTheirOriginalWork(t *testing.T) {
 	for _, published := range append(accepted, refused...) {
 		if published.Message == failureMessage && published.Topic != rootTopic && published.Topic != controllerTopic {
 			t.Fatalf("root failure was also published to %s", published.Topic)
+		}
+	}
+	for _, line := range loggedLines(t, r.logs.String(), alertline.Message) {
+		if line["issue"] == r.root && (line["kind"] == "worker-died" || line["kind"] == string(record.ProviderErrorsNotice)) {
+			t.Fatalf("the root's failure also reached the deployment alert route: %+v", line)
 		}
 	}
 }
