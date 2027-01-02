@@ -11,7 +11,6 @@ import (
 	"os"
 	"strings"
 
-	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/beside"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -24,8 +23,10 @@ func main() {
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	role := flag.String("role", "", "the role that Legion gave this agent, as Envoy names it")
 	title := flag.String("title", os.Getenv("ENVOY_SESSION_TITLE"), "what Envoy and Dispatch call the agent")
+	every := flag.Bool("every-event", false, "show the agent also the events of Dispatch that are quiet or its own, as Legion's controller needs them")
 	flag.Parse()
 	s, err := settings(log, *role, *title)
+	s.EveryEvent = *every
 	if err != nil {
 		log.Error("envoy-agent does not start", "error", err)
 		os.Exit(1)
@@ -56,25 +57,7 @@ func settings(log *slog.Logger, role, title string) (beside.Settings, error) {
 func address(name string) string { return strings.TrimRight(strings.TrimSpace(os.Getenv(name)), "/") }
 
 func login(session string) (http.RoundTripper, []bus.DialOption, error) {
-	subject, err := cipherclient.MachineIdentity(os.Getenv)
-	if err != nil {
-		return nil, nil, err
-	}
-	if subject == nil {
-		return nil, nil, fmt.Errorf("%s names no identity, so the agent has no login at Envoy", cipherclient.IdentityVar)
-	}
-	projects, err := cipherclient.TradeProjects(os.Getenv)
-	if err != nil {
-		return nil, nil, err
-	}
-	key, err := cipherclient.MachineKey(os.Getenv)
-	if err != nil {
-		return nil, nil, err
-	}
-	client, err := cipherclient.New(cipherclient.Config{
-		BrokerURL: cipheraddr.New(os.Getenv(cipherclient.BrokerURLVar)), Key: key, Subject: subject, Session: session,
-		Projects: projects, NoLauncherCredential: true, HTTP: cipherclient.HTTPClient(),
-	})
+	client, err := cipherclient.NewMachineClient(os.Getenv, session)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -28,7 +28,10 @@ func (h *Routes) changeFollower(w http.ResponseWriter, r *http.Request, follows 
 		return
 	}
 	session, who, ok := h.Follower(w, r, follows)
-	if ok && h.writeFollower(w, r, who, asking.Follow{AskID: id, Session: session, Follows: follows}, nil) {
+	if !ok || follows && !h.holds(w, r, id, asks.ErrNone) {
+		return
+	}
+	if h.writeFollower(w, r, who, asking.Follow{AskID: id, Session: session, Follows: follows}, nil) {
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
@@ -135,6 +138,12 @@ func FollowerSessionOf(sent string, follows bool) (string, error) {
 }
 
 func (h *Routes) writeFollower(w http.ResponseWriter, r *http.Request, who model.Actor, follow asking.Follow, read asking.ReadBack) bool {
+	if follow.Follows {
+		if err := h.Kit.MayFollow(r, follow.Session); err != nil {
+			h.Kit.Refuse(w, r, err)
+			return false
+		}
+	}
 	events, committed, err := h.Asks.Follow(r.Context(), follow, who, read)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
