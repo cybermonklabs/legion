@@ -290,8 +290,8 @@ func TestLogLinkEnrolsBeforeTheChallenge(t *testing.T) {
 	v.mu.Lock()
 	order := fmt.Sprint(v.events)
 	v.mu.Unlock()
-	if len(v.events) != 3 || v.events[0].kind != "enrol" || v.events[1].kind != "challenge" || v.events[2].kind != "verify" {
-		t.Fatalf("the harness's steps = %s, want enrol, challenge, verify", order)
+	if len(v.events) != 4 || v.events[0].kind != "enrol" || v.events[1].kind != "challenge" || v.events[2].kind != "verify" || v.events[3].kind != "admit" {
+		t.Fatalf("the harness's steps = %s, want enrol, challenge, verify, admit", order)
 	}
 	if v.events[0].detail != "claim-a/3 thumb-1 pod-token-1" {
 		t.Fatalf("relayed %q", v.events[0].detail)
