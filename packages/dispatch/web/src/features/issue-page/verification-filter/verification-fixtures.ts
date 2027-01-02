@@ -1,9 +1,10 @@
 import type { CheckBlock, CheckResult } from "@legion/contracts";
+import { checkStanding } from "../../../lib/check-state";
 import { checkFacts, resultFacts } from "../check-node-facts";
 import type { TreeNode } from "../issue-tree";
 import type { NodeType } from "../page-words";
 import { type PresetView, presetView } from "../presets";
-import { blockNodeId, checkStanding } from "../statement-rules";
+import { blockNodeId } from "../statement-rules";
 
 export const ISSUE_KEY = "CORE-1";
 
