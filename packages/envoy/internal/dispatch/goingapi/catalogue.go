@@ -360,6 +360,18 @@ func (o Operation) Members(body map[string]any) map[string]any {
 	return inner
 }
 
+// Sent is the body a call of the operation sends for the members it fills: an object in its
+// Within member, or the members themselves.
+func (o Operation) Sent(members map[string]any) map[string]any {
+	if o.Within == "" {
+		return members
+	}
+	if members == nil {
+		members = map[string]any{}
+	}
+	return map[string]any{o.Within: members}
+}
+
 // Member is the name that Members gives a member a row names: a row names a member inside Within
 // after it and a dot ("check_in.prompt").
 func (o Operation) Member(name string) string {

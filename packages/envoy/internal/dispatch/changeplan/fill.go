@@ -1455,11 +1455,7 @@ func (f *filler) call() (goingapi.Call, error) {
 		call.Body = f.body
 	}
 	if f.operation.Within != "" {
-		members := f.body
-		if members == nil {
-			members = map[string]any{}
-		}
-		call.Body = map[string]any{f.operation.Within: members}
+		call.Body = f.operation.Sent(f.body)
 	}
 	if _, _, err := f.catalogue.Resolve(call); err != nil {
 		if f.read {

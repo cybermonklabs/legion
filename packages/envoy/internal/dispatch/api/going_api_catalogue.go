@@ -239,6 +239,7 @@ func goingAPIParts(schemas goingapi.Catalogue, route core.ApiRoute, shared going
 			Name: shared.Name + " " + part.Member, Method: shared.Method, Pattern: shared.Pattern, Description: part.Says,
 			Group: shared.Group, Query: shared.Query, QueryDefaults: shared.QueryDefaults, BodyRequired: true, Keyed: shared.Keyed,
 			Own: shared.Own, Records: goingAPIRecords(part.Records), Row: part.Row, Words: part.Words, Example: part.Example,
+			Answer: shared.Answer, Evented: shared.Evented,
 		}
 		if part.Null {
 			operation.Name += "=null"

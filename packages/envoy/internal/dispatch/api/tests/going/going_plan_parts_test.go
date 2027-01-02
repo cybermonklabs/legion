@@ -384,6 +384,7 @@ func TestEveryWriteOfTheCatalogueShowsALostReaderOnlyWhatItsSchemaFixes(t *testi
 		for _, member := range operation.People {
 			body[member] = "ana@example.com"
 		}
+		body = operation.Sent(body)
 		matched, _, held := catalogue.Match(operation.Method, target, body)
 		if !held || matched.Name != operation.Name {
 			t.Errorf("%s: the filled call %s %s matches %q, want the operation itself", operation.Name, operation.Method, target, matched.Name)

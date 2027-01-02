@@ -237,6 +237,7 @@ func (w *walkedWorld) call(operation goingapi.Operation) (goingapi.Call, error) 
 		}
 	}
 	maps.Copy(call.Body, operation.Picks)
+	call.Body = operation.Sent(call.Body)
 	raw, err := call.Raw()
 	if err != nil {
 		return call, err
@@ -333,6 +334,7 @@ func TestNoWriteRowReadsAnAddressMadeOfTheWordsThatItWrites(t *testing.T) {
 		if call.Body == nil {
 			call.Body = map[string]any{}
 		}
+		members := operation.Members(call.Body)
 		properties, _ := catalogue.Schema(schema)["properties"].(map[string]any)
 		var free []string
 		for member, inner := range properties {
@@ -343,7 +345,7 @@ func TestNoWriteRowReadsAnAddressMadeOfTheWordsThatItWrites(t *testing.T) {
 			if inner == nil || fixed || named || inner["format"] != nil || inner["enum"] != nil || inner["const"] != nil || !slices.Contains(walkedTypes(inner), "string") {
 				continue
 			}
-			call.Body[member] = marker + " " + strings.ReplaceAll(member, "_", " ") + "."
+			members[member] = marker + " " + strings.ReplaceAll(member, "_", " ") + "."
 			free = append(free, member)
 		}
 		if len(free) == 0 {

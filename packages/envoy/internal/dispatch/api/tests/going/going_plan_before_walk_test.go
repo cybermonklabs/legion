@@ -77,16 +77,17 @@ func (w *beforeWorld) call(operation goingapi.Operation) (goingapi.Call, error) 
 		return call, err
 	}
 	properties, _ := w.catalogue.Schema(schema)["properties"].(map[string]any)
-	full := goingapi.Call{Method: call.Method, Path: call.Path, Body: map[string]any{}}
-	maps.Copy(full.Body, call.Body)
+	members := map[string]any{}
+	maps.Copy(members, operation.Members(call.Body))
 	for member, inner := range properties {
 		if _, unfilled := operation.Unfilled[member]; unfilled {
 			continue
 		}
-		if inner, isSchema := inner.(map[string]any); isSchema && full.Body[member] == nil {
-			full.Body[member] = w.instance(inner, member, walkedID, nil, false, 1)
+		if inner, isSchema := inner.(map[string]any); isSchema && members[member] == nil {
+			members[member] = w.instance(inner, member, walkedID, nil, false, 1)
 		}
 	}
+	full := goingapi.Call{Method: call.Method, Path: call.Path, Body: operation.Sent(members)}
 	raw, err := full.Raw()
 	if err != nil {
 		return call, nil
