@@ -132,6 +132,13 @@ const listenerLooks = 2 * time.Second
 // awaitNote returns once each listener goes by the newest note, and so reads the next one at its short pace.
 func (m *groupMover) awaitNote(t *testing.T) {
 	t.Helper()
+	m.awaitNoteRead(t)
+	seen := time.Now()
+	testwait.Eventually(t, "each listener to end the long pause that it was in", func() bool { return time.Since(seen) >= listenerLooks })
+}
+
+func (m *groupMover) awaitNoteRead(t *testing.T) {
+	t.Helper()
 	series := fmt.Sprintf("envoy_listener_role_group_number{group=%q,side=%q} %d\n", bus.RoleGroupRest, m.note.Side, m.note.Number)
 	for _, listener := range m.listeners {
 		testwait.Until(t, listener.listener.URL+" to go by note "+strconv.FormatUint(m.note.Number, 10), func() (string, bool) {
@@ -139,13 +146,13 @@ func (m *groupMover) awaitNote(t *testing.T) {
 			return metrics, strings.Contains(metrics, series)
 		})
 	}
-	seen := time.Now()
-	testwait.Eventually(t, "each listener to end the long pause that it was in", func() bool { return time.Since(seen) >= listenerLooks })
 }
 
-// awaitEveryCallToWait returns once no call is inside the role service, whose own writes do not hold to the cutoffs here.
+// awaitEveryCallToWait returns once no call is or gets inside the role service, whose own writes do not hold to the
+// cutoffs here.
 func (m *groupMover) awaitEveryCallToWait(t *testing.T) {
 	t.Helper()
+	m.awaitNoteRead(t)
 	testwait.Until(t, "every call for a role to wait for the end of the stop", func() (string, bool) {
 		open, waiting := m.inFlight(), int64(0)
 		for _, listener := range m.listeners {
