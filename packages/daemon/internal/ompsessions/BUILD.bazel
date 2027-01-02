@@ -36,6 +36,7 @@ go_test(
         "bound_test.go",
         "child_linux_test.go",
         "child_other_test.go",
+        "ensure_tables_race_test.go",
         "keeper_sources_test.go",
         "keeper_test.go",
         "keys_test.go",

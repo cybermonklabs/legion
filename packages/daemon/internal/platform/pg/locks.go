@@ -39,6 +39,7 @@ const (
 const takeLeaderShared = `select pg_advisory_xact_lock_shared(1208002, hashtext($1::text))`
 
 const takeAgentSessionWorkspace = `select pg_advisory_xact_lock(hashtext('legion.agentsession.workspace'), hashtext($1::text))`
+const takeOhMyPiTables = `select pg_advisory_xact_lock(8029197265931694963)`
 const takeAgentSessionDescendants = `select pg_advisory_xact_lock(hashtext('legion.agentsession.descendants'), hashtext($1::text))`
 
 func TakeLock(ctx context.Context, q pgx.Tx, key Key, params ...any) error {
@@ -75,6 +76,8 @@ func takeSQL(key Key) (string, error) {
 		return takeEngine, nil
 	case KeyEvidenceTable:
 		return takeEvidenceTable, nil
+	case KeyOhMyPiTables:
+		return takeOhMyPiTables, nil
 	case KeyAgentSessionWorkspace:
 		return takeAgentSessionWorkspace, nil
 	case KeyAgentSessionDescendants:
