@@ -996,8 +996,9 @@ func TestCurlSpansReadsEachValueOnce(t *testing.T) {
 //
 // Each text runs in a goroutine, so a reader that takes far longer fails at the second, not at the
 // package's deadline. Each must return a span, so a reader that reads nothing does not pass for fast.
+//
+//nolint:paralleltest // it holds curlSpans to a one-second bound on a measured time (time.After(time.Second) on each text), which the load of the package's parallel tests could push past: beside them, TestCurlSpansHidesEachCredentialOfTheQuotingCorpus among them, the --cookie text took more than twice as long as alone.
 func TestCurlSpansOfAMebibyteTakesWellUnderASecond(t *testing.T) {
-	t.Parallel()
 	const size = 1 << 20
 	repeated := func(head, unit string) string {
 		return head + strings.Repeat(unit, (size-len(head))/len(unit)+1)[:size-len(head)]
