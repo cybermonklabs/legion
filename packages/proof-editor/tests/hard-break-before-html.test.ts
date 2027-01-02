@@ -208,11 +208,7 @@ const htmlNode = (value: string, mark?: DocumentMarkJSON): DocumentJSON =>
     ? { type: "html", attrs: { value } }
     : { type: "html", attrs: { value }, marks: [mark] };
 
-const markRows: (readonly [
-  name: string,
-  content: readonly DocumentJSON[],
-  written: string,
-])[] = [];
+const markRows: (readonly [name: string, content: readonly DocumentJSON[], written: string])[] = [];
 for (const [mark, a] of marks) {
   markRows.push(
     [
