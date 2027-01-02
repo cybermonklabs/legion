@@ -98,11 +98,11 @@ COPY --from=web /repo/packages/envoy/listenerwire/envelope_generated.go ./listen
 COPY --from=web /repo/packages/dispatch/web/dist/THIRD_PARTY_NOTICES.txt /tmp/dispatch-web-notices
 RUN mkdir -p /out \
     && CGO_ENABLED=1 CC=zig-cc CXX=zig-c++ CGO_CXXFLAGS='-O2 -g -nostdinc++' GOFLAGS=-tags=editorengine,netgo,osusergo go-third-party-notices.sh /tmp/go-notices \
-      ./cmd/listener ./cmd/envoy-probe ./cmd/envoy-admin ./cmd/dispatch ./cmd/cipherd ./cmd/cipher ./cmd/event-jobs ./cmd/role-service ./cmd/audit-reader ./cmd/catchup ./cmd/fanout ./cmd/merge-bot-fault-proxy \
+      ./cmd/listener ./cmd/envoy-probe ./cmd/envoy-follow ./cmd/envoy-admin ./cmd/dispatch ./cmd/cipherd ./cmd/cipher ./cmd/event-jobs ./cmd/role-service ./cmd/audit-reader ./cmd/catchup ./cmd/fanout ./cmd/merge-bot-fault-proxy \
     && (cd infra && CGO_ENABLED=0 go-third-party-notices.sh /tmp/infra-notices ./cmd/envoy-infra) \
     && assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES \
       "Third-party software in the Legion Envoy image, with the license of each piece. Legion's own code is under the Apache License 2.0. The Debian packages the image installs carry their terms in /usr/share/doc/<package>/copyright." \
-      "Go modules compiled into /usr/local/bin/envoy-listener, envoy-probe, envoy-admin, envoy-dispatch, envoy-broker, agent-secrets, event-jobs, envoy-role-service, envoy-audit-reader, envoy-catchup, envoy-fanout and envoy-merge-bot-fault-proxy" /tmp/go-notices \
+      "Go modules compiled into /usr/local/bin/envoy-listener, envoy-probe, envoy-follow, envoy-admin, envoy-dispatch, envoy-broker, agent-secrets, event-jobs, envoy-role-service, envoy-audit-reader, envoy-catchup, envoy-fanout and envoy-merge-bot-fault-proxy" /tmp/go-notices \
       "Go modules compiled into /usr/local/bin/envoy-infra" /tmp/infra-notices \
       "npm packages inlined into, and the typeface shipped with, the Dispatch web app, /srv/dispatch-web (served as /THIRD_PARTY_NOTICES.txt)" /tmp/dispatch-web-notices \
       "The plain-words rules embedded in envoy-dispatch: Legion's plain-words skill, adapted from ce-noslop (EveryInc/compound-engineering-plugin)" ./internal/dispatch/writingcheck/plainwords/skill/LICENSE
@@ -117,6 +117,9 @@ RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
     go build -ldflags "$build" -o /out/envoy-probe ./cmd/envoy-probe \
     && go version -m /out/envoy-probe | grep -F -- "buildversion.commit=${LEGION_COMMIT}" >/dev/null \
+    && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
+    go build -ldflags "$build" -o /out/envoy-follow ./cmd/envoy-follow \
+    && go version -m /out/envoy-follow | grep -F -- "buildversion.commit=${LEGION_COMMIT}" >/dev/null \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
     go build -ldflags "$build" -o /out/envoy-admin ./cmd/envoy-admin \
     && CGO_ENABLED=1 CC=zig-cc CXX=zig-c++ CGO_CXXFLAGS='-O2 -g -nostdinc++' CGO_LDFLAGS='-O2 -g -nostdlib++ -lunwind' GOOS=linux GOARCH=$(go env GOARCH) \
@@ -163,6 +166,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 
 COPY --from=build /out/envoy-listener /usr/local/bin/envoy-listener
 COPY --from=build /out/envoy-probe /usr/local/bin/envoy-probe
+COPY --from=build /out/envoy-follow /usr/local/bin/envoy-follow
 COPY --from=build /out/envoy-admin /usr/local/bin/envoy-admin
 COPY --from=build /out/envoy-dispatch /usr/local/bin/envoy-dispatch
 COPY --from=build /out/envoy-broker /usr/local/bin/envoy-broker
