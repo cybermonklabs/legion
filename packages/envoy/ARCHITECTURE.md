@@ -5607,6 +5607,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   For such a request the listener looks at what the native path itself shows (`session_new_path.go`): the last entry of the session's list there, or, where the log holds none, a presence that reports mail, which only the read service writes.
   What it finds there counts like a token that names another path, and only where the record names no change, since a list can outlast the way back.
   A program often reaches the listener before it signs in on the native path, so the listener looks before it makes anything for the session and again at a heartbeat every five minutes: both paths can serve the session for that long.
+  A look that had no answer spares only the next heartbeats theirs: a registration that would make or change anything looks again, and makes nothing while it still has none.
   A list that cannot be read is a side that is not known.
   A presence that cannot be read counts as none, because a session there has a list, and a registration would else need one more bucket to answer.
   The listener that hears this word need not be the one that delivers, so it marks the session's registration entry (`session.SessionEntry.ElsewhereAdmission`), which every listener watches, and each of them then stops serving the session.

@@ -21,53 +21,61 @@ import (
 
 const newPathLookEvery = 5 * time.Minute
 
+type newPathLook struct {
+	at    time.Time
+	found sessionpath.There
+}
+
 type newPathLooks struct {
 	mu              sync.Mutex
-	at              map[string]time.Time
+	last            map[string]newPathLook
 	listRefused     sync.Once
 	presenceRefused sync.Once
 }
 
-func (l *newPathLooks) note(sessionID string, now time.Time) {
+func (l *newPathLooks) note(sessionID string, now time.Time, found sessionpath.There) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	maps.DeleteFunc(l.at, func(_ string, at time.Time) bool { return now.Sub(at) >= newPathLookEvery })
-	if l.at == nil {
-		l.at = make(map[string]time.Time)
+	maps.DeleteFunc(l.last, func(_ string, look newPathLook) bool { return now.Sub(look.at) >= newPathLookEvery })
+	if l.last == nil {
+		l.last = make(map[string]newPathLook)
 	}
-	l.at[sessionID] = now
+	l.last[sessionID] = newPathLook{at: now, found: found}
 }
 
-func (l *newPathLooks) recent(sessionID string, now time.Time) bool {
+func (l *newPathLooks) recent(sessionID string, now time.Time) (found sessionpath.There, looked bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	at, looked := l.at[sessionID]
-	return looked && now.Sub(at) < newPathLookEvery
+	look, looked := l.last[sessionID]
+	return look.found, looked && now.Sub(look.at) < newPathLookEvery
 }
 
-func (m *sessionDelivery) newPathLookDue(sessionID string, told sessionpath.Told) bool {
-	return m != nil && m.paths != nil && told.Path == "" && native.ValidNativeSessionID(sessionID) &&
-		(!m.newPath.recent(sessionID, m.clk().Now()) || m.lastSide(sessionID, nil).Word)
+func (m *sessionDelivery) newPathLookDue(sessionID string, told sessionpath.Told, heartbeat bool) bool {
+	if m == nil || m.paths == nil || told.Path != "" || !native.ValidNativeSessionID(sessionID) {
+		return false
+	}
+	found, looked := m.newPath.recent(sessionID, m.clk().Now())
+	return !looked || !heartbeat && found != sessionpath.NothingThere || m.lastSide(sessionID, nil).Word
 }
 
 func (m *sessionDelivery) lookAtNewPath(ctx context.Context, sessionID string, told sessionpath.Told) sessionpath.There {
-	if !m.newPathLookDue(sessionID, told) {
+	if !m.newPathLookDue(sessionID, told, false) {
 		return sessionpath.NothingThere
 	}
 	there := m.shownThere(ctx, sessionID)
 	if there == sessionpath.NothingThere {
-		m.newPath.note(sessionID, m.clk().Now())
+		m.newPath.note(sessionID, m.clk().Now(), there)
 	}
 	return there
 }
 
 func (m *sessionDelivery) lookAtHeartbeat(ctx context.Context, budgetEnds time.Time, sessionID string, told sessionpath.Told) sessionpath.There {
-	if !m.newPathLookDue(sessionID, told) || budgetEnds.Sub(m.clk().Now()) < sendRequestBound(sendSessionReadTimeout)+knownRecordWriteBound() {
+	if !m.newPathLookDue(sessionID, told, true) || budgetEnds.Sub(m.clk().Now()) < sendRequestBound(sendSessionReadTimeout)+knownRecordWriteBound() {
 		return sessionpath.NothingThere
 	}
 	there := m.shownThere(ctx, sessionID)
 	if there != sessionpath.ServedThere {
-		m.newPath.note(sessionID, m.clk().Now())
+		m.newPath.note(sessionID, m.clk().Now(), there)
 	}
 	return there
 }

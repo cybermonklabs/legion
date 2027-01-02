@@ -27,8 +27,9 @@ func (rig *sessionConsumerRig) lookIsDue(sessionID string) {
 	looks := &rig.deps.consumers.newPath
 	looks.mu.Lock()
 	defer looks.mu.Unlock()
-	if at, looked := looks.at[sessionID]; looked {
-		looks.at[sessionID] = at.Add(-newPathLookEvery)
+	if look, looked := looks.last[sessionID]; looked {
+		look.at = look.at.Add(-newPathLookEvery)
+		looks.last[sessionID] = look
 	}
 }
 
