@@ -1331,6 +1331,9 @@ The [HTTP API reference](/legion/dispatch/reference/api/) describes each operati
   page by page. The answer is `{items, total, next}`: `limit` stagings on a page (50 unless given, at
   most 200), the number of all the day's stagings, and the address of the next page, null on the last.
   `GET /api/internal/merge-bot/shadow` gives the `dispatch` command the shadow report.
+- `GET /api/internal/merge-bot/groups`, `GET /api/internal/merge-bot/journal` and
+  `GET /api/internal/merge-bot/target-reports`, for `merge-bot-check` alone, read the same groups,
+  journal entries and target report batches as their `/api/v2` addresses, page by page in that form.
 - `GET /api/v2/merge-bot/journal` reads the merge journal: each row written, posted, confirmed,
   refused or whose failure was posted on that day, or a layer of which landed that day, and each
   unit row open at that day's start (written before it, and neither confirmed nor its failure

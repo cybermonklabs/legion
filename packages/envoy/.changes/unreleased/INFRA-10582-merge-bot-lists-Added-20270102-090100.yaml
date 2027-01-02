@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `GET /api/internal/merge-bot/groups`, `GET /api/internal/merge-bot/journal` and `GET /api/internal/merge-bot/target-reports` answer
+  the merge bot's groups and merge journal of a day, and the target report batches of a staging commit, as lists with pages for
+  `merge-bot-check`: `{items, total, next}`, 50 on a page unless `limit` says another number up to 200, and `next` is the address of
+  the next page. The same reads at `/api/v2` still answer them whole.
+time: 2027-01-02T09:01:00Z
+custom:
+  Issue: INFRA-10582

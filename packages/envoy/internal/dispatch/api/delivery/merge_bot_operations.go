@@ -142,11 +142,11 @@ func (h mergeBotHandlers) journal(ctx context.Context, in *mergebotops.JournalIn
 		if err != nil {
 			return err
 		}
-		stagings, err := records.DayJournalStagings(ctx, repo, day)
+		ranked, err := readMergeBotDayJournalMembers(ctx, records, viewer, repo, day)
 		if err != nil {
 			return err
 		}
-		sight, err := readMergeBotJournalSight(ctx, tx, records, viewer, repo, merges, stagings)
+		sight, err := readMergeBotJournalSight(ctx, tx, viewer, repo, merges, ranked)
 		if err != nil {
 			return err
 		}

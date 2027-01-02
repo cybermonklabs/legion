@@ -29,6 +29,7 @@ var Groups = routing.Declare(Operations, routing.Operation[GroupsInput, GroupsAn
 			"A reason can name the check, lower pull request or unread fact. " +
 			"A pull request that an issue of a project the caller cannot see holds or links, or that names one in its title, branch or a rank that a group of the day records, keeps its number, head and reason: its rank says only whether it has an issue, and its check is empty. " +
 			"A repo that is not owner/name returns 400 INVALID_REPOSITORY. A day that is not a date returns 400 INVALID_QUERY. " +
+			"A request without one of them, or with one of them twice, returns 400 INVALID_INPUT. " +
 			"A UTC day wholly before the retention cutoff returns 410 MERGE_BOT_DAY_NOT_KEPT. " +
 			"A Dispatch with no merge bot records returns 404 FEATURE_OFF. " +
 			"This route reads stored groups and makes no GitHub request.",
@@ -36,7 +37,7 @@ var Groups = routing.Declare(Operations, routing.Operation[GroupsInput, GroupsAn
 	Policy: recordList("groups", GroupPaging, routing.Policy{
 		Caller: signedIn, Sight: routing.SightOpenOnly, Read: noHistory,
 		Internal: routing.InternalAddress{Programs: []routing.Program{routing.MergeBotCheck}},
-		Refusals: []apicode.Refusal{repositoryInvalid, dayInvalid, unconfigured, dayNotKept},
+		Refusals: []apicode.Refusal{valueInvalid, repositoryInvalid, dayInvalid, unconfigured, dayNotKept},
 	}),
 	Answers: routing.AnswerForm{Also: []routing.StatusBody{{Status: http.StatusNotFound}, {Status: http.StatusGone}}},
 })

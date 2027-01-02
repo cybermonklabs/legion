@@ -4,7 +4,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -97,12 +96,9 @@ func (s Reader) JournalPage(ctx context.Context, repo string, day time.Time, pag
 	})
 }
 
-// DayJournalStagings is the staging of each row that JournalPage pages.
-func (s Reader) DayJournalStagings(ctx context.Context, repo string, day time.Time) ([]uuid.UUID, error) {
+// DayJournalMembers is the pull requests of the staging of each row that JournalPage pages, each with the
+// rank that its staging recorded.
+func (s Reader) DayJournalMembers(ctx context.Context, repo string, day time.Time) ([]mergebot.Member, error) {
 	start, end := dayBounds(day)
-	rows, err := s.q.Query(ctx, `select distinct staging from merge_bot_merges where staging is not null and `+journalDay, repo, start, end)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	return s.stagingMembers(ctx, `s.id in (select staging from merge_bot_merges where `+journalDay+`)`, repo, start, end)
 }

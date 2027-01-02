@@ -42,9 +42,6 @@ const stagingsFrom = ` from merge_bot_stagings s `
 
 const stagingSelect = stagingSelectPrefix + stagingSelectSuffix + stagingsFrom
 
-// stagingHistoryColumns also reads each push's retry pairs, its run's base runs, its stored cancel
-// reason as stored, and its lost work row by row, ordered by work: the work, the run it was lost
-// from and when the bot stored it.
 const stagingHistoryColumns = stagingSelectPrefix + `,'Retry',p.retry,'BaseRuns',coalesce(
  (select c.base_runs from merge_bot_run_causes c where c.repo=p.repo and c.run=p.run and c.attempt=1 and c.group_sha=s.sha),'[]'::jsonb),
  'StoredCancelReason',p.cancel_reason,

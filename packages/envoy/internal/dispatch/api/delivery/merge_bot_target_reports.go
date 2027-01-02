@@ -123,7 +123,6 @@ func blankMergeBotTargetReports(ctx context.Context, q store.Queryer, reads core
 	return nil
 }
 
-// mergeBotTargetReportPlace reads the push that the batch's run names, which mergebot.BuildTargetRun wrote.
 func mergeBotTargetReportPlace(batch mergebot.BuildTargetReportBatch) keyset.Place {
 	staging, number, _ := strings.Cut(batch.Run, "/")
 	id, _ := uuid.Parse(staging)

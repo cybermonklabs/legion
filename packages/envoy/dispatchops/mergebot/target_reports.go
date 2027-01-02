@@ -28,12 +28,13 @@ var TargetReports = routing.Declare(Operations, routing.Operation[TargetReportsI
 			"A commit with no complete accepted batch answers an empty list. " +
 			"Where a batch holds a pull request that an issue of a project the viewer cannot see holds or links, or whose title, branch or rank names one, its targets, test case names, failures and selected targets are empty; its run, commit, results and members stay. " +
 			"A malformed repo or commit returns 400 INVALID_REPOSITORY or INVALID_QUERY. " +
+			"A request without one of them, or with one of them twice, returns 400 INVALID_INPUT. " +
 			"A Dispatch without merge bot records returns 404 FEATURE_OFF.",
 	},
 	Policy: recordList("target-reports", TargetReportPaging, routing.Policy{
 		Caller: signedIn, Sight: routing.SightOpenOnly, Read: noHistory,
 		Internal: routing.InternalAddress{Programs: []routing.Program{routing.MergeBotCheck}},
-		Refusals: []apicode.Refusal{repositoryInvalid, {Condition: apicode.MergeBotCommitInvalid, Code: apicode.InvalidQuery}, unconfigured},
+		Refusals: []apicode.Refusal{valueInvalid, repositoryInvalid, {Condition: apicode.MergeBotCommitInvalid, Code: apicode.InvalidQuery}, unconfigured},
 	}),
 	Answers: routing.AnswerForm{Also: []routing.StatusBody{{Status: http.StatusNotFound}}},
 })

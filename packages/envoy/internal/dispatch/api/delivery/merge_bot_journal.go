@@ -44,7 +44,12 @@ func (s *Server) getMergeBotJournal(w http.ResponseWriter, r *http.Request) {
 	for i, merge := range merges {
 		stagings[i] = merge.Staging
 	}
-	sight, err := readMergeBotJournalSight(r.Context(), s.Deps.Store.Pool, s.Deps.MergeBot, viewer, repo, merges, stagings)
+	ranked, err := readMergeBotStagingMembers(r.Context(), s.Deps.MergeBot, viewer, repo, stagings)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	sight, err := readMergeBotJournalSight(r.Context(), s.Deps.Store.Pool, viewer, repo, merges, ranked)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

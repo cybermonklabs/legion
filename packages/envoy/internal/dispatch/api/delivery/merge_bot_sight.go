@@ -51,8 +51,6 @@ func readMergeBotBatchSight(ctx context.Context, q store.Queryer, viewer model.V
 	return sight, err
 }
 
-// readMergeBotGroupPageSight judges each pull request of a page of groups by the ranks that all the day's
-// groups recorded for it, so that each page says of it what the others do.
 func readMergeBotGroupPageSight(ctx context.Context, q store.Queryer, records mergebotstore.Reader, viewer model.Viewer, repo string, day time.Time, groups []mergebot.Group) (mergeBotSight, error) {
 	var numbers []int
 	for _, pull := range mergeBotGroupPulls(groups) {
@@ -68,25 +66,29 @@ func readMergeBotGroupPageSight(ctx context.Context, q store.Queryer, records me
 }
 
 func readMergeBotGroupRanks(ctx context.Context, records mergebotstore.Reader, viewer model.Viewer, repo string, day time.Time, numbers []int) ([]mergebot.Member, error) {
-	if access.SeesEveryRow(viewer) || len(numbers) == 0 {
+	if access.SeesEveryRow(viewer) {
 		return nil, nil
 	}
 	defer core.AuthTimeOf(ctx).Span()()
 	return records.DayGroupRanks(ctx, repo, day, numbers)
 }
 
-func readMergeBotJournalSight(ctx context.Context, q store.Queryer, reads core.MergeBotJournalReads, viewer model.Viewer, repo string, merges []mergebot.MergeAction, stagings []uuid.UUID) (mergeBotSight, error) {
+func readMergeBotJournalSight(ctx context.Context, q store.Queryer, viewer model.Viewer, repo string, merges []mergebot.MergeAction, ranked []mergebot.Member) (mergeBotSight, error) {
 	var numbers []int
 	for _, merge := range merges {
 		for _, layer := range merge.Layers {
 			numbers = append(numbers, layer.Number)
 		}
 	}
-	ranked, err := readMergeBotStagingMembers(ctx, reads, viewer, repo, stagings)
-	if err != nil {
-		return mergeBotSight{}, err
-	}
 	return readMergeBotSight(ctx, q, viewer, repo, ranked, numbers)
+}
+
+func readMergeBotDayJournalMembers(ctx context.Context, records mergebotstore.Reader, viewer model.Viewer, repo string, day time.Time) ([]mergebot.Member, error) {
+	if access.SeesEveryRow(viewer) {
+		return nil, nil
+	}
+	defer core.AuthTimeOf(ctx).Span()()
+	return records.DayJournalMembers(ctx, repo, day)
 }
 
 func readMergeBotStagingMembers(ctx context.Context, reads core.MergeBotJournalReads, viewer model.Viewer, repo string, stagings []uuid.UUID) ([]mergebot.Member, error) {

@@ -34,12 +34,14 @@ var Journal = routing.Declare(Operations, routing.Operation[JournalInput, Journa
 			RefusedKindSentence() +
 			" refused_at is when the bot first recorded the refusal, and failure_posted_at when it first recorded merge-bot failure posted on each head that did not merge; each is null where the row records none. " +
 			"A refusal, a failure or a landing recorded by a release before these fields answers null for its time, also after this release records the same refusal again; a refusal such a release recorded after the migration that added refused_kind answers refused_kind empty beside its refused_reason until this release records the same refusal again. " +
+			"A malformed repo or day returns 400 INVALID_REPOSITORY or INVALID_QUERY. " +
+			"A request without one of them, or with one of them twice, returns 400 INVALID_INPUT. " +
 			"A Dispatch without merge bot records returns 404 FEATURE_OFF.",
 	},
 	Policy: recordList("journal", JournalPaging, routing.Policy{
 		Caller: signedIn, Sight: routing.SightOpenOnly, Read: noHistory,
 		Internal: routing.InternalAddress{Programs: []routing.Program{routing.MergeBotCheck}},
-		Refusals: []apicode.Refusal{repositoryInvalid, dayInvalid, unconfigured},
+		Refusals: []apicode.Refusal{valueInvalid, repositoryInvalid, dayInvalid, unconfigured},
 	}),
 	Answers: routing.AnswerForm{Also: []routing.StatusBody{{Status: http.StatusNotFound}}},
 })
