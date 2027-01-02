@@ -324,6 +324,13 @@ func startFindingRepair(r *tasksRig, client *dispatch.HTTPClient, received idleR
 }
 
 func finishFindingMerge(r *tasksRig, client *dispatch.HTTPClient, listener *idleRigListener, merger attestationTask, branch, head string, number int) (string, int64) {
+	r.t.Helper()
+	merged, finalizationSeq := landFindingMerge(r, listener, branch, head, number)
+	reportFindingMerge(r, client, merger, head, number, merged)
+	return merged, finalizationSeq
+}
+
+func landFindingMerge(r *tasksRig, listener *idleRigListener, branch, head string, number int) (string, int64) {
 	t := r.t
 	t.Helper()
 	pullPath := fmt.Sprintf("/repos/%s/pulls/%d", liveRepo, number)
@@ -389,12 +396,17 @@ func finishFindingMerge(r *tasksRig, client *dispatch.HTTPClient, listener *idle
 		}
 		return false
 	})
+	return merged, finalizationSeq
+}
+
+func reportFindingMerge(r *tasksRig, client *dispatch.HTTPClient, merger attestationTask, head string, number int, merged string) {
+	t := r.t
+	t.Helper()
 	receipt := merger.submit(t, client, report.Facts{Summary: "Merged the change.", Commit: head,
 		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: number, MergeCommit: merged}})
 	merger.worker.endTurn()
 	t.Logf("the same merger finished attempt %s launch %d with receipt %s at protected head %s",
 		merger.start.Run, merger.start.Launch, receipt.ID, merged)
-	return merged, finalizationSeq
 }
 
 func findingInbox(t *testing.T, listener *idleRigListener, bus *nats.Conn, worker *stepClaimant) (<-chan idleRigEnvelope, *nats.Subscription) {

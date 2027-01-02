@@ -715,37 +715,22 @@ func finishGroupedReturn(t *testing.T, setup groupedReturnSetup, returned string
 			slots = append(slots, fmt.Sprintf("%s role=%s ready=%t launch=%t attempt=%s delivery=%v state=%s", slot.ID, slot.Role,
 				slot.Ready, slot.LaunchReady, slot.Attempt, slot.DeliveryReady != nil && *slot.DeliveryReady, slot.State))
 		}
-		var attempts []string
-		for _, attempt := range seen.Attempts {
-			if !attempt.Current {
-				continue
-			}
-			commit := ""
-			if attempt.Report != nil {
-				commit = attempt.Report.Commit
-			}
-			attempts = append(attempts, fmt.Sprintf("%s %s pass=%t delivered=%t commit=%s independent=%v inputs=%+v notpassed=%v",
-				attempt.TaskKey, attempt.ID, attempt.PassStands, attempt.Delivered, commit, attempt.Independent, attempt.Inputs, attempt.ChecksNotPassed))
-		}
-		var closing, checks any
-		r.person(http.MethodGet, "/api/v2/issues/"+r.key+"/close", nil, http.StatusOK, &closing)
-		r.person(http.MethodGet, "/api/v2/issues/"+r.key+"/checks?at="+joined, nil, http.StatusOK, &checks)
-		var carried []string
-		if err := setup.provider.QueryRow(t.Context(), `select coalesce(array_agg(receipt_id::text || '@' || head_sha || '/' || base_sha), '{}')
-			from workflow_task_carried_heads where issue_key = $1`, r.key).Scan(&carried); err != nil {
-			t.Logf("read the carried heads: %v", err)
-		}
 		var gate []string
 		for _, line := range strings.Split(r.dispatch.output.String(), "\n") {
 			if strings.Contains(line, "joined") || strings.Contains(line, "gate") || strings.Contains(line, "carr") || strings.Contains(line, "evidence") {
 				gate = append(gate, line)
 			}
 		}
-		t.Fatalf("no merger of join %s became ready after the corrected checks passed: slots %q, attempts %q, carried %q, close %+v, checks at %s %+v, pulls %+v, Dispatch log %q",
-			join, slots, attempts, carried, closing, joined, checks, seen.PullRequests, gate)
+		t.Fatalf("no merger of join %s became ready after the corrected checks passed: slots %q, pulls %+v, Dispatch's gate lines %q",
+			join, slots, seen.PullRequests, gate)
 	}
 	merger := takeAttestationTask(r, client, merging.ID, claim.RoleMerger, joined, setup.pull)
-	merged, _ := finishFindingMerge(r, client, setup.listener, merger, branch+".join", joined, setup.pull)
+	merged, _ := landFindingMerge(r, setup.listener, branch+".join", joined, setup.pull)
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to prove the corrected join's protected delivery", func() bool {
+		ready := typedPlanSlot(t, readTypedPlan(t, client, r.key), "j").DeliveryReady
+		return ready != nil && *ready
+	})
+	reportFindingMerge(r, client, merger, joined, setup.pull, merged)
 	var closed dispatch.CloseState
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to close "+r.key+" as verified once the corrected join merged with passing checks", func() bool {
 		var err error
