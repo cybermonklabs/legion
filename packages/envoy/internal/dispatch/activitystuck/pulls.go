@@ -434,27 +434,16 @@ func listed(pulls []pullFacts, cut time.Time, facts *pageFacts) []pullFacts {
 		open = append(open, pull)
 	}
 	if unread > 0 {
-		facts.mayMiss(activity.ReasonSourceBehind, fmt.Sprintf(
-			"Dispatch has not read %s since a record of %s changed, so %s not listed. The records give no "+
-				"time at which a pull request fell behind GitHub.",
-			count(unread, "open credited pull request", "open credited pull requests"), was(unread, "it", "them"),
-			was(unread, "it is", "they are")))
+		facts.mayMiss(activity.ReasonSourceBehind, "Pull requests not read from GitHub")
 	}
 	if unplaced > 0 {
-		facts.mayMiss(activity.ReasonNotRecorded, fmt.Sprintf(
-			"The saved records do not say whether %s open at this time, so %s not listed.",
-			count(unplaced, "credited pull request was", "credited pull requests were"), was(unplaced, "it is", "they are")))
+		facts.mayMiss(activity.ReasonNotRecorded, "Pull request state unknown")
 	}
 	if undated > 0 {
-		facts.mayMiss(activity.ReasonNotRecorded, fmt.Sprintf(
-			"%s no saved record dated at or before this time, so %s not listed.",
-			count(undated, "open credited pull request has", "open credited pull requests have"),
-			was(undated, "it is", "they are")))
+		facts.mayMiss(activity.ReasonNotRecorded, "Pull requests with no dated step")
 	}
 	if incomplete > 0 {
-		facts.note(fmt.Sprintf(
-			"%s credited by a read that did not finish, so the issue %s credited to can change.",
-			count(incomplete, "listed pull request was", "listed pull requests were"), was(incomplete, "it is", "they are")))
+		facts.note("Pull request issue links unfinished")
 	}
 	repos := make([]string, 0, len(outside))
 	for repo := range outside {
@@ -462,8 +451,7 @@ func listed(pulls []pullFacts, cut time.Time, facts *pageFacts) []pullFacts {
 	}
 	sort.Strings(repos)
 	for _, repo := range repos {
-		facts.note(fmt.Sprintf("The merge window does not read %s, so Dispatch saves no draft state, "+
-			"review or merge queue record of its pull requests.", repo))
+		facts.note("No draft, review or queue data for " + repo)
 	}
 	return open
 }
@@ -534,7 +522,7 @@ func readChecks(ctx context.Context, read activity.Read, pulls []pullFacts, cut 
 	holds := map[string]*hold{}
 	querier, reads := read.DB.(store.Queryer)
 	if !reads {
-		facts.note("This reader cannot read Dispatch's CI record, so no line names a failing check.")
+		facts.note("Checks not read")
 		return holds, nil
 	}
 	refs := make([]cievents.HeadRef, 0, len(pulls))
@@ -659,10 +647,12 @@ func newestAttempts(head cievents.Head, saved map[int64]time.Time, cut time.Time
 // checkHold is the wait a failing check names: its name, its link, and when it started, else when
 // Dispatch saved it, at or before which it started.
 func checkHold(run cievidence.CheckRun, saved map[int64]time.Time) *hold {
-	held := &hold{Kind: activity.WaitCheck, Label: run.Name, URL: run.URL,
+	held := &hold{Kind: activity.WaitCheck, Label: "A check failed", URL: run.URL,
 		Basis: "When the failing check started."}
-	if held.Label == "" {
-		held.Label = "A failing check"
+	if name := strings.TrimSpace(run.Name); name != "" {
+		held.Label = name + " failed"
+	} else {
+		held.Reason = "The saved records do not give the check name."
 	}
 	if !run.StartedAt.IsZero() {
 		at := run.StartedAt.UTC()
@@ -739,12 +729,12 @@ func pullWait(pull pullFacts, reviews []review, check *hold, cut time.Time) acti
 		return withCoverage(stands, pull, cut)
 	}
 	if pull.Head == "" {
-		stands := waitFrom(activity.WaitNone, "No wait recorded", nil, "")
+		stands := waitFrom(activity.WaitNone, "No wait saved", nil, "")
 		stands.Reason = words("The saved records give neither the current head nor a wait.")
 		return withCoverage(stands, pull, cut)
 	}
 	if draft, known := draftAt(pull, cut); known && draft {
-		stands := waitFrom(activity.WaitNone, "Draft", nil, "")
+		stands := waitFrom(activity.WaitNone, "Still a draft", nil, "")
 		stands.Reason = words("A draft waits on its author to mark it ready for review.")
 		return withCoverage(stands, pull, cut)
 	}
@@ -770,7 +760,7 @@ func approvalWait(pull pullFacts, reviews []review) activity.StuckWait {
 		held.Reason = words("No record of GitHub's merge queue or of Dispatch's merge bot holds this pull request.")
 		return held
 	}
-	label, reason := "No approval recorded", ""
+	label, reason := "Not approved", ""
 	switch {
 	case approval != nil && approval.CommitSHA == "":
 		label = "Approval names no commit"
@@ -867,10 +857,10 @@ func queueHold(pull pullFacts, cut time.Time) *hold {
 		}
 		return held
 	case pull.StagingAt != nil:
-		return &hold{Kind: activity.WaitQueue, Label: "In a staging of Dispatch's merge bot", URL: pullURL(pull),
+		return &hold{Kind: activity.WaitQueue, Label: "Staged by Dispatch's merge bot", URL: pullURL(pull),
 			At: pull.StagingAt, Basis: "When the merge bot started the staging this pull request is in."}
 	case pull.Verdict == "free" && pull.VerdictHead == pull.Head && pull.ReadyAt != nil:
-		return &hold{Kind: activity.WaitQueue, Label: "Free to merge, waiting for Dispatch's merge bot",
+		return &hold{Kind: activity.WaitQueue, Label: "Waiting for Dispatch's merge bot",
 			URL: pullURL(pull), At: pull.ReadyAt, Basis: "When the merge bot first found the pull request ready.",
 			Reason: "The merge window saves only its newest verdict, so this is the verdict saved now."}
 	}

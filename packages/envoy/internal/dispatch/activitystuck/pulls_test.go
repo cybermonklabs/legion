@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -240,7 +241,8 @@ func (s seeded) staging(repo string, number int, at time.Time) {
 			'[]'::jsonb, $5)`, repo, uuid.NewString(), number, headOne, at)
 }
 
-// stuck reads the stuck pull requests of the scope at the cut, with the page's facts.
+// stuck reads the stuck pull requests of the scope at the cut, with the page's facts, and fails
+// the test when a label or a note uses words the page does not show.
 func (s seeded) stuck(keys ...string) (PullReads, *pageFacts) {
 	s.t.Helper()
 	facts := &pageFacts{}
@@ -248,7 +250,39 @@ func (s seeded) stuck(keys ...string) (PullReads, *pageFacts) {
 	if err != nil {
 		s.t.Fatalf("read the stuck pull requests: %v", err)
 	}
+	requirePlainWords(s.t, answer, facts)
 	return answer, facts
+}
+
+// unshownWords are words no label of a wait and no note of the page may use; a reason or a basis
+// keeps them for the detail page.
+var unshownWords = []string{"lower bound", "recorded", "read model", "credited to", "could not verify",
+	"selection", "next actor", "wait started"}
+
+// requirePlainWords fails the test when a wait's label or a note of the page uses an unshown word,
+// or when a label is not two to five words; a check's label is its name and "failed", and the two
+// labels the design keeps longer stand as they are.
+func requirePlainWords(t *testing.T, answer PullReads, facts *pageFacts) {
+	t.Helper()
+	shown := slices.Clone(facts.notes())
+	for _, lines := range answer.Lines {
+		for _, line := range lines {
+			label := line.Line.WaitsOn.Label
+			shown = append(shown, label)
+			long := line.Line.WaitsOn.Kind == activity.WaitCheck || label == "Approved, not in a merge queue" ||
+				strings.HasPrefix(label, "Changes requested by ")
+			if words := len(strings.Fields(label)); !long && (words < 2 || words > 5) {
+				t.Errorf("the label %q has %d words, want two to five", label, words)
+			}
+		}
+	}
+	for _, text := range shown {
+		for _, word := range unshownWords {
+			if strings.Contains(strings.ToLower(text), word) {
+				t.Errorf("%q uses %q, which the page does not show", text, word)
+			}
+		}
+	}
 }
 
 // one is the single line of an issue, and fails the test when the issue has no line or more.
@@ -423,7 +457,7 @@ func TestAFailingCheckOnTheCurrentHeadHoldsThePullRequest(t *testing.T) {
 
 	answer, _ := seed.stuck(key)
 	line := seed.one(answer, key)
-	requireWait(t, line.Line.WaitsOn, activity.WaitCheck, "unit tests")
+	requireWait(t, line.Line.WaitsOn, activity.WaitCheck, "unit tests failed")
 	requireSince(t, line.Line.WaitsOn, failed)
 	if text(line.Line.WaitsOn.URL) != "https://github.com/Example/Widgets/runs/4001" {
 		t.Fatalf("the check wait links %q", text(line.Line.WaitsOn.URL))
@@ -463,7 +497,7 @@ func TestALaterAttemptOfARunHidesTheFailureOfAnEarlierOne(t *testing.T) {
 		SuiteID: 7002, RunID: 8002, Attempt: 1})
 
 	first, _ := seed.stuck(key)
-	requireWait(t, seed.one(first, key).Line.WaitsOn, activity.WaitCheck, "flaky")
+	requireWait(t, seed.one(first, key).Line.WaitsOn, activity.WaitCheck, "flaky failed")
 
 	seed.exec("start a second attempt of the workflow run", `
 		insert into ci_workflow_runs (run_id, run_attempt, check_suite_id, repo, head_sha, status, conclusion,
@@ -499,7 +533,7 @@ func TestOnlyTheNewestRunOfACheckNameHoldsThePullRequest(t *testing.T) {
 	if wait := seed.one(answer, key).Line.WaitsOn; wait.Kind != activity.WaitReview {
 		t.Fatalf("a cancelled run that a newer run replaced holds: %s %q", wait.Kind, wait.Label)
 	}
-	requireWait(t, seed.one(answer, held).Line.WaitsOn, activity.WaitCheck, "build")
+	requireWait(t, seed.one(answer, held).Line.WaitsOn, activity.WaitCheck, "build failed")
 }
 
 // TestAFailingCheckWithNoStartWaitsFromWhenDispatchSavedIt is the prototype's record start: a
@@ -513,7 +547,7 @@ func TestAFailingCheckWithNoStartWaitsFromWhenDispatchSavedIt(t *testing.T) {
 
 	answer, _ := seed.stuck(key)
 	line := seed.one(answer, key)
-	requireWait(t, line.Line.WaitsOn, activity.WaitCheck, "lint")
+	requireWait(t, line.Line.WaitsOn, activity.WaitCheck, "lint failed")
 	requireSince(t, line.Line.WaitsOn, stored)
 	if !strings.Contains(text(line.Line.WaitsOn.SinceBasis), "at or before this") {
 		t.Fatalf("the basis does not say the wait began at or before the receipt: %q", text(line.Line.WaitsOn.SinceBasis))
@@ -548,7 +582,7 @@ func TestAChangeRequestHoldsThePullRequestUntilItIsCancelled(t *testing.T) {
 	seed.review(pullRepo, 80, "sample-reviewer", "DISMISSED", headOne, requested, 80)
 	dismissed, _ := seed.stuck(key)
 	held := seed.one(dismissed, key).Line.WaitsOn
-	requireWait(t, held, activity.WaitReview, "No approval recorded")
+	requireWait(t, held, activity.WaitReview, "Not approved")
 	if !strings.Contains(text(held.Reason), "A dismissal cancelled each review") {
 		t.Fatalf("the wait does not name the dismissal: %q", text(held.Reason))
 	}
@@ -608,7 +642,7 @@ func TestAPullRequestWithNoSavedHeadMovementSaysTheTimeIsNotRecorded(t *testing.
 
 	answer, _ := seed.stuck(key)
 	line := seed.one(answer, key)
-	requireWait(t, line.Line.WaitsOn, activity.WaitReview, "No approval recorded")
+	requireWait(t, line.Line.WaitsOn, activity.WaitReview, "Not approved")
 	if line.Line.WaitsOn.Since != nil || line.Line.WaitsOn.SinceUnknown == nil {
 		t.Fatalf("the wait names a start: %s", when(line.Line.WaitsOn.Since))
 	}
@@ -672,14 +706,14 @@ func TestDispatchsOwnMergeBotHoldsThePullRequestAndTheLabelSaysWhichQueue(t *tes
 
 	answer, _ := seed.stuck(key)
 	line := seed.one(answer, key)
-	requireWait(t, line.Line.WaitsOn, activity.WaitQueue, "Free to merge, waiting for Dispatch's merge bot")
+	requireWait(t, line.Line.WaitsOn, activity.WaitQueue, "Waiting for Dispatch's merge bot")
 	requireSince(t, line.Line.WaitsOn, ready)
 
 	staged := before(3)
 	seed.staging(pullRepo, 120, staged)
 	held, _ := seed.stuck(key)
 	line = seed.one(held, key)
-	requireWait(t, line.Line.WaitsOn, activity.WaitQueue, "In a staging of Dispatch's merge bot")
+	requireWait(t, line.Line.WaitsOn, activity.WaitQueue, "Staged by Dispatch's merge bot")
 	requireSince(t, line.Line.WaitsOn, staged)
 
 	seed.exec("end the staging", `update merge_bot_stagings set ended_at = now(), verdict = 'passed'`)
@@ -707,7 +741,7 @@ func TestTheNewestHoldDecidesTheWait(t *testing.T) {
 
 	seed.review(pullRepo, 130, "sample-reviewer", "CHANGES_REQUESTED", headOne, before(8), 130)
 	older, _ := seed.stuck(key)
-	requireWait(t, seed.one(older, key).Line.WaitsOn, activity.WaitCheck, "unit tests")
+	requireWait(t, seed.one(older, key).Line.WaitsOn, activity.WaitCheck, "unit tests failed")
 }
 
 // TestADraftWaitsOnItsAuthorAndOnlyAtTheHeadTheWindowRead is the prototype's draft case, with the
@@ -722,7 +756,7 @@ func TestADraftWaitsOnItsAuthorAndOnlyAtTheHeadTheWindowRead(t *testing.T) {
 
 	answer, _ := seed.stuck(key)
 	line := seed.one(answer, key)
-	requireWait(t, line.Line.WaitsOn, activity.WaitNone, "Draft")
+	requireWait(t, line.Line.WaitsOn, activity.WaitNone, "Still a draft")
 	if !strings.Contains(text(line.Line.WaitsOn.Reason), "mark it ready for review") {
 		t.Fatalf("the draft wait says %q", text(line.Line.WaitsOn.Reason))
 	}
@@ -792,7 +826,7 @@ func TestAnOpenPullRequestWithNoDatedRecordIsNotListed(t *testing.T) {
 	if total != nil || unknownTotal == nil || unknownTotal.Reason != activity.ReasonNotRecorded {
 		t.Fatalf("the count is %v beside %+v", total, unknownTotal)
 	}
-	if !strings.Contains(unknownTotal.Detail, "no saved record dated at or before this time") {
+	if unknownTotal.Detail != "Pull requests with no dated step" {
 		t.Fatalf("the reason is %q", unknownTotal.Detail)
 	}
 }
@@ -811,7 +845,7 @@ func TestAPullRequestOutsideTheMergeWindowsRepositoriesSaysWhatIsNotSaved(t *tes
 	if !strings.Contains(text(line.Line.WaitsOn.Reason), "The merge window does not read example/widgets") {
 		t.Fatalf("the line does not name the limit: %q", text(line.Line.WaitsOn.Reason))
 	}
-	if len(facts.notes()) == 0 || !strings.Contains(strings.Join(facts.notes(), " "), "merge window does not read") {
+	if len(facts.notes()) == 0 || !slices.Contains(facts.notes(), "No draft, review or queue data for example/widgets") {
 		t.Fatalf("the page does not name the limit: %v", facts.notes())
 	}
 
@@ -976,7 +1010,7 @@ func TestAReaderThatCannotReadTheCIRecordSaysSo(t *testing.T) {
 		CompletedAt: &failed, SuiteID: 7022})
 
 	answer, _ := seed.stuck(key)
-	requireWait(t, seed.one(answer, key).Line.WaitsOn, activity.WaitCheck, "unit tests")
+	requireWait(t, seed.one(answer, key).Line.WaitsOn, activity.WaitCheck, "unit tests failed")
 
 	read := seed.read("PUL", []string{key}, cut)
 	read.DB = queriesOnly{read.DB}
@@ -985,10 +1019,11 @@ func TestAReaderThatCannotReadTheCIRecordSaysSo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the stuck pull requests: %v", err)
 	}
+	requirePlainWords(t, held, facts)
 	if wait := seed.one(held, key).Line.WaitsOn; wait.Kind != activity.WaitReview {
 		t.Fatalf("a reader that reads no check still names one: %s %q", wait.Kind, wait.Label)
 	}
-	if !strings.Contains(strings.Join(facts.notes(), " "), "cannot read Dispatch's CI record") {
+	if !slices.Contains(facts.notes(), "Checks not read") {
 		t.Fatalf("the page does not say the CI record was not read: %v", facts.notes())
 	}
 }
