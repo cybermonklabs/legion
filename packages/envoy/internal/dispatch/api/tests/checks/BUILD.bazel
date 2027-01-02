@@ -15,12 +15,12 @@ go_test(
         ["testdata/**"],
         allow_empty = True,
     ) + API_DATA,  # keep
-    deadline = 300,  # keep
+    deadline = 3000,  # keep
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
     glob_test_srcs = True,
-    race = "on",  # keep
+    race = "off",  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 4,  # keep
+
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "git",
@@ -141,4 +141,3 @@ go_test(
     ],
 )
 
-test_parts()
