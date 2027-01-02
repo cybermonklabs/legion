@@ -117,6 +117,28 @@ func TestAGoingCarryPreservesActorAndScreenshots(t *testing.T) {
 	}
 }
 
+func TestAGoingUploadIsReadBackFromTheOwnerItNames(t *testing.T) {
+	t.Parallel()
+	handler, _, _, server := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	issue := testserver.CreateTestIssue(t, handler, "MOLE", "Inspect the ferry manifest")
+	catalogue := goingCatalogue(t)
+	for _, owner := range []struct{ argument, key string }{{"issue", issue}, {"project", "MOLE"}} {
+		sent, err := testserver.GoingCallOf(catalogue, "dispatch_artifact", map[string]any{
+			owner.argument: owner.key, "name": owner.argument + ".md", "content": "The tides of the " + owner.argument + ".\n",
+		}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if made := apitest.DispatchRequest(t, handler, sent.Route.Method, sent.Path, sent.Body, "alice"); made.Code != http.StatusCreated {
+			t.Fatalf("%s %s answered %d %s, want 201", sent.Route.Method, sent.Path, made.Code, made.Body)
+		}
+		got := candidateReadAs(t, server, handler, "dispatch_doc_read", map[string]string{owner.argument: owner.key, "artifact": owner.argument + "-md"})
+		if got.Status != http.StatusOK || !strings.Contains(string(got.Body), "The tides of the "+owner.argument) {
+			t.Errorf("the %s's document reads %d %s, want the text that the upload sent", owner.argument, got.Status, got.Body)
+		}
+	}
+}
+
 var goingRoutesRefusingUndeclared = map[string]func(*testing.T){
 	"POST /api/v2/issues/{key}/result-carries": TestAGoingCarryRefusesFieldsItsRouteDoesNotTake,
 }
@@ -135,7 +157,8 @@ func TestEveryV2GoingArgumentReachesAMemberItsRouteDeclares(t *testing.T) {
 	for _, action := range catalogue.Actions() {
 		taken := map[string]bool{}
 		for _, row := range action.Routes {
-			route := routes[row.Method+" "+row.Pattern]
+			operation, _, _ := strings.Cut(row.Method+" "+row.Pattern, "?")
+			route := routes[operation]
 			arguments := map[string]any{}
 			for _, field := range action.Request {
 				if !taken[field.Name] && (action.Action != going.GoingCLIOnlyForTest.Action || field.Name != going.GoingCLIOnlyForTest.Argument) {

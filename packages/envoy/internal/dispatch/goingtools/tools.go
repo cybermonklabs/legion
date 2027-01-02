@@ -14,6 +14,7 @@ import (
 const CallerSession = "@session"
 
 // Route describes one installed API route a tool can call. API owns translation and admission.
+// A Pattern holds the query parameters that name an owner behind its address, such as ?issue={key}.
 // A row with BodyArguments stays out of the /api/v2 table, since a caller that sends blocked_by
 // under its own name replaces the issue's whole list of blockers.
 type Route struct {
@@ -305,17 +306,17 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 		Members: map[string]Member{"json": {Unsent: "a command-line output flag, which no route takes"}}}},
 	"dispatch_artifact": {
 		{
-			Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/artifacts",
+			Method: http.MethodPost, Pattern: "/api/v2/artifacts?issue={key}",
 			Path:      map[string]string{"key": "issue"},
 			Relations: []string{"attached_to", "mentions"},
 		},
 		{
-			Method: http.MethodPost, Pattern: "/api/v2/projects/{key}/artifacts",
+			Method: http.MethodPost, Pattern: "/api/v2/artifacts?project={key}",
 			Path:      map[string]string{"key": "project"},
 			Relations: []string{"mentions"},
 		},
 		{
-			Method: http.MethodPost, Pattern: "/api/v2/agents/{session_id}/artifacts",
+			Method: http.MethodPost, Pattern: "/api/v2/artifacts?agent={session_id}",
 			Path: map[string]string{"session_id": CallerSession},
 		},
 	},
