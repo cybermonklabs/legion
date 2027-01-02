@@ -17,10 +17,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -56,7 +56,7 @@ func newLimitedCreates(t *testing.T, private bool) limitedCreates {
 	options.ParentStatusRuleProjects = []string{apitest.BrokerTestProject, apitest.PrivateTestProject}
 	f := limitedCreates{roles: &atomic.Pointer[storetest.RequestRoles]{}}
 	f.roles.Store(&storetest.RequestRoles{})
-	options.Register = testserver.BesideRequests(t, f.roles.Load, storetest.RequestAsReleased, api.RegisterForTest)
+	options.Register = testserver.BesideRequests(t, f.roles.Load, storetest.RequestAsReleased, apptest.RegisterModules)
 	f.PrivateProjectRig = testserver.NewPrivateProjectRig(t, options)
 	const seen, unseen = apitest.BrokerTestProject, apitest.PrivateTestProject
 	f.CreateProject(t, limitedCreatorsOther)

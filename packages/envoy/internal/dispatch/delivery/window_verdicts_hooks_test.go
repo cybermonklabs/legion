@@ -594,63 +594,71 @@ func TestARefusedCommitReadDoesNotSettleARemovedLink(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestWindowReconcilePassReadsAnotherInstallationPastARateLimit(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name  string
-		rules bool
-		scope string
-	}{
-		{"a GraphQL limit at the queue read", false, "graphql:installation:1"},
-		// The pass reads the rules for its first check reads (withWindowCheckRules).
-		{"a REST limit at the rules read", true, githubapp.InstallationScope(1)},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true}, "acme/widgets", "acme/other")
-			onInstallationTwo(t, r, fake)
-			// acme/other alone: the test wants the pass to record no read of acme/widgets.
-			seedPublicWindowRead(t, t.Context(), r.pool, "acme/other")
-			fake.mu.Lock()
-			fake.limitedInstallation, fake.limitRules = 1, row.rules
-			fake.mu.Unlock()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true}, "acme/widgets", "acme/other")
+	onInstallationTwo(t, r, fake)
+	// acme/other alone: the test wants the pass to record no read of acme/widgets.
+	seedPublicWindowRead(t, t.Context(), r.pool, "acme/other")
+	fake.mu.Lock()
+	fake.limitedInstallation = 1
+	fake.mu.Unlock()
 
-			err := r.Pass(t.Context())
-			if _, limited := githubapp.AsRateLimit(err); !limited || !strings.Contains(err.Error(), "merge window acme/widgets: ") || strings.Contains(err.Error(), "acme/other") {
-				t.Fatalf("the pass = %v, want a rate limit naming acme/widgets alone", err)
-			}
-			var read []string
-			if err := r.pool.QueryRow(t.Context(), `select coalesce(array_agg(repo order by repo), '{}') from merge_window_repositories`).Scan(&read); err != nil {
-				t.Fatal(err)
-			}
-			if !slices.Equal(read, []string{"acme/other"}) {
-				t.Fatalf("the repositories with a complete read = %v, want acme/other alone", read)
-			}
-			other, err := readWindowOf(t.Context(), r.pool, "acme/other")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if other.Repository == nil || other.Repository.DefaultBranch != "main" || other.Repository.BaseSHA != "base" {
-				t.Fatalf("acme/other's queue read = %+v, want main at base", other.Repository)
-			}
-			if len(other.PullRequests) != 1 || other.PullRequests[0].Head.Number != 7 || other.PullRequests[0].Facts == nil {
-				t.Fatalf("acme/other's pull requests = %+v, want #7 with its ordinary head facts", other.PullRequests)
-			}
-			snapshot := func(repo string) mergewindow.Snapshot {
-				t.Helper()
-				s, err := r.attributor.LoadWindowSnapshot(t.Context(), r.pool, repo, time.Now())
-				if err != nil {
-					t.Fatalf("load %s's snapshot: %v", repo, err)
-				}
-				return s
-			}
-			if s := snapshot("acme/widgets"); s.Unread != "GitHub not read yet" {
-				t.Errorf("acme/widgets' snapshot reads GitHub as %q, want it not read yet", s.Unread)
-			}
-			s := snapshot("acme/other")
-			if s.Unread != "GitHub not read yet" {
-				t.Fatalf("an ordinary pass alone reported complete readiness: %+v", s)
-			}
-			requireOnlyLimit(t, r, row.scope)
-		})
+	err := r.Pass(t.Context())
+	if _, limited := githubapp.AsRateLimit(err); !limited || !strings.Contains(err.Error(), "merge window acme/widgets: ") || strings.Contains(err.Error(), "acme/other") {
+		t.Fatalf("the pass = %v, want a rate limit naming acme/widgets alone", err)
+	}
+	var read []string
+	if err := r.pool.QueryRow(t.Context(), `select coalesce(array_agg(repo order by repo), '{}') from merge_window_repositories`).Scan(&read); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(read, []string{"acme/other"}) {
+		t.Fatalf("the repositories with a complete read = %v, want acme/other alone", read)
+	}
+	other, err := readWindowOf(t.Context(), r.pool, "acme/other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other.Repository == nil || other.Repository.DefaultBranch != "main" || other.Repository.BaseSHA != "base" {
+		t.Fatalf("acme/other's queue read = %+v, want main at base", other.Repository)
+	}
+	if len(other.PullRequests) != 1 || other.PullRequests[0].Head.Number != 7 || other.PullRequests[0].Facts == nil {
+		t.Fatalf("acme/other's pull requests = %+v, want #7 with its ordinary head facts", other.PullRequests)
+	}
+	snapshot := func(repo string) mergewindow.Snapshot {
+		t.Helper()
+		s, err := r.attributor.LoadWindowSnapshot(t.Context(), r.pool, repo, time.Now())
+		if err != nil {
+			t.Fatalf("load %s's snapshot: %v", repo, err)
+		}
+		return s
+	}
+	if s := snapshot("acme/widgets"); s.Unread != "GitHub not read yet" {
+		t.Errorf("acme/widgets' snapshot reads GitHub as %q, want it not read yet", s.Unread)
+	}
+	s := snapshot("acme/other")
+	if s.Unread != "GitHub not read yet" {
+		t.Fatalf("an ordinary pass alone reported complete readiness: %+v", s)
+	}
+	requireOnlyLimit(t, r, "graphql:installation:1")
+}
+
+func TestWindowReconcilePassReadsTheHeadsWhileGitHubRefusesTheBranchRules(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	fake.mu.Lock()
+	fake.rulesRefused = true
+	fake.mu.Unlock()
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("the pass = %v; want it complete, since it uses no rules", err)
+	}
+	read, err := readWindowOf(t.Context(), r.pool, "acme/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read.Repository == nil || read.Repository.BaseSHA != "base" {
+		t.Fatalf("the pass recorded the repository as %+v, want main at base", read.Repository)
+	}
+	if len(read.PullRequests) != 1 || read.PullRequests[0].Head.Number != 7 || read.PullRequests[0].Facts == nil {
+		t.Fatalf("the pass recorded the pull requests %+v, want #7 with its head facts", read.PullRequests)
 	}
 }
 

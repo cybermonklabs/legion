@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  Closing an issue, or changing its status, place, parent or blockers, no longer waits while
+  Dispatch ranks the whole project, so its time does not grow with the number of issues in
+  the project. Dispatch computes the project's order after the change is saved, in one server
+  process, and the `project.updated` event that carries the order follows a moment later. Its
+  actor is `system/dispatch`, several changes can share one event, and an event can repeat the
+  order of the one before it with a higher `revision`. `GET /api/v2/projects/{key}/rank-order`
+  still gives the order at the moment of the read. A change that cannot move the order, such
+  as a step from in progress to testing or a new priority, raises no revision and sends no
+  event. A new parent or a new place always does, also where the order stays as it was. Dispatch
+  works on the orders of at most four projects at once, and publishes none while it cannot reach
+  NATS: the orders wait and follow afterwards.
+time: 2027-01-01T13:00:00Z
+custom:
+    Issue: INFRA-10403

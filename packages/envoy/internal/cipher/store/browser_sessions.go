@@ -38,6 +38,7 @@ func (s *Store) CreateBrowserSession(ctx context.Context, in BrowserSignIn) erro
 			return err
 		}
 	}
+	// arch: sends id=broker-pg-sessions in="Secrets broker" to="Postgres" via="Postgres wire protocol" crosses="Browser, OAuth, pod and pane sign-ins, bindings and session wakes" direction="two-way"
 	if _, err := tx.Exec(ctx, `insert into browser_sessions (secret_hash, login, issuer, subject, expires_at)
 		values ($1, $2, $3, $4, $5)`, in.Hash[:], in.Login, in.Account.Issuer, in.Account.Subject, in.Expires); err != nil {
 		return err
