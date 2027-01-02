@@ -412,6 +412,11 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     View decorations give the host a place to draw below a matching top-level paragraph and can hide the source paragraph in a saved version.
     A heading fold hides its paragraph's host until the heading opens again.
 
+105. `src/lib.ts` takes `tableFrames` and installs the table and header node views from legion's own `./table-frames`, with the table scroller's label.
+     It exports `EditorTableFrame` and `TableFrameOptions`, and uses the original table scroller naming plugin only where there is no frame.
+     It places margin marks from a hidden source row at the table's frame.
+     `src/dispatch-action-bar.ts` reads `frozenTableSelection` from `./table-frame-protection` before drawing or acting on a table selection, and refreshes its controls when a table freezes or thaws.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

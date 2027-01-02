@@ -39,14 +39,23 @@ export function blockOffsets(root: HTMLElement): Map<string, number> {
   const offsets = new Map<string, number>();
   const foldTops = new Map<Element, number>();
   const rootTop = root.getBoundingClientRect().top;
+  const hasHiddenRows =
+    root.querySelector("[data-markdown-table-active], [data-markdown-table-first-page]") !== null;
   for (const block of root.querySelectorAll<HTMLElement>(BLOCK_ID_SELECTOR)) {
     const blockId = block.dataset.blockId;
     if (blockId === undefined || offsets.has(blockId)) {
       continue;
     }
-    const anchor = foldAnchor(block);
-    if (!anchor.hasAttribute(OUTLINE_HIDDEN_ATTR)) {
-      offsets.set(blockId, block.getBoundingClientRect().top - rootTop);
+    const hiddenRow = hasHiddenRows
+      ? block.closest(
+          "[data-markdown-table-active] [data-markdown-table-content] > tr:not(:first-child), " +
+            "[data-markdown-table-first-page] [data-markdown-table-content] > tr:nth-child(n + 52)"
+        )
+      : null;
+    const frame = hiddenRow?.closest<HTMLElement>("[data-markdown-table-frame]");
+    const anchor = foldAnchor(frame ?? block);
+    if (frame === undefined && !anchor.hasAttribute(OUTLINE_HIDDEN_ATTR)) {
+      offsets.set(blockId, anchor.getBoundingClientRect().top - rootTop);
       continue;
     }
     let top = foldTops.get(anchor);

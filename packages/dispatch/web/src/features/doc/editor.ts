@@ -1,5 +1,6 @@
 import type {
   AnchoredBlock,
+  AnchoredBlockHost,
   AskStateOf,
   CreateProofEditorOptions,
   ProofEditorConstruction,
@@ -66,6 +67,30 @@ export const createEditor: CreateEditor = async (root, options) => {
         import("@legion/proof-editor/style.css"),
       ])
     );
+  const anchor = options.anchoredBlock;
+  let tableAnchor: AnchoredBlockHost | undefined;
+  let blockAnchor: AnchoredBlockHost | undefined;
+  const tableFrames = options.tableFrames === undefined || anchor === undefined
+    ? options.tableFrames
+    : {
+        ...options.tableFrames,
+        anchor: {
+          blockId: anchor.blockId,
+          onHostChange(host: AnchoredBlockHost | undefined) {
+            tableAnchor = host;
+            anchor.onHostChange(tableAnchor ?? blockAnchor);
+          },
+        },
+      };
+  const anchoredBlock = anchor === undefined || tableFrames === undefined
+    ? anchor
+    : {
+        blockId: anchor.blockId,
+        onHostChange(host: AnchoredBlockHost | undefined) {
+          blockAnchor = host;
+          anchor.onHostChange(tableAnchor ?? blockAnchor);
+        },
+      };
   const construction = await constructProofEditor(root, {
     scrollerLabels: SCROLLER_LABELS,
     nativeLinkPath: (address) => {
@@ -78,13 +103,14 @@ export const createEditor: CreateEditor = async (root, options) => {
       return route === undefined ? undefined : buildDispatchReference(route);
     },
     ...options,
+    tableFrames,
     beforeBuild: (view) => {
       installTypedBlocks(
         view,
         options.blockSchema,
         options.onAskBlockHosts,
         options.watchPicture,
-        options.anchoredBlock,
+        anchoredBlock,
         options.askStateOf,
         options.requirementSlots,
         {
@@ -93,7 +119,8 @@ export const createEditor: CreateEditor = async (root, options) => {
             options.ydoc.on("update", listener);
             return () => options.ydoc.off("update", listener);
           },
-        }
+        },
+        tableFrames !== undefined
       );
       options.beforeBuild?.(view);
     },

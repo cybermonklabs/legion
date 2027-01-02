@@ -19,6 +19,14 @@ Its requests go to the Dispatch server, which serves its build (`packages/envoy/
   The browser does not load Zod or configure its schema compiler.
   The editor is `@legion/proof-editor`, whose live edits reach the server's document room over Hocuspocus.
 
+- Markdown tables in live and earlier document versions draw inside a scroll box owned by the proof editor's table node view.
+  Text that needs to wrap contributes at most 24 em to a column's minimum width, and header controls add their width separately.
+  Short columns keep their natural width. Wrapping columns use the remaining pane width. The table scrolls sideways in its box when its minimum widths exceed that space.
+  The node views supply toolbar and header slots for the shared search field, column filters and chips.
+  The authenticated app keeps each table's view in memory across editor remounts. The first press on Sort or Search and filter loads its row model.
+  With a view active, the editor preserves the source rows in document order, refuses local changes to the table and draws the matching rows in a separate body.
+  The same body supplies the rows for clipboard copy.
+
 - The edits a browser saved of a document and cannot send are kept until the person discards them: no page deletes such a row.
   A row is kept when its document is gone (the by-id text read answers `404 ARTIFACT_TEXT_NOT_FOUND`, or `404 ARTIFACT_NOT_FOUND` from a server of a build before that code) or deleted (`410 ARTIFACT_DELETED`), when it was stamped below the document's count of deletes, and when it parks on a writable restore.
   `features/kept-edits/` shows them, by artifact id, at `/unsent-edits`, which the Inbox's line, a document's connection dot and a document address's not-found branch open.

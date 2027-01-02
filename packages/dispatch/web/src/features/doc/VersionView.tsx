@@ -27,6 +27,7 @@ import { classifyIssueQueryParagraph, DocumentParagraphs } from "./document-para
 import { type DocumentQuoteReply, documentQuoteKey } from "./document-quote";
 import { DocumentReferences } from "./document-references";
 import { createDoc, type EditorHandle } from "./editor";
+import { useEditorTableFrames } from "./editor-table-frames";
 import { useFollowedHash } from "./followed-hash";
 import type { Highlight } from "./highlight";
 import { embedHighlight } from "./highlight";
@@ -94,6 +95,11 @@ export function VersionView({
   const tree = (isText(versionQuery.data) ? versionQuery.data.markdown_tree : undefined) as
     | DocumentJSON
     | undefined;
+  const { openTableFrames, tableControls } = useEditorTableFrames(
+    artifactId,
+    version,
+    tree !== undefined
+  );
   const markdown = isText(versionQuery.data) ? versionQuery.data.markdown : undefined;
   const textSource = useMemo(() => documentSourceOf(artifactId, issueKey), [artifactId, issueKey]);
   const openLink = useLinkOpener();
@@ -144,6 +150,7 @@ export function VersionView({
         openLink,
         onDefine: definable ? define : undefined,
         onQuoteReply,
+        tableFrames: openTableFrames(),
         user: { color: colorForLogin(login), name: login },
         watchPicture: (route, onPicture) => watchPicturePath(queryClient, route, onPicture),
         ydoc: doc,
@@ -206,6 +213,7 @@ export function VersionView({
     markdown,
     onQuoteReply,
     openLink,
+    openTableFrames,
     queryClient,
     tree,
   ]);
@@ -261,6 +269,7 @@ export function VersionView({
         <div ref={root} />
         {}
         <ReadTogether waiting={renderError === undefined}>
+          {tableControls}
           <DocumentReferences editor={editorHandle} source={textSource} />
           <DocumentParagraphs
             classifier={classifyIssueQueryParagraph}

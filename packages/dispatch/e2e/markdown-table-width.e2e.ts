@@ -295,3 +295,121 @@ test("the wide-table reading names a table that spills onto the page and a table
     crushed.join("; ")
   ).not.toEqual([]);
 });
+
+const TWO_COLUMN_HEADINGS = ["Workstream", "What changed"];
+const NARROW_HEADINGS = ["One", "Two", "Three"];
+const FITTING_HEADINGS = ["Check", "Who holds it", "What the check found"];
+const SPANNING_PROSE = "Read the release notes before sending the results to the reviewers. "
+  .repeat(11)
+  .trim();
+const WIDE_TABLES = [
+  {
+    headings: TWO_COLUMN_HEADINGS,
+    layout: "frame",
+    rows: [
+      ["**Dispatch**", SPANNING_PROSE],
+      ["**Serving**", SPANNING_PROSE],
+    ],
+  },
+  { headings: NARROW_HEADINGS, layout: "one line", rows: [["alpha", "beta", "gamma"]] },
+  { headings: WIDE_HEADINGS, layout: "scroll", rows: [WIDE_HEADINGS.map(() => SPANNING_PROSE)] },
+  {
+    headings: FITTING_HEADINGS,
+    layout: "frame",
+    rows: [
+      ["Cache", "The release team holds it", SPANNING_PROSE],
+      ["Gate", "The gate keepers hold it", SPANNING_PROSE],
+    ],
+  },
+] as const;
+
+async function readDocumentTableLayout(table: Locator) {
+  return table.evaluate(async (element) => {
+    await document.fonts.ready;
+    const scroller = element.closest<HTMLElement>("[data-markdown-table-scroll]");
+    if (scroller === null) throw new Error("The table has no scroll box");
+    const columns = Array.from(element.querySelectorAll("th"), (header, index) => {
+      const cells = [header, ...element.querySelectorAll(`tr > td:nth-child(${index + 1})`)];
+      const box = header.getBoundingClientRect();
+      const contributions = cells.map((cell) => {
+        const paragraph = cell.querySelector("p");
+        if (paragraph === null) throw new Error("The column has a cell without a paragraph");
+        const style = getComputedStyle(paragraph);
+        const probe = paragraph.cloneNode(true) as HTMLElement;
+        probe.style.cssText = `position:absolute;visibility:hidden;white-space:nowrap;font:${style.font};letter-spacing:${style.letterSpacing};word-spacing:${style.wordSpacing};width:max-content;min-width:0;max-width:none;`;
+        document.body.append(probe);
+        const text = probe.getBoundingClientRect().width;
+        probe.remove();
+        const limit = 24 * Number.parseFloat(style.fontSize);
+        const control = cell.querySelector("[data-markdown-table-header-controls]");
+        const controls =
+          control === null
+            ? 0
+            : control.getBoundingClientRect().width +
+              (Number.parseFloat(getComputedStyle(control.parentElement ?? cell).columnGap) || 0);
+        const cellStyle = getComputedStyle(cell);
+        const space =
+          Number.parseFloat(cellStyle.paddingLeft) +
+          Number.parseFloat(cellStyle.paddingRight) +
+          (Number.parseFloat(cellStyle.borderLeftWidth) +
+            Number.parseFloat(cellStyle.borderRightWidth)) /
+            2;
+        return { controls, limit, space, text };
+      });
+      return { contributions, width: box.width };
+    });
+    return {
+      columns,
+      frame: scroller.clientWidth,
+      page: { client: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth },
+      scroll: scroller.scrollWidth,
+      width: element.getBoundingClientRect().width,
+    };
+  });
+}
+
+// SLOW(>=2s): opens the four stored width fixtures and measures their laid-out columns and scroll boxes.
+test("a document table keeps the four pane-filling layouts with header controls @webkit @firefox", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: `Table width cases.\n\n${WIDE_TABLES.map(({ headings, rows }) => markdownTable(headings, rows)).join("\n\n")}`,
+    title: "Four table layouts",
+  });
+  await openSpec(page, issue.key, "Table width cases.");
+  const tables = documentEditor(page).locator("table");
+  await expect(tables).toHaveCount(WIDE_TABLES.length);
+  for (const [index, fixture] of WIDE_TABLES.entries()) {
+    const table = tables.nth(index);
+    await expect(table.locator("th")).toHaveText(fixture.headings);
+    const reading = await readDocumentTableLayout(table);
+    const where = `document fixture ${index + 1}`;
+    expect(reading.columns, where).toHaveLength(fixture.headings.length);
+    expect(reading.page.scroll, where).toBeLessThanOrEqual(reading.page.client);
+    const actual =
+      reading.scroll > reading.frame + 1
+        ? "scroll"
+        : Math.abs(reading.width - reading.frame) <= 2
+          ? "frame"
+          : "one line";
+    expect(actual, JSON.stringify(reading)).toBe(fixture.layout);
+    for (const { contributions, width } of reading.columns) {
+      expect(contributions.length, where).toBeGreaterThan(1);
+      const minimum = Math.max(
+        ...contributions.map(({ limit, text, controls, space }) => Math.min(limit, text) + controls + space)
+      );
+      expect(width, where).toBeGreaterThanOrEqual(minimum - 2);
+    }
+    if (index === 0) {
+      const [names, words] = reading.columns;
+      const natural = Math.max(
+        ...names.contributions.map(({ text, controls, space }) => text + controls + space)
+      );
+      expect(Math.abs(names.width - natural), where).toBeLessThanOrEqual(2);
+      expect(words.width, where).toBeGreaterThan(words.contributions[1].limit + words.contributions[1].space);
+    }
+  }
+});

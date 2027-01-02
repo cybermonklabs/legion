@@ -215,6 +215,8 @@ import {
   withNullAlignmentsAsNone,
 } from "./table-cell-alignment";
 import { proofTableEditingPlugin } from "./table-editing";
+import { hasFrozenTables } from "./table-frame-protection";
+import { shownTableAnchor, type TableFrameOptions, tableFramesPlugin } from "./table-frames";
 import { tableMenuPlugin } from "./table-menu";
 import { relaxTableContentCheck, tableRepairPlugin } from "./table-repair";
 import { taskFormCommentPlugin } from "./task-form-comment-plugin";
@@ -293,6 +295,7 @@ export type {
   ReferenceTarget,
 } from "./reference-titles";
 export type { ScrollerLabels } from "./scroller-names";
+export type { EditorTableFrame, TableFrameOptions } from "./table-frames";
 export type {
   TypedBlockAttributes,
   TypedBlockAttributeValue,
@@ -347,6 +350,7 @@ export interface CreateProofEditorOptions {
   betweenBatches?: (batchesDone: number) => Promise<void>;
   proofMarks?: boolean;
   scrollerLabels?: ScrollerLabels;
+  tableFrames?: TableFrameOptions;
   firstTextTiming?: string;
   onFirstText?: (hasWords: boolean) => void;
 }
@@ -573,6 +577,11 @@ async function theConstruction(
     .use(linkSchema)
     .use(commonmarkPreset)
     .use(linkedImageSchemas(opts.nativeLinkPath))
+    .use(
+      opts.tableFrames === undefined
+        ? []
+        : tableFramesPlugin(opts.tableFrames, opts.scrollerLabels?.table)
+    )
     .use(clipboardPastePlugin)
     .use(
       gfmPreset.map((plugin) =>
@@ -647,7 +656,7 @@ async function theConstruction(
     .use(mermaidCodeBlockPlugin(opts.drawMermaid, opts.scrollerLabels))
     .use(codeHighlightingPlugin(opts.highlightCode))
     .use(copySelectionPlugin)
-    .use(scrollerNamesPlugin(opts.scrollerLabels))
+    .use(opts.tableFrames === undefined ? scrollerNamesPlugin(opts.scrollerLabels) : [])
     .use(firstTextTimingPlugin(opts.firstTextTiming, opts.onFirstText))
     .use(linkPreviewsPlugin(opts.drawLinkPreview))
     .use(marksPlugins)
@@ -811,10 +820,14 @@ async function theConstruction(
     markOffsets(): Map<string, number> {
       const offsets = new Map<string, number>();
       const rootTop = root.getBoundingClientRect().top;
+      const projected = hasFrozenTables(view);
       for (const span of view.dom.querySelectorAll<HTMLElement>("[data-id]")) {
         const id = span.dataset.id;
-        if (id && !offsets.has(id))
-          offsets.set(id, foldAnchor(span).getBoundingClientRect().top - rootTop);
+        if (id && !offsets.has(id)) {
+          const folded = foldAnchor(span);
+          const anchor = projected ? shownTableAnchor(folded) : folded;
+          offsets.set(id, anchor.getBoundingClientRect().top - rootTop);
+        }
       }
       return offsets;
     },

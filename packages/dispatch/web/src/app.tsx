@@ -43,6 +43,7 @@ import { type SignedInUser, userAgentStateQuery, whoAmIQuery } from "./api/queri
 import { askSignInAgain, removeReaderReads } from "./api/query-client";
 import { backgroundRead, readingAs, sameRead } from "./api/read-purpose";
 import { armHandOff, endPressOnLeaving } from "./components/focus-place";
+import { MarkdownTableViewsProvider } from "./components/markdown-table-state";
 import { armBarFor } from "./components/narrow-bar";
 import { loadPanelParts } from "./components/panel-parts-store";
 import {
@@ -1160,7 +1161,9 @@ function AuthenticatedApp({ user }: { user: SignedInUser }): ReactNode {
       ) : null}
       <TextAskCard.Provider value={TextAskBlockCard}>
         <StandaloneParagraphClassifier.Provider value={classifyDocumentParagraph}>
-          <AppShell user={user} />
+          <MarkdownTableViewsProvider key={login}>
+            <AppShell user={user} />
+          </MarkdownTableViewsProvider>
         </StandaloneParagraphClassifier.Provider>
       </TextAskCard.Provider>
     </KeymapProvider>
