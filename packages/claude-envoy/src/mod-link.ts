@@ -75,6 +75,7 @@ export class ModRequestNotSentError extends Error {
 
 interface ModRequestOptions {
   readonly timeoutMs?: number
+  readonly sessionId?: string | undefined
   readonly isStillAtWork?: () => Promise<boolean>
   readonly taken?: (olderEnds: number) => void
   readonly takenBy?: (holder: ModHolder) => void
@@ -112,7 +113,7 @@ interface PendingRequest {
   readonly call: ModCallName
   readonly settle: PromiseWithResolvers<ModResultValue>
   readonly options: ModRequestOptions
-  readonly timer: ReturnType<typeof setTimeout>
+  timer: ReturnType<typeof setTimeout>
   taker?: ModHolder
 }
 
@@ -737,10 +738,11 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
       if (present === undefined) {
         return Promise.reject(new ModRequestNotSentError("this session has no link to Claude Code"))
       }
-      const { timeoutMs = MOD_REQUEST_TIMEOUT_MS } = requestOptions
+      const { sessionId, timeoutMs = MOD_REQUEST_TIMEOUT_MS } = requestOptions
       const id = randomUUID()
       const settle = Promise.withResolvers<ModResultValue>()
-      const request = { id, call, args } as ModRequest
+      const named = sessionId === undefined ? {} : { sessionId }
+      const request = { id, call, args, ...named } as ModRequest
       const reachesLimit = async (): Promise<void> => {
         const waiting = queued.indexOf(request)
         if (waiting !== -1) {
@@ -753,14 +755,22 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
           )
           return
         }
-        if ((await requestOptions.isStillAtWork?.()) === true || !pending.delete(id)) return
+        if ((await requestOptions.isStillAtWork?.()) === true) {
+          const open = pending.get(id)
+          if (open !== undefined) open.timer = limit()
+          return
+        }
+        if (!pending.delete(id)) return
         settle.reject(
           new ModRequestLateError(`the mod did not answer ${call} within ${timeoutMs} ms`),
         )
       }
-      const timer = setTimeout(() => void reachesLimit(), timeoutMs)
-      timer.unref()
-      pending.set(id, { call, settle, options: requestOptions, timer })
+      const limit = (): ReturnType<typeof setTimeout> => {
+        const timer = setTimeout(() => void reachesLimit(), timeoutMs)
+        timer.unref()
+        return timer
+      }
+      pending.set(id, { call, settle, options: requestOptions, timer: limit() })
       queued.push(request)
       void look()
       return settle.promise as Promise<ModCallResults[N]>

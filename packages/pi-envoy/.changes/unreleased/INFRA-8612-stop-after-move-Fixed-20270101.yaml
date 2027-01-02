@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  In Oh My Pi, a Stop that comes soon after a session went back from Envoy's native path to the
-  relay also takes back the messages that came on the native path. Before, such a message could
-  still run after the Stop, and its person heard nothing.
-time: 2027-01-01T18:00:00Z
-custom:
-  Issue: INFRA-8612

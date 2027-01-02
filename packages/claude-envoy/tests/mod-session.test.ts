@@ -180,44 +180,43 @@ const GIVEN_UP = [
 test.each([
   ...GIVEN_UP.map((at) => ({ ...at, what: "card" })),
   ...GIVEN_UP.map((at) => ({ ...at, what: "status line" })),
-])("a $what is not shown where the mod that took it is given up $when, and the next mod's $what waits on", async ({
-  what,
-  isUnanswered,
-  isLeft,
-}) => {
-  const seat = createModSeat(() => session.modGivenUp())
-  let asked = 0
-  const session: ModSession = modSession({
-    link: {
-      connected: () => true,
-      async request(_call, _args, options) {
-        asked += 1
-        options?.taken?.(0)
-        options?.takenBy?.(seat.holder)
-        if (isUnanswered && asked === 1) seat.givesUp()
-        return { as: "row", uuid: `row-${asked}`, waits: true } as never
+])(
+  "a $what is not shown where the mod that took it is given up $when, and the next mod's $what waits on",
+  async ({ what, isUnanswered, isLeft }) => {
+    const seat = createModSeat(() => session.modGivenUp())
+    let asked = 0
+    const session: ModSession = modSession({
+      link: {
+        connected: () => true,
+        async request(_call, _args, options) {
+          asked += 1
+          options?.taken?.(0)
+          options?.takenBy?.(seat.holder)
+          if (isUnanswered && asked === 1) seat.givesUp()
+          return { as: "row", uuid: `row-${asked}`, waits: true } as never
+        },
       },
-    },
-    warn: () => undefined,
-  })
-  const ends: unknown[] = []
-  const shows = async (eventId: string): Promise<void> => {
-    const { end } =
-      what === "card"
-        ? await session.show({ content: BLOCKS, eventId, text: CARD })
-        : await session.showLine(eventId)
-    end?.then(
-      (taken) => ends.push(taken),
-      (error: unknown) => ends.push(error),
-    )
-  }
-  await shows(EVENT)
-  if (isLeft) session.observe({ kind: "session-end", reason: "clear" })
-  if (!isUnanswered) seat.givesUp()
-  await shows("evt-43")
-  await settled()
-  expect(ends).toEqual([expect.any(ModRequestGoneError)])
-})
+      warn: () => undefined,
+    })
+    const ends: unknown[] = []
+    const shows = async (eventId: string): Promise<void> => {
+      const { end } =
+        what === "card"
+          ? await session.show({ content: BLOCKS, eventId, text: CARD })
+          : await session.showLine(eventId)
+      end?.then(
+        (taken) => ends.push(taken),
+        (error: unknown) => ends.push(error),
+      )
+    }
+    await shows(EVENT)
+    if (isLeft) session.observe({ kind: "session-end", reason: "clear" })
+    if (!isUnanswered) seat.givesUp()
+    await shows("evt-43")
+    await settled()
+    expect(ends).toEqual([expect.any(ModRequestGoneError)])
+  },
+)
 
 test("a person's message answers with the row an append wrote, and with none for a prompt", async () => {
   const stored = driven(() => ({ as: "row", uuid: "row-person" }))
@@ -546,6 +545,58 @@ test.each(["card", "person's message"] as const)(
     }).toEqual({ after: ["taken", "never"], before: ["taken", "never"] })
   },
 )
+
+test.each([
+  { sentTo: "the session that ends", session: "session-a", ended: "never" },
+  { sentTo: "the session after it", session: "session-b", ended: "taken" },
+  { sentTo: "an id set by hand", session: "qa", followsSessionId: false, ended: "never" },
+])("the end of a session leaves only its own cards behind: $sentTo", async (row) => {
+  const session = modSession({
+    link: {
+      connected: () => true,
+      async request(_call, _args, requestOptions) {
+        requestOptions?.taken?.(0)
+        return { as: "row", uuid: "row-1", waits: true } as never
+      },
+    },
+    sessionId: () => row.session,
+    followsSessionId: row.followsSessionId ?? true,
+    warn: () => undefined,
+  })
+  session.observe({
+    claudeVersion: "2.1.355",
+    interactive: true,
+    kind: "hello",
+    sessionId: "session-a",
+  })
+  const { end } = await session.show({ content: BLOCKS, text: CARD })
+  session.observe({ kind: "session-end", reason: "clear" })
+  session.observe({ kind: "session-id", sessionId: "session-b" })
+  session.observe({ kind: "rows-read", uuids: ["row-1"] })
+  expect(await Promise.race([end, settled().then(() => "never")])).toBe(row.ended)
+})
+
+test.each([
+  { id: "Claude Code's own", followsSessionId: true, named: "session-a" },
+  { id: "one set by hand", followsSessionId: false, named: undefined },
+])("a command and a side question name their session only by $id", async (row) => {
+  const names: (string | undefined)[] = []
+  const session = modSession({
+    link: {
+      connected: () => true,
+      async request(_call, _args, requestOptions) {
+        names.push(requestOptions?.sessionId)
+        return { isAnswered: true, text: "done" } as never
+      },
+    },
+    sessionId: () => "session-a",
+    followsSessionId: row.followsSessionId,
+    warn: () => undefined,
+  })
+  await session.runCommand("cost", "")
+  await session.fork("Which day is it?")
+  expect(names).toEqual([row.named, row.named])
+})
 
 test("a card ends as withdrawn once the mod says that it took the card back, and waits on after any other answer", async () => {
   const ends: ModCallResults["session.take-back"]["end"][] = ["not-known", "seen", "withdrawn"]

@@ -150,6 +150,7 @@ export interface ModSessionOptions {
   readonly link: Pick<ModLink, "request" | "connected">
   readonly pane?: TmuxPaneInput
   readonly sessionId?: () => string
+  readonly followsSessionId?: boolean
   readonly warn: (text: string) => void
   readonly commandOutputMs?: number
   readonly commandEchoMs?: number
@@ -207,6 +208,7 @@ interface WrittenMessage {
 interface OpenMessage {
   readonly name: string | undefined
   readonly messageId?: string
+  readonly sessionId?: string
   token?: string
   row?: string
   endsBefore?: number
@@ -427,15 +429,26 @@ export function modSession(options: ModSessionOptions): ModSession {
   }
 
   let endsSeen = 0
+  let namedSession: string | undefined
+  const claudeSession = (sessionId = options.sessionId?.()): string | undefined =>
+    options.followsSessionId === false ? undefined : sessionId
+  const isOfOther = ({ sessionId }: OpenMessage): boolean =>
+    sessionId !== undefined && namedSession !== undefined && sessionId !== namedSession
   const open = new Set<OpenMessage>()
   const left = new Set<OpenMessage>()
   const endedRows = new Map<string, RowEnd>()
 
-  const opened = (name: string | undefined, messageId?: string): OpenMessage => {
+  const opened = (
+    name: string | undefined,
+    messageId?: string,
+    addressed?: string,
+  ): OpenMessage => {
+    const sessionId = claudeSession(addressed)
     const message: OpenMessage = {
       end: Promise.withResolvers<MessageEnd>(),
       name,
       ...(messageId === undefined ? {} : { messageId }),
+      ...(sessionId === undefined ? {} : { sessionId }),
     }
     open.add(message)
     return message
@@ -471,11 +484,12 @@ export function modSession(options: ModSessionOptions): ModSession {
   }
 
   const observeEnds = (event: ModEvent): void => {
+    if (event.kind === "hello" || event.kind === "session-id") namedSession = event.sessionId
     if (event.kind === "session-end") {
       endsSeen += 1
       for (const message of open) {
         const { endsBefore } = message
-        if (endsBefore === undefined || endsBefore >= endsSeen) continue
+        if (endsBefore === undefined || endsBefore >= endsSeen || isOfOther(message)) continue
         open.delete(message)
         left.add(message)
       }
@@ -545,6 +559,7 @@ export function modSession(options: ModSessionOptions): ModSession {
       ...(sessionId === undefined ? {} : { sessionId }),
     }
     const late = Promise.withResolvers<undefined>()
+    let wasAtWork = false
     const isStillAtWork = async (): Promise<boolean> => {
       const isRecorded = recordName !== undefined || attributionToken !== undefined
       if (name === undefined || !isRecorded) return false
@@ -553,9 +568,10 @@ export function modSession(options: ModSessionOptions): ModSession {
         ...(messageId === undefined ? {} : { messageId }),
         ...addressed,
         forRepeat: true,
-      }).catch(() => "not-known" as const)
+      }).catch(() => (wasAtWork ? "seen" : "not-known"))
       if (end === "seen") late.resolve(undefined)
-      return end === "seen"
+      wasAtWork = end === "seen"
+      return wasAtWork
     }
     const answered = link.request(
       "session.message",
@@ -715,7 +731,7 @@ export function modSession(options: ModSessionOptions): ModSession {
       const as =
         answer.as === "row" ? { as: "row" as const, uuid: answer.uuid } : { as: "prompt" as const }
       if (answer.waits !== true) return as
-      card = opened(eventId ?? recordName)
+      card = opened(eventId ?? recordName, undefined, input.sessionId)
       card.endsBefore = endsBefore
       if (taker !== undefined) card.taker = taker
       if (answer.as === "row") waitForRow(card, answer.uuid)
@@ -762,7 +778,7 @@ export function modSession(options: ModSessionOptions): ModSession {
       })
       if (answer.deny !== undefined) throw new Error(`the session refused a line: ${answer.deny}`)
       if (answer.waits !== true) return {}
-      line = opened(recordName)
+      line = opened(recordName, undefined, sessionId)
       line.endsBefore = endsBefore
       if (taker !== undefined) line.taker = taker
       if (answer.as === "row") waitForRow(line, answer.uuid)
@@ -803,7 +819,7 @@ export function modSession(options: ModSessionOptions): ModSession {
     async deliver(input) {
       const { text, messageId, attempt, content, eventId, attribute, failed, recordRecovered } =
         input
-      const message = opened(eventId, messageId)
+      const message = opened(eventId, messageId, input.sessionId)
       const token =
         attribute &&
         attributed({
@@ -920,7 +936,7 @@ export function modSession(options: ModSessionOptions): ModSession {
         let result = await link.request(
           "command.run",
           { command, ...(args === "" ? {} : { args }), token: run.token },
-          { timeoutMs: COMMAND_TIMEOUT_MS },
+          { sessionId: claudeSession(), timeoutMs: COMMAND_TIMEOUT_MS },
         )
         if (result.stopped === true) {
           if (dispatchLine === undefined || options.pane === undefined)
@@ -946,7 +962,11 @@ export function modSession(options: ModSessionOptions): ModSession {
     },
     async fork(prompt) {
       const result = await link
-        .request("model.fork", { prompt }, { timeoutMs: FORK_TIMEOUT_MS })
+        .request(
+          "model.fork",
+          { prompt },
+          { sessionId: claudeSession(), timeoutMs: FORK_TIMEOUT_MS },
+        )
         .catch((error: unknown) => {
           const isLate = error instanceof ModRequestLateError
           if (!isLate && !(error instanceof ModRequestGoneError)) throw error

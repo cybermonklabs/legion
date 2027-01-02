@@ -937,7 +937,6 @@ interface PersonEntry {
   readonly delivery: DispatchDelivery
   readonly recipient: string
   readonly open: () => boolean
-  readonly isOnNative: () => boolean
   readonly holds: Set<Promise<void>>
   readonly stopped: PromiseWithResolvers<"withdrawn" | "not-known">
   readonly withdrawnInputs: PromiseWithResolvers<readonly string[]>
@@ -985,7 +984,6 @@ export interface ClaudeRecordDelivery extends ChannelDeliveryPath {
   ): Promise<boolean>
   showOwed(): Promise<void>
   savedWithdrawals(withdrawn: readonly string[]): Promise<readonly string[]>
-  newestOf(withdrawn: readonly DispatchDelivery[]): Promise<readonly string[]>
   listed(rendered: RenderInboundResult, identity: HandledIdentity, now: number): void
 }
 
@@ -1098,7 +1096,6 @@ export function createClaudeRecordDelivery(
               delivery: candidate,
               recipient,
               open: lifetime.isOpen,
-              isOnNative: () => input.endsOnNative?.(identity) !== undefined,
               holds: new Set(),
               stopped: Promise.withResolvers(),
               withdrawnInputs: Promise.withResolvers(),
@@ -1767,7 +1764,7 @@ export function createClaudeRecordDelivery(
       madeSinceStop.clear()
       const hold = Promise.withResolvers<void>()
       const captured = [...people].filter(
-        (entry) => entry.recipient === input.identity.id && entry.open() && !entry.isOnNative(),
+        (entry) => entry.recipient === input.identity.id && entry.open(),
       )
       const waiting = captured.filter((entry) => entry.state === "waiting")
       for (const entry of waiting) entry.holds.add(hold.promise)
@@ -1817,7 +1814,6 @@ export function createClaudeRecordDelivery(
       const pending = new Set<PersonEntry>()
       const saves = [...people].flatMap((entry) => {
         if (!named.has(entry.id) || entry.saved === undefined || isSinceStop(entry)) return []
-        if (entry.state === "waiting") return []
         if (entry.isHandedCard) {
           entry.mayHaveIt()
           return []
@@ -1865,12 +1861,6 @@ export function createClaudeRecordDelivery(
         )
       }
       return answer
-    },
-
-    async newestOf(withdrawn) {
-      const view = withdrawn.length === 0 ? undefined : await input.runtime()?.read()
-      if (view === undefined) return []
-      return withdrawn.flatMap(({ id, attempt }) => (isNewest(view, id, attempt) ? [id] : []))
     },
 
     async notice(content, addressed, identity, session = input.identity.id) {
