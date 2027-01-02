@@ -31,12 +31,6 @@ const lensChainDepth = 50
 
 const lensReadBatch = lensChainDepth + 1
 
-var lensStandsOnKinds = append([]string{
-	graphstore.KindIssue, graphstore.KindArtifact, refs.BlockNodeKind, refs.ResultNodeKind,
-	string(refs.ItemAsk), refs.ItemAsk.BlockKind(), string(refs.ItemComment), refs.ItemComment.BlockKind(),
-	string(refs.ItemMessage), refs.ItemMessage.BlockKind(),
-}, refs.StandingKinds()...)
-
 type lensesQuery struct {
 	On string `query:"on"`
 }
@@ -500,7 +494,7 @@ func readLenses(ctx context.Context, q store.Queryer, who model.Actor, address s
 	ctx = refs.WithResultNodes(ctx)
 	notFound := core.Errorf(apicode.NotFound, "no node %q", address)
 	kind, id, ok := graphkit.DecodeNodeAddress(address)
-	if !ok || !slices.Contains(lensStandsOnKinds, kind) || (wholeChain && kind != graphstore.KindLens) {
+	if !ok || !slices.Contains(graphkit.LensStandsOnKinds, kind) || (wholeChain && kind != graphstore.KindLens) {
 		return nodeLenses{}, notFound
 	}
 	node, found, err := lensReadNode(ctx, q, who, kind, id, address)

@@ -355,7 +355,7 @@ func ParseRequestRef(raw string, origins text.Origins) (text.Ref, error) {
 		if pinsAMessageBlock(raw, origins) {
 			return text.Ref{}, core.Errorf(apicode.InvalidReference, "%q pins a block of a message, which records no revisions; name the block without @v<N>", raw)
 		}
-		return text.Ref{}, core.Errorf(apicode.InvalidReference, "%q is not a dispatch:// reference to an issue, document, block, ask, comment, message, component, interaction, lens, lens finding, risk, constraint, or lens kind", raw)
+		return text.Ref{}, core.Errorf(apicode.InvalidReference, "%q is not a dispatch:// reference to an issue, document, block, ask, comment, message, component, interaction, lens, lens finding, risk, constraint, requirement, check, or lens kind", raw)
 	}
 	if _, stored := refs.TargetOf(ref); !stored {
 		return text.Ref{}, core.Errorf(apicode.InvalidReference, "%q names a %s, which the reference graph holds no node for", raw, ref.Kind)

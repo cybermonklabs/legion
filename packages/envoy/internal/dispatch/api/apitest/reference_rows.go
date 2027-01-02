@@ -14,8 +14,8 @@ func ReferenceRowsEdgeKinds() []string {
 }
 
 var ReferenceRowsNodeKinds = []string{
-	"artifact", "ask", "ask_block", "block", "comment", "comment_block", "component", "constraint", "interaction", "issue", "lens",
-	"lens_block", "lens_kind", "message", "message_block", "page", "person", "result", "risk", "role", "session",
+	"artifact", "ask", "ask_block", "block", "check", "comment", "comment_block", "component", "constraint", "interaction", "issue",
+	"lens", "lens_block", "lens_kind", "message", "message_block", "page", "person", "requirement", "result", "risk", "role", "session",
 }
 
 func ReferenceRowsQuery(reference, surface string) url.Values {

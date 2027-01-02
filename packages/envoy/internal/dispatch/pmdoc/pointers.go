@@ -95,6 +95,9 @@ func blockPointers(tree *Node, includeIssueNeeds bool) []BlockPointer {
 				if !canonical && includeIssueNeeds && outsideTree {
 					target, canonical = issuePlanNeedTarget(ref)
 				}
+				if !canonical && !includeIssueNeeds && planServesAttribute(node.Type, name) {
+					target, canonical = requirementNodeTarget(ref)
+				}
 				if !canonical {
 					continue
 				}
@@ -129,6 +132,14 @@ func RequirementNodeID(value string) (string, bool) {
 	id, addressed := strings.CutPrefix(value, requirementNodeAddress)
 	parsed, err := uuid.Parse(id)
 	return id, addressed && err == nil && parsed.String() == id
+}
+
+func requirementNodeTarget(value string) (text.Ref, bool) {
+	id, ok := RequirementNodeID(value)
+	if !ok {
+		return text.Ref{}, false
+	}
+	return text.Ref{Kind: "requirement", ID: id}, true
 }
 
 // ParseTypedBlockPointerValue reads raw as the block[] attribute name of a typed block of blockType

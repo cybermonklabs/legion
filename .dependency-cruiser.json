@@ -82,6 +82,7 @@
           "^packages/dispatch/web/src/features/conversation-tree/ConversationTreeTab\\.tsx$",
           "^packages/dispatch/web/src/features/conversation-tree/TreeViewTab\\.tsx$",
           "^packages/dispatch/web/src/features/conversation-tree/kept-lines\\.ts$",
+          "^packages/dispatch/web/src/features/conversation-tree/row-id\\.ts$",
           "^packages/dispatch/web/src/features/conversation-tree/row-name\\.ts$",
           "^packages/dispatch/web/src/features/conversation-tree/tree-here\\.ts$",
           "^packages/dispatch/web/src/features/conversation-tree/tree-text-writes\\.ts$",

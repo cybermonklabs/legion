@@ -17,6 +17,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
+var LensStandsOnKinds = append([]string{
+	graphstore.KindIssue, graphstore.KindArtifact, refs.BlockNodeKind, refs.ResultNodeKind,
+	string(refs.ItemAsk), refs.ItemAsk.BlockKind(), string(refs.ItemComment), refs.ItemComment.BlockKind(),
+	string(refs.ItemMessage), refs.ItemMessage.BlockKind(),
+}, refs.StandingKinds()...)
+
 func NodeNotFound(key, id string) error {
 	return core.Errorf(apicode.NotFound, "no node %q under %s", id, key)
 }

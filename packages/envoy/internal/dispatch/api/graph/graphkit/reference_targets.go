@@ -96,7 +96,7 @@ func (s *Server) ReferenceTargets(ctx context.Context, caller, who model.Actor, 
 			answer := &answers[index]
 			answer.Name, answer.Status, answer.Gone = name.Name, name.Status, name.Gone
 			answer.EditedAt, answer.DeletedAt, answer.DeletedBy = name.EditedAt, name.DeletedAt, name.DeletedBy
-			answer.Author, answer.AskPart, answer.DocumentName = name.Author, name.AskPart, name.DocumentName
+			answer.Author, answer.AskPart, answer.DocumentName, answer.Issue = name.Author, name.AskPart, name.DocumentName, name.Issue
 			pieces[index] = name.Piece
 			continue
 		}
@@ -161,6 +161,7 @@ func (s *Server) namePinnedDocumentBlock(ctx context.Context, who model.Actor, t
 var nameTreeKinds = []string{
 	graphstore.KindAsk, graphstore.KindComment, graphstore.KindMessage, refs.ResultNodeKind,
 	graphstore.KindInteraction, graphstore.KindLens, graphstore.KindRisk, graphstore.KindConstraint, graphstore.KindLensKind,
+	graphstore.KindRequirement, graphstore.KindCheck,
 }
 
 func referenceTargetNameTrees(answers []displaymodel.ReferenceTarget, pieces []bool, trees bool) {

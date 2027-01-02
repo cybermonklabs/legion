@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/google/uuid"
 
@@ -176,6 +177,9 @@ type lensInvocation struct {
 }
 
 func ReadLensInvocation(ctx context.Context, q store.Queryer, reader model.Actor, key string, input LensInvocationInput) (lensInvocation, error) {
+	if kind, _, _ := graphkit.DecodeNodeAddress(input.On); !slices.Contains(graphkit.LensStandsOnKinds, kind) {
+		return lensInvocation{}, graphkit.NodeNotFound(key, input.On)
+	}
 	on, onEnd, err := findWrittenNode(ctx, q, reader, key, input.On)
 	if err != nil {
 		return lensInvocation{}, err

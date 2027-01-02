@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  A link to `dispatch://requirement/<uuid>` or `dispatch://check/<uuid>` outside the issue's
+  Conversation tree now reads as the node's first line and opens its row on the issue's Conversation
+  tab. A node that the reader cannot see, or that is deleted, reads as the words its author wrote, with
+  no link.
+time: 2027-01-02T11:41:00Z
+custom:
+  Issue: INFRA-1253

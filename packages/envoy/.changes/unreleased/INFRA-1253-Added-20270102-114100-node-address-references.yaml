@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  A comment, a message, an ask or a document that writes `dispatch://requirement/<uuid>` or
+  `dispatch://check/<uuid>` now references that node of the issue's conversation tree. The
+  requirement's or the check's "What references this row" lists the text, and
+  `GET /api/v1/references?to=` answers the node with its edges. `GET /api/v1/reference-targets`
+  names such a node by its first line and gives `issue`, the key of the issue that holds it. A plan
+  task whose `serves` names a requirement node is a `serves` edge into that node, as one that names a
+  requirement block is. A deleted node, and a node of an issue that the reader cannot see, answers as
+  an address that nobody holds. Only lower-case uuids are read, as the store writes them. Texts stored
+  before this release get their edges from one run of `dispatch rebuild-refs`.
+time: 2027-01-02T11:41:00Z
+custom:
+  Issue: INFRA-1253

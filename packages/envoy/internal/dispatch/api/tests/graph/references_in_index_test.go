@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
@@ -25,6 +26,15 @@ import (
 var tupleArmAlias = regexp.MustCompile(`^tuple(?:_\d+)?$`)
 
 const currentInIndex = "graph_tuples_current_in"
+
+const requirementCheckInIndex = "graph_tuples_requirement_check_in"
+
+func inIndexOf(kind string) string {
+	if kind == graphstore.KindRequirement || kind == graphstore.KindCheck {
+		return requirementCheckInIndex
+	}
+	return currentInIndex
+}
 
 // If this test fails because it is brittle, delete it.
 func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionIndex(t *testing.T) {
@@ -60,6 +70,7 @@ func checkEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionIndex
 		name      string
 		statement explaintest.Statement
 		filled    bool
+		index     string
 	}
 	held := map[string]string{"artifact": document, "block": block, "issue": seed.key}
 	absent := uuid.NewString()
@@ -87,7 +98,7 @@ func checkEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionIndex
 				unresolved = append(unresolved, kind)
 			case 1:
 				resolved = append(resolved, kind)
-				reads = append(reads, edgeRead{"readEdgeRows' statement as Edges sends it for the in read of " + node, statements[0], kind == "artifact"})
+				reads = append(reads, edgeRead{"readEdgeRows' statement as Edges sends it for the in read of " + node, statements[0], kind == "artifact", inIndexOf(kind)})
 			default:
 				t.Fatalf("refs.Edges sent %d statements opening with select and then refs.EdgesTag for the in read of %s, want one", len(statements), node)
 			}
@@ -117,8 +128,8 @@ func checkEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionIndex
 		}
 	})
 	reads = append(reads,
-		edgeRead{"readEdgeRows' statement as GET /api/v1/references?to= sends it for the seed's artifact " + document, route.Holding(t, "select "+refs.EdgesTag), true},
-		edgeRead{"readEdgeRows' statement as ReferencedBy sends it for the seed's artifact " + document, referencedBy.Holding(t, "select "+refs.EdgesTag), false})
+		edgeRead{"readEdgeRows' statement as GET /api/v1/references?to= sends it for the seed's artifact " + document, route.Holding(t, "select "+refs.EdgesTag), true, currentInIndex},
+		edgeRead{"readEdgeRows' statement as ReferencedBy sends it for the seed's artifact " + document, referencedBy.Holding(t, "select "+refs.EdgesTag), false, currentInIndex})
 
 	apitest.VacuumUntilAllVisible(t, seed.served, "graph_tuples")
 
@@ -139,8 +150,8 @@ func checkEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionIndex
 					continue
 				}
 				scans = append(scans, fmt.Sprintf("%s, %g rows in %g loops, %g heap fetches", node, node.Rows, node.Loops, node.HeapFetches))
-				if (node.Type == "Index Scan" || node.Type == "Index Only Scan") && node.Index == currentInIndex &&
-					explaintest.CondNamesFirstKey(node.IndexCond, keys.FirstKey(t, currentInIndex)) &&
+				if (node.Type == "Index Scan" || node.Type == "Index Only Scan") && node.Index == read.index &&
+					explaintest.CondNamesFirstKey(node.IndexCond, keys.FirstKey(t, read.index)) &&
 					explaintest.CondNamesFirstKey(node.IndexCond, "to_id") {
 					keyed++
 					walked += node.Rows * node.Loops
@@ -164,25 +175,25 @@ func checkEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionIndex
 				unkeyed = append(unkeyed, "  "+node.Alias+": "+strings.Join(described, "; "))
 			}
 			t.Logf("under %s, %s reads graph_tuples %d times in the view's tuple arms, %d of them through %s by to_kind and to_id: %s; and %d times elsewhere, unjudged: %s",
-				mode, read.name, len(scans), keyed, currentInIndex, strings.Join(scans, "; "), len(unjudged), strings.Join(unjudged, "; "))
+				mode, read.name, len(scans), keyed, read.index, strings.Join(scans, "; "), len(unjudged), strings.Join(unjudged, "; "))
 			if len(scans) == 0 {
 				t.Errorf("under %s, %s holds no scan of graph_tuples in the view's tuple arms (alias tuple)", mode, read.name)
 			}
 			if read.filled && keyed > 0 && walked == 0 {
 				t.Errorf("under %s, %s reads no tuple through %s in the view's tuple arms, so it reads an empty range of it, which says nothing of the index a read of the document's tuples takes",
-					mode, read.name, currentInIndex)
+					mode, read.name, read.index)
 			}
 			if len(unkeyed) > 0 {
 				t.Errorf("under %s, %s reads graph_tuples in the view's tuple arms otherwise than through %s by to_kind and to_id:\n%s",
-					mode, read.name, currentInIndex, strings.Join(unkeyed, "\n"))
+					mode, read.name, read.index, strings.Join(unkeyed, "\n"))
 			}
 			if len(fetching) > 0 {
 				t.Errorf("under %s, %s reads graph_tuples through %s otherwise than by an Index Only Scan that fetches no row from the table, every page of it all-visible:\n%s",
-					mode, read.name, currentInIndex, strings.Join(fetching, "\n"))
+					mode, read.name, read.index, strings.Join(fetching, "\n"))
 			}
 			if len(sorted) > 0 {
 				t.Errorf("under %s, %s sorts what it reads through %s before the tuple arm picks the newest tuple of each relation:\n%s",
-					mode, read.name, currentInIndex, strings.Join(sorted, "\n"))
+					mode, read.name, read.index, strings.Join(sorted, "\n"))
 			}
 		}
 	}

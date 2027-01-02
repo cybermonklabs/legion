@@ -319,6 +319,22 @@ func servingTask(id, serves string) string {
 	return ":::plan_task{#" + id + " serves=\"" + serves + "\"}\nDo the work.\n:::\n"
 }
 
+func TestAPlanTaskThatServesARequirementNodePointsAtTheNode(t *testing.T) {
+	t.Parallel()
+	first := strings.TrimPrefix(firstRequirementNode, "dispatch://requirement/")
+	pointers := BlockPointers(parsedPlan(t, servingTask("t1", "dispatch://CORE-1/spec#b-r1 "+firstRequirementNode)))
+	node := text.Ref{Kind: "requirement", ID: first}
+	if len(pointers) != 2 || pointers[0].Target.Kind != "block" || pointers[1].Target != node || pointers[1].Attribute != "serves" || pointers[1].Block != "t1" {
+		t.Errorf("BlockPointers of a task serving a block and a node = %+v, want the block then the node %+v, each from serves of t1", pointers, node)
+	}
+	if err := CheckBlockPointers(parsedPlan(t, servingTask("t1", firstRequirementNode)), nil, func(pointers []BlockPointer) (BlockWriting, map[string]BlockTarget, error) {
+		t.Errorf("CheckBlockPointers resolved %+v for a task serving a node alone, want no block pointer to resolve", pointers)
+		return BlockWriting{}, nil, nil
+	}); err != nil {
+		t.Errorf("CheckBlockPointers of a task serving a node alone = %v, want none", err)
+	}
+}
+
 // A write may add a requirement node to a plan task's serves in every build, with no test switch.
 // The nodes it adds are resolved once, together: a node the resolver holds is kept, and one it does
 // not hold refuses the write with the same words whatever the reason. A node the same task already

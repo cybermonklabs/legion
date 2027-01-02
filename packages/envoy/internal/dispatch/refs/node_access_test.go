@@ -57,6 +57,10 @@ const (
 	accessPublicInteraction   = "acce5500-0000-4000-8000-000000000532"
 	accessUnownedInteraction  = "acce5500-0000-4000-8000-000000000533"
 	accessReservedInteraction = "acce5500-0000-4000-8000-000000000534"
+	accessPrivateRequirement  = "acce5500-0000-4000-8000-000000000541"
+	accessPublicRequirement   = "acce5500-0000-4000-8000-000000000542"
+	accessPrivateCheck        = "acce5500-0000-4000-8000-000000000551"
+	accessPublicCheck         = "acce5500-0000-4000-8000-000000000552"
 	accessPrivateDocument     = "acce5500-0000-4000-8000-000000000601"
 	accessPublicDocument      = "acce5500-0000-4000-8000-000000000602"
 	accessConversationFile    = "acce5500-0000-4000-8000-000000000604"
@@ -159,7 +163,11 @@ func seedNodeAccess(t *testing.T, ctx context.Context, pool *store.Pool) {
 			('interaction', '` + accessPrivateInteraction + `', 'interaction', 'project', 'live', now(), ` + alice + `, 0, 'PRIV', null),
 			('interaction', '` + accessPublicInteraction + `', 'interaction', 'project', 'live', now(), ` + alice + `, 0, 'PUB', null),
 			('interaction', '` + accessUnownedInteraction + `', 'interaction', 'project', 'live', now(), ` + alice + `, 0, null, null),
-			('interaction', '` + accessReservedInteraction + `', 'interaction', 'author', 'live', now(), ` + alice + `, 0, null, null)`},
+			('interaction', '` + accessReservedInteraction + `', 'interaction', 'author', 'live', now(), ` + alice + `, 0, null, null),
+			('requirement', '` + accessPrivateRequirement + `', 'requirement', 'project', 'proposed', now(), ` + alice + `, 0, 'PRIV', null),
+			('requirement', '` + accessPublicRequirement + `', 'requirement', 'project', 'settled', now(), ` + alice + `, 0, 'PUB', null),
+			('check', '` + accessPrivateCheck + `', 'check', 'project', 'proposed', now(), ` + alice + `, 0, 'PRIV', null),
+			('check', '` + accessPublicCheck + `', 'check', 'project', 'settled', now(), ` + alice + `, 0, 'PUB', null)`},
 		{"place the sessions in their projects", `insert into session_projects (session_id, project_key) values
 			('` + accessPrivateSession + `', 'PRIV'), ('` + accessPublicSession + `', 'PUB')`},
 		{"tie the session of PRIV to alice", `insert into session_owners (session_id, login) values ('` + accessPrivateSession + `', 'alice')`},
@@ -199,6 +207,8 @@ func nodeAccessCases() []nodeAccessCase {
 		{kind: graphstore.KindPage, hidden: []string{graphstore.RolePageID(accessPrivateRole)}, readable: []string{graphstore.RolePageID(accessPublicRole)}},
 		{kind: graphstore.KindLensKind, readable: []string{"best-practice", "botec"}},
 		{kind: graphstore.KindConstraint, hidden: []string{accessPrivateConstraint}, readable: []string{accessPublicConstraint}},
+		{kind: graphstore.KindRequirement, hidden: []string{accessPrivateRequirement}, readable: []string{accessPublicRequirement}},
+		{kind: graphstore.KindCheck, hidden: []string{accessPrivateCheck}, readable: []string{accessPublicCheck}},
 		{kind: graphstore.KindLens, hidden: []string{accessPrivateLens}, readable: []string{accessPublicLens}},
 		{kind: graphstore.KindLensBlock, hidden: []string{finding(accessPrivateLens)}, readable: []string{finding(accessPublicLens)}},
 		{kind: graphstore.KindRisk, hidden: []string{accessPrivateRisk}, readable: []string{accessPublicRisk}},

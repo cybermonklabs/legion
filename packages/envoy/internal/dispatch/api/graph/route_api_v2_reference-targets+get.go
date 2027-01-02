@@ -22,7 +22,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"in place of its text (an issue's title, a document's name, an ask's question, a comment's or a message's body, "+
 			"a component's title, a block's text), gone whether nothing answers to that reference now, once an id it "+
 			"writes short is resolved, which carries no name, and status the issue's status as stored (in_progress, "+
-			"done), carried only by a member whose kind is issue and which is not gone. A member naming a comment or a "+
+			"done), carried only by a member whose kind is issue and which is not gone. A member naming a requirement or a "+
+			"check of a conversation tree that is not gone also carries issue, the key of the issue whose conversation holds it. A member naming a comment or a "+
 			"message, or a block of "+
 			"one, also carries edited_at where the post's author edited it, and deleted_at and deleted_by where its "+
 			"author deleted it: a deleted post's member is not gone and its name is \"\", and a member naming a block "+
@@ -37,7 +38,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"on each member whose kind is block: the block's whole text as the tree a reader is shown, links and references "+
 			"kept and nothing cut, a typed block's being of what stands between its opening line and its closing one, read "+
 			"by the block's kind as GET /api/v1/reference-targets reads it. A member naming an ask, a comment, a "+
-			"message, a check result, an interaction, a lens, a risk, a constraint or a lens kind that is not gone is also given name_tree, its name as the tree a reader is "+
+			"message, a check result, an interaction, a lens, a risk, a constraint, a requirement, a check or a lens kind that is not gone is also given name_tree, its name as the tree a reader is "+
 			"shown. No ref is 400 INVALID_REFERENCE, as is a "+
 			"reference the grammar cannot read, naming it, and so is a reference to a party (a person, an agent's "+
 			"session or a role), which the grammar reads but the reference graph holds no node for; any other "+

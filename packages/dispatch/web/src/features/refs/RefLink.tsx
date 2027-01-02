@@ -25,6 +25,7 @@ import {
   buildDispatchReference,
   type DispatchReferenceRoute,
   issueOfRoute,
+  isTreeNodeRoute,
   namedWithoutPage,
   nodeRouteFromHref,
   parseNodeReference,
@@ -627,10 +628,9 @@ export function collectReferenceAnchors(
     const reference = buildDispatchReference(route);
     const marked = markedStretches(anchor);
     const path = referenceHref(route);
-    const inTree =
-      (route.kind === "requirement" || route.kind === "check") &&
-      holdsTreeRow?.(reference) === true;
-    if (path === undefined && !inTree && (reads === "words" || !namedWithoutPage(route))) {
+    const treeNode = isTreeNodeRoute(route);
+    const inTree = treeNode && holdsTreeRow?.(reference) === true;
+    if (path === undefined && !treeNode && (reads === "words" || !namedWithoutPage(route))) {
       anchor.replaceWith(...anchor.childNodes);
       continue;
     }
@@ -659,6 +659,9 @@ export function collectReferenceAnchors(
         event.stopPropagation();
         anchor.click();
       });
+    } else if (path === undefined && treeNode) {
+      anchor.removeAttribute("href");
+      anchor.setAttribute("data-dispatch-ref", reference);
     } else if (path === undefined) {
       link = document.createElement("span");
       link.append(...anchor.childNodes);
