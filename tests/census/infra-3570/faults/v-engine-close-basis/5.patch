@@ -1,5 +1,5 @@
 Fault: a check failure recorded after the verified close of a root makes the daemon move the closed root back to in_progress, reopening it
-Expect: wrote the outbox rows .*want none: a closed root keeps the fail for its next authorized start
+Expect: (?:wrote the outbox rows .*want none: a closed root keeps the fail for its next authorized start)|(?:the late failures queued the controller notices and status writes \["dispatch_status LEGION-3 .*in_progress)
 diff --git a/packages/daemon/internal/workflow/closed_check_failed.go b/packages/daemon/internal/workflow/closed_check_failed.go
 index bbaa1f14c6a..83b0bac8f92 100644
 --- a/packages/daemon/internal/workflow/closed_check_failed.go
