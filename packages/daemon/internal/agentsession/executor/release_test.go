@@ -349,6 +349,24 @@ func (l *lossRefusingLog) AppendEvidence(ctx context.Context, sid uuid.UUID, rep
 	return l.pgLog.AppendEvidence(ctx, sid, reporter, ev)
 }
 
+type evidenceRefusingLog struct {
+	*pgLog
+	refuse func(event.ProcessesEnded) error
+}
+
+func (l *evidenceRefusingLog) AppendEvidence(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, ev event.Event) (int64, error) {
+	if ev.Kind == event.KindProcessesEnded {
+		body, err := event.Decode[event.ProcessesEnded](ev.Body)
+		if err != nil {
+			return 0, err
+		}
+		if err := l.refuse(body); err != nil {
+			return 0, err
+		}
+	}
+	return l.pgLog.AppendEvidence(ctx, sid, reporter, ev)
+}
+
 // A reaper that ended before the log recorded its generation lost leaves the loss owed. The next
 // generation cannot open until the loss is recorded, and then it opens as the next number.
 func TestALossTheLogRefusesIsOwedAndBlocksTheNextGeneration(t *testing.T) {
@@ -480,13 +498,17 @@ func TestADelegatedGenerationIsKeptWhileIdle(t *testing.T) {
 	}
 }
 
-func newDelegatedIdleRig(t *testing.T, root string) *idleRig {
+func newDelegatedIdleRig(t *testing.T, root string, wrap func(*pgLog) Log) *idleRig {
 	t.Helper()
 	base := newRigWithCgroup(t, root)
 	_ = base.e.Close()
 	r := &idleRig{rig: base, cgroupRoot: base.e.cfg.CgroupRoot}
 	r.evidence = EvidenceReaper
-	r.e = r.openIdle(r.log, uuid.Nil)
+	var l Log = r.log
+	if wrap != nil {
+		l = wrap(r.log)
+	}
+	r.e = r.openIdle(l, uuid.Nil)
 	return r
 }
 
@@ -533,11 +555,12 @@ func (r *idleRig) releaseRun(t *testing.T, call string, gen *generation) {
 
 func idleDelegatedGenerationsDrain(t *testing.T, root string) {
 	t.Helper()
-	r := newDelegatedIdleRig(t, root)
+	r := newDelegatedIdleRig(t, root, nil)
 	first := r.runIdle(t, "one", "sleep 0.3")
 	firstDir := r.stateDir(r.sid, first)
 	r.releaseRun(t, "one", first)
 	testwait.Eventually(t, "generation 1 to drain", func() bool { return r.drained(t, r.sid, first, firstDir) })
+	leafRemoved(t, first)
 
 	second := r.hold(t, r.sid)
 	t.Cleanup(func() { _ = endReaper(second) })
@@ -549,6 +572,9 @@ func idleDelegatedGenerationsDrain(t *testing.T, root string) {
 	r.e.releaseUse(r.sid, second)
 	r.refused(t, r.sid, "instance still holds a process")
 	r.untouched(t, "a populated", second, secondDir)
+	if !fileExists(second.instance.Path()) {
+		t.Fatalf("generation 2's cgroup leaf %s is gone while a process holds it; only a drained generation's leaf goes", second.instance.Path())
+	}
 	if again := r.runIdle(t, "two", "true"); again != second {
 		t.Fatalf("a call after the refused drain ran in generation %d; want generation 2, neither sealed nor challenged", again.number)
 	}
@@ -561,6 +587,7 @@ func idleDelegatedGenerationsDrain(t *testing.T, root string) {
 	})
 	r.releaseRun(t, "two", second)
 	testwait.Eventually(t, "generation 2 to drain once its instance is empty", func() bool { return r.drained(t, r.sid, second, secondDir) })
+	leafRemoved(t, second)
 
 	own := func(b event.ProcessesEnded) string { return b.Incarnation.Incarnation.String() }
 	ended := events(t, r.log, r.sid, event.KindProcessesEnded, own, r.e.incarnation)
@@ -584,6 +611,125 @@ func idleDelegatedGenerationsDrain(t *testing.T, root string) {
 	t.Cleanup(func() { _ = endReaper(third) })
 	if third.number != 3 || third.scope != scopeDelegated || third.cgroupID == second.cgroupID {
 		t.Fatalf("the generation after two drains is %d in scope %s, instance %d; want 3 in a new delegated instance", third.number, third.scope, third.cgroupID)
+	}
+}
+
+func leafRemoved(t *testing.T, gen *generation) {
+	t.Helper()
+	leaf := gen.instance.Path()
+	testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond,
+		fmt.Sprintf("drained generation %d's cgroup leaf %s to be removed", gen.number, leaf),
+		func() bool { return !fileExists(leaf) })
+}
+
+func failedIdleAnswerIsRetriedWhileACallWaits(t *testing.T, root string) {
+	t.Helper()
+	var refused atomic.Bool
+	failing, proceed := make(chan struct{}), make(chan struct{})
+	r := newDelegatedIdleRig(t, root, func(p *pgLog) Log {
+		return &evidenceRefusingLog{pgLog: p, refuse: func(body event.ProcessesEnded) error {
+			if body.RequestSeq != 0 || !refused.CompareAndSwap(false, true) {
+				return nil
+			}
+			close(failing)
+			<-proceed
+			return errors.New("test: the log refuses the first idle answer")
+		}}
+	})
+	var release sync.Once
+	t.Cleanup(func() { release.Do(func() { close(proceed) }) })
+
+	first := r.hold(t, r.sid)
+	t.Cleanup(func() { _ = endReaper(first) })
+	if first.scope != scopeDelegated || first.instance == nil {
+		t.Fatalf("the held generation is %+v; want a delegated one with its instance", first)
+	}
+	r.e.releaseUse(r.sid, first)
+	testwait.Receive(t, "the idle answer of generation 1 to reach the log", failing)
+
+	cmd := r.command("two", shellArgs{Command: "true"})
+	head, err := r.log.Head(testwait.Context(t), r.sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if head.OpenTurn == 0 && len(head.OpenCalls) == 0 {
+		t.Fatal("call two's plan left no turn or call open; the log-based idle check must have a reason to refuse")
+	}
+	ran := make(chan error, 1)
+	go func() { ran <- r.e.Run(testwait.Context(t), cmd) }()
+	release.Do(func() { close(proceed) })
+	if err := testwait.ReceiveWithin(t, 10*time.Second, "call two's run", "the call waited on the failed idle drain for ever", ran); err != nil {
+		t.Fatalf("run call two: %v", err)
+	}
+	if res := r.result("two"); res.Status != event.StatusOK {
+		t.Fatalf("call two did not run: %+v", res)
+	}
+	if next, err := r.e.holdGeneration(testwait.Context(t), r.sid); err == nil && next != nil {
+		t.Cleanup(func() { _ = endReaper(next) })
+	}
+
+	if started, ok := r.log.started(t, r.sid, "two"); !ok || started.Generation != first.number+1 {
+		t.Fatalf("call two started as %+v; want generation %d, after generation %d drained", started, first.number+1, first.number)
+	}
+	if got := r.recorded(t, r.sid); got.DrainedGeneration < first.number || len(got.Lost) != 0 {
+		t.Fatalf("the log records %+v; want generation %d drained and nothing lost", got, first.number)
+	}
+	key := func(b event.ProcessesEnded) string { return fmt.Sprintf("%s/%d", b.Incarnation.Incarnation, b.Generation) }
+	ended := events(t, r.log, r.sid, event.KindProcessesEnded, key, fmt.Sprintf("%s/%d", r.e.incarnation, first.number))
+	if len(ended) != 1 || ended[0].RequestSeq != 0 || ended[0].DrainID == nil {
+		t.Fatalf("the log holds the evidence %+v for generation %d; want its one idle answer", ended, first.number)
+	}
+	if reaperAlive(first) {
+		t.Fatalf("generation %d kept its reaper after its drain", first.number)
+	}
+	leafRemoved(t, first)
+}
+
+func sealedGenerationIsHiddenAfterAFailedStopReport(t *testing.T, root string) {
+	t.Helper()
+	var refusing atomic.Bool
+	refusing.Store(true)
+	r := newDelegatedIdleRig(t, root, func(p *pgLog) Log {
+		return &evidenceRefusingLog{pgLog: p, refuse: func(body event.ProcessesEnded) error {
+			if body.RequestSeq != 0 && refusing.Load() {
+				return errors.New("test: the log refuses the stop's report")
+			}
+			return nil
+		}}
+	})
+	ctx := testwait.Context(t)
+	first := r.hold(t, r.sid)
+	t.Cleanup(func() { _ = endReaper(first) })
+	if got := r.e.currentGeneration(r.sid); got != first {
+		t.Fatalf("before the stop the session's generation is %+v; want the held generation %d", got, first.number)
+	}
+
+	request := r.requestStop(t)
+	if _, err := r.e.EndProcesses(ctx, command.EndProcesses{Session: r.sid, RequestSeq: request}); err == nil {
+		t.Fatal("EndProcesses answered no error; the log refused the stop's report")
+	}
+	if got := r.e.currentGeneration(r.sid); got != nil {
+		t.Fatalf("after a failed stop report the session's generation is %d; a sealed generation is never handed out", got.number)
+	}
+	if _, err := r.e.HelperGeneration(r.sid); !errors.Is(err, ErrNoHelperGeneration) {
+		t.Fatalf("a helper lookup after a failed stop report answered %v; want ErrNoHelperGeneration", err)
+	}
+	if held, err := r.e.holdGeneration(ctx, r.sid); err != nil || held != nil {
+		t.Fatalf("a hold after a failed stop report took %+v, %v; want no generation", held, err)
+	}
+
+	r.e.releaseUse(r.sid, first)
+	refusing.Store(false)
+	r.endStop(t, request)
+	if reaperAlive(first) {
+		t.Fatalf("generation %d kept its reaper after the stop drained it", first.number)
+	}
+	leafRemoved(t, first)
+	r.drainedNotLost(t, r.e.incarnation, first.number)
+	next := r.runIdle(t, "two", "true")
+	t.Cleanup(func() { _ = endReaper(next) })
+	if next.number != first.number+1 || next.cgroupID == first.cgroupID {
+		t.Fatalf("the call after the stop ran in generation %d, instance %d; want generation %d in a new instance", next.number, next.cgroupID, first.number+1)
 	}
 }
 

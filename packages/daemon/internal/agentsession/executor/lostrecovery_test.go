@@ -54,17 +54,21 @@ import (
 // The idle drain of a delegated generation needs the same delegated instance, so it runs here
 // too. Each idle generation is drained with authenticated evidence: the log holds one
 // processes_ended per generation, answering a challenge of request 0 in the delegated scope, and
-// no processes_lost; the reaper and its state directory are gone, and the executor holds nothing
-// for the session. The next open takes the next number, in a new instance. A process left in the
-// instance keeps its generation open, neither sealed nor challenged, so a later call still runs in
-// it, until the process ends. That case is the control that the probes see a generation that did
-// not drain.
+// no processes_lost; the reaper, its state directory and its cgroup leaf are gone, and the
+// executor holds nothing for the session. The next open takes the next number, in a new instance.
+// A process left in the instance keeps its generation open, neither sealed nor challenged, and its
+// leaf in place, so a later call still runs in it, until the process ends. That case is the
+// control that the probes see a generation that did not drain. An idle answer the log refuses
+// after the challenge is retried while a call waits for the generation, so the call runs in the
+// next generation instead of waiting for ever.
 //
 // A stop's own drain of the generation this process holds ends that generation the same way. The
 // log records it drained and never lost, its reaper and state directory go, and the executor keeps
 // the session with no generation and no use, so the next call opens the next number. A fresh
 // session state reads the same number from the log. A replacement incarnation starts from
-// generation 1 under its own key, and what the earlier incarnation still owes stays as it was.
+// generation 1 under its own key, and what the earlier incarnation still owes stays as it was. A
+// stop report the log refuses leaves the sealed generation out of every lookup but the stop's
+// own, so no call or helper is handed a generation that can no longer admit one.
 //
 // Every cgroup here is one this test makes under its own subtree of the delegated root, and the
 // only processes in one are a sentinel and the executor's own reapers and tools. No live shared
@@ -236,6 +240,14 @@ func TestLostIncarnationRecovery(t *testing.T) {
 	t.Run("a_restart_after_a_stop_opens_generation_1_and_keeps_the_earlier_debt", func(t *testing.T) {
 		t.Parallel()
 		restartAfterAStopKeepsTheEarlierDebt(t, root)
+	})
+	t.Run("a_failed_idle_answer_is_retried_while_a_call_waits", func(t *testing.T) {
+		t.Parallel()
+		failedIdleAnswerIsRetriedWhileACallWaits(t, root)
+	})
+	t.Run("a_sealed_generation_is_hidden_after_a_failed_stop_report", func(t *testing.T) {
+		t.Parallel()
+		sealedGenerationIsHiddenAfterAFailedStopReport(t, root)
 	})
 }
 

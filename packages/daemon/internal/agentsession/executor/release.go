@@ -35,6 +35,7 @@ const (
 	idleRetryCap    = time.Minute
 	idleWorkers     = 4
 	reaperExitBound = 5 * time.Second
+	drainPoll       = 100 * time.Millisecond
 )
 
 var (
@@ -127,6 +128,8 @@ func (e *Executor) lockOpenable(ctx context.Context, s *sessionState, session uu
 		locked.mu.Unlock()
 		select {
 		case <-draining:
+		case <-time.After(max(e.cfg.IdleRelease, drainPoll)):
+			e.settleDrain(session, locked)
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-e.ctx.Done():
@@ -422,8 +425,8 @@ func (e *Executor) idleCheck(work idleWork) {
 		s.mu.Unlock()
 		return
 	}
-	gen, owed := s.gen, s.owed
-	releasable := gen != nil && (owed || gen.idleReleasable() || gen.idleDrainable())
+	gen, owed, draining := s.gen, s.owed, s.draining != nil
+	releasable := gen != nil && (owed || draining || gen.idleReleasable() || gen.idleDrainable())
 	if s.dead || s.uses > 0 || s.closing != nil || !releasable {
 		if !s.dead {
 			e.unidle(session)
@@ -435,7 +438,7 @@ func (e *Executor) idleCheck(work idleWork) {
 	s.closing = closing
 	s.mu.Unlock()
 
-	err := e.releaseGeneration(session, gen, owed)
+	err := e.releaseGeneration(session, gen, owed, draining)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -448,12 +451,17 @@ func (e *Executor) idleCheck(work idleWork) {
 	case errors.Is(err, errLossOwed):
 		s.owed = true
 		e.retryIdle(session, err)
+	case s.draining != nil:
+		e.retryDrain(session, err)
 	default:
 		e.retryIdle(session, err)
 	}
 }
 
-func (e *Executor) releaseGeneration(session uuid.UUID, gen *generation, owed bool) error {
+func (e *Executor) releaseGeneration(session uuid.UUID, gen *generation, owed, draining bool) error {
+	if draining {
+		return e.finishDrain(session, gen)
+	}
 	reason := lossRetried
 	if !owed {
 		if gen.reaper == nil {
@@ -486,10 +494,6 @@ func (e *Executor) releaseGeneration(session uuid.UUID, gen *generation, owed bo
 }
 
 func (e *Executor) drainGeneration(session uuid.UUID, gen *generation) error {
-	drains, ok := e.cfg.Log.(idleDrains)
-	if !ok {
-		return fmt.Errorf("%w: this log cannot drain an idle generation", errGenerationBusy)
-	}
 	if gen.instance == nil {
 		return fmt.Errorf("%w: it pinned no instance to read", errGenerationBusy)
 	}
@@ -499,6 +503,14 @@ func (e *Executor) drainGeneration(session uuid.UUID, gen *generation) error {
 	case !empty:
 		return fmt.Errorf("%w: its instance still holds a process", errGenerationBusy)
 	}
+	return e.finishDrain(session, gen)
+}
+
+func (e *Executor) finishDrain(session uuid.UUID, gen *generation) error {
+	drains, ok := e.cfg.Log.(idleDrains)
+	if !ok {
+		return fmt.Errorf("%w: this log cannot drain an idle generation", errGenerationBusy)
+	}
 	reporter, err := e.credential()
 	if err != nil {
 		return err
@@ -506,8 +518,18 @@ func (e *Executor) drainGeneration(session uuid.UUID, gen *generation) error {
 	drain, err := drains.ConfirmIdle(e.ctx, session, reporter, gen.number)
 	switch {
 	case errors.Is(err, sessionlog.ErrGenerationDrained):
-	case errors.Is(err, sessionlog.ErrNoDrain) || errors.Is(err, sessionlog.ErrNotDrained):
-		return fmt.Errorf("%w: %w", errGenerationBusy, err)
+	case errors.Is(err, sessionlog.ErrNoDrain) || errors.Is(err, sessionlog.ErrNotDrained) || errors.Is(err, sessionlog.ErrFenced):
+		head, readErr := e.cfg.Log.Head(e.ctx, session)
+		if readErr != nil {
+			return fmt.Errorf("executor: read the session: %w", readErr)
+		}
+		entry := head.Reapers[reporter.ExecutorID+"/"+reporter.Incarnation.String()]
+		drained := entry.DrainedGeneration == gen.number
+		if !drained && !entry.Fenced && entry.Generation == gen.number && !slices.Contains(entry.Lost, gen.number) {
+			return fmt.Errorf("%w: %w", errGenerationBusy, err)
+		}
+		e.retireReaper(session, gen, drained)
+		return nil
 	case err != nil:
 		return err
 	default:
@@ -516,11 +538,47 @@ func (e *Executor) drainGeneration(session uuid.UUID, gen *generation) error {
 			return err
 		}
 	}
-	e.retireReaper(session, gen)
+	e.retireReaper(session, gen, true)
 	return nil
 }
 
-func (e *Executor) retireReaper(session uuid.UUID, gen *generation) {
+func (e *Executor) settleDrain(session uuid.UUID, s *sessionState) {
+	s.mu.Lock()
+	gen := s.gen
+	if s.dead || s.draining == nil || s.uses > 0 || s.closing != nil || gen == nil {
+		s.mu.Unlock()
+		return
+	}
+	closing := make(chan struct{})
+	s.closing = closing
+	s.mu.Unlock()
+
+	err := e.finishDrain(session, gen)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closing = nil
+	close(closing)
+	if err != nil {
+		if !errors.Is(err, errGenerationBusy) {
+			e.cfg.Logf("executor: finish session %s's drain of generation %d: %v", session, gen.number, err)
+		}
+		return
+	}
+	s.gen = nil
+	e.dropStateLocked(session, s)
+}
+
+func (e *Executor) retryDrain(session uuid.UUID, cause error) {
+	if !errors.Is(cause, errGenerationBusy) {
+		e.cfg.Logf("executor: finish session %s's drain: %v", session, cause)
+	}
+	e.generationsMu.Lock()
+	defer e.generationsMu.Unlock()
+	e.scheduleIdleLocked(session, e.cfg.IdleRelease, true, cause)
+}
+
+func (e *Executor) retireReaper(session uuid.UUID, gen *generation, drained bool) {
 	if gen.reaper == nil {
 		_ = gen.launcher.Close()
 		if gen.instance != nil {
@@ -529,10 +587,14 @@ func (e *Executor) retireReaper(session uuid.UUID, gen *generation) {
 		e.cfg.Logf("executor: session %s's drained generation %d has a reaper this process did not start; it is left to end itself", session, gen.number)
 		return
 	}
-	if err := endReaper(gen); err != nil {
-		e.cfg.Logf("executor: end session %s's drained reaper of generation %d: %v", session, gen.number, err)
+	ended := endReaper(gen)
+	if ended != nil {
+		e.cfg.Logf("executor: end session %s's drained reaper of generation %d: %v", session, gen.number, ended)
 	}
 	e.removeReaperState(session, gen)
+	if drained && ended == nil && gen.scope == scopeDelegated && gen.instance != nil {
+		e.removeGenerationCgroup(session, gen.number)
+	}
 }
 
 func (e *Executor) retireDrained(session uuid.UUID, gen *generation) {
@@ -549,7 +611,7 @@ func (e *Executor) retireDrained(session uuid.UUID, gen *generation) {
 	s.closing = closing
 	s.mu.Unlock()
 
-	e.retireReaper(session, gen)
+	e.retireReaper(session, gen, true)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -705,16 +767,37 @@ func (e *Executor) removeReaperState(session uuid.UUID, gen *generation) {
 	dir, work := reaperStateDir(e.cfg.Dir, session, reporter.Incarnation, gen.number), reaperDir(e.cfg.Dir, session)
 	if err := e.removeAll(dir); err != nil {
 		e.cfg.Logf("executor: remove the state of session %s's ended reaper of generation %d, to retry: %v", session, gen.number, err)
-		e.generationsMu.Lock()
-		if e.leftovers == nil {
-			e.leftovers = map[string]struct{}{}
-		}
-		e.leftovers[dir] = struct{}{}
-		e.generationsMu.Unlock()
+		e.queueLeftover(dir)
 	}
 	if err := os.Remove(work); err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTEMPTY) {
 		e.cfg.Logf("executor: remove session %s's reaper working directory: %v", session, err)
 	}
+}
+
+func (e *Executor) removeGenerationCgroup(session uuid.UUID, number int64) {
+	reporter, err := e.credential()
+	if err != nil || e.cfg.CgroupRoot == "" {
+		return
+	}
+	dir := generationCgroup(e.cfg.CgroupRoot, session, reporter.Incarnation, number)
+	err = os.Remove(dir)
+	switch {
+	case err == nil || errors.Is(err, fs.ErrNotExist):
+	case errors.Is(err, syscall.EBUSY) || errors.Is(err, syscall.ENOTEMPTY):
+		e.cfg.Logf("executor: remove session %s's cgroup of generation %d, to retry: %v", session, number, err)
+		e.queueLeftover(dir)
+	default:
+		e.cfg.Logf("executor: remove session %s's cgroup of generation %d: %v", session, number, err)
+	}
+}
+
+func (e *Executor) queueLeftover(dir string) {
+	e.generationsMu.Lock()
+	defer e.generationsMu.Unlock()
+	if e.leftovers == nil {
+		e.leftovers = map[string]struct{}{}
+	}
+	e.leftovers[dir] = struct{}{}
 }
 
 func (e *Executor) removeAll(dir string) error {

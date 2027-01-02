@@ -110,6 +110,9 @@ func (e *Executor) endOne(ctx context.Context, reporter sessionlog.ExecutorCrede
 	// Admission is sealed before anything is ended, so the set of calls the reading covers is
 	// fixed: an emptiness established while a new call could still be launched would prove
 	// nothing about the moment after it.
+	if own {
+		e.markDraining(r.Session, gen)
+	}
 	if err := gen.launcher.Seal(); err != nil {
 		return out, fmt.Errorf("%w: seal this generation's admission: %w", command.ErrNoEvidence, err)
 	}
