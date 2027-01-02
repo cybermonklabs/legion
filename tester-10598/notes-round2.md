@@ -22,3 +22,12 @@ Round 2: head to come 1e7de6a033b39df510d04230448cfa7ed1eaa784 (scratch-infra-10
 - finding 11 (argument types _int4 and %type) sent 13:45Z; forms2.sh runs both directions at the new head
 - atpush.sh <head>: my sets at the pushed head (corrected: each 'NOT' is now a fault or the known comment on pg_catalog.now())
 - way-back test: wayback-commit.sh <head> <suffix> makes the commit, wayback.sh <commit> <name> runs it with controls (needs rows/prod: fetch again with the dispatch api line above). Rehearsal beside the trial baseline: a295b11d957e, runs/wayback-trial.*; that baseline covers files that 856ecea9a76b lacks, so a red result there is no finding.
+## Rehearsal of c-new-baseline (architect wants every fault of its words by 15:15Z on 2 January; he publishes version 7 about 15:30Z)
+- Trial head on real main 71dafd6e753f: scratchmain3.commit = 765a9d4c66d4 (branch scratch-infra-10598-tester-main3), floor raised to 856ecea. My merge: git merge-tree --merge-base=3a617611b83 <main> <head>, clean, 43 files.
+- Two cuts with --repo and both rows files: job/launch2.sh <trial head> <main> <name>, log runs/second-trial.*. Rows: rows/both (production d9e7f888, staging 7ad1e0d7; fetch with dispatch api --path /api/v1/artifacts/<id>/versions/1).
+- Then: beside3.sh <artifacts dir> <trial head>; wayback-commit.sh <beside3> 3; wayback.sh <commit> <name>; besiderun.sh with labels2.rest + labels3.new, labels2.store, labels3.a/b/c; controls delete3, oldguard3.
+- Words already agreed: the way-back rows may hold baselines older than the newest one of the build that wrote them; one made-up row makes it stop.
+- Gap to tell: no after_merge check observes the count on main (R4's last sentence).
+## Repeat of the proof on the group's tree (architect's order, dispatch://INFRA-10598/comment/2fc13024)
+- At the pushed head, group train/g0102-5b 22525e23fb32 or newer. job/group.sh x <head+baseline> <the same + the group's files> <release>. 19 of the 21 files are left, two are on main. group.up lists them.
+- My way: the group's SQL files over the head (no conflict); second variant: the head's files over the group's own Go code.
