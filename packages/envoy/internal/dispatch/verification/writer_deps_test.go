@@ -260,24 +260,38 @@ func TestTheDependentsLookupReadsByIndex(t *testing.T) {
 	// Rows none of ACME-2's dependents reach: ACME-101 to ACME-120 each blocked by each of ACME-121
 	// to ACME-140 (400 links), 1000 plans of the first twenty that name the last twenty, and 1000
 	// merged pull requests of the first twenty, merged at commits no pull request has for its head.
-	r.exec(`insert into issues (key, project_key, number, title, status, created_by, rank)
-		select 'ACME-' || g, 'ACME', g, 'bulk', 'todo', '{"kind":"system","id":"test"}', 'ACME-' || g from generate_series(101, 140) g`)
-	r.exec(`insert into issue_links (issue_key, kind, target_key)
-		select 'ACME-' || a, 'blocked_by', 'ACME-' || b from generate_series(101, 120) a, generate_series(121, 140) b`)
-	r.exec(`insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-		select 'plan', 'bulk-plan-' || g, 'plan', 'public', 'active',
-			jsonb_build_object('issue', 'ACME-' || (101 + g % 20), 'generation', g, 'tasks', jsonb_build_array(
-				jsonb_build_object('id', 'deliver', 'child_issue', 'ACME-' || (121 + g % 20)),
-				jsonb_build_object('id', 'build', 'qualified_needs', jsonb_build_array(jsonb_build_object('issue', 'ACME-' || (121 + (g + 1) % 20)))))),
-			now(), '{"kind":"system","id":"test"}', 0
-		from generate_series(1, 1000) g`)
-	r.exec(`insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-		select 'plan', 'bulk-plan-' || g, 'part_of', 'issue', 'ACME-' || (101 + g % 20), now(), '{"kind":"system","id":"test"}', 0
-		from generate_series(1, 1000) g`)
-	r.exec(`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, merge_commit_sha, issue_key)
-		select $1, 1000 + g, md5('head' || g) || '00000000', 'feature/bulk', 'main', 'merged', md5('merge' || g) || '00000000',
-			'ACME-' || (101 + g % 20)
-		from generate_series(1, 1000) g`, wRepo)
+	// Each row's input trigger marks its issue; the guard holds back the fan-out of those marks,
+	// which would each run the lookup under the plan it took while the tables were still small.
+	if err := pgx.BeginFunc(t.Context(), r.db.Pool, func(tx pgx.Tx) error {
+		for _, statement := range []string{
+			`set local dispatch.verification_owing_dependents = 'on'`,
+			`insert into issues (key, project_key, number, title, status, created_by, rank)
+				select 'ACME-' || g, 'ACME', g, 'bulk', 'todo', '{"kind":"system","id":"test"}', 'ACME-' || g from generate_series(101, 140) g`,
+			`insert into issue_links (issue_key, kind, target_key)
+				select 'ACME-' || a, 'blocked_by', 'ACME-' || b from generate_series(101, 120) a, generate_series(121, 140) b`,
+			`insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+				select 'plan', 'bulk-plan-' || g, 'plan', 'public', 'active',
+					jsonb_build_object('issue', 'ACME-' || (101 + g % 20), 'generation', g, 'tasks', jsonb_build_array(
+						jsonb_build_object('id', 'deliver', 'child_issue', 'ACME-' || (121 + g % 20)),
+						jsonb_build_object('id', 'build', 'qualified_needs', jsonb_build_array(jsonb_build_object('issue', 'ACME-' || (121 + (g + 1) % 20)))))),
+					now(), '{"kind":"system","id":"test"}', 0
+				from generate_series(1, 1000) g`,
+			`insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+				select 'plan', 'bulk-plan-' || g, 'part_of', 'issue', 'ACME-' || (101 + g % 20), now(), '{"kind":"system","id":"test"}', 0
+				from generate_series(1, 1000) g`,
+			`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, merge_commit_sha, issue_key)
+				select '` + wRepo + `', 1000 + g, md5('head' || g) || '00000000', 'feature/bulk', 'main', 'merged',
+					md5('merge' || g) || '00000000', 'ACME-' || (101 + g % 20)
+				from generate_series(1, 1000) g`,
+		} {
+			if _, err := tx.Exec(t.Context(), statement); err != nil {
+				return fmt.Errorf("%s: %w", strings.Join(strings.Fields(statement), " "), err)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	r.exec(`analyze issue_links, workflow_nodes, workflow_tuples, pull_request_heads`)
 
 	rows, err := r.db.Pool.Query(t.Context(), `select * from verification_dependents(array['`+issue2+`']) order by 1`)
