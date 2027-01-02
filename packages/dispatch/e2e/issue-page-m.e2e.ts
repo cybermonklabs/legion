@@ -7,9 +7,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { HANDOFF_BODIES_MAX_IDS, type LegionRole } from "@legion/contracts";
+import {
+  type DispatchEvent,
+  HANDOFF_BODIES_MAX_IDS,
+  type IssueAskThreadRow,
+  type LegionRole,
+} from "@legion/contracts";
 
-import type { DispatchEvent, IssueAskThreadRow } from "../web/src/api/types";
 import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
 import { KEY_REPORTS } from "../web/src/features/issue-page/page-structure";
 import {
@@ -7506,8 +7510,9 @@ test("a handoff page address opens its entry in the history @phone", async ({ br
     await expect(page).toHaveURL(`/issues/${seeded.key}/plan${query}`);
     const history = issuePage(page)
       .locator("[data-plan-body]")
-      .locator("details[open]", {
-        has: page.getByText("Other task runs", { exact: true }),
+      .getByTestId("plan-runs")
+      .filter({
+        has: page.getByRole("button", { exact: true, expanded: true, name: "Other task runs" }),
       });
     const newest = history
       .getByRole("table", { name: "Steps of task default" })

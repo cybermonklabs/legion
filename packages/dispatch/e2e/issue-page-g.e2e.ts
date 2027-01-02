@@ -1,10 +1,15 @@
 /** @stack real the rows draw what the server stored and indexed - a document's blocks, the
  *  decisions read, a result, the one batched read of names - on the new page the reader's stored
  *  preference turns on */
-import { DisplayTreeSchema } from "@legion/contracts";
+import {
+  type Actor,
+  DisplayTreeSchema,
+  type IssueCoverage,
+  type IssueDecisions,
+  type ReferenceTargets,
+} from "@legion/contracts";
 import type { APIResponse, Locator, Page, Route } from "@playwright/test";
 
-import type { Actor, IssueCoverage, IssueDecisions, ReferenceTargets } from "../web/src/api/types";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { chipWords } from "../web/src/features/issue-page/node-row-chip";
 import {

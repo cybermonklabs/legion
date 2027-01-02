@@ -158,7 +158,8 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	for retiring := state.retiring; retiring != nil; retiring = state.retiring {
 		s.unlockState(room, state)
 		if err := s.awaitRetirement(ctx, room, retiring); err != nil {
-			return settle.stoppedShort(err)
+			settle.state = state
+			return settle.noteIfStopped(settle.stoppedShort(err))
 		}
 		state = s.lockState(room)
 	}
@@ -169,9 +170,7 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	state.settling++
 	s.unlockState(room, state)
 	defer func() {
-		if settle.wasStopped(ended) {
-			settle.noteStop(ended.err)
-		}
+		settle.noteIfStopped(ended)
 		state.mu.Lock()
 		s.pauseOwedTryLocked(state)
 		state.settling--

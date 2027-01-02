@@ -488,7 +488,7 @@ func readHeldWriteSettings(ctx context.Context, conn *pgx.Conn, before []*pgx.Qu
 			}
 		}()
 		for _, queued := range before {
-			if queued.SQL != store.SaveStatementTimeout && queued.SQL != store.LiftDefaultStatementTimeout {
+			if !strings.HasPrefix(queued.SQL, "select pg_catalog.set_config(") {
 				return fmt.Errorf("the lock statement's batch sends %q before it, which this reading does not run again", queued.SQL)
 			}
 			if _, err := conn.Exec(ctx, queued.SQL, queued.Arguments...); err != nil {
