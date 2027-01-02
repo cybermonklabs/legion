@@ -170,6 +170,7 @@ func TestHelpNamesVersion(t *testing.T) {
 		"usage: envoy-infra seed {check|generate|verify}",
 		"usage: envoy-infra render {nats-start-script|webhook-listener-env|metric-filters}",
 		"usage: envoy-infra buckets create|recreate|check --nats URL",
+		"       envoy-infra buckets retire --nats URL [--apply]",
 		"usage: envoy-infra routes record --namespace <ns> --statefulset <name> --out <file>",
 		"       envoy-infra routes check --namespace <ns> --statefulset <name> --record <file>",
 		"usage: envoy-infra barrier-read --namespace <ns> --statefulset <name> <census flags>",

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
@@ -30,6 +31,8 @@ var hostWithheld = []string{
 	"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.r1.notifications.envoy.list.s1",
 	"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.r1",
 	"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.r1",
+	"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.r2.notifications.github.acme.repo.push",
+	"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.r2",
 	"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications",
 	"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g11",
 	"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g10",
@@ -209,13 +212,17 @@ func provideReviewedStores(t *testing.T, conn *natsgo.Conn, requests []apiReques
 		}
 		subjects, subject := []string{"layout.snapshot." + stream + ".>"}, "layout.snapshot."+stream+".m"
 		if stream == bus.Stream {
-			subjects, subject = bus.StreamCarriedSubjects(), "notifications.agent.p1.s1"
+			subjects, subject = append(bus.StreamCarriedSubjects(), native.SessionListPrefix+">"), "notifications.agent.p1.s1"
 		}
 		_, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: stream, Subjects: subjects, Storage: jetstream.MemoryStorage})
 		require.NoError(t, err, "the stream %s", stream)
 		for range pulls {
 			_, err := js.Publish(ctx, subject, []byte("stored"))
 			require.NoError(t, err, "a message of %s", stream)
+			if stream == bus.Stream {
+				_, err := js.Publish(ctx, native.SessionListPrefix+"s1", []byte("stored"))
+				require.NoError(t, err, "a session list")
+			}
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(creates)) {
@@ -338,7 +345,13 @@ func judgeSnapshotStack(t *testing.T, stack snapshotStack) {
 	succeeded := func(t *testing.T, c *rigClient, requests []apiRequest) {
 		t.Helper()
 		for _, r := range requests {
-			t.Run(r.subject, func(t *testing.T) { requireSucceeded(t, c.Conn, r) })
+			t.Run(r.subject, func(t *testing.T) {
+				if r.verb == "CONSUMER.DELETE." {
+					_, err := rigJetStream(t, store.Conn).CreateOrUpdateConsumer(rigContext(t), r.stream, jetstream.ConsumerConfig{Durable: r.consumer, AckPolicy: jetstream.AckExplicitPolicy})
+					require.NoError(t, err)
+				}
+				requireSucceeded(t, c.Conn, r)
+			})
 		}
 	}
 	for _, id := range identities {

@@ -13,7 +13,9 @@
       "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*",
       "$JS.ACK.ENVOY_NOTIFICATIONS.>"
     ],
-    "subscribe": ["_INBOX.>"],
+    "subscribe": [
+      "_INBOX.>"
+    ],
     "publish_deny": [],
     "subscribe_deny": []
   },
@@ -41,9 +43,13 @@
       "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g7",
       "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g8",
       "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g9",
-      "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g10"
+      "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g10",
+      "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*.notifications.github.>",
+      "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.*"
     ],
-    "subscribe": ["_INBOX.>"],
+    "subscribe": [
+      "_INBOX.>"
+    ],
     "publish_deny": [],
     "subscribe_deny": []
   },
@@ -72,10 +78,14 @@
       "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g8",
       "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g9",
       "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g10",
+      "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*.notifications.github.>",
+      "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.*",
       "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS",
       "$JS.API.STREAM.INFO.ENVOY_CI_COPIES"
     ],
-    "subscribe": ["_INBOX.>"],
+    "subscribe": [
+      "_INBOX.>"
+    ],
     "publish_deny": [],
     "subscribe_deny": []
   },
@@ -108,7 +118,9 @@
       "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
       "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.merge-bot-runner-events"
     ],
-    "subscribe": ["_INBOX.>"],
+    "subscribe": [
+      "_INBOX.>"
+    ],
     "publish_deny": [],
     "subscribe_deny": []
   },
@@ -126,7 +138,9 @@
       "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*",
       "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*"
     ],
-    "subscribe": ["_INBOX.>"],
+    "subscribe": [
+      "_INBOX.>"
+    ],
     "publish_deny": [],
     "subscribe_deny": []
   },
@@ -138,7 +152,9 @@
       "$JS.API.CONSUMER.CREATE.KV_envoy_role_succession.role-markers",
       "$JS.API.CONSUMER.CREATE.KV_envoy_role_succession.role-markers.>"
     ],
-    "subscribe": ["_INBOX_envoy._role_marker_collector.>"],
+    "subscribe": [
+      "_INBOX_envoy._role_marker_collector.>"
+    ],
     "publish_deny": [],
     "subscribe_deny": []
   }
