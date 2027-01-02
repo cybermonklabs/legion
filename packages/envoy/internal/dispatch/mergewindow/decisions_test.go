@@ -132,6 +132,45 @@ func TestDecisionJournalUsesObservedConflictAtTheCurrentBase(t *testing.T) {
 	checkConflict(MergeableUnknown)
 }
 
+// The decision journal records the kind of the admission a pass gave a pull request at its head, or
+// "none" where the pass gave it none there, as where a reviewer requested changes and the verdict
+// stayed free. Each verdict kind has its own name, so a kind never reads as another or as the ""
+// of a row written before the journal kept admissions.
+func TestDecisionJournalRecordsTheAdmissionAtTheHead(t *testing.T) {
+	t.Parallel()
+	p := PullRequest{Number: 1, Head: "head", BaseRef: "main"}
+	s := Snapshot{DefaultBranch: "main", BaseSHA: "base", PullRequests: []PullRequest{p}}
+	e := Evaluation{Heads: []HeadVerdict{{Head: p.Head, PullRequests: []PullRequestVerdict{{Number: p.Number, Kind: Free}}}}}
+	for _, row := range []struct {
+		name       string
+		admissions []Admission
+		want       string
+	}{
+		{"admitted_free", []Admission{{Number: 1, Head: "head", Kind: Free}}, "free"},
+		{"waits_for_the_cap", []Admission{{Number: 1, Head: "head", Kind: WaitsForCap}}, "waits_for_cap"},
+		{"no_admission", nil, "none"},
+		{"an_admission_at_another_head", []Admission{{Number: 1, Head: "old-head", Kind: Free}}, "none"},
+		{"another_pull_requests_admission", []Admission{{Number: 2, Head: "head", Kind: Free}}, "none"},
+	} {
+		e.Admissions = row.admissions
+		got := decisionsOf(s, e)
+		if len(got) != 1 || got[0].verdict != journalFree || got[0].admission != row.want {
+			t.Errorf("%s: journal decision %+v, want #1 free with the admission %q", row.name, got, row.want)
+		}
+	}
+	names := map[string]VerdictKind{}
+	for kind := Free; kind <= WaitsForLayer; kind++ {
+		name, ok := journalAdmissionKinds[kind]
+		if !ok || name == "" || name == journalNotAdmitted {
+			t.Errorf("verdict kind %d has the journal name %q", kind, name)
+		}
+		if other, seen := names[name]; seen {
+			t.Errorf("verdict kinds %d and %d share the journal name %q", other, kind, name)
+		}
+		names[name] = kind
+	}
+}
+
 // endUnreadStacks marks a pull request whose stack is unread now and has been unread at every
 // judgement since a time the wait or more ago, and wakes the pass when the next such wait ends. A
 // stack that is read now, or one with no time, gets no mark, and a mark from before goes where its

@@ -206,7 +206,7 @@ func TestBotEvaluationNamesWhatItsPassJournals(t *testing.T) {
 	if len(judged) != 1 || len(judged[0]) != 2 {
 		t.Fatalf("control: the pass gave the bot %d evaluations deciding %v; want one that decides both pull requests", len(judged), judged)
 	}
-	rows, err := h.Store.Pool.Query(t.Context(), `select number, head, verdict, mergeable from merge_window_decisions where repo=$1`, mergewindowtest.Repo)
+	rows, err := h.Store.Pool.Query(t.Context(), `select number, head, verdict, mergeable, admission from merge_window_decisions where repo=$1`, mergewindowtest.Repo)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +215,7 @@ func TestBotEvaluationNamesWhatItsPassJournals(t *testing.T) {
 	for rows.Next() {
 		var number int
 		var d mergewindow.JournalDecision
-		if err := rows.Scan(&number, &d.Head, &d.Verdict, &d.Mergeable); err != nil {
+		if err := rows.Scan(&number, &d.Head, &d.Verdict, &d.Mergeable, &d.Admission); err != nil {
 			t.Fatal(err)
 		}
 		recorded[number] = d
