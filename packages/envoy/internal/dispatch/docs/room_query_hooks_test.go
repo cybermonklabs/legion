@@ -38,7 +38,7 @@ func TestALostWriteNamesTheParticipantsOfEveryProcess(t *testing.T) {
 	edit := startEditInFlight(t, pair.taskA, pair.artifactID, model.EditOp{Op: "replace", Find: "Alpha paragraph.", With: "Alpha paragraph edited."})
 	pair.heldEditOnB(t, 4, bob, withoutTopLevelBlock("Alpha paragraph."))
 	defer pair.gateB.release()
-	_, err := pair.taskA.NamedVersion(edit.ctx, pair.artifactID, "the agent's version", lostEditAgent)
+	err := edit.judgeLoss()
 	var lost *ErrEditLost
 	if !errors.As(err, &lost) || !reflect.DeepEqual(lost.Ops, []int{0}) || !reflect.DeepEqual(lost.Participants, []model.Actor{alice, bob}) {
 		t.Fatalf("lost-write judgement = %v, want operation 0 and alice/bob", err)
@@ -79,7 +79,7 @@ func TestALostWriteUsesTheShareReceivedBeforeItsOwnerTimesOut(t *testing.T) {
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	pair.heldEditOnB(t, 4, bob, withoutTopLevelBlock("Alpha paragraph."))
 	defer pair.gateB.release()
-	_, err := pair.taskA.NamedVersion(edit.ctx, pair.artifactID, "the agent's version", lostEditAgent)
+	err := edit.judgeLoss()
 	var lost *ErrEditLost
 	if !errors.As(err, &lost) || !reflect.DeepEqual(lost.Ops, []int{0}) || !reflect.DeepEqual(lost.Participants, []model.Actor{bob}) {
 		t.Fatalf("judgement after C's deadline = %v, want operation 0 lost to bob's shared delete", err)

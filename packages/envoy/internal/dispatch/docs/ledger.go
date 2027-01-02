@@ -72,6 +72,7 @@ type Ledger struct {
 	closing         []preparedClose
 	owners          map[string]artifactOwner
 	lockedOwners    map[string]lockedOwner
+	commitTimed     func()
 }
 
 func (l *Ledger) logger() *slog.Logger {

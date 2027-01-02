@@ -4,6 +4,7 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 
@@ -64,7 +65,19 @@ func TestStoredOrderEditAfterTheForkReadIsNotInTheWritesVersion(t *testing.T) {
 func TestStoredOrderEditAfterTheForkReadIntoADeletedParagraph(t *testing.T) {
 	t.Parallel()
 	service, artifactID := storedOrderService(t)
-	removeSecondUnderBob(t, service, artifactID, &service.afterForkRead)
+	service.addConnection(artifactID, 1, storedOrderBob)
+	service.afterForkRead = onFirst(artifactID, func() {
+		editAsPeer(t, service, artifactID, replaceRun("Second.", "Second, bob."))
+	})
+	_, err := joinedReplaceText(service, artifactID, "First.\n", storedOrderAgent)
+	service.afterForkRead = nil
+	if changing, refused := errors.AsType[*ErrBlockChanging](err); !refused || changing.Words != "Second." {
+		t.Fatalf("the replacement beside bob's edit of the paragraph that it removes: %v, want it refused", err)
+	}
+	waitForLandedAppends(t, service, artifactID)
+	if stored, want := storedMarkdown(t, service.store, artifactID), "First.\n\nSecond, bob.\n"; stored != want {
+		t.Errorf("the stored document reads %q, want %q", stored, want)
+	}
 	assertStoredOrder(t, service, artifactID)
 }
 
@@ -131,7 +144,7 @@ func TestStoredOrderTwoBrowsersOutOfOrder(t *testing.T) {
 func TestStoredOrderRemeasuredClassMovesCreditAndSettlement(t *testing.T) {
 	t.Parallel()
 	service, artifactID := storedOrderService(t)
-	removeSecondUnderBob(t, service, artifactID, &service.afterForkRead)
+	removeSecondUnderBob(t, service, artifactID, &service.afterLiveCommit)
 	before := latestVersionNumber(t, service, artifactID)
 	settleCurrentGeneration(t, service, artifactID)
 	if after := latestVersionNumber(t, service, artifactID); after != before+1 {

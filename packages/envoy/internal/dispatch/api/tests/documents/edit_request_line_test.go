@@ -67,6 +67,17 @@ func (s timedLoadStore) LoadDocument(ctx context.Context, room string) (docs.Loa
 	return s.VersionedStore.LoadDocument(ctx, room)
 }
 
+type commitStart func()
+
+func (then commitStart) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if data.SQL == "commit" {
+		then()
+	}
+	return ctx
+}
+
+func (commitStart) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
 type statementStart struct {
 	holds string
 	then  func()
@@ -140,6 +151,9 @@ func requireEditedLine(t *testing.T, line string, handler http.Handler, artifact
 	want["edit_operations"] = strconv.Itoa(operations)
 	if operations != 0 && status == http.StatusOK {
 		want["edit_document_bytes"] = strconv.Itoa(len(testserver.DocumentMarkdown(t, handler, artifactID)))
+		if _, held := want["edit_commit_ms"]; !held {
+			want["edit_commit_ms"] = "0"
+		}
 	}
 	requireEditLineFields(t, line, want)
 }
@@ -204,12 +218,12 @@ func TestAnEditsRequestLineShowsWhereItsTimeWent(t *testing.T) {
 		{
 			name: "a document that is not open", project: "SHUT", body: replaceSecond, status: http.StatusOK,
 			want: map[string]string{
-				"edit_queue_wait_ms": "0", "edit_load_ms": "200", "edit_document_open": "false", "edit_lock_wait_ms": "3000", "edit_lock_held_ms": "50",
+				"edit_queue_wait_ms": "0", "edit_load_ms": "200", "edit_document_open": "false", "edit_lock_wait_ms": "3000", "edit_lock_held_ms": "100", "edit_commit_ms": "50",
 			},
 		},
 		{
 			name: "a document that a page has open", project: "OPEN", open: true, body: replaceSecond, status: http.StatusOK,
-			want: map[string]string{"edit_queue_wait_ms": "0", "edit_document_open": "true", "edit_lock_wait_ms": "3000", "edit_lock_held_ms": "50"},
+			want: map[string]string{"edit_queue_wait_ms": "0", "edit_document_open": "true", "edit_lock_wait_ms": "3000", "edit_lock_held_ms": "100", "edit_commit_ms": "50"},
 		},
 		{
 			name: "refused on the document it loaded", project: "FIND", status: http.StatusNotFound,
@@ -269,6 +283,7 @@ func TestAnEditsRequestLineShowsWhereItsTimeWent(t *testing.T) {
 				}
 				return dial(ctx, network, address)
 			}
+			config.ConnConfig.Tracer = commitStart(func() { requests.Advance(commit) })
 			_, editHandler, pid := testserver.OneConnectionServerOn(t, deps, config)
 			ctx, closeRequest := context.WithCancel(store.WithTurnWait(store.WithBeforeCommit(t.Context(), func(context.Context, pgx.Tx) error {
 				requests.Advance(commit)

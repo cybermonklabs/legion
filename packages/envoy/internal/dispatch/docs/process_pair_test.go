@@ -97,6 +97,7 @@ func waitForAnswers(t *testing.T, tasks ...*Service) {
 	wait := roomWait(t)
 	for _, task := range tasks {
 		task.roomAnswerWait = func() time.Duration { return wait }
+		task.lastAnswerWait = task.roomAnswerWait
 	}
 }
 

@@ -707,6 +707,13 @@ func (n *Node) EqualWithBlockIDs(o *Node) bool {
 	return equalNode(n, o, func(a, b *Node) bool { return attrsEqual(a.Attrs, b.Attrs) })
 }
 
+// EqualButForGivenBlockIDs says that o is n, except that blocks without an id in n may have one in o.
+func (n *Node) EqualButForGivenBlockIDs(o *Node) bool {
+	return equalNode(n, o, func(a, b *Node) bool {
+		return attrsEqual(a.Attrs, b.Attrs) || a.ID() == "" && attrsEqualButBlockID(a.Attrs, b.Attrs)
+	})
+}
+
 // RendersAs reports whether n and o differ at most in the marks that Markdown does not show and in
 // where those cut a text, so that one rendering, its block offsets and its layout hold for both.
 func (n *Node) RendersAs(o *Node) bool {

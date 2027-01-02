@@ -34,6 +34,9 @@ After a comment-body `PRECONDITION_FAILED`, read `GET /api/v2/comments/{id}/body
 For `428 PRECONDITION_REQUIRED` on a document edit, read the document again, check the block that the edit removes or rewrites, and send the token of that read in `precondition`.
 `GET /api/v2/artifacts/{id}?include=text,blocks` gives the text and the token of each block in one read; `include=blocks` alone does not show the text that a block token guards.
 A token that you did not read yourself, such as one that a refusal shows, does not prove that you saw the text.
+For `503 DOC_SERVICE_UNAVAILABLE` on a document edit whose message names a block, send the edit again, or read the document first.
+Somebody changes that block while the edit changes it too, or both add, remove or move blocks.
+Dispatch makes such an edit again on the newest text for up to 3 seconds, and then stores nothing of it.
 
 ## Document repair
 

@@ -121,10 +121,14 @@ The line of a `POST` to a document's `edits` route also has these fields:
 
 - `edit_load_ms`: its loads of the document from the database, whole or only the updates that a copy in memory lacks, with decoding and construction of the copy that the edit changes, including a check or copy of a document already in memory during the load.
 
-- `edit_servers_wait_ms`: its questions to other Dispatch processes about the document, from each send to the answer of the process that owns it or to the end of the wait, including a failed send.
-  It asks only when another process owns the document.
-  An edit that writes text asks what that process holds of it.
+- `edit_servers_wait_ms`: its questions to other Dispatch processes about the document, from each send to the last answer or to the end of the wait, including a failed send.
+  It asks only when another process owns the document or has a page of it open.
+  An edit asks twice what these processes hold of the document that is not stored yet: before it stores its version, for at most 500 ms, and just before its commit, for at most 100 ms.
+  It does not ask a process again that gave no answer.
   An edit that replaces the stored history of a document past the decode limit asks whether the document is open there, and can also ask whether that process still runs.
+
+- `edit_commit_ms`: the time from its last check to the answer of its commit.
+  A change that somebody makes in this time is not seen by the edit.
 
 - `edit_document_open`: whether this process had the document open when the edit first read it, including prevalidation.
 
@@ -157,8 +161,8 @@ The line of a `POST` to a document's `edits` route also has these fields:
 - `edit_loaded_twice`: `true` where the edit loaded its document two times or more under the lock.
   This happens where a second case or a second install follows the first, and after `replaced_history` or `compacted_history` where the new history itself holds an update that waits for a missing one, or too many items.
 
-- `edit_runs`: how many times the edit ran, where PostgreSQL ended its transaction for another write and the edit ran again.
-  `edit_document_bytes`, `edit_again_under_lock` and `edit_loaded_twice` are then those of the last run, and each time is the sum over all runs.
+- `edit_runs`: how many times the edit ran, where PostgreSQL ended its transaction for another write, or somebody changed a block that the edit changes too, and the edit ran again.
+  `edit_document_bytes`, `edit_commit_ms`, `edit_again_under_lock` and `edit_loaded_twice` are then those of the last run, and each other time is the sum over all runs.
 
 A missing field is a step that the edit did not need or did not reach, so a `0` is a measured 0.
 An edit that ends before its transaction is open, such as one refused because its issue is closed, has no `edit_lock_held_ms`.

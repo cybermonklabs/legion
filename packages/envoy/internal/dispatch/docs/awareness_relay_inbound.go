@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"time"
 )
 
 func (r *awarenessRelay) hearOutage(room string) {
@@ -152,17 +153,30 @@ func (r *awarenessRelay) hearsRemote(name string) bool {
 	if r.outageStands(room.outage, now) {
 		return true
 	}
-	for _, refusal := range room.refused {
-		if !refusal.liveAt.IsZero() && now.Sub(refusal.liveAt) < awarenessExpiry {
-			return true
+	return len(room.liveSenders(now)) > 0
+}
+
+func (r *awarenessRelay) processesWithPages(name string) []string {
+	now := r.host.relayClock().Now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.roomIn(name).liveSenders(now)
+}
+
+func (room *awarenessRoom) liveSenders(now time.Time) []string {
+	var senders []string
+	hear := func(sender string, live bool, at time.Time) {
+		if live && now.Sub(at) < awarenessExpiry && !slices.Contains(senders, sender) {
+			senders = append(senders, sender)
 		}
 	}
-	for _, state := range room.states {
-		if state.live && now.Sub(state.at) < awarenessExpiry {
-			return true
-		}
+	for sender, refusal := range room.refused {
+		hear(sender, !refusal.liveAt.IsZero(), refusal.liveAt)
 	}
-	return false
+	for client, state := range room.states {
+		hear(client.sender, state.live, state.at)
+	}
+	return senders
 }
 
 func (r *awarenessRelay) mark(room string, entries []awarenessEntry, delta int) {

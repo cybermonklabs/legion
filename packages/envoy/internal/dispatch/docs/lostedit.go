@@ -7,10 +7,10 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -81,7 +81,21 @@ func recordInsertedText(
 	return nil
 }
 
-func (s *Service) refuseLostWrite(ctx context.Context, room string, write *liveWrite, actor *model.Actor) error {
+func (s *Service) refuseOthersChanges(ctx context.Context, tx pgx.Tx, room string, write *liveWrite, actor *model.Actor) error {
+	if write.written.Empty() && write.loss == nil {
+		return nil
+	}
+	answers, err := s.unstoredElsewhere(ctx, tx, write, s.roomAnswerWait())
+	if err != nil {
+		return err
+	}
+	if err := s.refuseChangedByOthers(write, answers); err != nil {
+		return err
+	}
+	return s.refuseLostWrite(room, write, actor, answers)
+}
+
+func (s *Service) refuseLostWrite(room string, write *liveWrite, actor *model.Actor, answers []roombus.Answer) error {
 	if write.loss == nil {
 		return nil
 	}
@@ -96,15 +110,6 @@ func (s *Service) refuseLostWrite(ctx context.Context, room string, write *liveW
 			return err
 		}
 		moved = nil
-	}
-	standing, err := roomowner.Read(ctx, s.queryFrom(ctx), room)
-	if err != nil {
-		return fmt.Errorf("read the document's owner to judge the write: %w", err)
-	}
-	answers, askErr := s.askRoomOwner(ctx, standing, roombus.QueryShare)
-	if askErr != nil {
-		s.log().Warn("dispatch: judge a lost write with the room answers received before the owner's query ended",
-			"room", room, "error", askErr)
 	}
 	shared := sharedUpdates(answers)
 	if len(lost) == 0 && len(shared) > 0 && (judged != write.fork || !write.loss.standsAfter(shared, write.fork)) {

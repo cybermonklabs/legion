@@ -599,7 +599,7 @@ func TestAColdWritesVersionListsNoneOfItsRoomsEditsInFlight(t *testing.T) {
 	pair.leaveTaskABehind(t, 1, bob, "Bob's paragraph.\n")
 
 	room := pair.taskA.srv.GetDoc(pair.artifactID)
-	peer, update := peerEdit(t, room, appendBlocks(t, "Alice's paragraph.\n"))
+	peer, update := peerEdit(t, room, replaceRun("First.", "First, alice."))
 	pair.taskA.addConnection(pair.artifactID, 2, alice)
 	release := holdObserver(t, pair.taskA, pair.artifactID, &pair.taskA.afterCreditUpdate, func() error {
 		return crdt.ApplyUpdateV1(room, update, "peer")
@@ -608,8 +608,8 @@ func TestAColdWritesVersionListsNoneOfItsRoomsEditsInFlight(t *testing.T) {
 	release()
 	pair.taskA.removeConnection(pair.artifactID, 2)
 	markdown, cursor := latestVersionOf(t, pair.database, pair.artifactID)
-	if !strings.Contains(markdown, "Bob's paragraph.") || !strings.Contains(markdown, "Agent's paragraph.") || strings.Contains(markdown, "Alice's paragraph.") {
-		t.Fatalf("the cold write's version = %q, want Bob's and the agent's paragraphs and not Alice's", markdown)
+	if !strings.Contains(markdown, "Bob's paragraph.") || !strings.Contains(markdown, "Agent's paragraph.") || strings.Contains(markdown, "First, alice.") {
+		t.Fatalf("the cold write's version = %q, want Bob's and the agent's paragraphs and not Alice's words", markdown)
 	}
 	if head := storedHead(t, pair.database, pair.artifactID); cursor > head {
 		t.Fatalf("the cold write's version records update cursor %d, past the head %d", cursor, head)
@@ -690,7 +690,7 @@ func TestAColdWriteAppendsUnderABrowserThatOpenedBehindItsRead(t *testing.T) {
 		}
 		opened = true
 		editAsConnectedPeer(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "alice"},
-			appendBlocks(t, "Alice's paragraph.\n"))
+			replaceRun("First.", "First, alice."))
 	}
 	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{
 		{Op: "insert", Markdown: "Agent's paragraph.", After: "Second."},
@@ -705,7 +705,7 @@ func TestAColdWriteAppendsUnderABrowserThatOpenedBehindItsRead(t *testing.T) {
 		t.Fatalf("the document's head is %d, want it past %d: the write's append and the browser's", head, read+1)
 	}
 	stored := storedMarkdown(t, service.store, artifactID)
-	for _, want := range []string{"Alice's paragraph.", "Agent's paragraph."} {
+	for _, want := range []string{"First, alice.", "Agent's paragraph."} {
 		if !strings.Contains(stored, want) {
 			t.Fatalf("the stored document after the cold write = %q, want it to hold %q", stored, want)
 		}

@@ -110,7 +110,7 @@ func TestATokenConnectionIsReadAsTheSessionItIs(t *testing.T) {
 			Op: "replace", Find: "Alpha paragraph.", With: "Alpha paragraph edited.",
 		})
 		edit.browserWrites(t, withoutTopLevelBlock("Alpha paragraph."))
-		_, err := service.SnapshotVersion(edit.ctx, artifactID, lostEditAgent)
+		err := edit.lostVersion(t, edit.snapshot)
 		var lost *ErrEditLost
 		if !errors.As(err, &lost) {
 			t.Fatalf("snapshot after a concurrent change deleted the agent's paragraph = %v, want the agent's edit refused as lost", err)
