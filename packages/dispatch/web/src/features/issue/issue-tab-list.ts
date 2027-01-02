@@ -29,25 +29,21 @@ const TABS: readonly TabDefinition<IssueTab>[] = [
   { id: "collaborators", label: "Collaborators" },
 ];
 
-export function issueTabs(
-  threads: boolean,
-  counts: TabCounts = {}
-): readonly TabDefinition<IssueTab>[] {
-  return TABS.filter(({ id }) => threads || id !== "threads").map((tab) => {
+export function issueTabs(counts: TabCounts = {}): readonly TabDefinition<IssueTab>[] {
+  return TABS.map((tab) => {
     const count = counts[tab.id] ?? 0;
     return count === 0 ? tab : { ...tab, count };
   });
 }
 
 export function useIssueTabs(
-  { issue, page }: Pick<IssueTabRowProps, "issue" | "page">,
+  { issue }: Pick<IssueTabRowProps, "issue">,
   views?: TabCounts
 ): readonly TabDefinition<IssueTab>[] {
-  const shown = page.threads === true;
-  const threads = useThreadsWaiting(issue.key, shown);
+  const threads = useThreadsWaiting(issue.key, true);
   const artifacts = issue.artifact_count ?? issue.artifacts?.length;
   return useMemo(
-    () => issueTabs(shown, { ...views, artifacts, threads }),
-    [artifacts, shown, threads, views]
+    () => issueTabs({ ...views, artifacts, threads }),
+    [artifacts, threads, views]
   );
 }

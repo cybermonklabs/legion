@@ -151,7 +151,7 @@ export function useMarginSheet(
   const heldReplyKeys = useMarginHeldReplyIds();
   const marginRef = useRef<HTMLElement>(null);
   const issue = useQuery({
-    ...issueQuery(issueKey, newPage),
+    ...issueQuery(issueKey, true),
     enabled: issueKey !== undefined,
     select: marginIssueOf,
   });
@@ -164,10 +164,10 @@ export function useMarginSheet(
       : documentArtifact.data;
   const asksRead = useMemo(
     () => ({
-      everyAskAtOnce: newPage,
+      everyAskAtOnce: true,
       issueRead: !issue.isPending,
     }),
-    [issue.isPending, newPage]
+    [issue.isPending]
   );
   const visibleArtifactId = visibleArtifact?.id;
   const shownArtifact =
@@ -220,9 +220,8 @@ export function useMarginSheet(
     visibleArtifact !== undefined &&
     documentBridge?.artifactId === visibleArtifact.id;
   const showsDocumentReply =
-    !newPage ||
-    ((issueRoute?.kind === "artifact" || placementsPublished) &&
-      drawerItem?.besideDocument !== false);
+    (issueRoute?.kind === "artifact" || placementsPublished) &&
+    drawerItem?.besideDocument !== false;
   const shownDocument = showsDocumentReply ? visibleArtifactId : undefined;
   const [documentVisit, setDocumentVisit] = useState<{
     artifact: string | undefined;
@@ -240,7 +239,7 @@ export function useMarginSheet(
       ? sheetThread?.key
       : undefined;
   const openThread = useCallback(
-    (key: string, visit = newPage ? documentReplyVisit : undefined) => {
+    (key: string, visit = documentReplyVisit) => {
       readerClosed.current.thread = false;
       setSheetThread((open) =>
         open?.key === key && (open.visit === visit || open.visit === documentReplyVisit)
@@ -248,7 +247,7 @@ export function useMarginSheet(
           : { key, visit }
       );
     },
-    [documentReplyVisit, newPage]
+    [documentReplyVisit]
   );
   // kept for one release: compat-objects
   const readIssueKey = issue.data?.key;
@@ -292,7 +291,7 @@ export function useMarginSheet(
     // kept for one release: compat-objects
     issue: decisionDocuments,
     issueClosed: issue.data?.closed,
-    newPage,
+    newPage: true,
     pathname,
   });
   const { onEdit, savingCommentEditId } = useMarginCommentEdit(editComment);

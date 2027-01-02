@@ -11,8 +11,6 @@ import {
   isTreeModeKind,
   parseIssuePath,
   routeProjectOf,
-  threadsTabOn,
-  unknownToShell,
 } from "../refs/page-routes";
 import { holdsUnsavedLine } from "./unsaved-line";
 import { type ConversationPages, conversationTreeQuery } from "./useConversationTree";
