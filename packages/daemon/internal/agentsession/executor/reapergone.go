@@ -85,7 +85,7 @@ func forkerGone(proc string, f sessionlog.Forker) (bool, error) {
 		return true, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("ask the kernel for pid %d: %w", f.PID, err)
+		return true, nil
 	}
 	defer unix.Close(fd)
 	shown, err := pidfdNumber(filepath.Join(proc, "self", "fdinfo", strconv.Itoa(fd)))
