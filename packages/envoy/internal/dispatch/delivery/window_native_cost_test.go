@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -136,4 +137,47 @@ func (s windowTestSlot) TakeGraphQLSlot(context.Context, int64, bool) (func(), e
 		return nil, s.err
 	}
 	return func() {}, nil
+}
+
+// The readiness census line names its two waits apart: slot_wait, the time its GraphQL queries
+// waited for the installation's bulk slot, and pace_wait, the time it slept after each query to keep
+// to its share of GitHub's budget. Here GitHub answers each readiness query in 2 s and no other read
+// holds a slot, so the line gives no slot wait, and its wall time is its GitHub time and its pacing.
+//
+// On 2027-01-02 the 06:18Z readiness sweep took longer than its bound, and its census line could not
+// show which of the two waits took the time. Negative control: a census line without the two fields
+// fails the test, and so does one that counts the pacing as a slot wait.
+func TestTheReadinessCensusLineNamesItsSlotWaitAndItsPaceApart(t *testing.T) {
+	t.Parallel()
+	clock := censusPacingClock{clocktest.New(windowTestStart)}
+	r, fake := newReadinessTestReconcileWithClock(t, clock)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	var queries atomic.Int32
+	fake.readinessQueryTime = func(string, string) {
+		queries.Add(1)
+		clock.Advance(2 * time.Second)
+	}
+	var buffer lockedBuffer
+	r.logger = slog.New(slog.NewJSONHandler(&buffer, nil))
+	if err := r.readGitHubReadinessRepository(t.Context(), "acme/widgets"); err != nil {
+		t.Fatal(err)
+	}
+	censuses := slices.DeleteFunc(loggedRecords(&buffer), func(record map[string]any) bool {
+		return record["msg"] != "dispatch: merge window readiness census"
+	})
+	if len(censuses) != 1 || queries.Load() == 0 {
+		t.Fatalf("the read logged %d census lines after %d readiness queries, want one line after at least one query", len(censuses), queries.Load())
+	}
+	census := censuses[0]
+	slot, slotNamed := census["slot_wait"].(float64)
+	pace, paceNamed := census["pace_wait"].(float64)
+	github, _ := census["github_time"].(float64)
+	wall, _ := census["wall"].(float64)
+	if !slotNamed || !paceNamed {
+		t.Fatalf("the census line %v names no slot_wait or no pace_wait", census)
+	}
+	if slot != 0 || pace <= 0 || time.Duration(wall) != time.Duration(github)+time.Duration(pace) {
+		t.Fatalf("the census line gives slot wait %s, pacing %s, GitHub time %s and wall time %s; want no slot wait, some pacing, and the wall time of GitHub's time and the pacing",
+			time.Duration(slot), time.Duration(pace), time.Duration(github), time.Duration(wall))
+	}
 }
