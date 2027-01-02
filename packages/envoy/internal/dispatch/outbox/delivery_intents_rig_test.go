@@ -435,9 +435,10 @@ func seedQueuedBeside(t *testing.T, database *store.Store, intent model.Delivery
 func ageIntent(t *testing.T, database *store.Store, id string, age time.Duration) {
 	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(), `
-		update delivery_intents
-		set created_at = created_at - make_interval(secs => $2), first_tried_at = first_tried_at - make_interval(secs => $2)
-		where id = $1
+		update comment_deliveries d
+		set send_queued_at = d.send_queued_at - make_interval(secs => $2), send_first_tried_at = d.send_first_tried_at - make_interval(secs => $2)
+		from delivery_intents i
+		where i.id = $1 and d.comment_id = i.post_id and d.target = i.target and d.attempt = i.attempt
 	`, id, age.Seconds()); err != nil {
 		t.Fatalf("move the commit and the first try of the delivery intent %s %s back: %v", id, age, err)
 	}
@@ -489,12 +490,15 @@ func awaitFailedTry(t *testing.T, database *store.Store, id string, tries int) m
 // intent of its event's own write is sent by its event's batch, which its event's back-off holds.
 func dueIntent(t *testing.T, database *store.Store, id string) {
 	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `
-		with due as (update delivery_intents set next_attempt_at = now() where id = $1 returning event_id)
-		update event_delivery_state set next_attempt_at = now() where id = (select event_id from due) and published_at is null
-	`, id); err != nil {
-		t.Fatalf("make the delivery intent %s and its event due: %v", id, err)
+	var eventID *int64
+	if err := database.Pool.QueryRow(context.Background(), `
+		update comment_deliveries d set send_next_try_at = now() from delivery_intents i
+		where i.id = $1 and d.comment_id = i.post_id and d.target = i.target and d.attempt = i.attempt
+		returning d.send_event_id`, id).Scan(&eventID); err != nil {
+		t.Fatalf("make the delivery intent %s due: %v", id, err)
 	}
+	seedExec(t, database, "make the event of the delivery intent due", `
+		update event_delivery_state set next_attempt_at = now() where id = $1 and published_at is null`, eventID)
 }
 
 // fireArmed moves timers past every deadline armed on it now, the resting holder's one retry
