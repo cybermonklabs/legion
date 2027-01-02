@@ -399,6 +399,7 @@ func TestJoinedCheckRelaunchUsesTheRecordedPullInBothReportOrders(t *testing.T) 
 				}
 			}
 			f.clock.advance(time.Second)
+			var componentEndedAt time.Time
 			if !row.idle {
 				f.rig.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
 				if err := f.m.Handle(f.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
@@ -406,6 +407,7 @@ func TestJoinedCheckRelaunchUsesTheRecordedPullInBothReportOrders(t *testing.T) 
 				}}); err != nil {
 					t.Fatal(err)
 				}
+				componentEndedAt = f.persisted().ProcessEndedAt()
 			}
 			f.client.placement = joined
 			apply("request retirement of the component assignment")
@@ -448,7 +450,7 @@ func TestJoinedCheckRelaunchUsesTheRecordedPullInBothReportOrders(t *testing.T) 
 			}
 			ended, err := f.st.ReadTaskLaunch(f.ctx, first.TaskLaunch, f.team)
 			if err != nil || !slices.Equal(f.client.retired, []uint64{first.Launch}) || ended.EndedAt == nil ||
-				!ended.EndedAt.Equal(dead.ProcessEndedAt()) || ended.Session != first.Session ||
+				!ended.EndedAt.Equal(componentEndedAt) || ended.Session != first.Session ||
 				ended.ProcessGeneration != first.ProcessGeneration || ended.ProcessLocator == nil ||
 				ended.ProcessLocator.Incarnation != first.ProcessLocator.Incarnation {
 				t.Fatalf("ordinary retirement did not use the exact component process end: launch=%+v retired=%v err=%v",

@@ -248,15 +248,20 @@ func testLegacyBoundCheckSucceedsAtJoin(t *testing.T, pull int, invalidPull stri
 		map[string]any{"id": "consume", "role": "implementer", "needs": []string{"test"}, "merges": false},
 	)
 	if fence == "failure round" {
+		tasks[2]["needs"] = []string{"left", "right", "sibling"}
 		tasks = append(tasks,
 			map[string]any{"id": "sibling", "role": "implementer", "merges": false},
-			map[string]any{"id": "failing", "role": "reviewer", "attests": []string{"right", "sibling"},
+			map[string]any{"id": "failing", "role": "reviewer", "attests": []string{"sibling"},
 				"repository": mergewindowtest.Repo, "pull_request": otherPull},
 			map[string]any{"id": "owed", "role": "reviewer", "attests": []string{"sibling"}},
 		)
 	}
 	planAttempt := ""
 	if fence == "released team" {
+		tasks = append(tasks,
+			map[string]any{"id": "review-join", "role": "reviewer", "attests": []string{"join"}},
+			map[string]any{"id": "review-consume", "role": "reviewer", "attests": []string{"consume"}},
+		)
 		testserver.ActivateTaskTeamRun(t, r.TaskWorkflowRig, r.Team)
 		custody := r.Workflow(t).PlanCustody
 		if custody == nil || custody.Attempt == "" || custody.TeamRun != r.Team {
@@ -272,6 +277,10 @@ func testLegacyBoundCheckSucceedsAtJoin(t *testing.T, pull int, invalidPull stri
 	}
 	a := r.Run(t, "left", "session-legacy-join-left", left, 0, "{}")
 	b := r.Run(t, "right", "session-legacy-join-right", right, 0, "{}")
+	var sibling report.Receipt
+	if fence == "failure round" {
+		sibling = r.Run(t, "sibling", "session-legacy-join-sibling", joined, 0, "{}")
+	}
 	join := r.Run(t, "join", "session-legacy-join-producer", joined, pull, "{}")
 	firstHead, lastHead := left, right
 	if a.Run > b.Run {
@@ -449,7 +458,6 @@ func testLegacyBoundCheckSucceedsAtJoin(t *testing.T, pull int, invalidPull stri
 		}
 		switch fence {
 		case "failure round":
-			sibling := r.Run(t, "sibling", "session-legacy-join-sibling", joined, 0, "{}")
 			owed := r.Take(t, "owed", r.Team)
 			confirm := func(run, session string, number int) (testserver.TourCaller, string) {
 				t.Helper()
@@ -466,11 +474,14 @@ func testLegacyBoundCheckSucceedsAtJoin(t *testing.T, pull int, invalidPull stri
 			r.ReportFor(t, failing, binding, reviewer, report.Facts{
 				Summary: "Only the sibling work failed", Verdict: "fail", Commit: joined, FailedTasks: []string{"sibling"}, Body: "{}",
 			})
-			rounds := r.Workflow(t).FailureRounds
-			if len(rounds) != 1 || !slices.Equal(rounds[0].Failed, []string{sibling.Run}) ||
-				!slices.Contains(rounds[0].Members, owed) || slices.Contains(rounds[0].Members, attempt) ||
-				!slices.Contains(rounds[0].Inputs, a.Run) && !slices.Contains(rounds[0].Inputs, b.Run) {
-				t.Fatalf("the sibling failure did not fence an input of the waiting check: %+v", rounds)
+			snapshot := r.Workflow(t)
+			rounds := snapshot.FailureRounds
+			joinedAttempt := apitest.TaskAttemptIn(t, snapshot, join.Run)
+			if !slices.Contains(joinedAttempt.Inputs, report.AttemptInput{Attempt: sibling.Run}) ||
+				len(rounds) != 1 || !slices.Equal(rounds[0].Failed, []string{sibling.Run}) ||
+				!slices.Equal(rounds[0].Inputs, []string{sibling.Run}) ||
+				!slices.Contains(rounds[0].Members, owed) || slices.Contains(rounds[0].Members, attempt) {
+				t.Fatalf("the sibling failure did not fence the join without enlisting the waiting checker: round=%+v join inputs=%+v", rounds, joinedAttempt.Inputs)
 			}
 		case "released team":
 			if held.TeamIssue != r.Issue.Key {
