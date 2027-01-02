@@ -278,7 +278,13 @@ func checkReferences(out io.Writer, previous string, loaded []migration, targets
 }
 
 func daemonSources(ref string) (map[string]string, error) {
-	tree, err := git("ls-tree", "-r", "-z", "--full-tree", ref, "--", daemon)
+	return treeFiles(ref, daemon, func(name string) bool {
+		return strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go")
+	})
+}
+
+func treeFiles(ref, dir string, keep func(name string) bool) (map[string]string, error) {
+	tree, err := git("ls-tree", "-r", "-z", "--full-tree", ref, "--", dir)
 	if err != nil {
 		return nil, err
 	}
@@ -292,8 +298,7 @@ func daemonSources(ref string) (map[string]string, error) {
 		if len(fields) != 3 {
 			return nil, fmt.Errorf("git ls-tree: cannot read entry %q", entry)
 		}
-		if fields[1] != "blob" || (fields[0] != "100644" && fields[0] != "100755") ||
-			!strings.HasPrefix(name, daemon+"/") || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+		if fields[1] != "blob" || (fields[0] != "100644" && fields[0] != "100755") || !strings.HasPrefix(name, dir+"/") || !keep(name) {
 			continue
 		}
 		paths = append(paths, name)
