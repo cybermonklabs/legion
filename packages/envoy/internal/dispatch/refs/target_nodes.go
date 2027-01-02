@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -92,6 +93,7 @@ type TargetName struct {
 	AskPart      string
 	DocumentName string
 	Status       string
+	Issue        string
 }
 
 // TargetNames is the words each of targets is named by where who is shown a reference to it
@@ -105,8 +107,9 @@ type TargetName struct {
 // the issue's title (loadIssueNodes). A deleted post's node stands, with the empty body its
 // delete left, so its name is "" beside its delete mark. An ask, a comment and a message, and a
 // block of one, carry their maker, a part of an ask its type, and an item of a project document
-// and a block of it that document's name (TargetName), each read by the statement that reads
-// the node, so none of them costs a statement.
+// and a block of it that document's name (TargetName), and a requirement and a check the key of
+// the issue their of_issue names (Issue), each read by the statement that reads the node, so none
+// of them costs a statement.
 //
 // One entry per target that resolves for who, as Nodes resolves it: a target with no entry is
 // one nothing addresses now — its node was deleted or is gone, or its kind is one this build
@@ -138,6 +141,9 @@ func TargetNames(ctx context.Context, q store.Queryer, who model.Actor, targets 
 		name := TargetName{
 			Name: node.name(origins), EditedAt: node.EditedAt, DeletedAt: node.DeletedAt, DeletedBy: node.DeletedBy,
 			AskPart: node.askPart, DocumentName: node.documentName, Status: node.status, Piece: node.piece,
+		}
+		if (key[0] == graphstore.KindRequirement || key[0] == graphstore.KindCheck) && node.IssueKey != nil {
+			name.Issue = *node.IssueKey
 		}
 		if kind, _ := MovedPostTarget(key[0], key[1]); itemTarget(kind) && len(node.MadeBy) > 0 {
 			name.Author = &node.MadeBy[0]

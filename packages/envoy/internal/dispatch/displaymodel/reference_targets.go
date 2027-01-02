@@ -20,6 +20,7 @@ type ReferenceTarget struct {
 	Author       *model.Actor        `json:"author,omitempty"`
 	AskPart      string              `json:"ask_part,omitempty" enum:"question,option,answer"`
 	DocumentName string              `json:"document_name,omitempty"`
+	Issue        string              `json:"issue,omitempty" description:"the key of the issue whose conversation holds the requirement or the check, for a member naming one that is not gone"`
 	TextTree     DisplayTree         `json:"text_tree,omitempty"`
 	NameTree     DisplayTree         `json:"name_tree,omitempty"`
 	Pin          *ReferenceTargetPin `json:"pin,omitempty" description:"the historical text of a document block at the requested version; text_tree still describes its current text"`

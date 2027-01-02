@@ -635,8 +635,8 @@ var changedByRun = backlinkArm{kind: graphstore.TupleChangedByRun, storedFrom: [
 // kind is a literal and whose target is a node of that kind, and each edge kind the view's tuple
 // arm answers into that kind from the store alone, as an arm of that kind (storedFrom).
 // QueueBacklinkCounts refuses a kind that is no key of this table, so a node kind a newer build adds
-// to the graph is counted only once its arms are declared here; a role and a page are present
-// and empty, because no arm of the view but the mention arms targets either, and an entry that is
+// to the graph is counted only once its arms are declared here; a role, a page, a requirement and a
+// check are present and empty, because no arm of the view but the mention arms targets them, and an entry that is
 // present but empty is counted from the mention arms alone rather than refused. Tests outside this
 // package use a copy of these keys (refstest.BacklinkKinds).
 //
@@ -793,7 +793,9 @@ var backlinkArms = map[string][]backlinkArm{
 			fromKind: "comment", fromID: `c.id::text`},
 		lensStandsOn,
 	},
-	"message_block": {},
+	"message_block":            {},
+	graphstore.KindRequirement: {},
+	graphstore.KindCheck:       {},
 }
 
 // mentionBacklinkArms is the arms of graph_edges whose edge kind and target kind are columns

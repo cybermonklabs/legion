@@ -39,6 +39,38 @@ func seedStoreThroughItsWriters(t *testing.T, ctx context.Context, database *sto
 	}
 	seedReasoning(t, ctx, database)
 	seedRun(t, ctx, database)
+	seedConversation(t, ctx, database)
+}
+
+func seedConversation(t *testing.T, ctx context.Context, database *store.Store) {
+	t.Helper()
+	const (
+		requirement = "ce050000-1e45-4000-8000-000000000006"
+		check       = "ce050000-1e45-4000-8000-000000000007"
+		alice       = `{"kind":"user","id":"alice"}`
+	)
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		for _, node := range []struct{ kind, id string }{{graphstore.KindRequirement, requirement}, {graphstore.KindCheck, check}} {
+			if _, err := tx.Exec(ctx, `insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
+				values ($1, $2, $1, 'project', 'proposed', '{}'::jsonb, now(), $3::jsonb, 0, 'CENSUS')`, node.kind, node.id, alice); err != nil {
+				return err
+			}
+			for _, tuple := range [][3]string{
+				{graphstore.TupleOfIssue, graphstore.KindIssue, "CENSUS-1"},
+				{graphstore.AttributeText, graphstore.KindValue, "The census " + node.kind + "."},
+			} {
+				if _, err := tx.Exec(ctx, `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+					values ($1, $2, $3, $4, $5, now(), $6::jsonb, 0, true)`, node.kind, node.id, tuple[0], tuple[1], tuple[2], alice); err != nil {
+					return err
+				}
+			}
+		}
+		_, err := tx.Exec(ctx, `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			values ($1, $2, $3, $4, $5, now(), $6::jsonb, 0, true)`, graphstore.KindCheck, check, graphstore.TupleServes, graphstore.KindRequirement, requirement, alice)
+		return err
+	}); err != nil {
+		t.Fatalf("store a requirement and a check of a conversation tree: %v", err)
+	}
 }
 
 func seedRun(t *testing.T, ctx context.Context, database *store.Store) {
