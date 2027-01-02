@@ -52,6 +52,8 @@ paths:
   - packages/envoy/cipheraddr
   - packages/envoy/cipherappops
   - packages/envoy/cipherclient
+  - packages/envoy/ciphercontrol
+  - packages/envoy/cipherfake
   - packages/envoy/cipheroauth
   - packages/envoy/ciphertest
   - packages/envoy/ciphertoken
@@ -62,6 +64,7 @@ paths:
   - packages/envoy/cmd/ci-report
   - packages/envoy/cmd/cipher
   - packages/envoy/cmd/cipher-devrelay
+  - packages/envoy/cmd/cipher-fake
   - packages/envoy/cmd/cipher-helper
   - packages/envoy/cmd/cipher-refgen
   - packages/envoy/cmd/cipherd
@@ -71,6 +74,7 @@ paths:
   - packages/envoy/cmd/envoy-admin
   - packages/envoy/cmd/envoy-agent
   - packages/envoy/cmd/envoy-empty-disk
+  - packages/envoy/cmd/envoy-follow
   - packages/envoy/cmd/event-jobs
   - packages/envoy/cmd/github-native-cost
   - packages/envoy/cmd/merge-bot-fault-proxy
@@ -130,6 +134,7 @@ paths:
   - packages/envoy/internal/googleidentity
   - packages/envoy/internal/goroutinetest
   - packages/envoy/internal/holdrecord
+  - packages/envoy/internal/joblogrefusals
   - packages/envoy/internal/jsaudit
   - packages/envoy/internal/junit
   - packages/envoy/internal/kvchunk
@@ -162,6 +167,7 @@ paths:
   - packages/envoy/internal/sessionmove
   - packages/envoy/internal/shapetest
   - packages/envoy/internal/shellword
+  - packages/envoy/internal/skewpostgres
   - packages/envoy/internal/sockettest
   - packages/envoy/internal/stacktest
   - packages/envoy/internal/statetoken
@@ -208,9 +214,11 @@ paths:
   - packages/envoy/pgdsn
   - packages/envoy/presence
   - packages/envoy/procchildren
+  - packages/envoy/program
   - packages/envoy/programfile
   - packages/envoy/publish
   - packages/envoy/relaywire
+  - packages/envoy/requestproof
   - packages/envoy/roleholder
   - packages/envoy/roleresolution
   - packages/envoy/roundtrip
