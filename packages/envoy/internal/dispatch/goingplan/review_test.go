@@ -79,12 +79,12 @@ func TestOnlyAnotherWritersChangeSendsARowBack(t *testing.T) {
 			[]Landing{wrote("DEMO-2", "status", `"in_progress"`)}, false},
 	} {
 		row := Row{Number: 1, Class: tc.class, Observation: tc.shown}
-		if got := SameSinceShown(row, tc.now, Plan{Number: 1}, tc.earlier); got != tc.same {
+		if got := SameSinceShown(nil, row, tc.now, Plan{Number: 1}, tc.earlier); got != tc.same {
 			t.Errorf("%s: same = %t, want %t", tc.name, got, tc.same)
 		}
 	}
 	row := Row{Number: 1, Class: goingtools.Field, Observation: seen(`{"status":"todo"}`, nil)}
-	if SameSinceShown(row, seen(`{"status":"in_progress"}`, nil), Plan{Number: 2}, []Landing{wrote("DEMO-1", "status", `"in_progress"`)}) {
+	if SameSinceShown(nil, row, seen(`{"status":"in_progress"}`, nil), Plan{Number: 2}, []Landing{wrote("DEMO-1", "status", `"in_progress"`)}) {
 		t.Error("a write of an earlier plan, which the person saw, passed as this plan's own")
 	}
 }

@@ -305,7 +305,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 	if err != nil {
 		return none, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
-	if !goingplan.SameSinceShown(row, before, *plan, landings) {
+	if !goingplan.SameSinceShown(backend.Lookups.Catalogue, row, before, *plan, landings) {
 		return none, a.refreshGoingRow(ctx, request, backend.viewer, *plan, row.Number, before)
 	}
 	if observe := a.S.AfterGoingObserve.Load(); observe != nil {
@@ -327,7 +327,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 			return nil
 		}
 		fresh, err := reader.Observe(ctx, row.Change())
-		if err != nil || goingplan.SameSinceShown(row, fresh, *plan, landings) {
+		if err != nil || goingplan.SameSinceShown(reader.Lookups.Catalogue, row, fresh, *plan, landings) {
 			return nil
 		}
 		return a.refreshGoingRow(ctx, request, reader.viewer, *plan, row.Number, fresh)
