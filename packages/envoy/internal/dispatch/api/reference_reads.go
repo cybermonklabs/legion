@@ -19,6 +19,10 @@ func referenceReadsMux(s *server, routes []core.ApiRoute) *http.ServeMux {
 	mux := http.NewServeMux()
 	for _, name := range referenceReadRoutes() {
 		route, held := byName[name]
+		if !held && s.Deps.Routes == nil {
+			// A table that no composition mounts lacks each route that a module's operation serves.
+			continue
+		}
 		if !held {
 			panic("api.Register: the read of several records names " + name + ", a route the server does not hold")
 		}
