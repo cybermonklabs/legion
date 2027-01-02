@@ -96,7 +96,7 @@ function withoutEdges(line: string): string {
 
 function linkAddresses(root: MdastNode): void {
   const { transforms } = AUTOLINKS;
-  if (transforms === undefined) {
+  if (!transforms) {
     throw new Error("mdast-util-gfm-autolink-literal gives no transform that links an address");
   }
   for (const transform of transforms) transform(root as Parameters<typeof transform>[0]);
