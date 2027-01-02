@@ -85,8 +85,8 @@ func (r *webhookRedelivery) refreshKey(logger *slog.Logger) {
 // (redeliver.ListingValidator), so a listener started later sends each such page with the kept
 // ETag and GitHub answers an unchanged page with a 304, as main's Dispatch got while its one
 // process kept every page's answer; ListingValidator states the bucket's bound on reads, writes
-// and keys. It answers the store, which the listener's stop flushes
-// (redeliver.FlushListingValidator).
+// and keys. It answers the store, which the sweep flushes before it lets another process take the
+// hook's lease (redeliver.Sweeper.BeforeLeaseYield, redeliver.FlushListingValidator).
 func (r *webhookRedelivery) keepListingDurably(state func(context.Context) (bus.KeyValue, error)) githubapp.DurableRead {
 	listing := redeliver.ListingValidator(state, r.hook)
 	r.conditional.KeepDurably(listing)
@@ -242,11 +242,22 @@ func newWebhookRedeliverySweeper(settings *webhookRedelivery, client *bus.Client
 	}
 }
 
+// holdLease makes sweeper sweep as holder, the hook's lease holder, and keeps the answers of the
+// listing it reads in the bucket state opens (keepListingDurably). Before each pass marks the
+// lease idle, and before the stop releases it, the sweeper writes the pages it read since the
+// store's last Save (redeliver.Sweeper.BeforeLeaseYield), so that no sweeper that takes the lease
+// next saves a page before they are written, and a listener started later places them as this one
+// would have. That write sends GitHub nothing.
+func (r *webhookRedelivery) holdLease(sweeper *redeliver.Sweeper, state func(context.Context) (bus.KeyValue, error), holder string) {
+	listing := r.keepListingDurably(state)
+	sweeper.Holder = holder
+	sweeper.BeforeLeaseYield = func(ctx context.Context) { redeliver.FlushListingValidator(ctx, listing) }
+}
+
 func startWebhookRedelivery(ctx context.Context, settings *webhookRedelivery, settler *redeliverySettler, client *bus.Client, replicas int, holder string, logger *logging.Logger) <-chan struct{} {
 	sweeper := newWebhookRedeliverySweeper(settings, client, replicas, logger.Slog())
-	listing := settings.keepListingDurably(redeliveryState(client, replicas))
 	sweeper.Dispatch = client
-	sweeper.Holder = holder
+	settings.holdLease(sweeper, redeliveryState(client, replicas), holder)
 	logger.Info(webhookRedeliveryEnv+"=on: the listener asks GitHub to redeliver each failed delivery of the App's webhook",
 		append([]slog.Attr{
 			slog.String("app_client_id", settings.clientID),
@@ -267,9 +278,6 @@ func startWebhookRedelivery(ctx context.Context, settings *webhookRedelivery, se
 	}
 	go func() {
 		loops.Wait()
-		// The sweep has stopped: write the pages it read since the store's last Save, so that a
-		// listener started later places them as this one would have. It sends GitHub nothing.
-		redeliver.FlushListingValidator(context.Background(), listing)
 		close(done)
 	}()
 	return done

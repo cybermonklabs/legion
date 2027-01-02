@@ -127,6 +127,32 @@ func (s *Sweeper) markLeaseIdle(ctx context.Context) {
 	}
 }
 
+// pauseHolding, while ctx runs, runs BeforeLeaseYield and only then marks the hook's lease idle
+// (markLeaseIdle), which lets an operator take it and, once the operator releases it, any sweeper;
+// so no sweeper that takes it finds the pages this process read unwritten.
+func (s *Sweeper) pauseHolding(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	s.beforeLeaseYield(ctx)
+	s.markLeaseIdle(ctx)
+}
+
+// stopHolding runs BeforeLeaseYield and only then releases the hook's lease (releaseLease), so a
+// sweeper that takes the lease as soon as the release lands finds what BeforeLeaseYield wrote.
+func (s *Sweeper) stopHolding(ctx context.Context) {
+	s.beforeLeaseYield(ctx)
+	s.releaseLease(ctx)
+}
+
+// beforeLeaseYield runs BeforeLeaseYield, where set, on a context the end of ctx does not cancel,
+// since a stop has ended ctx by then.
+func (s *Sweeper) beforeLeaseYield(ctx context.Context) {
+	if s.BeforeLeaseYield != nil {
+		s.BeforeLeaseYield(context.WithoutCancel(ctx))
+	}
+}
+
 func (s *Sweeper) releaseLease(ctx context.Context) {
 	if s.Holder == "" || s.leaseSaid != s.Holder {
 		return

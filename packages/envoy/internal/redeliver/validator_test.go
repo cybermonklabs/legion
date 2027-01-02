@@ -1937,20 +1937,21 @@ func TestAPageWhoseRecencyAStopLosesIsReadInFullOnce(t *testing.T) {
 	}
 }
 
-// A write of validator.used that lands lands within validatorUsedEvery, 10 seconds, of the Load
-// that set it (validatorUsedEvery): it starts validatorUsedEvery less githubapp.DurableReadTimeout,
-// 8 seconds, after that Load and ends, landed or failed, validatorUsedEvery after it (flushBy),
-// however long it waited to start. Here a listener's validator must start its write 8 seconds after
-// a Load. A validator whose usedEvery is an hour, so that its timer does not run in the test, saves
-// a page and loads it: a write must then be pending, set to end an hour after the Load. Run with
-// its end a second past, the write must leave validator.used holding nothing, log exactly 1 line
-// at WARN naming validator.used, and set itself to run again; run with its end ahead, it must leave
+// A timed write of validator.used is sent only before validatorUsedEvery, 10 seconds, after the
+// Load that set it (validatorUsedEvery): it starts validatorUsedEvery less
+// githubapp.DurableReadTimeout, 8 seconds, after that Load, and its end is validatorUsedEvery after
+// it (flushBy), however long it waited to start; the NATS client sends it only while that end has
+// not passed. Here a listener's validator must start its write 8 seconds after a Load. A validator
+// whose usedEvery is an hour, so that its timer does not run in the test, saves a page and loads
+// it: a write must then be pending, set to end an hour after the Load. Run with its end a second
+// past, the write must leave validator.used holding nothing, log exactly 1 line at WARN naming
+// validator.used, and set itself to run again; run with its end ahead, it must leave
 // validator.used naming the page. Fails with the control that starts the write validatorUsedEvery
 // after the Load (controls/round8/validator-used-starts-at-usedEvery.patch): it starts 10 seconds
-// after, so a write that takes its 2 seconds lands 12 seconds after the Load; with the control that
-// gives the write DurableReadTimeout from its start, not its end
-// (controls/round8/validator-used-write-past-its-end.patch): the write run past its end lands; and
-// with the control that sets the end DurableReadTimeout later
+// after, so a write is sent up to 12 seconds after the Load; with the control that gives the write
+// DurableReadTimeout from its start, not its end
+// (controls/round8/validator-used-write-past-its-end.patch): the write run past its end is sent and
+// stored; and with the control that sets the end DurableReadTimeout later
 // (controls/round8/validator-used-ends-past-usedEvery.patch).
 func TestAWriteOfThePagesUsedEndsWithinUsedEveryOfTheLoad(t *testing.T) {
 	t.Parallel()
@@ -1992,7 +1993,7 @@ func TestAWriteOfThePagesUsedEndsWithinUsedEveryOfTheLoad(t *testing.T) {
 	v.mu.Unlock()
 	v.flushUsed()
 	if _, err := raw.Get(v.usedKey()); !errors.Is(err, nats.ErrKeyNotFound) {
-		t.Errorf("a write run past its end left validator.used reading %v, want no key: a write lands within usedEvery of the Load or not at all", err)
+		t.Errorf("a write run past its end left validator.used reading %v, want no key: a write is sent only before usedEvery after the Load", err)
 	}
 	if warnings := logged.warnings(); len(warnings) != 1 || !strings.Contains(warnings[0], " key="+v.usedKey()+" ") {
 		t.Errorf("a write run past its end logged %q at WARN, want exactly 1 line naming key=%s", warnings, v.usedKey())
@@ -2014,14 +2015,20 @@ func TestAWriteOfThePagesUsedEndsWithinUsedEveryOfTheLoad(t *testing.T) {
 	}
 }
 
-// A listener that stops gracefully writes the pages its validator noted since its last Save to
-// validator.used once more, after its sweep has stopped (FlushListingValidator), so a page read
-// less than validatorUsedEvery before the stop keeps its place for a listener started later, and
-// it drops the write pending. Here a validator whose write would start an hour after a Load saves 2
-// pages and loads the first again: a write must be pending and validator.used must hold nothing.
-// FlushListingValidator must then leave validator.used naming exactly the page loaded, and no write
-// pending. Fails with the control whose stop writes nothing
-// (controls/round8/validator-stop-writes-nothing.patch): validator.used holds no key.
+// The listener's sweep writes the pages its validator noted since its last Save to validator.used
+// once more before it lets another process take the hook's lease (FlushListingValidator,
+// Sweeper.BeforeLeaseYield), so a page read less than validatorUsedEvery before keeps its place for
+// the sweeper that takes the lease next, and it drops the write pending; a write where no page was
+// noted since the last write that succeeded writes nothing. Here a validator whose write would
+// start an hour after a Load saves 2 pages and loads the first again: a write must be pending and
+// validator.used must hold nothing. FlushListingValidator must then leave validator.used naming
+// exactly the page loaded, and no write pending. With validator.used deleted, a second
+// FlushListingValidator, with no page loaded since the first, must leave it deleted; after a Load
+// of page 2, a third must leave it naming pages 1 and 2. Fails with the control whose stop writes
+// nothing (controls/round8/validator-stop-writes-nothing.patch): validator.used holds no key; and
+// with the control that writes again where no page was noted since
+// (controls/round9/validator-used-rewritten-unchanged.patch): the second write makes the key again,
+// 1 read and 1 write more at each yield of the lease.
 func TestAGracefulStopWritesThePagesUsedSinceTheLastSave(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -2066,6 +2073,182 @@ func TestAGracefulStopWritesThePagesUsedSinceTheLastSave(t *testing.T) {
 	v.mu.Unlock()
 	if pending {
 		t.Errorf("after the stop's write a write is still pending, want none: the stop's write drops it")
+	}
+
+	if err := raw.Delete(v.usedKey()); err != nil {
+		t.Fatalf("delete validator.used: %v", err)
+	}
+	FlushListingValidator(ctx, v)
+	if _, err := raw.Get(v.usedKey()); !errors.Is(err, nats.ErrKeyNotFound) {
+		t.Errorf("a second write with no page loaded since the first left validator.used reading %v, want no key: it writes nothing", err)
+	}
+	if value, _, err := v.Load(ctx, read(2)); err != nil || string(value) != "page" {
+		t.Fatalf("UNKNOWN: the Load of page 2 answered %q (%v), want the page, which a Load that finds it notes", value, err)
+	}
+	FlushListingValidator(ctx, v)
+	entry, err = raw.Get(v.usedKey())
+	if err != nil {
+		t.Fatalf("UNKNOWN: after a Load of page 2 the next write left validator.used reading %v, want the key: the check of a write with no page loaded since cannot tell it from a write that never lands", err)
+	}
+	if got, want := decodeUsed(entry.Value()), []uint64{readID(read(1)), readID(read(2))}; !slices.Equal(got, want) {
+		t.Errorf("after a Load of page 2 the next write left validator.used naming %x, want %x, pages 1 and 2", got, want)
+	}
+}
+
+// The listener's sweep writes the pages its validator loaded since its last Save to
+// validator.used before it lets another process take the hook's lease (Sweeper.BeforeLeaseYield,
+// FlushListingValidator): at a stop, before it releases the lease (stopHolding), and at the end of
+// each pass, before it marks the lease idle (pauseHolding), which an operator's run may take and
+// release. So a sweeper that takes the lease at the earliest moment it can finds those pages
+// written, and its first Save places them, as main's LRU, which noted each read as it was made,
+// placed them. Here a validator whose timed write would start an hour after a Load saves p1, p2
+// and p3, of one charge each, and loads p1 again, noted in memory alone; sweeper a, whose
+// BeforeLeaseYield writes that validator's pages, holds the lease. Then a yields the lease, at a
+// stop in one row and at a pass's end in the other. Inside a's write of the lease, right after it
+// lands and before a does anything more, the earliest moment another process can find the lease
+// free: in the pass's row an operator takes the idle lease and releases it; then sweeper b must
+// take the lease, and b's validator, whose byte bound is what the 3 pages charge, saves p4, of the
+// same charge. At that moment validator.used must name p1 (checkpoint written-before-yield); b's
+// Save must leave the index naming exactly p4, p1 and p3, in that order, p2 evicted (checkpoint
+// placed); and a validator started after it must load p1's answer, so that the read of p1 sends
+// its ETag and GitHub answers 304, as main's did (checkpoint kept). Fails, in the stop row, with
+// the control that releases the lease before the write
+// (controls/round9/sweeper-flush-after-release.patch), and, in the pass's row, with the control
+// that marks the lease idle before the write (controls/round9/sweeper-flush-after-idle.patch):
+// validator.used holds nothing when b takes the lease, b's Save evicts p1, the page saved least
+// recently, and the later validator loads no answer for p1, so its read is a full GET, 1 charged,
+// where main's was a 304.
+func TestThePagesUsedAreWrittenBeforeTheLeasePasses(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		yield func(*Sweeper, context.Context)
+		idle  bool
+	}{
+		{name: "a stop releases the lease", yield: (*Sweeper).stopHolding},
+		{name: "a pass's end marks the lease idle", yield: (*Sweeper).pauseHolding, idle: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			state, raw := validatorBucket(t)
+			open := func(context.Context) (bus.KeyValue, error) { return state, nil }
+			logs := &validatorLog{}
+			v := ListingValidator(open, "").(*listingValidator)
+			v.usedEvery, v.log = time.Hour, logs.logger()
+			t.Cleanup(func() {
+				v.mu.Lock()
+				defer v.mu.Unlock()
+				if v.flush != nil {
+					v.flush.Stop()
+				}
+			})
+			read := func(page int) string {
+				return "app\x00application/vnd.github+json\x00https://api.github.com/app/hook/deliveries?cursor=v1_" + strconv.Itoa(page) + "&per_page=100"
+			}
+			for page := 1; page <= 3; page++ {
+				if _, err := v.Save(ctx, read(page), []byte("page"), 0); err != nil {
+					t.Fatalf("save p%d: %v", page, err)
+				}
+			}
+			charges := map[uint32]bool{}
+			var bound int64
+			for _, entry := range indexEntries(t, v) {
+				charges[entry.charge] = true
+				bound += int64(entry.charge)
+			}
+			if len(charges) != 1 {
+				t.Fatalf("UNKNOWN: the 3 pages charge %v, want one charge: p4's Save could evict more or fewer pages than one by the bytes", charges)
+			}
+			if value, _, err := v.Load(ctx, read(1)); err != nil || string(value) != "page" {
+				t.Fatalf("UNKNOWN: the Load of p1 answered %q (%v), want the page, which a Load that finds it notes", value, err)
+			}
+			if _, err := raw.Get(v.usedKey()); !errors.Is(err, nats.ErrKeyNotFound) {
+				t.Fatalf("UNKNOWN: before the yield validator.used reads %v, want no key: p1 is noted in memory alone", err)
+			}
+
+			// competitor is another process at the earliest moment it can take the lease a yields:
+			// right after a's write of the lease lands, before a does anything more.
+			var armed atomic.Bool
+			var once sync.Once
+			var ran, taken bool
+			var usedAtYield, placed []uint64
+			var usedErr, takeErr, saveErr error
+			competitor := func() {
+				ran = true
+				if entry, err := raw.Get(v.usedKey()); err == nil {
+					usedAtYield = decodeUsed(entry.Value())
+				} else {
+					usedErr = err
+				}
+				if row.idle {
+					operator := &Sweeper{Holder: "operator", Open: open, Logger: logs.logger()}
+					if takeErr = operator.openState(ctx); takeErr != nil {
+						return
+					}
+					if _, held, err := operator.acquireLease(ctx, true); err != nil || !held {
+						takeErr = fmt.Errorf("the operator took the idle lease: %t (%v)", held, err)
+						return
+					}
+					operator.releaseLease(ctx)
+				}
+				b := &Sweeper{Holder: "b", Open: open, Logger: logs.logger()}
+				if taken, takeErr = b.TakeLease(ctx); !taken || takeErr != nil {
+					return
+				}
+				later := ListingValidator(open, "").(*listingValidator)
+				later.maxBytes = bound
+				if _, saveErr = later.Save(ctx, read(4), []byte("page"), 0); saveErr != nil {
+					return
+				}
+				kv, err := later.bucket(ctx)
+				var entries []validatorEntry
+				if err == nil {
+					_, entries, err = later.readIndex(ctx, kv)
+				}
+				if err != nil {
+					saveErr = fmt.Errorf("read the index after p4's Save: %w", err)
+					return
+				}
+				for _, entry := range entries {
+					placed = append(placed, entry.page)
+				}
+			}
+			yielding := bus.NewKeyValue(state.Legacy(), faultyHeadWrites{KeyValue: state.WatchHandle(), head: (&Sweeper{}).key(leaseKey),
+				fault: func(write func() (uint64, error)) (uint64, error) {
+					revision, err := write()
+					if err == nil && armed.Load() {
+						once.Do(competitor)
+					}
+					return revision, err
+				}}, state.Streams())
+			a := &Sweeper{Holder: "a", Open: func(context.Context) (bus.KeyValue, error) { return yielding, nil }, Logger: logs.logger(),
+				BeforeLeaseYield: func(ctx context.Context) { FlushListingValidator(ctx, v) }}
+			if held, err := a.TakeLease(ctx); err != nil || !held {
+				t.Fatalf("UNKNOWN: sweeper a took the lease: %t (%v), want true: no yield without it", held, err)
+			}
+			armed.Store(true)
+			row.yield(a, ctx)
+			if !ran {
+				t.Fatalf("UNKNOWN: a's yield wrote no lease, so no other process could take the lease after it")
+			}
+			if !taken || takeErr != nil || saveErr != nil {
+				t.Fatalf("UNKNOWN: right after a's yield, sweeper b took the lease: %t (%v), and saved p4: %v; want the lease taken and p4 saved, the earliest Save of another process",
+					taken, takeErr, saveErr)
+			}
+			p1, p3, p4 := readID(read(1)), readID(read(3)), readID(read(4))
+			if want := []uint64{p1}; usedErr != nil || !slices.Equal(usedAtYield, want) {
+				t.Errorf("checkpoint written-before-yield: when b could first take the lease validator.used named %x (%v), want %x, p1, which a loaded after its last Save",
+					usedAtYield, usedErr, want)
+			}
+			if want := []uint64{p4, p1, p3}; !slices.Equal(placed, want) {
+				t.Errorf("checkpoint placed: after b's Save of p4 the index names %x, want %x: p4, then p1, read since the last Save, then p3, p2 evicted", placed, want)
+			}
+			if value, _, err := ListingValidator(open, "").Load(ctx, read(1)); err != nil || string(value) != "page" {
+				t.Errorf("checkpoint kept: a validator started after b's Save loads p1 as %q (%v), want the page: without it p1's next read is a full GET, 1 charged, where main's LRU answered 304",
+					value, err)
+			}
+		})
 	}
 }
 
