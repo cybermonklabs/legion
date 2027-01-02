@@ -6053,6 +6053,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A session on a person's own machine has its token of the hub for an agent token (`POST /v1/session-tokens`, `oauth.Provider.IssueSessionToken`), which Dispatch asks the broker for once `BROKER_AGENT_TOKEN_SESSIONS` is on.
   The loss of that agent token ends the token, and its count in `access_counts` stays above 0, so nothing is given for it again.
   What gives a session's name to somebody (that token, a pod's or a pane's registration, an enrollment) takes turns with the others by one lock for each name (`oauthstore.Store.LockSessionName`), since each of them looks for the others in tables that it does not write.
+  The policy says which Dispatch is asked about the person, so the token holds the policy's head until it is stored, as a trade does, and is decided again where the policy moved before that.
 
 - The secrets broker counts the losses of each person and of each project (`internal/cipher/accesscount`), so that no answer of Dispatch from before a loss gives a token after it.
   A trade reads the counts of the people and the projects that it asks Dispatch about.

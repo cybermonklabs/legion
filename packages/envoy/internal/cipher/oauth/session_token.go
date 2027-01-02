@@ -99,11 +99,19 @@ func (p *Provider) IssueSessionToken(ctx context.Context, asked wire.SessionToke
 		return wire.SessionToken{}, err
 	}
 	claims.Path, claims.PathProblem, claims.Programs = string(told.Path), string(told.Problem), []string{string(sessionpath.Native)}
+	tx, err := p.beginUnder(ctx, "", nil, func(ctx context.Context) error { return p.sessionRights(ctx, &claims) })
+	if errors.Is(err, oauth2.ErrTemporarilyUnavailable) {
+		err = fmt.Errorf("%w: %w", ErrSessionTokenLater, err)
+	}
+	if err != nil {
+		return wire.SessionToken{}, err
+	}
+	defer func() { _ = p.store.Rollback(tx) }()
 	authority, err := oauthwire.Authority(claims, nil)
 	if err != nil {
 		return wire.SessionToken{}, err
 	}
-	token, err := p.storeSessionToken(ctx, claims, key, expires)
+	token, err := p.storeSessionToken(tx, claims, key, expires)
 	if err != nil {
 		return wire.SessionToken{}, err
 	}
@@ -257,23 +265,15 @@ func (p *Provider) nativePath(ctx context.Context, claims oauthwire.Claims) (ses
 	return told, differs, nil
 }
 
-func (p *Provider) storeSessionToken(ctx context.Context, claims oauthwire.Claims, key string, expires time.Time) (string, error) {
+// storeSessionToken makes the token and stores it in the transaction of tx, which it commits.
+func (p *Provider) storeSessionToken(tx context.Context, claims oauthwire.Claims, key string, expires time.Time) (string, error) {
 	principal := exchange.PersonPrincipal(claims.Person)
 	session := oauthstore.NewExchangeSession()
 	session.Subject, session.Username, session.Principal = claims.Session, principal, principal
 	session.Origin = oauthstore.Origin{Own: oauthstore.OwnAgentToken}
 	session.Decided = claims
 	session.SetClaims(claims)
-	token, signature, request, err := p.boundToken(ctx, session, key, expires, nil)
-	if err != nil {
-		return "", err
-	}
-	tx, err := p.store.BeginTX(ctx)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = p.store.Rollback(tx) }()
-	err = p.store.HoldAccess(tx, claims)
+	err := p.store.HoldAccess(tx, claims)
 	switch {
 	case errors.Is(err, oauthstore.ErrAgentTokenEnded):
 		return "", ErrAgentTokenOver
@@ -286,6 +286,10 @@ func (p *Provider) storeSessionToken(ctx context.Context, claims oauthwire.Claim
 		return "", err
 	}
 	if err := p.nameFree(tx, claims); err != nil {
+		return "", err
+	}
+	token, signature, request, err := p.boundToken(tx, session, key, expires, nil)
+	if err != nil {
 		return "", err
 	}
 	if err := p.store.CreateAccessTokenSession(tx, signature, request); err != nil {
@@ -311,7 +315,7 @@ func (p *Provider) storeSessionToken(ctx context.Context, claims oauthwire.Claim
 	}
 	logSessionClaim(claims.Session, principal, "", "", taken, fixed)
 	sum := sha256.Sum256([]byte(token))
-	slog.InfoContext(ctx, "broker: gave a session a token for an agent token of its person", "session", claims.Session, "person", claims.Person,
+	slog.InfoContext(tx, "broker: gave a session a token for an agent token of its person", "session", claims.Session, "person", claims.Person,
 		"agent_token", claims.AgentToken, "token_sha256", hex.EncodeToString(sum[:]), "jkt", key, "expires_at", expires.Format(time.RFC3339))
 	return token, nil
 }

@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -21,9 +22,13 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
@@ -172,6 +177,145 @@ func TestASessionTokenIsDecidedWithThePolicysReaders(t *testing.T) {
 			}
 		})
 	}
+}
+
+// switchingAgent is a broker in a rollout: it serves a policy of generation 1 and holds one of generation 2. The
+// policy that decides a request selects who is asked about its person, as in cmd/cipherd.
+type switchingAgent struct {
+	*outsideAgent
+	activate func() error
+	// decided runs when a policy's readers have allowed a request.
+	decided func()
+}
+
+func newSwitchingAgent(t *testing.T, next func(serving projectaccess.Access) projectaccess.Access) *switchingAgent {
+	t.Helper()
+	s := &switchingAgent{decided: func() {}}
+	s.outsideAgent = newOutsideAgent(t, func(c *oauth.Config) {
+		first := c.Exchange.Projects
+		second := next(first)
+		c.Exchange.Member = nil
+		c.Exchange.ProjectsUnder = func(set *policy.Set, _ projectaccess.Access) projectaccess.Access {
+			if set.Head.ProfileGeneration == 2 {
+				return requests.ProjectsByPolicy(set, second)
+			}
+			return requests.ProjectsByPolicy(set, first)
+		}
+		c.Exchange.MemberUnder = func(access projectaccess.Access) oauth.MemberOf {
+			return andThen(projectaccess.Members(access, nil), func() { s.decided() })
+		}
+	})
+	st := &store.Store{Pool: s.pool}
+	secrets := memory.New(policytest.Secret("KEY", policy.OwnerShared, policy.TierAgent, "v"))
+	loader := func(generation int) policy.Loader {
+		loader := policytest.Loader(secrets)
+		loader.Configuration.ProjectChecks = true
+		loader.Profiles = policytest.Profiles(t, fmt.Sprintf(`{"generation":%d,"profiles":[]}`, generation))
+		return policytest.Bind(loader, st)
+	}
+	serving, err := policy.NewCurrentOn(t.Context(), loader(1), 24*time.Hour, nil)
+	if err != nil {
+		t.Fatalf("load the served policy: %v", err)
+	}
+	following := loader(2)
+	candidate, err := policy.NewCandidateOn(t.Context(), following, nil)
+	if err != nil {
+		t.Fatalf("load the candidate policy: %v", err)
+	}
+	serving.HoldCandidate(t.Context(), candidate, nil)
+	oauth.SetPolicy(s.provider, serving)
+	s.activate = func() error { return policytest.ActivateGeneration(context.Background(), following, st, nil) }
+	return s
+}
+
+func andThen[T any](ask func(context.Context, string) (T, error), then func()) func(context.Context, string) (T, error) {
+	return func(ctx context.Context, person string) (T, error) {
+		answer, err := ask(ctx, person)
+		then()
+		return answer, err
+	}
+}
+
+func sameReader(serving projectaccess.Access) projectaccess.Access { return serving }
+
+func (s *switchingAgent) expectStored(t *testing.T, tokens int) {
+	t.Helper()
+	claimed := s.idOf(t, `select count(*)::text from oauth_session_bindings where principal = $1`, "person:"+person)
+	if stored := s.count(t, "oauth_access_tokens"); stored != tokens || claimed != fmt.Sprint(tokens) {
+		t.Errorf("the broker stored %d tokens and %s claims of a session's name for the person, want %d of each", stored, claimed, tokens)
+	}
+}
+
+// A policy that activates between the decision of a session's token and its transaction has the token decided
+// again, by its own readers. What the old policy allowed is stored nowhere.
+//
+// Control: testdata/mutants/oauth-session-token-lets-the-policy-move.patch.
+func TestASessionTokenIsDecidedAgainWhereThePolicyMoved(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		next              func(projectaccess.Access) projectaccess.Access
+		decisions, tokens int
+	}{
+		"the new policy allows it": {sameReader, 2, 1},
+		"the new policy refuses it": {func(projectaccess.Access) projectaccess.Access {
+			sees := newFakeAccess()
+			sees.sees[person] = nil
+			return sees
+		}, 1, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, allowed := newSwitchingAgent(t, row.next), 0
+			s.decided = func() {
+				allowed++
+				if err := s.activate(); err != nil {
+					t.Errorf("activate generation 2: %v", err)
+				}
+			}
+			issued, err := s.provider.IssueSessionToken(t.Context(), s.asks(t, newKey(t), outsideSession))
+			_, unseen := errors.AsType[*projectaccess.NotVisibleError](err)
+			if given := issued.AccessToken != ""; given != (row.tokens == 1) || given != (err == nil) || unseen == given {
+				t.Errorf("IssueSessionToken gives a token %t and %v, want what generation 2 decides", given, err)
+			}
+			if allowed != row.decisions {
+				t.Errorf("the readers allowed the request %d times, want %d", allowed, row.decisions)
+			}
+			s.expectStored(t, row.tokens)
+		})
+	}
+}
+
+// A session's token that holds the policy is stored under it: an activation waits until it is, and the session
+// gets one token.
+func TestAnActivationWaitsForASessionTokenInTheMaking(t *testing.T) {
+	t.Parallel()
+	s, ctx := newSwitchingAgent(t, sameReader), testwait.Context(t)
+	holdsName, err := s.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holdsName.Rollback(ctx) }()
+	if err := s.store.LockSessionName(oauthstore.WithTx(ctx, holdsName), outsideSession); err != nil {
+		t.Fatal(err)
+	}
+	asked, given, activated := s.asks(t, newKey(t), outsideSession), make(chan error, 1), make(chan error, 1)
+	go func() {
+		_, err := s.provider.IssueSessionToken(ctx, asked)
+		given <- err
+	}()
+	storing := storetest.AwaitLockWaiters(t, s.pool, holdsName, 1)[0]
+	go func() { activated <- s.activate() }()
+	waitForBlocked(t, s.pool, storing, "%policy_head%")
+	if err := holdsName.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the token's request to end", given); err != nil {
+		t.Errorf("IssueSessionToken: %v", err)
+	}
+	if err := testwait.Receive(t, "the activation to end", activated); err != nil {
+		t.Errorf("activate generation 2: %v", err)
+	}
+	s.expectStored(t, 1)
 }
 
 // The token ends at the first of three times: the agent token's end, the broker's own lifetime of a token,
