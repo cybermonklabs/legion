@@ -135,6 +135,8 @@ Times are in Unix seconds.
   `way` is `v2` for a program that the launcher runs, which is a child of Claude Code's ACP adapter, and `v1` for one below `legion worker-shim`.
   `conversation` has the `id`, the `first` entry and the number of `entries` of the stored conversation, or is null.
   Claude Code's conversation is a file on the disk of the pod, and Oh My Pi's is in the database of the project's sessions, which the program reads from inside the pod.
+  Where the door `store` stands before that database, this reading is a connection of the pod there: a fault counts it, and a `refuse` makes the reading fail.
+  A script with a fault at `store` thus reads `met` before `starts`.
   The reading fails while the daemon and the pod disagree: a claim runs and has no program, or a program lives that the daemon does not have.
 
 - `reports`: each report that is saved on the disk of the pod, as `attempt`, `launch` and `answer`, or null without a pod.
@@ -156,6 +158,7 @@ Dispatch must accept requests that the daemon signed for that address (`DISPATCH
 
 While a fault stands at a door, the pass-through reads which pod has which address.
 When it cannot, it refuses what comes through that door, and the senders try again.
+Where only a `count` stands, or a fault that has used up its `--times`, it hands everything on and counts by its last reading.
 It reads that again each second, so for about a second it can take a new pod for the ended one that had the same address.
 It does not see Envoy's NATS connections, so messages between the pods and Envoy are not cut.
 It does not hand on an upgrade of an HTTP connection.
@@ -171,10 +174,12 @@ Without the file it writes nothing.
 
 With `STAGING_RUN_TARGET=scratch` the program works on a copy that one script made for itself.
 It then asks Dispatch with the token `STAGING_RUN_SCRATCH_TOKEN`, as `staging-run.ts` does there, and needs no `STAGING_RUN_BROKER_URL`.
+It takes only a context whose name starts with `kind-`, and only the Dispatch that the run's manifest names.
+It knows no target but `staging`, the default, and `scratch`.
 
 [`kind-case/agent-staging.yaml`](../kind-case/agent-staging.yaml) has the pass-through for a copy in a kind cluster, with its Service and its account.
 It expects the daemon behind the Service `legion-daemon`, and Dispatch, Envoy's listener, the model and the database on the machine that runs the cluster.
-`PODS_REACH` is the address of that machine for a pod, and `LEGION_E2E_IMAGE` is the worker image:
+`PODS_REACH` is the address of that machine for a pod, which is also the `AGENT_STAGING_DISPATCH_HOST` of the other calls, and `LEGION_E2E_IMAGE` is the worker image:
 
 ```sh
 kubectl -n legion create configmap agent-staging --from-file=scripts/e2e/agent-staging.ts

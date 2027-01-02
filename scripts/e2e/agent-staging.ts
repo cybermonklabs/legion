@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { Database } from "bun:sqlite";
+import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as http from "node:http";
 import * as net from "node:net";
@@ -135,11 +136,17 @@ class PassThrough {
     return this.reading;
   }
 
-  private async podAt(address: string | undefined): Promise<string | undefined> {
+  private async podAt(door: Door, address: string | undefined): Promise<string | undefined> {
     const at = (address ?? "").replace(/^::ffff:/, "");
     const issue = this.pods.get(at);
     if (issue === undefined || this.faults.some((fault) => fault.issue === issue))
-      await this.readPods();
+      try {
+        await this.readPods();
+      } catch (error) {
+        const stands = (fault: Fault) => fault.door === door && !spent(fault);
+        if (this.faults.some((fault) => stands(fault) && fault.action !== "count")) throw error;
+        console.error("the pods cannot be read, so the last reading decides:", error);
+      }
     return this.pods.get(at);
   }
 
@@ -170,7 +177,11 @@ class PassThrough {
     if (!this.faults.includes(fault)) throw new Error("the fault was ended while it started");
     if (!streams.includes(fault.door) || fault.action !== "refuse") return;
     for (const [socket, { door, address }] of this.open)
-      if (door === fault.door && this.pods.get(address) === fault.issue && !spent(fault)) {
+      if (
+        !(socket.destroyed || spent(fault)) &&
+        door === fault.door &&
+        this.pods.get(address) === fault.issue
+      ) {
         fault.requests++;
         socket.destroy();
       }
@@ -269,7 +280,8 @@ class PassThrough {
       socket.on("close", () => this.open.delete(socket));
       if (this.faults.some((fault) => fault.door === door)) {
         try {
-          const pod = await this.podAt(address);
+          const pod = await this.podAt(door, address);
+          if (socket.destroyed) return;
           const fault = this.meet({ door, method: "", path: "", body: "", pod });
           if (fault?.action === "refuse") return void socket.destroy();
         } catch (error) {
@@ -315,7 +327,7 @@ class PassThrough {
                 method: request.method ?? "",
                 path: request.url ?? "/",
                 body,
-                pod: await this.podAt(request.socket.remoteAddress),
+                pod: await this.podAt(door, request.socket.remoteAddress),
               },
               String(request.headers["idempotency-key"] ?? "")
             );
@@ -469,8 +481,12 @@ async function run(
   return out;
 }
 
-function kubectlWith(input: string | undefined, ...args: string[]): Promise<string> {
+async function kubectlWith(input: string | undefined, ...args: string[]): Promise<string> {
   const context = process.env.AGENT_STAGING_CONTEXT;
+  if (targetMode() === "scratch" && !context?.startsWith("kind-"))
+    throw new Error(
+      `AGENT_STAGING_CONTEXT is ${context ?? "not set"}, want the kind cluster of this copy`
+    );
   const cluster = context ? ["--context", context] : ["--kubeconfig", "/dev/null"];
   const namespace = ["--namespace", required("AGENT_STAGING_NAMESPACE")];
   return run(["kubectl", ...cluster, ...namespace, ...args], undefined, input);
@@ -575,33 +591,41 @@ type Workflow = {
     launches: { agent_key?: string; session?: string; ended_at?: string | null }[];
   }[];
 };
-const onScratch = () => process.env.STAGING_RUN_TARGET === "scratch";
-const brokerSettings = [
-  "AGENT_SECRETS_URL",
-  "DISPATCH_BROKER_DPOP_KEY_FILE",
-  "DISPATCH_BROKER_TOKEN_FILE",
-  "DISPATCH_TOKEN_BROKER",
-  "DISPATCH_TOKEN_BROKER_AS_OF",
-  "DISPATCH_TOKEN_BROKER_READ",
-  "DISPATCH_TOKEN_FILE",
-  "STAGING_RUN_SCRATCH_TOKEN",
-];
+function targetMode(): "staging" | "scratch" {
+  const mode = process.env.STAGING_RUN_TARGET ?? "staging";
+  if (mode !== "staging" && mode !== "scratch")
+    throw new Error(`STAGING_RUN_TARGET is ${mode}, want staging or scratch`);
+  return mode;
+}
 
-function dispatch(...args: string[]): Promise<string> {
-  const { DISPATCH_URL: _url, DISPATCH_TOKEN: _token, ...env } = process.env;
-  const login = onScratch()
-    ? {
-        ...Object.fromEntries(brokerSettings.map((name) => [name, undefined])),
-        DISPATCH_TOKEN: required("STAGING_RUN_SCRATCH_TOKEN"),
-        DISPATCH_SESSION_ID: "staging-run-probe",
-        DISPATCH_HOST: "omp",
-        ENVOY_CONFIG_FILE: "/nonexistent/envoy.json",
-      }
-    : { AGENT_SECRETS_URL: required("STAGING_RUN_BROKER_URL") };
+function manifest(): { issue?: string; target?: { mode?: string; dispatch?: string } } {
+  return JSON.parse(readFileSync(required("STAGING_RUN_MANIFEST"), "utf8"));
+}
+
+function dispatchURL(): string {
+  const url = required("STAGING_RUN_DISPATCH_URL");
+  if (targetMode() === "scratch" && new URL(url).origin !== manifest().target?.dispatch)
+    throw new Error("STAGING_RUN_DISPATCH_URL is not the Dispatch of this copy");
+  return url;
+}
+
+async function dispatch(...args: string[]): Promise<string> {
+  const { DISPATCH_URL: _url, DISPATCH_TOKEN: _token, ...own } = process.env;
+  const env =
+    targetMode() === "scratch"
+      ? {
+          ...Object.fromEntries(
+            Object.entries(own).filter(([name]) => !/^(DISPATCH|AGENT_SECRETS)_/.test(name))
+          ),
+          DISPATCH_TOKEN: required("STAGING_RUN_SCRATCH_TOKEN"),
+          DISPATCH_SESSION_ID: "staging-run-probe",
+          DISPATCH_HOST: "omp",
+          ENVOY_CONFIG_FILE: "/nonexistent/envoy.json",
+        }
+      : { ...own, AGENT_SECRETS_URL: required("STAGING_RUN_BROKER_URL") };
   return run([required("STAGING_RUN_DISPATCH_BIN"), ...args], {
     ...env,
-    ...login,
-    DISPATCH_URL: required("STAGING_RUN_DISPATCH_URL"),
+    DISPATCH_URL: dispatchURL(),
   });
 }
 async function workOf(issue: string): Promise<Workflow> {
@@ -1415,10 +1439,11 @@ function orderOf(issue: string, words: string[], options: Record<string, string>
 const issuePattern = /^[A-Z][A-Z0-9]{0,9}-[1-9]\d*$/;
 function ofThisRun(issue: string) {
   if (!issuePattern.test(issue)) throw new Error(`${issue} is no issue`);
-  const made = JSON.parse(readFileSync(required("STAGING_RUN_MANIFEST"), "utf8"));
-  const mode = onScratch() ? "scratch" : "staging";
+  const mode = targetMode();
+  const made = manifest();
   if (made.issue !== issue || made.target?.mode !== mode)
     throw new Error(`${issue} is not the issue of this run on ${mode}`);
+  dispatchURL();
 }
 
 async function call(argv: string[]): Promise<unknown> {
@@ -1701,8 +1726,12 @@ async function selfTest() {
   same("what came late", [reached, told("g")], [["/v1/next", "/v1/late"], 200]);
 
   let podsRead = Promise.withResolvers<void>();
-  const slow = new PassThrough([{ door: "dispatch", listen: 0, upstream: to(upstream) }], () =>
-    podsRead.promise.then(() => new Map())
+  const slow = new PassThrough(
+    [
+      { door: "dispatch", listen: 0, upstream: to(upstream) },
+      { door: "store", listen: 0, upstream: to(echo) },
+    ],
+    () => podsRead.promise.then(() => new Map([["127.0.0.1", "T-1"]]))
   );
   const starting = slow.on(order("dispatch refuse")).catch(() => "ended");
   slow.off("T-1");
@@ -1748,7 +1777,36 @@ async function selfTest() {
   const last = await connect();
   last.socket.destroy();
   same("a connection after the end", await last.end, "hello");
-  for (const server of [...servers, upstream, echo]) server.close();
+
+  const slowly = slow.listen();
+  for (const server of slowly) await listening(server);
+  const [slowDispatch, slowStore] = slowly.map(portOf);
+  podsRead = Promise.withResolvers<void>();
+  const begins = slow.on(order("store refuse", { times: "2" }));
+  const arrived = once(slowly[1], "connection");
+  const crossing = connect("127.0.0.1", slowStore);
+  await arrived;
+  podsRead.resolve();
+  await begins;
+  same("a connection while the fault begins", await (await crossing).end, "");
+  same("how often it is counted", slow.met("T-1")[0].requests, 1);
+  slow.off("T-1");
+  await slow.on(order("store count", { times: "1" }));
+  await slow.on(order("dispatch count"));
+  podsRead = Promise.withResolvers<void>();
+  podsRead.reject(new Error("no pods"));
+  const counted = await connect("127.0.0.1", slowStore);
+  counted.socket.destroy();
+  same("a connection that is counted, without the pods", await counted.end, "hello");
+  same("a request that is counted", await send(slowDispatch, "/a", "b"), "200 POST /a b");
+  podsRead = Promise.withResolvers<void>();
+  podsRead.resolve();
+  await slow.on(order("store refuse", { times: "1" }));
+  podsRead = Promise.withResolvers<void>();
+  podsRead.reject(new Error("no pods"));
+  const cut = await connect("127.0.0.1", slowStore);
+  same("a connection that is refused, without the pods", await cut.end, "");
+  for (const server of [...servers, ...slowly, upstream, echo]) server.close();
 
   same(
     "the doors",
@@ -1759,37 +1817,53 @@ async function selfTest() {
   const copyFiles = mkdtempSync(join(tmpdir(), "agent-staging-"));
   const madeBy = join(copyFiles, "manifest.json");
   const printer = join(copyFiles, "dispatch");
-  writeFileSync(madeBy, '{"issue":"T-1","target":{"mode":"scratch"}}');
+  writeFileSync(
+    madeBy,
+    '{"issue":"T-1","target":{"mode":"scratch","dispatch":"http://127.0.0.1:1"}}'
+  );
   writeFileSync(
     printer,
-    '#!/bin/sh\necho "$DISPATCH_TOKEN|$AGENT_SECRETS_URL|$DISPATCH_TOKEN_FILE"\n',
+    '#!/bin/sh\nenv | grep -E "^(DISPATCH|AGENT_SECRETS)_" | sort | tr "\\n" " "\n',
     { mode: 0o755 }
   );
   const before = { ...process.env };
-  delete process.env.AGENT_STAGING_DISPATCH_HOST;
-  const asTarget = async (target: string) => {
-    process.env.STAGING_RUN_TARGET = target;
-    const found = await call(["read", "T-1", "nothing"]).catch((error) => error.message);
-    return [found, (await dispatch("whoami")).trim()];
+  for (const name of Object.keys(before))
+    if (/^(DISPATCH|AGENT_SECRETS)_/.test(name)) delete process.env[name];
+  const asTarget = async (target: string, settings: Record<string, string> = {}) => {
+    Object.assign(process.env, settings, { STAGING_RUN_TARGET: target });
+    const tries = [() => call(["read", "T-1", "nothing"]), () => dispatch("whoami")];
+    return Promise.all(tries.map((go) => go().catch((error) => error.message)));
   };
   Object.assign(process.env, {
+    AGENT_STAGING_CONTEXT: "staging",
+    AGENT_STAGING_DISPATCH_HOST: "d",
+    AGENT_STAGING_NAMESPACE: "n",
     DISPATCH_TOKEN: "own",
+    DISPATCH_RESULTS_TOKEN: "own",
     AGENT_SECRETS_URL: "http://own",
-    DISPATCH_TOKEN_FILE: "file",
+    AGENT_SECRETS_MACHINE_IDENTITY: "token-file",
     STAGING_RUN_MANIFEST: madeBy,
     STAGING_RUN_DISPATCH_BIN: printer,
-    STAGING_RUN_DISPATCH_URL: "http://d",
+    STAGING_RUN_DISPATCH_URL: "http://127.0.0.1:1/",
     STAGING_RUN_BROKER_URL: "http://b",
     STAGING_RUN_SCRATCH_TOKEN: "scratch",
   });
-  same("a copy's issue on a copy", await asTarget("scratch"), [
-    "set AGENT_STAGING_DISPATCH_HOST",
-    "scratch||",
+  same("a copy's run on another cluster", await asTarget("scratch"), [
+    "AGENT_STAGING_CONTEXT is staging, want the kind cluster of this copy",
+    "DISPATCH_HOST=omp DISPATCH_SESSION_ID=staging-run-probe DISPATCH_TOKEN=scratch DISPATCH_URL=http://127.0.0.1:1/ ",
   ]);
+  const elsewhere = "STAGING_RUN_DISPATCH_URL is not the Dispatch of this copy";
+  same(
+    "a copy's run on another Dispatch",
+    await asTarget("scratch", { STAGING_RUN_DISPATCH_URL: "http://d" }),
+    [elsewhere, elsewhere]
+  );
   same("a copy's issue on staging", await asTarget("staging"), [
     "T-1 is not the issue of this run on staging",
-    "|http://b|file",
+    "AGENT_SECRETS_MACHINE_IDENTITY=token-file AGENT_SECRETS_URL=http://b DISPATCH_RESULTS_TOKEN=own DISPATCH_URL=http://d ",
   ]);
+  const neither = "STAGING_RUN_TARGET is single-node, want staging or scratch";
+  same("a third kind of target", await asTarget("single-node"), [neither, neither]);
   for (const name of Object.keys(process.env)) if (!(name in before)) delete process.env[name];
   Object.assign(process.env, before);
   rmSync(copyFiles, { recursive: true });
@@ -1820,8 +1894,11 @@ async function selfTest() {
     return process;
   };
   const sleeping = await Promise.all([claude, home("architect"), {}].map(asleep));
-  const listed = processesIn(await run(["bun", "-e", listing]));
-  for (const process of sleeping) process.kill();
+  const listed = await run(["bun", "-e", listing])
+    .then(processesIn)
+    .finally(() => {
+      for (const process of sleeping) process.kill();
+    });
   same(
     "the processes of the agents",
     sleeping.map(({ pid }) => {
