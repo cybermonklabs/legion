@@ -509,6 +509,12 @@ A step can still end an automatic one in two moments, and a later poll then sees
 
 After 30 minutes in which a process has left one index to them, a WARNING line `dispatch: this process has long left a search index to a VACUUM or an ANALYZE of search_items` names the index and how long ago the process first found one of them there, which need not be the same one all that time.
 
+Run a `VACUUM` of `search_items` by hand as `PGOPTIONS='-c statement_timeout=0' psql -c 'vacuum (parallel 0) public.search_items'`.
+It can take minutes, and the limit of the server's login for one statement would end it after 30 seconds.
+Where a session sets `max_parallel_maintenance_workers` above 0, a `VACUUM` without `PARALLEL 0` starts parallel workers, and pg_textsearch 1.5.1 then keeps the segments whose rows are all dead, so a bm25 index goes on growing.
+An automatic `VACUUM` starts no parallel workers.
+The table sets `vacuum_index_cleanup = on`, because by default a `VACUUM` skips the indexes where dead rows stand on fewer than 2% of the table's pages.
+
 A join has at most 15 minutes (`store.SearchIndexStepTimeout`), and a step holds a snapshot all that time.
 Meanwhile nothing that was deleted or updated after the step began can be vacuumed, so each read and each update of the small busy tables (`issue_facts_cursor`, `backlink_pending`, `check_states_owed`, `search_coverage_deltas`, `dpop_proofs`) passes over the dead rows too, and takes the longer the longer the step runs.
 A concurrent build of an index of any table waits for that snapshot, each kind for as long as it may:
