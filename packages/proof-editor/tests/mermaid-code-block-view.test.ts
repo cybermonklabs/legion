@@ -59,6 +59,7 @@ interface BlockParts {
   readonly reserved: HTMLElement | null;
   readonly preview: HTMLElement | null;
   readonly status: HTMLElement | null;
+  readonly opener: HTMLButtonElement | null;
 }
 
 function blocks(view: EditorView): BlockParts[] {
@@ -74,6 +75,8 @@ function blocks(view: EditorView): BlockParts[] {
       preview: reserved?.querySelector<HTMLElement>(":scope > div.proof-mermaid-preview") ?? null,
       reserved,
       status: reserved?.querySelector<HTMLElement>(":scope > div.proof-mermaid-status") ?? null,
+      opener:
+        reserved?.querySelector<HTMLButtonElement>(":scope > button.proof-mermaid-open") ?? null,
     };
   });
 }
@@ -449,6 +452,252 @@ test("an edit answered unavailable (no renderer can draw it) clears the earlier 
         expectSourceShown(block);
         expect(block.reserved?.dataset.state).toBe("unavailable");
         expect(block.code.textContent).toBe(`${FIRST}\n  B --> C`);
+      }),
+    { drawMermaid }
+  );
+});
+
+function drawnHeight(
+  preview: HTMLElement | null,
+  scrollHeight: number,
+  clientHeight = 336,
+  boxHeight = 384
+): void {
+  if (preview === null) throw new Error("the block has no preview");
+  Object.defineProperty(preview, "scrollHeight", { configurable: true, value: scrollHeight });
+  Object.defineProperty(preview, "clientHeight", { configurable: true, value: clientHeight });
+  const box = preview.parentElement;
+  if (box !== null) {
+    Object.defineProperty(box, "clientHeight", { configurable: true, value: boxHeight });
+  }
+}
+
+function expectClosed(block: BlockParts): void {
+  expect(block.reserved?.hasAttribute("data-open")).toBe(false);
+  expect(block.opener?.getAttribute("aria-expanded")).toBe("false");
+  expect(block.opener?.textContent).toBe("Show whole diagram");
+}
+
+test("a drawing taller than its box shows a control inside the box that opens it to full height and closes it again; a short one shows none", async () => {
+  const { drawMermaid, requests } = fakeDrawer();
+  await withMarksEditor(
+    TWO_DIAGRAMS,
+    ({ view }) => {
+      const [tall, short] = blocks(view);
+      if (!tall || !short) throw new Error("the document draws two code blocks");
+      expect(tall.opener?.parentElement).toBe(tall.reserved);
+      expect(tall.opener?.type).toBe("button");
+      expect(tall.opener?.hidden, "the control waits for the drawing").toBe(true);
+      drawnHeight(tall.preview, 1693);
+      drawnHeight(short.preview, 182);
+      const before = view.state.doc;
+
+      requests[0]?.answer(diagram(view.dom.ownerDocument, "tall"));
+      requests[1]?.answer(diagram(view.dom.ownerDocument, "short"));
+      expect(tall.opener?.hidden).toBe(false);
+      expect(
+        tall.reserved?.firstElementChild,
+        "the control stands in its own row above the box's scrolling drawing"
+      ).toBe(tall.opener);
+      expectClosed(tall);
+      expect(short.opener?.hidden).toBe(true);
+
+      drawnHeight(tall.preview, 1741, 1741);
+      tall.opener?.click();
+      expect(tall.reserved?.hasAttribute("data-open")).toBe(true);
+      expect(tall.opener?.getAttribute("aria-expanded")).toBe("true");
+      expect(tall.opener?.textContent).toBe("Show less");
+      expect(tall.opener?.hidden, "an opened diagram keeps the control that closes it").toBe(false);
+
+      drawnHeight(tall.preview, 1693);
+      tall.opener?.click();
+      expectClosed(tall);
+      expect(tall.opener?.hidden).toBe(false);
+      expect(view.state.doc, "opening and closing the diagram change no text").toBe(before);
+    },
+    { drawMermaid }
+  );
+});
+
+test("an edit's redraw keeps an opened diagram open, and a refusal keeps its height and the focused control that closes it", async () => {
+  const { drawMermaid, requests } = fakeDrawer();
+  await withMarksEditor(
+    ONE_DIAGRAM,
+    ({ view }) =>
+      withHeldRedraws((redraws) => {
+        const [block] = blocks(view);
+        if (!block?.reserved || !block.opener) throw new Error("the document draws a code block");
+        drawnHeight(block.preview, 1693);
+        requests[0]?.answer(diagram(view.dom.ownerDocument, "drawn"));
+        block.opener.click();
+        expect(block.reserved.hasAttribute("data-open")).toBe(true);
+
+        typeInto(view, 0, "\n  B --> C");
+        pendingRedraw(redraws).fire();
+        requests[1]?.answer(diagram(view.dom.ownerDocument, "redrawn"));
+        expect(shownDiagram(block)).toBe("redrawn");
+        expect(block.reserved.hasAttribute("data-open")).toBe(true);
+        expect(block.opener.hidden).toBe(false);
+
+        Object.defineProperty(block.reserved, "offsetHeight", { configurable: true, value: 1741 });
+        block.opener.focus();
+        typeInto(view, 0, " -->");
+        pendingRedraw(redraws).fire();
+        requests[2]?.answer({ error: "Unable to render Mermaid diagram: Dangling Mermaid edge" });
+        expect(block.reserved.dataset.state).toBe("refused");
+        expect(block.status?.hidden).toBe(false);
+        expect(
+          block.reserved.style.height,
+          "a peer's broken edit leaves the opened box at the height the reader saw"
+        ).toBe("1741px");
+        expect(block.reserved.hasAttribute("data-open")).toBe(true);
+        expect(block.opener.hidden).toBe(false);
+        expect(block.opener.textContent).toBe("Show less");
+        expect(view.dom.ownerDocument.activeElement, "the control keeps the reader's focus").toBe(
+          block.opener
+        );
+
+        typeInto(view, 0, " D");
+        pendingRedraw(redraws).fire();
+        requests[3]?.answer(diagram(view.dom.ownerDocument, "mended"));
+        expect(shownDiagram(block)).toBe("mended");
+        expect(block.reserved.style.height, "the mended drawing sets the opened height").toBe("");
+        expect(block.reserved.hasAttribute("data-open")).toBe(true);
+
+        typeInto(view, 0, " -->");
+        pendingRedraw(redraws).fire();
+        requests[4]?.answer({ error: "Unable to render Mermaid diagram: Dangling Mermaid edge" });
+        expect(block.reserved.style.height).toBe("1741px");
+        block.opener.click();
+        expectClosed(block);
+        expect(block.reserved.style.height, "closing gives the box its fixed height back").toBe("");
+        expect(block.opener.hidden, "a closed refusal has no drawing to open").toBe(true);
+      }),
+    { drawMermaid }
+  );
+});
+
+test("a drawing that shrinks to fit the whole box loses the control, though it is taller than the room beside the control", async () => {
+  const { drawMermaid, requests } = fakeDrawer();
+  await withMarksEditor(
+    ONE_DIAGRAM,
+    ({ view }) =>
+      withHeldRedraws((redraws) => {
+        const [block] = blocks(view);
+        if (!block?.opener) throw new Error("the document draws a code block");
+        drawnHeight(block.preview, 1693, 336, 384);
+        requests[0]?.answer(diagram(view.dom.ownerDocument, "tall"));
+        expect(block.opener.hidden).toBe(false);
+
+        drawnHeight(block.preview, 360, 336, 384);
+        typeInto(view, 0, " ");
+        pendingRedraw(redraws).fire();
+        requests[1]?.answer(diagram(view.dom.ownerDocument, "shorter"));
+        expect(shownDiagram(block)).toBe("shorter");
+        expect(block.opener.hidden, "360 px fits the 384 px box once the control goes").toBe(true);
+
+        drawnHeight(block.preview, 400, 384, 384);
+        typeInto(view, 0, " ");
+        pendingRedraw(redraws).fire();
+        requests[2]?.answer(diagram(view.dom.ownerDocument, "taller"));
+        expect(block.opener.hidden, "400 px overflows the 384 px box").toBe(false);
+      }),
+    { drawMermaid }
+  );
+});
+
+test("a paste, a cut, a copy or a key aimed at a diagram's box never reaches the editor's handlers", async () => {
+  const { drawMermaid, requests } = fakeDrawer();
+  await withMarksEditor(
+    ONE_DIAGRAM,
+    ({ view }) => {
+      const [block] = blocks(view);
+      if (!block?.preview) throw new Error("the document draws a code block");
+      requests[0]?.answer(diagram(view.dom.ownerDocument, "drawn"));
+      const reached: string[] = [];
+      const types = ["beforeinput", "copy", "cut", "keydown", "keypress", "paste"];
+      view.setProps({
+        handleDOMEvents: Object.fromEntries(
+          types.map((type) => [
+            type,
+            (_view: EditorView, event: Event) => {
+              reached.push(`${type} at ${event.target === view.dom ? "the text" : "the box"}`);
+              return true;
+            },
+          ])
+        ),
+      });
+      for (const type of types) {
+        block.preview.dispatchEvent(new window.Event(type, { bubbles: true, cancelable: true }));
+      }
+      expect(reached, "the box keeps its events from the editor").toEqual([]);
+      for (const type of types) {
+        view.dom.dispatchEvent(new window.Event(type, { bubbles: true, cancelable: true }));
+      }
+      expect(reached, "the same events aimed at the text reach the editor").toEqual(
+        types.map((type) => `${type} at the text`)
+      );
+    },
+    { drawMermaid }
+  );
+});
+
+test("a refusal for superseded source does not collapse an open diagram during the redraw delay", async () => {
+  const { drawMermaid, requests } = fakeDrawer();
+  await withMarksEditor(
+    ONE_DIAGRAM,
+    ({ view }) =>
+      withHeldRedraws((redraws) => {
+        const [block] = blocks(view);
+        if (!block) throw new Error("the document draws a code block");
+        drawnHeight(block.preview, 1693);
+        requests[0]?.answer(diagram(view.dom.ownerDocument, "original"));
+        block.opener?.click();
+
+        typeInto(view, 0, "\n  B -->");
+        pendingRedraw(redraws).fire();
+        typeInto(view, 0, " C");
+        requests[1]?.answer({ error: "Dangling Mermaid edge" });
+
+        expect(shownDiagram(block)).toBe("original");
+        expect(block.opener?.getAttribute("aria-expanded")).toBe("true");
+        pendingRedraw(redraws).fire();
+        requests[2]?.answer(diagram(view.dom.ownerDocument, "corrected"));
+        expect(shownDiagram(block)).toBe("corrected");
+      }),
+    { drawMermaid }
+  );
+});
+
+test("an overflowing diagram joins the tab order only while the view is read-only", async () => {
+  const { drawMermaid, requests } = fakeDrawer();
+  await withMarksEditor(
+    ONE_DIAGRAM,
+    ({ handle, view }) =>
+      withHeldRedraws((redraws) => {
+        const [block] = blocks(view);
+        if (!block?.preview) throw new Error("the document draws a code block");
+        drawnHeight(block.preview, 220);
+        Object.defineProperty(block.preview, "clientWidth", { configurable: true, value: 320 });
+        Object.defineProperty(block.preview, "scrollWidth", { configurable: true, value: 800 });
+        requests[0]?.answer(diagram(view.dom.ownerDocument, "wide", "800"));
+
+        expect(block.opener?.hidden).toBe(true);
+        expect(view.editable).toBe(true);
+        expect(block.preview.hasAttribute("tabindex")).toBe(false);
+        handle.setAccess("read");
+        expect(view.editable).toBe(false);
+        expect(block.preview.getAttribute("tabindex")).toBe("0");
+        handle.setAccess("edit");
+        expect(view.editable).toBe(true);
+        expect(block.preview.hasAttribute("tabindex")).toBe(false);
+        handle.setAccess("read");
+        expect(block.preview.getAttribute("tabindex")).toBe("0");
+
+        typeInto(view, 0, " -->");
+        pendingRedraw(redraws).fire();
+        requests[1]?.answer({ error: "Dangling Mermaid edge" });
+        expect(block.preview.hasAttribute("tabindex")).toBe(false);
       }),
     { drawMermaid }
   );
