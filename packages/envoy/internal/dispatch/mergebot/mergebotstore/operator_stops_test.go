@@ -1144,6 +1144,7 @@ func TestASettleTriesAgainOnlyWhereAnotherTryCanSucceed(t *testing.T) {
 		{"a failure that another try repeats", "feature_not_supported", false},
 		{"control: a failure that another try can pass", "serialization_failure", true},
 		{"a transaction that ran past its timeout, which another try on a new session can pass", "25P04", true},
+		{"a session that sat idle in its transaction past its timeout, which another try on a new session can pass", "25P03", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

@@ -25,20 +25,21 @@ func runtimeStopBody(stopped bool, reason string) string {
 }
 
 type runtimeStopAct struct {
-	mu         sync.Mutex
-	posted     bool
-	fired      bool
-	tookBack   bool
-	at         time.Time
-	committed  time.Time
-	refused    time.Time
-	refusedErr error
-	answered   chan httpAnswer
-	failed     chan error
-	err        error
-	done       chan struct{}
-	settled    chan struct{}
-	takenBack  chan struct{}
+	mu        sync.Mutex
+	posted    bool
+	fired     bool
+	tookBack  bool
+	at        time.Time
+	committed time.Time
+	settledAt time.Time
+	settleErr error
+	sends     []string
+	answered  chan httpAnswer
+	failed    chan error
+	err       error
+	done      chan struct{}
+	settled   chan struct{}
+	takenBack chan struct{}
 }
 
 func (a *runtimeStopAct) beforeAnswer(h *mergeBotRuntime, r *http.Request, body []byte, status int) {
@@ -64,11 +65,12 @@ func (a *runtimeStopAct) beforeAnswer(h *mergeBotRuntime, r *http.Request, body 
 		a.mu.Unlock()
 		return
 	}
-	var sends int
-	if err := h.database.Pool.QueryRow(testwait.Context(h.t), `select count(*) from merge_bot_operator_stop_sends where repo = $1`, runtimeRepo).Scan(&sends); err != nil || sends == 0 {
+	var sends []string
+	if err := h.database.Pool.QueryRow(testwait.Context(h.t), `select coalesce(array_agg(id::text), '{}') from merge_bot_operator_stop_sends where repo = $1`, runtimeRepo).Scan(&sends); err != nil || len(sends) == 0 {
 		a.mu.Unlock()
 		return
 	}
+	a.sends = sends
 	a.fired = true
 	a.mu.Unlock()
 	committed := make(chan error, 1)
@@ -104,7 +106,7 @@ func (a *runtimeStopAct) watch(h *mergeBotRuntime, committed chan<- error) {
 		return
 	}
 	committed <- nil
-	a.refused, a.refusedErr = notifiedOn(ctx, conn, mergebotstore.OperatorStopSendsChannel, runtimeRepo)
+	a.settledAt, a.settleErr = settledOn(ctx, conn, runtimeRepo, a.sends)
 }
 
 func notifiedOn(ctx context.Context, conn *pgxpool.Conn, channel, payload string) (time.Time, error) {
@@ -115,6 +117,22 @@ func notifiedOn(ctx context.Context, conn *pgxpool.Conn, channel, payload string
 		}
 		if notification.Channel == channel && notification.Payload == payload {
 			return time.Now(), nil
+		}
+	}
+}
+
+func settledOn(ctx context.Context, conn *pgxpool.Conn, repo string, ids []string) (time.Time, error) {
+	for {
+		if _, err := notifiedOn(ctx, conn, mergebotstore.OperatorStopSendsChannel, repo); err != nil {
+			return time.Time{}, err
+		}
+		at := time.Now()
+		var open int
+		if err := conn.QueryRow(ctx, `select count(*) from merge_bot_operator_stop_sends where id::text = any($1::text[])`, ids).Scan(&open); err != nil {
+			return time.Time{}, err
+		}
+		if open == 0 {
+			return at, nil
 		}
 	}
 }
@@ -171,8 +189,8 @@ func runtimeLandStop(t *testing.T) {
 	case <-testwait.Context(t).Done():
 		t.Fatalf("the send record of the merge call of #2 never settled after the stop:\n%s", h.process.Output.String())
 	}
-	if act.refusedErr != nil {
-		t.Fatalf("wait for the settle of the merge call of #2 after the stop: %v", act.refusedErr)
+	if act.settleErr != nil {
+		t.Fatalf("wait for the settle of the merge call of #2 after the stop: %v", act.settleErr)
 	}
 	h.assert("no-merge-of-2-after-the-stop", "c-stop", []string{"stop-gate-allows"}, len(h.mergeCalls(2)) == 0, h.mergeCalls(2))
 	select {
@@ -187,8 +205,8 @@ func runtimeLandStop(t *testing.T) {
 	if !found {
 		t.Fatalf("the recorder holds no failure post on head-2 after the PATCH although the fake GitHub answered one")
 	}
-	t.Logf("after the PATCH that stops the landings was sent: the stop committed in %s, the serving process refused the merge of #2 and settled its send record in %s, and the process posted the failure on head-2 in %s",
-		act.committed.Sub(act.at), act.refused.Sub(act.at), refusal.At.Sub(act.at))
+	t.Logf("after the PATCH that stops the landings was sent: the stop committed in %s; the %d send record(s) open at the rules read of #2, the merge of #2's among them, were settled in %s, and the gate refused that merge before its settle; the process posted the failure on head-2 in %s",
+		act.committed.Sub(act.at), len(act.sends), act.settledAt.Sub(act.at), refusal.At.Sub(act.at))
 	h.assert("success-on-head-2-taken-back-for-the-stop", "c-stop", nil, strings.Contains(refusal.Body, "an operator stopped"), refusal.Body)
 	answer := act.answer(t, h)
 	h.assert("stop-answers-200", "c-stop", nil, answer.status == http.StatusOK, map[string]any{"status": answer.status, "body": string(answer.body)})
