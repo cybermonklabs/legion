@@ -371,7 +371,7 @@ func TestUnderTwoGatedStepsTheResumeAsksTheReviewOfTheDocumentItWasOf(t *testing
 			not: []string{"asks for no revision now", "changes to your Verification document"},
 		},
 		{
-			name:     "a question wait, answered by the primary document's approval while the Verification document is closed",
+			name:     "an older daemon's question wait, answered by the primary document's approval while the Verification document is closed",
 			question: true,
 			answer:   stepApproval(gatedRoot, gateDoc, 4, record.EventMark{Seq: 10}),
 			by:       record.AnsweredByApproval, reviewed: record.DesignStepSpec, reviewedDoc: gateDoc, reviewedAt: 4,
@@ -379,7 +379,7 @@ func TestUnderTwoGatedStepsTheResumeAsksTheReviewOfTheDocumentItWasOf(t *testing
 			not:  []string{"no longer stands", "Verification document version 4", DesignApprovedWake},
 		},
 		{
-			name:     "a question wait, answered by the primary document's changes request below the Verification document's approval",
+			name:     "an older daemon's question wait, answered by the primary document's changes request below the Verification document's approval",
 			question: true,
 			before: []intake.Fact{stepApproval(gatedRoot, criteriaDoc, 5, record.EventMark{Seq: 7}),
 				intake.GateRegistered{Issue: gatedRoot, Step: record.DesignStepCriteria, ArtifactID: criteriaDoc, Version: 6, Since: record.EventMark{Seq: 8}}},
@@ -450,11 +450,10 @@ func TestUnderTwoGatedStepsTheResumeAsksTheReviewOfTheDocumentItWasOf(t *testing
 			if tc.question {
 				apply("question", intake.DispatchAskOpened{Key: gatedRoot, Ask: "ask-q", Kind: record.AskQuestion, AuthorSession: askArchitect.ID,
 					Mark: record.EventMark{Seq: 9}})
-				seedRecord(t, pool, func(tx pgx.Tx) error {
-					return record.NewStore().Declare(t.Context(), tx, gatedRoot, record.EventMark{Seq: 9})
-				})
-			}
-			if entered := reconcileAwaiting(t, pool, engine); len(entered) != 1 || entered[0] != gatedRoot {
+				legacy := recordedRoot(t, pool)
+				legacy.Awaiting = &record.Awaiting{Ask: "ask-q", Since: record.EventMark{Seq: 9}}
+				seedAt(t, pool, legacy, phase.AwaitingPerson)
+			} else if entered := reconcileAwaiting(t, pool, engine); len(entered) != 1 || entered[0] != gatedRoot {
 				t.Fatalf("the pass returned %v, want the root, which hands its work to the person", entered)
 			}
 			if waiting := recordedRoot(t, pool).Awaiting; waiting == nil || waiting.Artifact != tc.waitDoc || tc.question != (waiting.Ask == "ask-q") {

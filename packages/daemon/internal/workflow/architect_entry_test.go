@@ -183,6 +183,7 @@ func TestResumeAwaitedRootRaisesTheArchitectEntryForBothOfItsCallers(t *testing.
 		seedArchitectEntryRow(t, pool)
 		seedArchitectWorking(t, pool, root)
 		seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: answeredAt})
+		seedRequestWithThePerson(t, pool, root.Key, gateDoc, 4)
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			store := record.NewStore()
 			if err := store.PutRootAsk(t.Context(), tx, record.RootAsk{Issue: root.Key, Ask: "ask-1",
@@ -200,8 +201,8 @@ func TestResumeAwaitedRootRaisesTheArchitectEntryForBothOfItsCallers(t *testing.
 		}
 		engine := testEngine(config.DesignGateRootIssues, nil)
 		told := engine.now()
-		assertArchitectEntryRaised(t, pool, engine, seededEntry+1, record.Awaiting{Ask: "ask-1", Since: record.EventMark{Seq: 5, At: answeredAt},
-			AnsweredAt: &told, AnsweredBy: record.AnsweredByAsk, AnsweredDetail: "ask-1"})
+		assertArchitectEntryRaised(t, pool, engine, seededEntry+1, record.Awaiting{GateVersion: 2, Artifact: gateDoc,
+			Since: record.EventMark{Seq: 5, At: answeredAt}, AnsweredAt: &told, AnsweredBy: record.AnsweredByReply, AnsweredDetail: "ask-1"})
 	})
 }
 

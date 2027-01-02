@@ -49,6 +49,15 @@ func seedGateRequest(t *testing.T, pool *pgxpool.Pool, seq int64) {
 	})
 }
 
+func seedRequestWithThePerson(t *testing.T, pool *pgxpool.Pool, key, document string, seq int64) {
+	t.Helper()
+	seedGate(t, pool, record.DesignGate{Issue: key, ArtifactID: document, LatestVersion: 2})
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().PutRootAsk(context.Background(), tx, record.RootAsk{Issue: key, Ask: "ask-approval", Kind: record.AskApproval,
+			Artifact: document, Open: true, Seq: seq, WaitingOn: "human", WaitingOnSeq: seq, ByTree: true})
+	})
+}
+
 func requestHandBack(mark record.EventMark) intake.DispatchAskReply {
 	return intake.DispatchAskReply{Key: "LEGION-208", Ask: "ask-approval", WaitingOn: "human", Actor: askArchitect, Mark: mark}
 }
@@ -205,16 +214,19 @@ func TestAnItemLeavingThePersonMovesTheWait(t *testing.T) {
 	seedAt(t, pool, awaitingRoot(3), phase.AwaitingPerson)
 	seedQuestion(t, pool, "ask-q", 4)
 	seedQuestion(t, pool, "ask-second", 5)
+	seedRequestWithThePerson(t, pool, "LEGION-208", gateDoc, 6)
 	apply("note", intake.DispatchAskReply{Key: "LEGION-208", Ask: "ask-q", WaitingOn: "agent", Actor: askArchitect, Mark: askSeq(8)})
 	moved := recordedRoot(t, pool).Awaiting
-	if moved == nil || moved.AnsweredAt != nil || moved.Ask != "ask-second" {
-		t.Fatalf("awaiting = %+v, want the wait moved to ask-second and unanswered", moved)
+	if moved == nil || moved.AnsweredAt != nil || moved.Ask != "" || moved.GateVersion != 2 || moved.Artifact != gateDoc || moved.Since.Seq != 3 {
+		t.Fatalf("awaiting = %+v, want the wait moved to the approval request of %s version 2 from 3 and unanswered, not to the question ask-second",
+			moved, gateDoc)
 	}
-	apply("answered", intake.DispatchAskClosed{Key: "LEGION-208", Ask: "ask-second", Kind: record.AskQuestion, State: "answered",
-		Actor: askPerson, Mark: askSeq(9)})
+	apply("changes", intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: gateDoc, Kind: intake.DispatchArtifactChangesRequested,
+		Version: 2, Reason: "say more", Mark: askSeq(9)})
 	answered := recordedRoot(t, pool).Awaiting
-	if answered == nil || answered.AnsweredAt == nil || answered.AnsweredBy != record.AnsweredByAsk {
-		t.Fatalf("awaiting = %+v, want the moved wait answered", answered)
+	if answered == nil || answered.AnsweredAt == nil || answered.AnsweredBy != record.AnsweredByChanges || answered.AnsweredDocument == nil ||
+		answered.AnsweredDocument.Artifact != gateDoc || answered.AnsweredDocument.Version != 2 {
+		t.Fatalf("awaiting = %+v, want the moved wait answered by the person's changes request on %s version 2", answered, gateDoc)
 	}
 }
 
@@ -274,18 +286,21 @@ func TestAPersonsActThroughTheirTokenAnswersTheWait(t *testing.T) {
 		name, eventType string
 		actor, payload  map[string]any
 		answer          record.Answer
+		detail          string
 	}{
-		{"a person's resolve through their token", "ask.resolved", person, question("resolved", resolution("resolved", person)), record.AnsweredByAsk},
-		{"a person's retract through their token", "ask.resolved", person, question("resolved", resolution("retracted", person)), record.AnsweredByAsk},
+		{"a person's resolve through their token", "ask.resolved", person, question("resolved", resolution("resolved", person)), record.AnsweredByAsk, ""},
+		{"a person's retract through their token", "ask.resolved", person, question("resolved", resolution("retracted", person)), record.AnsweredByAsk, ""},
 		{"a person's answer through their token", "ask.answered", person,
-			question("answered", map[string]any{"answer": map[string]any{"user": "alice", "selected": []string{"Yes"}, "act": person["act"]}}), record.AnsweredByAsk},
+			question("answered", map[string]any{"answer": map[string]any{"user": "alice", "selected": []string{"Yes"}, "act": person["act"]}}), record.AnsweredByAsk, ""},
 		{"a person's decline through their token", "ask.resolved", person,
 			question("resolved", map[string]any{"resolution": map[string]any{"kind": intake.ResolutionDeclined, "reason": "", "dispatch_words": "declined",
-				"actor": person, "at": "2026-12-22T00:00:00Z"}}), record.AnsweredByDecline},
+				"actor": person, "at": "2026-12-22T00:00:00Z"}}), record.AnsweredByDecline, ""},
 		{"a person's approval of the spec through their token", "artifact.approved", person,
-			map[string]any{"artifact_id": "artifact-208", "version": 2, "kind": "person", "actor": person}, record.AnsweredByApproval},
-		{"the asking architect's retract of its own question", "ask.resolved", architect, question("resolved", resolution("retracted", architect)), ""},
-		{"a person's pod's resolve of the question", "ask.resolved", pod, question("resolved", resolution("resolved", pod)), ""},
+			map[string]any{"artifact_id": "artifact-208", "version": 2, "kind": "person", "actor": person}, record.AnsweredByApproval, ""},
+		{"the asking architect's retract of its own question", "ask.resolved", architect, question("resolved", resolution("retracted", architect)),
+			record.AnsweredByClosed, "a session of your tree"},
+		{"a person's pod's resolve of the question", "ask.resolved", pod, question("resolved", resolution("resolved", pod)),
+			record.AnsweredByClosed, "someone outside your tree"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool, apply := askRig(t)
@@ -304,14 +319,14 @@ func TestAPersonsActThroughTheirTokenAnswersTheWait(t *testing.T) {
 			}
 			apply("act", fact)
 			awaiting := recordedRoot(t, pool).Awaiting
-			if tc.answer == "" {
-				if awaiting == nil || awaiting.AnsweredAt != nil || awaiting.Ask != "ask-second" {
-					t.Fatalf("awaiting = %+v, want the wait moved to ask-second and unanswered", awaiting)
-				}
-				return
-			}
 			if awaiting == nil || awaiting.AnsweredAt == nil || awaiting.AnsweredBy != tc.answer {
 				t.Fatalf("awaiting = %+v, want it answered by %s", awaiting, tc.answer)
+			}
+			if tc.detail != "" && awaiting.AnsweredDetail != tc.detail {
+				t.Fatalf("awaiting = %+v, want it closed by %q: no person acted, so the wait ends as closed", awaiting, tc.detail)
+			}
+			if awaiting.Ask != "ask-q" || awaiting.GateVersion != 0 {
+				t.Fatalf("awaiting = %+v, want it kept on ask-q: a wait never moves to another question such as ask-second", awaiting)
 			}
 		})
 	}
@@ -618,7 +633,7 @@ func TestTheGatesRequestLeavingThePersonMovesOrAnswersTheWait(t *testing.T) {
 		by       record.Answer
 	}{
 		{"a session's note, a question still with the person", true,
-			intake.DispatchAskReply{Key: "LEGION-208", Ask: "ask-approval", WaitingOn: "agent", Actor: askOutsider, Mark: askSeq(9)}, ""},
+			intake.DispatchAskReply{Key: "LEGION-208", Ask: "ask-approval", WaitingOn: "agent", Actor: askOutsider, Mark: askSeq(9)}, record.AnsweredByTurn},
 		{"a session's note, nothing else with the person", false,
 			intake.DispatchAskReply{Key: "LEGION-208", Ask: "ask-approval", WaitingOn: "agent", Actor: askOutsider, Mark: askSeq(9)}, record.AnsweredByTurn},
 		{"a session's close, nothing else with the person", false,
@@ -636,10 +651,19 @@ func TestTheGatesRequestLeavingThePersonMovesOrAnswersTheWait(t *testing.T) {
 			switch {
 			case waiting == nil:
 				t.Fatal("the root's wait is gone, want it kept")
-			case tc.by == "" && (waiting.Ask != "ask-q" || waiting.GateVersion != 0 || waiting.AnsweredAt != nil || waiting.Since.Seq != 5):
-				t.Fatalf("wait = %+v, want it moved to ask-q from 5, unanswered", waiting)
-			case tc.by != "" && (waiting.AnsweredBy != tc.by || waiting.Ask != "ask-approval" || waiting.GateVersion != 0):
-				t.Fatalf("wait = %+v, want it answered by %s on the request ask-approval", waiting, tc.by)
+			case waiting.AnsweredAt == nil || waiting.AnsweredBy != tc.by || waiting.Ask != "ask-approval" || waiting.GateVersion != 0 || waiting.Since.Seq != 5:
+				t.Fatalf("wait = %+v, want it answered by %s on the request ask-approval from 5: a question starts no wait, so the wait moves to none",
+					waiting, tc.by)
+			}
+			if !tc.question {
+				return
+			}
+			task := renderedResume(t, pool, "LEGION-208", *waiting)
+			for _, want := range []string{"Still with the person: ask ask-q.", "An approval request you hand to the person starts your next wait.",
+				"A question you hand back starts no wait by itself: to wait for its answer, call declare_wait with the legion tool"} {
+				if !strings.Contains(task, want) {
+					t.Errorf("resume task = %q, want it to name %q", task, want)
+				}
 			}
 		})
 	}
@@ -940,10 +964,37 @@ func TestAQuestionWaitUnderGateOffIsLeftAsItIs(t *testing.T) {
 				seedQuestion(t, pool, "ask-older", 4)
 				seedQuestion(t, pool, "ask-q", 7)
 			}
-			reconcileGateOff(t, pool)
+			changed := reconcileGateOff(t, pool)
 			got := recordedRoot(t, pool)
-			if got.Awaiting == nil || got.Awaiting.Ask != "ask-q" || got.Awaiting.GateVersion != 0 || got.Answered() || got.Awaiting.Since.Seq != 7 {
-				t.Fatalf("wait = %#v, want it left on ask-q from 7, unanswered", got.Awaiting)
+			if !tc.older {
+				if changed || got.Awaiting == nil || got.Awaiting.Ask != "ask-q" || got.Awaiting.GateVersion != 0 || got.Answered() || got.Awaiting.Since.Seq != 7 {
+					t.Fatalf("wait = %#v, pass changed = %t; want it left on ask-q from 7, unanswered: the mirror holds no question ask-q to end it by",
+						got.Awaiting, changed)
+				}
+				return
+			}
+			if !changed {
+				t.Errorf("the pass reported no change, want it to report the question wait it ended")
+			}
+			if got.Awaiting == nil || !got.Answered() || got.Awaiting.AnsweredBy != record.AnsweredByTurn || got.Awaiting.Ask != "ask-q" ||
+				got.Awaiting.GateVersion != 0 || got.Awaiting.Since.Seq != 7 {
+				t.Fatalf("wait = %#v, want the wait on ask-q from 7 ended at the first reconcile with no person's answer, and moved to no older question",
+					got.Awaiting)
+			}
+			var task string
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				var err error
+				task, err = ResumeAwaitedRootTask(context.Background(), tx, record.NewStore(), "LEGION-208", *got.Awaiting, config.DesignGateOff.Steps())
+				return err
+			})
+			for _, want := range []string{"Your wait on question ask-q of LEGION-208 ended with no answer", "call declare_wait with the legion tool",
+				"Still with the person: ask ask-older, ask ask-q."} {
+				if !strings.Contains(task, want) {
+					t.Errorf("resume task = %q, want it to name %q", task, want)
+				}
+			}
+			if n := strings.Count(task, "declare_wait"); n != 1 {
+				t.Errorf("resume task = %q names declare_wait %d times, want once", task, n)
 			}
 		})
 	}

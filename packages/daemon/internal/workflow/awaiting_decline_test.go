@@ -130,6 +130,13 @@ func seedDeclaredRoot(t *testing.T, pool *pgxpool.Pool) {
 	})
 }
 
+func awaitingGateRoot(since int64) record.Issue {
+	root := askRoot()
+	root.Phase, root.HandedOver = phase.AwaitingPerson, true
+	root.Awaiting = &record.Awaiting{GateVersion: 2, Artifact: gateDoc, Since: record.EventMark{Seq: since}}
+	return root
+}
+
 func TestAPersonsDeclineStartsTheWaitingRootAndNamesTheDecline(t *testing.T) {
 	t.Parallel()
 	const note = "The vendor owns that date; I do not."
@@ -162,7 +169,7 @@ func TestAPersonsDeclineStartsTheWaitingRootAndNamesTheDecline(t *testing.T) {
 		pool, apply := askRig(t)
 		seedDeclaredRoot(t, pool)
 		seedQuestion(t, pool, "ask-q", 4)
-		seedQuestion(t, pool, "ask-second", 5)
+		seedRequestWithThePerson(t, pool, "LEGION-208", gateDoc, 5)
 
 		apply("declined", declineOf("ask-q", 8, note))
 		if awaiting := recordedRoot(t, pool).Awaiting; awaiting != nil {
@@ -180,21 +187,20 @@ func TestAPersonsDeclineStartsTheWaitingRootAndNamesTheDecline(t *testing.T) {
 		namesTheDecline(t, resumeTaskOf(t, pool, "LEGION-208"), "LEGION-208", "ask-q", note)
 	})
 
-	t.Run("a root waiting on one question while a person declines another", func(t *testing.T) {
+	t.Run("a root waiting on its approval request while a person declines a question", func(t *testing.T) {
 		for _, tc := range []struct {
 			name  string
 			drive func(*testing.T, *pgxpool.Pool, func(string, intake.Fact))
 		}{
 			{name: "with the event in hand", drive: func(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact)) {
-				root := awaitingRoot(3)
-				root.HandedOver = true
+				root := awaitingGateRoot(3)
 				seedAt(t, pool, root, phase.AwaitingPerson)
 				seedArchitectWorking(t, pool, root)
 				apply("declined", declineOf("ask-other", 8, ""))
 				awaiting := recordedRoot(t, pool).Awaiting
 				if awaiting == nil || awaiting.AnsweredBy != record.AnsweredByDecline || awaiting.AnsweredDetail != "ask-other" ||
-					awaiting.Ask != "ask-q" {
-					t.Fatalf("awaiting = %+v, want the wait on ask-q answered by the decline of ask-other", awaiting)
+					awaiting.Ask != "" || awaiting.GateVersion != 2 || awaiting.Artifact != gateDoc {
+					t.Fatalf("awaiting = %+v, want the wait on the approval request of %s version 2 answered by the decline of ask-other", awaiting, gateDoc)
 				}
 				resumeAnsweredRoot(t, pool, recordedRoot(t, pool))
 			}},
@@ -208,7 +214,7 @@ func TestAPersonsDeclineStartsTheWaitingRootAndNamesTheDecline(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				pool, apply := askRig(t)
-				seedQuestion(t, pool, "ask-q", 4)
+				seedRequestWithThePerson(t, pool, "LEGION-208", gateDoc, 4)
 				seedQuestion(t, pool, "ask-other", 5)
 
 				tc.drive(t, pool, apply)
@@ -225,22 +231,18 @@ func TestAPersonsDeclineStartsTheWaitingRootAndNamesTheDecline(t *testing.T) {
 			drive func(*testing.T, *pgxpool.Pool, func(string, intake.Fact))
 		}{
 			{name: "with the event in hand", drive: func(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact)) {
-				root := awaitingRoot(3)
-				root.HandedOver = true
+				root := awaitingGateRoot(3)
 				seedAt(t, pool, root, phase.AwaitingPerson)
 				seedArchitectWorking(t, pool, root)
 				apply("declined", declineOf("ask-q", 8, note))
-				next := awaitingRoot(9)
-				next.HandedOver = true
-				next.Awaiting.Ask = "ask-second"
-				seedAt(t, pool, next, phase.AwaitingPerson)
+				seedAt(t, pool, awaitingGateRoot(9), phase.AwaitingPerson)
 
 				apply("replied", replyOf("ask-q", 10))
 
 				awaiting := recordedRoot(t, pool).Awaiting
 				if awaiting == nil || awaiting.AnsweredAt == nil || awaiting.AnsweredBy != record.AnsweredByReply ||
-					awaiting.AnsweredDetail != "ask-q" {
-					t.Fatalf("awaiting = %+v, want the wait on ask-second answered by the person's reply in ask-q's thread", awaiting)
+					awaiting.AnsweredDetail != "ask-q" || awaiting.GateVersion != 2 || awaiting.Since.Seq != 9 {
+					t.Fatalf("awaiting = %+v, want the next wait, on the approval request from 9, answered by the person's reply in ask-q's thread", awaiting)
 				}
 				resumeAnsweredRoot(t, pool, recordedRoot(t, pool))
 			}},
@@ -256,7 +258,7 @@ func TestAPersonsDeclineStartsTheWaitingRootAndNamesTheDecline(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				pool, apply := askRig(t)
 				seedQuestion(t, pool, "ask-q", 4)
-				seedQuestion(t, pool, "ask-second", 5)
+				seedRequestWithThePerson(t, pool, "LEGION-208", gateDoc, 5)
 
 				tc.drive(t, pool, apply)
 
