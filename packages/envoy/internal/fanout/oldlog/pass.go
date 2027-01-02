@@ -211,6 +211,11 @@ func (p *Pass) board(ctx context.Context, routes *route.State, s *session) bool 
 	mark := s.markAt(s.mark.LogID, s.from, storedAt, s.list)
 	p.mu.Unlock()
 	entries, err := p.d.History.At(ctx, s.name, mark)
+	return p.boardBy(ctx, routes, s, entries, err)
+}
+
+// boardBy takes what History answered for the session from its next message on.
+func (p *Pass) boardBy(ctx context.Context, routes *route.State, s *session, entries []route.ListEntry, err error) bool {
 	var unread *UnreadError
 	if errors.As(err, &unread) {
 		err = p.tellUnread(ctx, s, unread, entries)
@@ -231,21 +236,33 @@ func (p *Pass) board(ctx context.Context, routes *route.State, s *session) bool 
 	return true
 }
 
-// follow boards a session again behind a handover that leads its chain to a name without an entry, since that name's
-// entry can stand below the pass and say that the chain leads nowhere. It does the same for the session to which the
-// handover leads, since the names that the other one had replaced now lead there too.
+// follow reads the lists behind a handover that leads the chain of a boarded session to a name without an entry, since
+// that name's entry can stand below the pass and say that the chain leads nowhere. It does the same for the session to
+// which the handover leads, since the names that the other one had replaced now lead there too. It reads the chains of
+// the session that handed over alone, since the record of the other can name a thousand that hand over next. A session
+// of the pass hears of a name that cannot be read, and waits for its next pass where the read gives no answer.
 func (p *Pass) follow(ctx context.Context, routes *route.State, m route.Message, handover route.ListEntry) {
 	heir, _ := routes.End(handover.Session, m.StoredAt)
-	for _, s := range p.boarded() {
+	follows := slices.DeleteFunc(p.boarded(), func(s *session) bool {
 		end, ok := routes.End(s.name, m.StoredAt)
 		unknown, inherits := !ok && end != s.name, s.name == heir && s.name != handover.Session
-		if !unknown && !inherits || cmp.Or(handover.FirstSeq, m.Seq) < s.from {
-			continue
-		}
+		return !unknown && !inherits || cmp.Or(handover.FirstSeq, m.Seq) < s.from
+	})
+	if len(follows) == 0 {
+		return
+	}
+	entries, err := p.d.History.At(ctx, handover.Session, native.FanoutBehind{
+		LogID: m.LogID, LogSeq: m.Seq + 1, List: m.Data, ListLogID: m.LogID, ListLogSeq: m.Seq, ListCountFrom: m.Seq, ListWriteID: handover.WriteID,
+	})
+	if err == nil {
+		routes.Load(entries)
+		return
+	}
+	for _, s := range follows {
 		p.mu.Lock()
 		s.on, s.from, s.fromAt = false, m.Seq+1, m.StoredAt
 		p.mu.Unlock()
-		p.board(ctx, routes, s)
+		p.boardBy(ctx, routes, s, entries, err)
 	}
 }
 
