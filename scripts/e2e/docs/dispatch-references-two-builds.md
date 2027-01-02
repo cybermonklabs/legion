@@ -15,6 +15,5 @@
   Its ports are 19095 (the base build), 19096 (this build) and 19097 (the fake Envoy), each refused when something already answers on it.
   Through `legion-remote-test` with `--postgres-data-disk`, give it `--postgres-mem 10Gi`: at the runner's default of 3Gi there, PostgreSQL is killed for memory during the first comparison, and both builds then answer 500 at whatever forms they read at that moment, with `pgconn.ConnectError` in their logs.
 
-`lib/two-builds.sh` is the harness of this proof and of `dispatch-historical-search-two-builds.sh`.
-Running the proofs at once takes a database each: each resets its own `DATABASE_URL`'s public schema, so one database given to two of them leaves each build migrating a schema the other emptied.
-Their ports differ, so nothing else collides.
+`lib/two-builds.sh` is the harness of this proof.
+Two runs at once take a database each: each resets its own `DATABASE_URL`'s public schema, so one database given to both leaves each build migrating a schema the other emptied.

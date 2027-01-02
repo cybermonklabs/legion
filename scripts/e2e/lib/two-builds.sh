@@ -153,19 +153,17 @@ two_builds_head_commit() {
 }
 
 two_builds_build() {
-  local head_source=$2 head_tree=$root
   work=$(mktemp -d "${TMPDIR:-/tmp}/$1.XXXXXXXX")
   evidence=$work
   note "work directory $work"
   mkdir -p "$work/bin" "$work/base" "$work/web-dist" "$work/logs"
   git -C "$root" archive "$base_sha" | tar -x -C "$work/base" ||
     fail "could not take the tree of $base_sha"
-  [ "$head_source" != "$base_sha" ] || head_tree=$work/base
   go -C "$work/base/packages/envoy" build -tags testhooks -ldflags "-X main.buildCommit=$base_sha" -o "$work/bin/dispatch-base" ./cmd/dispatch ||
     fail "the base build's ./cmd/dispatch did not build"
-  go -C "$head_tree/packages/envoy" build -tags testhooks -ldflags "-X main.buildCommit=$head_source" -o "$work/bin/dispatch-head" ./cmd/dispatch ||
-    fail "the head build's ./cmd/dispatch, from $head_tree, did not build"
-  note "built the base build from $base_sha and the head build from $head_tree, stamped $base_sha and $head_source"
+  go -C "$root/packages/envoy" build -tags testhooks -ldflags "-X main.buildCommit=$head_sha" -o "$work/bin/dispatch-head" ./cmd/dispatch ||
+    fail "the head build's ./cmd/dispatch did not build"
+  note "built the base build from $base_sha and the head build from $root, stamped $base_sha and $head_sha"
   go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
     fail "./internal/testnats/cmd/natsd did not build"
 }
