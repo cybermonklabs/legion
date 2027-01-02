@@ -60,8 +60,13 @@ func DispatchReservedDurables() []string {
 	return natsgrant.DispatchReservedDurables()
 }
 
+// DispatchPermissions is the static dispatch user's grant: Dispatch and DispatchStaged, what the
+// auth service gives a dispatch entry beyond Dispatch, so that user holds the staged rights too.
 func DispatchPermissions(machineID string) Permissions {
-	return rules(natsgrant.Dispatch(machineID, natslayout.StoreAccountWords()))
+	grant, staged := natsgrant.Dispatch(machineID, natslayout.StoreAccountWords()), natsgrant.DispatchStaged()
+	grant.Publish = slices.Concat(grant.Publish, staged.Publish)
+	grant.Subscribe = slices.Concat(grant.Subscribe, staged.Subscribe)
+	return rules(grant)
 }
 
 func SessionPermissions() Permissions {
