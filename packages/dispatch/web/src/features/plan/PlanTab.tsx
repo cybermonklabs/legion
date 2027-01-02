@@ -384,8 +384,6 @@ function Tasks({
 
   return (
     <>
-      {variant === null ? null : <p className={`text-sm ${textMutedOnCanvas}`}>{variant}</p>}
-      {awaitingTarget ? notice : null}
       {artifact === undefined && claimTasks.length === 0 ? (
         <EmptyState
           elementTiming="issue-panel-empty"
@@ -396,6 +394,8 @@ function Tasks({
           <ReplacingUploadNote />
         </EmptyState>
       ) : null}
+      {variant === null ? null : <p className={`text-sm ${textMutedOnCanvas}`}>{variant}</p>}
+      {awaitingTarget ? notice : null}
       {cards}
       <ClaimPlanOutline tasks={claimTasks} />
       {other}
