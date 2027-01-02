@@ -60,7 +60,7 @@ func threadsTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodPatch, Pattern: "/comments/{id}", Status: http.StatusOK,
-			Setup: on("id", comment, nil, map[string]any{"body": "A toured comment, edited."}, alice), Missing: commentMissing,
+			Setup: on("id", comment, nil, map[string]any{"body": "A toured comment, edited.", "words_revision": nil}, alice), Missing: commentMissing,
 		},
 		{
 			Method: http.MethodDelete, Pattern: "/comments/{id}", Status: http.StatusOK,

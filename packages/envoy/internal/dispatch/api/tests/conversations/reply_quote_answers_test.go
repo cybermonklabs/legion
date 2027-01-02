@@ -75,7 +75,7 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 		"PATCH /api/v2/comments/{id} 200": {func(t *testing.T, pass int) *httptest.ResponseRecorder {
 			t.Helper()
 			return apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/comments/"+reply("comment"),
-				map[string]any{"body": fmt.Sprintf("On the second alpha, edit %d.", pass)}, "alice")
+				map[string]any{"body": fmt.Sprintf("On the second alpha, edit %d.", pass), "words_revision": nil}, "alice")
 		}, always("comment")},
 		"PATCH /api/v2/messages/{id} 200": {func(t *testing.T, pass int) *httptest.ResponseRecorder {
 			t.Helper()

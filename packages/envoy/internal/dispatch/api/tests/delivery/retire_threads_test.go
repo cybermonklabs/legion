@@ -127,7 +127,7 @@ func TestACommentOfAThreadInARetiredDocumentTakesAnEditAndWritesTheDocumentNothi
 		for _, version := range []string{"v1", "v2"} {
 			edited := "Which census, the corpus one? (" + version + ")"
 			if !f.Taken(t, thread, "the "+version+" edit of its root", http.StatusOK,
-				apitest.DispatchRequest(t, f.handler, http.MethodPatch, "/api/"+version+"/comments/"+thread.root.ID, map[string]any{"body": edited}, "alice")) {
+				apitest.DispatchRequest(t, f.handler, http.MethodPatch, "/api/"+version+"/comments/"+thread.root.ID, map[string]any{"body": edited, "words_revision": nil}, "alice")) {
 				continue
 			}
 			if _, body := f.commentRow(t, thread.root.ID); body != edited {

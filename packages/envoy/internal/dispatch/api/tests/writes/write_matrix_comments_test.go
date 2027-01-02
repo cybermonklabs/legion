@@ -543,7 +543,7 @@ var writeMatrixCommentsCases = []writeMatrixCase{
 		want: matrixIssuesWant(apitest.CallRefused("DECISION_BLOCK_IN_BODY"), nil)},
 	{tool: "dispatch_edit_comment", state: "actor-of-another-session",
 		targets: map[string]string{"comment": matrixOtherSessionComment}, arguments: map[string]any{"body": matrixCommentBody},
-		added: map[string]any{"actor": matrixOtherSession},
+		added: map[string]any{"actor": matrixOtherSession, "words_revision": nil},
 		want:  matrixIssuesWant(apitest.CallTaken(), matrixWithProvingSession(map[string]apitest.CallWant{"browser": apitest.CallRefused("NOT_AUTHOR")}))},
 	{tool: "dispatch_edit_comment", state: "missing-comment",
 		targets: map[string]string{"comment": writeMissingID}, arguments: map[string]any{"body": matrixCommentBody},
